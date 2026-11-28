@@ -162,43 +162,62 @@ void PinCurrentThread(PinnedRole role);
 /// when the second listing or a mask read in it fails, when a live thread that needed narrowing
 /// could not be moved (its write failed, in either pass), when a listed id's ownership cannot be
 /// checked (anything but its having exited: a syscall filter refusing the check, for example),
-/// while a restore an earlier reservation could not complete is still left, and on other hosts.
-/// Each thread is narrowed from its mask read right before, not the one listed. A write can fail
+/// while a restore an earlier reservation could not complete is still left, when the listing does
+/// not include the calling thread (a /proc of another PID namespace), and on other hosts. Each
+/// thread is narrowed from its mask read right before, not the one listed; a thread that changes
+/// its own mask between that read and the narrowing write loses that change. A write can fail
 /// every time for a thread the kernel refuses to move (its allowed set holds only CPUs being
 /// reserved, for example): then every reservation fails, and the back stays unpinned, with a
 /// warning naming the thread and the reason. A listing that fails is tried up to three times. After
 /// a failed second listing or a failed write, the reservation is undone exactly as
-/// ReleaseReservedCpus undoes one (see its limits): the saved masks go back, and every thread with
-/// none, created since the first listing, gets the reserved CPUs added to its mask, or the
-/// caller's mask from before if its mask has only reserved CPUs. So such a thread does not get its
-/// exact mask back: one the second walk narrowed gets the reserved CPUs added, and one pinned to
-/// reserved CPUs alone gets the caller's whole mask. What can remain narrowed, each logged: a
-/// thread created since the first listing by a narrowed thread, or narrowed by a failed second
-/// attempt, if the undo's own listing fails too; and one whose mask still can't be read during the
-/// undo. It does not throw: the process's listing and reads allocate nothing, and its logs catch
-/// their own exceptions. An exception once narrowing has begun (only an injected lister's or
-/// reader's, in tests) takes the same undo and returns nothing, so the caller stays unpinned; one
-/// before it returns nothing with nothing changed.
+/// ReleaseReservedCpus undoes one (see its rule and limits). It does not throw: the process's
+/// listing and reads allocate nothing, and its logs catch their own exceptions. An exception once
+/// narrowing has begun (only an injected lister's or reader's, in tests) takes the same undo and
+/// returns nothing, so the caller stays unpinned; one before it returns nothing with nothing
+/// changed.
 std::optional<size_t> ReserveCpusForCurrentThread(std::span<const u32> cpus) noexcept;
-/// Gives every thread that existed at the reservation, the caller included, its own mask from
-/// before it: the mask it had right before it was narrowed, if its mask is still what the
-/// reservation left it with. A thread that changed its own mask during the reservation keeps that
-/// choice, and only gets back the reserved CPUs it had. A thread created during it gets the
-/// reserved CPUs back, or the caller's mask from before if its mask has only reserved CPUs (one the
-/// pinned caller created). A saved mask goes back only to an id that is still a thread of this
-/// process. A restore that does not complete (a write that fails twice, or an id or mask that
-/// cannot be checked) is kept, logged, and tried again by the next release and before the next
-/// reservation, which reserves nothing while one is left. With no reservation active it only tries
-/// those again.
+/// Gives back what the reservation took. Its only record of a thread is the CPUs it took from it
+/// (its mask right before it was narrowed, without the mask it was left with), and the one rule
+/// for every thread is: its mask at release, with those CPUs added, written only if that differs.
+/// - A thread left as it was narrowed gets its mask from before.
+/// - A thread that changed its own mask during the reservation keeps that choice, plus exactly the
+///   CPUs taken from it. Nothing is added that it neither had nor has.
+/// - A thread the reservation never narrowed (it had none of the reserved CPUs, or only them) is
+///   not touched.
+/// - The caller's record is its whole mask from before. It gets its mask at release with that
+///   added: its mask from before exactly when it pinned itself inside it (as the back does), with
+///   any CPU outside it that it pinned itself to kept as well.
+/// - A thread created during the reservation, which has no record, is taken to have lost the
+///   reserved CPUs (it got them from a narrowed creator), or, if its mask has only reserved CPUs,
+///   the caller's mask from before (one the pinned caller created).
+/// A record goes back only to an id that is still a thread of this process. A restore that does
+/// not complete (an id or mask that cannot be checked, or a write that fails twice) is kept with
+/// what is owed to it, for a saved thread and for one created during the reservation that the
+/// release could list, logged, and
+/// tried again by the next release and before the next reservation, which reserves nothing while
+/// one is left. With no reservation active it only tries those again.
 ///
-/// Limits: threads are told apart by id, so a thread created during the reservation under an id
-/// that an exited thread had gets that thread's mask; a thread created during it that someone
-/// pinned to a narrow set gets the reserved CPUs added, or, if that set lies inside the reserved
-/// CPUs, the caller's whole mask; a thread created while Release walks the threads may keep its
-/// creator's narrowed mask; a process started during the reservation keeps the narrowed mask of the
-/// thread that started it; and if the threads can't be listed at release, those created during the
-/// reservation stay as they are, as does one created during it whose mask can't be read (both
-/// logged). It does not throw.
+/// Limits:
+/// - Threads are told apart by id. A thread created during the reservation under an id that an
+///   exited one had is given that one's CPUs. A kept record outlives its thread, and should the id
+///   come back as another thread of this process (pid wrap-around) before the retry, that thread
+///   gets the CPUs added, without a log line (to the retry it looks like the restore it owes).
+/// - A thread created during the reservation that someone pinned to a narrow set gets the reserved
+///   CPUs added, or, if that set lies inside the reserved CPUs, the caller's whole mask.
+/// - A thread created while Release walks the threads may keep its creator's narrowed mask; a
+///   process started during the reservation keeps the narrowed mask of the thread that started
+///   it; and if the threads can't be listed at release, those created during the reservation stay
+///   as they are (logged).
+/// - A restore that keeps failing (a thread the kernel will not move, or one a filter hides) keeps
+///   every later reservation from being made: it fails safe, with nothing reserved and the back
+///   unpinned, logged on each attempt.
+/// - A thread created during the reservation whose id or mask cannot be checked at release is
+///   recorded as owing the reserved CPUs. If its mask lies inside them, the retry finds nothing to
+///   add and it never gets the caller's mask.
+/// - When records of threads created during the reservation are kept and there is no memory to
+///   append the saved threads' records to them, those saved threads are not retried: they keep
+///   their narrowed masks for good (logged).
+/// It does not throw.
 void ReleaseReservedCpus() noexcept;
 
 /// With pin_gpu_threads, on a CPU that gets the four-core plan: reserves the back's physical core

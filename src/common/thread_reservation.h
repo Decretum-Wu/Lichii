@@ -12,6 +12,8 @@
 #include <optional>
 #include <span>
 
+#include <sched.h>
+
 #include "common/common_types.h"
 
 namespace Common::detail {
@@ -39,6 +41,29 @@ struct ThreadAccess {
     AffinityWrite (*write)(void* context, int tid, const void* mask, std::size_t size);
     void* context;
 };
+
+/// The reservation's whole record of a thread: the CPUs it took from it, `before` without `left`
+/// (what the thread's mask was right before it was narrowed, and what it was left with).
+[[nodiscard]] inline cpu_set_t TakenCpus(const cpu_set_t& before, const cpu_set_t& left) noexcept {
+    cpu_set_t taken;
+    CPU_ZERO(&taken);
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (CPU_ISSET(cpu, &before) && !CPU_ISSET(cpu, &left)) {
+            CPU_SET(cpu, &taken);
+        }
+    }
+    return taken;
+}
+
+/// The one restore rule: a thread's mask at release, `current`, with what was taken from it given
+/// back. A thread left as it was narrowed gets its mask from before; one that changed its own
+/// keeps that choice plus exactly the CPUs taken; nothing it neither had nor has is added.
+[[nodiscard]] inline cpu_set_t RestoredMask(const cpu_set_t& current,
+                                            const cpu_set_t& taken) noexcept {
+    cpu_set_t restored;
+    CPU_OR(&restored, &current, &taken);
+    return restored;
+}
 
 [[nodiscard]] ThreadAccess ProcessThreadAccess() noexcept;
 /// As the public functions; neither throws. A listing that fails is tried again (up to three

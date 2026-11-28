@@ -17,6 +17,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <thread>
@@ -798,7 +799,7 @@ struct ForeignProcess {
     ForeignProcess() {
         REQUIRE(pipe(fds) == 0);
         pid = fork();
-        REQUIRE(pid >= 0);
+        // The child runs no Catch2 code (a child of a threaded process): it only waits and exits.
         if (pid == 0) {
             const rlimit no_core{0, 0};
             (void)setrlimit(RLIMIT_CORE, &no_core);
@@ -808,6 +809,7 @@ struct ForeignProcess {
             [[maybe_unused]] const ssize_t got = read(fds[0], &byte, 1);
             _exit(0);
         }
+        REQUIRE(pid > 0);
         close(fds[0]);
     }
     ~ForeignProcess() {
@@ -1113,4 +1115,296 @@ TEST_CASE("Core pinning: an exception in the undo's own listing ends the reserva
     // Nothing stayed reserved: a real reservation works.
     CheckReserveAndReleaseWork(cpus->second, before);
 }
+
+TEST_CASE("Core pinning: the restore rule gives back exactly what was taken, and nothing else",
+          "[common][core_pinning]") {
+    // For arbitrary masks: `before` the narrowing, `left` by it (a subset), `current` at release.
+    std::mt19937_64 random{0x2667};
+    const auto random_mask = [&](const cpu_set_t* within) {
+        cpu_set_t mask;
+        CPU_ZERO(&mask);
+        const u64 bits = random();
+        for (int cpu = 0; cpu < 64; ++cpu) {
+            if (((bits >> cpu) & 1) != 0 && (within == nullptr || CPU_ISSET(cpu, within))) {
+                CPU_SET(cpu, &mask);
+            }
+        }
+        return mask;
+    };
+    for (int round = 0; round < 20000; ++round) {
+        const cpu_set_t before = random_mask(nullptr);
+        const cpu_set_t left = random_mask(&before);
+        // Half the rounds, the thread left as it was narrowed; else anything it set itself.
+        const cpu_set_t current = round % 2 == 0 ? left : random_mask(nullptr);
+        const cpu_set_t taken = Common::detail::TakenCpus(before, left);
+        const cpu_set_t restored = Common::detail::RestoredMask(current, taken);
+        cpu_set_t check;
+        // Nothing taken that it was left with.
+        CPU_AND(&check, &taken, &left);
+        REQUIRE(CPU_COUNT(&check) == 0);
+        // Never removes a CPU the thread has.
+        CPU_AND(&check, &restored, &current);
+        REQUIRE(CPU_EQUAL(&check, &current));
+        // Gives back every CPU taken.
+        CPU_AND(&check, &restored, &taken);
+        REQUIRE(CPU_EQUAL(&check, &taken));
+        // Adds nothing it neither had nor has.
+        cpu_set_t had_or_has;
+        CPU_OR(&had_or_has, &before, &current);
+        CPU_AND(&check, &restored, &had_or_has);
+        REQUIRE(CPU_EQUAL(&check, &restored));
+        // Left as narrowed: exactly its mask from before.
+        if (CPU_EQUAL(&current, &left)) {
+            REQUIRE(CPU_EQUAL(&restored, &before));
+        }
+    }
+}
+
+TEST_CASE("Core pinning: an id that cannot be checked in the narrowing pass fails the reservation",
+          "[common][core_pinning]") {
+    const auto cpus = ReservableCpus();
+    if (!cpus) {
+        SKIP("needs at least four CPUs");
+    }
+    const cpu_set_t allowed = ThreadMask(0);
+    const HelperThread peer{};
+    const auto before = ProcessMasks();
+    SCOPE_EXIT {
+        Common::ReleaseReservedCpus();
+        sched_setaffinity(0, sizeof(allowed), &allowed);
+    };
+    // Checked fine in the first listing, then not in the narrowing pass: it is neither read again
+    // (its one read is the first listing's) nor written, and the reservation fails through the
+    // undo.
+    int peer_checks = 0;
+    int peer_reads = 0;
+    int peer_writes = 0;
+    TestAccess access;
+    access.read = [&](int tid, void* mask, std::size_t size) {
+        peer_reads += tid == peer.Id() ? 1 : 0;
+        return RealRead(tid, mask, size);
+    };
+    access.owner = [&](int tid) {
+        if (tid == peer.Id() && ++peer_checks == 2) {
+            return Common::detail::ThreadOwnership::Unknown;
+        }
+        return RealOwner(tid);
+    };
+    access.write = [&](int tid, const void* mask, std::size_t size) {
+        peer_writes += tid == peer.Id() ? 1 : 0;
+        return RealWrite(tid, mask, size);
+    };
+    CHECK_FALSE(Common::detail::ReserveCpusForCurrentThread(cpus->second, access.Get()));
+    CHECK(peer_reads == 1);
+    CHECK(peer_writes == 0);
+    CheckMasksAsBefore(before);
+    CheckReserveAndReleaseWork(cpus->second, before);
+}
+
+TEST_CASE("Core pinning: an id that cannot be checked in the second walk fails the reservation",
+          "[common][core_pinning]") {
+    const auto cpus = ReservableCpus();
+    if (!cpus) {
+        SKIP("needs at least four CPUs");
+    }
+    const cpu_set_t allowed = ThreadMask(0);
+    const auto before = ProcessMasks();
+    SCOPE_EXIT {
+        Common::ReleaseReservedCpus();
+        sched_setaffinity(0, sizeof(allowed), &allowed);
+    };
+    // A thread created after the first listing, whose id cannot be checked in the second.
+    std::optional<HelperThread> late;
+    int calls = 0;
+    int late_touches = 0;
+    TestAccess access;
+    access.list = [&](const std::function<void(int)>& visit) {
+        if (++calls == 2) {
+            late.emplace();
+        }
+        return RealList(visit);
+    };
+    access.owner = [&](int tid) {
+        return late && tid == late->Id() ? Common::detail::ThreadOwnership::Unknown
+                                         : RealOwner(tid);
+    };
+    // Neither read nor written: both are counted.
+    access.read = [&](int tid, void* mask, std::size_t size) {
+        late_touches += late && tid == late->Id() ? 1 : 0;
+        return RealRead(tid, mask, size);
+    };
+    access.write = [&](int tid, const void* mask, std::size_t size) {
+        late_touches += late && tid == late->Id() ? 1 : 0;
+        return RealWrite(tid, mask, size);
+    };
+    CHECK_FALSE(Common::detail::ReserveCpusForCurrentThread(cpus->second, access.Get()));
+    REQUIRE(late.has_value());
+    CHECK(late_touches == 0);
+    const cpu_set_t late_after = ThreadMask(late->Id());
+    CHECK(CPU_EQUAL(&late_after, &allowed));
+    CheckMasksAsBefore(before);
+}
+
+namespace {
+/// Reserves with the real access, then releases with `release`, which leaves `peer` narrowed;
+/// checks that the record is kept (a new reservation with `release` is refused) and that a real
+/// release gives the peer its mask back. With a hook that fails on the peer's check or read, the
+/// first listing of that new reservation fails on the peer as well, so the refusal alone does not
+/// show that a pending record blocks a reservation: the write-failure cases pin that.
+void CheckReleaseKeptPending(std::span<const u32> reserved, const cpu_set_t& allowed, pid_t peer,
+                             TestAccess& release) {
+    REQUIRE(Common::detail::ReserveCpusForCurrentThread(reserved, TestAccess{}.Get()));
+    cpu_set_t narrowed = allowed;
+    for (const u32 cpu : reserved) {
+        CPU_CLR(cpu, &narrowed);
+    }
+    Common::detail::ReleaseReservedCpus(release.Get());
+    const cpu_set_t still = ThreadMask(peer);
+    CHECK(CPU_EQUAL(&still, &narrowed));
+    CHECK_FALSE(Common::detail::ReserveCpusForCurrentThread(reserved, release.Get()));
+    Common::detail::ReleaseReservedCpus(TestAccess{}.Get());
+    const cpu_set_t restored = ThreadMask(peer);
+    CHECK(CPU_EQUAL(&restored, &allowed));
+}
+} // namespace
+
+TEST_CASE("Core pinning: an id that cannot be checked at release is kept and restored later",
+          "[common][core_pinning]") {
+    const auto cpus = ReservableCpus();
+    if (!cpus) {
+        SKIP("needs at least four CPUs");
+    }
+    const cpu_set_t allowed = ThreadMask(0);
+    const HelperThread peer{};
+    const auto before = ProcessMasks();
+    SCOPE_EXIT {
+        Common::ReleaseReservedCpus();
+        sched_setaffinity(0, sizeof(allowed), &allowed);
+    };
+    TestAccess release;
+    release.owner = [&](int tid) {
+        return tid == peer.Id() ? Common::detail::ThreadOwnership::Unknown : RealOwner(tid);
+    };
+    CheckReleaseKeptPending(cpus->second, allowed, peer.Id(), release);
+    CheckMasksAsBefore(before);
+}
+
+TEST_CASE("Core pinning: a mask that cannot be read at release is kept and restored later",
+          "[common][core_pinning]") {
+    const auto cpus = ReservableCpus();
+    if (!cpus) {
+        SKIP("needs at least four CPUs");
+    }
+    const cpu_set_t allowed = ThreadMask(0);
+    const HelperThread peer{};
+    const auto before = ProcessMasks();
+    SCOPE_EXIT {
+        Common::ReleaseReservedCpus();
+        sched_setaffinity(0, sizeof(allowed), &allowed);
+    };
+    TestAccess release;
+    release.read = [&](int tid, void* mask, std::size_t size) {
+        return tid == peer.Id() ? Common::detail::AffinityRead::Failed : RealRead(tid, mask, size);
+    };
+    CheckReleaseKeptPending(cpus->second, allowed, peer.Id(), release);
+    CheckMasksAsBefore(before);
+}
+
+TEST_CASE("Core pinning: a restore write that fails once is retried at once",
+          "[common][core_pinning]") {
+    const auto cpus = ReservableCpus();
+    if (!cpus) {
+        SKIP("needs at least four CPUs");
+    }
+    const cpu_set_t allowed = ThreadMask(0);
+    const HelperThread peer{};
+    const auto before = ProcessMasks();
+    SCOPE_EXIT {
+        Common::ReleaseReservedCpus();
+        sched_setaffinity(0, sizeof(allowed), &allowed);
+    };
+    REQUIRE(Common::detail::ReserveCpusForCurrentThread(cpus->second, TestAccess{}.Get()));
+    int peer_writes = 0;
+    TestAccess release;
+    release.write = [&](int tid, const void* mask, std::size_t size) {
+        if (tid == peer.Id() && ++peer_writes == 1) {
+            return RefusedWrite(tid, mask, size);
+        }
+        return RealWrite(tid, mask, size);
+    };
+    Common::detail::ReleaseReservedCpus(release.Get());
+    CHECK(peer_writes == 2);
+    const cpu_set_t restored = ThreadMask(peer.Id());
+    CHECK(CPU_EQUAL(&restored, &allowed));
+    // Nothing pending: a new reservation is made.
+    CheckMasksAsBefore(before);
+    CheckReserveAndReleaseWork(cpus->second, before);
+}
+
+TEST_CASE("Core pinning: a thread created during the reservation whose restore fails is kept",
+          "[common][core_pinning]") {
+    const auto cpus = ReservableCpus();
+    if (!cpus) {
+        SKIP("needs at least four CPUs");
+    }
+    const cpu_set_t allowed = ThreadMask(0);
+    SCOPE_EXIT {
+        Common::ReleaseReservedCpus();
+        sched_setaffinity(0, sizeof(allowed), &allowed);
+    };
+    REQUIRE(Common::detail::ReserveCpusForCurrentThread(cpus->second, TestAccess{}.Get()));
+    // Born narrowed during the reservation, as a narrowed thread's child is: it has no record.
+    cpu_set_t narrowed = allowed;
+    for (const u32 cpu : cpus->second) {
+        CPU_CLR(cpu, &narrowed);
+    }
+    const HelperThread late{narrowed};
+    TestAccess release;
+    release.write = [&](int tid, const void* mask, std::size_t size) {
+        return tid == late.Id() ? RefusedWrite(tid, mask, size) : RealWrite(tid, mask, size);
+    };
+    Common::detail::ReleaseReservedCpus(release.Get());
+    const cpu_set_t still = ThreadMask(late.Id());
+    CHECK(CPU_EQUAL(&still, &narrowed));
+    // Kept as pending, like a saved thread's: no reservation while its restore still fails.
+    CHECK_FALSE(Common::detail::ReserveCpusForCurrentThread(cpus->second, release.Get()));
+    Common::detail::ReleaseReservedCpus(TestAccess{}.Get());
+    const cpu_set_t restored = ThreadMask(late.Id());
+    CHECK(CPU_EQUAL(&restored, &allowed));
+}
+
+TEST_CASE("Core pinning: a listing without the calling thread changes nothing",
+          "[common][core_pinning]") {
+    const auto cpus = ReservableCpus();
+    if (!cpus) {
+        SKIP("needs at least four CPUs");
+    }
+    const cpu_set_t allowed = ThreadMask(0);
+    const HelperThread peer{};
+    const auto before = ProcessMasks();
+    SCOPE_EXIT {
+        Common::ReleaseReservedCpus();
+        sched_setaffinity(0, sizeof(allowed), &allowed);
+    };
+    // As a /proc of another PID namespace would list: not this thread.
+    const pid_t self = gettid();
+    int writes = 0;
+    TestAccess foreign;
+    foreign.list = [&](const std::function<void(int)>& visit) {
+        return RealList([&](int tid) {
+            if (tid != self) {
+                visit(tid);
+            }
+        });
+    };
+    foreign.write = [&](int tid, const void* mask, std::size_t size) {
+        ++writes;
+        return RealWrite(tid, mask, size);
+    };
+    CHECK_FALSE(Common::detail::ReserveCpusForCurrentThread(cpus->second, foreign.Get()));
+    CHECK(writes == 0);
+    CheckMasksAsBefore(before);
+    CheckReserveAndReleaseWork(cpus->second, before);
+}
+
 #endif
