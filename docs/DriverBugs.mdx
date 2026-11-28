@@ -5,100 +5,115 @@ description: Known Vulkan driver bugs across different GPU vendors
 
 # Driver bugs
 
-Non-exhaustive list of known drivers bugs.
+Non-exhaustive list of reported driver bugs. The items below are retained from the previous page; most could not be confirmed as active workarounds in the current source.
 
 See also: [Dolphin emulator](https://github.com/dolphin-emu/dolphin/blob/cdbea8867df3d0a6fc375e78726dae95612fb1fd/Source/Core/VideoCommon/DriverDetails.h#L84) own list of driver bugs (which are also included here).
 
+:::warning[Verification status]
+Only the Intel proprietary Vulkan compute-driver range (0.405.0–0.405.285) is explicitly identified in current source. Other entries are historical reports, not a guarantee that the current emulator detects or works around the issue. Driver-version claims not corroborated by source are marked unverified below.
+:::
+
 ## Vulkan
 
-| Vendor/GPU | OS | Drivers | Version | Bug |
-|---|---|---|---|---|
-| AMD | All | Proprietary | ? | `VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT` on GCN4 and lower is broken. |
-| AMD | All | Proprietary | ? | GCN4 and earlier have broken `VK_EXT_sampler_filter_minmax`. |
-| AMD | All | Proprietary | ? | If offset + stride * count is greater than the size, then the last attribute will have the wrong value for vertex buffers. |
-| AMD | All | Proprietary | ? | On GCN, 2D mipmapped texture arrays (with width == height) where there are more than 6 layers causes broken corrupt mipmaps. |
-| AMD | All | RADV, MESA | ? | Using LLVM emitter causes corrupt FP16, proprietary drivers unaffected. |
-| AMD | All | Proprietary | ? | Incorrect implementation of VK_EXT_depth_clamp_control causes incorrect depth values to be written to the depth buffer. |
-| AMD | macOS | Proprietary | ? | `gl_HelperInvocation` is actually `!gl_HelperInvocation`. |
-| NVIDIA | All | Proprietary | ? | Drivers for ampere and newer have broken float16 math. |
-| NVIDIA | All | Proprietary | >=510.0.0 | Versions >= 510 do not support MSAA->MSAA image blits. |
-| NVIDIA | All | Proprietary | ? | Shader stencil export not supported. |
-| NVIDIA | All | Proprietary | ? | Doesn't properly support conditional barriers. |
-| NVIDIA | All | Proprietary | ? | GPUs pre-turing doesn't properly work with push descriptors. |
-| NVIDIA | All | All | ? | Calling `vkCmdClearAttachments` with a partial rect, or specifying a render area in a render pass with the load op set to clear can cause the GPU to lock up, or raise a bounds violation. This only occurs on MSAA framebuffers, and it seems when there are multiple clears in a single command buffer. Worked around by back to the slow path (drawing quads) when MSAA is enabled. |
-| Intel | All | Proprietary | &lt;27.20.100.0 | Intel Windows versions before 27.20.100.0 has broken `VK_EXT_vertex_input_dynamic_state`. |
-| Intel | All | Proprietary | ? | Intel proprietary drivers do not support MSAA->MSAA image blits. |
-| Intel | All | Proprietary | 0.405.0&lt;br&gt;until&lt;br&gt;0.405.286 | Intel proprietary drivers 0.405.0 until 0.405.286 have broken compute. |
-| Intel | macOS | Proprietary | ? | Using dynamic sampler indexing locks up the GPU. |
-| Intel | macOS | Proprietary | ? | Using subgroupMax in a shader that can discard results in garbage data. |
-| Intel | All | Mesa | ? | Broken lines in geometry shaders when writing to `gl_ClipDistance` in the vertex shader. |
-| Qualcomm | All | Proprietary | ? | Using too many samplers (on A8XX is `65536`) can cause heap exhaustion, recommended to use 75% of total available samplers. |
-| Qualcomm | All | Proprietary | ? | Qualcomm Adreno GPUs doesn't handle scaled vertex attributes `VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME`. |
-| Qualcomm | All | Proprietary | ? | 64-bit integer extensions (`VK_KHR_SHADER_ATOMIC_INT64_EXTENSION_NAME`) cause nondescriptive crashes and stability issues. |
-| Qualcomm | All | All | ? | Driver requires higher-than-reported binding limits (32). |
-| Qualcomm | All | All | ? | On Adreno, enabling rasterizer discard somehow corrupts the viewport state; a workaround is forcing it to be updated on next use. |
-| Qualcomm | All | Proprietary | ? | Concurrent fence waits are unsupported. |
-| Qualcomm | All | Proprietary | ? | `vkCmdCopyImageToBuffer` allocates a staging image when used to copy from an image with optimal tiling; which results in overall slower performance. |
-| Qualcomm | All | Proprietary | ? | 32-bit depth clears are broken in the Adreno Vulkan driver, and have no effect. |
-| Qualcomm | All | Proprietary | ? | It should be safe to release the resources before actually resetting the VkCommandPool. However, devices running R drivers there was a few months period where the driver had a bug which it incorrectly was accessing objects on the command buffer while it was being reset. If these objects were already destroyed (which is a valid thing to do) it would crash. |
-| Qualcomm | All | Proprietary | ? | On Pixel and Pixel2XL's with Adreno 530 and 540s, setting width and height to 10s reliably triggers what appears to be a driver race condition. |
-| Qualcomm | All | Proprietary | ? | Non-descriptive broken OpPhi SPIRV lowering, originally using OpPhi to choose the result is crashing on Adreno 4xx. Switched to storing the result in a temp variable as glslang does. |
-| Qualcomm | All | Proprietary | ? | See crbug.com/1241134. The bug appears on Adreno 5xx devices with OS PQ3A. It does not repro on the earlier PPR1 version since the extend blend func extension was not present on the older driver. |
-| Mali | Android | Proprietary | ? | Non-descriptive green screen on various locations. |
-| Mali | Android | Proprietary | ? | Cached memory is significantly slower for readbacks than coherent memory in the Mali Vulkan driver, causing high CPU usage in the `__pi___inval_cache_range` kernel function. |
-| Mali | Android | Proprietary | ? | On some old ARM driver versions, dynamic state for stencil write mask doesn't work correctly in the presence of discard or alpha to coverage, if the static state provided when creating the pipeline has a value of 0 (`alphaToCoverageEnable` and `rasterizerDiscardEnable`). |
-| Mali | Android | Proprietary | ? | Failing to submit because of a device loss still needs to wait for the fence to signal before deleting. However, there is an ARM bug (b/359822580) where the driver early outs on the fence wait if in a device lost state and thus we can't wait on it. Instead,  we just wait on the queue to finish. |
-| Mali | Android | Proprietary | ? | With Galaxy S7 we see lots of rendering issues when we suballocate VkImages. |
-| Mali | Android | Proprietary | ? | With Galaxy S7 and S9 we see lots of rendering issues with image filters dropping out when using only primary command buffers. We also see issues on the P30 running Android 28. |
-| Mali | Android | Proprietary | ? | `RGBA_F32` mipmaps appear to be broken on some Mali devices. |
-| Mali | Android | Proprietary | ? | Matrix IR lowering for matrix swizzle, scalar multiplication and unary `(+m)`/`(-m)` present extraneous unexplained bugs with more than 32 matrix temporals. |
-| Apple | All | MoltenVK | ? | Driver breaks when using more than 16 vertex attributes/bindings. |
-| Apple | macOS | Proprietary | >4 | Some driver and Apple Silicon GPU combinations have problems with fragment discard when early depth test is enabled. Discarded fragments may appear corrupted. |
-| Apple | iOS | MoltenVK | ? | Null descriptors cause non-descriptive issues. |
-| Apple | iOS | MoltenVK | ? | Push descriptors cause non-descriptive issues. |
-| Imagination | Android | Proprietary | ? | Some vulkan implementations don't like the 'clear' loadop renderpass if you try to use a framebuffer with a different load/store op than that which it was created with, despite the spec saying they should be compatible. |
-| Intel&lt;br&gt;Qualcomm&lt;br&gt;AMD&lt;br&gt;Apple | All | All&lt;br&gt;MoltenVK (Apple) | ? | Reversed viewport depth range does not work as intended on some Vulkan drivers. The Vulkan spec allows the `minDepth`/`maxDepth` fields in the viewport to be reversed, however the implementation is broken on some drivers. |
+### AMD
 
-AMD: List of driver IDs:
-- Proprietary: `VK_DRIVER_ID_AMD_PROPRIETARY`
-- OSS: `VK_DRIVER_ID_AMD_OPEN_SOURCE`
-- MESA: `VK_DRIVER_ID_MESA_RADV`
+| Backend / driver | OS | Version | Reported issue |
+|---|---|---|---|
+| Proprietary | All | Unverified | `VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT` is broken on GCN4 and older. |
+| Proprietary | All | Unverified | GCN4 and older have broken `VK_EXT_sampler_filter_minmax`. |
+| Proprietary | All | Unverified | Vertex-buffer attributes can have the wrong value when offset + stride × count exceeds the buffer size. |
+| Proprietary | All | Unverified | On GCN, 2D mipmapped texture arrays with square dimensions and more than six layers can have corrupt mipmaps. |
+| RADV (Mesa) | All | Unverified | The LLVM emitter can corrupt FP16; proprietary drivers are reportedly unaffected. |
+| Proprietary | All | Unverified | Incorrect `VK_EXT_depth_clamp_control` behavior can write incorrect depth values. |
+| Proprietary | macOS | Unverified | `gl_HelperInvocation` is reportedly inverted. |
 
-NVIDIA: List of driver IDs:
-- Proprietary: `VK_DRIVER_ID_NVIDIA_PROPRIETARY`.
-- MESA: `VK_DRIVER_ID_MESA_NVK`.
+### NVIDIA
 
-Intel: List of driver IDs:
-- Proprietary: `VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS`.
-- MESA: `VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA`.
+| Backend / driver | OS | Version | Reported issue |
+|---|---|---|---|
+| Proprietary | All | Unverified | Ampere and newer reportedly have broken float16 math. |
+| Proprietary | All | `>= 510.0.0` (unverified) | MSAA-to-MSAA image blits are reportedly unsupported. |
+| Proprietary | All | Unverified | Shader stencil export is reportedly unsupported. |
+| Proprietary | All | Unverified | Conditional barriers reportedly do not work correctly. |
+| Proprietary | All | Unverified | Pre-Turing GPUs reportedly have issues with push descriptors. |
+| All | All | Unverified | Partial `vkCmdClearAttachments` rectangles or clear load operations may hang or trigger bounds violations on MSAA framebuffers, apparently with multiple clears in one command buffer. The previous note described reverting to quad draws when MSAA is enabled. |
 
-Qualcomm: List of driver IDs:
-- Proprietary: `VK_DRIVER_ID_QUALCOMM_PROPRIETARY`.
-- MESA: `VK_DRIVER_ID_MESA_TURNIP`.
+### Intel
 
-Mali: List of driver IDs:
-- Proprietary: `VK_DRIVER_ID_ARM_PROPRIETARY`.
-- MESA: `VK_DRIVER_ID_MESA_PANVK`.
+| Backend / driver | OS | Version | Reported issue |
+|---|---|---|---|
+| Proprietary | Windows | `< 27.20.100.0` (unverified) | `VK_EXT_vertex_input_dynamic_state` is reportedly broken. |
+| Proprietary | All | Unverified | MSAA-to-MSAA image blits are reportedly unsupported. |
+| Proprietary | All | `0.405.0–0.405.285` | Broken compute is identified by `VulkanDevice::CheckBrokenCompute` for driver versions with minor 405 and patch below 286. |
+| Proprietary | macOS | Unverified | Dynamic sampler indexing reportedly locks up the GPU. |
+| Proprietary | macOS | Unverified | `subgroupMax` in a shader that can discard reportedly produces garbage data. |
+| Mesa | All | Unverified | Geometry-shader lines reportedly break when the vertex shader writes `gl_ClipDistance`. |
 
-Samsung: List of driver IDs:
-- Proprietary: `VK_DRIVER_ID_SAMSUNG_PROPRIETARY`.
+### Qualcomm
 
-Apple: List of driver IDs:
-- MoltenVK/MVK: `VK_DRIVER_ID_MOLTENVK`.
-- KosmicKrisp: `VK_DRIVER_ID_MESA_KOSMICKRISP`.
-- HoneyKrisp: `VK_DRIVER_ID_MESA_HONEYKRISP`.
+| Backend / driver | OS | Version | Reported issue |
+|---|---|---|---|
+| Proprietary | All | Unverified | Using too many samplers can exhaust the heap (the old note cites 65,536 on A8XX and recommends using at most 75% of the available samplers). |
+| Proprietary | All | Unverified | Adreno reportedly mishandles scaled vertex attributes with `VK_KHR_shader_float_controls`. |
+| Proprietary | All | Unverified | `VK_KHR_shader_atomic_int64` reportedly causes crashes and stability issues. |
+| All | All | Unverified | The driver reportedly requires binding limits 32 higher than reported. |
+| All | All | Unverified | Rasterizer discard reportedly corrupts viewport state; the old note recommends forcing a viewport update on next use. |
+| Proprietary | All | Unverified | Concurrent fence waits are reportedly unsupported. |
+| Proprietary | All | Unverified | `vkCmdCopyImageToBuffer` reportedly stages an image when copying from optimal tiling, reducing performance. |
+| Proprietary | All | Unverified | 32-bit depth clears reportedly have no effect. |
+| Proprietary | All | Unverified | A historical R-driver bug accessed command-buffer objects during command-pool reset, potentially crashing if objects had already been destroyed. |
+| Proprietary | All | Unverified | On Pixel/Pixel XL devices with Adreno 530/540, setting width and height to 10 reportedly triggers a driver race. |
+| Proprietary | All | Unverified | Adreno 4xx reportedly crashes on a particular `OpPhi` SPIR-V lowering; the old note says a temporary variable was used instead. |
+| Proprietary | All | Unverified | The old note links crbug.com/1241134 and reports an issue on Adreno 5xx with OS PQ3A, not reproduced on PPR1. |
 
-PowerVR: List of driver IDs:
-- Proprietary: `VK_DRIVER_ID_IMAGINATION_PROPRIETARY`.
-- MESA: `VK_DRIVER_ID_IMAGINATION_OPEN_SOURCE_MESA`.
+### ARM Mali
 
-Software Rasterizers: List of driver IDs:
-- SwiftShader: `VK_DRIVER_ID_GOOGLE_SWIFTSHADER`.
-- LLVMPipe: `VK_DRIVER_ID_MESA_LLVMPIPE`.
+| Backend / driver | OS | Version | Reported issue |
+|---|---|---|---|
+| Proprietary | Android | Unverified | Green-screen corruption was reported in some locations. |
+| Proprietary | Android | Unverified | Cached memory reportedly makes readbacks slower than coherent memory, with CPU time in `__pi___inval_cache_range`. |
+| Proprietary | Android | Unverified | Some older drivers reportedly mishandle dynamic stencil write masks with discard or alpha-to-coverage when the corresponding static pipeline state is zero. |
+| Proprietary | Android | Unverified | Bug b/359822580 reportedly causes fence waits to return early after device loss; the old note says to wait for the queue instead. |
+| Proprietary | Android | Unverified | Image suballocation reportedly causes rendering issues on Galaxy S7. |
+| Proprietary | Android | Unverified | Image filters reportedly drop out on Galaxy S7/S9 with primary command buffers; issues were also reported on Huawei P30 with Android 28. |
+| Proprietary | Android | Unverified | `RGBA_F32` mipmaps are reportedly broken on some devices. |
+| Proprietary | Android | Unverified | Matrix IR lowering reportedly has unexplained issues with more than 32 matrix temporaries. |
 
-Broadcom: List of driver IDs:
-- Proprietary: `VK_DRIVER_ID_BROADCOM_PROPRIETARY`.
-- MESA: `VK_DRIVER_ID_MESA_V3DV`.
+### Apple / MoltenVK
 
-Verisilicon: List of driver IDs:
-- Proprietary: `VK_DRIVER_ID_VERISILICON_PROPRIETARY`.
+| Backend / driver | OS | Version | Reported issue |
+|---|---|---|---|
+| MoltenVK | All | Unverified | More than 16 vertex attributes/bindings reportedly breaks the driver. |
+| Proprietary | macOS | `> 4` (unverified) | Some driver and Apple Silicon GPU combinations reportedly corrupt discarded fragments when early depth testing is enabled. |
+| MoltenVK | iOS | Unverified | Null descriptors reportedly cause issues. |
+| MoltenVK | iOS | Unverified | Push descriptors reportedly cause issues. |
+
+### Imagination
+
+| Backend / driver | OS | Version | Reported issue |
+|---|---|---|---|
+| Proprietary | Android | Unverified | Some implementations reportedly reject a clear-load render pass used with a framebuffer created with different load/store operations, despite compatibility requirements. |
+
+### Cross-vendor
+
+| Backend / driver | OS | Version | Reported issue |
+|---|---|---|---|
+| Intel, Qualcomm, AMD, Apple (MoltenVK) | All | Unverified | Reversed viewport depth ranges reportedly do not work as intended on some drivers, although Vulkan permits reversed `minDepth`/`maxDepth`. |
+
+## Vulkan driver IDs
+
+These identifiers are Vulkan driver IDs, not a claim that each driver has a listed workaround in the current renderer.
+
+| Vendor / category | Driver IDs |
+|---|---|
+| AMD | Proprietary: `VK_DRIVER_ID_AMD_PROPRIETARY`; open source: `VK_DRIVER_ID_AMD_OPEN_SOURCE`; RADV: `VK_DRIVER_ID_MESA_RADV` |
+| NVIDIA | Proprietary: `VK_DRIVER_ID_NVIDIA_PROPRIETARY`; NVK: `VK_DRIVER_ID_MESA_NVK` |
+| Intel | Proprietary Windows: `VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS`; Mesa: `VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA` |
+| Qualcomm | Proprietary: `VK_DRIVER_ID_QUALCOMM_PROPRIETARY`; Turnip: `VK_DRIVER_ID_MESA_TURNIP` |
+| ARM Mali | Proprietary: `VK_DRIVER_ID_ARM_PROPRIETARY`; PanVK: `VK_DRIVER_ID_MESA_PANVK` |
+| Samsung | Proprietary: `VK_DRIVER_ID_SAMSUNG_PROPRIETARY` |
+| Apple | MoltenVK: `VK_DRIVER_ID_MOLTENVK`; KosmicKrisp: `VK_DRIVER_ID_MESA_KOSMICKRISP`; HoneyKrisp: `VK_DRIVER_ID_MESA_HONEYKRISP` |
+| Imagination / PowerVR | Proprietary: `VK_DRIVER_ID_IMAGINATION_PROPRIETARY`; Mesa: `VK_DRIVER_ID_IMAGINATION_OPEN_SOURCE_MESA` |
+| Software rasterizers | SwiftShader: `VK_DRIVER_ID_GOOGLE_SWIFTSHADER`; LLVMPipe: `VK_DRIVER_ID_MESA_LLVMPIPE` |
+| Broadcom | Proprietary: `VK_DRIVER_ID_BROADCOM_PROPRIETARY`; Mesa: `VK_DRIVER_ID_MESA_V3DV` |
+| Verisilicon | Proprietary: `VK_DRIVER_ID_VERISILICON_PROPRIETARY` |

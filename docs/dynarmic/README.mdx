@@ -2,19 +2,24 @@
 
 A dynamic recompiler for ARM.
 
-:::note
+:::warning[Instrumentation caveat]
 
-Note that an adversarial guest program [can determine if it's being ran under Dynarmic](#disadvantages-of-dynarmic). Preventing this is not a goal of this project.
+An adversarial guest program [can determine if it is running under Dynarmic](#disadvantages-of-dynarmic). Preventing this is not a goal of this project.
 
 :::
 
-Cortex-A57 (32 and 64 bit) is the emulated guest target. See [ArchVersion](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/interface/A32/arch_version.h).
+Dynarmic supports these guest and host architecture targets:
 
-The only supported host architectures are x86-64, and AArch64. There are no plans to support any 32-bit architectures.
+| Target | Architectures |
+| --- | --- |
+| Guest | ARM A32 and A64 |
+| Host | x86-64, AArch64, RISC-V 64-bit, LoongArch 64-bit |
+
+The A32 interface defaults to ARMv8; its [`ArchVersion` enum](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/interface/A32/arch_version.h) exposes earlier versions as well. The build includes RISC-V and LoongArch backends, though CMake marks both frontends as incomplete.
 
 See [an example usage](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/tests/print_info.cpp).
 
-Design documentation can be found at [./Design.md](./Design.mdx).
+Design documentation can be found at [Design](./Design.mdx).
 
 ## Alternatives to Dynarmic
 
@@ -45,11 +50,10 @@ Known examples:
 * Misaligned loads/stores are not appropriately trapped in certain cases.
 * Exclusive monitor behavior may not match any known physical processor.
 
-No formal verification has been done, and no security assessment has been made.
-Use this code base at your own risk.
+No formal verification has been done, and no security assessment has been made. Use this code base at your own risk.
 
 ## Legal
 
-Dynarmic is under a GPLv3 license, check the relevant file headers for more information.
+The vendored Dynarmic build files and many project files are marked GPL-3.0-or-later; some upstream files have their own license headers (for example, 0BSD). Check individual file headers for applicable terms.
 
-Dynarmic uses several open-source libraries, whose licenses are included inside thereof.
+Dynarmic also uses open-source libraries; consult their respective license terms.

@@ -4,117 +4,88 @@ sidebar_label: Development
 
 # Development guidelines
 
-## License Headers
+## Contributing workflow
 
-All commits must have proper license header accreditation.
+1. Check open issues and pull requests before starting. Discuss larger features and refactors first.
+2. Fork the repository, create a focused branch from `nx2`, and follow the [coding guidelines](./policies/Coding).
+3. Build and test the affected behavior. For platform setup and dependencies, see [Building](./Build).
+4. Review your diff, then open a pull request to `Djihads80/Eglantine` with `nx2` as its base. Explain the problem, the change, and how you tested it; link related issues.
+5. Keep the branch up to date with `nx2` and respond to review feedback. Maintainers may modify submitted patches.
 
-You can easily add all necessary license headers by running:
+:::warning[AI-assisted contributions]
+Follow the [AI policy](./policies/AI): disclose AI use in both the commit message and pull request description, review and test the changes yourself, and be prepared to explain and revise every line. Commit messages and pull request descriptions must be written by you. AI agents must not add sign-off or co-author trailers.
+:::
+
+## Build and test
+
+Configure and build a release configuration with CMake and Ninja:
 
 ```sh
-git fetch origin master:master
-.ci/license-header.sh -u -c
-git push
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
 ```
 
-Alternatively, you may omit `-c` and do an amend commit:
+For a change that affects tests, enable test targets when configuring. `YUZU_TESTS` defaults to `BUILD_TESTING`; building production binaries in CI disables both.
 
 ```sh
-git fetch origin master:master
-.ci/license-header.sh
-git commit --amend -a --no-edit
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build --target tests --parallel
+ctest --test-dir build --output-on-failure
 ```
 
-If the work is licensed/vendored from other people or projects, you may omit the license headers. Additionally, if you wish to retain authorship over a piece of code, you may attribute it to yourself; however, the code may be changed at any given point and brought under the attribution of Eden.
+To run a Catch2 test by tag directly:
 
-For more information on the license header script, run `.ci/license-header.sh -h`.
+```sh
+./build/bin/tests "[ampere]"
+```
 
-## Pull Requests
+:::note
+Choose tests that exercise the changed code, and manually verify behavior that automated tests do not cover. CI builds binaries for supported platforms; it does not replace testing the affected behavior.
+:::
 
-Pull requests are only to be merged by core developers when properly tested and discussions conclude on Discord or other communication channels. Labels are recommended but not required. However, all PRs MUST be namespaced and optionally typed:
+## Formatting and spelling
 
-```txt
-[cmake] refactor: CPM over submodules
+The Qt frontend formatting helper formats C++ files under `src/qt_common` and `src/yuzu` using `src/.clang-format`. Run it from the repository root:
+
+```sh
+tools/clang-format.sh
+```
+
+For a single C++ file, use clang-format with the project style:
+
+```sh
+clang-format -i -style=file:src/.clang-format path/to/file.cpp
+```
+
+The repository has `.codespellrc` configuration, but current GitHub workflows do not define a codespell check or a project-wide linter command. Do not treat the formatting helper as a whole-repository formatter.
+
+## Commits and pull request review
+
+Use a concise, human-written commit subject that describes the intent. The legacy examples below show the project's optional namespace and type-prefix convention; keep namespaces focused and generally no deeper than two levels (with `hle` as the stated exception).
+
+```text
 [desktop] feat: implement firmware install from ZIP
-[hle] stub fw20 functions
 [core] test: raise maximum CPU cores to 6
-[cmake, core] Unbreak FreeBSD Building Process
+[cmake, core] Unbreak FreeBSD building process
 ```
 
-- The level of namespacing is generally left to the committer's choice.
-- However, we never recommend going more than two levels *except* in `hle`, in which case you may go as many as four levels depending on the specificity of your changes.
-- Ocassionally, up to two additional namespaces may be provided for more clarity.
-  - Changes that affect the entire project (sans CMake changes) should be namespaced as `meta`.
-- Maintainers are permitted to change namespaces at will.
-- Commits within PRs are not required to be namespaced, but it is highly recommended.
+Commit messages inside a pull request are not required to use namespaces, but it is recommended. Maintainers may change namespaces. Follow the AI policy's commit-message disclosure requirements when applicable.
 
-## Adding new settings
+:::tip[Before requesting review]
+Review the complete diff, check for unrelated changes, and include concise reproduction or verification steps in the pull request. Test the changes yourself; reviewers may ask for revisions, and maintainers may update patches.
+:::
 
-When adding new settings, use `tr("Setting:")` if the setting is meant to be a field, otherwise use `tr("Setting")` if the setting is meant to be a Yes/No or checkmark type of setting, see [this short style guide](https://learn.microsoft.com/en-us/style-guide/punctuation/colons#in-ui).
+## Adding settings
 
-- The majority of software must work with the default option selected for such setting. Unless the setting significantly degrades performance.
-- Debug settings must never be turned on by default.
-- Provide reasonable bounds (for example, a setting controlling the amount of VRAM should never be 0).
-- The description of the setting must be short and concise, if the setting "does a lot of things" consider splitting the setting into multiple if possible.
-- Try to avoid excessive/redundant explainations "recommended for most users and games" can just be "(recommended)".
-- Try to not write "slow/fast" options unless it clearly degrades/increases performance for a given case, as most options may modify behaviour that result in different metrics accross different systems. If for example the option is an "accuracy" option, writing "High" is sufficient to imply "Slow". No need to write "High (Slow)".
+When adding a setting, use `tr("Setting:")` for a field label and `tr("Setting")` for a yes/no or checkbox label. Prefer sensible defaults, keep debug settings off by default, set reasonable bounds, and use a short description. Consider whether the behavior can be detected automatically before adding a setting.
 
-Some examples:
+## Assets
 
-- "[...] negatively affecting image quality", "[...] degrading image quality": Same wording but with less filler.
-- "[...] this may cause some glitches or crashes in some games", "[...] this may cause soft-crashes": Crashes implies there may be glitches (as crashes are technically a form of a fatal glitch). The entire sentence is structured as "may cause [...] on some games", which is redundant, because "may cause [...] in games" has the same semantic meaning ("may" is a chance that it will occur on "some" given set).
-- "FIFO Relaxed is similar to FIFO [...]", "FIFO Relaxed [...]": The name already implies similarity.
-- "[...] but may also reduce performance in some cases", "[...] but may degrade performance": Again, "some cases" and "may" implies there is a probability.
-- "[...] it can [...] in some cases", "[...] it can [...]": Implied probability.
+Before adding assets, consider optimizing them:
 
-Before adding a new setting, consider:
-
-- Does the piece of code that the setting pertains to, make a significant difference if it's on/off?
-- Can it be auto-detected?
-
-## IDE setup
-
-### VSCode
-
-Copy this to `.vscode/settings.json`, get CMake tools and it should be ready to build:
-
-```json
-{
-    "editor.tabSize": 4,
-    "files.watcherExclude": {
-        "**/target": true
-    },
-    "files.associations": {
-      "*.inc": "cpp"
-    },
-    "git.enableCommitSigning": true,
-    "git.alwaysSignOff": true
-}
-```
-
-You may additionally need the `Qt Extension Pack` extension if building Qt.
-
-## Build speedup
-
-If you have an HDD, use ramdisk (build in RAM), approximately you need 4GB for a full build with debug symbols:
-
-```sh
-mkdir /tmp/ramdisk
-chmod 777 /tmp/ramdisk
-# about 8GB needed
-mount -t tmpfs -o size=4G myramdisk /tmp/ramdisk
-cmake -B /tmp/ramdisk
-cmake --build /tmp/ramdisk -- -j32
-umount /tmp/ramdisk
-```
-
-## Assets and large files
-
-A general rule of thumb, before uploading files:
-
-- PNG files: Use [optipng](https://web.archive.org/web/20240325055059/https://optipng.sourceforge.net/).
-- SVG files: Use [svgo](https://github.com/svg/svgo).
-
-May not be used but worth mentioning nonetheless:
-
-- OGG files: Use [OptiVorbis](https://github.com/OptiVorbis/OptiVorbis).
-- Video files: Use ffmpeg, preferably re-encode as AV1.
+| Format | Suggested tool |
+| --- | --- |
+| PNG | [optipng](https://optipng.sourceforge.net/) |
+| SVG | [svgo](https://github.com/svg/svgo) |
+| OGG | [OptiVorbis](https://github.com/OptiVorbis/OptiVorbis) |
+| Video | `ffmpeg` (AV1 is preferred where suitable) |

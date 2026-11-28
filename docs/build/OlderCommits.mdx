@@ -1,40 +1,32 @@
 # Building Older Commits
 
-Bisecting and debugging older versions of Eden can be difficult, as many of our submodules have been deleted or removed. However, work has been done to make this process as simple as possible for users.
+Bisecting and debugging older versions of Eden can be difficult because their source and dependency requirements may differ from the current version.
 
-## Script
+## Checkout and build
 
-Copy the following script and store it in `fix.sh`:
+1. From the repository root, check out the commit you want to build:
 
-```sh
-#!/bin/sh -e
+   ```sh
+   git switch --detach <commit>
+   ```
 
-git -C externals/discord-rpc checkout 0d8b2d6a37c6e47d62b37caa14708bf747c883bb
-git add externals/discord-rpc
+2. Initialize and update any Git submodules recorded by that commit:
 
-git -C externals/dynarmic checkout 05b7ba50588d1004e23ef91f1bda8be234be68f4
-git add externals/dynarmic
+   ```sh
+   git submodule update --init --recursive
+   ```
 
-git -C externals/mbedtls checkout ce4f81f4a926a0e0dcadd0128e016baba416e8ea
-git add externals/mbedtls
+3. Configure and build the targets available in that revision. For this checkout, the CMake project is `yuzu`; the Qt app target is `yuzu` (output `eglantine`), and the SDL command-line target is `yuzu-cmd` (output `eden-cli`).
 
-git -C externals/oboe checkout e4f06f2143eb0173bf4a2bd15aae5e8cc3179405
-git add externals/oboe
+   ```sh
+   cmake -S . -B build
+   cmake --build build --target yuzu yuzu-cmd
+   ```
 
-git -C externals/sirit checkout b870b062998244231a4f08004d3b25151732c5c5
-git add externals/sirit
-```
+   Target names and build options can differ in older commits. Check that revision's CMake files and build configuration if either target is unavailable.
 
-Then, run `chmod +x fix.sh`
+:::warning[Dependencies must match the commit]
 
-## Submodules
+Use the dependency definitions from the checked-out revision. In this checkout, many dependencies are managed through CPM and `cpmfile.json` during CMake configuration, while `externals/` also contains vendored source directories. Git submodule updates only apply to submodules recorded by the selected commit; they do not restore removed directories or replace CPM-managed dependencies. Do not apply a dependency-fix script or pinned revisions from another commit without verifying they match the commit you are building.
 
-To check out submodules successfully, use this order of operations:
-
-```sh
-git submodule update --init --recursive --depth 1 --jobs 8 --progress
-./fix.sh
-git submodule update --init --recursive --depth 1 --jobs 8 --progress
-```
-
-And you should be good to go! If you check out a different commit that changes submodule commits, run the above command list again.
+:::

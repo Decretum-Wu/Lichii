@@ -1,8 +1,11 @@
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # User Handbook - Architectures and Platforms
 
 Notes and caveats for different architectures and platforms.
 
-# Architectures
+## Architectures
 
 Eden is primarily designed to run on amd64 (x86_64--Intel/AMD 64-bit) and aarch64 (arm64--ARM 64-bit) CPUs. Each architecture tends to have their own quirks and fun stuff; this page serves as a reference for these quirks.
 
@@ -20,15 +23,19 @@ Intel Macs are believed to be supported, but no CI is provided for them. Perform
 
 ## aarch64
 
-ARM64, aka aarch64, is the only supported architecture for Android, with limited experimental support available on Linux, Windows, and macOS.
+ARM64, aka aarch64, is the architecture used by the Android build. Linux and macOS arm64 builds are also produced; Windows/arm64 support is experimental.
 
 ### Caveats
 
-NCE (Native Code Execution) is currently only available on Android and (experimentally) Linux. Support for macOS is in the works, but Windows is extremely unlikely to ever happen (if you want it--submit patches!). Generally, if NCE is available, you should pretty much always use it due to the massive performance hit JIT has.
+NCE (Native Code Execution) is compiled only for arm64 Android and Linux. It is not enabled by the current build configuration on macOS or Windows. Fastmem is a separate JIT memory optimization and should not be confused with NCE.
 
 When NCE is enabled, do note that the GPU will almost always be the limiting factor. This is especially the case for Android, as well as desktops that lack dedicated GPUs; Adreno, Mali, PowerVR, etc. GPUs are generally significantly weaker relative to their respective CPUs.
 
-Windows/arm64 is *very* experimental and is unlikely to work at all. Support and testing is in the works.
+:::warning[Unsupported NCE combinations]
+
+Do not expect NCE on macOS/arm64 or Windows/arm64: the current CMake configuration enables it only for arm64 Android and Linux.
+
+:::
 
 ## riscv64
 
@@ -48,7 +55,7 @@ Other architectures, such as SPARC, MIPS, PowerPC, Loong, and all 32-bit archite
 
 IA-64 (Itanium) support is completely unknown. Existing amd64 packages will not run on IA-64 (assuming you can even find a supported Windows/Linux distribution)
 
-# Platforms
+## Platforms
 
 The vast majority of Eden's testing is done on Windows, Linux, and Android. However, first-class support is also provided for:
 
@@ -59,13 +66,17 @@ The vast majority of Eden's testing is done on Windows, Linux, and Android. Howe
 - macOS (aarch64)
 - OpenIndiana aka. OpenSolaris (amd64)
 
-## Linux
+<Tabs groupId="os">
+<TabItem value="linux" label="Linux">
 
 While all modern Linux distributions are supported (Fedora >40, Ubuntu >24.04, Debian >12, Arch, Gentoo, etc.), the vast majority of testing and development for Linux is on Arch and Gentoo. Most major build system changes are tested on Gentoo first and foremost, so if builds fail on any modern distribution no matter what you do, it's likely a bug and should be reported.
 
 Intel and NVIDIA GPU support is limited. AMD (RADV) drivers receive first-class testing and are known to provide the most stable Eden experience possible.
 
 Wayland is not recommended. Testing has shown significantly worse performance on most Wayland compositors compared to X11, alongside mysterious bugs and compatibility errors. For now, set `QT_QPA_PLATFORM=xcb` when running Eden, or pass `-platform xcb` to the launch arguments.
+
+</TabItem>
+<TabItem value="windows" label="Windows">
 
 ## Windows
 
@@ -78,6 +89,26 @@ Neither AMD/NVIDIA drivers work nearly as well as Linux's RADV drivers. Compatib
 ### Windows on ARM
 
 If you're using Snapdragon X or 8CX, install the [Vulkan translation layer](https://apps.microsoft.com/detail/9nqpsl29bfff?hl=en-us&gl=USE) only if the stock drivers don't work. And of course always keep your system up-to-date.
+
+:::warning[Windows/arm64]
+Windows/arm64 is experimental and has no NCE support in the current build configuration.
+:::
+
+</TabItem>
+<TabItem value="macos" label="macOS">
+
+macOS builds are currently arm64. Compatibility may suffer due to the MoltenVK layer.
+
+Do note that building the GUI version with Qt versions higher than 6.7.3 will cause mysterious bugs, Vulkan errors, and crashes, alongside the cool feature of freezing the entire system UI randomly; we recommend you build with 6.7.3 (via aqtinstall) or earlier as the CI does.
+
+</TabItem>
+</Tabs>
+
+:::note[Release assets]
+
+CI publishes Linux assets for `linux-x86_64` and `linux-aarch64` (`eglantine-<commit>-<platform>.AppImage` and `.tar.gz`), Windows `windows-x86_64` ZIP assets, and macOS `macos-arm64` ZIP and DMG assets. Release packaging removes the commit identifier from the published filename.
+
+:::
 
 ## Android
 
@@ -118,12 +149,6 @@ Custom ROMs are recommended, *as long as* you know what you're doing.
 - Custom ROMs will likely be exclusively recommended in the future due to Google's upcoming [draconian](https://archive.is/hGIjZ), [anti-privacy, anti-user](https://archive.is/mc1CJ) verification requirements.
 
 Eden is currently unavailable on F-Droid or the Play Store. Check back occasionally.
-
-## macOS
-
-macOS is relatively stable, with only the occasional crash and bug. Compatibility may suffer due to the MoltenVK layer, however.
-
-Do note that building the GUI version with Qt versions higher than 6.7.3 will cause mysterious bugs, Vulkan errors, and crashes, alongside the cool feature of freezing the entire system UI randomly; we recommend you build with 6.7.3 (via aqtinstall) or earlier as the CI does.
 
 ## *BSD, Solaris
 

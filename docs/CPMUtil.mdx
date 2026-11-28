@@ -4,17 +4,20 @@ sidebar_label: CPMUtil
 
 # CPMUtil
 
-CPMUtil is a wrapper around CPM that aims to reduce boilerplate and add useful utility functions to make dependency management a piece of cake.
-
+CPMUtil is a wrapper around CPM that reduces boilerplate and adds utility functions for dependency management.
 
 ## Global Options
 
-- `CPMUTIL_FORCE_SYSTEM` (default `OFF`): Require all CPM dependencies to use system packages.
-  - You may optionally override this for each package: [Package-Specific Overrides](#addendum-package-specific-overrides)
-- `CPMUTIL_FORCE_BUNDLED` (default `ON` on MSVC and Android, `OFF` elsewhere): Require all CPM dependencies to use bundled packages.
-  - You may optionally override this for each package: [Package-Specific Overrides](#addendum-package-specific-overrides)
-- `CPMUTIL_PATCH_DIR` (default `${PROJECT_SOURCE_DIR}/.patch`): Path to patches used in packages. Stored as `<PATCH DIR>/json-package-name/0001-patch-name.patch`, etc.
-- `CPM_SOURCE_CACHE` (default `${PROJECT_SOURCE_DIR}/.cache/cpm`): Where downloaded dependencies get stored.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CPMUTIL_FORCE_SYSTEM` | `OFF` | Prefer system packages and fail if one cannot be found. |
+| `CPMUTIL_FORCE_BUNDLED` | `ON` on MSVC, Android, and iOS; `OFF` elsewhere | Prefer bundled packages. |
+| `CPMUTIL_PATCH_DIR` | `${CPMUTIL_ROOT}/.patch` | Directory for package patches, stored under `<patch-dir>/<JSON-key>/`. |
+| `CPM_SOURCE_CACHE` | `${CPMUTIL_ROOT}/.cache/cpm` | Cache for downloaded dependencies. |
+
+`CPMUTIL_ROOT` is `${PROJECT_SOURCE_DIR}` in project mode. In CMake script mode, it defaults to `${CMAKE_SOURCE_DIR}` and can be set explicitly.
+
+CPMUtil uses `cpmfile.json` as its dependency manifest; the implementation does not read or generate a lockfile.
 
 ## About
 
@@ -69,19 +72,18 @@ There are two types of packages CPMUtil can define: standard and prebuilt CI pac
 
 These JSON properties are used by standard and CI packages alike.
 
-- `package`: The package name used by `find_package` to check for the existence of a system package.
-  - If unset, defaults to the JSON key
-- `repo`: The Git repository the package is stored in, if applicable.
-- `version`: The version of the package. This is required.
-  - Generally, this should be a 10-wide Git commit hash or Git tag.
-  - Tags must be fully qualified and include prefixes and suffixes, e.g. `boost-1.88.0`
-- `git_host`: The Git host the package is stored in, if applicable. Defaults to `github.com`.
+| Property | Meaning |
+| --- | --- |
+| `package` | Name passed to `find_package`; defaults to the JSON key. |
+| `repo` | Git repository, when applicable. |
+| `version` | Required version or commit-ish. |
+| `git_host` | Git host; defaults to `github.com`. |
 
 ## Standard Packages
 
 Normal packages, like the prior `fmt` example, *must* also define:
 
-- `hash`: The SHA512 hash of the downloaded artifact. CPMUtil generally computes this for you--if not, use `tools/cpmutil.sh package hash <JSON key>`
+- `hash`: SHA512 hash of the downloaded artifact. Use `tools/cpmutil.sh package hash <JSON-key>` to verify hashes and update mismatches.
 - `min_version`: The minimum required version of the package, if a system package is desired.
 
 And may optionally define:
@@ -145,7 +147,7 @@ Attempting to add version replacement to the artifact definition **would not wor
 
 ### Patches
 
-CPMUtil is able to apply in-place source tree patches to downloaded packages. These are defined in JSON as an array of names, preferably using `git-format-patch`'s scheme of `<4 digit number>-patch-name.patch`.
+CPMUtil is able to apply source-tree patches to downloaded packages. These are defined in JSON as an array of names, preferably using `git-format-patch`'s scheme of `<4 digit number>-patch-name.patch`.
 
 They are stored in `<CPMUTIL_PATCH_DIR>/<json-key>` (remember that `CPMUTIL_PATCH_DIR` defaults to `$ROOT/.patch`); e.g. `boost` patches would be in `.patch/boost`. Let's say we've made three patches and want to add them; in the Boost JSON definition, we would add:
 
@@ -157,7 +159,11 @@ They are stored in `<CPMUTIL_PATCH_DIR>/<json-key>` (remember that `CPMUTIL_PATC
 ]
 ```
 
-Then, when Boost is downloaded, it will apply these patches to the source tree in the order they are defined (compound/dependent patches are okay!). Note that when you add, remove, or modify patches, CPMUtil will invalidate your downloaded cache and re-fetch the source.
+Then, when Boost is fetched, it applies these patches in the listed order. CPMUtil records a hash of patch contents in the extracted cache and refetches the source if the hash changes.
+
+:::warning
+Changing the patch list or patch contents causes the cached source directory to be removed and fetched again.
+:::
 
 To learn how to make patches, see [Addendum: Making Patches](#addendum-making-patches).
 
@@ -207,17 +213,26 @@ CPMUtil stores downloaded packages within `.cache/cpm` by default (see `CPM_SOUR
 
 Within these subdirectories, additional directories are created for each individual version, corresponding directly to their `version` field. CI packages use `<platform>-<architecture>-<version>` unconditionally.
 
-To see the cache directory for a given package, use `tools/cpmutil.sh package dir <JSON key>`.
+| Command | Description |
+| --- | --- |
+| `tools/cpmutil.sh package dir <JSON-key>` | Print the local directory for a package. |
+| `tools/cpmutil.sh package fetch <JSON-key>` | Fetch a package into the cache. |
 
 ## Addendum: Making Patches
 
 CPMUtil has a dedicated command for making patches. You're recommended to have Git and a command line editor installed, but CPMUtil is able to work without either. To do so, follow these steps, noting your package's JSON key:
 
-- Clean-fetch your package: `tools/cpmutil.sh package reset <package>`
-- Make any necessary modifications to the package source.
-  - You can access the package source directory via `tools/cpmutil.sh package dir <package>`.
-- Create the patch: `tools/cpmutil.sh package patch <package>`
-  - Follow the on-screen prompts. If you have Git installed, an editor will be opened so you can type your commit message. If not, just type a one-line description.
+| Command | Description |
+| --- | --- |
+| `tools/cpmutil.sh package reset <JSON-key>` | Restore a fetched package to its original state. |
+| `tools/cpmutil.sh package dir <JSON-key>` | Print the package source directory. |
+| `tools/cpmutil.sh package patch <JSON-key>` | Create a patch from local source changes and add it to the manifest. |
+
+:::warning[Resetting package sources]
+`package reset` removes the fetched source directory and restores it from the package definition. Save any local changes before running it.
+:::
+
+Modify the fetched source, then run the patch command and follow its prompts.
 
 And you're done! CPMUtil will automatically create and name the patch, and add it to the list of patches in the JSON definition.
 
@@ -315,21 +330,27 @@ If you'd like to use customized Qt builds, CPMUtil provides a convenience functi
 See [crueter-ci/Qt](https://github.com/crueter-ci/Qt) for an example of how one might build customized Qt. To add a Qt build to your project, use `AddQt(<repository> <version>)`, e.g.:
 
 ```cmake
-AddQt(QDash-CI/Qt 6.11.1)
+AddQt(Eden-CI/Qt 6.11.1)
 ```
 
 Then, call `find_package(Qt6 ...)` and it will pull Qt from your downloaded source.
 
 ## Addendum: Package-Specific Overrides
 
-There are three variables that CPMUtil defines for each package; these can be overriden by the user or in your CMake. `package` refers either to the `package` value in the JSON, or the package's JSON key if unset (see `package` in [Common Properties](#common-properties)):
+CPMUtil defines three variables for each standard package; these can be overridden by the user or in CMake. `package` is the JSON `package` value or, if unset, the JSON key:
 
-- `<package>_FORCE_BUNDLED`: Forcefully bundle the package. This has the same effect as `CPMUTIL_FORCE_BUNDLED`, but only for this package.
-- `<package>_FORCE_BUNDLED`: Forcefully use the system package, failing if it can't be found. This has the same effect as `SYSTEM`, but only for this package.
-- `<package>_CUSTOM_DIR`: Path to an extracted copy of the package. CPMUtil will not attempt to download the package and will instead use the custom directory.
+| Variable | Effect |
+| --- | --- |
+| `<package>_FORCE_BUNDLED` | Force use of the bundled package. |
+| `<package>_FORCE_SYSTEM` | Force use of a system package; configuration fails if unavailable. |
+| `<package>_CUSTOM_DIR` | Use this extracted package directory instead of downloading. |
   - For an example, see [CPMUtil's test case](https://git.crueter.xyz/CMake/CPMUtil/src/branch/master/tests/dir/CMakeLists.txt)
 
-Additionally, in CMake, you can add `FORCE_BUNDLED_PACKAGE ON` to your `AddJsonPackage` command--note that you will have to use the `NAME <key>` syntax as described in [Module Path Packages](#addendum-module-path-packages). This will overrule *all* other overrides, including `CPMUTIL_FORCE_SYSTEM` and `<package>_FORCE_SYSTEM`--use with caution!
+Additionally, pass `NAME <key> FORCE_BUNDLED_PACKAGE ON` to `AddJsonPackage` to force a bundled package. This takes precedence over the system/bundled options.
+
+:::warning[Updating CPMUtil]
+`tools/cpmutil.sh update` downloads and extracts the latest CPMUtil release, updating its module, documentation, and related tooling. Review changes before using this update operation.
+:::
 
 ## Addendum: Supply-Chain Security
 
@@ -337,7 +358,7 @@ Many package managers suffer from the issue of supply chain security, specifical
 
 ### Checksumming
 
-CPMUtil *requires* SHA512 checksums for standard packages, and soon will for CI packages as well. If an attacker or compromised account slides a tag, overwrites a release artifact, or otherwise attempts to compromise anything that CPMUtil may fetch, **CPMUtil will not allow the download to continue!** This means that consumers of your build system can **only** download an artifact if the contents of the artifact are *exactly* indentical to what it was when it was configured--any changes at all will be rejected by CPMUtil.
+CPMUtil requires SHA512 checksums for standard packages. For CI packages, it downloads the artifact's `.sha512sum` file. A checksum mismatch prevents a standard package download from succeeding.
 
 ### Caching
 

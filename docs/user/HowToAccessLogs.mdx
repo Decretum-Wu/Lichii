@@ -1,50 +1,36 @@
 # How to Access Logs
 
-Use this when you need to review the logs to determine an issue or provide them to a member of the Eden team.
+Use this when you need to review logs to investigate an issue or provide them to a member of the Eglantine team.
 
 **[See here](https://evilperson1337.notion.site/How-to-Access-Logs-2b057c2edaf68105a281fe1688a332d4) for an illustrated guide.**
 
----
+## Log locations
 
-## Pre-Requisites
+The main log file is `eden_log.txt` in the application's `log` directory. Its parent data directory depends on the platform and whether a portable `user` directory is present:
 
-- Eden installed and run at least once
+| Platform | Default data directory | Main log file |
+| --- | --- | --- |
+| Windows | `%APPDATA%\eglantine` | `%APPDATA%\eglantine\log\eden_log.txt` |
+| Linux / Steam Deck | `$XDG_DATA_HOME/eglantine` (by default `~/.local/share/eglantine`) | `<data directory>/log/eden_log.txt` |
+| Android | App-specific data directory | `log/eden_log.txt` within the app data directory |
+| Portable install | `user` beside the application (Windows) or in the current working directory (Linux) | `<user directory>/log/eden_log.txt` |
 
----
+On Windows and Linux, a `user` directory takes priority over the default location. On Android, the app's current data directory is used. The Qt application also offers **File > Open Eglantine Folders > Log Folder**; in Debug settings, **Open Log Location** opens the same directory.
 
-## Steps
+Android users can use **Settings > Share Debug Logs** to save or share logs without directly browsing app-private storage.
 
-### Windows
+## Logging options
 
-*By default the Eden folder is stored in your AppData `C:\Users\<USER>\AppData\Roaming\Eden\log`, or the local **user** folder if you have a portable installation.*
+In the Qt app, open **Emulation > Configure... > Debug** to access the logging controls. The Debug tab also has **Censor username in logs**, which replaces the local username in file logs when enabled.
 
-:::info
+| Control | Effect |
+| --- | --- |
+| Global Log Filter | Filters messages written by the logger. The default filter is `*:Info`. |
+| Show Log in Console | Enables console output; it does not change which messages pass the filter. |
+| GPU Logging/Level | Controls separate GPU logs: Off, Errors, Standard, Verbose, or All. |
 
-1. Open Eden.
-2. Navigate to *File > Open Eden Folder > Log Folder*, a Windows explorer window will appear.
-3. Your log files are now here for your review or upload.
+The main log is rotated on startup to `eden_log.txt.old.txt`. The GPU log, when enabled, is `eden_gpu.log` in the same directory.
 
-:::
-
-### Steam Deck
-
-*By default the Eden folder is stored in `/home/deck/.local/share/Eden`, or the local **user** folder if you have a portable installation.*
-
-:::info
-
-1. Open Eden.
-2. Navigate to *File > Open Eden Folder > Log Folder*, a Dolphin file explorer window will appear.
-3. Your log files are now here for your review or upload.
-
-:::
-
-### Android
-
-*Logs are stored in the application data, so you wouldn't be able to access the files directly without a rooted device.*
-
-:::info
-
-1. Open the Eden application on your device.
-2. Navigate to *Settings > Share Debug Logs.* You can either save it to your device or send it through some other manner supported by your device.
-
+:::warning[Before sharing logs]
+Review logs before posting them publicly. Logs may contain keys, personal data, or other sensitive information; remove those details before sharing.
 :::

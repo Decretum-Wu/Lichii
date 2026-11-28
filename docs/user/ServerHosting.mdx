@@ -1,32 +1,107 @@
+---
+title: User Handbook - Server hosting
+---
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # User Handbook - Server hosting
 
-This guide explains how to set up a public/private self hosted Eden server/lobby.
+This guide explains how to set up a public or private self-hosted Eden room.
 
-## Using a Kamatera VPS and Docker on Ubuntu
+## Prepare a server
 
-- Firstly, head over to kamatera.com and create an account. Sign in and create a new server under "My cloud", then create a new server.
+You can use a VPS or a machine on your own network. For example, with a Kamatera VPS, create an Ubuntu 24.04 LTS server in a region convenient for the players, then connect over SSH:
 
-- Region: Choose a location that balances latency for both you and other players (example: New York for US-Europe connections if the host is based in the US).
+```sh
+ssh root@YOUR_SERVER_IP
+```
 
-- Next, under Server OS Images, select Ubuntu 24.04 LTS. Configure CPU/RAM/specs as desired for your server. Complete the creation process.
+For Docker, install Docker Engine using the instructions for your Linux distribution and verify it is available with `docker --version`.
 
-- Enable the Kamatera firewall and set default policy: IN: DROP, OUT: ACCEPT.
-    - After setting the default policy, add the three following rules: #1: SSH Access - Direction: IN, Interface: net0, Macro: SSH - Secure Shell Traffic, Source: ANY, Port: Blank/Auto (Handled by SSH), Destination: Blank/Auto (Handled by SSH), Policy: ACCEPT, leave a comment: SSH access.
-    - Then, after creating the first rule, add TCP & UDP Ports for Eden - Direction: IN, Interface: net0, Protocol: TCP or UDP (for respective rule), Source: ANY, Destination Port: 24872, Policy: ACCEPT, leave a comment: Eden server port.
-    - Note: Only UDP is required for Eden; opening TCP is optional.
+The standalone room executable is named `eden-room`. On Linux, it is built when `YUZU_ROOM` and `YUZU_ROOM_STANDALONE` are enabled (both default to ON on supported non-Android builds); the installed executable is under `bin`.
 
-- SSH into the server: `ssh root@YOUR_SERVER_IP`.
+## Start the room
 
-- Install Docker: `apt update`, `apt install -y docker.io`, `systemctl enable --now docker`. Verify Docker installation: `docker --version`
+The following examples start a private room. The preferred game name is required. Set its title and, optionally, its title ID; without a title ID the room can still be hosted but will not be discoverable in the public room list. Omit `--password` for a room without a password.
 
-- (Optional) Install Eden AppImage: `chmod +x Eden-Linux*.AppImage` This step is optional and only needed if you want to manage Eden locally on a VPS.
+<Tabs groupId="deployment">
+<TabItem value="native" label="Native">
 
-- Now, we configure the lobby itself. Run the server: `docker run -d --name eden-lobby --restart unless-stopped -p 24872:24872/udp ikuzen/yuzu-hdr-multiplayer-dedicated --room-name "My Eden Room" --password "MySecurePass2025" --max-members 8 --preferred-game "Mario Kart 8 Deluxe" --preferred-game-id "01000ABF0C84C000" --web-api-url "api.ynet-fun.xyz"` This command starts the server in the background, maps the UDP port, and sets your room settings.
+Run the executable on the server:
 
-- Now you can try verifying the server: `docker ps` You should see: `eden-lobby   Up   0.0.0.0:24872->24872/udp`
+```sh
+./bin/eden-room \
+  --room-name "My Eden Room" \
+  --password "choose-a-strong-password" \
+  --preferred-game "Mario Kart 8 Deluxe" \
+  --preferred-game-id 01000ABF0C84C000
+```
 
-- Connect from the client: Open Eden on your PC, go to Multiplayer > Direct Connect to Room, enter the VPS IP address, use the room name and password you set above or alternatively you should see your lobby within the "Browse Public Game Lobby" section as well.
+</TabItem>
+<TabItem value="docker" label="Docker">
 
-- Managing the Docker container: Stop the server: `docker stop eden-lobby`, Start it again: `docker start eden-lobby`, Remove it: `docker rm -f eden-lobby` if you want to change the name of your lobby, you must first stop the server via: docker stop eden-lobby, then remove it via: docker rm -f eden-lobby. Then edit the server name and just repaste the updated command.
+Use a Docker image that contains the `eden-room` executable. Replace `YOUR_ROOM_IMAGE` with that image:
 
-- Notes: Only UDP port 24872 is strictly required. You can customize room name, password, max members, and preferred game. Optional parameters from the original Outcaster guide include: `--room-description` (Adds a room description in the lobby), `--allowed-name-suffix` (Restricts usernames), `--moderator-password` (Adds a moderator role), `--allow-non-preferred-game` (Allows games other than the preferred game)
+```sh
+docker run -d --name eden-room --restart unless-stopped \
+  -p 24872:24872/udp \
+  YOUR_ROOM_IMAGE \
+  eden-room \
+  --room-name "My Eden Room" \
+  --password "choose-a-strong-password" \
+  --preferred-game "Mario Kart 8 Deluxe" \
+  --preferred-game-id 01000ABF0C84C000
+```
+
+Check the container with `docker ps`. Manage it with `docker stop eden-room`, `docker start eden-room`, and `docker rm -f eden-room`.
+
+</TabItem>
+</Tabs>
+
+## Ports and firewall
+
+| Port | Protocol | Purpose |
+| --- | --- | --- |
+| 24872 | UDP | Room traffic; default room port |
+
+If you pass a different `--port`, use that port in the Docker mapping and firewall rule as well.
+
+:::warning
+Allow inbound UDP on the room port in both the server firewall and any cloud/VPS firewall. Do not expose unrelated ports. TCP is not required for room traffic.
+:::
+
+:::danger[Protect your server]
+Only expose the room port to the internet if you intend to host an internet-accessible room. Use a strong room password for private rooms, and restrict SSH access separately (for example, to trusted source addresses).
+:::
+
+## Connect to the room
+
+<Tabs groupId="room-role">
+<TabItem value="host" label="Host">
+
+Keep the `eden-room` process running. It closes when it receives input in its console; stopping its Docker container also stops the room.
+
+</TabItem>
+<TabItem value="client" label="Client">
+
+In Eden, open **Multiplayer > Direct Connect to Room** and enter the server's public IP address and room port (24872 by default). Enter the room password if one was set.
+
+</TabItem>
+</Tabs>
+
+## Room options
+
+| Option | Purpose |
+| --- | --- |
+| `--room-name` | Required room name |
+| `--room-description` | Room description |
+| `--bind-address` | Address on which the room listens; defaults to `0.0.0.0` |
+| `--port` | Listening port; defaults to `24872` |
+| `--max-members` | Maximum players; valid range is 2–254 |
+| `--password` | Room password |
+| `--preferred-game` | Required preferred game name |
+| `--preferred-game-id` | Preferred game title ID, in hexadecimal |
+| `--username`, `--token`, `--web-api-url` | Credentials and endpoint used to announce a public room |
+| `--ban-list-file` | File used to load and save the room ban list |
+
+The room is private unless both `--token` and `--web-api-url` are supplied. Public-room listing also requires a valid service token and a build with web-service support. Run `eden-room --help` for the command's options.
