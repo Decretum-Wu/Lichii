@@ -1,0 +1,69 @@
+---
+title: Game Formats
+sidebar_label: Game Formats
+---
+
+# Game Formats
+
+Game files can contain a base game, an update, downloadable content (DLC), or a combination of these. Which formats can be opened or installed depends on the file contents and the current build; a file extension alone does not guarantee support.
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+<Tabs>
+<TabItem value="archives" label="NSP and XCI">
+
+NSP and XCI are package/container formats that may hold a base game, update, or DLC. Some containers include more than one type of content. Open a supported game container as a game, or install separate update/DLC packages through **File → Install Files to NAND...**. For install steps and compatibility notes, see [Installing Updates and DLC](./InstallingUpdatesDLC.mdx).
+
+An NCA is a content archive found inside these packages. A standalone NCA may be installable when it contains update or DLC content, but it is not necessarily a complete game that can be launched by itself.
+
+</TabItem>
+<TabItem value="loose" label="Loose dumps">
+
+A loose dump is a game extracted into folders rather than kept in a package. Eglantine recognizes a dump containing `exefs/main` and `main.npdm` (directly or within a base/update folder) and a `romfs` folder. Folder names are matched case-insensitively.
+
+The layout can hold the base game and multiple updates or DLC packages:
+
+```text
+game/
+├── base/
+│   ├── exefs/
+│   └── romfs/
+├── updates/
+│   └── <version>/
+│       ├── exefs/
+│       └── romfs/
+└── dlc/
+    └── <titleid>/
+        └── <version>/
+            └── ...
+```
+
+`base/` is optional in a base-only dump. Each package is retained when packing a dump, including each update version and DLC package. After unpacking, add the output folder as a game directory or open the game from that folder; do not try to launch an individual file inside the extracted tree.
+
+</TabItem>
+<TabItem value="nup" label="NUP">
+
+NUP is Eglantine's container for a loose dump and its packages. A NUP can contain the base game, updates and DLC together; it can be opened as a game where supported, or extracted back to a loose dump.
+
+NUP metadata is application-facing information, not game content: name, icon, display version and publisher. Metadata is written from the dump when packing and can be edited separately. It does not replace or change the title IDs or the underlying game packages.
+
+Use the SDL command-line application (`eden-cli`) to pack or unpack:
+
+```sh
+eden-cli --pack-nup <dump> [output.nup]
+eden-cli --unpack-nup <file.nup> [output-directory]
+```
+
+For metadata, `--edit-nup <file.nup>` can be combined with `--nup-name`, `--nup-icon`, `--nup-version` and `--nup-publisher`. The corresponding `--clear-nup-name`, `--clear-nup-icon`, `--clear-nup-version` and `--clear-nup-publisher` flags clear those fields. See [Command Line](./CommandLine.mdx) for details.
+
+</TabItem>
+</Tabs>
+
+## Title IDs
+
+A title ID identifies a title or content package and is used to associate updates and DLC with the game they belong to. DLC directories use a title ID in their path, as shown above. Keep the original package relationship and title ID intact; content for a different title may not appear for the game. See [Installing Updates and DLC](./InstallingUpdatesDLC.mdx).
+
+## Save data
+
+**Open Save Data Location** opens the user-save area, not the game installation folder. It can be empty when the game has not created save data for the selected user yet. Launch the game and let it create its save, then check again. General save locations and data-directory details are in [Storage](./Storage.mdx).

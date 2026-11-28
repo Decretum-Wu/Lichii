@@ -1,0 +1,39 @@
+---
+title: Linux Downloads and Packaging
+sidebar_label: Linux Packaging
+---
+
+# Linux Downloads and Packaging
+
+Eglantine's official Linux downloads are published on the [GitHub Releases page](https://github.com/Eglantine-Community/Eglantine/releases). Choose the artifact for your CPU architecture and preferred format.
+
+| Artifact | What it is | Notes |
+|---|---|---|
+| `.AppImage` | A self-contained application image | Convenient for downloading and running without installing through a package manager. Requires glibc 2.39 or newer. |
+| `.tar.gz` | A compressed archive of the Linux build | Extract it and run the application from the extracted directory. It uses system Qt and may need compatible system libraries. |
+
+Linux builds are published for **x86_64** (Intel/AMD 64-bit) and **aarch64** (ARM 64-bit). Use the build matching the machine that will run Eglantine; see [Architectures and Platforms](./Architectures.mdx) for platform and hardware notes.
+
+Some releases include both a standard build and a **PGO** variant. PGO means Profile-Guided Optimization: it uses collected runtime profiles during compilation. It is an alternative optimized build, not a different emulator feature set, and availability can vary by release. Release filenames identify the architecture and may include `-pgo`; check the release assets before downloading.
+
+:::warning[AppImage is not the same as portable data]
+
+Running an AppImage does not by itself put saves, settings, keys, or caches beside the downloaded file. On Linux, Eglantine normally stores user data in XDG directories. For portable data, create a directory named `user` in Eglantine's current working directory before launching it. See [Data, Savefiles and Storage](./Storage.mdx) for paths and backup guidance.
+
+:::
+
+:::tip[Steam Deck]
+
+The Steam Deck is an x86_64 Linux device, so use the x86_64 AppImage. The [Quick Start](./QuickStart.mdx) covers launching and initial setup in Desktop Mode. To add Eglantine or games to the Steam library using Steam ROM Manager, see [Steam ROM Manager](./SteamROM.mdx); Steam ROM Manager and EmuDeck are separate community tools, not part of the Eglantine download.
+
+:::
+
+## Distribution packages
+
+There are no official AUR, Nix, or Flatpak packages maintained or published by the Eglantine project. The official downloads listed above are the supported Linux release artifacts.
+
+- **AUR:** Issue [#167](https://github.com/Eglantine-Community/Eglantine/issues/167) tracks requests for AUR packaging. Comments report community packaging activity, but any AUR package is independent of the official release and is maintained by its package maintainer.
+- **Nix:** The same issue discusses Nix packaging, and community comments mention experimental packaging. These are not official project packages or a promise of support.
+- **Flatpak:** Issue [#612](https://github.com/Eglantine-Community/Eglantine/issues/612) requests a Flatpak. It is a request, not an official Flatpak release.
+
+Before installing any third-party package, check who maintains it, which release it packages, and where it stores user data. For installation and first-run instructions using official builds, start with [Quick Start](./QuickStart.mdx).
