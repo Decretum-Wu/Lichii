@@ -18,7 +18,7 @@ QString tr(const char* text) {
     return QCoreApplication::translate("QtCommon::Mod", text);
 }
 } // namespace
-QStringList GetModFolders(const QString& root, const QString& fallbackName) {
+static QStringList GetModFoldersImpl(const QString& root, const QString& fallbackName) {
     namespace fs = std::filesystem;
 
     const auto std_root = root.toStdString();
@@ -126,8 +126,21 @@ QStringList GetModFolders(const QString& root, const QString& fallbackName) {
     }
 }
 
+// The folder scan copies and renames on disk, and any failure there threw the exception out
+// of a Qt slot. Report it like the other mod install failures instead.
+QStringList GetModFolders(const QString& root, const QString& fallbackName) {
+    try {
+        return GetModFoldersImpl(root, fallbackName);
+    } catch (const std::filesystem::filesystem_error& exception) {
+        QtCommon::Frontend::Critical(tr("Mod Install Failed"),
+                                     tr("Could not read the mod folder.\n%1")
+                                         .arg(QString::fromLocal8Bit(exception.what())));
+        return {};
+    }
+}
+
 // TODO(crueter): Make this a common extract_to_tmp func
-const QString ExtractMod(const QString& path) {
+static const QString ExtractModImpl(const QString& path) {
     namespace fs = std::filesystem;
     fs::path tmp{fs::temp_directory_path() / "eden" / "unzip_mod"};
     std::error_code ec;
@@ -152,6 +165,17 @@ const QString ExtractMod(const QString& path) {
     }
 
     return qCacheDir;
+}
+
+const QString ExtractMod(const QString& path) {
+    try {
+        return ExtractModImpl(path);
+    } catch (const std::filesystem::filesystem_error& exception) {
+        QtCommon::Frontend::Critical(tr("Mod Extract Failed"),
+                                     tr("Could not unpack the mod archive.\n%1")
+                                         .arg(QString::fromLocal8Bit(exception.what())));
+        return QString();
+    }
 }
 
 } // namespace QtCommon::Mod
