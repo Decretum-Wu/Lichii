@@ -16,17 +16,27 @@
 
 namespace Common::detail {
 
-/// How a reservation lists the process's threads and reads their masks. The public functions use
-/// the process's own (/proc/self/task through opendir and readdir, and sched_getaffinity), which
-/// make no C++ allocation; tests pass one that fails or throws on purpose. Plain function pointers
-/// and a context, so that nothing allocates to call them. Preconditions: `list` and `read` are not
-/// null (they are not checked); `context` is passed to both as is, and may be null.
+/// How a reservation lists the process's threads, tells whether an id is one of them, and reads
+/// and writes their masks. The public functions use the process's own (/proc/self/task through
+/// opendir and readdir, tgkill with signal 0, sched_getaffinity and sched_setaffinity), which make
+/// no C++ allocation; tests pass one that fails or throws on purpose. Plain function pointers and a
+/// context, so that nothing allocates to call them. Preconditions: `list`, `owner`, `read` and
+/// `write` are not null (they are not checked); `context` is passed to each as is, and may be null.
 enum class AffinityRead : u8 { Read, Exited, Failed };
+enum class AffinityWrite : u8 { Set, Exited, Failed };
+/// Own: a thread of this process. Gone: no such thread (ESRCH): it exited, and the id may since
+/// name another process's thread. Unknown: the check failed otherwise (a syscall filter's EPERM),
+/// so nothing is known about the id and it is neither read nor written.
+enum class ThreadOwnership : u8 { Own, Gone, Unknown };
 struct ThreadAccess {
     /// Calls `visit(visit_context, tid)` with every thread id; false if the listing failed.
     bool (*list)(void* context, void (*visit)(void*, int), void* visit_context);
+    /// Whether `tid` is a thread of this process.
+    ThreadOwnership (*owner)(void* context, int tid);
     /// Reads a thread's mask into `mask` (a cpu_set_t of `size` bytes).
     AffinityRead (*read)(void* context, int tid, void* mask, std::size_t size);
+    /// Sets a thread's mask from `mask` (a cpu_set_t of `size` bytes).
+    AffinityWrite (*write)(void* context, int tid, const void* mask, std::size_t size);
     void* context;
 };
 

@@ -160,7 +160,10 @@ void PinCurrentThread(PinnedRole role);
 /// for no CPUs, when the caller's mask can't be read, when the first listing fails or a live
 /// thread's mask can't be read in it (anything but its having exited: nothing has been changed),
 /// when the second listing or a mask read in it fails, when a live thread that needed narrowing
-/// could not be moved (its write failed, in either pass), and on other hosts. A write can fail
+/// could not be moved (its write failed, in either pass), when a listed id's ownership cannot be
+/// checked (anything but its having exited: a syscall filter refusing the check, for example),
+/// while a restore an earlier reservation could not complete is still left, and on other hosts.
+/// Each thread is narrowed from its mask read right before, not the one listed. A write can fail
 /// every time for a thread the kernel refuses to move (its allowed set holds only CPUs being
 /// reserved, for example): then every reservation fails, and the back stays unpinned, with a
 /// warning naming the thread and the reason. A listing that fails is tried up to three times. After
@@ -178,20 +181,24 @@ void PinCurrentThread(PinnedRole role);
 /// before it returns nothing with nothing changed.
 std::optional<size_t> ReserveCpusForCurrentThread(std::span<const u32> cpus) noexcept;
 /// Gives every thread that existed at the reservation, the caller included, its own mask from
-/// before it. A thread created during it gets the reserved CPUs back, or the caller's mask from
-/// before if its mask has only reserved CPUs (one the pinned caller created). Nothing while no
-/// reservation is active. A saved mask goes back only to an id that is still a thread of this
-/// process.
+/// before it: the mask it had right before it was narrowed, if its mask is still what the
+/// reservation left it with. A thread that changed its own mask during the reservation keeps that
+/// choice, and only gets back the reserved CPUs it had. A thread created during it gets the
+/// reserved CPUs back, or the caller's mask from before if its mask has only reserved CPUs (one the
+/// pinned caller created). A saved mask goes back only to an id that is still a thread of this
+/// process. A restore that does not complete (a write that fails twice, or an id or mask that
+/// cannot be checked) is kept, logged, and tried again by the next release and before the next
+/// reservation, which reserves nothing while one is left. With no reservation active it only tries
+/// those again.
 ///
 /// Limits: threads are told apart by id, so a thread created during the reservation under an id
 /// that an exited thread had gets that thread's mask; a thread created during it that someone
 /// pinned to a narrow set gets the reserved CPUs added, or, if that set lies inside the reserved
-/// CPUs, the caller's whole mask; a thread that changed its own mask during it gets its old one
-/// back; a thread created while Release walks the threads may keep its creator's narrowed mask;
-/// a process started during the reservation keeps the narrowed mask of the thread that started it;
-/// and if the threads can't be listed at release, those created during the reservation stay as
-/// they are, as does one created during it whose mask can't be read (both logged). It does not
-/// throw.
+/// CPUs, the caller's whole mask; a thread created while Release walks the threads may keep its
+/// creator's narrowed mask; a process started during the reservation keeps the narrowed mask of the
+/// thread that started it; and if the threads can't be listed at release, those created during the
+/// reservation stay as they are, as does one created during it whose mask can't be read (both
+/// logged). It does not throw.
 void ReleaseReservedCpus() noexcept;
 
 /// With pin_gpu_threads, on a CPU that gets the four-core plan: reserves the back's physical core

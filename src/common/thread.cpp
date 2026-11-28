@@ -704,31 +704,22 @@ bool ForEachProcessThread(void (*visit)(void*, int), void* context) {
         }                                                                                          \
     } while (0)
 
-enum class SetResult { Set, Exited, Failed };
-
-// A thread that has exited (ESRCH) is not warned about. Failed: a live thread kept its mask (for
-// example EINVAL, its allowed set no longer holding any CPU of the new mask).
-SetResult SetThreadAffinity(pid_t tid, const cpu_set_t& mask) noexcept {
-    if (sched_setaffinity(tid, sizeof(mask), &mask) == 0) {
-        return SetResult::Set;
-    }
-    if (errno == ESRCH) {
-        return SetResult::Exited;
-    }
-    LOG_WARNING_NOTHROW(Common, "Could not set the affinity of thread {}: {}", tid,
-                        std::strerror(errno));
-    return SetResult::Failed;
-}
-
 // The reason for a failed listing, for its log line.
 const char* ListFailure() noexcept {
     return t_list_errno != 0 ? std::strerror(t_list_errno) : "the lister gave no reason";
 }
 
-// Whether `tid` is still a thread of this process. An id from an earlier listing can have been
-// given to a thread of another process since its thread exited.
-bool IsOwnThread(pid_t tid) noexcept {
-    return syscall(SYS_tgkill, getpid(), tid, 0) == 0;
+/// Sets a thread's mask through `access`.
+Common::detail::AffinityWrite WriteMask(const Common::detail::ThreadAccess& access, pid_t tid,
+                                const cpu_set_t& mask) noexcept {
+    return access.write(access.context, tid, &mask, sizeof(mask));
+}
+
+/// Whether `tid` is still a thread of this process. An id from an earlier listing can have been
+/// given to a thread of another process since its thread exited; Unknown when the check itself
+/// failed.
+Common::detail::ThreadOwnership OwnerOf(const Common::detail::ThreadAccess& access, pid_t tid) noexcept {
+    return access.owner(access.context, tid);
 }
 
 enum class Narrowed {
@@ -741,9 +732,11 @@ enum class Narrowed {
     Failed,
 };
 
-// Takes the reserved CPUs out of a thread's own mask. A thread whose mask has only reserved CPUs
-// is left as it is.
-Narrowed NarrowThread(pid_t tid, const cpu_set_t& mask, const cpu_set_t& reserved) noexcept {
+/// Takes the reserved CPUs out of a thread's own mask. A thread whose mask has only reserved CPUs
+/// is left as it is. `result` is the mask the thread is left with.
+Narrowed NarrowThread(const Common::detail::ThreadAccess& access, pid_t tid, const cpu_set_t& mask,
+                      const cpu_set_t& reserved, cpu_set_t& result) noexcept {
+    result = mask;
     cpu_set_t narrowed;
     CPU_ZERO(&narrowed);
     for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
@@ -754,12 +747,13 @@ Narrowed NarrowThread(pid_t tid, const cpu_set_t& mask, const cpu_set_t& reserve
     if (CPU_COUNT(&narrowed) == 0 || CPU_EQUAL(&narrowed, &mask)) {
         return Narrowed::Unchanged;
     }
-    switch (SetThreadAffinity(tid, narrowed)) {
-    case SetResult::Set:
+    switch (WriteMask(access, tid, narrowed)) {
+    case Common::detail::AffinityWrite::Set:
+        result = narrowed;
         return Narrowed::Changed;
-    case SetResult::Exited:
+    case Common::detail::AffinityWrite::Exited:
         return Narrowed::Unchanged;
-    case SetResult::Failed:
+    case Common::detail::AffinityWrite::Failed:
         break;
     }
     return Narrowed::Failed;
@@ -767,17 +761,26 @@ Narrowed NarrowThread(pid_t tid, const cpu_set_t& mask, const cpu_set_t& reserve
 
 struct SavedAffinity {
     pid_t tid;
+    /// Its own mask right before the reservation narrowed it (read again then), to give back.
     cpu_set_t mask;
+    /// What the reservation left it with: `mask` narrowed, or `mask` if it was not.
+    cpu_set_t narrowed;
+    /// Its restore did not complete (a write that failed, or an id that could not be checked): it
+    /// is kept and tried again by the next release or reservation.
+    bool pending = false;
 };
 
 struct CpuReservation {
     std::mutex mutex;
     bool active{};
     cpu_set_t reserved{};
-    /// The caller's mask from before the reservation.
+    /// The caller's mask from before the reservation, and its thread id.
     cpu_set_t caller{};
+    pid_t caller_tid{};
     /// Every thread's own mask from before the reservation, by thread id.
     std::vector<SavedAffinity> saved;
+    /// Restores that did not complete, from earlier reservations: tried again before anything else.
+    std::vector<SavedAffinity> pending;
 };
 
 CpuReservation& Reservation() {
@@ -969,19 +972,110 @@ detail::AffinityRead ReadMask(const detail::ThreadAccess& access, pid_t tid, cpu
     return access.read(access.context, tid, &mask, sizeof(mask));
 }
 
-/// Undoes a reservation: every saved mask goes back to an id that is still a thread of this
-/// process, then every thread listed that has no saved mask (created during the reservation)
-/// gets the reserved CPUs back, or the caller's mask from before if its mask has only reserved
-/// CPUs (one the pinned caller created). Release and a failed reservation both use it. False,
-/// with a warning, if it is not a clean restore: the listing failed (the saved masks are back,
-/// the threads created since may not be), or a live thread created since was skipped because its
-/// mask could not be read.
-bool RestoreReservation(CpuReservation& reservation, const detail::ThreadAccess& access) noexcept {
-    // Nothing here allocates or throws: the saved masks go back whatever the listing does.
-    for (const SavedAffinity& entry : reservation.saved) {
-        if (IsOwnThread(entry.tid)) {
-            (void)SetThreadAffinity(entry.tid, entry.mask);
+/// Gives one saved thread its mask back. Returns false if that could not be done (kept pending).
+/// - The caller gets its own mask from before the reservation (it pinned itself since).
+/// - A thread whose mask is still what the reservation left it with gets `mask` back.
+/// - A thread that changed its own mask during the reservation keeps its choice: only the
+///   reserved CPUs it had are added back to its current mask.
+/// An id that is no longer this process's thread is done with; one whose check fails is not
+/// touched. A write that fails is tried once more at once.
+bool RestoreEntry(const CpuReservation& reservation, const detail::ThreadAccess& access,
+                  const SavedAffinity& entry) noexcept {
+    switch (OwnerOf(access, entry.tid)) {
+    case detail::ThreadOwnership::Own:
+        break;
+    case detail::ThreadOwnership::Gone:
+        return true;
+    case detail::ThreadOwnership::Unknown:
+        return false;
+    }
+    cpu_set_t target = entry.mask;
+    if (entry.tid != reservation.caller_tid) {
+        cpu_set_t current;
+        switch (ReadMask(access, entry.tid, current)) {
+        case detail::AffinityRead::Read:
+            break;
+        case detail::AffinityRead::Exited:
+            return true;
+        case detail::AffinityRead::Failed:
+            return false;
         }
+        if (!CPU_EQUAL(&current, &entry.narrowed)) {
+            cpu_set_t given_back;
+            CPU_AND(&given_back, &entry.mask, &reservation.reserved);
+            CPU_OR(&target, &current, &given_back);
+        }
+        if (CPU_EQUAL(&target, &current)) {
+            return true;
+        }
+    }
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        switch (WriteMask(access, entry.tid, target)) {
+        case detail::AffinityWrite::Set:
+        case detail::AffinityWrite::Exited:
+            return true;
+        case detail::AffinityWrite::Failed:
+            break;
+        }
+    }
+    return false;
+}
+
+/// Restores `entries` (RestoreEntry), marking those that could not be restored as pending.
+/// Returns how many are pending. Nothing here allocates or throws.
+size_t RestoreEntries(const CpuReservation& reservation, const detail::ThreadAccess& access,
+                      std::vector<SavedAffinity>& entries) noexcept {
+    size_t pending = 0;
+    for (SavedAffinity& entry : entries) {
+        entry.pending = !RestoreEntry(reservation, access, entry);
+        pending += entry.pending ? 1 : 0;
+    }
+    return pending;
+}
+
+/// Keeps the pending entries of `entries` for a later attempt, in reservation.pending (after
+/// those already there), and empties `entries`. It allocates only to grow reservation.pending.
+void KeepPending(CpuReservation& reservation, std::vector<SavedAffinity>& entries) {
+    std::erase_if(entries, [](const SavedAffinity& entry) { return !entry.pending; });
+    if (reservation.pending.empty()) {
+        reservation.pending.swap(entries);
+    } else {
+        reservation.pending.insert(reservation.pending.end(), entries.begin(), entries.end());
+    }
+    entries.clear();
+}
+
+/// Tries the restores left pending by earlier reservations again. True if none is left.
+bool RetryPending(CpuReservation& reservation, const detail::ThreadAccess& access) noexcept {
+    if (reservation.pending.empty()) {
+        return true;
+    }
+    const size_t left = RestoreEntries(reservation, access, reservation.pending);
+    std::erase_if(reservation.pending, [](const SavedAffinity& entry) { return !entry.pending; });
+    if (left != 0) {
+        LOG_WARNING_NOTHROW(Common,
+                            "{} thread(s) narrowed by an earlier CPU reservation still could not "
+                            "get their masks back",
+                            left);
+    }
+    return left == 0;
+}
+
+/// Undoes a reservation: every saved thread gets its mask back (RestoreEntry), then every thread
+/// listed that has no saved mask (created during the reservation) gets the reserved CPUs back, or
+/// the caller's mask from before if its mask has only reserved CPUs (one the pinned caller
+/// created). Release and a failed reservation both use it. The saved threads whose restore did not
+/// complete stay in reservation.saved, marked pending. False, with a warning, if it is not a clean
+/// restore: a saved thread is pending, the listing failed (the saved masks are back, the threads
+/// created since may not be), or a live thread created since was skipped because its mask could
+/// not be read or its id checked.
+bool RestoreReservation(CpuReservation& reservation, const detail::ThreadAccess& access) noexcept {
+    const size_t pending = RestoreEntries(reservation, access, reservation.saved);
+    if (pending != 0) {
+        LOG_WARNING_NOTHROW(Common,
+                            "{} thread(s) could not get their masks back after the CPU "
+                            "reservation: kept, and tried again by the next release or reservation",
+                            pending);
     }
     // A test's lister or reader can throw: a restore cut short by an exception is not clean, and is
     // not retried.
@@ -993,7 +1087,13 @@ bool RestoreReservation(CpuReservation& reservation, const detail::ThreadAccess&
             }
             // An id from the listing may have been given to another process's thread since. Still
             // possible between this check and the write below.
-            if (!IsOwnThread(tid)) {
+            switch (OwnerOf(access, tid)) {
+            case detail::ThreadOwnership::Own:
+                break;
+            case detail::ThreadOwnership::Gone:
+                return;
+            case detail::ThreadOwnership::Unknown:
+                ++unreadable;
                 return;
             }
             cpu_set_t mask;
@@ -1009,13 +1109,13 @@ bool RestoreReservation(CpuReservation& reservation, const detail::ThreadAccess&
             cpu_set_t inside;
             CPU_AND(&inside, &mask, &reservation.reserved);
             if (CPU_EQUAL(&inside, &mask)) {
-                (void)SetThreadAffinity(tid, reservation.caller);
+                (void)WriteMask(access, tid, reservation.caller);
                 return;
             }
             cpu_set_t widened;
             CPU_OR(&widened, &mask, &reservation.reserved);
             if (!CPU_EQUAL(&widened, &mask)) {
-                (void)SetThreadAffinity(tid, widened);
+                (void)WriteMask(access, tid, widened);
             }
         };
         // An unreadable mask counts for the attempt it happened in.
@@ -1039,7 +1139,7 @@ bool RestoreReservation(CpuReservation& reservation, const detail::ThreadAccess&
                                 unreadable);
             return false;
         }
-        return true;
+        return pending == 0;
     } catch (...) {
         LOG_WARNING_NOTHROW(Common, "Restoring the reserved CPUs was cut short by an exception: "
                                     "threads created during the reservation may keep a narrowed "
@@ -1056,6 +1156,18 @@ ThreadAccess ProcessThreadAccess() noexcept {
     return ThreadAccess{
         .list = [](void*, void (*visit)(void*, int),
                    void* visit_context) { return ForEachProcessThread(visit, visit_context); },
+        .owner =
+            [](void*, int tid) {
+                if (syscall(SYS_tgkill, getpid(), tid, 0) == 0) {
+                    return ThreadOwnership::Own;
+                }
+                if (errno == ESRCH) {
+                    return ThreadOwnership::Gone;
+                }
+                LOG_WARNING_NOTHROW(Common, "Could not check that thread {} is ours: {}", tid,
+                                    std::strerror(errno));
+                return ThreadOwnership::Unknown;
+            },
         .read =
             [](void*, int tid, void* mask, std::size_t size) {
                 if (sched_getaffinity(tid, size, static_cast<cpu_set_t*>(mask)) == 0) {
@@ -1067,6 +1179,18 @@ ThreadAccess ProcessThreadAccess() noexcept {
                 LOG_WARNING_NOTHROW(Common, "Could not read the affinity of thread {}: {}", tid,
                                     std::strerror(errno));
                 return AffinityRead::Failed;
+            },
+        .write =
+            [](void*, int tid, const void* mask, std::size_t size) {
+                if (sched_setaffinity(tid, size, static_cast<const cpu_set_t*>(mask)) == 0) {
+                    return AffinityWrite::Set;
+                }
+                if (errno == ESRCH) {
+                    return AffinityWrite::Exited;
+                }
+                LOG_WARNING_NOTHROW(Common, "Could not set the affinity of thread {}: {}", tid,
+                                    std::strerror(errno));
+                return AffinityWrite::Failed;
             },
         .context = nullptr,
     };
@@ -1081,6 +1205,11 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
     if (reservation.active || cpus.empty()) {
         return std::nullopt;
     }
+    // A thread an earlier reservation could not give its mask back would be saved narrowed, and
+    // "restored" narrowed: those are tried first, and while any is left nothing is reserved.
+    if (!RetryPending(reservation, access)) {
+        return std::nullopt;
+    }
     CPU_ZERO(&reservation.reserved);
     for (const u32 cpu : cpus) {
         if (cpu < CPU_SETSIZE) {
@@ -1091,8 +1220,10 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
         return std::nullopt;
     }
     const pid_t self = gettid();
+    reservation.caller_tid = self;
     // First every thread's mask, changing nothing: if the threads can't all be listed, or a live
-    // thread's mask can't be read, nothing has been changed and nothing is reserved.
+    // thread's mask can't be read or its id checked, nothing has been changed and nothing is
+    // reserved.
     bool listed = false;
     bool read_failed = false;
     for (int attempt = 0; attempt < ListAttempts && !listed; ++attempt) {
@@ -1100,13 +1231,21 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
         read_failed = false;
         const auto visit = [&](int tid) {
             // As in the later walks: an id that is no longer a thread of this process (given to
-            // another process's thread since the listing) is skipped like one that exited.
-            if (!IsOwnThread(tid)) {
+            // another process's thread since the listing) is skipped like one that exited, and one
+            // that cannot be checked fails the reservation, as nothing is known about it.
+            switch (OwnerOf(access, tid)) {
+            case ThreadOwnership::Own:
+                break;
+            case ThreadOwnership::Gone:
+                return;
+            case ThreadOwnership::Unknown:
+                read_failed = true;
                 return;
             }
-            SavedAffinity entry{tid, {}};
+            SavedAffinity entry{tid, {}, {}};
             switch (ReadMask(access, tid, entry.mask)) {
             case AffinityRead::Read:
+                entry.narrowed = entry.mask;
                 reservation.saved.push_back(entry);
                 break;
             case AffinityRead::Exited:
@@ -1131,11 +1270,31 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
     // A live thread that could not be moved fails the reservation: the undo below, nothing
     // reserved, and the caller left unpinned.
     bool narrow_failed = false;
-    for (const SavedAffinity& entry : reservation.saved) {
-        if (entry.tid == self || !IsOwnThread(entry.tid)) {
+    for (SavedAffinity& entry : reservation.saved) {
+        if (entry.tid == self) {
             continue;
         }
-        const Narrowed narrowed = NarrowThread(entry.tid, entry.mask, reservation.reserved);
+        const ThreadOwnership owner = OwnerOf(access, entry.tid);
+        if (owner == ThreadOwnership::Gone) {
+            continue;
+        }
+        // Its mask now, not the one listed: it may have changed its own since, and narrowing the
+        // listed one would undo that change. A read that fails fails the reservation, as in the
+        // second walk; one that cannot be checked too.
+        cpu_set_t current;
+        const AffinityRead read = owner == ThreadOwnership::Own
+                                      ? ReadMask(access, entry.tid, current)
+                                      : AffinityRead::Failed;
+        if (read == AffinityRead::Exited) {
+            continue;
+        }
+        if (read == AffinityRead::Failed) {
+            narrow_failed = true;
+            break;
+        }
+        entry.mask = current;
+        const Narrowed narrowed =
+            NarrowThread(access, entry.tid, current, reservation.reserved, entry.narrowed);
         if (narrowed == Narrowed::Failed) {
             narrow_failed = true;
             break;
@@ -1157,14 +1316,22 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
                 return;
             }
             // An id from the listing may have been given to another process's thread since. Still
-            // possible between this check and the write in NarrowThread.
-            if (!IsOwnThread(tid)) {
+            // possible between this check and the write in NarrowThread. One that cannot be checked
+            // fails the reservation.
+            switch (OwnerOf(access, tid)) {
+            case ThreadOwnership::Own:
+                break;
+            case ThreadOwnership::Gone:
+                return;
+            case ThreadOwnership::Unknown:
+                narrow_failed = true;
                 return;
             }
             cpu_set_t mask;
+            cpu_set_t left;
             switch (ReadMask(access, tid, mask)) {
             case AffinityRead::Read:
-                switch (NarrowThread(tid, mask, reservation.reserved)) {
+                switch (NarrowThread(access, tid, mask, reservation.reserved, left)) {
                 case Narrowed::Changed:
                     ++count;
                     break;
@@ -1193,9 +1360,10 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
     }
     if (narrow_failed || !relisted || relist_read_failed) {
         // Undo everything as Release would, and reserve nothing, so that the caller does not pin
-        // itself. RestoreReservation warns if the undo is not clean.
+        // itself. RestoreReservation warns if the undo is not clean; what it could not restore is
+        // kept for the next attempt.
         (void)RestoreReservation(reservation, access);
-        reservation.saved.clear();
+        KeepPending(reservation, reservation.saved);
         return std::nullopt;
     }
     reservation.active = true;
@@ -1217,6 +1385,10 @@ std::optional<size_t> ReserveCpusForCurrentThread(std::span<const u32> cpus,
             // nothing is reserved, so the caller stays unpinned.
             if (mutated) {
                 (void)RestoreReservation(reservation, access);
+                try {
+                    KeepPending(reservation, reservation.saved);
+                } catch (...) {
+                }
             }
             reservation.saved.clear();
             reservation.active = false;
@@ -1235,14 +1407,17 @@ void ReleaseReservedCpus(const ThreadAccess& access) noexcept {
     try {
         CpuReservation& reservation = Reservation();
         std::scoped_lock lock{reservation.mutex};
+        // Restores an earlier release could not complete are tried again first.
+        (void)RetryPending(reservation, access);
         if (!reservation.active) {
             return;
         }
         // The saved masks first, from the list itself, so they are restored even if the listing
-        // fails; only to ids that are still threads of this process. It warns if not clean.
+        // fails; only to ids that are still threads of this process. It warns if not clean, and
+        // what it could not restore is kept for the next release or reservation.
         (void)RestoreReservation(reservation, access);
-        reservation.saved.clear();
         reservation.active = false;
+        KeepPending(reservation, reservation.saved);
     } catch (...) {
         // The lock itself failed: the reservation is left as it is.
         LOG_WARNING_NOTHROW(Common, "Reserved CPUs not released: the reservation's lock could not "
