@@ -1,0 +1,78 @@
+# How to use the Update Management within Eglantine
+
+Use this guide to understand how to switch **Release channels** as well as how to test experimental branches.
+
+## Before you begin
+
+- Download the latest Pre-release from the Github releases so you have access to this feature
+
+## Setting up the release channel
+
+:::info[Types of release channels]
+Eglantine releases builds on two release channels: Stable and Nightly.
+- Stable: Contains the tested and verified release candidates, slower update schedule
+- Nightly: Based on nx2-experimental and contains the very latest experimental updates, updates daily
+:::
+
+Depending on if you downloaded from the Releases or the pre-releases, your release channel will be pre-configured to that release schedule.
+
+Should you want to update the release channel, you can visit your settings:
+
+- Visit: Emulation > Configure > General > Updates
+- Enable automatic updates for convenience
+- Set release channel to either **Stable** or **Nightly**
+- Click on **Check for Updates** if you want to update right away
+
+## Using the version manager
+
+**There are two general use cases for the version manager:**
+
+- You are a beta-tester who tries out features which are early in development to give feedback to the developers
+- You want the latest of the latest updates from nx2-experimental 
+
+### Adding an experimental branch to your version manager 
+
+1. Opening the version manager
+- If you are still in the Updates configuration screen of the settings, click **Open Version Manager...**
+- Otherwise, you can find it under `Help > Version Manager`
+2. Click on **Add Branch**
+3. Enter the desired branch (e.g. `nx2-experimental`) and click on **Add**
+4. On the right-hand side, the latest commit will already be selected by default.
+5. Click on **Build** while the latest commit is selected.
+6. This will initiate the automatic setup and compilation of the branch.
+
+:::info[First time configuration]
+When building a branch for the first time, this process might seem like it's stuck or as if it's taking longer than it should.
+That's fine! First time setup, will download and install MSVC, among other requirements to be able to build Eglantine from source.
+This is a one-time setup and will not have to be repeated again.
+:::
+
+:::warning[Building failed]
+Should the build of an experimental branch fail, send the developers a message on Discord with the log attached.
+Clicking on **Copy Log** will provide the developers with everything needed to fix this issue.
+The next build attempt after their fix will likely be much faster this time around.
+:::
+
+After the compilation and build of your experimental branch:
+- Launch your new instance or
+- Close the popup
+
+### Switching to another version
+
+Once you are done testing that experimental branch, you can always go back to previous versions you have installed.
+At no point are you stuck with that version, and other builds do not disappear unless you explicitly delete them via the version manager.
+
+1. Access the version manager as before (`Help > Version Manager`)
+2. Click on your preferred version, e.g. **Release**
+3. Click Launch
+
+This should always bring you back to your original instance.
+
+:::info[Checking the version you are on]
+The window title of Eglantine will help you find your way around different builds.
+- A stable release will say "Eglantine-rc4" or similar.
+- An experimental release will say "Eglantine Daily Build 26/11/2026" or similar.
+- A branch specific build will say "Eglantine d38c69716e-nx2-experimental" (d38c69716e being the commit, nx2-experimental being the branch)
+:::
+
+
