@@ -1,92 +1,66 @@
 # Android
 
-## Dependencies
+## Prerequisites
 
-* [Android Studio](https://developer.android.com/studio)
-* [NDK 27+ and CMake 3.22.1](https://developer.android.com/studio/projects/install-ndk#default-version)
-* [Git](https://git-scm.com/download)
+- [Android Studio](https://developer.android.com/studio), with Android SDK Platform 36, NDK `28.2.13676358`, and CMake `3.31.5` installed through SDK Manager.
+- JDK 17 (Android Studio's bundled JBR is suitable).
+- Git, with the repository's submodules initialized.
 
-## WINDOWS ONLY - Additional Dependencies
+:::warning[Version requirements]
 
-* **[Visual Studio 2022 Community](https://visualstudio.microsoft.com/downloads/)** - **Make sure to select "Desktop development with C++" support in the installer. Make sure to update to the latest version if already installed.**
-* **[Vulkan SDK](https://vulkan.lunarg.com/sdk/home#windows)** - **Make sure to select Latest SDK.**
-  * A convenience script to install the latest SDK is provided in `.ci\windows\install-vulkan-sdk.ps1`.
+The Android app configures SDK Platform 36, NDK `28.2.13676358`, and CMake `3.31.5`. The root `CMakeLists.txt` also requires CMake 3.31 or newer. These differ from older Android instructions mentioning NDK 27+ and CMake 3.22.1; use the versions configured by the current project.
 
-## Cloning Eden with Git
+:::
+
+## Build with Android Studio
+
+1. Open `src/android` in Android Studio and allow Gradle sync to finish.
+2. In **Build > Select Build Variant**, choose a flavor and build type from the table below.
+3. Select **Build > Make Project**, or run the `app` configuration on a connected Android device.
+
+## Build from the terminal
+
+From the repository root, set the SDK and NDK locations if they are not already configured in Android Studio:
 
 ```sh
-git clone --recursive https://git.eden-emu.dev/eden-emu/eden.git
+export ANDROID_SDK_ROOT=/path/to/android/sdk
+export ANDROID_NDK_ROOT=/path/to/android/sdk/ndk/28.2.13676358
 ```
 
-Eden by default will be cloned into:
+Run a Gradle task from `src/android`. For example:
 
-* `C:\Users\<user-name>\eden` on Windows
-* `~/eden` on Linux and macOS
-
-## Building
-
-1. Start Android Studio, on the startup dialog select `Open`.
-2. Navigate to the `eden/src/android` directory and click on `OK`.
-3. In `Build > Select Build Variant`, select `release` or `relWithDebInfo` as the "Active build variant".
-4. Build the project with `Build > Make Project` or run it on an Android device with `Run > Run 'app'`.
-
-## Building with Terminal
-
-1. Download the SDK and NDK from Android Studio.
-2. Navigate to SDK and NDK paths.
-3. Then set ANDROID_SDK_ROOT and ANDROID_NDK_ROOT in terminal via
-   `export ANDROID_SDK_ROOT=`path`/to/sdk`
-   `export ANDROID_NDK_ROOT=`path`/to/ndk`.
-4. Navigate to `eden/src/android`.
-5. Then Build with `./gradlew assembleRelWithDebInfo`.
-6. To build the optimised build use `./gradlew assembleGenshinSpoofRelWithDebInfo`.
-7. You can pass extra variables to cmake via `-PYUZU_ANDROID_ARGS="-D..."`
-
-Remember to have a Java SDK installed if not already, on Debian and similar this is done with `sudo apt install openjdk-17-jdk`.
-
-### Script
-
-A convenience script for building is provided in `.ci/android/build.sh`. On Windows, this must be run in Git Bash or MSYS2. This script provides the following options:
-
-```txt
-Usage: build.sh [-c|--chromeos] [-t|--target FLAVOR] [-b|--build-type BUILD_TYPE]
-                [-h|--help] [-r|--release] [extra options]
-
-Build script for Android.
-Associated variables can be set outside the script,
-and will apply both to this script and the packaging script.
-bool values are "true" or "false"
-
-Options:
-    -c, --chromeos          Build for ChromeOS (x86_64) (variable: CHROMEOS, bool)
-                            Default: false
-    -r, --release           Enable update checker. If set, sets the DEVEL bool variable to false.
-                            By default, DEVEL is true.
-    -t, --target <FLAVOR>   Build flavor (variable: TARGET)
-                            Valid values are: legacy, optimized, standard
-                            Default: standard
-    -b, --build-type <TYPE> Build type (variable: TYPE)
-                            Valid values are: Release, RelWithDebInfo, Debug
-                            Default: Debug
-
-Extra arguments are passed to CMake (e.g. -DCMAKE_OPTION_NAME=VALUE)
-Set the CCACHE variable to "true" to enable build caching.
-The APK and AAB will be output into "artifacts".
+```sh
+cd src/android
+./gradlew assembleMainlineRelWithDebInfo
 ```
 
-Examples:
+Use `assemble<Flavor><BuildType>` for another combination (for example, `assembleGenshinSpoofRelWithDebInfo`). To pass additional arguments to CMake, set the Gradle project property `YUZU_ANDROID_ARGS`, for example:
 
-* Build legacy release with update checker:
-  * `.ci/android/build.sh -r -t legacy`
-* Build standard release with debug info without update checker for phones:
-  * `.ci/android/build.sh -b RelWithDebInfo`
-* Build optimized release with update checker for ChromeOS:
-  * `.ci/android/build.sh -c -r -t optimized`
+```sh
+./gradlew assembleMainlineRelWithDebInfo -PYUZU_ANDROID_ARGS="-DENABLE_DEBUG_TOOLS=ON"
+```
 
-### Additional Resources
+The APK is written under `app/build/outputs/apk/<flavor>/<buildType>/`. Bundle tasks (`bundle<Flavor><BuildType>`) write AABs under `app/build/outputs/bundle/<flavor><buildType>/`. The generated `copy<Flavor><BuildType>Outputs` task copies both artifacts, when built, into the repository's `artifacts/` directory.
 
-:::info
+## Build variants
 
-[https://developer.android.com/studio/intro/](https://developer.android.com/studio/intro/)
+The Android Gradle project combines one product flavor with one build type. All listed flavors target `arm64-v8a` except ChromeOS, which targets `x86_64`.
+
+| Flavor | App variant | Minimum Android SDK | Purpose |
+| --- | --- | ---: | --- |
+| `mainline` | Eglantine | 33 | Standard build |
+| `genshinSpoof` | Eglantine Optimized | 35 | Genshin Spoof build |
+| `legacy` | Eglantine Legacy | 29 | Compatibility patches for older GPUs |
+| `chromeOS` | Eglantine ChromeOS | 24 (default) | ChromeOS x86_64 build |
+
+| Build type | Gradle suffix | Description |
+| --- | --- | --- |
+| `debug` | `Debug` | Debuggable build |
+| `relWithDebInfo` | `RelWithDebInfo` | Debuggable release-style build with JNI debugging |
+| `release` | `Release` | Minified, non-debuggable build; uses the configured release keystore when available, otherwise the default debug key |
+
+:::note[ChromeOS task names]
+
+The Gradle flavor is named `chromeOS`; use that spelling in task names, such as `assembleChromeOSRelWithDebInfo`.
 
 :::

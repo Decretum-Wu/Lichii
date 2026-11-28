@@ -1,34 +1,37 @@
-# User Handbook - Installing Atmosphere Mods
+# Installing Atmosphere Mods
 
-Use this guide for when you want to install an Atmosphere-based mod for use in Eden.
+Use this guide to install an Atmosphere-based mod for use in Eden.
 
 **[See here](https://evilperson1337.notion.site/Installing-Atmosphere-Mods-2b057c2edaf681fe8d39cbfc2d0cc799) for an illustrated guide.**
 
----
-
-### Pre-Requisites
+## Before you begin
 
 - Eden already set up and functioning with keys and firmware
 - The mod you want to install
 
----
+:::warning[Back up your files]
+Back up any existing mod folder before replacing or merging files. Installing multiple mods that change the same files can cause conflicts; disable or remove one of the conflicting mods if the game does not behave as expected.
+:::
 
 ## Steps
 
-1. Right-Click the game you want to apply the mod to and select **Open Mod Data Location.**
-2. Create new folder inside the mod directory with the name of the mod.
-3. Extract the downloaded mod (if applicable) to a temporary directory.
-4. Locate the ***exefs*** and ***romfs*** folders inside the extracted mod - usually *atmosphere/contents/&lt;TITLE_ID&gt;*.
-5. Copy the ***exefs*** and ***romfs*** folders into the mod folder you created earlier.
-6. Restart Eden.
-7. Right-Click the game you installed the mod to and hit *Configure Game*.
-8. Look in the **Add-Ons** tab and observe that the Mod Name (or whatever you named the folder to earlier) now appears on the list and is selected.
-9. Hit **OK** and launch the game.  Your mod should now be active.
+1. In the game list, right-click the game and select **Open Mod Data Location**. Eden opens the game-specific mod directory, named with the game's title ID.
+2. Extract the downloaded mod if needed. For an Atmosphere package, find the game’s title-ID directory under `atmosphere/contents/<TITLE_ID>/`.
+3. In the opened Eden directory, create a subfolder for the mod, such as `MyMod`.
+4. Copy the mod’s `exefs`, `romfs`, and/or `romfslite` directories into that subfolder. Keep these directories at its top level:
 
-    :::note
+   ```text title="Example mod layout"
+   <Open Mod Data Location>/
+   └── MyMod/
+       ├── exefs/
+       ├── romfs/
+       └── romfslite/
+   ```
 
-    Your mod may not show up on the home screen initially, if it does not.  Hit the refresh button in the bottom-left of the window or go back into *Configure Game* and disable the mod by unchecking it, and clicking **OK**.  It should now appear on the home screen in the Add-Ons column correctly.  Just go back into the *Configure Game* and enable it again if you use this method.
+   Only include folders supplied by the mod. Eden also recognizes `romfs_ext` for extended RomFS content.
+5. Open the game’s **Configure Game** window and select the **Add-Ons** tab. Confirm the mod appears in the list and is enabled, then click **OK**.
+6. Launch the game. If the mod does not appear in the list, check that the folder nesting matches the example and that the mod contains a recognized folder with files.
 
+:::note[Atmosphere SD-card layout]
+Eden also reads LayeredFS content directly from the configured SDMC directory at `atmosphere/contents/<TITLE_ID>/`. In this location, place `exefs`, `romfs`, or `romfslite` directly under the title-ID directory (not inside a named mod subfolder). This SDMC location is listed as **SDMC** in Add-Ons.
 :::
-
-10. Your mod is now ready to play.

@@ -2,6 +2,9 @@
 sidebar_label: Building
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Building Eglantine
 
 :::warning[For Developers Only]
@@ -10,16 +13,16 @@ This guide is intended for developers ONLY. If you are not a developer or packag
 
 :::
 
-This is a full-fledged guide to build Eglantine on all supported platforms.
+This is a guide to building Eglantine on Windows, Linux, and macOS.
 
 If you already have a development environment set up:
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -G Ninja
-cmake --build build
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
 ```
 
-On Linux, macOS, and MinGW/MSYS2, make sure to read the [Dependencies](./Deps) guide. On Android, read its [dedicated page](./build/Android).
+Read the [Dependencies](./Deps) guide for platform requirements. Android has a [separate build process](./build/Android).
 
 ## Dependencies
 
@@ -66,52 +69,42 @@ Hit "Configure Project", then wait for CMake to finish configuring (may take a w
 
 ### Option B: Command Line
 
-<details>
-<summary>Click to Open</summary>
+Run CMake from the cloned repository. CMake and the selected build tool must be available in your `PATH`. The examples use Ninja; another supported generator can be selected with `-G`.
 
-> [!WARNING]
-> For all systems:
->
-> - *CMake* **MUST** be in your PATH (and also *ninja*, if you are using it as `<GENERATOR>`)
-> - You *MUST* be in the cloned *Eglantine* directory
->
-> On Windows:
->
-> - It's recommended to install **[Ninja](https://ninja-build.org/)**
-> - You must load **Visual C++ development environment**, this can be done by running our convenience script:
->   - `tools/windows/load-msvc-env.ps1` (for PowerShell 5+)
->   - `tools/windows/load-msvc-env.sh` (for MSYS2, Git Bash, etc)
+<Tabs groupId="os">
+<TabItem value="windows" label="Windows">
 
-Available `<GENERATOR>`:
+With MSVC, open a Visual C++ development environment first. The repository includes `tools/windows/load-msvc-env.ps1` for PowerShell and `tools/windows/load-msvc-env.sh` for MSYS2 or Git Bash.
 
-- MSYS2: `MSYS Makefiles`
-- MSVC: `Ninja` (preferred) or `Visual Studio 17 2022`
-- macOS: `Ninja` (preferred) or `Xcode`
-- Others: `Ninja` (preferred) or `UNIX Makefiles`
-
-Available `<BUILD_TYPE>`:
-
-- `Release` (default)
-- `RelWithDebInfo` (debug symbols--compiled executable will be large)
-- `Debug` (if you are using a debugger and annoyed with stuff getting optimized out)
-
-Caveat for Debug Builds:
-
-- If you're building with CCache, you will need to add the environment variable `CL` with the `/FS` flag ([Reference](https://learn.microsoft.com/pt-br/cpp/build/reference/fs-force-synchronous-pdb-writes?view=msvc-170))
-
-Also see the root CMakeLists.txt for more build options. Usually the default will provide the best experience, however.
-
-```sh
-cmake -S . -B build -G "<GENERATOR>" -DCMAKE_BUILD_TYPE=<BUILD_TYPE> -DYUZU_TESTS=OFF
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
 ```
 
-If you are on Windows and prefer to use Clang:
+For a clang-cl build, add `-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl` to the configure command.
+
+</TabItem>
+<TabItem value="linux" label="Linux">
 
 ```sh
-cmake -S . -B build -G "<GENERATOR>" -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
 ```
 
-</details>
+</TabItem>
+<TabItem value="macos" label="macOS">
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+```
+
+The project sets a macOS deployment target of 15.0.
+
+</TabItem>
+</Tabs>
+
+The single-configuration build types are `Debug`, `Release`, `RelWithDebInfo`, and `MinSizeRel`. With Visual Studio generators, CMake uses multi-configuration builds instead. See the root `CMakeLists.txt` for available CMake options, including the architecture-specific `YUZU_BUILD_PRESET`.
 
 ### Option C: [CLion](https://www.jetbrains.com/clion/)
 
@@ -158,11 +151,10 @@ cmake -S . -B build -G "<GENERATOR>" -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COM
 <details>
 <summary>Click to Open</summary>
 
-1. Install `"x64 Native Tools Command Prompt"` for VS from the installer and also install `cmake-gui`.
-2. Open `"x64 Native Tools Command Prompt"` and type `cmake-gui`.
-3. Click configure choose ninja generator > specify native compilers.
-4. Put `"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin/clang-cl.exe"` as your C/C++ compiler path.
-5. Open `Visual Studio > Open project` or Solution > Change to search for the CMake project file (`CMakeList.txt`) file on the cloned directory, and then build.
+1. Install the Visual Studio C++ tools and CMake.
+2. Open an x64 Visual C++ development environment.
+3. Configure the project with the Ninja generator and specify `clang-cl` as both the C and C++ compiler (see the Windows command-line tab).
+4. Open the cloned directory as a CMake project in Visual Studio and build.
 
 </details>
 
@@ -189,17 +181,17 @@ Simply hit Ctrl+B, or the "hammer" icon in the bottom left. To run, hit the "pla
 
 ### On Command Line
 
-If you are using the `UNIX Makefiles` or `Visual Studio 17 2022` as `<GENERATOR>`, you should also add `--parallel` for faster build times.
-
 ```sh
-cmake --build build
+cmake --build build --parallel
 ```
 
-Your compiled executable will be in:
+The Qt application is built to:
 
-- `build/bin/eglantine.exe` for Windows,
-- `build/bin/Eglantine.app/Contents/MacOS/eglantine` for macOS,
-- and `build/bin/eglantine` for others.
+- Windows: `build/bin/eglantine.exe`
+- macOS: `build/bin/eglantine.app/Contents/MacOS/eglantine`
+- Linux: `build/bin/eglantine`
+
+The optional SDL command-line frontend (`YUZU_CMD`, enabled by default on non-Android builds) is output as `eden-cli` in the same `build/bin` directory.
 
 ## Scripts
 

@@ -25,12 +25,13 @@ Adapted from [Selevet performance build 4](https://github.com/sylvieistaken/sele
   bitsets retain the generic traversal. The slot iterator also handles an empty
   first bitmap word correctly.
 
-:::note
+:::info[Mario Kart World preset]
 
-Handheld mode, ScaleForce, and FXAA are the defaults. Explicit saved preferences
-are retained. Accepting the startup recommendations saves the requested settings
-and reapplies the MKW preset after per-game configuration is loaded. Declining or
-closing the prompt preserves the user's settings.
+The built-in preset is named **Mario Kart World**. It recommends Vulkan, 1×
+resolution, Low GPU accuracy, asynchronous shaders, BC3 ASTC recompression,
+Conservative VRAM usage, reactive flushing off, FIFO relaxed VSync, docked mode,
+ScaleForce, and FXAA. These are preset recommendations, not universal defaults;
+the preset is applied to the per-game settings when accepted.
 
 :::
 
@@ -46,11 +47,10 @@ instead of Selevet's older command-readback implementation.
 
 ## Validation
 
-The regression tests exercise the real macro JIT with FIFO reallocations, uniform
-data mutation and session resets, descriptor-table growth and invalidation,
-batched shader removal against sequential invalidation, sparse slot iteration,
-and priority ordering against an independent queue model. Priority tests include
-both 64- and 128-priority queues.
+The regression tests cover the features described above, including macro execution
+with FIFO reallocations, uniform-data mutation and session resets, descriptor-table
+growth and invalidation, batched shader removal, sparse slot iteration, and
+priority ordering. Priority tests include 64- and 128-priority queues.
 
 The integration also retains the calibration-worker lifetime fix, repairs stale
 memory/timer test fixtures, and defines kernel TLS out of line for ThinLTO.
@@ -70,7 +70,18 @@ collision, audio, hitches, and stopping/closing. Asynchronous shaders can delay
 the appearance of new objects while their pipelines compile. A lower CPU counter
 alone does not establish an FPS gain. No locked-60-FPS result is claimed.
 
-`EDEN_NX2_FLUSH_DRAWS=4096` restores the previous native submission threshold for
-a controlled comparison. `EDEN_NX2_UBOREUSE=0` disables uniform allocation reuse.
+| Toggle | Default | Effect |
+| --- | --- | --- |
+| `EDEN_NX2_FLUSH_DRAWS` | 128 native draws (4096 when the `submit_budget` performance option is enabled) | Sets the native draw submission budget. Valid positive integers are clamped to 32–1,048,576; unset or invalid values use the applicable default. Use `4096` for a comparison with the legacy budget. |
+| `EDEN_NX2_UBOREUSE` | Enabled | Set to `0` to disable reuse of unchanged small uniform allocations within the current scheduler tick. |
+
+:::warning[Validation caveat]
+
+These switches are process-start settings, and the renderer reads them once.
+Compare the same course and route, game version, settings, and shader cache.
+Asynchronous shader compilation may delay newly appearing objects. A lower CPU
+counter alone does not establish an FPS gain; no locked-60-FPS result is claimed.
+
+:::
 
 Assisted by Codex.

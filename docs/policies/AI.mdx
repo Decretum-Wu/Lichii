@@ -54,12 +54,14 @@ Throughout this document, **must** and **must not** are inflexible, binding requ
 
 These apply to all contributions, whether AI-assisted or not. AI-assisted contributions also carry additional disclosure requirements as outlined in [Disclosure](#disclosure).
 
-1. *Disclosure*. Any and all usage of AI or LLM-based tools within any contribution **must** be explicitly marked and disclosed as appropriate.
-2. *Responsibility*. The human submitter of any contribution is held wholly responsible for the accuracy, completeness, and intent of what is submitted. You **must** be able to explain, defend, and revise your code during review.
-3. *Review*. All code **must** be thoroughly reviewed by the author before opening a PR or marking it ready for review.
-4. *Testing*. All code changes **must** be tested directly by the human author.
-5. *Quality*. All submitted code is held to a strict standard of excellence. Low-quality AI-generated content does not uphold this standard.
-6. *Licensing*. All code **must** be compatible with the GPLv3 or later. You **must** warrant that you have the right to submit it under those terms, and that it was not copied from work published under an incompatible license.
+| Requirement | Policy |
+| --- | --- |
+| *Disclosure* | Any and all usage of AI or LLM-based tools within any contribution **must** be explicitly marked and disclosed as appropriate. |
+| *Responsibility* | The human submitter of any contribution is held wholly responsible for the accuracy, completeness, and intent of what is submitted. You **must** be able to explain, defend, and revise your code during review. |
+| *Review* | All code **must** be thoroughly reviewed by the author before opening a PR or marking it ready for review. |
+| *Testing* | All code changes **must** be tested directly by the human author. |
+| *Quality* | All submitted code is held to a strict standard of excellence. Low-quality AI-generated content does not uphold this standard. |
+| *Licensing* | All code **must** be compatible with the GPLv3 or later. You **must** warrant that you have the right to submit it under those terms, and that it was not copied from work published under an incompatible license. |
 
 ## Sign-off, Authorship, and Copyright
 
@@ -90,14 +92,14 @@ Some usage cases are not necessarily forbidden nor permitted. These should be di
 
 This is a non-exhaustive list of strictly forbidden uses of AI and LLM-based tools.
 
-- Vibecoding, or changes entirely authored by AI agents without human intervention or understanding.
-  - If you don't choose to put in the necessary effort to understand every line of code you submitted, neither will we.
-- Fully AI-generated commit messages, PR descriptions, issues, or comments. See [Addendum: AI Commit Messages](#addendum-ai-commit-messages).
-- Submission of AI-assisted work that is not disclosed per the [Disclosure](#disclosure) requirements.
-- Low-quality submissions that fail to satisfy our standard of code excellence.
-- Submitting secrets, credentials, private user data, or unpublished security reports to third-party AI services.
-  - This includes console keys, encryption material, and private vulnerability disclosures.
-- Verbatim AI code reviews (e.g. Codex/Copilot reviews).
+| Forbidden use | Details |
+| --- | --- |
+| Vibecoding, or changes entirely authored by AI agents without human intervention or understanding. | If you don't choose to put in the necessary effort to understand every line of code you submitted, neither will we. |
+| Fully AI-generated commit messages, PR descriptions, issues, or comments. See [Addendum: AI Commit Messages](#addendum-ai-commit-messages). | |
+| Submission of AI-assisted work that is not disclosed per the [Disclosure](#disclosure) requirements. | |
+| Low-quality submissions that fail to satisfy our standard of code excellence. | |
+| Submitting secrets, credentials, private user data, or unpublished security reports to third-party AI services. | This includes console keys, encryption material, and private vulnerability disclosures. |
+| Verbatim AI code reviews (e.g. Codex/Copilot reviews). | |
 
 ## Human Effort Denial of Service
 
@@ -171,12 +173,14 @@ These changes eliminate redundant code, reduce the risk of UUID → index mismat
 Fixes: potential inconsistency when user order changes between UI and backend
 ```
 
-This:
+:::warning[Why this is a bad example]
 
 - Is needlessly verbose (nobody cares about most of these details)
 - Doesn't address the actual purpose of the PR (fixing a double-deletion bug in the profile manager)
 - Has unicode arrows (this is bad for command-line editors)
 - Uses corporate and word-salad language that pads out the message to make it look like a lot changed
+
+:::
 
 A good commit message should be concise, descriptive, and convey the *intent* behind the change, such as the bug being fixed or the feature being added. It should *not* be a detailed changelog of every individual byte that's changed.
 

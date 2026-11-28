@@ -1,206 +1,60 @@
 # User Handbook - Installing Mods
 
-## General Notes
+## General notes
 
-**Note:** When installing a mod, always read the mod's installation instructions.
+Always read a mod's installation instructions. Mods made for console-side frameworks such as ARCropolis, Skyline, or Atmosphere plugins are not the same as mods installed through Eglantine's built-in mod loader.
 
-This is especially important if a mod uses a framework such as **ARCropolis**, **Skyline**, or **Atmosphere plugins**. In those cases, follow the framework's instructions instead of using Eden's normal mod folder.
+:::warning[Updates can break mods]
+Game updates can change the files or executable build that a mod targets. If a mod stops working after an update, check whether its author has released a version for that game update. You can also disable an update in the game's **Add-Ons** settings to test compatibility.
+:::
 
-For example, **Super Smash Bros. Ultimate** uses such a framework. See the related section below for details.
+## Install built-in mods
 
----
+1. Right-click a game in the game list and select **Open Mod Data Location**.
+2. Put each mod in its own subfolder in the opened directory. Alternatively, use the **Add-Ons** tab in **Configure Game** to install a mod folder or ZIP archive.
+3. In **Configure Game** > **Add-Ons**, use the checkboxes to enable or disable mods, updates, and DLC.
 
-# Installing Mods for Most Games
+The mod directory is organized by title ID:
 
-1. Right click a game in the game list.
-2. Click **"Open Mod Data Location"**.
-3. Extract the mod into that folder.
-
-Each mod should be placed inside **its own subfolder**.
-
----
-
-# Enabling or Disabling Mods
-
-1. Right click the game in the game list.
-2. Click **Configure Game**.
-3. In the **Add-Ons** tab, enable or disable mods, updates, and DLC by ticking or unticking their boxes.
-
----
-
-# Important Note About SD Card Paths
-
-Some mods are designed for real Nintendo Switch consoles and refer to the **SD card root**.
-
-The emulated SD card is located at:
-
-```
-%AppData%\eden\sdmc
+```text
+<Eglantine data directory>/load/<16-digit title ID>/<mod name>/
 ```
 
-Example:
+For example, the traditional RomFS mod path for Super Smash Bros. Ultimate is:
 
-```
-Switch instruction:  sd:/ultimate/mods
-Eden equivalent:     sdmc/ultimate/mods
-```
-
----
-
-# Framework-Based Mods (Super Smash Bros. Ultimate)
-
-Some games require external mod frameworks instead of the built-in mod loader.
-
-The most common example is **Super Smash Bros. Ultimate**.
-
-These mods are installed directly to the **emulated SD card**, not the normal Eden mod folder.
-
----
-
-# Installing the ARCropolis Modding Framework
-
-**Note:** Some mod packs bundle ARCropolis with their installer (for example, Smash Ult-S).
-
----
-
-## 1. Download ARCropolis
-
-Download the latest release:
-
-https://github.com/Raytwo/ARCropolis/releases/
-
----
-
-## 2. Install ARCropolis
-
-Extract the **`atmosphere`** folder into:
-
-```
-%AppData%\eden\sdmc
+```text
+<Eglantine data directory>/load/01006A800016E000/<mod name>/romfs/
 ```
 
-This is the **emulated SD card directory**.
+The Add-Ons list identifies a mod by the folders and files it contains. Supported built-in mod content includes:
 
-Verify installation by checking that the following file exists:
+| Content | Location inside a mod folder | Notes |
+| --- | --- | --- |
+| LayeredFS | `romfs/` or `romfslite/` | Replaces or adds RomFS files. |
+| Extended LayeredFS | `romfs_ext/` | Applies an extended RomFS layer. |
+| Layered ExeFS | `exefs/` | Layers recognized ExeFS files. |
+| IPS patches | `exefs/*.ips` | Applied when the patch matches the executable build ID. |
+| IPSwitch patches | `exefs/*.pchtxt` | Applied when the patch's build ID matches. |
+| Cheats | `cheats/<build ID>.txt` | Cheats are associated with the matching executable build ID. |
 
-```
-sdmc\atmosphere\contents\01006A800016E000\romfs\skyline\plugins\libarcropolis.nro
-```
+Folder names are matched case-insensitively when loading LayeredFS and ExeFS directories. ExeFS patch files are only applied when their build ID matches the game executable.
 
----
+## Mods on the emulated SD card
 
-## 3. Download Skyline
+Eglantine also reads LayeredFS content from the emulated SD card's Atmosphere contents directory:
 
-Download the latest Skyline release:
-
-https://github.com/skyline-dev/skyline/releases
-
-Skyline used to be bundled with ARCropolis but is now distributed separately to avoid compatibility issues caused by outdated bundled versions.
-
----
-
-## 4. Install Skyline
-
-Extract the **`exefs`** folder into:
-
-```
-sdmc\atmosphere\contents\01006A800016E000
+```text
+<Eglantine data directory>/sdmc/atmosphere/contents/<16-digit title ID>/
 ```
 
-The `exefs` folder should be **next to the `romfs` folder**.
+For example, built-in LayeredFS folders for Super Smash Bros. Ultimate can be placed under:
 
-Verify installation by checking that the following file exists:
-
-```
-%AppData%\eden\sdmc\atmosphere\contents\01006A800016E000\exefs\subsdk9
+```text
+<Eglantine data directory>/sdmc/atmosphere/contents/01006A800016E000/
 ```
 
----
+This SD-card path supports LayeredFS (`romfs/`, `romfslite/`, and `romfs_ext/`) and Layered ExeFS (`exefs/`). It is separate from the regular `load/<title ID>` mod directory.
 
-## 5. Launch the Game Once
-
-Start the game and make sure you see the **ARCropolis version text on the title screen**.
-
-This will also create the folders required for installing mods.
-
----
-
-## 6. Install Smash Ultimate Mods
-
-Install mods inside:
-
-```
-sdmc\ultimate\mods
-```
-
-Each mod must be placed inside **its own subfolder**.
-
-Example:
-
-```
-sdmc\ultimate\mods\ExampleMod
-```
-
----
-
-# Troubleshooting
-
-## ARCropolis text does not appear on startup
-
-Check the following:
-
-- `libarcropolis.nro` exists in:
-
-    ```
-    sdmc\atmosphere\contents\01006A800016E000\romfs\skyline\plugins
-    ```
-
-- `subsdk9` exists in:
-
-    ```
-    sdmc\atmosphere\contents\01006A800016E000\exefs
-    ```
-
-- Files were extracted to:
-
-    ```
-    %AppData%\eden\sdmc
-    ```
-
----
-
-## Mods are not loading
-
-Make sure mods are installed inside:
-
-```
-sdmc\ultimate\mods
-```
-
-Each mod must have its **own subfolder**.
-
-Correct example:
-
-```
-sdmc\ultimate\mods\ExampleMod
-```
-
-Incorrect example:
-
-```
-sdmc\ultimate\mods\ExampleMod\ExampleMod
-```
-
----
-
-## Installing mods in the wrong folder
-
-ARCropolis mods **do not go in Eden's normal mod folder**.
-
-Do **not** install Smash mods here:
-
-```
-user\load\01006A800016E000
-```
-
-That folder is only used for traditional **RomFS mods**, not ARCropolis.
+:::note[Console mod frameworks]
+The built-in loader's SD-card LayeredFS support does not itself install or run console-side frameworks or plugins. Follow the framework's own instructions, and do not assume that copying its Atmosphere files makes the framework available in Eglantine.
+:::

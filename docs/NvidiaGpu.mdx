@@ -1,145 +1,45 @@
 # The NVIDIA SM86 (Maxwell) GPU - Instruction set
 
-[AL2P](#al2p)
-[ALD](#ald)
-[AST](#ast)
-[ATOM](#atom)
-[ATOMS](#atoms)
-[B2R](#b2r)
-[BAR](#bar)
-[BFE](#bfe)
-[BFI](#bfi)
-[BPT](#bpt)
-[BRA](#bra)
-[BRK](#brk)
-[BRX](#brx)
-[CAL](#cal)
-[CCTL](#cctl)
-[CCTLL](#cctll)
-[CONT](#cont)
-[CS2R](#cs2r)
-[CSET](#cset)
-[CSETP](#csetp)
-[DADD](#dadd)
-[DEPBAR](#depbar)
-[DFMA](#dfma)
-[DMNMX](#dmnmx)
-[DMUL](#dmul)
-[DSET](#dset)
-[DSETP](#dsetp)
-[EXIT](#exit)
-[F2F](#f2f)
-[F2I](#f2i)
-[FADD](#fadd)
-[FCHK](#fchk)
-[FCMP](#fcmp)
-[FFMA](#ffma)
-[FLO](#flo)
-[FMNMX](#fmnmx)
-[FMUL](#fmul)
-[FSET](#fset)
-[FSETP](#fsetp)
-[FSWZADD](#fswzadd)
-[GETCRSPTR](#getcrsptr)
-[GETLMEMBASE](#getlmembase)
-[HADD2](#hadd2)
-[HFMA2](#hfma2)
-[HMUL2](#hmul2)
-[HSET2](#hset2)
-[HSETP2](#hsetp2)
-[I2F](#i2f)
-[I2I](#i2i)
-[IADD](#iadd)
-[IADD3](#iadd3)
-[ICMP](#icmp)
-[IDE](#ide)
-[IDP](#idp)
-[IMAD](#imad)
-[IMADSP](#imadsp)
-[IMNMX](#imnmx)
-[IMUL](#imul)
-[IPA](#ipa)
-[ISBERD](#isberd)
-[ISCADD](#iscadd)
-[ISET](#iset)
-[ISETP](#isetp)
-[JCAL](#jcal)
-[JMP](#jmp)
-[JMX](#jmx)
-[KIL](#kil)
-[LD](#ld)
-[LDC](#ldc)
-[LDG](#ldg)
-[LDL](#ldl)
-[LDS](#lds)
-[LEA](#lea)
-[LEPC](#lepc)
-[LONGJMP](#longjmp)
-[LOP](#lop)
-[LOP3](#lop3)
-[MEMBAR](#membar)
-[MOV](#mov)
-[MUFU](#mufu)
-[NOP](#nop)
-[OUT](#out)
-[P2R](#p2r)
-[PBK](#pbk)
-[PCNT](#pcnt)
-[PEXIT](#pexit)
-[PIXLD](#pixld)
-[PLONGJMP](#plongjmp)
-[POPC](#popc)
-[PRET](#pret)
-[PRMT](#prmt)
-[PSET](#pset)
-[PSETP](#psetp)
-[R2B](#r2b)
-[R2P](#r2p)
-[RAM](#ram)
-[RED](#red)
-[RET](#ret)
-[RRO](#rro)
-[RTT](#rtt)
-[S2R](#s2r)
-[SAM](#sam)
-[SEL](#sel)
-[SETCRSPTR](#setcrsptr)
-[SETLMEMBASE](#setlmembase)
-[SHF](#shf)
-[SHFL](#shfl)
-[SHL](#shl)
-[SHR](#shr)
-[SSY](#ssy)
-[ST](#st)
-[STG](#stg)
-[STL](#stl)
-[STP](#stp)
-[STS](#sts)
-[SUATOM](#suatom)
-[SULD](#suld)
-[SURED](#sured)
-[SUST](#sust)
-[SYNC](#sync)
-[TEX](#tex)
-[TLD](#tld)
-[TLD4](#tld4)
-[TMML](#tmml)
-[TXA](#txa)
-[TXD](#txd)
-[TXQ](#txq)
-[VABSDIFF](#vabsdiff)
-[VABSDIFF4](#vabsdiff4)
-[VADD](#vadd)
-[VMAD](#vmad)
-[VMNMX](#vmnmx)
-[VOTE](#vote)
-[VSET](#vset)
-[VSETP](#vsetp)
-[VSHL](#vshl)
-[VSHR](#vshr)
-[XMAD](#xmad)
 
-NOTE: Regenerate TOC with `cat docs/gpu/README.md | grep '#' | cut -d '#' -f 2 | tr -d ' ' | awk '{print "["$1"](#"$1")"}'`.
+| Instruction | Instruction | Instruction | Instruction | Instruction |
+| --- | --- | --- | --- | --- |
+| [AL2P](#al2p) | [ALD](#ald) | [AST](#ast) | [ATOM](#atom) | [ATOMS](#atoms) |
+| [B2R](#b2r) | [BAR](#bar) | [BFE](#bfe) | [BFI](#bfi) | [BPT](#bpt) |
+| [BRA](#bra) | [BRK](#brk) | [BRX](#brx) | [CAL](#cal) | [CCTL](#cctl) |
+| [CCTLL](#cctll) | [CCTLT](#cctlt) | [CONT](#cont) | [CS2R](#cs2r) | [CSET](#cset) |
+| [CSETP](#csetp) | [DADD](#dadd) | [DEPBAR](#depbar) | [DFMA](#dfma) | [DMNMX](#dmnmx) |
+| [DMUL](#dmul) | [DSET](#dset) | [DSETP](#dsetp) | [EXIT](#exit) | [F2F](#f2f) |
+| [F2I](#f2i) | [FADD](#fadd) | [FCHK](#fchk) | [FCMP](#fcmp) | [FFMA](#ffma) |
+| [FLO](#flo) | [FMNMX](#fmnmx) | [FMUL](#fmul) | [FSET](#fset) | [FSETP](#fsetp) |
+| [FSWZADD](#fswzadd) | [GETCRSPTR](#getcrsptr) | [GETLMEMBASE](#getlmembase) | [HADD2](#hadd2) | [HFMA2](#hfma2) |
+| [HMUL2](#hmul2) | [HSET2](#hset2) | [HSETP2](#hsetp2) | [I2F](#i2f) | [I2I](#i2i) |
+| [IADD](#iadd) | [IADD3](#iadd3) | [ICMP](#icmp) | [IDE](#ide) | [IDP](#idp) |
+| [IMAD](#imad) | [IMADSP](#imadsp) | [IMNMX](#imnmx) | [IMUL](#imul) | [IPA](#ipa) |
+| [ISBE](#isbe) | [ISBERD](#isberd) | [ISCADD](#iscadd) | [ISET](#iset) | [ISETP](#isetp) |
+| [JCAL](#jcal) | [JMP](#jmp) | [JMX](#jmx) | [KIL](#kil) | [LD](#ld) |
+| [LDC](#ldc) | [LDG](#ldg) | [LDL](#ldl) | [LDS](#lds) | [LEA](#lea) |
+| [LEPC](#lepc) | [LONGJMP](#longjmp) | [LOP](#lop) | [LOP3](#lop3) | [MEMBAR](#membar) |
+| [MOV](#mov) | [MUFU](#mufu) | [NOP](#nop) | [OUT](#out) | [P2R](#p2r) |
+| [PBK](#pbk) | [PCNT](#pcnt) | [PEXIT](#pexit) | [PIXLD](#pixld) | [PLONGJMP](#plongjmp) |
+| [POPC](#popc) | [PRET](#pret) | [PRMT](#prmt) | [PSET](#pset) | [PSETP](#psetp) |
+| [R2B](#r2b) | [R2P](#r2p) | [RAM](#ram) | [RED](#red) | [RET](#ret) |
+| [RRO](#rro) | [RTT](#rtt) | [S2R](#s2r) | [SAM](#sam) | [SEL](#sel) |
+| [SETCRSPTR](#setcrsptr) | [SETLMEMBASE](#setlmembase) | [SHF](#shf) | [SHFL](#shfl) | [SHL](#shl) |
+| [SHR](#shr) | [SSY](#ssy) | [ST](#st) | [STG](#stg) | [STL](#stl) |
+| [STP](#stp) | [STS](#sts) | [SUATOM](#suatom) | [SULD](#suld) | [SURED](#sured) |
+| [SUST](#sust) | [SYNC](#sync) | [TENSOR_MUL_ADD](#tensor_mul_add) | [TEX](#tex) | [TLD](#tld) |
+| [TLD4](#tld4) | [TMML](#tmml) | [TXA](#txa) | [TXD](#txd) | [TXQ](#txq) |
+| [VABSDIFF](#vabsdiff) | [VABSDIFF4](#vabsdiff4) | [VADD](#vadd) | [VMAD](#vmad) | [VMNMX](#vmnmx) |
+| [VOTE](#vote) | [VSET](#vset) | [VSETP](#vsetp) | [VSHL](#vshl) | [VSHR](#vshr) |
+| [XMAD](#xmad) |
+
+:::note[Regenerating the instruction index]
+Regenerate the index from the instruction headings with:
+
+```sh
+cat docs/gpu/README.md | grep '#' | cut -d '#' -f 2 | tr -d ' ' | awk '{print "["$1"](#"$1")"}'
+```
+:::
 
 The numbers (in binary) represent the opcodes; `-` signifies "don't care".
 
@@ -213,6 +113,9 @@ Break.
 `1110 1111 011- ----`
 
 Cache Control.
+
+## CCTLT
+`1110 1011 1111 0--0`
 
 ## CCTLL
 `1110 1111 100- ----`
@@ -486,6 +389,9 @@ Integer Multiply.
 
 ## IPA
 `1110 0000 ---- ----`
+
+## ISBE
+`1110 1111 1100 0---`
 
 ## ISBERD
 `1110 1111 1101 0---`
@@ -794,6 +700,9 @@ Surface Store.
 - **TEXS**: `1101 -00- ---- ----`
 
 Texture Fetch with scalar/non-vec4 source/destinations.
+
+## TENSOR_MUL_ADD
+`0101 1101 0011 0---`
 
 ## TLD
 - **TLD**: `1101 1100 ---- ----`

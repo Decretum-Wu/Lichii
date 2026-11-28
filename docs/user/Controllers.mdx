@@ -4,7 +4,7 @@ Most of the controls should work out of the box. If not, use a joystick calibrat
 
 - https://github.com/dkosmari/calibrate-joystick
 
-## Using external controllers on the Steamdeck
+## Using external controllers on the Steam Deck
 
 In desktop mode ignore your Pro controller/XBOX controller external controller and use **Steam Virtual Gamepad 0 as Player 1**. If you have multiple external controllers set **Player 2 to Steam Virtual Gamepad 1**. Steam app must not be closed on desktop mode.
 
@@ -14,7 +14,7 @@ Turn off controller then go to gaming mode. Try not to touch any buttons on the 
 
 Basically the Steamdeck or the external controller is fighting for position 0 and it depends on what is touched first after waking from sleep.
 
-## Configuring Controller Profiles
+## Configuring controller profiles
 
 Use this guide for when you want to configure specific controller settings to be reused.
 
@@ -22,13 +22,13 @@ Use this guide for when you want to configure specific controller settings to be
 
 ---
 
-#### Pre-Requisites
+### Prerequisites
 
 - Eden Set Up and Configured
 
 ---
 
-#### Steps
+### Steps
 
 1. Launch Eden and wait for it to load.
 2. Navigate to `Emulation > Configure...`
@@ -44,22 +44,24 @@ Use this guide when you want to set up specific controller profiles for specific
 
 ---
 
-#### Pre-Requisites
+### Prerequisites
 
 - Eden Emulator set up and fully configured
 - Controller Profile Created
 
 ---
 
-#### Steps
+### Steps
 
 1. *Right-Click* the game you want to apply the profile to in the main window and select **Properties.**
 2. Navigate to the **Input Profiles** tab in the window that appears. Drop down on *Player 1 profile* (or whatever player profile you want to apply it to) and select the profile you want.
 
     :::note
-
-    You may have to resize the window to see all tabs, or press the arrows by the tabs to see **Input Profiles**.
-
-:::
+    The per-game tab is named **Input Profiles**. It includes a selector for each player; choose **Use global input configuration** to use that player's global settings instead of a profile.
+    :::
 3. Click **OK** to apply the profile mapping.
-4. Launch the game and confirm that the profile is applied, regardless of what the global configuration is.
+4. Launch the game and confirm that the profile is applied.
+
+:::warning[Profile behavior]
+Per-game profile selections override the global configuration for the selected player. Use **Use global input configuration** to switch that player back to global settings.
+:::

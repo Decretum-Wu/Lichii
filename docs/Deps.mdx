@@ -48,54 +48,29 @@ If you are on **Windows** and building with **MSVC** or **clang-cl**, you may go
 
 ## Externals
 
-The following are handled by Eden's externals:
+Dependencies are declared in [`cpmfile.json`](https://github.com/Eglantine-Community/Eglantine/blob/nx2/cpmfile.json). CPM downloads missing dependencies; on supported Unix-like builds, packages may be resolved from the system unless CPM is forced to bundle. `CPMUTIL_FORCE_SYSTEM=ON` requests system packages.
 
-* [FFmpeg](https://ffmpeg.org/) (should use `-DYUZU_USE_EXTERNAL_FFMPEG=ON`)
-* [SDL3](https://www.libsdl.org/download-2.0.php) 3.2.10+ (Use `-DYUZU_USE_BUNDLED_SDL2=ON` to reduce compile time)
-
-All other dependencies will be downloaded and built by [CPM](https://github.com/cpm-cmake/CPM.cmake/) if `YUZU_USE_CPM` is on, but will always use system dependencies if available (UNIX-like only):
-
-* [Boost](https://www.boost.org/users/download/) 1.57.0+
-* [Catch2](https://github.com/catchorg/Catch2) 3.0.1 if `YUZU_TESTS` or `DYNARMIC_TESTS` are on
-* [fmt](https://fmt.dev/) 8.0.1+
-* [lz4](http://www.lz4.org)
-* [nlohmann_json](https://github.com/nlohmann/json) 3.8+
-* [OpenSSL](https://www.openssl.org/source/) 3+
-* [ZLIB](https://www.zlib.net/) 1.2+
-* [zstd](https://facebook.github.io/zstd/) 1.5+
-* [enet](http://enet.bespin.org/) 1.3+
-* [Opus](https://opus-codec.org/) 1.3+
-
-Vulkan 1.3.274+ is also needed:
-
-* [VulkanUtilityLibraries](https://github.com/KhronosGroup/Vulkan-Utility-Libraries)
-* [VulkanHeaders](https://github.com/KhronosGroup/Vulkan-Headers)
-* [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools)
-* [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers)
-
-Certain other dependencies will be fetched by CPM regardless. System packages *can* be used for these libraries, but many are either not packaged by most distributions OR have issues when used by the system:
-
-* [SimpleIni](https://github.com/brofield/simpleini)
-* [DiscordRPC](https://github.com/eden-emulator/discord-rpc)
-* [cubeb](https://github.com/mozilla/cubeb)
-* [libusb](https://github.com/libusb/libusb)
-* [VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator)
-* [sirit](https://github.com/eden-emulator/sirit)
-* [httplib](https://github.com/yhirose/cpp-httplib) - if `ENABLE_UPDATE_CHECKER` or `ENABLE_WEB_SERVICE` are on
-  - This package is known to be broken on the AUR.
-* [cpp-jwt](https://github.com/arun11299/cpp-jwt) 1.4+ - if `ENABLE_WEB_SERVICE` is on
-
-On amd64:
-
-* [xbyak](https://github.com/herumi/xbyak) - 7.22 or earlier is recommended
-
-On aarch64 OR if `DYNARMIC_TESTS` is on:
-
-* [oaknut](https://github.com/merryhime/oaknut) 2.0.1+
-
-On riscv64:
-
-* [biscuit](https://github.com/lioncash/biscuit) 0.9.1+
+| Dependency | Minimum version / condition |
+| --- | --- |
+| [Boost](https://www.boost.org/users/download/) | 1.84 |
+| [Catch2](https://github.com/catchorg/Catch2) | 3.0.1; required when `YUZU_TESTS` or `DYNARMIC_TESTS` is enabled |
+| [fmt](https://fmt.dev/) | 8 |
+| [lz4](http://www.lz4.org) | CPM |
+| [nlohmann_json](https://github.com/nlohmann/json) | 3.8 |
+| [OpenSSL](https://www.openssl.org/source/) | 3.0 |
+| [ZLIB](https://www.zlib.net/) | 1.2 |
+| [zstd](https://facebook.github.io/zstd/) | 1.5; bundled by the build |
+| [enet](http://enet.bespin.org/) | 1.3 |
+| [Opus](https://opus-codec.org/) | 1.3 |
+| [SDL3](https://www.libsdl.org/) | 3.2.10; system or bundled with `YUZU_USE_BUNDLED_SDL3=ON` |
+| [FFmpeg](https://ffmpeg.org/) | System FFmpeg is used by default where applicable; `YUZU_USE_EXTERNAL_FFMPEG=ON` builds from external source |
+| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [Vulkan-Utility-Libraries](https://github.com/KhronosGroup/Vulkan-Utility-Libraries), [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | Vulkan development dependencies |
+| [SimpleIni](https://github.com/brofield/simpleini), [DiscordRPC](https://github.com/eden-emulator/discord-rpc), [cubeb](https://github.com/mozilla/cubeb), [libusb](https://github.com/libusb/libusb), [VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator), [sirit](https://github.com/eden-emulator/sirit) | CPM-managed dependencies |
+| [httplib](https://github.com/yhirose/cpp-httplib) | When `ENABLE_UPDATE_CHECKER` or `ENABLE_WEB_SERVICE` is enabled |
+| [cpp-jwt](https://github.com/arun11299/cpp-jwt) | 1.4+; when `ENABLE_WEB_SERVICE` or `ENABLE_UPDATE_CHECKER` is enabled |
+| [xbyak](https://github.com/herumi/xbyak) | x86/x86_64 |
+| [oaknut](https://github.com/merryhime/oaknut) | 2.0.1+; aarch64 or `DYNARMIC_TESTS` |
+| [biscuit](https://github.com/lioncash/biscuit) | riscv64 |
 
 ## Commands
 
@@ -103,7 +78,8 @@ These are commands to install all necessary dependencies on various Linux and BS
 
 Notes for writers: Include build tools as well, assume user has NOTHING installed (i.e a fresh install) but that they have updated beforehand so no `upgrade && update` or equivalent should be mentioned - except for rolling release systems like Arch.
 
-### Gentoo Linux
+<details>
+<summary>Gentoo Linux</summary>
 
 GURU must be enabled:
 
@@ -148,7 +124,10 @@ Required USE flags:
 
 [Caveats](./Caveats#gentoo-linux)
 
-### Arch Linux
+</details>
+
+<details>
+<summary>Arch Linux</summary>
 
 ```sh
 sudo pacman -Syu --needed base-devel boost catch2 cmake enet ffmpeg fmt git glslang libzip lz4 ninja nlohmann-json openssl opus qt6-base qt6-multimedia qt6-charts sdl3 zlib zstd zip unzip vulkan-headers vulkan-utility-libraries libusb spirv-tools spirv-headers
@@ -158,7 +137,10 @@ sudo pacman -Syu --needed base-devel boost catch2 cmake enet ffmpeg fmt git glsl
 * Proper Wayland support requires `qt6-wayland`
 * GCC 11 or later is required.
 
-### Ubuntu, Debian, Mint Linux
+</details>
+
+<details>
+<summary>Ubuntu, Debian, Mint Linux</summary>
 
 ```sh
 sudo apt-get install autoconf cmake g++ gcc git glslang-tools libglu1-mesa-dev libhidapi-dev libpulse-dev libtool libudev-dev libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxext-dev libxkbcommon-x11-0 mesa-common-dev nasm ninja-build qt6-base-private-dev catch2 libfmt-dev liblz4-dev nlohmann-json3-dev libzstd-dev libssl-dev libavfilter-dev libavcodec-dev libswscale-dev pkg-config zlib1g-dev libva-dev libvdpau-dev qt6-tools-dev qt6-charts-dev libvulkan-dev spirv-tools spirv-headers libusb-1.0-0-dev libxbyak-dev libboost-dev libboost-fiber-dev libboost-context-dev libsdl3-dev libopus-dev libasound2t64 vulkan-utility-libraries-dev
@@ -167,7 +149,10 @@ sudo apt-get install autoconf cmake g++ gcc git glslang-tools libglu1-mesa-dev l
 * Ubuntu 26.04, Linux Mint 22.3, or Debian 13 or later is required.
 * To enable QT Web Engine, add `-DYUZU_USE_QT_WEB_ENGINE=ON` when running CMake.
 
-### AlmaLinux, Fedora, Red Hat Linux
+</details>
+
+<details>
+<summary>AlmaLinux, Fedora, Red Hat Linux</summary>
 
 **Fedora:**
 
@@ -175,7 +160,7 @@ sudo apt-get install autoconf cmake g++ gcc git glslang-tools libglu1-mesa-dev l
 sudo dnf install autoconf cmake fmt-devel gcc{,-c++} glslang hidapi-devel json-devel libtool libusb1-devel libzstd-devel lz4-devel nasm ninja-build openssl-devel pulseaudio-libs-devel qt6-linguist qt6-qtbase{-private,}-devel qt6-qtwebengine-devel qt6-qtmultimedia-devel qt6-charts-devel speexdsp-devel wayland-devel zlib-devel ffmpeg-devel libXext-devel boost jq
 ```
 
-**AlmaLinux** (use `YUZU_USE_CPM=ON`):
+**AlmaLinux** (CPM-managed dependencies are used where needed):
 
 ```sh
 # vvv - Only if RPMfusion is not installed or EPEL isn't either
@@ -194,7 +179,10 @@ For systems like OpenEuler or derivates, don't forget to also install: `SDL3-dev
 * Fedora 32 or later is required.
 * Fedora 36+ users with GCC 12 need Clang and should configure CMake with: `cmake -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang -B build`
 
-### Alpine Linux
+</details>
+
+<details>
+<summary>Alpine Linux</summary>
 
 First, enable the community repository; [see here](https://wiki.alpinelinux.org/wiki/Repositories#Enabling_the_community_repository).
 
@@ -205,7 +193,10 @@ setup-apkrepos -c
 apk add g++ git cmake make mesa-dev qt6-qtbase-dev qt6-qtbase-private-dev libquazip1-qt6 ffmpeg-dev qt6-charts-dev libusb-dev libtool boost-dev sdl3-dev zstd-dev vulkan-utility-libraries spirv-tools-dev openssl-dev nlohmann-json lz4-dev opus-dev jq patch
 ```
 
-### Void Linux
+</details>
+
+<details>
+<summary>Void Linux</summary>
 
 ```sh
 xbps-install -Su git make cmake clang pkg-config patch SPIRV-Tools-devel SPIRV-Headers lz4 liblz4-devel boost-devel ffmpeg6-devel catch2 Vulkan-Utility-Libraries Vulkan-Headers glslang openssl-devel SDL3-devel quazip-qt6-devel qt6-base-devel qt6-qt5compat-devel qt6-charts-devel fmt-devel json-c++ libenet-devel libusb-devel
@@ -213,13 +204,19 @@ xbps-install -Su git make cmake clang pkg-config patch SPIRV-Tools-devel SPIRV-H
 
 Yes, `nlohmann-json` is just named `json-c++`. Why?
 
-### NixOS
+</details>
 
-A convenience script is provided on the root of this project [shell.nix](https://github.com/Eglantine-Community/Eglantine/blob/nx2/shell.nix). Run the usual `nix-shell`.
+<details>
+<summary>NixOS</summary>
 
-If you're going for a pure build (i.e no downloaded deps), use `-DYUZU_USE_CPM=ON -DCPMUTIL_FORCE_SYSTEM=ON`.
+A convenience shell is provided in [shell.nix](https://github.com/Eglantine-Community/Eglantine/blob/nx2/shell.nix); run `nix-shell` from the repository root. The flake also exposes a development shell.
 
-### macOS
+To require system packages instead of downloading CPM dependencies, configure with `-DCPMUTIL_FORCE_SYSTEM=ON`.
+
+</details>
+
+<details>
+<summary>macOS</summary>
 
 Install dependencies from **[Homebrew](https://brew.sh/)**
 
@@ -237,7 +234,10 @@ brew install molten-vk
 
 [Caveats](./Caveats#macos).
 
-### FreeBSD
+</details>
+
+<details>
+<summary>FreeBSD</summary>
 
 As root run:
 ```sh
@@ -248,7 +248,10 @@ If using FreeBSD 12 or prior, use `devel/pkg-config` instead.
 
 [Caveats](./Caveats#freebsd).
 
-### NetBSD
+</details>
+
+<details>
+<summary>NetBSD</summary>
 
 For NetBSD +10.1:
 
@@ -258,7 +261,10 @@ pkgin install git cmake boost fmtlib SDL3 catch2 libjwt spirv-headers spirv-tool
 
 [Caveats](./Caveats#netbsd).
 
-### OpenBSD
+</details>
+
+<details>
+<summary>OpenBSD</summary>
 
 ```sh
 pkg_add -u
@@ -267,7 +273,10 @@ pkg_add cmake nasm git boost unzip--iconv autoconf-2.72p0 bash ffmpeg glslang gm
 
 [Caveats](./Caveats#openbsd).
 
-### DragonFlyBSD
+</details>
+
+<details>
+<summary>DragonFlyBSD</summary>
 
 ```sh
 pkg install gcc14 git cmake unzip nasm autoconf bash pkgconf ffmpeg glslang gmake jq nlohmann-json enet spirv-tools sdl3 vulkan-utility-libraries vulkan-headers catch2 libfmt openssl liblz4 boost-libs cpp-httplib qt6-base qt6-charts quazip-qt6 libva-vdpau-driver libva-utils libva-intel-driver
@@ -275,7 +284,10 @@ pkg install gcc14 git cmake unzip nasm autoconf bash pkgconf ffmpeg glslang gmak
 
 [Caveats](./Caveats#dragonflybsd).
 
-### OpenIndiana
+</details>
+
+<details>
+<summary>OpenIndiana</summary>
 
 ```sh
 sudo pkg install git cmake qt6 boost glslang libzip library/lz4 libusb-1 nlohmann-json openssl opus sdl3 zlib compress/zstd unzip pkg-config nasm autoconf mesa library/libdrm header-drm developer/fmt
@@ -283,7 +295,10 @@ sudo pkg install git cmake qt6 boost glslang libzip library/lz4 libusb-1 nlohman
 
 [Caveats](./Caveats#openindiana).
 
-### OmniOS
+</details>
+
+<details>
+<summary>OmniOS</summary>
 
 ```sh
 sudo pkgin install git cmake autoconf build-essential libusb-1 nasm gcc13
@@ -291,7 +306,10 @@ sudo pkgin install git cmake autoconf build-essential libusb-1 nasm gcc13
 
 [Caveats](./Caveats#omnios).
 
-### MSYS2
+</details>
+
+<details>
+<summary>MSYS2</summary>
 
 * Open the `MSYS2 MinGW 64-bit` shell (`mingw64.exe`)
 * Download and install all dependencies:
@@ -319,7 +337,10 @@ pacman -Syuu --needed --noconfirm $packages
 
 [Caveats](./Caveats#msys2).
 
-### HaikuOS
+</details>
+
+<details>
+<summary>HaikuOS</summary>
 
 ```sh
 pkgman install git cmake patch libfmt_devel nlohmann_json lz4_devel opus_devel boost1.90_devel vulkan_devel qt6_base_devel qt6_declarative_devel libsdl3_devel ffmpeg7_devel libx11_devel enet_devel catch2_devel quazip1_qt5_devel qt6_5compat_devel glslang qt6_devel qt6_charts_devel cubeb_devel simpleini quazip_qt6_devel
@@ -327,7 +348,10 @@ pkgman install git cmake patch libfmt_devel nlohmann_json lz4_devel opus_devel b
 
 [Caveats](./Caveats#haikuos).
 
-### RedoxOS
+</details>
+
+<details>
+<summary>RedoxOS</summary>
 
 ```sh
 sudo pkg update
@@ -337,6 +361,8 @@ sudo pkg install git cmake ffmpeg6 zlib llvm18
 RedoxOS currently does not support SDL3. You will have to compile it yourself and pray.
 
 [Caveats](./Caveats#redoxos).
+
+</details>
 
 ## All Done
 
