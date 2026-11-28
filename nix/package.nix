@@ -293,8 +293,8 @@ buildEdenEmulator (
       "-DZLIB_FORCE_SYSTEM=ON"
 
       # Matching upstream's build-linux.yml, which has always passed this for
-      # the Linux release. discord-rpc comes from cpmfile.json like everything
-      # else, so this costs a link step, not a new input.
+      # the Linux release. The IPC client lives in-tree, so this costs a
+      # compile step, not a new input.
       "-DUSE_DISCORD_PRESENCE=ON"
 
       # RenHDrum is opened at runtime, so nothing links it and no RPATH entry points at it (the
