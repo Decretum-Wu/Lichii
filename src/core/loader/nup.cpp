@@ -147,6 +147,40 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_, std::size_t requested_p
 
     const auto& program = nup->GetPackages()[*program_index];
     base_title_id = program.title_id;
+
+    // Title metadata lives on the base package (SPEC §5.1), which can still carry it when its
+    // ExeFS is empty and the program boots from the update. Take each field from the base when
+    // present, otherwise keep the program package's.
+    NupContainer::PackageInfo metadata = program;
+    if (base_index && *base_index != *program_index) {
+        const auto& base = nup->GetPackages()[*base_index];
+        if (!base.title_name.empty()) {
+            metadata.title_name = base.title_name;
+        }
+        if (!base.publisher.empty()) {
+            metadata.publisher = base.publisher;
+        }
+        if (!base.source_dump.empty()) {
+            metadata.source_dump = base.source_dump;
+        }
+        if (!base.nacp.empty()) {
+            metadata.nacp = base.nacp;
+        }
+        for (const auto& entry : base.localized_titles) {
+            const auto same = std::ranges::find(metadata.localized_titles, entry.first,
+                                                &std::pair<std::string, std::string>::first);
+            if (same == metadata.localized_titles.end()) {
+                metadata.localized_titles.push_back(entry);
+            } else {
+                *same = entry;
+            }
+        }
+        // A package's default and localized icons are one set, so they come from one package.
+        if (!base.icon.empty() || !base.localized_icons.empty()) {
+            metadata.icon = base.icon;
+            metadata.localized_icons = base.localized_icons;
+        }
+    }
     has_program = true;
 
     const auto exefs = nup->GetExeFSDir(*exefs_index);
@@ -166,21 +200,19 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_, std::size_t requested_p
         display_version = program.display_version.empty() ? DecodeVersion(program.version)
                                                           : program.display_version;
     }
-    nacp_file = BuildNacp(program, display_version);
-    if (!program.nacp.empty()) {
-        title_override = program.title_name;
-    }
-    if (!program.icon.empty()) {
-        icon_file = std::make_shared<FileSys::VectorVfsFile>(program.icon, "icon.dat");
+    nacp_file = BuildNacp(metadata, display_version);
+    title_override = metadata.title_name;
+    if (!metadata.icon.empty()) {
+        icon_file = std::make_shared<FileSys::VectorVfsFile>(metadata.icon, "icon.dat");
     } else {
-        for (const auto& [lang, icon] : program.localized_icons) {
+        for (const auto& [lang, icon] : metadata.localized_icons) {
             if (lang == "en-us") {
                 icon_file = std::make_shared<FileSys::VectorVfsFile>(icon, "icon_" + lang + ".dat");
             }
         }
-        if (icon_file == nullptr && !program.localized_icons.empty()) {
+        if (icon_file == nullptr && !metadata.localized_icons.empty()) {
             icon_file = std::make_shared<FileSys::VectorVfsFile>(
-                program.localized_icons.front().second, "icon.dat");
+                metadata.localized_icons.front().second, "icon.dat");
         }
     }
 }
