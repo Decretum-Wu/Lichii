@@ -4490,8 +4490,6 @@ bool Image::ScaleUp(bool ignore) {
         return false;
     }
 
-    flags |= ImageFlagBits::Rescaled;
-    has_scaled = true;
     if (!scaled_image) {
         const bool is_2d = info.type == ImageType::e2D;
         const u32 scaled_width = resolution.ScaleUp(info.size.width);
@@ -4499,10 +4497,27 @@ bool Image::ScaleUp(bool ignore) {
         auto scaled_info = info;
         scaled_info.size.width = scaled_width;
         scaled_info.size.height = scaled_height;
+        // May fail: the scaled copy is an option, not the image. Without memory for it (or one too
+        // large to back, which would otherwise become an unbacked image or end the process), the
+        // image stays at its own size, and is not asked to scale again.
         scaled_image = MakeImage(runtime->device, runtime->memory_allocator, scaled_info,
-                                 runtime->ViewFormats(info.format));
+                                 runtime->ViewFormats(info.format), {}, false, false, true);
+        if (!scaled_image) {
+            scale_refused = true;
+            static std::atomic<u32> logged{};
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 16) {
+                LOG_WARNING(Render_Vulkan,
+                            "Could not allocate the {}x{} scaled copy of a {}x{} image (format "
+                            "{}; no memory, or too large to back): it stays unscaled",
+                            scaled_width, scaled_height, info.size.width, info.size.height,
+                            static_cast<u32>(info.format));
+            }
+            return false;
+        }
         ignore = false;
     }
+    flags |= ImageFlagBits::Rescaled;
+    has_scaled = true;
     current_image = &Image::scaled_image;
     if (ignore) {
         return true;
