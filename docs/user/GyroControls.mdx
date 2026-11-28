@@ -27,3 +27,11 @@ Use this guide to configure motion input in Eden. Motion input must be provided 
 4. Launch a game that uses motion controls and test the input.
 
 The default UDP port is `26760`; use the port configured by your motion source if it differs.
+
+## Troubleshooting motion input
+
+If motion controls do not respond, first confirm that the selected controller/source is assigned to the player's motion input and that the source is producing motion data. For SDL gamepads, motion is available only when SDL detects gyro or accelerometer sensors; controller support can differ by connection mode.
+
+On Linux, check whether a sandbox (for example, Firejail) is preventing access to the controller or UDP source. A user reported sandboxing as the cause of motion not working in [issue #914](https://github.com/Eglantine-Community/Eglantine/issues/914); this is a diagnostic possibility, not a confirmed general fix. Test without the sandbox only if that is safe for your setup.
+
+For Switch 2 Pro Controller over USB on Windows, detection and motion may depend on the input backend bundled with that build; see [controller troubleshooting](./Controllers.mdx#troubleshooting).

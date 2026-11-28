@@ -65,3 +65,16 @@ Use this guide when you want to set up specific controller profiles for specific
 :::warning[Profile behavior]
 Per-game profile selections override the global configuration for the selected player. Use **Use global input configuration** to switch that player back to global settings.
 :::
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Controller is not detected | Confirm the OS sees the device, reconnect it, and check the controller list in **Controls**. Try another connection mode or a current release. Some device support depends on the bundled input backend; for example, Switch 2 Pro Controller USB support has been reported missing in some Windows builds ([issue #770](https://github.com/Eglantine-Community/Eglantine/issues/770)). |
+| Two physical controllers act as one | Assign each device and desired controller type to its own player slot. Two devices cannot be combined into one user's Joy-Con pair through a single controller assignment; the request is tracked in [issue #617](https://github.com/Eglantine-Community/Eglantine/issues/617). |
+| No rumble | Check the controller's vibration support and that vibration is enabled in its mapping/settings. Rumble support varies by device and build; [issue #169](https://github.com/Eglantine-Community/Eglantine/issues/169) records rumble being added in build 168, so update before investigating further. |
+| A controller hotkey causes a crash | Open **Emulation > Configure > Hotkeys** and remove or change the conflicting controller shortcut. If it returns after restart or the crash persists, avoid that button combination and report the build and reproduction steps; see [issue #669](https://github.com/Eglantine-Community/Eglantine/issues/669). |
+
+:::tip
+If detection still fails, include the OS, emulator build, connection type (USB/Bluetooth), controller model, and whether the OS recognizes it. Avoid assuming a USB issue also affects Bluetooth.
+:::
