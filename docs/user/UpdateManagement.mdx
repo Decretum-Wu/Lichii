@@ -1,10 +1,19 @@
-# How to use the Update Management within Eglantine
+---
+title: Update Management
+sidebar_label: Update Management
+---
+
+import addBranch from './images/update-management/01-add-branch.png';
+import building from './images/update-management/02-building.png';
+import builtVersion from './images/update-management/03-built-version.png';
+
+# Update Management
 
 Use this guide to understand how to switch **Release channels** as well as how to test experimental branches.
 
 ## Before you begin
 
-- Download the latest Pre-release from the Github releases so you have access to this feature
+- Download the latest pre-release from the GitHub releases so you have access to this feature.
 
 ## Setting up the release channel
 
@@ -32,19 +41,29 @@ Should you want to update the release channel, you can visit your settings:
 
 ### Adding an experimental branch to your version manager 
 
-1. Opening the version manager
-- If you are still in the Updates configuration screen of the settings, click **Open Version Manager...**
-- Otherwise, you can find it under `Help > Version Manager`
-2. Click on **Add Branch**
-3. Enter the desired branch (e.g. `nx2-experimental`) and click on **Add**
-4. On the right-hand side, the latest commit will already be selected by default.
-5. Click on **Build** while the latest commit is selected.
-6. This will initiate the automatic setup and compilation of the branch.
+1. Open the Version Manager:
+   - If you are still in the Updates configuration screen of the settings, click **Open Version Manager...**
+   - Otherwise, you can find it under **Help > Version Manager**.
+2. Click **Add Branch**.
+3. Enter the desired branch (for example, `nx2-experimental`) and click **Add**.
+4. On the right-hand side, the latest commit is already selected by default.
+5. Click **Build** while the latest commit is selected.
+6. This starts the automatic setup and compilation of the branch.
+
+<figure>
+  <img src={addBranch} alt="Version Manager with Add Branch highlighted, the Add branch or pull request dialog with a branch selected, and the Add button" width="960" />
+  <figcaption>Adding a branch to the Version Manager.</figcaption>
+</figure>
+
+<figure>
+  <img src={building} alt="Build progress window showing Prepare, Get source, Build, and Install stages" width="720" />
+  <figcaption>The builder fetches the source and compiles the branch. Enable <strong>Automatically launch the build when done</strong> to start it as soon as compilation finishes.</figcaption>
+</figure>
 
 :::info[First time configuration]
 When building a branch for the first time, this process might seem like it's stuck or as if it's taking longer than it should.
-That's fine! First time setup, will download and install MSVC, among other requirements to be able to build Eglantine from source.
-This is a one-time setup and will not have to be repeated again.
+That's fine! First-time setup downloads and installs the build prerequisites, including MSVC on Windows or the system compiler and Qt on Linux and macOS.
+This is a one-time setup and does not have to be repeated.
 :::
 
 :::warning[Building failed]
@@ -54,8 +73,13 @@ The next build attempt after their fix will likely be much faster this time arou
 :::
 
 After the compilation and build of your experimental branch:
-- Launch your new instance or
-- Close the popup
+- Launch your new instance, or
+- Close the popup.
+
+<figure>
+  <img src={builtVersion} alt="Version Manager showing the newly built branch and the Launch button" width="1080" />
+  <figcaption>The built branch appears under Release. Select it and click <strong>Launch</strong>.</figcaption>
+</figure>
 
 ### Switching to another version
 
