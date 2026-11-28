@@ -175,6 +175,35 @@ Many platforms have quirks, bugs, and other fun stuff that may cause issues when
 
 ## Building & Running
 
+### Interactive configuration helper
+
+`tools/configure.py` starts from the release CI flags for your platform and lets you toggle the main build options before generating the build files:
+
+```sh
+python3 tools/configure.py
+```
+
+| Key | Action |
+| --- | --- |
+| `Space` | Toggle the highlighted option |
+| `t` / `c` | Cycle the build type / compiler cache |
+| `r` | Reset to the CI defaults |
+| `Enter` | Run CMake to generate the build files |
+| `b` | Configure and build |
+| `q` | Quit without configuring |
+
+Options whose prerequisite is disabled are dimmed and cannot be toggled. The defaults use `Release`, Ninja, the `build` directory, `ccache` when it is installed, `ENABLE_UPDATE_CHECKER=ON`, and the bundled-dependency flags from the CI workflows for your platform.
+
+Non-interactive uses:
+
+```sh
+python3 tools/configure.py --list                  # show options and defaults
+python3 tools/configure.py --dry-run               # print the CMake command
+python3 tools/configure.py --no-tui -B build/release
+python3 tools/configure.py --no-tui --build -j 8
+python3 tools/configure.py --define EGLANTINE_RELEASE_PLATFORM=linux-aarch64
+```
+
 ### On Qt Creator
 
 Simply hit Ctrl+B, or the "hammer" icon in the bottom left. To run, hit the "play" icon, or Ctrl+R.
