@@ -190,6 +190,13 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         operand(32);
         break;
     }
+    case 0xb9b: case 0xb9d: { // SUST.P / SUST.D: coordinates at 24, data at 32
+        const u32 dimension = input.Bits(61, 3), size = input.Bits(73, 3);
+        operand(24, dimension <= 1 ? 1U : dimension <= 3 ? 2U : 3U);
+        operand(32, opcode == 0xb9d ? (size == 6 ? 4U : size == 5 ? 2U : 1U)
+                                    : (std::max)(1U, static_cast<u32>(std::popcount(input.Bits(72, 4)))));
+        break;
+    }
     case 0x98e:
         operand(24, 2);
         operand(32);
@@ -368,10 +375,15 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             // Bits 32-39 name a register in register forms and in these opcodes: TEX/TLD, TXD's
             // gradients, and the data operand of the stores, ISBEWR (0x927), the global atomic
             // (0x9a8), RED (0x98e) and SURED (0x59f), all listed with operand 32 in RegisterPressure.
-            if (bit == 32 && insn.Bits(9, 3) != 1 && opcode != 0xb60 && opcode != 0xb66 && opcode != 0xb6c && opcode != 0xf6c && opcode != 0x986 && opcode != 0x987 && opcode != 0xf66 && opcode != 0x988 && opcode != 0x927 && opcode != 0x9a8 && opcode != 0x98e && opcode != 0x59f) continue;
+            if (bit == 32 && insn.Bits(9, 3) != 1 && opcode != 0xb60 && opcode != 0xb66 && opcode != 0xb6c && opcode != 0xf6c && opcode != 0x986 && opcode != 0x987 && opcode != 0xf66 && opcode != 0x988 && opcode != 0x927 && opcode != 0x9a8 && opcode != 0x98e && opcode != 0x59f && opcode != 0xb9b && opcode != 0xb9d) continue;
             const u32 reg = insn.Bits(bit, 8);
-            const u32 span = (bit == 24 && opcode == 0x59f)
+            const bool surface_store = opcode == 0xb9b || opcode == 0xb9d;
+            const u32 store_size = insn.Bits(73, 3);
+            const u32 span = (bit == 24 && (opcode == 0x59f || surface_store))
                                  ? (insn.Bits(61, 3) <= 1 ? 1U : insn.Bits(61, 3) <= 3 ? 2U : 3U)
+                             : (bit == 32 && opcode == 0xb9d) ? (store_size == 6 ? 4U : store_size == 5 ? 2U : 1U)
+                             : (bit == 32 && opcode == 0xb9b)
+                                 ? (std::max)(1U, static_cast<u32>(std::popcount(insn.Bits(72, 4))))
                                  : (bit == 24 && opcode == 0x98e) ? 2U : 1U;
             if (reg < 255 && reg + span > shadow_boundary) requires_shadow = true;
         }
@@ -2094,10 +2106,20 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                          (u64{insn.Bits(40, 24)} << 20) | (u64{1} << 45) | (u64{size} << 48));
                     for (u32 i = 0; i < registers; ++i) mov(guard ^ (u64{8} << 16), dest + i, 255);
                 } else {
-                    // Under a guard as well: R248.. = P ? load : 0, then @guard Rd = R248..
+                    // Under a guard as well: load only where both allow it, into R248.. (zeroed
+                    // first), through a scratch predicate Pk = guard AND P saved in R253; then
+                    // @guard Rd = R248.. A lane the guard turns off makes no access.
+                    const u32 guard_bits = static_cast<u32>(predicate >> 16) & 0xf;
+                    const u32 load_bits = (load_predicate & 8) | (7 - (load_predicate & 7));
+                    u32 scratch = 0;
+                    while (scratch == (guard_bits & 7) || scratch == (load_bits & 7)) ++scratch;
                     for (u32 i = 0; i < registers; ++i) mov(u64{7} << 16, 248 + i, 255);
-                    emit(0xeed0000000000000ULL | guard | 248 | (u64{address} << 8) |
+                    save_predicate(1U << scratch);
+                    emit(0x5090000000000000ULL | (u64{7} << 16) | (u64{scratch} << 3) | 7 |
+                         (u64{guard_bits} << 12) | (u64{load_bits} << 29) | (u64{7} << 39)); // PSETP.AND.AND
+                    emit(0xeed0000000000000ULL | (u64{scratch} << 16) | 248 | (u64{address} << 8) |
                          (u64{insn.Bits(40, 24)} << 20) | (u64{1} << 45) | (u64{size} << 48));
+                    restore_predicate(1U << scratch);
                     for (u32 i = 0; i < registers; ++i) mov(predicate, dest + i, 248 + i);
                 }
                 break;
