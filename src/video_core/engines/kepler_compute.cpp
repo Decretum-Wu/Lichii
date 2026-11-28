@@ -1468,10 +1468,25 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram() {
     }
     if (!have_pair && !(has_program_handles && input)) {
         // Named slots holding images of different formats (Orchid's converting pair, from zortos293
-        // 0f9b1c31e): the output at least as large as the input.
+        // 0f9b1c31e): the output at least as large as the input, both formats ones the blit takes
+        // (else the search goes on, and the generic scan below still runs).
+        const auto blittable = [](const Texture::TICEntry& tic, bool as_input) {
+            switch (tic.format) {
+            case Texture::TextureFormat::A2B10G10R10:
+            case Texture::TextureFormat::A8B8G8R8:
+            case Texture::TextureFormat::B10G11R11:
+            case Texture::TextureFormat::R16G16B16A16:
+                return true;
+            case Texture::TextureFormat::E5B9G9R9:
+                return as_input;
+            default:
+                return false;
+            }
+        };
         for (const auto& [from, to] : {std::pair{0x90U, 0xa0U}, {0x328U, 0x348U}, {0x60U, 0x70U}}) {
             const auto in = image(from), out = image(to);
-            if (in && out && in->Address() != 0 && out->Address() != 0 && in->Address() != out->Address() &&
+            if (in && out && blittable(*in, true) && blittable(*out, false) &&
+                in->Address() != 0 && out->Address() != 0 && in->Address() != out->Address() &&
                 in->IsBlockLinear() && out->IsBlockLinear() && in->Width() >= 64 &&
                 out->Width() >= in->Width() && out->Height() >= in->Height() &&
                 out->Width() <= in->Width() * 4) {
