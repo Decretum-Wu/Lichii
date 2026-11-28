@@ -4382,6 +4382,33 @@ bool TextureCache<P>::ImageCanRescale(ImageBase& image) {
         }
     }
     image.flags &= ~ImageFlagBits::CheckingRescalable;
+    if constexpr (requires { runtime.CanBackScaledImage(image.info); }) {
+        // A scaled copy too large for the allocator to back would be refused when ScaleUp makes
+        // it, after the image's group had been scaled up, only to go back down. Ocarina of Time's
+        // sun shadow map at 2x is 24576x24576, 1.125 GiB in D16. Asked after the alias walk, so
+        // that a yes is cached with the walk's (IsRescalable), and only with the scale active:
+        // again whenever that cache is cleared (a refusal in the image's alias group, or an
+        // alias added). A refused image stays unscaled, and asks nothing more.
+        if (Settings::values.resolution_info.active && !runtime.CanBackScaledImage(image.info)) {
+            image.scale_refused = true;
+            // Images of its group may have cached a yes while it was being checked (it reads as
+            // rescalable then), or be scaled already: the whole group is refused.
+            RefuseScaleGroup(image);
+            static std::atomic<u32> logged{};
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 16) {
+                const auto& resolution = Settings::values.resolution_info;
+                LOG_WARNING(
+                    HW_GPU,
+                    "A {}x{} image (format {}) is not scaled: its {}x{} scaled copy is too "
+                    "large to back",
+                    image.info.size.width, image.info.size.height,
+                    static_cast<u32>(image.info.format), resolution.ScaleUp(image.info.size.width),
+                    image.info.type == ImageType::e2D ? resolution.ScaleUp(image.info.size.height)
+                                                      : image.info.size.height);
+            }
+            return false;
+        }
+    }
     image.flags |= ImageFlagBits::IsRescalable;
     return true;
 }

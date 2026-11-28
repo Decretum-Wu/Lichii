@@ -95,6 +95,14 @@ struct TestRuntime {
     std::vector<u8> staging;
     u32 copies{};
     u32 copies_mixed{};
+    /// The texture cache's guard: whether a scaled copy of `info` could be backed, and how often
+    /// it was asked.
+    bool CanBackScaledImage(const VideoCommon::ImageInfo& info) {
+        ++back_asks;
+        return !too_large_width || info.size.width < too_large_width;
+    }
+    u32 too_large_width{};
+    u32 back_asks{};
     u64 current_tick{1};
     u64 completed_tick{};
     u64 freed_staging_tick{};
@@ -918,6 +926,58 @@ TEST_CASE("An image that becomes the alias of a refused one joins the refusal",
     CHECK(Access::Image(*f.cache, n).scale_refused);
     CHECK(Access::Image(*f.cache, p).scale_refused);
     CHECK_FALSE(Access::Image(*f.cache, p).IsRescaled());
+    CHECK(f.runtime.copies_mixed == 0);
+}
+
+TEST_CASE("A scaled copy too large to back is refused before it is attempted, and asked once",
+          "[video_core][texture_cache][rescale_fallback]") {
+    const Scaled2x scaled;
+    Fixture f;
+    auto large = Rescaleable();
+    large.size.width *= 2;
+    f.runtime.too_large_width = large.size.width;
+    const auto image_id = Access::Insert(*f.cache, large, 0x100000, 0x10000);
+    CHECK_FALSE(Access::CanRescale(*f.cache, image_id));
+    CHECK(Access::Image(*f.cache, image_id).scale_refused);
+    CHECK(f.runtime.back_asks == 1);
+    // Refused: not asked again, and ScaleUp is never tried by the paths that ask first.
+    CHECK_FALSE(Access::CanRescale(*f.cache, image_id));
+    CHECK(f.runtime.back_asks == 1);
+    CHECK(Access::Image(*f.cache, image_id).scale_attempts == 0);
+    // An image whose copy fits is asked once, and its yes cached.
+    const auto fits = Access::Insert(*f.cache, Rescaleable(), 0x200000, 0x20000);
+    CHECK(Access::CanRescale(*f.cache, fits));
+    CHECK(Access::CanRescale(*f.cache, fits));
+    CHECK(f.runtime.back_asks == 2);
+}
+
+TEST_CASE("A guard refusal clears the yes an alias cached while the image was being checked",
+          "[video_core][texture_cache][rescale_fallback]") {
+    const Scaled2x scaled;
+    Fixture f;
+    // A is too large to back; B, its alias, fits. Asking A walks B first, and B, finding A being
+    // checked, caches a yes; then A's guard refuses A.
+    auto large = Rescaleable();
+    large.size.width *= 2;
+    f.runtime.too_large_width = large.size.width;
+    const auto a = Access::Insert(*f.cache, large, 0x100000, 0x10000);
+    const auto b = Access::Insert(*f.cache, Rescaleable(), 0x104000, 0x14000);
+    Access::AliasNewer(*f.cache, a, b);
+    CHECK_FALSE(Access::CanRescale(*f.cache, a));
+    // B is refused with A's group, its cached yes notwithstanding.
+    CHECK_FALSE(Access::CanRescale(*f.cache, b));
+    CHECK(Access::Image(*f.cache, b).scale_refused);
+    // So syncing A from B does not scale B up to take it back down.
+    REQUIRE(Access::ScaleUp(*f.cache, b));
+    for (int frame = 0; frame < 3; ++frame) {
+        Access::TouchAlias(*f.cache, a, b);
+        Access::SynchronizeAliases(*f.cache, a);
+        if (Access::CanRescale(*f.cache, b)) {
+            Access::ScaleUp(*f.cache, b);
+        }
+    }
+    CHECK(Access::Image(*f.cache, b).scale_downs == 1);
+    CHECK(Access::Image(*f.cache, b).scale_attempts == 1);
     CHECK(f.runtime.copies_mixed == 0);
 }
 
