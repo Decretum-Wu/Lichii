@@ -18,7 +18,7 @@ A painless guide for cross compilation (or to test NCE) from a x86_64 system wit
 
 ## Gentoo
 
-Gentoo's cross-compilation setup is relatively easy, provided you're already familiar with portage. A [cross toolchain file](../CMakeModules/toolchains/GentooCross.cmake) is provided. Throughout this section, replace `aarch64` with whatever target architecture you desire.
+Gentoo's cross-compilation setup is relatively easy, provided you're already familiar with portage. A [cross toolchain file](https://github.com/Eglantine-Community/Eglantine/blob/nx2/CMakeModules/toolchains/GentooCross.cmake) is provided. Throughout this section, replace `aarch64` with whatever target architecture you desire.
 
 ### Crossdev
 
@@ -76,7 +76,7 @@ From here, CPMUtil will take care of everything else. For extra insurance, you m
 
 ### Building
 
-From here, building is relatively standard. The [cross toolchain file](../CMakeModules/toolchains/GentooCross.cmake) contains a few additional configurations, but generally all you need to do is set `CROSS_TARGET` and `CMAKE_TOOLCHAIN_FILE`. Disabling OpenGL is strongly recommended as well.
+From here, building is relatively standard. The [cross toolchain file](https://github.com/Eglantine-Community/Eglantine/blob/nx2/CMakeModules/toolchains/GentooCross.cmake) contains a few additional configurations, but generally all you need to do is set `CROSS_TARGET` and `CMAKE_TOOLCHAIN_FILE`. Disabling OpenGL is strongly recommended as well.
 
 ```sh
 cmake -S . -B build/aarch64 -DCMAKE_TOOLCHAIN_FILE=CMakeModules/toolchains/GentooCross.cmake -GNinja -DCROSS_TARGET=aarch64 -DENABLE_OPENGL=OFF
