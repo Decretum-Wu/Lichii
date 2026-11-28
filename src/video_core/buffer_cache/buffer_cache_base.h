@@ -700,6 +700,8 @@ public:
         u64 gpu_epoch{};
         u64 tick{};
         u64 frame{};
+        bool over_hot{};      ///< The range has hot pages: valid only within hot_generation
+        u64 hot_generation{}; ///< HotSyncGeneration when noted
     };
     std::array<std::array<BindMemo, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES> uniform_bind_memo{};
     std::array<std::array<BindMemo, NUM_STORAGE_BUFFERS>, NUM_STAGES> storage_bind_memo{};

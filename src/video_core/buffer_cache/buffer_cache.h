@@ -3265,7 +3265,8 @@ bool BufferCache<P>::BindMemoHit(const BindMemo& memo, Buffer& buffer, BufferId 
             memo.device_addr != device_addr || memo.size != size ||
             memo.cpu_epoch != memory_tracker.CpuEpoch() ||
             memo.gpu_epoch != memory_tracker.GpuEpoch() || memo.frame != frame_tick ||
-            memo.tick != runtime.CurrentTick()) {
+            memo.tick != runtime.CurrentTick() ||
+            (memo.over_hot && memo.hot_generation != HotSyncGeneration())) {
             Nx2Profile::Add(Nx2Profile::Counter::BindMemoMisses, 1);
             return false;
         }
@@ -3299,13 +3300,22 @@ void BufferCache<P>::BindMemoNote(BindMemo& memo, BufferId buffer_id, DAddr devi
     if constexpr (!IS_OPENGL) {
         // A walk of the range leaves it clean unless something marked it meanwhile; a deduped
         // sync did not walk it, so check. Hot pages stay CPU-modified after a walk, and CPU writes
-        // to them don't move the CPU epoch: a memo over them would skip the next walk, and with it
-        // the check that uploads a hot page rewritten within the frame (HotIntraFrameCheck).
-        const bool check_modified = last_sync_deduped || (HotPagesEnabled() && HotIntraFrameCheck());
-        if (memory_tracker.CpuEpoch() != cpu_epoch_before ||
-            (check_modified && memory_tracker.IsRegionCpuModified(device_addr, size))) {
+        // to them don't move the CPU epoch: a memo over them holds only until the next sync point
+        // (HotSyncGeneration), after which the walk compares them again (HotIntraFrameCheck).
+        const bool hot_check = HotPagesEnabled() && HotIntraFrameCheck();
+        bool over_hot = false;
+        if (memory_tracker.CpuEpoch() != cpu_epoch_before) {
             memo.valid = false;
             return;
+        }
+        if (last_sync_deduped || hot_check) {
+            if (memory_tracker.IsRegionCpuModified(device_addr, size)) {
+                if (last_sync_deduped) {
+                    memo.valid = false;
+                    return;
+                }
+                over_hot = true; // walked: only hot pages stay CPU-modified
+            }
         }
         memo = BindMemo{
             .channel = channel_state,
@@ -3318,6 +3328,8 @@ void BufferCache<P>::BindMemoNote(BindMemo& memo, BufferId buffer_id, DAddr devi
             .gpu_epoch = memory_tracker.GpuEpoch(),
             .tick = runtime.CurrentTick(),
             .frame = frame_tick,
+            .over_hot = over_hot,
+            .hot_generation = over_hot ? HotSyncGeneration() : 0,
         };
     }
 }

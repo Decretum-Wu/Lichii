@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "common/scope_exit.h"
+#include "video_core/buffer_cache/hot_sync.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/memory.h"
@@ -64,6 +65,8 @@ DmaPusher::DmaPusher(Core::System& system_, MemoryManager& memory_manager_, Cont
 DmaPusher::~DmaPusher() = default;
 
 void DmaPusher::DispatchCalls() {
+    // Newly submitted (or resumed) commands: CPU writes made before them must be seen.
+    VideoCommon::NoteHotSyncPoint();
     front_lean = VideoCommon::FrontLeanEnabled();
     if (front_lean) {
         dispatch_program_id = system.GetApplicationProcessProgramID();

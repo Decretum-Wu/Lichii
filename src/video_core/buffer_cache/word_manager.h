@@ -24,6 +24,7 @@
 #include "common/common_funcs.h"
 #include "common/common_types.h"
 #include "common/div_ceil.h"
+#include "video_core/buffer_cache/hot_sync.h"
 #include "common/logging.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/nx2_perf.h"
@@ -280,13 +281,21 @@ struct WordManager {
             // A hot page is untracked, so a CPU write to it after this frame's upload goes unseen:
             // compare it with the bytes uploaded. Changed, it is rewritten within the frame (for
             // another use of the same buffer): upload it again and never let it be hot again.
+            // Once per sync generation is enough (HotSyncGeneration): a write the game expects the GPU
+            // to see comes before the submission or wait that starts a new one.
             if (hot_clean != 0 && HotIntraFrameCheck()) {
                 u64 changed = 0;
+                const u64 generation = HotSyncGeneration();
                 IteratePages(hot_clean, [&](size_t pages_offset, size_t pages_size) {
                     for (size_t i = 0; i < pages_size; ++i) {
                         const size_t page = index * PAGES_PER_WORD + pages_offset + i;
-                        if (HotPageHash(page) != HotPageStoredHash(page)) {
-                            changed |= u64{1} << (pages_offset + i);
+                        const auto it = hot_hashes.find(static_cast<u32>(page));
+                        if (it == hot_hashes.end() || it->second.generation != generation) {
+                            if (it == hot_hashes.end() || HotPageHash(page) != it->second.hash) {
+                                changed |= u64{1} << (pages_offset + i);
+                            } else {
+                                it->second.generation = generation;
+                            }
                         }
                     }
                 });
@@ -317,7 +326,7 @@ struct WordManager {
                     IteratePages(hot & word, [&](size_t pages_offset, size_t pages_size) {
                         for (size_t i = 0; i < pages_size; ++i) {
                             const size_t page = index * PAGES_PER_WORD + pages_offset + i;
-                            hot_hashes[static_cast<u32>(page)] = HotPageHash(page);
+                            hot_hashes[static_cast<u32>(page)] = {HotPageHash(page), HotSyncGeneration()};
                         }
                     });
                 }
@@ -530,7 +539,11 @@ struct WordManager {
 
     std::array<u64, size_t(Type::Max) * num_words> heap = {};
     /// Hash of each hot page's guest bytes at its last upload (HotIntraFrameCheck).
-    std::unordered_map<u32, u64> hot_hashes;
+    struct HotHash {
+        u64 hash;
+        u64 generation; ///< HotSyncGeneration when the bytes were last found equal to `hash`
+    };
+    std::unordered_map<u32, HotHash> hot_hashes;
 
     [[nodiscard]] u64 HotPageHash(size_t page) const {
         const u8* const pointer =
@@ -538,10 +551,6 @@ struct WordManager {
         return pointer != nullptr
                    ? Common::CityHash64(reinterpret_cast<const char*>(pointer), BYTES_PER_PAGE)
                    : 0;
-    }
-    [[nodiscard]] u64 HotPageStoredHash(size_t page) const {
-        const auto it = hot_hashes.find(static_cast<u32>(page));
-        return it != hot_hashes.end() ? it->second : ~u64{0};
     }
     /// Bit per word, set while the word has no CPU and no Untracked page (DirtyWords). Every
     /// change to those words updates it: a per-word form of PR #161's upload_words count.
