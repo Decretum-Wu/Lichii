@@ -20,6 +20,7 @@
 
 namespace Common {
 enum class MemoryPermission : u32;
+enum class PageType : u8;
 struct PageTable;
 } // namespace Common
 
