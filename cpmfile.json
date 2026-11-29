@@ -172,7 +172,7 @@
     "moltenvk": {
         "artifact": "MoltenVK-macOS-95fe5ad4.tar",
         "bundled": true,
-        "hash": "0a4028d3cda6da0de07b742b61543d2ad45572b969240f6e1c2e70f2ce371d0d9bf9a7414bf66e25909ecb29909a065966359819b0521790034ad7012a577648",
+        "hash": "88e79943ad34fce8e36f4a4a42826cb2dd09ebeb9c29d1f8fce63fa6b14c04c5d6e72eda8d8eda2b79578860177a9ba40eaae5fb247eabd6ef036aa2bc9a32c2",
         "repo": "zortos293/Lichii",
         "version": "moltenvk-1.4.1-ryujinx-spirvcross-95fe5ad4"
     },
