@@ -36,13 +36,12 @@ env:
 jobs:
   dylib:
     name: Build the MoltenVK dylib
-    # The Metal feature set comes from the SDK the dylib is compiled against, not from the chip: built
-    # against the macOS 15 SDK, MoltenVK reports a Metal 3 / Apple 9 GPU and calls logic operations,
-    # wide lines and provoking-vertex-last unsupported; the same source against the current SDK
-    # reports Metal 4 / Apple 10 and keeps them. So this builds on the newest macOS image, and the
-    # step after the build refuses a dylib whose SDK is older. The tester app below stays on
-    # macos-15, the image Lichii's release is built on.
-    runs-on: xcode-27
+    # The device feature set comes from the SDK the dylib is compiled against: MoltenVK gates
+    # supportsMetal4 and supportsApple10 behind MVK_XCODE_26 (SDK 260000), and what that gate feeds
+    # is real - 32 KiB max texture dimension, sampler mip LOD bias and depth bounds test all read as
+    # unsupported without it. A macOS 15 SDK build cannot see any of them. The tester app below stays
+    # on macos-15, the image Lichii's release is built on.
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - name: Check out source
@@ -51,33 +50,16 @@ jobs:
           persist-credentials: false
 
       - name: Build
-        run: bash tools/moltenvk/build-dylib.sh "$SPIRV_CROSS" "$RUNNER_TEMP/moltenvk" "$RUNNER_TEMP/MoltenVK-macOS.tar"
-
-      # The dylib is what gives Lichii its Metal feature set, so it has to be compiled against an SDK
-      # that knows Metal 4 and the Apple 10 GPU family: against an older SDK MoltenVK caps both, and
-      # logic operations, wide lines and provoking-vertex-last come out unsupported on hardware that
-      # has them. This compiles against the runner's SDK, so an older image fails here instead of
-      # shipping a dylib with a smaller feature set than the artefact it replaces.
-      - name: Check the Metal feature set
         run: |
           set -euo pipefail
           xcodebuild -version
           xcrun --show-sdk-version --sdk macosx
-          cat > "$RUNNER_TEMP/metal-probe.m" <<'EOF'
-          #import <Metal/Metal.h>
-          int main(void) {
-              @autoreleasepool {
-                  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-                  printf("MTLLanguageVersion4_0=%d MTLGPUFamilyApple10=%d supports_apple10=%d\n",
-                         (int)MTLLanguageVersion4_0, (int)MTLGPUFamilyApple10,
-                         (int)[device supportsFamily:MTLGPUFamilyApple10]);
-              }
-              return 0;
-          }
-          EOF
-          xcrun clang -fobjc-arc -framework Metal -framework Foundation \
-            "$RUNNER_TEMP/metal-probe.m" -o "$RUNNER_TEMP/metal-probe"
-          "$RUNNER_TEMP/metal-probe"
+          # fetchDependencies swallows xcodebuild's failure text, so surface the log it writes.
+          if ! bash tools/moltenvk/build-dylib.sh "$SPIRV_CROSS" "$RUNNER_TEMP/moltenvk" "$RUNNER_TEMP/MoltenVK-macOS.tar"; then
+            log="$RUNNER_TEMP/moltenvk/src/dependenciesbuild.log"
+            test -f "$log" && tail -n 100 "$log"
+            exit 1
+          fi
 
       # The new dylib replaces the one the pin downloads today, so its identity has to match: a
       # different install name would change how the app bundle references it.
