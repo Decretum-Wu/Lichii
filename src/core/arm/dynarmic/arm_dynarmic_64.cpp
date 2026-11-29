@@ -384,8 +384,8 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
     // Callbacks
     config.callbacks = std::addressof(*m_cb);
 #if defined(ARCHITECTURE_x86_64)
-    config.trace_scalar_reads = page_table && m_cb->m_process->GetProgramId() == 0x0100606026F12000ULL &&
-                                std::getenv("EDEN_NX2_FFR_FAULT_TRACE");
+    config.trace_scalar_reads =
+        page_table && m_cb->m_process->GetProgramId() == 0x0100606026F12000ULL;
 #endif
 
     // Memory

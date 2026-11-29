@@ -527,8 +527,8 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
     LOG_INFO(Loader, "Module {} loaded at {:#x} (size {:#x})", nso_file.GetName(), load_base, image_size);
     process.LoadModule(system.Kernel(), std::move(codeset), load_base);
 #if defined(ARCHITECTURE_x86_64)
+    // The tester runs this build unchanged: the title and main module identify the diagnostic.
     if (name == "main" && process.GetProgramId() == 0x0100606026F12000ULL &&
-        std::getenv("EDEN_NX2_FFR_FAULT_TRACE") &&
         nso_header.build_id ==
             Common::AsArray("84E182F72EE1DA4F477804BD05B54C1500000000000000000000000000000000")) {
         Core::FfrFaultTrace::Arm(load_base);
