@@ -25,6 +25,7 @@ First update the GPU driver from the vendor's official source, restart the emula
 
 **Reported workarounds; game-specific and may remove effects:**
 
+- Start with **Performance > Shaders > Task/mesh shaders**. **Auto** (the default) uses the compute fallback on AMD drivers, which lose the device with Switch 2 task shaders, and the GPU's own stages elsewhere. **Compute fallback** forces the emulated path on a driver that draws that geometry wrong; **Task/mesh shaders** forces the native path for A/B testing. GPUs without `VK_EXT_mesh_shader` always use the compute fallback and the control is disabled for them. The choice applies when a game starts.
 - For crashes, hangs, or black screens associated with task/mesh draws in some games, try `EDEN_NX2_NO_MESH=1`. This skips task/mesh draws and uses the fallback, so some mesh effects may be missing. Reports include *Ocarina of Time*, *Pokopia*, and *Mario Kart World*.
 - For *Donkey Kong Bananza* crashes, try `EDEN_NX2_EXPERIMENTAL_GEOMETRY=0`. This disables experimental geometry and may remove geometry effects. Reports include AMD RDNA1/2/3 and Windows AMD configurations; see [#511](https://github.com/Eglantine-Community/Eglantine/issues/511) and [#536](https://github.com/Eglantine-Community/Eglantine/issues/536).
 - If *Splatoon Raiders* freezes or *Mario Kart World* deadlocks, try `EDEN_NX2_FENCE_WAIT=host`. This changes fence waiting behavior; it is a workaround to test, not a general stability setting.
@@ -108,6 +109,8 @@ Check [Platform Caveats](../Caveats.mdx). Note whether the problem is limited to
 Close other GPU-heavy applications and lower the game's resolution or graphics load if available. Restarting may temporarily release allocations, but does not establish the cause. After changing renderer or shader behavior, clear the shader/pipeline cache (see [Cache clearing](#cache-clearing)).
 
 On systems with limited VRAM, the texture-cache thresholds can be adjusted with `EDEN_NX2_TC_EXPECTED_MIB` and `EDEN_NX2_TC_CRITICAL_MIB`. These are advanced, experimental tuning controls: issue reports mention them for 8 GB and 12 GB cards, but raising thresholds too far can make out-of-memory conditions worse. Change cautiously and revert if memory pressure increases; no universal values are recommended.
+
+Two advanced graphics settings also decide how much video memory the emulator asks for. **VRAM Usage Mode** chooses between **Conservative** (the default) and **Aggressive**; Aggressive lets the emulator use more of the available video memory for performance, and can affect other GPU applications such as recording software. **VRAM Reserve (MiB)** keeps memory free of what the driver allows the emulator: `-1` (the default) reserves an eighth of the budget, at most 1024 MiB. A lower reserve leaves more room for textures, but the driver or other programs may then have to page memory. Change one of them at a time and compare the same scene.
 
 <Tabs>
 <TabItem value="amd" label="AMD">

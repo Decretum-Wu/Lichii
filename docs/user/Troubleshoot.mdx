@@ -63,3 +63,31 @@ Corrupted Windows system files are only one possible cause of a no-log startup f
 1. Check whether a log was created. Logs are stored in the emulator data directory's `log` folder; the log file is `eden_log.txt`. See [How to Access Logs](./HowToAccessLogs.mdx) for the directory location.
 2. Open **Event Viewer** (`eventvwr.msc`), then check **Windows Logs > Application** for an error at the time of the failed launch.
 3. If the runtime is installed and the issue persists, use Microsoft's guidance to diagnose Windows system-file problems.
+
+## Linux: frames take seconds after a firmware TSC desync
+
+### Symptom
+
+On some machines Eglantine spends seconds drawing a single frame on hardware that should be far faster, on every launch. The cause can be the host firmware rather than the emulator: unsynchronised TSC values between cores make the kernel disable the TSC clocksource.
+
+### Cause
+
+Check what the kernel did with the TSC:
+
+```sh
+dmesg | grep -i tsc
+```
+
+Reports such as `Measured ... cycles TSC warp between CPUs, turning off TSC clock`, followed by `clocksource: Switched to clocksource hpet`, mean the host clock is the problem. A BIOS/UEFI update is the proper fix when the vendor provides one.
+
+### Workaround
+
+Keep the emulator off the core with the bad TSC reading, for example:
+
+```sh
+taskset -c 1-15 ./eglantine.AppImage
+```
+
+Adjust the range to your CPU. This costs some performance but makes the emulator usable until the host is fixed.
+
+The reported permanent fix is a kernel that carries the TSC synchronisation patches (for example the CachyOS kernel) together with the `tsc=directsync` boot parameter. See [issue #903](https://github.com/Eglantine-Community/Eglantine/issues/903) for the measurements.

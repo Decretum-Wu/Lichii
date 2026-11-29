@@ -42,6 +42,7 @@ The following NX2 switches are verified in the current source:
 | `EDEN_NX2_OOT_AA=0` | See above; trades Ocarina of Time anti-aliasing quality for less GPU work. |
 | `EDEN_NX2_HOST_IMPORT=1` | Reads eligible native 64 KiB uniform banks directly from guest memory rather than copying. Requires driver support; unsupported drivers fall back to copying. The Performance tab recommends it only for supported NVIDIA configurations. |
 | `EDEN_NX2_BANK_REUPLOAD=0` | Skips the once-per-frame bank re-upload; NVIDIA-specific optional setting. It may improve performance in a measured scene, but can bring back occasional one-frame white flashes. |
+| `EDEN_NX2_BUFFER_DOWNLOADS=0/1` | Forces (`1`) or disables (`0`) copying GPU-written buffer ranges back to guest memory at the next fence. Switch 2 titles skip those copies by default because they cost roughly a fence per compute dispatch; force them on only when a title reads GPU output and you see stale or zeroed results. |
 | `EDEN_NX2_FENCE_WAIT=host` | Makes the host wait for the frame fence. The Performance tab offers this as an AMD option; the reported testing was on Linux RADV and behavior may differ on other drivers. |
 
 :::warning
