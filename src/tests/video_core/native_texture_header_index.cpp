@@ -107,6 +107,14 @@ TEST_CASE("Xenoblade Chronicles 2's hinted uploads take the Maxwell GOB order",
         CHECK(VideoCommon::IsMaxwellGobUpload(info, tic));
     }
 
+    // sRGB conversion picks a different pixel format over the same stored blocks.
+    tic.srgb_conversion.Assign(1);
+    for (const auto format : {TextureFormat::DXT1, TextureFormat::DXT45}) {
+        tic.format.Assign(format);
+        CHECK(VideoCommon::IsMaxwellGobUpload(VideoCommon::ImageInfo{tic}, tic));
+    }
+    tic.srgb_conversion.Assign(0);
+
     // Colour targets, whose bytes the GPU writes in the layout it samples them back with.
     for (const auto format : {TextureFormat::A8B8G8R8, TextureFormat::B10G11R11}) {
         tic.format.Assign(format);

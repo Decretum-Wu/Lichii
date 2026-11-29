@@ -4206,9 +4206,11 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     if (xc2_gob) {
         if (const ImageId native_id = FindImage(info, image_gpu_addr, RelaxedOptions{}); native_id) {
             const ImageBase& image = slot_images[native_id];
-            if (image.first_written_frame != 0 && image.gpu_addr == image_gpu_addr &&
+            // Bytes the GPU wrote - a draw, a blit, a copy or a DMA - are in the layout it was
+            // told, so this image is the one to sample. first_written_frame only counts draws.
+            if (image.IsSafeGpuCopy() && image.gpu_addr == image_gpu_addr &&
                 image.info.format == info.format && image.info.size == info.size &&
-                image.IsSafeGpuCopy() && False(image.flags & ImageFlagBits::GuestReplacedContents) &&
+                False(image.flags & ImageFlagBits::GuestReplacedContents) &&
                 std::ranges::none_of(image.overlapping_images, [&](ImageId other_id) {
                     const ImageBase& other = slot_images[other_id];
                     return !other.info.native_tiling &&

@@ -46,6 +46,11 @@ bool IsBlockCompressed(PixelFormat format) {
     case PixelFormat::BC6H_SFLOAT:
     case PixelFormat::BC7_UNORM:
     case PixelFormat::BC7_SRGB:
+    // sRGB conversion picks another pixel format with the same stored blocks: both views of one
+    // allocation have to select the same order.
+    case PixelFormat::BC1_RGBA_SRGB:
+    case PixelFormat::BC2_SRGB:
+    case PixelFormat::BC3_SRGB:
         return true;
     default:
         return false;
