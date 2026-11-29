@@ -1357,10 +1357,26 @@ void TextureCache<P>::TickFrame() {
             scratch->release();
         }
     }
+    bool recycle_depth_images = false;
+    if constexpr (requires { runtime.DepthImageReuseEnabled(); }) {
+        if (runtime.DepthImageReuseEnabled()) {
+            const bool under_pressure =
+                runtime.FailedImages() != seen_failed_images ||
+                runtime.MemoryPressureEvents() != seen_pressure_events ||
+                runtime.GetDeviceMemoryUsage() >= critical_memory;
+            recycle_depth_images = runtime.PrepareDepthImageRetirement(under_pressure);
+        }
+    }
     if constexpr (requires { runtime.CurrentTick(); }) {
         while (!gpu_sentenced_images.empty() &&
                runtime.IsFree(gpu_sentenced_images.front().tick)) {
-            gpu_sentenced_bytes -= gpu_sentenced_images.front().bytes;
+            auto& sentenced = gpu_sentenced_images.front();
+            gpu_sentenced_bytes -= sentenced.bytes;
+            if constexpr (requires { runtime.RetireDepthImage(sentenced.image); }) {
+                if (recycle_depth_images) {
+                    runtime.RetireDepthImage(sentenced.image);
+                }
+            }
             gpu_sentenced_images.pop_front();
         }
         while (!retained_image_keepers.empty() &&
@@ -4231,7 +4247,13 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
         return NULL_IMAGE_VIEW_ID;
     }
     ImageBase& image = slot_images[image_id];
-    const SubresourceBase base = image.TryFindBase(config.Address()).value();
+    const std::optional<SubresourceBase> found_base = image.TryFindBase(config.Address());
+    if (!found_base) {
+        LOG_WARNING(HW_GPU, "No subresource of image {:#x} at {:#x}, dropping the view",
+                    image.gpu_addr, config.Address());
+        return NULL_IMAGE_VIEW_ID;
+    }
+    const SubresourceBase base = *found_base;
     ASSERT(base.level == 0);
     const ImageViewInfo view_info(config, base.layer);
     const ImageViewId image_view_id = FindOrEmplaceImageView(image_id, view_info);
