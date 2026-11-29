@@ -392,6 +392,12 @@ int main(int argc, char** argv) try {
                      : native                          ? ARM_GUEST_CHECKS_NATIVE
                                                       : ARM_GUEST_CHECKS;
     Settings::values.use_multi_core.SetValue(true);
+    // The fault cases check the halt a backend reports for an access it cannot recover. The
+    // memory-abort fallback turns such an access into a skipped instruction instead, so they run
+    // with it off; the ignored-fault case runs with the default.
+    if (fault_option) {
+        Settings::values.cpuopt_ignore_memory_aborts.SetValue(false);
+    }
     Settings::values.memory_layout_mode.SetValue(Settings::MemoryLayout::Memory_4Gb);
     Core::System system;
     if (!system.Initialize()) {
