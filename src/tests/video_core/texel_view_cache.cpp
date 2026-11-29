@@ -101,7 +101,8 @@ TEST_CASE("A texel view used again keeps its handle across sweeps",
     CHECK(cache.Find(0, 32, 100, 0) == nullptr);
 }
 
-TEST_CASE("A sweep on the failure path drops what the GPU finished", "[video_core][texel_view_cache]") {
+TEST_CASE("A sweep on the failure path drops what the GPU finished",
+          "[video_core][texel_view_cache]") {
     using Cache = VideoCommon::TexelViewCache<FakeView>;
     Cache cache;
     u64 id = 1;

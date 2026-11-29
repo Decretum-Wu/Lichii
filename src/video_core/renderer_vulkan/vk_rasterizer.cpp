@@ -3176,7 +3176,9 @@ void RasterizerVulkan::ClearImpl(Maxwell& regs, u32 layer_count) {
 
         if (color_full_channels) {
             if (can_defer_clear) {
-                scheduler.DeferColorClear(framebuffer, *color_attachment, clear_value);
+                // Deferred clears are keyed by guest slot: their load-op mask and values are read
+                // per slot of the render pass key.
+                scheduler.DeferColorClear(framebuffer, regs.clear_surface.RT, clear_value);
             } else {
                 scheduler.Record([attachment_index = *color_attachment, clear_value,
                                   clear_rect](vk::CommandBuffer cmdbuf) {
