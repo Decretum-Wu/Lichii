@@ -259,8 +259,12 @@ void InstallFirmware(const QString& location, bool recursive) {
 
 QString UnzipFirmwareToTmp(const QString& location) {
     namespace fs = std::filesystem;
-    fs::path tmp{fs::temp_directory_path() / "eden" / "firmware"};
     std::error_code ec;
+    const fs::path temp_root = fs::temp_directory_path(ec);
+    if (ec) {
+        return QString();
+    }
+    fs::path tmp{temp_root / "eden" / "firmware"};
     fs::remove_all(tmp, ec);
     if (!fs::create_directories(tmp, ec)) {
         return QString();

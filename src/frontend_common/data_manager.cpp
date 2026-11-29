@@ -145,7 +145,10 @@ const fs::path GetDataDir(DataDir dir, const std::string &user_id)
 const std::string GetDataDirString(DataDir dir, const std::string &user_id)
 {
     auto dirString = GetDataDir(dir, user_id).string();
-    std::filesystem::create_directories(dirString);
+    // A failed create only means the directory is absent or read-only, so the
+    // caller still gets the path and its own error handling decides what to do.
+    std::error_code ec;
+    std::filesystem::create_directories(dirString, ec);
     return dirString;
 }
 
