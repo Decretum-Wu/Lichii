@@ -115,12 +115,13 @@ TEST_CASE("A sweep on the failure path drops what the GPU finished",
     CHECK(cache.Sweep(nothing_free) == 0);
     CHECK(cache.Size() == full);
 
-    const u64 newest = Cache::MIN_SWEEP_SIZE - 1;
-    CHECK(cache.Sweep([newest](u64 stamp) { return stamp < newest; }) == Cache::MIN_SWEEP_SIZE - 1);
+    constexpr u64 newest = Cache::MIN_SWEEP_SIZE - 1;
+    CHECK(cache.Sweep([](u64 stamp) { return stamp < Cache::MIN_SWEEP_SIZE - 1; }) ==
+          Cache::MIN_SWEEP_SIZE - 1);
     REQUIRE(cache.Size() == 1);
-    CHECK(cache.Find((Cache::MIN_SWEEP_SIZE - 1) * 16, 16, 100, newest) != nullptr);
+    CHECK(cache.Find(newest * 16, 16, 100, newest) != nullptr);
 
-    CHECK(cache.Sweep([newest](u64 stamp) { return stamp <= newest; }) == 1);
+    CHECK(cache.Sweep([](u64 stamp) { return stamp <= Cache::MIN_SWEEP_SIZE - 1; }) == 1);
     CHECK(cache.Size() == 0);
     CHECK(FakeView::alive == 0);
 }
