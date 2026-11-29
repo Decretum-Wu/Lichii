@@ -131,7 +131,11 @@ void GetMetadataFromControlNCA(const FileSys::PatchManager& patch_manager, const
     std::tie(icon, name) = GetGameListCachedObject(
         fmt::format("{:016X}", patch_manager.GetTitleID()), {}, [&patch_manager, &nca] {
             const auto [nacp, icon_f] = patch_manager.ParseControlNCA(nca);
-            return std::make_pair(icon_f->ReadAllBytes(), nacp->GetApplicationName());
+            // A control NCA without a control.nacp or any icon dat parses to null members:
+            // treat both as missing, like a game with no control NCA at all, instead of
+            // crashing the scan.
+            return std::make_pair(icon_f == nullptr ? std::vector<u8>{} : icon_f->ReadAllBytes(),
+                                  nacp == nullptr ? std::string{} : nacp->GetApplicationName());
         });
 }
 
