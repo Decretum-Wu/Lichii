@@ -69,11 +69,12 @@ const std::array<Shortcut, 32> default_hotkeys{{
 }};
 // clang-format on
 
-const std::array<Theme, 4> themes{{
+const std::array<Theme, 5> themes{{
     {QT_TRANSLATE_NOOP("ConfigureUi", "Default Dark"), default_theme, true, false},
     {QT_TRANSLATE_NOOP("ConfigureUi", "Default Light"), "default_light", false, false},
     {QT_TRANSLATE_NOOP("ConfigureUi", "Eglantine Dark"), "eglantine_dark", true, true},
     {QT_TRANSLATE_NOOP("ConfigureUi", "Eglantine Light"), "eglantine_light", false, true},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "System"), system_theme, false, false},
 }};
 
 const Theme& GetTheme(std::string_view id) {

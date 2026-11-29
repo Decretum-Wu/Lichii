@@ -64,8 +64,9 @@ struct Theme {
     bool branded;
 };
 
+inline constexpr char system_theme[] = "system";
 inline constexpr char default_theme[] = "default_dark";
-extern const std::array<Theme, 4> themes;
+extern const std::array<Theme, 5> themes;
 const Theme& GetTheme(std::string_view id);
 
 struct GameDir {

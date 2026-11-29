@@ -54,7 +54,12 @@
 #ifdef YUZU_ENABLE_MCP
 #include <atomic>
 #include <thread>
+#include <QScopedValueRollback>
 #include <QStyleHints>
+#ifdef Q_OS_LINUX
+#include <QDBusReply>
+#include <QDBusVariant>
+#endif
 #include <QWindow>
 #include <QClipboard>
 #include <QCoreApplication>
@@ -436,6 +441,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     auto icon_theme_paths = QIcon::themeSearchPaths();
     icon_theme_paths.append(QStringLiteral(":/icons"));
     QIcon::setThemeSearchPaths(icon_theme_paths);
+    qApp->installEventFilter(this);
     UpdateUITheme();
 
     SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
@@ -5980,6 +5986,18 @@ bool MainWindow::ConfirmClose() {
     return question(this, tr("Eglantine"), text);
 }
 
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (!updating_theme && watched == qApp && event->type() == QEvent::ApplicationPaletteChange &&
+        UISettings::values.theme == UISettings::system_theme) {
+        QTimer::singleShot(0, this, [this] {
+            if (UISettings::values.theme == UISettings::system_theme) {
+                UpdateUITheme();
+            }
+        });
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
 /// Confirms closing, waits for emulation to stop, then saves state and shuts down.
 void MainWindow::closeEvent(QCloseEvent* event) {
     if (!close_pending) {
@@ -6136,15 +6154,8 @@ void MainWindow::filterBarSetChecked(bool state) {
     emit(OnToggleFilterBar());
 }
 
-void MainWindow::UpdateUITheme() {
-    const auto& theme = UISettings::GetTheme(UISettings::values.theme);
+static QPalette MakePresetPalette(const UISettings::Theme& theme) {
     const bool dark = theme.dark;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    QGuiApplication::styleHints()->setColorScheme(dark ? Qt::ColorScheme::Dark
-                                                       : Qt::ColorScheme::Light);
-#endif
-    QIcon::setFallbackThemeName(dark ? QStringLiteral("colorful_dark") : QStringLiteral("colorful"));
-
     const auto color = [dark, branded = theme.branded](QRgb neutral_dark, QRgb neutral_light,
                                                        QRgb rose_dark, QRgb rose_light) {
         return QColor(branded ? (dark ? rose_dark : rose_light)
@@ -6153,10 +6164,10 @@ void MainWindow::UpdateUITheme() {
 
     const auto window = color(0x2a2e32, 0xeff0f1, 0x140c10, 0xfff8fa);
     const auto base = color(0x1b1e20, 0xffffff, 0x1e1217, 0xfffdfd);
-    const auto text = color(0xeff0f1, 0x232629, 0xf2e3e8, 0x2c1821);
-    const auto border = color(0x525960, 0xc0c6cb, 0x65424e, 0xdbaebd);
+    const auto text = color(0xeff0f1, 0x232629, 0xfff3f7, 0x2c1821);
+    const auto border = color(0x525960, 0xc0c6cb, 0x9a697b, 0xdbaebd);
     const auto accent = color(0x3daee9, 0x0076ad, 0xff8fab, 0xc2185b);
-    const auto disabled_text = color(0x90979e, 0x6d767e, 0xb2929d, 0x815967);
+    const auto disabled_text = color(0x90979e, 0x6d767e, 0xdab5c2, 0x815967);
 
     QPalette palette;
     palette.setColor(QPalette::Window, window);
@@ -6171,7 +6182,7 @@ void MainWindow::UpdateUITheme() {
     palette.setColor(QPalette::ToolTipBase, base);
     palette.setColor(QPalette::ToolTipText, text);
     palette.setColor(QPalette::Light, color(0x474e55, 0xffffff, 0x522d3b, 0xffffff));
-    palette.setColor(QPalette::Midlight, color(0x3b4147, 0xf6f7f8, 0x3a2029, 0xf0d2dc));
+    palette.setColor(QPalette::Midlight, color(0x3b4147, 0xf6f7f8, 0x482833, 0xf0d2dc));
     palette.setColor(QPalette::Mid, border);
     palette.setColor(QPalette::Dark, color(0x171a1c, 0x92999f, 0x0e070a, 0xb48193));
     palette.setColor(QPalette::Shadow, color(0x101214, 0x6a737b, 0x090405, 0x815967));
@@ -6190,16 +6201,60 @@ void MainWindow::UpdateUITheme() {
     palette.setColor(QPalette::Disabled, QPalette::Highlight, border);
     palette.setColor(QPalette::Disabled, QPalette::HighlightedText, base);
 
-    const bool window_color_changed = qApp->palette().color(QPalette::Window) != window;
-    qApp->setPalette(palette);
+    return palette;
+}
+
+void MainWindow::UpdateUITheme() {
+    const QScopedValueRollback guard(updating_theme, true);
+    const auto& theme = UISettings::GetTheme(UISettings::values.theme);
+    const bool use_system = UISettings::values.theme == UISettings::system_theme;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    QGuiApplication::styleHints()->setColorScheme(
+        use_system ? Qt::ColorScheme::Unknown
+                   : theme.dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+#endif
+    qApp->setPalette(use_system ? QPalette{} : MakePresetPalette(theme));
+#ifdef Q_OS_LINUX
+    if (use_system) {
+        auto request = QDBusMessage::createMethodCall(
+            QStringLiteral("org.freedesktop.portal.Desktop"),
+            QStringLiteral("/org/freedesktop/portal/desktop"),
+            QStringLiteral("org.freedesktop.portal.Settings"), QStringLiteral("Read"));
+        request << QStringLiteral("org.freedesktop.appearance") << QStringLiteral("color-scheme");
+        const QDBusReply<QDBusVariant> reply =
+            QDBusConnection::sessionBus().call(request, QDBus::Block, 250);
+        auto value = reply.isValid() ? reply.value().variant() : QVariant{};
+        while (value.metaType() == QMetaType::fromType<QDBusVariant>()) {
+            value = value.value<QDBusVariant>().variant();
+        }
+        const auto preference = value.toUInt();
+        const auto system_palette = qApp->palette();
+        const bool palette_dark = qGray(system_palette.color(QPalette::Window).rgb()) <
+                                  qGray(system_palette.color(QPalette::WindowText).rgb());
+        if ((preference == 1 && !palette_dark) || (preference == 2 && palette_dark)) {
+            auto fallback = theme;
+            fallback.dark = preference == 1;
+            qApp->setPalette(MakePresetPalette(fallback));
+        }
+    }
+#endif
+    const auto palette = qApp->palette();
+    const auto window = palette.color(QPalette::Window);
+    const bool dark = qGray(window.rgb()) < qGray(palette.color(QPalette::WindowText).rgb());
+    const bool dark_check_ink = qGray(palette.color(QPalette::HighlightedText).rgb()) < 128;
+    const bool window_color_changed = theme_window_color != window;
+    theme_window_color = window;
+    QIcon::setFallbackThemeName(dark ? QStringLiteral("colorful_dark") : QStringLiteral("colorful"));
 
     QFile stylesheet(QStringLiteral(":/appearance/widgets.qss"));
     if (stylesheet.open(QFile::ReadOnly)) {
         auto rules = QString::fromUtf8(stylesheet.readAll());
         rules.replace(QStringLiteral("@check-ink@"),
-                      dark ? QStringLiteral("dark") : QStringLiteral("light"));
+                      dark_check_ink ? QStringLiteral("dark") : QStringLiteral("light"));
         rules.replace(QStringLiteral("@menu-bar-background@"), window.name());
-        qApp->setStyleSheet(rules);
+        if (qApp->styleSheet() != rules) {
+            qApp->setStyleSheet(rules);
+        }
     }
 
     if (window_color_changed && isVisible() && windowHandle() &&
