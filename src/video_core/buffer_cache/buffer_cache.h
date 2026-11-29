@@ -2527,6 +2527,9 @@ void BufferCache<P>::BindHostIndexBuffer() {
             std::array<BufferCopy, 1> copies{{BufferCopy{.src_offset = upload_staging.offset, .dst_offset = 0, .size = size}}};
             std::memcpy(upload_staging.mapped_span.data(), draw_state.inline_index_draw_indexes.data(), size);
             runtime.CopyBuffer(buffer, upload_staging.buffer, copies, true);
+            // This copy runs in the main command buffer, which the upload command buffer runs
+            // ahead of: mark the range so a later upload to it cannot be reordered before it.
+            buffer.MarkUsage(0, size);
         } else {
             buffer.ImmediateUpload(0, draw_state.inline_index_draw_indexes);
         }
