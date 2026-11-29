@@ -308,13 +308,22 @@ struct GPU::Impl {
     /// cache until it is flushed. Yoshi and the Mysterious Book read such stale values and
     /// corrupted its own heap (2162-0001 after the first movie), then drew with garbage state.
     /// Reads run behind the queued work, with synchronous GPU emulation too (Yoshi corrupted
-    /// itself there the same way). EDEN_NX2_ORDERED_READS=0: off.
+    /// itself there the same way).
+    ///
+    /// Only for Yoshi, behind its yoshi_ordered_reads tweak (on by default): every such read
+    /// waits for the GPU thread, which cost Ocarina of Time about a fifth of its frame time (about
+    /// 5,000 waits a second in Gerudo Valley). EDEN_NX2_ORDERED_READS=0 turns it off, any other
+    /// value turns it on for every game.
     bool OrderedReads() const {
-        static const bool ordered_reads = [] {
+        static const int forced = [] {
             const char* value = std::getenv("EDEN_NX2_ORDERED_READS");
-            return value == nullptr || value[0] != '0';
+            return value == nullptr ? -1 : value[0] != '0' ? 1 : 0;
         }();
-        return ordered_reads;
+        if (forced >= 0) {
+            return forced == 1;
+        }
+        return system.GetApplicationProcessProgramID() == Settings::YoshiProgramId &&
+               Settings::values.yoshi_ordered_reads.GetValue();
     }
 
     /// Runs a read's flush on the GPU thread and waits for it. Ordered reads run it after every
