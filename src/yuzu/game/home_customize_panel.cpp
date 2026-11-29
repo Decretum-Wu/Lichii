@@ -373,6 +373,7 @@ HomeCustomizePanel::HomeCustomizePanel(HomeBackground* background_, QWidget* par
     title_icon = new QLabel(scroll_content);
     title_label = MakeHeading(scroll_content, 1.4);
     close_button = new QToolButton(scroll_content);
+    close_button->setObjectName(QStringLiteral("customizeClose"));
     close_button->setAutoRaise(true);
     close_button->setIconSize(QSize(16, 16));
     connect(close_button, &QToolButton::clicked, this, &HomeCustomizePanel::CloseRequested);
@@ -394,9 +395,9 @@ HomeCustomizePanel::HomeCustomizePanel(HomeBackground* background_, QWidget* par
         auto* button = new QToolButton(scroll_content);
         button->setCheckable(true);
         button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        button->setIconSize(QSize(40, 40));
+        button->setIconSize(QSize(34, 34));
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        button->setMinimumHeight(84);
+        button->setMinimumHeight(74);
         kind_group->addButton(button, static_cast<int>(i));
         kind_row->addWidget(button);
         kind_buttons[i] = button;
@@ -490,9 +491,9 @@ HomeCustomizePanel::HomeCustomizePanel(HomeBackground* background_, QWidget* par
         auto* button = new QToolButton(scroll_content);
         button->setCheckable(true);
         button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        button->setIconSize(QSize(40, 40));
+        button->setIconSize(QSize(34, 34));
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        button->setMinimumHeight(84);
+        button->setMinimumHeight(74);
         mode_group->addButton(button, static_cast<int>(i));
         mode_row->addWidget(button);
         mode_buttons[i] = button;

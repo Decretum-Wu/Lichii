@@ -4,6 +4,15 @@ SPDX-License-Identifier: GPL-2.0-or-later
 -->
 
 <RCC>
+    <qresource prefix="/appearance">
+        <file alias="widgets.qss">../../dist/qt_themes/breeze/widgets.qss</file>
+        <file alias="chevron-up.png">../../dist/qt_themes/breeze/chevron-up.png</file>
+        <file alias="chevron-down.png">../../dist/qt_themes/breeze/chevron-down.png</file>
+        <file alias="check-dark.png">../../dist/qt_themes/breeze/check-dark.png</file>
+        <file alias="check-light.png">../../dist/qt_themes/breeze/check-light.png</file>
+        <file alias="mixed-dark.png">../../dist/qt_themes/breeze/mixed-dark.png</file>
+        <file alias="mixed-light.png">../../dist/qt_themes/breeze/mixed-light.png</file>
+    </qresource>
     <qresource prefix="/img">
         <file alias="eglantine.ico">../../dist/eden.ico</file>
     </qresource>

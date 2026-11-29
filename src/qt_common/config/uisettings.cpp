@@ -69,19 +69,24 @@ const std::array<Shortcut, 32> default_hotkeys{{
 }};
 // clang-format on
 
-const Themes themes{{
-    {"Default", "default"},
-    {"Default Colorful", "colorful"},
-    {"Dark", "qdarkstyle"},
-    {"Dark Colorful", "colorful_dark"},
-    {"Midnight Blue", "qdarkstyle_midnight_blue"},
-    {"Midnight Blue Colorful", "colorful_midnight_blue"},
+const std::array<Theme, 4> themes{{
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Default Dark"), default_theme, true, false},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Default Light"), "default_light", false, false},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Eglantine Dark"), "eglantine_dark", true, true},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Eglantine Light"), "eglantine_light", false, true},
 }};
 
-bool IsDarkTheme() {
-    const auto& theme = UISettings::values.theme;
-    return theme == std::string("qdarkstyle") || theme == std::string("qdarkstyle_midnight_blue") ||
-           theme == std::string("colorful_dark") || theme == std::string("colorful_midnight_blue");
+const Theme& GetTheme(std::string_view id) {
+    if (id == "default" || id == "colorful") {
+        id = "default_light";
+    }
+
+    for (const auto& theme : themes) {
+        if (id == theme.id) {
+            return theme;
+        }
+    }
+    return themes.front();
 }
 
 Values values = {};

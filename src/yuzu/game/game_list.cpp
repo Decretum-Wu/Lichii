@@ -632,15 +632,14 @@ void GameList::SetupCustomization() {
     connect(carousel_view, &GameCarousel::CenteredGameChanged, surface,
             &HomeSurface::SetBannerGame);
 
-    // A plain tool button at the end of the search bar, drawn by the platform style and the
-    // theme like the rest of the window. View > Customize Home Screen covers a hidden bar.
     // Button hints, shown once a controller has been used.
     controller_hints = new QLabel(search_field);
     controller_hints->hide();
     search_field->AddTrailingWidget(controller_hints);
 
     customize_button = new QToolButton(search_field);
-    customize_button->setAutoRaise(true);
+    customize_button->setObjectName(QStringLiteral("homeCustomizeButton"));
+    customize_button->setCheckable(true);
     customize_button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     customize_button->setText(tr("Customize"));
     customize_button->setToolTip(tr("Customize Home Screen"));
@@ -670,7 +669,7 @@ void GameList::UpdateControllerHints() {
 void GameList::RefreshCustomizeButtonIcon() {
     const int size = style()->pixelMetric(QStyle::PM_SmallIconSize, nullptr, customize_button);
     customize_button->setIcon(QIcon::fromTheme(
-        QStringLiteral("preferences-desktop"),
+        QStringLiteral("preferences-desktop-symbolic"),
         HomeGlyphs::Brush(palette().color(QPalette::ButtonText), devicePixelRatioF(), size)));
 }
 
@@ -759,6 +758,7 @@ void GameList::SlidePanel(QWidget* panel, QPropertyAnimation* animation, int wid
 }
 
 void GameList::ShowCustomizePanel(bool show) {
+    customize_button->setChecked(show);
     if (show) {
         HideGameDetails();
         customize_panel->SyncFromSettings();

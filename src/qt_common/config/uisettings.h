@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <set>
+#include <string_view>
 #include <vector>
 #include <QByteArray>
 #include <QMetaType>
@@ -43,8 +44,6 @@ extern template class Setting<unsigned long long>;
 
 namespace UISettings {
 
-bool IsDarkTheme();
-
 struct ContextualShortcut {
     std::string keyseq;
     std::string controller_keyseq;
@@ -58,25 +57,16 @@ struct Shortcut {
     ContextualShortcut shortcut;
 };
 
-enum class Theme {
-    Default,
-    DefaultColorful,
-    Dark,
-    DarkColorful,
-    MidnightBlue,
-    MidnightBlueColorful,
+struct Theme {
+    const char* name;
+    const char* id;
+    bool dark;
+    bool branded;
 };
 
-static constexpr Theme default_theme{
-#ifdef _WIN32
-    Theme::DarkColorful
-#else
-    Theme::DefaultColorful
-#endif
-};
-
-using Themes = std::array<std::pair<const char*, const char*>, 6>;
-extern const Themes themes;
+inline constexpr char default_theme[] = "default_dark";
+extern const std::array<Theme, 4> themes;
+const Theme& GetTheme(std::string_view id);
 
 struct GameDir {
     std::string path;

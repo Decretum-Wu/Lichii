@@ -25,6 +25,12 @@ Hotkeys can be removed from the hotkey configuration by right-clicking the relev
 | **Flush log output on each line** | Flushes debug log output line by line, which can help preserve logs when troubleshooting crashes or freezes. |
 | **Show Log in Console** | Controls whether the log is shown in the console. |
 
+## Theme
+
+Open **Emulation → Configure → General → UI** and use **Theme** to select **Default Dark**, **Default Light**, **Eglantine Dark**, or **Eglantine Light**. The default themes use a blue accent. The Eglantine themes use the documentation site’s rose palette for backgrounds, text, and accents. The application menu bar and Qt widgets follow the selected theme. On Wayland, the app refreshes Qt’s client-drawn title bar when the theme changes. Linux desktops that draw the title bar themselves choose its colors. The configuration window opens at up to 1150 × 780 logical pixels by default, depending on available screen space. Configuration pages scroll when space is tight. Checkboxes show a filled indicator when selected, and the settings footer and library panels follow the active theme. The status bar uses color to distinguish the renderer, GPU accuracy, and console mode controls.
+
+The interface uses the system interface font. On Linux, GNOME and KDE font settings are read at startup when available, including in the AppImage. Toolbar actions prefer symbolic desktop icons with fallbacks. New settings use Default Dark. Existing Default and Default Colorful selections map to Default Light. Dark and Midnight Blue selections, including their Colorful variants, map to Default Dark.
+
 ## System and network
 
 | Setting | What it does |

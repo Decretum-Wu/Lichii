@@ -54,6 +54,8 @@
 #ifdef YUZU_ENABLE_MCP
 #include <atomic>
 #include <thread>
+#include <QStyleHints>
+#include <QWindow>
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -96,10 +98,6 @@
 
 // Qt Stuff //
 #define QT_NO_OPENGL
-
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-#include <QStyleHints>
-#endif
 
 #include <QAbstractButton>
 #include <QActionGroup>
@@ -392,21 +390,6 @@ QString GetTranslatedGameIconSize(size_t index) {
 
 } // namespace
 
-#ifndef _WIN32
-// TODO(crueter): carboxyl does this, is it needed in qml?
-inline static bool isDarkMode() {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-    const auto scheme = QGuiApplication::styleHints()->colorScheme();
-    return scheme == Qt::ColorScheme::Dark;
-#else
-    const QPalette defaultPalette;
-    const auto text = defaultPalette.color(QPalette::WindowText);
-    const auto window = defaultPalette.color(QPalette::Window);
-    return text.lightness() > window.lightness();
-#endif // QT_VERSION
-}
-#endif // _WIN32
-
 #ifdef ENABLE_UPDATE_CHECKER
 // Release candidates are part of the Stable (nx2) channel.
 static Settings::UpdateChannel ToSettingsChannel(UpdateChecker::Channel channel) {
@@ -442,14 +425,17 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 
     setAcceptDrops(true);
     ui->setupUi(this);
+#ifdef Q_OS_LINUX
+    ui->menubar->setNativeMenuBar(false);
+#endif
     statusBar()->hide();
 
-    startup_icon_theme = QIcon::themeName();
-    // fallback can only be set once, colorful theme icons are okay on both light/dark
-    QIcon::setFallbackThemeName(QStringLiteral("colorful"));
-    QIcon::setFallbackSearchPaths(QStringList(QStringLiteral(":/icons")));
-
-    default_theme_paths = QIcon::themeSearchPaths();
+    auto fallback_icon_paths = QIcon::fallbackSearchPaths();
+    fallback_icon_paths.append(QStringLiteral(":/icons"));
+    QIcon::setFallbackSearchPaths(fallback_icon_paths);
+    auto icon_theme_paths = QIcon::themeSearchPaths();
+    icon_theme_paths.append(QStringLiteral(":/icons"));
+    QIcon::setThemeSearchPaths(icon_theme_paths);
     UpdateUITheme();
 
     SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
@@ -1680,7 +1666,8 @@ void MainWindow::InitializeWidgets() {
 
     // Setup Refresh Button
     refresh_button = new QPushButton();
-    refresh_button->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh")));
+    refresh_button->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh-symbolic"),
+                                             QIcon::fromTheme(QStringLiteral("view-refresh"))));
     refresh_button->setObjectName(QStringLiteral("RefreshButton"));
     refresh_button->setFocusPolicy(Qt::NoFocus);
     connect(refresh_button, &QPushButton::clicked, this, &MainWindow::OnGameListRefresh);
@@ -1688,7 +1675,6 @@ void MainWindow::InitializeWidgets() {
     statusBar()->insertPermanentWidget(0, refresh_button);
 
     statusBar()->setVisible(true);
-    setStyleSheet(QStringLiteral("QStatusBar::item{border: none;}"));
 }
 
 void MainWindow::InitializeDebugWidgets() {
@@ -6150,70 +6136,86 @@ void MainWindow::filterBarSetChecked(bool state) {
     emit(OnToggleFilterBar());
 }
 
-static void AdjustLinkColor() {
-    QPalette new_pal(qApp->palette());
-
-    if (UISettings::IsDarkTheme())
-        new_pal.setColor(QPalette::Link, QColor(0, 190, 255, 255));
-    else
-        new_pal.setColor(QPalette::Link, QColor(0, 140, 200, 255));
-
-    if (qApp->palette().color(QPalette::Link) != new_pal.color(QPalette::Link))
-        qApp->setPalette(new_pal);
-}
-
 void MainWindow::UpdateUITheme() {
-    const QString default_theme =
-        QString::fromUtf8(UISettings::themes[size_t(UISettings::default_theme)].second);
-    QString current_theme = QString::fromStdString(UISettings::values.theme);
+    const auto& theme = UISettings::GetTheme(UISettings::values.theme);
+    const bool dark = theme.dark;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    QGuiApplication::styleHints()->setColorScheme(dark ? Qt::ColorScheme::Dark
+                                                       : Qt::ColorScheme::Light);
+#endif
+    QIcon::setFallbackThemeName(dark ? QStringLiteral("colorful_dark") : QStringLiteral("colorful"));
 
-    if (current_theme.isEmpty())
-        current_theme = default_theme;
+    const auto color = [dark, branded = theme.branded](QRgb neutral_dark, QRgb neutral_light,
+                                                       QRgb rose_dark, QRgb rose_light) {
+        return QColor(branded ? (dark ? rose_dark : rose_light)
+                              : (dark ? neutral_dark : neutral_light));
+    };
 
-#ifdef _WIN32
-    QIcon::setThemeName(current_theme);
-    AdjustLinkColor();
-#else
-    if (current_theme == QStringLiteral("default") || current_theme == QStringLiteral("colorful")) {
-        QIcon::setThemeName(current_theme == QStringLiteral("colorful") ? current_theme
-                                                                        : startup_icon_theme);
-        QIcon::setThemeSearchPaths(QStringList(default_theme_paths));
-        if (isDarkMode()) {
-            current_theme = QStringLiteral("default_dark");
-        }
-    } else {
-        QIcon::setThemeName(current_theme);
-        QIcon::setThemeSearchPaths(QStringList(QStringLiteral(":/icons")));
-        AdjustLinkColor();
-    }
+    const auto window = color(0x2a2e32, 0xeff0f1, 0x140c10, 0xfff8fa);
+    const auto base = color(0x1b1e20, 0xffffff, 0x1e1217, 0xfffdfd);
+    const auto text = color(0xeff0f1, 0x232629, 0xf2e3e8, 0x2c1821);
+    const auto border = color(0x525960, 0xc0c6cb, 0x65424e, 0xdbaebd);
+    const auto accent = color(0x3daee9, 0x0076ad, 0xff8fab, 0xc2185b);
+    const auto disabled_text = color(0x90979e, 0x6d767e, 0xb2929d, 0x815967);
+
+    QPalette palette;
+    palette.setColor(QPalette::Window, window);
+    palette.setColor(QPalette::Base, base);
+    palette.setColor(QPalette::AlternateBase, color(0x232629, 0xf5f6f7, 0x2a151d, 0xfde8ee));
+    palette.setColor(QPalette::Button, color(0x383e44, 0xfcfcfc, 0x3a2029, 0xfffdfd));
+    palette.setColor(QPalette::WindowText, text);
+    palette.setColor(QPalette::Text, text);
+    palette.setColor(QPalette::ButtonText, text);
+    palette.setColor(QPalette::BrightText, Qt::white);
+    palette.setColor(QPalette::PlaceholderText, disabled_text);
+    palette.setColor(QPalette::ToolTipBase, base);
+    palette.setColor(QPalette::ToolTipText, text);
+    palette.setColor(QPalette::Light, color(0x474e55, 0xffffff, 0x522d3b, 0xffffff));
+    palette.setColor(QPalette::Midlight, color(0x3b4147, 0xf6f7f8, 0x3a2029, 0xf0d2dc));
+    palette.setColor(QPalette::Mid, border);
+    palette.setColor(QPalette::Dark, color(0x171a1c, 0x92999f, 0x0e070a, 0xb48193));
+    palette.setColor(QPalette::Shadow, color(0x101214, 0x6a737b, 0x090405, 0x815967));
+    palette.setColor(QPalette::Highlight, accent);
+    palette.setColor(QPalette::HighlightedText, color(0x171a1c, 0xffffff, 0x140c10, 0xffffff));
+    palette.setColor(QPalette::Link, accent);
+    palette.setColor(QPalette::LinkVisited, color(0xc5a4ee, 0x694798, 0xffabc0, 0x9e1b48));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    palette.setColor(QPalette::Accent, accent);
 #endif
 
-    if (current_theme != default_theme) {
-        QString theme_uri{QStringLiteral(":%1/style.qss").arg(current_theme)};
-        QFile f(theme_uri);
-        if (!f.open(QFile::ReadOnly | QFile::Text)) {
-            LOG_ERROR(Frontend, "Unable to open style \"{}\", fallback to the default theme",
-                      UISettings::values.theme);
-            current_theme = default_theme;
-        }
+    palette.setColor(QPalette::Disabled, QPalette::WindowText, disabled_text);
+    palette.setColor(QPalette::Disabled, QPalette::Text, disabled_text);
+    palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabled_text);
+    palette.setColor(QPalette::Disabled, QPalette::Button, window);
+    palette.setColor(QPalette::Disabled, QPalette::Highlight, border);
+    palette.setColor(QPalette::Disabled, QPalette::HighlightedText, base);
+
+    const bool window_color_changed = qApp->palette().color(QPalette::Window) != window;
+    qApp->setPalette(palette);
+
+    QFile stylesheet(QStringLiteral(":/appearance/widgets.qss"));
+    if (stylesheet.open(QFile::ReadOnly)) {
+        auto rules = QString::fromUtf8(stylesheet.readAll());
+        rules.replace(QStringLiteral("@check-ink@"),
+                      dark ? QStringLiteral("dark") : QStringLiteral("light"));
+        rules.replace(QStringLiteral("@menu-bar-background@"), window.name());
+        qApp->setStyleSheet(rules);
     }
 
-    QString theme_uri{QStringLiteral(":%1/style.qss").arg(current_theme)};
-    QFile f(theme_uri);
-    if (f.open(QFile::ReadOnly | QFile::Text)) {
-        QTextStream ts(&f);
-        qApp->setStyleSheet(ts.readAll());
-        setStyleSheet(ts.readAll());
-    } else {
-        LOG_ERROR(Frontend, "Unable to set style \"{}\", stylesheet file not found",
-                  UISettings::values.theme);
-        qApp->setStyleSheet({});
-        setStyleSheet({});
+    if (window_color_changed && isVisible() && windowHandle() &&
+        QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
+        auto* native_window = windowHandle();
+        const auto flags = native_window->flags();
+        if (!flags.testFlag(Qt::FramelessWindowHint)) {
+            // Qt Wayland's client decoration reads the application palette when it is created.
+            native_window->setFlags(flags | Qt::FramelessWindowHint);
+            native_window->setFlags(flags);
+        }
     }
 
 #ifdef _WIN32
     RemoveTitlebarFilter();
-    ApplyGlobalDarkTitlebar(UISettings::IsDarkTheme());
+    ApplyGlobalDarkTitlebar(dark);
 #endif
 }
 
@@ -6278,26 +6280,6 @@ void MainWindow::SetGamemodeEnabled(bool state) {
         else
             Common::FeralGamemode::Stop();
     }
-}
-
-void MainWindow::changeEvent(QEvent* event) {
-#ifdef __unix__
-    // PaletteChange event appears to only reach so far into the GUI, explicitly asking to
-    // UpdateUITheme is a decent work around
-    if (event->type() == QEvent::PaletteChange) {
-        const QPalette test_palette(qApp->palette());
-        const QString current_theme = QString::fromStdString(UISettings::values.theme);
-        // Keeping eye on QPalette::Window to avoid looping. QPalette::Text might be useful too
-        static QColor last_window_color;
-        const QColor window_color = test_palette.color(QPalette::Active, QPalette::Window);
-        if (last_window_color != window_color && (current_theme == QStringLiteral("default") ||
-                                                  current_theme == QStringLiteral("colorful"))) {
-            UpdateUITheme();
-        }
-        last_window_color = window_color;
-    }
-#endif // __unix__
-    QWidget::changeEvent(event);
 }
 
 Service::AM::FrontendAppletParameters MainWindow::ApplicationAppletParameters() {

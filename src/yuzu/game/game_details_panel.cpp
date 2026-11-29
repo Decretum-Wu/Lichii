@@ -571,6 +571,7 @@ GameDetailsPanel::GameDetailsPanel(QWidget* parent) : HomeSidePanel{parent} {
 
     // Technical details, collapsed by default
     technical_toggle = new QToolButton(scroll_content);
+    technical_toggle->setObjectName(QStringLiteral("gameTechnicalDetails"));
     technical_toggle->setCheckable(true);
     technical_toggle->setAutoRaise(true);
     technical_toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -600,7 +601,8 @@ GameDetailsPanel::GameDetailsPanel(QWidget* parent) : HomeSidePanel{parent} {
     body->addStretch(1);
 
     // Action bar, pinned below the scrolled content
-    auto* action_bar = new QWidget(this);
+    auto* action_bar = new QFrame(this);
+    action_bar->setObjectName(QStringLiteral("gameDetailsActions"));
     auto* actions = new QHBoxLayout(action_bar);
     actions->setContentsMargins(SideMargin, 10, SideMargin, 12);
     actions->setSpacing(8);
