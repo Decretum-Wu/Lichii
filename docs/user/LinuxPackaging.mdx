@@ -30,10 +30,20 @@ The Steam Deck is an x86_64 Linux device, so use the x86_64 AppImage. The [Quick
 
 ## Distribution packages
 
-There are no official AUR, Nix, or Flatpak packages maintained or published by the Eglantine project. The official downloads listed above are the supported Linux release artifacts.
+The official Linux release artifacts are the `.AppImage` and `.tar.gz` downloads listed above. Two packaging options ship in the source tree; neither replaces those downloads.
 
-- **AUR:** Issue [#167](https://github.com/Eglantine-Community/Eglantine/issues/167) tracks requests for AUR packaging. Comments report community packaging activity, but any AUR package is independent of the official release and is maintained by its package maintainer.
-- **Nix:** The same issue discusses Nix packaging, and community comments mention experimental packaging. These are not official project packages or a promise of support.
-- **Flatpak:** Issue [#612](https://github.com/Eglantine-Community/Eglantine/issues/612) requests a Flatpak. It is a request, not an official Flatpak release.
+**Nix flake.** `flake.nix` at the repository root builds Eglantine from source for `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`:
+
+```sh
+nix build                 # default package
+nix build .#eglantine-pgo # profile-guided build
+./result/bin/eglantine
+```
+
+`nix develop` opens the development shell on Linux; the flake does not define one for macOS. On NixOS, the flake's `nixosModules.eglantine` installs the emulator together with the udev rules that raw controller access needs; `nix run` cannot register those rules on its own. The package also references the RenHDrum library, so HD Rumble works without pointing `RENHDRUM_LIBRARY` at a copy.
+
+**Arch Linux (draft).** `dist/packaging/arch/eglantine-git/PKGBUILD` builds the `nx2` branch against Arch's system Qt, SDL3, and FFmpeg, and disables the built-in updater so pacman or an AUR helper owns updates. It is a reviewed starting point under `dist/packaging/arch/eglantine-git/`, not a published AUR package. [Issue #167](https://github.com/Eglantine-Community/Eglantine/issues/167) tracks AUR packaging.
+
+There is no Flatpak: [issue #612](https://github.com/Eglantine-Community/Eglantine/issues/612) tracks the request. Community packages outside this repository are maintained by their own packagers and may lag the release builds.
 
 Before installing any third-party package, check who maintains it, which release it packages, and where it stores user data. For installation and first-run instructions using official builds, start with [Quick Start](./QuickStart.mdx).

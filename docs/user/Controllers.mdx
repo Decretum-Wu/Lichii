@@ -66,13 +66,19 @@ Use this guide when you want to set up specific controller profiles for specific
 Per-game profile selections override the global configuration for the selected player. Use **Use global input configuration** to switch that player back to global settings.
 :::
 
+## HD rumble and DualSense haptics
+
+HD rumble for Pro Controller and Joy-Con, and haptics on a DualSense, are played through RenHDrum. Open **Emulation > Configure > Controls**, go to the vibration settings, and press **HD Rumble...**. The dialog has a master switch, **Test rumble**, an intensity control, a speaker level for the DualSense, and one card per controller family (Switch, DualSense, Xbox). While HD Rumble is on, the emulator's **Enable Accurate Vibration** filter is bypassed: RenHDrum paces the 5 ms rumble packets itself, and the 15 ms filter would drop the short ticks Switch 2 games send. The intensity setting is per game when a game has its own value.
+
+The engine is loaded at runtime as `renhdrum.dll` (Windows), `librenhdrum.dylib` (macOS), or `librenhdrum.so` (Linux). Windows packages include it, and the Nix package references it. Other builds fall back to standard rumble until the library is found next to the executable or named by `RENHDRUM_LIBRARY`; the dialog says when it is missing and links to the [RenHDrum releases](https://github.com/trzz1214/RenHDrum/releases). Use a build from the same RenHDrum release as the emulator, or the settings may not line up. The CMake option `ENABLE_RENHDRUM` (default `ON`) controls whether the transport is compiled in.
+
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
 | Controller is not detected | Confirm the OS sees the device, reconnect it, and check the controller list in **Controls**. Try another connection mode or a current release. Some device support depends on the bundled input backend; for example, Switch 2 Pro Controller USB support has been reported missing in some Windows builds ([issue #770](https://github.com/Eglantine-Community/Eglantine/issues/770)). |
 | Two physical controllers act as one | Assign each device and desired controller type to its own player slot. Two devices cannot be combined into one user's Joy-Con pair through a single controller assignment; the request is tracked in [issue #617](https://github.com/Eglantine-Community/Eglantine/issues/617). |
-| No rumble | Check the controller's vibration support and that vibration is enabled in its mapping/settings. Rumble support varies by device and build; [issue #169](https://github.com/Eglantine-Community/Eglantine/issues/169) records rumble being added in build 168, so update before investigating further. |
+| No rumble | Check the controller's vibration support and that vibration is enabled in its mapping/settings. Rumble support varies by device and build; [issue #169](https://github.com/Eglantine-Community/Eglantine/issues/169) records rumble being added in build 168, so update before investigating further. For Pro Controller, Joy-Con, or DualSense, check **HD Rumble...** in the vibration settings and whether the dialog reports a missing `renhdrum` library (see [HD rumble and DualSense haptics](#hd-rumble-and-dualsense-haptics)). |
 | A controller hotkey causes a crash | Open **Emulation > Configure > Hotkeys** and remove or change the conflicting controller shortcut. If it returns after restart or the crash persists, avoid that button combination and report the build and reproduction steps; see [issue #669](https://github.com/Eglantine-Community/Eglantine/issues/669). |
 
 :::tip
