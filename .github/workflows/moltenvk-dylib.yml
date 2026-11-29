@@ -233,7 +233,9 @@ jobs:
           {
             echo "pin: $version"
             echo "artifact: $artifact"
-            echo "sha256: $(shasum -a 256 "$extracted" | cut -d' ' -f1)"
+            echo "artifact_sha256: $(shasum -a 256 "$extracted" | cut -d' ' -f1)"
+            echo "note: this bundle re-signs the dylib, so Contents/Frameworks/libMoltenVK.dylib"
+            echo "      hashes differently; its payload below the code signature is the artefact's."
             echo "run: $GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > "$app/Contents/Resources/moltenvk-pin.txt"
           cat "$app/Contents/Resources/moltenvk-pin.txt"
@@ -261,6 +263,8 @@ jobs:
           codesign --force --sign - --entitlements dist/eglantine.entitlements "$app/Contents/MacOS/eden-cli"
           codesign --force --sign - --entitlements dist/eglantine.entitlements "$app"
           codesign --verify --deep --strict "$app"
+          # The pin file predates the signing, so record what the shipped copy turned into.
+          echo "bundled dylib sha256: $(shasum -a 256 "$bundled" | cut -d' ' -f1)"
           ditto -c -k --keepParent "$app" lichii-macos-arm64-moltenvk-test.zip
           ls -la lichii-macos-arm64-moltenvk-test.zip
 
