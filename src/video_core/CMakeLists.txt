@@ -168,6 +168,7 @@ add_library(video_core STATIC
     query_cache/query_cache_base.h
     query_cache/query_cache.h
     query_cache/query_stream.h
+    query_cache/stable_slots.h
     query_cache/types.h
     query_cache.h
     query_dma.h
@@ -300,6 +301,7 @@ add_library(video_core STATIC
     renderer_vulkan/vk_shader_util.h
     renderer_vulkan/vk_staging_buffer_pool.cpp
     renderer_vulkan/vk_staging_buffer_pool.h
+    renderer_vulkan/vk_stream_ring.h
     renderer_vulkan/vk_state_tracker.cpp
     renderer_vulkan/vk_state_tracker.h
     renderer_vulkan/vk_swapchain.cpp
