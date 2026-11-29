@@ -204,7 +204,6 @@ jobs:
             -DVulkanHeaders_FORCE_BUNDLED=ON \
             -DVulkanUtilityLibraries_FORCE_BUNDLED=ON \
             -DENABLE_UPDATE_CHECKER=ON \
-            -DLICHII_BUILD_TAG=moltenvk-test-${SPIRV_CROSS:0:8} \
             -DLICHII_BUILD_PLATFORM=macos-arm64 \
             -DUSE_DISCORD_PRESENCE=OFF
 
@@ -225,6 +224,19 @@ jobs:
           test -f "$extracted"
           echo "pinned package: $version"
           ls -la "$extracted"
+          # A tester build is not a release, and LICHII_BUILD_TAG only takes effect for a
+          # `build-<n>` tag, so the app's own version line names the commit and nothing else. Say
+          # which dylib a bundle carries where a person can check it with one command, because that
+          # is the difference between measuring this pin and measuring whatever was installed.
+          mkdir -p "$app/Contents/Resources"
+          artifact=$(python3 -c 'import json; print(json.load(open("cpmfile.json"))["moltenvk"]["artifact"])')
+          {
+            echo "pin: $version"
+            echo "artifact: $artifact"
+            echo "sha256: $(shasum -a 256 "$extracted" | cut -d' ' -f1)"
+            echo "run: $GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$app/Contents/Resources/moltenvk-pin.txt"
+          cat "$app/Contents/Resources/moltenvk-pin.txt"
           bundled="$app/Contents/Frameworks/libMoltenVK.dylib"
           test -f "$bundled"
           test "$(otool -D "$bundled" | tail -1)" = "@rpath/libMoltenVK.dylib"
