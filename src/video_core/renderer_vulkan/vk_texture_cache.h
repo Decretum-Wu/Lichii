@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -465,8 +466,19 @@ public:
         return image_ranges;
     }
 
+    /// The attachment this framebuffer packs for a guest color slot, or nullopt when the slot has
+    /// no attachment: an unbound target, or one whose view creation failed.
+    [[nodiscard]] std::optional<u32> ColorAttachment(size_t index) const noexcept {
+        if (index >= rt_map.size() || rt_map[index] >= num_images) {
+            return std::nullopt;
+        }
+        return static_cast<u32>(rt_map[index]);
+    }
+
     [[nodiscard]] bool HasAspectColorBit(size_t index) const noexcept {
-        return (image_ranges.at(rt_map[index]).aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
+        const std::optional<u32> attachment = ColorAttachment(index);
+        return attachment.has_value() &&
+               (image_ranges[*attachment].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
     }
 
     [[nodiscard]] bool HasAspectDepthBit() const noexcept {
@@ -501,6 +513,7 @@ public:
 
 private:
     static constexpr size_t NUM_MEMOIZED_RENDER_PASS_VARIANTS = 8;
+    static constexpr size_t NO_ATTACHMENT = std::numeric_limits<size_t>::max();
 
     vk::Framebuffer framebuffer;
     VkRenderPass renderpass{};

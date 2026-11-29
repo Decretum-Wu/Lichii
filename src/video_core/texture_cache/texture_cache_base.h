@@ -675,6 +675,12 @@ private:
     /// Makes the next UpdateRenderTargets look every render target up again.
     void MarkRenderTargetsDirty();
 
+    /// Drops a view, its bindings, its descriptor references and its framebuffers.
+    void DropImageView(ImageViewId image_view_id);
+
+    /// Drops and binds again every render target whose host view creation failed.
+    void RetryFailedRenderTargets();
+
     /// Mark an image as modified from the GPU
     void MarkModification(ImageBase& image) noexcept;
 

@@ -161,33 +161,43 @@ VkBufferView Buffer::View(VkDeviceSize offset, VkDeviceSize size, VkFormat forma
             views.Find(offset, size, static_cast<u32>(format), stamp)) {
         return **view;
     }
-    try {
-        auto view = device->GetLogical().CreateBufferView({
-            .sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
-            .pNext = nullptr,
-            .flags = 0,
-            .buffer = *buffer,
-            .format = format,
-            .offset = offset,
-            .range = size,
-        });
-        return *views.Insert(offset, size, static_cast<u32>(format), stamp, std::move(view),
-                             [this](u64 last_use) { return arena->IsFree(last_use); });
-    } catch (const vk::Exception& exception) {
-        static std::atomic<u32> logged{};
-        const auto result = exception.GetResult();
-        if (logged.fetch_add(1, std::memory_order_relaxed) < 32 || result == VK_ERROR_DEVICE_LOST) {
-            LOG_ERROR(Render_Vulkan,
-                      "vkCreateBufferView failed: VkResult={} buffer={:#x} format={} offset={} "
-                      "range={} views on the buffer={}",
-                      static_cast<s32>(result), reinterpret_cast<u64>(*buffer), format, offset,
-                      size, views.Size());
+    const auto is_free = [this](u64 last_use) { return arena->IsFree(last_use); };
+    VkResult result = VK_SUCCESS;
+    // A failed creation sweeps as well and retries once. Once the driver's view table is full, this
+    // is the only place the views the GPU has finished get dropped; without it the failure latches
+    // even after every view here is free.
+    for (u32 attempt = 0;; ++attempt) {
+        try {
+            auto view = device->GetLogical().CreateBufferView({
+                .sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
+                .pNext = nullptr,
+                .flags = 0,
+                .buffer = *buffer,
+                .format = format,
+                .offset = offset,
+                .range = size,
+            });
+            return *views.Insert(offset, size, static_cast<u32>(format), stamp, std::move(view),
+                                 is_free);
+        } catch (const vk::Exception& exception) {
+            result = exception.GetResult();
         }
-        if (result == VK_ERROR_DEVICE_LOST) {
-            device->ReportLoss();
+        if (result == VK_ERROR_DEVICE_LOST || attempt != 0 || views.Sweep(is_free) == 0) {
+            break;
         }
-        return VK_NULL_HANDLE;
     }
+    static std::atomic<u32> logged{};
+    if (logged.fetch_add(1, std::memory_order_relaxed) < 32 || result == VK_ERROR_DEVICE_LOST) {
+        LOG_ERROR(Render_Vulkan,
+                  "vkCreateBufferView failed: VkResult={} buffer={:#x} format={} offset={} "
+                  "range={} views on the buffer={}",
+                  static_cast<s32>(result), reinterpret_cast<u64>(*buffer), format, offset, size,
+                  views.Size());
+    }
+    if (result == VK_ERROR_DEVICE_LOST) {
+        device->ReportLoss();
+    }
+    return VK_NULL_HANDLE;
 }
 
 class QuadIndexBuffer {

@@ -2316,14 +2316,9 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
     clearing_render_targets = is_clear;
     drawing_render_targets = !is_clear;
     auto& flags = maxwell3d->dirty.flags;
-    const auto failed = [this](ImageViewId id) {
-        return id && True(slot_image_views[id].flags & ImageViewFlagBits::CreationFailed);
-    };
-    if (!flags[Dirty::RenderTargets] &&
-        (std::ranges::any_of(render_targets.color_buffer_ids, failed) ||
-         failed(render_targets.depth_buffer_id))) {
-        MarkRenderTargetsDirty();
-    }
+    // A bound target whose view failed is created again here, whatever else is dirty, so the
+    // failure costs at most the draws recorded before this point.
+    RetryFailedRenderTargets();
     if (!flags[Dirty::RenderTargets]) {
         for (size_t index = 0; index < NUM_RT; ++index) {
             ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
@@ -5580,25 +5575,7 @@ ImageViewId TextureCache<P>::FindOrEmplaceImageView(ImageId image_id, const Imag
         if (False(slot_image_views[image_view_id].flags & ImageViewFlagBits::CreationFailed)) {
             return image_view_id;
         }
-        const std::array<ImageViewId, 1> failed{image_view_id};
-        MarkRenderTargetsDirty();
-        std::ranges::replace(render_targets.color_buffer_ids, image_view_id, ImageViewId{});
-        if (render_targets.depth_buffer_id == image_view_id) {
-            render_targets.depth_buffer_id = ImageViewId{};
-        }
-        RemoveImageViewReferences(failed);
-        RemoveFramebuffers(failed);
-        sentenced_image_view.Push(std::move(slot_image_views[image_view_id]));
-        slot_image_views.erase(image_view_id);
-        const auto index =
-            std::ranges::find(image.image_view_ids, image_view_id) - image.image_view_ids.begin();
-        image.image_view_ids.erase(image.image_view_ids.begin() + index);
-        image.image_view_infos.erase(image.image_view_infos.begin() + index);
-        for (const size_t channel : active_channel_ids) {
-            channel_storage[channel].graphics_image_table.Invalidate();
-            channel_storage[channel].compute_image_table.Invalidate();
-        }
-        VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
+        DropImageView(image_view_id);
     }
     if (True(image.flags & ImageFlagBits::Unbacked) &&
         False(image.flags & ImageFlagBits::SparseLayers)) {
@@ -6023,6 +6000,62 @@ void TextureCache<P>::InvalidateXc2LutViews(ImageBase& image) {
         info.compute_image_table.Invalidate();
     }
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
+}
+
+template <class P>
+void TextureCache<P>::DropImageView(ImageViewId image_view_id) {
+    Image& image = slot_images[slot_image_views[image_view_id].image_id];
+    const std::array<ImageViewId, 1> dropped{image_view_id};
+    MarkRenderTargetsDirty();
+    std::ranges::replace(render_targets.color_buffer_ids, image_view_id, ImageViewId{});
+    if (render_targets.depth_buffer_id == image_view_id) {
+        render_targets.depth_buffer_id = ImageViewId{};
+    }
+    RemoveImageViewReferences(dropped);
+    RemoveFramebuffers(dropped);
+    sentenced_image_view.Push(std::move(slot_image_views[image_view_id]));
+    slot_image_views.erase(image_view_id);
+    const auto index =
+        std::ranges::find(image.image_view_ids, image_view_id) - image.image_view_ids.begin();
+    image.image_view_ids.erase(image.image_view_ids.begin() + index);
+    image.image_view_infos.erase(image.image_view_infos.begin() + index);
+    for (const size_t channel : active_channel_ids) {
+        channel_storage[channel].graphics_image_table.Invalidate();
+        channel_storage[channel].compute_image_table.Invalidate();
+    }
+    VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
+}
+
+template <class P>
+void TextureCache<P>::RetryFailedRenderTargets() {
+    std::array<ImageViewId, NUM_RT + 1> failed_ids{};
+    size_t num_failed = 0;
+    const auto add = [&](ImageViewId id) {
+        if (!id || False(slot_image_views[id].flags & ImageViewFlagBits::CreationFailed)) {
+            return;
+        }
+        const auto end = failed_ids.begin() + num_failed;
+        if (std::ranges::find(failed_ids.begin(), end, id) != end) {
+            return;
+        }
+        failed_ids[num_failed++] = id;
+    };
+    for (const ImageViewId id : render_targets.color_buffer_ids) {
+        add(id);
+    }
+    add(render_targets.depth_buffer_id);
+    if (num_failed == 0) {
+        return;
+    }
+    // Dropping nulls every slot that holds one of these views, so bind them all again afterwards:
+    // the lookup creates the views anew.
+    for (size_t index = 0; index < num_failed; ++index) {
+        DropImageView(failed_ids[index]);
+    }
+    for (size_t index = 0; index < NUM_RT; ++index) {
+        BindRenderTarget(&render_targets.color_buffer_ids[index], FindColorBuffer(index));
+    }
+    BindRenderTarget(&render_targets.depth_buffer_id, FindDepthBuffer());
 }
 
 template <class P>

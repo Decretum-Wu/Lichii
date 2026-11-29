@@ -100,3 +100,26 @@ TEST_CASE("A texel view used again keeps its handle across sweeps",
     CHECK(cache.Find(0, 64, 98, 0) == nullptr);
     CHECK(cache.Find(0, 32, 100, 0) == nullptr);
 }
+
+TEST_CASE("A sweep on the failure path drops what the GPU finished", "[video_core][texel_view_cache]") {
+    using Cache = VideoCommon::TexelViewCache<FakeView>;
+    Cache cache;
+    u64 id = 1;
+    const auto nothing_free = [](u64) { return false; };
+    for (u64 stamp = 0; stamp < Cache::MIN_SWEEP_SIZE; ++stamp) {
+        cache.Insert(stamp * 16, 16, 100, stamp, FakeView{id++}, nothing_free);
+    }
+    const size_t full = cache.Size();
+    REQUIRE(full == Cache::MIN_SWEEP_SIZE);
+    CHECK(cache.Sweep(nothing_free) == 0);
+    CHECK(cache.Size() == full);
+
+    const u64 newest = Cache::MIN_SWEEP_SIZE - 1;
+    CHECK(cache.Sweep([newest](u64 stamp) { return stamp < newest; }) == Cache::MIN_SWEEP_SIZE - 1);
+    REQUIRE(cache.Size() == 1);
+    CHECK(cache.Find((Cache::MIN_SWEEP_SIZE - 1) * 16, 16, 100, newest) != nullptr);
+
+    CHECK(cache.Sweep([newest](u64 stamp) { return stamp <= newest; }) == 1);
+    CHECK(cache.Size() == 0);
+    CHECK(FakeView::alive == 0);
+}
