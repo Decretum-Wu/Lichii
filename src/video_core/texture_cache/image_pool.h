@@ -8,7 +8,9 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <type_traits>
+#include <utility>
 
 #include "common/common_types.h"
 #include "common/logging.h"
@@ -213,5 +215,17 @@ struct ImagePool {
         }
     }
 };
+
+/// Makes `storage`'s pool from `args`, for a pool made once and kept: constructing one can
+/// allocate (std::deque does, even empty, with libstdc++), and if that fails `storage` stays empty
+/// and null is returned, so that the caller goes on without a pool. It does not throw.
+template <typename Pool, typename... Args>
+[[nodiscard]] Pool* TryMakePool(std::optional<Pool>& storage, Args&&... args) noexcept {
+    try {
+        return &storage.emplace(std::forward<Args>(args)...);
+    } catch (...) {
+        return nullptr;
+    }
+}
 
 } // namespace VideoCommon

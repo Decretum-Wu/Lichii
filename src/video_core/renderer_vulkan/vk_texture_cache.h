@@ -416,6 +416,8 @@ public:
     };
     std::vector<ColorFeedbackSnapshot> color_feedback_snapshots;
     std::optional<VideoCommon::DepthImageReusePool<vk::Image>> depth_image_pool;
+    /// TickFrame has logged that the image pool could not be made.
+    bool image_pool_absence_logged{};
     u64 depth_image_pool_frames{};
 };
 

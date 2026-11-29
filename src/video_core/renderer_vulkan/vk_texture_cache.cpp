@@ -588,11 +588,19 @@ constexpr u64 MaxFreeTranscodeBytes = u64{256} << 20;
 
 using ImagePool = VideoCommon::ImagePool<vk::Image, ImagePoolKey>;
 
-[[nodiscard]] ImagePool& GetImagePool() {
-    static ImagePool pool{[] {
+/// The pool, made on first use (only with EDEN_NX2_IMAGE_POOL: every caller checks
+/// ImagePoolEnabled first) and kept for the process. Null for good if it could not be made: every
+/// caller then goes on as without the pool. Made once under the function-local static's own guard,
+/// so threads that reach it together wait for one another. It logs nothing: a log line allocates
+/// too, in a noexcept backend, and would end the process in just the state that left no pool.
+/// TextureCacheRuntime::TickFrame logs its absence, once.
+[[nodiscard]] ImagePool* GetImagePool() noexcept {
+    static ImagePool* const pool = []() noexcept {
         const char* value = std::getenv("EDEN_NX2_IMAGE_POOL_MIB");
-        return value != nullptr ? std::strtoull(value, nullptr, 10) << 20 : 0ULL;
-    }()};
+        const u64 fixed_cap = value != nullptr ? std::strtoull(value, nullptr, 10) << 20 : 0ULL;
+        static std::optional<ImagePool> storage;
+        return VideoCommon::TryMakePool(storage, fixed_cap);
+    }();
     return pool;
 }
 
@@ -651,7 +659,8 @@ using ImagePool = VideoCommon::ImagePool<vk::Image, ImagePoolKey>;
             return image;
         }
     }
-    if (pool_key != nullptr && ImagePoolEnabled()) {
+    ImagePool* const pool = pool_key != nullptr && ImagePoolEnabled() ? GetImagePool() : nullptr;
+    if (pool != nullptr) {
         u64 formats = view_formats.size();
         for (const VkFormat format : view_formats) {
             formats = formats * 1000003ULL ^ static_cast<u64>(format);
@@ -672,7 +681,7 @@ using ImagePool = VideoCommon::ImagePool<vk::Image, ImagePoolKey>;
             .usage = image_ci.usage,
             .view_formats = formats,
         };
-        if (vk::Image image = GetImagePool().Take(*pool_key)) {
+        if (vk::Image image = pool->Take(*pool_key)) {
             return image;
         }
     }
@@ -3154,37 +3163,33 @@ u64 TextureCacheRuntime::GetDeviceLocalMemory() const {
 }
 
 TextureCacheRuntime::~TextureCacheRuntime() {
-    // The pool's images belong to this device: destroyed before it is. Trim neither allocates nor
-    // throws; only making the pool on its first use can (when no image was ever made), and then
-    // there is nothing to destroy.
-    try {
-        TrimImagePool(0);
-    } catch (...) {
-    }
+    // The pool's images belong to this device: destroyed before it is. Neither getting the pool
+    // nor Trim throws. With the pool on and never used, this makes it only to trim nothing:
+    // telling whether it was made would take a second static.
+    TrimImagePool(0);
 }
 
 u64 TextureCacheRuntime::PooledImageBytes() const {
-    if (!ImagePoolEnabled()) {
+    ImagePool* const pool = ImagePoolEnabled() ? GetImagePool() : nullptr;
+    if (pool == nullptr) {
         return 0;
     }
-    auto& pool = GetImagePool();
-    std::scoped_lock lock{pool.mutex};
-    return pool.bytes + pool.doomed_bytes;
+    std::scoped_lock lock{pool->mutex};
+    return pool->bytes + pool->doomed_bytes;
 }
 
 void TextureCacheRuntime::SetImagePoolCap(u64 cap_bytes) {
-    if (ImagePoolEnabled()) {
-        auto& pool = GetImagePool();
-        std::scoped_lock lock{pool.mutex};
-        if (pool.fixed_cap == 0) {
-            pool.cap = cap_bytes;
+    if (ImagePool* const pool = ImagePoolEnabled() ? GetImagePool() : nullptr) {
+        std::scoped_lock lock{pool->mutex};
+        if (pool->fixed_cap == 0) {
+            pool->cap = cap_bytes;
         }
     }
 }
 
 void TextureCacheRuntime::TrimImagePool(u64 target_bytes) {
-    if (ImagePoolEnabled()) {
-        GetImagePool().Trim(target_bytes);
+    if (ImagePool* const pool = ImagePoolEnabled() ? GetImagePool() : nullptr) {
+        pool->Trim(target_bytes);
     }
 }
 
@@ -3335,7 +3340,12 @@ vk::Image TextureCacheRuntime::AcquireDepthImage(const ImageInfo& info) {
 
 void TextureCacheRuntime::TickFrame() {
     if (ImagePoolEnabled()) {
-        GetImagePool().Maintain();
+        if (ImagePool* const pool = GetImagePool()) {
+            pool->Maintain();
+        } else if (!std::exchange(image_pool_absence_logged, true)) {
+            LOG_WARNING(Render_Vulkan, "Image pool not made (no memory for it): images are made "
+                                       "and destroyed as without EDEN_NX2_IMAGE_POOL");
+        }
     }
     using namespace Common::Literals;
     if (DepthImageReuseEnabled()) {
@@ -3540,10 +3550,12 @@ Image::~Image() {
     }
     if (pool_allowed && pool_key.valid && original_image && !original_image.IsUnbacked() &&
         ImagePoolEnabled()) {
-        // Put does not throw (an image it cannot keep is destroyed); the pool exists, since
-        // making this image took from it.
+        // Put does not throw (an image it cannot keep is destroyed). The pool exists: the key is
+        // valid only if it did when this image was made, and it is kept for good once made.
         const u64 size = original_image.GetMemoryBlock().size;
-        GetImagePool().Put(pool_key, std::move(original_image), size);
+        if (ImagePool* const pool = GetImagePool()) {
+            pool->Put(pool_key, std::move(original_image), size);
+        }
     }
 }
 
