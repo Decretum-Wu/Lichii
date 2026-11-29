@@ -405,7 +405,7 @@ private:
     std::optional<u32> native_executing_macro;
     u32 native_bind_pointer{};
 
-    void ProcessLaunch();
+    void ProcessLaunch(Core::System& system);
 
     void ConsumeSinkImpl(Core::System& system) override;
 
