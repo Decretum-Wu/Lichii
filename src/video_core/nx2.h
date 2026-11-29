@@ -369,21 +369,27 @@ inline void Nx2ClearSemaphoreRegions() {
 /// Set while the puller writes a mirror copy, so the copy doesn't count as a direct release.
 inline thread_local bool g_nx2_writing_mirror = false;
 
-/// A release (not a mirror) writes `address`. Returns true the first time it lands on a first-page
-/// word of a semaphore region, which is not mirrored into from then on.
-inline bool Nx2NoteSemaphoreRelease(u64 address) {
+/// A release (not a mirror) writes `size` bytes at `address`. Returns true the first time it lands
+/// on first-page words of a semaphore region, which are not mirrored into from then on. The puller
+/// calls it for its own releases before choosing their mirror, and the back again when it runs
+/// them, with every other engine's release.
+inline bool Nx2NoteSemaphoreRelease(u64 address, u64 size) {
     for (size_t i = 0; i < g_nx2_semaphore_regions.size(); ++i) {
         const u64 start = g_nx2_semaphore_regions[i].load(std::memory_order_relaxed);
-        if (start == 0 || address < start || address >= start + 0x1000) {
+        if (start == 0 || address + size <= start || address >= start + 0x1000) {
             continue;
         }
-        const u64 word = (address - start) / 4;
-        const u64 bit = u64{1} << (word % 64);
-        auto& bits = g_nx2_semaphore_direct[i][word / 64];
-        if ((bits.load(std::memory_order_relaxed) & bit) != 0) {
-            return false;
+        const u64 first = (std::max)(address, start) - start;
+        const u64 end = (std::min)(address + size, start + 0x1000) - start;
+        bool marked = false;
+        for (u64 word = first / 4; word < (end + 3) / 4; ++word) {
+            const u64 bit = u64{1} << (word % 64);
+            auto& bits = g_nx2_semaphore_direct[i][word / 64];
+            if ((bits.load(std::memory_order_relaxed) & bit) == 0) {
+                marked |= (bits.fetch_or(bit, std::memory_order_relaxed) & bit) == 0;
+            }
         }
-        return (bits.fetch_or(bit, std::memory_order_relaxed) & bit) == 0;
+        return marked;
     }
     return false;
 }
@@ -603,18 +609,22 @@ inline bool Nx2SparseUnwritten(u64 gpu_address, u64 size) {
     return true;
 }
 
-/// GPU VA in the first page that mirrors a release at `address`, or 0 (also when the first-page
-/// word has releases of its own).
-inline u64 Nx2SemaphoreMirror(u64 address) {
+/// GPU VA in the first page that mirrors a `size`-byte release at `address`, or 0 (also when a
+/// first-page word the copy would write has releases of its own).
+inline u64 Nx2SemaphoreMirror(u64 address, u64 size) {
     for (size_t i = 0; i < g_nx2_semaphore_regions.size(); ++i) {
         const u64 start = g_nx2_semaphore_regions[i].load(std::memory_order_relaxed);
         if (start == 0 || address < start + 0x1000 || address >= start + 0x2000) {
             continue;
         }
-        const u64 word = (address - start - 0x1000) / 4;
-        if ((g_nx2_semaphore_direct[i][word / 64].load(std::memory_order_relaxed) >> (word % 64)) &
-            1) {
-            return 0;
+        const u64 first = address - start - 0x1000;
+        const u64 end = (std::min<u64>)(first + size, 0x1000);
+        for (u64 word = first / 4; word < (end + 3) / 4; ++word) {
+            if ((g_nx2_semaphore_direct[i][word / 64].load(std::memory_order_relaxed) >>
+                 (word % 64)) &
+                1) {
+                return 0;
+            }
         }
         return address - 0x1000;
     }

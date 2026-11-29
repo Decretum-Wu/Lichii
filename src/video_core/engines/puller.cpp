@@ -464,7 +464,17 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
         const auto properties = g_nx2_ampere && (regs.semaphore_trigger & (1U << 24)) != 0
                                     ? VideoCommon::QueryPropertiesFlags::IsAFence
                                     : VideoCommon::QueryPropertiesFlags::HasTimeout;
-        const GPUVAddr mirror = g_nx2_ampere ? Nx2SemaphoreMirror(sequence_address) : 0;
+        const u64 release_size =
+            True(properties & VideoCommon::QueryPropertiesFlags::IsAFence) ? 4 : 16;
+        // This release's own words first: a later release into the second page must not copy
+        // over them, also before the back has run this one.
+        if (g_nx2_ampere && Nx2NoteSemaphoreRelease(sequence_address, release_size)) {
+            LOG_INFO(HW_GPU,
+                     "Switch 2 semaphore {:#x} has releases of its own: no mirror copies into it",
+                     sequence_address);
+        }
+        const GPUVAddr mirror =
+            g_nx2_ampere ? Nx2SemaphoreMirror(sequence_address, release_size) : 0;
         if (mirror != 0) {
             LOG_DEBUG(HW_GPU, "Switch 2 semaphore {:#x}={:#x} mirrored to {:#x}", sequence_address, payload, mirror);
             if (!VideoCommon::GpuSplit::AcquireKnownReleaseEnabled()) {
@@ -474,9 +484,13 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
         }
         OnBackRelease(dma_pusher, sequence_address, payload,
                       True(properties & VideoCommon::QueryPropertiesFlags::IsAFence),
-                      [rasterizer = dma_pusher.rasterizer, sequence_address, mirror, properties, payload] {
+                      [rasterizer = dma_pusher.rasterizer, sequence_address, mirror, properties, payload,
+                       release_size] {
                           rasterizer->Query(sequence_address, VideoCommon::QueryType::Payload, properties, payload, 0);
-                          if (mirror != 0) {
+                          // Other engines' releases are marked as the back runs them: one queued
+                          // ahead of this release may have marked the copy's words since the front
+                          // chose it.
+                          if (mirror != 0 && Nx2SemaphoreMirror(sequence_address, release_size) == mirror) {
                               g_nx2_writing_mirror = true;
                               rasterizer->Query(mirror, VideoCommon::QueryType::Payload, properties, payload, 0);
                               g_nx2_writing_mirror = false;
