@@ -241,6 +241,12 @@ public:
 
     void TransitionImageLayout(Image& image);
 
+    /// An image from the image pool whose first use defines none of it (an upload skipped or
+    /// deferred) is given zeros instead of its previous user's contents: cleared on the GPU, or,
+    /// for a BCn format, zero blocks uploaded if `may_allocate`. Left with only its layout, like
+    /// TransitionImageLayout, when neither can be done.
+    [[nodiscard]] VideoCommon::RecycledFill DefineRecycledContents(Image& image, bool may_allocate);
+
     bool HasBrokenTextureViewFormats() const noexcept {
         // No known Vulkan driver has broken image views
         return false;

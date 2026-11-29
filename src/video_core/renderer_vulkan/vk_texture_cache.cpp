@@ -9,6 +9,7 @@
 #include <bit>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <limits>
 #include <memory>
@@ -576,8 +577,10 @@ constexpr u64 MaxFreeTranscodeBytes = u64{256} << 20;
 // them until the host GPU was done) are kept for a few seconds, and a new image with the same
 // create info takes one instead of a new VkImage and allocation. Ocarina of Time puts each frame's
 // render targets at shifting offsets of a transient heap: while the camera moves, about 80 a second
-// are made and collected again, with a handful of shapes. A taken image starts as a new one does:
-// undefined layout and contents. EDEN_NX2_IMAGE_POOL_MIB caps the bytes kept (default 256).
+// are made and collected again, with a handful of shapes. A taken image starts with an undefined
+// layout and its previous user's contents; where its first use defines none of it, the texture
+// cache gives it zeros (DefineRecycledContents). EDEN_NX2_IMAGE_POOL_MIB caps the bytes kept
+// (default 256).
 [[nodiscard]] bool ImagePoolEnabled() {
     static const bool enabled = [] {
         const char* value = std::getenv("EDEN_NX2_IMAGE_POOL");
@@ -608,7 +611,12 @@ using ImagePool = VideoCommon::ImagePool<vk::Image, ImagePoolKey>;
                                   const ImageInfo& info, std::span<const VkFormat> view_formats,
                                   std::optional<VkFormat> format_override = {},
                                   bool unbacked = false, bool aliased = false,
-                                  bool may_fail = false, ImagePoolKey* pool_key = nullptr) {
+                                  bool may_fail = false, ImagePoolKey* pool_key = nullptr,
+                                  bool* taken = nullptr, bool may_take = true) {
+    if (taken != nullptr) {
+        // Each make says whether its own image came from the pool.
+        *taken = false;
+    }
     if (pool_key != nullptr) {
         // The caller may make several images in turn: a key left from an earlier one must not
         // describe this one.
@@ -681,7 +689,10 @@ using ImagePool = VideoCommon::ImagePool<vk::Image, ImagePoolKey>;
             .usage = image_ci.usage,
             .view_formats = formats,
         };
-        if (vk::Image image = pool->Take(*pool_key)) {
+        if (vk::Image image = may_take ? pool->Take(*pool_key) : vk::Image{}) {
+            if (taken != nullptr) {
+                *taken = true;
+            }
             return image;
         }
     }
@@ -3433,8 +3444,12 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
     const auto make = [&](const ImageInfo& host, bool sparse = false, bool aliased = false) {
         // Each call leaves pool_key describing the image it returns, or invalid for an unbacked
         // one, so the key always matches whichever of these ends up as original_image.
+        // An image of 64 MiB or more in guest memory does not take from the pool (the pool's key
+        // is the host shape alone, which a smaller image may share). It still gets its key, so
+        // that the pool declines and counts it when it is destroyed.
         return MakeImage(device, runtime_.memory_allocator, host, view_formats, format_override,
-                         sparse, aliased, true, &pool_key);
+                         sparse, aliased, true, &pool_key, &recycled,
+                         ImagePool::KeepsGuestSize(guest_size_bytes));
     };
     const ImageInfo host = TrimmedHostInfo(device, info, host_level_offset);
     if (!layered && !sparse_tiles && !unwritten) {
@@ -3554,7 +3569,7 @@ Image::~Image() {
         // valid only if it did when this image was made, and it is kept for good once made.
         const u64 size = original_image.GetMemoryBlock().size;
         if (ImagePool* const pool = GetImagePool()) {
-            pool->Put(pool_key, std::move(original_image), size);
+            pool->Put(pool_key, std::move(original_image), size, guest_size_bytes);
         }
     }
 }
@@ -5968,6 +5983,96 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     staging_buffer_pool.FreeDeferred(output);
     pending.tick = scheduler.CurrentTick();
     pending_transcodes.push_back(std::move(pending));
+}
+
+VideoCommon::RecycledFill TextureCacheRuntime::DefineRecycledContents(Image& image,
+                                                                      bool may_allocate) {
+    using VideoCommon::RecycledFill;
+    const PixelFormat host_format = image.HostFormat();
+    if (host_format == PixelFormat::Invalid) {
+        TransitionImageLayout(image);
+        return RecycledFill::Left;
+    }
+    if (VideoCore::Surface::DefaultBlockWidth(host_format) == 1) {
+        // Marked initialized first, as TransitionImageLayout does; one already initialized has
+        // contents of its own.
+        if (image.ExchangeInitialization()) {
+            return RecycledFill::HadContents;
+        }
+        // Cleared to zero on the GPU, every level and layer, with nothing to allocate.
+        const VkImageSubresourceRange range{
+            .aspectMask = image.AspectMask(),
+            .baseMipLevel = 0,
+            .levelCount = VK_REMAINING_MIP_LEVELS,
+            .baseArrayLayer = 0,
+            .layerCount = VK_REMAINING_ARRAY_LAYERS,
+        };
+        const auto barrier = [&](VkAccessFlags src, VkAccessFlags dst, VkImageLayout from,
+                                 VkImageLayout to) {
+            return VkImageMemoryBarrier{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = src,
+                .dstAccessMask = dst,
+                .oldLayout = from,
+                .newLayout = to,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = image.Handle(),
+                .subresourceRange = range,
+            };
+        };
+        const bool depth_stencil =
+            (range.aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0;
+        scheduler.RequestOutsideRenderPassOperationContext();
+        scheduler.Record(
+            [to_clear = barrier(VK_ACCESS_NONE, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
+             to_general = barrier(VK_ACCESS_TRANSFER_WRITE_BIT,
+                                  VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL),
+             handle = image.Handle(), range, depth_stencil](vk::CommandBuffer cmdbuf) {
+                cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, to_clear);
+                if (depth_stencil) {
+                    static constexpr VkClearDepthStencilValue zero{.depth = 0.0f, .stencil = 0};
+                    cmdbuf.ClearDepthStencilImage(handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                                  zero, range);
+                } else {
+                    static constexpr VkClearColorValue zero{.uint32 = {0, 0, 0, 0}};
+                    cmdbuf.ClearColorImage(handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, zero,
+                                           range);
+                }
+                cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                       vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, to_general);
+            });
+        return RecycledFill::Zeroed;
+    }
+    // Zero blocks are black or transparent in BC1 to BC7, but an all-zero ASTC block is a reserved
+    // mode that decodes to the error colour. The zeros' copies are in the guest's level layout,
+    // which a host image that keeps fewer levels (a host level offset, CompactLayers) does not
+    // have. In those cases, and where zeros would need staging this path has not got (host memory
+    // ran short): only its layout.
+    if (!may_allocate || VideoCore::Surface::IsPixelFormatASTC(host_format) ||
+        image.host_level_offset != 0 ||
+        True(image.flags & VideoCommon::ImageFlagBits::CompactLayers)) {
+        TransitionImageLayout(image);
+        return RecycledFill::Left;
+    }
+    // Block-compressed (a vkCmdClearColorImage cannot write it): zero BCn blocks uploaded in the
+    // host format's layout, as QueueAsyncDecode does, which read as black or transparent.
+    // UploadMemory marks it initialized, moving it from UNDEFINED since it was not.
+    VideoCommon::ImageInfo host_info = image.info;
+    host_info.format = host_format;
+    const auto copies = VideoCommon::FullDownloadCopies(host_info);
+    size_t size = 0;
+    for (const VideoCommon::BufferImageCopy& copy : copies) {
+        size = (std::max)(size, static_cast<size_t>(copy.buffer_offset + copy.buffer_size));
+    }
+    auto staging = UploadStagingBuffer(size);
+    std::memset(staging.mapped_span.data(), 0, size);
+    image.UploadMemory(staging, copies);
+    return RecycledFill::Zeroed;
 }
 
 void TextureCacheRuntime::TransitionImageLayout(Image& image) {

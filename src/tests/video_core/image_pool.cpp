@@ -420,3 +420,41 @@ TEST_CASE("Image pool: a pool that cannot be made is absent, not an exception",
     REQUIRE(made != nullptr);
     CHECK(made->fixed_cap == 64 * MiB);
 }
+
+TEST_CASE("Image pool: images of 64 MiB or more are not kept", "[video_core][image_pool]") {
+    g_fail_at = -1;
+    Pool pool{1024 * MiB};
+    const int before = g_destroyed[41];
+    pool.Put(1, FakeImage{41}, Pool::MaxImageBytes);
+    // Destroyed at once, and counted with its bytes in the log's window.
+    CHECK(g_destroyed[41] == before + 1);
+    CHECK(pool.entries.empty());
+    CHECK(pool.too_large == 1);
+    CHECK(pool.too_large_bytes == Pool::MaxImageBytes);
+    CHECK(pool.put_bytes == Pool::MaxImageBytes);
+    // Just under the limit is kept.
+    pool.Put(1, FakeImage{42}, Pool::MaxImageBytes - 1);
+    CHECK(pool.entries.size() == 1);
+    CHECK(pool.bytes == Pool::MaxImageBytes - 1);
+    CHECK(pool.put_bytes == 2 * Pool::MaxImageBytes - 1);
+}
+
+TEST_CASE("Image pool: an image of 64 MiB or more in guest memory is neither kept nor taken",
+          "[video_core][image_pool]") {
+    g_fail_at = -1;
+    Pool pool{1024 * MiB};
+    // Small on the host (a re-encoded or compact image), at the limit in guest memory.
+    const int before = g_destroyed[43];
+    pool.Put(1, FakeImage{43}, 8 * MiB, Pool::MaxImageBytes);
+    CHECK(g_destroyed[43] == before + 1);
+    CHECK(pool.entries.empty());
+    CHECK(pool.too_large == 1);
+    CHECK(pool.too_large_bytes == 8 * MiB);
+    // One under the limit is kept.
+    pool.Put(1, FakeImage{44}, 8 * MiB, Pool::MaxImageBytes - 1);
+    CHECK(pool.entries.size() == 1);
+    // The taker side (Vulkan's Image asks for no key at or over the limit) uses the same test.
+    CHECK(Pool::KeepsGuestSize(Pool::MaxImageBytes - 1));
+    CHECK_FALSE(Pool::KeepsGuestSize(Pool::MaxImageBytes));
+    CHECK_FALSE(Pool::KeepsGuestSize(Pool::MaxImageBytes + 1));
+}
