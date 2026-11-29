@@ -77,9 +77,3 @@ itself, such as a new CMake flag, keeps the revision and therefore the name: rep
 deliberately (delete it, republish, update the pin) rather than letting a build overwrite it.
 
 
-## Known log noise
-
-A dylib built with this SPIRV-Cross prints three `[MVK-BUILD-ERROR]` lines from Cereal at startup,
-naming SPIRV-Cross option fields: MoltenVK 1.4.1's pipeline cache serialization predates those fields
-and lists what it cannot write. Every build of this pin has them, the fork's own rebuild included, and
-the #2693 A/B showed no rendering difference between arms. They are not a build failure.
