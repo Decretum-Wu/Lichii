@@ -36,7 +36,13 @@ env:
 jobs:
   dylib:
     name: Build the MoltenVK dylib
-    runs-on: macos-15
+    # The Metal feature set comes from the SDK the dylib is compiled against, not from the chip: built
+    # against the macOS 15 SDK, MoltenVK reports a Metal 3 / Apple 9 GPU and calls logic operations,
+    # wide lines and provoking-vertex-last unsupported; the same source against the current SDK
+    # reports Metal 4 / Apple 10 and keeps them. So this builds on the newest macOS image, and the
+    # step after the build refuses a dylib whose SDK is older. The tester app below stays on
+    # macos-15, the image Lichii's release is built on.
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - name: Check out source
@@ -46,6 +52,32 @@ jobs:
 
       - name: Build
         run: bash tools/moltenvk/build-dylib.sh "$SPIRV_CROSS" "$RUNNER_TEMP/moltenvk" "$RUNNER_TEMP/MoltenVK-macOS.tar"
+
+      # The dylib is what gives Lichii its Metal feature set, so it has to be compiled against an SDK
+      # that knows Metal 4 and the Apple 10 GPU family: against an older SDK MoltenVK caps both, and
+      # logic operations, wide lines and provoking-vertex-last come out unsupported on hardware that
+      # has them. This compiles against the runner's SDK, so an older image fails here instead of
+      # shipping a dylib with a smaller feature set than the artefact it replaces.
+      - name: Check the Metal feature set
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --show-sdk-version --sdk macosx
+          cat > "$RUNNER_TEMP/metal-probe.m" <<'EOF'
+          #import <Metal/Metal.h>
+          int main(void) {
+              @autoreleasepool {
+                  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+                  printf("MTLLanguageVersion4_0=%d MTLGPUFamilyApple10=%d supports_apple10=%d\n",
+                         (int)MTLLanguageVersion4_0, (int)MTLGPUFamilyApple10,
+                         (int)[device supportsFamily:MTLGPUFamilyApple10]);
+              }
+              return 0;
+          }
+          EOF
+          xcrun clang -fobjc-arc -framework Metal -framework Foundation \
+            "$RUNNER_TEMP/metal-probe.m" -o "$RUNNER_TEMP/metal-probe"
+          "$RUNNER_TEMP/metal-probe"
 
       # The new dylib replaces the one the pin downloads today, so its identity has to match: a
       # different install name would change how the app bundle references it.
@@ -73,7 +105,12 @@ jobs:
             echo "$symbol ours=$mine_count pinned=$pinned_count"
             test "$((mine_count > 0))" = "$((pinned_count > 0))"
           done
-          vtool -show-build "$mine" | sed -n '1,6p'
+          # Same rule as above, on the artefact itself: its load commands name the SDK it was built
+          # against, and an older one is the bug this guard exists for.
+          vtool -show-build "$mine"
+          sdk=$(vtool -show-build "$mine" | awk '$1 == "sdk" {print $2}' | sort -V | head -1)
+          echo "built against the macOS $sdk SDK"
+          awk -v s="$sdk" 'BEGIN { split(s, v, "."); exit (v[1] < 26) }'
       # The hash goes into cpmfile.json; the pin is what makes the artefact the one we built.
       - name: Record the artefact
         run: |

@@ -25,10 +25,21 @@ Move on once a MoltenVK release pins SPIRV-Cross at or after that commit: point 
 that release. Leave this pre-release asset in place, because a pinned archive is what an older commit
 or branch downloads, and deleting it breaks those builds.
 
+## Build it against a current SDK
+
+MoltenVK takes its Metal feature set from the SDK it is compiled against, not from the chip it runs
+on. Built against the macOS 15 SDK, it reports a Metal 3 / Apple 9 GPU on an M6 and calls logic
+operations, wide lines and provoking-vertex-last unsupported, which that hardware does support; the
+same source built against the current SDK reports Metal 4 / Apple 10 and keeps them, at the same
+speed. So the dylib is built on the newest macOS image (`xcode-27` in the workflow, macOS 27 SDK), and
+the workflow fails when that SDK does not know `MTLLanguageVersion4_0` and `MTLGPUFamilyApple10` or
+when the built dylib's load commands name an SDK older than 26. Build locally with that Xcode, not
+with an older one, or the artefact loses features.
+
 ## Rebuilding it
 
-`build-dylib.sh` does it on any Apple silicon Mac with full Xcode (MoltenVK's `fetchDependencies` runs
-`xcodebuild`), cmake and ninja:
+`build-dylib.sh` does it on any Apple silicon Mac with full Xcode 27, cmake and ninja (MoltenVK's
+`fetchDependencies` runs `xcodebuild`):
 
 ```sh
 tools/moltenvk/build-dylib.sh 95fe5ad4032bb91d97c46255a2a190985d0619ed /tmp/moltenvk /tmp/MoltenVK-macOS.tar
@@ -62,3 +73,10 @@ different name, and the workflow refuses to publish over an existing one. A chan
 itself, such as a new CMake flag, keeps the revision and therefore the name: replace that asset
 deliberately (delete it, republish, update the pin) rather than letting a build overwrite it.
 
+
+## Known log noise
+
+A dylib built with this SPIRV-Cross prints three `[MVK-BUILD-ERROR]` lines from Cereal at startup,
+naming SPIRV-Cross option fields: MoltenVK 1.4.1's pipeline cache serialization predates those fields
+and lists what it cannot write. Every build of this pin has them, the fork's own rebuild included, and
+the #2693 A/B showed no rendering difference between arms. They are not a build failure.
