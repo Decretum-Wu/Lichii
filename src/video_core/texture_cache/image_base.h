@@ -153,7 +153,7 @@ struct ImageBase {
     /// reading, or 0 (EDEN_NX2_OOT_STALE_WRITEBACK=1).
     u64 last_written_frame = 0;
     u64 last_sampled_frame = 0;
-    bool xc2_gob_view = false;
+    bool xenoblade_gob_view = false;
     /// Levels whose every layer a shader last wrote through a storage view. Any other GPU write
     /// (render pass, clear, copy, alias copy) and an upload from guest memory clear them.
     u32 storage_written_levels = 0;
