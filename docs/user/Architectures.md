@@ -47,8 +47,9 @@ fails before execution, Lichii reloads the title once with Dynarmic without chan
 An access the guest never mapped follows the CPU settings' fallbacks for invalid memory accesses
 instead of stopping the thread: the page gets a zero page of its own, so the instruction keeps its
 own register updates and a load reads zero. Dynarmic drops the store outright; here it lands in
-that page, so a read of the same address sees it and no other unmapped address does. A page the
-guest mapped without this access still stops the thread.
+that page, so only a read of the same address sees it, and every other address in the page and
+every other unmapped page reads zero. A page the guest mapped without this access still stops the
+thread.
 
 Windows/arm64 is *very* experimental and is unlikely to work at all. Support and testing is in the works.
 
