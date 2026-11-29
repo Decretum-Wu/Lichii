@@ -254,6 +254,10 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
                  static_cast<u32>(counter_type), static_cast<u32>(flags), payload, gpu_memory->GetID(),
                  gpu_memory->GpuToCpuAddress(addr).value_or(0));
     }
+    if (!Tegra::g_nx2_writing_mirror && Tegra::Nx2NoteSemaphoreRelease(addr)) {
+        LOG_INFO(HW_GPU, "Switch 2 semaphore {:#x} has releases of its own: no mirror copies into it",
+                 addr);
+    }
     size_t streamer_id = static_cast<size_t>(counter_type);
     auto* streamer = impl->streamers[streamer_id];
     if (streamer == nullptr) [[unlikely]] {

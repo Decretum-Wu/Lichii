@@ -477,7 +477,9 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
                       [rasterizer = dma_pusher.rasterizer, sequence_address, mirror, properties, payload] {
                           rasterizer->Query(sequence_address, VideoCommon::QueryType::Payload, properties, payload, 0);
                           if (mirror != 0) {
+                              g_nx2_writing_mirror = true;
                               rasterizer->Query(mirror, VideoCommon::QueryType::Payload, properties, payload, 0);
+                              g_nx2_writing_mirror = false;
                           }
                       });
         // After the release's entry was sent, so its position covers it.
