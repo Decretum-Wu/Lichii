@@ -417,7 +417,10 @@ struct System::Impl {
                                          !system.DebuggerEnabled());
 #endif
         Service::FileSystem::ReadTraceScope::ReadSwitch();
-        kernel.Initialize();
+        if (!kernel.Initialize()) {
+            LOG_CRITICAL(Core, "Not enough host memory to commit the guest kernel's memory");
+            return SystemResultStatus::ErrorMemoryAllocation;
+        }
         return SystemResultStatus::Success;
     }
 

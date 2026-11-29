@@ -62,3 +62,32 @@ TEST_CASE("System rejects missing guest memory before kernel initialization and 
     REQUIRE(system.DeviceMemory().buffer.BackingBasePointer() != nullptr);
     CHECK(allocations.FallbackAttempts() == 4);
 }
+
+TEST_CASE("System reports a refused kernel memory commit and boots once commits succeed",
+          "[host_memory_failure][host_memory_commit]") {
+    ScopedSystemTestContext context;
+    const bool previous_switch2 = Settings::CurrentProgramIsSwitch2();
+    const auto previous_frequency = Common::g_wall_clock.GetGuestCNTFRQ();
+    SCOPE_EXIT {
+        Settings::SetCurrentProgramIsSwitch2(previous_switch2);
+        Common::g_wall_clock.SetGuestCNTFRQ(previous_frequency);
+    };
+    Core::System system;
+    REQUIRE(system.Initialize());
+    auto& buffer = system.DeviceMemory().buffer;
+
+    MemoryFailureWindow window;
+    Service::AM::FrontendAppletParameters params{};
+    params.launch_type = Service::AM::LaunchType::ApplicationInitiated;
+
+    // The kernel's own regions can't be committed: Load reports it before anything else starts.
+    Common::HostMemoryTestAccess::FailCommits(buffer, true);
+    CHECK(system.Load(window, "", params) == Core::SystemResultStatus::ErrorMemoryAllocation);
+    CHECK_FALSE(system.IsPoweredOn());
+
+    // With commits allowed again the kernel initializes on the same guest memory. The empty path
+    // has no loader: Load reports that only once the kernel is up, and shuts it down again.
+    Common::HostMemoryTestAccess::FailCommits(buffer, false);
+    CHECK(system.Load(window, "", params) == Core::SystemResultStatus::ErrorGetLoader);
+    CHECK_FALSE(system.IsPoweredOn());
+}

@@ -91,7 +91,7 @@ struct KernelCore::Impl {
         is_multicore = is_multi;
     }
 
-    void Initialize(KernelCore& kernel) {
+    bool Initialize(KernelCore& kernel) {
         hardware_timer.emplace(kernel);
         hardware_timer->Initialize();
 
@@ -101,7 +101,20 @@ struct KernelCore::Impl {
         // Derive the initial memory layout from the emulated board
         Init::InitializeSlabResourceCounts(kernel);
         DeriveInitialMemoryLayout();
-        CommitKernelMemory();
+        if (!CommitKernelMemory()) {
+            // The slab heaps below write straight into these regions. There is no retry: a boot
+            // that started on memory the host would not commit would only fail later and worse,
+            // so undo what was set up and let the caller report the failure. The timer and the
+            // object list container are finalized as Shutdown does; the timer first, since its
+            // callback takes the scheduler lock.
+            hardware_timer->Finalize();
+            hardware_timer.reset();
+            global_object_list_container->Finalize();
+            global_object_list_container.reset();
+            global_scheduler_context.reset();
+            memory_layout.reset();
+            return false;
+        }
         Init::InitializeSlabHeaps(system, *memory_layout);
 
         // Initialize kernel memory and resources.
@@ -121,6 +134,7 @@ struct KernelCore::Impl {
 
         InitializeHackSharedMemory(kernel);
         RegisterHostThread(nullptr);
+        return true;
     }
 
     void TerminateAllProcesses() {
@@ -779,7 +793,8 @@ struct KernelCore::Impl {
     /// The guest memory section only reserves its pages on Windows. The kernel writes its own
     /// regions (code, slab heaps, page table heap, pool management) without allocating them from a
     /// pool: commit everything outside the user pools now. The pools commit as they hand pages out.
-    void CommitKernelMemory() {
+    /// Returns false if any region could not be committed; the kernel must not start on it.
+    bool CommitKernelMemory() {
         auto& buffer = system.DeviceMemory().buffer;
         size_t committed = 0;
         for (const auto& region : memory_layout->GetPhysicalMemoryRegionTree()) {
@@ -795,12 +810,13 @@ struct KernelCore::Impl {
             if (!buffer.CommitBacking(begin, end - begin)) {
                 LOG_CRITICAL(Kernel, "Failed to commit kernel memory region {:#x}+{:#x}",
                              region.GetAddress(), region.GetSize());
-                continue;
+                return false;
             }
             committed += end - begin;
         }
         LOG_INFO(Kernel, "Committed {} MiB of kernel memory outside the user pools",
                  committed >> 20);
+        return true;
     }
 
     void InitializeMemoryLayout() {
@@ -935,9 +951,13 @@ void KernelCore::SetMulticore(bool is_multicore) {
     impl->SetMulticore(is_multicore);
 }
 
-void KernelCore::Initialize() {
+bool KernelCore::Initialize() {
     slab_heap_container = std::make_unique<SlabHeapContainer>();
-    impl->Initialize(*this);
+    if (!impl->Initialize(*this)) {
+        slab_heap_container.reset();
+        return false;
+    }
+    return true;
 }
 
 void KernelCore::Shutdown() {

@@ -104,8 +104,9 @@ public:
     /// Sets if emulation is multicore or single core, must be set before Initialize
     void SetMulticore(bool is_multicore);
 
-    /// Resets the kernel to a clean slate for use.
-    void Initialize();
+    /// Resets the kernel to a clean slate for use. Returns false, with nothing left initialized,
+    /// when the host can't commit the memory the kernel writes itself (Windows out of commit).
+    bool Initialize();
 
     /// Clears all resources in use by the kernel instance.
     void Shutdown();

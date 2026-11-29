@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -243,6 +244,80 @@ TEST_CASE("Kernel allocations fail softly when guest memory can't be committed",
         manager.Close(block, Pages);
     }
     CHECK(manager.GetFreeSize(Manager::Pool::Application) == free_before);
+
+    system.CoreTiming().ClearPendingEvents();
+    kernel.Shutdown();
+    kernel.SetCurrentEmuThread(nullptr);
+    kernel.UnregisterKernelObject(&bootstrap);
+}
+
+#ifdef _WIN32
+namespace {
+/// Bytes of the guest memory section that Windows holds committed.
+size_t CommittedBytes(const Common::HostMemory& memory) {
+    const u8* const base = memory.BackingBasePointer();
+    const u8* const end = base + memory.BackingSize();
+    size_t committed = 0;
+    for (const u8* at = base; at < end;) {
+        const MEMORY_BASIC_INFORMATION info = Query(at);
+        const u8* const region_end =
+            (std::min)(static_cast<const u8*>(info.BaseAddress) + info.RegionSize, end);
+        if (info.State == MEM_COMMIT) {
+            committed += size_t(region_end - at);
+        }
+        at = region_end;
+    }
+    return committed;
+}
+} // namespace
+#endif
+
+TEST_CASE("The kernel reports a refused commit of its own memory instead of starting on it",
+          "[core][kernel][host_memory_commit]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    auto& kernel = system.Kernel();
+    Kernel::KThread bootstrap{kernel};
+    REQUIRE(Kernel::KThread::InitializeDummyThread(system, &bootstrap, nullptr).IsSuccess());
+    kernel.SetCurrentEmuThread(&bootstrap);
+    auto& buffer = system.DeviceMemory().buffer;
+#ifdef _WIN32
+    // Whether pages of the section are still only reserved: only then can the committed bytes
+    // show that nothing touched a refused page.
+    const size_t committed_before = CommittedBytes(buffer);
+    const bool reserved = ReservesSection() && committed_before < buffer.BackingSize();
+#endif
+
+    SECTION("Every commit refused") {
+        // Persistent exhaustion: the first region outside the user pools is refused, and
+        // Initialize must stop before the slab heaps write into it.
+        Common::HostMemoryTestAccess::FailCommits(buffer, true);
+        CHECK_FALSE(kernel.Initialize());
+#ifdef _WIN32
+        if (reserved) {
+            // A write to a refused page would have gone through the fault handler, which commits
+            // it directly: nothing of the section became committed, so nothing touched it.
+            CHECK(CommittedBytes(buffer) == committed_before);
+        }
+#endif
+    }
+    SECTION("A later region refused") {
+        // The first region commits, the next is refused: Initialize fails, and what was
+        // committed stays committed (it is reused by the next attempt).
+        Common::HostMemoryTestAccess::FailCommitsAfter(buffer, 1);
+        CHECK_FALSE(kernel.Initialize());
+#ifdef _WIN32
+        if (reserved) {
+            CHECK(CommittedBytes(buffer) > committed_before);
+        }
+#endif
+    }
+
+    // Once the host commits again, the same kernel starts.
+    Common::HostMemoryTestAccess::FailCommits(buffer, false);
+    REQUIRE(kernel.Initialize());
+    CHECK(kernel.MemoryManager().GetFreeSize(Kernel::KMemoryManager::Pool::Application) != 0);
 
     system.CoreTiming().ClearPendingEvents();
     kernel.Shutdown();
