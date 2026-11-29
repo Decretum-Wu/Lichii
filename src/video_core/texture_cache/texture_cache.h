@@ -3614,7 +3614,17 @@ void TextureCache<P>::LeaveWithoutContents(Image& image, bool recycled, Recycled
                                            bool may_allocate) {
     if constexpr (requires { runtime.DefineRecycledContents(image, may_allocate); }) {
         if (recycled) {
-            switch (runtime.DefineRecycledContents(image, may_allocate)) {
+            RecycledFill fill{};
+            try {
+                fill = runtime.DefineRecycledContents(image, may_allocate);
+            } catch (...) {
+                // The refresh consumed the mark: given back, as bookkeeping. Nothing above catches
+                // this today, so it ends the process; were it caught, the next refresh that leaves
+                // the image without contents would give it zeros instead of only its layout.
+                image.recycled = true;
+                throw;
+            }
+            switch (fill) {
             case RecycledFill::Zeroed:
                 ++tc_recycled_defined[static_cast<size_t>(what)];
                 break;
@@ -3637,7 +3647,8 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         return;
     }
     // From here on the image is defined, by an upload or by LeaveWithoutContents, so only its
-    // first refresh can see a pooled image's previous contents.
+    // first refresh can see a pooled image's previous contents (LeaveWithoutContents gives the
+    // mark back if it throws).
     const bool recycled = std::exchange(image.recycled, false);
     if (frame_tick < host_oom_retry_frame && image.guest_size_bytes >= 64_MiB) {
         // Sampled as it is until the retry frame uploads it.

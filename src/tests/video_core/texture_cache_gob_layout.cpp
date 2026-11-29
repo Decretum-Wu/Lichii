@@ -72,6 +72,9 @@ struct TestRuntime {
     VideoCommon::RecycledFill DefineRecycledContents(I&, bool may_allocate) {
         ++defined_calls;
         defined_may_allocate = may_allocate;
+        if (define_throws) {
+            throw std::bad_alloc{};
+        }
         return defines ? VideoCommon::RecycledFill::Zeroed : VideoCommon::RecycledFill::Left;
     }
     bool immediate_staging{};
@@ -80,6 +83,7 @@ struct TestRuntime {
     u32 defined_calls{};
     bool defined_may_allocate{};
     bool defines = true;
+    bool define_throws{};
     bool CanUploadMSAA() const {
         return true;
     }
@@ -785,4 +789,41 @@ TEST_CASE("A pooled image's first refresh gives it zeros where nothing is upload
         CHECK(f.runtime.defined_calls == 0);
         CHECK(f.runtime.transitions == 1);
     }
+}
+
+TEST_CASE("A pooled image whose zeros failed to record keeps its mark if the throw is caught",
+          "[video_core][texture_cache][image_pool]") {
+    Fixture f;
+    Cache& cache = *f.cache;
+    const auto id = Access::Insert(cache, MakeInfo(), 0x100000, 0x10000);
+    auto& image = Access::Image(cache, id);
+    f.runtime.define_throws = true;
+
+    SECTION("The host-memory backoff") {
+        Access::BackOffUploads(cache);
+        image.guest_size_bytes = 64ULL << 20;
+        image.recycled = true;
+        CHECK_THROWS_AS(Access::RefreshContents(cache, id), std::bad_alloc);
+    }
+    SECTION("The recovery from an upload that cannot allocate") {
+        f.runtime.immediate_staging = true;
+        g_upload_throws = true;
+        SCOPE_EXIT {
+            g_upload_throws = false;
+        };
+        image.recycled = true;
+        CHECK_THROWS_AS(Access::RefreshContents(cache, id), std::bad_alloc);
+    }
+    CHECK(image.recycled);
+    CHECK(f.runtime.defined_calls == 1);
+    CHECK(f.runtime.transitions == 0);
+    // Both paths leave the image modified, so were the exception caught, the next refresh that
+    // leaves it without contents would ask for zeros again and consume the mark.
+    REQUIRE(True(image.flags & VideoCommon::ImageFlagBits::CpuModified));
+    f.runtime.define_throws = false;
+    Access::BackOffUploads(cache);
+    image.guest_size_bytes = 64ULL << 20;
+    Access::RefreshContents(cache, id);
+    CHECK(f.runtime.defined_calls == 2);
+    CHECK_FALSE(image.recycled);
 }

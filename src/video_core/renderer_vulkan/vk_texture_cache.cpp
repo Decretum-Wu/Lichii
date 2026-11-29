@@ -5993,12 +5993,11 @@ VideoCommon::RecycledFill TextureCacheRuntime::DefineRecycledContents(Image& ima
         TransitionImageLayout(image);
         return RecycledFill::Left;
     }
+    // One already initialized has contents of its own.
+    if (image.IsInitialized()) {
+        return RecycledFill::HadContents;
+    }
     if (VideoCore::Surface::DefaultBlockWidth(host_format) == 1) {
-        // Marked initialized first, as TransitionImageLayout does; one already initialized has
-        // contents of its own.
-        if (image.ExchangeInitialization()) {
-            return RecycledFill::HadContents;
-        }
         // Cleared to zero on the GPU, every level and layer, with nothing to allocate.
         const VkImageSubresourceRange range{
             .aspectMask = image.AspectMask(),
@@ -6046,6 +6045,9 @@ VideoCommon::RecycledFill TextureCacheRuntime::DefineRecycledContents(Image& ima
                 cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
                                        vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, to_general);
             });
+        // Only once the clear is recorded: if recording throws, the image is left unmarked, so a
+        // later definition still gives it its zeros and its layout.
+        void(image.ExchangeInitialization());
         return RecycledFill::Zeroed;
     }
     // Zero blocks are black or transparent in BC1 to BC7, but an all-zero ASTC block is a reserved
