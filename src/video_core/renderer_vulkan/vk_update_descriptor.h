@@ -119,11 +119,30 @@ public:
         *(payload_cursor++) = texel_buffer;
     }
 
+    /// Adds a texel buffer view with the stamp its cache entry keeps, so the draw refreshes it
+    /// where its binding is recorded: a tick can complete between the bind and the record, and the
+    /// stamp taken at the bind would then read as finished while the draw still reads the view.
+    void AddTexelBuffer(VkBufferView texel_buffer, u64* last_use) {
+        *(payload_cursor++) = texel_buffer;
+        if (last_use != nullptr) {
+            texel_stamps.push_back(last_use);
+        }
+    }
+
+    /// Stamps the texel buffer views this draw binds with the tick it records in, and forgets them.
+    void RestampTexelViews(u64 stamp) {
+        for (u64* const last_use : texel_stamps) {
+            *last_use = stamp;
+        }
+        texel_stamps.clear();
+    }
+
     /// EDEN_NX2_RENDER_UNLEND: a queue of the back's own collects an unlent draw's buffer entries
     /// from the start of its payload, without the scheduler (GraphicsPipeline::ConfigureBack).
     void BeginCapture(bool use_descriptor_buffer_) {
         use_descriptor_buffer = supports_descriptor_buffer && use_descriptor_buffer_;
         rejected_texel_buffer = false;
+        texel_stamps.clear();
         payload_start = payload_cursor = upload_start = payload.get();
     }
 
@@ -157,6 +176,7 @@ private:
     DescriptorUpdateEntry* payload_cursor = nullptr;
     DescriptorUpdateEntry* payload_start = nullptr;
     DescriptorUpdateEntry* upload_start = nullptr;
+    std::vector<u64*> texel_stamps;
     std::unique_ptr<DescriptorUpdateEntry[]> payload;
     bool growth_disabled{};
     bool fallback_reported{};

@@ -1932,6 +1932,9 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
     }
     const u64 render_pass = deferred != nullptr ? scheduler.RenderPassSerial() : 0;
     scheduler.RequestRenderpass(texture_cache.GetFramebuffer());
+    // The render target update above can finish a tick, so the views this draw binds are stamped
+    // for the tick it records in.
+    guest_descriptor_queue.RestampTexelViews(buffer_cache.runtime.Arena().Now());
     const bool can_defer = deferred != nullptr && IsBuilt() && !Failed() && !IsMeshPipeline() &&
                            !writes_storage && scheduler.RenderPassSerial() == render_pass &&
                            scheduler.BoundGraphicsPipeline() == this &&

@@ -42,7 +42,14 @@ public:
     explicit Buffer(BufferCacheRuntime& runtime, VAddr cpu_addr_, u64 size_bytes_,
                     bool sparse_compatible_);
 
-    [[nodiscard]] VkBufferView View(VkDeviceSize offset, VkDeviceSize size, VkFormat format);
+    /// A texel buffer view a binding will use, with the stamp its cache entry keeps: the draw
+    /// refreshes it where its binding is recorded, since a tick can complete in between.
+    struct TexelView {
+        VkBufferView handle{};
+        u64* last_use{};
+    };
+
+    [[nodiscard]] TexelView View(VkDeviceSize offset, VkDeviceSize size, VkFormat format);
 
     [[nodiscard]] VkBuffer Handle() const noexcept {
         return *buffer;
@@ -89,6 +96,7 @@ public:
 
 private:
     const Device* device{};
+    BufferCacheRuntime* runtime{};
     const BufferArena* arena{};
     vk::Buffer buffer;
     VideoCommon::TexelViewCache<vk::BufferView> views;
@@ -136,6 +144,11 @@ public:
 
     [[nodiscard]] BufferArena& Arena() noexcept {
         return arena;
+    }
+
+    /// Retires a swept texel buffer view for delayed destruction.
+    void RetireTexelView(vk::BufferView&& view) {
+        retired_texel_views.Push(std::move(view));
     }
 
     /// The back collects buffer commands for GPURender to play (EDEN_NX2_RENDER_UNLEND).
@@ -436,6 +449,13 @@ private:
         std::optional<u64> tick{};
     };
     std::deque<RetiredSparseSource> retired_sparse_sources;
+
+    /// Swept texel buffer views keep their driver objects this many frame ticks before they are
+    /// destroyed, so a view a draw still reads cannot be freed by a sweep that ran a tick early.
+    static constexpr size_t TEXEL_VIEW_TICKS_TO_DESTROY = 8;
+    VideoCommon::DelayedDestructionRing<vk::BufferView, TEXEL_VIEW_TICKS_TO_DESTROY>
+        retired_texel_views;
+
     MultiRangeBufferCache multi_range_buffers;
     boost::container::small_vector<MultiRangeSource, 16> multi_range_sources;
     VkDeviceSize multi_range_total{};

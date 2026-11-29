@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -17,50 +18,20 @@ namespace VideoCommon {
 /// dies holds one for each offset ever bound. NVIDIA's driver keeps buffer and image views in one
 /// fixed table and fails every later view creation with VK_ERROR_OUT_OF_DEVICE_MEMORY once that
 /// fills (Yoshi and the Mysterious Book, ZOR-611). Each time the cache reaches its sweep size, it
-/// drops the views whose last use the GPU has finished, then sets the sweep size to twice what is
-/// left. A failed creation sweeps too, since a full table is exactly when a sweep has to run.
+/// hands the views whose last use the GPU has finished to be destroyed, then sets the sweep size to
+/// twice what is left. A failed creation sweeps too, since a full table is exactly when a sweep has
+/// to run.
+///
+/// A view's stamp is the tick its binding was recorded in, refreshed at that point: a tick can
+/// complete between the bind and the record, and the stamp taken at the bind would then read as
+/// finished while the draw still reads the view. For the same reason a view stamped at or after the
+/// tick a sweep runs in is never dropped, and dropped handles are destroyed only once the GPU is
+/// past several more ticks.
 template <typename Handle>
 class TexelViewCache {
 public:
     static constexpr size_t MIN_SWEEP_SIZE = 64;
 
-    /// The view for this key with its last use moved to `stamp`, or nullptr.
-    [[nodiscard]] Handle* Find(u64 offset, u64 size, u32 format, u64 stamp) {
-        const auto it = std::ranges::find_if(views, [&](const View& view) {
-            return view.offset == offset && view.size == size && view.format == format;
-        });
-        if (it == views.end()) {
-            return nullptr;
-        }
-        it->last_use = stamp;
-        return &it->handle;
-    }
-
-    /// Drops the views whose last use the GPU has finished, and returns how many it dropped.
-    template <typename IsFree>
-    size_t Sweep(IsFree&& is_free) {
-        const size_t before = views.size();
-        std::erase_if(views, [&](const View& view) { return is_free(view.last_use); });
-        sweep_size = (std::max)(MIN_SWEEP_SIZE, views.size() * 2);
-        return before - views.size();
-    }
-
-    /// Adds a view last used at `stamp`. is_free(stamp) tells whether the GPU finished the work
-    /// recorded at a stamp.
-    template <typename IsFree>
-    Handle& Insert(u64 offset, u64 size, u32 format, u64 stamp, Handle&& handle, IsFree&& is_free) {
-        if (views.size() >= sweep_size) {
-            Sweep(is_free);
-        }
-        views.push_back({offset, size, format, stamp, std::move(handle)});
-        return views.back().handle;
-    }
-
-    [[nodiscard]] size_t Size() const noexcept {
-        return views.size();
-    }
-
-private:
     struct View {
         u64 offset;
         u64 size;
@@ -69,7 +40,55 @@ private:
         Handle handle;
     };
 
-    std::vector<View> views;
+    /// The view for this key with its last use moved to `stamp`, or nullptr. An entry keeps its
+    /// address until it is swept, so its stamp can be refreshed where the draw is recorded.
+    [[nodiscard]] View* Find(u64 offset, u64 size, u32 format, u64 stamp) {
+        const auto it = std::ranges::find_if(views, [&](const std::unique_ptr<View>& view) {
+            return view->offset == offset && view->size == size && view->format == format;
+        });
+        if (it == views.end()) {
+            return nullptr;
+        }
+        (*it)->last_use = stamp;
+        return it->get();
+    }
+
+    /// Drops the views whose last use the GPU finished before `now`, handing their handles to
+    /// `retire`, and returns how many it dropped. `is_free(stamp)` tells whether the GPU finished
+    /// the work recorded at a stamp.
+    template <typename IsFree, typename Retire>
+    size_t Sweep(u64 now, IsFree&& is_free, Retire&& retire) {
+        size_t dropped = 0;
+        std::erase_if(views, [&](const std::unique_ptr<View>& view) {
+            if (view->last_use >= now || !is_free(view->last_use)) {
+                return false;
+            }
+            retire(std::move(view->handle));
+            ++dropped;
+            return true;
+        });
+        sweep_size = (std::max)(MIN_SWEEP_SIZE, views.size() * 2);
+        return dropped;
+    }
+
+    /// Adds a view last used at `stamp`, sweeping first when the cache is full.
+    template <typename IsFree, typename Retire>
+    View& Insert(u64 offset, u64 size, u32 format, u64 stamp, Handle&& handle, IsFree&& is_free,
+                 Retire&& retire) {
+        if (views.size() >= sweep_size) {
+            Sweep(stamp, is_free, retire);
+        }
+        views.push_back(
+            std::make_unique<View>(View{offset, size, format, stamp, std::move(handle)}));
+        return *views.back();
+    }
+
+    [[nodiscard]] size_t Size() const noexcept {
+        return views.size();
+    }
+
+private:
+    std::vector<std::unique_ptr<View>> views;
     size_t sweep_size{MIN_SWEEP_SIZE};
 };
 
