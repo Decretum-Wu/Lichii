@@ -210,6 +210,8 @@ arm_cpu_guest_begin:
 // mapped takes the CPU settings' memory-abort fallback instead of stopping the thread.
 .Lignored:
     stage ARM_GUEST_CHECK_FAULT
+    mrs x5, cntfrq_el0
+    str x5, [x19, #ARM_GUEST_FREQUENCY]
     mov w1, #1
     str w1, [x19, #ARM_GUEST_FAULT_ENTERED]
     add x0, x19, #1, lsl #12

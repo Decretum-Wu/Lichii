@@ -116,6 +116,9 @@ HvVm::~HvVm() {
     if (m_tables != nullptr) {
         munmap(m_tables, TableRegionSize);
     }
+    if (m_fallback_page != nullptr) {
+        munmap(m_fallback_page, HostPageSize);
+    }
 }
 
 bool HvVm::Initialize(System& system) {
@@ -148,6 +151,16 @@ bool HvVm::Initialize(System& system) {
     std::memcpy(m_tables + 0x800, FlushStub.data(), sizeof(FlushStub));
     std::memcpy(m_tables + 0x880, DataFlushStub.data(), sizeof(DataFlushStub));
     m_next_table_offset = RootTableOffset + GuestPageSize;
+
+    const auto fallback = mmap(nullptr, HostPageSize, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (fallback == MAP_FAILED ||
+        hv_vm_map(fallback, FallbackIpa, HostPageSize,
+                  HV_MEMORY_READ | HV_MEMORY_WRITE) != HV_SUCCESS) {
+        LOG_ERROR(Core_ARM, "Hypervisor: failed to map the fallback page");
+        return false;
+    }
+    m_fallback_page = static_cast<u8*>(fallback);
 
     // The vectors are only visible to EL1.
     *EntryFor(VectorsVa, true) = TableBaseIpa | DescValid | DescTableOrPage | AttrIndexNormal |
@@ -197,7 +210,7 @@ void HvVm::Map(u64 vaddr, u64 phys_offset, u64 size, Common::MemoryPermission pe
     auto running = PauseRunning();
     for (u64 offset = 0; offset < size; offset += GuestPageSize) {
         u64* pte = EntryFor(vaddr + offset, true);
-        if (*pte != 0) {
+        if (*pte != 0 && m_fallback_pages.erase(vaddr + offset) == 0) {
             UNREACHABLE_MSG("Hypervisor: remap without first unmapping {:#x}", vaddr + offset);
         }
         std::atomic_ref<u64>{*pte}.store((phys_offset + offset) | bits | DescTableOrPage |
@@ -215,6 +228,7 @@ void HvVm::Unmap(u64 vaddr, u64 size) {
     auto running = PauseRunning();
     for (u64 offset = 0; offset < size; offset += GuestPageSize) {
         if (u64* pte = EntryFor(vaddr + offset, false)) {
+            m_fallback_pages.erase(vaddr + offset);
             std::atomic_ref<u64>{*pte}.store(0, std::memory_order_release);
         }
     }
@@ -231,7 +245,7 @@ void HvVm::Protect(u64 vaddr, u64 size, Common::MemoryPermission perms) {
     bool instruction_cache = false;
     for (u64 offset = 0; offset < size; offset += GuestPageSize) {
         u64* pte = EntryFor(vaddr + offset, false);
-        if (pte == nullptr || *pte == 0) {
+        if (pte == nullptr || *pte == 0 || m_fallback_pages.contains(vaddr + offset)) {
             continue;
         }
         const u64 entry = (*pte & ~PermissionMask) | bits;
@@ -239,6 +253,31 @@ void HvVm::Protect(u64 vaddr, u64 size, Common::MemoryPermission perms) {
         std::atomic_ref<u64>{*pte}.store(entry, std::memory_order_release);
     }
     ResumeRunning(instruction_cache);
+}
+
+bool HvVm::MapFallback(u64 vaddr, Common::MemoryPermission perms) {
+    const u64 page = vaddr & ~(GuestPageSize - 1);
+    if (page < VectorsVa || page >= GuestAddressLimit) {
+        return false;
+    }
+    std::scoped_lock tables{m_table_mutex};
+    u64* pte = EntryFor(page, true);
+    if (pte == nullptr) {
+        return false;
+    }
+    if (*pte != 0) {
+        return m_fallback_pages.contains(page);
+    }
+    if (m_fallback_pages.size() >= FallbackLimit) {
+        return false;
+    }
+    m_fallback_pages.insert(page);
+    auto running = PauseRunning();
+    std::atomic_ref<u64>{*pte}.store(FallbackIpa | PermissionBits(perms) | DescTableOrPage |
+                                         AttrIndexNormal | ShareInner | AccessFlag,
+                                     std::memory_order_release);
+    ResumeRunning(false);
+    return true;
 }
 
 void HvVm::RequestFlush() {

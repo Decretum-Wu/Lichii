@@ -310,13 +310,15 @@ HaltReason ArmHypervisor::HandleGuestException(Kernel::KThread* thread) {
         const bool write = !prefetch && (esr & (1U << 6)) != 0;
         const u32 fault_status = static_cast<u32>(esr) & 0x3F;
         const bool page_fault = (fault_status & ~3U) == 4 || (fault_status & ~3U) == 12;
+        bool unmapped_page = false;
 
         if (page_fault && (esr & (1U << 10)) == 0) {
             if (!prefetch) {
                 const auto key = m_last_fault_pc == elr && m_last_fault_address == far
                                      ? m_last_trap
                                      : std::nullopt;
-                m_last_trap = thread->GetOwnerProcess()->GetMemory().RecoverNceAccess(far, write, key);
+                m_last_trap = thread->GetOwnerProcess()->GetMemory().RecoverNceAccess(
+                    far, write, key, &unmapped_page);
                 m_last_fault_pc = elr;
                 m_last_fault_address = far;
                 if (m_last_trap) {
@@ -332,24 +334,23 @@ HaltReason ArmHypervisor::HandleGuestException(Kernel::KThread* thread) {
                 return {};
             }
         }
-        // A page the guest never mapped is not a fault the guest asked to take. Dynarmic's
-        // memory-abort fallback drops such a store and reads zero, and that setting is on by
-        // default, so mirror it: skip the instruction. A permission fault is left alone, because
-        // the guest did map the page, just not for this access.
-        if (!prefetch && (fault_status & ~3U) == 4 &&
-            Settings::values.cpuopt_ignore_memory_aborts.GetValue()) {
-            const bool syndrome_valid = (esr & (1U << 24)) != 0;
-            const u32 rt = static_cast<u32>((esr >> 16) & 0x1F);
-            if (!write && syndrome_valid && rt != 31) {
-                hv_vcpu_set_reg(m_vcpu, static_cast<hv_reg_t>(HV_REG_X0 + rt), 0);
-            }
-            static std::atomic<u64> skipped{};
-            if (const u64 count = skipped.fetch_add(1); count < 32 || count % 1000 == 0) {
+        // A page the guest never mapped is not a fault the guest asked to take. The CPU settings'
+        // fallbacks for invalid memory accesses says such an access succeeds, and Dynarmic makes it
+        // so by dropping the store or reading zero, so let the vCPU execute the instruction against
+        // a zero page: its own register and writeback semantics then hold. A page the guest did map
+        // without this access keeps the halt, and so does a title with the fallback turned off.
+        if (!prefetch && unmapped_page && (fault_status & ~3U) == 4 &&
+            Settings::values.cpuopt_ignore_memory_aborts.GetValue() &&
+            m_vm->MapFallback(far, Common::MemoryPermission::Read |
+                                                  Common::MemoryPermission::Write)) {
+            static std::atomic<u64> fallbacks{};
+            if (const u64 count = fallbacks.fetch_add(1); count < 32 || count % 1000 == 0) {
                 LOG_WARNING(Core_ARM,
-                            "Hypervisor: skipped unmapped guest {} at pc={:#x}, address={:#x} (#{})",
+                            "Hypervisor: gave unmapped guest {} at pc={:#x}, address={:#x} a zero "
+                            "page (#{})",
                             write ? "write" : "read", elr, far, count);
             }
-            return_to(elr + 4);
+            return_to(elr);
             return {};
         }
         LOG_ERROR(Core_ARM, "Hypervisor: {} abort at pc={:#x}, address={:#x}, esr={:#x}",

@@ -10,6 +10,8 @@
 #include <mutex>
 #include <optional>
 
+#include <unordered_set>
+
 #include <Hypervisor/Hypervisor.h>
 
 #include "common/common_types.h"
@@ -29,6 +31,7 @@ public:
     void Unmap(u64 vaddr, u64 size);
     void Protect(u64 vaddr, u64 size, Common::MemoryPermission perms);
     bool Permits(u64 vaddr, Common::MemoryPermission access);
+    bool MapFallback(u64 vaddr, Common::MemoryPermission perms);
 
     void RequestFlush();
     std::optional<hv_return_t> Run(size_t core, hv_vcpu_t vcpu, std::optional<u64> generation);
@@ -62,10 +65,17 @@ private:
     static constexpr u64 TableBaseIpa = 1ULL << 39;
     static constexpr u64 TableRegionSize = 1ULL << 30;
     static constexpr u64 RootTableOffset = 0x1000;
+    // A page the guest never mapped, when the memory-abort fallback lets the access through,
+    // points here instead: one zeroed host page mapped once, so the vCPU executes the
+    // instruction against zeros and keeps its own register and writeback semantics.
+    static constexpr u64 FallbackIpa = TableBaseIpa + TableRegionSize;
+    static constexpr u64 FallbackLimit = 256;
 
     u64 m_dram_size{};
     u8* m_tables{};
+    u8* m_fallback_page{};
     u64 m_next_table_offset{};
+    std::unordered_set<u64> m_fallback_pages;
     std::mutex m_table_mutex;
 
     std::atomic<u64> m_flush_generation{1};
