@@ -51,16 +51,6 @@ Representative reports: [DLSS replacement boot-crash reports (#509)](https://git
 
 Representative reports: [AMD gameplay GPU hang (#749)](https://github.com/Eglantine-Community/Eglantine/issues/749), [black screen on AMD (#658)](https://github.com/Eglantine-Community/Eglantine/issues/658), [missing mesh geometry (#730)](https://github.com/Eglantine-Community/Eglantine/issues/730), [GPU command-stream instability (#679)](https://github.com/Eglantine-Community/Eglantine/issues/679).
 
-## Yoshi and the Mysterious Book
-
-| Reports | What to try |
-| --- | --- |
-| Without ordered CPU reads the game corrupts its own memory after the first movie: it aborts with error 2162-0001, crashes on a null read, or draws garbage geometry. | Keep **Yoshi: Order CPU reads behind queued GPU work** enabled in the game's per-game configuration (Tweaks tab). It is on by default and makes the CPU wait for queued GPU work whenever it reads GPU-cached memory. Only this game uses it. `EDEN_NX2_ORDERED_READS=0` turns it off for a test launch; any other value turns it on for every game. |
-
-**Recommended settings:** Leave both Yoshi tweaks enabled. Turning off ordered reads gains some performance but the game crashes or corrupts itself after the first movie.
-
-**Attach to an issue:** Build, game update, GPU/driver, OS, whether the Yoshi tweaks were changed, the scene where it failed, and a fresh emulator log.
-
 ## Donkey Kong Bananza
 
 | Reports | What to try |
