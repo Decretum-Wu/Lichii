@@ -768,6 +768,10 @@ struct ThreadRecord {
     /// Its restore did not complete: it is kept, and tried again by the next release or
     /// reservation.
     bool pending = false;
+    /// Created during the reservation, and its mask could not be read: what was taken from it
+    /// (the reserved CPUs, or the caller's mask from before) is decided once it can be, as
+    /// RestoreOne does for a thread with no record.
+    bool late = false;
 };
 
 struct CpuReservation {
@@ -981,9 +985,12 @@ detail::AffinityRead ReadMask(const detail::ThreadAccess& access, pid_t tid, cpu
 /// Returns false if it could not be done: an id whose check fails, a mask that cannot be read, or
 /// a write that fails twice. An id that is no longer a thread of this process, or one that exits,
 /// is done with. An exception from the access (only an injected one) counts as a failure.
+/// `classified` says whether `used` is known: false for a thread with no record whose mask could
+/// not be read, which a pending record keeps as late.
 bool RestoreOne(const CpuReservation& reservation, const detail::ThreadAccess& access, pid_t tid,
-                const cpu_set_t* taken, cpu_set_t& used) noexcept {
+                const cpu_set_t* taken, cpu_set_t& used, bool& classified) noexcept {
     used = taken != nullptr ? *taken : reservation.reserved;
+    classified = taken != nullptr;
     try {
         switch (OwnerOf(access, tid)) {
         case detail::ThreadOwnership::Own:
@@ -1008,12 +1015,25 @@ bool RestoreOne(const CpuReservation& reservation, const detail::ThreadAccess& a
             if (CPU_EQUAL(&inside, &current)) {
                 used = reservation.caller;
             }
-        }
-        const cpu_set_t target = detail::RestoredMask(current, used);
-        if (CPU_EQUAL(&target, &current)) {
-            return true;
+            classified = true;
         }
         for (int attempt = 0; attempt < 2; ++attempt) {
+            if (attempt != 0) {
+                // The thread may have changed its own mask since the write that failed: the retry
+                // starts from its mask now.
+                switch (ReadMask(access, tid, current)) {
+                case detail::AffinityRead::Read:
+                    break;
+                case detail::AffinityRead::Exited:
+                    return true;
+                case detail::AffinityRead::Failed:
+                    return false;
+                }
+            }
+            const cpu_set_t target = detail::RestoredMask(current, used);
+            if (CPU_EQUAL(&target, &current)) {
+                return true;
+            }
             switch (WriteMask(access, tid, target)) {
             case detail::AffinityWrite::Set:
             case detail::AffinityWrite::Exited:
@@ -1038,7 +1058,14 @@ size_t RestoreEntries(const CpuReservation& reservation, const detail::ThreadAcc
             continue;
         }
         cpu_set_t used;
-        entry.pending = !RestoreOne(reservation, access, entry.tid, &entry.taken, used);
+        bool classified = false;
+        entry.pending = !RestoreOne(reservation, access, entry.tid,
+                                    entry.late ? nullptr : &entry.taken, used, classified);
+        if (entry.pending && entry.late && classified) {
+            // Its mask could be read this time: what it is owed is known now.
+            entry.taken = used;
+            entry.late = false;
+        }
         pending += entry.pending ? 1 : 0;
     }
     return pending;
@@ -1093,6 +1120,9 @@ void RestoreReservation(CpuReservation& reservation, const detail::ThreadAccess&
     const size_t pending = RestoreEntries(reservation, access, reservation.saved);
     size_t late_pending = 0;
     size_t lost = 0;
+    // The late threads this release kept, so that one a later listing attempt restores is not
+    // counted. Filled only once a record is kept, which allocates already.
+    std::vector<pid_t> kept_now;
     // A test's lister can throw: a restore cut short by an exception is not complete.
     try {
         const auto visit = [&](int tid) {
@@ -1100,7 +1130,17 @@ void RestoreReservation(CpuReservation& reservation, const detail::ThreadAccess&
                 return;
             }
             cpu_set_t used;
-            if (RestoreOne(reservation, access, tid, nullptr, used)) {
+            bool classified = false;
+            if (RestoreOne(reservation, access, tid, nullptr, used, classified)) {
+                // A listing tried again may restore one an earlier attempt could not: its record
+                // is done with, and no longer counted as kept.
+                const size_t removed =
+                    std::erase_if(reservation.pending,
+                                  [tid](const ThreadRecord& entry) { return entry.tid == tid; });
+                if (removed != 0 && std::ranges::find(kept_now, tid) != kept_now.end()) {
+                    std::erase(kept_now, tid);
+                    --late_pending;
+                }
                 return;
             }
             // A listing tried again visits it again.
@@ -1110,7 +1150,8 @@ void RestoreReservation(CpuReservation& reservation, const detail::ThreadAccess&
             }
             ++late_pending;
             try {
-                reservation.pending.push_back(ThreadRecord{tid, used, true});
+                kept_now.push_back(tid);
+                reservation.pending.push_back(ThreadRecord{tid, used, true, !classified});
             } catch (...) {
                 ++lost;
             }
@@ -1325,8 +1366,9 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
         count += narrowed == Narrowed::Changed ? 1 : 0;
     }
     // Again for a thread created since the list, which started with its creator's mask from
-    // before or after the narrowing. Like every thread created during the reservation it has no
-    // record, and Release gives it the reserved CPUs back.
+    // before or after the narrowing. One this walk narrows gets a record of what it took, and one
+    // it fails to narrow an empty record, as the narrowing pass does, so that the undo gives
+    // nothing to a thread it took nothing from.
     // A read failure counts for the attempt it happened in: one that fails is tried again, and
     // narrowing a narrowed thread again changes nothing (nor the count).
     bool relisted = false;
@@ -1355,14 +1397,28 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
             switch (ReadMask(access, tid, mask)) {
             case AffinityRead::Read:
                 switch (NarrowThread(access, tid, mask, reservation.reserved, left)) {
-                case Narrowed::Changed:
+                case Narrowed::Changed: {
                     ++count;
+                    // Created since the first listing, it has no record: what this walk took is
+                    // kept as one, so that the release gives back exactly that, as for the
+                    // threads narrowed before. Kept sorted, for the lookups above. An exception
+                    // (no memory) takes the reservation's undo.
+                    const auto at =
+                        std::ranges::lower_bound(reservation.saved, tid, {}, &ThreadRecord::tid);
+                    reservation.saved.insert(at, ThreadRecord{tid, TakenCpus(mask, left), false});
                     break;
+                }
                 case Narrowed::Unchanged:
                     break;
-                case Narrowed::Failed:
+                case Narrowed::Failed: {
                     narrow_failed = true;
+                    // Nothing was taken from it. An exception (no memory) takes the undo, and then
+                    // it has no record: the inheritance rule gives it the reserved CPUs.
+                    const auto at =
+                        std::ranges::lower_bound(reservation.saved, tid, {}, &ThreadRecord::tid);
+                    reservation.saved.insert(at, ThreadRecord{tid, {}, false});
                     break;
+                }
                 }
                 break;
             case AffinityRead::Exited:

@@ -174,10 +174,12 @@ void PinCurrentThread(PinnedRole role);
 /// a failed second listing or a failed write, the reservation is undone exactly as
 /// ReleaseReservedCpus undoes one (see its rule and limits). It does not throw: the process's
 /// listing and reads allocate nothing, and its logs catch their own exceptions. An exception once
-/// narrowing has begun (only an injected hook's, in tests: the lister, the ownership check, the
-/// reader or the writer) takes the same undo and
-/// returns nothing, so the caller stays unpinned; one before it returns nothing with nothing
-/// changed.
+/// narrowing has begun takes the same undo and returns nothing, so the caller stays unpinned; one
+/// before it returns nothing with nothing changed. It comes from an injected hook in tests (the
+/// lister, the ownership check, the reader or the writer), or, on the real path, from no memory
+/// for a record the second walk keeps: the thread it was for has no record then, and the undo
+/// gives it the reserved CPUs by the inheritance rule, or it stays narrowed if the undo's
+/// listing fails too.
 std::optional<size_t> ReserveCpusForCurrentThread(std::span<const u32> cpus) noexcept;
 /// Gives back what the reservation took. Its only record of a thread is the CPUs it took from it
 /// (its mask right before it was narrowed, without the mask it was left with), and the one rule
@@ -190,9 +192,13 @@ std::optional<size_t> ReserveCpusForCurrentThread(std::span<const u32> cpus) noe
 /// - The caller's record is its whole mask from before. It gets its mask at release with that
 ///   added: its mask from before exactly when it pinned itself inside it (as the back does), with
 ///   any CPU outside it that it pinned itself to kept as well.
+/// - A thread the reservation's second walk narrowed (created since its first listing) has the
+///   record of what that walk took, like the threads narrowed before.
 /// - A thread created during the reservation, which has no record, is taken to have lost the
 ///   reserved CPUs (it got them from a narrowed creator), or, if its mask has only reserved CPUs,
-///   the caller's mask from before (one the pinned caller created).
+///   the caller's mask from before (one the pinned caller created). Where its id or mask cannot
+///   be checked at release, its record keeps that choice open until a retry can read its mask;
+///   what remains is that it stays narrowed until then.
 /// A record goes back only to an id that is still a thread of this process. A restore that does
 /// not complete (an id or mask that cannot be checked, or a write that fails twice) is kept with
 /// what is owed to it, for a saved thread and for one created during the reservation that the
@@ -209,22 +215,16 @@ std::optional<size_t> ReserveCpusForCurrentThread(std::span<const u32> cpus) noe
 ///   CPUs added, or, if that set lies inside the reserved CPUs, the caller's whole mask.
 /// - A thread created while Release walks the threads may keep its creator's narrowed mask; a
 ///   process started during the reservation keeps the narrowed mask of the thread that started
-///   it; and if the threads can't be listed at release, those created during the reservation stay
-///   as they are (logged).
+///   it; and if the threads can't be listed at release, those created during the reservation that
+///   have no record (all but the ones the second walk narrowed) stay as they are (logged).
 /// - A restore that keeps failing (a thread the kernel will not move, or one a filter hides) keeps
 ///   every later reservation from being made: it fails safe, with nothing reserved and the back
 ///   unpinned, logged on each attempt.
-/// - A thread created during the reservation whose id or mask cannot be checked at release is
-///   recorded as owing the reserved CPUs. If its mask lies inside them, the retry finds nothing to
-///   add and it never gets the caller's mask.
 /// - When records of threads created during the reservation are kept and there is no memory to
 ///   append the saved threads' records to them, those saved threads are not retried: they keep
 ///   their narrowed masks for good (logged).
 /// - A thread created during the reservation whose record cannot be stored at release (no memory
 ///   for it) is not retried either: it keeps its narrowed mask for good (logged).
-/// - After a second walk fails, the undo keeps, for an id whose ownership could not be checked, a
-///   record owing it the reserved CPUs, which the retry adds if the id is a thread of this process
-///   by then.
 /// - Every mask written is built from a read, which leaves out offline CPUs: a CPU that goes
 ///   offline during the reservation (SMT turned off, for example) is left out of every mask
 ///   written from then on, and the kernel does not add it back when it returns.
