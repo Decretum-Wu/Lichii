@@ -116,12 +116,13 @@ HvVm::~HvVm() {
     if (m_tables != nullptr) {
         munmap(m_tables, TableRegionSize);
     }
-    if (m_fallback_page != nullptr) {
-        munmap(m_fallback_page, HostPageSize);
+    if (m_fallback_pool != nullptr) {
+        munmap(m_fallback_pool, FallbackLimit * FallbackSlotSize);
     }
 }
 
 bool HvVm::Initialize(System& system) {
+    static_assert(FallbackSlotSize == GuestPageSize, "a fallback slot is one guest page");
     u8* const base = system.DeviceMemory().buffer.BackingBasePointer();
     m_dram_size = Common::AlignUp(
         Kernel::Board::Nintendo::Nx::KSystemControl::Init::GetIntendedMemorySize(), HostPageSize);
@@ -152,15 +153,16 @@ bool HvVm::Initialize(System& system) {
     std::memcpy(m_tables + 0x880, DataFlushStub.data(), sizeof(DataFlushStub));
     m_next_table_offset = RootTableOffset + GuestPageSize;
 
-    const auto fallback = mmap(nullptr, HostPageSize, PROT_READ | PROT_WRITE,
+    constexpr u64 fallback_size = static_cast<u64>(FallbackLimit) * FallbackSlotSize;
+    const auto fallback = mmap(nullptr, fallback_size, PROT_READ | PROT_WRITE,
                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (fallback == MAP_FAILED ||
-        hv_vm_map(fallback, FallbackIpa, HostPageSize,
+        hv_vm_map(fallback, FallbackIpa, fallback_size,
                   HV_MEMORY_READ | HV_MEMORY_WRITE) != HV_SUCCESS) {
-        LOG_ERROR(Core_ARM, "Hypervisor: failed to map the fallback page");
+        LOG_ERROR(Core_ARM, "Hypervisor: failed to map the fallback pages");
         return false;
     }
-    m_fallback_page = static_cast<u8*>(fallback);
+    m_fallback_pool = static_cast<u8*>(fallback);
 
     // The vectors are only visible to EL1.
     *EntryFor(VectorsVa, true) = TableBaseIpa | DescValid | DescTableOrPage | AttrIndexNormal |
@@ -173,8 +175,10 @@ u64* HvVm::TableAt(u64 table_ipa) {
     return reinterpret_cast<u64*>(m_tables + (table_ipa - TableBaseIpa));
 }
 
+// Page 0 is inside this range but outside every Map, Unmap and Protect, so only the fallback can
+// give it an entry.
 u64* HvVm::EntryFor(u64 vaddr, bool allocate) {
-    if (vaddr >= GuestAddressLimit || vaddr < VectorsVa) {
+    if (vaddr >= GuestAddressLimit) {
         return nullptr;
     }
     // 4K granule with a 39-bit address space: L1 (1 GiB) -> L2 (2 MiB) -> L3 (4 KiB).
@@ -210,7 +214,7 @@ void HvVm::Map(u64 vaddr, u64 phys_offset, u64 size, Common::MemoryPermission pe
     auto running = PauseRunning();
     for (u64 offset = 0; offset < size; offset += GuestPageSize) {
         u64* pte = EntryFor(vaddr + offset, true);
-        if (*pte != 0 && m_fallback_pages.erase(vaddr + offset) == 0) {
+        if (*pte != 0 && !ReleaseFallback(vaddr + offset)) {
             UNREACHABLE_MSG("Hypervisor: remap without first unmapping {:#x}", vaddr + offset);
         }
         std::atomic_ref<u64>{*pte}.store((phys_offset + offset) | bits | DescTableOrPage |
@@ -228,7 +232,7 @@ void HvVm::Unmap(u64 vaddr, u64 size) {
     auto running = PauseRunning();
     for (u64 offset = 0; offset < size; offset += GuestPageSize) {
         if (u64* pte = EntryFor(vaddr + offset, false)) {
-            m_fallback_pages.erase(vaddr + offset);
+            ReleaseFallback(vaddr + offset);
             std::atomic_ref<u64>{*pte}.store(0, std::memory_order_release);
         }
     }
@@ -245,7 +249,7 @@ void HvVm::Protect(u64 vaddr, u64 size, Common::MemoryPermission perms) {
     bool instruction_cache = false;
     for (u64 offset = 0; offset < size; offset += GuestPageSize) {
         u64* pte = EntryFor(vaddr + offset, false);
-        if (pte == nullptr || *pte == 0 || m_fallback_pages.contains(vaddr + offset)) {
+        if (pte == nullptr || *pte == 0 || m_fallback_slots.contains(vaddr + offset)) {
             continue;
         }
         const u64 entry = (*pte & ~PermissionMask) | bits;
@@ -257,26 +261,47 @@ void HvVm::Protect(u64 vaddr, u64 size, Common::MemoryPermission perms) {
 
 bool HvVm::MapFallback(u64 vaddr, Common::MemoryPermission perms) {
     const u64 page = vaddr & ~(GuestPageSize - 1);
-    if (page < VectorsVa || page >= GuestAddressLimit) {
+    if (page >= GuestAddressLimit) {
         return false;
     }
     std::scoped_lock tables{m_table_mutex};
-    u64* pte = EntryFor(page, true);
+    u64* const pte = EntryFor(page, true);
     if (pte == nullptr) {
         return false;
     }
-    if (*pte != 0) {
-        return m_fallback_pages.contains(page);
+    if (m_fallback_slots.contains(page)) {
+        return true;
     }
-    if (m_fallback_pages.size() >= FallbackLimit) {
+    if (*pte != 0) {
         return false;
     }
-    m_fallback_pages.insert(page);
+    size_t slot{};
+    if (!m_free_fallback_slots.empty()) {
+        slot = m_free_fallback_slots.back();
+        m_free_fallback_slots.pop_back();
+    } else if (m_next_fallback_slot < FallbackLimit) {
+        slot = m_next_fallback_slot++;
+    } else {
+        return false;
+    }
+    m_fallback_slots.emplace(page, slot);
     auto running = PauseRunning();
-    std::atomic_ref<u64>{*pte}.store(FallbackIpa | PermissionBits(perms) | DescTableOrPage |
+    std::atomic_ref<u64>{*pte}.store((FallbackIpa + slot * FallbackSlotSize) |
+                                         PermissionBits(perms) | DescTableOrPage |
                                          AttrIndexNormal | ShareInner | AccessFlag,
                                      std::memory_order_release);
     ResumeRunning(false);
+    return true;
+}
+
+bool HvVm::ReleaseFallback(u64 page) {
+    const auto slot = m_fallback_slots.find(page);
+    if (slot == m_fallback_slots.end()) {
+        return false;
+    }
+    std::memset(m_fallback_pool + slot->second * FallbackSlotSize, 0, FallbackSlotSize);
+    m_free_fallback_slots.push_back(slot->second);
+    m_fallback_slots.erase(slot);
     return true;
 }
 

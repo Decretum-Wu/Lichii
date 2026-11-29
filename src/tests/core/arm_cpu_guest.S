@@ -207,7 +207,8 @@ arm_cpu_guest_begin:
     b .
 
 // A cache-marked page the guest owns must take its write, and an access to a page the guest never
-// mapped takes the CPU settings' memory-abort fallback instead of stopping the thread.
+// mapped takes the CPU settings' memory-abort fallback instead of stopping the thread. The store
+// to a page the guest never mapped must not be readable through another one.
 .Lignored:
     stage ARM_GUEST_CHECK_FAULT
     mrs x5, cntfrq_el0
@@ -222,6 +223,9 @@ arm_cpu_guest_begin:
     b.ne .Lexit
     mov x4, #0
     str w2, [x4]
+    movz x6, #0x40, lsl #32
+    ldr w7, [x6]
+    cbnz w7, .Lexit
     str w1, [x19, #ARM_GUEST_FAULT_CONTINUED]
     b .Lpass
 

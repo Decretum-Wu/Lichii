@@ -335,10 +335,11 @@ HaltReason ArmHypervisor::HandleGuestException(Kernel::KThread* thread) {
             }
         }
         // A page the guest never mapped is not a fault the guest asked to take. The CPU settings'
-        // fallbacks for invalid memory accesses says such an access succeeds, and Dynarmic makes it
+        // fallbacks for invalid memory accesses say such an access succeeds, and Dynarmic makes it
         // so by dropping the store or reading zero, so let the vCPU execute the instruction against
-        // a zero page: its own register and writeback semantics then hold. A page the guest did map
-        // without this access keeps the halt, and so does a title with the fallback turned off.
+        // a zero page of its own: its register and writeback semantics then hold, and the store it
+        // keeps can't be read back through another unmapped page. A page the guest did map without
+        // this access keeps the halt, and so does a title with the fallback turned off.
         if (!prefetch && unmapped_page && (fault_status & ~3U) == 4 &&
             Settings::values.cpuopt_ignore_memory_aborts.GetValue() &&
             m_vm->MapFallback(far, Common::MemoryPermission::Read |
