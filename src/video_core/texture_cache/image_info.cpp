@@ -59,16 +59,20 @@ bool IsBlockCompressed(PixelFormat format) {
 
 } // namespace
 
-bool IsMaxwellGobUpload(const ImageInfo& info, const TICEntry& config) {
+bool IsMaxwellGobUpload(const ImageInfo& info, const TICEntry& config, u64 program_id) {
     if (config.load_store_hint == 0 || !config.IsBlockLinear() || info.maxwell_gob_layout ||
         info.num_samples != 1 || config.BaseLayer() != 0) {
         return false;
     }
-    if (info.type == ImageType::e3D) {
-        return info.format == PixelFormat::A8B8G8R8_UNORM &&
-               info.size == Extent3D{16, 16, 16} && info.resources.levels == 1;
-    }
-    return IsBlockCompressed(info.format) || info.format == PixelFormat::R8_UNORM;
+    const bool lut_volume = info.type == ImageType::e3D &&
+                            info.format == PixelFormat::A8B8G8R8_UNORM &&
+                            info.size == Extent3D{16, 16, 16} && info.resources.levels == 1;
+    // Xenoblade DE's Switch 2 Edition shares XC2's colour LUT volumes; the block-compressed and R8
+    // art rule comes from XC2's frame dump only.
+    constexpr u64 Xc2ProgramId = 0x0400E95004038001ULL;
+    return lut_volume || (program_id == Xc2ProgramId &&
+                          (IsBlockCompressed(info.format) ||
+                           info.format == PixelFormat::R8_UNORM));
 }
 
 ImageInfo::ImageInfo(const TICEntry& config) noexcept {
