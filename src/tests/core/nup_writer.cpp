@@ -752,7 +752,12 @@ TEST_CASE("NUP reads zstd members above the memory cache through a temporary fil
         }
         REQUIRE(file->Read(reinterpret_cast<u8*>(chunk.data()), 10, large.size()) == 0);
 
+#ifdef _WIN32
         REQUIRE(std::distance(fs::directory_iterator(spill_dir), fs::directory_iterator{}) > 0);
+#else
+        // Unlinked while open: nothing is left behind even if the process dies.
+        REQUIRE(std::distance(fs::directory_iterator(spill_dir), fs::directory_iterator{}) == 0);
+#endif
         REQUIRE(PackedTree(nup.GetRomFSDir(0)) == SourceTree(root / "Base/RomFS"));
         REQUIRE(nup.VerifyIntegrity({}) == Loader::ResultStatus::Success);
     }
@@ -1809,6 +1814,52 @@ TEST_CASE("NUP boot and platform probe use the same program's ExeFS", "[nup][boo
     }
 }
 
+TEST_CASE("A native update boots over a base packed without an executable", "[nup][boot-inputs]") {
+    TempDir t;
+    const auto root = t.path / "Game";
+    fs::create_directories(root / "base/exefs");
+    Put(root / "base/romfs/base.bin", "base");
+    std::string main(0x100, '\0');
+    main.replace(0, 4, "NSO0");
+    main[0x40] = 'U';
+    Put(root / "updates/131073/exefs/main", main);
+    Put(root / "updates/131073/exefs/main.npdm", BootNpdm(TitleId, true));
+    Put(root / "updates/131073/romfs/update.bin", "update");
+    const auto archive = t.path / "Game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+
+    FileSys::RealVfsFilesystem vfs;
+    const auto file = vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
+    NupContainer nup{file};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    REQUIRE(nup.FindBasePackage() == std::size_t{0});
+    REQUIRE(nup.GetExeFSDir(0) == nullptr);
+    REQUIRE(nup.GetPackages()[0].title_id == 0);
+
+    CHECK(Core::FindSwitch2Program(file, 0, 0) == TitleId);
+    Loader::AppLoader_NUP loader{file};
+    u64 program_id{};
+    REQUIRE(loader.ReadProgramId(program_id) == Loader::ResultStatus::Success);
+    CHECK(program_id == TitleId);
+    CHECK(loader.ReadContainerUpdateVersion() == "2.0.1");
+
+    Core::System system{Service::Account::ProfileStorage::Scratch};
+    system.SetFilesystem(std::make_shared<FileSys::RealVfsFilesystem>());
+    system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
+    std::array<u8, 0x20> build_id{};
+    REQUIRE(loader.ReadMainBuildId(system, build_id) == Loader::ResultStatus::Success);
+    CHECK(build_id.front() == 'U');
+
+    FileSys::VirtualFile romfs;
+    REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+    const auto tree = FileSys::ExtractRomFS(romfs);
+    REQUIRE(tree != nullptr);
+    REQUIRE(tree->GetFile("base.bin") != nullptr);
+    CHECK(Read(tree->GetFile("base.bin")) == "base");
+    REQUIRE(tree->GetFile("update.bin") != nullptr);
+    CHECK(Read(tree->GetFile("update.bin")) == "update");
+}
+
 TEST_CASE("The own-index fallback does not mount mods without a RomFS", "[boot-inputs]") {
     TempDir t;
     constexpr u64 program_id = TitleId + 1;
@@ -2032,4 +2083,27 @@ TEST_CASE("A fresh System resolves its boot file before kernel allocation", "[bo
     CHECK(system.Load(window, Common::FS::PathToUTF8String(t.path / "main"), params) ==
           Core::SystemResultStatus::ErrorMemoryAllocation);
     CHECK(Settings::CurrentProgramIsSwitch2());
+}
+
+TEST_CASE("NUP removes temporary files that earlier runs left behind", "[nup]") {
+    TempDir t;
+    const auto dir = t.path / "spill";
+    // A process ID above any system's limit is never running.
+    Put(dir / "4294967294-0123456789abcdef-8.tmp", "dead owner");
+    const auto own = fmt::format("{}-0123456789abcdef-9.tmp",
+                                 FileSys::NupContainer::CurrentProcessIdForSpills());
+    Put(dir / own, "this process");
+    Put(dir / "0123456789abcdef-8.tmp", "old build, old");
+    Put(dir / "fedcba9876543210-8.tmp", "old build, recent");
+    Put(dir / "notes.txt", "not ours");
+    fs::last_write_time(dir / "0123456789abcdef-8.tmp",
+                        fs::file_time_type::clock::now() - std::chrono::hours{2});
+
+    FileSys::NupContainer::RemoveLeftoverSpills(dir);
+
+    REQUIRE_FALSE(fs::exists(dir / "4294967294-0123456789abcdef-8.tmp"));
+    REQUIRE(fs::exists(dir / own));
+    REQUIRE_FALSE(fs::exists(dir / "0123456789abcdef-8.tmp"));
+    REQUIRE(fs::exists(dir / "fedcba9876543210-8.tmp"));
+    REQUIRE(fs::exists(dir / "notes.txt"));
 }
