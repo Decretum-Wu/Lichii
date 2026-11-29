@@ -20,6 +20,38 @@ struct TexelViewStamp {
     u64 last_use{};
 };
 
+/// The stamps of the texel buffer views one draw or dispatch binds. Held by shared ownership, so a
+/// sweep that drops a cache entry between the bind and the record leaves the stamp alive to
+/// refresh. Restamp or Clear ends the batch: a run that only ever binds would otherwise hold a
+/// reference to every view it was handed, swept ones included.
+class TexelViewStamps {
+public:
+    void Add(std::shared_ptr<TexelViewStamp> stamp) {
+        if (stamp) {
+            stamps.push_back(std::move(stamp));
+        }
+    }
+
+    /// Stamps every held view with the tick the batch is recorded in, and releases them.
+    void Restamp(u64 stamp) {
+        for (const std::shared_ptr<TexelViewStamp>& held : stamps) {
+            held->last_use = stamp;
+        }
+        stamps.clear();
+    }
+
+    void Clear() {
+        stamps.clear();
+    }
+
+    [[nodiscard]] size_t Size() const noexcept {
+        return stamps.size();
+    }
+
+private:
+    std::vector<std::shared_ptr<TexelViewStamp>> stamps;
+};
+
 /// The texel buffer views of one buffer, by offset, size and format. Games stream per-draw data
 /// through texel buffers at offsets that move every frame, so keeping every view until the buffer
 /// dies holds one for each offset ever bound. NVIDIA's driver keeps buffer and image views in one

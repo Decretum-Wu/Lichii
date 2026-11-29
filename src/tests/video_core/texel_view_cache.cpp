@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <deque>
 #include <utility>
 #include <vector>
 
@@ -10,8 +11,8 @@
 
 namespace {
 
-/// A move-only stand-in for vk::BufferView, dereferenced to its raw handle like one, that counts the
-/// views alive.
+/// A move-only stand-in for vk::BufferView, dereferenced to its raw handle like one, that counts
+/// the views alive.
 struct FakeView {
     static inline int alive = 0;
 
@@ -50,6 +51,27 @@ struct Retired {
 
     void operator()(FakeView&& view) {
         views.push_back(std::move(view));
+    }
+};
+
+/// The buffer cache's delayed destruction ring, which keeps a swept handle for eight ticks.
+struct Ring {
+    static constexpr u64 KEEP_TICKS = 8;
+
+    std::deque<std::pair<FakeView, u64>> views;
+
+    void Push(FakeView&& view, u64 tick) {
+        views.emplace_back(std::move(view), tick);
+    }
+
+    void Tick(u64 now) {
+        while (!views.empty() && views.front().second + KEEP_TICKS <= now) {
+            views.pop_front();
+        }
+    }
+
+    [[nodiscard]] size_t Size() const noexcept {
+        return views.size();
     }
 };
 
@@ -188,10 +210,55 @@ TEST_CASE("A tick that completes between the bind and the record keeps the view"
     CHECK(retired.views.size() == 1);
 
     // A binding whose entry a sweep dropped keeps its stamp alive to be refreshed.
-    const Cache::BoundView dropped =
-        cache.Insert(0, 2112, 100, record_tick + 3, FakeView{3}, finished_through(record_tick + 3),
-                     retired);
+    const Cache::BoundView dropped = cache.Insert(0, 2112, 100, record_tick + 3, FakeView{3},
+                                                  finished_through(record_tick + 3), retired);
     CHECK(cache.Sweep(record_tick + 6, finished_through(record_tick + 6), retired) == 1);
     dropped.stamp->last_use = record_tick + 7;
     CHECK(dropped.stamp->last_use == record_tick + 7);
+}
+
+TEST_CASE("A long compute-only run keeps the held stamps bounded",
+          "[video_core][texel_view_cache]") {
+    // Every dispatch binds four texel buffers at offsets that move, and the queue is acquired again
+    // for the next one. Restamping at the dispatch's record boundary releases the batch, so a run
+    // that only ever dispatches holds at most one batch's stamps and view objects; a queue that
+    // neither restamps nor clears retains every binding it was ever handed.
+    FakeView::alive = 0;
+    Cache cache;
+    Ring ring;
+    VideoCommon::TexelViewStamps stamps;
+    constexpr u64 dispatches = 100000;
+    constexpr u64 bindings = 4;
+    constexpr u64 frames_in_flight = 3;
+    u64 next_id = 1;
+    size_t peak_stamps = 0;
+    size_t peak_alive = 0;
+    for (u64 dispatch = 0; dispatch < dispatches; ++dispatch) {
+        const u64 completed = dispatch >= frames_in_flight ? dispatch - frames_in_flight : 0;
+        const auto is_free = [completed](u64 stamp) { return stamp < completed; };
+        const auto retire = [&ring, dispatch](FakeView&& view) {
+            ring.Push(std::move(view), dispatch);
+        };
+        stamps.Clear();
+        for (u64 binding = 0; binding < bindings; ++binding) {
+            const u64 offset = (dispatch * bindings + binding) * 2112;
+            Cache::BoundView view = cache.Find(offset, 2112, 100, dispatch);
+            if (!view) {
+                view =
+                    cache.Insert(offset, 2112, 100, dispatch, FakeView{next_id++}, is_free, retire);
+            }
+            stamps.Add(view.stamp);
+        }
+        stamps.Restamp(dispatch);
+        ring.Tick(dispatch);
+        peak_stamps = (std::max)(peak_stamps, stamps.Size());
+        peak_alive = (std::max)(peak_alive, static_cast<size_t>(FakeView::alive));
+    }
+    CHECK(stamps.Size() == 0);
+    CHECK(peak_stamps <= bindings);
+    // The cache keeps the views in flight, the ring the handles it swept; neither grows with the
+    // number of dispatches, where retaining every binding would reach 400000 view objects.
+    CHECK(peak_alive <= 2 * bindings * (frames_in_flight + 2) + Cache::MIN_SWEEP_SIZE +
+                            Ring::KEEP_TICKS * bindings);
+    CHECK(FakeView::alive == static_cast<int>(cache.Size() + ring.Size()));
 }

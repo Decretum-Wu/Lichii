@@ -127,17 +127,12 @@ public:
     void AddTexelBuffer(VkBufferView texel_buffer,
                         std::shared_ptr<VideoCommon::TexelViewStamp> stamp) {
         *(payload_cursor++) = texel_buffer;
-        if (stamp) {
-            texel_stamps.push_back(std::move(stamp));
-        }
+        texel_stamps.Add(std::move(stamp));
     }
 
     /// Stamps the texel buffer views this draw binds with the tick it records in, and forgets them.
     void RestampTexelViews(u64 stamp) {
-        for (const std::shared_ptr<VideoCommon::TexelViewStamp>& held : texel_stamps) {
-            held->last_use = stamp;
-        }
-        texel_stamps.clear();
+        texel_stamps.Restamp(stamp);
     }
 
     /// EDEN_NX2_RENDER_UNLEND: a queue of the back's own collects an unlent draw's buffer entries
@@ -145,7 +140,7 @@ public:
     void BeginCapture(bool use_descriptor_buffer_) {
         use_descriptor_buffer = supports_descriptor_buffer && use_descriptor_buffer_;
         rejected_texel_buffer = false;
-        texel_stamps.clear();
+        texel_stamps.Clear();
         payload_start = payload_cursor = upload_start = payload.get();
     }
 
@@ -179,7 +174,7 @@ private:
     DescriptorUpdateEntry* payload_cursor = nullptr;
     DescriptorUpdateEntry* payload_start = nullptr;
     DescriptorUpdateEntry* upload_start = nullptr;
-    std::vector<std::shared_ptr<VideoCommon::TexelViewStamp>> texel_stamps;
+    VideoCommon::TexelViewStamps texel_stamps;
     std::unique_ptr<DescriptorUpdateEntry[]> payload;
     bool growth_disabled{};
     bool fallback_reported{};
