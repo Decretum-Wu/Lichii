@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Internal to common/thread.cpp and its tests: the CPU reservation with its thread listing and
-// mask reads passed in, so that tests can make them fail.
+// Internal to common/thread.cpp and its tests: the CPU reservation with its thread listing,
+// ownership checks, mask reads and mask writes passed in, so that tests can make each fail.
 
 #pragma once
 

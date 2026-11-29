@@ -762,7 +762,7 @@ Narrowed NarrowThread(const Common::detail::ThreadAccess& access, pid_t tid, con
 /// What the reservation took from one thread (Common::detail::TakenCpus): the whole record it
 /// keeps of it. Empty for a thread it left as it was; for the caller, the caller's whole mask from
 /// before (it pinned itself since).
-struct SavedAffinity {
+struct ThreadRecord {
     pid_t tid;
     cpu_set_t taken;
     /// Its restore did not complete: it is kept, and tried again by the next release or
@@ -777,10 +777,10 @@ struct CpuReservation {
     /// The caller's mask from before the reservation.
     cpu_set_t caller{};
     /// Every thread listed at the reservation, by thread id, with what was taken from it.
-    std::vector<SavedAffinity> saved;
+    std::vector<ThreadRecord> saved;
     /// Restores that did not complete: tried again before anything else, and while any is left
     /// nothing is reserved.
-    std::vector<SavedAffinity> pending;
+    std::vector<ThreadRecord> pending;
 };
 
 CpuReservation& Reservation() {
@@ -1030,9 +1030,9 @@ bool RestoreOne(const CpuReservation& reservation, const detail::ThreadAccess& a
 /// RestoreOne for each of `entries` that has something to give back, marking those that could
 /// not be done as pending. Returns how many are pending.
 size_t RestoreEntries(const CpuReservation& reservation, const detail::ThreadAccess& access,
-                      std::vector<SavedAffinity>& entries) noexcept {
+                      std::vector<ThreadRecord>& entries) noexcept {
     size_t pending = 0;
-    for (SavedAffinity& entry : entries) {
+    for (ThreadRecord& entry : entries) {
         entry.pending = false;
         if (CPU_COUNT(&entry.taken) == 0) {
             continue;
@@ -1049,7 +1049,7 @@ size_t RestoreEntries(const CpuReservation& reservation, const detail::ThreadAcc
 /// is a swap and allocates nothing; with them it appends, and a record it cannot allocate is lost
 /// (logged).
 void KeepPending(CpuReservation& reservation) noexcept {
-    std::erase_if(reservation.saved, [](const SavedAffinity& entry) { return !entry.pending; });
+    std::erase_if(reservation.saved, [](const ThreadRecord& entry) { return !entry.pending; });
     if (reservation.pending.empty()) {
         reservation.pending.swap(reservation.saved);
     } else if (!reservation.saved.empty()) {
@@ -1072,7 +1072,7 @@ bool RetryPending(CpuReservation& reservation, const detail::ThreadAccess& acces
         return true;
     }
     const size_t left = RestoreEntries(reservation, access, reservation.pending);
-    std::erase_if(reservation.pending, [](const SavedAffinity& entry) { return !entry.pending; });
+    std::erase_if(reservation.pending, [](const ThreadRecord& entry) { return !entry.pending; });
     if (left != 0) {
         LOG_WARNING_NOTHROW(Common,
                             "{} thread(s) narrowed by a CPU reservation still could not get their "
@@ -1096,7 +1096,7 @@ void RestoreReservation(CpuReservation& reservation, const detail::ThreadAccess&
     // A test's lister can throw: a restore cut short by an exception is not complete.
     try {
         const auto visit = [&](int tid) {
-            if (std::ranges::binary_search(reservation.saved, tid, {}, &SavedAffinity::tid)) {
+            if (std::ranges::binary_search(reservation.saved, tid, {}, &ThreadRecord::tid)) {
                 return;
             }
             cpu_set_t used;
@@ -1104,13 +1104,13 @@ void RestoreReservation(CpuReservation& reservation, const detail::ThreadAccess&
                 return;
             }
             // A listing tried again visits it again.
-            if (std::ranges::find(reservation.pending, tid, &SavedAffinity::tid) !=
+            if (std::ranges::find(reservation.pending, tid, &ThreadRecord::tid) !=
                 reservation.pending.end()) {
                 return;
             }
             ++late_pending;
             try {
-                reservation.pending.push_back(SavedAffinity{tid, used, true});
+                reservation.pending.push_back(ThreadRecord{tid, used, true});
             } catch (...) {
                 ++lost;
             }
@@ -1208,8 +1208,28 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
             CPU_SET(cpu, &reservation.reserved);
         }
     }
+    // No CPU this mask type can name: nothing to reserve, and no reservation.
+    if (CPU_COUNT(&reservation.reserved) == 0) {
+        LOG_WARNING_NOTHROW(Common, "CPU reservation not made: no CPU below {} to reserve",
+                            CPU_SETSIZE);
+        return std::nullopt;
+    }
     if (sched_getaffinity(0, sizeof(reservation.caller), &reservation.caller) != 0) {
         return std::nullopt;
+    }
+    // Every reserved CPU must be one the caller may run on now. The kernel reports a mask without
+    // its offline CPUs, and every mask written here is built from such a read: a plan made while
+    // a CPU was online (SMT turned off since, or a CPU taken offline) would write masks without
+    // it, and the kernel does not add it back when it returns. A caller another program moved
+    // off part of the plan would be given CPUs it no longer had. Either way, nothing is reserved.
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (CPU_ISSET(cpu, &reservation.reserved) && !CPU_ISSET(cpu, &reservation.caller)) {
+            LOG_WARNING_NOTHROW(Common,
+                                "CPU reservation not made: CPU {} is offline or outside the "
+                                "calling thread's mask",
+                                cpu);
+            return std::nullopt;
+        }
     }
     const pid_t self = gettid();
     // First every thread's mask, changing nothing: if the threads can't all be listed, or a live
@@ -1237,7 +1257,7 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
             cpu_set_t mask;
             switch (ReadMask(access, tid, mask)) {
             case AffinityRead::Read:
-                reservation.saved.push_back(SavedAffinity{tid, {}, false});
+                reservation.saved.push_back(ThreadRecord{tid, {}, false});
                 break;
             case AffinityRead::Exited:
                 break;
@@ -1255,11 +1275,11 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
         reservation.saved.clear();
         return std::nullopt;
     }
-    std::ranges::sort(reservation.saved, {}, &SavedAffinity::tid);
+    std::ranges::sort(reservation.saved, {}, &ThreadRecord::tid);
     // The caller must be among them: a /proc of another PID namespace lists other ids. Its record
     // is its whole mask from before, which it gets back however it pins itself meanwhile.
     const auto caller_entry =
-        std::ranges::lower_bound(reservation.saved, self, {}, &SavedAffinity::tid);
+        std::ranges::lower_bound(reservation.saved, self, {}, &ThreadRecord::tid);
     if (caller_entry == reservation.saved.end() || caller_entry->tid != self) {
         LOG_WARNING_NOTHROW(Common, "The thread listing does not include the calling thread: "
                                     "nothing is reserved");
@@ -1272,7 +1292,7 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
     // A live thread that could not be moved fails the reservation: the undo below, nothing
     // reserved, and the caller left unpinned.
     bool narrow_failed = false;
-    for (SavedAffinity& entry : reservation.saved) {
+    for (ThreadRecord& entry : reservation.saved) {
         if (entry.tid == self) {
             continue;
         }
@@ -1306,7 +1326,7 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
     }
     // Again for a thread created since the list, which started with its creator's mask from
     // before or after the narrowing. Like every thread created during the reservation it has no
-    // saved mask, and Release gives it the reserved CPUs back.
+    // record, and Release gives it the reserved CPUs back.
     // A read failure counts for the attempt it happened in: one that fails is tried again, and
     // narrowing a narrowed thread again changes nothing (nor the count).
     bool relisted = false;
@@ -1315,7 +1335,7 @@ std::optional<size_t> ReserveLocked(CpuReservation& reservation, std::span<const
         relist_read_failed = false;
         const auto visit = [&](int tid) {
             if (narrow_failed ||
-                std::ranges::binary_search(reservation.saved, tid, {}, &SavedAffinity::tid)) {
+                std::ranges::binary_search(reservation.saved, tid, {}, &ThreadRecord::tid)) {
                 return;
             }
             // An id from the listing may have been given to another process's thread since. Still
@@ -1412,9 +1432,9 @@ void ReleaseReservedCpus(const ThreadAccess& access) noexcept {
         if (!reservation.active) {
             return;
         }
-        // The saved masks first, from the list itself, so they are restored even if the listing
-        // fails; only to ids that are still threads of this process. It warns if not clean, and
-        // what it could not restore is kept for the next release or reservation.
+        // The recorded threads first, from the list itself, so they are restored even if the
+        // listing fails; only to ids that are still threads of this process. It warns if not clean,
+        // and what it could not restore is kept for the next release or reservation.
         RestoreReservation(reservation, access);
         reservation.active = false;
         KeepPending(reservation);

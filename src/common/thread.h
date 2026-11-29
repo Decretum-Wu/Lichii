@@ -157,7 +157,9 @@ void PinCurrentThread(PinnedRole role);
 /// after pinning itself, which start on them. Every thread's mask is listed first, changing
 /// nothing; the threads are then narrowed, and listed again for those created since. Returns how
 /// many threads were moved. Returns nothing, with nothing reserved, while a reservation is active,
-/// for no CPUs, when the caller's mask can't be read, when the first listing fails or a live
+/// for no CPUs (or none below CPU_SETSIZE), when the caller's mask can't be read, when a CPU to
+/// reserve is not in it (offline, as after SMT is turned off, or another program moved the caller
+/// off it), when the first listing fails or a live
 /// thread's mask can't be read in it (anything but its having exited: nothing has been changed),
 /// when the second listing or a mask read in it fails, when a live thread that needed narrowing
 /// could not be moved (its write failed, in either pass), when a listed id's ownership cannot be
@@ -172,7 +174,8 @@ void PinCurrentThread(PinnedRole role);
 /// a failed second listing or a failed write, the reservation is undone exactly as
 /// ReleaseReservedCpus undoes one (see its rule and limits). It does not throw: the process's
 /// listing and reads allocate nothing, and its logs catch their own exceptions. An exception once
-/// narrowing has begun (only an injected lister's or reader's, in tests) takes the same undo and
+/// narrowing has begun (only an injected hook's, in tests: the lister, the ownership check, the
+/// reader or the writer) takes the same undo and
 /// returns nothing, so the caller stays unpinned; one before it returns nothing with nothing
 /// changed.
 std::optional<size_t> ReserveCpusForCurrentThread(std::span<const u32> cpus) noexcept;
@@ -193,9 +196,9 @@ std::optional<size_t> ReserveCpusForCurrentThread(std::span<const u32> cpus) noe
 /// A record goes back only to an id that is still a thread of this process. A restore that does
 /// not complete (an id or mask that cannot be checked, or a write that fails twice) is kept with
 /// what is owed to it, for a saved thread and for one created during the reservation that the
-/// release could list, logged, and
-/// tried again by the next release and before the next reservation, which reserves nothing while
-/// one is left. With no reservation active it only tries those again.
+/// release could list, logged, and tried again by the next release and before the next
+/// reservation, which reserves nothing while one is left. With no reservation active it only tries
+/// those again.
 ///
 /// Limits:
 /// - Threads are told apart by id. A thread created during the reservation under an id that an
@@ -217,6 +220,14 @@ std::optional<size_t> ReserveCpusForCurrentThread(std::span<const u32> cpus) noe
 /// - When records of threads created during the reservation are kept and there is no memory to
 ///   append the saved threads' records to them, those saved threads are not retried: they keep
 ///   their narrowed masks for good (logged).
+/// - A thread created during the reservation whose record cannot be stored at release (no memory
+///   for it) is not retried either: it keeps its narrowed mask for good (logged).
+/// - After a second walk fails, the undo keeps, for an id whose ownership could not be checked, a
+///   record owing it the reserved CPUs, which the retry adds if the id is a thread of this process
+///   by then.
+/// - Every mask written is built from a read, which leaves out offline CPUs: a CPU that goes
+///   offline during the reservation (SMT turned off, for example) is left out of every mask
+///   written from then on, and the kernel does not add it back when it returns.
 /// It does not throw.
 void ReleaseReservedCpus() noexcept;
 
