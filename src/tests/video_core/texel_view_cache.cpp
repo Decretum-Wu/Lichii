@@ -10,7 +10,8 @@
 
 namespace {
 
-/// A move-only stand-in for vk::BufferView that counts the views alive.
+/// A move-only stand-in for vk::BufferView, dereferenced to its raw handle like one, that counts the
+/// views alive.
 struct FakeView {
     static inline int alive = 0;
 
@@ -32,6 +33,10 @@ struct FakeView {
         if (id != 0) {
             --alive;
         }
+    }
+
+    [[nodiscard]] u64 operator*() const noexcept {
+        return id;
     }
 
     u64 id{};
@@ -90,9 +95,10 @@ TEST_CASE("Texel views the GPU may still use are kept", "[video_core][texel_view
     CHECK(cache.Size() == 1000);
     CHECK(retired.views.empty());
     for (u64 i = 0; i < 1000; ++i) {
-        const auto* const view = cache.Find(i * 16, 16, 98, 1000);
-        REQUIRE(view != nullptr);
-        CHECK(view->handle.id == i + 1);
+        const Cache::BoundView view = cache.Find(i * 16, 16, 98, 1000);
+        REQUIRE(view);
+        CHECK(view.handle == i + 1);
+        CHECK(view.stamp->last_use == 1000);
     }
 }
 
@@ -104,15 +110,15 @@ TEST_CASE("A texel view used again keeps its handle across sweeps",
     cache.Insert(0, 64, 100, 0, FakeView{1}, older_than(0), retired);
     u64 id = 2;
     for (u64 stamp = 1; stamp < 10 * Cache::MIN_SWEEP_SIZE; ++stamp) {
-        REQUIRE(cache.Find(0, 64, 100, stamp) != nullptr);
+        REQUIRE(cache.Find(0, 64, 100, stamp));
         cache.Insert(stamp * 64, 64, 100, stamp, FakeView{id++}, older_than(stamp), retired);
     }
-    const auto* const kept = cache.Find(0, 64, 100, 0);
-    REQUIRE(kept != nullptr);
-    CHECK(kept->handle.id == 1);
-    CHECK(cache.Find(64, 64, 100, 0) == nullptr);
-    CHECK(cache.Find(0, 64, 98, 0) == nullptr);
-    CHECK(cache.Find(0, 32, 100, 0) == nullptr);
+    const Cache::BoundView kept = cache.Find(0, 64, 100, 0);
+    REQUIRE(kept);
+    CHECK(kept.handle == 1);
+    CHECK_FALSE(cache.Find(64, 64, 100, 0));
+    CHECK_FALSE(cache.Find(0, 64, 98, 0));
+    CHECK_FALSE(cache.Find(0, 32, 100, 0));
 }
 
 TEST_CASE("A sweep on the failure path drops what the GPU finished",
@@ -133,8 +139,7 @@ TEST_CASE("A sweep on the failure path drops what the GPU finished",
     CHECK(cache.Sweep(Cache::MIN_SWEEP_SIZE, before_newest, retired) == Cache::MIN_SWEEP_SIZE - 1);
     REQUIRE(cache.Size() == 1);
     CHECK(retired.views.size() == Cache::MIN_SWEEP_SIZE - 1);
-    CHECK(cache.Find((Cache::MIN_SWEEP_SIZE - 1) * 16, 16, 100, Cache::MIN_SWEEP_SIZE - 1) !=
-          nullptr);
+    CHECK(cache.Find((Cache::MIN_SWEEP_SIZE - 1) * 16, 16, 100, Cache::MIN_SWEEP_SIZE - 1));
 
     const auto up_to_newest = [](u64 stamp) { return stamp <= Cache::MIN_SWEEP_SIZE - 1; };
     CHECK(cache.Sweep(Cache::MIN_SWEEP_SIZE + 1, up_to_newest, retired) == 1);
@@ -147,8 +152,9 @@ TEST_CASE("A tick that completes between the bind and the record keeps the view"
           "[video_core][texel_view_cache]") {
     // A draw binds its texel view at tick 4. The render target update inside the same configure
     // finishes tick 4, and the draw is recorded at tick 5. The bind's stamp would then read as
-    // finished while the draw still reads the view, so the stamp is refreshed where the binding is
-    // recorded, and a view stamped in the sweep's own tick is never dropped.
+    // finished while the draw still reads the view, so the binding holds the stamp and the draw
+    // refreshes it where its binding is recorded, and a view stamped in the sweep's own tick is
+    // never dropped.
     const auto finished_through = [](u64 tick) {
         return [tick](u64 stamp) { return stamp <= tick; };
     };
@@ -165,17 +171,27 @@ TEST_CASE("A tick that completes between the bind and the record keeps the view"
     }
 
     // With it, neither the finished tick before nor a driver that reports the record's own tick as
-    // finished drops the view.
+    // finished drops the view, and the held stamp stays writable after a sweep would have dropped
+    // the entry.
     Cache cache;
     Retired retired;
-    auto& bound = cache.Insert(0, 2112, 100, bind_tick, FakeView{2}, finished_through(3), retired);
-    bound.last_use = record_tick;
+    const Cache::BoundView bound =
+        cache.Insert(0, 2112, 100, bind_tick, FakeView{2}, finished_through(3), retired);
+    bound.stamp->last_use = record_tick;
     CHECK(cache.Sweep(record_tick, finished_through(bind_tick), retired) == 0);
     CHECK(cache.Sweep(record_tick, finished_through(record_tick), retired) == 0);
-    REQUIRE(cache.Find(0, 2112, 100, record_tick) != nullptr);
+    REQUIRE(cache.Find(0, 2112, 100, record_tick));
 
     // Once the draw has finished, the entry goes and its handle is retired rather than destroyed.
     CHECK(cache.Sweep(record_tick + 2, finished_through(record_tick + 1), retired) == 1);
     CHECK(cache.Size() == 0);
     CHECK(retired.views.size() == 1);
+
+    // A binding whose entry a sweep dropped keeps its stamp alive to be refreshed.
+    const Cache::BoundView dropped =
+        cache.Insert(0, 2112, 100, record_tick + 3, FakeView{3}, finished_through(record_tick + 3),
+                     retired);
+    CHECK(cache.Sweep(record_tick + 6, finished_through(record_tick + 6), retired) == 1);
+    dropped.stamp->last_use = record_tick + 7;
+    CHECK(dropped.stamp->last_use == record_tick + 7);
 }

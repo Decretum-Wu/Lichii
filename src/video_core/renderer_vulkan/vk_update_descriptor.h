@@ -10,6 +10,7 @@
 #include <span>
 #include <variant>
 #include <vector>
+#include "video_core/buffer_cache/texel_view_cache.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 namespace Vulkan {
@@ -119,20 +120,22 @@ public:
         *(payload_cursor++) = texel_buffer;
     }
 
-    /// Adds a texel buffer view with the stamp its cache entry keeps, so the draw refreshes it
-    /// where its binding is recorded: a tick can complete between the bind and the record, and the
-    /// stamp taken at the bind would then read as finished while the draw still reads the view.
-    void AddTexelBuffer(VkBufferView texel_buffer, u64* last_use) {
+    /// Adds a texel buffer view with its stamp, so the draw refreshes it where its binding is
+    /// recorded: a tick can complete between the bind and the record, and the stamp taken at the
+    /// bind would then read as finished while the draw still reads the view. The stamp is held, so
+    /// a sweep that drops its cache entry in between leaves nothing dangling.
+    void AddTexelBuffer(VkBufferView texel_buffer,
+                        std::shared_ptr<VideoCommon::TexelViewStamp> stamp) {
         *(payload_cursor++) = texel_buffer;
-        if (last_use != nullptr) {
-            texel_stamps.push_back(last_use);
+        if (stamp) {
+            texel_stamps.push_back(std::move(stamp));
         }
     }
 
     /// Stamps the texel buffer views this draw binds with the tick it records in, and forgets them.
     void RestampTexelViews(u64 stamp) {
-        for (u64* const last_use : texel_stamps) {
-            *last_use = stamp;
+        for (const std::shared_ptr<VideoCommon::TexelViewStamp>& held : texel_stamps) {
+            held->last_use = stamp;
         }
         texel_stamps.clear();
     }
@@ -176,7 +179,7 @@ private:
     DescriptorUpdateEntry* payload_cursor = nullptr;
     DescriptorUpdateEntry* payload_start = nullptr;
     DescriptorUpdateEntry* upload_start = nullptr;
-    std::vector<u64*> texel_stamps;
+    std::vector<std::shared_ptr<VideoCommon::TexelViewStamp>> texel_stamps;
     std::unique_ptr<DescriptorUpdateEntry[]> payload;
     bool growth_disabled{};
     bool fallback_reported{};

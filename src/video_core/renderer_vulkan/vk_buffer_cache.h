@@ -42,12 +42,9 @@ public:
     explicit Buffer(BufferCacheRuntime& runtime, VAddr cpu_addr_, u64 size_bytes_,
                     bool sparse_compatible_);
 
-    /// A texel buffer view a binding will use, with the stamp its cache entry keeps: the draw
-    /// refreshes it where its binding is recorded, since a tick can complete in between.
-    struct TexelView {
-        VkBufferView handle{};
-        u64* last_use{};
-    };
+    /// A texel buffer view a binding will use, with the stamp it refreshes where its binding is
+    /// recorded, since a tick can complete in between.
+    using TexelView = VideoCommon::TexelViewCache<vk::BufferView>::BoundView;
 
     [[nodiscard]] TexelView View(VkDeviceSize offset, VkDeviceSize size, VkFormat format);
 

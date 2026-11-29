@@ -13,6 +13,13 @@
 
 namespace VideoCommon {
 
+/// What a draw refreshes when it records a texel buffer binding: the tick the binding was recorded
+/// in. Held separately from the cache entry so a binding can keep it alive after a sweep drops the
+/// entry.
+struct TexelViewStamp {
+    u64 last_use{};
+};
+
 /// The texel buffer views of one buffer, by offset, size and format. Games stream per-draw data
 /// through texel buffers at offsets that move every frame, so keeping every view until the buffer
 /// dies holds one for each offset ever bound. NVIDIA's driver keeps buffer and image views in one
@@ -25,32 +32,41 @@ namespace VideoCommon {
 /// A view's stamp is the tick its binding was recorded in, refreshed at that point: a tick can
 /// complete between the bind and the record, and the stamp taken at the bind would then read as
 /// finished while the draw still reads the view. For the same reason a view stamped at or after the
-/// tick a sweep runs in is never dropped, and dropped handles are destroyed only once the GPU is
-/// past several more ticks.
+/// tick a sweep runs in is never dropped, a binding holds the stamp it will refresh, and dropped
+/// handles are destroyed only once the GPU is past several more ticks.
 template <typename Handle>
 class TexelViewCache {
 public:
     static constexpr size_t MIN_SWEEP_SIZE = 64;
 
-    struct View {
+    struct View : TexelViewStamp {
         u64 offset;
         u64 size;
         u32 format;
-        u64 last_use;
         Handle handle;
     };
 
-    /// The view for this key with its last use moved to `stamp`, or nullptr. An entry keeps its
-    /// address until it is swept, so its stamp can be refreshed where the draw is recorded.
-    [[nodiscard]] View* Find(u64 offset, u64 size, u32 format, u64 stamp) {
-        const auto it = std::ranges::find_if(views, [&](const std::unique_ptr<View>& view) {
+    /// A view a binding will use. The stamp is held so the draw can refresh it when it records the
+    /// binding, whether or not a sweep dropped the entry in between.
+    struct BoundView {
+        decltype(*std::declval<Handle&>()) handle{};
+        std::shared_ptr<TexelViewStamp> stamp;
+
+        [[nodiscard]] explicit operator bool() const noexcept {
+            return stamp != nullptr;
+        }
+    };
+
+    /// The view for this key with its last use moved to `stamp`, or an empty binding.
+    [[nodiscard]] BoundView Find(u64 offset, u64 size, u32 format, u64 stamp) {
+        const auto it = std::ranges::find_if(views, [&](const std::shared_ptr<View>& view) {
             return view->offset == offset && view->size == size && view->format == format;
         });
         if (it == views.end()) {
-            return nullptr;
+            return {};
         }
         (*it)->last_use = stamp;
-        return it->get();
+        return {*(*it)->handle, *it};
     }
 
     /// Drops the views whose last use the GPU finished before `now`, handing their handles to
@@ -59,7 +75,7 @@ public:
     template <typename IsFree, typename Retire>
     size_t Sweep(u64 now, IsFree&& is_free, Retire&& retire) {
         size_t dropped = 0;
-        std::erase_if(views, [&](const std::unique_ptr<View>& view) {
+        std::erase_if(views, [&](const std::shared_ptr<View>& view) {
             if (view->last_use >= now || !is_free(view->last_use)) {
                 return false;
             }
@@ -73,14 +89,14 @@ public:
 
     /// Adds a view last used at `stamp`, sweeping first when the cache is full.
     template <typename IsFree, typename Retire>
-    View& Insert(u64 offset, u64 size, u32 format, u64 stamp, Handle&& handle, IsFree&& is_free,
-                 Retire&& retire) {
+    BoundView Insert(u64 offset, u64 size, u32 format, u64 stamp, Handle&& handle, IsFree&& is_free,
+                     Retire&& retire) {
         if (views.size() >= sweep_size) {
             Sweep(stamp, is_free, retire);
         }
-        views.push_back(
-            std::make_unique<View>(View{offset, size, format, stamp, std::move(handle)}));
-        return *views.back();
+        views.push_back(std::make_shared<View>(
+            View{VideoCommon::TexelViewStamp{stamp}, offset, size, format, std::move(handle)}));
+        return {*views.back()->handle, views.back()};
     }
 
     [[nodiscard]] size_t Size() const noexcept {
@@ -88,7 +104,7 @@ public:
     }
 
 private:
-    std::vector<std::unique_ptr<View>> views;
+    std::vector<std::shared_ptr<View>> views;
     size_t sweep_size{MIN_SWEEP_SIZE};
 };
 

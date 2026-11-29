@@ -162,9 +162,8 @@ Buffer::TexelView Buffer::View(VkDeviceSize offset, VkDeviceSize size, VkFormat 
     const auto retire = [this](vk::BufferView&& handle) {
         runtime->RetireTexelView(std::move(handle));
     };
-    if (VideoCommon::TexelViewCache<vk::BufferView>::View* const view =
-            views.Find(offset, size, static_cast<u32>(format), stamp)) {
-        return {*view->handle, &view->last_use};
+    if (TexelView found = views.Find(offset, size, static_cast<u32>(format), stamp)) {
+        return found;
     }
     VkResult result = VK_SUCCESS;
     // A failed creation sweeps as well and retries once. Once the driver's view table is full, this
@@ -181,9 +180,8 @@ Buffer::TexelView Buffer::View(VkDeviceSize offset, VkDeviceSize size, VkFormat 
                 .offset = offset,
                 .range = size,
             });
-            auto& entry = views.Insert(offset, size, static_cast<u32>(format), stamp,
-                                       std::move(view), is_free, retire);
-            return {*entry.handle, &entry.last_use};
+            return views.Insert(offset, size, static_cast<u32>(format), stamp, std::move(view),
+                                is_free, retire);
         } catch (const vk::Exception& exception) {
             result = exception.GetResult();
         }
@@ -502,7 +500,7 @@ void BufferCacheRuntime::BindTextureBuffer(Buffer& buffer, u32 offset, u32 size,
     }
     const Buffer::TexelView view = buffer.View(view_offset, range, host_format);
     if (view.handle != VK_NULL_HANDLE) {
-        guest_descriptor_queue->AddTexelBuffer(view.handle, view.last_use);
+        guest_descriptor_queue->AddTexelBuffer(view.handle, view.stamp);
     } else {
         guest_descriptor_queue->RejectTexelBuffer();
     }
