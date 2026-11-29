@@ -140,6 +140,11 @@ std::shared_ptr<LoweredNvnProgram> CaptureNvnProgram(const NvnProgramBinary& bin
         }
         result->native.push_back(instruction);
         const auto status = capture.Observe(instruction, index);
+        if (status == Capture::Result::InvalidTarget && capture.FallbackEnd() != 0) {
+            result->native.resize(capture.FallbackEnd());
+            complete = true;
+            break;
+        }
         if (status == Capture::Result::InvalidTarget) {
             result->error_offset = index * static_cast<u32>(sizeof(Instruction));
             result->failed_instruction = index;

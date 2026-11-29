@@ -53,8 +53,12 @@ if (USE_DISCORD_PRESENCE)
     target_sources(qt_common PRIVATE
         discord/discord_impl.cpp
         discord/discord_impl.h
+        discord/ipc/discord_ipc.cpp
+        discord/ipc/discord_ipc.h
+        discord/ipc/discord_socket.cpp
+        discord/ipc/discord_socket.h
     )
-    target_link_libraries(qt_common PUBLIC DiscordRPC::discord-rpc httplib::httplib)
+    target_link_libraries(qt_common PUBLIC httplib::httplib nlohmann_json::nlohmann_json)
 
     if (YUZU_USE_BUNDLED_OPENSSL)
         target_link_libraries(qt_common PUBLIC OpenSSL::SSL OpenSSL::Crypto)

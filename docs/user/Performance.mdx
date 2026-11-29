@@ -1,0 +1,56 @@
+---
+title: Performance
+sidebar_label: Performance
+---
+
+# Performance
+
+Performance depends on the game, graphics driver, CPU, GPU, and settings. Start with the current release and the defaults; experimental switches are not guaranteed improvements.
+
+## First-run stutter and caches
+
+The emulator and graphics driver compile shaders and pipelines as a game uses them. The first time an effect appears, compilation can cause a pause or uneven frame time. Later visits may be smoother when the persistent shader and pipeline caches are enabled. A game update, emulator update, driver change, or cleared cache can make compilation happen again.
+
+If you get crashes or rendering problems after an update or renderer change, clearing the shader cache is a troubleshooting step: the migration dialog includes **Clear Shader Cache**. This removes cached work, so expect shader compilation and stutter again while caches are rebuilt. The Vulkan driver pipeline cache is separate; its availability and benefit depend on the driver. Do not clear caches repeatedly as a routine performance tweak.
+
+## Resolution, upscaling, and frame generation
+
+Reducing internal resolution scaling can reduce GPU workload; increasing it improves image detail but costs GPU time and memory bandwidth. The scaling options and filters are described in [Graphics](./Graphics.mdx). Some lower-than-native scale choices are experimental and may introduce artifacts.
+
+FSR 1 is a spatial upscaling/sharpening filter. It is not the same as NVIDIA DLSS, which is a separate game-specific replacement path and requires compatible game content, NVIDIA's Streamline loader, and DLSS files that the emulator does not provide. Frame generation is also separate: available options include Lossless Scaling (LSFG) or built-in optical-flow interpolation. Generated frames can make motion appear smoother, but do not increase the game's simulation or input rate and can add latency or artifacts.
+
+For Ocarina of Time, `EDEN_NX2_OOT_AA=0` replaces the game's anti-aliasing pass with a bilinear copy. This can save GPU time, but reduces image quality and may look more aliased; it has no effect when DLSS is active. Leave it off unless the GPU cannot keep up.
+
+## VSync and frame pacing
+
+VSync controls synchronization with display refresh and can affect tearing and perceived smoothness. Frame pacing also depends on the game, GPU workload, and queues, so a high average FPS does not guarantee even frame times. Change one setting at a time, test the same scene, and compare frame-time consistency as well as FPS.
+
+## Performance tab and NX2 switches
+
+The **Performance** tab in configuration has **Shaders**, **GPU**, and **RAM** pages. The GPU page presents hardware-specific switches, their status, and explanations; use the detected GPU's recommendations rather than selecting another vendor's options. Changes are saved to `nx2_switches.txt` and take effect after restarting the emulator. The file is in the emulator's user configuration directory. An environment variable with the same name overrides the file for that launch.
+
+The following NX2 switches are verified in the current source:
+
+| Switch | Meaning and caution |
+| --- | --- |
+| `EDEN_NX2_SPLIT=2` | Default. Splits GPU command processing across threads and is listed in the Performance tab as recommended. `=0` runs on one thread and has been reported to improve stability in some cases, at a performance cost; treat it as a workaround, not a general speed setting. |
+| `EDEN_NX2_FENCE_BATCH=1` | Recommended batching of GPU fence releases to smooth frame times. |
+| `EDEN_NX2_FRAMES_AHEAD=2` | Experimental frame-queue setting; reported to improve frame times in one Ocarina of Time case, not a universal recommendation. |
+| `EDEN_NX2_TC_EXPECTED_MIB` and `EDEN_NX2_TC_CRITICAL_MIB` | Texture-cache memory thresholds in MiB. Raising thresholds may help with eviction under VRAM pressure, but can worsen out-of-memory problems. Adjust cautiously and only when investigating memory pressure. |
+| `EDEN_NX2_TENSOR=1` or `stub` | Experimental emulation of native tensor/matrix-multiply programs. `stub` is cheaper but may affect image output. Leave unset unless testing a game-specific issue. |
+| `EDEN_NX2_DLSS_REPLACEMENT=fsr` | Replaces a game's DLSS path with an FSR-style path; reported as a workaround for some boot crashes, not a general DLSS performance option. |
+| `EDEN_NX2_OOT_AA=0` | See above; trades Ocarina of Time anti-aliasing quality for less GPU work. |
+| `EDEN_NX2_HOST_IMPORT=1` | Reads eligible native 64 KiB uniform banks directly from guest memory rather than copying. Requires driver support; unsupported drivers fall back to copying. The Performance tab recommends it only for supported NVIDIA configurations. |
+| `EDEN_NX2_BANK_REUPLOAD=0` | Skips the once-per-frame bank re-upload; NVIDIA-specific optional setting. It may improve performance in a measured scene, but can bring back occasional one-frame white flashes. |
+| `EDEN_NX2_BUFFER_DOWNLOADS=0/1` | Forces (`1`) or disables (`0`) copying GPU-written buffer ranges back to guest memory at the next fence. Switch 2 titles skip those copies by default because they cost roughly a fence per compute dispatch; force them on only when a title reads GPU output and you see stale or zeroed results. |
+| `EDEN_NX2_FENCE_WAIT=host` | Makes the host wait for the frame fence. The Performance tab offers this as an AMD option; the reported testing was on Linux RADV and behavior may differ on other drivers. |
+
+:::warning
+Advanced switches can reduce stability, image quality, or performance. Change **one option at a time**, restart, and revert it if the issue worsens. Do not copy an entire switch list from another system: vendor, driver, and game differences matter.
+:::
+
+## Safe benchmarking
+
+For a useful comparison, use the same game version, save point, scene, emulator build, driver, resolution, and power mode. Let initial shader compilation finish, then repeat the same route or scene several times. Compare frame times and consistency, not just a brief FPS reading. Record the setting changed and whether the shader/pipeline caches were warm; avoid comparing a cold run against a warm one.
+
+Stop testing if the GPU driver resets, the emulator repeatedly crashes, or the device overheats. Restore the last known-good setting, update to the latest release and GPU driver, and consult [GPU troubleshooting](./GpuTroubleshooting.mdx) and [Graphics](./Graphics.mdx). When reporting a problem, include your GPU and driver version, emulator build, game, affected setting, steps to reproduce, and logs; see [Troubleshooting](./Troubleshoot.mdx).

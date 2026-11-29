@@ -82,6 +82,46 @@ void PromoteHalfPair(IR::IREmitter& ir, IR::F16F32F64& lhs, IR::F16F32F64& rhs) 
     return ir.BitCast<IR::F32>(IR::U32{ir.Select(is_zero, ir.Imm32(0U), signed_bits)});
 }
 
+[[nodiscard]] IR::U32 ConvertI32ToF16Bits(IR::IREmitter& ir, const IR::U32& value, bool is_signed,
+                                          u32 mode) {
+    const IR::U1 neg = is_signed ? ir.ILessThan(value, ir.Imm32(0U), true) : ir.Imm1(false);
+    const IR::U32 magnitude = is_signed ? IR::U32{ir.Select(neg, ir.INeg(value), value)} : value;
+    const IR::U1 zero = ir.IEqual(magnitude, ir.Imm32(0U));
+    const IR::U32 msb{ir.Select(zero, ir.Imm32(0U), ir.FindUMsb(magnitude))};
+    const IR::U1 large = ir.IGreaterThan(msb, ir.Imm32(10U), false);
+    const IR::U32 shift{ir.Select(large, ir.ISub(msb, ir.Imm32(10U)), ir.Imm32(0U))};
+    const IR::U32 left{ir.Select(large, ir.Imm32(0U), ir.ISub(ir.Imm32(10U), msb))};
+    const IR::U32 mantissa{ir.Select(large, ir.ShiftRightLogical(magnitude, shift),
+                                     ir.ShiftLeftLogical(magnitude, left))};
+    const IR::U32 remainder =
+        ir.BitwiseAnd(magnitude, ir.ISub(ir.ShiftLeftLogical(ir.Imm32(1U), shift), ir.Imm32(1U)));
+    const IR::U1 inexact = ir.INotEqual(remainder, ir.Imm32(0U));
+    const IR::U32 midpoint_shift{ir.Select(large, ir.ISub(shift, ir.Imm32(1U)), ir.Imm32(0U))};
+    const IR::U32 midpoint = ir.ShiftLeftLogical(ir.Imm32(1U), midpoint_shift);
+    const IR::U1 halfway = ir.IEqual(remainder, midpoint);
+    const IR::U1 odd = ir.INotEqual(ir.BitwiseAnd(mantissa, ir.Imm32(1U)), ir.Imm32(0U));
+    const IR::U1 nearest =
+        ir.LogicalAnd(large, ir.LogicalOr(ir.IGreaterThan(remainder, midpoint, false),
+                                          ir.LogicalAnd(halfway, odd)));
+    const IR::U1 increment = mode == 0U   ? nearest
+                             : mode == 1U ? ir.LogicalAnd(neg, inexact)
+                             : mode == 2U ? ir.LogicalAnd(ir.LogicalNot(neg), inexact)
+                                          : ir.Imm1(false);
+    const IR::U32 rounded =
+        ir.IAdd(mantissa, IR::U32{ir.Select(increment, ir.Imm32(1U), ir.Imm32(0U))});
+    const IR::U32 bits =
+        ir.IAdd(ir.ShiftLeftLogical(ir.IAdd(msb, ir.Imm32(14U)), ir.Imm32(10U)), rounded);
+    const IR::U1 overflow = ir.IGreaterThanEqual(bits, ir.Imm32(0x7c00U), false);
+    const IR::U1 to_infinity = mode == 0U   ? ir.Imm1(true)
+                               : mode == 1U ? neg
+                               : mode == 2U ? ir.LogicalNot(neg)
+                                            : ir.Imm1(false);
+    const IR::U32 overflow_value{ir.Select(to_infinity, ir.Imm32(0x7c00U), ir.Imm32(0x7bffU))};
+    const IR::U32 unsigned_bits{
+        ir.Select(zero, ir.Imm32(0U), IR::U32{ir.Select(overflow, overflow_value, bits)})};
+    return ir.BitwiseOr(unsigned_bits, IR::U32{ir.Select(neg, ir.Imm32(0x8000U), ir.Imm32(0U))});
+}
+
 [[nodiscard]] IR::F32 ConvertI64ToF32Rounded(IR::IREmitter& ir, const IR::U32& lo, const IR::U32& hi,
                                              bool is_signed, u32 round_mode) {
     if (round_mode == 0U) {
@@ -531,7 +571,7 @@ void TranslatorVisitor::F2I(const Instruction& insn) {
     const u32 opcode = insn.Bits(0, 12);
     const u32 dest = insn.Bits(16, 8);
     const u32 mode = insn.words[2] & ~(opcode == 0xd05U ? 0x08000000U : 0U);
-    const bool half = opcode == 0x305U && (mode & ~0x100U) == 0x0010f000U;
+    const bool half = opcode == 0x305U && (mode & ~0xc100U) == 0x00103000U;
     const bool small = mode == 0x00212800U;
     const bool floor = (mode & ~0x10100U) == 0x00207000U;
     const bool nearest = (mode & ~0x10100U) == 0x00203000U;
@@ -560,7 +600,9 @@ void TranslatorVisitor::F2I(const Instruction& insn) {
         op_a = IR::F32{ir.FPAbsNeg(base, abs, neg)};
     }
 
-    const u32 round_mode = (small || nearest) ? 0U : (floor ? 1U : (round_up ? 2U : 3U));
+    const u32 round_mode = half                 ? insn.Bits(78, 2)
+                           : (small || nearest) ? 0U
+                                                : (floor ? 1U : (round_up ? 2U : 3U));
     if (!half) {
         const IR::U32 base_bits = ir.BitCast<IR::U32>(base);
         const IR::U1 exp_zero =
@@ -636,10 +678,20 @@ void TranslatorVisitor::F2I(const Instruction& insn) {
 void TranslatorVisitor::FRND(const Instruction& insn) {
     const u32 opcode = insn.Bits(0, 12);
     const u32 dest = insn.Bits(16, 8);
-    const IR::F32 base = opcode == 0xb07U ? ReadCbufF32(insn) : F(insn.Bits(32, 8));
+    const IR::U32 raw = opcode == 0xb07U ? ReadCbuf32(insn) : R(insn.Bits(32, 8));
+    const bool half = insn.Bits(75, 2) == 1U;
+    const IR::F32 base =
+        half ? IR::F32{ir.FPConvert(32, IR::F16{ir.CompositeExtract(ir.UnpackFloat2x16(raw), 0U)})}
+             : ir.BitCast<IR::F32>(raw);
     const IR::F32 src{ir.FPAbsNeg(base, insn.Bits(62, 1) != 0U, insn.Bits(63, 1) != 0U)};
     const IR::FmzMode fmz = insn.Bits(80, 1) != 0U ? IR::FmzMode::FTZ : IR::FmzMode::None;
-    F(dest, RoundFloat32(ir, src, insn.Bits(78, 2), fmz));
+    const IR::F32 rounded = RoundFloat32(ir, src, insn.Bits(78, 2), fmz);
+    if (half) {
+        const IR::F16 result{ir.FPConvert(16, rounded)};
+        const IR::F16 zero{ir.FPConvert(16, ir.Imm32(0.0f))};
+        R(dest, ir.PackFloat2x16(ir.CompositeConstruct(result, zero)));
+    } else
+        F(dest, rounded);
 }
 
 void TranslatorVisitor::I2F(const Instruction& insn) {
@@ -647,15 +699,15 @@ void TranslatorVisitor::I2F(const Instruction& insn) {
     const u32 dest = insn.Bits(16, 8);
     const bool is_signed = insn.Bits(74, 1) != 0U;
 
-    if (opcode == 0x906U) {
-        F(dest, ConvertI32ToF32Rounded(ir, ir.Imm32(insn.words[1]), is_signed, insn.Bits(78, 2)));
-        return;
-    }
-
     const bool uniform = opcode == 0xd06U;
-    const IR::U32 raw = uniform ? UR(insn.Bits(32, 8)) : R(insn.Bits(32, 8));
-    if ((insn.words[2] & ~0xc400U) == (uniform ? 0x08201000U : 0x00201000U)) {
-        F(dest, ConvertI32ToF32Rounded(ir, raw, is_signed, insn.Bits(78, 2)));
+    const IR::U32 raw = opcode == 0x906U ? ir.Imm32(insn.words[1])
+                        : uniform        ? UR(insn.Bits(32, 8))
+                                         : R(insn.Bits(32, 8));
+    if (opcode == 0x906U || (insn.words[2] & ~0xdc00U) == (uniform ? 0x08200000U : 0x00200000U)) {
+        if (insn.Bits(75, 2) == 1U) {
+            R(dest, ConvertI32ToF16Bits(ir, raw, is_signed, insn.Bits(78, 2)));
+        } else
+            F(dest, ConvertI32ToF32Rounded(ir, raw, is_signed, insn.Bits(78, 2)));
         return;
     }
 

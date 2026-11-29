@@ -796,6 +796,57 @@ TEST_CASE("NUP loader exposes title and publisher through control data", "[nup]"
     check("Edited", "Edited Inc");
 }
 
+TEST_CASE("NUP loader reads base metadata when the program boots from the update", "[nup]") {
+    TempDir t;
+    const auto root = t.path / "Game";
+    // The base package carries application metadata but no executable, so the program boots
+    // from the update while the library still reads the base metadata.
+    Put(root / "base/romfs/shared.bin", "base data");
+    Put(root / "updates/65536/exefs/main", "update main");
+    Put(root / "updates/65536/exefs/main.npdm", Npdm(TitleId));
+    Put(root / "updates/65536/romfs/shared.bin", "update data");
+    const auto archive = t.path / "Game.nup";
+    FileSys::Nup::PackOptions options;
+    options.metadata.title_name = "Before";
+    options.metadata.publisher = "Before Inc";
+    options.metadata.display_version = "2.0.1a";
+    options.metadata.icon = {0xFF, 0xD8, 0xFF, 0xD9};
+    REQUIRE(FileSys::Nup::PackDump(root, archive, options) == FileSys::Nup::PackResult::Success);
+    {
+        FileSys::RealVfsFilesystem real;
+        NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+        const auto base = nup.FindBasePackage();
+        REQUIRE(base);
+        REQUIRE(nup.GetExeFSDir(*base) == nullptr);
+        REQUIRE(nup.GetPackages()[*base].title_name == "Before");
+    }
+
+    FileSys::Nup::MetadataEdit edit;
+    edit.title_name = "After";
+    edit.publisher = "After Inc";
+    edit.icon = std::vector<u8>{0x89, 0x50, 0x4E, 0x47};
+    std::string error;
+    REQUIRE(FileSys::Nup::EditNupMetadata(archive, edit, &error) ==
+            FileSys::Nup::EditResult::Success);
+    INFO(error);
+
+    FileSys::RealVfsFilesystem real;
+    Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    std::string title, version;
+    REQUIRE(loader.ReadTitle(title) == Loader::ResultStatus::Success);
+    REQUIRE(title == "After");
+    REQUIRE(loader.ReadDisplayVersion(version) == Loader::ResultStatus::Success);
+    REQUIRE(version == "2.0.1a");
+    FileSys::NACP control;
+    REQUIRE(loader.ReadControlData(control) == Loader::ResultStatus::Success);
+    REQUIRE(control.GetApplicationName() == "After");
+    REQUIRE(control.GetDeveloperName() == "After Inc");
+    std::vector<u8> icon;
+    REQUIRE(loader.ReadIcon(icon) == Loader::ResultStatus::Success);
+    REQUIRE(icon == std::vector<u8>{0x89, 0x50, 0x4E, 0x47});
+}
+
 TEST_CASE("NUP edit applies name/icon/version to a metadata-less dump", "[nup]") {
     TempDir t;
     const auto root = t.path / "Game";

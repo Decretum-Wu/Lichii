@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <bit>
 
 #include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/ampere/translate/impl/impl.h"
@@ -9,6 +10,57 @@
 
 namespace Shader::Ampere {
 namespace {
+
+u32 TexelBytes(TexturePixelFormat format) {
+    switch (format) {
+    case TexturePixelFormat::R8_UNORM:
+    case TexturePixelFormat::R8_SNORM:
+    case TexturePixelFormat::R8_SINT:
+    case TexturePixelFormat::R8_UINT:
+        return 1;
+    case TexturePixelFormat::R16_FLOAT:
+    case TexturePixelFormat::R16_UNORM:
+    case TexturePixelFormat::R16_SNORM:
+    case TexturePixelFormat::R16_UINT:
+    case TexturePixelFormat::R16_SINT:
+    case TexturePixelFormat::R8G8_UNORM:
+    case TexturePixelFormat::R8G8_SNORM:
+    case TexturePixelFormat::R8G8_SINT:
+    case TexturePixelFormat::R8G8_UINT:
+        return 2;
+    case TexturePixelFormat::A8B8G8R8_UNORM:
+    case TexturePixelFormat::A8B8G8R8_SNORM:
+    case TexturePixelFormat::A8B8G8R8_SINT:
+    case TexturePixelFormat::A8B8G8R8_UINT:
+    case TexturePixelFormat::A2B10G10R10_UNORM:
+    case TexturePixelFormat::A2B10G10R10_UINT:
+    case TexturePixelFormat::B10G11R11_FLOAT:
+    case TexturePixelFormat::R32_FLOAT:
+    case TexturePixelFormat::R32_UINT:
+    case TexturePixelFormat::R32_SINT:
+    case TexturePixelFormat::R16G16_UNORM:
+    case TexturePixelFormat::R16G16_FLOAT:
+    case TexturePixelFormat::R16G16_UINT:
+    case TexturePixelFormat::R16G16_SINT:
+    case TexturePixelFormat::R16G16_SNORM:
+        return 4;
+    case TexturePixelFormat::R16G16B16A16_FLOAT:
+    case TexturePixelFormat::R16G16B16A16_UNORM:
+    case TexturePixelFormat::R16G16B16A16_SNORM:
+    case TexturePixelFormat::R16G16B16A16_SINT:
+    case TexturePixelFormat::R16G16B16A16_UINT:
+    case TexturePixelFormat::R32G32_FLOAT:
+    case TexturePixelFormat::R32G32_SINT:
+    case TexturePixelFormat::R32G32_UINT:
+        return 8;
+    case TexturePixelFormat::R32G32B32A32_UINT:
+    case TexturePixelFormat::R32G32B32A32_FLOAT:
+    case TexturePixelFormat::R32G32B32A32_SINT:
+        return 16;
+    default:
+        return 0;
+    }
+}
 
 enum class ShuffleMode : u32 {
     IDX = 0,
@@ -139,6 +191,68 @@ void TranslatorVisitor::SUST(const Instruction& insn) {
     if (strong) {
         ir.DeviceMemoryBarrier();
     }
+}
+
+void TranslatorVisitor::SUST_D(const Instruction& insn) {
+    const u32 size = insn.Bits(73, 3), dimension = insn.Bits(61, 3);
+    const u32 data = insn.Bits(32, 8), coord = insn.Bits(24, 8);
+    const u32 binding = insn.Bits(54, 5), offset = insn.Bits(40, 14);
+    const bool byte_address = insn.Bits(72, 1) != 0;
+    const bool strong = (insn.words[2] & ~0xf00U) == 0x0010a000U;
+    const IR::Value handle = TextureDescriptorHandle(binding, offset);
+    const u32 store_bytes = size < 2U ? 1U : size < 4U ? 2U : 4U << (size - 4U);
+    u32 texel_bytes = store_bytes;
+    if (byte_address) {
+        const u32 raw = env.ReadCbufValue(binding, offset * 4U);
+        texel_bytes = TexelBytes(env.ReadTexturePixelFormat(raw));
+        if (!texel_bytes || texel_bytes > store_bytes || store_bytes % texel_bytes) {
+            throw NotImplementedException("Unsupported byte-addressed surface store");
+        }
+    }
+    IR::TextureInstInfo info{};
+    info.type.Assign(SurfaceDimensionToType(dimension));
+    if (strong)
+        ir.DeviceMemoryBarrier();
+    for (u32 i = 0; i < store_bytes / texel_bytes; ++i) {
+        IR::Value coords = MakeSurfaceCoords(*this, coord, dimension);
+        if (byte_address) {
+            const IR::U32 x =
+                ir.IAdd(ir.ShiftRightLogical(R(coord), ir.Imm32(std::countr_zero(texel_bytes))),
+                        ir.Imm32(i));
+            if (dimension == 1U)
+                coords = x;
+            else if (dimension == 3U)
+                coords = ir.CompositeConstruct(x, R(coord + 1U));
+            else if (dimension == 4U)
+                coords = ir.CompositeConstruct(
+                    x, R(coord + 1U),
+                    ir.BitFieldExtract(R(coord + 2U), ir.Imm32(0U), ir.Imm32(16U)));
+            else
+                coords = ir.CompositeConstruct(x, R(coord + 1U), R(coord + 2U));
+        }
+        info.image_format.Assign(
+            texel_bytes == 1U
+                ? (size == 1U && !byte_address ? ImageFormat::R8_SINT : ImageFormat::R8_UINT)
+            : texel_bytes == 2U
+                ? (size == 3U && !byte_address ? ImageFormat::R16_SINT : ImageFormat::R16_UINT)
+            : texel_bytes == 4U ? ImageFormat::R32_UINT
+            : texel_bytes == 8U ? ImageFormat::R32G32_UINT
+                                : ImageFormat::R32G32B32A32_UINT);
+        std::array<IR::U32, 4> values{ir.Imm32(0U), ir.Imm32(0U), ir.Imm32(0U), ir.Imm32(0U)};
+        if (texel_bytes < 4U) {
+            const u32 per_reg = 4U / texel_bytes;
+            values[0] = ir.BitFieldExtract(
+                R(data + i / per_reg), ir.Imm32((i % per_reg) * texel_bytes * 8U),
+                ir.Imm32(texel_bytes * 8U), !byte_address && (size == 1U || size == 3U));
+        } else {
+            for (u32 j = 0; j < texel_bytes / 4U; ++j)
+                values[j] = R(data + i * (texel_bytes / 4U) + j);
+        }
+        ir.ImageWrite(handle, coords,
+                      ir.CompositeConstruct(values[0], values[1], values[2], values[3]), info);
+    }
+    if (strong)
+        ir.DeviceMemoryBarrier();
 }
 
 void TranslatorVisitor::SUATOM(const Instruction& insn) {

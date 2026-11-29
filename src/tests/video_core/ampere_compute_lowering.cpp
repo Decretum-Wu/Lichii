@@ -23,7 +23,9 @@ constexpr Instruction Exit{{0x0000794d, 0, 0x03800000, 0}};
 
 class ComputeLoweringEnv final : public Shader::Environment {
 public:
-    explicit ComputeLoweringEnv(u32 tex_bound = 2) : texture_bound{tex_bound} {
+    explicit ComputeLoweringEnv(u32 tex_bound = 2, Shader::TexturePixelFormat format =
+                                                       Shader::TexturePixelFormat::A8B8G8R8_UNORM)
+        : texture_bound{tex_bound}, texture_format{format} {
         stage = Shader::Stage::Compute;
         is_proprietary_driver = true;
         start_address = sizeof(Shader::ProgramHeader);
@@ -35,7 +37,7 @@ public:
     }
     Shader::TextureType ReadTextureType(u32) override { return Shader::TextureType::Color2D; }
     Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
-        return Shader::TexturePixelFormat::A8B8G8R8_UNORM;
+        return texture_format;
     }
     bool IsTexturePixelFormatInteger(u32) override { return false; }
     u32 ReadViewportTransformState() override { return 1; }
@@ -51,6 +53,7 @@ public:
 
 private:
     u32 texture_bound;
+    Shader::TexturePixelFormat texture_format;
 };
 
 struct IrPools {
@@ -58,13 +61,15 @@ struct IrPools {
     Shader::ObjectPool<Shader::IR::Block> block;
 };
 
-Shader::IR::Program TranslateDirect(IrPools& pools, std::span<const Instruction> code) {
+Shader::IR::Program TranslateDirect(
+    IrPools& pools, std::span<const Instruction> code,
+    Shader::TexturePixelFormat format = Shader::TexturePixelFormat::A8B8G8R8_UNORM) {
     const auto analysis = AnalyzeProgram(code);
     INFO(analysis.error);
     REQUIRE(static_cast<bool>(analysis));
     const u32 tex_bound =
         analysis.required_texture_buffer != ~0U ? analysis.required_texture_buffer : 2U;
-    ComputeLoweringEnv env{tex_bound};
+    ComputeLoweringEnv env{tex_bound, format};
     Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_pool;
     Shader::HostTranslateInfo host{};
     host.min_ssbo_alignment = 16;
@@ -238,3 +243,59 @@ TEST_CASE("Ampere guarded USHF.R.U32.HI translates natively", "[video_core][ampe
     (void)TranslateDirect(pools, guarded);
 }
 } // namespace
+
+TEST_CASE("Ampere predicated global loads branch before accessing memory", "[video_core][ampere]") {
+    const Instruction ptr0{{0xff107624U, 0x20U << 6, 0x078e00ffU, Sched}};
+    const Instruction ptr1{{0xff117624U, 0x24U << 6, 0x078e00ffU, Sched}};
+    const Instruction store{{0x10007386U, 6U, 0x0010a900U, Sched}};
+    for (const u32 guard : {1U, 7U}) {
+        const Instruction load{{0x10060381U | (guard << 12), 0U, 0x001e0906U, Sched}};
+        IrPools pools;
+        const auto program = TranslateDirect(pools, std::array{ptr0, ptr1, load, store, Exit});
+        CHECK(HasOpcode(program, Shader::IR::Opcode::LoadStorage32));
+        CHECK(program.blocks.size() >= 3U);
+    }
+}
+
+TEST_CASE("Ampere byte-addressed raw surface stores emit image writes", "[video_core][ampere]") {
+    const Instruction store{{0x04007b9dU, 0x60000006U, 0x0010a900U, Sched}};
+    IrPools pools;
+    const auto program =
+        TranslateDirect(pools, std::array{store, Exit}, Shader::TexturePixelFormat::R16_UINT);
+    unsigned writes = 0;
+    for (const auto* block : program.blocks) {
+        for (const auto& inst : block->Instructions()) {
+            writes += inst.GetOpcode() == Shader::IR::Opcode::ImageWrite;
+        }
+    }
+    CHECK(writes == 2U);
+}
+
+TEST_CASE("Ampere global atomic exchange rejects increment and decrement", "[video_core][ampere]") {
+    const Instruction ptr0{{0xff107624U, 0x20U << 6, 0x078e00ffU, Sched}};
+    const Instruction ptr1{{0xff117624U, 0x24U << 6, 0x078e00ffU, Sched}};
+    for (const u32 operation : {0U, 3U, 4U, 8U}) {
+        const Instruction atom{{0x100673a8U, 0x00000006U, 0x001ee100U | (operation << 23), Sched}};
+        const auto analysis = AnalyzeProgram(std::array{atom, Exit});
+        CHECK(static_cast<bool>(analysis) == (operation != 3U && operation != 4U));
+        if (analysis) {
+            IrPools pools;
+            (void)TranslateDirect(pools, std::array{ptr0, ptr1, atom, Exit});
+        }
+    }
+}
+
+TEST_CASE("Ampere direct-offset LDGSTS preserves conditional zero fill", "[video_core][ampere]") {
+    const Instruction ptr0{{0xff107624U, 0x20U << 6, 0x078e00ffU, Sched}};
+    const Instruction ptr1{{0xff117624U, 0x24U << 6, 0x078e00ffU, Sched}};
+    const Instruction copy{{0x10047faeU, 0x00001020U, 0x09901d4aU, Sched}};
+    IrPools pools;
+    const auto program = TranslateDirect(pools, std::array{ptr0, ptr1, copy, Exit});
+    unsigned stores = 0;
+    for (const auto* block : program.blocks) {
+        for (const auto& inst : block->Instructions()) {
+            stores += inst.GetOpcode() == Shader::IR::Opcode::WriteSharedU128;
+        }
+    }
+    CHECK(stores == 2U);
+}

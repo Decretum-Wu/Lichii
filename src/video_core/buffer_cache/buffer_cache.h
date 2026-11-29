@@ -3289,7 +3289,8 @@ bool BufferCache<P>::BindMemoHit(const BindMemo& memo, Buffer& buffer, BufferId 
             memo.device_addr != device_addr || memo.size != size ||
             memo.cpu_epoch != memory_tracker.CpuEpoch() ||
             memo.gpu_epoch != memory_tracker.GpuEpoch() || memo.frame != frame_tick ||
-            memo.tick != runtime.CurrentTick()) {
+            memo.tick != runtime.CurrentTick() ||
+            (memo.over_hot && memo.hot_generation != HotSyncGeneration())) {
             Nx2Profile::Add(Nx2Profile::Counter::BindMemoMisses, 1);
             return false;
         }
@@ -3322,11 +3323,23 @@ void BufferCache<P>::BindMemoNote(BindMemo& memo, BufferId buffer_id, DAddr devi
                                   u64 cpu_epoch_before) {
     if constexpr (!IS_OPENGL) {
         // A walk of the range leaves it clean unless something marked it meanwhile; a deduped
-        // sync did not walk it, so check.
-        if (memory_tracker.CpuEpoch() != cpu_epoch_before ||
-            (last_sync_deduped && memory_tracker.IsRegionCpuModified(device_addr, size))) {
+        // sync did not walk it, so check. Hot pages stay CPU-modified after a walk, and CPU writes
+        // to them don't move the CPU epoch: a memo over them holds only until the next sync point
+        // (HotSyncGeneration), after which the walk compares them again (HotIntraFrameCheck).
+        const bool hot_check = HotPagesEnabled() && HotIntraFrameCheck();
+        bool over_hot = false;
+        if (memory_tracker.CpuEpoch() != cpu_epoch_before) {
             memo.valid = false;
             return;
+        }
+        if (last_sync_deduped || hot_check) {
+            if (memory_tracker.IsRegionCpuModified(device_addr, size)) {
+                if (last_sync_deduped) {
+                    memo.valid = false;
+                    return;
+                }
+                over_hot = true; // walked: only hot pages stay CPU-modified
+            }
         }
         memo = BindMemo{
             .channel = channel_state,
@@ -3339,6 +3352,8 @@ void BufferCache<P>::BindMemoNote(BindMemo& memo, BufferId buffer_id, DAddr devi
             .gpu_epoch = memory_tracker.GpuEpoch(),
             .tick = runtime.CurrentTick(),
             .frame = frame_tick,
+            .over_hot = over_hot,
+            .hot_generation = over_hot ? HotSyncGeneration() : 0,
         };
     }
 }
@@ -3728,11 +3743,12 @@ void BufferCache<P>::DownloadBufferMemory(Buffer& buffer, DAddr device_addr, u64
     if (total_size_bytes == 0) {
         return;
     }
-    const Common::RangeSet<DAddr> cpu_written = PendingCpuWriteRanges();
-
+    // CPU writes collected while the GPU copy is waited for are newer than it: the pending ones
+    // are read after the wait, right before the bytes are written back.
     if constexpr (requires { buffer.Mapped(); }) {
         if (const auto mapped = buffer.Mapped(); !mapped.empty()) {
             runtime.Wait(buffer.LastUsageTick());
+            const Common::RangeSet<DAddr> cpu_written = PendingCpuWriteRanges();
             for (const BufferCopy& copy : copies) {
                 WriteDownloadedMemory(cpu_written, buffer.CpuAddr() + copy.src_offset,
                                       mapped.data() + copy.src_offset, copy.size);
@@ -3751,6 +3767,7 @@ void BufferCache<P>::DownloadBufferMemory(Buffer& buffer, DAddr device_addr, u64
         }
         runtime.CopyBuffer(download_staging.buffer, buffer, copies_span, true);
         runtime.Finish();
+        const Common::RangeSet<DAddr> cpu_written = PendingCpuWriteRanges();
         for (const BufferCopy& copy : copies) {
             const DAddr copy_device_addr = buffer.CpuAddr() + copy.src_offset;
             // Undo the modified offset
@@ -3762,6 +3779,7 @@ void BufferCache<P>::DownloadBufferMemory(Buffer& buffer, DAddr device_addr, u64
         const std::span<u8> immediate_buffer = ImmediateBuffer(largest_copy);
         for (const BufferCopy& copy : copies) {
             buffer.ImmediateDownload(copy.src_offset, immediate_buffer.subspan(0, copy.size));
+            const Common::RangeSet<DAddr> cpu_written = PendingCpuWriteRanges();
             const DAddr copy_device_addr = buffer.CpuAddr() + copy.src_offset;
             WriteDownloadedMemory(cpu_written, copy_device_addr, immediate_buffer.data(),
                                   copy.size);

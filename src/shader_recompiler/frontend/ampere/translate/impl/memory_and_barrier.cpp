@@ -221,7 +221,21 @@ void TranslatorVisitor::ATOMG(const Instruction& insn) {
     const IR::U64 base =
         opcode == 0x9a8U ? PackU64Ur(insn.Bits(64, 6)) : PackU64Gpr(insn.Bits(24, 8));
     const IR::U64 address = AddSignedOffset64(ir, base, offset);
-    R(dest, IR::U32{ir.GlobalAtomicIAdd(address, R(insn.Bits(32, 8)))});
+    const IR::U32 data = R(insn.Bits(32, 8));
+    IR::U32 result;
+    switch (opcode == 0x9a8U ? 0U : insn.Bits(87, 4)) {
+    case 0: result = ir.GlobalAtomicIAdd(address, data); break;
+    case 1: result = ir.GlobalAtomicIMin(address, data, false); break;
+    case 2: result = ir.GlobalAtomicIMax(address, data, false); break;
+    case 3:
+    case 4: result = ir.LoadGlobal32(address); break;
+    case 5: result = ir.GlobalAtomicAnd(address, data); break;
+    case 6: result = ir.GlobalAtomicOr(address, data); break;
+    case 7: result = ir.GlobalAtomicXor(address, data); break;
+    case 8: result = ir.GlobalAtomicExchange(address, data); break;
+    default: throw NotImplementedException("Invalid Ampere ATOMG operation");
+    }
+    R(dest, result);
 }
 
 void TranslatorVisitor::RED(const Instruction& insn) {
@@ -400,7 +414,12 @@ void TranslatorVisitor::ATOMS_POPC_INC(const Instruction& insn) {
 void TranslatorVisitor::LDGSTS(const Instruction& insn, bool load_global) {
     const u32 global_imm = insn.words[1] & 0xfffU;
     const s32 g_off = static_cast<s32>(global_imm) - ((global_imm & 0x800U) ? 0x1000 : 0);
-    const s32 s_off = static_cast<s32>(static_cast<s16>(insn.words[1] >> 16)) * 16;
+    const s32 s_off =
+        ((insn.words[2] & ~(0x07800000U | 0x17fU)) == 0x08101c00U &&
+         !((insn.words[2] & ~(0x03800000U | 0x7fU)) == 0x0c101c00U && !(insn.words[1] & 0xf000U) &&
+           insn.Bits(64, 6) < 63U && !(insn.Bits(64, 6) & 1U)))
+            ? static_cast<s32>(insn.words[1]) >> 12
+            : static_cast<s32>(static_cast<s16>(insn.words[1] >> 16)) * 16;
     const u32 shared_reg = insn.Bits(16, 8);
     const IR::U32 shared_addr =
         shared_reg == 255U ? ir.Imm32(static_cast<u32>(s_off))

@@ -127,6 +127,7 @@ public:
     // Surface and warp operations
     void SULD(const Instruction& insn);
     void SUST(const Instruction& insn);
+    void SUST_D(const Instruction& insn);
     void SUATOM(const Instruction& insn);
     void SURED(const Instruction& insn);
     void SHFL(const Instruction& insn);

@@ -100,7 +100,7 @@ inline const std::map<u64, GamePreset> game_presets{
 inline const std::map<u64, std::vector<std::string>> game_tweaks{
     {MarioKartWorldProgramId, {"mkw_30fps", "mkw_dynamic_fps"}},
     {HyruleWarriorsProgramId, {"hyrule_dynamic_fps", "hyrule_30fps"}},
-    {YoshiProgramId, {"yoshi_sync_movie_submits"}},
+    {YoshiProgramId, {"yoshi_sync_movie_submits", "yoshi_ordered_reads"}},
 };
 
 inline const std::vector<std::string>* FindGameTweaks(u64 program_id) {

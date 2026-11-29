@@ -25,7 +25,14 @@ void TranslateBlock(Environment& env, IR::Block* block, std::span<const Instruct
     if (((begin_offset - AmpereLocationBase) & 15U) == 8U) {
         const u32 index = (begin_offset - AmpereLocationBase) / static_cast<u32>(sizeof(Instruction));
         if (index < code.size()) {
-            visitor.LDGSTS(code[index], false);
+            if (code[index].Bits(0, 12) == 0x381U) {
+                const u32 size = code[index].Bits(73, 3), dest = code[index].Bits(16, 8);
+                const u32 count = size == 6U ? 4U : size == 5U ? 2U : 1U;
+                if (dest != 255U)
+                    for (u32 i = 0; i < count; ++i)
+                        visitor.R(dest + i, visitor.ir.Imm32(0U));
+            } else
+                visitor.LDGSTS(code[index], false);
         }
         return;
     }
@@ -206,7 +213,9 @@ void TranslateBlock(Environment& env, IR::Block* block, std::span<const Instruct
         case 0x304:
             visitor.F2F(insn);
             break;
-        case 0x23e: case 0xa3e:
+        case 0x23e:
+        case 0xa3e:
+        case 0xc3e:
             visitor.F2FP(insn);
             break;
         case 0x232: case 0x832: case 0xa32:
@@ -277,7 +286,15 @@ void TranslateBlock(Environment& env, IR::Block* block, std::span<const Instruct
         case 0xfae: {
             const bool load_global =
                 (end_offset == offset + 8U) ||
-                ((insn.Bits(87, 3) | (insn.Bits(70, 1) << 3)) == 7U);
+                ((insn.Bits(87, 3) |
+                  (insn.Bits(((insn.words[2] & ~(0x07800000U | 0x17fU)) == 0x08101c00U &&
+                              !((insn.words[2] & ~(0x03800000U | 0x7fU)) == 0x0c101c00U &&
+                                !(insn.words[1] & 0xf000U) && insn.Bits(64, 6) < 63U &&
+                                !(insn.Bits(64, 6) & 1U)))
+                                 ? 90U
+                                 : 70U,
+                             1)
+                   << 3)) == 7U);
             visitor.LDGSTS(insn, load_global);
             break;
         }
@@ -313,7 +330,7 @@ void TranslateBlock(Environment& env, IR::Block* block, std::span<const Instruct
         case 0xb60: case 0xf60: case 0x361:
             visitor.TEX(insn);
             break;
-        case 0xb63: case 0xf63:
+        case 0x364: case 0xb63: case 0xf63:
             visitor.TLD4(insn, index);
             break;
         case 0xb66: case 0xf66: case 0x367:
@@ -332,6 +349,9 @@ void TranslateBlock(Environment& env, IR::Block* block, std::span<const Instruct
         // Surface and warp operations (Tier 2)
         case 0xb97:
             visitor.SULD(insn);
+            break;
+        case 0xb9d:
+            visitor.SUST_D(insn);
             break;
         case 0xb9b:
             visitor.SUST(insn);

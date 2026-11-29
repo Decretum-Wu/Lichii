@@ -90,8 +90,32 @@ u32 EvaluateShift(IR::Value value) {
                                            std::bit_cast<float>(arg(2))));
     case IR::Opcode::BitwiseAnd32:
         return arg(0) & arg(1);
+    case IR::Opcode::BitwiseOr32:
+        return arg(0) | arg(1);
+    case IR::Opcode::INeg32:
+        return 0U - arg(0);
     case IR::Opcode::ULessThan:
         return arg(0) < arg(1);
+    case IR::Opcode::UGreaterThan:
+        return arg(0) > arg(1);
+    case IR::Opcode::UGreaterThanEqual:
+        return arg(0) >= arg(1);
+    case IR::Opcode::IEqual:
+        return arg(0) == arg(1);
+    case IR::Opcode::INotEqual:
+        return arg(0) != arg(1);
+    case IR::Opcode::LogicalAnd:
+        return arg(0) && arg(1);
+    case IR::Opcode::LogicalOr:
+        return arg(0) || arg(1);
+    case IR::Opcode::IAdd32:
+        return arg(0) + arg(1);
+    case IR::Opcode::ISub32:
+        return arg(0) - arg(1);
+    case IR::Opcode::FindUMsb32:
+        return arg(0) ? 31U - std::countl_zero(arg(0)) : ~0U;
+    case IR::Opcode::ShiftRightLogical32:
+        return arg(0) >> arg(1);
     case IR::Opcode::SelectU32:
         return arg(0) ? arg(1) : arg(2);
     case IR::Opcode::ShiftLeftLogical32: {
@@ -345,4 +369,20 @@ TEST_CASE("Ocarina mesh attribute stores read high registers directly",
         }
     }
     CHECK(has_isbe_write);
+}
+
+TEST_CASE("Ampere integer to half respects rounding at ties and overflow", "[video_core][ampere]") {
+    constexpr std::array<u32, 4> tie{0x6800U, 0x6800U, 0x6801U, 0x6800U};
+    constexpr std::array<u32, 4> overflow{0x7c00U, 0x7bffU, 0x7c00U, 0x7bffU};
+    constexpr std::array<u32, 4> negative{0xe800U, 0xe801U, 0xe800U, 0xe800U};
+    for (u32 mode = 0; mode < 4; ++mode) {
+        for (const auto& [input, expected] :
+             {std::pair{2049U, tie[mode]}, std::pair{65520U, overflow[mode]}}) {
+            const Instruction convert{{0x00067906U, input, 0x00200800U | (mode << 14), Sched}};
+            TranslateAndEmit(std::array{convert, StoreShared(6), Exit}, expected);
+        }
+        const Instruction signed_convert{
+            {0x00067906U, static_cast<u32>(-2049), 0x00200c00U | (mode << 14), Sched}};
+        TranslateAndEmit(std::array{signed_convert, StoreShared(6), Exit}, negative[mode]);
+    }
 }

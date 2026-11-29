@@ -504,7 +504,9 @@ void VersionManagerDialog::ShowCommits(const CommitList& list) {
                                .time = static_cast<u64>(install.built_at)});
         }
     }
-    m_first_is_latest = !list.local && !list.commits.empty();
+    // The release row has no source: it is not a fetched branch and has no commit list to be
+    // latest in.
+    m_first_is_latest = !list.local && !list.commits.empty() && branch->source.has_value();
 
     int current_row = -1;
 
@@ -552,7 +554,7 @@ void VersionManagerDialog::ShowCommits(const CommitList& list) {
     }
     if (m_shown.empty()) {
         status << tr("No commits to show.");
-    } else if (m_first_is_latest) {
+    } else if (m_first_is_latest && branch->source) {
         status << tr("The newest commit of %1 is %2 (selected).")
                       .arg(Q(branch->source->DisplayName()), Q(m_shown.front().sha.substr(0, 10)));
     }

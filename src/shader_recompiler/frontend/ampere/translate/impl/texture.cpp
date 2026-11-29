@@ -242,6 +242,23 @@ void TranslatorVisitor::TEX(const Instruction& insn) {
 
 void TranslatorVisitor::TLD4(const Instruction& insn, u32 index) {
     const u32 opcode = insn.Bits(0, 12);
+    if (opcode == 0x364U) {
+        const u32 a = insn.Bits(24, 8);
+        const IR::Value coords = ir.CompositeConstruct(F(a), F(a + 1U));
+        IR::TextureInstInfo info{};
+        info.type.Assign(Shader::TextureType::Color2D);
+        info.gather_component.Assign(insn.Bits(87, 2));
+        const IR::Value sample = ir.ImageGather(R(insn.Bits(32, 8)), coords, {}, {}, info);
+        u32 mask = insn.Bits(72, 4);
+        if (insn.Bits(64, 8) == 255U) {
+            u32 first_two = 0U;
+            for (u32 bit = 0; bit < 4U && std::popcount(first_two) < 2; ++bit)
+                first_two |= mask & (1U << bit);
+            mask = first_two;
+        }
+        WriteTextureResultsF32(*this, insn.Bits(16, 8), insn.Bits(64, 8), mask, sample, false);
+        return;
+    }
     const bool bindless = opcode == 0xf63U;
     const bool array = insn.Bits(61, 3) == 5U;
     const bool f16 = !bindless && insn.Bits(79, 2) == 1U;

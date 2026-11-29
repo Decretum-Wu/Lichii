@@ -1,0 +1,69 @@
+# Settings
+
+Settings change over time, so this page focuses on options with practical trade-offs rather than attempting to list every control. Names below use the current desktop UI labels; availability can vary by platform and graphics driver.
+
+## Foreword
+
+First check whether a game works with the default settings. Change options only when needed, and prefer changing one setting at a time so you can identify its effect.
+
+## General
+
+| Setting | What it does |
+| --- | --- |
+| **Force X11 as Graphics Backend** (Linux) | Forces the Qt application to use the X11 graphics backend instead of the default. |
+| **Enable Gamemode** (Linux) | Enables integration with Feral Interactive's GameMode when available. |
+| **Language** | Changes the emulator interface language, not the emulated game's language. |
+
+Hotkeys can be removed from the hotkey configuration by right-clicking the relevant binding.
+
+## Debug
+
+| Setting | What it does |
+| --- | --- |
+| **Enable Auto-Stub** | Automatically provides stubs for missing services and functions. It may improve compatibility, but can cause crashes or stability problems. |
+| **Disable Macro HLE** | Disables high-level emulation of GPU macro programs. This is a debugging option and may affect performance. |
+| **Flush log output on each line** | Flushes debug log output line by line, which can help preserve logs when troubleshooting crashes or freezes. |
+| **Show Log in Console** | Controls whether the log is shown in the console. |
+
+## System and network
+
+| Setting | What it does |
+| --- | --- |
+| **RNG Seed** | Sets the random-number-generator seed; the seed control has a separate enable toggle. It is mainly intended for speedrunning. |
+| **Enable Airplane Mode** | Disables network connectivity for emulated software. |
+
+## CPU
+
+| Setting | What it does |
+| --- | --- |
+| **Enable Host MMU Emulation (fastmem)** | Uses host memory management for guest memory accesses. See [fast memory (fastmem)](../dynarmic/Design.mdx#fast-memory-fastmem). |
+| **Unfuse FMA (improve performance on CPUs without FMA)** | Trades fused-multiply-add accuracy for performance on CPUs without native FMA support. |
+| **Faster FRSQRTE and FRECPE** | Uses less accurate native approximations for some floating-point operations. |
+| **Faster ASIMD instructions (32 bits only)** | Improves speed of 32-bit ASIMD floating-point operations by using incorrect rounding modes. |
+| **Disable address space checks** | Removes a safety check before memory operations. |
+| **Ignore global monitor** | Relies on compare-and-exchange semantics for exclusive accesses; it may cause deadlocks or race conditions. |
+
+:::warning[Unsafe CPU options]
+Options that trade accuracy or safety for speed can cause incorrect results, instability, or other unexpected behavior. Change them only when troubleshooting and revert them if they do not help.
+:::
+
+Performance effects vary by game and workload; an optimization has no benefit in code paths that do not use it.
+
+## Graphics
+
+See also [an extended breakdown of graphics options](./Graphics.mdx).
+
+| Setting | What it does |
+| --- | --- |
+| **Extended Dynamic State** | Selects how many Vulkan extended dynamic state features to use. Higher levels expose more features and may improve performance, but can cause graphical issues. |
+| **Vertex Input Dynamic State** | Enables Vulkan vertex input dynamic state. |
+| **Use persistent pipeline cache** | Saves shaders to storage to speed up later game launches. The UI describes disabling it as intended for debugging. |
+| **Use Vulkan pipeline cache** | Enables a GPU-vendor-specific Vulkan pipeline cache, which may improve shader loading when the driver does not save pipeline cache files itself. |
+
+:::warning[Graphics extensions]
+Dynamic-state options depend on Vulkan driver support. If enabling them causes rendering issues, restore their default values.
+:::
+
+## Controls
+
+See [controllers](./Controllers.mdx).

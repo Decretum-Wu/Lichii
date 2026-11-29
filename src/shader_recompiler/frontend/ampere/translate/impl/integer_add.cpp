@@ -165,7 +165,8 @@ void TranslatorVisitor::LEA(const Instruction& insn) {
     const bool sx32 = insn.Bits(73, 1) != 0;
     const bool extended = insn.Bits(74, 1) != 0;
     const bool imm_b = opcode == 0x811 || opcode == 0x891;
-    const bool neg_b = (opcode == 0x211 || opcode == 0xc11 || opcode == 0x291) && insn.Bits(63, 1);
+    const bool neg_b = (opcode == 0x211 || opcode == 0xa11 || opcode == 0xc11 || opcode == 0x291) &&
+                       insn.Bits(63, 1);
 
     const auto read_reg = [&](u32 reg) { return is_uniform ? UR(reg) : R(reg); };
     const auto write_reg = [&](u32 reg, const IR::U32& val) {
