@@ -152,7 +152,7 @@ jobs:
           head -v GIT-COMMIT GIT-REFSPEC GIT-TAG GIT-RELEASE GIT-NIGHTLY GIT-DISPLAY GIT-DISPLAY-STORE 2> /dev/null || true
 
       - name: Install Nix
-        uses: cachix/install-nix-action@v31
+        uses: cachix/install-nix-action@v32
         with:
           # Avoids GitHub API rate limits when the flake fetches nixpkgs.
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
