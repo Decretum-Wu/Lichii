@@ -140,6 +140,23 @@ TEST_CASE("Strongly ordered SULD.P loads and SUST.P stores are fenced",
     }
 }
 
+TEST_CASE("A surface load's destination may not reach the register mirror",
+          "[video_core][ampere][xenoblade]") {
+    // Every dimension writes count consecutive registers from the destination, so the span has to
+    // stay below the reserved register, as it already does for the mirrored-coordinate forms.
+    for (const u32 dimension : {3U, 4U, 5U}) {
+        auto over = Surface(0xb97, dimension, 0x001e0000U);
+        Set(over, 72, 4, 15);
+        Set(over, 16, 8, 244);
+        INFO(dimension);
+        REQUIRE_FALSE(LowerToMaxwell(std::array{over, Exit}));
+
+        auto fits = over;
+        Set(fits, 16, 8, 242);
+        REQUIRE(LowerToMaxwell(std::array{fits, Exit}));
+    }
+}
+
 TEST_CASE("Yoshi one-dimensional surfaces retain masks and strong stores",
           "[video_core][ampere][yoshi]") {
     for (const u32 dimension : {0U, 1U, 3U, 4U, 5U}) {

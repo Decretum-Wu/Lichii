@@ -1568,9 +1568,9 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             if ((insn.words[2] & ~0x1ef00U) != 0x001e0000 || !known_order || channels == 0 ||
                 dimension == 2 || dimension > 5 ||
                 binding >= 18 || offset > 0x1fff || insn.Bits(59, 2) || dest == 255 ||
+                dest + count > reserved ||
                 coordinate > (dimension >= 4 ? 252U : dimension == 3 ? 253U : 254U) ||
-                (dimension < 2 && (coordinate >= reserved || dest + count > reserved ||
-                                   dest % (count == 3 ? 4U : count))))
+                (dimension < 2 && (coordinate >= reserved || dest % (count == 3 ? 4U : count))))
                 return fail(index, "native formatted surface load mode");
             if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
                 return fail(index, "native surface descriptor buffer conflict");
