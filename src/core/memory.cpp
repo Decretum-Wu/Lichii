@@ -1242,17 +1242,32 @@ struct Memory::Impl {
         const auto trap_key = [](u16 mapping, u32 page_state) {
             return (static_cast<u64>(mapping) << 32) | (page_state / NceCacheGeneration);
         };
+        // A refused fault freezes the guest thread, and the guest's ESR looks the same for a page
+        // it never mapped and a stage-1 mapping that went missing, so record what the page held.
+        const auto refuse = [&](const char* reason) {
+            static std::atomic<u64> refusals{};
+            if (const u64 count = refusals.fetch_add(1); count < 32 || count % 1000 == 0) {
+                LOG_WARNING(HW_Memory,
+                            "Native fault refused ({}): address {:#x}, page pointer {:#x}, type "
+                            "{}, base permissions {:#x}, cache state {:#x}, host permissions "
+                            "{:#x} (#{})",
+                            reason, fault_address, ptr, static_cast<int>(type),
+                            static_cast<u32>(base), state,
+                            static_cast<u32>(NceHostPermission(state)), count);
+            }
+            return std::nullopt;
+        };
         if (ptr == 0 || !True(base & access) ||
             (type != Common::PageType::Memory && type != Common::PageType::RasterizerCachedMemory)) {
-            return std::nullopt;
+            return refuse("the guest does not map the page for this access");
         }
         if (True(NceHostPermission(state) & access)) {
             const u64 trap = trap_key(block, state);
             return state >= NceCacheGeneration && prior_trap != trap ? std::optional{trap}
-                                                                    : std::nullopt;
+                                                                    : refuse("stale trap");
         }
         if (type != Common::PageType::RasterizerCachedMemory) {
-            return std::nullopt;
+            return refuse("the host protection does not follow the guest's permission");
         }
         lock.unlock();
         if (write) {
@@ -1264,12 +1279,22 @@ struct Memory::Impl {
         const auto [current_ptr, current_type, current_block] =
             current_page_table->entries[page].PointerTypeBlock(true);
         if (current_ptr != ptr || current_block != block) {
-            return std::nullopt;
+            return refuse("the page changed under the fault");
         }
         const auto current = (*nce_pages)[page];
-        const bool rearmed = current / NceCacheGeneration != state / NceCacheGeneration;
+        // A cache-marked page is never host-writable, and stage 1 cannot express write without
+        // read, so a guest write needs the page back. When the invalidation left the page marked
+        // cached, nothing the rasterizer was asked about held it: take it for the CPU the way a
+        // fastmem write does, and the GPU marks it again when it writes the page.
+        if (write && (current & NceCached) != 0 &&
+            True(static_cast<Common::MemoryPermission>(current & NceBaseMask) & access)) {
+            lock.unlock();
+            RasterizerMarkRegionCached(address, LICHII_PAGESIZE, false);
+            lock.lock();
+        }
         if (!write && current_type == Common::PageType::RasterizerCachedMemory &&
             True(static_cast<Common::MemoryPermission>(current & NceBaseMask) & access)) {
+            const bool rearmed = current / NceCacheGeneration != state / NceCacheGeneration;
             if (rearmed) {
                 return trap_key(current_block, current);
             }
@@ -1279,7 +1304,7 @@ struct Memory::Impl {
         }
         const auto resolved = (*nce_pages)[page];
         if (!True(NceHostPermission(resolved) & access)) {
-            return std::nullopt;
+            return refuse("the recovered page still denies the access");
         }
         return trap_key(current_block, resolved);
     }

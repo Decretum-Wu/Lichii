@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <atomic>
 #include <cstring>
 #include <optional>
 #include <utility>
@@ -8,6 +9,7 @@
 
 #include "common/cpu_features.h"
 #include "common/logging.h"
+#include "common/settings.h"
 #include "core/arm/hypervisor/arm_hypervisor.h"
 #include "core/arm/hypervisor/hv_vm.h"
 #include "core/hle/kernel/k_process.h"
@@ -329,6 +331,26 @@ HaltReason ArmHypervisor::HandleGuestException(Kernel::KThread* thread) {
                 return_to(elr);
                 return {};
             }
+        }
+        // A page the guest never mapped is not a fault the guest asked to take. Dynarmic's
+        // memory-abort fallback drops such a store and reads zero, and that setting is on by
+        // default, so mirror it: skip the instruction. A permission fault is left alone, because
+        // the guest did map the page, just not for this access.
+        if (!prefetch && (fault_status & ~3U) == 4 &&
+            Settings::values.cpuopt_ignore_memory_aborts.GetValue()) {
+            const bool syndrome_valid = (esr & (1U << 24)) != 0;
+            const u32 rt = static_cast<u32>((esr >> 16) & 0x1F);
+            if (!write && syndrome_valid && rt != 31) {
+                hv_vcpu_set_reg(m_vcpu, static_cast<hv_reg_t>(HV_REG_X0 + rt), 0);
+            }
+            static std::atomic<u64> skipped{};
+            if (const u64 count = skipped.fetch_add(1); count < 32 || count % 1000 == 0) {
+                LOG_WARNING(Core_ARM,
+                            "Hypervisor: skipped unmapped guest {} at pc={:#x}, address={:#x} (#{})",
+                            write ? "write" : "read", elr, far, count);
+            }
+            return_to(elr + 4);
+            return {};
         }
         LOG_ERROR(Core_ARM, "Hypervisor: {} abort at pc={:#x}, address={:#x}, esr={:#x}",
                   prefetch ? "instruction" : "data", elr, far, esr);

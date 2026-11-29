@@ -23,6 +23,9 @@ They also test a delayed fault after a cache mark is cleared, without lifting
 the guest's read-only protection or retrying an unrelated access.
 On macOS, the relaunch case boots and stops two HVF guests in the same emulator
 process and requires native execution on both boots.
+The macOS `--ignored-fault` case writes to a page the runner marks cache-tracked and then to a
+page the guest never mapped. The write must land, and the second access must take the CPU
+settings' memory-abort fallback instead of suspending the worker.
 
 On macOS, CMake signs the runner ad hoc with the Hypervisor entitlement. The
 `hvf` cases use the same fixture and require the application to have selected

@@ -44,6 +44,8 @@ read, write, and execute permissions applied separately. The host backing is not
 the emulator process: Dynarmic's separate `MAP_JIT` arena is unchanged. If VM creation is
 unavailable, or the title uses unsupported CPU settings, Lichii uses Dynarmic. If vCPU setup
 fails before execution, Lichii reloads the title once with Dynarmic without changing the setting.
+An access the guest never mapped follows the CPU settings' fallbacks for invalid memory accesses,
+as Dynarmic does, instead of stopping the thread.
 
 Windows/arm64 is *very* experimental and is unlikely to work at all. Support and testing is in the works.
 
