@@ -25,6 +25,7 @@
 #include "common/swap.h"
 #include "core/core.h"
 #include "core/arm/dynarmic/window_trace.h"
+#include "core/ffr_fault_trace.h"
 #include "core/file_sys/patch_manager.h"
 #include "core/hle/kernel/code_set.h"
 #include "core/hle/kernel/k_page_table.h"
@@ -530,7 +531,7 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
         std::getenv("EDEN_NX2_FFR_FAULT_TRACE") &&
         nso_header.build_id ==
             Common::AsArray("84E182F72EE1DA4F477804BD05B54C1500000000000000000000000000000000")) {
-        process.SetFfrFaultTraceBase(load_base);
+        Core::FfrFaultTrace::Arm(load_base);
         LOG_INFO(Loader, "FFR fault trace armed at main={:#x}", load_base);
     }
 #endif

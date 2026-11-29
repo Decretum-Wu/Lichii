@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include "core/core.h"
+#include "core/ffr_fault_trace.h"
 #include "core/debugger/debugger.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
@@ -54,6 +55,8 @@ void Break(Core::System& system, BreakReason reason, u64 info1, u64 info2) {
         LOG_CRITICAL(Debug_Emulated, "Userspace PANIC! info1={:#016x}, info2={:#016x}", info1,
                      info2);
         handle_debug_buffer(info1, info2);
+        // EDEN_NX2_FFR_FAULT_TRACE (#1222): the panic, with the reads that led to it.
+        Core::FfrFaultTrace::Dump("panic", GetCurrentMemory(system.Kernel()), 0, 0);
         break;
     case BreakReason::Assert:
         LOG_CRITICAL(Debug_Emulated, "Userspace Assertion failed! info1={:#016x}, info2={:#016x}",

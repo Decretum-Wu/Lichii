@@ -82,12 +82,7 @@ public:
     static constexpr u64 MinimumRunCycles = 10000U;
 
 private:
-    struct FfrTraceRead {
-        u64 tls, site, address, value;
-    };
-    std::array<FfrTraceRead, 96> m_ffr_reads{};
-    size_t m_ffr_read_count{};
-    bool m_ffr_trace_done{};
+    void DumpFfrTrace(const char* why);
 };
 
 class ArmDynarmic64 final : public ArmInterface {

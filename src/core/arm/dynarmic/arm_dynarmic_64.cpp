@@ -16,6 +16,7 @@
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
 #include "core/arm/dynarmic/window_trace.h"
 #include "core/core_timing.h"
+#include "core/ffr_fault_trace.h"
 #include "core/hardware_properties.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/nx2_thread_stats.h"
@@ -90,50 +91,34 @@ Dynarmic::A64::Vector DynarmicCallbacks64::MemoryRead128(u64 vaddr) {
 }
 
 bool DynarmicCallbacks64::ShouldTraceScalarRead(u64 pc) const {
-    const u64 base = m_process->GetFfrFaultTraceBase();
+    const u64 base = Core::FfrFaultTrace::Base();
     return base != 0 && pc >= base + 0x164D800 && pc < base + 0x164DA30;
 }
 
+// EDEN_NX2_FFR_FAULT_TRACE (#1222): the transition code dereferences a pointer that holds an offset
+// from null in some runs and two packed 1.0f in another, so any scalar read of this window that
+// reaches an unmapped address dumps the ring, whatever its width or offset.
 void DynarmicCallbacks64::TraceScalarRead(u64 vaddr, u64 value, u64 site) {
-    if (m_ffr_trace_done) {
-        return;
+    const u64 address = vaddr & 0xffffffffffffULL;
+    const u8 width = (site & 1) != 0 ? 64 : 32;
+    const bool mapped = m_memory.IsValidVirtualAddressRange(address, width / 8);
+    const Core::FfrFaultTrace::Read read{
+        .tls = m_tpidrro_el0,
+        .site = site,
+        .address = address,
+        .value = value,
+        .core = m_parent.m_core_index,
+        .width = width,
+        .page = static_cast<u8>(m_memory.GetPageType(address)),
+    };
+    if (Core::FfrFaultTrace::Record(read, !mapped)) {
+        DumpFfrTrace("unmapped read");
     }
-    m_ffr_reads[m_ffr_read_count++ % m_ffr_reads.size()] = {m_tpidrro_el0, site, vaddr, value};
-    if ((vaddr & 0xffffffffffffULL) != 0x104 || (site & 1) != 0) {
-        return;
-    }
-    m_ffr_trace_done = true;
-    if (!m_process->TakeFfrFaultTrace()) {
-        return;
-    }
+}
 
-    const u64 base = m_process->GetFfrFaultTraceBase();
+void DynarmicCallbacks64::DumpFfrTrace(const char* why) {
     const auto& jit = *m_parent.m_jit;
-    LOG_ERROR(Core_ARM, "FFR fault trace: exact main+{:#x} read32 @ {:#x}, core={} tls={:#x} LR={:#x} SP={:#x}",
-              site - base, vaddr, m_parent.m_core_index, m_tpidrro_el0, jit.GetRegister(30), jit.GetSP());
-    const size_t first = m_ffr_read_count - std::min(m_ffr_read_count, m_ffr_reads.size());
-    for (size_t i = first; i < m_ffr_read_count; ++i) {
-        const auto& read = m_ffr_reads[i % m_ffr_reads.size()];
-        if (read.tls == m_tpidrro_el0) {
-            LOG_ERROR(Core_ARM, "FFR load: main+{:#x} read{} @ {:#x} -> {:#x}",
-                      (read.site & ~u64{1}) - base, (read.site & 1) ? 64 : 32, read.address, read.value);
-        }
-    }
-    for (u64 offset = 0x164D800; offset < 0x164DA30; offset += 16 * sizeof(u32)) {
-        std::string words;
-        for (u64 at = offset; at < std::min<u64>(offset + 16 * sizeof(u32), 0x164DA30);
-             at += sizeof(u32)) {
-            const auto* ptr = m_memory.GetPointerSilent(base + at);
-            if (!ptr) {
-                words += " ????????";
-                continue;
-            }
-            u32 instruction;
-            std::memcpy(&instruction, ptr, sizeof(instruction));
-            words += fmt::format(" {:08x}", instruction);
-        }
-        LOG_ERROR(Core_ARM, "FFR text: main+{:#x}:{}", offset, words);
-    }
+    Core::FfrFaultTrace::Dump(why, m_memory, jit.GetRegister(30), jit.GetSP());
 }
 
 std::optional<u32> DynarmicCallbacks64::MemoryReadCode(u64 vaddr) {

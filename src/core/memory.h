@@ -150,6 +150,15 @@ public:
     [[nodiscard]] bool IsValidVirtualAddressRange(Common::ProcessAddress base, u64 size) const;
 
     /**
+     * Gets the page type of the page holding the supplied address.
+     *
+     * @param vaddr The address to query.
+     *
+     * @returns The page's type, or Unmapped when it is outside the page table.
+     */
+    [[nodiscard]] Common::PageType GetPageType(Common::ProcessAddress vaddr) const;
+
+    /**
      * Gets a pointer to the given address.
      *
      * @param vaddr Virtual address to retrieve a pointer to.

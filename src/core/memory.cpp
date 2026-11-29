@@ -1344,6 +1344,15 @@ bool Memory::IsValidVirtualAddressRange(Common::ProcessAddress base, u64 size) c
     return true;
 }
 
+Common::PageType Memory::GetPageType(const Common::ProcessAddress vaddr) const {
+    const auto& page_table = *impl->current_page_table;
+    const size_t page = vaddr >> LICHII_PAGEBITS;
+    if (page >= page_table.entries.size()) {
+        return Common::PageType::Unmapped;
+    }
+    return std::get<1>(page_table.entries[page].PointerTypeBlock());
+}
+
 u8* Memory::GetPointer(Common::ProcessAddress vaddr) {
     return impl->GetPointer(vaddr);
 }
