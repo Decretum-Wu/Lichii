@@ -454,7 +454,7 @@ bool RealVfsFile::Flush() {
         return true;
     }
     std::scoped_lock lk{base.list_lock};
-    return !reference->file || reference->file->Flush();
+    return !reference->file || (reference->file->Flush() && !reference->file->HasError());
 }
 
 bool RealVfsFile::Rename(std::string_view name) {

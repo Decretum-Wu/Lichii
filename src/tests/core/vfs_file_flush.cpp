@@ -33,6 +33,7 @@ TEST_CASE("A guest flush writes buffered bytes while the file is still open",
         REQUIRE(file.Write(0, &byte, sizeof(byte), FileSys::WriteOption::Flush) == ResultSuccess);
     }
     CHECK(std::filesystem::file_size(path) == sizeof(byte));
+    CHECK(file.Flush() == ResultSuccess);
 }
 
 #ifdef __linux__
@@ -62,6 +63,8 @@ TEST_CASE("A guest flush reports a buffered write that the host rejected",
     SECTION("nonempty write with the flush flag") {
         CHECK(file.Write(0, &byte, sizeof(byte), FileSys::WriteOption::Flush) == ResultUnknown);
     }
+    REQUIRE(setrlimit(RLIMIT_FSIZE, &previous_limit) == 0);
+    CHECK(file.Flush() == ResultUnknown);
     CHECK(std::filesystem::file_size(path) == 0);
 }
 #endif
