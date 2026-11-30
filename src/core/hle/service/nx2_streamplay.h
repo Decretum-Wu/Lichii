@@ -44,7 +44,6 @@ private:
         LOG_WARNING(Service, "(STUBBED) stpl:u::0 {}, returning {:#x} bytes of HID shared memory",
                     ctx.GetCommand(), HidSharedMemorySize);
         if (hid_memory == nullptr) {
-            auto& kernel = system.Kernel();
             auto* const memory = Kernel::KSharedMemory::Create(kernel);
             if (const Result result = memory->Initialize(
                     kernel, system.DeviceMemory(), nullptr, Kernel::Svc::MemoryPermission::None,
