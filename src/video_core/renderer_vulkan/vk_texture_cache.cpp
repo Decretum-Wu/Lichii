@@ -1285,7 +1285,7 @@ StagingBufferRef TextureCacheRuntime::DownloadStagingBuffer(size_t size, bool de
 }
 
 bool TextureCacheRuntime::CopyPackedDepthStencil(
-    VkImage image, PixelFormat format, VkFormat host_format, std::span<const VkBuffer> buffers,
+    VkImage image, PixelFormat format, VkFormat host_format, std::span<const VkBuffer> packed_buffers,
     std::span<const size_t> offsets, std::span<const BufferImageCopy> copies, bool upload,
     bool initialized) {
     const bool depth32 = format == PixelFormat::D32_FLOAT_S8_UINT;
@@ -1393,7 +1393,7 @@ bool TextureCacheRuntime::CopyPackedDepthStencil(
             auto parameters = transfer.parameters;
             parameters.packed_offset = static_cast<u32>((start - aligned) / 4);
             depth_stencil_pack_pass->Dispatch(
-                buffers[index], aligned, start - aligned + transfer.packed_size, scratch.buffer,
+                packed_buffers[index], aligned, start - aligned + transfer.packed_size, scratch.buffer,
                 scratch.offset + transfer.plane_offset, transfer.plane_size, parameters);
         }
     };
@@ -1430,7 +1430,7 @@ bool TextureCacheRuntime::CopyPackedDepthStencil(
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                                0, barrier);
     });
-    for (size_t index = 0; index < buffers.size(); ++index) {
+    for (size_t index = 0; index < packed_buffers.size(); ++index) {
         convert(index);
     }
     return true;

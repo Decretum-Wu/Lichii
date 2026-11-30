@@ -318,12 +318,13 @@ void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFe
     using Clip = Maxwell::ViewportClipControl::GeometryClip;
     const auto clip = regs.viewport_clip_control.geometry_clip.Value();
     const auto& primary_viewport = regs.viewports[0];
-    const auto [near, far] =
+    const auto [min_depth, max_depth] =
         std::minmax(primary_viewport.depth_range_near, primary_viewport.depth_range_far);
     if (regs.viewport_scale_offset_enabled && regs.zeta_enable && clip != Clip::Passthrough &&
-        clip != Clip::FrustumXYZ && clip != Clip::FrustumZ && near < far &&
-        std::isfinite(near) && std::isfinite(far) && (near != 0.0f || far != 1.0f)) {
-        fragment_depth_clamp_range = {std::bit_cast<u32>(near), std::bit_cast<u32>(far)};
+        clip != Clip::FrustumXYZ && clip != Clip::FrustumZ && min_depth < max_depth &&
+        std::isfinite(min_depth) && std::isfinite(max_depth) &&
+        (min_depth != 0.0f || max_depth != 1.0f)) {
+        fragment_depth_clamp_range = {std::bit_cast<u32>(min_depth), std::bit_cast<u32>(max_depth)};
     }
     const auto& guest_sample_mask = regs.sample_mask_pos;
     // Vulkan provides one mask for all four positions of the guest's pixel grid.

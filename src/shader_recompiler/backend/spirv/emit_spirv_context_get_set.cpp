@@ -545,9 +545,9 @@ void EmitSetFragDepth(EmitContext& ctx, Id value) {
         const Id unit{ctx.Const(0.5f)};
         value = ctx.OpFma(ctx.F32[1], value, unit, unit);
     }
-    const auto [near, far] = ctx.runtime_info.fragment_depth_clamp_range;
-    if (near < far) {
-        value = ctx.OpFClamp(ctx.F32[1], value, ctx.Const(near), ctx.Const(far));
+    const auto [min_depth, max_depth] = ctx.runtime_info.fragment_depth_clamp_range;
+    if (min_depth < max_depth) {
+        value = ctx.OpFClamp(ctx.F32[1], value, ctx.Const(min_depth), ctx.Const(max_depth));
     }
     ctx.OpStore(ctx.frag_depth, value);
 }

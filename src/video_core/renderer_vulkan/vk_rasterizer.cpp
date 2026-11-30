@@ -1289,7 +1289,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
             recorded |= FrameDumpDrawInputs(is_indexed, shader_hashes);
             if (VideoCommon::ResourceTrace::Enabled()) {
                 const auto keys = pipeline_cache.GraphicsNativeKeys(shader_hashes);
-                if (std::ranges::find(keys, 0x44c5c4f3fdaaf250ULL) != keys.end()) {
+                if (std::ranges::any_of(keys, [](u64 key) { return key == 0x44c5c4f3fdaaf250ULL; })) {
                     for (const auto& descriptor : guest_descriptor_queue.TraceBuffers()) {
                         recorded |= frame_dump.NoteHostBuffer(
                             static_cast<u32>(descriptor.descriptor), descriptor.binding.buffer,
@@ -4062,12 +4062,14 @@ void RasterizerVulkan::UpdateDynamicStates(const GraphicsPipeline* pipeline) {
     auto& flags = maxwell3d->dirty.flags;
     if (device.IsExtDepthClampControlSupported() && pipeline) {
         const auto& viewport = regs.viewports[0];
-        const auto [near, far] = std::minmax(viewport.depth_range_near, viewport.depth_range_far);
-        const VkDepthClampRangeEXT range{near, far};
+        const auto [min_depth, max_depth] =
+            std::minmax(viewport.depth_range_near, viewport.depth_range_far);
+        const VkDepthClampRangeEXT range{min_depth, max_depth};
         const bool use_range = regs.viewport_scale_offset_enabled && !pipeline->SelectsViewport() &&
-                               std::isfinite(near) && std::isfinite(far) && near < far &&
+                               std::isfinite(min_depth) && std::isfinite(max_depth) &&
+                               min_depth < max_depth &&
                                (device.IsExtDepthRangeUnrestrictedSupported() ||
-                                (near >= 0.0f && far <= 1.0f));
+                                (min_depth >= 0.0f && max_depth <= 1.0f));
         scheduler.RecordState([use_range, range](vk::CommandBuffer cmdbuf) {
             cmdbuf.SetDepthClampRangeEXT(use_range ? &range : nullptr);
         });

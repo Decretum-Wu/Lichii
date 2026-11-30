@@ -174,7 +174,8 @@ public:
     Tegra::Texture::MsaaMode DepthSampleMode(const Tegra::Engines::Maxwell3D::Regs& regs) const;
 
     bool CopyPackedDepthStencil(VkImage image, PixelFormat format, VkFormat host_format,
-                                std::span<const VkBuffer> buffers, std::span<const size_t> offsets,
+                                std::span<const VkBuffer> packed_buffers,
+                                std::span<const size_t> offsets,
                                 std::span<const VideoCommon::BufferImageCopy> copies,
                                 bool upload, bool initialized);
 
