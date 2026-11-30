@@ -390,5 +390,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
         <file>icons/whatsnew_sliders@2x.png</file>
         <file>icons/whatsnew_wand.png</file>
         <file>icons/whatsnew_wand@2x.png</file>
+        <file>controller.qss</file>
     </qresource>
 </RCC>

@@ -55,6 +55,7 @@ QString ResolveStyleSheet(QString sheet) {
         {"rowHover", RowHover()}, {"accent", Accent()}, {"accentSoft", AccentSoft()},
         {"accentLight", AccentLight()}, {"onAccent", OnAccent()}, {"destructive", Destructive()},
         {"ink", Text()}, {"warning", Warning()}, {"warningText", WarningText()},
+        {"info", Info()}, {"success", Success()},
         {"primaryHover", Pick(0xff5c7a, 0x8a1945)}, {"primaryDown", Pick(0xff7d95, 0x74143a)},
         {"progressFill", Pick(0xff6b95, 0xf3b9cd)}, {"disabledThumb", Pick(0x6b6d73, 0x9d97a5)},
         {"inputSection", Pick(0x232629, 0xece8ef)},

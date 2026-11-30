@@ -52,19 +52,7 @@ constexpr std::array CpuRoles{
 };
 
 QColor CardFill() {
-    return QColor(0x0b, 0x0c, 0x10, 0xd9);
-}
-
-QColor GraphLine() {
-    return QColor(0x7e, 0xe2, 0xa8);
-}
-
-QColor Generated() {
-    return QColor(0xc9, 0xb3, 0xff);
-}
-
-QColor Building() {
-    return QColor(0xff, 0xd3, 0x7a);
+    return Color::WithAlpha(Color::Window(), IsLight() ? 0xf5 : 0xd9);
 }
 
 QColor Soft(QColor color) {
@@ -266,7 +254,7 @@ void PerformanceOverlay::resizeEvent(QResizeEvent* event) {
     QPainter painter(&m_shadow);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(0, 0, 0, 10));
+    painter.setBrush(Color::WithAlpha(Color::Shadow(), 10));
     const QRectF card = QRectF(Card()).translated(0, ShadowOffset);
     for (int spread = 12; spread > 0; spread -= 2) {
         painter.drawRoundedRect(card.adjusted(-spread, -spread, spread, spread),
@@ -306,9 +294,9 @@ void PerformanceOverlay::paintEvent(QPaintEvent*) {
         const int width = 18 + QFontMetrics(Font(11, 600)).horizontalAdvance(generated);
         const QRect pill{close.left() - 10 - width, Padding, width, ChipHeight};
         painter.setPen(Qt::NoPen);
-        painter.setBrush(Soft(Generated()));
+        painter.setBrush(Soft(Color::Purple()));
         painter.drawRoundedRect(QRectF(pill), ChipHeight / 2.0, ChipHeight / 2.0);
-        text(pill, generated, Font(11, 600), Generated(), Qt::AlignHCenter);
+        text(pill, generated, Font(11, 600), Color::Purple(), Qt::AlignHCenter);
     }
 
     paintGraph(painter, QRectF{Padding, GraphTop, GraphWidth, GraphHeight});
@@ -335,10 +323,10 @@ void PerformanceOverlay::paintEvent(QPaintEvent*) {
     for (std::size_t i = 0; i < chips.size(); ++i) {
         const bool building = m_shaders > 0 && i + 1 == chips.size();
         painter.setPen(Qt::NoPen);
-        painter.setBrush(building ? Soft(Building()) : Color::Control());
+        painter.setBrush(building ? Soft(Color::Warning()) : Color::Control());
         painter.drawRoundedRect(QRectF(chips[i]), ChipHeight / 2.0, ChipHeight / 2.0);
         text(chips[i], m_chips[static_cast<qsizetype>(i)], Font(11, 600),
-             building ? Building() : Color::Text(), Qt::AlignHCenter);
+             building ? Color::Warning() : Color::Text(), Qt::AlignHCenter);
     }
 }
 
@@ -358,11 +346,11 @@ void PerformanceOverlay::paintGraph(QPainter& painter, const QRectF& area) {
                               std::clamp(area.top() + target_y * frame.ms / target_ms,
                                          area.top() + 1, area.bottom() - 1)};
         }
-        painter.setPen(QPen(GraphLine(), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setPen(QPen(Color::Success(), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.setBrush(Qt::NoBrush);
         painter.drawPolyline(points);
     }
-    QPen dash(QColor(0xff, 0xff, 0xff, 0x24), 1);
+    QPen dash(Color::Ink(0x24, 0x45), 1);
     dash.setDashPattern({3, 4});
     painter.setPen(dash);
     painter.drawLine(QPointF{area.left(), area.top() + target_y + 0.5},
