@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -361,13 +362,37 @@ struct GPU::Impl {
                      raster_area.start_address, raster_area.end_address,
                      reads.load(std::memory_order_relaxed));
         }
+        static const bool readback_stats = [] {
+            const char* value = std::getenv("EDEN_NX2_READBACK_STATS");
+            return value && value[0] == '1';
+        }();
+        using Clock = std::chrono::steady_clock;
+        using Micros = std::chrono::microseconds;
+        static std::atomic<u64> completed{}, cpu_wait_us{}, gpu_flush_us{};
+        const auto started = readback_stats ? Clock::now() : Clock::time_point{};
         const u64 fence = RequestSyncOperation([this, raster_area]() {
+            const auto issuing = readback_stats ? Clock::now() : Clock::time_point{};
             // Apply collected guest writes before downloading GPU data over guest memory.
             InvalidateGPUCache();
             renderer->ReadRasterizer()->FlushRegion(raster_area.start_address, raster_area.end_address - raster_area.start_address);
+            if (readback_stats) {
+                const auto elapsed = std::chrono::duration_cast<Micros>(Clock::now() - issuing);
+                gpu_flush_us.fetch_add(elapsed.count(), std::memory_order_relaxed);
+            }
         });
         gpu_thread.TickGPU(is_async);
         WaitForSyncOperation(fence);
+        if (readback_stats) {
+            const auto elapsed = std::chrono::duration_cast<Micros>(Clock::now() - started);
+            cpu_wait_us.fetch_add(elapsed.count(), std::memory_order_relaxed);
+            const u64 count = completed.fetch_add(1, std::memory_order_relaxed) + 1;
+            if ((count & 15) == 0) {
+                LOG_INFO(HW_GPU,
+                         "NX2 reactive readbacks: {} reads, {} us guest wait, {} us GPU flush",
+                         count, cpu_wait_us.load(std::memory_order_relaxed),
+                         gpu_flush_us.load(std::memory_order_relaxed));
+            }
+        }
         return raster_area;
     }
 
