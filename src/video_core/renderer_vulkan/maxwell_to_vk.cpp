@@ -353,7 +353,6 @@ VkPrimitiveTopology PrimitiveTopology([[maybe_unused]] const Device& device,
     case Maxwell::PrimitiveTopology::Lines:
         return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
     case Maxwell::PrimitiveTopology::LineLoop:
-        return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     case Maxwell::PrimitiveTopology::LineStrip:
         return VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
     case Maxwell::PrimitiveTopology::Triangles:
@@ -387,7 +386,13 @@ VkPrimitiveTopology PrimitiveTopology([[maybe_unused]] const Device& device,
 }
 
 VkFormat VertexFormat(const Device& device, Maxwell::VertexAttribute::Type type,
-                      Maxwell::VertexAttribute::Size size) {
+                      Maxwell::VertexAttribute::Size size, bool bgra) {
+    if (bgra && type == Maxwell::VertexAttribute::Type::UNorm &&
+        size == Maxwell::VertexAttribute::Size::Size_R8_G8_B8_A8 &&
+        device.IsFormatSupported(VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT,
+                                 FormatType::Buffer)) {
+        return VK_FORMAT_B8G8R8A8_UNORM;
+    }
     if (device.MustEmulateScaledFormats()) {
         if (type == Maxwell::VertexAttribute::Type::SScaled) {
             type = Maxwell::VertexAttribute::Type::SInt;
@@ -891,6 +896,35 @@ VkSampleCountFlagBits MsaaMode(Tegra::Texture::MsaaMode msaa_mode) {
         ASSERT_MSG(false, "Invalid msaa_mode={}", static_cast<int>(msaa_mode));
         return VK_SAMPLE_COUNT_1_BIT;
     }
+}
+
+Tegra::Texture::MsaaMode RasterSampleMode(const Device& device, Tegra::Texture::MsaaMode color,
+                                         Maxwell::AntiAliasRaster raster, bool depth) {
+    using Mode = Tegra::Texture::MsaaMode;
+    Mode mode;
+    switch (raster) {
+    case Maxwell::AntiAliasRaster::Mode2x1_D3D:
+        mode = Mode::Msaa2x1_D3D;
+        break;
+    case Maxwell::AntiAliasRaster::Mode2x2:
+        mode = Mode::Msaa2x2;
+        break;
+    case Maxwell::AntiAliasRaster::Mode4x2_D3D:
+        mode = Mode::Msaa4x2_D3D;
+        break;
+    case Maxwell::AntiAliasRaster::Mode4x4:
+        mode = Mode::Msaa4x4;
+        break;
+    default:
+        return color;
+    }
+    const auto supported = depth ? device.GetFramebufferDepthSampleCounts()
+                                 : device.GetFramebufferRasterSampleCounts();
+    const auto samples = MsaaMode(mode);
+    return device.IsNvFramebufferMixedSamplesSupported() && samples > MsaaMode(color) &&
+                   (supported & samples) != 0
+               ? mode
+               : color;
 }
 
 } // namespace Vulkan::MaxwellToVK

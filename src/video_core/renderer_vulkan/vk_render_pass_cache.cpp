@@ -178,7 +178,7 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
         const VkAttachmentStoreOp depth_store_op = key.depth_stencil_discard
                                                        ? VK_ATTACHMENT_STORE_OP_DONT_CARE
                                                        : VK_ATTACHMENT_STORE_OP_STORE;
-        descriptions.push_back(AttachmentDescription(*device, key.depth_format, key.samples,
+        descriptions.push_back(AttachmentDescription(*device, key.depth_format, key.DepthSamples(),
                                                      depth_load_op, depth_store_op));
     }
     std::array<VkAttachmentReference, 8> resolve_references{};
@@ -203,7 +203,7 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
         }
     }
     const bool do_resolve_depth_stencil = key.resolve_depth_stencil && has_depth &&
-                                          key.samples != VK_SAMPLE_COUNT_1_BIT &&
+                                          key.DepthSamples() != VK_SAMPLE_COUNT_1_BIT &&
                                           SupportsDepthStencilResolve(*device, key.depth_format);
     VkAttachmentReference depth_resolve_reference{};
     if (do_resolve_depth_stencil) {

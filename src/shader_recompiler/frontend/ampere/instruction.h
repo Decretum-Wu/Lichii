@@ -29,11 +29,15 @@ struct Instruction {
 };
 static_assert(sizeof(Instruction) == 16);
 
+enum class TessellationStage : u8 { None, Control, Evaluation };
+
 struct LoweringOptions {
     bool geometry{};
     bool tensor{};
     bool compact_tensor{};
     u64 native_code_address{};
+    // Validation only. Translation gets the stage from the live or cached environment.
+    TessellationStage tessellation_stage{};
 };
 
 /// Non-owning view of a native Ampere program ready for direct translation.

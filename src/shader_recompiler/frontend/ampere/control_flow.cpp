@@ -12,6 +12,7 @@
 #include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/ampere/control_flow.h"
 #include "shader_recompiler/frontend/ir/attribute.h"
+#include "shader_recompiler/frontend/ir/patch.h"
 #include "shader_recompiler/frontend/ir/reg.h"
 
 namespace Shader::Ampere {
@@ -1497,17 +1498,29 @@ struct AmpereBranchTableInfo {
         }
         return true;
     case 0x321: case 0x322: { // ALD / AST
-        if (insn.Bits(76, 2) || insn.Bits(79, 1)) {
-            return fail("native indexed/patch attribute access");
-        }
+        const bool load = opcode == 0x321;
+        const bool patch = insn.Bits(76, 1) != 0;
+        const bool output = insn.Bits(79, 1) != 0;
+        const bool tess_control = options.tessellation_stage == TessellationStage::Control;
+        const bool tess_eval = options.tessellation_stage == TessellationStage::Evaluation;
         const u32 address = insn.Bits(40, 10);
         const u32 components = insn.Bits(74, 2) + 1U;
+        const bool tess_coords = tess_eval && !patch && address >= 0x2f0U &&
+                                 address + components * 4U <= 0x2f8U;
+        if (insn.Bits(77, 1) || (output && (!load || (!patch && !tess_coords))) ||
+            (patch && (load ? !(tess_eval || tess_control) || output != tess_control
+                            : !tess_control))) {
+            return fail("native indexed/patch attribute access");
+        }
         if ((address % 4U) != 0U || address + components * 4U > 0x400U ||
             insn.Bits(24, 8) != 255U) {
             return fail("native attribute address or indexing");
         }
+        if (patch && address / 4U + components > static_cast<u32>(IR::Patch::Component119) + 1) {
+            return fail("native patch attribute range");
+        }
         const u32 value_reg = opcode == 0x321 ? insn.Bits(16, 8) : insn.Bits(32, 8);
-        if (!(opcode == 0x322 && address == 0x5cU && components == 1U) && value_reg != 255U &&
+        if (!(!load && !patch && address == 0x5cU && components == 1U) && value_reg != 255U &&
             value_reg + components > 255U) {
             return fail("native attribute register range");
         }
@@ -1525,9 +1538,13 @@ struct AmpereBranchTableInfo {
         }
         return true;
     case 0x923: case 0x927: { // ISBERD / ISBEWR
-        if (options.geometry) {
+        const bool tessellation = options.tessellation_stage != TessellationStage::None;
+        if (options.geometry || tessellation) {
+            if (tessellation && (insn.words[1] || insn.words[2] || insn.Bits(24, 8) == 255)) {
+                return fail("native tessellation ISBERD mode");
+            }
             if (opcode != 0x923 || insn.Bits(75, 5) || insn.Bits(40, 24)) {
-                return fail("native geometry ISBERD mode");
+                return fail("native vertex handle read mode");
             }
             return true;
         }
@@ -2478,7 +2495,7 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
                                               analysis.branch_targets, tier2_error)) {
                     return fail(index, tier2_error);
                 }
-                if (opcode == 0x321U && insn.Bits(16, 8) != 255U) {
+                if (opcode == 0x321U && !insn.Bits(76, 1) && insn.Bits(16, 8) != 255U) {
                     const u32 address = insn.Bits(40, 10);
                     const u32 components = insn.Bits(74, 2) + 1U;
                     const u32 base_attr = address / 4U;

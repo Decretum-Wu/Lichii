@@ -650,7 +650,9 @@ void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed) {
         if (draw_state.topology == Maxwell::PrimitiveTopology::Quads ||
             draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
             runtime.BindQuadIndexBuffer(draw_state.topology, draw_state.vertex_buffer.first,
-                                        draw_state.vertex_buffer.count);
+                                        draw_state.vertex_buffer.count,
+                                        maxwell3d->regs.provoking_vertex ==
+                                            Maxwell::ProvokingVertex::Last);
         }
     }
     BindHostVertexBuffers();
@@ -1421,7 +1423,8 @@ void BufferCache<P>::BindHostIndexBuffer() {
         buffer.MarkUsage(offset, size);
         runtime.BindIndexBuffer(draw_state.topology, draw_state.index_buffer.format,
                                 draw_state.index_buffer.first, draw_state.index_buffer.count,
-                                buffer, offset, size);
+                                buffer, offset, size,
+                                maxwell3d->regs.provoking_vertex == Maxwell::ProvokingVertex::Last);
     }
 }
 

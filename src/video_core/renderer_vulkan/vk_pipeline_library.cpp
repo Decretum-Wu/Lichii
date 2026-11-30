@@ -236,7 +236,45 @@ bool DescribeMultisample(KeyWriter& key, const VkPipelineMultisampleStateCreateI
     }
     key.Add(ci->alphaToCoverageEnable);
     key.Add(ci->alphaToOneEnable);
-    return ci->pNext == nullptr;
+    return ForEachNext(ci->pNext, [&](const VkBaseInStructure& next) {
+        key.Add(next.sType);
+        switch (next.sType) {
+        case VK_STRUCTURE_TYPE_PIPELINE_COVERAGE_TO_COLOR_STATE_CREATE_INFO_NV: {
+            const auto& coverage = As<VkPipelineCoverageToColorStateCreateInfoNV>(next);
+            key.Add(coverage.flags);
+            key.Add(coverage.coverageToColorEnable);
+            key.Add(coverage.coverageToColorLocation);
+            return true;
+        }
+        case VK_STRUCTURE_TYPE_PIPELINE_COVERAGE_MODULATION_STATE_CREATE_INFO_NV: {
+            const auto& modulation = As<VkPipelineCoverageModulationStateCreateInfoNV>(next);
+            key.Add(modulation.flags);
+            key.Add(modulation.coverageModulationMode);
+            key.Add(modulation.coverageModulationTableEnable);
+            key.Add(modulation.coverageModulationTableCount);
+            for (u32 i = 0; i < modulation.coverageModulationTableCount; ++i) {
+                key.AddFloat(modulation.pCoverageModulationTable[i]);
+            }
+            return true;
+        }
+        case VK_STRUCTURE_TYPE_PIPELINE_SAMPLE_LOCATIONS_STATE_CREATE_INFO_EXT: {
+            const auto& state = As<VkPipelineSampleLocationsStateCreateInfoEXT>(next);
+            const auto& locations = state.sampleLocationsInfo;
+            key.Add(state.sampleLocationsEnable);
+            key.Add(locations.sampleLocationsPerPixel);
+            key.Add(locations.sampleLocationGridSize.width);
+            key.Add(locations.sampleLocationGridSize.height);
+            key.Add(locations.sampleLocationsCount);
+            for (u32 i = 0; i < locations.sampleLocationsCount; ++i) {
+                key.AddFloat(locations.pSampleLocations[i].x);
+                key.AddFloat(locations.pSampleLocations[i].y);
+            }
+            return true;
+        }
+        default:
+            return false;
+        }
+    });
 }
 
 bool DescribeDepthStencil(KeyWriter& key, const VkPipelineDepthStencilStateCreateInfo* ci) {

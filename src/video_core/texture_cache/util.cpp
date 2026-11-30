@@ -791,8 +791,9 @@ boost::container::small_vector<ImageCopy, 16> MakeShrinkImageCopies(const ImageI
         copy.extent = AdjustSamplesSize(mip_size, dst.num_samples);
         if (both_2d && CanShareAttachmentStorage(dst, src)) {
             // Logical attachment growth can preserve tiled backing without enlarging the source.
-            copy.extent.width = (std::min)(copy.extent.width, src.size.width);
-            copy.extent.height = (std::min)(copy.extent.height, src.size.height);
+            const Extent3D src_extent = AdjustSamplesSize(src.size, src.num_samples);
+            copy.extent.width = (std::min)(copy.extent.width, src_extent.width);
+            copy.extent.height = (std::min)(copy.extent.height, src_extent.height);
         }
         if (is_dst_3d) {
             copy.extent.depth = src.size.depth;
@@ -1600,9 +1601,10 @@ bool CanShareAttachmentStorage(const ImageInfo& lhs, const ImageInfo& rhs) {
     if (lhs.type != ImageType::e2D || rhs.type != ImageType::e2D ||
         lhs.resources.layers != 1 || rhs.resources.layers != 1 ||
         lhs.resources.levels != 1 || rhs.resources.levels != 1 ||
-        lhs.num_samples != 1 || rhs.num_samples != 1 || lhs.block.depth != 0 ||
+        lhs.num_samples != rhs.num_samples || lhs.block.depth != 0 ||
         rhs.block.depth != 0 || lhs.format != rhs.format || lhs.format == PixelFormat::Invalid ||
         lhs.block != rhs.block || lhs.tile_width_spacing != rhs.tile_width_spacing ||
+        lhs.maxwell_gob_layout != rhs.maxwell_gob_layout ||
         lhs.is_sparse || rhs.is_sparse || lhs.size.width == 0 || lhs.size.height == 0 ||
         rhs.size.width == 0 || rhs.size.height == 0) {
         return false;
@@ -1694,6 +1696,12 @@ std::optional<SubresourceBase> FindSubresource(const ImageInfo& candidate, const
     if (True(options & RelaxedOptions::RenderTarget) && candidate_addr == image.gpu_addr &&
         IsAttachmentBackingUsable(image) && CanShareAttachmentStorage(existing, candidate) &&
         existing.size.width >= candidate.size.width && existing.size.height >= candidate.size.height) {
+        return base;
+    }
+    // Render targets can pad the width to a GOB while the multisample descriptor contains the
+    // logical extent. Join them as aliases, leaving each host image with its declared dimensions.
+    if (True(options & RelaxedOptions::Size) && candidate_addr == image.gpu_addr &&
+        candidate.num_samples > 1 && CanShareAttachmentStorage(existing, candidate)) {
         return base;
     }
     if (True(options & RelaxedOptions::Format)) {

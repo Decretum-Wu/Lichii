@@ -23,6 +23,8 @@ namespace Vulkan {
 
 using Maxwell = Tegra::Engines::Maxwell3D::Regs;
 
+bool DrawsPolygonOutline(const Maxwell& regs, Maxwell::PrimitiveTopology topology);
+
 struct DynamicFeatures {
     u32 driver_id;
     u32 driver_version;
@@ -123,6 +125,7 @@ struct FixedPipelineState {
         BitField<6, 14, u32> offset;
         BitField<20, 3, u32> type;
         BitField<23, 6, u32> size;
+        BitField<29, 1, u32> bgra;
 
         Maxwell::VertexAttribute::Type Type() const noexcept {
             return static_cast<Maxwell::VertexAttribute::Type>(type.Value());
@@ -235,6 +238,11 @@ struct FixedPipelineState {
         BitField<15, 1, u32> alpha_to_coverage_enabled;
         BitField<16, 1, u32> alpha_to_one_enabled;
         BitField<17, 3, Tegra::Engines::Maxwell3D::EngineHint> app_stage;
+        BitField<20, 3, Maxwell::AntiAliasRaster> coverage_raster_mode;
+        BitField<23, 4, u32> coverage_color_location_plus_one;
+        BitField<27, 2, Maxwell::TIRModulation::Component> coverage_modulation;
+        BitField<29, 1, u32> use_coverage_modulation_table;
+        BitField<30, 1, u32> use_array_instance_id;
     };
     std::array<u8, Maxwell::NumRenderTargets> color_formats;
 
@@ -248,6 +256,11 @@ struct FixedPipelineState {
         u64 attribute_types; // Used with VK_EXT_vertex_input_dynamic_state
         u64 enabled_divisors;
     };
+    std::array<u32, 2> sample_mask;
+    std::array<u32, 4> sample_locations;
+    std::array<u32, 2> fragment_depth_clamp_range;
+    std::array<u32, 4> coverage_modulation_table;
+    std::array<u32, 6> default_tessellation_levels;
 
     DynamicState dynamic_state;
     std::array<BlendingAttachment, Maxwell::NumRenderTargets> attachments;

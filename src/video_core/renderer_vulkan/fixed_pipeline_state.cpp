@@ -106,6 +106,17 @@ void RefreshXfbState(VideoCommon::TransformFeedbackState& state, const Maxwell& 
 }
 } // Anonymous namespace
 
+bool DrawsPolygonOutline(const Maxwell& regs, Maxwell::PrimitiveTopology topology) {
+    using Topology = Maxwell::PrimitiveTopology;
+    return (topology == Topology::Quads || topology == Topology::QuadStrip ||
+            topology == Topology::Polygon) &&
+           regs.polygon_mode_front == Maxwell::PolygonMode::Line &&
+           regs.polygon_mode_back == Maxwell::PolygonMode::Line && !regs.gl_cull_test_enabled &&
+           !regs.transform_feedback_enabled && !regs.IsMeshEnabled() &&
+           !regs.IsShaderConfigEnabled(Maxwell::ShaderType::Geometry) &&
+           !regs.IsShaderConfigEnabled(Maxwell::ShaderType::Tessellation);
+}
+
 void FixedPipelineState::SetupDirtyRegisters(Tegra::Engines::Maxwell3D& maxwell3d,
                                             const DynamicFeatures& features) {
     using Maxwell3D = Tegra::Engines::Maxwell3D;
@@ -120,9 +131,30 @@ void FixedPipelineState::SetupDirtyRegisters(Tegra::Engines::Maxwell3D& maxwell3
     TRACK(transform_feedback_enabled);
     TRACK(depth_mode);
     TRACK(polygon_mode_front);
+    TRACK(polygon_mode_back);
+    TRACK(gl_cull_test_enabled);
     TRACK(tessellation.params);
+    TRACK(tessellation.lod);
+    const auto track_shader_enable = [&](Maxwell::ShaderType type) {
+        track(MAXWELL3D_REG_INDEX(pipelines) +
+                  static_cast<size_t>(type) * sizeof(Maxwell::Pipeline) / sizeof(u32),
+              1);
+    };
+    track_shader_enable(Maxwell::ShaderType::TessellationInit);
+    track_shader_enable(Maxwell::ShaderType::Tessellation);
+    track_shader_enable(Maxwell::ShaderType::Geometry);
     TRACK(patch_vertices);
     TRACK(anti_alias_samples_mode);
+    TRACK(tir_mode);
+    TRACK(anti_alias_raster);
+    TRACK(multisample_coverage_to_color);
+    TRACK(tir_modulation);
+    TRACK(tir_modulation_coeff);
+    TRACK(sample_mask_pos);
+    TRACK(multisample_sample_locations);
+    TRACK(viewport_clip_control);
+    TRACK(viewport_scale_offset_enabled);
+    track(MAXWELL3D_REG_INDEX(viewports) + offsetof(Maxwell::Viewport, depth_range_near) / 4, 2);
     TRACK(alpha_test_enabled);
     TRACK(alpha_test_func);
     TRACK(alpha_test_ref);
@@ -216,7 +248,9 @@ void FixedPipelineState::SetupDirtyRegisters(Tegra::Engines::Maxwell3D& maxwell3
 
 void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFeatures& features) {
     const Maxwell& regs = maxwell3d.regs;
-    const auto topology_ = maxwell3d.draw_manager.draw_state.topology;
+    const auto guest_topology = maxwell3d.draw_manager.draw_state.topology;
+    const bool polygon_outline = DrawsPolygonOutline(regs, guest_topology);
+    const auto topology_ = polygon_outline ? Maxwell::PrimitiveTopology::Lines : guest_topology;
 
     driver_id = features.driver_id;
     driver_version = features.driver_version;
@@ -231,13 +265,20 @@ void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFe
     dynamic_vertex_input.Assign(features.has_dynamic_vertex_input ? 1 : 0);
     xfb_enabled.Assign(regs.transform_feedback_enabled != 0);
     ndc_minus_one_to_one.Assign(regs.depth_mode == Maxwell::DepthMode::MinusOneToOne ? 1 : 0);
-    polygon_mode.Assign(PackPolygonMode(regs.polygon_mode_front));
+    polygon_mode.Assign(PackPolygonMode(polygon_outline ? Maxwell::PolygonMode::Fill
+                                                       : regs.polygon_mode_front));
     tessellation_primitive.Assign(static_cast<u32>(regs.tessellation.params.domain_type.Value()));
     tessellation_spacing.Assign(static_cast<u32>(regs.tessellation.params.spacing.Value()));
     tessellation_clockwise.Assign(regs.tessellation.params.output_primitives.Value() ==
                                   Maxwell::Tessellation::OutputPrimitives::Triangles_CW);
     // The field holds 1..32 points; an unset (0) or oversized register would wrap or truncate.
     patch_control_points_minus_one.Assign(std::clamp<u32>(regs.patch_vertices, 1, 32) - 1);
+    default_tessellation_levels = {};
+    if (topology_ == Maxwell::PrimitiveTopology::Patches &&
+        regs.IsShaderConfigEnabled(Maxwell::ShaderType::Tessellation) &&
+        !regs.IsShaderConfigEnabled(Maxwell::ShaderType::TessellationInit)) {
+        default_tessellation_levels = std::bit_cast<std::array<u32, 6>>(regs.tessellation.lod);
+    }
     const bool can_collapse_topology_class =
         features.has_extended_dynamic_state && features.has_extended_dynamic_state_2;
     topology.Assign(can_collapse_topology_class
@@ -254,6 +295,42 @@ void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFe
     early_z.Assign(regs.mandated_early_z != 0 ? 1 : 0);
     depth_enabled.Assign(regs.zeta_enable != 0 ? 1 : 0);
     depth_format.Assign(static_cast<u32>(regs.zeta.format));
+    coverage_modulation_table = {};
+    if (regs.tir_mode == Maxwell::TIRMode::RasterNTargetM) {
+        coverage_raster_mode.Assign(regs.anti_alias_raster);
+        coverage_modulation.Assign(regs.tir_modulation.component);
+        if (regs.tir_modulation.function == Maxwell::TIRModulation::Function::Table &&
+            regs.tir_modulation.component != Maxwell::TIRModulation::Component::None) {
+            use_coverage_modulation_table.Assign(1);
+            for (size_t i = 0; i < coverage_modulation_table.size(); ++i) {
+                coverage_modulation_table[i] = std::bit_cast<u32>(regs.tir_modulation_coeff[i]);
+            }
+        }
+    }
+    sample_mask = {~0u, ~0u};
+    sample_locations = {};
+    if (!regs.zeta_enable &&
+        (regs.anti_alias_samples_mode != Tegra::Texture::MsaaMode::Msaa1x1 ||
+         regs.tir_mode == Maxwell::TIRMode::RasterNTargetM)) {
+        sample_locations = std::bit_cast<std::array<u32, 4>>(regs.multisample_sample_locations);
+    }
+    fragment_depth_clamp_range = {};
+    using Clip = Maxwell::ViewportClipControl::GeometryClip;
+    const auto clip = regs.viewport_clip_control.geometry_clip.Value();
+    const auto& viewport = regs.viewports[0];
+    const auto [near, far] = std::minmax(viewport.depth_range_near, viewport.depth_range_far);
+    if (regs.viewport_scale_offset_enabled && regs.zeta_enable && clip != Clip::Passthrough &&
+        clip != Clip::FrustumXYZ && clip != Clip::FrustumZ && near < far &&
+        std::isfinite(near) && std::isfinite(far) && (near != 0.0f || far != 1.0f)) {
+        fragment_depth_clamp_range = {std::bit_cast<u32>(near), std::bit_cast<u32>(far)};
+    }
+    const auto& mask = regs.sample_mask_pos;
+    // Vulkan provides one mask for all four positions of the guest's pixel grid.
+    if (mask.x0_y0 == mask.x1_y0 && mask.x0_y0 == mask.x0_y1 && mask.x0_y0 == mask.x1_y1) {
+        sample_mask[0] = mask.x0_y0 & 0xffff;
+    }
+    const auto& coverage = regs.multisample_coverage_to_color;
+    coverage_color_location_plus_one.Assign(coverage.enable ? coverage.target.Value() + 1 : 0);
     y_negate.Assign(regs.window_origin.mode != Maxwell::WindowOrigin::Mode::UpperLeft ? 1 : 0);
 
     bool use_last_provoking_vertex = false;
@@ -277,7 +354,10 @@ void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFe
         }
     }
 
-    provoking_vertex_last.Assign(use_last_provoking_vertex ? 1 : 0);
+    // Quad conversion puts the guest's provoking vertex first in both host triangles.
+    const bool converted_quad = topology_ == Maxwell::PrimitiveTopology::Quads ||
+                                topology_ == Maxwell::PrimitiveTopology::QuadStrip;
+    provoking_vertex_last.Assign(use_last_provoking_vertex && !converted_quad);
     conservative_raster_enable.Assign(regs.conservative_raster_enable != 0 ? 1 : 0);
     smooth_lines.Assign(regs.line_anti_alias_enable != 0 ? 1 : 0);
     alpha_to_coverage_enabled.Assign(regs.anti_alias_alpha_control.alpha_to_coverage != 0 ? 1 : 0);
@@ -296,17 +376,18 @@ void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFe
     // The reference is part of the pipeline only while the test compares with it: title 1
     // animates the register with the test off (text fading in and out), which made a new
     // pipeline, translated on the GPU thread, for every value (~84% of its runtime pipelines).
-    // Other titles fade with the test on, moving the reference by less than one step of 8-bit
-    // alpha per frame. Rounding it to 1/255 keeps those fades to one pipeline per step that
-    // the textures can tell apart, instead of one per frame and a new set every run.
+    // Fast mode groups nearby alpha references to avoid building a pipeline for each step of a fade.
     if (regs.alpha_test_enabled == 0) {
         alpha_test_ref = 0;
     } else {
         const u32 packed_alpha_test = alpha_test_func.Value();
+        const f32 reference = Settings::IsGPULevelHigh()
+                                  ? regs.alpha_test_ref
+                                  : std::round(regs.alpha_test_ref * 255.0f) / 255.0f;
         alpha_test_ref =
             packed_alpha_test != PackComparisonOp(Maxwell::ComparisonOp::Never_GL) &&
                     packed_alpha_test != PackComparisonOp(Maxwell::ComparisonOp::Always_GL)
-                ? std::bit_cast<u32>(std::round(regs.alpha_test_ref * 255.0f) / 255.0f)
+                ? std::bit_cast<u32>(reference)
                 : 0;
     }
     point_size = std::bit_cast<u32>(regs.point_size);
@@ -348,6 +429,7 @@ void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFe
                 attribute.offset.Assign(input.offset);
                 attribute.type.Assign(static_cast<u32>(input.type.Value()));
                 attribute.size.Assign(static_cast<u32>(input.size.Value()));
+                attribute.bgra.Assign(input.bgra);
             }
         }
     }

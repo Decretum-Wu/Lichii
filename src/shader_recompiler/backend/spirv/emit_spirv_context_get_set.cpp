@@ -84,6 +84,11 @@ std::optional<OutAttr> OutputAttrPointer(EmitContext& ctx, IR::Attribute attr) {
     case IR::Attribute::ClipDistance7: {
         const u32 base{static_cast<u32>(IR::Attribute::ClipDistance0)};
         const u32 index{static_cast<u32>(attr) - base};
+        if (ctx.runtime_info.clip_distance_varying_output) {
+            return OutputAccessChain(ctx, ctx.output_f32,
+                                     ctx.output_clip_distance_varyings[index / 4],
+                                     ctx.Const(index % 4));
+        }
         if (index >= ctx.profile.max_user_clip_distances) {
             LOG_WARNING(Shader, "Ignoring clip distance store {} >= {} supported", index,
                         ctx.profile.max_user_clip_distances);
@@ -342,6 +347,22 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, Id vertex) {
         }();
     }
     switch (attr) {
+    case IR::Attribute::ClipDistance0:
+    case IR::Attribute::ClipDistance1:
+    case IR::Attribute::ClipDistance2:
+    case IR::Attribute::ClipDistance3:
+    case IR::Attribute::ClipDistance4:
+    case IR::Attribute::ClipDistance5:
+    case IR::Attribute::ClipDistance6:
+    case IR::Attribute::ClipDistance7: {
+        const u32 index = static_cast<u32>(attr) - static_cast<u32>(IR::Attribute::ClipDistance0);
+        if (!ctx.runtime_info.clip_distance_varying_input) {
+            return ctx.f32_zero_value;
+        }
+        const Id varying = ctx.input_clip_distance_varyings[index / 4];
+        return ctx.OpLoad(ctx.F32[1],
+                          ctx.OpAccessChain(ctx.input_f32, varying, vertex, ctx.Const(index % 4)));
+    }
     case IR::Attribute::PrimitiveId:
         return ctx.OpBitcast(ctx.F32[1], ctx.OpLoad(ctx.U32[1], ctx.primitive_id));
     case IR::Attribute::Layer:
@@ -361,6 +382,9 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, Id vertex) {
             return ctx.OpBitcast(ctx.F32[1], ctx.OpLoad(ctx.U32[1], ctx.instance_id));
         } else {
             const Id index{ctx.OpLoad(ctx.U32[1], ctx.instance_index)};
+            if (ctx.runtime_info.use_array_instance_id) {
+                return ctx.OpBitcast(ctx.F32[1], index);
+            }
             const Id base{ctx.OpLoad(ctx.U32[1], ctx.base_instance)};
             return ctx.OpBitcast(ctx.F32[1], ctx.OpISub(ctx.U32[1], index, base));
         }
@@ -406,6 +430,9 @@ Id EmitGetAttributeU32(EmitContext& ctx, IR::Attribute attr, Id) {
             return ctx.OpLoad(ctx.U32[1], ctx.instance_id);
         } else {
             const Id index{ctx.OpLoad(ctx.U32[1], ctx.instance_index)};
+            if (ctx.runtime_info.use_array_instance_id) {
+                return index;
+            }
             const Id base{ctx.OpLoad(ctx.U32[1], ctx.base_instance)};
             return ctx.OpISub(ctx.U32[1], index, base);
         }
@@ -453,43 +480,39 @@ void EmitSetAttributeIndexed(EmitContext& ctx, Id offset, Id value, [[maybe_unus
     ctx.OpFunctionCall(ctx.void_id, ctx.indexed_store_func, offset, value);
 }
 
-Id EmitGetPatch(EmitContext& ctx, IR::Patch patch) {
-    if (!IR::IsGeneric(patch)) {
-        throw NotImplementedException("Non-generic patch load");
+namespace {
+Id TessLevelPointer(EmitContext& ctx, IR::Patch patch, bool output) {
+    const Id type{output ? ctx.output_f32 : ctx.input_f32};
+    if (patch <= IR::Patch::TessellationLodBottom) {
+        const Id array{output ? ctx.output_tess_level_outer : ctx.input_tess_level_outer};
+        const u32 index{static_cast<u32>(patch) - static_cast<u32>(IR::Patch::TessellationLodLeft)};
+        return ctx.OpAccessChain(type, array, ctx.Const(index));
     }
-    const u32 index{IR::GenericPatchIndex(patch)};
-    const Id element{ctx.Const(IR::GenericPatchElement(patch))};
-    const Id type{ctx.stage == Stage::TessellationControl ? ctx.output_f32 : ctx.input_f32};
-    const Id pointer{ctx.OpAccessChain(type, ctx.patches.at(index), element)};
+    if (patch <= IR::Patch::TessellationLodInteriorV) {
+        const Id array{output ? ctx.output_tess_level_inner : ctx.input_tess_level_inner};
+        const u32 index{static_cast<u32>(patch) - static_cast<u32>(IR::Patch::TessellationLodInteriorU)};
+        return ctx.OpAccessChain(type, array, ctx.Const(index));
+    }
+    throw NotImplementedException("Patch {}", patch);
+}
+
+Id PatchPointer(EmitContext& ctx, IR::Patch patch, bool output) {
+    if (!IR::IsGeneric(patch)) {
+        return TessLevelPointer(ctx, patch, output);
+    }
+    const Id type{output ? ctx.output_f32 : ctx.input_f32};
+    return ctx.OpAccessChain(type, ctx.patches.at(IR::GenericPatchIndex(patch)),
+                             ctx.Const(IR::GenericPatchElement(patch)));
+}
+} // namespace
+
+Id EmitGetPatch(EmitContext& ctx, IR::Patch patch) {
+    const Id pointer{PatchPointer(ctx, patch, ctx.stage == Stage::TessellationControl)};
     return ctx.OpLoad(ctx.F32[1], pointer);
 }
 
 void EmitSetPatch(EmitContext& ctx, IR::Patch patch, Id value) {
-    const Id pointer{[&] {
-        if (IR::IsGeneric(patch)) {
-            const u32 index{IR::GenericPatchIndex(patch)};
-            const Id element{ctx.Const(IR::GenericPatchElement(patch))};
-            return ctx.OpAccessChain(ctx.output_f32, ctx.patches.at(index), element);
-        }
-        switch (patch) {
-        case IR::Patch::TessellationLodLeft:
-        case IR::Patch::TessellationLodRight:
-        case IR::Patch::TessellationLodTop:
-        case IR::Patch::TessellationLodBottom: {
-            const u32 index{static_cast<u32>(patch) - u32(IR::Patch::TessellationLodLeft)};
-            const Id index_id{ctx.Const(index)};
-            return ctx.OpAccessChain(ctx.output_f32, ctx.output_tess_level_outer, index_id);
-        }
-        case IR::Patch::TessellationLodInteriorU:
-            return ctx.OpAccessChain(ctx.output_f32, ctx.output_tess_level_inner,
-                                     ctx.u32_zero_value);
-        case IR::Patch::TessellationLodInteriorV:
-            return ctx.OpAccessChain(ctx.output_f32, ctx.output_tess_level_inner, ctx.Const(1u));
-        default:
-            throw NotImplementedException("Patch {}", patch);
-        }
-    }()};
-    ctx.OpStore(pointer, value);
+    ctx.OpStore(PatchPointer(ctx, patch, true), value);
 }
 
 void EmitSetFragColor(EmitContext& ctx, u32 index, u32 component, Id value) {
@@ -518,13 +541,15 @@ void EmitSetSampleMask(EmitContext& ctx, Id value) {
 }
 
 void EmitSetFragDepth(EmitContext& ctx, Id value) {
-    if (!ctx.runtime_info.convert_depth_mode || ctx.profile.support_native_ndc) {
-        ctx.OpStore(ctx.frag_depth, value);
-        return;
+    if (ctx.runtime_info.convert_depth_mode && !ctx.profile.support_native_ndc) {
+        const Id unit{ctx.Const(0.5f)};
+        value = ctx.OpFma(ctx.F32[1], value, unit, unit);
     }
-    const Id unit{ctx.Const(0.5f)};
-    const Id new_depth{ctx.OpFma(ctx.F32[1], value, unit, unit)};
-    ctx.OpStore(ctx.frag_depth, new_depth);
+    const auto [near, far] = ctx.runtime_info.fragment_depth_clamp_range;
+    if (near < far) {
+        value = ctx.OpFClamp(ctx.F32[1], value, ctx.Const(near), ctx.Const(far));
+    }
+    ctx.OpStore(ctx.frag_depth, value);
 }
 
 void EmitGetZFlag(EmitContext&) {

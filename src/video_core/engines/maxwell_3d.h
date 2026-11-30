@@ -3074,6 +3074,8 @@ public:
             Maxwell3D::Regs::VertexBuffer vertex_buffer;
             Maxwell3D::Regs::IndexBuffer index_buffer;
             u32 base_instance{};
+            u32 array_instance{};
+            bool use_array_instance_id{};
             u32 instance_count{};
             /// Deferred instances already drawn by flushes in the middle of the current loop.
             u32 drawn_instances{};

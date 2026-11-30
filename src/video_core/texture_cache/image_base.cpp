@@ -18,6 +18,7 @@
 #include "video_core/texture_cache/formatter.h"
 #include "video_core/texture_cache/image_base.h"
 #include "video_core/texture_cache/image_view_info.h"
+#include "video_core/texture_cache/samples_helper.h"
 #include "video_core/texture_cache/util.h"
 
 namespace VideoCommon {
@@ -200,6 +201,12 @@ bool AddImageAlias(ImageBase& lhs, ImageBase& rhs, ImageId lhs_id, ImageId rhs_i
     for (s32 mip_level = 0; mip_level < num_mips; ++mip_level) {
         Extent3D lhs_size = MipSize(lhs.info.size, base->level + mip_level);
         Extent3D rhs_size = MipSize(rhs.info.size, mip_level);
+        const auto [lhs_x, lhs_y] = SamplesLog2(lhs.info.num_samples);
+        const auto [rhs_x, rhs_y] = SamplesLog2(rhs.info.num_samples);
+        lhs_size.width >>= lhs_x;
+        lhs_size.height >>= lhs_y;
+        rhs_size.width >>= rhs_x;
+        rhs_size.height >>= rhs_y;
         if (is_lhs_compressed) {
             lhs_size.width = Common::DivCeil(lhs_size.width, lhs_block.width);
             lhs_size.height = Common::DivCeil(lhs_size.height, lhs_block.height);

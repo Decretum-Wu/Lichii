@@ -130,6 +130,155 @@ struct DrawParams {
     bool is_indexed;
 };
 
+constexpr u64 MaxVerticesPerDraw = 1ULL << 24;
+
+template <typename F>
+void VisitDrawIndices(const DrawParams& draw,
+                      const Tegra::Engines::Maxwell3D::DrawManager::State& state,
+                      Tegra::MemoryManager& memory, F&& visit) {
+    if (draw.num_vertices < 2 || draw.num_instances == 0 ||
+        u64{draw.is_indexed ? draw.first_index : draw.base_vertex} + draw.num_vertices >
+            MaxVerticesPerDraw) {
+        return;
+    }
+    if (!draw.is_indexed) {
+        for (u32 i = 0; i < draw.num_vertices; ++i) {
+            visit(i);
+        }
+        return;
+    }
+
+    const auto& ib = state.index_buffer;
+    const size_t width = ib.FormatSizeInBytes();
+    const size_t offset = size_t{draw.first_index} * width;
+    const size_t bytes = size_t{draw.num_vertices} * width;
+    std::vector<u8> readback;
+    std::span<const u8> source;
+    if (!state.inline_index_draw_indexes.empty()) {
+        source = state.inline_index_draw_indexes;
+        if (offset + bytes > source.size()) {
+            return;
+        }
+        source = source.subspan(offset, bytes);
+    } else {
+        if (offset + bytes > ib.SizeInBytes()) {
+            return;
+        }
+        readback.resize(bytes);
+        memory.ReadBlock(ib.StartAddress() + offset, readback.data(), bytes);
+        source = readback;
+    }
+
+    for (size_t i = 0; i < source.size(); i += width) {
+        u32 value{};
+        std::memcpy(&value, source.data() + i, width);
+        visit(value);
+    }
+}
+
+void AppendLineLoopIndices(std::vector<u32>& output, const DrawParams& draw,
+                           const Tegra::Engines::Maxwell3D::DrawManager::State& state,
+                           const Maxwell::PrimitiveRestart& restart, Tegra::MemoryManager& memory) {
+    const bool use_restart = draw.is_indexed && restart.enabled;
+    size_t start = output.size();
+    const auto close_loop = [&] {
+        if (output.size() - start >= 2) {
+            output.push_back(output[start]);
+            if (use_restart) {
+                output.push_back(std::numeric_limits<u32>::max());
+            }
+        } else {
+            output.resize(start);
+        }
+        start = output.size();
+    };
+    VisitDrawIndices(draw, state, memory, [&](u32 value) {
+        if (use_restart && value == restart.index) {
+            close_loop();
+        } else {
+            output.push_back(value);
+        }
+    });
+    close_loop();
+}
+
+void AppendRestartedQuadIndices(std::vector<u32>& output, const DrawParams& draw,
+                                const Tegra::Engines::Maxwell3D::DrawManager::State& state,
+                                const Maxwell& regs, Tegra::MemoryManager& memory) {
+    static constexpr std::array<std::array<u32, 6>, 4> order{{
+        {{0, 1, 2, 0, 2, 3}}, {{3, 0, 1, 3, 1, 2}},
+        {{0, 3, 1, 0, 2, 3}}, {{3, 1, 0, 3, 0, 2}},
+    }};
+    const bool strip = state.topology == Maxwell::PrimitiveTopology::QuadStrip;
+    const bool last = regs.provoking_vertex == Maxwell::ProvokingVertex::Last;
+    std::array<u32, 4> corners{};
+    size_t count = 0;
+    VisitDrawIndices(draw, state, memory, [&](u32 index) {
+        if (index == regs.primitive_restart.index) {
+            count = 0;
+            return;
+        }
+        corners[count++] = index;
+        if (count != corners.size()) {
+            return;
+        }
+        for (const auto corner : order[2 * strip + last]) {
+            output.push_back(corners[corner]);
+        }
+        if (strip) {
+            corners[0] = corners[2];
+            corners[1] = corners[3];
+        }
+        count = strip ? 2 : 0;
+    });
+}
+
+void AppendPolygonOutlineIndices(std::vector<u32>& output, const DrawParams& draw,
+                                 const Tegra::Engines::Maxwell3D::DrawManager::State& state,
+                                 const Maxwell::PrimitiveRestart& restart,
+                                 Tegra::MemoryManager& memory) {
+    using Topology = Maxwell::PrimitiveTopology;
+    const bool polygon = state.topology == Topology::Polygon;
+    const bool strip = state.topology == Topology::QuadStrip;
+    std::vector<u32> corners;
+    const auto append_edges = [&](std::span<const u32> ring) {
+        if (ring.size() < 3) {
+            return;
+        }
+        u32 previous = ring.back();
+        for (const u32 index : ring) {
+            output.push_back(previous);
+            output.push_back(index);
+            previous = index;
+        }
+    };
+    VisitDrawIndices(draw, state, memory, [&](u32 index) {
+        if (draw.is_indexed && restart.enabled && index == restart.index) {
+            if (polygon) {
+                append_edges(corners);
+            }
+            corners.clear();
+            return;
+        }
+        corners.push_back(index);
+        if (!polygon && corners.size() == 4) {
+            if (strip) {
+                const std::array ring{corners[0], corners[1], corners[3], corners[2]};
+                append_edges(ring);
+                corners[0] = corners[2];
+                corners[1] = corners[3];
+                corners.resize(2);
+            } else {
+                append_edges(corners);
+                corners.clear();
+            }
+        }
+    });
+    if (polygon) {
+        append_edges(corners);
+    }
+}
+
 VkViewport GetViewportState(const Device& device, const Maxwell& regs, size_t index, float scale) {
     const auto& src = regs.viewport_transform[index];
     const auto conv = [scale](float value) {
@@ -233,11 +382,13 @@ DrawParams MakeDrawParams(const Tegra::Engines::Maxwell3D::DrawManager::State& d
     // See BindQuadIndexBuffer for more details
     if (draw_state.topology == Maxwell::PrimitiveTopology::Quads) {
         params.num_vertices = (params.num_vertices / 4) * 6;
-        params.base_vertex = 0;
+        params.first_index = 0;
+        params.base_vertex = is_indexed ? params.base_vertex : 0;
         params.is_indexed = true;
     } else if (draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
-        params.num_vertices = (params.num_vertices - 2) / 2 * 6;
-        params.base_vertex = 0;
+        params.num_vertices = params.num_vertices < 4 ? 0 : (params.num_vertices - 2) / 2 * 6;
+        params.first_index = 0;
+        params.base_vertex = is_indexed ? params.base_vertex : 0;
         params.is_indexed = true;
     }
     return params;
@@ -1175,6 +1326,25 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
     }
     {
         Profile::Scope scope{Profile::Zone::DrawRecord};
+#ifdef VK_EXT_primitive_restart_index
+        const auto& restart = maxwell3d->regs.primitive_restart;
+        const auto& state = maxwell3d->draw_manager.draw_state;
+        if (is_indexed && !mesh_draw && restart.enabled &&
+            state.topology != Maxwell::PrimitiveTopology::LineLoop &&
+            state.topology != Maxwell::PrimitiveTopology::Quads &&
+            state.topology != Maxwell::PrimitiveTopology::QuadStrip &&
+            device.IsPrimitiveRestartIndexSupported()) {
+            u32 index = restart.index;
+            if (state.index_buffer.format == Maxwell::IndexFormat::UnsignedByte &&
+                !device.IsExtIndexTypeUint8Supported() && index == 0xff) {
+                index = 0xffff;
+            }
+            // Vulkan resets the restart index when the index buffer is bound.
+            scheduler.Record([index](vk::CommandBuffer cmdbuf) {
+                cmdbuf.SetPrimitiveRestartIndexEXT(index);
+            });
+        }
+#endif
         draw_func();
     }
     if (diag_query >= 0) {
@@ -1322,12 +1492,11 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const auto& state = maxwell3d->draw_manager.draw_state;
         const u64 first = is_indexed ? state.index_buffer.first : state.vertex_buffer.first;
         const u64 count = is_indexed ? state.index_buffer.count : state.vertex_buffer.count;
-        constexpr u64 MaxVertices = u64{1} << 24;
-        if (first + count > MaxVertices) {
+        if (first + count > MaxVerticesPerDraw) {
             static std::atomic<u32> skipped{};
             if (skipped.fetch_add(1, std::memory_order_relaxed) < 16) {
                 LOG_WARNING(HW_GPU, "Draw skipped: {} {} from {} (vertex/index count past {})",
-                            count, is_indexed ? "indices" : "vertices", first, MaxVertices);
+                            count, is_indexed ? "indices" : "vertices", first, MaxVerticesPerDraw);
             }
             return;
         }
@@ -1463,10 +1632,42 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
     }
     dump_instance_count = instance_count;
     dump_indirect = nullptr;
-    PrepareDraw(is_indexed, [this, is_indexed, instance_count] {
-        const auto& draw_state = maxwell3d->draw_manager.draw_state;
-        const u32 num_instances{instance_count};
-        const DrawParams draw_params{MakeDrawParams(draw_state, num_instances, is_indexed)};
+    const auto& draw_state = maxwell3d->draw_manager.draw_state;
+    DrawParams draw_params = MakeDrawParams(draw_state, instance_count, is_indexed);
+    const auto& regs = maxwell3d->regs;
+    const bool line_loop = draw_state.topology == Maxwell::PrimitiveTopology::LineLoop;
+    const bool polygon_outline = DrawsPolygonOutline(regs, draw_state.topology);
+    const bool restarted_quads = is_indexed && regs.primitive_restart.enabled &&
+        (draw_state.topology == Maxwell::PrimitiveTopology::Quads ||
+         draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip);
+    std::vector<u32> generated_indices;
+    if ((line_loop || restarted_quads || polygon_outline) && !regs.IsMeshEnabled()) {
+        if (line_loop) {
+            AppendLineLoopIndices(generated_indices, draw_params, draw_state, regs.primitive_restart,
+                                  *gpu_memory);
+        } else {
+            draw_params.first_index = draw_state.index_buffer.first;
+            draw_params.num_vertices = is_indexed ? draw_state.index_buffer.count
+                                                  : draw_state.vertex_buffer.count;
+            draw_params.base_vertex = is_indexed ? draw_state.base_index
+                                                  : draw_state.vertex_buffer.first;
+            draw_params.is_indexed = is_indexed;
+            if (polygon_outline) {
+                AppendPolygonOutlineIndices(generated_indices, draw_params, draw_state,
+                                            regs.primitive_restart, *gpu_memory);
+            } else {
+                AppendRestartedQuadIndices(generated_indices, draw_params, draw_state, regs,
+                                           *gpu_memory);
+            }
+        }
+        if (generated_indices.empty()) {
+            return;
+        }
+        draw_params.is_indexed = true;
+        draw_params.first_index = 0;
+        draw_params.num_vertices = static_cast<u32>(generated_indices.size());
+    }
+    PrepareDraw(is_indexed, [this, is_indexed, draw_params, &generated_indices] {
 
         if (mesh_draw && mesh_emulation_vertices_per_group != 0) {
             const u32 vertices{mesh_emulation_groups * mesh_emulation_vertices_per_group};
@@ -1503,6 +1704,12 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
             });
             return;
         }
+        if (!generated_indices.empty()) {
+            const size_t size = generated_indices.size() * sizeof(u32);
+            const auto staging = staging_pool.Request(size, MemoryUsage::Upload);
+            std::memcpy(staging.mapped_span.data(), generated_indices.data(), size);
+            buffer_cache_runtime.BindGeneratedIndexBuffer(staging);
+        }
         scheduler.Record([this, draw_params](vk::CommandBuffer cmdbuf) {
             if (scheduler.GraphicsPipelineMissing()) {
                 return;
@@ -1530,6 +1737,105 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
             GPU::Logging::GPULogger::GetInstance().LogVulkanCall(
                 is_indexed ? "vkCmdDrawIndexed" : "vkCmdDraw", params, VK_SUCCESS);
         }
+    });
+}
+
+void RasterizerVulkan::DrawIndirectWithGeneratedIndices() {
+    const auto& manager = maxwell3d->draw_manager;
+    const auto& params = manager.indirect_state;
+    const auto& regs = maxwell3d->regs;
+    std::vector<u32> indices;
+    std::vector<VkDrawIndexedIndirectCommand> commands;
+    const auto append = [&](const DrawParams& draw) {
+        const auto first = indices.size();
+        if (DrawsPolygonOutline(regs, manager.draw_state.topology)) {
+            AppendPolygonOutlineIndices(indices, draw, manager.draw_state, regs.primitive_restart,
+                                        *gpu_memory);
+        } else if (manager.draw_state.topology == Maxwell::PrimitiveTopology::LineLoop) {
+            AppendLineLoopIndices(indices, draw, manager.draw_state, regs.primitive_restart,
+                                  *gpu_memory);
+        } else {
+            AppendRestartedQuadIndices(indices, draw, manager.draw_state, regs, *gpu_memory);
+        }
+        commands.push_back({
+            .indexCount = static_cast<u32>(indices.size() - first),
+            .instanceCount = draw.num_instances,
+            .firstIndex = static_cast<u32>(first),
+            .vertexOffset = static_cast<s32>(draw.base_vertex),
+            .firstInstance = draw.base_instance,
+        });
+    };
+    if (params.is_byte_count) {
+        if (params.stride == 0) {
+            return;
+        }
+        u32 bytes{};
+        gpu_memory->ReadBlock(params.indirect_start_address, &bytes, sizeof(bytes));
+        append({.num_instances = 1, .num_vertices = static_cast<u32>(bytes / params.stride)});
+    } else {
+        const size_t record_size = params.is_indexed ? sizeof(VkDrawIndexedIndirectCommand)
+                                                    : sizeof(VkDrawIndirectCommand);
+        const size_t stride = params.stride ? params.stride : record_size;
+        if (params.buffer_size < record_size || stride < record_size) {
+            return;
+        }
+        size_t count = (std::min)(params.max_draw_counts,
+                                  1 + (params.buffer_size - record_size) / stride);
+        if (params.include_count) {
+            u32 guest_count{};
+            gpu_memory->ReadBlock(params.count_start_address, &guest_count, sizeof(guest_count));
+            count = (std::min)(count, static_cast<size_t>(guest_count));
+        }
+        if (count == 0) {
+            return;
+        }
+        std::vector<u8> records((count - 1) * stride + record_size);
+        gpu_memory->ReadBlock(params.indirect_start_address, records.data(), records.size());
+        for (size_t i = 0; i < count; ++i) {
+            const auto* record = records.data() + i * stride;
+            if (params.is_indexed) {
+                VkDrawIndexedIndirectCommand args;
+                std::memcpy(&args, record, sizeof(args));
+                append({.base_instance = args.firstInstance,
+                        .num_instances = args.instanceCount,
+                        .base_vertex = static_cast<u32>(args.vertexOffset),
+                        .num_vertices = args.indexCount,
+                        .first_index = args.firstIndex,
+                        .is_indexed = true});
+            } else {
+                VkDrawIndirectCommand args;
+                std::memcpy(&args, record, sizeof(args));
+                append({.base_instance = args.firstInstance,
+                        .num_instances = args.instanceCount,
+                        .base_vertex = args.firstVertex,
+                        .num_vertices = args.vertexCount});
+            }
+        }
+    }
+    if (indices.empty()) {
+        return;
+    }
+    dump_instance_count = 0;
+    dump_indirect = &params;
+    SCOPE_EXIT {
+        dump_indirect = nullptr;
+    };
+    PrepareDraw(params.is_indexed, [&] {
+        const auto upload = [this]<typename T>(const std::vector<T>& data) {
+            const size_t size = data.size() * sizeof(T);
+            const auto staging = staging_pool.Request(size, MemoryUsage::Upload);
+            std::memcpy(staging.mapped_span.data(), data.data(), size);
+            return staging;
+        };
+        buffer_cache_runtime.BindGeneratedIndexBuffer(upload(indices));
+        const auto args = upload(commands);
+        scheduler.Record([this, buffer = args.buffer, offset = args.offset,
+                          count = static_cast<u32>(commands.size())](vk::CommandBuffer cmdbuf) {
+            if (!scheduler.GraphicsPipelineMissing()) {
+                cmdbuf.DrawIndexedIndirect(buffer, offset, count,
+                                           sizeof(VkDrawIndexedIndirectCommand));
+            }
+        });
     });
 }
 
@@ -1572,6 +1878,17 @@ void RasterizerVulkan::DrawIndirect() {
             });
             scheduler.NoteStorageWritesOrdered();
         }
+    }
+    const auto topology = maxwell3d->draw_manager.draw_state.topology;
+    const auto& regs = maxwell3d->regs;
+    const bool restarted_quads = params.is_indexed && regs.primitive_restart.enabled &&
+        (topology == Maxwell::PrimitiveTopology::Quads ||
+         topology == Maxwell::PrimitiveTopology::QuadStrip);
+    if (!regs.IsMeshEnabled() &&
+        (topology == Maxwell::PrimitiveTopology::LineLoop || restarted_quads ||
+         DrawsPolygonOutline(regs, topology))) {
+        DrawIndirectWithGeneratedIndices();
+        return;
     }
     buffer_cache.SetDrawIndirect(&params);
     dump_instance_count = 0;
@@ -1780,9 +2097,18 @@ void RasterizerVulkan::Clear(u32 layer_count) {
     }
     const VkExtent2D render_area = framebuffer->RenderArea();
 
+    const u32 color_attachment = regs.clear_surface.RT;
+    const bool has_color = use_color && color_attachment < Maxwell::NumRenderTargets &&
+                           framebuffer->HasAspectColorBit(color_attachment);
+    const auto format = has_color
+                            ? VideoCore::Surface::PixelFormatFromRenderTargetFormat(
+                                  regs.rt[color_attachment].format)
+                            : VideoCore::Surface::PixelFormat::Invalid;
+    const u8 color_mask = u8(regs.clear_surface.R | regs.clear_surface.G << 1 |
+                             regs.clear_surface.B << 2 | regs.clear_surface.A << 3);
+    const u8 format_mask = ColorClearMask(format);
     constexpr bool ENABLE_DEFERRED_CLEAR = true;
-    const bool color_full_channels = regs.clear_surface.R && regs.clear_surface.G &&
-                                     regs.clear_surface.B && regs.clear_surface.A;
+    const bool color_full_channels = (color_mask & format_mask) == format_mask;
     const bool stencil_partial = use_stencil && framebuffer->HasAspectStencilBit() &&
                                  regs.stencil_front_mask != 0xFF && regs.stencil_front_mask != 0;
     const bool ds_used = use_depth || use_stencil;
@@ -1858,29 +2184,26 @@ void RasterizerVulkan::Clear(u32 layer_count) {
                                  regs.clear_surface.layer == 0 &&
                                  !scheduler.IsRenderPassActive() &&
                                  (!use_color || color_full_channels) && ds_deferrable;
+    // A clear contributes no rasterized samples, including clears implemented with a blit draw.
+    query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, false);
     if (!can_defer_clear) {
         scheduler.RequestRenderpass(framebuffer);
     }
 
     query_cache.NotifySegment(true);
-    query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, maxwell3d->regs.zpass_pixel_count_enable);
     UpdateViewportsState(regs);
 
-    const u32 color_attachment = regs.clear_surface.RT;
-    if (use_color && framebuffer->HasAspectColorBit(color_attachment)) {
-        const auto format = VideoCore::Surface::PixelFormatFromRenderTargetFormat(regs.rt[color_attachment].format);
-        bool is_integer = IsPixelFormatInteger(format);
-        bool is_signed = IsPixelFormatSignedInteger(format);
-        size_t int_size = PixelComponentSizeBitsInteger(format);
+    if (has_color && (color_mask & format_mask) != 0) {
         VkClearValue clear_value{};
-        if (!is_integer) {
-            std::memcpy(clear_value.color.float32, regs.clear_color.data(), regs.clear_color.size() * sizeof(f32));
-        } else if (!is_signed) {
-            for (size_t i = 0; i < 4; i++)
-                clear_value.color.uint32[i] = u32(f32(u64(int_size) << 1U) * regs.clear_color[i]);
+        if (!IsPixelFormatInteger(format)) {
+            std::memcpy(clear_value.color.float32, regs.clear_color.data(),
+                        sizeof(clear_value.color.float32));
+        } else if (IsPixelFormatSignedInteger(format)) {
+            std::memcpy(clear_value.color.int32, regs.clear_color.data(),
+                        sizeof(clear_value.color.int32));
         } else {
-            for (size_t i = 0; i < 4; i++)
-                clear_value.color.int32[i] = s32(f32(s64(int_size - 1) << 1) * (regs.clear_color[i] - 0.5f));
+            std::memcpy(clear_value.color.uint32, regs.clear_color.data(),
+                        sizeof(clear_value.color.uint32));
         }
 
         if (color_full_channels) {
@@ -1897,7 +2220,6 @@ void RasterizerVulkan::Clear(u32 layer_count) {
                 });
             }
         } else {
-            u8 color_mask = u8(regs.clear_surface.R | regs.clear_surface.G << 1 | regs.clear_surface.B << 2 | regs.clear_surface.A << 3);
             Region2D dst_region = {
                 Offset2D{.x = clear_rect.rect.offset.x, .y = clear_rect.rect.offset.y},
                 Offset2D{.x = clear_rect.rect.offset.x + s32(clear_rect.rect.extent.width),
@@ -1918,6 +2240,16 @@ void RasterizerVulkan::Clear(u32 layer_count) {
     }
     if (aspect_flags == 0) {
         return;
+    }
+    if (device.IsNvFramebufferMixedSamplesSupported() && clear_covers_render_area &&
+        ds_deferrable && clear_rect.baseArrayLayer == 0 && !regs.clear_control.use_clear_rect &&
+        !regs.clear_control.use_viewport_clip0) {
+        auto* const image = texture_cache.GetDepthImage();
+        if (image && clear_rect.layerCount == u32(image->info.resources.layers) &&
+            aspect_flags == image->AspectMask()) {
+            image->RecordDepthClear(render_area,
+                                    {regs.clear_depth, static_cast<u32>(regs.clear_stencil)});
+        }
     }
 
     if (use_stencil && framebuffer->HasAspectStencilBit() && regs.stencil_front_mask != 0xFF &&
@@ -3728,13 +4060,28 @@ bool AccelerateDMA::BufferToImage(const Tegra::DMA::ImageCopy& copy_info,
 void RasterizerVulkan::UpdateDynamicStates(const GraphicsPipeline* pipeline) {
     auto& regs = maxwell3d->regs;
     auto& flags = maxwell3d->dirty.flags;
+    if (device.IsExtDepthClampControlSupported() && pipeline) {
+        const auto& viewport = regs.viewports[0];
+        const auto [near, far] = std::minmax(viewport.depth_range_near, viewport.depth_range_far);
+        const VkDepthClampRangeEXT range{near, far};
+        const bool use_range = regs.viewport_scale_offset_enabled && !pipeline->SelectsViewport() &&
+                               std::isfinite(near) && std::isfinite(far) && near < far &&
+                               (device.IsExtDepthRangeUnrestrictedSupported() ||
+                                (near >= 0.0f && far <= 1.0f));
+        scheduler.RecordState([use_range, range](vk::CommandBuffer cmdbuf) {
+            cmdbuf.SetDepthClampRangeEXT(use_range ? &range : nullptr);
+        });
+    }
     // A mesh emulation pipeline has static input assembly and vertex input. Binding it replaces
     // that dynamic state, so leave it to the next regular draw to set again.
     const bool emulated_mesh{pipeline != nullptr && pipeline->IsEmulatedMesh()};
     if (emulated_mesh) {
         state_tracker.InvalidateInputState();
     }
-    const auto topology = maxwell3d->draw_manager.draw_state.topology;
+    const auto guest_topology = maxwell3d->draw_manager.draw_state.topology;
+    const auto topology = DrawsPolygonOutline(regs, guest_topology)
+                              ? Maxwell::PrimitiveTopology::Lines
+                              : guest_topology;
     const bool topology_changed = !emulated_mesh && state_tracker.ChangePrimitiveTopology(topology);
     if (topology_changed) {
         flags[Dirty::DepthBiasEnable] = true;
@@ -4711,7 +5058,8 @@ void RasterizerVulkan::BuildVertexInput(const Tegra::Engines::Maxwell3D::Regs& r
             .pNext = nullptr,
             .location = index,
             .binding = binding,
-            .format = MaxwellToVK::VertexFormat(device, attribute.type, attribute.size),
+            .format = MaxwellToVK::VertexFormat(device, attribute.type, attribute.size,
+                                               attribute.bgra != 0),
             .offset = attribute.offset +
                       (buffer_cache_runtime.IsVertexRepacked(binding) && attribute.offset >= 65 ? 3 : 0),
         });

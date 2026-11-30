@@ -189,6 +189,7 @@ private:
 
     template <typename Func>
     void PrepareDraw(bool is_indexed, Func&&);
+    void DrawIndirectWithGeneratedIndices();
     bool TryNx2IndirectReset();
     /// Nx2Perf MacroReadWriterSet: records that draws binding the current programs write no
     /// guest memory, when the pipeline proves it. Holds buffer_cache.mutex.

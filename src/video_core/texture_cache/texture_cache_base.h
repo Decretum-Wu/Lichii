@@ -356,6 +356,10 @@ public:
         return render_targets;
     }
 
+    [[nodiscard]] Image* GetDepthImage() noexcept {
+        return rt_depth_image_id ? &slot_images[rt_depth_image_id] : nullptr;
+    }
+
     /// Mark images in a range as modified from the CPU
     void WriteMemory(DAddr cpu_addr, size_t size, std::string_view source = "unspecified");
 

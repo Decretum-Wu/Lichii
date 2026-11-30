@@ -78,6 +78,8 @@ void Maxwell3D::InitializeRegisterDefaults() {
     // Reset all registers to zero
     std::memset(&regs, 0, sizeof(regs));
 
+    regs.sample_mask_pos = {~0u, ~0u, ~0u, ~0u};
+
     // Depth range near/far is not always set, but is expected to be the default 0.0f, 1.0f. This is
     // needed for ARMS.
     for (auto& viewport : regs.viewports) {

@@ -155,6 +155,7 @@ public:
     void CopyImage(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
 
     void CopyImageMSAA(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
+    bool PreserveDepthClear(Image& dst, const Image& src);
 
     bool ShouldReinterpret(Image& dst, Image& src);
 
@@ -578,12 +579,23 @@ public:
 
     bool ScaleDown(bool ignore = false);
 
+    void RecordDepthClear(VkExtent2D extent, VkClearDepthStencilValue value) {
+        last_depth_clear = {modification_tick, extent, value};
+    }
+
     u64 allocation_tick;
 
     friend class BlockLinearUnswizzle3DPass;
     friend class TextureCacheRuntime;
 
 private:
+    struct DepthClear {
+        u64 tick{};
+        VkExtent2D extent{};
+        VkClearDepthStencilValue value{};
+    };
+    DepthClear last_depth_clear;
+
     bool BlitScaleHelper(bool scale_up);
 
     bool NeedsScaleHelper() const;

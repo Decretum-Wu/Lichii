@@ -3882,7 +3882,22 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             const u32 down_shift = can_rescale ? resolution.down_shift : 0;
             auto copies = MakeShrinkImageCopies(new_info, overlap.info, base, up_scale, down_shift);
             if (overlap.info.num_samples != new_image.info.num_samples) {
-                runtime.CopyImageMSAA(new_image, overlap, copies);
+                bool preserved_clear = false;
+                if constexpr (requires { runtime.PreserveDepthClear(new_image, overlap); }) {
+                    if (maxwell3d) {
+                        const auto& regs = maxwell3d->regs;
+                        if (regs.tir_mode ==
+                                Tegra::Engines::Maxwell3D::Regs::TIRMode::RasterNTargetM &&
+                            regs.zeta_enable && regs.zeta.Address() == gpu_addr &&
+                            new_info.format == VideoCore::Surface::PixelFormatFromDepthFormat(
+                                                   regs.zeta.format)) {
+                            preserved_clear = runtime.PreserveDepthClear(new_image, overlap);
+                        }
+                    }
+                }
+                if (!preserved_clear) {
+                    runtime.CopyImageMSAA(new_image, overlap, copies);
+                }
             } else {
                 runtime.CopyImage(new_image, overlap, copies);
             }
@@ -4107,7 +4122,11 @@ ImageViewId TextureCache<P>::FindDepthBuffer() {
     if (gpu_addr == 0) {
         return ImageViewId{};
     }
-    const ImageInfo info(regs.zeta, regs.zeta_size, regs.anti_alias_samples_mode);
+    auto samples = regs.anti_alias_samples_mode;
+    if constexpr (requires { runtime.DepthSampleMode(regs); }) {
+        samples = runtime.DepthSampleMode(regs);
+    }
+    const ImageInfo info(regs.zeta, regs.zeta_size, samples);
     return FindRenderTargetView(info, gpu_addr);
 }
 

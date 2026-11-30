@@ -163,6 +163,10 @@ public:
         return fragment_has_color0_output;
     }
 
+    bool SelectsViewport() const noexcept {
+        return selects_viewport;
+    }
+
     /// Color components of a render target the fragment shader writes, as VkColorComponentFlags
     VkColorComponentFlags ColorOutputMask(size_t render_target) const noexcept {
         return (color_output_mask >> (render_target * 4)) & 0xF;
@@ -389,6 +393,7 @@ private:
     std::vector<SampledImage> sampled_images;
     u32 num_textures{};
     bool fragment_has_color0_output{};
+    bool selects_viewport{};
     u32 color_output_mask{};
     bool writes_storage{};
     bool has_render_area_push_constants{};

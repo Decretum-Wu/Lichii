@@ -185,6 +185,16 @@ RenderPassKey MakeRenderPassKey(const FixedPipelineState& state, const Device& d
     const bool has_color = std::ranges::any_of(key.color_formats, [](PixelFormat format) {
         return format != PixelFormat::Invalid;
     });
+    if (state.depth_enabled) {
+        const auto raster_mode = MaxwellToVK::RasterSampleMode(device, state.msaa_mode,
+                                                              state.coverage_raster_mode, true);
+        const auto depth_samples = MaxwellToVK::MsaaMode(raster_mode);
+        if (!has_color) {
+            key.samples = depth_samples;
+        } else if (depth_samples != key.samples) {
+            key.depth_samples = depth_samples;
+        }
+    }
     key.resolve_color =
         key.samples != VK_SAMPLE_COUNT_1_BIT && has_color && device.IsTiler();
     return key;
@@ -380,6 +390,10 @@ GraphicsPipeline::GraphicsPipeline(
         has_render_area_push_constants |= info->uses_render_area;
     }
     fragment_has_color0_output = stage_infos[NUM_STAGES - 1].stores_frag_color[0];
+    selects_viewport = std::ranges::any_of(stage_infos, [](const Shader::Info& info) {
+        return info.stores[Shader::IR::Attribute::ViewportIndex] ||
+               info.stores[Shader::IR::Attribute::ViewportMask];
+    });
     // The guest leaves render target components the fragment shader doesn't output untouched,
     // while Vulkan writes undefined values to them (AMD writes garbage), so they are masked out.
     for (size_t rt = 0; rt < Maxwell::NumRenderTargets; ++rt) {
@@ -1681,7 +1695,8 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, bool parts_only) {
             vertex_attributes.push_back({
                 .location = static_cast<u32>(index),
                 .binding = attribute.buffer,
-                .format = MaxwellToVK::VertexFormat(device, attribute.Type(), attribute.Size()),
+                .format = MaxwellToVK::VertexFormat(device, attribute.Type(), attribute.Size(),
+                                                   attribute.bgra != 0),
                 .offset = attribute.offset,
             });
         }
@@ -1847,19 +1862,104 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, bool parts_only) {
 
     const bool supports_alpha_output = fragment_has_color0_output;
     const bool alpha_to_one_supported = device.SupportsAlphaToOne();
-    const VkPipelineMultisampleStateCreateInfo multisample_ci{
+    const auto color_samples = MaxwellToVK::MsaaMode(key.state.msaa_mode);
+    const auto raster_mode = MaxwellToVK::RasterSampleMode(
+        device, key.state.msaa_mode, key.state.coverage_raster_mode, key.state.depth_enabled);
+    const auto raster_samples = MaxwellToVK::MsaaMode(raster_mode);
+    const bool mixed_samples = raster_samples > color_samples;
+    VkPipelineMultisampleStateCreateInfo multisample_ci{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
-        .rasterizationSamples = MaxwellToVK::MsaaMode(key.state.msaa_mode),
-        .sampleShadingEnable = Settings::values.sample_shading.GetValue() > 0 ? VK_TRUE : VK_FALSE,
+        .rasterizationSamples = raster_samples,
+        .sampleShadingEnable = !mixed_samples && Settings::values.sample_shading.GetValue() > 0,
         .minSampleShading = f32(Settings::values.sample_shading.GetValue()) / 100.0f,
-        .pSampleMask = nullptr,
+        .pSampleMask = mixed_samples || color_samples > VK_SAMPLE_COUNT_1_BIT
+                           ? key.state.sample_mask.data()
+                           : nullptr,
         .alphaToCoverageEnable =
             supports_alpha_output && key.state.alpha_to_coverage_enabled != 0 ? VK_TRUE : VK_FALSE,
         .alphaToOneEnable = supports_alpha_output && alpha_to_one_supported &&
                            key.state.alpha_to_one_enabled != 0 ? VK_TRUE : VK_FALSE,
     };
+    std::array<VkSampleLocationEXT, 16> locations{};
+    VkPipelineSampleLocationsStateCreateInfoEXT sample_locations_ci{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SAMPLE_LOCATIONS_STATE_CREATE_INFO_EXT,
+        .sampleLocationsEnable = VK_TRUE,
+        .sampleLocationsInfo{
+            .sType = VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT,
+            .sampleLocationsPerPixel = raster_samples,
+            .sampleLocationGridSize = {1, 1},
+            .pSampleLocations = locations.data(),
+        },
+    };
+    const auto& location_props = device.SampleLocationProperties();
+    if (raster_samples > VK_SAMPLE_COUNT_1_BIT &&
+        (location_props.sampleLocationSampleCounts & raster_samples) != 0 &&
+        key.state.sample_locations != std::array<u32, 4>{}) {
+        u32 count = raster_samples;
+        bool can_use_locations = true;
+        if (count == 4 && !std::ranges::all_of(key.state.sample_locations, [&](u32 word) {
+                return word == key.state.sample_locations[0];
+            })) {
+            can_use_locations = location_props.maxSampleLocationGridSize.width >= 2 &&
+                                location_props.maxSampleLocationGridSize.height >= 2;
+            sample_locations_ci.sampleLocationsInfo.sampleLocationGridSize = {2, 2};
+            count = 16;
+        }
+        if (can_use_locations) {
+            for (u32 i = 0; i < count; ++i) {
+                const u32 coordinates = key.state.sample_locations[i / 4] >> (8 * (i % 4));
+                locations[i] = {float(coordinates & 15) / 16.0f,
+                                float((coordinates >> 4) & 15) / 16.0f};
+            }
+            sample_locations_ci.sampleLocationsInfo.sampleLocationsCount = count;
+            sample_locations_ci.pNext = std::exchange(multisample_ci.pNext, &sample_locations_ci);
+        }
+    }
+    VkPipelineCoverageModulationStateCreateInfoNV modulation{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COVERAGE_MODULATION_STATE_CREATE_INFO_NV,
+        .coverageModulationMode =
+            static_cast<VkCoverageModulationModeNV>(key.state.coverage_modulation.Value()),
+    };
+    std::array<float, 16> modulation_table{};
+    if (mixed_samples && modulation.coverageModulationMode != VK_COVERAGE_MODULATION_MODE_NONE_NV) {
+        if (key.state.use_coverage_modulation_table) {
+            const u32 count = raster_samples / color_samples;
+            for (u32 i = 0; i < count; ++i) {
+                // Maxwell indexes its 16 entries by the covered fraction. Vulkan uses the
+                // number of covered samples directly.
+                const u32 entry = (i + 1) * 16 / count - 1;
+                const u32 word = key.state.coverage_modulation_table[entry / 4];
+                modulation_table[i] = float((word >> ((entry % 4) * 8)) & 0xff) / 128.0f;
+            }
+            modulation.coverageModulationTableEnable = VK_TRUE;
+            modulation.coverageModulationTableCount = count;
+            modulation.pCoverageModulationTable = modulation_table.data();
+        }
+        modulation.pNext = std::exchange(multisample_ci.pNext, &modulation);
+    }
+    VkPipelineCoverageToColorStateCreateInfoNV coverage_to_color{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COVERAGE_TO_COLOR_STATE_CREATE_INFO_NV,
+        .coverageToColorEnable = VK_TRUE,
+    };
+    if (device.IsNvFragmentCoverageToColorSupported() && key.state.coverage_color_location_plus_one) {
+        const u32 location = key.state.coverage_color_location_plus_one.Value() - 1;
+        const auto format = DecodeFormat(key.state.color_formats[location]);
+        switch (format) {
+        case PixelFormat::R8_UINT:
+        case PixelFormat::R8_SINT:
+        case PixelFormat::R16_UINT:
+        case PixelFormat::R16_SINT:
+        case PixelFormat::R32_UINT:
+        case PixelFormat::R32_SINT:
+            coverage_to_color.coverageToColorLocation = location;
+            coverage_to_color.pNext = std::exchange(multisample_ci.pNext, &coverage_to_color);
+            break;
+        default:
+            break;
+        }
+    }
     const VkPipelineDepthStencilStateCreateInfo depth_stencil_ci{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
         .pNext = nullptr,
@@ -1923,6 +2023,9 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, bool parts_only) {
         VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
         VK_DYNAMIC_STATE_LINE_WIDTH,
     };
+    if (device.IsExtDepthClampControlSupported()) {
+        dynamic_states.push_back(VK_DYNAMIC_STATE_DEPTH_CLAMP_RANGE_EXT);
+    }
     if (key.state.extended_dynamic_state) {
         static constexpr std::array extended{
             VK_DYNAMIC_STATE_CULL_MODE_EXT,
