@@ -3178,7 +3178,7 @@ void TextureCache<P>::QueueAsyncUnswizzle(Image& image, ImageId image_id) {
 
     image.flags |= ImageFlagBits::IsDecoding;
 
-    unswizzle_queue.push_back({.image_id = image_id, .info = image.info});
+    unswizzle_queue.push_back({.image_id = image_id, .info = image.info, .memory = gpu_memory});
 }
 
 template <class P>
@@ -3262,9 +3262,9 @@ void TextureCache<P>::TickAsyncUnswizzle() {
                 copy_amount = task.bytes_per_slice;
         }
 
-        gpu_memory->ReadBlock(image.gpu_addr + task.current_offset,
-                              task.staging_buffer.mapped_span.data() + task.current_offset,
-                              copy_amount);
+        task.memory->ReadBlock(image.gpu_addr + task.current_offset,
+                               task.staging_buffer.mapped_span.data() + task.current_offset,
+                               copy_amount);
         task.current_offset += copy_amount;
     }
 
@@ -4515,6 +4515,16 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
         if (async_decode->image_id == image_id) {
             async_decode->cancelled = true;
         }
+    }
+    for (auto it = unswizzle_queue.begin(); it != unswizzle_queue.end();) {
+        if (it->image_id != image_id) {
+            ++it;
+            continue;
+        }
+        if (it->initialized) {
+            runtime.FreeDeferredStagingBuffer(it->staging_buffer);
+        }
+        it = unswizzle_queue.erase(it);
     }
     if (image.HasScaled()) {
         total_used_memory -= GetScaledImageSizeBytes(image);

@@ -41,6 +41,9 @@ public:
 
     void DeclareChannel(std::shared_ptr<ChannelState> new_channel);
 
+    /// Removes the channel from submission and returns whether its queued work has drained.
+    bool CloseChannel(s32 channel);
+
 private:
     void BindChannel(GPU& gpu, s32 bind_id);
 

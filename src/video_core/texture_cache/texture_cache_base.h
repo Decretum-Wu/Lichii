@@ -242,6 +242,7 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     struct PendingUnswizzle {
         ImageId image_id;
         VideoCommon::ImageInfo info;
+        Tegra::MemoryManager* memory;
         size_t current_offset = 0;
         size_t total_size = 0;
         AsyncBuffer staging_buffer;
@@ -731,14 +732,14 @@ private:
     u64 frame_tick = 0;
     u64 sparse_tiles_refreshed = 0; ///< SparseTilesUnmapped images brought up to date
 
+    std::vector<std::unique_ptr<AsyncDecodeContext>> async_decodes;
     Common::ThreadWorker texture_decode_worker{1, "TextureDecoder", {},
                                                Common::ThreadPlacement::Efficiency};
-    std::vector<std::unique_ptr<AsyncDecodeContext>> async_decodes;
     /// Guest memory images were uploaded from since the last cold hint (device address, size).
     std::vector<std::pair<DAddr, u64>> uploaded_ranges;
 
     std::deque<PendingUnswizzle> unswizzle_queue;
-    u8 current_unswizzle_frame;
+    u8 current_unswizzle_frame{};
 
     struct FeedbackShadow {
         ImageId id;

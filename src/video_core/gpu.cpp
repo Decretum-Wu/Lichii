@@ -55,33 +55,39 @@ namespace Tegra {
 struct GPU::Impl {
     explicit Impl(Core::System& system_, bool is_async_, bool use_nvdec_)
         : system{system_}
-        , gpu_thread{system_}
         , use_nvdec{use_nvdec_}
         , shader_notify()
         , is_async{is_async_}
+        , gpu_thread{system_}
     {}
 
     ~Impl() = default;
 
-    std::shared_ptr<Control::ChannelState> CreateChannel(s32 channel_id) {
-        auto channel_state = std::make_shared<Tegra::Control::ChannelState>(channel_id);
-        channels.emplace(channel_id, channel_state);
+    std::shared_ptr<Control::ChannelState> AllocateChannel() {
+        std::shared_ptr<Control::ChannelState> channel_state;
+        {
+            std::scoped_lock lock{channel_mutex};
+            channel_state = std::make_shared<Control::ChannelState>(new_channel_id++);
+            channels.emplace(channel_state->bind_id, channel_state);
+        }
         scheduler.DeclareChannel(channel_state);
         return channel_state;
     }
 
     void BindChannel(s32 channel_id) {
         if (bound_channel != channel_id) {
-            auto it = channels.find(channel_id);
-            ASSERT(it != channels.end());
+            {
+                std::scoped_lock lock{channel_mutex};
+                const auto it = channels.find(channel_id);
+                ASSERT(it != channels.end());
+                current_channel = it->second.get();
+            }
             bound_channel = channel_id;
-            current_channel = it->second.get();
             renderer->ReadRasterizer()->BindChannel(*current_channel);
+            if (closed_bound_channel != -1) {
+                RetireChannel(std::exchange(closed_bound_channel, -1));
+            }
         }
-    }
-
-    std::shared_ptr<Control::ChannelState> AllocateChannel() {
-        return CreateChannel(new_channel_id++);
     }
 
     void InitChannel(Control::ChannelState& to_init, u64 program_id) {
@@ -95,7 +101,42 @@ struct GPU::Impl {
     }
 
     void ReleaseChannel(Control::ChannelState& to_release) {
-        UNIMPLEMENTED();
+        if (shutting_down.load(std::memory_order_relaxed)) {
+            return;
+        }
+        gpu_thread.Run(
+            [this, channel = to_release.bind_id] {
+                if (scheduler.CloseChannel(channel)) {
+                    ReleaseDispatchedChannel(channel);
+                }
+            },
+            true, true);
+    }
+
+    void ReleaseDispatchedChannel(s32 channel) {
+        // Unmaps following close still use the last bound channel's cache state.
+        if (channel == bound_channel) {
+            closed_bound_channel = channel;
+            return;
+        }
+        RetireChannel(channel);
+    }
+
+    void RetireChannel(s32 channel) {
+        std::shared_ptr<Control::ChannelState> retired;
+        {
+            std::scoped_lock lock{channel_mutex};
+            const auto it = channels.find(channel);
+            ASSERT(it != channels.end());
+            retired = std::move(it->second);
+            channels.erase(it);
+        }
+        if (retired->initialized) {
+            renderer->ReadRasterizer()->ReleaseChannel(channel);
+            // Address-space entries and cached renderer objects retain pointers into the channel.
+            retired_channels.push_back(std::move(retired));
+            LOG_DEBUG(HW_GPU, "Released cache state for GPU channel {}", channel);
+        }
     }
 
     /// Binds a renderer to the GPU.
@@ -226,9 +267,9 @@ struct GPU::Impl {
     }
 
     void NotifyShutdown() {
+        shutting_down.store(true, std::memory_order_relaxed);
         gpu_thread.NotifyShutdown();
         std::unique_lock lk{sync_mutex};
-        shutting_down.store(true, std::memory_order::relaxed);
         sync_cv.notify_all();
     }
 
@@ -421,13 +462,8 @@ struct GPU::Impl {
 
     Core::System& system;
 
-    // Destruction of thread must be done before all (non trivial)
-    // previous members has been destroyed
-    VideoCommon::GPUThread::ThreadManager gpu_thread;
-
     /// Declared before the renderer so it outlives the renderer's workers that report to it.
     VideoCore::LoadProgressSink load_progress;
-    std::unique_ptr<VideoCore::RendererBase> renderer;
     const bool use_nvdec;
 
     s32 new_channel_id{1};
@@ -471,14 +507,21 @@ struct GPU::Impl {
     std::unique_ptr<Core::Frontend::GraphicsContext> cpu_context;
 
     Tegra::Control::Scheduler scheduler;
+    std::mutex channel_mutex;
     ::Common::unordered_map<s32, std::shared_ptr<Tegra::Control::ChannelState>> channels;
-    Tegra::Control::ChannelState* current_channel;
+    std::vector<std::shared_ptr<Control::ChannelState>> retired_channels;
+    Tegra::Control::ChannelState* current_channel{};
     s32 bound_channel{-1};
+    s32 closed_bound_channel{-1};
 
     std::deque<size_t> free_swap_counters;
     std::deque<size_t> request_swap_counters;
     std::mutex request_swap_mutex;
     u64 pending_composite_fence{};
+
+    // Destroy the GPU thread, then the renderer, while their channel state is still alive.
+    std::unique_ptr<VideoCore::RendererBase> renderer;
+    VideoCommon::GPUThread::ThreadManager gpu_thread;
 };
 
 GPU::GPU(Core::System& system, bool is_async, bool use_nvdec)
@@ -501,6 +544,10 @@ void GPU::BindChannel(s32 channel_id) {
 
 void GPU::ReleaseChannel(Control::ChannelState& to_release) {
     impl->ReleaseChannel(to_release);
+}
+
+void GPU::ReleaseDispatchedChannel(s32 channel) {
+    impl->ReleaseDispatchedChannel(channel);
 }
 
 void GPU::InitAddressSpace(Tegra::MemoryManager& memory_manager) {

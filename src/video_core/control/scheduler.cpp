@@ -90,8 +90,20 @@ bool Scheduler::ResumePending(GPU& gpu) {
             split.Publish();
         }
     }
-    std::erase_if(pending_channels, [](const auto& state) {
-        return !state->payload->dma_pusher.HasPendingAcquire();
+    std::erase_if(pending_channels, [&gpu](const auto& state) {
+        if (state->payload->dma_pusher.HasPendingAcquire()) {
+            return false;
+        }
+        if (state->closing) {
+            const s32 channel = state->bind_id;
+            if (auto& split = VideoCommon::GpuSplit::Get(); split.Active()) {
+                split.Defer([&gpu, channel] { gpu.ReleaseDispatchedChannel(channel); },
+                            VideoCommon::GpuSplit::Effect::None);
+            } else {
+                gpu.ReleaseDispatchedChannel(channel);
+            }
+        }
+        return true;
     });
     any_pending.store(!pending_channels.empty(), std::memory_order_release);
     return any_moved;
@@ -101,6 +113,18 @@ void Scheduler::DeclareChannel(std::shared_ptr<ChannelState> new_channel) {
     s32 channel = new_channel->bind_id;
     std::unique_lock lk(scheduling_guard);
     channels.emplace(channel, new_channel);
+}
+
+bool Scheduler::CloseChannel(s32 channel) {
+    std::scoped_lock lk{scheduling_guard};
+    const auto it = channels.find(channel);
+    if (it == channels.end()) {
+        return false;
+    }
+    it->second->closing = true;
+    const bool drained = std::ranges::find(pending_channels, it->second) == pending_channels.end();
+    channels.erase(it);
+    return drained;
 }
 
 } // namespace Tegra::Control
