@@ -471,7 +471,8 @@ private:
     void KeepImageDescriptors(size_t stage, size_t first_entry);
 
     void CheckColorFeedbackLoop(std::span<const VideoCommon::ImageViewInOut> views,
-                                const std::array<bool, NUM_STAGES>& stages, size_t fragment_entry);
+                                const std::array<bool, NUM_STAGES>& stages, size_t fragment_entry,
+                                const Tegra::Engines::Maxwell3D::Regs& regs, u64 bound_view_serial);
 
     bool ConfigureDraw(const RescalingPushConstant& rescaling,
                        const RenderAreaPushConstant& render_area,
@@ -521,6 +522,7 @@ private:
     bool fragment_has_color0_output{};
     bool on_far_plane{};
     u32 color_output_mask{};
+    std::atomic_flag extended_feedback_logged{};
     bool writes_storage{};
     /// Every texture is sampled with a handle read from a constant buffer: ConfigureImpl can
     /// resolve them from texture_memo.

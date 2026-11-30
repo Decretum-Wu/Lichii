@@ -917,7 +917,7 @@ bool GraphicsPipeline::ConfigureRender(const BackHalf& half,
         texture_cache.UpdateRenderTargets(false);
         const std::span<const VideoCommon::ImageViewInOut> view_span{views.data(), views.size()};
         texture_cache.CheckFeedbackLoop(view_span, bound_view_serial);
-        CheckColorFeedbackLoop(view_span, stages_present, fragment_entry);
+        CheckColorFeedbackLoop(view_span, stages_present, fragment_entry, regs, bound_view_serial);
         if (scheduler.HasFragmentBarrier() &&
             (scheduler.RenderPassHasStores() || texture_cache.SamplesRenderTarget(view_span))) {
             scheduler.RequestOutsideRenderPassOperationContext();
@@ -1483,7 +1483,8 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
         texture_cache.UpdateRenderTargets(false);
         const std::span<const VideoCommon::ImageViewInOut> view_span{views.data(), views.size()};
         texture_cache.CheckFeedbackLoop(view_span, bound_view_serial);
-        CheckColorFeedbackLoop(view_span, Spec::enabled_stages, fragment_entry);
+        CheckColorFeedbackLoop(view_span, Spec::enabled_stages, fragment_entry, regs,
+                               bound_view_serial);
         if (scheduler.HasFragmentBarrier() &&
             (scheduler.RenderPassHasStores() || texture_cache.SamplesRenderTarget(view_span))) {
             scheduler.RequestOutsideRenderPassOperationContext();
@@ -1670,7 +1671,8 @@ bool GraphicsPipeline::ConfigureDelta(bool is_indexed, std::optional<PreparedBin
         texture_cache.UpdateRenderTargets(false);
         const std::span<const VideoCommon::ImageViewInOut> view_span{delta_views};
         texture_cache.CheckFeedbackLoop(view_span, bound_view_serial);
-        CheckColorFeedbackLoop(view_span, configured_stages, fragment_entry);
+        CheckColorFeedbackLoop(view_span, configured_stages, fragment_entry, regs,
+                               bound_view_serial);
         if (scheduler.HasFragmentBarrier() &&
             (scheduler.RenderPassHasStores() || texture_cache.SamplesRenderTarget(view_span))) {
             scheduler.RequestOutsideRenderPassOperationContext();
@@ -1702,8 +1704,18 @@ void GraphicsPipeline::KeepImageDescriptors(size_t stage, size_t first_entry) {
 
 void GraphicsPipeline::CheckColorFeedbackLoop(std::span<const VideoCommon::ImageViewInOut> views,
                                               const std::array<bool, NUM_STAGES>& stages,
-                                              size_t fragment_entry) {
+                                              size_t fragment_entry, const Maxwell& regs,
+                                              u64 bound_view_serial) {
+    static const bool snapshot_all = [] {
+        const char* const value = std::getenv("EDEN_NX2_FEEDBACK_SNAPSHOT_ALL");
+        const bool enabled = value && std::strcmp(value, "1") == 0;
+        LOG_INFO(Render_Vulkan, "Extended color feedback snapshots: {}", enabled ? "on" : "off");
+        return enabled;
+    }();
     if (!stages[4] || mesh_emulation || writes_images) {
+        return;
+    }
+    if (snapshot_all && bound_view_serial != texture_cache.ImageViewRemovalSerial()) {
         return;
     }
     size_t view_index{};
@@ -1727,7 +1739,8 @@ void GraphicsPipeline::CheckColorFeedbackLoop(std::span<const VideoCommon::Image
                 continue;
             }
             const ImageView& sampled = texture_cache.GetImageView(views[view_index].id);
-            if (sampled.format != VideoCore::Surface::PixelFormat::A2B10G10R10_UNORM) {
+            const bool extended = sampled.format != PixelFormat::A2B10G10R10_UNORM;
+            if (extended && !snapshot_all) {
                 continue;
             }
             // Do not replace a null/fallback descriptor with a real image.
@@ -1735,15 +1748,33 @@ void GraphicsPipeline::CheckColorFeedbackLoop(std::span<const VideoCommon::Image
                 sampled.Handle(desc.type)) {
                 continue;
             }
-            for (const auto attachment_id : texture_cache.GetRenderTargets().color_buffer_ids) {
+            const auto& colors = texture_cache.GetRenderTargets().color_buffer_ids;
+            for (size_t rt = 0; rt < colors.size(); ++rt) {
+                const auto attachment_id = colors[rt];
                 if (!attachment_id) {
                     continue;
+                }
+                if (extended) {
+                    const auto& mask = regs.color_mask[regs.color_mask_common ? 0 : rt];
+                    const u32 enabled = (u32{mask.R} << 0) | (u32{mask.G} << 1) |
+                                        (u32{mask.B} << 2) | (u32{mask.A} << 3);
+                    if ((enabled & ColorOutputMask(rt)) == 0) {
+                        continue;
+                    }
                 }
                 const ImageView& attachment = texture_cache.GetImageView(attachment_id);
                 if (const VkImageView snapshot =
                         texture_cache.GetRuntime().ResolveColorFeedback(sampled, attachment)) {
                     // Kept delta entries remain original; only this draw receives the snapshot.
                     guest_descriptor_queue.ReplaceSampledImage(fragment_entry, snapshot);
+                    if (extended &&
+                        !extended_feedback_logged.test_and_set(std::memory_order_relaxed)) {
+                        LOG_INFO(Render_Vulkan,
+                                 "Extended color feedback snapshot: fragment={:016x} format={} "
+                                 "{}x{} target={:#x}",
+                                 ShaderHashes()[5], sampled.format, sampled.size.width,
+                                 sampled.size.height, attachment.GpuAddr());
+                    }
                     break;
                 }
             }

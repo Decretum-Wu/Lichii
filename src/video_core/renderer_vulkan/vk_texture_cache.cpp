@@ -1558,7 +1558,8 @@ VkImageView TextureCacheRuntime::ResolveColorFeedback(const ImageView& sampled,
     if (!image || !sampled.ImageHandle() || sampled.ImageHandle() != attachment.ImageHandle() ||
         !is_2d(sampled) || !is_2d(attachment) || sampled.Samples() != VK_SAMPLE_COUNT_1_BIT ||
         attachment.Samples() != VK_SAMPLE_COUNT_1_BIT ||
-        sampled.format != PixelFormat::A2B10G10R10_UNORM || attachment.format != sampled.format ||
+        ImageAspectMask(sampled.format) != VK_IMAGE_ASPECT_COLOR_BIT ||
+        attachment.format != sampled.format ||
         image->info.format != sampled.format || sampled.range.extent.levels != 1 ||
         sampled.range.extent.layers != 1 || attachment.range != sampled.range ||
         sampled.range.base.level < 0 || sampled.range.base.layer < 0 ||
@@ -1573,7 +1574,8 @@ VkImageView TextureCacheRuntime::ResolveColorFeedback(const ImageView& sampled,
         !(image->UsageFlags() & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
         return VK_NULL_HANDLE;
     }
-    constexpr VkFormat format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    const VkFormat format =
+        MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, true, sampled.format).format;
     if (!device.IsFormatSupported(format,
                                   VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
                                       VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
@@ -1589,9 +1591,9 @@ VkImageView TextureCacheRuntime::ResolveColorFeedback(const ImageView& sampled,
     const VkComponentMapping swizzle = sampled.Swizzle();
     for (auto& candidate : color_feedback_snapshots) {
         if (!candidate.used_this_frame && scheduler.IsFree(candidate.tick) &&
-            candidate.size == sampled.size && candidate.swizzle.r == swizzle.r &&
-            candidate.swizzle.g == swizzle.g && candidate.swizzle.b == swizzle.b &&
-            candidate.swizzle.a == swizzle.a) {
+            candidate.format == format && candidate.size == sampled.size &&
+            candidate.swizzle.r == swizzle.r && candidate.swizzle.g == swizzle.g &&
+            candidate.swizzle.b == swizzle.b && candidate.swizzle.a == swizzle.a) {
             snapshot = &candidate;
             break;
         }
@@ -1613,6 +1615,7 @@ VkImageView TextureCacheRuntime::ResolveColorFeedback(const ImageView& sampled,
             }),
             .view = {},
             .size = sampled.size,
+            .format = format,
             .swizzle = swizzle,
         };
         // Out of memory: sample the attachment as before rather than an unbacked copy.

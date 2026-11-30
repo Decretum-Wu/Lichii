@@ -400,6 +400,7 @@ public:
         vk::Image image;
         vk::ImageView view;
         VideoCommon::Extent3D size;
+        VkFormat format;
         VkComponentMapping swizzle;
         u64 tick{};
         u32 unused_frames{};
