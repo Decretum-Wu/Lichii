@@ -70,16 +70,19 @@ const std::array<Shortcut, 32> default_hotkeys{{
 // clang-format on
 
 const std::array<Theme, 5> themes{{
-    {QT_TRANSLATE_NOOP("ConfigureUi", "Default Dark"), default_theme, true, false},
-    {QT_TRANSLATE_NOOP("ConfigureUi", "Default Light"), "default_light", false, false},
-    {QT_TRANSLATE_NOOP("ConfigureUi", "Eglantine Dark"), "eglantine_dark", true, true},
-    {QT_TRANSLATE_NOOP("ConfigureUi", "Eglantine Light"), "eglantine_light", false, true},
     {QT_TRANSLATE_NOOP("ConfigureUi", "System"), system_theme, false, false},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Default Light"), "default_light", false, false},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Default Dark"), "default_dark", true, false},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Eglantine Light"), "eglantine_light", false, true},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Eglantine Dark"), "eglantine_dark", true, true},
 }};
 
 const Theme& GetTheme(std::string_view id) {
     if (id == "default" || id == "colorful") {
         id = "default_light";
+    } else if (id == "qdarkstyle" || id == "colorful_dark" ||
+               id == "qdarkstyle_midnight_blue" || id == "colorful_midnight_blue") {
+        id = "default_dark";
     }
 
     for (const auto& theme : themes) {

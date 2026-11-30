@@ -76,3 +76,6 @@ externals/generated
 # Build identity written by CI (staged with `git add -f` where Nix needs it)
 /GIT-DISPLAY
 /GIT-DISPLAY-STORE
+
+# Instrumented profile collection (the merged eglantine.profdata is committed at the root)
+/pgo-raw/

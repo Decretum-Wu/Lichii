@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numbers>
 
+#include <QApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QGridLayout>
@@ -109,8 +110,13 @@ QColor Emphasized(const QColor& color, int amount) {
 }
 
 void SetMuted(QWidget* widget, int alpha = 150) {
+    // Derive the muted ink from the application palette rather than the widget's own palette:
+    // widgets that were already muted carry their old colour, so re-muting them would keep the
+    // previous theme's text after a theme switch.
+    QColor color = QApplication::palette().color(QPalette::WindowText);
+    color.setAlpha(alpha);
     QPalette pal = widget->palette();
-    pal.setColor(QPalette::WindowText, WithAlpha(pal.color(QPalette::WindowText), alpha));
+    pal.setColor(QPalette::WindowText, color);
     widget->setPalette(pal);
 }
 

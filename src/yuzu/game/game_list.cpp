@@ -1155,6 +1155,20 @@ void GameList::UpdateGameIcon(u64 program_id) {
     }
 }
 
+void GameList::ApplyThemeBackgroundColor(const QColor& color) {
+    if (HomeBackground::KindFromInt(UISettings::values.home_background_kind.GetValue()) !=
+            HomeBackground::Kind::Solid ||
+        background->Color() == color) {
+        return;
+    }
+
+    UISettings::values.home_background_color = color.name().toStdString();
+    background->SetSolid(color);
+    UpdateViewTransparency();
+    customize_panel->SyncFromSettings();
+    emit SaveConfig();
+}
+
 void GameList::SetHomeBackground(const QString& path) {
     if (!background->SetSource(path)) {
         QMessageBox::warning(this, tr("Home Screen"),

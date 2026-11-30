@@ -106,6 +106,7 @@
 
 #include <QAbstractButton>
 #include <QActionGroup>
+#include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QDesktopServices>
@@ -119,9 +120,12 @@
 #include <QGuiApplication>
 #include <QInputDialog>
 #include <QLabel>
+#include <QMenu>
 #include <QMimeData>
 #include <QPalette>
+#include <QPointer>
 #include <QProgressDialog>
+#include <QSaveFile>
 #include <QScreen>
 #include <QShortcut>
 #include <QStatusBar>
@@ -286,12 +290,23 @@ struct TitlebarFilter final : QObject {
         if (auto* w = qobject_cast<QWidget*>(obj)) {
             switch (ev->type()) {
             case QEvent::WinIdChange:
-            case QEvent::Show:
+            case QEvent::Polish:
             case QEvent::ShowToParent:
+            case QEvent::PlatformSurface:
             case QEvent::WindowStateChange:
             case QEvent::ZOrderChange:
                 ApplyDarkToTopLevel(w, dark);
                 break;
+            case QEvent::Show: {
+                // A dialog's frame may only exist once it is mapped; reapply on the next turn so
+                // its title bar matches the main window as well.
+                ApplyDarkToTopLevel(w, dark);
+                const bool value = dark;
+                QTimer::singleShot(0, w, [w = QPointer<QWidget>(w), value] {
+                    ApplyDarkToTopLevel(w, value);
+                });
+                break;
+            }
             default:
                 break;
             }
@@ -4297,6 +4312,7 @@ void MainWindow::OpenConfigureDialog(bool select_profiles) {
 
     if (UISettings::values.theme != old_theme) {
         UpdateUITheme();
+        game_list->ApplyThemeBackgroundColor(qApp->palette().color(QPalette::AlternateBase));
     }
     if (UISettings::values.enable_discord_presence.GetValue() != old_discord_presence) {
         SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
@@ -5986,7 +6002,14 @@ bool MainWindow::ConfirmClose() {
     return question(this, tr("Eglantine"), text);
 }
 
+static void MakeMenuTranslucent(QMenu* menu);
+
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::Polish) {
+        if (auto* menu = qobject_cast<QMenu*>(watched)) {
+            MakeMenuTranslucent(menu);
+        }
+    }
     if (!updating_theme && watched == qApp && event->type() == QEvent::ApplicationPaletteChange &&
         UISettings::values.theme == UISettings::system_theme) {
         QTimer::singleShot(0, this, [this] {
@@ -6154,6 +6177,95 @@ void MainWindow::filterBarSetChecked(bool state) {
     emit(OnToggleFilterBar());
 }
 
+#ifdef Q_OS_LINUX
+/// Writes a KDE colour scheme matching `palette` and returns its path. KWin reads the scheme
+/// named by the KDE_COLOR_SCHEME_PATH application property and paints server-side decorations
+/// (the title bar and the window frame) with it, so they follow the in-app theme rather than the
+/// desktop-wide colour scheme.
+static QString WriteKdeDecorationScheme(const UISettings::Theme& theme, const QPalette& palette) {
+    const auto color = [](const QColor& value) {
+        return QStringLiteral("%1,%2,%3").arg(value.red()).arg(value.green()).arg(value.blue());
+    };
+
+    const QColor window = palette.color(QPalette::Window);
+    const QColor alternate = palette.color(QPalette::AlternateBase);
+    const QColor text = palette.color(QPalette::WindowText);
+    const QColor inactive = palette.color(QPalette::Disabled, QPalette::WindowText);
+    const QColor base = palette.color(QPalette::Base);
+    const QColor button = palette.color(QPalette::Button);
+    const QColor accent = palette.color(QPalette::Highlight);
+    const QColor accent_text = palette.color(QPalette::HighlightedText);
+    const QColor link = palette.color(QPalette::Link);
+    const QColor visited = palette.color(QPalette::LinkVisited);
+    const QColor negative(0xda, 0x44, 0x53);
+    const QColor neutral(0xf6, 0x9c, 0x2c);
+    const QColor positive(0x2e, 0xc4, 0x6b);
+
+    const auto group = [&](const QString& section, const QColor& background,
+                           const QColor& background_alt, const QColor& foreground,
+                           const QColor& foreground_inactive) {
+        QString out = QStringLiteral("[%1]\n").arg(section);
+        out += QStringLiteral("BackgroundNormal=") + color(background) + QLatin1Char('\n');
+        out += QStringLiteral("BackgroundAlternate=") + color(background_alt) + QLatin1Char('\n');
+        out += QStringLiteral("DecorationFocus=") + color(accent) + QLatin1Char('\n');
+        out += QStringLiteral("DecorationHover=") + color(accent) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundActive=") + color(accent) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundInactive=") + color(foreground_inactive) +
+               QLatin1Char('\n');
+        out += QStringLiteral("ForegroundLink=") + color(link) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundNegative=") + color(negative) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundNeutral=") + color(neutral) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundNormal=") + color(foreground) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundPositive=") + color(positive) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundVisited=") + color(visited) + QLatin1Char('\n');
+        return out;
+    };
+
+    QString scheme = QStringLiteral("[General]\nName=%1\nColorScheme=%2\n")
+                         .arg(QString::fromUtf8(theme.name), QString::fromUtf8(theme.id));
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Window"), window, alternate, text,
+                                        inactive);
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Header"), window, alternate, text,
+                                        inactive);
+    scheme += QLatin1Char('\n') +
+              group(QStringLiteral("Colors:Header][Inactive"), window, alternate, inactive,
+                    inactive);
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Button"), button, alternate, text,
+                                        inactive);
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:View"), base, alternate, text,
+                                        inactive);
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Selection"), accent, accent,
+                                        accent_text, accent_text);
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Tooltip"),
+                                        palette.color(QPalette::ToolTipBase), alternate,
+                                        palette.color(QPalette::ToolTipText), inactive);
+    scheme += QStringLiteral("\n[WM]\nactiveBackground=") + color(window) +
+              QStringLiteral("\nactiveForeground=") + color(text) +
+              QStringLiteral("\ninactiveBackground=") + color(window) +
+              QStringLiteral("\ninactiveForeground=") + color(inactive) +
+              QStringLiteral("\nframe=") + color(window) +
+              QStringLiteral("\ninactiveFrame=") + color(window) + QLatin1Char('\n');
+
+    const QString directory = QString::fromStdString(Common::FS::PathToUTF8String(
+                                  Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir))) +
+                              QStringLiteral("/kde-color-schemes");
+    if (!QDir().mkpath(directory)) {
+        return {};
+    }
+    const QString path = directory + QLatin1Char('/') + QString::fromUtf8(theme.id) +
+                         QStringLiteral(".colors");
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return {};
+    }
+    file.write(scheme.toUtf8());
+    if (!file.commit()) {
+        return {};
+    }
+    return path;
+}
+#endif
+
 static QPalette MakePresetPalette(const UISettings::Theme& theme) {
     const bool dark = theme.dark;
     const auto color = [dark, branded = theme.branded](QRgb neutral_dark, QRgb neutral_light,
@@ -6204,6 +6316,14 @@ static QPalette MakePresetPalette(const UISettings::Theme& theme) {
     return palette;
 }
 
+static void MakeMenuTranslucent(QMenu* menu) {
+    // A top-level QMenu paints its own window background, so a rounded style sheet border leaves
+    // square corners unless the menu window itself is translucent.
+    if (!menu->testAttribute(Qt::WA_TranslucentBackground)) {
+        menu->setAttribute(Qt::WA_TranslucentBackground);
+    }
+}
+
 void MainWindow::UpdateUITheme() {
     const QScopedValueRollback guard(updating_theme, true);
     const auto& theme = UISettings::GetTheme(UISettings::values.theme);
@@ -6213,7 +6333,19 @@ void MainWindow::UpdateUITheme() {
         use_system ? Qt::ColorScheme::Unknown
                    : theme.dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
 #endif
-    qApp->setPalette(use_system ? QPalette{} : MakePresetPalette(theme));
+    const QPalette preset_palette = use_system ? QPalette{} : MakePresetPalette(theme);
+#ifdef Q_OS_LINUX
+    const bool kde_desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP")
+                                 .contains(QStringLiteral("KDE"), Qt::CaseInsensitive);
+    if (use_system || !kde_desktop) {
+        qApp->setProperty("KDE_COLOR_SCHEME_PATH", QVariant());
+    } else {
+        const QString scheme = WriteKdeDecorationScheme(theme, preset_palette);
+        qApp->setProperty("KDE_COLOR_SCHEME_PATH",
+                          scheme.isEmpty() ? QVariant{} : QVariant(scheme));
+    }
+#endif
+    qApp->setPalette(preset_palette);
 #ifdef Q_OS_LINUX
     if (use_system) {
         auto request = QDBusMessage::createMethodCall(
@@ -6258,13 +6390,30 @@ void MainWindow::UpdateUITheme() {
     }
 
     if (window_color_changed && isVisible() && windowHandle() &&
-        QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
-        auto* native_window = windowHandle();
-        const auto flags = native_window->flags();
-        if (!flags.testFlag(Qt::FramelessWindowHint)) {
-            // Qt Wayland's client decoration reads the application palette when it is created.
-            native_window->setFlags(flags | Qt::FramelessWindowHint);
-            native_window->setFlags(flags);
+        QGuiApplication::platformName().startsWith(QStringLiteral("wayland")) &&
+        !qEnvironmentVariable("XDG_CURRENT_DESKTOP")
+             .contains(QStringLiteral("KDE"), Qt::CaseInsensitive)) {
+        // Qt Wayland's client decoration reads the application palette when it is created, so
+        // recreate it for every open window, not only the main one. KWin draws server-side
+        // decorations and follows the KDE_COLOR_SCHEME_PATH hint set above instead.
+        for (QWidget* top_level : QApplication::topLevelWidgets()) {
+            auto* native_window = top_level->windowHandle();
+            const auto type = top_level->windowType();
+            if (!top_level->isVisible() || !native_window || type == Qt::Popup ||
+                type == Qt::ToolTip) {
+                continue;
+            }
+            const auto flags = native_window->flags();
+            if (!flags.testFlag(Qt::FramelessWindowHint)) {
+                native_window->setFlags(flags | Qt::FramelessWindowHint);
+                native_window->setFlags(flags);
+            }
+        }
+    }
+
+    for (QWidget* widget : QApplication::allWidgets()) {
+        if (auto* menu = qobject_cast<QMenu*>(widget)) {
+            MakeMenuTranslucent(menu);
         }
     }
 

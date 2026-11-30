@@ -318,6 +318,7 @@ void BackgroundDropZone::dropEvent(QDropEvent* event) {
 }
 
 ColorSwatchButton::ColorSwatchButton(QWidget* parent) : QPushButton{parent} {
+    setObjectName(QStringLiteral("colorSwatch"));
     setCursor(Qt::PointingHandCursor);
     setFixedSize(72, 24);
 }

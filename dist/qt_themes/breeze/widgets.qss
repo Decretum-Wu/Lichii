@@ -182,15 +182,35 @@ QTreeView#profile_list::item:selected {
     color: palette(highlighted-text);
 }
 
+QHeaderView {
+    background: transparent;
+    border: 0;
+}
+
 QTreeView#hotkey_list QHeaderView::section,
 QTreeView#profile_list QHeaderView::section,
-GameTree QHeaderView::section {
+GameTree QHeaderView::section,
+QHeaderView::section {
     background: palette(alternate-base);
     color: palette(window-text);
     border: 0;
     border-bottom: 1px solid palette(midlight);
     padding: 7px 6px;
     font-weight: 600;
+}
+
+QTableCornerButton::section {
+    background: palette(alternate-base);
+    border: 0;
+    border-bottom: 1px solid palette(midlight);
+}
+
+QHeaderView::section:first {
+    border-top-left-radius: 9px;
+}
+
+QHeaderView::section:last {
+    border-top-right-radius: 9px;
 }
 
 QListWidget#selectorList {
@@ -342,6 +362,36 @@ QRadioButton::indicator:checked {
     width: 11px;
     height: 11px;
     border-radius: 8px;
+}
+
+QTreeView::indicator, QListView::indicator, QTableView::indicator {
+    width: 15px;
+    height: 15px;
+    background: palette(base);
+    border: 1px solid palette(mid);
+    border-radius: 5px;
+}
+
+QTreeView::indicator:hover, QTreeView::indicator:focus,
+QListView::indicator:hover, QListView::indicator:focus,
+QTableView::indicator:hover, QTableView::indicator:focus {
+    border-color: palette(highlight);
+}
+
+QTreeView::indicator:checked, QTreeView::indicator:indeterminate,
+QListView::indicator:checked, QListView::indicator:indeterminate,
+QTableView::indicator:checked, QTableView::indicator:indeterminate {
+    background: palette(highlight);
+    border-color: palette(highlight);
+}
+
+QTreeView::indicator:checked, QListView::indicator:checked, QTableView::indicator:checked {
+    image: url(:/appearance/check-@check-ink@.png);
+}
+
+QTreeView::indicator:indeterminate, QListView::indicator:indeterminate,
+QTableView::indicator:indeterminate {
+    image: url(:/appearance/mixed-@check-ink@.png);
 }
 
 QSlider::groove {
@@ -499,4 +549,13 @@ QFrame#gameDetailsActions QPushButton:enabled {
 QFrame#gameDetailsActions QPushButton:enabled:hover,
 QFrame#gameDetailsActions QPushButton:focus {
     border-color: palette(text);
+}
+
+/* The swatches paint themselves; the generic button padding must not enlarge the fixed box. */
+QPushButton#colorSwatch {
+    min-height: 24px;
+    max-height: 24px;
+    padding: 0;
+    border: 0;
+    background: transparent;
 }
