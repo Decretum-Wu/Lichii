@@ -1545,8 +1545,9 @@ template <class P>
 std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(DAddr cpu_addr,
                                                                                u64 size) {
     std::optional<VideoCore::RasterizerDownloadArea> area{};
+    const bool accurate = Settings::IsGPULevelHigh();
     ForEachImageInRegion(cpu_addr, size, [&](ImageId, ImageBase& image) {
-        if (False(image.flags & ImageFlagBits::GpuModified)) {
+        if (False(image.flags & ImageFlagBits::GpuModified) || (accurate && !IsDownloadable(image))) {
             return;
         }
         if (!area) {
@@ -1557,6 +1558,11 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
         }
         area->start_address = (std::min)(area->start_address, image.cpu_addr);
         area->end_address = (std::max)(area->end_address, image.cpu_addr_end);
+        if (accurate) {
+            // A still-bound render target can be written again without queuing a download.
+            area->preemtive = false;
+            return;
+        }
         for (auto image_view_id : image.image_view_ids) {
             auto& image_view = slot_image_views[image_view_id];
             image_view.flags |= ImageViewFlagBits::PreemtiveDownload;
@@ -2306,6 +2312,30 @@ bool TextureCache<P>::IsRegionGpuModified(DAddr addr, size_t size) {
         return true;
     });
     return is_modified;
+}
+
+template <class P>
+bool TextureCache<P>::PrepareBufferCopyToImage(GPUVAddr address, size_t size) {
+    const auto segments = gpu_memory->GetSubmappedRange(address, size);
+    bool overlaps = false;
+    for (const auto& [gpu_addr, bytes] : segments) {
+        const auto cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
+        if (!cpu_addr || !page_filter.Any(*cpu_addr, bytes)) {
+            continue;
+        }
+        bool has_image = false;
+        ForEachImageInRegion(*cpu_addr, bytes, [&](ImageId, ImageBase&) {
+            has_image = true;
+            return true;
+        });
+        if (has_image) {
+            // The raw write only replaces part of the image. Preserve any other GPU writes
+            // in guest memory before a write through the buffer mapping invalidates it.
+            DownloadMemory(*cpu_addr, bytes);
+            overlaps = true;
+        }
+    }
+    return overlaps;
 }
 
 template <class P>
@@ -4695,8 +4725,10 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
 
 template <class P>
 void TextureCache<P>::ArmImageReadTraps(ImageBase& image) {
-    if (!Tegra::g_nx2_ampere.load(std::memory_order_relaxed) ||
-        Settings::values.use_reactive_flushing.GetValue() || image.info.forced_flushed ||
+    const bool accurate = Settings::IsGPULevelHigh();
+    if ((!Tegra::g_nx2_ampere.load(std::memory_order_relaxed) && !accurate &&
+         !Settings::values.use_reactive_flushing.GetValue()) ||
+        (image.info.forced_flushed && !accurate) ||
         False(image.flags & ImageFlagBits::Tracked) ||
         True(image.flags & ImageFlagBits::Sparse) || !IsDownloadable(image)) {
         return;

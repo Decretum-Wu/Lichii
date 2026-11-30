@@ -23,6 +23,7 @@
 #include "common/common_types.h"
 #include "common/div_ceil.h"
 #include "common/logging.h"
+#include "common/settings.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/nx2_perf.h"
 
@@ -48,13 +49,14 @@ enum class Type {
 /// Frames since start, moved by BufferCache::TickFrame. Hot page state is dropped every 128.
 inline std::atomic<u32> g_hot_page_epoch{0};
 
-/// EDEN_NX2_HOT_PAGES=0 turns the hot page handling off.
+/// Fast mode can reuse a hot page's first upload until the next frame. Accurate mode tracks
+/// writes after that upload too, because a later draw in the same frame can read the new bytes.
 [[nodiscard]] inline bool HotPagesEnabled() {
-    static const bool enabled = [] {
+    static const int override = [] {
         const char* value = std::getenv("EDEN_NX2_HOT_PAGES");
-        return value == nullptr || value[0] != '0';
+        return value == nullptr ? -1 : int(value[0] != '0');
     }();
-    return enabled;
+    return override < 0 ? !Settings::IsGPULevelHigh() : override != 0;
 }
 
 template <class DeviceTracker, size_t stack_words, size_t size_bytes>

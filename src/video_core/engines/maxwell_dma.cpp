@@ -188,6 +188,9 @@ void MaxwellDMA::Launch() {
                         tmp_write_buffer(memory_manager, regs.offset_in, regs.line_length_in,
                                          &read_buffer);
                     tmp_write_buffer.SetAddressAndSize(regs.offset_out, regs.line_length_in);
+                } else {
+                    memory_manager.InvalidateRegion(regs.offset_out, regs.line_length_in,
+                                                    VideoCommon::CacheType::ShaderCache);
                 }
             }
         }
