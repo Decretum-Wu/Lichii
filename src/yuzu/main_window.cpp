@@ -6392,6 +6392,41 @@ void MainWindow::UpdateUITheme() {
         rules.replace(QStringLiteral("@check-ink@"),
                       dark_check_ink ? QStringLiteral("dark") : QStringLiteral("light"));
         rules.replace(QStringLiteral("@menu-bar-background@"), window.name());
+        // Eglantine themes fill both accuracy states with their own badge tint; the neutral and
+        // system themes fill FAST with the palette accent and give ACCURATE an accent outline.
+        const bool has_badge_tint = theme.gpu_fast_color != 0 && theme.gpu_accurate_color != 0;
+        const std::string_view theme_id = theme.id;
+        const auto accurate_text = [&theme_id]() -> QString {
+            if (theme_id == "default_dark") {
+                return QStringLiteral("white");
+            }
+            if (theme_id == "default_light") {
+                return QStringLiteral("black");
+            }
+            return QStringLiteral("palette(button-text)");
+        }();
+        rules.replace(QStringLiteral("@gpu-accurate-text@"), accurate_text);
+        if (has_badge_tint) {
+            rules.replace(QStringLiteral("@gpu-accurate-background@"),
+                          QColor(theme.gpu_accurate_color).name());
+            rules.replace(QStringLiteral("@gpu-accurate-border@"), QStringLiteral("none"));
+            rules.replace(QStringLiteral("@gpu-fast-background@"),
+                          QColor(theme.gpu_fast_color).name());
+            rules.replace(QStringLiteral("@gpu-fast-border@"), QStringLiteral("none"));
+            rules.replace(QStringLiteral("@gpu-fast-text@"),
+                          QStringLiteral("palette(button-text)"));
+        } else {
+            rules.replace(QStringLiteral("@gpu-accurate-background@"),
+                          QStringLiteral("transparent"));
+            rules.replace(QStringLiteral("@gpu-accurate-border@"),
+                          QStringLiteral("2px solid palette(highlight)"));
+            rules.replace(QStringLiteral("@gpu-fast-background@"),
+                          QStringLiteral("palette(highlight)"));
+            rules.replace(QStringLiteral("@gpu-fast-border@"),
+                          QStringLiteral("2px solid transparent"));
+            rules.replace(QStringLiteral("@gpu-fast-text@"),
+                          QStringLiteral("palette(highlighted-text)"));
+        }
         if (qApp->styleSheet() != rules) {
             qApp->setStyleSheet(rules);
         }

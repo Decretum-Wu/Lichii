@@ -488,16 +488,16 @@ QStatusBar QPushButton:enabled:hover, QStatusBar QPushButton:checked {
     background: palette(midlight);
 }
 
-QStatusBar QPushButton#RendererStatusBarButton:enabled {
-    background: rgba(61, 174, 233, 55);
+QStatusBar QPushButton#GPUStatusBarButton:enabled:checked {
+    background: @gpu-accurate-background@;
+    border: @gpu-accurate-border@;
+    color: @gpu-accurate-text@;
 }
 
-QStatusBar QPushButton#GPUStatusBarButton:enabled {
-    background: rgba(235, 165, 57, 55);
-}
-
-QStatusBar QPushButton#DockingStatusBarButton:enabled {
-    background: rgba(157, 113, 227, 55);
+QStatusBar QPushButton#GPUStatusBarButton:enabled:!checked {
+    background: @gpu-fast-background@;
+    border: @gpu-fast-border@;
+    color: @gpu-fast-text@;
 }
 
 QStatusBar QPushButton#TogglableStatusBarButton:checked:enabled {

@@ -62,6 +62,9 @@ struct Theme {
     const char* id;
     bool dark;
     bool branded;
+    /// GPU accuracy status badge fills; 0 uses the palette accent.
+    u32 gpu_fast_color = 0;
+    u32 gpu_accurate_color = 0;
 };
 
 inline constexpr char system_theme[] = "system";
