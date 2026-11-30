@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <latch>
 #include <new>
+#include <span>
 #include <thread>
 #include <vector>
 
