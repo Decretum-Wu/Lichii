@@ -595,11 +595,17 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
         [this](const std::function<void(DAddr, size_t)>& callback) {
             gpu.ForEachPendingCpuWrite(callback);
         });
-    buffer_cache.SetReadRunPageFilter([this](DAddr addr, u64 size) {
-        return !texture_cache.page_filter.Any(addr, size) &&
-               !query_cache.page_filter.Any(addr, size) &&
-               !buffer_cache_runtime.Nx2Slots().HasOwed();
-    });
+    const char* const adjacent_readback_env = std::getenv("EDEN_NX2_ADJACENT_READBACK");
+    const bool adjacent_readback =
+        !adjacent_readback_env || std::string_view{adjacent_readback_env} != "0";
+    LOG_INFO(Render_Vulkan, "Adjacent GPU readback: {}", adjacent_readback ? "on" : "off");
+    if (adjacent_readback) {
+        buffer_cache.SetReadRunPageFilter([this](DAddr addr, u64 size) {
+            return !texture_cache.page_filter.Any(addr, size) &&
+                   !query_cache.page_filter.Any(addr, size) &&
+                   !buffer_cache_runtime.Nx2Slots().HasOwed();
+        });
+    }
     VideoCommon::GpuSplit::Get().SetIdleHook(
         [](void* argument) {
             auto* const rasterizer = static_cast<RasterizerVulkan*>(argument);
