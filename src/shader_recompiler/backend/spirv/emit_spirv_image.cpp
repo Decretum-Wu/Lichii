@@ -499,6 +499,24 @@ Id BitTest(EmitContext& ctx, Id mask, Id bit) {
     return ctx.OpINotEqual(ctx.U1, bit_value, ctx.u32_zero_value);
 }
 
+Id NormalizeRectangleSample(EmitContext& ctx, const IR::TextureInstInfo& info,
+                           const IR::Value& index, Id coords) {
+    if (info.type != TextureType::Color2D || ctx.rectangle_textures_member_index == ~0U ||
+        ctx.texture_rescaling_index + info.descriptor_index.Value() >=
+            NUM_TEXTURE_SCALING_WORDS * 32) {
+        return coords;
+    }
+    const Id member = ctx.Const(ctx.rectangle_textures_member_index);
+    const Id rectangle = IsScaled(ctx, IR::Value{info.descriptor_index.Value()}, member,
+                                  ctx.texture_rescaling_index);
+    const Id image = TextureImage(ctx, info, index);
+    const Id size = ctx.OpImageQuerySizeLod(ctx.U32[2], image, ctx.u32_zero_value);
+    const Id extent = ctx.OpConvertUToF(ctx.F32[2], size);
+    const Id scaled = ctx.OpFDiv(ctx.F32[2], coords, extent);
+    const Id mask = ctx.OpCompositeConstruct(ctx.TypeVector(ctx.U1, 2), rectangle, rectangle);
+    return ctx.OpSelect(ctx.F32[2], mask, scaled, coords);
+}
+
 Id ImageGatherSubpixelOffset(EmitContext& ctx, const IR::TextureInstInfo& info, Id texture,
                              Id coords) {
     // Apply a subpixel offset of 1/512 the texel size of the texture to ensure same rounding on
@@ -660,6 +678,7 @@ Id EmitBoundImageWrite(EmitContext&) {
 Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords,
                               Id bias_lc, const IR::Value& offset) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
+    coords = NormalizeRectangleSample(ctx, info, index, coords);
     const bool is_integer{IsTextureInteger(ctx, info)};
     const Id result_type{is_integer ? ctx.U32[4] : ctx.F32[4]};
     Id color;
@@ -685,6 +704,7 @@ Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value&
 Id EmitImageSampleExplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords,
                               Id lod, const IR::Value& offset) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
+    coords = NormalizeRectangleSample(ctx, info, index, coords);
     const bool is_integer{IsTextureInteger(ctx, info)};
     const Id result_type{is_integer ? ctx.U32[4] : ctx.F32[4]};
     const ImageOperands operands(ctx, false, true, false, lod, offset);

@@ -370,6 +370,7 @@ public:
     u32 rescaling_textures_member_index{};
     u32 rescaling_images_member_index{};
     u32 rescaling_downfactor_member_index{};
+    u32 rectangle_textures_member_index{~0U};
     u32 texture_rescaling_index{};
     u32 image_rescaling_index{};
 

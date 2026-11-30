@@ -1263,7 +1263,7 @@ private:
 
 // Expects the sample's descriptor to be assigned: the size query reads the same texture (and
 // the same element of a descriptor array).
-void PatchImageSampleImplicitLod(IR::Block& block, IR::Inst& inst) {
+void NormalizeRectangleCoordinates(IR::Block& block, IR::Inst& inst) {
     IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
     const auto info{inst.Flags<IR::TextureInstInfo>()};
     const IR::Value coord(inst.Arg(1));
@@ -1419,11 +1419,13 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             inst->SetFlags(flags);
             break;
         case IR::Opcode::ImageSampleImplicitLod:
+        case IR::Opcode::ImageSampleExplicitLod:
             if (flags.type != TextureType::Color2D) {
                 break;
             }
             // Normalized once the descriptor is known (below).
             is_rect_sample =
+                (!host_info.runtime_rectangle_sampling || program.stage == Stage::Compute) &&
                 !cbuf.bindless && ReadTextureTypeCached(env, cbuf) == TextureType::Color2DRect;
             break;
         case IR::Opcode::ImageFetch:
@@ -1583,7 +1585,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             inst->SetArg(0, IR::Value{});
         }
         if (is_rect_sample) {
-            PatchImageSampleImplicitLod(*texture_inst.block, *texture_inst.inst);
+            NormalizeRectangleCoordinates(*texture_inst.block, *texture_inst.inst);
         }
 
         if (!host_info.support_snorm_render_buffer && inst->GetOpcode() == IR::Opcode::ImageFetch &&

@@ -1448,14 +1448,18 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         scheduler.InvalidateDescriptorBuffer();
     }
     const auto rescaling_data = rescaling.Data();
+    const auto rectangles = rescaling.RectangleTextures();
     const bool push_rescaling = !same_draw_state || !has_pushed_rescaling ||
                                 last_rescaling_words != rescaling_data;
+    const bool push_rectangles = num_textures != 0 &&
+                                 (!same_draw_state || last_rectangle_words != rectangles);
     const bool push_render_area = render_area.uses_render_area &&
                                   (!same_draw_state || !last_uses_render_area ||
                                    last_render_area_words != render_area.words);
     if (reuse_draw_state) {
         last_configure_recording_epoch = recording_epoch;
         last_rescaling_words = rescaling_data;
+        last_rectangle_words = rectangles;
         has_pushed_rescaling = true;
         last_render_area_words = render_area.words;
         last_uses_render_area = render_area.uses_render_area;
@@ -1469,7 +1473,7 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
     last_bound_descriptor_chunk = descriptor_buffer_chunk;
     if (VideoCommon::Nx2GpuSide::On(VideoCommon::Nx2GpuSide::Opt::DrawState) &&
         !mesh_emulation && !bind_pipeline && !bind_descriptor_buffer && !push_rescaling &&
-        !update_rescaling && !push_render_area &&
+        !update_rescaling && !push_render_area && !push_rectangles &&
         (!descriptor_set_layout ||
          (uses_descriptor_buffer ? !set_descriptor_offset : !update_descriptors))) {
         return true;
@@ -1478,7 +1482,7 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                       set_descriptor_offset,
                       descriptor_buffer_offset, descriptor_buffer_chunk, bind_descriptor_buffer,
                       mesh_set_slot, rescaling_data, is_rescaling, update_rescaling,
-                      push_rescaling, push_render_area,
+                      push_rescaling, push_render_area, push_rectangles, rectangles,
                       uses_render_area = render_area.uses_render_area,
                       render_area_data = render_area.words](vk::CommandBuffer cmdbuf) {
         if (bind_descriptor_buffer) {
@@ -1529,6 +1533,11 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
             cmdbuf.PushConstants(pipeline_layout, VK_SHADER_STAGE_ALL_GRAPHICS,
                                  RENDERAREA_LAYOUT_OFFSET, sizeof(render_area_data),
                                  &render_area_data);
+        }
+        if (push_rectangles) {
+            cmdbuf.PushConstants(pipeline_layout, push_stages,
+                                 Shader::Backend::SPIRV::RECTANGLE_TEXTURES_OFFSET,
+                                 sizeof(rectangles), rectangles.data());
         }
         if (!descriptor_set_layout) {
             return;

@@ -415,6 +415,7 @@ private:
     u32 last_descriptor_buffer_chunk{};
     u64 last_descriptor_buffer_generation{};
     std::array<u32, 6> last_rescaling_words{};
+    std::array<u32, 4> last_rectangle_words{};
     bool has_pushed_rescaling{false};
     u64 last_configure_recording_epoch{~u64{0}};
     std::array<f32, 4> last_render_area_words{};
