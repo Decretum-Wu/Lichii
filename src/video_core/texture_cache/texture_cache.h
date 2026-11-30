@@ -3817,22 +3817,20 @@ bool TextureCache<P>::UploadsByLayer(const ImageBase& image) const noexcept {
     // Title 1's terrain arrays (8192x8192x68 ASTC, 1.45 GB each) get a few layers streamed in at a
     // time; re-decoding all of them for each took a 2 GiB staging buffer and stalled the GPU.
     if constexpr (requires { &Runtime::AccelerateImageUploadLayers; }) {
-        if (True(image.flags & ImageFlagBits::SparseLayers)) {
-            return true;
+        if (!LayersByOffset(image.flags)) {
+            return false;
         }
-        if (True(image.flags & ImageFlagBits::CompactLayers)) {
-            return False(image.flags & ImageFlagBits::NonContiguous);
+        if (True(image.flags & (ImageFlagBits::SparseLayers | ImageFlagBits::CompactLayers))) {
+            return true;
         }
         if (UploadsAdmittedLayers(image.flags)) {
             return true;
         }
-        // A layer is looked up by its offset from the image's start, so a mapping in pieces has no
-        // layer to mark.
         return True(image.flags & ImageFlagBits::AcceleratedUpload) &&
                image.info.type == ImageType::e2D && image.info.resources.layers > 1 &&
                image.guest_size_bytes >= LayerUploadMinSize &&
                False(image.flags & (ImageFlagBits::Unbacked | ImageFlagBits::Sparse |
-                                    ImageFlagBits::Remapped | ImageFlagBits::NonContiguous));
+                                    ImageFlagBits::Remapped));
     } else {
         return false;
     }

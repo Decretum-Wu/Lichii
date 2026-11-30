@@ -231,15 +231,26 @@ TEST_CASE("The oversized BC6H array is rejected or backed without sparse residen
     CHECK(std::memcmp(upload.mapped_span.data(), download.mapped_span.data(), 16) == 0);
 }
 
+TEST_CASE("Layers are found by offset only when the image is one range",
+          "[video_core][vulkan][unbacked_fallback]") {
+    using VideoCommon::ImageFlagBits;
+    CHECK(VideoCommon::LayersByOffset(ImageFlagBits::SparseLayers));
+    CHECK(VideoCommon::LayersByOffset(ImageFlagBits::CompactLayers | ImageFlagBits::Converted));
+    // A sparse array the guest mapped in pieces has no range to count a layer from, sparse layers
+    // or not.
+    CHECK_FALSE(VideoCommon::LayersByOffset(ImageFlagBits::SparseLayers |
+                                            ImageFlagBits::NonContiguous));
+    CHECK_FALSE(VideoCommon::LayersByOffset(ImageFlagBits::NonContiguous));
+}
+
 TEST_CASE("An admitted array streams layers only when the host holds the guest's bytes",
           "[video_core][vulkan][unbacked_fallback]") {
     using VideoCommon::ImageFlagBits;
     constexpr auto admitted = ImageFlagBits::StreamedLayers;
     CHECK(VideoCommon::UploadsAdmittedLayers(admitted));
-    // A converted array holds a format the guest bytes are not, one mapped in pieces has no single
-    // range per layer, and a dropped image has nothing to upload into.
+    // A converted array holds a format the guest bytes are not, and a dropped or sparse one has
+    // nothing of the guest's to place: those upload whole.
     CHECK_FALSE(VideoCommon::UploadsAdmittedLayers(admitted | ImageFlagBits::Converted));
-    CHECK_FALSE(VideoCommon::UploadsAdmittedLayers(admitted | ImageFlagBits::NonContiguous));
     CHECK_FALSE(VideoCommon::UploadsAdmittedLayers(admitted | ImageFlagBits::Sparse));
     CHECK_FALSE(VideoCommon::UploadsAdmittedLayers(admitted | ImageFlagBits::Unbacked));
     CHECK_FALSE(VideoCommon::UploadsAdmittedLayers(admitted | ImageFlagBits::Remapped));

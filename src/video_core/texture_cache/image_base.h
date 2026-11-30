@@ -72,13 +72,17 @@ enum class ImageFlagBits : u32 {
 };
 DECLARE_ENUM_FLAG_OPERATORS(ImageFlagBits)
 
-/// A large array the allocator admitted over the dense limit streams only the layers it is written
-/// to, as the sparse ones do. A layer whose bytes the host does not hold as the guest wrote them —
-/// a converted format, a mapping in pieces, or a dropped image — uploads whole instead.
+/// A layer is found by its offset from the image's start, which an image the guest mapped in more
+/// than one piece does not have: its writes upload whole.
+[[nodiscard]] constexpr bool LayersByOffset(ImageFlagBits flags) noexcept {
+    return False(flags & ImageFlagBits::NonContiguous);
+}
+
+/// A large array the allocator admitted over the dense limit streams the layers it is written to,
+/// as the sparse ones do, unless the host holds it in a format the guest did not write.
 [[nodiscard]] constexpr bool UploadsAdmittedLayers(ImageFlagBits flags) noexcept {
-    constexpr ImageFlagBits excluded =
-        ImageFlagBits::NonContiguous | ImageFlagBits::Unbacked | ImageFlagBits::Sparse |
-        ImageFlagBits::Remapped | ImageFlagBits::Converted;
+    constexpr ImageFlagBits excluded = ImageFlagBits::Converted | ImageFlagBits::Unbacked |
+                                       ImageFlagBits::Sparse | ImageFlagBits::Remapped;
     return True(flags & ImageFlagBits::StreamedLayers) && False(flags & excluded);
 }
 
