@@ -43,13 +43,10 @@ enum class PresentResult {
     Shown,       ///< VK_SUCCESS or VK_SUBOPTIMAL_KHR: the present id can be waited for.
     OutOfDate,   ///< Refused: recreate the swapchain for the next frame.
     SurfaceLost, ///< Refused: recreate the surface and the swapchain for the next frame.
-    NotQueued,   ///< Out of memory: the present may not have been queued at all, leaving its
-                 ///< semaphore signalled and its image acquired. Recreate for the next frame.
     Failed,      ///< Anything else: logged, the frame counts as not shown.
 };
 
-/// A refused present (OutOfDate, SurfaceLost) still waits on its semaphores, so it leaves no wait
-/// behind; an out of memory one may not, and only a new swapchain lets go of what it held.
+/// A refused present still waits on its semaphores, so none of these leaves a wait behind.
 constexpr PresentResult ClassifyPresent(VkResult result) {
     switch (result) {
     case VK_SUCCESS:
@@ -59,35 +56,9 @@ constexpr PresentResult ClassifyPresent(VkResult result) {
         return PresentResult::OutOfDate;
     case VK_ERROR_SURFACE_LOST_KHR:
         return PresentResult::SurfaceLost;
-    case VK_ERROR_OUT_OF_HOST_MEMORY:
-    case VK_ERROR_OUT_OF_DEVICE_MEMORY:
-        return PresentResult::NotQueued;
     default:
         return PresentResult::Failed;
     }
-}
-
-/// Errors the present loop recovers from by recreating the swapchain (or discarding the frame
-/// once its attempts run out). Out of memory is one: recreating after an out of memory present
-/// can run out again, and that must not end the present thread.
-constexpr bool RecoverableAtPresent(VkResult result) {
-    switch (result) {
-    case VK_ERROR_SURFACE_LOST_KHR:
-    case VK_INCOMPLETE:
-    case VK_ERROR_OUT_OF_DATE_KHR:
-    case VK_ERROR_NATIVE_WINDOW_IN_USE_KHR:
-    case VK_ERROR_OUT_OF_HOST_MEMORY:
-    case VK_ERROR_OUT_OF_DEVICE_MEMORY:
-        return true;
-    default:
-        return false;
-    }
-}
-
-/// The swapchain has to be recreated before the next acquire.
-constexpr bool RecreateAfterPresent(PresentResult result) {
-    return result == PresentResult::OutOfDate || result == PresentResult::SurfaceLost ||
-           result == PresentResult::NotQueued;
 }
 
 enum class PresentEnd {

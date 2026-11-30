@@ -23,7 +23,6 @@
 #include "video_core/renderer_vulkan/vk_present_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
-#include "video_core/vulkan_common/vk_enum_string_helper.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_surface.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -571,42 +570,7 @@ void PresentManager::DiscardFrame(Frame* frame) {
     };
 
     std::scoped_lock submit_lock{scheduler.submit_mutex};
-    const auto out_of_memory = [](VkResult result) {
-        return result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    };
-    VkResult result = device.GetGraphicsQueue().Submit(submit_info, *frame->present_done);
-    if (out_of_memory(result)) {
-        // A failed submit queues nothing, so the frame's fence would never signal and the next
-        // GetRenderFrame would wait for it for ever. Let the GPU finish its work, then try again.
-        LOG_ERROR(Render_Vulkan, "Discarding a frame failed with {}, retrying once the GPU is idle",
-                  string_VkResult(result));
-        result = device.GetLogical().WaitIdle();
-        if (result == VK_SUCCESS) {
-            result = device.GetGraphicsQueue().Submit(submit_info, *frame->present_done);
-            if (out_of_memory(result)) {
-                // The GPU is idle, so nothing uses the frame's semaphore or fence: replace them
-                // with an unsignalled semaphore and a signalled fence, as a discard would leave.
-                LOG_ERROR(Render_Vulkan, "Discarding a frame failed again with {}, resetting it",
-                          string_VkResult(result));
-                auto& dld = device.GetLogical();
-                frame->render_ready = dld.CreateSemaphore({
-                    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-                    .pNext = nullptr,
-                    .flags = 0,
-                });
-                frame->present_done = dld.CreateFence({
-                    .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-                    .pNext = nullptr,
-                    .flags = VK_FENCE_CREATE_SIGNALED_BIT,
-                });
-                return;
-            }
-        }
-    }
-    if (result == VK_ERROR_DEVICE_LOST) {
-        device.ReportLoss();
-    }
-    vk::Check(result);
+    void(device.GetGraphicsQueue().Submit(submit_info, *frame->present_done));
 }
 
 void PresentManager::CopyToSwapchain(Frame* frame) {
@@ -635,7 +599,12 @@ void PresentManager::CopyToSwapchain(Frame* frame) {
             // Draw to swapchain.
             CopyToSwapchainImpl(frame, submitted);
         },
-        [](const vk::Exception& except) { return RecoverableAtPresent(except.GetResult()); },
+        [](const vk::Exception& except) {
+            const VkResult result = except.GetResult();
+            return result == VK_ERROR_SURFACE_LOST_KHR || result == VK_INCOMPLETE ||
+                   result == VK_ERROR_OUT_OF_DATE_KHR ||
+                   result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR;
+        },
         [&](const vk::Exception& except) {
             swapchain.ReportRecovery(except.GetResult(), "present",
                                      std::chrono::steady_clock::now() - began);
