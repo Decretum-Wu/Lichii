@@ -39,20 +39,37 @@ constexpr AcquireAction ClassifyAcquire(VkResult result) {
     }
 }
 
-/// True when the surface reports a size other than the swapchain's. An undefined current extent
-/// (0xFFFFFFFF, the surface follows the swapchain) never counts as a change.
-constexpr bool SurfaceExtentChanged(VkExtent2D surface_extent, VkExtent2D swapchain_extent) {
-    constexpr u32 undefined = 0xFFFFFFFFu;
-    if (surface_extent.width == undefined || surface_extent.height == undefined) {
-        return false;
+enum class PresentResult {
+    Shown,       ///< VK_SUCCESS or VK_SUBOPTIMAL_KHR: the present id can be waited for.
+    OutOfDate,   ///< Refused: recreate the swapchain for the next frame.
+    SurfaceLost, ///< Refused: recreate the surface and the swapchain for the next frame.
+    NotQueued,   ///< Out of memory: the present may not have been queued at all, leaving its
+                 ///< semaphore signalled and its image acquired. Recreate for the next frame.
+    Failed,      ///< Anything else: logged, the frame counts as not shown.
+};
+
+/// A refused present (OutOfDate, SurfaceLost) still waits on its semaphores, so it leaves no wait
+/// behind; an out of memory one may not, and only a new swapchain lets go of what it held.
+constexpr PresentResult ClassifyPresent(VkResult result) {
+    switch (result) {
+    case VK_SUCCESS:
+    case VK_SUBOPTIMAL_KHR:
+        return PresentResult::Shown;
+    case VK_ERROR_OUT_OF_DATE_KHR:
+        return PresentResult::OutOfDate;
+    case VK_ERROR_SURFACE_LOST_KHR:
+        return PresentResult::SurfaceLost;
+    case VK_ERROR_OUT_OF_HOST_MEMORY:
+    case VK_ERROR_OUT_OF_DEVICE_MEMORY:
+        return PresentResult::NotQueued;
+    default:
+        return PresentResult::Failed;
     }
-    return surface_extent.width != swapchain_extent.width ||
-           surface_extent.height != swapchain_extent.height;
 }
 
-/// Errors the present loop recovers from by recreating the swapchain, or by discarding the frame
-/// once its attempts run out. Out of memory is one: recreating after an out of memory present can
-/// run out again, and that must not end the present thread.
+/// Errors the present loop recovers from by recreating the swapchain (or discarding the frame
+/// once its attempts run out). Out of memory is one: recreating after an out of memory present
+/// can run out again, and that must not end the present thread.
 constexpr bool RecoverableAtPresent(VkResult result) {
     switch (result) {
     case VK_ERROR_SURFACE_LOST_KHR:
@@ -67,11 +84,56 @@ constexpr bool RecoverableAtPresent(VkResult result) {
     }
 }
 
-/// vkQueuePresentKHR ran out of memory: unlike a refused present, it may not have queued the
-/// present, leaving its semaphore signalled and its image acquired. Only a new swapchain lets go
-/// of them, so the next frame recreates it before acquiring.
-constexpr bool PresentNotQueued(VkResult result) {
-    return result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
+/// The swapchain has to be recreated before the next acquire.
+constexpr bool RecreateAfterPresent(PresentResult result) {
+    return result == PresentResult::OutOfDate || result == PresentResult::SurfaceLost ||
+           result == PresentResult::NotQueued;
+}
+
+enum class PresentEnd {
+    Done,      ///< The attempt returned: its submit (or its own discard) retires the frame.
+    Retired,   ///< A recoverable error after the copy was submitted: its fence retires the frame,
+               ///< and the next frame recovers the surface.
+    Discarded, ///< Every attempt failed before submitting: the caller discards the frame.
+};
+
+/// Runs one frame's present attempts. `attempt(recreate, submitted)` recreates first when asked,
+/// then copies and presents, and sets `submitted` once the copy is queued. A recoverable error
+/// before that retries with recreation. After it, the submit has queued the wait on the frame's
+/// render_ready semaphore and the signal of its fence: submitting or discarding the frame again
+/// would wait on a semaphore nothing signals, so the frame ends there.
+template <typename Exception, typename Attempt, typename Recoverable, typename OnRecover>
+PresentEnd RunPresentAttempts(u32 max_attempts, bool recreate_first, Attempt&& attempt,
+                              Recoverable&& recoverable, OnRecover&& on_recover) {
+    bool recreate = recreate_first;
+    for (u32 i = 0; i < max_attempts; ++i) {
+        bool submitted = false;
+        try {
+            attempt(recreate, submitted);
+            return PresentEnd::Done;
+        } catch (const Exception& exception) {
+            if (!recoverable(exception)) {
+                throw;
+            }
+            on_recover(exception);
+            if (submitted) {
+                return PresentEnd::Retired;
+            }
+            recreate = true;
+        }
+    }
+    return PresentEnd::Discarded;
+}
+
+/// True when the surface reports a size other than the swapchain's. An undefined current extent
+/// (0xFFFFFFFF, the surface follows the swapchain) never counts as a change.
+constexpr bool SurfaceExtentChanged(VkExtent2D surface_extent, VkExtent2D swapchain_extent) {
+    constexpr u32 undefined = 0xFFFFFFFFu;
+    if (surface_extent.width == undefined || surface_extent.height == undefined) {
+        return false;
+    }
+    return surface_extent.width != swapchain_extent.width ||
+           surface_extent.height != swapchain_extent.height;
 }
 
 /// Groups the failures of one recovery into a single event, so each is logged once at its start
