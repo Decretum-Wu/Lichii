@@ -19,11 +19,24 @@ namespace Service::SSL {
 
 // https://switchbrew.org/wiki/SSL_services#CertStore
 
-CertStore::CertStore(std::map<CaCertificateId, Certificate> certs) : m_certs{std::move(certs)} {
-    AddExtraCertificates();
+namespace {
+
+std::pair<const CaCertificateId, CertStore::Certificate> ProviderCa() {
+    return {CaCertificateId::NintendoClass2CAG3,
+            {
+                .status = TrustedCertStatus::EnabledTrusted,
+                .der_data = Common::Nextendo::NplnRootCertificate(),
+            }};
 }
 
-void CertStore::AddExtraCertificates() {
+} // namespace
+
+CertStore::CertStore(std::map<CaCertificateId, Certificate> certs)
+    : m_certs{std::move(certs)}, m_provider_ca{ProviderCa()} {
+    AddTestCa();
+}
+
+void CertStore::AddTestCa() {
     if (const auto test_ca = Network::LocalRedirect::TestCa(); !test_ca.empty()) {
         constexpr auto TestCaId = static_cast<CaCertificateId>(0x7FFF0001);
         m_test_ca.emplace(TestCaId, Certificate{
@@ -31,19 +44,12 @@ void CertStore::AddExtraCertificates() {
                                         .der_data = {test_ca.begin(), test_ca.end()},
                                     });
     }
-    if (Common::Nextendo::OnlinePlayActive()) {
-        m_provider_ca.emplace(CaCertificateId::NintendoClass2CAG3,
-                              Certificate{
-                                  .status = TrustedCertStatus::EnabledTrusted,
-                                  .der_data = Common::Nextendo::NplnRootCertificate(),
-                              });
-    }
 }
 
-CertStore::CertStore(Core::System& system) {
+CertStore::CertStore(Core::System& system) : m_provider_ca{ProviderCa()} {
     constexpr u64 CertStoreDataId = 0x0100000000000800ULL;
 
-    AddExtraCertificates();
+    AddTestCa();
 
     auto& fsc = system.GetFileSystemController();
 
@@ -104,15 +110,16 @@ CertStore::CertStore(Core::System& system) {
 CertStore::~CertStore() = default;
 
 template <typename F>
-void CertStore::ForEachCertificate(std::span<const CaCertificateId> certificate_ids, F&& f) {
+void CertStore::ForEachCertificate(std::span<const CaCertificateId> certificate_ids, bool provider,
+                                   F&& f) {
     if (m_test_ca) {
         f(*m_test_ca);
     }
-    if (m_provider_ca) {
-        f(*m_provider_ca);
+    if (provider) {
+        f(m_provider_ca);
     }
-    const auto replaced = [this](const CaCertificateId id) {
-        return m_provider_ca && id == m_provider_ca->first;
+    const auto replaced = [this, provider](const CaCertificateId id) {
+        return provider && id == m_provider_ca.first;
     };
     if (certificate_ids.size() == 1 && certificate_ids.front() == CaCertificateId::All) {
         for (const auto& entry : m_certs) {
@@ -133,10 +140,12 @@ void CertStore::ForEachCertificate(std::span<const CaCertificateId> certificate_
 
 Result CertStore::GetCertificates(u32* out_num_entries, std::span<u8> out_data,
                                   std::span<const CaCertificateId> certificate_ids) {
+    const bool provider = Common::Nextendo::OnlinePlayActive();
+
     // Ensure the buffer is large enough to hold the output.
     u32 required_size;
     R_TRY(this->GetCertificateBufSize(std::addressof(required_size), out_num_entries,
-                                      certificate_ids));
+                                      certificate_ids, provider));
     R_UNLESS(out_data.size_bytes() >= required_size, ResultUnknown);
 
     // Make parallel arrays.
@@ -147,7 +156,7 @@ Result CertStore::GetCertificates(u32* out_num_entries, std::span<u8> out_data,
     u32 cur_der_offset = der_data_offset;
 
     // Fill output.
-    this->ForEachCertificate(certificate_ids, [&](auto& entry) {
+    this->ForEachCertificate(certificate_ids, provider, [&](auto& entry) {
         const auto& [status, cur_der_data] = entry.second;
         BuiltInCertificateInfo cert_info{
             .cert_id = entry.first,
@@ -179,11 +188,18 @@ Result CertStore::GetCertificates(u32* out_num_entries, std::span<u8> out_data,
 
 Result CertStore::GetCertificateBufSize(u32* out_size, u32* out_num_entries,
                                         std::span<const CaCertificateId> certificate_ids) {
+    return GetCertificateBufSize(out_size, out_num_entries, certificate_ids,
+                                 Common::Nextendo::OnlinePlayActive());
+}
+
+Result CertStore::GetCertificateBufSize(u32* out_size, u32* out_num_entries,
+                                        std::span<const CaCertificateId> certificate_ids,
+                                        bool provider) {
     // Output size is at least the size of the terminator entry.
     *out_size = sizeof(BuiltInCertificateInfo);
     *out_num_entries = 0;
 
-    this->ForEachCertificate(certificate_ids, [&](auto& entry) {
+    this->ForEachCertificate(certificate_ids, provider, [&](auto& entry) {
         *out_size += sizeof(BuiltInCertificateInfo);
         *out_size += Common::AlignUp(static_cast<u32>(entry.second.der_data.size()), 4);
         (*out_num_entries)++;

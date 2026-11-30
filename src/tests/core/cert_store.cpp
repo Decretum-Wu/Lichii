@@ -66,9 +66,10 @@ TEST_CASE("CertStore: the stock certificates while online play is off", "[core]"
 
 TEST_CASE("CertStore: the provider's NPLN root replaces the stock one while online play is on",
           "[core]") {
-    Settings::values.nextendo_enabled = true;
-    SSL::CertStore store{StockCertificates()};
+    // A store made while the provider was off follows it being turned on during the game.
     Settings::values.nextendo_enabled = false;
+    SSL::CertStore store{StockCertificates()};
+    Settings::values.nextendo_enabled = true;
     const Entry root{CaCertificateId::NintendoClass2CAG3, Common::Nextendo::NplnRootCertificate()};
 
     REQUIRE(Certificates(store, {CaCertificateId::All}) ==
@@ -79,4 +80,8 @@ TEST_CASE("CertStore: the provider's NPLN root replaces the stock one while onli
     // Titles that run TLS themselves build their store from whatever list they ask for.
     REQUIRE(Certificates(store, {CaCertificateId::NintendoCAG3}) ==
             std::vector<Entry>{root, {CaCertificateId::NintendoCAG3, {0x11}}});
+
+    Settings::values.nextendo_enabled = false;
+    REQUIRE(Certificates(store, {CaCertificateId::NintendoClass2CAG3}) ==
+            std::vector<Entry>{{CaCertificateId::NintendoClass2CAG3, {0x22, 0x22}}});
 }
