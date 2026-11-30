@@ -195,8 +195,9 @@ std::optional<Nacp> ReadNacp(const fs::path& path) {
     FileSys::RawNACP raw;
     std::memcpy(&raw, data.data(), sizeof(raw));
     const auto& version = raw.version_string;
-    return Nacp{{version.data(), std::find(version.begin(), version.end(), '\0')},
-                raw.save_data_owner_id};
+    const std::string version_string(version.begin(),
+                                     std::find(version.begin(), version.end(), '\0'));
+    return Nacp{version_string, raw.save_data_owner_id};
 }
 
 class ManifestBuilder {
@@ -345,9 +346,10 @@ private:
                 for (const auto& [version, storage] : storages) {
                     auto dir = HasDirectory(storage, "romfs") ? storage : fs::path{};
                     if (dir.empty()) {
-                        const auto programs = ProgramDirs(storage);
-                        if (!programs.empty() && HasDirectory(programs.front(), "romfs")) {
-                            dir = programs.front();
+                        const auto program_dirs = ProgramDirs(storage);
+                        if (!program_dirs.empty() &&
+                            HasDirectory(program_dirs.front(), "romfs")) {
+                            dir = program_dirs.front();
                         }
                     }
                     if (!dir.empty()) {
