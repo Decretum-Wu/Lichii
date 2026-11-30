@@ -71,6 +71,44 @@ The detailed runs with `EDEN_NX2_GPU_PROFILE=1` and `EDEN_NX2_SAMPLER=1` average
 
 Use the same save, camera, Fast settings, and warmed route for each A/B. Compare real presents, frame-time tails, and back-thread CPU time. Check Amberlith and repeat a camera pan or scene transition in OoT to catch temporary rendering errors. The NVN mirror-pool and staging work applies to VTX-HLE.
 
+### Constant-buffer replay experiment
+
+`EDEN_NX2_REPLAY_STATS=1` counts replay entries and methods every ten seconds without timing individual calls. In steady Kokiri Forest gameplay the back thread replayed 6.2–6.4 million constant-buffer groups per window, averaging 1.9 words each. It also ran about 15 million groups of non-executable register writes per window.
+
+The revised constant-buffer path reads existing batches directly from the ring. It removes the two temporary arrays used to unpack methods and arguments and preserves the same batch boundaries and per-word fallbacks. In a matched A/B with the counters off, 1,200 steady frames averaged 20.74 ms before and 20.09 ms after. GPUBack CPU time averaged 17.59 ms before and 17.60 ms after. A slow window in the baseline contributed substantially to the frame-time difference. This pair did not establish a replay speedup. Profile the more frequent non-executable register runs before extending the optimization.
+
+### Non-executable register runs
+
+Extending dirty-flag coalescing to non-contiguous register runs left GPUBack CPU time effectively unchanged. The experiment accumulated duplicate dirty flags when no draw was pending and used the existing per-write path when a deferred draw could observe intermediate state. Four runs of the same binary on the warmed Kokiri Forest route used emulated GPU, Fast accuracy, GPU split mode 2, native resolution, uncapped presents and frame generation off. Each run contributed 900 steady frames.
+
+| Run order | Existing replay | Coalesced replay | GPUBack CPU, existing / coalesced |
+| --- | ---: | ---: | ---: |
+| Existing first | 48.79 FPS | 47.54 FPS | 18.35 / 18.38 ms |
+| Coalesced first | 48.24 FPS | 48.76 FPS | 17.78 / 17.79 ms |
+| Pooled | 48.51 FPS | 48.15 FPS | 18.07 / 18.09 ms |
+
+On emulated GPU in Accurate mode, all 868 Amberlith case results matched the ordered-batch baseline, with 854 passes and the same 14 failures. The fast path was removed because it did not reduce GPUBack time in OoT. The replay tests now cover both ring encodings, pipeline dirty state, and deferred draw ordering.
+
+Measure draw preparation next. In `GraphicsPipeline::ConfigureImpl`, count how many handle reads revisit the same GPU page across stages and draws. If reuse is high enough, measure keeping page translations across draws while validating the memory manager and map serial and reading fresh handle values each time.
+
+### Lichii-inspired draw and synchronization trials
+
+The Kokiri Forest A/Bs used Fast, emulated GPU split mode 2, default fences, 1× resolution and uncapped real presents. Each arm used the same saved scene and warm shader cache, and contributed 900 steady frames after discarding its first gameplay window. The p90 column is the median of the one-second present p90s.
+
+| Trial | Baseline FPS | Trial FPS | GPUBack CPU, baseline / trial | Present p90, baseline / trial |
+| --- | ---: | ---: | ---: | ---: |
+| Reuse direct sampled texture bindings | 48.44 | 47.01 | 17.68 / 18.12 ms | 22.45 / 22.95 ms |
+| Check unresolved greater-or-equal acquires on GPUBack | 49.87 | 47.41 | 17.34 / 18.24 ms | 21.90 / 23.18 ms |
+| Retain learned preflush marks | 49.87 | 48.90 | 17.34 / 17.43 ms | 21.90 / 22.39 ms |
+
+- `EDEN_NX2_SAMPLED_BINDINGS=1` reuses resolved views and samplers for direct sampled handles. It checks the current handle and the exact TIC/TSC bytes, and falls back on remaps, view invalidation, or images that still need preparation. `verify` runs the full path and logs differences. The draft uses the exact-byte approach in [Lichii's sampled texture memo](https://github.com/zortos293/Lichii/blob/321c257d7f540536bedcdbab07746582b4969ee7/src/video_core/texture_cache/texture_cache.h).
+- `EDEN_NX2_DEFER_ACQUIRE=1` parks the waiting channel and checks the value at its original ring position on the back. This measures the cost of deferring the drain with Eglantine's existing writer tracking. [Lichii's QMD view](https://github.com/zortos293/Lichii/pull/1821) additionally reconstructs compute releases on the front and can let the channel proceed immediately when the value is proven.
+- `EDEN_NX2_READBACK_STATS=1` measures reactive readback waits. The sampled steady baseline spent 2.1 ms of guest wait and 1.5 ms in synchronous GPU flushes per second. Keeping marks with `EDEN_NX2_PERF_OFF=preflush_aging` reduced the sampled flush time to 0.9 ms per second, with similar frame times. That leaves little room for [Lichii's asynchronous readback](https://github.com/zortos293/Lichii/pull/1028) to recover in this specific scene.
+
+The two drafts are opt-in. The timings give priority to reuse that avoids work earlier in draw preparation, such as a write-tracked delta that can skip rereading the descriptor records.
+
+The final OoT verification run logged over 680,000 binding hits with matching view and sampler IDs. Accurate Amberlith with sampled binding reuse enabled matched all 868 reference cases, with 854 passes and the same 14 failures. All 141 targeted unit tests passed, including descriptor-table invalidation and GPU split write tracking.
+
 ## Tier 3: NVN hot paths (mostly MKW)
 
 - [ ] **Raw-global draws re-check whole mirror pools on every draw.**
