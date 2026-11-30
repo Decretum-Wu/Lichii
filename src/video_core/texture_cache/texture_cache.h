@@ -3826,11 +3826,13 @@ bool TextureCache<P>::UploadsByLayer(const ImageBase& image) const noexcept {
         if (UploadsAdmittedLayers(image.flags)) {
             return true;
         }
+        // A layer is looked up by its offset from the image's start, so a mapping in pieces has no
+        // layer to mark.
         return True(image.flags & ImageFlagBits::AcceleratedUpload) &&
                image.info.type == ImageType::e2D && image.info.resources.layers > 1 &&
                image.guest_size_bytes >= LayerUploadMinSize &&
                False(image.flags & (ImageFlagBits::Unbacked | ImageFlagBits::Sparse |
-                                    ImageFlagBits::Remapped));
+                                    ImageFlagBits::Remapped | ImageFlagBits::NonContiguous));
     } else {
         return false;
     }
