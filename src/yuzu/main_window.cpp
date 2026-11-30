@@ -4089,6 +4089,14 @@ void MainWindow::ResetWindowSize(u32 width, u32 height) {
     const auto aspect_ratio = Layout::EmulationAspectRatio(Settings::values.aspect_ratio.GetValue(),
                                                            float(height) / width);
     const bool single_window = ui->action_Single_Window_Mode->isChecked();
+
+    // Wayland drops a window out of a compositor-managed fullscreen/maximized state when the
+    // client resizes it. Such a window was not sized by us, so leave it alone.
+    QWidget* const target = single_window ? static_cast<QWidget*>(this) : render_window;
+    if (target->isFullScreen() || target->isMaximized()) {
+        return;
+    }
+
     const bool show_status_bar = ui->action_Show_Status_Bar->isChecked();
     const auto status_bar_height = (single_window && show_status_bar) ? statusBar()->height() : 0;
     const auto menu_bar_height = single_window ? menuBar()->height() : 0;
