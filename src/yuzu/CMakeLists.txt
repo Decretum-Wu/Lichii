@@ -317,9 +317,8 @@ endif()
 
 file(GLOB_RECURSE ICONS ${PROJECT_SOURCE_DIR}/dist/icons/*)
 set(THEMES
-    ${PROJECT_SOURCE_DIR}/dist/qt_themes/colorful/style.qrc
-    ${PROJECT_SOURCE_DIR}/dist/qt_themes/colorful_dark/style.qrc
     ${PROJECT_SOURCE_DIR}/dist/qt_themes/default/default.qrc
+    ${PROJECT_SOURCE_DIR}/dist/icons/ui/ui.qrc
 )
 
 if (ENABLE_UPDATE_CHECKER)

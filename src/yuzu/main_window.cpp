@@ -29,6 +29,7 @@
 #include "main_window.h"
 #include "network/network.h"
 #include "qt_common/discord/discord.h"
+#include "qt_common/icons.h"
 #include "ui_main.h"
 
 // Other Yuzu stuff //
@@ -450,12 +451,6 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 #endif
     statusBar()->hide();
 
-    auto fallback_icon_paths = QIcon::fallbackSearchPaths();
-    fallback_icon_paths.append(QStringLiteral(":/icons"));
-    QIcon::setFallbackSearchPaths(fallback_icon_paths);
-    auto icon_theme_paths = QIcon::themeSearchPaths();
-    icon_theme_paths.append(QStringLiteral(":/icons"));
-    QIcon::setThemeSearchPaths(icon_theme_paths);
     qApp->installEventFilter(this);
     UpdateUITheme();
 
@@ -1687,8 +1682,7 @@ void MainWindow::InitializeWidgets() {
 
     // Setup Refresh Button
     refresh_button = new QPushButton();
-    refresh_button->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh-symbolic"),
-                                             QIcon::fromTheme(QStringLiteral("view-refresh"))));
+    refresh_button->setIcon(QtCommon::Icons::Get(QStringLiteral("view-refresh")));
     refresh_button->setObjectName(QStringLiteral("RefreshButton"));
     refresh_button->setFocusPolicy(Qt::NoFocus);
     connect(refresh_button, &QPushButton::clicked, this, &MainWindow::OnGameListRefresh);
@@ -6380,12 +6374,9 @@ void MainWindow::UpdateUITheme() {
 #endif
     const auto palette = qApp->palette();
     const auto window = palette.color(QPalette::Window);
-    const bool dark = qGray(window.rgb()) < qGray(palette.color(QPalette::WindowText).rgb());
     const bool dark_check_ink = qGray(palette.color(QPalette::HighlightedText).rgb()) < 128;
     const bool window_color_changed = theme_window_color != window;
     theme_window_color = window;
-    QIcon::setFallbackThemeName(dark ? QStringLiteral("colorful_dark") : QStringLiteral("colorful"));
-
     QFile stylesheet(QStringLiteral(":/appearance/widgets.qss"));
     if (stylesheet.open(QFile::ReadOnly)) {
         auto rules = QString::fromUtf8(stylesheet.readAll());

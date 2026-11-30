@@ -38,6 +38,7 @@
 #include <array>
 
 #include "common/fs/path_util.h"
+#include "qt_common/icons.h"
 #include "yuzu/util/icon_search.h"
 
 namespace {
@@ -635,10 +636,7 @@ NupEditDialog::NupEditDialog(const std::filesystem::path& archive, QWidget* pare
     localized_toggle = new QToolButton;
     localized_toggle->setCheckable(true);
     localized_toggle->setAutoRaise(true);
-    localized_toggle->setIcon(QIcon::fromTheme(
-        QStringLiteral("preferences-desktop-locale"),
-        QIcon::fromTheme(QStringLiteral("applications-education-language"),
-                         style()->standardIcon(QStyle::SP_FileDialogDetailedView))));
+    localized_toggle->setIcon(QtCommon::Icons::Get(QStringLiteral("languages")));
     auto* name_row = new QHBoxLayout;
     name_row->setSpacing(6);
     name_row->addWidget(name_edit, 1);

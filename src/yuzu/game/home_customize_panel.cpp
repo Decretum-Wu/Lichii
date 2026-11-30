@@ -24,6 +24,7 @@
 #include <QVBoxLayout>
 
 #include "qt_common/config/uisettings.h"
+#include "qt_common/icons.h"
 #include "yuzu/game/home_background.h"
 #include "yuzu/game/home_customize_panel.h"
 
@@ -856,9 +857,9 @@ void HomeCustomizePanel::RefreshGlyphs() {
     for (size_t i = 0; i < Kinds.size(); ++i) {
         kind_buttons[i]->setIcon(MakeKindIcon(Kinds[i], color, dpr));
     }
-    close_button->setIcon(HomeGlyphs::Close(color, dpr));
+    close_button->setIcon(QtCommon::Icons::Get(QStringLiteral("close"), color));
     title_icon->setPixmap(
-        HomeGlyphs::Brush(pal.color(QPalette::Highlight), dpr, 22).pixmap(QSize(22, 22), dpr));
+        QtCommon::Icons::Pixmap(QStringLiteral("paintbrush"), 22, pal.color(QPalette::Highlight)));
 }
 
 void HomeCustomizePanel::UpdateIconSizeLabel() {

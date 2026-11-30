@@ -54,6 +54,7 @@
 #include "qt_common/game_list/game_list_p.h"
 #include "qt_common/game_list/model.h"
 #include "qt_common/game_list/worker.h"
+#include "qt_common/icons.h"
 #include "qt_common/qt_common.h"
 #include "qt_common/util/game.h"
 #include "qt_common/util/game_art.h"
@@ -707,10 +708,9 @@ void GameList::UpdateControllerHints() {
 }
 
 void GameList::RefreshCustomizeButtonIcon() {
-    const int size = style()->pixelMetric(QStyle::PM_SmallIconSize, nullptr, customize_button);
-    customize_button->setIcon(QIcon::fromTheme(
-        QStringLiteral("preferences-desktop-symbolic"),
-        HomeGlyphs::Brush(palette().color(QPalette::ButtonText), devicePixelRatioF(), size)));
+    customize_button->setIcon(
+        QtCommon::Icons::Get(QStringLiteral("customize"),
+                             palette().color(QPalette::ButtonText)));
 }
 
 QPropertyAnimation* GameList::MakeSlideAnimation(QWidget* panel) {
@@ -1965,7 +1965,7 @@ GameListPlaceholder::GameListPlaceholder(MainWindow* parent) : QWidget{parent} {
     image = new QLabel;
     text = new QLabel;
     layout->setAlignment(Qt::AlignCenter);
-    image->setPixmap(QIcon::fromTheme(QStringLiteral("plus_folder")).pixmap(200));
+    image->setPixmap(QtCommon::Icons::Pixmap(QStringLiteral("plus_folder"), 200));
 
     RetranslateUI();
     QFont font = text->font();

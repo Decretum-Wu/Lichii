@@ -10,6 +10,9 @@ add_library(qt_common STATIC
     gamemode.cpp
     gamemode.h
 
+    icons.cpp
+    icons.h
+
     config/uisettings.cpp
     config/uisettings.h
     config/qt_config.cpp

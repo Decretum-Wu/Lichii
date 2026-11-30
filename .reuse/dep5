@@ -20,6 +20,14 @@ Files: dist/qt_themes/default/icons/256x256/eden.png
 Copyright: 2025 Eden Emulator Project
 License: GPL-3.0-or-later
 
+Files: dist/icons/ui/LICENSE
+Copyright: Lucide Contributors
+License: ISC
+
+Files: dist/icons/ui/README.md
+Copyright: 2026 Eglantine Emulator Project
+License: GPL-3.0-or-later
+
 Files: dist/qt_themes/breeze/*.png
 Copyright: 2026 Eglantine Emulator Project
 License: GPL-3.0-or-later
