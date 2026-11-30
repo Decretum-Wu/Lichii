@@ -45,8 +45,35 @@ namespace {
 /// memory they may take is one allowance for all of them rather than one each.
 std::atomic<u64> admitted_image_bytes{};
 
-/// Marked on an admitted image's allocation, so freeing it returns its bytes to the share.
+/// Marked on an admitted image's allocation, so freeing it returns its bytes to the share. Images
+/// are destroyed by their own wrapper, not by a MemoryCommit.
 void* const admitted_image_marker = &admitted_image_bytes;
+
+} // Anonymous namespace
+
+void* AdmittedImageMarker() noexcept {
+    return admitted_image_marker;
+}
+
+void NoteAdmittedImage(VmaAllocator allocator, VmaAllocation allocation) noexcept {
+    VmaAllocationInfo info{};
+    vmaGetAllocationInfo(allocator, allocation, &info);
+    admitted_image_bytes.fetch_add(info.size, std::memory_order_relaxed);
+}
+
+void NoteImageFreed(VmaAllocator allocator, VmaAllocation allocation) noexcept {
+    // Nothing admitted: no query on the way of every image the cache destroys.
+    if (admitted_image_bytes.load(std::memory_order_relaxed) == 0) {
+        return;
+    }
+    VmaAllocationInfo info{};
+    vmaGetAllocationInfo(allocator, allocation, &info);
+    if (info.pUserData == admitted_image_marker) {
+        admitted_image_bytes.fetch_sub(info.size, std::memory_order_relaxed);
+    }
+}
+
+namespace {
 
 // Helpers translating MemoryUsage to flags/usage
 
@@ -192,11 +219,6 @@ void MemoryCommit::Release() {
             vmaUnmapMemory(allocator, allocation);
             mapped_ptr = nullptr;
         }
-        VmaAllocationInfo info{};
-        vmaGetAllocationInfo(allocator, allocation, &info);
-        if (info.pUserData == admitted_image_marker) {
-            admitted_image_bytes.fetch_sub(info.size, std::memory_order_relaxed);
-        }
         vmaFreeMemory(allocator, allocation);
     }
     allocation = nullptr;
@@ -340,7 +362,7 @@ VkResult MemoryAllocator::AllocateImage(const VkImageCreateInfo &ci, bool dedica
     }
     VmaAllocationCreateInfo image_ci = alloc_ci;
     if (plan == LargeImagePlan::Admit) {
-        image_ci.pUserData = admitted_image_marker;
+        image_ci.pUserData = AdmittedImageMarker();
     }
     VkResult result = huge ? VK_ERROR_OUT_OF_DEVICE_MEMORY
                            : vmaCreateImage(allocator, &ci, &image_ci, &handle, &allocation, &alloc_info);
@@ -391,7 +413,7 @@ VkResult MemoryAllocator::AllocateImage(const VkImageCreateInfo &ci, bool dedica
     }
 
     if (plan == LargeImagePlan::Admit) {
-        admitted_image_bytes.fetch_add(alloc_info.size, std::memory_order_relaxed);
+        NoteAdmittedImage(allocator, allocation);
     }
     NoteHostPlacement(allocation, alloc_info.size, true);
 
