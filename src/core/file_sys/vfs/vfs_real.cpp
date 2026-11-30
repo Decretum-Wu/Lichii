@@ -449,6 +449,14 @@ std::size_t RealVfsFile::Write(const u8* data, std::size_t length, std::size_t o
     return reference->file->WriteSpan(std::span{data, length});
 }
 
+bool RealVfsFile::Flush() {
+    if (!IsWritable()) {
+        return true;
+    }
+    std::scoped_lock lk{base.list_lock};
+    return !reference->file || reference->file->Flush();
+}
+
 bool RealVfsFile::Rename(std::string_view name) {
     std::scoped_lock lk{base.list_lock};
     if (reference->detached) {
