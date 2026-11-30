@@ -22,7 +22,14 @@ namespace Service::SSL {
 
 class CertStore {
 public:
+    struct Certificate {
+        TrustedCertStatus status;
+        std::vector<u8> der_data;
+    };
+
     explicit CertStore(Core::System& system);
+    /// The store with these system certificates. For tests.
+    explicit CertStore(std::map<CaCertificateId, Certificate> certs);
     ~CertStore();
 
     Result GetCertificates(u32* out_num_entries, std::span<u8> out_data,
@@ -35,16 +42,17 @@ private:
     void ForEachCertificate(std::span<const CaCertificateId> certs, F&& f);
 
 private:
-    struct Certificate {
-        TrustedCertStatus status;
-        std::vector<u8> der_data;
-    };
+    void AddExtraCertificates();
 
     std::map<CaCertificateId, Certificate> m_certs;
     /// The host redirect's CA (online_redirect_ca), under an id no system certificate uses. It
     /// is in every list the store hands out: titles that run TLS in-process build their trust
     /// store from these lists, whatever ids they ask for.
     std::optional<std::pair<const CaCertificateId, Certificate>> m_test_ca;
+    /// While online play is on, the network provider's root for its NPLN servers. It takes the
+    /// place of the stock NintendoClass2CAG3, which has the same name, and is in every list for the
+    /// same reason as m_test_ca.
+    std::optional<std::pair<const CaCertificateId, Certificate>> m_provider_ca;
 };
 
 } // namespace Service::SSL
