@@ -1233,8 +1233,18 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
         if (Settings::GetAstcRecompression() != Settings::AstcRecompression::Uncompressed) {
             bc_encoder_pass.emplace(device, scheduler, descriptor_pool,
                                     compute_pass_descriptor_queue);
-            const char* fusion = std::getenv("EDEN_NX2_ASTC_FUSED");
-            SetAstcFusion(fusion == nullptr || fusion[0] != '0');
+            // AMD's proprietary driver derives wrong BC blocks from the fused transcode (#969),
+            // while RADV and the two-pass path are correct. The variable still overrides.
+            const bool amd_proprietary = device.GetDriverID() == VK_DRIVER_ID_AMD_PROPRIETARY;
+            bool fused = !amd_proprietary;
+            if (const char* fusion = std::getenv("EDEN_NX2_ASTC_FUSED"); fusion != nullptr) {
+                fused = fusion[0] != '0';
+            } else if (amd_proprietary) {
+                LOG_WARNING(Render_Vulkan,
+                            "ASTC: fused BC transcode disabled on AMD's proprietary driver "
+                            "(#969); EDEN_NX2_ASTC_FUSED=1 forces it");
+            }
+            SetAstcFusion(fused);
         }
     }
     if (!device.IsKhrImageFormatListSupported()) {
