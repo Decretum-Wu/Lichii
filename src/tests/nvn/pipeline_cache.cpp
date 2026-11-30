@@ -1765,6 +1765,9 @@ TEST_CASE("Tensor programs are lowered for the titles the emulated GPU lowers th
           NativeTensorLowering::Compact);
     CHECK(NativeTensorLoweringFor(VideoCommon::OcarinaOfTimeProgramId, false) ==
           NativeTensorLowering::Full);
+    // Yoshi and the Mysterious Book: the expansion (the compact form smears in handheld mode).
+    CHECK(NativeTensorLoweringFor(VideoCommon::YoshiMysteriousBookProgramId, true) ==
+          NativeTensorLowering::Full);
     // Donkey Kong Bananza: the expansion.
     CHECK(NativeTensorLoweringFor(VideoCommon::DonkeyKongBananzaProgramId, true) ==
           NativeTensorLowering::Full);
