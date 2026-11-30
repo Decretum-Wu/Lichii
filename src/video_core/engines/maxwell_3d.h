@@ -2247,6 +2247,12 @@ public:
                 return (GPUVAddr{limit_addr_high} << 32) | GPUVAddr{limit_addr_low};
             }
 
+            u64 SizeInBytes() const {
+                const GPUVAddr start = StartAddress();
+                const GPUVAddr last = EndAddress();
+                return last >= start ? last - start + 1 : 0;
+            }
+
             /// Adjust the index buffer offset so it points to the first desired index.
             GPUVAddr IndexStart() const {
                 return StartAddress() + size_t{first} * size_t{FormatSizeInBytes()};

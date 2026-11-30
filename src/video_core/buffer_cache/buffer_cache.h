@@ -2390,11 +2390,14 @@ void BufferCache<P>::UpdateIndexBuffer() {
     }
 
     const GPUVAddr gpu_addr_begin = index_buffer_ref.StartAddress();
-    const GPUVAddr gpu_addr_end = index_buffer_ref.EndAddress();
-    const u32 address_size = static_cast<u32>(gpu_addr_end - gpu_addr_begin);
-    const u32 draw_size = (index_buffer_ref.count + index_buffer_ref.first) *
-                          u32(index_buffer_ref.FormatSizeInBytes());
-    const u32 size = (std::min)(address_size, draw_size);
+    const u64 draw_size = (u64{index_buffer_ref.count} + index_buffer_ref.first) *
+                          index_buffer_ref.FormatSizeInBytes();
+    const u64 requested_size = (std::min)(draw_size, u64{(std::numeric_limits<u32>::max)()});
+    // C597/C797 removed the legacy index buffer limit registers.
+    const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
+    const u64 size_limit = native ? gpu_memory->MaxContinuousRange(gpu_addr_begin, requested_size)
+                                  : index_buffer_ref.SizeInBytes();
+    const u32 size = static_cast<u32>((std::min)(requested_size, size_limit));
     if (size == 0) {
         channel_state->index_buffer = NULL_BINDING;
         return;
