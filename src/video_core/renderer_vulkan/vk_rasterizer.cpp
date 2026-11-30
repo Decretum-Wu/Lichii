@@ -3708,7 +3708,7 @@ void RasterizerVulkan::TraceTerrainDraw(const GraphicsPipeline& pipeline) {
             host->trace_identity = Trace::NewIdentity();
         const bool gpu_modified = buffer_cache.IsRegionGpuModified(binding.device_addr, size);
         std::array<u8, 65536> bytes{};
-        const u32 count = (std::min<u32>)(size, storage ? 4096U : bytes.size());
+        const u32 count = (std::min)(size, storage ? 4096U : static_cast<u32>(bytes.size()));
         device_memory.ReadBlockUnsafe(binding.device_addr, bytes.data(), count);
         const u64 hash = Common::CityHash64(reinterpret_cast<const char*>(bytes.data()), count);
         Trace::Note(
@@ -3835,7 +3835,6 @@ bool RasterizerVulkan::FrameDumpDrawInputs(bool is_indexed, std::span<const u64>
             if (slot < 0 && !is_indexed) {
                 return;
             }
-            constexpr u32 BUFFER_CAP = 4U << 20;
             const u32 size = (std::min)(binding.size, BUFFER_CAP);
             FrameDump::VertexInput& input = inputs.emplace_back(FrameDump::VertexInput{
                 .slot = slot,
