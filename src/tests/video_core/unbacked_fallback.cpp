@@ -82,10 +82,10 @@ TEST_CASE("A dense image over the limit is admitted only where the memory is its
     };
 
     // An image inside the dense limit needs no decision.
-    LargeImageAdmission small{};
-    small.texels = Texels(1024, 1024);
-    small.bytes = Rgba8Bytes(Texels(1024, 1024));
-    CHECK(AdmitLargeImage(small) == LargeImagePlan::Back);
+    LargeImageAdmission under_limit{};
+    under_limit.texels = Texels(1024, 1024);
+    under_limit.bytes = Rgba8Bytes(Texels(1024, 1024));
+    CHECK(AdmitLargeImage(under_limit) == LargeImagePlan::Back);
 
     // A 16 GiB unified machine without sparse residency takes it; a quarter of what is free is the
     // most one image may have, so the same image on an 8 GiB one compacts instead.
