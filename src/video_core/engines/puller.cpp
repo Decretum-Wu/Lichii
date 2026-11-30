@@ -70,18 +70,23 @@ constexpr u32 Gf100BindClassMask = 0xffff;
 constexpr u32 Gf100BindValidMask =  0x1f0000 | Gf100BindClassMask;
 
 // Reads a semaphore word, flushing a GPU-written copy out of the buffer cache first.
-u32 ReadSemaphoreWord(DmaPusher& dma_pusher, GPUVAddr address) {
-    if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address);
-        device && dma_pusher.rasterizer->MustFlushRegion(*device, sizeof(u32),
-                                                          VideoCommon::CacheType::BufferCache)) {
+u32 ReadSemaphoreWord(MemoryManager& memory, VideoCore::RasterizerInterface& rasterizer,
+                      GPUVAddr address) {
+    if (const auto device = memory.GpuToCpuAddress(address);
+        device && rasterizer.MustFlushRegion(*device, sizeof(u32),
+                                             VideoCommon::CacheType::BufferCache)) {
         // The flush downloads through the Vulkan scheduler, which the split's back owns.
         VideoCommon::GpuSplit::Get().Run(
-            [rasterizer = dma_pusher.rasterizer, device = *device] {
-                rasterizer->FlushRegion(device, sizeof(u32), VideoCommon::CacheType::BufferCache);
+            [&rasterizer, device = *device] {
+                rasterizer.FlushRegion(device, sizeof(u32), VideoCommon::CacheType::BufferCache);
             },
             VideoCommon::DrainSite::SemaphoreFlush);
     }
-    return dma_pusher.memory_manager.Read<u32>(address);
+    return memory.Read<u32>(address);
+}
+
+u32 ReadSemaphoreWord(DmaPusher& dma_pusher, GPUVAddr address) {
+    return ReadSemaphoreWord(dma_pusher.memory_manager, *dma_pusher.rasterizer, address);
 }
 
 // With the GPU thread split (gpu_split.h) the rasterizer belongs to the back thread: work that
@@ -275,7 +280,8 @@ bool Puller::PollAcquire(DmaPusher& dma_pusher) {
     // A latched release resumes the channel whatever the word holds now: only the log below
     // reads it, so drain for it only while that log is still printing.
     static std::atomic<u32> rescued{};
-    if (Nx2SemaphoreWaiters::Get().Latched(this) && rescued.load(std::memory_order_relaxed) >= 64) {
+    if (Nx2SemaphoreWaiters::Get().Latched(this) &&
+        (pending_acquire->deferred_check || rescued.load(std::memory_order_relaxed) >= 64)) {
         return true;
     }
     if (!Nx2SemaphoreWaiters::Get().Latched(this) &&
@@ -534,6 +540,36 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
         if (VideoCommon::GpuSplit::Get().Active() &&
             AcquireEarly(dma_pusher, acquire.address,
                          [&acquire](u32 word) { return acquire.Matches(word); })) {
+            return;
+        }
+        static const bool defer_check = [] {
+            const char* value = std::getenv("EDEN_NX2_DEFER_ACQUIRE");
+            return value && value[0] == '1';
+        }();
+        auto& split = VideoCommon::GpuSplit::Get();
+        if (defer_check && split.Active() && split.FrontMacros() &&
+            op == GpuSemaphoreOperation::AcquireGequal &&
+            split.ConsumedNow() < split.WritePosition()) {
+            // Check the word in order on the back. The front can feed other channels meanwhile.
+            acquire.deferred_check = true;
+            split.Defer([this, acquire, memory = &dma_pusher.memory_manager,
+                         rasterizer = dma_pusher.rasterizer] {
+                const bool met = acquire.Matches(ReadSemaphoreWord(*memory, *rasterizer,
+                                                                    acquire.address));
+                const auto device = memory->GpuToCpuAddress(acquire.address);
+                if (device || met) {
+                    Nx2SemaphoreWaiters::Get().Add(this, device.value_or(0), acquire.value,
+                                                  acquire.operation, met);
+                }
+                if (!met) {
+                    rasterizer->ReleaseFences();
+                }
+            });
+            acquire.registration_position = split.WritePosition();
+            pending_acquire = acquire;
+            dma_pusher.suspensions.fetch_add(1, std::memory_order_release);
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::AcquireWaits, 1);
+            split.Publish();
             return;
         }
         DrainBack(VideoCommon::DrainSite::AcquireTrigger);
