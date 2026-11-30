@@ -63,6 +63,13 @@
           </item>
          </layout>
         </item>
+        <item>
+         <widget class="QCheckBox" name="show_session_timer">
+          <property name="text">
+           <string>Show Session Timer in Status Bar</string>
+          </property>
+         </widget>
+        </item>
        </layout>
       </item>
      </layout>

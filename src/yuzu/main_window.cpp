@@ -1410,13 +1410,15 @@ void MainWindow::InitializeWidgets() {
     game_fps_label = new QLabel();
     game_fps_label->setToolTip(tr("How many frames per second the game is currently displaying. "
                                   "This will vary from game to game and scene to scene."));
+    session_timer_label = new QLabel();
+    session_timer_label->setToolTip(tr("Elapsed time since the game started, including pauses."));
     emu_frametime_label = new QLabel();
     emu_frametime_label->setToolTip(
         tr("Time taken to emulate a Switch frame, not counting framelimiting or v-sync. For "
            "full-speed emulation this should be at most 16.67 ms."));
 
     for (auto& label : {shader_building_label, res_scale_label, emu_speed_label, game_fps_label,
-                        emu_frametime_label}) {
+                        session_timer_label, emu_frametime_label}) {
         label->setVisible(false);
         label->setFrameStyle(QFrame::NoFrame);
         label->setContentsMargins(4, 0, 4, 0);
@@ -2684,7 +2686,6 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         game_list->hide();
         game_list_placeholder->hide();
     }
-    status_bar_update_timer.start(500);
     renderer_status_button->setDisabled(true);
     refresh_button->setDisabled(true);
     SetFPSSuffix();
@@ -2731,6 +2732,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     loading_screen->show();
 
     emulation_running = true;
+    session_timer.start();
+    UpdateSessionTimer();
+    status_bar_update_timer.start(500);
     if (Settings::values.fullscreen_on_launch.GetValue()) {
         ui->action_Fullscreen->setChecked(true);
     }
@@ -2898,6 +2902,8 @@ void MainWindow::OnEmulationStopped() {
 
     // Disable status bar updates
     status_bar_update_timer.stop();
+    session_timer.invalidate();
+    UpdateSessionTimer();
     shader_building_label->setVisible(false);
     res_scale_label->setVisible(false);
     emu_speed_label->setVisible(false);
@@ -4323,6 +4329,7 @@ void MainWindow::OpenConfigureDialog(bool select_profiles) {
 
     UISettings::values.configuration_applied = false;
 
+    UpdateSessionTimer();
     config->SaveAllValues();
 
 #ifdef ENABLE_UPDATE_CHECKER
@@ -5664,6 +5671,7 @@ void MainWindow::UpdateStatusBar() {
         fpsText = fpsText % QStringLiteral(" (%1)").arg(m_fpsSuffix);
 
     game_fps_label->setText(fpsText);
+    UpdateSessionTimer();
 
     emu_frametime_label->setText(tr("Frame: %1 ms").arg(results.frametime * 1000.0, 0, 'f', 2));
 
@@ -5672,6 +5680,21 @@ void MainWindow::UpdateStatusBar() {
     game_fps_label->setVisible(true);
     emu_frametime_label->setVisible(true);
     firmware_label->setVisible(false);
+}
+
+void MainWindow::UpdateSessionTimer() {
+    if (!session_timer.isValid() || !UISettings::values.show_session_timer.GetValue()) {
+        session_timer_label->hide();
+        return;
+    }
+
+    const auto seconds = session_timer.elapsed() / 1000;
+    const auto time = QStringLiteral("%1:%2:%3")
+                          .arg(seconds / 3600, 2, 10, QLatin1Char('0'))
+                          .arg((seconds / 60) % 60, 2, 10, QLatin1Char('0'))
+                          .arg(seconds % 60, 2, 10, QLatin1Char('0'));
+    session_timer_label->setText(tr("Run: %1").arg(time));
+    session_timer_label->show();
 }
 
 void MainWindow::UpdateGPUAccuracyButton() {
