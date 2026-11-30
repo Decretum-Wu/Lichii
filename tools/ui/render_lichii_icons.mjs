@@ -15,11 +15,14 @@ const lightControlColors = {
     "#7d7f86": "#5c5366",
     "#4a4c53": "#776e80",
     "#6a6c73": "#453b51",
-    "#31333a": "#aea6b6",
+    "#33353a": "#aea6b6",
     "#3a3c42": "#746a7e",
-    "#24262b": "#c7c0cc",
+    "#26272b": "#d4ccda",
+    "#6b6d73": "#827b8b",
     "#3a2230": "#e9c4d2",
     "#8a5f6c": "#8b5267",
+    "#5a2f3d": "#b78b9d",
+    "#f0386b": "#a61e53",
 };
 
 const render = (svg, name) => {
@@ -37,7 +40,7 @@ for (const file of readdirSync(src).filter((f) => f.endsWith(".svg")).sort()) {
     if (name.startsWith("menu_")) {
         render(svg.replace(/#[0-9a-f]{6}/gi, "#ffffff"), name + "_white");
     }
-    if (/^(chevron_|check_off|check_on_disabled|toggle_off|toggle_on_disabled|radio_off|radio_on_disabled)/.test(name)) {
+    if (/^(chevron_|check_|toggle_|radio_)/.test(name)) {
         render(svg.replace(/#[0-9a-f]{6}/gi, (color) => lightControlColors[color] ?? color),
                name + "_light");
     }

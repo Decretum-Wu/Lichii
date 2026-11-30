@@ -24,6 +24,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
         <file>icons/bug_active@2x.png</file>
         <file>icons/check_mixed.png</file>
         <file>icons/check_mixed@2x.png</file>
+        <file>icons/check_mixed_light.png</file>
+        <file>icons/check_mixed_light@2x.png</file>
         <file>icons/check_off.png</file>
         <file>icons/check_off@2x.png</file>
         <file>icons/check_off_disabled.png</file>
@@ -42,6 +44,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
         <file>icons/check_on_disabled@2x.png</file>
         <file>icons/check_on_disabled_light.png</file>
         <file>icons/check_on_disabled_light@2x.png</file>
+        <file>icons/check_on_light.png</file>
+        <file>icons/check_on_light@2x.png</file>
         <file>icons/chevron_down.png</file>
         <file>icons/chevron_down@2x.png</file>
         <file>icons/chevron_down_disabled.png</file>
@@ -344,6 +348,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
         <file>icons/radio_on_disabled@2x.png</file>
         <file>icons/radio_on_disabled_light.png</file>
         <file>icons/radio_on_disabled_light@2x.png</file>
+        <file>icons/radio_on_light.png</file>
+        <file>icons/radio_on_light@2x.png</file>
         <file>icons/reset.png</file>
         <file>icons/reset@2x.png</file>
         <file>icons/sliders.png</file>
@@ -374,6 +380,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
         <file>icons/toggle_on_disabled@2x.png</file>
         <file>icons/toggle_on_disabled_light.png</file>
         <file>icons/toggle_on_disabled_light@2x.png</file>
+        <file>icons/toggle_on_light.png</file>
+        <file>icons/toggle_on_light@2x.png</file>
         <file>icons/user.png</file>
         <file>icons/user@2x.png</file>
         <file>icons/user_active.png</file>

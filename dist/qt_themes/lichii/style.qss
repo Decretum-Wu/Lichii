@@ -149,7 +149,7 @@ QMenu::indicator {
 
 QMenu::indicator:non-exclusive:checked,
 QMenu::indicator:exclusive:checked {
-    image: url(:/lichii/icons/check_on.png);
+    image: url(:/lichii/icons/check_on@asset@.png);
 }
 
 QMenu::right-arrow {
@@ -644,7 +644,7 @@ QAbstractItemView::indicator:checked {
 
 QCheckBox::indicator:indeterminate,
 QAbstractItemView::indicator:indeterminate {
-    image: url(:/lichii/icons/check_mixed.png);
+    image: url(:/lichii/icons/check_mixed@asset@.png);
 }
 
 QCheckBox::indicator:unchecked:disabled,
@@ -672,7 +672,7 @@ QCheckBox[toggle="true"]::indicator:unchecked:hover {
 }
 
 QCheckBox[toggle="true"]::indicator:checked {
-    image: url(:/lichii/icons/toggle_on.png);
+    image: url(:/lichii/icons/toggle_on@asset@.png);
 }
 
 QCheckBox[toggle="true"]::indicator:unchecked:disabled {
@@ -697,7 +697,7 @@ QRadioButton::indicator:unchecked:hover {
 }
 
 QRadioButton::indicator:checked {
-    image: url(:/lichii/icons/radio_on.png);
+    image: url(:/lichii/icons/radio_on@asset@.png);
 }
 
 QRadioButton::indicator:unchecked:disabled {

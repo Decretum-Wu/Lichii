@@ -88,7 +88,7 @@ QCheckBox[playerToggle="true"]::indicator:unchecked:hover {
 }
 
 QCheckBox[playerToggle="true"]::indicator:checked {
-    image: url(:/lichii/icons/check_on.png);
+    image: url(:/lichii/icons/check_on@asset@.png);
 }
 
 QCheckBox[playerToggle="true"]::indicator:disabled {
