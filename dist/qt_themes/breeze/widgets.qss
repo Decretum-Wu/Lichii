@@ -543,12 +543,42 @@ QFrame#gameDetailsActions {
 
 QFrame#gameDetailsActions QPushButton:enabled {
     background: palette(highlight);
-    color: palette(highlighted-text);
+    color: palette(bright-text);
 }
 
 QFrame#gameDetailsActions QPushButton:enabled:hover,
 QFrame#gameDetailsActions QPushButton:focus {
     border-color: palette(text);
+}
+
+/* Applet overlays sit over the running game: the dialog dims it and the content column is a card.
+   The scrim lives on the stacked widget because a translucent dialog never paints its own
+   background. */
+QStackedWidget#stackedDialog {
+    background: rgba(14, 8, 11, 0.62);
+}
+
+QWidget#lineDialog,
+QWidget#richDialog {
+    background: transparent;
+}
+
+QWidget#contentDialog,
+QWidget#contentRichDialog {
+    background: palette(alternate-base);
+    border-radius: 16px;
+}
+
+QDialog#OverlayDialog QLabel,
+QDialog#OverlayDialog QTextBrowser {
+    color: palette(window-text);
+    background: transparent;
+}
+
+QDialog#OverlayDialog QTextBrowser {
+    background: palette(base);
+    border: 0;
+    border-radius: 10px;
 }
 
 /* The swatches paint themselves; the generic button padding must not enlarge the fixed box. */
