@@ -317,17 +317,20 @@ void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFe
     fragment_depth_clamp_range = {};
     using Clip = Maxwell::ViewportClipControl::GeometryClip;
     const auto clip = regs.viewport_clip_control.geometry_clip.Value();
-    const auto& viewport = regs.viewports[0];
-    const auto [near, far] = std::minmax(viewport.depth_range_near, viewport.depth_range_far);
+    const auto& primary_viewport = regs.viewports[0];
+    const auto [near, far] =
+        std::minmax(primary_viewport.depth_range_near, primary_viewport.depth_range_far);
     if (regs.viewport_scale_offset_enabled && regs.zeta_enable && clip != Clip::Passthrough &&
         clip != Clip::FrustumXYZ && clip != Clip::FrustumZ && near < far &&
         std::isfinite(near) && std::isfinite(far) && (near != 0.0f || far != 1.0f)) {
         fragment_depth_clamp_range = {std::bit_cast<u32>(near), std::bit_cast<u32>(far)};
     }
-    const auto& mask = regs.sample_mask_pos;
+    const auto& guest_sample_mask = regs.sample_mask_pos;
     // Vulkan provides one mask for all four positions of the guest's pixel grid.
-    if (mask.x0_y0 == mask.x1_y0 && mask.x0_y0 == mask.x0_y1 && mask.x0_y0 == mask.x1_y1) {
-        sample_mask[0] = mask.x0_y0 & 0xffff;
+    if (guest_sample_mask.x0_y0 == guest_sample_mask.x1_y0 &&
+        guest_sample_mask.x0_y0 == guest_sample_mask.x0_y1 &&
+        guest_sample_mask.x0_y0 == guest_sample_mask.x1_y1) {
+        sample_mask[0] = guest_sample_mask.x0_y0 & 0xffff;
     }
     const auto& coverage = regs.multisample_coverage_to_color;
     coverage_color_location_plus_one.Assign(coverage.enable ? coverage.target.Value() + 1 : 0);
