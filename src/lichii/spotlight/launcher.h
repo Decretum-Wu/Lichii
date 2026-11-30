@@ -63,7 +63,8 @@ private:
     void UpdateChrome();
     void UpdateSelection(const QModelIndex& game, int count);
     void ShowArt(const QImage& image, const QColor& color);
-    QPixmap RenderBackdrop(const QImage& image, const QColor& color) const;
+    QPixmap RenderBackdrop(const QSize& pixels, qreal ratio, const QImage& image,
+                           const QColor& color) const;
 
     QMainWindow* owner;
     GameList* games;

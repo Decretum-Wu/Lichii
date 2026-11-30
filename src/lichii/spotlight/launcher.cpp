@@ -13,6 +13,7 @@
 #include <QStackedLayout>
 #include <QVBoxLayout>
 #include <QWindow>
+#include <QtMath>
 
 #include "lichii/game/game_grid.h"
 #include "lichii/game/game_list.h"
@@ -27,6 +28,32 @@
 #include "lichii/spotlight/top_bar.h"
 
 namespace Spotlight {
+namespace {
+
+QPixmap DitherBackdrop(const QImage& image) {
+    // Spread 16-bit channel rounding across a small tile instead of making bands.
+    constexpr int bayer[4][4] = {
+        {0, 8, 2, 10},
+        {12, 4, 14, 6},
+        {3, 11, 1, 9},
+        {15, 7, 13, 5},
+    };
+    QImage result(image.size(), QImage::Format_RGB32);
+    result.setDevicePixelRatio(image.devicePixelRatio());
+    for (int y = 0; y < result.height(); ++y) {
+        const auto* source = reinterpret_cast<const QRgba64*>(image.constScanLine(y));
+        auto* target = reinterpret_cast<QRgb*>(result.scanLine(y));
+        for (int x = 0; x < result.width(); ++x) {
+            const int bias = bayer[y % 4][x % 4] * 16 + 8;
+            const QRgba64 pixel = source[x];
+            target[x] = qRgb((pixel.red() + bias) / 257, (pixel.green() + bias) / 257,
+                             (pixel.blue() + bias) / 257);
+        }
+    }
+    return QPixmap::fromImage(std::move(result));
+}
+
+} // namespace
 
 Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* placeholder,
                    RunningTitleBar* running_title_, const PlayTime::PlayTimeManager& playtime_,
@@ -271,12 +298,16 @@ void Launcher::ShowArt(const QImage& image, const QColor& color) {
     fade.start();
 }
 
-QPixmap Launcher::RenderBackdrop(const QImage& image, const QColor& color) const {
-    const qreal ratio = devicePixelRatioF();
-    QPixmap result(size() * ratio);
-    result.setDevicePixelRatio(ratio);
-    QPainter painter(&result);
-    painter.fillRect(rect(), Color::Window());
+QPixmap Launcher::RenderBackdrop(const QSize& pixels, qreal ratio, const QImage& image,
+                                 const QColor& color) const {
+    QImage composite(pixels, QImage::Format_RGBX64);
+    if (composite.isNull()) {
+        return {};
+    }
+    composite.setDevicePixelRatio(ratio);
+    composite.fill(Color::Window());
+    QPainter painter(&composite);
+    const QRectF surface(QPointF{}, composite.deviceIndependentSize());
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     const int canvas_width = std::max(width(), 1280);
     const int canvas_height = std::max(height(), 800);
@@ -297,14 +328,14 @@ QPixmap Launcher::RenderBackdrop(const QImage& image, const QColor& color) const
     painter.fillRect(edge, edge_fade);
 
     const auto scrim = [](int opacity) {
-        auto color = Color::Scrim();
-        color.setAlpha(opacity);
-        return color;
+        QColor shade = Color::Scrim();
+        shade.setAlpha(opacity);
+        return shade;
     };
     QLinearGradient horizontal(0, 0, canvas_width, 0);
     horizontal.setStops(
         {{0.0, scrim(0xf7)}, {0.28, scrim(0xd9)}, {0.60, scrim(0x40)}, {1.0, scrim(0x33)}});
-    painter.fillRect(rect(), horizontal);
+    painter.fillRect(surface, horizontal);
     QLinearGradient vertical(0, 0, 0, canvas_height);
     vertical.setStops({{0.0, scrim(0x99)},
                        {0.14, scrim(0)},
@@ -312,22 +343,24 @@ QPixmap Launcher::RenderBackdrop(const QImage& image, const QColor& color) const
                        {0.50, scrim(0xed)},
                        {0.70, Color::WindowBottom()},
                        {1.0, Color::WindowBottom()}});
-    painter.fillRect(rect(), vertical);
-    return result;
+    painter.fillRect(surface, vertical);
+    painter.end();
+    return DitherBackdrop(composite);
 }
 
 void Launcher::paintEvent(QPaintEvent*) {
-    const auto stale = [this](const QPixmap& pixmap) {
-        return pixmap.deviceIndependentSize().toSize() != size() ||
-               pixmap.devicePixelRatio() != devicePixelRatioF();
+    const qreal ratio = devicePixelRatioF();
+    const QSize pixels(qCeil(width() * ratio), qCeil(height() * ratio));
+    const auto stale = [&](const QPixmap& pixmap) {
+        return pixmap.size() != pixels || pixmap.devicePixelRatio() != ratio;
     };
     if (stale(backdrop)) {
-        backdrop = RenderBackdrop(art, tint);
+        backdrop = RenderBackdrop(pixels, ratio, art, tint);
     }
     QPainter painter(this);
     if (fade.state() == QAbstractAnimation::Running) {
         if (stale(previous_backdrop)) {
-            previous_backdrop = RenderBackdrop({}, {});
+            previous_backdrop = RenderBackdrop(pixels, ratio, {}, {});
         }
         painter.drawPixmap(0, 0, previous_backdrop);
         painter.setOpacity(fade.currentValue().toReal());
