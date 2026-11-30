@@ -571,29 +571,38 @@ VirtualDir GetOrCreateDirectoryRelative(const VirtualDir& rel, std::string_view 
 }
 
 std::string EscapeForLog(std::string_view text, std::size_t max_bytes) {
-    std::string out;
+    static constexpr std::string_view Cut = "...";
+    const auto escaped = [](unsigned char byte) {
+        return byte < 0x20 || byte == 0x7F || byte == '\\';
+    };
+    std::size_t size = 0;
     for (const char c : text) {
-        const auto byte = static_cast<unsigned char>(c);
-        const bool control = byte < 0x20 || byte == 0x7F;
-        if (out.size() + (control ? 4 : 1) > max_bytes) {
-            // Drop a UTF-8 sequence the cut would leave incomplete.
-            std::size_t start = out.size();
-            while (start > 0 && (static_cast<unsigned char>(out[start - 1]) & 0xC0) == 0x80) {
-                --start;
+        size += escaped(static_cast<unsigned char>(c)) ? 4 : 1;
+    }
+    // Kept whole, or else its end, which is the file's name in a path: whole escapes from the
+    // back, as many as fit after "...".
+    std::size_t first = 0;
+    if (size > max_bytes) {
+        std::size_t kept = 0;
+        const std::size_t room = max_bytes > Cut.size() ? max_bytes - Cut.size() : 0;
+        first = text.size();
+        while (first > 0) {
+            const std::size_t width = escaped(static_cast<unsigned char>(text[first - 1])) ? 4 : 1;
+            if (kept + width > room) {
+                break;
             }
-            if (start > 0) {
-                const auto lead = static_cast<unsigned char>(out[start - 1]);
-                const std::size_t length = lead >= 0xF0   ? 4
-                                           : lead >= 0xE0 ? 3
-                                           : lead >= 0xC0 ? 2
-                                                          : 1;
-                if (out.size() - (start - 1) < length) {
-                    out.resize(start - 1);
-                }
-            }
-            return out + "...";
+            kept += width;
+            --first;
         }
-        if (control) {
+        // Never from inside a UTF-8 sequence: its continuation bytes go with its lead.
+        while (first < text.size() && (static_cast<unsigned char>(text[first]) & 0xC0) == 0x80) {
+            ++first;
+        }
+    }
+    std::string out{first > 0 || size > max_bytes ? Cut : std::string_view{}};
+    for (const char c : text.substr(first)) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (escaped(byte)) {
             out += fmt::format("\\x{:02X}", byte);
         } else {
             out.push_back(c);

@@ -260,16 +260,30 @@ void RequireOneRefusal(const std::vector<std::string>& lines, std::string_view w
 
 TEST_CASE("Text from a file is escaped and cut for a log line", "[core][file_sys]") {
     CHECK(EscapeForLog("plain.nca") == "plain.nca");
-    CHECK(EscapeForLog("a\nb\rc\x7F\x01") == "a\\x0Ab\\x0Dc\\x7F\\x01");
-    // Kept whole up to the limit, cut with "..." past it.
+    // Control characters and the backslash, so an escape cannot be mistaken for the text.
+    CHECK(EscapeForLog("a\nb\rc\x7F\x01\\") == "a\\x0Ab\\x0Dc\\x7F\\x01\\x5C");
+    // Bytes of 0x80 and above, the UTF-8 of legitimate names, are left as they are.
+    CHECK(EscapeForLog("caf\xC3\xA9.nsp") == "caf\xC3\xA9.nsp");
+    // Whole up to the limit; past it, "..." and the end, at most the limit in all.
     CHECK(EscapeForLog("abcdef", 6) == "abcdef");
-    CHECK(EscapeForLog("abcdefg", 6) == "abcdef...");
-    // An escape that would not fit is cut whole.
-    CHECK(EscapeForLog("abcde\n", 6) == "abcde...");
-    // A cut never leaves part of a UTF-8 sequence ("\xC3\xA9" is one character).
-    CHECK(EscapeForLog("abcde\xC3\xA9", 6) == "abcde...");
-    CHECK(EscapeForLog("abcd\xC3\xA9x", 6) == "abcd\xC3\xA9...");
-    CHECK(EscapeForLog(std::string(1000, 'x')).size() == 256 + 3);
+    CHECK(EscapeForLog("abcdefg", 6) == "...efg");
+    // An escape at the end is kept whole or not at all.
+    CHECK(EscapeForLog("abcdefg\n", 8) == "...g\\x0A");
+    CHECK(EscapeForLog("abcdefg\n", 7) == "...\\x0A");
+    // Never from inside a UTF-8 sequence ("\xC3\xA9" is one character).
+    CHECK(EscapeForLog("abc\xC3\xA9"
+                       "de",
+                       6) == "...de");
+    CHECK(EscapeForLog("abcd\xC3\xA9"
+                       "e",
+                       6) == "...\xC3\xA9"
+                             "e");
+    // A deep path keeps its file name.
+    const std::string path = std::string(300, 'd') + "/game.nsp";
+    const std::string cut = EscapeForLog(path);
+    CHECK(cut.size() == 256);
+    CHECK(cut.starts_with("..."));
+    CHECK(cut.ends_with("/game.nsp"));
 }
 
 TEST_CASE("A log line names a container's entry without a made-up path", "[core][file_sys]") {

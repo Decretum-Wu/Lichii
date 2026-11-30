@@ -344,9 +344,12 @@ bool VfsRawCopyD(const VirtualDir& src, const VirtualDir& dest, std::size_t bloc
 // it attempts to create it and returns the new dir or nullptr on failure.
 VirtualDir GetOrCreateDirectoryRelative(const VirtualDir& rel, std::string_view path);
 
-// Text for a log line that came from a file being read: control characters are written as \xNN,
-// so it cannot start another line, and it is cut to at most `max_bytes` bytes, never inside a
-// UTF-8 sequence, with "..." after a cut.
+// Text for a log line that came from a file being read. Control characters and the backslash are
+// written as \xNN, so it cannot start another line and an escape cannot be mistaken for the text.
+// Bytes of 0x80 and above are left as they are: they are the UTF-8 of legitimate names. Text
+// longer than `max_bytes` bytes once escaped keeps its end, which in a path is the file's name:
+// "..." then as much of the end as fits, never from inside a UTF-8 sequence or an escape, so the
+// result is at most `max_bytes` bytes.
 std::string EscapeForLog(std::string_view text, std::size_t max_bytes = 256);
 
 // A file as a log line names it, escaped as above: its path where it lies in a directory, else its
