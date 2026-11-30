@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <utility>
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -525,7 +526,13 @@ NextendoLive::NextendoLive() : QObject(qApp) {
 }
 
 void NextendoLive::Poll() {
-    if (!Connected()) {
+    const bool now_connected = Connected();
+    // Clear() and Apply() signal changes of the games only; the Switch 2 hero line shows without
+    // them, so it also needs to hear when airplane mode or the provider changes.
+    if (std::exchange(connected, now_connected) != now_connected && games.empty()) {
+        emit Changed();
+    }
+    if (!now_connected) {
         since_request.invalidate();
         Clear();
         return;
