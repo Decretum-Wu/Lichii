@@ -70,8 +70,9 @@ constexpr PresentResult ClassifyPresent(VkResult result) {
 /// Errors the present loop recovers from by recreating the swapchain (or discarding the frame
 /// once its attempts run out). Out of memory is one: recreating after an out of memory present
 /// can run out again, and the frame is then discarded instead of the error ending the present
-/// thread (DiscardFrame raises only when the device cannot go idle or the frame's replacement
-/// semaphore and fence cannot be created).
+/// thread. DiscardFrame itself still raises when the device cannot go idle, when a submit fails
+/// for a reason other than out of memory, or when the frame's replacement semaphore and fence
+/// cannot be created.
 constexpr bool RecoverableAtPresent(VkResult result) {
     switch (result) {
     case VK_ERROR_SURFACE_LOST_KHR:
