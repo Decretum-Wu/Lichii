@@ -50,6 +50,30 @@ constexpr bool SurfaceExtentChanged(VkExtent2D surface_extent, VkExtent2D swapch
            surface_extent.height != swapchain_extent.height;
 }
 
+/// Errors the present loop recovers from by recreating the swapchain, or by discarding the frame
+/// once its attempts run out. Out of memory is one: recreating after an out of memory present can
+/// run out again, and that must not end the present thread.
+constexpr bool RecoverableAtPresent(VkResult result) {
+    switch (result) {
+    case VK_ERROR_SURFACE_LOST_KHR:
+    case VK_INCOMPLETE:
+    case VK_ERROR_OUT_OF_DATE_KHR:
+    case VK_ERROR_NATIVE_WINDOW_IN_USE_KHR:
+    case VK_ERROR_OUT_OF_HOST_MEMORY:
+    case VK_ERROR_OUT_OF_DEVICE_MEMORY:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// vkQueuePresentKHR ran out of memory: unlike a refused present, it may not have queued the
+/// present, leaving its semaphore signalled and its image acquired. Only a new swapchain lets go
+/// of them, so the next frame recreates it before acquiring.
+constexpr bool PresentNotQueued(VkResult result) {
+    return result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
+}
+
 /// Groups the failures of one recovery into a single event, so each is logged once at its start
 /// and once when presenting works again, however many frames it takes.
 class PresentRecovery {

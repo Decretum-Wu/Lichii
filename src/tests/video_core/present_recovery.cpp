@@ -81,3 +81,20 @@ TEST_CASE("A wait is reported once after the threshold and once when it ends",
     watch.Begin("submit", 0, 0, t0 + 5000ms);
     REQUIRE_FALSE(watch.End(t0 + 5100ms).has_value());
 }
+
+TEST_CASE("Running out of memory at present is recovered, not raised",
+          "[video_core][present_recovery]") {
+    for (const VkResult result : {VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY}) {
+        CAPTURE(result);
+        REQUIRE(Vulkan::RecoverableAtPresent(result));
+        REQUIRE(Vulkan::PresentNotQueued(result));
+    }
+    for (const VkResult result : {VK_ERROR_SURFACE_LOST_KHR, VK_ERROR_OUT_OF_DATE_KHR,
+                                  VK_INCOMPLETE, VK_ERROR_NATIVE_WINDOW_IN_USE_KHR}) {
+        CAPTURE(result);
+        REQUIRE(Vulkan::RecoverableAtPresent(result));
+        REQUIRE_FALSE(Vulkan::PresentNotQueued(result));
+    }
+    REQUIRE_FALSE(Vulkan::RecoverableAtPresent(VK_ERROR_DEVICE_LOST));
+    REQUIRE_FALSE(Vulkan::PresentNotQueued(VK_SUCCESS));
+}

@@ -407,6 +407,13 @@ bool Swapchain::Present(VkSemaphore render_semaphore, u64 present_id) {
         ReportRecovery(result, "vkQueuePresentKHR", std::chrono::steady_clock::now() - began);
         vk::Check(result);
         break;
+    case VK_ERROR_OUT_OF_HOST_MEMORY:
+    case VK_ERROR_OUT_OF_DEVICE_MEMORY:
+        // PresentNotQueued: the frame's copy is already submitted and stays retired by its fence;
+        // the next frame recreates the swapchain before acquiring.
+        is_outdated = true;
+        ReportRecovery(result, "vkQueuePresentKHR", std::chrono::steady_clock::now() - began);
+        break;
     default:
         LOG_CRITICAL(Render_Vulkan, "Failed to present with error {}", string_VkResult(result));
         break;
