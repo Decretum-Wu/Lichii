@@ -666,6 +666,7 @@ private:
 
     UserDataMigrator user_data_migrator;
     std::unique_ptr<QtConfig> config;
+    bool per_game_auto_preset = false;
 
     // Whether emulation is currently running in Lichii.
     bool emulation_running = false;

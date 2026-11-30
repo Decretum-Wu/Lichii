@@ -254,8 +254,9 @@ protected:
 
 class ComboPill final : public QComboBox {
 public:
-    explicit ComboPill(std::function<QString(const QComboBox&, int)> label_ = {})
-        : label{std::move(label_)} {
+    explicit ComboPill(std::function<QString(const QComboBox&, int)> label_ = {},
+                       std::function<void()> before_popup_ = {})
+        : label{std::move(label_)}, before_popup{std::move(before_popup_)} {
         setFont(Font(13, 600));
         setFixedHeight(34);
         setCursor(Qt::PointingHandCursor);
@@ -273,6 +274,9 @@ public:
     }
 
     void showPopup() override {
+        if (before_popup) {
+            before_popup();
+        }
         const QFontMetrics popup_font(view()->font());
         int popup_width = width();
         for (int i = 0; i < count(); ++i) {
@@ -312,6 +316,7 @@ private:
     }
 
     std::function<QString(const QComboBox&, int)> label;
+    std::function<void()> before_popup;
 };
 
 class FieldPill final : public QWidget {
@@ -1453,8 +1458,8 @@ int SettingsPage::AddCategory(const QString& title, const QString& subtitle_, co
                               const QColor& color, QString page_title, bool advanced_only) {
     const int index = static_cast<int>(categories.size());
     auto* button = new NavigationButton(title, icon, color);
-    button->setVisible(!advanced_only || show_advanced);
     sidebar->insertWidget(sidebar->count() - 2, button);
+    button->setVisible(!advanced_only || show_advanced);
     QWidget::setTabOrder(
         categories.isEmpty() ? static_cast<QWidget*>(search) : categories.back().button, button);
     connect(button, &QAbstractButton::clicked, this, [this, index] { SetCategory(index); });
@@ -2810,9 +2815,10 @@ QString SettingsPage::ClosedSettingLabel(const QComboBox* source, u32 setting_id
 }
 
 QComboBox* SettingsPage::BindCombo(QComboBox* source, const QString& placeholder,
-                                   std::function<QString(const QComboBox&, int)> closed_label) {
+                                   std::function<QString(const QComboBox&, int)> closed_label,
+                                   std::function<void()> before_popup) {
     source->setProperty("spotlightBound", true);
-    auto* proxy = new ComboPill(std::move(closed_label));
+    auto* proxy = new ComboPill(std::move(closed_label), std::move(before_popup));
     proxy->setModel(source->model());
     proxy->setPlaceholderText(placeholder);
     const auto sync = [source, proxy] {

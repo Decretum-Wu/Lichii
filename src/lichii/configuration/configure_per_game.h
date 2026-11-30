@@ -73,6 +73,9 @@ public:
 
     /// Save all button configurations to settings file
     void ApplyConfiguration();
+    bool IsAutoGraphicsPreset() const {
+        return auto_preset;
+    }
 
     void LoadFromFile(FileSys::VirtualFile file_);
     void ReloadAddonsAfterModStore(const QSet<QString>& store_toggled);
@@ -187,6 +190,8 @@ private:
     QPixmap shown_icon;
 
     std::unique_ptr<QtConfig> game_config;
+    bool auto_preset = false;
+    bool applying_preset = false;
 
     Core::System& system;
     const std::vector<VkDeviceInfo::Record>& devices;

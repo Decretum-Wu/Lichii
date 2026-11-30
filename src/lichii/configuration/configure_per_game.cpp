@@ -46,6 +46,7 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QSpinBox>
@@ -528,6 +529,7 @@ ConfigurePerGame::ConfigurePerGame(QWidget* parent, u64 title_id_, const std::st
     const auto config_file_name = title_id == 0 ? Common::FS::PathToUTF8String(file_path.filename())
                                                 : fmt::format("{:016X}", title_id);
     game_config = std::make_unique<QtConfig>(config_file_name, Config::ConfigType::PerGameConfig);
+    auto_preset = game_config->IsAutoGraphicsPreset();
     addons_tab = std::make_unique<ConfigurePerGameAddons>(system_, this);
     connect(addons_tab.get(), &ConfigurePerGameAddons::BrowseModsRequested, this,
             &ConfigurePerGame::BrowseModsRequested);
@@ -1449,7 +1451,11 @@ void ConfigurePerGame::AddPresetRow(QVBoxLayout* section) {
                                          QStringLiteral("sliders-horizontal"),
                                          Spotlight::Color::Accent(),
                                          SettingsPage::BindCombo(choices, tr("Custom")));
-    const auto sync = [editors, resolution, filter, aa, frame_generation, suggested_tier, choices] {
+    const auto sync = [this, editors, resolution, filter, aa, frame_generation, suggested_tier,
+                       choices] {
+        if (applying_preset) {
+            return;
+        }
         const auto& global_values = Settings::values;
         const int global = Spotlight::PerformancePresetIndex({
             global_values.resolution_setup.GetValue(true),
@@ -1462,6 +1468,7 @@ void ConfigurePerGame::AddPresetRow(QVBoxLayout* section) {
         if (std::ranges::none_of(editors, [](const auto* editor) {
                 return editor->property("custom").toBool();
             })) {
+            auto_preset = false;
             choices->setCurrentIndex(0);
             return;
         }
@@ -1471,35 +1478,40 @@ void ConfigurePerGame::AddPresetRow(QVBoxLayout* section) {
             static_cast<Settings::AntiAliasing>(aa->currentData().toUInt()),
             frame_generation->isChecked(),
         });
-        if (tier == -1) {
-            choices->setCurrentIndex(-1);
-            return;
-        }
-        choices->setCurrentIndex(tier == suggested_tier() ? 1 : tier + 2);
+        auto_preset = auto_preset && tier == suggested_tier() &&
+                      std::ranges::all_of(editors, [](const auto* editor) {
+                          return editor->property("custom").toBool();
+                      });
+        choices->setCurrentIndex(tier == -1 ? -1 : auto_preset ? 1 : tier + 2);
     };
     connect(choices, &QComboBox::activated, this,
-            [editors, resolution, filter, aa, frame_generation, suggested_tier](int selection) {
-                if (selection == 0) {
-                    for (auto* editor : editors) {
-                        if (editor->property("custom").toBool()) {
-                            editor->restore_button->click();
+            [this, editors, resolution, filter, aa, frame_generation, suggested_tier,
+             sync](int selection) {
+                {
+                    const QScopedValueRollback applying(applying_preset, true);
+                    auto_preset = selection == 1;
+                    if (selection == 0) {
+                        for (auto* editor : editors) {
+                            if (editor->property("custom").toBool()) {
+                                editor->restore_button->click();
+                            }
                         }
+                    } else {
+                        const auto& preset = Spotlight::PerformancePresets[
+                            auto_preset ? suggested_tier() : selection - 2];
+                        SettingsPage::SetComboIndex(
+                            resolution, resolution->findData(static_cast<u32>(preset.resolution)));
+                        SettingsPage::SetComboIndex(
+                            filter, filter->findData(static_cast<u32>(preset.filter)));
+                        SettingsPage::SetComboIndex(
+                            aa, aa->findData(static_cast<u32>(preset.anti_aliasing)));
+                        if (frame_generation->isChecked() == preset.frame_generation) {
+                            frame_generation->click();
+                        }
+                        frame_generation->click();
                     }
-                    return;
                 }
-                const auto& preset =
-                    Spotlight::PerformancePresets[selection == 1 ? suggested_tier()
-                                                                 : selection - 2];
-                SettingsPage::SetComboIndex(
-                    resolution, resolution->findData(static_cast<u32>(preset.resolution)));
-                SettingsPage::SetComboIndex(filter,
-                                            filter->findData(static_cast<u32>(preset.filter)));
-                SettingsPage::SetComboIndex(aa,
-                                            aa->findData(static_cast<u32>(preset.anti_aliasing)));
-                if (frame_generation->isChecked() == preset.frame_generation) {
-                    frame_generation->click();
-                }
-                frame_generation->click();
+                sync();
             });
     for (auto* editor : editors) {
         SettingsPage::WatchOverride(editor, summary, sync);
@@ -1879,6 +1891,7 @@ void ConfigurePerGame::ApplyConfiguration() {
     system.ApplySettings();
     Settings::LogSettings();
 
+    game_config->SetAutoGraphicsPreset(auto_preset);
     game_config->SaveAllValues();
 }
 void ConfigurePerGame::changeEvent(QEvent* event) {
