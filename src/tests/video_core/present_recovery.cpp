@@ -145,7 +145,15 @@ TEST_CASE("Present results map to the recovery each needs", "[video_core][presen
     REQUIRE(Vulkan::ClassifyPresent(VK_SUBOPTIMAL_KHR) == PresentResult::Shown);
     REQUIRE(Vulkan::ClassifyPresent(VK_ERROR_OUT_OF_DATE_KHR) == PresentResult::OutOfDate);
     REQUIRE(Vulkan::ClassifyPresent(VK_ERROR_SURFACE_LOST_KHR) == PresentResult::SurfaceLost);
+    REQUIRE(Vulkan::ClassifyPresent(VK_ERROR_OUT_OF_HOST_MEMORY) == PresentResult::NotQueued);
+    REQUIRE(Vulkan::ClassifyPresent(VK_ERROR_OUT_OF_DEVICE_MEMORY) == PresentResult::NotQueued);
     REQUIRE(Vulkan::ClassifyPresent(VK_ERROR_DEVICE_LOST) == PresentResult::Failed);
+
+    REQUIRE_FALSE(Vulkan::RecreateAfterPresent(PresentResult::Shown));
+    REQUIRE(Vulkan::RecreateAfterPresent(PresentResult::OutOfDate));
+    REQUIRE(Vulkan::RecreateAfterPresent(PresentResult::SurfaceLost));
+    REQUIRE(Vulkan::RecreateAfterPresent(PresentResult::NotQueued));
+    REQUIRE_FALSE(Vulkan::RecreateAfterPresent(PresentResult::Failed));
 }
 
 TEST_CASE("A present refused after the copy was submitted leaves no wait pending",
@@ -159,6 +167,18 @@ TEST_CASE("A present refused after the copy was submitted leaves no wait pending
             REQUIRE(frame.NoWaitPending());
             REQUIRE(frame.recreations == 0);
         }
+    }
+}
+
+TEST_CASE("An out of memory present keeps its frame and recreates before the next acquire",
+          "[video_core][present_recovery]") {
+    for (const VkResult present : {VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY}) {
+        CAPTURE(present);
+        FrameModel frame;
+        REQUIRE(PresentFrame(frame, 0, present, false) == Vulkan::PresentEnd::Done);
+        REQUIRE(frame.NoWaitPending());
+        REQUIRE(frame.recreations == 0);
+        REQUIRE(Vulkan::RecreateAfterPresent(Vulkan::ClassifyPresent(present)));
     }
 }
 
