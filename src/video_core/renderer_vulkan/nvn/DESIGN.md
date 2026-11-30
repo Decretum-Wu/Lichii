@@ -8,9 +8,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Executes the command lists the NVN recorder (`src/video_core/nvn`) produces, directly on Vulkan.
 It implements `VideoCommon::Nvn::Sink` and is only constructed when the NVN HLE is chosen for the
 game (`Settings::ResolveNvnHle`: `EDEN_NX2_NVN_HLE` (anything but `0` = on, `0` = off) when set, else
-the `graphics_path` setting, default HLE, for a Switch 2 program); with the HLE off nothing in this
-directory runs. The choice and its reason are logged (`[nvn] graphics path: ...`). A Vulkan device
-without buffer device addresses or 64-bit shader integers, a failed context creation, or a renderer
+the `graphics_path` setting for a Switch 2 program; the emulated GPU is the default and VTX-HLE is
+opt-in); with the HLE off nothing in this directory runs. The choice and its reason are logged
+(`[nvn] graphics path: ...`). A Vulkan device without buffer device addresses or 64-bit shader
+integers, a failed context creation, or a renderer
 that is not Vulkan leave the game on the emulated GPU (one log line each; the bridge's first NVN
 call finds no sink and passes through to the game's own NVN).
 
