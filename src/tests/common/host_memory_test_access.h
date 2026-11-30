@@ -54,11 +54,26 @@ public:
     /// Makes every CommitBacking of the memory fail, as when Windows is out of commit.
     static void FailCommits(HostMemory& memory, bool fail) {
         memory.commits_left_for_test = fail ? 0 : HostMemory::NoCommitLimit;
+        memory.refuse_one_commit_for_test = false;
     }
 
     /// Lets the next `count` CommitBacking calls of the memory succeed and fails the ones after.
+    /// Calls of no length, or past the backing, return before they are counted.
     static void FailCommitsAfter(HostMemory& memory, size_t count) {
         memory.commits_left_for_test = count;
+        memory.refuse_one_commit_for_test = false;
+    }
+
+    /// Lets the next `count` CommitBacking calls of the memory succeed, fails the one after, and
+    /// lets the ones after that succeed again. Counted as FailCommitsAfter counts them.
+    static void FailOneCommitAfter(HostMemory& memory, size_t count) {
+        memory.commits_left_for_test = count;
+        memory.refuse_one_commit_for_test = true;
+    }
+
+    /// The CommitBacking calls left to succeed since the last FailCommitsAfter.
+    static size_t CommitsLeft(const HostMemory& memory) {
+        return memory.commits_left_for_test;
     }
 
 private:

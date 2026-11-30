@@ -168,6 +168,7 @@ private:
     bool fallback_buffer{false};
     static constexpr size_t NoCommitLimit = ~size_t{0};
     size_t commits_left_for_test{NoCommitLimit}; ///< Tests: CommitBacking calls left to succeed
+    bool refuse_one_commit_for_test{}; ///< Tests: the calls after the refused one succeed again
 };
 
 } // namespace Common

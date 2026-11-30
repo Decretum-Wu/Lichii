@@ -1352,6 +1352,7 @@ void HostMemory::Swap(HostMemory& other) noexcept {
     std::swap(num_granules, other.num_granules);
     std::swap(fallback_buffer, other.fallback_buffer);
     std::swap(commits_left_for_test, other.commits_left_for_test);
+    std::swap(refuse_one_commit_for_test, other.refuse_one_commit_for_test);
 }
 
 namespace {
@@ -1661,6 +1662,10 @@ bool HostMemory::CommitBacking(size_t physical_offset, size_t length) {
         return false;
     }
     if (commits_left_for_test == 0) {
+        if (refuse_one_commit_for_test) {
+            refuse_one_commit_for_test = false;
+            commits_left_for_test = NoCommitLimit;
+        }
         return false;
     }
     if (commits_left_for_test != NoCommitLimit) {

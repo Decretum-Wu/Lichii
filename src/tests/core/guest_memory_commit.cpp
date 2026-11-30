@@ -12,15 +12,19 @@
 #endif
 
 #include "common/host_memory.h"
+#include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_memory_manager.h"
+#include "core/hle/kernel/k_page_buffer.h"
 #include "core/hle/kernel/k_page_group.h"
+#include "core/hle/kernel/k_shared_memory.h"
 #include "core/hle/kernel/k_system_resource.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/svc_results.h"
 #include "tests/common/host_memory_test_access.h"
+#include "tests/core/kernel_start_commits.h"
 #include "tests/core/system_test_context.h"
 
 namespace {
@@ -323,4 +327,98 @@ TEST_CASE("The kernel reports a refused commit of its own memory instead of star
     kernel.Shutdown();
     kernel.SetCurrentEmuThread(nullptr);
     kernel.UnregisterKernelObject(&bootstrap);
+}
+
+TEST_CASE("A kernel start refused at any of its commits fails whole or starts on backed memory",
+          "[core][kernel][host_memory_commit]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    auto& kernel = system.Kernel();
+    Kernel::KThread bootstrap{kernel};
+    REQUIRE(Kernel::KThread::InitializeDummyThread(system, &bootstrap, nullptr).IsSuccess());
+    kernel.SetCurrentEmuThread(&bootstrap);
+    auto& buffer = system.DeviceMemory().buffer;
+    // A failed REQUIRE throws: a kernel still up is shut down before System goes, and the
+    // bootstrap thread is not left current for later cases.
+    bool started = false;
+    const auto stop = [&] {
+        system.CoreTiming().ClearPendingEvents();
+        kernel.Shutdown();
+        started = false;
+    };
+    SCOPE_EXIT {
+        if (started) {
+            stop();
+        }
+        kernel.SetCurrentEmuThread(nullptr);
+        kernel.UnregisterKernelObject(&bootstrap);
+    };
+    // What a started kernel must hold: the pools' first allocations, made after the kernel's own
+    // regions are committed, each on memory of the section.
+    const auto check_started = [&] {
+        for (const Kernel::KSharedMemory* memory :
+             {&kernel.GetFontSharedMem(), &kernel.GetIrsSharedMem(), &kernel.GetTimeSharedMem(),
+              &kernel.GetHidBusSharedMem()}) {
+            CHECK(memory->IsInitialized());
+        }
+        Kernel::KPageBuffer* const page = Kernel::KPageBuffer::Allocate(kernel);
+        REQUIRE(page != nullptr);
+        const u8* const at = reinterpret_cast<const u8*>(page);
+        CHECK(at >= buffer.BackingBasePointer());
+        CHECK(at < buffer.BackingBasePointer() + buffer.BackingSize());
+        Kernel::KPageBuffer::Free(kernel, page);
+    };
+
+    // The commits a start makes: the kernel's regions, then the pools' allocations. How many
+    // regions there are depends on the memory layout.
+    constexpr size_t Unlimited = size_t{1} << 40;
+    Common::HostMemoryTestAccess::FailCommitsAfter(buffer, Unlimited);
+    started = kernel.Initialize().IsSuccess();
+    REQUIRE(started);
+    const size_t commits = Unlimited - Common::HostMemoryTestAccess::CommitsLeft(buffer);
+    Common::HostMemoryTestAccess::FailCommits(buffer, false);
+    check_started();
+    stop();
+    // At least one region and the page buffer slab heap, before the shared memories.
+    REQUIRE(commits >= 10);
+
+    // Each position of the start is refused in turn: the start fails, and the same kernel then
+    // starts, or it starts holding only backed memory.
+    const auto sweep = [&](auto&& refuse) {
+        std::vector<bool> starts;
+        for (size_t succeeded = 0; succeeded < commits; ++succeeded) {
+            CAPTURE(succeeded);
+            refuse(succeeded);
+            started = kernel.Initialize().IsSuccess();
+            Common::HostMemoryTestAccess::FailCommits(buffer, false);
+            starts.push_back(started);
+            if (!started) {
+                // Nothing of the failed start is left queued: its preemption event, scheduled
+                // before the pool allocations, was unscheduled. Time does not move here, so a
+                // queued event shows as a next one.
+                CHECK_FALSE(system.CoreTiming().Advance().has_value());
+                // Once the host commits again, the same kernel starts.
+                started = kernel.Initialize().IsSuccess();
+                REQUIRE(started);
+            }
+            check_started();
+            CHECK(kernel.MemoryManager().GetFreeSize(Kernel::KMemoryManager::Pool::Application) !=
+                  0);
+            stop();
+        }
+        return starts;
+    };
+    SECTION("Every commit from a point on refused") {
+        const std::vector<bool> starts = sweep([&](size_t succeeded) {
+            Common::HostMemoryTestAccess::FailCommitsAfter(buffer, succeeded);
+        });
+        CHECK(starts == Tests::ExpectedKernelStarts(commits, false));
+    }
+    SECTION("One commit refused") {
+        const std::vector<bool> starts = sweep([&](size_t succeeded) {
+            Common::HostMemoryTestAccess::FailOneCommitAfter(buffer, succeeded);
+        });
+        CHECK(starts == Tests::ExpectedKernelStarts(commits, true));
+    }
 }
