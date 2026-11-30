@@ -384,6 +384,9 @@ private:
 
     std::array<Shader::Info, NUM_STAGES> stage_infos;
     std::array<std::vector<VideoCommon::TextureHandleCache>, NUM_STAGES> handle_caches;
+    VideoCommon::SampledBindingMemo sampled_bindings;
+    bool direct_sampled_bindings{};
+    u8 sampled_binding_misses{};
     std::array<u32, 5> enabled_uniform_buffer_masks{};
     VideoCommon::UniformBufferSizes uniform_buffer_sizes{};
     u64 nx2_skip_contents{}; ///< ... and its uniform bytes' hash

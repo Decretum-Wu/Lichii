@@ -389,6 +389,14 @@ GraphicsPipeline::GraphicsPipeline(
         num_descriptor_entries += NumDescriptorEntries(*info);
         has_render_area_push_constants |= info->uses_render_area;
     }
+    direct_sampled_bindings = num_textures != 0 && num_textures <= 32 &&
+                              num_image_elements == num_textures &&
+                              std::ranges::all_of(stage_infos, [](const Shader::Info& info) {
+                                  return std::ranges::all_of(info.texture_descriptors,
+                                                             [](const auto& desc) {
+                                      return desc.handle_program == ~0U && !desc.has_secondary;
+                                  });
+                              });
     fragment_has_color0_output = stage_infos[NUM_STAGES - 1].stores_frag_color[0];
     selects_viewport = std::ranges::any_of(stage_infos, [](const Shader::Info& info) {
         return info.stores[Shader::IR::Attribute::ViewportIndex] ||
@@ -680,6 +688,37 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
 
     const auto& regs{maxwell3d->regs};
     const bool via_header_index{regs.sampler_binding == Maxwell::SamplerBinding::ViaHeaderBinding};
+    enum class ReuseMode { Off, On, Verify };
+    static const ReuseMode reuse_mode = [] {
+        const char* value = std::getenv("EDEN_NX2_SAMPLED_BINDINGS");
+        if (value && std::string_view{value} == "verify") {
+            return ReuseMode::Verify;
+        }
+        return value && value[0] == '1' ? ReuseMode::On : ReuseMode::Off;
+    }();
+    const bool verify_sampled = reuse_mode == ReuseMode::Verify;
+    const bool use_sampled_memo = reuse_mode != ReuseMode::Off &&
+                                  direct_sampled_bindings && gpu_memory->UsesNativeTiling();
+    boost::container::small_vector<VideoCommon::SampledBindingInput, 32> sampled_inputs;
+    bool reuse_sampled = false;
+    if (use_sampled_memo && sampled_bindings.entries.size() == num_textures) {
+        views.resize(num_textures);
+        samplers.resize(num_textures);
+        reuse_sampled = texture_cache.ReuseSampledBindings(
+            sampled_bindings, via_header_index, {views.data(), views.size()},
+            {samplers.data(), samplers.size()}, verify_sampled);
+        if (!reuse_sampled || verify_sampled) {
+            views.clear();
+            samplers.clear();
+        }
+    }
+    const bool resolve_sampled = !reuse_sampled || verify_sampled;
+    if (use_sampled_memo) {
+        sampled_binding_misses = reuse_sampled ? 0 : sampled_binding_misses + 1;
+    }
+    const bool remember_sampled = use_sampled_memo &&
+                                  (verify_sampled || sampled_binding_misses <= 8 ||
+                                   (sampled_binding_misses & 15) == 0);
     u32 last_sampler_handle = ~0U;
     VideoCommon::SamplerId last_sampler{};
     const auto config_stage{[&](size_t stage) LAMBDA_FORCEINLINE {
@@ -694,6 +733,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                                                        desc.indirect_offset);
                 ++ssbo_index;
             }
+        }
+        if (!resolve_sampled) {
+            return true;
         }
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
         // A stage's handles mostly sit in one constant buffer page: translate it once.
@@ -749,7 +791,13 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                     return TexturePair(raw, via_header_index);
                 }
             }
-            return TexturePair(read_word(addr), via_header_index);
+            const u32 word = read_word(addr);
+            if (remember_sampled) {
+                sampled_inputs.push_back({addr, cbufs[desc.cbuf_index].address, word,
+                                          static_cast<u8>(stage),
+                                          static_cast<u8>(desc.cbuf_index)});
+            }
+            return TexturePair(word, via_header_index);
         }};
         const auto add_image{[&](const auto& desc, bool blacklist) LAMBDA_FORCEINLINE {
             for (u32 index = 0; index < desc.count; ++index) {
@@ -811,10 +859,39 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     }
     ASSERT(views.size() == num_image_elements);
     ASSERT(samplers.size() == num_textures);
-    if (!views.empty()) {
+    if (!resolve_sampled) {
+        texture_cache.FinishReusedSampledBindings({views.data(), views.size()});
+    } else if (!views.empty()) {
         Profile::Scope scope{Profile::Zone::FillImageViews};
-        texture_cache.FillImageViews(std::span(views.data(), views.size()), false,
-                                     Spec::has_images);
+        const std::span view_span{views.data(), views.size()};
+        const std::span sampler_span{samplers.data(), samplers.size()};
+        texture_cache.FillImageViews(view_span, false, Spec::has_images, !use_sampled_memo);
+        if (use_sampled_memo) {
+            static thread_local u64 verified_hits{};
+            static thread_local u64 eligible{};
+            if (reuse_sampled && verify_sampled &&
+                texture_cache.ReuseSampledBindings(sampled_bindings, via_header_index,
+                                                   view_span, sampler_span, true)) {
+                ++verified_hits;
+                for (size_t i = 0; i < views.size(); ++i) {
+                    const auto& entry = sampled_bindings.entries[i];
+                    if (samplers[i] != entry.sampler_id || views[i].id != entry.view.id ||
+                        views[i].index != entry.view.index) {
+                        LOG_ERROR(Render_Vulkan, "Sampled binding reuse mismatch at slot {}", i);
+                    }
+                }
+            }
+            if (verify_sampled && (++eligible & 0x3fff) == 0) {
+                LOG_INFO(Render_Vulkan, "Sampled binding reuse: {} verified hits in {} eligible draws",
+                         verified_hits, eligible);
+            }
+            if (remember_sampled) {
+                texture_cache.RememberSampledBindings(
+                    sampled_bindings, via_header_index,
+                    {sampled_inputs.data(), sampled_inputs.size()}, view_span, sampler_span);
+            }
+            texture_cache.ReplaceColorFeedbackViews(view_span);
+        }
     }
     if (RecordingSampledTextures() || VideoCommon::ResourceTrace::Sampling()) {
         sampled_images.clear();

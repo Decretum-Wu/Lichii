@@ -75,6 +75,36 @@ struct ImageViewInOut {
     ImageViewId id{};
 };
 
+struct SampledBindingInput {
+    GPUVAddr address;
+    GPUVAddr buffer_address;
+    u32 value;
+    u8 stage;
+    u8 slot;
+};
+
+struct SampledBindingMemo {
+    struct Entry {
+        const u8* handle;
+        const u8* texture;
+        const u8* sampler;
+        TICEntry tic;
+        TSCEntry tsc;
+        SampledBindingInput input;
+        ImageViewInOut view;
+        SamplerId sampler_id;
+    };
+
+    std::vector<Entry> entries;
+    size_t channel{};
+    size_t memory_id{};
+    GPUVAddr syncpoint_shim{};
+    u64 map_serial{};
+    u64 image_generation{};
+    u64 sampler_generation{};
+    bool linked_sampler{};
+};
+
 struct AsyncDecodeContext {
     ImageId image_id;
     Common::ScratchBuffer<u8> decoded_data;
@@ -303,7 +333,16 @@ public:
     void MarkModification(ImageId id) noexcept;
 
     /// Fill image_view_ids with the graphics/compute images in indices
-    void FillImageViews(std::span<ImageViewInOut> views, bool compute, bool blacklist = true);
+    void FillImageViews(std::span<ImageViewInOut> views, bool compute, bool blacklist = true,
+                        bool replace_feedback = true);
+    bool ReuseSampledBindings(const SampledBindingMemo& memo, bool linked_sampler,
+                              std::span<ImageViewInOut> views, std::span<SamplerId> samplers,
+                              bool verify);
+    void RememberSampledBindings(SampledBindingMemo& memo, bool linked_sampler,
+                                 std::span<const SampledBindingInput> inputs,
+                                 std::span<const ImageViewInOut> views,
+                                 std::span<const SamplerId> samplers);
+    void FinishReusedSampledBindings(std::span<ImageViewInOut> views);
 
     /// Points sampled views of the draw's own colour targets at copies taken before the draw.
     void ReplaceColorFeedbackViews(std::span<ImageViewInOut> views);
