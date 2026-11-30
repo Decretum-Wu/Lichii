@@ -5683,6 +5683,10 @@ void MainWindow::UpdateStatusBar() {
 }
 
 void MainWindow::UpdateSessionTimer() {
+    if (!session_timer_label) {
+        return;
+    }
+
     if (!session_timer.isValid() || !UISettings::values.show_session_timer.GetValue()) {
         session_timer_label->hide();
         return;
