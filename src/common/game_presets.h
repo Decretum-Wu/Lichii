@@ -94,6 +94,34 @@ inline const std::map<u64, GamePreset> game_presets{
        {"fast_gpu_time", GpuClock::Normal},
        {"sync_memory_operations", false},
        {"skip_cpu_inner_invalidation", false}}}},
+    // Handheld (Eden's default) puts it in its handheld dynamic resolution range: it stays near
+    // 1120x630 even at full speed, against 1600x900 docked, its maximum. Resolution scaling doesn't
+    // reach its main render targets (more VRAM, no extra detail).
+    {HyruleWarriorsProgramId,
+     {"Hyrule Warriors: Age of Imprisonment",
+      {{"backend", RendererBackend::Vulkan},
+       {"resolution_setup", ResolutionSetup::Res1X},
+       {"gpu_accuracy", GpuAccuracy::Low},
+       {"use_asynchronous_shaders", true},
+       {"astc_recompression", AstcRecompression::Bc3},
+       {"vram_usage_mode", VramUsageMode::Conservative},
+       {"use_docked_mode", ConsoleMode::Docked},
+       {"scaling_filter", ScalingFilter::ScaleForce},
+       {"anti_aliasing", AntiAliasing::Fxaa}}}},
+    // Levels render at 960x540 docked and 640x360 handheld, then go through the game's own
+    // upscaler: docked doubles the detail. Its output is already anti-aliased, so FXAA only
+    // softens it.
+    {YoshiProgramId,
+     {"Yoshi and the Mysterious Book",
+      {{"backend", RendererBackend::Vulkan},
+       {"resolution_setup", ResolutionSetup::Res1X},
+       {"gpu_accuracy", GpuAccuracy::Low},
+       {"use_asynchronous_shaders", true},
+       {"astc_recompression", AstcRecompression::Bc3},
+       {"vram_usage_mode", VramUsageMode::Conservative},
+       {"use_docked_mode", ConsoleMode::Docked},
+       {"scaling_filter", ScalingFilter::ScaleForce},
+       {"anti_aliasing", AntiAliasing::None}}}},
 };
 
 // Settings that only affect one game. Per-game configuration shows them in that game's Tweaks tab.
