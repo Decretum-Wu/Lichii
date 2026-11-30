@@ -6947,16 +6947,26 @@ void RasterizerVulkan::UpdateBlending(Tegra::Engines::Maxwell3D::Regs& regs,
     const u32 color_output_mask = pipeline ? pipeline->ColorOutputMask() : ~0U;
     const bool color_output_changed = color_output_mask != last_color_output_mask;
     // Blending is off for an integer target, and that mask is read from the targets' formats: a
-    // draw that only switches a target's format has to record the enables again.
-    u32 integer_targets = 0;
+    // draw that only switches a target's format has to record the enables again. The formats are
+    // compared as they are, so a draw whose targets did not change converts nothing.
+    u64 target_formats = 0;
     for (size_t index = 0; index < Maxwell::NumRenderTargets; index++) {
-        if (regs.rt[index].format != Tegra::RenderTargetFormat::NONE &&
-            IsPixelFormatInteger(
-                VideoCore::Surface::PixelFormatFromRenderTargetFormat(regs.rt[index].format))) {
-            integer_targets |= 1U << index;
-        }
+        target_formats |= u64{static_cast<u32>(regs.rt[index].format)} << (index * 8);
     }
-    const bool targets_changed = integer_targets != last_integer_targets;
+    bool targets_changed = false;
+    if (target_formats != last_target_formats) {
+        last_target_formats = target_formats;
+        u32 integer_targets = 0;
+        for (size_t index = 0; index < Maxwell::NumRenderTargets; index++) {
+            if (regs.rt[index].format != Tegra::RenderTargetFormat::NONE &&
+                IsPixelFormatInteger(VideoCore::Surface::PixelFormatFromRenderTargetFormat(
+                    regs.rt[index].format))) {
+                integer_targets |= 1U << index;
+            }
+        }
+        targets_changed = integer_targets != last_integer_targets;
+        last_integer_targets = integer_targets;
+    }
     if (!state_tracker.TouchBlending() && !color_output_changed && !targets_changed) {
         return;
     }
@@ -6987,10 +6997,9 @@ void RasterizerVulkan::UpdateBlending(Tegra::Engines::Maxwell3D::Regs& regs,
     }
 
     if (state_tracker.TouchBlendEnable() || targets_changed) {
-        last_integer_targets = integer_targets;
         std::array<VkBool32, Maxwell::NumRenderTargets> setup_enables{};
         for (size_t index = 0; index < Maxwell::NumRenderTargets; index++) {
-            const bool is_integer = ((integer_targets >> index) & 1) != 0;
+            const bool is_integer = ((last_integer_targets >> index) & 1) != 0;
             setup_enables[index] =
                 (!is_integer && regs.blend.enable[index] != 0) ? VK_TRUE : VK_FALSE;
         }
