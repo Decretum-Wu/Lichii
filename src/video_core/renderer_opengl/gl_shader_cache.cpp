@@ -448,7 +448,7 @@ GraphicsPipeline* ShaderCache::BuiltPipeline(GraphicsPipeline* pipeline) const n
 }
 
 ComputePipeline* ShaderCache::CurrentComputePipeline() {
-    const VideoCommon::ShaderInfo* const shader{ComputeShader()};
+    const auto shader = ComputeShader();
     if (!shader) {
         return nullptr;
     }
@@ -463,7 +463,7 @@ ComputePipeline* ShaderCache::CurrentComputePipeline() {
     if (!is_new) {
         return pipeline.get();
     }
-    pipeline = CreateComputePipeline(key, shader);
+    pipeline = CreateComputePipeline(key, shader.get());
     return pipeline.get();
 }
 

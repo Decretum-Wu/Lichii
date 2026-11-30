@@ -2405,7 +2405,10 @@ void RasterizerVulkan::InnerInvalidation(std::span<const std::pair<DAddr, std::s
             texture_cache.WriteMemory(addr, size, "InnerInvalidation");
         }
     }
-    // Cached textures must observe GPU-side copies even when the remaining invalidations are skipped.
+    if (any(pipeline_cache.page_filter)) {
+        pipeline_cache.InvalidateRegions(sequences);
+    }
+    // Textures and shaders must observe GPU-side copies in both invalidation modes.
     if (Settings::values.skip_cpu_inner_invalidation.GetValue()) {
         // Memory the GPU wrote still follows these writes: a game that resets GPU-written
         // records or counters with them (Welcome Tour's map instance counts) otherwise draws
@@ -2433,9 +2436,6 @@ void RasterizerVulkan::InnerInvalidation(std::span<const std::pair<DAddr, std::s
         for (const auto& [addr, size] : sequences) {
             query_cache.InvalidateRegion(addr, size);
         }
-    }
-    if (any(pipeline_cache.page_filter)) {
-        pipeline_cache.InvalidateRegions(sequences);
     }
 }
 

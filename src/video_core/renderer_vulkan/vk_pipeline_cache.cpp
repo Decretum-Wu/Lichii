@@ -1028,7 +1028,7 @@ void PipelineCache::SaveUsedPipelines() {
 bool PipelineCache::IsIndirectResetShader() const {
     constexpr size_t vertex_b = static_cast<size_t>(Maxwell::ShaderType::VertexB);
     constexpr u64 reset_key = 0x72fd62555e7196cdULL;
-    const auto* info = shader_infos[vertex_b];
+    const auto& info = shader_infos[vertex_b];
     return maxwell3d->regs.IsShaderConfigEnabled(vertex_b) && info && info->lowered_native &&
            info->lowered_native->source_size == 128 + 11 * 16 &&
            info->lowered_native->diagnostic_key == reset_key;
@@ -1262,7 +1262,7 @@ bool PipelineCache::StaleNullPointerSlot(const ComputePipelineCacheEntry& entry)
 
 ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
 
-    const ShaderInfo* const shader{ComputeShader()};
+    const auto shader = ComputeShader();
     if (!shader) {
         return nullptr;
     }
@@ -1305,7 +1305,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
             ++precached_compute_pipelines;
             ClaimPrecacheProgram(key);
         }
-        entry = CreateComputePipeline(key, shader);
+        entry = CreateComputePipeline(key, shader.get());
     } else if (!entry.pending &&
                (!entry.null_pointer_slots.empty() || !entry.null_table_slots.empty()) &&
                entry.rebuilds < MaxComputeRebuilds && StaleNullPointerSlot(entry)) {
@@ -1331,7 +1331,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
             // The translation dropped accesses through a pointer that was null back then. Which
             // slots the game fills depends on the area, so the new one keeps binding every pointer
             // this one binds, null now or not: a null pointer binds nothing.
-            auto rebuilt{CreateComputePipeline(key, shader, entry.mapped_pointers)};
+            auto rebuilt{CreateComputePipeline(key, shader.get(), entry.mapped_pointers)};
             if (rebuilt.pipeline) {
                 if (rebuild_async && entry.pipeline && !rebuilt.pipeline->IsBuilt()) {
                     entry.pending = std::move(rebuilt.pipeline);

@@ -55,7 +55,7 @@ class ShaderCache : public VideoCommon::ChannelSetupCaches<VideoCommon::ChannelI
     struct Entry {
         VAddr addr_start;
         VAddr addr_end;
-        ShaderInfo* data;
+        std::shared_ptr<const ShaderInfo> data;
 
         bool is_memory_marked = true;
 
@@ -121,13 +121,13 @@ protected:
 
     /// @brief Returns information about the current compute shader
     /// @return Pointer to a valid shader, nullptr on error
-    const ShaderInfo* ComputeShader();
+    std::shared_ptr<const ShaderInfo> ComputeShader();
 
     /// @brief Collect the current graphics environments
     void GetGraphicsEnvironments(GraphicsEnvironments& result,
                                  const std::array<u64, NUM_PROGRAMS>& unique_hashes);
 
-    std::array<const ShaderInfo*, NUM_PROGRAMS> shader_infos{};
+    std::array<std::shared_ptr<const ShaderInfo>, NUM_PROGRAMS> shader_infos{};
     bool last_shaders_valid = false;
     /// Nx2Perf MacroReadWriterSet: Tegra::g_nx2_code_epoch read before shader_infos were last
     /// resolved (0: they are not valid), and the device code range of each program (size 0: none).
@@ -142,18 +142,19 @@ private:
     /// @note Doesn't check for ranges, the given address has to be the start of the shader
     /// @param addr Start address of the shader, this doesn't cache for region
     /// @return Pointer to a valid shader, nullptr when nothing is found
-    ShaderInfo* TryGet(VAddr addr) const;
+    std::shared_ptr<const ShaderInfo> TryGet(VAddr addr) const;
 
-    const ShaderInfo* TryGetResolved(GPUVAddr shader_addr, size_t memory_id, u64 map_serial,
-                                     u64 inv_serial, std::optional<VAddr>& out_cpu_addr);
+    std::shared_ptr<const ShaderInfo> TryGetResolved(GPUVAddr shader_addr, size_t memory_id,
+                                                    u64 map_serial, u64 inv_serial,
+                                                    std::optional<VAddr>& out_cpu_addr);
     void CacheResolved(GPUVAddr shader_addr, size_t memory_id, u64 map_serial, u64 inv_serial,
-                       const ShaderInfo* info) noexcept;
+                       const std::shared_ptr<const ShaderInfo>& info) noexcept;
 
     /// @brief Register in the cache a given entry
     /// @param data Shader to store in the cache
     /// @param addr Start address of the shader that will be registered
     /// @param size Size in bytes of the shader
-    void Register(std::unique_ptr<ShaderInfo> data, VAddr addr, size_t size);
+    void Register(const std::shared_ptr<const ShaderInfo>& data, VAddr addr, size_t size);
 
     /// @brief Invalidate pages in a given region
     /// @pre invalidation_mutex is locked
@@ -179,12 +180,8 @@ private:
     /// @param entry Entry to unmark from memory
     void UnmarkMemory(Entry* entry);
 
-    /// @brief Creates a new entry in the lookup cache and returns its pointer
-    /// @pre lookup_mutex is locked
-    Entry* NewEntry(VAddr addr, VAddr addr_end, ShaderInfo* data);
-
     /// @brief Create a new shader entry and register it
-    const ShaderInfo* MakeShaderInfo(GenericEnvironment& env, VAddr cpu_addr);
+    std::shared_ptr<const ShaderInfo> MakeShaderInfo(GenericEnvironment& env, VAddr cpu_addr);
 
     /// Rethrows the error a native program at this address was rejected with, if any.
     void RethrowIfRejected(VAddr addr);
@@ -200,7 +197,6 @@ private:
 
     ::Common::unordered_map<u64, std::unique_ptr<Entry>> lookup_cache;
     ::Common::unordered_map<u64, std::vector<Entry*>> invalidation_cache;
-    std::vector<std::unique_ptr<ShaderInfo>> storage;
     std::vector<Entry*> marked_for_removal;
 
     /// Native programs the lowering rejected, by address, so each draw or dispatch rethrows the
@@ -217,10 +213,11 @@ private:
         size_t memory_id{~size_t{0}};
         u64 map_serial{};
         u64 invalidation_serial{};
-        const ShaderInfo* info{};
+        std::shared_ptr<const ShaderInfo> info;
     };
     std::array<ResolvedShaderCacheEntry, ResolvedShaderCacheSize> resolved_shader_cache{};
     std::atomic<u64> invalidation_serial{1};
+    u64 graphics_stage_serial{};
 };
 
 } // namespace VideoCommon
