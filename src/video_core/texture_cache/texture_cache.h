@@ -3823,9 +3823,8 @@ bool TextureCache<P>::UploadsByLayer(const ImageBase& image) const noexcept {
         if (True(image.flags & ImageFlagBits::CompactLayers)) {
             return False(image.flags & ImageFlagBits::NonContiguous);
         }
-        if (True(image.flags & ImageFlagBits::StreamedLayers)) {
-            return False(image.flags & (ImageFlagBits::NonContiguous | ImageFlagBits::Unbacked |
-                                        ImageFlagBits::Sparse | ImageFlagBits::Remapped));
+        if (UploadsAdmittedLayers(image.flags)) {
+            return true;
         }
         return True(image.flags & ImageFlagBits::AcceleratedUpload) &&
                image.info.type == ImageType::e2D && image.info.resources.layers > 1 &&
