@@ -656,6 +656,9 @@ void PresentManager::CopyToSwapchain(Frame* frame) {
         DiscardFrame(frame);
         break;
     }
+    if (RecreateAfterEnd(end)) {
+        swapchain.MarkOutdated();
+    }
 }
 
 void PresentManager::CopyToSwapchainImpl(Frame* frame, bool& submitted) {

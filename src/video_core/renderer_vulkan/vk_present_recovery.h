@@ -97,8 +97,15 @@ enum class PresentEnd {
     Done,      ///< The attempt returned: its submit (or its own discard) retires the frame.
     Retired,   ///< A recoverable error after the copy was submitted: its fence retires the frame,
                ///< and the next frame recovers the surface.
-    Discarded, ///< Every attempt failed before submitting: the caller discards the frame.
+    Discarded, ///< Every attempt failed before submitting: the caller discards the frame, and
+               ///< the next frame recreates the swapchain, since the last attempt may have
+               ///< acquired an image (and signalled its semaphore) that nothing presents.
 };
+
+/// The next frame recreates the swapchain before acquiring.
+constexpr bool RecreateAfterEnd(PresentEnd end) {
+    return end != PresentEnd::Done;
+}
 
 /// Runs one frame's present attempts. `attempt(recreate, submitted)` recreates first when asked,
 /// then copies and presents, and sets `submitted` once the copy is queued. A recoverable error

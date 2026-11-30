@@ -228,3 +228,43 @@ TEST_CASE("An error the present loop does not recover from propagates",
     FrameModel frame;
     REQUIRE_THROWS_AS(PresentFrame(frame, 0, VK_ERROR_DEVICE_LOST, true), PresentError);
 }
+
+TEST_CASE("Out of memory at the copy submit after every acquire recreates before the next acquire",
+          "[video_core][present_recovery]") {
+    // The swapchain's acquire semaphore: an acquire signals it, a copy submit waits on it, and a
+    // recreation replaces it. Acquiring with it still signalled is invalid.
+    bool acquire_signalled = false;
+    int invalid_acquires = 0;
+    const auto acquire = [&] {
+        invalid_acquires += acquire_signalled ? 1 : 0;
+        acquire_signalled = true;
+    };
+    FrameModel frame;
+    const auto end = Vulkan::RunPresentAttempts<PresentError>(
+        3, false,
+        [&](bool recreate, bool&) {
+            if (recreate) {
+                ++frame.recreations;
+                acquire_signalled = false;
+            }
+            acquire();
+            throw PresentError{VK_ERROR_OUT_OF_DEVICE_MEMORY};
+        },
+        Recoverable, [](const PresentError&) {});
+    REQUIRE(end == Vulkan::PresentEnd::Discarded);
+    frame.Submit();
+    REQUIRE(frame.NoWaitPending());
+    REQUIRE(frame.recreations == 2);
+
+    if (Vulkan::RecreateAfterEnd(end)) {
+        acquire_signalled = false;
+    }
+    acquire();
+    REQUIRE(invalid_acquires == 0);
+}
+
+TEST_CASE("Only a frame that ended on its own keeps the swapchain", "[video_core][present_recovery]") {
+    REQUIRE_FALSE(Vulkan::RecreateAfterEnd(Vulkan::PresentEnd::Done));
+    REQUIRE(Vulkan::RecreateAfterEnd(Vulkan::PresentEnd::Retired));
+    REQUIRE(Vulkan::RecreateAfterEnd(Vulkan::PresentEnd::Discarded));
+}
