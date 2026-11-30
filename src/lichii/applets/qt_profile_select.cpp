@@ -182,10 +182,10 @@ QtProfileSelectionDialog::QtProfileSelectionDialog(
     tree_view->setItemDelegate(new UserDelegate(tree_view));
     tree_view->setMouseTracking(true);
     tree_view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    tree_view->setStyleSheet(QStringLiteral(
-        "QTreeView { background-color: rgba(255, 255, 255, 13); border: 1px solid "
-        "rgba(255, 255, 255, 20); border-radius: 18px; padding: 0; }"
-        "QTreeView::item:hover, QTreeView::item:selected { background: transparent; }"));
+    tree_view->setStyleSheet(Spotlight::ResolveStyleSheet(QStringLiteral(
+        "QTreeView { background-color: @fillFaint@; border: 1px solid "
+        "@strokeSubtle@; border-radius: 18px; padding: 0; }"
+        "QTreeView::item:hover, QTreeView::item:selected { background: transparent; }")));
     tree_view->setSelectionMode(QHeaderView::SingleSelection);
     tree_view->setSelectionBehavior(QHeaderView::SelectRows);
     tree_view->setVerticalScrollMode(QHeaderView::ScrollPerPixel);

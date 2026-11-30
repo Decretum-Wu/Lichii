@@ -1341,7 +1341,7 @@ GameListPlaceholder::GameListPlaceholder(MainWindow* parent) : QWidget{parent} {
 
     RetranslateUI();
     text->setFont(Spotlight::Font(13));
-    text->setStyleSheet(QStringLiteral("color: rgba(255, 255, 255, 158);"));
+    text->setProperty("spotlightInk", QStringLiteral("secondary"));
     text->setAlignment(Qt::AlignHCenter);
     image->setAlignment(Qt::AlignHCenter);
 
@@ -1359,6 +1359,9 @@ void GameListPlaceholder::mouseDoubleClickEvent(QMouseEvent* event) {
 void GameListPlaceholder::changeEvent(QEvent* event) {
     if (event->type() == QEvent::LanguageChange) {
         RetranslateUI();
+    } else if (event->type() == QEvent::StyleChange) {
+        image->setPixmap(Spotlight::IconPixmap(u"folder-open", 40, Spotlight::Color::TextMuted(),
+                                               devicePixelRatioF()));
     }
 
     QWidget::changeEvent(event);

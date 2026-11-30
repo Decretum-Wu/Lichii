@@ -64,18 +64,18 @@ void PlayerControlPreview::EndMapping() {
 
 void PlayerControlPreview::UpdateColors() {
     // Paper: controls-map-buttons, the Spotlight colours of the controller drawings.
-    colors.outline = QColor(255, 255, 255, 0x5c);
-    colors.primary = QColor(0x34, 0x37, 0x45);
-    colors.button = QColor(0x26, 0x28, 0x33);
-    colors.button2 = QColor(0x1c, 0x1e, 0x27);
-    colors.slider = QColor(0x44, 0x47, 0x56);
+    colors.outline = Spotlight::Color::TextDisabled();
+    colors.primary = Spotlight::Color::ControllerBody();
+    colors.button = Spotlight::Color::ControllerButton();
+    colors.button2 = Spotlight::Color::ControllerButtonDeep();
+    colors.slider = Spotlight::Color::ControllerSlider();
     colors.slider_button = colors.slider;
-    colors.slider_arrow = QColor(0x0f, 0x10, 0x16);
-    colors.font = QColor(255, 255, 255);
+    colors.slider_arrow = Spotlight::Color::ControllerSliderArrow();
+    colors.font = Spotlight::Color::Text();
     colors.font2 = colors.font;
     colors.highlight = Spotlight::Color::Accent();
     colors.highlight2 = Spotlight::Color::AccentLight();
-    colors.transparent = QColor(0, 0, 0, 0);
+    colors.transparent = Qt::transparent;
     colors.indicator = Spotlight::Color::Info();
     colors.indicator2 = Spotlight::Color::Success();
     colors.deadzone = Spotlight::Color::AccentLight();

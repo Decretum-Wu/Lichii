@@ -833,7 +833,7 @@ void QtSoftwareKeyboardDialog::SetControllerImage() {
     const auto controller_type =
         handheld->IsConnected() ? handheld->GetNpadStyleIndex() : player_1->GetNpadStyleIndex();
 
-    const QString theme = QStringLiteral("_dark");
+    const QString theme = Spotlight::IsLight() ? QString{} : QStringLiteral("_dark");
 
     switch (controller_type) {
     case Core::HID::NpadStyleIndex::Fullkey:

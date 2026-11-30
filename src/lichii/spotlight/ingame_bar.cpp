@@ -172,7 +172,7 @@ InGameBar::InGameBar(QWidget* parent) : QStatusBar(parent), contents(new QWidget
     notice->setFont(Font(12));
     notice->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     notice->setTextFormat(Qt::PlainText);
-    SetTextColor(notice, Color::TextSecondary());
+    notice->setProperty("spotlightInk", QStringLiteral("secondary"));
     layout->addWidget(notice, 1);
     connect(this, &QStatusBar::messageChanged, this, [this](const QString& message) {
         notice->setToolTip(message);
@@ -227,7 +227,7 @@ void InGameBar::SetExtraHeight(int extra) {
 
 void InGameBar::paintEvent(QPaintEvent*) {
     QPainter painter(this);
-    const QColor border(0xff, 0xff, 0xff, 0x12);
+    const QColor border = Color::Divider();
     if (!collapsed) {
         painter.fillRect(rect(), Color::Panel());
         painter.fillRect(QRect{0, 0, width(), 1}, border);

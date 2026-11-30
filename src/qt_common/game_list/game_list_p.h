@@ -45,17 +45,13 @@ Q_DECLARE_METATYPE(GameListItemType);
  * @param size The desired width and height of the default icon.
  * @return QPixmap default icon
  */
-static bool IsLichiiTheme() {
-    return UISettings::values.theme == "lichii";
-}
-
 static QPixmap GetDefaultIcon(u32 size) {
-    if (size == 0 || !IsLichiiTheme()) {
+    if (size == 0 || !UISettings::IsLichiiTheme()) {
         QPixmap icon(size, size);
         icon.fill(Qt::transparent);
         return icon;
     }
-    // Lichii Dark draws a game without art as a tile with a controller glyph.
+    // Spotlight draws a game without art as a tile with a controller glyph.
     const int side = static_cast<int>(size);
     QImage icon(side, side, QImage::Format_ARGB32_Premultiplied);
     icon.fill(Qt::transparent);
@@ -73,8 +69,8 @@ static QPixmap GetDefaultIcon(u32 size) {
 }
 
 static QPixmap ThemeIcon(const char* name) {
-    if (IsLichiiTheme()) {
-        // Lichii Dark keeps folder rows compact with the 16 px line icons from its set.
+    if (UISettings::IsLichiiTheme()) {
+        // Spotlight keeps folder rows compact with the 16 px line icons from its set.
         const std::string_view icon{name};
         const char* lichii_name = icon == "sd_card"    ? "sd"
                                   : icon == "chip"     ? "cpu"

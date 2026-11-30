@@ -46,7 +46,7 @@ public:
 
 protected:
     void paintEvent(QPaintEvent*) override {
-        QPainter(this).fillRect(rect(), QColor(0xff, 0xff, 0xff, 0x12));
+        QPainter(this).fillRect(rect(), Color::Divider());
     }
 };
 

@@ -376,16 +376,18 @@ RoundedBox* NoteStrip(QLabel* text, NoteKind kind) {
         QString glyph;
     };
     const Tint tint = kind == NoteKind::Warning
-                          ? Tint{QColor(0xff, 0xd3, 0x7a, 0x14), QColor(0xff, 0xd3, 0x7a, 0x33),
-                                 QColor(0xff, 0xe7, 0xb3), QColor(0xff, 0xd3, 0x7a),
+                          ? Tint{Spotlight::Color::WithAlpha(Spotlight::Color::Warning(), 0x14),
+                                 Spotlight::Color::WithAlpha(Spotlight::Color::Warning(), 0x33),
+                                 Spotlight::Color::WarningText(), Spotlight::Color::Warning(),
                                  QStringLiteral("warning-circle")}
                       : kind == NoteKind::Error
-                          ? Tint{QColor(0xff, 0x8f, 0xae, 0x1f), QColor(0xff, 0x8f, 0xae, 0x40),
-                                 QColor(0xff, 0xc2, 0xd2), Spotlight::Color::AccentLight(),
-                                 QStringLiteral("warning-circle")}
-                          : Tint{QColor(0xff, 0xff, 0xff, 0x0a), Spotlight::Color::StrokeSubtle(),
-                                 QColor(0xff, 0xff, 0xff, 0xb8),
-                                 Spotlight::Color::TextSecondary(), QStringLiteral("info")};
+                          ? Tint{Spotlight::Color::WithAlpha(Spotlight::Color::Destructive(), 0x1f),
+                                 Spotlight::Color::WithAlpha(Spotlight::Color::Destructive(), 0x40),
+                                 Spotlight::Color::DestructiveText(),
+                                 Spotlight::Color::AccentLight(), QStringLiteral("warning-circle")}
+                          : Tint{Spotlight::Color::Ink(0x0a), Spotlight::Color::StrokeSubtle(),
+                                 Spotlight::Color::TextSoft(), Spotlight::Color::TextSecondary(),
+                                 QStringLiteral("info")};
     auto* box = new RoundedBox(tint.fill, tint.stroke, 14);
     auto* layout = new QHBoxLayout(box);
     layout->setContentsMargins(14, 12, 14, 12);
@@ -427,11 +429,11 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const bool enabled = isEnabled();
-        QColor background = enabled ? fill : QColor(0xff, 0xff, 0xff, 0x0f);
+        QColor background = enabled ? fill : Spotlight::Color::Field();
         if (enabled && underMouse()) {
             background.setAlpha(std::min(255, background.alpha() + 0x14));
         }
-        const QColor foreground = enabled ? ink : QColor(0xff, 0xff, 0xff, 0x59);
+        const QColor foreground = enabled ? ink : Spotlight::Color::TextDisabled();
         const QRectF bounds = QRectF(rect()).adjusted(1, 1, -1, -1);
         painter.setPen(Spotlight::HasKeyboardFocus(this) ? QPen(Spotlight::Color::Accent(), 2)
                        : stroke.isValid() && enabled    ? QPen(stroke, 1)
@@ -715,7 +717,7 @@ void ConfigurePerGame::BuildSettings() {
     if (title_id != 0) {
         details->addWidget(is_switch_2
                                ? SmallBadge(tr("Switch 2"), Color::Accent(), Color::OnAccent())
-                               : SmallBadge(tr("Switch 1"), Color::Text(), Color::OnLight()));
+                               : SmallBadge(tr("Switch 1"), Color::Text(), Color::InverseInk()));
     }
     game_banner_version = SettingsPage::Text({}, 12, 500, true);
     details->addWidget(game_banner_version, 1);
@@ -1266,7 +1268,7 @@ void ConfigurePerGame::BuildInfoPage(int category) {
             divider->setProperty("spotlightTransparent", true);
             auto* divider_layout = new QHBoxLayout(divider);
             divider_layout->setContentsMargins(18, 0, 18, 0);
-            auto* line = new RoundedBox(QColor(0xff, 0xff, 0xff, 0x12), Qt::transparent, 0);
+            auto* line = new RoundedBox(Spotlight::Color::Divider(), Qt::transparent, 0);
             line->setFixedHeight(1);
             divider_layout->addWidget(line);
             rows->addWidget(divider);
@@ -1284,9 +1286,11 @@ void ConfigurePerGame::BuildInfoPage(int category) {
         text->setTextInteractionFlags(Qt::TextSelectableByMouse);
         row_layout->addWidget(text, 1);
         if (label == tr("Format") && !type.isEmpty()) {
-            row_layout->addWidget(archive ? SmallBadge(type, QColor(0xc9, 0xb3, 0xff, 0x2e),
-                                                       QColor(0xc9, 0xb3, 0xff))
-                                          : SmallBadge(type, Color::Control(), Color::Text()));
+            row_layout->addWidget(
+                archive ? SmallBadge(type,
+                                     Spotlight::Color::WithAlpha(Spotlight::Color::Purple(), 0x2e),
+                                     Spotlight::Color::Purple())
+                        : SmallBadge(type, Color::Control(), Color::Text()));
         }
         rows->addWidget(row);
     }
@@ -1361,7 +1365,8 @@ void ConfigurePerGame::BuildArtworkPage(int category) {
     actions->addWidget(
         mirror(ui->button_browse_iidb, QStringLiteral("magnifying-glass"), fill, Color::Text()));
     actions->addWidget(mirror(ui->button_remove_icon, QStringLiteral("trash"),
-                              QColor(0xff, 0x8f, 0xae, 0x1f), Color::AccentLight()));
+                              Spotlight::Color::WithAlpha(Spotlight::Color::Destructive(), 0x1f),
+                              Color::AccentLight()));
     actions->addStretch();
     icon_layout->addLayout(actions);
     if (auto* edit_in_file = findChild<QWidget*>(QStringLiteral("editInFile"))) {
@@ -1612,7 +1617,7 @@ void ConfigurePerGame::RebuildAddons() {
             divider->setProperty("spotlightTransparent", true);
             auto* divider_layout = new QHBoxLayout(divider);
             divider_layout->setContentsMargins(18, 0, 18, 0);
-            auto* line = new RoundedBox(QColor(0xff, 0xff, 0xff, 0x12), Qt::transparent, 0);
+            auto* line = new RoundedBox(Spotlight::Color::Divider(), Qt::transparent, 0);
             line->setFixedHeight(1);
             divider_layout->addWidget(line);
             rows->addWidget(divider);
@@ -1717,9 +1722,10 @@ void ConfigurePerGame::RebuildAddons() {
         const bool from_store = found != store.cend();
         if (from_store) {
             if (found->verified == false) {
-                trailing_layout->addWidget(SmallBadge(tr("Unverified"),
-                                                      QColor(0xff, 0xd3, 0x7a, 0x2e),
-                                                      QColor(0xff, 0xd3, 0x7a)));
+                trailing_layout->addWidget(
+                    SmallBadge(tr("Unverified"),
+                               Spotlight::Color::WithAlpha(Spotlight::Color::Warning(), 0x2e),
+                               Spotlight::Color::Warning()));
             }
             if (found->update_available == true) {
                 auto* update =

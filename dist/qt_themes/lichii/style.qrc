@@ -28,28 +28,52 @@ SPDX-License-Identifier: GPL-3.0-or-later
         <file>icons/check_off@2x.png</file>
         <file>icons/check_off_disabled.png</file>
         <file>icons/check_off_disabled@2x.png</file>
+        <file>icons/check_off_disabled_light.png</file>
+        <file>icons/check_off_disabled_light@2x.png</file>
         <file>icons/check_off_hover.png</file>
         <file>icons/check_off_hover@2x.png</file>
+        <file>icons/check_off_hover_light.png</file>
+        <file>icons/check_off_hover_light@2x.png</file>
+        <file>icons/check_off_light.png</file>
+        <file>icons/check_off_light@2x.png</file>
         <file>icons/check_on.png</file>
         <file>icons/check_on@2x.png</file>
         <file>icons/check_on_disabled.png</file>
         <file>icons/check_on_disabled@2x.png</file>
+        <file>icons/check_on_disabled_light.png</file>
+        <file>icons/check_on_disabled_light@2x.png</file>
         <file>icons/chevron_down.png</file>
         <file>icons/chevron_down@2x.png</file>
         <file>icons/chevron_down_disabled.png</file>
         <file>icons/chevron_down_disabled@2x.png</file>
+        <file>icons/chevron_down_disabled_light.png</file>
+        <file>icons/chevron_down_disabled_light@2x.png</file>
+        <file>icons/chevron_down_light.png</file>
+        <file>icons/chevron_down_light@2x.png</file>
         <file>icons/chevron_left.png</file>
         <file>icons/chevron_left@2x.png</file>
         <file>icons/chevron_left_disabled.png</file>
         <file>icons/chevron_left_disabled@2x.png</file>
+        <file>icons/chevron_left_disabled_light.png</file>
+        <file>icons/chevron_left_disabled_light@2x.png</file>
+        <file>icons/chevron_left_light.png</file>
+        <file>icons/chevron_left_light@2x.png</file>
         <file>icons/chevron_right.png</file>
         <file>icons/chevron_right@2x.png</file>
         <file>icons/chevron_right_disabled.png</file>
         <file>icons/chevron_right_disabled@2x.png</file>
+        <file>icons/chevron_right_disabled_light.png</file>
+        <file>icons/chevron_right_disabled_light@2x.png</file>
+        <file>icons/chevron_right_light.png</file>
+        <file>icons/chevron_right_light@2x.png</file>
         <file>icons/chevron_up.png</file>
         <file>icons/chevron_up@2x.png</file>
         <file>icons/chevron_up_disabled.png</file>
         <file>icons/chevron_up_disabled@2x.png</file>
+        <file>icons/chevron_up_disabled_light.png</file>
+        <file>icons/chevron_up_disabled_light@2x.png</file>
+        <file>icons/chevron_up_light.png</file>
+        <file>icons/chevron_up_light@2x.png</file>
         <file>icons/cloud.png</file>
         <file>icons/cloud@2x.png</file>
         <file>icons/cloud_active.png</file>
@@ -306,12 +330,20 @@ SPDX-License-Identifier: GPL-3.0-or-later
         <file>icons/radio_off@2x.png</file>
         <file>icons/radio_off_disabled.png</file>
         <file>icons/radio_off_disabled@2x.png</file>
+        <file>icons/radio_off_disabled_light.png</file>
+        <file>icons/radio_off_disabled_light@2x.png</file>
         <file>icons/radio_off_hover.png</file>
         <file>icons/radio_off_hover@2x.png</file>
+        <file>icons/radio_off_hover_light.png</file>
+        <file>icons/radio_off_hover_light@2x.png</file>
+        <file>icons/radio_off_light.png</file>
+        <file>icons/radio_off_light@2x.png</file>
         <file>icons/radio_on.png</file>
         <file>icons/radio_on@2x.png</file>
         <file>icons/radio_on_disabled.png</file>
         <file>icons/radio_on_disabled@2x.png</file>
+        <file>icons/radio_on_disabled_light.png</file>
+        <file>icons/radio_on_disabled_light@2x.png</file>
         <file>icons/reset.png</file>
         <file>icons/reset@2x.png</file>
         <file>icons/sliders.png</file>
@@ -328,12 +360,20 @@ SPDX-License-Identifier: GPL-3.0-or-later
         <file>icons/toggle_off@2x.png</file>
         <file>icons/toggle_off_disabled.png</file>
         <file>icons/toggle_off_disabled@2x.png</file>
+        <file>icons/toggle_off_disabled_light.png</file>
+        <file>icons/toggle_off_disabled_light@2x.png</file>
         <file>icons/toggle_off_hover.png</file>
         <file>icons/toggle_off_hover@2x.png</file>
+        <file>icons/toggle_off_hover_light.png</file>
+        <file>icons/toggle_off_hover_light@2x.png</file>
+        <file>icons/toggle_off_light.png</file>
+        <file>icons/toggle_off_light@2x.png</file>
         <file>icons/toggle_on.png</file>
         <file>icons/toggle_on@2x.png</file>
         <file>icons/toggle_on_disabled.png</file>
         <file>icons/toggle_on_disabled@2x.png</file>
+        <file>icons/toggle_on_disabled_light.png</file>
+        <file>icons/toggle_on_disabled_light@2x.png</file>
         <file>icons/user.png</file>
         <file>icons/user@2x.png</file>
         <file>icons/user_active.png</file>

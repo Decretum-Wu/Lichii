@@ -40,6 +40,7 @@ extern template class Setting<unsigned long long>;
 namespace UISettings {
 
 bool IsDarkTheme();
+bool IsLichiiTheme();
 
 struct ContextualShortcut {
     std::string keyseq;
@@ -66,7 +67,7 @@ enum class Theme {
 
 static constexpr Theme default_theme{Theme::LichiiDark};
 
-using Themes = std::array<std::pair<const char*, const char*>, 7>;
+using Themes = std::array<std::pair<const char*, const char*>, 8>;
 extern const Themes themes;
 
 struct GameDir {

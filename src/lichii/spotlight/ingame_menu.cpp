@@ -30,7 +30,7 @@ namespace {
 constexpr auto PopupFlags = Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint;
 
 QColor HairlineColor() {
-    return QColor(0xff, 0xff, 0xff, 0x12);
+    return Color::Divider();
 }
 
 QLabel* Label(const QString& text, const QFont& font, const QColor& color, QWidget* parent) {
@@ -202,16 +202,16 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(hasFocus() ? QPen(Color::Accent()) : Qt::NoPen);
-        painter.setBrush(underMouse() ? QColor(0x08, 0x09, 0x0d, 0xcc)
-                                      : QColor(0x08, 0x09, 0x0d, 0x99));
+        painter.setBrush(underMouse() ? Color::WithAlpha(Color::Hud(), IsLight() ? 0xf5 : 0xcc)
+                                      : Color::WithAlpha(Color::Hud(), IsLight() ? 0xe8 : 0x99));
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 16, 16);
         painter.setFont(Font(12, 600));
         painter.setPen(Color::Text());
         const int label = painter.fontMetrics().horizontalAdvance(text());
         painter.drawText(QRect{10, 0, label, 32}, Qt::AlignVCenter, text());
         int x = 10 + label + 6;
-        const QColor fill(0xff, 0xff, 0xff, 0x24);
-        const QColor stroke(0xff, 0xff, 0xff, 0x33);
+        const QColor fill = Color::Ink(0x24);
+        const QColor stroke = Color::Ink(0x33, 0x40);
         for (const QString& key : {InGameMenu::tr("Esc"), menu_key}) {
             if (key.isEmpty()) {
                 continue;
@@ -396,12 +396,12 @@ protected:
         const qreal length = width();
         const qreal top = (knob - 6) / 2.0;
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(0xff, 0xff, 0xff, 0x2e));
+        painter.setBrush(Color::Stroke());
         painter.drawRoundedRect(QRectF{0, top, length, 6}, 3, 3);
         painter.setBrush(Color::Accent());
         painter.drawRoundedRect(QRectF{0, top, length * fraction, 6}, 3, 3);
         const qreal x = std::clamp(length * fraction - knob / 2.0, 0.0, length - knob);
-        painter.setBrush(QColor(0, 0, 0, 0x4d));
+        painter.setBrush(Color::WithAlpha(Color::Shadow(), IsLight() ? 0x32 : 0x4d));
         painter.drawEllipse(QRectF{x - 0.5, 0.5, knob + 1.0, knob + 1.0});
         painter.setPen(hasFocus() ? QPen(Color::Accent(), 2) : Qt::NoPen);
         painter.setBrush(Color::Text());
@@ -919,7 +919,7 @@ void InGameMenu::SetVolume(int value, bool muted) {
 }
 
 void InGameMenu::paintEvent(QPaintEvent*) {
-    QPainter(this).fillRect(rect(), QColor(0x06, 0x07, 0x0a, 0x59));
+    QPainter(this).fillRect(rect(), Color::WithAlpha(Color::DialogScrim(), 0x59));
 }
 
 void InGameMenu::hideEvent(QHideEvent* event) {

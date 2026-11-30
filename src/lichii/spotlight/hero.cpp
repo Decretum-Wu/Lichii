@@ -31,18 +31,15 @@ Hero::Hero(QWidget* parent)
     platform->setFont(Font(12, 600));
     platform->setAlignment(Qt::AlignCenter);
     platform->setFixedHeight(24);
-    platform->setStyleSheet(QStringLiteral("QLabel { color: %1; background: %2; border-radius: "
-                                           "12px; padding: 0 10px; }")
-                                .arg(Color::OnAccent().name(), Color::Accent().name()));
+    platform->setProperty("spotlightPlatform", true);
     metadata->addWidget(platform);
     playtime->setFont(Font(14));
-    playtime->setStyleSheet(QStringLiteral("color: rgba(255, 255, 255, 184);"));
+    playtime->setProperty("spotlightInk", QStringLiteral("soft"));
     metadata->addWidget(playtime);
     metadata->addStretch();
     column->addLayout(metadata);
 
     title->setFont(DisplayFont(42));
-    title->setStyleSheet(QStringLiteral("color: white;"));
     title->setFixedHeight(50);
     title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     title->setTextFormat(Qt::PlainText);

@@ -3,38 +3,33 @@
 * SPDX-License-Identifier: GPL-3.0-or-later
 */
 
-/* Spotlight (Paper: Lichii Launcher Redesign, 02 · Spotlight). Values match spotlight/theme.h.
-   Surfaces: window #0b0c10, deep panel #0f1016, panel #12131a, card 5% white with an 8% stroke,
-   control fill 8% white, outlined control 12% white with an 18% stroke, dialog #15161e.
-   Radii: track 3, key cap 7, small rows 10, fields 12, rows 13, tiles 14, menus 16, cards 20,
-   dialogs 22; buttons and tabs are pills (half their height): 40 px, 34 px when compact.
-   Text: white, 62% secondary, 55% muted. Accent #ff6b95, on-accent #2a0a14. */
+/* Spotlight colors are resolved from spotlight/theme.cpp. A number after a color is its alpha. */
 
 QWidget {
-    color: #ffffff;
-    background-color: #0b0c10;
-    selection-background-color: rgba(255, 107, 149, 89);
-    selection-color: #ffffff;
+    color: @text@;
+    background-color: @window@;
+    selection-background-color: @accent89@;
+    selection-color: @text@;
     border: 0;
     outline: 0;
 }
 
 QWidget:disabled {
-    color: rgba(255, 255, 255, 92);
+    color: @textDisabled@;
 }
 
 QToolTip {
     font-family: "Lexend";
     font-size: 13px;
-    color: #ffffff;
-    background-color: #181a24;
-    border: 1px solid rgba(255, 255, 255, 31);
+    color: @text@;
+    background-color: @menu@;
+    border: 1px solid @menuStroke@;
     border-radius: 10px;
     padding: 6px 10px;
 }
 
 QMainWindow::separator {
-    background-color: rgba(255, 255, 255, 20);
+    background-color: @fill@;
     width: 1px;
     height: 1px;
 }
@@ -44,21 +39,59 @@ QLabel {
 }
 
 QLabel:disabled {
-    color: rgba(255, 255, 255, 92);
+    color: @textDisabled@;
+}
+
+QLabel[spotlightInk="soft"] {
+    color: @textSoft@;
+}
+
+QLabel[spotlightInk="secondary"] {
+    color: @textSecondary@;
+}
+
+QLabel[spotlightInk="muted"] {
+    color: @textMuted@;
+}
+
+QLabel[spotlightPlatform="true"] {
+    color: @onAccent@;
+    background: @accent@;
+    border-radius: 12px;
+    padding: 0 10px;
+}
+
+QToolButton[spotlightView="true"] {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 0;
+}
+
+QToolButton[spotlightView="true"]:hover {
+    background: @fill@;
+}
+
+QToolButton[spotlightView="true"]:checked {
+    background: @controlHover@;
+}
+
+QToolButton[spotlightView="true"]:focus {
+    border-color: @accent@;
 }
 
 /* Menus ----------------------------------------------------------------- */
 
 QMenuBar {
-    background-color: #181a24;
-    border-bottom: 1px solid rgba(255, 255, 255, 31);
+    background-color: @menu@;
+    border-bottom: 1px solid @menuStroke@;
     padding: 3px 13px;
     font-weight: 500;
 }
 
 QMenuBar::item {
     background: transparent;
-    color: #ffffff;
+    color: @text@;
     margin: 0 2px;
     padding: 5px 11px;
     border-radius: 8px;
@@ -66,34 +99,34 @@ QMenuBar::item {
 
 QMenuBar::item:selected,
 QMenuBar::item:pressed {
-    background-color: rgba(255, 255, 255, 31);
+    background-color: @control@;
 }
 
 QMenu {
     font-family: "Lexend";
     font-size: 14px;
     font-weight: 500;
-    background-color: #181a24;
-    border: 1px solid rgba(255, 255, 255, 31);
+    background-color: @menu@;
+    border: 1px solid @menuStroke@;
     border-radius: 16px;
     padding: 6px;
 }
 
 QMenu::item {
     background: transparent;
-    color: #ffffff;
+    color: @text@;
     min-height: 36px;
     padding: 0 18px 0 17px;
     border-radius: 10px;
 }
 
 QMenu::item:selected {
-    background-color: rgba(255, 255, 255, 26);
-    color: #ffffff;
+    background-color: @rowHover@;
+    color: @text@;
 }
 
 QMenu::item:disabled {
-    color: rgba(255, 255, 255, 92);
+    color: @textDisabled@;
 }
 
 QMenu::icon {
@@ -104,7 +137,7 @@ QMenu::icon {
 
 QMenu::separator {
     height: 1px;
-    background: rgba(255, 255, 255, 26);
+    background: @rowHover@;
     margin: 4px 8px;
 }
 
@@ -120,7 +153,7 @@ QMenu::indicator:exclusive:checked {
 }
 
 QMenu::right-arrow {
-    image: url(:/lichii/icons/chevron_right.png);
+    image: url(:/lichii/icons/chevron_right@asset@.png);
     width: 12px;
     height: 12px;
     padding-right: 6px;
@@ -131,8 +164,8 @@ QMenu::right-arrow {
    keyboard navigation (the Spotlight style sets "keyboardFocus"). ------------------------------- */
 
 QPushButton {
-    background-color: rgba(255, 255, 255, 20);
-    color: #ffffff;
+    background-color: @fill@;
+    color: @text@;
     border: 1px solid transparent;
     border-radius: 20px;
     padding: 0 17px;
@@ -142,21 +175,21 @@ QPushButton {
 }
 
 QPushButton:hover {
-    background-color: rgba(255, 255, 255, 31);
+    background-color: @control@;
 }
 
 QPushButton:pressed,
 QPushButton:checked {
-    background-color: rgba(255, 255, 255, 46);
+    background-color: @controlHover@;
 }
 
 QPushButton[kind="outlined"] {
-    background-color: rgba(255, 255, 255, 31);
-    border-color: rgba(255, 255, 255, 46);
+    background-color: @control@;
+    border-color: @stroke@;
 }
 
 QPushButton[kind="outlined"]:hover {
-    background-color: rgba(255, 255, 255, 46);
+    background-color: @controlHover@;
 }
 
 QPushButton[compact="true"] {
@@ -168,9 +201,9 @@ QPushButton[compact="true"] {
 
 QPushButton:default,
 QPushButton[kind="primary"] {
-    background-color: #ff6b95;
-    border-color: #ff6b95;
-    color: #2a0a14;
+    background-color: @accent@;
+    border-color: @accent@;
+    color: @onAccent@;
     font-weight: 600;
 }
 
@@ -178,61 +211,61 @@ QPushButton:default:hover,
 QPushButton:default:pressed,
 QPushButton[kind="primary"]:hover,
 QPushButton[kind="primary"]:pressed {
-    background-color: #ff8fae;
-    border-color: #ff8fae;
+    background-color: @accentLight@;
+    border-color: @accentLight@;
 }
 
 QPushButton[kind="ghost"] {
     background-color: transparent;
     border-color: transparent;
-    color: rgba(255, 255, 255, 200);
+    color: @ink200@;
 }
 
 QPushButton[kind="ghost"]:hover {
-    background-color: rgba(255, 255, 255, 20);
-    color: #ffffff;
+    background-color: @fill@;
+    color: @text@;
 }
 
 QPushButton[kind="ghost"]:pressed {
-    background-color: rgba(255, 255, 255, 36);
+    background-color: @ink36@;
 }
 
 QPushButton[kind="destructive"] {
-    background-color: rgba(255, 143, 174, 31);
+    background-color: @destructive31@;
     border-color: transparent;
-    color: #ff8fae;
+    color: @accentLight@;
 }
 
 QPushButton[kind="destructive"]:hover,
 QPushButton[kind="destructive"]:pressed {
-    background-color: rgba(255, 143, 174, 56);
+    background-color: @destructive56@;
 }
 
 QPushButton[kind="danger"] {
-    background-color: #ff5c7a;
-    border-color: #ff5c7a;
-    color: #2a0a14;
+    background-color: @primaryHover@;
+    border-color: @primaryHover@;
+    color: @onAccent@;
 }
 
 QPushButton[kind="danger"]:hover,
 QPushButton[kind="danger"]:pressed {
-    background-color: #ff7d95;
-    border-color: #ff7d95;
+    background-color: @primaryDown@;
+    border-color: @primaryDown@;
 }
 
 QPushButton[kind="outlined"]:default {
-    background-color: rgba(255, 255, 255, 31);
-    border-color: rgba(255, 255, 255, 46);
-    color: #ffffff;
+    background-color: @control@;
+    border-color: @stroke@;
+    color: @text@;
 }
 
 QPushButton[kind="outlined"]:default:hover,
 QPushButton[kind="outlined"]:default:pressed {
-    background-color: rgba(255, 255, 255, 46);
+    background-color: @controlHover@;
 }
 
 QPushButton[keyboardFocus="true"] {
-    border-color: #ffffff;
+    border-color: @text@;
 }
 
 QPushButton:disabled,
@@ -242,9 +275,9 @@ QPushButton[kind="destructive"]:disabled,
 QPushButton[kind="danger"]:disabled,
 QPushButton[kind="outlined"]:disabled,
 QPushButton[kind="outlined"]:default:disabled {
-    background-color: rgba(255, 255, 255, 15);
+    background-color: @field@;
     border-color: transparent;
-    color: rgba(255, 255, 255, 89);
+    color: @ink89@;
 }
 
 QPushButton[kind="ghost"]:disabled {
@@ -258,11 +291,11 @@ QPushButton:flat {
 }
 
 QPushButton:flat:hover {
-    background-color: rgba(255, 255, 255, 20);
+    background-color: @fill@;
 }
 
 QPushButton::menu-indicator {
-    image: url(:/lichii/icons/chevron_down.png);
+    image: url(:/lichii/icons/chevron_down@asset@.png);
     subcontrol-position: right center;
     subcontrol-origin: padding;
     right: 6px;
@@ -272,23 +305,23 @@ QPushButton::menu-indicator {
 
 QToolButton {
     background-color: transparent;
-    color: #ffffff;
+    color: @text@;
     border: 1px solid transparent;
     border-radius: 10px;
     padding: 4px;
 }
 
 QToolButton:hover {
-    background-color: rgba(255, 255, 255, 20);
+    background-color: @fill@;
 }
 
 QToolButton:pressed,
 QToolButton:checked {
-    background-color: rgba(255, 255, 255, 46);
+    background-color: @controlHover@;
 }
 
 QToolButton[keyboardFocus="true"] {
-    border-color: #ffffff;
+    border-color: @text@;
 }
 
 QToolButton::menu-button {
@@ -299,7 +332,7 @@ QToolButton::menu-button {
 }
 
 QToolButton::menu-arrow {
-    image: url(:/lichii/icons/chevron_down.png);
+    image: url(:/lichii/icons/chevron_down@asset@.png);
     width: 10px;
     height: 10px;
 }
@@ -340,11 +373,11 @@ QMessageBox QDialogButtonBox QPushButton {
 }
 
 QMessageBox QLabel#qt_msgbox_label {
-    color: rgba(255, 255, 255, 158);
+    color: @textSecondary@;
 }
 
 QMessageBox QLabel#qt_msgbox_informativelabel {
-    color: rgba(255, 255, 255, 158);
+    color: @textSecondary@;
 }
 
 QMessageBox QLabel#qt_msgboxex_icon_label {
@@ -352,7 +385,7 @@ QMessageBox QLabel#qt_msgboxex_icon_label {
 }
 
 QInputDialog QLabel {
-    color: rgba(255, 255, 255, 158);
+    color: @textSecondary@;
 }
 
 /* Inputs: single-line fields are pills, multi-line fields rounded rectangles ------------------ */
@@ -360,47 +393,47 @@ QInputDialog QLabel {
 QLineEdit,
 QAbstractSpinBox,
 QDateTimeEdit {
-    background-color: rgba(255, 255, 255, 15);
-    color: #ffffff;
-    border: 1px solid rgba(255, 255, 255, 31);
+    background-color: @field@;
+    color: @text@;
+    border: 1px solid @menuStroke@;
     border-radius: 12px;
     min-height: 38px;
     padding: 0 13px;
     font-size: 14px;
-    selection-background-color: rgba(255, 107, 149, 115);
+    selection-background-color: @accent115@;
 }
 
 QComboBox {
-    background-color: rgba(255, 255, 255, 20);
-    color: #ffffff;
+    background-color: @fill@;
+    color: @text@;
     border: 1px solid transparent;
     border-radius: 12px;
     min-height: 32px;
     padding: 0 30px 0 13px;
     font-size: 13px;
     font-weight: 600;
-    selection-background-color: rgba(255, 107, 149, 115);
+    selection-background-color: @accent115@;
 }
 
 QPlainTextEdit,
 QTextEdit {
-    background-color: rgba(255, 255, 255, 15);
-    color: #ffffff;
-    border: 1px solid rgba(255, 255, 255, 31);
+    background-color: @field@;
+    color: @text@;
+    border: 1px solid @menuStroke@;
     border-radius: 12px;
     padding: 4px 6px;
-    selection-background-color: rgba(255, 107, 149, 115);
+    selection-background-color: @accent115@;
 }
 
 QLineEdit:hover,
 QAbstractSpinBox:hover,
 QPlainTextEdit:hover,
 QTextEdit:hover {
-    border-color: rgba(255, 255, 255, 56);
+    border-color: @ink56@;
 }
 
 QComboBox:hover {
-    background-color: rgba(255, 255, 255, 31);
+    background-color: @control@;
 }
 
 QLineEdit:focus,
@@ -408,11 +441,11 @@ QAbstractSpinBox:focus,
 QPlainTextEdit:focus,
 QTextEdit:focus,
 QComboBox:on {
-    border-color: #ff6b95;
+    border-color: @accent@;
 }
 
 QComboBox:focus {
-    border-color: rgba(255, 107, 149, 179);
+    border-color: @accent179@;
 }
 
 QLineEdit:disabled,
@@ -421,15 +454,15 @@ QComboBox:disabled,
 QDateTimeEdit:disabled,
 QPlainTextEdit:disabled,
 QTextEdit:disabled {
-    background-color: rgba(255, 255, 255, 8);
-    border-color: rgba(255, 255, 255, 20);
-    color: rgba(255, 255, 255, 92);
+    background-color: @ink8@;
+    border-color: @strokeSubtle@;
+    color: @textDisabled@;
 }
 
 QLineEdit:read-only,
 QPlainTextEdit:read-only,
 QTextEdit:read-only {
-    background-color: rgba(255, 255, 255, 8);
+    background-color: @ink8@;
 }
 
 QLineEdit[frame="false"],
@@ -442,8 +475,8 @@ QAbstractSpinBox[frame="false"] {
 }
 
 QComboBox:editable {
-    background-color: rgba(255, 255, 255, 15);
-    border-color: rgba(255, 255, 255, 31);
+    background-color: @field@;
+    border-color: @menuStroke@;
     font-size: 14px;
     font-weight: 500;
 }
@@ -468,13 +501,13 @@ QComboBox::drop-down {
 }
 
 QComboBox::down-arrow {
-    image: url(:/lichii/icons/chevron_down.png);
+    image: url(:/lichii/icons/chevron_down@asset@.png);
     width: 12px;
     height: 12px;
 }
 
 QComboBox::down-arrow:disabled {
-    image: url(:/lichii/icons/chevron_down_disabled.png);
+    image: url(:/lichii/icons/chevron_down_disabled@asset@.png);
 }
 
 QComboBoxPrivateContainer {
@@ -482,30 +515,33 @@ QComboBoxPrivateContainer {
     border: 0;
 }
 
-QComboBox QAbstractItemView {
-    background-color: #181a24;
-    border: 1px solid rgba(255, 255, 255, 31);
-    border-radius: 14px;
+QComboBoxPrivateContainer QAbstractItemView {
+    background: transparent;
+    border: 0;
     padding: 5px;
     outline: 0;
-    selection-background-color: rgba(255, 255, 255, 26);
-    selection-color: #ffffff;
+    selection-background-color: @rowHover@;
+    selection-color: @text@;
 }
 
-QComboBox QAbstractItemView::item {
+QComboBoxPrivateContainer #qt_scrollarea_viewport {
+    background: transparent;
+}
+
+QComboBoxPrivateContainer QAbstractItemView::item {
     min-height: 32px;
     padding: 0 10px;
     border-radius: 10px;
 }
 
-QComboBox QAbstractItemView::item:selected,
-QComboBox QAbstractItemView::item:hover {
-    background-color: rgba(255, 255, 255, 26);
-    color: #ffffff;
+QComboBoxPrivateContainer QAbstractItemView::item:selected,
+QComboBoxPrivateContainer QAbstractItemView::item:hover {
+    background-color: @accentSoft@;
+    color: @text@;
 }
 
 QComboBox[global="true"] {
-    color: rgba(255, 255, 255, 140);
+    color: @textMuted@;
 }
 
 QAbstractSpinBox {
@@ -536,34 +572,34 @@ QAbstractSpinBox::down-button {
 
 QAbstractSpinBox::up-button:hover,
 QAbstractSpinBox::down-button:hover {
-    background-color: rgba(255, 255, 255, 20);
+    background-color: @fill@;
     border-radius: 6px;
 }
 
 QAbstractSpinBox::up-arrow {
-    image: url(:/lichii/icons/chevron_up.png);
+    image: url(:/lichii/icons/chevron_up@asset@.png);
     width: 10px;
     height: 10px;
 }
 
 QAbstractSpinBox::down-arrow {
-    image: url(:/lichii/icons/chevron_down.png);
+    image: url(:/lichii/icons/chevron_down@asset@.png);
     width: 10px;
     height: 10px;
 }
 
 QAbstractSpinBox::up-arrow:disabled,
 QAbstractSpinBox::up-arrow:off {
-    image: url(:/lichii/icons/chevron_up_disabled.png);
+    image: url(:/lichii/icons/chevron_up_disabled@asset@.png);
 }
 
 QAbstractSpinBox::down-arrow:disabled,
 QAbstractSpinBox::down-arrow:off {
-    image: url(:/lichii/icons/chevron_down_disabled.png);
+    image: url(:/lichii/icons/chevron_down_disabled@asset@.png);
 }
 
 QCalendarWidget QWidget {
-    alternate-background-color: #12131a;
+    alternate-background-color: @panel@;
 }
 
 QCalendarWidget QToolButton {
@@ -592,12 +628,12 @@ QTableView::indicator {
 QCheckBox::indicator:unchecked,
 QGroupBox::indicator:unchecked,
 QAbstractItemView::indicator:unchecked {
-    image: url(:/lichii/icons/check_off.png);
+    image: url(:/lichii/icons/check_off@asset@.png);
 }
 
 QCheckBox::indicator:unchecked:hover,
 QGroupBox::indicator:unchecked:hover {
-    image: url(:/lichii/icons/check_off_hover.png);
+    image: url(:/lichii/icons/check_off_hover@asset@.png);
 }
 
 QCheckBox::indicator:checked,
@@ -613,12 +649,12 @@ QAbstractItemView::indicator:indeterminate {
 
 QCheckBox::indicator:unchecked:disabled,
 QGroupBox::indicator:unchecked:disabled {
-    image: url(:/lichii/icons/check_off_disabled.png);
+    image: url(:/lichii/icons/check_off_disabled@asset@.png);
 }
 
 QCheckBox::indicator:checked:disabled,
 QGroupBox::indicator:checked:disabled {
-    image: url(:/lichii/icons/check_on_disabled.png);
+    image: url(:/lichii/icons/check_on_disabled@asset@.png);
 }
 
 /* A setting that switches a feature on or off. ConfigurationShared::UseToggles marks them. */
@@ -628,11 +664,11 @@ QCheckBox[toggle="true"]::indicator {
 }
 
 QCheckBox[toggle="true"]::indicator:unchecked {
-    image: url(:/lichii/icons/toggle_off.png);
+    image: url(:/lichii/icons/toggle_off@asset@.png);
 }
 
 QCheckBox[toggle="true"]::indicator:unchecked:hover {
-    image: url(:/lichii/icons/toggle_off_hover.png);
+    image: url(:/lichii/icons/toggle_off_hover@asset@.png);
 }
 
 QCheckBox[toggle="true"]::indicator:checked {
@@ -640,11 +676,11 @@ QCheckBox[toggle="true"]::indicator:checked {
 }
 
 QCheckBox[toggle="true"]::indicator:unchecked:disabled {
-    image: url(:/lichii/icons/toggle_off_disabled.png);
+    image: url(:/lichii/icons/toggle_off_disabled@asset@.png);
 }
 
 QCheckBox[toggle="true"]::indicator:checked:disabled {
-    image: url(:/lichii/icons/toggle_on_disabled.png);
+    image: url(:/lichii/icons/toggle_on_disabled@asset@.png);
 }
 
 QRadioButton::indicator {
@@ -653,11 +689,11 @@ QRadioButton::indicator {
 }
 
 QRadioButton::indicator:unchecked {
-    image: url(:/lichii/icons/radio_off.png);
+    image: url(:/lichii/icons/radio_off@asset@.png);
 }
 
 QRadioButton::indicator:unchecked:hover {
-    image: url(:/lichii/icons/radio_off_hover.png);
+    image: url(:/lichii/icons/radio_off_hover@asset@.png);
 }
 
 QRadioButton::indicator:checked {
@@ -665,28 +701,28 @@ QRadioButton::indicator:checked {
 }
 
 QRadioButton::indicator:unchecked:disabled {
-    image: url(:/lichii/icons/radio_off_disabled.png);
+    image: url(:/lichii/icons/radio_off_disabled@asset@.png);
 }
 
 QRadioButton::indicator:checked:disabled {
-    image: url(:/lichii/icons/radio_on_disabled.png);
+    image: url(:/lichii/icons/radio_on_disabled@asset@.png);
 }
 
 /* Per-game settings: a value changed for this game, and its reset button. */
 ConfigurationShared--Widget[custom="true"] QLabel,
 ConfigurationShared--Widget[custom="true"] QCheckBox {
-    color: #ffffff;
+    color: @text@;
     font-weight: 600;
 }
 
 ConfigurationShared--Widget[custom="true"] QComboBox,
 ConfigurationShared--Widget[custom="true"] QLineEdit,
 ConfigurationShared--Widget[custom="true"] QAbstractSpinBox {
-    border-color: rgba(255, 107, 149, 140);
+    border-color: @accent140@;
 }
 
 QPushButton[restore="true"] {
-    background-color: rgba(255, 107, 149, 36);
+    background-color: @accentSoft@;
     border: 0;
     border-radius: 10px;
     padding: 0;
@@ -697,7 +733,7 @@ QPushButton[restore="true"] {
 }
 
 QPushButton[restore="true"]:hover {
-    background-color: rgba(255, 107, 149, 36);
+    background-color: @accentSoft@;
 }
 
 /* Sliders and progress -------------------------------------------------- */
@@ -709,17 +745,17 @@ QSlider {
 QSlider::groove:horizontal {
     height: 6px;
     border-radius: 3px;
-    background-color: rgba(255, 255, 255, 46);
+    background-color: @controlHover@;
 }
 
 QSlider::sub-page:horizontal {
     height: 6px;
     border-radius: 3px;
-    background-color: #ff6b95;
+    background-color: @accent@;
 }
 
 QSlider::sub-page:horizontal:disabled {
-    background-color: rgba(255, 107, 149, 89);
+    background-color: @accent89@;
 }
 
 QSlider::handle:horizontal {
@@ -727,23 +763,23 @@ QSlider::handle:horizontal {
     height: 18px;
     margin: -6px 0;
     border-radius: 9px;
-    background-color: #ffffff;
+    background-color: @text@;
 }
 
 QSlider::handle:horizontal:disabled {
-    background-color: #6b6d73;
+    background-color: @disabledThumb@;
 }
 
 QSlider::groove:vertical {
     width: 4px;
     border-radius: 2px;
-    background-color: rgba(255, 255, 255, 46);
+    background-color: @controlHover@;
 }
 
 QSlider::add-page:vertical {
     width: 4px;
     border-radius: 2px;
-    background-color: #ff6b95;
+    background-color: @accent@;
 }
 
 QSlider::handle:vertical {
@@ -751,14 +787,14 @@ QSlider::handle:vertical {
     height: 16px;
     margin: 0 -6px;
     border-radius: 8px;
-    background-color: #ffffff;
+    background-color: @text@;
 }
 
 QProgressBar {
-    background-color: rgba(255, 255, 255, 20);
+    background-color: @fill@;
     border: 0;
     border-radius: 9px;
-    color: #ffffff;
+    color: @text@;
     font-size: 11px;
     font-weight: 600;
     text-align: center;
@@ -767,7 +803,7 @@ QProgressBar {
 }
 
 QProgressBar::chunk {
-    background-color: #ff6b95;
+    background-color: @progressFill@;
     border-radius: 9px;
 }
 
@@ -778,12 +814,15 @@ QProgressBar[textVisible="false"] {
 }
 
 QProgressBar[textVisible="false"]::chunk {
+    background-color: @accent@;
+}
+QProgressBar[textVisible="false"]::chunk {
     border-radius: 3px;
 }
 
 QProgressDialog QProgressBar[textVisible="false"],
 Spotlight--Dialog QProgressBar[textVisible="false"] {
-    background-color: rgba(255, 255, 255, 46);
+    background-color: @controlHover@;
     border-radius: 4px;
     min-height: 8px;
     max-height: 8px;
@@ -818,20 +857,20 @@ QScrollBar:horizontal {
 }
 
 QScrollBar::handle:vertical {
-    background-color: rgba(255, 255, 255, 46);
+    background-color: @controlHover@;
     min-height: 32px;
     border-radius: 3px;
 }
 
 QScrollBar::handle:horizontal {
-    background-color: rgba(255, 255, 255, 46);
+    background-color: @controlHover@;
     min-width: 32px;
     border-radius: 3px;
 }
 
 QScrollBar::handle:hover,
 QScrollBar::handle:pressed {
-    background-color: rgba(255, 255, 255, 107);
+    background-color: @ink107@;
 }
 
 QScrollBar::add-line,
@@ -853,14 +892,14 @@ QTabWidget::pane {
 }
 
 QTabBar {
-    background-color: rgba(255, 255, 255, 15);
+    background-color: @field@;
     border-radius: 19px;
     qproperty-drawBase: 0;
 }
 
 QTabBar::tab {
     background: transparent;
-    color: rgba(255, 255, 255, 179);
+    color: @textSoft@;
     border: 0;
     border-radius: 16px;
     min-height: 32px;
@@ -883,18 +922,18 @@ QTabBar::tab:only-one {
 }
 
 QTabBar::tab:hover {
-    background-color: rgba(255, 255, 255, 20);
-    color: #ffffff;
+    background-color: @fill@;
+    color: @text@;
 }
 
 QTabBar::tab:selected {
-    background-color: #ff6b95;
-    color: #2a0a14;
+    background-color: @accent@;
+    color: @onAccent@;
     font-weight: 600;
 }
 
 QTabBar::tab:disabled {
-    color: rgba(255, 255, 255, 92);
+    color: @textDisabled@;
 }
 
 QTabBar::tab:left,
@@ -906,15 +945,15 @@ QTabBar::tab:right {
 }
 
 QTabBar QToolButton {
-    background-color: #181a24;
-    border: 1px solid rgba(255, 255, 255, 31);
+    background-color: @menu@;
+    border: 1px solid @menuStroke@;
     border-radius: 13px;
     width: 24px;
     margin: 6px 1px;
 }
 
 QTabBar QToolButton:disabled {
-    background-color: #12131a;
+    background-color: @panel@;
 }
 
 QTabBar::scroller {
@@ -922,26 +961,26 @@ QTabBar::scroller {
 }
 
 QTabBar QToolButton::left-arrow {
-    image: url(:/lichii/icons/chevron_left.png);
+    image: url(:/lichii/icons/chevron_left@asset@.png);
 }
 
 QTabBar QToolButton::left-arrow:disabled {
-    image: url(:/lichii/icons/chevron_left_disabled.png);
+    image: url(:/lichii/icons/chevron_left_disabled@asset@.png);
 }
 
 QTabBar QToolButton::right-arrow {
-    image: url(:/lichii/icons/chevron_right.png);
+    image: url(:/lichii/icons/chevron_right@asset@.png);
 }
 
 QTabBar QToolButton::right-arrow:disabled {
-    image: url(:/lichii/icons/chevron_right_disabled.png);
+    image: url(:/lichii/icons/chevron_right_disabled@asset@.png);
 }
 
 /* Group boxes: Paper's settings cards, the title above the card -------------------------------- */
 
 QGroupBox {
-    background-color: rgba(255, 255, 255, 13);
-    border: 1px solid rgba(255, 255, 255, 20);
+    background-color: @fillFaint@;
+    border: 1px solid @strokeSubtle@;
     border-radius: 20px;
     margin-top: 28px;
     padding: 8px 6px 6px 6px;
@@ -953,7 +992,7 @@ QGroupBox::title {
     subcontrol-position: top left;
     left: 8px;
     top: 4px;
-    color: rgba(255, 255, 255, 158);
+    color: @textSecondary@;
     background-color: transparent;
 }
 
@@ -965,7 +1004,7 @@ QGroupBox:flat,
 QGroupBox QGroupBox {
     background-color: transparent;
     border: 0;
-    border-top: 1px solid rgba(255, 255, 255, 18);
+    border-top: 1px solid @divider@;
     border-radius: 0;
     padding: 6px 0 0 0;
 }
@@ -977,18 +1016,18 @@ QGroupBox QGroupBox::title {
 /* Item views: a rounded frame, rounded hover and selection ------------------------------------ */
 
 QAbstractItemView {
-    background-color: rgba(255, 255, 255, 8);
-    alternate-background-color: rgba(255, 255, 255, 5);
-    border: 1px solid rgba(255, 255, 255, 20);
+    background-color: @ink8@;
+    alternate-background-color: @ink5@;
+    border: 1px solid @strokeSubtle@;
     border-radius: 14px;
     padding: 4px;
-    selection-background-color: rgba(255, 107, 149, 36);
-    selection-color: #ffffff;
+    selection-background-color: @accentSoft@;
+    selection-color: @text@;
     show-decoration-selected: 1;
 }
 
 QAbstractItemView:focus {
-    border-color: rgba(255, 255, 255, 36);
+    border-color: @ink36@;
 }
 
 QAbstractItemView::item {
@@ -1002,14 +1041,14 @@ QTableView {
 }
 
 QAbstractItemView::item:hover {
-    background-color: rgba(255, 255, 255, 20);
+    background-color: @fill@;
 }
 
 QAbstractItemView::item:selected,
 QAbstractItemView::item:selected:active,
 QAbstractItemView::item:selected:!active {
-    background-color: rgba(255, 107, 149, 36);
-    color: #ffffff;
+    background-color: @accentSoft@;
+    color: @text@;
 }
 
 QListView::item {
@@ -1055,8 +1094,8 @@ QTreeView#spotlightTree {
 }
 
 QTreeView#spotlightTree {
-    background-color: rgba(255, 255, 255, 13);
-    border: 1px solid rgba(255, 255, 255, 20);
+    background-color: @fillFaint@;
+    border: 1px solid @strokeSubtle@;
     border-radius: 18px;
     padding: 8px;
 }
@@ -1089,12 +1128,12 @@ QTreeView::branch {
 
 QTreeView::branch:has-children:!has-siblings:closed,
 QTreeView::branch:closed:has-children:has-siblings {
-    image: url(:/lichii/icons/chevron_right.png);
+    image: url(:/lichii/icons/chevron_right@asset@.png);
 }
 
 QTreeView::branch:open:has-children:!has-siblings,
 QTreeView::branch:open:has-children:has-siblings {
-    image: url(:/lichii/icons/chevron_down.png);
+    image: url(:/lichii/icons/chevron_down@asset@.png);
 }
 
 QHeaderView {
@@ -1104,9 +1143,9 @@ QHeaderView {
 
 QHeaderView::section {
     background-color: transparent;
-    color: rgba(255, 255, 255, 140);
+    color: @textMuted@;
     border: 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 18);
+    border-bottom: 1px solid @divider@;
     padding: 0 10px;
     min-height: 30px;
     font-weight: 600;
@@ -1114,27 +1153,27 @@ QHeaderView::section {
 
 QHeaderView::section:vertical {
     border-bottom: 0;
-    border-right: 1px solid rgba(255, 255, 255, 18);
+    border-right: 1px solid @divider@;
 }
 
 QHeaderView::section:hover {
-    color: #ffffff;
+    color: @text@;
 }
 
 QHeaderView::down-arrow {
-    image: url(:/lichii/icons/chevron_down.png);
+    image: url(:/lichii/icons/chevron_down@asset@.png);
     width: 10px;
     height: 10px;
 }
 
 QHeaderView::up-arrow {
-    image: url(:/lichii/icons/chevron_up.png);
+    image: url(:/lichii/icons/chevron_up@asset@.png);
     width: 10px;
     height: 10px;
 }
 
 QTableView {
-    gridline-color: rgba(255, 255, 255, 18);
+    gridline-color: @ink18@;
 }
 
 QTableCornerButton::section {
@@ -1144,16 +1183,16 @@ QTableCornerButton::section {
 
 /* Configure: category list on the left */
 QListWidget#selectorList {
-    background-color: #0f1016;
+    background-color: @panelDeep@;
     border: 0;
-    border-right: 1px solid rgba(255, 255, 255, 20);
+    border-right: 1px solid @strokeSubtle@;
     border-radius: 0;
     padding: 12px 8px;
     outline: 0;
 }
 
 QListWidget#selectorList::item {
-    color: rgba(255, 255, 255, 158);
+    color: @textSecondary@;
     min-height: 34px;
     padding: 0 10px;
     border-radius: 10px;
@@ -1161,20 +1200,20 @@ QListWidget#selectorList::item {
 }
 
 QListWidget#selectorList::item:hover {
-    background-color: rgba(255, 255, 255, 20);
+    background-color: @fill@;
 }
 
 QListWidget#selectorList::item:selected {
-    background-color: rgba(255, 107, 149, 41);
-    color: #ffffff;
+    background-color: @accent41@;
+    color: @text@;
     font-weight: 600;
 }
 
 /* Per-game Properties: the game's info column */
 QDialog#ConfigurePerGame QGroupBox#gameInfo {
-    background-color: #0f1016;
+    background-color: @panelDeep@;
     border: 0;
-    border-right: 1px solid rgba(255, 255, 255, 20);
+    border-right: 1px solid @strokeSubtle@;
     margin-top: 0;
     padding: 16px 12px;
 }
@@ -1186,20 +1225,20 @@ QDialog#ConfigurePerGame QGroupBox#gameInfo::title {
 QDialog#ConfigurePerGame QGroupBox#gameInfo QLineEdit {
     background-color: transparent;
     border: 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 20);
+    border-bottom: 1px solid @strokeSubtle@;
     border-radius: 0;
     padding: 0 2px;
-    color: #ffffff;
+    color: @text@;
 }
 
 QDialog#ConfigurePerGame QGraphicsView {
     border-radius: 13px;
-    background-color: #12131a;
+    background-color: @panel@;
 }
 
 QDialog#ConfigureDialog QLabel#label,
 QDialog#ConfigurePerGame QLabel#label_8 {
-    color: rgba(255, 255, 255, 115);
+    color: @textFaint@;
 }
 
 /* About ---------------------------------------------------------------- */
@@ -1209,24 +1248,24 @@ QDialog#AboutDialog {
 }
 
 QDialog#AboutDialog QLabel#labelAbout {
-    color: rgba(255, 255, 255, 158);
+    color: @textSecondary@;
 }
 
 QDialog#AboutDialog QWidget#aboutRule {
-    background-color: rgba(255, 255, 255, 20);
+    background-color: @fill@;
 }
 
 QDialog#AboutDialog QLabel#labelBuildInfo,
 QDialog#AboutDialog QLabel#labelLiability {
-    color: rgba(255, 255, 255, 140);
+    color: @textMuted@;
 }
 
 /* Status bar: setting chips on the left, stats on the right ------------- */
 
 QStatusBar {
-    background-color: #12131a;
-    border-top: 1px solid rgba(255, 255, 255, 20);
-    color: rgba(255, 255, 255, 140);
+    background-color: @panel@;
+    border-top: 1px solid @strokeSubtle@;
+    color: @textMuted@;
 }
 
 QStatusBar::item {
@@ -1234,7 +1273,7 @@ QStatusBar::item {
 }
 
 QStatusBar QLabel {
-    color: rgba(255, 255, 255, 140);
+    color: @textMuted@;
     padding: 0 4px;
 }
 
@@ -1248,8 +1287,8 @@ QPushButton#DockingStatusBarButton {
     margin: 0;
     border: 0;
     border-radius: 10px;
-    background-color: #12131a;
-    color: rgba(255, 255, 255, 158);
+    background-color: @panel@;
+    color: @textSecondary@;
     font-size: 8pt;
 }
 
@@ -1257,62 +1296,62 @@ QPushButton#DockingStatusBarButton {
 
 /* GPU accuracy */
 QPushButton#GPUStatusBarButton[chip="gpu"] {
-    background-color: rgba(245, 185, 66, 0.14);
-    color: #f5b942;
+    background-color: @gpu36@;
+    color: @gpu@;
 }
 
 /* dock mode */
 QPushButton#DockingStatusBarButton[chip="dock"] {
-    background-color: rgba(96, 165, 250, 0.14);
-    color: #60a5fa;
+    background-color: @dock36@;
+    color: @dock@;
 }
 
 /* scaling filter */
 QPushButton#TogglableStatusBarButton[chip="filter"] {
-    background-color: rgba(167, 139, 250, 0.14);
-    color: #a78bfa;
+    background-color: @filter36@;
+    color: @filter@;
 }
 
 /* anti-aliasing */
 QPushButton#TogglableStatusBarButton[chip="aa"] {
-    background-color: rgba(34, 211, 238, 0.14);
-    color: #22d3ee;
+    background-color: @cyan36@;
+    color: @cyan@;
 }
 
 /* post effects */
 QPushButton#TogglableStatusBarButton[chip="fx"] {
-    background-color: rgba(163, 217, 94, 0.14);
-    color: #a3d95e;
+    background-color: @lime36@;
+    color: @lime@;
 }
 
 /* frame generation */
 QPushButton#TogglableStatusBarButton[chip="fg"] {
-    background-color: rgba(255, 138, 76, 0.14);
-    color: #ff8a4c;
+    background-color: @orange36@;
+    color: @orange@;
 }
 
 /* volume */
 QPushButton#TogglableStatusBarButton[chip="volume"] {
-    background-color: rgba(232, 121, 249, 0.14);
-    color: #e879f9;
+    background-color: @magenta36@;
+    color: @magenta@;
 }
 
 QPushButton#TogglableStatusBarButton:!checked {
     background-color: transparent;
-    color: rgba(255, 255, 255, 92);
+    color: @textDisabled@;
 }
 
 QPushButton#RendererStatusBarButton {
-    background-color: rgba(255, 107, 149, 41);
-    color: #ff6b95;
+    background-color: @accent41@;
+    color: @accent@;
 }
 
 QPushButton#TogglableStatusBarButton:hover,
 QPushButton#RendererStatusBarButton:hover,
 QPushButton#GPUStatusBarButton:hover,
 QPushButton#DockingStatusBarButton:hover {
-    background-color: rgba(255, 255, 255, 20);
-    color: #ffffff;
+    background-color: @fill@;
+    color: @text@;
 }
 
 QPushButton#RefreshButton {
@@ -1321,11 +1360,11 @@ QPushButton#RefreshButton {
     padding: 0 4px;
     border: 0;
     background-color: transparent;
-    color: rgba(255, 255, 255, 115);
+    color: @textFaint@;
 }
 
 QPushButton#RefreshButton:hover {
-    color: #ffffff;
+    color: @text@;
 }
 
 QPushButton#buttonRefreshDevices {
@@ -1384,12 +1423,12 @@ QGroupBox#groupPlayer5Connected:checked,
 QGroupBox#groupPlayer6Connected:checked,
 QGroupBox#groupPlayer7Connected:checked,
 QGroupBox#groupPlayer8Connected:checked {
-    background-color: #232629;
+    background-color: @inputSection@;
 }
 
 QWidget#topPerGameInput,
 QWidget#middleControllerApplet {
-    background-color: #31363b;
+    background-color: @inputSectionRaised@;
 }
 
 QWidget#topPerGameInput QComboBox,
@@ -1425,7 +1464,7 @@ QGroupBox#groupPlayer5Connected,
 QGroupBox#groupPlayer6Connected,
 QGroupBox#groupPlayer7Connected,
 QGroupBox#groupPlayer8Connected {
-    border: 1px solid #76797c;
+    border: 1px solid @inputStroke@;
     border-radius: 3px;
     padding: 0px;
     min-height: 98px;
@@ -1441,7 +1480,7 @@ QGroupBox#groupPlayer5Connected:unchecked,
 QGroupBox#groupPlayer6Connected:unchecked,
 QGroupBox#groupPlayer7Connected:unchecked,
 QGroupBox#groupPlayer8Connected:unchecked {
-    border: 1px solid #54575b;
+    border: 1px solid @inputStrokeSubtle@;
 }
 
 QGroupBox#groupPlayer1Connected::title,
@@ -1572,8 +1611,8 @@ QCheckBox#checkboxPlayer7Connected::indicator:checked,
 QCheckBox#checkboxPlayer8Connected::indicator:checked,
 QGroupBox#groupConnectedController::indicator:checked {
     border-radius: 2px;
-    border: 1px solid #929192;
-    background: #39ff14;
+    border: 1px solid @recordingStroke@;
+    background: @recording@;
     image: none;
 }
 
@@ -1603,7 +1642,7 @@ QCheckBox#checkboxPlayer7Connected::indicator:unchecked,
 QCheckBox#checkboxPlayer8Connected::indicator:unchecked,
 QGroupBox#groupConnectedController::indicator:unchecked {
     border-radius: 2px;
-    border: 1px solid #929192;
+    border: 1px solid @recordingStroke@;
     background: transparent;
     image: none;
 }
@@ -1621,13 +1660,13 @@ QWidget#controllerPlayer8 {
 
 QDialog#QtSoftwareKeyboardDialog,
 QStackedWidget#topOSK {
-    background: rgba(41, 41, 41, .9);
+    background: @appletWindow230@;
 }
 
 
 QDialog#OverlayDialog,
 QStackedWidget#stackedDialog {
-    background: rgba(41, 41, 41, .7);
+    background: @appletWindow178@;
 }
 
 QWidget#boxOSK,
@@ -1640,7 +1679,7 @@ QWidget#lineDialog {
 QStackedWidget#bottomOSK,
 QWidget#contentDialog,
 QWidget#contentRichDialog {
-    background: rgba(71, 69, 71, 1);
+    background: @appletPanel@;
 }
 
 QWidget#contentDialog,
@@ -1652,11 +1691,11 @@ QWidget#contentRichDialog {
 QWidget#buttonsDialog,
 QWidget#buttonsRichDialog {
     margin: 5px;
-    border-top: 2px solid rgba(255, 255, 255, .9);
+    border-top: 2px solid @ink230@;
 }
 
 QWidget#legendOSKnum {
-    border-top: 1px solid rgba(255, 255, 255, 1);
+    border-top: 1px solid @text@;
 }
 
 QStackedWidget#stackedDialog QTextBrowser QWidget {
@@ -1664,7 +1703,7 @@ QStackedWidget#stackedDialog QTextBrowser QWidget {
 }
 
 QStackedWidget#stackedDialog QTextBrowser QScrollBar {
-    background: #2a2929;
+    background: @appletScroll@;
 }
 
 QStackedWidget#stackedDialog QTextBrowser QScrollBar::sub-line,
@@ -1673,35 +1712,35 @@ QStackedWidget#stackedDialog QTextBrowser QScrollBar::add-line {
 }
 
 QWidget#inputOSK {
-    border-bottom: 3px solid rgba(255, 255, 255, .9);
+    border-bottom: 3px solid @ink230@;
 }
 
 QWidget#inputOSK QLineEdit {
     background: transparent;
     border: none;
-    color: #ccc;
+    color: @appletSecondary@;
     padding: 0px;
 }
 
 QWidget#inputBoxOSK {
-    border: 2px solid rgba(255, 255, 255, .9);
+    border: 2px solid @ink230@;
 }
 
 QWidget#inputBoxOSK QTextEdit {
     background: transparent;
     border: none;
-    color: #ccc;
+    color: @appletSecondary@;
 }
 
 QWidget#richDialog QTextBrowser {
     background: transparent;
     border: none;
-    color: #fff;
+    color: @text@;
     padding: 35px 65px;
 }
 
 QWidget#lineOSK QLabel#label_header {
-    color: #f0f0f0;
+    color: @appletText@;
 }
 
 QWidget#lineOSK QLabel#label_sub,
@@ -1709,7 +1748,7 @@ QWidget#lineOSK QLabel#label_characters,
 QWidget#contentDialog QLabel#label_title,
 QWidget#contentRichDialog QLabel#label_title_rich,
 QWidget#boxOSK QLabel#label_characters_box {
-    color: #ccc;
+    color: @appletSecondary@;
 }
 
 QWidget#buttonsDialog,
@@ -1737,7 +1776,7 @@ QWidget#contentDialog QLabel,
 QWidget#legendOSK QLabel,
 QWidget#legendOSKshift QLabel,
 QWidget#legendOSKnum QLabel {
-    color: rgba(255, 255, 255, 1);
+    color: @text@;
 }
 
 QWidget#contentDialog QLabel#label_dialog {
@@ -1750,7 +1789,7 @@ QWidget#contentRichDialog QLabel#label_title_rich {
 }
 
 QDialog#OverlayDialog QPushButton {
-    color: rgba(1, 253, 201, 1);
+    color: @appletAccent@;
     background: transparent;
     border: none;
     padding: 0px;
@@ -1759,25 +1798,25 @@ QDialog#OverlayDialog QPushButton {
 
 QDialog#OverlayDialog QPushButton:focus,
 QDialog#OverlayDialog QPushButton:hover {
-    color: rgba(1, 253, 201, 1);
-    background: rgba(58, 61, 66, 1);
-    border: 5px solid rgba(56, 189, 225, 1);
+    color: @appletAccent@;
+    background: @appletHover@;
+    border: 5px solid @appletFocus@;
     border-radius: 10px;
     outline: none;
 }
 
 QDialog#OverlayDialog QPushButton:pressed {
-    color: rgba(240, 240, 240, 1);
-    background: rgba(150, 150, 150, 1);
-    border: 5px solid rgba(56, 189, 225, 1);
+    color: @appletText@;
+    background: @appletDown@;
+    border: 5px solid @appletFocus@;
     border-radius: 10px;
     outline: none;
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton {
-    color: rgba(255, 255, 255, 1);
-    background: rgba(80, 79, 80, 1);
-    border: 2px solid rgba(71, 69, 71, 1);
+    color: @text@;
+    background: @appletKey@;
+    border: 2px solid @appletPanel@;
     padding: 0px;
     min-width: 0px;
 }
@@ -1788,24 +1827,24 @@ QDialog#QtSoftwareKeyboardDialog QPushButton#button_space,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_shift_shift,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_return_shift,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_space_shift {
-    background: rgba(95, 94, 95, 1);
-    border: 2px solid rgba(71, 69, 71, 1);
+    background: @appletKeyRaised@;
+    border: 2px solid @appletPanel@;
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace_shift,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace_num {
-    color: rgba(240, 240, 240, 1);
-    background: rgba(255, 255, 255, 1);
-    border: 2px solid rgba(71, 69, 71, 1);
+    color: @appletText@;
+    background: @text@;
+    border: 2px solid @appletPanel@;
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_ok,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_ok_shift,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_ok_num {
-    color: rgba(0, 0, 0, 1);
-    background: rgba(1, 253, 201, 1);
-    border: 2px solid rgba(71, 69, 71, 1);
+    color: @appletOnAccent@;
+    background: @appletAccent@;
+    border: 2px solid @appletPanel@;
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton:focus,
@@ -1835,9 +1874,9 @@ QDialog#QtSoftwareKeyboardDialog QPushButton#button_return_shift:hover,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace_shift:hover,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_ok_num:hover,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace_num:hover {
-    color: rgba(255, 255, 255, 1);
-    background: rgba(58, 61, 66, 1);
-    border: 5px solid rgba(56, 189, 225, 1);
+    color: @text@;
+    background: @appletHover@;
+    border: 5px solid @appletFocus@;
     border-radius: 10px;
     outline: none;
 }
@@ -1855,46 +1894,46 @@ QDialog#QtSoftwareKeyboardDialog QPushButton#button_return_shift:pressed,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace_shift:pressed,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_ok_num:pressed,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace_num:pressed {
-    color: rgba(240, 240, 240, 1);
-    background: rgba(150, 150, 150, 1);
-    border: 5px solid rgba(56, 189, 225, 1);
+    color: @appletText@;
+    background: @appletDown@;
+    border: 5px solid @appletFocus@;
     border-radius: 10px;
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace_shift,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace_num {
-    image: url(:/overlay/osk_button_B_dark.png);
+    image: url(:/overlay/osk_button_B@appletAsset@.png);
     image-position: right;
-    qproperty-icon: url(:/overlay/osk_button_backspace_dark.png);
+    qproperty-icon: url(:/overlay/osk_button_backspace@appletAsset@.png);
     qproperty-iconSize: 36px;
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_space,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_space_shift {
-    image: url(:/overlay/osk_button_Y_dark.png);
+    image: url(:/overlay/osk_button_Y@appletAsset@.png);
     image-position: right;
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_ok,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_ok_shift,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_ok_num {
-    color: rgba(44, 44, 44, 1);
-    image: url(:/overlay/osk_button_plus_dark.png);
+    color: @appletInverse@;
+    image: url(:/overlay/osk_button_plus@appletAsset@.png);
     image-position: right;
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_shift {
     image: url(:/overlay/osk_button_shift_lock_off.png);
     image-position: left;
-    qproperty-icon: url(:/overlay/osk_button_shift_dark.png);
+    qproperty-icon: url(:/overlay/osk_button_shift@appletAsset@.png);
     qproperty-iconSize: 36px;
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_shift_shift {
     image: url(:/overlay/osk_button_shift_lock_off.png);
     image-position: left;
-    qproperty-icon: url(:/overlay/osk_button_shift_on_dark.png);
+    qproperty-icon: url(:/overlay/osk_button_shift_on@appletAsset@.png);
     qproperty-iconSize: 36px;
 }
 
@@ -1907,48 +1946,48 @@ QDialog#QtSoftwareKeyboardDialog QPushButton#button_right_parenthesis {
 
 QDialog#QtSoftwareKeyboardDialog QWidget#titleOSK QLabel {
     background: transparent;
-    color: #ccc;
+    color: @appletSecondary@;
 }
 
 QDialog#QtSoftwareKeyboardDialog QWidget#button_L,
 QDialog#QtSoftwareKeyboardDialog QWidget#button_L_shift,
 QDialog#QtSoftwareKeyboardDialog QWidget#button_L_num {
-    image: url(:/overlay/button_L_dark.png);
+    image: url(:/overlay/button_L@appletAsset@.png);
 }
 
 QDialog#QtSoftwareKeyboardDialog QWidget#arrow_left,
 QDialog#QtSoftwareKeyboardDialog QWidget#arrow_left_shift,
 QDialog#QtSoftwareKeyboardDialog QWidget#arrow_left_num {
-    image: url(:/overlay/arrow_left_dark.png);
+    image: url(:/overlay/arrow_left@appletAsset@.png);
 }
 
 QDialog#QtSoftwareKeyboardDialog QWidget#button_R,
 QDialog#QtSoftwareKeyboardDialog QWidget#button_R_shift,
 QDialog#QtSoftwareKeyboardDialog QWidget#button_R_num {
-    image: url(:/overlay/button_R_dark.png);
+    image: url(:/overlay/button_R@appletAsset@.png);
 }
 
 QDialog#QtSoftwareKeyboardDialog QWidget#arrow_right,
 QDialog#QtSoftwareKeyboardDialog QWidget#arrow_right_shift,
 QDialog#QtSoftwareKeyboardDialog QWidget#arrow_right_num {
-    image: url(:/overlay/arrow_right_dark.png);
+    image: url(:/overlay/arrow_right@appletAsset@.png);
 }
 
 QDialog#QtSoftwareKeyboardDialog QWidget#button_press_stick,
 QDialog#QtSoftwareKeyboardDialog QWidget#button_press_stick_shift {
-    image: url(:/overlay/button_press_stick_dark.png);
+    image: url(:/overlay/button_press_stick@appletAsset@.png);
 }
 
 QDialog#QtSoftwareKeyboardDialog QWidget#button_X,
 QDialog#QtSoftwareKeyboardDialog QWidget#button_X_shift,
 QDialog#QtSoftwareKeyboardDialog QWidget#button_X_num {
-    image: url(:/overlay/button_X_dark.png);
+    image: url(:/overlay/button_X@appletAsset@.png);
 }
 
 QDialog#QtSoftwareKeyboardDialog QWidget#button_A,
 QDialog#QtSoftwareKeyboardDialog QWidget#button_A_shift,
 QDialog#QtSoftwareKeyboardDialog QWidget#button_A_num {
-    image: url(:/overlay/button_A_dark.png);
+    image: url(:/overlay/button_A@appletAsset@.png);
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_ok:disabled,
@@ -1961,8 +2000,8 @@ QDialog#QtSoftwareKeyboardDialog QPushButton#button_return_shift:disabled,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace_shift:disabled,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_ok_num:disabled,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace_num:disabled {
-    color: rgba(144, 144, 144, 1);
-    background-color: rgba(95, 94, 95, 1);
+    color: @appletDisabled@;
+    background-color: @appletKeyRaised@;
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_at:disabled,
@@ -1979,24 +2018,24 @@ QDialog#QtSoftwareKeyboardDialog QPushButton#button_8:disabled,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_9:disabled,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_0:disabled,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_return:disabled {
-    color: rgba(144, 144, 144, 1);
+    color: @appletDisabled@;
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_ok:disabled,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_ok_shift:disabled,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_ok_num:disabled {
-    image: url(:/overlay/osk_button_plus_dark_disabled.png);
+    image: url(:/overlay/osk_button_plus@appletAsset@_disabled.png);
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace:disabled,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace_shift:disabled,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_backspace_num:disabled {
-    image: url(:/overlay/osk_button_B_dark_disabled.png);
+    image: url(:/overlay/osk_button_B@appletAsset@_disabled.png);
 }
 
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_space:disabled,
 QDialog#QtSoftwareKeyboardDialog QPushButton#button_space_shift:disabled {
-    image: url(:/overlay/osk_button_Y_dark_disabled.png);
+    image: url(:/overlay/osk_button_Y@appletAsset@_disabled.png);
 }
 
 QDialog#QtSoftwareKeyboardDialog QFrame,

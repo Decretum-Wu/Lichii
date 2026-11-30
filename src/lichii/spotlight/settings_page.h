@@ -39,30 +39,10 @@ class Widget;
 namespace Spotlight {
 
 namespace SettingsColor {
-inline QColor Green() {
-    return QColor(0x7e, 0xe2, 0xa8);
-}
-inline QColor Gold() {
-    return QColor(0xff, 0xd3, 0x7a);
-}
-inline QColor Blue() {
-    return QColor(0x8f, 0xb5, 0xff);
-}
-inline QColor Lavender() {
-    return QColor(0xc9, 0xb3, 0xff);
-}
-inline QColor BackdropTop() {
-    return QColor(0x0f, 0x14, 0x20);
-}
-inline QColor BackdropBottom() {
-    return QColor(0x17, 0x16, 0x19);
-}
-inline QColor Sidebar() {
-    return QColor(0x20, 0x21, 0x25);
-}
-inline QColor SidebarBottom() {
-    return QColor(0x1e, 0x1b, 0x1f);
-}
+QColor Green();
+QColor Gold();
+QColor Blue();
+QColor Lavender();
 } // namespace SettingsColor
 
 struct PerformancePreset {

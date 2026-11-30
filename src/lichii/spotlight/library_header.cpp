@@ -43,8 +43,7 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(HasKeyboardFocus(this) ? Color::Accent() : Color::Stroke());
-        painter.setBrush(underMouse() || open ? Color::ControlHover()
-                                              : QColor(255, 255, 255, 0x24));
+        painter.setBrush(underMouse() || open ? Color::ControlHover() : Color::Ink(0x24, 0x14));
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 17, 17);
         const auto ratio = devicePixelRatioF();
         painter.drawPixmap(12, 10, IconPixmap(u"sort-ascending", 15, Color::Text(), ratio));
@@ -85,14 +84,8 @@ public:
             button->setCheckable(true);
             button->setCursor(Qt::PointingHandCursor);
             button->setFocusPolicy(Qt::TabFocus);
-            button->setStyleSheet(
-                QStringLiteral("QToolButton { border: 1px solid transparent; border-radius: 9px; "
-                               "padding: 0; } "
-                               "QToolButton:hover { background: rgba(255,255,255,20); } "
-                               "QToolButton:checked { background: rgba(255,255,255,46); } "
-                               "QToolButton:focus { border-color: %1; }")
-                    .arg(Color::Accent().name()));
-            button->setIcon(Icon(icon_name, Color::Text(), 15));
+            button->setProperty("spotlightView", true);
+            button->setIcon(Icon(icon_name, Color::Text, 15));
             const auto sync = [button, action] { button->setChecked(action->isChecked()); };
             sync();
             connect(action, &QAction::changed, button, sync);
@@ -128,10 +121,9 @@ LibraryHeader::LibraryHeader(QAction* grid, QAction* list, QWidget* parent)
     row->setSpacing(10);
     auto* label = new QLabel(tr("Library"), this);
     label->setFont(DisplayFont(20));
-    label->setStyleSheet(QStringLiteral("color: white;"));
     row->addWidget(label);
     count->setFont(Font(13));
-    count->setStyleSheet(QStringLiteral("color: rgba(255, 255, 255, 184);"));
+    count->setProperty("spotlightInk", QStringLiteral("soft"));
     row->addWidget(count);
     row->addStretch();
     SetCount(0);

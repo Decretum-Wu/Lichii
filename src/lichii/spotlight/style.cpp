@@ -23,18 +23,51 @@
 #include <QStylePainter>
 
 #include "lichii/spotlight/dialog.h"
+#include "lichii/spotlight/theme.h"
 
 namespace Spotlight {
+
+void PreparePopupWindow(QWidget* widget) {
+    if (!widget->testAttribute(Qt::WA_WState_Created)) {
+        widget->setWindowFlags(widget->windowFlags() | Qt::FramelessWindowHint |
+                               Qt::NoDropShadowWindowHint);
+        widget->setAttribute(Qt::WA_TranslucentBackground);
+    }
+    widget->setAutoFillBackground(false);
+}
 
 namespace {
 
 constexpr char KeyboardFocusProperty[] = "keyboardFocus";
 constexpr int ButtonIconGap = 8;
 
+bool IsComboPopup(const QObject* object) {
+    return object->inherits("QComboBoxPrivateContainer");
+}
+
 bool IsPopupWindow(const QWidget* widget) {
     return widget->isWindow() &&
-           (widget->inherits("QTipLabel") || widget->inherits("QComboBoxPrivateContainer") ||
+           (widget->inherits("QTipLabel") || IsComboPopup(widget) ||
             qobject_cast<const QAbstractItemView*>(widget) != nullptr);
+}
+
+void PrepareComboPopup(QWidget* container) {
+    PreparePopupWindow(container);
+    static_cast<QFrame*>(container)->setFrameShape(QFrame::NoFrame);
+    if (auto* view = container->findChild<QAbstractItemView*>()) {
+        view->setFrameShape(QFrame::NoFrame);
+        view->setAutoFillBackground(false);
+        view->viewport()->setAutoFillBackground(false);
+    }
+}
+
+void PaintComboPopup(QWidget* container) {
+    QPainter painter(container);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(Color::MenuStroke(), 1));
+    painter.setBrush(Color::MenuSurface());
+    painter.drawRoundedRect(QRectF(container->rect()).adjusted(0.5, 0.5, -0.5, -0.5), Radius::Tile,
+                            Radius::Tile);
 }
 
 // Qt sizes a combo box list to the box's own text width, without the list's frame, padding and
@@ -91,8 +124,8 @@ public:
 
     void polish(QWidget* widget) override {
         QProxyStyle::polish(widget);
-        if (!widget->testAttribute(Qt::WA_WState_Created) && IsPopupWindow(widget)) {
-            widget->setAttribute(Qt::WA_TranslucentBackground);
+        if (IsPopupWindow(widget)) {
+            PreparePopupWindow(widget);
         }
     }
 
@@ -170,10 +203,21 @@ protected:
             if (auto* button = qobject_cast<QPushButton*>(watched)) {
                 return PaintIconButton(button);
             }
+            if (IsComboPopup(watched)) {
+                PaintComboPopup(static_cast<QWidget*>(watched));
+                return true;
+            }
             return false;
         case QEvent::Show:
-            if (watched->inherits("QComboBoxPrivateContainer")) {
-                FitComboPopup(static_cast<QWidget*>(watched));
+            if (IsComboPopup(watched)) {
+                auto* popup = static_cast<QWidget*>(watched);
+                PrepareComboPopup(popup);
+                FitComboPopup(popup);
+            }
+            return false;
+        case QEvent::Polish:
+            if (auto* popup = qobject_cast<QWidget*>(watched); popup && IsComboPopup(popup)) {
+                PrepareComboPopup(popup);
             }
             return false;
         case QEvent::FocusIn:
