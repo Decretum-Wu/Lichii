@@ -279,13 +279,10 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #pragma comment(lib, "Dwmapi.lib")
 #endif
 
+static constexpr char BorderlessFullscreenProperty[] = "lichiiBorderlessFullscreen";
+
 static inline void ApplyWindowsTitleBarDarkMode(HWND hwnd, bool enabled) {
-    if (!hwnd)
-        return;
     BOOL val = enabled ? TRUE : FALSE;
-    // 33 = DWMWA_WINDOW_CORNER_PREFERENCE, 2 = DWMWCP_ROUND (Windows 11)
-    const int corners = 2;
-    DwmSetWindowAttribute(hwnd, 33, &corners, sizeof(corners));
     // 35 = DWMWA_CAPTION_COLOR: the Lichii window colour, so the title bar matches the dialog
     if (enabled && UISettings::values.theme == "lichii") {
         const COLORREF caption = RGB(0x0b, 0x0c, 0x10);
@@ -302,18 +299,21 @@ static inline void ApplyDarkToTopLevel(QWidget* w, bool on) {
     if (!w || !w->isWindow())
         return;
     const HWND hwnd = reinterpret_cast<HWND>(w->winId());
-    if (w->testAttribute(Qt::WA_TranslucentBackground)) {
-        // The window paints its own rounded card inside a transparent shadow margin, so a DWM
-        // corner and border would outline the whole window around the card.
-        // 33 = DWMWA_WINDOW_CORNER_PREFERENCE, 1 = DWMWCP_DONOTROUND
-        const int corners = 1;
-        DwmSetWindowAttribute(hwnd, 33, &corners, sizeof(corners));
-        // 34 = DWMWA_BORDER_COLOR, 0xFFFFFFFE = DWMWA_COLOR_NONE
-        const COLORREF border = 0xFFFFFFFE;
-        DwmSetWindowAttribute(hwnd, 34, &border, sizeof(border));
+    if (!hwnd)
         return;
+
+    const bool translucent = w->testAttribute(Qt::WA_TranslucentBackground);
+    const bool no_frame = translucent || w->isFullScreen() || w->isMaximized() ||
+                          w->property(BorderlessFullscreenProperty).toBool();
+    // DWMWA_WINDOW_CORNER_PREFERENCE: DWMWCP_DONOTROUND or DWMWCP_ROUND.
+    const int corners = no_frame ? 1 : 2;
+    DwmSetWindowAttribute(hwnd, 33, &corners, sizeof(corners));
+    // DWMWA_BORDER_COLOR: DWMWA_COLOR_NONE or DWMWA_COLOR_DEFAULT.
+    const COLORREF border = no_frame ? 0xFFFFFFFE : 0xFFFFFFFF;
+    DwmSetWindowAttribute(hwnd, 34, &border, sizeof(border));
+    if (!translucent) {
+        ApplyWindowsTitleBarDarkMode(hwnd, on);
     }
-    ApplyWindowsTitleBarDarkMode(hwnd, on);
 }
 
 namespace {
@@ -4723,16 +4723,33 @@ void MainWindow::ShowFullscreen() {
             window->showFullScreen();
             return;
         }
+        auto screen_geometry = GuessCurrentScreen(window)->geometry();
+#ifdef _WIN32
+        MONITORINFO monitor_info{};
+        monitor_info.cbSize = sizeof(monitor_info);
+        const auto monitor = MonitorFromWindow(reinterpret_cast<HWND>(window->winId()),
+                                               MONITOR_DEFAULTTONEAREST);
+        const bool have_monitor = GetMonitorInfoW(monitor, &monitor_info);
+        window->setProperty(BorderlessFullscreenProperty, true);
+        screen_geometry.adjust(0, 0, 0, 1);
+#endif
         window->hide();
         // A maximized window keeps the work area and ignores the new geometry, so the taskbar
         // stays visible; the saved geometry restores the maximized state afterwards.
         window->setWindowState(window->windowState() & ~Qt::WindowMaximized);
         window->setWindowFlags(window->windowFlags() | Qt::FramelessWindowHint);
-        const auto screen_geometry = GuessCurrentScreen(window)->geometry();
-        window->setGeometry(screen_geometry.x(), screen_geometry.y(), screen_geometry.width(),
-                            screen_geometry.height() + 1);
+        window->setGeometry(screen_geometry);
         window->raise();
         window->showNormal();
+#ifdef _WIN32
+        if (have_monitor) {
+            // Use physical monitor bounds; the extra bottom pixel keeps this mode windowed.
+            const auto& bounds = monitor_info.rcMonitor;
+            SetWindowPos(reinterpret_cast<HWND>(window->winId()), nullptr, bounds.left, bounds.top,
+                         bounds.right - bounds.left, bounds.bottom - bounds.top + 1,
+                         SWP_NOACTIVATE | SWP_NOZORDER);
+        }
+#endif
     };
 
     if (ui->action_Single_Window_Mode->isChecked()) {
@@ -4764,6 +4781,11 @@ void MainWindow::HideFullscreen() {
     ingame_menu->hide();
     fullscreen_hint->hide();
     fullscreen_shader_toast->hide();
+#ifdef _WIN32
+    auto* window = ui->action_Single_Window_Mode->isChecked() ? static_cast<QWidget*>(this)
+                                                            : render_window;
+    window->setProperty(BorderlessFullscreenProperty, false);
+#endif
     if (ui->action_Single_Window_Mode->isChecked()) {
         if (UsingExclusiveFullscreen()) {
             showNormal();
