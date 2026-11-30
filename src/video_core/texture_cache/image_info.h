@@ -58,9 +58,11 @@ struct ImageInfo {
     bool astc_opaque = false;
 };
 
-/// Whether the header asks for the Maxwell GOB order on a surface Xenoblade Chronicles 2's Switch 2
-/// Edition uploads that way: its colour grading volumes, its block-compressed art and its 8-bit
-/// coverage atlases. Sampled in the Switch 2 order those show a shifted grid over text and UI art.
-[[nodiscard]] bool IsMaxwellGobUpload(const ImageInfo& info, const TICEntry& config);
+/// Whether the header asks for the Maxwell GOB order on a surface a Xenoblade Switch 2 Edition
+/// uploads that way: the 16^3 colour grading volumes both titles use, and for Xenoblade Chronicles
+/// 2 its block-compressed art and 8-bit coverage atlases. Sampled in the Switch 2 order those show
+/// a shifted grid over text and UI art.
+[[nodiscard]] bool IsMaxwellGobUpload(const ImageInfo& info, const TICEntry& config,
+                                      u64 program_id);
 
 } // namespace VideoCommon

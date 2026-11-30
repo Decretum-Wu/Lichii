@@ -87,6 +87,7 @@ TEST_CASE("Native texture descriptors preserve the requested GOB order",
 TEST_CASE("Xenoblade Chronicles 2's hinted uploads take the Maxwell GOB order",
           "[video_core][texture_layout]") {
     using namespace Tegra::Texture;
+    constexpr u64 Xc2ProgramId = 0x0400E95004038001ULL;
     TICEntry tic{.raw = {}};
     tic.r_type.Assign(ComponentType::UNORM);
     tic.g_type.Assign(ComponentType::UNORM);
@@ -104,21 +105,22 @@ TEST_CASE("Xenoblade Chronicles 2's hinted uploads take the Maxwell GOB order",
         tic.format.Assign(format);
         const VideoCommon::ImageInfo info{tic};
         CHECK_FALSE(info.maxwell_gob_layout);
-        CHECK(VideoCommon::IsMaxwellGobUpload(info, tic));
+        CHECK(VideoCommon::IsMaxwellGobUpload(info, tic, Xc2ProgramId));
     }
 
     // sRGB conversion picks a different pixel format over the same stored blocks.
     tic.srgb_conversion.Assign(1);
     for (const auto format : {TextureFormat::DXT1, TextureFormat::DXT45}) {
         tic.format.Assign(format);
-        CHECK(VideoCommon::IsMaxwellGobUpload(VideoCommon::ImageInfo{tic}, tic));
+        CHECK(VideoCommon::IsMaxwellGobUpload(VideoCommon::ImageInfo{tic}, tic, Xc2ProgramId));
     }
     tic.srgb_conversion.Assign(0);
 
     // Colour targets, whose bytes the GPU writes in the layout it samples them back with.
     for (const auto format : {TextureFormat::A8B8G8R8, TextureFormat::B10G11R11}) {
         tic.format.Assign(format);
-        CHECK_FALSE(VideoCommon::IsMaxwellGobUpload(VideoCommon::ImageInfo{tic}, tic));
+        CHECK_FALSE(
+            VideoCommon::IsMaxwellGobUpload(VideoCommon::ImageInfo{tic}, tic, Xc2ProgramId));
     }
 
     // The colour grading volumes of the merged LUT fix keep their own rule.
@@ -127,7 +129,7 @@ TEST_CASE("Xenoblade Chronicles 2's hinted uploads take the Maxwell GOB order",
     tic.width_minus_one.Assign(15);
     tic.height_minus_1.Assign(15);
     tic.depth_minus_1.Assign(15);
-    CHECK(VideoCommon::IsMaxwellGobUpload(VideoCommon::ImageInfo{tic}, tic));
+    CHECK(VideoCommon::IsMaxwellGobUpload(VideoCommon::ImageInfo{tic}, tic, Xc2ProgramId));
 
     // A header without the hint keeps the Switch 2 order.
     tic.format.Assign(TextureFormat::DXT45);
@@ -135,5 +137,5 @@ TEST_CASE("Xenoblade Chronicles 2's hinted uploads take the Maxwell GOB order",
     tic.width_minus_one.Assign(1519);
     tic.height_minus_1.Assign(679);
     tic.raw[1] &= ~(u64{1} << 24);
-    CHECK_FALSE(VideoCommon::IsMaxwellGobUpload(VideoCommon::ImageInfo{tic}, tic));
+    CHECK_FALSE(VideoCommon::IsMaxwellGobUpload(VideoCommon::ImageInfo{tic}, tic, Xc2ProgramId));
 }
