@@ -19,6 +19,7 @@
 #include <QWindow>
 #include <QtConcurrentRun>
 
+#include "common/nextendo_switch2.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/file_sys/common_funcs.h"
@@ -725,19 +726,34 @@ void NextendoGameLine::SetProgramId(u64 program_id_) {
 void NextendoGameLine::Refresh() {
     const auto& live = NextendoLive::Instance();
     const auto* game = live.Find(program_id);
-    setVisible(game != nullptr);
-    if (!game) {
-        return;
+    // Switch 2 titles also show before their servers report players, with the version they need.
+    const auto* switch2 = Common::Nextendo::OnlinePlayActive()
+                              ? Common::Nextendo::FindSwitch2Title(program_id)
+                              : nullptr;
+    setVisible(game != nullptr || switch2 != nullptr);
+    parts.clear();
+    friend_names.clear();
+    if (game) {
+        parts << (game->players == 0   ? tr("Nobody playing online")
+                  : game->players == 1 ? tr("1 playing online")
+                                       : tr("%1 playing online").arg(Count(game->players)));
+        if (live.HasDetails()) {
+            parts << (game->lobbies > 0 ? Lobbies(game->lobbies) : tr("No lobbies open"));
+        }
+        friend_names = game->friends;
     }
-    parts = {game->players == 0   ? tr("Nobody playing online")
-             : game->players == 1 ? tr("1 playing online")
-                                  : tr("%1 playing online").arg(Count(game->players))};
-    if (live.HasDetails()) {
-        parts << (game->lobbies > 0 ? Lobbies(game->lobbies) : tr("No lobbies open"));
+    if (switch2) {
+        parts << tr("Online with version %1")
+                     .arg(QString::fromUtf8(switch2->version.data(),
+                                            static_cast<qsizetype>(switch2->version.size())));
+        const auto account = Common::Nextendo::LoadAccount(
+            Service::Account::Nextendo::CurrentProfile(*QtCommon::system));
+        if (account && !Common::Nextendo::MissingSwitch2Scope(program_id, *account).empty()) {
+            parts << tr("Sign in again to allow NextRupees");
+        }
     }
-    friend_names = game->friends;
     friends = friend_names.isEmpty() ? QString{} : Friends(friend_names.size());
-    playing = game->players > 0;
+    playing = game != nullptr && game->players > 0;
     setToolTip(OnlineBadgeToolTip(program_id));
     updateGeometry();
     update();
