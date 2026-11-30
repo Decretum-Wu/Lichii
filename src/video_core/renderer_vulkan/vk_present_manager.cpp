@@ -23,6 +23,7 @@
 #include "video_core/renderer_vulkan/vk_present_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
+#include "video_core/vulkan_common/vk_enum_string_helper.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_surface.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -570,7 +571,21 @@ void PresentManager::DiscardFrame(Frame* frame) {
     };
 
     std::scoped_lock submit_lock{scheduler.submit_mutex};
-    void(device.GetGraphicsQueue().Submit(submit_info, *frame->present_done));
+    VkResult result = device.GetGraphicsQueue().Submit(submit_info, *frame->present_done);
+    if (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+        // A failed submit queues nothing, so the frame's fence would never signal and the next
+        // GetRenderFrame would wait for it for ever. Let the GPU finish its work, then try again.
+        LOG_ERROR(Render_Vulkan, "Discarding a frame failed with {}, retrying once the GPU is idle",
+                  string_VkResult(result));
+        result = device.GetLogical().WaitIdle();
+        if (result == VK_SUCCESS) {
+            result = device.GetGraphicsQueue().Submit(submit_info, *frame->present_done);
+        }
+    }
+    if (result == VK_ERROR_DEVICE_LOST) {
+        device.ReportLoss();
+    }
+    vk::Check(result);
 }
 
 void PresentManager::CopyToSwapchain(Frame* frame) {
