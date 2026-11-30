@@ -7,12 +7,14 @@ add_executable(tests
     common/addon_config.cpp
     common/thread_worker.cpp
     video_core/vulkan_overlay_filter.cpp
+    video_core/vulkan_pipeline_cache_save_oom.cpp
     video_core/buffer_cache_ports.cpp
     video_core/unswizzle_workers.cpp
     video_core/block_linear_swizzle.cpp
     video_core/aftermath_dump.cpp
     video_core/cdma_pusher_teardown.cpp
     video_core/cdma_pusher_wait_stop.cpp
+    video_core/clear_targets.cpp
     video_core/host1x_test_process.h
     video_core/vic_geometry.cpp
     video_core/frame_dump_schedule.cpp

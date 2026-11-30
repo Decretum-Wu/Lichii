@@ -293,7 +293,7 @@ TEST_CASE("The kernel reports a refused commit of its own memory instead of star
         // Persistent exhaustion: the first region outside the user pools is refused, and
         // Initialize must stop before the slab heaps write into it.
         Common::HostMemoryTestAccess::FailCommits(buffer, true);
-        CHECK_FALSE(kernel.Initialize());
+        CHECK(kernel.Initialize().IsFailure());
 #ifdef _WIN32
         if (reserved) {
             // A write to a refused page would have gone through the fault handler, which commits
@@ -306,7 +306,7 @@ TEST_CASE("The kernel reports a refused commit of its own memory instead of star
         // The first region commits, the next is refused: Initialize fails, and what was
         // committed stays committed (it is reused by the next attempt).
         Common::HostMemoryTestAccess::FailCommitsAfter(buffer, 1);
-        CHECK_FALSE(kernel.Initialize());
+        CHECK(kernel.Initialize().IsFailure());
 #ifdef _WIN32
         if (reserved) {
             CHECK(CommittedBytes(buffer) > committed_before);
@@ -316,7 +316,7 @@ TEST_CASE("The kernel reports a refused commit of its own memory instead of star
 
     // Once the host commits again, the same kernel starts.
     Common::HostMemoryTestAccess::FailCommits(buffer, false);
-    REQUIRE(kernel.Initialize());
+    REQUIRE(kernel.Initialize().IsSuccess());
     CHECK(kernel.MemoryManager().GetFreeSize(Kernel::KMemoryManager::Pool::Application) != 0);
 
     system.CoreTiming().ClearPendingEvents();

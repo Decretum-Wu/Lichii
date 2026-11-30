@@ -417,8 +417,8 @@ struct System::Impl {
                                          !system.DebuggerEnabled());
 #endif
         Service::FileSystem::ReadTraceScope::ReadSwitch();
-        if (!kernel.Initialize()) {
-            LOG_CRITICAL(Core, "Not enough host memory to commit the guest kernel's memory");
+        if (const auto result = kernel.Initialize(); result.IsFailure()) {
+            LOG_CRITICAL(Core, "Failed to initialize guest kernel: {:#x}", result.raw);
             return SystemResultStatus::ErrorMemoryAllocation;
         }
         return SystemResultStatus::Success;

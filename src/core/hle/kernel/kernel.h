@@ -19,6 +19,7 @@
 #include "core/hle/kernel/k_slab_heap.h"
 #include "core/hle/kernel/k_typed_address.h"
 #include "core/hle/kernel/svc_common.h"
+#include "core/hle/result.h"
 
 namespace Core {
 class ExclusiveMonitor;
@@ -104,9 +105,10 @@ public:
     /// Sets if emulation is multicore or single core, must be set before Initialize
     void SetMulticore(bool is_multicore);
 
-    /// Resets the kernel to a clean slate for use. Returns false, with nothing left initialized,
-    /// when the host can't commit the memory the kernel writes itself (Windows out of commit).
-    bool Initialize();
+    /// Resets the kernel to a clean slate for use. Fails, with the kernel left as before it, when
+    /// the host can't commit the memory the kernel writes itself (Windows out of commit) or a
+    /// system memory allocation fails.
+    Result Initialize();
 
     /// Clears all resources in use by the kernel instance.
     void Shutdown();
