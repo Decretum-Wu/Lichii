@@ -210,7 +210,8 @@ QString LooseExeFSName(const std::string& physical_name) {
     const auto is_storage_level = [](const QString& name) {
         if (name.compare(QStringLiteral("base"), Qt::CaseInsensitive) == 0 ||
             name.compare(QStringLiteral("update"), Qt::CaseInsensitive) == 0 ||
-            name.compare(QStringLiteral("updates"), Qt::CaseInsensitive) == 0) {
+            name.compare(QStringLiteral("updates"), Qt::CaseInsensitive) == 0 ||
+            name.compare(QStringLiteral("program"), Qt::CaseInsensitive) == 0) {
             return true;
         }
         return !name.isEmpty() &&
