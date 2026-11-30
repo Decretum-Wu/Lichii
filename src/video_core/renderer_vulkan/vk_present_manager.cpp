@@ -599,12 +599,7 @@ void PresentManager::CopyToSwapchain(Frame* frame) {
             // Draw to swapchain.
             CopyToSwapchainImpl(frame, submitted);
         },
-        [](const vk::Exception& except) {
-            const VkResult result = except.GetResult();
-            return result == VK_ERROR_SURFACE_LOST_KHR || result == VK_INCOMPLETE ||
-                   result == VK_ERROR_OUT_OF_DATE_KHR ||
-                   result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR;
-        },
+        [](const vk::Exception& except) { return RecoverableAtPresent(except.GetResult()); },
         [&](const vk::Exception& except) {
             swapchain.ReportRecovery(except.GetResult(), "present",
                                      std::chrono::steady_clock::now() - began);

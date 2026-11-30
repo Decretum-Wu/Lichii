@@ -67,6 +67,23 @@ constexpr PresentResult ClassifyPresent(VkResult result) {
     }
 }
 
+/// Errors the present loop recovers from by recreating the swapchain (or discarding the frame
+/// once its attempts run out). Out of memory is one: recreating after an out of memory present
+/// can run out again, and that must not end the present thread.
+constexpr bool RecoverableAtPresent(VkResult result) {
+    switch (result) {
+    case VK_ERROR_SURFACE_LOST_KHR:
+    case VK_INCOMPLETE:
+    case VK_ERROR_OUT_OF_DATE_KHR:
+    case VK_ERROR_NATIVE_WINDOW_IN_USE_KHR:
+    case VK_ERROR_OUT_OF_HOST_MEMORY:
+    case VK_ERROR_OUT_OF_DEVICE_MEMORY:
+        return true;
+    default:
+        return false;
+    }
+}
+
 /// The swapchain has to be recreated before the next acquire.
 constexpr bool RecreateAfterPresent(PresentResult result) {
     return result == PresentResult::OutOfDate || result == PresentResult::SurfaceLost ||
