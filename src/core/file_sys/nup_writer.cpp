@@ -134,8 +134,11 @@ std::optional<u64> ParseDecimal(const std::string& name) {
     return value;
 }
 
-// The exefs folder a dump boots from: the newest updates/<version>, else base, else the root.
-// Each must hold main, main.npdm and a romfs folder next to it or under base.
+fs::path LaunchProgramDir(const fs::path& storage);
+
+// The exefs folder a dump boots from: the newest updates/<version>, else base, else the root
+// (in a multi-program storage, its launch program). Each must hold main, main.npdm and a romfs
+// folder next to it or under base.
 bool HasBootableExeFS(const fs::path& root) {
     const auto bootable = [](const fs::path& exefs) {
         return !exefs.empty() && IsFile(exefs / "main") && IsFile(exefs / "main.npdm");
@@ -146,7 +149,7 @@ bool HasBootableExeFS(const fs::path& root) {
         std::error_code ec;
         for (const auto& entry : fs::directory_iterator(updates, ec)) {
             const auto version = ParseDecimal(ToUtf8(entry.path().filename()));
-            const auto candidate = FindDirectory(entry.path(), "exefs");
+            const auto candidate = FindDirectory(LaunchProgramDir(entry.path()), "exefs");
             if (version && bootable(candidate) && (!best_version || *version > *best_version)) {
                 best_version = version;
                 exefs = candidate;
@@ -155,7 +158,7 @@ bool HasBootableExeFS(const fs::path& root) {
     }
     const auto base = FindDirectory(root, "base");
     if (exefs.empty()) {
-        exefs = FindDirectory(base, "exefs");
+        exefs = FindDirectory(LaunchProgramDir(base), "exefs");
     }
     if (exefs.empty()) {
         exefs = FindDirectory(root, "exefs");
@@ -227,6 +230,59 @@ std::optional<u64> NpdmProgramId(std::span<const u8> npdm) {
         id |= static_cast<u64>(npdm[offset + 0x10 + i]) << (8 * i);
     }
     return id;
+}
+
+// Multi-program dumps keep each program of base/ and updates/<version>/ in program/<index>/.
+// The folders by index; empty for the plain layout.
+std::vector<fs::path> ProgramDirs(const fs::path& storage) {
+    std::vector<std::pair<u64, fs::path>> found;
+    const auto programs = FindDirectory(storage, "program");
+    std::error_code ec;
+    if (!programs.empty()) {
+        for (const auto& entry : fs::directory_iterator(programs, ec)) {
+            if (const auto index = ParseDecimal(ToUtf8(entry.path().filename()));
+                index && entry.is_directory(ec)) {
+                found.emplace_back(*index, entry.path());
+            }
+        }
+    }
+    std::ranges::sort(found);
+    std::vector<fs::path> dirs;
+    for (auto& [index, dir] : found) {
+        dirs.push_back(std::move(dir));
+    }
+    return dirs;
+}
+
+std::optional<u64> ProgramDirTitleId(const fs::path& dir) {
+    const auto exefs = FindDirectory(dir, "exefs");
+    auto npdm = exefs.empty() ? fs::path{} : exefs / "main.npdm";
+    if (!IsFile(npdm)) {
+        npdm = dir / "main.npdm";
+    }
+    if (dir.empty() || !IsFile(npdm)) {
+        return std::nullopt;
+    }
+    return NpdmProgramId(ReadWholeFile(npdm));
+}
+
+bool IsSwitch2TitleId(u64 title_id) {
+    return (title_id >> 56) == 0x04;
+}
+
+// The folder a storage boots from: the storage itself, or in a multi-program storage the Switch
+// 2 program (a Switch 2 Edition is a later program of its application), else the first.
+fs::path LaunchProgramDir(const fs::path& storage) {
+    const auto dirs = ProgramDirs(storage);
+    if (dirs.empty()) {
+        return storage;
+    }
+    for (const auto& dir : dirs) {
+        if (const auto id = ProgramDirTitleId(dir); id && IsSwitch2TitleId(*id)) {
+            return dir;
+        }
+    }
+    return dirs.front();
 }
 
 void PutLE(std::vector<u8>& buffer, size_t offset, u64 value, size_t bytes) {
@@ -555,6 +611,189 @@ public:
         const auto updates = FindDirectory(dump_root, "updates");
         const auto dlc = FindDirectory(dump_root, "dlc");
 
+        std::error_code ec;
+        if (UsesProgramFolders(base, updates)) {
+            AddProgramFolders(base, updates);
+        } else {
+            AddPlainLayout(base, updates);
+        }
+
+        if (!dlc.empty()) {
+            // dlc/<add-on title ID>/<content>/ holds exefs/romfs directly, or base/ and
+            // updates/<version>/ (plain or with program/0/). Dumped add-on updates are complete
+            // trees, so only the newest is packed.
+            struct Addon {
+                std::string name;
+                fs::path path;
+                u64 version;
+                auto operator<=>(const Addon&) const = default;
+            };
+            std::vector<Addon> addons;
+            for (const auto& title : fs::directory_iterator(dlc, ec)) {
+                const auto title_name = ToUtf8(title.path().filename());
+                if (!ParseTitleId(title_name) || !title.is_directory(ec)) {
+                    continue;
+                }
+                for (const auto& content : fs::directory_iterator(title.path(), ec)) {
+                    if (!content.is_directory(ec)) {
+                        continue;
+                    }
+                    const auto name = title_name + "/" + ToUtf8(content.path().filename());
+                    const auto content_version =
+                        ParseDecimal(ToUtf8(content.path().filename())).value_or(0);
+                    if (HasContent(content.path())) {
+                        addons.push_back({name, content.path(), content_version});
+                        continue;
+                    }
+                    auto storages = UpdateDirs(FindDirectory(content.path(), "updates"));
+                    std::ranges::reverse(storages);
+                    storages.emplace_back(content_version,
+                                          FindDirectory(content.path(), "base"));
+                    for (const auto& [version, storage] : storages) {
+                        if (const auto dir = AddonContentDir(storage); !dir.empty()) {
+                            addons.push_back({name, dir, version});
+                            break;
+                        }
+                    }
+                }
+            }
+            std::ranges::sort(addons);
+            for (const auto& addon : addons) {
+                if (addon.version > std::numeric_limits<u32>::max()) {
+                    throw PackError(PackResult::InvalidSource, "add-on content version exceeds u32");
+                }
+                AddPackage(KindAddon, addon.path, static_cast<u32>(addon.version), {}, 0,
+                           *ParseTitleId(addon.name.substr(0, 16)));
+            }
+        }
+
+        if (plan.packages.empty()) {
+            throw PackError(PackResult::InvalidSource, "no packages found in the dump");
+        }
+        AddApplicationMetadata();
+        for (size_t i = 0; i < plan.packages.size(); ++i) {
+            auto& tlvs = package_tlvs[i];
+            tlvs.emplace_back(TlvSourceDump, StringBytes(ToUtf8(dump_root.filename())));
+            plan.packages[i].meta = SerializeTlvs(std::move(tlvs));
+        }
+        return std::move(plan);
+    }
+
+private:
+    // updates/<version>/ folders, oldest first.
+    static std::vector<std::pair<u64, fs::path>> UpdateDirs(const fs::path& updates) {
+        std::vector<std::pair<u64, fs::path>> versions;
+        std::error_code ec;
+        if (updates.empty()) {
+            return versions;
+        }
+        for (const auto& entry : fs::directory_iterator(updates, ec)) {
+            const auto version = ParseDecimal(ToUtf8(entry.path().filename()));
+            if (version && entry.is_directory(ec)) {
+                versions.emplace_back(*version, entry.path());
+            }
+        }
+        std::ranges::sort(versions);
+        return versions;
+    }
+
+    // The packable folder of an add-on storage: itself, or its first program with content.
+    static fs::path AddonContentDir(const fs::path& storage) {
+        if (storage.empty()) {
+            return {};
+        }
+        if (HasContent(storage)) {
+            return storage;
+        }
+        for (const auto& dir : ProgramDirs(storage)) {
+            if (HasContent(dir)) {
+                return dir;
+            }
+        }
+        return {};
+    }
+
+    static bool UsesProgramFolders(const fs::path& base, const fs::path& updates) {
+        if (!ProgramDirs(base).empty()) {
+            return true;
+        }
+        return std::ranges::any_of(UpdateDirs(updates), [](const auto& update) {
+            return !ProgramDirs(update.second).empty();
+        });
+    }
+
+    // Multi-program dumps: base/ and updates/<version>/ hold program/<index>/ folders (a plain
+    // storage counts as one program). Packages are grouped by NPDM program ID; the Switch 2
+    // program starts, and a program without a base boots from its standalone updates.
+    void AddProgramFolders(const fs::path& base, const fs::path& updates) {
+        struct Program {
+            fs::path base;
+            std::vector<std::pair<u64, fs::path>> updates;
+        };
+        std::map<u64, Program> programs;
+        const auto program_dirs = [](const fs::path& storage) {
+            auto dirs = ProgramDirs(storage);
+            if (dirs.empty() && !storage.empty()) {
+                dirs.push_back(storage);
+            }
+            return dirs;
+        };
+        const auto identify = [](const fs::path& dir) -> std::optional<u64> {
+            if (!HasContent(dir)) {
+                return std::nullopt;
+            }
+            const auto id = ProgramDirTitleId(dir);
+            if (!id || *id == 0) {
+                throw PackError(PackResult::InvalidSource,
+                                "program folder has no main.npdm: " + ToUtf8(dir));
+            }
+            return id;
+        };
+        for (const auto& dir : program_dirs(base)) {
+            if (const auto id = identify(dir)) {
+                programs[*id].base = dir;
+            }
+        }
+        for (const auto& [version, storage] : UpdateDirs(updates)) {
+            if (version > std::numeric_limits<u32>::max()) {
+                throw PackError(PackResult::InvalidSource,
+                                "update version out of range: " + ToUtf8(storage));
+            }
+            for (const auto& dir : program_dirs(storage)) {
+                if (const auto id = identify(dir)) {
+                    programs[*id].updates.emplace_back(version, dir);
+                }
+            }
+        }
+        if (programs.empty()) {
+            return;
+        }
+
+        std::vector<u64> order;
+        for (const auto& [id, program] : programs) {
+            order.push_back(id);
+        }
+        // The launch program goes first, so its control data names the application.
+        const auto launch = std::ranges::find_if(order, IsSwitch2TitleId);
+        if (launch != order.end()) {
+            std::rotate(order.begin(), launch, launch + 1);
+        }
+        const u8 launch_flag = order.size() > 1 ? FlagLaunchProgram : 0;
+        for (const u64 id : order) {
+            const auto& program = programs[id];
+            const u8 flags = id == order.front() ? launch_flag : 0;
+            if (!program.base.empty()) {
+                AddPackage(KindBase, program.base, 0, {}, flags, id);
+            }
+            const u8 update_flags = program.base.empty() ? FlagStandaloneUpdate : 0;
+            for (const auto& [version, dir] : program.updates) {
+                AddPackage(KindUpdate, dir, static_cast<u32>(version), {},
+                           update_flags | flags, id);
+            }
+        }
+    }
+
+    void AddPlainLayout(const fs::path& base, const fs::path& updates) {
         std::optional<u64> base_title_id;
         if (!base.empty() && HasContent(base)) {
             base_title_id = AddPackage(KindBase, base, 0, {});
@@ -594,45 +833,8 @@ public:
                 AddUpdates(FindDirectory(path, "updates"), 0, id);
             }
         }
-
-        if (!dlc.empty()) {
-            std::vector<std::pair<std::string, fs::path>> addons;
-            for (const auto& title : fs::directory_iterator(dlc, ec)) {
-                const auto title_name = ToUtf8(title.path().filename());
-                if (!ParseTitleId(title_name) || !title.is_directory(ec)) {
-                    continue;
-                }
-                for (const auto& content : fs::directory_iterator(title.path(), ec)) {
-                    if (content.is_directory(ec) && HasContent(content.path())) {
-                        addons.emplace_back(title_name + "/" + ToUtf8(content.path().filename()),
-                                            content.path());
-                    }
-                }
-            }
-            std::ranges::sort(addons);
-            for (const auto& [name, path] : addons) {
-                const auto version = ParseDecimal(ToUtf8(path.filename())).value_or(0);
-                if (version > std::numeric_limits<u32>::max()) {
-                    throw PackError(PackResult::InvalidSource, "add-on content version exceeds u32");
-                }
-                AddPackage(KindAddon, path, static_cast<u32>(version), {}, 0,
-                           *ParseTitleId(name.substr(0, 16)));
-            }
-        }
-
-        if (plan.packages.empty()) {
-            throw PackError(PackResult::InvalidSource, "no packages found in the dump");
-        }
-        AddApplicationMetadata();
-        for (size_t i = 0; i < plan.packages.size(); ++i) {
-            auto& tlvs = package_tlvs[i];
-            tlvs.emplace_back(TlvSourceDump, StringBytes(ToUtf8(dump_root.filename())));
-            plan.packages[i].meta = SerializeTlvs(std::move(tlvs));
-        }
-        return std::move(plan);
     }
 
-private:
     // Adds updates/<version>/ folders as update packages, oldest first.
     void AddUpdates(const fs::path& updates, u8 flags, u64 title_id) {
         if (updates.empty()) {
@@ -734,9 +936,15 @@ private:
     // Names, icon and control data belong to the base package, or the first one without a base.
     // Our dumps rarely carry a control folder; when one does, the base's own wins, then updates.
     void AddApplicationMetadata() {
-        const auto app = static_cast<u32>(std::distance(
-            plan.packages.begin(), std::ranges::find(plan.packages, KindBase, &PlanPackage::kind)));
-        const u32 target = app < plan.packages.size() ? app : 0;
+        // With several programs, the one that starts names the application.
+        auto app = std::ranges::find_if(plan.packages, [](const PlanPackage& package) {
+            return package.kind != KindAddon && (package.flags & FlagLaunchProgram) != 0;
+        });
+        if (app == plan.packages.end()) {
+            app = std::ranges::find(plan.packages, KindBase, &PlanPackage::kind);
+        }
+        const auto app_index = static_cast<u32>(std::distance(plan.packages.begin(), app));
+        const u32 target = app_index < plan.packages.size() ? app_index : 0;
         std::ranges::stable_sort(loaders, [target](const auto& a, const auto& b) {
             return (a.first == target) > (b.first == target);
         });
@@ -1527,6 +1735,11 @@ std::optional<fs::path> DumpRootFromMain(const fs::path& main) {
         return std::nullopt;
     }
     auto root = exefs.parent_path();
+    // Multi-program dumps: <storage>/program/<index>/exefs.
+    if (ParseDecimal(Lower(ToUtf8(root.filename()))) &&
+        Lower(ToUtf8(root.parent_path().filename())) == "program") {
+        root = root.parent_path().parent_path();
+    }
     const auto name = Lower(ToUtf8(root.filename()));
     if (name == "base") {
         root = root.parent_path();
@@ -1551,12 +1764,13 @@ Metadata ProbeMetadata(const fs::path& dump_root) {
         for (const auto& entry : fs::directory_iterator(updates, ec)) {
             const auto version = ParseDecimal(ToUtf8(entry.path().filename()));
             if (version && entry.is_directory(ec)) {
-                update_dirs.emplace_back(*version, entry.path());
+                update_dirs.emplace_back(*version, LaunchProgramDir(entry.path()));
             }
         }
     }
     std::ranges::sort(update_dirs, std::greater<>{});
-    const fs::path base_dir = !base.empty() ? base : (updates.empty() ? dump_root : fs::path{});
+    const fs::path base_dir =
+        !base.empty() ? LaunchProgramDir(base) : (updates.empty() ? dump_root : fs::path{});
 
     Metadata result;
     const auto probe = [&](const fs::path& dir, const std::string& label, bool names) {
