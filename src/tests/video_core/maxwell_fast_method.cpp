@@ -76,6 +76,10 @@ constexpr u32 DrawBegin = MAXWELL3D_REG_INDEX(draw.begin);
 constexpr u32 DrawEnd = MAXWELL3D_REG_INDEX(draw.end);
 constexpr u32 ShadowControl = MAXWELL3D_REG_INDEX(shadow_ram_control);
 
+constexpr u64 ReplayWord(u32 method, u32 argument) {
+    return (u64{method} << 8) | (u64{argument} << 32);
+}
+
 // Executable methods without memory or macro effects a null rasterizer cannot take.
 constexpr std::array<u32, 16> executable_methods{
     DrawBegin,
@@ -300,17 +304,15 @@ TEST_CASE("Maxwell3D constant buffer word runs match single CallMethod writes",
             break;
         default: {
             const u32 count = 1 + rng() % 64;
-            std::vector<u32> methods(count);
-            std::vector<u32> arguments(count);
+            std::vector<u64> entries(count);
             const u32 first = CbData + rng() % 16;
             for (u32 i = 0; i < count; ++i) {
-                methods[i] = rng() % 2 == 0 ? first : CbData + (first - CbData + i) % 16;
-                arguments[i] = rng() % 2 == 0 ? rng() : rng() % 4;
+                const u32 method = rng() % 2 == 0 ? first : CbData + (first - CbData + i) % 16;
+                const u32 argument = rng() % 2 == 0 ? rng() : rng() % 4;
+                entries[i] = ReplayWord(method, argument);
+                f.slow.CallMethod(f.system, method, argument, true);
             }
-            for (u32 i = 0; i < count; ++i) {
-                f.slow.CallMethod(f.system, methods[i], arguments[i], true);
-            }
-            f.fast.CallConstBufferWords(f.system, methods.data(), arguments.data(), count);
+            f.fast.ReplayConstBufferWords(f.system, entries);
             break;
         }
         }
@@ -323,9 +325,14 @@ TEST_CASE("Maxwell3D state method runs match single CallMethod writes",
     Fixture f;
     std::mt19937 rng{19};
     constexpr u64 kind_method = 2;
+    constexpr u64 kind_state_method = 5;
     constexpr u64 is_last = 1ULL << 4;
     constexpr u64 has_segment = 1ULL << 5;
     constexpr u64 direct = 1ULL << 6;
+    for (const u32 method : f.state_methods) {
+        f.fast.dirty.pipeline_state_registers[method] = method % 5 == 0;
+        f.slow.dirty.pipeline_state_registers[method] = method % 5 == 0;
+    }
     for (u32 step = 0; step < 5000; ++step) {
         CAPTURE(step);
         if (rng() % 6 == 0) {
@@ -333,13 +340,19 @@ TEST_CASE("Maxwell3D state method runs match single CallMethod writes",
             f.Compare();
             continue;
         }
+        for (auto* engine : {&f.slow, &f.fast}) {
+            engine->dirty.flags.reset();
+            engine->dirty.pipeline_state_dirty = false;
+        }
+        const bool tagged = (step % 2) != 0;
+        const u64 kind = tagged ? kind_state_method : kind_method;
         const size_t run_len = 1 + rng() % 32;
         std::vector<u64> ring(run_len + 1);
         for (size_t i = 0; i < run_len; ++i) {
             const u32 method = f.state_methods[rng() % f.state_methods.size()];
             const u32 arg = RandomArgument(rng, method, f.slow);
             const u64 flags = (rng() % 2 == 0 ? is_last : 0) | (rng() % 2 == 0 ? direct : 0);
-            ring[i] = kind_method | flags | (u64{method} << 8) | (u64{arg} << 32);
+            ring[i] = kind | flags | ReplayWord(method, arg);
             f.slow.CallMethod(f.system, method, arg, (flags & is_last) != 0);
         }
         // Append a stopper entry (executable method, HasSegment, or non-Method kind).
@@ -349,16 +362,40 @@ TEST_CASE("Maxwell3D state method runs match single CallMethod writes",
             break;
         case 1:
             ring[run_len] =
-                kind_method | has_segment | (u64{f.state_methods[0]} << 8) | (u64{1} << 32);
+                kind | has_segment | ReplayWord(f.state_methods[0], 1);
             break;
         default:
             ring[run_len] = 3; // Kind::Multi
             break;
         }
-        const size_t consumed = f.fast.CallStateMethodRun(ring.data(), ring.size());
+        const size_t consumed = f.fast.CallStateMethodRun(ring.data(), ring.size(), tagged);
         REQUIRE(consumed == run_len);
+        REQUIRE(f.fast.dirty.pipeline_state_dirty == f.slow.dirty.pipeline_state_dirty);
         f.Compare();
     }
+}
+
+TEST_CASE("Maxwell3D state method runs finish a deferred draw before changing its state",
+          "[video_core][maxwell_fast_method]") {
+    Fixture f;
+    for (const u32 begin : {4U, (1U << 26) | 4U, (1U << 26) | 4U}) {
+        f.Call(DrawBegin, begin, true);
+        f.Call(MAXWELL3D_REG_INDEX(vertex_buffer.first), 0, true);
+        f.Call(MAXWELL3D_REG_INDEX(vertex_buffer.count), 3, true);
+        f.Call(DrawEnd, 0, true);
+    }
+    REQUIRE(f.fast.draw_manager.HasDeferredDraw());
+
+    constexpr u32 method = MAXWELL3D_REG_INDEX(global_base_instance_index);
+    REQUIRE_FALSE(f.fast.execution_mask[method]);
+    constexpr u64 kind_state_method = 5;
+    constexpr std::array entries{kind_state_method | ReplayWord(method, 9),
+                                 kind_state_method | ReplayWord(method, 10)};
+    f.slow.CallMethod(f.system, method, 9, true);
+    f.slow.CallMethod(f.system, method, 10, true);
+    REQUIRE(f.fast.CallStateMethodRun(entries.data(), entries.size(), true) == entries.size());
+    REQUIRE_FALSE(f.fast.draw_manager.HasDeferredDraw());
+    f.Compare();
 }
 
 TEST_CASE("GpuSplit CB batching respects device remaps within GPU big pages",
@@ -760,12 +797,16 @@ TEST_CASE("Maxwell3D fast method dispatch cost", "[.][maxwell_fast_method_bench]
     // Three constant buffer words (a draw macro's c[0][0x640..0x648]) one by one or as a run.
     constexpr std::array<u32, 3> methods{CbData, CbData + 1, CbData + 2};
     constexpr std::array<u32, 3> arguments{1, 2, 3};
+    constexpr std::array entries{
+        ReplayWord(methods[0], arguments[0]), ReplayWord(methods[1], arguments[1]),
+        ReplayWord(methods[2], arguments[2]),
+    };
     const auto words = [&](bool as_run) {
         const auto start = std::chrono::steady_clock::now();
         for (u32 i = 0; i < 1'000'000; ++i) {
             f.fast.CallMethod(f.system, CbOffset, 0x640, true);
             if (as_run) {
-                f.fast.CallConstBufferWords(f.system, methods.data(), arguments.data(), 3);
+                f.fast.ReplayConstBufferWords(f.system, entries);
             } else {
                 for (u32 w = 0; w < 3; ++w) {
                     f.fast.CallMethod(f.system, methods[w], arguments[w], true);
