@@ -53,15 +53,16 @@ s64 GetBodyHeldSize(const std::shared_ptr<NcaReader>& reader) {
 
 // Whether a table of `size` bytes fits the bytes the NCA's file holds. A refusal is logged with
 // both sizes and the file: a valid dump refused here is a title that will not open, and this line
-// is what its user can send.
-bool TableFitsHeldSize(const std::shared_ptr<NcaReader>& reader, s64 size, std::string_view table) {
+// is what its user can send. `note` qualifies the size, when it is not the header's own field.
+bool TableFitsHeldSize(const std::shared_ptr<NcaReader>& reader, s64 size, std::string_view table,
+                       std::string_view note = {}) {
     const s64 held = GetBodyHeldSize(reader);
     if (size <= held) {
         return true;
     }
-    LOG_WARNING(Loader, "Refused the {} table of {}: it declares {} bytes, the file holds {}",
-                table, reader != nullptr ? reader->GetSharedBodyStorage()->GetFullPath() : "", size,
-                held);
+    LOG_WARNING(Loader, "Refused the {} table of {}: it declares {} bytes{}, the file holds {}",
+                table, reader != nullptr ? GetLogName(*reader->GetSharedBodyStorage()) : "", size,
+                note, held);
     return false;
 }
 
@@ -893,7 +894,9 @@ Result NcaFileSystemDriver::CreateAesCtrExStorageMetaStorage(
         Common::AlignUp(static_cast<s64>(patch_info.aes_ctr_ex_size), NcaHeader::XtsBlockSize);
     R_UNLESS(IsRangeWithin(meta_offset, meta_size, base_size), ResultNcaBaseStorageOutOfRangeB);
 
-    R_UNLESS(TableFitsHeldSize(m_reader, meta_size, "AES-CTR-EX"), ResultNcaBaseStorageOutOfRangeB);
+    R_UNLESS(
+        TableFitsHeldSize(m_reader, meta_size, "AES-CTR-EX", " (rounded up to the block size)"),
+        ResultNcaBaseStorageOutOfRangeB);
 
     // Create the encrypted storage.
     auto enc_storage =

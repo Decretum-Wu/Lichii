@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <numeric>
 #include <string>
+#include <fmt/format.h>
 #include "common/fs/path_util.h"
 #include "core/file_sys/vfs/vfs.h"
 #include "core/hle/result.h"
@@ -568,4 +569,42 @@ VirtualDir GetOrCreateDirectoryRelative(const VirtualDir& rel, std::string_view 
         return rel->CreateDirectoryRelative(path);
     return res;
 }
+
+std::string EscapeForLog(std::string_view text, std::size_t max_bytes) {
+    std::string out;
+    for (const char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        const bool control = byte < 0x20 || byte == 0x7F;
+        if (out.size() + (control ? 4 : 1) > max_bytes) {
+            // Drop a UTF-8 sequence the cut would leave incomplete.
+            std::size_t start = out.size();
+            while (start > 0 && (static_cast<unsigned char>(out[start - 1]) & 0xC0) == 0x80) {
+                --start;
+            }
+            if (start > 0) {
+                const auto lead = static_cast<unsigned char>(out[start - 1]);
+                const std::size_t length = lead >= 0xF0   ? 4
+                                           : lead >= 0xE0 ? 3
+                                           : lead >= 0xC0 ? 2
+                                                          : 1;
+                if (out.size() - (start - 1) < length) {
+                    out.resize(start - 1);
+                }
+            }
+            return out + "...";
+        }
+        if (control) {
+            out += fmt::format("\\x{:02X}", byte);
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+std::string GetLogName(const VfsFile& file) {
+    return EscapeForLog(file.GetContainingDirectory() != nullptr ? file.GetFullPath()
+                                                                 : file.GetName());
+}
+
 } // namespace FileSys

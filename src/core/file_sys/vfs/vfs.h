@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -342,5 +343,14 @@ bool VfsRawCopyD(const VirtualDir& src, const VirtualDir& dest, std::size_t bloc
 // Checks if the directory at path relative to rel exists. If it does, returns that. If it does not
 // it attempts to create it and returns the new dir or nullptr on failure.
 VirtualDir GetOrCreateDirectoryRelative(const VirtualDir& rel, std::string_view path);
+
+// Text for a log line that came from a file being read: control characters are written as \xNN,
+// so it cannot start another line, and it is cut to at most `max_bytes` bytes, never inside a
+// UTF-8 sequence, with "..." after a cut.
+std::string EscapeForLog(std::string_view text, std::size_t max_bytes = 256);
+
+// A file as a log line names it, escaped as above: its path where it lies in a directory, else its
+// name. An entry of a container has no directory, and GetFullPath() would make up "/name" for it.
+std::string GetLogName(const VfsFile& file);
 
 } // namespace FileSys

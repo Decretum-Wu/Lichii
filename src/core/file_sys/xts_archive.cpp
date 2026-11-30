@@ -107,7 +107,7 @@ Loader::ResultStatus NAX::Parse(std::string_view path) {
         LOG_WARNING(Loader,
                     "Refused the NAX file {}: it declares {} bytes after its header, the file "
                     "holds {} in all",
-                    file->GetFullPath(), header->file_size, held);
+                    GetLogName(*file), header->file_size, held);
         return Loader::ResultStatus::ErrorIncorrectNAXFileSize;
     }
 
