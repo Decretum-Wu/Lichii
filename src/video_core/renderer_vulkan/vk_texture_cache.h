@@ -170,6 +170,13 @@ public:
         return true;
     }
 
+    Tegra::Texture::MsaaMode DepthSampleMode(const Tegra::Engines::Maxwell3D::Regs& regs) const;
+
+    bool CopyPackedDepthStencil(VkImage image, PixelFormat format, VkFormat host_format,
+                                std::span<const VkBuffer> buffers, std::span<const size_t> offsets,
+                                std::span<const VideoCommon::BufferImageCopy> copies,
+                                bool upload, bool initialized);
+
     void AccelerateImageUpload(Image&, const StagingBufferRef&,
                                std::span<const VideoCommon::SwizzleParameters>,
                                u32 z_start, u32 z_count);
@@ -313,6 +320,7 @@ public:
 
     std::optional<BlockLinearUnswizzle3DPass> bl3d_unswizzle_pass;
     std::optional<PlainUnswizzlePass> plain_unswizzle_pass;
+    std::optional<DepthStencilPackPass> depth_stencil_pack_pass;
     VkBuffer DispatchPlainUnswizzle(const VideoCommon::PlainUnswizzleParameters& parameters,
                                    const StagingBufferRef& source);
     const Settings::ResolutionScalingInfo& resolution;

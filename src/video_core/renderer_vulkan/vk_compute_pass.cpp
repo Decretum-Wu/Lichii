@@ -17,6 +17,7 @@
 
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 
+#include "common/alignment.h"
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
@@ -28,6 +29,7 @@
 #include "video_core/host_shaders/queries_prefix_scan_sum_comp_spv.h"
 #include "video_core/host_shaders/queries_prefix_scan_sum_nosubgroups_comp_spv.h"
 #include "video_core/host_shaders/resolve_conditional_render_comp_spv.h"
+#include "video_core/host_shaders/vulkan_depth_stencil_pack_comp_spv.h"
 #include "video_core/host_shaders/vulkan_quad_indexed_comp_spv.h"
 #include "video_core/host_shaders/vulkan_uint8_comp_spv.h"
 #include "video_core/host_shaders/vulkan_vertex_repack_comp_spv.h"
@@ -392,6 +394,55 @@ std::optional<std::pair<VkBuffer, VkDeviceSize>> VertexRepackPass::Assemble(VkBu
     });
     scheduler.InvalidateDescriptorBuffer();
     return std::pair<VkBuffer, VkDeviceSize>{dest.buffer, dest.offset};
+}
+
+DepthStencilPackPass::DepthStencilPackPass(const Device& device_, Scheduler& scheduler_,
+                                           DescriptorPool& pool,
+                                           ComputePassDescriptorQueue& descriptor_queue_)
+    : ComputePass(device_, scheduler_, pool, INPUT_OUTPUT_DESCRIPTOR_SET_BINDINGS,
+                  INPUT_OUTPUT_DESCRIPTOR_UPDATE_TEMPLATE, INPUT_OUTPUT_BANK_INFO,
+                  COMPUTE_PUSH_CONSTANT_RANGE<sizeof(Parameters)>,
+                  VULKAN_DEPTH_STENCIL_PACK_COMP_SPV),
+      scheduler{scheduler_}, descriptor_queue{descriptor_queue_} {}
+
+void DepthStencilPackPass::Dispatch(VkBuffer packed, VkDeviceSize packed_base,
+                                    VkDeviceSize packed_size, VkBuffer planar,
+                                    VkDeviceSize planar_base, VkDeviceSize planar_size,
+                                    const Parameters& parameters) {
+    const u32 groups = Common::DivCeil(parameters.texels, 4u * 64u);
+    const u32 groups_x = std::min(groups, device.GetMaxComputeWorkGroupCount()[0]);
+    const u32 groups_y = Common::DivCeil(groups, groups_x);
+    descriptor_queue.Acquire(scheduler, 2);
+    descriptor_queue.AddBuffer(packed, packed_base, packed_size);
+    descriptor_queue.AddBuffer(planar, planar_base, planar_size);
+    const void* data = descriptor_queue.UpdateData();
+    scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.Record([this, data, parameters, groups_x, groups_y](vk::CommandBuffer cmdbuf) {
+        static constexpr VkMemoryBarrier ready{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        };
+        static constexpr VkMemoryBarrier copied{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT |
+                             VK_ACCESS_HOST_READ_BIT,
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, ready);
+        const VkDescriptorSet set = descriptor_allocator.Commit();
+        device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, data);
+        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
+        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
+        cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters),
+                             &parameters);
+        cmdbuf.Dispatch(groups_x, groups_y, 1);
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                               0, copied);
+    });
+    scheduler.InvalidateDescriptorBuffer();
 }
 
 PlainUnswizzlePass::PlainUnswizzlePass(const Device& device_, Scheduler& scheduler_,

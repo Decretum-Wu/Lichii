@@ -1697,8 +1697,54 @@ void RasterizerVulkan::DrawTexture() {
                                     .y = ScaleSrc(draw_texture_state.src_y1)}};
     Extent3D src_size = {static_cast<u32>(ScaleSrc(texture.size.width)),
                          static_cast<u32>(ScaleSrc(texture.size.height)), texture.size.depth};
-    blit_image.BlitColor(framebuffer, texture.RenderTarget(), texture.ImageHandle(),
-                         sampler->Handle(), dst_region, src_region, src_size);
+    const auto& regs = maxwell3d->regs;
+    FixedPipelineState::BlendingAttachment blend;
+    blend.Refresh(regs, regs.rt_control.Map(0));
+    const VkCompareOp alpha_compare = regs.alpha_test_enabled
+                                          ? MaxwellToVK::ComparisonOp(regs.alpha_test_func)
+                                          : VK_COMPARE_OP_ALWAYS;
+    const f32 alpha_reference = alpha_compare == VK_COMPARE_OP_ALWAYS ||
+                                        alpha_compare == VK_COMPARE_OP_NEVER
+                                    ? 0.0f
+                                    : regs.alpha_test_ref;
+    const auto& constants = regs.blend_color;
+    blit_image.DrawTexture(framebuffer, texture, sampler->Handle(), dst_region, src_region,
+                           src_size, blend.raw, alpha_compare, alpha_reference,
+                           {constants.r, constants.g, constants.b, constants.a});
+}
+
+static u8 ColorClearMask(VideoCore::Surface::PixelFormat format) {
+    using VideoCore::Surface::PixelFormat;
+    switch (format) {
+    case PixelFormat::R8_UNORM:
+    case PixelFormat::R8_SNORM:
+    case PixelFormat::R8_UINT:
+    case PixelFormat::R8_SINT:
+    case PixelFormat::R16_FLOAT:
+    case PixelFormat::R16_UNORM:
+    case PixelFormat::R16_SNORM:
+    case PixelFormat::R16_UINT:
+    case PixelFormat::R16_SINT:
+    case PixelFormat::R32_FLOAT:
+    case PixelFormat::R32_UINT:
+    case PixelFormat::R32_SINT:
+        return 0x1;
+    case PixelFormat::R8G8_UNORM:
+    case PixelFormat::R8G8_SNORM:
+    case PixelFormat::R8G8_UINT:
+    case PixelFormat::R8G8_SINT:
+    case PixelFormat::R16G16_FLOAT:
+    case PixelFormat::R16G16_UNORM:
+    case PixelFormat::R16G16_SNORM:
+    case PixelFormat::R16G16_UINT:
+    case PixelFormat::R16G16_SINT:
+    case PixelFormat::R32G32_FLOAT:
+    case PixelFormat::R32G32_UINT:
+    case PixelFormat::R32G32_SINT:
+        return 0x3;
+    default:
+        return 0xf;
+    }
 }
 
 void RasterizerVulkan::Clear(u32 layer_count) {
