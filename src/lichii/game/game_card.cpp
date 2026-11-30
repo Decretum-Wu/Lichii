@@ -135,7 +135,8 @@ void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
         painter->drawRoundedRect(QRectF(tile).adjusted(-1.5, -1.5, 1.5, 1.5), radius, radius);
     } else if (hover || focused) {
         if (hover) {
-            PaintShadow(*painter, tile, radius, 30, 14, QColor(0, 0, 0, 0x8c));
+            PaintShadow(*painter, tile, radius, 30, 14,
+                        Color::WithAlpha(Color::Shadow(), IsLight() ? 0x4d : 0x8c));
         }
         painter->setPen(focused ? Color::Accent() : Qt::transparent);
         painter->setBrush(shade);
@@ -177,8 +178,8 @@ void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
     if (show_name || icon_size == 0) {
         const QRect name = icon_size > 0 ? QRect(tile.x(), tile.bottom() + 4, tile.width(), 20)
                                          : tile.adjusted(4, 0, -4, 0);
-        painter->setPen(IsLichiiTheme() ? Color::TextSecondary()
-                                        : option.palette.color(QPalette::Text));
+        painter->setPen(UISettings::IsLichiiTheme() ? Color::TextSecondary()
+                                                    : option.palette.color(QPalette::Text));
         painter->drawText(name, Qt::AlignCenter,
                           painter->fontMetrics().elidedText(title, Qt::ElideRight, name.width()));
     }
@@ -193,11 +194,12 @@ void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
         painter->setPen(Qt::NoPen);
         painter->setBrush(light);
         painter->drawRoundedRect(title_pill, Radius::Row, Radius::Row);
-        painter->setPen(Color::OnLight());
+        painter->setPen(Color::InverseInk());
         painter->drawText(title_pill, Qt::AlignCenter, label);
 
         const QRect play = PlayRect(option.rect);
-        PaintShadow(*painter, play, play.width() / 2.0, 12, 4, QColor(0, 0, 0, 0x59));
+        PaintShadow(*painter, play, play.width() / 2.0, 12, 4,
+                    Color::WithAlpha(Color::Shadow(), IsLight() ? 0x40 : 0x59));
         painter->setPen(Qt::NoPen);
         painter->setBrush(Color::Accent());
         painter->drawEllipse(play);

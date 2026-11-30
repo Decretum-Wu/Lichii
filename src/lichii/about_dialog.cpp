@@ -90,7 +90,8 @@ QWidget* Divider(QWidget* parent) {
     auto* line = new QWidget(holder);
     line->setFixedHeight(1);
     line->setAttribute(Qt::WA_StyledBackground);
-    line->setStyleSheet(QStringLiteral("background-color: rgba(255, 255, 255, 18);"));
+    line->setStyleSheet(QStringLiteral("background-color: %1;")
+                            .arg(Spotlight::CssColor(Spotlight::Color::Divider())));
     layout->addWidget(line);
     return holder;
 }

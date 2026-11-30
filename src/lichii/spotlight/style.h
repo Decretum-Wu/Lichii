@@ -3,7 +3,11 @@
 
 #pragma once
 
+class QWidget;
+
 namespace Spotlight {
+
+void PreparePopupWindow(QWidget* widget);
 
 /// Switches the application to the Spotlight style for the Lichii theme, or back to the platform
 /// style. The Spotlight style is Fusion on every platform, so the style sheet draws the same

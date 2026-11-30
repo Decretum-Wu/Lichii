@@ -27,7 +27,7 @@ using VideoCore::LoadCallbackStage;
 using namespace Spotlight;
 
 QColor Secondary() {
-    return QColor(0xff, 0xff, 0xff, 0xb8);
+    return Color::TextSoft();
 }
 
 class LoadingButton final : public QAbstractButton {
@@ -60,7 +60,7 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         const bool hovered = underMouse() || isDown();
         QColor fill = accent ? (hovered ? Color::AccentLight() : Color::Accent())
-                             : QColor(0xff, 0xff, 0xff, hovered ? 0x33 : 0x24);
+                             : Color::Ink(hovered ? 0x33 : 0x24);
         QColor ink = accent ? Color::OnAccent() : Color::Text();
         if (!isEnabled()) {
             fill.setAlphaF(fill.alphaF() * 0.4f);
@@ -389,7 +389,7 @@ void LoadingScreen::paintEvent(QPaintEvent*) {
             painter.drawEllipse(marker.center(), 4, 4);
         } else {
             painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor(0xff, 0xff, 0xff, 0x24));
+            painter.setBrush(Color::Ink(0x24));
             painter.drawEllipse(marker);
         }
         const int label =
@@ -407,7 +407,7 @@ void LoadingScreen::paintEvent(QPaintEvent*) {
         const qreal track = std::min(440, available);
         const qreal progress = total > 0 ? static_cast<qreal>(current) / total : 1.0;
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(0xff, 0xff, 0xff, 0x33));
+        painter.setBrush(Color::Stroke());
         painter.drawRoundedRect(QRectF{0, 196, track, 8}, 4, 4);
         painter.setBrush(Color::Accent());
         painter.drawRoundedRect(QRectF{0, 196, std::round(track * progress), 8}, 4, 4);
@@ -421,9 +421,8 @@ void LoadingScreen::paintEvent(QPaintEvent*) {
                              ? tr("Precompile All Shaders is on for this game · right-click it "
                                   "in the library to turn off")
                              : tr("Precache Shaders is on in Graphics settings");
-    painter.drawPixmap(QPointF{0, 311},
-                       IconPixmap(warm ? u"cpu" : u"info", 16, QColor(0xff, 0xff, 0xff, 0xb8),
-                                  devicePixelRatioF()));
+    painter.drawPixmap(QPointF{0, 311}, IconPixmap(warm ? u"cpu" : u"info", 16, Color::TextSoft(),
+                                                   devicePixelRatioF()));
     painter.setFont(Font(12));
     painter.setPen(Secondary());
     painter.drawText(QRect{24, 311, available - 24, 40}, Qt::TextWordWrap, note);

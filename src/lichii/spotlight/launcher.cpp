@@ -67,10 +67,10 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     InstallMenuStyle(*qApp);
     QPixmapCache::setCacheLimit(std::max(QPixmapCache::cacheLimit(), 64 * 1024));
     auto* add = new Menu(this);
-    add->addAction(Icon(u"folder-open", Color::MenuInk(), 16), tr("Add game folder…"), games,
+    add->addAction(Icon(u"folder-open", Color::MenuInk, 16), tr("Add game folder…"), games,
                    &GameList::AddDirectory);
     const auto mirror = [add](QAction* source, QStringView icon, const QString& label) {
-        auto* entry = add->addAction(Icon(icon, Color::MenuInk(), 16), label);
+        auto* entry = add->addAction(Icon(icon, Color::MenuInk, 16), label);
         const auto sync = [entry, source, label] {
             const QString keys = source->shortcut().toString(QKeySequence::NativeText);
             entry->setText(keys.isEmpty() ? label : label + QLatin1Char('\t') + keys);
@@ -85,13 +85,13 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     mirror(actions.load_folder, u"folder", tr("Load folder…"));
     mirror(actions.install, u"download-simple", tr("Install files to NAND…"));
     add->addSeparator();
-    add->addAction(Icon(u"arrow-clockwise", Color::MenuInk(), 16), tr("Rescan library"), this,
+    add->addAction(Icon(u"arrow-clockwise", Color::MenuInk, 16), tr("Rescan library"), this,
                    &Launcher::RescanRequested);
 
     auto* more = new Menu(this);
-    more->AddSharedMenu(actions.tools, Icon(u"wrench", Color::MenuInk(), 16));
-    more->AddSharedMenu(actions.multiplayer, Icon(u"users", Color::MenuInk(), 16));
-    more->AddSharedMenu(actions.help, Icon(u"question", Color::MenuInk(), 16));
+    more->AddSharedMenu(actions.tools, Icon(u"wrench", Color::MenuInk, 16));
+    more->AddSharedMenu(actions.multiplayer, Icon(u"users", Color::MenuInk, 16));
+    more->AddSharedMenu(actions.help, Icon(u"question", Color::MenuInk, 16));
     if constexpr (ClientFrame) {
         more->addSeparator();
         pin_menu->setCheckable(true);
@@ -313,11 +313,13 @@ QPixmap Launcher::RenderBackdrop(const QSize& pixels, qreal ratio, const QImage&
     const int canvas_height = std::max(height(), 800);
     const QRectF bounds(240, 0, canvas_width - 240, canvas_height * 0.73125);
     if (!image.isNull()) {
-        painter.setOpacity(0.9);
+        painter.setOpacity(IsLight() ? 0.45 : 0.9);
         HeroArt::Paint(painter, bounds, image);
         painter.setOpacity(1.0);
     } else if (color.isValid()) {
+        painter.setOpacity(IsLight() ? 0.23 : 1.0);
         painter.fillRect(bounds, color);
+        painter.setOpacity(1.0);
     }
     const QRectF edge(bounds.topLeft(), QSizeF(320, bounds.height()));
     QLinearGradient edge_fade(edge.topLeft(), edge.topRight());
@@ -346,6 +348,16 @@ QPixmap Launcher::RenderBackdrop(const QSize& pixels, qreal ratio, const QImage&
     painter.fillRect(surface, vertical);
     painter.end();
     return DitherBackdrop(composite);
+}
+
+void Launcher::changeEvent(QEvent* event) {
+    if (event->type() == QEvent::StyleChange) {
+        fade.stop();
+        backdrop = {};
+        previous_backdrop = {};
+        update();
+    }
+    QWidget::changeEvent(event);
 }
 
 void Launcher::paintEvent(QPaintEvent*) {

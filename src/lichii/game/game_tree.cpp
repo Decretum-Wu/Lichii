@@ -41,8 +41,11 @@ public:
                 const QRect square(rect.x(), rect.center().y() - side / 2, side, side);
                 if (missing) {
                     ArtworkImage::PaintMissingArt(*painter, square, 8);
-                } else {
+                } else if (is_game || !IsLight()) {
                     ArtworkImage::PaintIcon(*painter, square, image, is_game ? 8 : 0);
+                } else {
+                    ArtworkImage::PaintIcon(*painter, square, TintPixmap(image, Color::TextMuted()),
+                                            0);
                 }
                 rect.setLeft(square.right() + 13);
             }
@@ -54,8 +57,9 @@ public:
         painter->setFont(name_column ? Font(14, 600) : Font(13));
         const QColor native_text = option.palette.color(
             option.state & QStyle::State_Selected ? QPalette::HighlightedText : QPalette::Text);
-        painter->setPen(IsLichiiTheme() ? (name_column ? Color::Text() : Color::TextSecondary())
-                                        : native_text);
+        painter->setPen(UISettings::IsLichiiTheme()
+                            ? (name_column ? Color::Text() : Color::TextSecondary())
+                            : native_text);
         QRect primary = rect;
         if (lines.size() > 1) {
             primary.setBottom(rect.center().y() + 1);
@@ -81,7 +85,7 @@ public:
         if (lines.size() > 1) {
             rect.setTop(primary.bottom() + 1);
             painter->setFont(Font(12));
-            painter->setPen(IsLichiiTheme() ? Color::TextMuted() : native_text);
+            painter->setPen(UISettings::IsLichiiTheme() ? Color::TextMuted() : native_text);
             painter->drawText(rect, Qt::AlignLeft | Qt::AlignTop,
                               painter->fontMetrics().elidedText(
                                   lines.value(1).trimmed(), Qt::ElideRight,
@@ -122,12 +126,12 @@ protected:
 
     void paintSection(QPainter* painter, const QRect& rect, int section) const override {
         using namespace Spotlight;
-        if (!IsLichiiTheme()) {
+        if (!UISettings::IsLichiiTheme()) {
             QHeaderView::paintSection(painter, rect, section);
             return;
         }
         painter->save();
-        painter->setPen(QColor(255, 255, 255, 0x12));
+        painter->setPen(Color::Divider());
         painter->drawLine(rect.bottomLeft(), rect.bottomRight());
         const bool sorted = isSortIndicatorShown() && sortIndicatorSection() == section;
         painter->setFont(Font(12, 600));
@@ -193,7 +197,7 @@ GameTree::GameTree(QWidget* parent) : QTreeView(parent) {
 void GameTree::drawRow(QPainter* painter, const QStyleOptionViewItem& option,
                        const QModelIndex& index) const {
     using namespace Spotlight;
-    if (!IsLichiiTheme()) {
+    if (!UISettings::IsLichiiTheme()) {
         QTreeView::drawRow(painter, option, index);
         return;
     }

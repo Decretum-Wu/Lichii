@@ -40,13 +40,13 @@ constexpr qint64 StaleMs = 55'000;
 
 // Nextendo surfaces in Paper (03 · Spotlight · All surfaces, "Nextendo ·" artboards).
 QColor Live() {
-    return QColor(0x7e, 0xe2, 0xa8);
+    return Color::Success();
 }
 QColor Ink() {
-    return QColor(0xff, 0xff, 0xff, 0xb8);
+    return Color::TextSoft();
 }
 QColor Separator() {
-    return QColor(0xff, 0xff, 0xff, 0x8c);
+    return Color::TextMuted();
 }
 
 bool AnyWindowShown() {
@@ -77,19 +77,16 @@ QString Friends(qsizetype friends) {
 
 void PaintDot(QPainter& painter, QPointF center, qreal diameter, bool playing) {
     painter.setPen(Qt::NoPen);
-    painter.setBrush(playing ? Live() : QColor(0xff, 0xff, 0xff, 0x66));
+    painter.setBrush(playing ? Live() : Color::TextDisabled());
     painter.drawEllipse(center, diameter / 2, diameter / 2);
 }
 
 // Friends as the design's 20 px pastel discs, one colour per name.
 int PaintFriends(QPainter& painter, QPoint origin, const QStringList& names) {
-    static const std::array<QColor, 5> colors{QColor(0xb9, 0xe8, 0xcf), QColor(0xff, 0xe2, 0xa8),
-                                              QColor(0xc9, 0xd8, 0xff), QColor(0xff, 0xc9, 0xd9),
-                                              QColor(0xe3, 0xcc, 0xff)};
     const int shown = int(std::min<qsizetype>(names.size(), 3));
     for (int i = 0; i < shown; ++i) {
-        painter.setPen(QPen(QColor(0x15, 0x16, 0x1e), 2));
-        painter.setBrush(colors[qHash(names[i]) % colors.size()]);
+        painter.setPen(QPen(Color::DialogSolid(), 2));
+        painter.setBrush(Color::FriendAvatar(qHash(names[i])));
         painter.drawEllipse(QRectF(origin.x() + i * 23 + 1, origin.y() + 1, 18, 18));
     }
     return shown == 0 ? 0 : shown * 23 - 3;
@@ -133,11 +130,10 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(HasKeyboardFocus(this) ? QPen(Color::Accent())
-                                              : QPen(QColor(0xff, 0xff, 0xff, 0x26), 1));
-        painter.setBrush(isChecked() || isDown() ? QColor(0xff, 0xff, 0xff, 0x24)
+        painter.setPen(HasKeyboardFocus(this) ? QPen(Color::Accent()) : QPen(Color::Ink(0x26), 1));
+        painter.setBrush(isChecked() || isDown() ? Color::Ink(0x24)
                          : underMouse()          ? Color::ControlHover()
-                                                 : QColor(0xff, 0xff, 0xff, 0x14));
+                                                 : Color::Fill());
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 17, 17);
         const qreal ratio = devicePixelRatioF();
         painter.drawPixmap(12, 10, IconPixmap(u"globe", 15, Live(), ratio));
@@ -155,7 +151,7 @@ protected:
         }
         painter.drawPixmap(width() - 24, 10,
                            IconPixmap(isChecked() ? u"caret-down" : u"caret-up", 14,
-                                      QColor(0xff, 0xff, 0xff, 0x9e), ratio));
+                                      Color::TextSecondary(), ratio));
     }
 
     void enterEvent(QEnterEvent*) override {
@@ -219,7 +215,7 @@ protected:
         const qreal ratio = devicePixelRatioF();
         if (rows.empty()) {
             painter.setFont(Font(13));
-            painter.setPen(QColor(0xff, 0xff, 0xff, 0x9e));
+            painter.setPen(Color::TextSecondary());
             painter.drawText(rect(), Qt::AlignCenter,
                              NextendoLive::tr("None of your games has Nextendo servers"));
             return;
@@ -236,8 +232,7 @@ protected:
                 painter.fillRect(row, Color::RowHover());
             }
             if (i + 1 < int(rows.size())) {
-                painter.fillRect(QRect{18, row.bottom() + 1, width() - 36, 1},
-                                 QColor(0xff, 0xff, 0xff, 0x12));
+                painter.fillRect(QRect{18, row.bottom() + 1, width() - 36, 1}, Color::Divider());
             }
 
             const QRect icon{12, row.center().y() - 17, 36, 36};
@@ -249,12 +244,12 @@ protected:
                 painter.drawRoundedRect(icon, 10, 10);
                 painter.drawPixmap(
                     icon.center() - QPoint(8, 8),
-                    IconPixmap(u"game-controller", 18, QColor(0xff, 0xff, 0xff, 0x9e), ratio));
+                    IconPixmap(u"game-controller", 18, Color::TextSecondary(), ratio));
             }
 
             int right = row.right() - 12;
             painter.setFont(Font(13, 700));
-            painter.setPen(entry.players > 0 ? Color::Text() : QColor(0xff, 0xff, 0xff, 0x9e));
+            painter.setPen(entry.players > 0 ? Color::Text() : Color::TextSecondary());
             const QString players = Count(entry.players);
             const int count_width = std::max(26, painter.fontMetrics().horizontalAdvance(players));
             painter.drawText(QRect{right - count_width, row.y(), count_width, row.height()},
@@ -265,7 +260,7 @@ protected:
             if (entry.program_id != 0) {
                 const QRect pill{right - tag_width, row.center().y() - 11, tag_width, 22};
                 painter.setPen(Qt::NoPen);
-                painter.setBrush(QColor(0x7e, 0xe2, 0xa8, 0x2e));
+                painter.setBrush(Color::WithAlpha(Color::Success(), 0x2e));
                 painter.drawRoundedRect(pill, 11, 11);
                 painter.setFont(Font(11, 600));
                 painter.setPen(Live());
@@ -297,7 +292,7 @@ protected:
                                       : NextendoLive::tr("not in your library"));
             }
             painter.setFont(Font(12, 400));
-            painter.setPen(QColor(0xff, 0xff, 0xff, 0x9e));
+            painter.setPen(Color::TextSecondary());
             painter.drawText(QRect{left, row.y() + 28, text_width, 16},
                              Qt::AlignVCenter | Qt::AlignLeft,
                              painter.fontMetrics().elidedText(sub.join(QStringLiteral(" · ")),
@@ -403,7 +398,7 @@ public:
         heading->setSpacing(2);
         auto* title = new QLabel(NextendoLive::tr("Games online now"), this);
         title->setFont(Font(15, 600));
-        SetTextColor(title, Color::Text());
+
         heading->addWidget(title);
         auto* summary =
             new QLabel(NextendoLive::tr("%1 players · %2 games with servers · sorted by players")
@@ -411,7 +406,7 @@ public:
                        this);
         summary->setFont(Font(12));
         summary->setWordWrap(true);
-        SetTextColor(summary, QColor(0xff, 0xff, 0xff, 0x9e));
+        summary->setProperty("spotlightInk", QStringLiteral("secondary"));
         heading->addWidget(summary);
         header->addLayout(heading, 1);
         auto* filter =
@@ -450,7 +445,7 @@ public:
                            QStringLiteral(" · nextendo.network"),
                        this);
         updated->setFont(Font(11, 400));
-        SetTextColor(updated, Separator());
+        updated->setProperty("spotlightInk", QStringLiteral("muted"));
         footer->addWidget(updated, 1);
         auto* status = new StatusPageButton(this);
         connect(status, &QAbstractButton::clicked, this, [this] {
@@ -469,15 +464,16 @@ protected:
         const QRectF panel = QRectF(rect()).adjusted(Shadow, Shadow, -Shadow, -Shadow);
         for (int i = Shadow; i > 0; i -= 2) {
             painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor(0, 0, 0, std::max(1, 0x8c * (Shadow - i) / Shadow / 8)));
+            painter.setBrush(
+                Color::WithAlpha(Color::Shadow(), std::max(1, 0x8c * (Shadow - i) / Shadow / 8)));
             painter.drawRoundedRect(panel.adjusted(-i, -i + 10, i, i + 10), 18 + i, 18 + i);
         }
-        painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 0x1f), 1));
-        painter.setBrush(QColor(0x18, 0x1a, 0x24, 0xfa));
+        painter.setPen(QPen(Color::MenuStroke(), 1));
+        painter.setBrush(Color::MenuPanel());
         painter.drawRoundedRect(panel.adjusted(0.5, 0.5, -0.5, -0.5), 18, 18);
         const QRect area = scroll->geometry();
-        painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 0x14), 1));
-        painter.setBrush(QColor(0xff, 0xff, 0xff, 0x0d));
+        painter.setPen(QPen(Color::Fill(), 1));
+        painter.setBrush(Color::FillFaint());
         painter.drawRoundedRect(QRectF(area).adjusted(-0.5, -0.5, 0.5, 0.5), 14, 14);
     }
 
@@ -505,7 +501,7 @@ public:
 
 protected:
     void paintEvent(QPaintEvent*) override {
-        QPainter(this).fillRect(rect(), QColor(0x07, 0x08, 0x0b, 0x59));
+        QPainter(this).fillRect(rect(), Color::WithAlpha(Color::DialogScrim(), 0x59));
     }
 };
 
@@ -684,12 +680,12 @@ void PaintOnlineBadge(QPainter& painter, const QRect& rect, u64 program_id) {
     if (*players == 0) {
         painter.setOpacity(painter.opacity() * 0.7);
     }
-    painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 0x2e), 1));
-    painter.setBrush(QColor(0x0b, 0x0c, 0x10, 0xd9));
+    painter.setPen(QPen(Color::Stroke(), 1));
+    painter.setBrush(Color::WithAlpha(Color::Window(), IsLight() ? 0xef : 0xd9));
     painter.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), 11, 11);
     PaintDot(painter, {rect.x() + 11.5, rect.y() + rect.height() / 2.0}, 7, *players > 0);
     painter.setFont(BadgeFont());
-    painter.setPen(*players > 0 ? Color::Text() : QColor(0xff, 0xff, 0xff, 0x9e));
+    painter.setPen(*players > 0 ? Color::Text() : Color::TextSecondary());
     painter.drawText(rect.adjusted(20, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft,
                      Count(*players));
     painter.restore();
@@ -830,7 +826,7 @@ void NextendoGameChip::paintEvent(QPaintEvent*) {
     painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 13, 13);
     PaintDot(painter, {13.5, height() / 2.0}, 7, playing);
     painter.setFont(font());
-    painter.setPen(playing ? QColor(0xff, 0xff, 0xff, 0xb8) : Color::TextSecondary());
+    painter.setPen(playing ? Color::TextSoft() : Color::TextSecondary());
     painter.drawText(rect().adjusted(23, 0, -10, 0), Qt::AlignVCenter | Qt::AlignLeft, text);
 }
 

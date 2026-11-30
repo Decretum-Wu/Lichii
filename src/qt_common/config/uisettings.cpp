@@ -78,7 +78,12 @@ const Themes themes{{
     {"Midnight Blue", "qdarkstyle_midnight_blue"},
     {"Midnight Blue Colorful", "colorful_midnight_blue"},
     {"Lichii Dark", "lichii"},
+    {"Lichii Light", "lichii_light"},
 }};
+
+bool IsLichiiTheme() {
+    return values.theme == "lichii" || values.theme == "lichii_light";
+}
 
 bool IsDarkTheme() {
     const auto& theme = UISettings::values.theme;

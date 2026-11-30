@@ -75,7 +75,7 @@ QRect StoppingOverlay::Spinner() const {
 void StoppingOverlay::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.fillRect(rect(), QColor(0x07, 0x08, 0x0b, 0xc7));
+    painter.fillRect(rect(), Color::WithAlpha(Color::DialogScrim(), IsLight() ? 0x87 : 0xc7));
 
     const QRect spinner = Spinner();
     const QRectF ring = QRectF(spinner).adjusted(4, 4, -4, -4);

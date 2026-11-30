@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <thread>
 
+#include <QFile>
+
 #include "common/assert.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
@@ -71,6 +73,10 @@ QtControllerSelectorDialog::QtControllerSelectorDialog(
       parameters(std::move(parameters_)), input_subsystem{input_subsystem_},
       input_profiles(std::make_unique<InputProfiles>()), system{system_} {
     ui->setupUi(this);
+    QFile sheet(QStringLiteral(":/lichii/controller.qss"));
+    if (sheet.open(QIODevice::ReadOnly)) {
+        setStyleSheet(Spotlight::ResolveStyleSheet(QString::fromUtf8(sheet.readAll())));
+    }
     SetIcon(u"game-controller", Spotlight::Color::Purple());
     SetCardWidth(900);
     ui->inputConfigButton->setIcon(Spotlight::Icon(u"plus", Spotlight::Color::Text(), 16));

@@ -143,11 +143,11 @@ void FullscreenHint::paintEvent(QPaintEvent*) {
 
     int x = 52;
     const int y = 39;
-    const QColor note(0xff, 0xff, 0xff, 0xbf);
+    const QColor note = Color::TextSoft();
     const auto key = [&](const QString& label) {
         const QRectF cap{qreal(x), qreal(y), qreal(KeyWidth(label)), 24};
-        painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 0x33), 1));
-        painter.setBrush(QColor(0xff, 0xff, 0xff, 0x24));
+        painter.setPen(QPen(Color::Ink(0x33, 0x40), 1));
+        painter.setBrush(Color::Ink(0x24));
         painter.drawRoundedRect(cap.adjusted(0.5, 0.5, -0.5, -0.5), Radius::KeyCap, Radius::KeyCap);
         painter.setFont(Font(11, 600));
         painter.setPen(Color::Text());
@@ -178,10 +178,10 @@ void FullscreenHint::paintEvent(QPaintEvent*) {
 
     const QRect dismiss = DismissRect();
     painter.setPen(Qt::NoPen);
-    painter.setBrush(dismiss_hovered ? QColor(0xf2, 0xf3, 0xf7) : Color::Text());
+    painter.setBrush(dismiss_hovered ? Color::InverseHover() : Color::Text());
     painter.drawRoundedRect(dismiss, 16, 16);
     painter.setFont(Font(13, 700));
-    painter.setPen(QColor(0x14, 0x15, 0x1b));
+    painter.setPen(Color::InverseInk());
     painter.drawText(dismiss, Qt::AlignCenter, tr("Got it"));
 }
 

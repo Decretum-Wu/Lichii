@@ -28,7 +28,7 @@ constexpr int ShadowBlur = 24;
 constexpr int ShadowOffset = 14;
 
 QColor CardColor() {
-    return QColor(0x15, 0x16, 0x1e);
+    return Color::DialogSolid();
 }
 
 class Pill final : public QAbstractButton {
@@ -220,7 +220,7 @@ void StartupPrompt::paintEvent(QPaintEvent*) {
     painter.setRenderHint(QPainter::Antialiasing);
     const QRectF card = QRectF(rect().marginsRemoved(ShadowMargins)).adjusted(0.5, 0.5, -0.5, -0.5);
     painter.setPen(Qt::NoPen);
-    QColor shadow(0, 0, 0);
+    QColor shadow = Color::Shadow();
     for (int step = ShadowBlur; step > 0; --step) {
         const qreal t = 1.0 - qreal(step) / ShadowBlur;
         shadow.setAlphaF(0.07f * float(t * t));

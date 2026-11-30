@@ -12,76 +12,86 @@
 class QPainter;
 
 // Design tokens and assets of the Spotlight launcher (Paper: Lichii Launcher Redesign, 02 · Spotlight).
-// Widgets that paint themselves read these; the Lichii stylesheet uses the same values.
+// The painter and the stylesheet share these colors.
 namespace Spotlight {
 
+inline constexpr auto DarkTheme = "lichii";
+inline constexpr auto LightTheme = "lichii_light";
+
+bool IsLight();
+void SetLight(bool light);
+QString CssColor(const QColor& color);
+QString ResolveStyleSheet(QString sheet);
+
 namespace Color {
-inline QColor Window() { return QColor(0x0b, 0x0c, 0x10); }
-inline QColor WindowBottom() { return QColor(0x0d, 0x0e, 0x14); }
-inline QColor Scrim() { return QColor(0x09, 0x0a, 0x10); }
-inline QColor Panel() { return QColor(0x12, 0x13, 0x1a); }
-inline QColor PanelDeep() { return QColor(0x0f, 0x10, 0x16); }
-inline QColor Popover() { return QColor(0x14, 0x16, 0x20, 0xf2); }
-inline QColor Menu() { return QColor(0x0e, 0x0f, 0x14, 0xf0); }
-inline QColor MenuInk() { return QColor(0xf2, 0xf3, 0xf7); }
-inline QColor RowHover() { return QColor(0xff, 0xff, 0xff, 0x1a); }
-inline QColor Accent() { return QColor(0xff, 0x6b, 0x95); }
-inline QColor AccentSoft() { return QColor(0xff, 0x6b, 0x95, 0x24); }
-inline QColor AccentLight() { return QColor(0xff, 0x8f, 0xae); }
-inline QColor OnAccent() { return QColor(0x2a, 0x0a, 0x14); }
-inline QColor OnLight() { return QColor(0x19, 0x1a, 0x22); }
-inline QColor Text() { return QColor(0xff, 0xff, 0xff); }
-inline QColor TextSecondary() { return QColor(0xff, 0xff, 0xff, 0x9e); }
-inline QColor TextMuted() { return QColor(0xff, 0xff, 0xff, 0x8c); }
-inline QColor TextFaint() { return QColor(0xff, 0xff, 0xff, 0x73); }
-inline QColor Control() { return QColor(0xff, 0xff, 0xff, 0x1f); }
-inline QColor ControlHover() { return QColor(0xff, 0xff, 0xff, 0x2e); }
-inline QColor Fill() { return QColor(0xff, 0xff, 0xff, 0x14); }
-inline QColor FillFaint() { return QColor(0xff, 0xff, 0xff, 0x0d); }
-inline QColor SegmentFrame() {
-    return QColor(0xff, 0xff, 0xff, 0x0f);
+using Source = QColor (*)();
+inline QColor Pick(QRgb dark, QRgb light) { return QColor::fromRgb(IsLight() ? light : dark); }
+inline QColor WithAlpha(QColor color, int alpha) {
+    color.setAlpha(alpha);
+    return color;
 }
-inline QColor Stroke() { return QColor(0xff, 0xff, 0xff, 0x2e); }
-inline QColor StrokeSubtle() { return QColor(0xff, 0xff, 0xff, 0x14); }
-inline QColor Success() {
-    return QColor(0x7e, 0xe2, 0xa8);
+inline QColor Window() { return Pick(0x0b0c10, 0xf6f4f8); }
+inline QColor WindowBottom() { return Pick(0x0d0e14, 0xf6f4f8); }
+inline QColor Scrim() { return Pick(0x090a10, 0xf6f4f8); }
+inline QColor Panel() { return Pick(0x12131a, 0xfdfbfe); }
+inline QColor PanelDeep() { return Pick(0x0f1016, 0xefecf3); }
+inline QColor DialogSolid() { return Pick(0x15161e, 0xfdfbfe); }
+inline QColor Dialog() { return WithAlpha(Pick(0x141620, 0xfdfbfe), IsLight() ? 0xff : 0xf2); }
+inline QColor MenuSurface() { return Pick(0x181a24, 0xfdfbfe); }
+inline QColor MenuPanel() { return WithAlpha(MenuSurface(), 0xfa); }
+inline QColor Popover() { return Dialog(); }
+inline QColor Menu() { return WithAlpha(Pick(0x0e0f14, 0xfdfbfe), 0xf0); }
+inline QColor Text() { return Pick(0xffffff, 0x211d29); }
+inline QColor Ink(int dark_alpha, int light_alpha = -1) {
+    return WithAlpha(Text(), IsLight() && light_alpha >= 0 ? light_alpha : dark_alpha);
 }
-inline QColor Warning() {
-    return QColor(0xff, 0xd3, 0x7a);
-}
-inline QColor Info() { return QColor(0x8f, 0xb5, 0xff); }
-inline QColor Purple() {
-    return QColor(0xc9, 0xb3, 0xff);
-}
-inline QColor Hud() { return QColor(0x08, 0x09, 0x0d, 0xb8); }
-inline QColor HudSolid() { return QColor(0x08, 0x09, 0x0d, 0xdb); }
-inline QColor Divider() {
-    return QColor(0xff, 0xff, 0xff, 0x12);
-}
-inline QColor Field() {
-    return QColor(0xff, 0xff, 0xff, 0x0f);
-}
-inline QColor Dialog() {
-    return QColor(0x14, 0x16, 0x20, 0xf2);
-}
-inline QColor DialogSolid() {
-    return QColor(0x15, 0x16, 0x1e);
-}
-inline QColor DialogScrim() {
-    return QColor(0x07, 0x08, 0x0b, 0xb8);
-}
-inline QColor MenuPanel() {
-    return QColor(0x18, 0x1a, 0x24, 0xfa);
-}
-inline QColor MenuStroke() {
-    return QColor(0xff, 0xff, 0xff, 0x1f);
-}
-inline QColor Shadow() {
-    return QColor(0x00, 0x00, 0x00, 0x73);
-}
-inline QColor Destructive() {
-    return QColor(0xff, 0x8f, 0xae);
-}
+inline QColor MenuInk() { return Pick(0xf2f3f7, 0x211d29); }
+inline QColor TextSoft() { return Ink(0xb8, 0xd4); }
+inline QColor TextSecondary() { return Ink(0x9e, 0xbf); }
+inline QColor TextMuted() { return Ink(0x8c, 0xa3); }
+inline QColor TextFaint() { return Ink(0x73, 0x91); }
+inline QColor TextDisabled() { return Ink(0x5c, 0x70); }
+inline QColor InverseInk() { return Pick(0x191a22, 0xffffff); }
+inline QColor InverseHover() { return Pick(0xf2f3f7, 0x3c3547); }
+inline QColor SwitchKnob() { return QColor(0xff, 0xff, 0xff); }
+inline QColor Accent() { return Pick(0xff6b95, 0xa61e53); }
+inline QColor AccentSoft() { return WithAlpha(Accent(), 0x24); }
+inline QColor AccentLight() { return Pick(0xff8fae, 0x97234c); }
+inline QColor OnAccent() { return Pick(0x2a0a14, 0xffffff); }
+inline QColor RowHover() { return Ink(0x1a); }
+inline QColor Control() { return Ink(0x1f, 0x13); }
+inline QColor ControlHover() { return Ink(0x2e, 0x25); }
+inline QColor Fill() { return Ink(0x14); }
+inline QColor FillFaint() { return Ink(0x0d); }
+inline QColor SegmentFrame() { return Ink(0x0f); }
+inline QColor Stroke() { return Ink(0x2e, 0x3a); }
+inline QColor StrokeSubtle() { return Ink(0x14, 0x20); }
+inline QColor Divider() { return Ink(0x12, 0x22); }
+inline QColor Field() { return Ink(0x0f); }
+inline QColor MenuStroke() { return Ink(0x1f, 0x30); }
+inline QColor Success() { return Pick(0x7ee2a8, 0x176c46); }
+inline QColor Warning() { return Pick(0xffd37a, 0x795307); }
+inline QColor Info() { return Pick(0x8fb5ff, 0x2858a7); }
+inline QColor Purple() { return Pick(0xc9b3ff, 0x673da3); }
+inline QColor SettingsTop() { return Pick(0x0f1420, 0xf3eef8); }
+inline QColor SettingsBottom() { return Pick(0x171619, 0xf9f6fa); }
+inline QColor SettingsSidebar() { return Pick(0x202125, 0xefebf2); }
+inline QColor SettingsSidebarBottom() { return Pick(0x1e1b1f, 0xe9e4ef); }
+inline QColor Destructive() { return Pick(0xff8fae, 0x9a2543); }
+inline QColor DestructiveText() { return Pick(0xffc2d2, 0x85213c); }
+inline QColor WarningText() { return Pick(0xffe7b3, 0x644708); }
+inline QColor ControllerBody() { return Pick(0x343745, 0xdad3e0); }
+inline QColor ControllerButton() { return Pick(0x262833, 0xc5bccd); }
+inline QColor ControllerButtonDeep() { return Pick(0x1c1e27, 0xb5a9c0); }
+inline QColor ControllerSlider() { return Pick(0x444756, 0xc1b8ca); }
+inline QColor ControllerSliderArrow() { return Pick(0x0f1016, 0x2f2739); }
+inline QColor CloseHover() { return Pick(0xe5484d, 0xa62c35); }
+inline QColor OnClose() { return QColor(0xff, 0xff, 0xff); }
+inline QColor Hud() { return WithAlpha(Pick(0x08090d, 0xfdfbfe), IsLight() ? 0xee : 0xb8); }
+inline QColor HudSolid() { return WithAlpha(Pick(0x08090d, 0xfdfbfe), IsLight() ? 0xf5 : 0xdb); }
+inline QColor DialogScrim() { return QColor(0x07, 0x08, 0x0b, IsLight() ? 0x66 : 0xb8); }
+inline QColor Shadow() { return QColor(0, 0, 0, IsLight() ? 0x40 : 0x73); }
+QColor FriendAvatar(quint64 seed);
 } // namespace Color
 
 // Surface levels, back to front, as Paper stacks them:
@@ -124,8 +134,10 @@ QFont DisplayFont(int pixel_size);
 QPixmap IconPixmap(QStringView name, int size, const QColor& color, qreal device_pixel_ratio);
 
 /// The same icon for actions and buttons, with a dimmed variant for the disabled state.
-QIcon Icon(QStringView name, const QColor& color = Color::Text(), int size = 20);
+QIcon Icon(QStringView name, Color::Source color = Color::Text, int size = 20);
+QIcon Icon(QStringView name, const QColor& color, int size = 20);
 
+QPixmap TintPixmap(QPixmap pixmap, const QColor& color);
 void PaintWholeIcon(QPainter& painter, const QRectF& rect, const QPixmap& icon, qreal radius);
 
 } // namespace Spotlight

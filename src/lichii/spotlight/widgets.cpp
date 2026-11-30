@@ -58,11 +58,8 @@ QString KeyText(const QKeySequence& sequence) {
 }
 
 void SetTextColor(QWidget* label, const QColor& color) {
-    label->setStyleSheet(QStringLiteral("color: rgba(%1, %2, %3, %4); background: transparent;")
-                             .arg(color.red())
-                             .arg(color.green())
-                             .arg(color.blue())
-                             .arg(color.alpha()));
+    label->setStyleSheet(
+        QStringLiteral("color: %1; background: transparent;").arg(CssColor(color)));
 }
 
 QColor Mix(const QColor& from, const QColor& to, qreal t) {
@@ -219,8 +216,8 @@ void PillButton::paintEvent(QPaintEvent*) {
         ink = Color::OnAccent();
         break;
     case Kind::Light:
-        fill = Mix(Color::Text(), QColor(0xf2, 0xf3, 0xf7), hover.Value());
-        ink = Color::OnLight();
+        fill = Mix(Color::Text(), Color::InverseHover(), hover.Value());
+        ink = Color::InverseInk();
         break;
     case Kind::Control:
         fill = Mix(Color::Fill(), Color::ControlHover(), hover.Value());
@@ -372,7 +369,7 @@ void SegmentedControl::paintEvent(QPaintEvent*) {
         const bool selected = i == current;
         QColor ink = Color::Text();
         if (selected) {
-            ink = kind == Kind::Light ? Color::OnLight() : Color::OnAccent();
+            ink = kind == Kind::Light ? Color::InverseInk() : Color::OnAccent();
         } else if (i == hovered && enabled[i]) {
             FillRounded(painter, segment, segment.height() / 2.0, Color::Fill());
         }
@@ -461,7 +458,8 @@ void ToggleSwitch::paintEvent(QPaintEvent*) {
     const int diameter = height() - 6;
     const qreal x = 3 + (width() - diameter - 6) * on;
     painter.setPen(Qt::NoPen);
-    painter.setBrush(isEnabled() ? Color::Text() : Color::TextMuted());
+    painter.setBrush(isEnabled() ? (isChecked() ? Color::SwitchKnob() : Color::Text())
+                                 : Color::TextMuted());
     painter.drawEllipse(QRectF(x, 3, diameter, diameter));
 }
 

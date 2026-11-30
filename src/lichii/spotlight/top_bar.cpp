@@ -57,12 +57,11 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         const bool hover = underMouse();
         const bool focused = HasKeyboardFocus(this);
-        auto ink = Color::Text();
-        ink.setAlphaF(hover ? 1.0f : 0.72f);
+        const bool close_hover = hover && kind == Kind::Close;
+        const auto ink = close_hover ? Color::OnClose() : hover ? Color::Text() : Color::TextSoft();
         if (hover || focused) {
             painter.setPen(focused ? Color::Accent() : Qt::transparent);
-            painter.setBrush(hover && kind == Kind::Close ? QColor(0xe5, 0x48, 0x4d)
-                                                          : Color::Fill());
+            painter.setBrush(close_hover ? Color::CloseHover() : Color::Fill());
             painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
         }
         const auto icon = kind == Kind::Minimize    ? u"minus"
@@ -279,7 +278,6 @@ TopBar::TopBar(GameListSearchField* search, QMenu* add, QAction* settings, QMenu
 
     auto* wordmark = new QLabel(tr("Lichii"), this);
     wordmark->setFont(DisplayFont(18));
-    wordmark->setStyleSheet(QStringLiteral("color: white;"));
     wordmark->setAttribute(Qt::WA_TransparentForMouseEvents);
     row->addWidget(wordmark);
     row->addSpacing(21);
@@ -327,7 +325,6 @@ RunningTitleBar::RunningTitleBar(QWidget* parent)
     row->setContentsMargins(14, 0, 10, 0);
     row->setSpacing(9);
     title->setFont(Font(13, 600));
-    title->setStyleSheet(QStringLiteral("color: white;"));
     title->setAttribute(Qt::WA_TransparentForMouseEvents);
     row->addWidget(title);
     row->addSpacing(6);
@@ -407,7 +404,7 @@ void RunningTitleBar::paintEvent(QPaintEvent*) {
     }
     QPainter painter(this);
     painter.fillRect(rect(), Color::Panel());
-    painter.setPen(QColor(0xff, 0xff, 0xff, 0x12));
+    painter.setPen(Color::Divider());
     painter.drawLine(rect().bottomLeft(), rect().bottomRight());
 }
 

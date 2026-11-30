@@ -21,17 +21,13 @@ GameListSearchField::GameListSearchField(QWidget* parent)
     setMinimumWidth(145);
     setMaximumWidth(300);
     setFont(Spotlight::Font(14));
-    auto colors = palette();
-    colors.setColor(QPalette::Text, Spotlight::Color::Text());
-    colors.setColor(QPalette::PlaceholderText, Spotlight::Color::TextSecondary());
-    setPalette(colors);
     setStyleSheet(QStringLiteral("QLineEdit { background: transparent; border: none; padding: 0; "
-                                 "color: white; } QToolButton { background: transparent; "
+                                 "} QToolButton { background: transparent; "
                                  "border: none; padding: 0; }"));
     keycap->setAttribute(Qt::WA_TransparentForMouseEvents);
     clear_button->setFixedSize(26, 26);
     clear_button->setFocusPolicy(Qt::NoFocus);
-    clear_button->setIcon(Spotlight::Icon(u"x", Spotlight::Color::TextSecondary(), 16));
+    clear_button->setIcon(Spotlight::Icon(u"x", Spotlight::Color::TextSecondary, 16));
     clear_button->setIconSize({16, 16});
     clear_button->setCursor(Qt::PointingHandCursor);
     connect(clear_button, &QToolButton::clicked, this, &QLineEdit::clear);

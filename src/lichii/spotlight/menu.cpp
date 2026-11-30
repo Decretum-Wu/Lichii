@@ -12,8 +12,9 @@
 #include <QWidgetAction>
 
 #include "lichii/spotlight/menu.h"
+#include "lichii/spotlight/style.h"
 #include "lichii/spotlight/theme.h"
-#include "qt_common/game_list/game_list_p.h"
+#include "qt_common/config/uisettings.h"
 
 namespace Spotlight {
 
@@ -155,15 +156,12 @@ public:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
         auto* menu = qobject_cast<QMenu*>(watched);
-        if (!menu || !IsLichiiTheme()) {
+        if (!menu || !UISettings::IsLichiiTheme()) {
             return false;
         }
         switch (event->type()) {
         case QEvent::Polish:
-            if (!menu->testAttribute(Qt::WA_WState_Created)) {
-                menu->setAttribute(Qt::WA_TranslucentBackground);
-                menu->setWindowFlag(Qt::NoDropShadowWindowHint);
-            }
+            PreparePopupWindow(menu);
             if (!menu->property("spotlightSized").toBool()) {
                 menu->setProperty("spotlightSized", true);
                 connect(menu, &QMenu::aboutToShow, menu, [menu] {

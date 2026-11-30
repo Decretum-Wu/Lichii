@@ -106,8 +106,7 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const bool active = hasFocus() || underMouse();
-        painter.setPen(
-            QPen(active ? Spotlight::Color::Accent() : QColor(255, 255, 255, 70), 1.5));
+        painter.setPen(QPen(active ? Spotlight::Color::Accent() : Spotlight::Color::Ink(70), 1.5));
         painter.setBrush(match.hasMatch() ? QColor(match.captured(1)) : QColor(Qt::transparent));
         painter.drawEllipse(QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5));
     }
@@ -166,8 +165,7 @@ protected:
             x = 19;
         }
         const int start = x;
-        const QColor fill =
-            underMouse() ? QColor(0xff, 0xff, 0xff, 0x2e) : QColor(0xff, 0xff, 0xff, 0x1f);
+        const QColor fill = underMouse() ? Color::ControlHover() : Color::Control();
         for (const QString& key : keys) {
             const int cap = std::min(fontMetrics().horizontalAdvance(key) + 16, width() - x);
             const QRectF rect(x + 0.5, 2.5, cap - 1, 23);
@@ -381,10 +379,9 @@ protected:
         painter.setBrush(add                          ? QColor(Qt::transparent)
                          : underMouse() || hasFocus() ? Color::Fill()
                                                       : Color::FillFaint());
-        painter.setPen(current ? QPen(Color::Accent(), 2)
-                       : hasFocus()
-                           ? QPen(Color::Text(), 1)
-                           : QPen(add ? Color::Stroke() : QColor(0xff, 0xff, 0xff, 0x14), 1));
+        painter.setPen(current      ? QPen(Color::Accent(), 2)
+                       : hasFocus() ? QPen(Color::Text(), 1)
+                                    : QPen(add ? Color::Stroke() : Color::StrokeSubtle(), 1));
         painter.drawRoundedRect(frame, 18, 18);
         const QRectF circle(43, 16, 64, 64);
         if (add) {
@@ -616,11 +613,8 @@ private:
             }
             delete item;
         }
-        static const std::array tints{QColor(0xc9, 0xd8, 0xff), QColor(0xb9, 0xe8, 0xcf),
-                                      QColor(0xff, 0xe0, 0xa8), QColor(0xff, 0xb4, 0xc8)};
         const auto tint = [](const Common::Nextendo::Friend& entry) {
-            return entry.status == 0 ? QColor(0x6b, 0x6f, 0x7b)
-                                     : tints[static_cast<std::size_t>(entry.pid % tints.size())];
+            return entry.status == 0 ? Color::TextFaint() : Color::FriendAvatar(entry.pid);
         };
         const auto group = [this](const QString& title) {
             auto* heading = SettingsPage::Text(title, 13, 600, true);
@@ -629,9 +623,10 @@ private:
             auto* card = new QWidget;
             card->setObjectName(QStringLiteral("friendsCard"));
             card->setAttribute(Qt::WA_StyledBackground);
-            card->setStyleSheet(QStringLiteral(
-                "QWidget#friendsCard { background: rgba(255,255,255,13); border: 1px solid "
-                "rgba(255,255,255,20); border-radius: 16px; }"));
+            card->setStyleSheet(QStringLiteral("QWidget#friendsCard { background: %1; border: 1px "
+                                               "solid %2; border-radius: 16px; }")
+                                    .arg(Spotlight::CssColor(Color::FillFaint()),
+                                         Spotlight::CssColor(Color::StrokeSubtle())));
             auto* rows = new QVBoxLayout(card);
             rows->setContentsMargins(1, 1, 1, 1);
             rows->setSpacing(0);
@@ -680,7 +675,7 @@ private:
         if (list.friends.empty()) {
             SettingsPage::AddRow(rows, tr("No friends yet"),
                                  tr("Share your friend code, or add someone's above."), {}, {},
-                                 nullptr, {}, AvatarDot(QColor(0x6b, 0x6f, 0x7b), ratio));
+                                 nullptr, {}, AvatarDot(Color::TextFaint(), ratio));
         }
         for (const auto& entry : list.friends) {
             const QString detail =
@@ -1522,13 +1517,11 @@ void ConfigureDialog::BuildSystem(int system_page) {
         cards->Clear();
         auto* model = profile_tab->Model();
         const int current = Settings::values.current_user.GetValue();
-        static const std::array tints{QColor(0xff, 0xb4, 0xc8), QColor(0xb9, 0xe8, 0xcf),
-                                      QColor(0xc9, 0xd8, 0xff), QColor(0xff, 0xe0, 0xa8)};
         for (int row = 0; row < model->rowCount(); ++row) {
             const QStandardItem* user = model->item(row);
             const QString name = user->text().section(QChar::fromLatin1('\n'), 0, 0);
             auto* card = new ProfileCard(name, user->icon().pixmap(64, 64), row == current,
-                                         tints[static_cast<std::size_t>(row) % tints.size()]);
+                                         Color::FriendAvatar(row + 3));
             card->menu = [this, card, row](const QPoint& at) {
                 auto* menu = new QMenu(card);
                 menu->setAttribute(Qt::WA_DeleteOnClose);
@@ -1893,8 +1886,8 @@ void ConfigureDialog::BuildGeneral(int general, int library, int controls) {
     auto* view = ui_tab.get();
     auto* look_rows = settings_page->AddSection(general, tr("Look and language"));
     auto* theme = view->findChild<QComboBox*>(QStringLiteral("theme_combobox"));
-    const int dark_index = theme->findData(QStringLiteral("lichii"));
-    const int light_index = theme->findData(QStringLiteral("default"));
+    const int dark_index = theme->findData(QLatin1String(Spotlight::DarkTheme));
+    const int light_index = theme->findData(QLatin1String(Spotlight::LightTheme));
     const QStringList looks{tr("Dark"), tr("Light")};
     auto* look =
         new Spotlight::SegmentedControl(looks, Spotlight::SegmentedControl::Kind::Accent, 38);
@@ -1917,8 +1910,7 @@ void ConfigureDialog::BuildGeneral(int general, int library, int controls) {
             [theme, dark_index, light_index](int index) {
                 SettingsPage::SetComboIndex(theme, index == 0 ? dark_index : light_index);
             });
-    SettingsPage::AddRow(look_rows, tr("Look"),
-                         tr("Dark is the Spotlight look; Light follows the classic theme"),
+    SettingsPage::AddRow(look_rows, tr("Look"), tr("Choose the launcher appearance"),
                          QStringLiteral("palette"), Color::Accent(), look);
     auto* language = view->findChild<QComboBox*>(QStringLiteral("language_combobox"));
     auto* language_combo =
@@ -2253,8 +2245,8 @@ void ConfigureDialog::BuildControls(int category, int shortcuts) {
         picture->setAlignment(Qt::AlignCenter);
         picture->setPixmap(Spotlight::IconPixmap(QStringLiteral("game-controller"), 72,
                                                  Color::Text(), devicePixelRatioF()));
-        picture->setStyleSheet(
-            QStringLiteral("QLabel { background: rgba(255,255,255,20); border-radius: 24px; }"));
+        picture->setStyleSheet(QStringLiteral("QLabel { background: %1; border-radius: 24px; }")
+                                   .arg(Spotlight::CssColor(Color::Fill())));
         header_layout->addWidget(picture, 0, Qt::AlignVCenter);
         auto* detail = new QVBoxLayout;
         detail->setSpacing(4);
@@ -2271,7 +2263,7 @@ void ConfigureDialog::BuildControls(int category, int shortcuts) {
         const auto sync_state = [connected_text, dot, state] {
             connected_text->setText(state->isChecked() ? tr("Connected") : tr("Disconnected"));
             const QString dot_color = state->isChecked() ? QStringLiteral("#3FD18B")
-                                                         : QStringLiteral("rgba(255,255,255,70)");
+                                                         : Spotlight::CssColor(Color::Ink(70));
             dot->setStyleSheet(
                 QStringLiteral("QLabel { background: %1; border-radius: 4px; }").arg(dot_color));
         };
@@ -2304,7 +2296,8 @@ void ConfigureDialog::BuildControls(int category, int shortcuts) {
 
         auto* divider = new QWidget;
         divider->setFixedHeight(1);
-        divider->setStyleSheet(QStringLiteral("QWidget { background: rgba(255,255,255,18); }"));
+        divider->setStyleSheet(QStringLiteral("QWidget { background: %1; }")
+                                   .arg(Spotlight::CssColor(Color::Divider())));
         auto* divider_row = new QHBoxLayout;
         divider_row->setContentsMargins(18, 0, 18, 0);
         divider_row->addWidget(divider);

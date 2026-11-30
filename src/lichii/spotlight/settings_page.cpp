@@ -49,15 +49,23 @@
 #include "qt_common/util/vk.h"
 
 namespace Spotlight {
-namespace {
 
-QString CssColor(const QColor& color) {
-    return QStringLiteral("rgba(%1,%2,%3,%4)")
-        .arg(color.red())
-        .arg(color.green())
-        .arg(color.blue())
-        .arg(color.alpha());
+namespace SettingsColor {
+QColor Green() {
+    return Color::Success();
 }
+QColor Gold() {
+    return Color::Warning();
+}
+QColor Blue() {
+    return Color::Info();
+}
+QColor Lavender() {
+    return Color::Purple();
+}
+} // namespace SettingsColor
+
+namespace {
 
 constexpr int GroupRadius = 20;
 
@@ -88,8 +96,8 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         QLinearGradient fill(0, 0, width() * 0.3, height());
-        fill.setColorAt(0, SettingsColor::BackdropTop());
-        fill.setColorAt(1, SettingsColor::BackdropBottom());
+        fill.setColorAt(0, Color::SettingsTop());
+        fill.setColorAt(1, Color::SettingsBottom());
         painter.fillRect(rect(), fill);
     }
 };
@@ -148,7 +156,7 @@ protected:
         } else if (const auto* previous = PreviousRow(); previous != nullptr &&
                                                          !previous->underMouse() &&
                                                          !KeyboardFocusWithin(previous)) {
-            painter.fillRect(QRect(18, 0, width() - 36, 1), QColor(0xff, 0xff, 0xff, 0x12));
+            painter.fillRect(QRect(18, 0, width() - 36, 1), Color::Divider());
         }
     }
 
@@ -435,7 +443,7 @@ protected:
         painter.setBrush(fill);
         painter.drawRoundedRect(QRectF(track.left(), track.top(), track.width() * ratio, 6), 3, 3);
         const QPointF knob(track.left() + track.width() * ratio, height() / 2.0);
-        painter.setBrush(QColor(0, 0, 0, 0x4d));
+        painter.setBrush(Color::WithAlpha(Color::Shadow(), IsLight() ? 0x32 : 0x4d));
         painter.drawEllipse(knob + QPointF(0, 1), 8.5, 8.5);
         painter.setBrush(Color::Text());
         painter.setPen(hasFocus() ? QPen(Color::Accent(), 2) : QPen(Qt::NoPen));
@@ -869,7 +877,7 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        const QColor dark(0x14, 0x15, 0x1b);
+        const QColor inverse = Color::InverseInk();
         const QRectF frame = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
         if (isChecked() || underMouse()) {
             painter.setPen(Qt::NoPen);
@@ -881,7 +889,7 @@ protected:
             painter.setBrush(Qt::NoBrush);
             painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 15, 15);
         }
-        const QColor ink = isChecked() ? dark : Color::Text();
+        const QColor ink = isChecked() ? inverse : Color::Text();
         int x = icon.isEmpty() ? 14 : 12;
         if (!icon.isEmpty()) {
             painter.drawPixmap(x, 9, IconPixmap(icon, 14, ink, devicePixelRatioF()));
@@ -897,11 +905,12 @@ protected:
         }
         x += text_width + 7;
         painter.setPen(Qt::NoPen);
-        painter.setBrush(isChecked() ? QColor(0x14, 0x15, 0x1b, 0x1a) : Color::Control());
+        painter.setBrush(isChecked() ? Color::WithAlpha(Color::InverseInk(), 0x1a)
+                                     : Color::Control());
         const QRectF badge(x, 7, BadgeWidth(), 18);
         painter.drawRoundedRect(badge, 9, 9);
         painter.setFont(Font(11, 600));
-        painter.setPen(isChecked() ? dark : Color::TextSecondary());
+        painter.setPen(isChecked() ? inverse : Color::TextSecondary());
         painter.drawText(badge, Qt::AlignCenter, QString::number(count));
     }
 
@@ -933,14 +942,14 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         const bool active = isChecked();
         painter.setPen(hasFocus() ? QPen(Color::Accent())
-                       : active   ? QPen(QColor(0xff, 0x6b, 0x95, 0x66))
+                       : active   ? QPen(Color::WithAlpha(Color::Accent(), 0x66))
                                   : QPen(Color::StrokeSubtle()));
         painter.setBrush(active         ? Color::AccentSoft()
                          : underMouse() ? Color::Fill()
-                                        : QColor(0xff, 0xff, 0xff, 0x0f));
+                                        : Color::Field());
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 15, 15);
         painter.setFont(Font(12, 600));
-        painter.setPen(active ? QColor(0xff, 0xc2, 0xd2) : QColor(0xff, 0xff, 0xff, 0xb8));
+        painter.setPen(active ? Color::DestructiveText() : Color::TextSoft());
         painter.drawText(rect(), Qt::AlignCenter, text());
     }
 };
@@ -1291,7 +1300,7 @@ SettingsPage::SettingsPage(QWidget* parent, bool per_game) : QWidget(parent) {
     shell->setContentsMargins(0, 0, 0, 0);
     shell->setSpacing(0);
 
-    navigation = new Surface(SettingsColor::Sidebar(), 0);
+    navigation = new Surface(Color::SettingsSidebar(), 0);
     navigation->setFixedWidth(264);
     sidebar = new QVBoxLayout(navigation);
     sidebar->setContentsMargins(14, 18, 14, 18);
@@ -1420,7 +1429,7 @@ SettingsPage::SettingsPage(QWidget* parent, bool per_game) : QWidget(parent) {
     header_row->setContentsMargins(40, 22, ClientFrame ? 14 : 40, 14);
     header_row->setSpacing(12);
     header_row->addLayout(header, 1);
-    mode_switch = new Surface(QColor(0xff, 0xff, 0xff, 0x0f), 19);
+    mode_switch = new Surface(Color::Field(), 19);
     mode_switch->setFixedHeight(38);
     auto* mode_layout = new QHBoxLayout(mode_switch);
     mode_layout->setContentsMargins(3, 3, 3, 3);
@@ -2647,7 +2656,9 @@ void StatusBanner::Set(const QString& message, Tone tone_) {
     tone = tone_;
     text->setText(message);
     const QColor ink = Ink();
-    SetTextColor(text, tone == Tone::Info ? Color::TextSecondary() : ink.lighter(115));
+    SetTextColor(text, tone == Tone::Info ? Color::TextSecondary()
+                       : IsLight()        ? ink
+                                          : ink.lighter(115));
     icon->setPixmap(IconPixmap(tone == Tone::Success ? u"check-circle"
                                : tone == Tone::Info  ? u"info"
                                                      : u"warning-circle",

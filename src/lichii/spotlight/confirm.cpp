@@ -67,7 +67,7 @@ void ConfirmDialog::showEvent(QShowEvent* event) {
 void ConfirmDialog::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.fillRect(rect(), QColor(0x06, 0x07, 0x0a, 0x8c));
+    painter.fillRect(rect(), Color::WithAlpha(Color::DialogScrim(), 0x8c));
     painter.setPen(QPen(Color::StrokeSubtle(), 1));
     painter.setBrush(Color::Popover());
     painter.drawRoundedRect(QRectF(card->geometry()).adjusted(0.5, 0.5, -0.5, -0.5), Radius::Card,

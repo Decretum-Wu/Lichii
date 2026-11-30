@@ -284,10 +284,10 @@ static constexpr char BorderlessFullscreenProperty[] = "lichiiBorderlessFullscre
 static inline void ApplyWindowsTitleBarDarkMode(HWND hwnd, bool enabled) {
     BOOL val = enabled ? TRUE : FALSE;
     // 35 = DWMWA_CAPTION_COLOR: the Lichii window colour, so the title bar matches the dialog
-    if (enabled && UISettings::values.theme == "lichii") {
-        const COLORREF caption = RGB(0x0b, 0x0c, 0x10);
-        DwmSetWindowAttribute(hwnd, 35, &caption, sizeof(caption));
-    }
+    const QColor window = Spotlight::Color::Window();
+    const COLORREF caption =
+        UISettings::IsLichiiTheme() ? RGB(window.red(), window.green(), window.blue()) : 0xFFFFFFFF;
+    DwmSetWindowAttribute(hwnd, 35, &caption, sizeof(caption));
     // 20 = Win11/21H2+
     if (SUCCEEDED(DwmSetWindowAttribute(hwnd, 20, &val, sizeof(val))))
         return;
@@ -298,7 +298,7 @@ static inline void ApplyWindowsTitleBarDarkMode(HWND hwnd, bool enabled) {
 static inline void ApplyDarkToTopLevel(QWidget* w, bool on) {
     if (!w || !w->isWindow())
         return;
-    const HWND hwnd = reinterpret_cast<HWND>(w->winId());
+    const HWND hwnd = reinterpret_cast<HWND>(w->internalWinId());
     if (!hwnd)
         return;
 
@@ -1335,7 +1335,7 @@ void MainWindow::InitializeWidgets() {
         menu->setToolTipsVisible(true);
         if (!icon.isEmpty()) {
             menu->menuAction()->setProperty("spotlightIcon",
-                                            Spotlight::Icon(icon, Spotlight::Color::MenuInk(), 16));
+                                            Spotlight::Icon(icon, Spotlight::Color::MenuInk, 16));
         }
         return menu;
     };
@@ -1653,8 +1653,7 @@ void MainWindow::InitializeWidgets() {
     emulation_menu->addSeparator();
     emulation_menu->addActions(
         {ui->action_Fullscreen, ui->action_Capture_Screenshot, ui->action_Load_Amiibo});
-    emulation_menu->AddSharedMenu(speed,
-                                  Spotlight::Icon(u"timer", Spotlight::Color::MenuInk(), 16));
+    emulation_menu->AddSharedMenu(speed, Spotlight::Icon(u"timer", Spotlight::Color::MenuInk, 16));
     emulation_menu->addSeparator();
     emulation_menu->addActions({ui->action_Configure_Current_Game, ui->action_Configure});
     show_hotkeys(emulation_menu, {{ui->action_Pause, "Continue/Pause Emulation"},
@@ -2552,7 +2551,7 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
                         QMessageBox::NoButton, this);
         QPushButton* start = box.addButton(tr("Start anyway"), QMessageBox::ResetRole);
         start->setProperty("kind", QStringLiteral("ghost"));
-        start->setStyleSheet(QStringLiteral("min-height: 34px; font-size: 13px; color: #ffffff;"));
+        start->setStyleSheet(QStringLiteral("min-height: 34px; font-size: 13px;"));
         QPushButton* install = box.addButton(tr("Install firmware\u2026"), QMessageBox::AcceptRole);
         box.setDefaultButton(install);
         box.exec();
@@ -7627,7 +7626,7 @@ void MainWindow::RequestGameExit() {
 static void AdjustLinkColor() {
     QPalette new_pal(qApp->palette());
 
-    if (UISettings::values.theme == "lichii")
+    if (UISettings::IsLichiiTheme())
         new_pal.setColor(QPalette::Link, Spotlight::Color::AccentLight());
     else if (UISettings::IsDarkTheme())
         new_pal.setColor(QPalette::Link, QColor(0, 190, 255, 255));
@@ -7638,7 +7637,7 @@ static void AdjustLinkColor() {
         qApp->setPalette(new_pal);
 }
 
-// Lichii Dark styles most widgets through its stylesheet; the palette covers what Qt draws
+// Spotlight styles most widgets through its stylesheet; the palette covers what Qt draws
 // without one: item view text, disabled text, links and the native parts of dialogs.
 static QPalette LichiiPalette() {
     using namespace Spotlight::Color;
@@ -7651,21 +7650,21 @@ static QPalette LichiiPalette() {
     palette.setColor(QPalette::ToolTipText, Text());
     palette.setColor(QPalette::PlaceholderText, TextMuted());
     palette.setColor(QPalette::Text, Text());
-    palette.setColor(QPalette::Button, Control());
+    palette.setColor(QPalette::Button, PanelDeep());
     palette.setColor(QPalette::ButtonText, Text());
     palette.setColor(QPalette::BrightText, Text());
     palette.setColor(QPalette::Light, Stroke());
     palette.setColor(QPalette::Midlight, Fill());
     palette.setColor(QPalette::Mid, Panel());
     palette.setColor(QPalette::Dark, PanelDeep());
-    palette.setColor(QPalette::Shadow, Qt::black);
+    palette.setColor(QPalette::Shadow, WithAlpha(Shadow(), 0xff));
     palette.setColor(QPalette::Highlight, Accent());
     palette.setColor(QPalette::HighlightedText, OnAccent());
     palette.setColor(QPalette::Link, AccentLight());
     palette.setColor(QPalette::LinkVisited, Accent());
-    palette.setColor(QPalette::Disabled, QPalette::WindowText, TextFaint());
-    palette.setColor(QPalette::Disabled, QPalette::Text, TextFaint());
-    palette.setColor(QPalette::Disabled, QPalette::ButtonText, TextFaint());
+    palette.setColor(QPalette::Disabled, QPalette::WindowText, TextDisabled());
+    palette.setColor(QPalette::Disabled, QPalette::Text, TextDisabled());
+    palette.setColor(QPalette::Disabled, QPalette::ButtonText, TextDisabled());
     return palette;
 }
 
@@ -7732,8 +7731,8 @@ void MainWindow::UpdateMenuIcons() {
         action->setIcon(MenuIcon(name));
     }
     ui->action_Open_Mods_Page->setIcon(
-        UISettings::values.theme == "lichii"
-            ? Spotlight::Icon(u"arrow-square-out", Spotlight::Color::MenuInk(), 16)
+        UISettings::IsLichiiTheme()
+            ? Spotlight::Icon(u"arrow-square-out", Spotlight::Color::MenuInk, 16)
             : QIcon{});
 }
 
@@ -7744,10 +7743,17 @@ void MainWindow::UpdateUITheme() {
     if (current_theme.isEmpty())
         current_theme = default_theme;
 
+    const bool light = current_theme == QLatin1String(Spotlight::LightTheme);
+    const bool spotlight = light || current_theme == QLatin1String(Spotlight::DarkTheme);
+    Spotlight::SetLight(light);
+    if (spotlight) {
+        current_theme = QLatin1String(Spotlight::DarkTheme);
+    }
+
     static const QFont default_font = qApp->font();
     static bool lichii_palette = false;
-    Spotlight::ApplyAppStyle(current_theme == QStringLiteral("lichii"));
-    if (current_theme == QStringLiteral("lichii")) {
+    Spotlight::ApplyAppStyle(spotlight);
+    if (spotlight) {
         qApp->setPalette(LichiiPalette());
         qApp->setFont(Spotlight::Font(13));
         lichii_palette = true;
@@ -7788,8 +7794,8 @@ void MainWindow::UpdateUITheme() {
     QFile f(theme_uri);
     if (f.open(QFile::ReadOnly | QFile::Text)) {
         QTextStream ts(&f);
-        qApp->setStyleSheet(ts.readAll());
-        setStyleSheet(ts.readAll());
+        const QString sheet = ts.readAll();
+        qApp->setStyleSheet(spotlight ? Spotlight::ResolveStyleSheet(sheet) : sheet);
     } else {
         LOG_ERROR(Frontend, "Unable to set style \"{}\", stylesheet file not found",
                   UISettings::values.theme);

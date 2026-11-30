@@ -34,18 +34,18 @@ Palette ToneColors(Notice::Tone tone) {
     switch (tone) {
     case Notice::Tone::Success:
         return {Color::Success(), Tinted(Color::Success(), 0x14), Tinted(Color::Success(), 0x33),
-                QColor(0xff, 0xff, 0xff, 0xb8), u"check-circle"};
+                Color::TextSoft(), u"check-circle"};
     case Notice::Tone::Error:
         return {Color::Destructive(), Tinted(Color::Destructive(), 0x1f),
-                Tinted(Color::Destructive(), 0x40), QColor(0xff, 0xc2, 0xd2), u"warning-circle"};
+                Tinted(Color::Destructive(), 0x40), Color::DestructiveText(), u"warning-circle"};
     case Notice::Tone::Warning:
         return {Color::Warning(), Tinted(Color::Warning(), 0x14), Tinted(Color::Warning(), 0x33),
-                QColor(0xff, 0xe7, 0xb3), u"warning-circle"};
+                Color::WarningText(), u"warning-circle"};
     case Notice::Tone::Neutral:
         break;
     }
-    return {Color::TextSecondary(), QColor(0xff, 0xff, 0xff, 0x0a), Color::StrokeSubtle(),
-            QColor(0xff, 0xff, 0xff, 0xb8), u"info"};
+    return {Color::TextSecondary(), Color::Ink(0x0a), Color::StrokeSubtle(), Color::TextSoft(),
+            u"info"};
 }
 
 } // namespace

@@ -171,14 +171,14 @@ QString GetDirectionName(const std::string& direction) {
 
 // Paper: controls-map-buttons. Cards, binding labels, combo boxes and pills of the Map buttons page.
 QString PlayerStyle() {
-    return QStringLiteral(R"(
+    return Spotlight::ResolveStyleSheet(QStringLiteral(R"(
 QWidget[spotlightTransparent="true"],
 PlayerControlPreview {
     background: transparent;
 }
 QGroupBox[card="true"] {
-    background-color: rgba(255, 255, 255, 13);
-    border: 1px solid rgba(255, 255, 255, 20);
+    background-color: @fillFaint@;
+    border: 1px solid @strokeSubtle@;
     border-radius: 18px;
     margin: 0;
     padding: 41px 14px 14px 14px;
@@ -190,7 +190,7 @@ QGroupBox[card="true"]::title {
     left: 14px;
     top: 14px;
     padding: 0;
-    color: #ffffff;
+    color: @text@;
 }
 QGroupBox[binding="true"],
 QGroupBox[bare="true"] {
@@ -210,10 +210,10 @@ QGroupBox[binding="true"]::title {
     left: 0;
     top: 0;
     padding: 0;
-    color: rgba(255, 255, 255, 158);
+    color: @textSecondary@;
 }
 QGroupBox[binding="true"]::title:disabled {
-    color: rgba(255, 255, 255, 92);
+    color: @textDisabled@;
 }
 QGroupBox[bare="true"]::indicator {
     width: 0;
@@ -222,22 +222,22 @@ QGroupBox[bare="true"]::indicator {
 }
 QLabel[heading="true"] {
     font: 600 13px "Lexend";
-    color: rgba(255, 255, 255, 158);
+    color: @textSecondary@;
 }
 QLabel[caption="true"] {
     font: 500 12px "Lexend";
-    color: rgba(255, 255, 255, 158);
+    color: @textSecondary@;
 }
 QLabel[small="true"] {
     font: 600 12px "Lexend";
-    color: rgba(255, 255, 255, 158);
+    color: @textSecondary@;
 }
 QLabel#labelZLThreshold,
 QLabel#labelZRThreshold {
     font: 600 11px "Lexend";
 }
 QComboBox {
-    background-color: rgba(255, 255, 255, 20);
+    background-color: @fill@;
     border: 1px solid transparent;
     border-radius: 12px;
     min-height: 32px;
@@ -247,18 +247,18 @@ QComboBox {
 }
 QComboBox:hover,
 QComboBox:on {
-    background-color: rgba(255, 255, 255, 31);
+    background-color: @control@;
 }
 QComboBox:focus {
     border-color: transparent;
 }
 QComboBox[keyboardFocus="true"] {
-    border-color: #ffffff;
+    border-color: @text@;
 }
 QPushButton[pill="fill"],
 QPushButton[pill="ghost"] {
-    background-color: rgba(255, 255, 255, 20);
-    color: #ffffff;
+    background-color: @fill@;
+    color: @text@;
     border: 1px solid transparent;
     border-radius: 17px;
     min-height: 32px;
@@ -271,11 +271,11 @@ QPushButton[pill="ghost"] {
 }
 QPushButton[pill="fill"]:hover,
 QPushButton[pill="ghost"]:hover {
-    background-color: rgba(255, 255, 255, 36);
+    background-color: @ink36@;
 }
 QPushButton[pill="fill"]:disabled,
 QPushButton[pill="ghost"]:disabled {
-    color: rgba(255, 255, 255, 92);
+    color: @textDisabled@;
 }
 QPushButton#mousePanningButton,
 QPushButton#vibrationButton,
@@ -289,11 +289,11 @@ QPushButton#motionButton {
     font: 600 12px "Lexend";
 }
 QPushButton[keyboardFocus="true"] {
-    border-color: #ffffff;
+    border-color: @text@;
 }
 QSpinBox {
-    background-color: rgba(255, 255, 255, 15);
-    border: 1px solid rgba(255, 255, 255, 31);
+    background-color: @field@;
+    border: 1px solid @menuStroke@;
     border-radius: 12px;
     min-height: 32px;
     max-height: 32px;
@@ -306,39 +306,39 @@ QSlider {
 QSlider::groove:horizontal {
     height: 6px;
     border-radius: 3px;
-    background-color: rgba(255, 255, 255, 46);
+    background-color: @controlHover@;
 }
 QSlider::sub-page:horizontal {
     height: 6px;
     border-radius: 3px;
-    background-color: #ff6b95;
+    background-color: @accent@;
 }
 QSlider::handle:horizontal {
     width: 18px;
     height: 18px;
     margin: -6px 0;
     border-radius: 9px;
-    background-color: #ffffff;
+    background-color: @text@;
 }
 QFrame#mappingHint {
-    background-color: rgba(255, 255, 255, 10);
-    border: 1px solid rgba(255, 255, 255, 20);
+    background-color: @ink10@;
+    border: 1px solid @strokeSubtle@;
     border-radius: 14px;
 }
 QLabel#mappingHintText {
     font: 400 13px "Lexend";
-    color: rgba(255, 255, 255, 184);
+    color: @textSoft@;
 }
 QFrame#deviceWarning {
-    background-color: rgba(255, 211, 122, 20);
-    border: 1px solid rgba(255, 211, 122, 51);
+    background-color: @warning20@;
+    border: 1px solid @warning51@;
     border-radius: 14px;
 }
 QLabel#labelDeviceWarning {
     font: 400 13px "Lexend";
-    color: #ffe7b3;
+    color: @warningText@;
 }
-)");
+)"));
 }
 
 /// Paper: the Set threshold card. Asks for a whole percentage; returns the old value on Cancel.
@@ -420,11 +420,11 @@ void InputBindingButton::paintEvent(QPaintEvent*) {
     if (waiting) {
         fill = Color::AccentSoft();
         stroke = Color::Accent();
-        ink = QColor(0xff, 0xc2, 0xd2);
+        ink = Color::DestructiveText();
         stroke_width = 1.5;
     } else if (!isEnabled()) {
         fill = Color::FillFaint();
-        ink.setAlpha(92);
+        ink = Color::TextDisabled();
     } else if (isDown()) {
         fill = Color::Control();
     } else if (underMouse()) {
