@@ -3381,6 +3381,14 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
     if (host_level_offset != 0) {
         flags |= VideoCommon::ImageFlagBits::TrimmedLevels;
     }
+    if (host_level_offset == 0 && info.type == ImageType::e2D && info.resources.layers > 1 &&
+        u64{info.size.width} * info.size.height * info.size.depth * info.resources.layers >
+            MaxBackedImageTexels) {
+        // Backed densely only because the allocator admitted it (nothing sparse could hold it, and
+        // a discrete card would have rejected it): stream its layers instead of re-uploading all of
+        // it whenever the guest writes one.
+        flags |= VideoCommon::ImageFlagBits::StreamedLayers;
+    }
     if (IsHugeAstcArray(runtime->device, info)) {
         flags |= VideoCommon::ImageFlagBits::AcceleratedUpload;
         flags |= VideoCommon::ImageFlagBits::Converted;

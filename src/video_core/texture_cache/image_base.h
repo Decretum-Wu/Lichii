@@ -65,6 +65,10 @@ enum class ImageFlagBits : u32 {
     NonContiguous = 1 << 24,
     GuestReplacedContents = 1 << 25,
     CompactLayers = 1 << 26,
+    /// A large array over the dense limit that the allocator backed anyway (a unified-memory device
+    /// has nowhere else to put it): its layers are uploaded as they are written like the sparse
+    /// ones, where a full upload of it is over a gigabyte.
+    StreamedLayers = 1 << 27,
 };
 DECLARE_ENUM_FLAG_OPERATORS(ImageFlagBits)
 

@@ -290,7 +290,12 @@ VkResult MemoryAllocator::AllocateImage(const VkImageCreateInfo &ci, bool dedica
             dld.vkDestroyImage(*device.GetLogical(), probe, nullptr);
         }
     }
-    const LargeImagePlan plan = AdmitLargeImage(MakeLargeImageAdmission(device, texels, bytes));
+    // Only an image over the limit needs the device's limits and the heap's spare memory, and
+    // reading the budget costs two driver queries per allocation.
+    const LargeImageAdmission admission =
+        IsTooLargeToBack(texels, bytes) ? MakeLargeImageAdmission(device, texels, bytes)
+                                        : LargeImageAdmission{.texels = texels, .bytes = bytes};
+    const LargeImagePlan plan = AdmitLargeImage(admission);
     if (plan == LargeImagePlan::Admit) {
         static std::atomic<u32> admitted{};
         if (admitted.fetch_add(1, std::memory_order_relaxed) < 32) {
