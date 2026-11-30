@@ -197,7 +197,8 @@ public:
     static QWidget* BindSetting(ConfigurationShared::Widget* source);
     static QWidget* BindFrameGeneration(QWidget* graphics);
     static QComboBox* BindCombo(QComboBox* source, const QString& placeholder = {},
-                                std::function<QString(const QComboBox&, int)> closed_label = {});
+                               std::function<QString(const QComboBox&, int)> closed_label = {},
+                               std::function<void()> before_popup = {});
     static QString ClosedSettingLabel(const QComboBox* source, u32 setting_id, int index);
     static QWidget* BindToggle(QAbstractButton* source);
     static QWidget* BindToggle(QGroupBox* source);

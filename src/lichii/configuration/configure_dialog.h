@@ -6,7 +6,6 @@
 
 #pragma once
 
-#include <functional>
 #include <memory>
 #include <vector>
 #include <QDialog>
@@ -41,6 +40,7 @@ class QCheckBox;
 class QColor;
 class QComboBox;
 class QLabel;
+class QtConfig;
 class QVBoxLayout;
 
 namespace ConfigurationShared {
@@ -72,7 +72,8 @@ public:
     explicit ConfigureDialog(QWidget* parent, HotkeyRegistry& registry_,
                              InputCommon::InputSubsystem* input_subsystem_,
                              std::vector<VkDeviceInfo::Record>& vk_device_records,
-                             Core::System& system_, bool enable_web_config = true);
+                             Core::System& system_, QtConfig& config_,
+                             bool enable_web_config = true);
     ~ConfigureDialog() override;
 
     void ApplyConfiguration();
@@ -95,6 +96,7 @@ signals:
     void OpenGameFolderRequested(const QString& folder);
     /// The Get Started wizard installed keys or firmware.
     void ContentInstalled();
+    void GraphicsPresetChanged();
 
 private:
     void changeEvent(QEvent* event) override;
@@ -126,8 +128,6 @@ private:
     const VkDeviceInfo::Record* SelectedGpu(const PresetSources& sources) const;
     int CurrentPreset(const PresetSources& sources) const;
     void ApplyPreset(const PresetSources& sources, int selection);
-    void WatchPreset(const PresetSources& sources, QObject* context,
-                     const std::function<void()>& sync);
     void BuildMicrophone(int category, ConfigureMicrophone* microphone);
     void RebuildGameFolders();
     QString GameFolderSummary() const;
@@ -136,6 +136,9 @@ private:
 
     std::unique_ptr<Ui::ConfigureDialog> ui;
     HotkeyRegistry& registry;
+    QtConfig& config;
+    bool auto_preset = false;
+    bool applying_preset = false;
 
     Core::System& system;
     const std::vector<VkDeviceInfo::Record>& devices;

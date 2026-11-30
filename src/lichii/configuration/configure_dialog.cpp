@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <tuple>
@@ -32,6 +33,7 @@
 #include <QRadioButton>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStackedWidget>
@@ -69,6 +71,7 @@
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/top_bar.h"
 #include "lichii/spotlight/widgets.h"
+#include "qt_common/config/qt_config.h"
 #include "qt_common/config/uisettings.h"
 #include "qt_common/util/vk.h"
 #include "ui_configure.h"
@@ -738,8 +741,9 @@ bool IsBuiltInFolder(const UISettings::GameDir& folder) {
 ConfigureDialog::ConfigureDialog(QWidget* parent, HotkeyRegistry& registry_,
                                  InputCommon::InputSubsystem* input_subsystem_,
                                  std::vector<VkDeviceInfo::Record>& vk_device_records,
-                                 Core::System& system_, bool enable_web_config)
+                                 Core::System& system_, QtConfig& config_, bool enable_web_config)
     : QDialog(parent), ui{std::make_unique<Ui::ConfigureDialog>()}, registry(registry_),
+      config{config_}, auto_preset{config.IsAutoGraphicsPreset()},
       system{system_}, devices{vk_device_records}, input_subsystem{input_subsystem_},
       builder{std::make_unique<ConfigurationShared::Builder>(this, !system_.IsPoweredOn())},
       applets_tab{std::make_unique<ConfigureApplets>(system_, nullptr, *builder, this)},
@@ -779,6 +783,22 @@ ConfigureDialog::ConfigureDialog(QWidget* parent, HotkeyRegistry& registry_,
             &ConfigureDialog::ExternalContentDirsChanged);
 
     ui->footer->setVisible(system.IsPoweredOn());
+    const auto sources = FindPresetSources();
+    if (sources.resolution != nullptr) {
+        const auto sync = [this, sources] {
+            if (!applying_preset) {
+                auto_preset = CurrentPreset(sources) == 0;
+                emit GraphicsPresetChanged();
+            }
+        };
+        for (auto* combo : {sources.resolution, sources.filter, sources.aa, sources.device}) {
+            if (combo != nullptr) {
+                connect(combo, &QComboBox::currentIndexChanged, this, sync);
+            }
+        }
+        connect(sources.frame_generation, &QCheckBox::toggled, this, sync);
+        sync();
+    }
     BuildSettings();
     ConfigurationShared::FitToScreen(this, QSize(1280, 800));
 }
@@ -801,6 +821,7 @@ void ConfigureDialog::ApplyConfiguration() {
     hotkeys_tab->ApplyConfiguration(registry);
     cpu_tab->ApplyConfiguration();
     graphics_tab->ApplyConfiguration();
+    config.SetAutoGraphicsPreset(auto_preset);
     graphics_advanced_tab->ApplyConfiguration();
     graphics_extensions_tab->ApplyConfiguration();
     audio_tab->ApplyConfiguration();
@@ -1806,35 +1827,31 @@ int ConfigureDialog::CurrentPreset(const PresetSources& sources) const {
     if (selected == -1) {
         return -1;
     }
-    return selected == Spotlight::SuggestedPresetTier(SelectedGpu(sources)) ? 0 : selected + 1;
+    return auto_preset && selected == Spotlight::SuggestedPresetTier(SelectedGpu(sources))
+               ? 0
+               : selected + 1;
 }
 
 void ConfigureDialog::ApplyPreset(const PresetSources& sources, int selection) {
-    const auto& preset =
-        Spotlight::PerformancePresets[selection == 0
-                                          ? Spotlight::SuggestedPresetTier(SelectedGpu(sources))
-                                          : selection - 1];
-    SettingsPage::SetComboIndex(sources.resolution,
-                                sources.resolution->findData(static_cast<u32>(preset.resolution)));
-    SettingsPage::SetComboIndex(sources.filter,
-                                sources.filter->findData(static_cast<u32>(preset.filter)));
-    SettingsPage::SetComboIndex(sources.aa,
-                                sources.aa->findData(static_cast<u32>(preset.anti_aliasing)));
-    if (sources.frame_generation->isChecked() != preset.frame_generation) {
-        sources.frame_generation->click();
+    {
+        const QScopedValueRollback applying(applying_preset, true);
+        auto_preset = selection == 0;
+        const auto& preset =
+            Spotlight::PerformancePresets[auto_preset
+                                              ? Spotlight::SuggestedPresetTier(SelectedGpu(sources))
+                                              : selection - 1];
+        SettingsPage::SetComboIndex(
+            sources.resolution, sources.resolution->findData(static_cast<u32>(preset.resolution)));
+        SettingsPage::SetComboIndex(sources.filter,
+                                    sources.filter->findData(static_cast<u32>(preset.filter)));
+        SettingsPage::SetComboIndex(sources.aa,
+                                    sources.aa->findData(static_cast<u32>(preset.anti_aliasing)));
+        if (sources.frame_generation->isChecked() != preset.frame_generation) {
+            sources.frame_generation->click();
+        }
     }
-}
-
-void ConfigureDialog::WatchPreset(const PresetSources& sources, QObject* context,
-                                  const std::function<void()>& sync) {
-    for (auto* combo : {sources.resolution, sources.filter, sources.aa}) {
-        connect(combo, &QComboBox::currentIndexChanged, context, sync);
-    }
-    connect(sources.frame_generation, &QCheckBox::toggled, context, sync);
-    if (sources.device != nullptr) {
-        connect(sources.device, &QComboBox::currentIndexChanged, context, sync);
-    }
-    sync();
+    auto_preset = CurrentPreset(sources) == 0;
+    emit GraphicsPresetChanged();
 }
 
 void ConfigureDialog::BuildGeneral(int general, int library, int controls) {
@@ -1852,13 +1869,11 @@ void ConfigureDialog::BuildGeneral(int general, int library, int controls) {
             new PresetCard(Spotlight::PerformancePresetName(2), tr("Desktop GPUs"), preset_holder),
         };
         for (int i = 0; i < static_cast<int>(cards.size()); ++i) {
-            connect(cards[i], &QAbstractButton::clicked, this, [this, sources, cards, i] {
-                ApplyPreset(sources, i);
-                cards[i]->setChecked(CurrentPreset(sources) == i);
-            });
+            connect(cards[i], &QAbstractButton::clicked, this,
+                    [this, sources, i] { ApplyPreset(sources, i); });
         }
         presets = {cards.cbegin(), cards.cend()};
-        WatchPreset(sources, preset_holder, [this, sources, cards] {
+        const auto sync = [this, sources, cards] {
             const auto* gpu = SelectedGpu(sources);
             cards[0]->SetSuggestion(
                 gpu ? QString::fromStdString(gpu->name) : tr("No GPU identified"),
@@ -1870,7 +1885,9 @@ void ConfigureDialog::BuildGeneral(int general, int library, int controls) {
                 cards[i]->setChecked(i == selected);
                 cards[i]->setEnabled(enabled);
             }
-        });
+        };
+        connect(this, &ConfigureDialog::GraphicsPresetChanged, preset_holder, sync);
+        sync();
     }
 
     auto* view = ui_tab.get();
@@ -2034,7 +2051,7 @@ void ConfigureDialog::BuildGraphics(int graphics) {
                                  Color::Accent(), presets_control);
         connect(presets_control, &Spotlight::SegmentedControl::CurrentChanged, this,
                 [this, sources](int selection) { ApplyPreset(sources, selection); });
-        WatchPreset(sources, presets_control, [this, sources, presets_control, preset_summary] {
+        const auto sync = [this, sources, presets_control, preset_summary] {
             const int selected = CurrentPreset(sources);
             const QSignalBlocker blocker(presets_control);
             if (selected == -1) {
@@ -2057,7 +2074,9 @@ void ConfigureDialog::BuildGraphics(int graphics) {
                                      .arg(Spotlight::PerformancePresetName(tier), resolution,
                                           filter, sources.aa->currentText()));
             preset_summary->show();
-        });
+        };
+        connect(this, &ConfigureDialog::GraphicsPresetChanged, presets_control, sync);
+        sync();
     }
     AddSettingRow(quick, gfx, values.fps_limit, tr("FPS limit"),
                   tr("Auto follows the game. The cap does not change a game's native frame rate."),
@@ -2219,6 +2238,7 @@ void ConfigureDialog::BuildControls(int category, int shortcuts) {
         vibration_strength.append(players[i].vibration_strength);
         auto* type = pages[i]->findChild<QComboBox*>(QStringLiteral("comboControllerType"));
         auto* profile = pages[i]->findChild<QComboBox*>(QStringLiteral("comboProfiles"));
+        auto* device = pages[i]->findChild<QComboBox*>(QStringLiteral("comboDevices"));
         auto* card = SettingsPage::Card();
         auto* card_layout = new QVBoxLayout(card);
         card_layout->setContentsMargins(1, 1, 1, 1);
@@ -2295,6 +2315,13 @@ void ConfigureDialog::BuildControls(int category, int shortcuts) {
         SettingsPage::AddRow(rows, tr("Controller type"), tr("What the game sees"),
                              QStringLiteral("game-controller"), Tints::Green(),
                              SettingsPage::BindCombo(type));
+        auto* device_selector =
+            SettingsPage::BindCombo(device, {}, {}, [player = input_tab->Player(i)] {
+                emit player->RefreshInputDevices();
+            });
+        device_selector->setAccessibleName(tr("Input device"));
+        SettingsPage::AddRow(rows, tr("Input device"), tr("Choose a connected controller"),
+                             QStringLiteral("link"), Tints::Blue(), device_selector);
         SettingsPage::AddRow(rows, tr("Motion"), tr("Gyro and touch from your controllers"),
                              QStringLiteral("arrows-out-cardinal"), Tints::Gold(),
                              configure_pair(motion_group, motion_button));

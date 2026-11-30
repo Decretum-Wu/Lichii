@@ -2780,6 +2780,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     const auto loader =
         Loader::GetLoader(*QtCommon::system, v_file, params.program_id, params.program_index);
 
+    per_game_auto_preset = false;
     if (loader != nullptr && loader->ReadProgramId(title_id) == Loader::ResultStatus::Success &&
         type == StartGameType::Normal) {
         // Load per game settings
@@ -2789,6 +2790,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                                           ? Common::FS::PathToUTF8String(file_path.filename())
                                           : fmt::format("{:016X}", title_id);
         QtConfig per_game_config(config_file_name, Config::ConfigType::PerGameConfig);
+        per_game_auto_preset = per_game_config.IsAutoGraphicsPreset();
         QtCommon::system->HIDCore().ReloadInputDevices();
         QtCommon::system->ApplySettings();
     }
@@ -4959,7 +4961,7 @@ void MainWindow::OnConfigure() {
     Settings::SetConfiguringGlobal(true);
     UISettings::values.fullscreen = ui->action_Fullscreen->isChecked();
     ConfigureDialog configure_dialog(this, hotkey_registry, input_subsystem.get(),
-                                     vk_device_records, *QtCommon::system,
+                                     vk_device_records, *QtCommon::system, *config,
                                      !multiplayer_state->IsHostingPublicRoom());
     connect(&configure_dialog, &ConfigureDialog::LanguageChanged, this,
             &MainWindow::OnLanguageChanged);
@@ -5486,6 +5488,9 @@ void MainWindow::OpenPerGameConfiguration(u64 title_id, const std::string& file_
     speed_limit_before_hotkeys.reset();
     if (result == QDialog::Accepted) {
         dialog.ApplyConfiguration();
+        if (emulation_running && title_id == QtCommon::system->GetApplicationProcessProgramID()) {
+            per_game_auto_preset = dialog.IsAutoGraphicsPreset();
+        }
     }
 
     const auto reload = UISettings::values.is_game_list_reload_pending.exchange(false);
@@ -7097,6 +7102,10 @@ void MainWindow::UpdateInGameGraphicsSummary() {
     const u32 device = values.vulkan_device.GetValue();
     const int auto_tier = Spotlight::SuggestedPresetTier(
         device < vk_device_records.size() ? &vk_device_records[device] : nullptr);
+    const bool preset_global = values.resolution_setup.UsingGlobal() &&
+                               values.scaling_filter.UsingGlobal() &&
+                               values.anti_aliasing.UsingGlobal() && values.frame_gen.UsingGlobal();
+    const bool auto_preset = preset_global ? config->IsAutoGraphicsPreset() : per_game_auto_preset;
     const Spotlight::InGameSummary summary{
         .renderer = text(ConfigurationShared::renderer_backend_texts_map,
                          values.renderer_backend.GetValue()),
@@ -7109,12 +7118,8 @@ void MainWindow::UpdateInGameGraphicsSummary() {
         .anti_aliasing =
             text(ConfigurationShared::anti_aliasing_texts_map, values.anti_aliasing.GetValue()),
         .effects = effects,
-        .preset = preset == -1          ? -1
-                  : preset == auto_tier ? 0
-                                        : preset + 1,
-        .preset_global = values.resolution_setup.UsingGlobal() &&
-                         values.scaling_filter.UsingGlobal() &&
-                         values.anti_aliasing.UsingGlobal() && values.frame_gen.UsingGlobal(),
+        .preset = preset == -1 ? -1 : auto_preset && preset == auto_tier ? 0 : preset + 1,
+        .preset_global = preset_global,
     };
     ingame_menu->SetSummary(summary);
 }
