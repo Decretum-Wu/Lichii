@@ -9,8 +9,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/nextendo_switch2.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/hle/service/ssl/cert_store.h"
+#include "core/internal_network/local_redirect.h"
 
 namespace SSL = Service::SSL;
 using SSL::CaCertificateId;
@@ -18,6 +20,14 @@ using SSL::CaCertificateId;
 namespace {
 
 using Entry = std::pair<CaCertificateId, std::vector<u8>>;
+
+// Without the host redirect's CA, which would be in every list.
+void ResetSettings() {
+    Settings::values.nextendo_enabled = false;
+    Settings::values.online_service_redirect.SetValue(false);
+    Settings::values.online_redirect_ca.SetValue({});
+    Network::LocalRedirect::Configure();
+}
 
 std::map<CaCertificateId, SSL::CertStore::Certificate> StockCertificates() {
     constexpr auto Trusted = SSL::TrustedCertStatus::EnabledTrusted;
@@ -52,7 +62,7 @@ std::vector<Entry> Certificates(SSL::CertStore& store, std::vector<CaCertificate
 } // namespace
 
 TEST_CASE("CertStore: the stock certificates while online play is off", "[core]") {
-    Settings::values.nextendo_enabled = false;
+    ResetSettings();
     SSL::CertStore store{StockCertificates()};
     REQUIRE(Certificates(store, {CaCertificateId::All}) ==
             std::vector<Entry>{{CaCertificateId::NintendoCAG3, {0x11}},
@@ -67,7 +77,10 @@ TEST_CASE("CertStore: the stock certificates while online play is off", "[core]"
 TEST_CASE("CertStore: the provider's NPLN root replaces the stock one while online play is on",
           "[core]") {
     // A store made while the provider was off follows it being turned on during the game.
-    Settings::values.nextendo_enabled = false;
+    ResetSettings();
+    SCOPE_EXIT {
+        Settings::values.nextendo_enabled = false;
+    };
     SSL::CertStore store{StockCertificates()};
     Settings::values.nextendo_enabled = true;
     const Entry root{CaCertificateId::NintendoClass2CAG3, Common::Nextendo::NplnRootCertificate()};
