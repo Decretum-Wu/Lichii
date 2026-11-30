@@ -588,17 +588,21 @@ void PresentManager::DiscardFrame(Frame* frame) {
                 // with an unsignalled semaphore and a signalled fence, as a discard would leave.
                 LOG_ERROR(Render_Vulkan, "Discarding a frame failed again with {}, resetting it",
                           string_VkResult(result));
+                // Both are made before either is replaced: a creation that throws leaves the frame
+                // as it was, so a retry can still submit it.
                 auto& dld = device.GetLogical();
-                frame->render_ready = dld.CreateSemaphore({
+                vk::Semaphore render_ready = dld.CreateSemaphore({
                     .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
                     .pNext = nullptr,
                     .flags = 0,
                 });
-                frame->present_done = dld.CreateFence({
+                vk::Fence present_done = dld.CreateFence({
                     .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
                     .pNext = nullptr,
                     .flags = VK_FENCE_CREATE_SIGNALED_BIT,
                 });
+                frame->render_ready = std::move(render_ready);
+                frame->present_done = std::move(present_done);
                 return;
             }
         }
