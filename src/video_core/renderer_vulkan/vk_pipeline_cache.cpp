@@ -371,7 +371,8 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
         info.convert_depth_mode = gl_ndc;
         break;
     case Shader::Stage::Fragment: {
-        if (std::ranges::none_of(programs, [](const Shader::IR::Program& candidate) {
+        if (program.info.stores_frag_depth &&
+            std::ranges::none_of(programs, [](const Shader::IR::Program& candidate) {
                 const auto& stores = candidate.info.stores;
                 return stores[Shader::IR::Attribute::ViewportIndex] ||
                        stores[Shader::IR::Attribute::ViewportMask];
@@ -1101,6 +1102,9 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool is_indexed) {
         graphics_key.state.Refresh(*maxwell3d, dynamic_features);
         graphics_key.state.use_array_instance_id.Assign(draw_state.use_array_instance_id);
     }
+    const auto& fragment = shader_infos[static_cast<size_t>(Maxwell::ShaderType::Pixel)];
+    graphics_key.state.RefreshFragmentDepthClampRange(
+        maxwell3d->regs, fragment && fragment->writes_fragment_depth);
     graphics_key_engine = reuse ? maxwell3d : nullptr;
     graphics_key_memory = memory;
     graphics_key_map = map;
@@ -1565,6 +1569,13 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         }
 
         const u64 stored_hash = key.Hash();
+        if (key.state.fragment_depth_clamp_range != std::array<u32, 2>{} &&
+            std::ranges::none_of(envs, [](const FileEnvironment& env) {
+                return env.ShaderStage() == Shader::Stage::Fragment &&
+                       env.SPH().ps.omap.depth != 0;
+            })) {
+            key.state.fragment_depth_clamp_range = {};
+        }
         if (key.state.driver_id != dynamic_features.driver_id ||
             key.state.driver_version != dynamic_features.driver_version) {
             key.state.driver_id = dynamic_features.driver_id;
@@ -1578,6 +1589,9 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
                 used_pipelines.try_emplace(hash, age);
                 driver_updated = true;
             }
+        }
+        if (boot_graphics.contains(hash)) {
+            return;
         }
         {
             std::scoped_lock lock{state.mutex};

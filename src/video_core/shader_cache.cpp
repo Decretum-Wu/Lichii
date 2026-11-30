@@ -504,6 +504,8 @@ std::shared_ptr<const ShaderInfo> ShaderCache::MakeShaderInfo(GenericEnvironment
         info->size_bytes = env.ReadSizeBytes();
     }
     info->lowered_native = env.LoweredNative();
+    info->writes_fragment_depth =
+        env.ShaderStage() == Shader::Stage::Fragment && env.SPH().ps.omap.depth != 0;
     const size_t size_bytes{env.SourceSizeBytes() ? env.SourceSizeBytes() : info->size_bytes};
     Register(info, cpu_addr, size_bytes);
     return info;

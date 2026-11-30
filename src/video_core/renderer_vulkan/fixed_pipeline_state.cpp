@@ -246,6 +246,23 @@ void FixedPipelineState::SetupDirtyRegisters(Tegra::Engines::Maxwell3D& maxwell3
     maxwell3d.dirty.pipeline_state_dirty = true;
 }
 
+void FixedPipelineState::RefreshFragmentDepthClampRange(const Maxwell& regs, bool writes_depth) {
+    fragment_depth_clamp_range = {};
+    using Clip = Maxwell::ViewportClipControl::GeometryClip;
+    const auto clip = regs.viewport_clip_control.geometry_clip.Value();
+    if (!writes_depth || !regs.viewport_scale_offset_enabled || !regs.zeta_enable ||
+        clip == Clip::Passthrough || clip == Clip::FrustumXYZ || clip == Clip::FrustumZ) {
+        return;
+    }
+    const auto& viewport = regs.viewports[0];
+    const auto [min_depth, max_depth] =
+        std::minmax(viewport.depth_range_near, viewport.depth_range_far);
+    if (min_depth < max_depth && std::isfinite(min_depth) && std::isfinite(max_depth) &&
+        (min_depth != 0.0f || max_depth != 1.0f)) {
+        fragment_depth_clamp_range = {std::bit_cast<u32>(min_depth), std::bit_cast<u32>(max_depth)};
+    }
+}
+
 void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFeatures& features) {
     const Maxwell& regs = maxwell3d.regs;
     const auto guest_topology = maxwell3d.draw_manager.draw_state.topology;
@@ -313,18 +330,6 @@ void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFe
         (regs.anti_alias_samples_mode != Tegra::Texture::MsaaMode::Msaa1x1 ||
          regs.tir_mode == Maxwell::TIRMode::RasterNTargetM)) {
         sample_locations = std::bit_cast<std::array<u32, 4>>(regs.multisample_sample_locations);
-    }
-    fragment_depth_clamp_range = {};
-    using Clip = Maxwell::ViewportClipControl::GeometryClip;
-    const auto clip = regs.viewport_clip_control.geometry_clip.Value();
-    const auto& primary_viewport = regs.viewports[0];
-    const auto [min_depth, max_depth] =
-        std::minmax(primary_viewport.depth_range_near, primary_viewport.depth_range_far);
-    if (regs.viewport_scale_offset_enabled && regs.zeta_enable && clip != Clip::Passthrough &&
-        clip != Clip::FrustumXYZ && clip != Clip::FrustumZ && min_depth < max_depth &&
-        std::isfinite(min_depth) && std::isfinite(max_depth) &&
-        (min_depth != 0.0f || max_depth != 1.0f)) {
-        fragment_depth_clamp_range = {std::bit_cast<u32>(min_depth), std::bit_cast<u32>(max_depth)};
     }
     const auto& guest_sample_mask = regs.sample_mask_pos;
     // Vulkan provides one mask for all four positions of the guest's pixel grid.
