@@ -231,7 +231,7 @@ TEST_CASE("The oversized BC6H array is rejected or backed without sparse residen
     CHECK(std::memcmp(upload.mapped_span.data(), download.mapped_span.data(), 16) == 0);
 }
 
-TEST_CASE("Layers are found by offset only when the image is one range",
+TEST_CASE("Finding a layer by its offset needs an image the guest mapped as one range",
           "[video_core][vulkan][unbacked_fallback]") {
     using VideoCommon::ImageFlagBits;
     CHECK(VideoCommon::LayersByOffset(ImageFlagBits::SparseLayers));
