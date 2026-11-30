@@ -61,6 +61,20 @@ constexpr PresentResult ClassifyPresent(VkResult result) {
     }
 }
 
+/// Errors the present loop recovers from by recreating the swapchain, or by discarding the frame
+/// once its attempts run out.
+constexpr bool RecoverableAtPresent(VkResult result) {
+    switch (result) {
+    case VK_ERROR_SURFACE_LOST_KHR:
+    case VK_INCOMPLETE:
+    case VK_ERROR_OUT_OF_DATE_KHR:
+    case VK_ERROR_NATIVE_WINDOW_IN_USE_KHR:
+        return true;
+    default:
+        return false;
+    }
+}
+
 enum class PresentEnd {
     Done,      ///< The attempt returned: its submit (or its own discard) retires the frame.
     Retired,   ///< A recoverable error after the copy was submitted: its fence retires the frame,

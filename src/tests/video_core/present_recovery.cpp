@@ -89,7 +89,7 @@ struct PresentError {
 };
 
 bool Recoverable(const PresentError& error) {
-    return error.result == VK_ERROR_SURFACE_LOST_KHR || error.result == VK_ERROR_OUT_OF_DATE_KHR;
+    return Vulkan::RecoverableAtPresent(error.result);
 }
 
 /// One frame's GPU-side ownership: the scheduler's flush signalled render_ready once. A submit or
