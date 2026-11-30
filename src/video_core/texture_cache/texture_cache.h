@@ -2430,7 +2430,9 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
 
     const bool gpu_unswizzle_enabled = Settings::values.gpu_unswizzle_enabled.GetValue();
 
-    if (gpu_unswizzle_enabled && IsPixelFormatBCn(image.info.format) &&
+    // Frame-budgeted unswizzling can leave the first draw sampling an empty volume.
+    if (gpu_unswizzle_enabled && !Settings::IsGPULevelHigh() &&
+        IsPixelFormatBCn(image.info.format) &&
         image.info.type == ImageType::e3D && image.info.resources.levels == 1 &&
         image.info.resources.layers == 1 && MapSizeBytes(image) >= gpu_unswizzle_maxsize &&
         False(image.flags & ImageFlagBits::GpuModified)) {
