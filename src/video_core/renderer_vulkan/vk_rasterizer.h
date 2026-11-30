@@ -302,6 +302,7 @@ private:
     }
     /// What a draw leaves for Ocarina of Time's upscalers once recorded.
     void NoteOcarinaDraw(const GraphicsPipeline& pipeline);
+    void MarkOcarinaEffectsIfAlive();
 
     void FlushWork(bool ends_pass = false);
 
@@ -468,7 +469,9 @@ private:
     VkImage oot_4k_guest_present{};
     std::optional<u64> oot_effects_frame;
     GPUVAddr oot_effects_address{};
-    VkImageView oot_effects_scene{};
+    VideoCommon::ImageViewId oot_effects_view{};
+    u32 oot_effects_generation{};
+    u32 oot_effects_stale_warnings{};
     struct OcarinaActorPose {
         u64 frame{};
         const Tegra::MemoryManager* channel{};
@@ -508,6 +511,9 @@ private:
     bool mesh_draw{}; ///< the draw being prepared uses a task/mesh pipeline
     /// Fragment output components the dynamic color write mask was last recorded with
     u32 last_color_output_mask{};
+    u32 last_integer_targets{};
+    /// The render targets' formats the integer mask above was taken from
+    u64 last_target_formats{};
     VideoCommon::OotNetwork::BypassState oot_network_bypass;
     u32 mesh_emulation_groups{};             ///< mesh workgroups of the emulated draw
     u32 mesh_emulation_vertices_per_group{}; ///< 0 unless the draw is an emulated mesh draw
