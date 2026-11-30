@@ -58,12 +58,27 @@ VK_DEFINE_HANDLE(VmaPool)
 
 #define FOR_EACH_VK_FEATURE_1_4(FEATURE)
 
+#ifdef VK_EXT_primitive_restart_index
+#define FOR_EACH_VK_PRIMITIVE_RESTART_INDEX_FEATURE(FEATURE)                                        \
+    FEATURE(EXT, PrimitiveRestartIndex, PRIMITIVE_RESTART_INDEX, primitive_restart_index)
+#else
+#define FOR_EACH_VK_PRIMITIVE_RESTART_INDEX_FEATURE(FEATURE)
+#endif
+
+#ifdef VK_KHR_maintenance8
+#define FOR_EACH_VK_MAINTENANCE_8_FEATURE(FEATURE)                                                  \
+    FEATURE(KHR, Maintenance8, MAINTENANCE_8, maintenance8)
+#else
+#define FOR_EACH_VK_MAINTENANCE_8_FEATURE(FEATURE)
+#endif
+
 // Define all features which may be used by the implementation and require an extension here.
 #define FOR_EACH_VK_FEATURE_EXT(FEATURE)                                                           \
     FEATURE(EXT, BorderColorSwizzle, BORDER_COLOR_SWIZZLE, border_color_swizzle)                   \
     FEATURE(EXT, ColorWriteEnable, COLOR_WRITE_ENABLE, color_write_enable)                         \
     FEATURE(EXT, CustomBorderColor, CUSTOM_BORDER_COLOR, custom_border_color)                      \
     FEATURE(EXT, DepthBiasControl, DEPTH_BIAS_CONTROL, depth_bias_control)                         \
+    FEATURE(EXT, DepthClampControl, DEPTH_CLAMP_CONTROL, depth_clamp_control)                      \
     FEATURE(EXT, DepthClipControl, DEPTH_CLIP_CONTROL, depth_clip_control)                         \
     FEATURE(EXT, DescriptorBuffer, DESCRIPTOR_BUFFER, descriptor_buffer)                           \
     FEATURE(EXT, ExtendedDynamicState, EXTENDED_DYNAMIC_STATE, extended_dynamic_state)             \
@@ -74,6 +89,7 @@ VK_DEFINE_HANDLE(VmaPool)
     FEATURE(EXT, IndexTypeUint8, INDEX_TYPE_UINT8, index_type_uint8)                               \
     FEATURE(EXT, LineRasterization, LINE_RASTERIZATION, line_rasterization)                        \
     FEATURE(EXT, MeshShader, MESH_SHADER, mesh_shader)                                             \
+    FOR_EACH_VK_PRIMITIVE_RESTART_INDEX_FEATURE(FEATURE)                                           \
     FEATURE(EXT, PrimitiveTopologyListRestart, PRIMITIVE_TOPOLOGY_LIST_RESTART,                    \
             primitive_topology_list_restart)                                                       \
     FEATURE(EXT, ProvokingVertex, PROVOKING_VERTEX, provoking_vertex)                              \
@@ -83,6 +99,7 @@ VK_DEFINE_HANDLE(VmaPool)
     FEATURE(KHR, CooperativeMatrix, COOPERATIVE_MATRIX, cooperative_matrix)                        \
     FEATURE(KHR, Maintenance5, MAINTENANCE_5, maintenance5)                                        \
     FEATURE(KHR, Maintenance6, MAINTENANCE_6, maintenance6)                                        \
+    FOR_EACH_VK_MAINTENANCE_8_FEATURE(FEATURE)                                                     \
     FEATURE(KHR, PipelineExecutableProperties, PIPELINE_EXECUTABLE_PROPERTIES,                     \
             pipeline_executable_properties)                                                        \
     FEATURE(KHR, ShaderQuadControl, SHADER_QUAD_CONTROL, shader_quad_control)                      \
@@ -118,9 +135,11 @@ VK_DEFINE_HANDLE(VmaPool)
     EXTENSION(KHR, MAINTENANCE_2, maintenance2)                                                    \
     EXTENSION(KHR, MAINTENANCE_3, maintenance3)                                                    \
     EXTENSION(KHR, MAINTENANCE_7, maintenance7)                                                    \
-    EXTENSION(KHR, MAINTENANCE_8, maintenance8)                                                    \
     EXTENSION(KHR, PIPELINE_LIBRARY, pipeline_library)                                             \
     EXTENSION(NV, DEVICE_DIAGNOSTICS_CONFIG, device_diagnostics_config)                            \
+    EXTENSION(NV, FRAGMENT_COVERAGE_TO_COLOR, fragment_coverage_to_color)                           \
+    EXTENSION(NV, FRAMEBUFFER_MIXED_SAMPLES, framebuffer_mixed_samples)                            \
+    EXTENSION(EXT, SAMPLE_LOCATIONS, sample_locations)                                             \
     EXTENSION(NV, GEOMETRY_SHADER_PASSTHROUGH, geometry_shader_passthrough)                        \
     EXTENSION(NV, VIEWPORT_ARRAY2, viewport_array2)                                                \
     EXTENSION(NV, VIEWPORT_SWIZZLE, viewport_swizzle)                                              \
@@ -665,6 +684,27 @@ FN_MAX_LIMIT_LIST
         return extensions.viewport_swizzle;
     }
 
+    bool IsNvFragmentCoverageToColorSupported() const {
+        return extensions.fragment_coverage_to_color;
+    }
+
+    bool IsNvFramebufferMixedSamplesSupported() const {
+        return extensions.framebuffer_mixed_samples;
+    }
+
+    const VkPhysicalDeviceSampleLocationsPropertiesEXT& SampleLocationProperties() const {
+        return properties.sample_locations;
+    }
+
+    VkSampleCountFlags GetFramebufferRasterSampleCounts() const {
+        return properties.properties.limits.framebufferNoAttachmentsSampleCounts;
+    }
+
+    VkSampleCountFlags GetFramebufferDepthSampleCounts() const {
+        const auto& limits = properties.properties.limits;
+        return limits.framebufferDepthSampleCounts & limits.framebufferStencilSampleCounts;
+    }
+
     /// Returns true if the device supports VK_NV_viewport_array2.
     bool IsNvViewportArray2Supported() const {
         return extensions.viewport_array2;
@@ -788,6 +828,12 @@ FN_MAX_LIMIT_LIST
         return features.primitive_topology_list_restart.primitiveTopologyPatchListRestart;
     }
 
+#ifdef VK_EXT_primitive_restart_index
+    bool IsPrimitiveRestartIndexSupported() const {
+        return features.primitive_restart_index.primitiveRestartIndex;
+    }
+#endif
+
     /// Returns true if the device supports VK_EXT_index_type_uint8.
     bool IsExtIndexTypeUint8Supported() const {
         return extensions.index_type_uint8;
@@ -844,6 +890,10 @@ FN_MAX_LIMIT_LIST
     /// Returns true if the device supports VK_EXT_depth_clip_control.
     bool IsExtDepthClipControlSupported() const {
         return extensions.depth_clip_control;
+    }
+
+    bool IsExtDepthClampControlSupported() const {
+        return extensions.depth_clamp_control;
     }
 
     /// Returns true if the device supports VK_EXT_depth_bias_control.
@@ -1271,7 +1321,11 @@ FN_MAX_LIMIT_LIST
 
     /// Returns true if the device supports VK_KHR_maintenance8.
     bool IsKhrMaintenance8Supported() const {
-        return extensions.maintenance8;
+#ifdef VK_KHR_maintenance8
+        return features.maintenance8.maintenance8;
+#else
+        return false;
+#endif
     }
 
     /// Returns true if the device supports UINT8 index buffer conversion via compute shader.
@@ -1421,6 +1475,7 @@ private:
         VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT graphics_pipeline_library{};
         VkPhysicalDeviceMeshShaderPropertiesEXT mesh_shader{};
         VkPhysicalDeviceDepthStencilResolveProperties depth_stencil_resolve{};
+        VkPhysicalDeviceSampleLocationsPropertiesEXT sample_locations{};
         VkPhysicalDeviceCustomBorderColorPropertiesEXT custom_border_color{};
         VkPhysicalDeviceCooperativeMatrixPropertiesKHR cooperative_matrix{};
         VkPhysicalDeviceDescriptorIndexingProperties descriptor_indexing{};

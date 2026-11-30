@@ -1388,6 +1388,11 @@ bool Device::GetSuitability(bool requires_swapchain) {
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR;
         SetNext(next, properties.push_descriptor);
     }
+    if (extensions.sample_locations) {
+        properties.sample_locations.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT;
+        SetNext(next, properties.sample_locations);
+    }
     if (extensions.depth_stencil_resolve || instance_version >= VK_API_VERSION_1_2) {
         properties.depth_stencil_resolve.sType =
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES;
@@ -1553,6 +1558,10 @@ void Device::RemoveUnsuitableExtensions() {
         features.depth_bias_control.leastRepresentableValueForceUnormRepresentation;
     RemoveExtensionFeatureIfUnsuitable(extensions.depth_bias_control, features.depth_bias_control,
                                        VK_EXT_DEPTH_BIAS_CONTROL_EXTENSION_NAME);
+
+    extensions.depth_clamp_control = features.depth_clamp_control.depthClampControl;
+    RemoveExtensionFeatureIfUnsuitable(extensions.depth_clamp_control, features.depth_clamp_control,
+                                       VK_EXT_DEPTH_CLAMP_CONTROL_EXTENSION_NAME);
 
     // VK_EXT_depth_clip_control
     extensions.depth_clip_control = features.depth_clip_control.depthClipControl;
@@ -1787,7 +1796,14 @@ void Device::RemoveUnsuitableExtensions() {
     }
 
     // VK_KHR_shader_quad_control
-    extensions.shader_quad_control = features.shader_quad_control.shaderQuadControl;
+    extensions.shader_quad_control =
+        features.shader_quad_control.shaderQuadControl &&
+        (instance_version >= VK_API_VERSION_1_2 ||
+         loaded_extensions.contains(VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME)) &&
+        supported_extensions.contains(VK_KHR_SHADER_MAXIMAL_RECONVERGENCE_EXTENSION_NAME);
+    if (extensions.shader_quad_control) {
+        loaded_extensions.insert(VK_KHR_SHADER_MAXIMAL_RECONVERGENCE_EXTENSION_NAME);
+    }
     RemoveExtensionFeatureIfUnsuitable(extensions.shader_quad_control, features.shader_quad_control,
                                        VK_KHR_SHADER_QUAD_CONTROL_EXTENSION_NAME);
 
@@ -1870,8 +1886,11 @@ void Device::RemoveUnsuitableExtensions() {
     RemoveExtensionIfUnsuitable(extensions.maintenance7, VK_KHR_MAINTENANCE_7_EXTENSION_NAME);
 
     // VK_KHR_maintenance8
-    extensions.maintenance8 = loaded_extensions.contains(VK_KHR_MAINTENANCE_8_EXTENSION_NAME);
-    RemoveExtensionIfUnsuitable(extensions.maintenance8, VK_KHR_MAINTENANCE_8_EXTENSION_NAME);
+#ifdef VK_KHR_maintenance8
+    extensions.maintenance8 = features.maintenance8.maintenance8;
+    RemoveExtensionFeatureIfUnsuitable(extensions.maintenance8, features.maintenance8,
+                                       VK_KHR_MAINTENANCE_8_EXTENSION_NAME);
+#endif
 
     // VK_KHR_synchronization2
     extensions.synchronization2 = features.synchronization2.synchronization2;
