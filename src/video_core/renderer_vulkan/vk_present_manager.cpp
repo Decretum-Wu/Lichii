@@ -580,6 +580,8 @@ void PresentManager::DiscardFrame(Frame* frame) {
         // GetRenderFrame would wait for it for ever. Let the GPU finish its work, then try again.
         LOG_ERROR(Render_Vulkan, "Discarding a frame failed with {}, retrying once the GPU is idle",
                   string_VkResult(result));
+        // A device that cannot go idle may still use the semaphore and fence, so neither can be
+        // replaced: that failure is raised below.
         result = device.GetLogical().WaitIdle();
         if (result == VK_SUCCESS) {
             result = device.GetGraphicsQueue().Submit(submit_info, *frame->present_done);
