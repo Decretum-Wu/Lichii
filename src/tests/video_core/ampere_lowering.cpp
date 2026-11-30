@@ -104,6 +104,13 @@ size_t CountOpcode(const Shader::IR::Program& program, Shader::IR::Opcode op) {
     return count;
 }
 
+TEST_CASE("Ampere capture follows code after a secondary-predicate EXIT", "[video_core][ampere]") {
+    ProgramCaptureState capture;
+    constexpr Instruction conditional_exit{{0x0000794d, 0, 0, 0}}; // EXIT P0
+    CHECK(capture.Observe(conditional_exit, 0) == ProgramCaptureState::Result::Continue);
+    CHECK(capture.Observe(EXIT, 1) == ProgramCaptureState::Result::Complete);
+}
+
 TEST_CASE("Ampere BRA.CONV always branches and BRA.DIV never does", "[video_core][ampere]") {
     // BRA.CONV UR6 skips Stg(8); BRA.DIV ~URZ falls through to Stg(8).
     const std::array<Instruction, 6> convergent{{

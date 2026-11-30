@@ -372,6 +372,7 @@ public:
 private:
     std::vector<u64> code;
     std::optional<Shader::Ampere::UnpackedNativeAmpere> unpacked_native;
+    std::vector<u8> native_branch_targets;
     ::Common::unordered_map<u32, Shader::TextureType> texture_types;
     ::Common::unordered_map<u32, Shader::TexturePixelFormat> texture_pixel_formats;
     ::Common::unordered_map<u64, u32> cbuf_values;

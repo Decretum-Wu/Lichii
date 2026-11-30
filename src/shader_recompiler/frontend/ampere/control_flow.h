@@ -80,6 +80,9 @@ struct ProgramAnalysis {
 [[nodiscard]] ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code,
                                              const LoweringOptions& options = {});
 
+/// Rebuilds the branch target map for a captured program read from the pipeline cache.
+[[nodiscard]] std::vector<u8> CollectBranchTargets(std::span<const Instruction> code);
+
 namespace Flow {
 
 using Block = Maxwell::Flow::Block;
@@ -131,8 +134,8 @@ private:
                               const Instruction& insn);
     AnalysisState AnalyzeCALL(Block* block, FunctionId function_id, Maxwell::Location pc,
                               u32 index, const Instruction& insn);
-    AnalysisState AnalyzeRET(Block* block, Maxwell::Location pc, u32 index,
-                             const Instruction& insn);
+    AnalysisState AnalyzeRET(Block* block, FunctionId function_id, Maxwell::Location pc,
+                             u32 index, const Instruction& insn);
     AnalysisState AnalyzeBRX(Block* block, FunctionId function_id, Maxwell::Location pc,
                              u32 index, const Instruction& insn);
 

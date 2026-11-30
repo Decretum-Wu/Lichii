@@ -1084,6 +1084,9 @@ void FileEnvironment::Deserialize(std::ifstream& file, bool with_mesh_state, u64
     code.resize(Common::DivCeil(code_size, sizeof(u64)));
     file.read(reinterpret_cast<char*>(code.data()), code_size);
     unpacked_native = Shader::Ampere::UnpackNativeAmpereCode(code);
+    if (unpacked_native) {
+        native_branch_targets = Shader::Ampere::CollectBranchTargets(unpacked_native->instructions);
+    }
     for (size_t i = 0; i < num_texture_types; ++i) {
         u32 key;
         Shader::TextureType type;
@@ -1155,7 +1158,7 @@ std::optional<Shader::Ampere::NativeAmpereView> FileEnvironment::NativeAmperePro
         .code = unpacked_native->instructions,
         .options = unpacked_native->options,
         .uses_async_copy = unpacked_native->uses_async_copy,
-        .branch_targets = nullptr,
+        .branch_targets = &native_branch_targets,
     };
 }
 

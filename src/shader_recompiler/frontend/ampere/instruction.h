@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -74,6 +75,19 @@ inline u64 NativeProgramKey(std::span<const Instruction> source) {
 
 constexpr u64 NativeAmpereCodeMagic = 0x455245504d41584eULL; // "NXAMPERE"
 
+[[nodiscard]] inline bool UsesNativeCodeAddress(std::span<const Instruction> code) {
+    return std::ranges::any_of(code, [](const Instruction& insn) {
+        // LEPC writing to a register, excluding instructions guarded by @!PT.
+        return insn.Bits(0, 12) == 0x34e && insn.Bits(16, 8) != 255 && insn.Bits(12, 4) != 15;
+    });
+}
+
+[[nodiscard]] inline bool UsesTensorMode(std::span<const Instruction> code) {
+    return std::ranges::any_of(code, [](const Instruction& insn) {
+        return insn.Bits(0, 12) == 0x23c && insn.Bits(12, 4) != 15; // HMMA, excluding @!PT
+    });
+}
+
 [[nodiscard]] inline bool HasNativeAmpereCode(std::span<const u64> code) noexcept {
     return code.size() >= 14 && code.back() == NativeAmpereCodeMagic;
 }
@@ -90,10 +104,16 @@ constexpr u64 NativeAmpereCodeMagic = 0x455245504d41584eULL; // "NXAMPERE"
         packed.resize(base + native.size() * 2);
         std::memcpy(packed.data() + base, native.data(), native.size_bytes());
     }
-    const u64 flags = (u64{options.geometry} << 0) | (u64{options.tensor} << 1) |
-                      (u64{options.compact_tensor} << 2) | (u64{uses_async_copy} << 3);
+    // The live title can enable tensor mode for every shader. Match the offline key when
+    // the program never uses that mode.
+    const bool uses_tensor = (options.tensor || options.compact_tensor) && UsesTensorMode(native);
+    const u64 flags = (u64{options.geometry} << 0) | (u64{uses_tensor && options.tensor} << 1) |
+                      (u64{uses_tensor && options.compact_tensor} << 2) |
+                      (u64{uses_async_copy} << 3);
     packed.push_back(flags);
-    packed.push_back(options.native_code_address);
+    packed.push_back(options.native_code_address && UsesNativeCodeAddress(native)
+                         ? options.native_code_address
+                         : 0);
     packed.push_back(static_cast<u64>(native.size()));
     packed.push_back(NativeAmpereCodeMagic);
     return packed;

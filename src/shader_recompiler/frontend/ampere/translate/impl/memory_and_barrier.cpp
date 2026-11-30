@@ -519,9 +519,10 @@ void TranslatorVisitor::BAR_SYNC() {
 void TranslatorVisitor::ALD_AST(const Instruction& insn) {
     const u32 opcode = insn.Bits(0, 12);
     const bool store = opcode == 0x322U;
+    const bool patch = insn.Bits(76, 1) != 0;
     const u32 address = insn.Bits(40, 10);
     const u32 components = insn.Bits(74, 2) + 1U;
-    if (store && address == 0x5cU && components == 1U) {
+    if (store && !patch && address == 0x5cU && components == 1U) {
         return;
     }
     const u32 value_reg = store ? insn.Bits(32, 8) : insn.Bits(16, 8);
@@ -531,6 +532,15 @@ void TranslatorVisitor::ALD_AST(const Instruction& insn) {
     const IR::U32 vertex = R(store ? insn.Bits(64, 8) : insn.Bits(32, 8));
     const u32 base_attr = address / 4U;
     for (u32 i = 0; i < components; ++i) {
+        if (patch) {
+            const auto component = static_cast<IR::Patch>(base_attr + i);
+            if (store) {
+                ir.SetPatch(component, value_reg == 255U ? ir.Imm32(0.0f) : F(value_reg + i));
+            } else {
+                F(value_reg + i, ir.GetPatch(component));
+            }
+            continue;
+        }
         const auto attr = static_cast<IR::Attribute>(base_attr + i);
         if (store) {
             ir.SetAttribute(attr, value_reg == 255U ? ir.Imm32(0.0f) : F(value_reg + i), vertex);
@@ -561,11 +571,11 @@ void TranslatorVisitor::OUT(const Instruction& insn) {
 
 void TranslatorVisitor::ISBE(const Instruction& insn) {
     const u32 opcode = insn.Bits(0, 12);
-    if (options.geometry) {
+    const Stage stage = env.ShaderStage();
+    if (options.geometry || stage == Stage::TessellationControl || stage == Stage::TessellationEval) {
         R(insn.Bits(16, 8), R(insn.Bits(24, 8)));
         return;
     }
-    const Stage stage = env.ShaderStage();
     if (stage != Stage::Task && stage != Stage::Mesh) {
         throw NotImplementedException("Stage buffer access outside task and mesh programs");
     }

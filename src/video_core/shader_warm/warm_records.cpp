@@ -91,6 +91,9 @@ std::optional<std::string> LowerProgram(std::span<const u8> program, LoweredCode
     if (analysis.instruction_count < native.size()) {
         native.resize(analysis.instruction_count);
     }
+    if (Shader::Ampere::UsesNativeCodeAddress(native)) {
+        return "Native shader reads its runtime GPU address";
+    }
     constexpr std::array<u64, ComputeHeaderWords> header{};
     const std::vector<u64> words =
         Shader::Ampere::PackNativeAmpereCode(header, native, {}, analysis.uses_async_copy);

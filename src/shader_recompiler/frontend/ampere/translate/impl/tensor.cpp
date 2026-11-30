@@ -128,8 +128,17 @@ void TranslatorVisitor::HMMA(const Instruction& insn) {
     const u32 a = insn.Bits(24, 8);
     const u32 b = insn.Bits(32, 8);
     const u32 c = insn.Bits(64, 8);
-    const u32 depth = (insn.words[2] & ~0xffU) == 0U ? 8U : 16U;
+    const u32 depth = insn.Bits(75, 1) ? 16U : 8U;
+    const bool fp32_accumulator = insn.Bits(76, 1) != 0;
     const bool short_depth = depth == 8U;
+
+    if (*mode == "stub") {
+        const u32 accumulator_count = fp32_accumulator ? 4U : 2U;
+        for (u32 i = 0; i < accumulator_count; ++i) {
+            R(dest + i, c == 255U ? ir.Imm32(0U) : R(c + i));
+        }
+        return;
+    }
 
     const IR::U32 a0 = R(a);
     const IR::U32 a1 = R(a + 1U);
@@ -140,7 +149,7 @@ void TranslatorVisitor::HMMA(const Instruction& insn) {
     const IR::U32 c0 = c == 255U ? ir.Imm32(0U) : R(c);
     const IR::U32 c1 = c == 255U ? ir.Imm32(0U) : R(c + 1U);
 
-    if (*mode == "compact" && insn.Bits(12, 4) == 7U) {
+    if (!fp32_accumulator && *mode == "compact" && insn.Bits(12, 4) == 7U) {
         const IR::Value result =
             ir.TensorMulAdd(ir.CompositeConstruct(a0, a1, a2, a3), ir.CompositeConstruct(b0, b1),
                             ir.CompositeConstruct(c0, c1), depth);
@@ -149,20 +158,23 @@ void TranslatorVisitor::HMMA(const Instruction& insn) {
         return;
     }
 
-    if (*mode == "stub") {
-        R(dest, c0);
-        R(dest + 1U, c1);
-        return;
-    }
-
-    const IR::Value c0_unpacked = ir.UnpackHalf2x16(c0);
-    const IR::Value c1_unpacked = ir.UnpackHalf2x16(c1);
-    std::array<IR::F32, 4> sums{
-        IR::F32{ir.CompositeExtract(c0_unpacked, 0U)},
-        IR::F32{ir.CompositeExtract(c0_unpacked, 1U)},
-        IR::F32{ir.CompositeExtract(c1_unpacked, 0U)},
-        IR::F32{ir.CompositeExtract(c1_unpacked, 1U)},
-    };
+    std::array<IR::F32, 4> sums = [&] {
+        if (fp32_accumulator) {
+            std::array<IR::F32, 4> values;
+            for (u32 i = 0; i < values.size(); ++i) {
+                values[i] = c == 255U ? ir.Imm32(0.0f) : F(c + i);
+            }
+            return values;
+        }
+        const IR::Value c0_unpacked = ir.UnpackHalf2x16(c0);
+        const IR::Value c1_unpacked = ir.UnpackHalf2x16(c1);
+        return std::array{
+            IR::F32{ir.CompositeExtract(c0_unpacked, 0U)},
+            IR::F32{ir.CompositeExtract(c0_unpacked, 1U)},
+            IR::F32{ir.CompositeExtract(c1_unpacked, 0U)},
+            IR::F32{ir.CompositeExtract(c1_unpacked, 1U)},
+        };
+    }();
 
     const IR::U32 lane = ir.LaneId();
     const IR::U32 a_base = ir.BitwiseAnd(lane, ir.Imm32(0x1cU));
@@ -200,15 +212,21 @@ void TranslatorVisitor::HMMA(const Instruction& insn) {
             sums[3] = ir.FPFma(av1, bv1, sums[3], fma_control);
         }
 
-        if ((pair & 3U) == 3U) {
+        if (!fp32_accumulator && (pair & 3U) == 3U) {
             for (IR::F32& sum : sums) {
                 sum = RoundHalfF32(ir, sum);
             }
         }
     }
 
-    R(dest, ir.PackHalf2x16(ir.CompositeConstruct(sums[0], sums[1])));
-    R(dest + 1U, ir.PackHalf2x16(ir.CompositeConstruct(sums[2], sums[3])));
+    if (fp32_accumulator) {
+        for (u32 i = 0; i < sums.size(); ++i) {
+            F(dest + i, sums[i]);
+        }
+    } else {
+        R(dest, ir.PackHalf2x16(ir.CompositeConstruct(sums[0], sums[1])));
+        R(dest + 1U, ir.PackHalf2x16(ir.CompositeConstruct(sums[2], sums[3])));
+    }
 }
 
 } // namespace Shader::Ampere

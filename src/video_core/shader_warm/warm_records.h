@@ -38,8 +38,8 @@ struct LoweredCode {
 };
 
 /// Captures and validates one extracted compute program as the runtime does for a dispatch and
-/// packs it with PackNativeAmpereCode (a zero shader header). Matrix multiply programs, configured
-/// per title at runtime, are not converted. Returns the error text when the program fails validation.
+/// packs it with PackNativeAmpereCode (a zero shader header). Matrix multiply programs and
+/// programs that read their GPU address are left for runtime. Returns the reason if skipped.
 std::optional<std::string> LowerProgram(std::span<const u8> program, LoweredCode& out);
 
 /// The pipeline cache key hash of laid out code (NativeShaderHash).
