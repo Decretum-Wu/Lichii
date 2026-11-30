@@ -727,9 +727,7 @@ void NextendoGameLine::Refresh() {
     const auto& live = NextendoLive::Instance();
     const auto* game = live.Find(program_id);
     // Switch 2 titles also show before their servers report players, with the version they need.
-    const auto* switch2 = Common::Nextendo::OnlinePlayActive()
-                              ? Common::Nextendo::FindSwitch2Title(program_id)
-                              : nullptr;
+    const auto* switch2 = Connected() ? Common::Nextendo::FindSwitch2Title(program_id) : nullptr;
     setVisible(game != nullptr || switch2 != nullptr);
     parts.clear();
     friend_names.clear();
