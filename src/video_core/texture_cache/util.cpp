@@ -33,6 +33,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/decode_bc.h"
+#include "video_core/texture_cache/decode_etc.h"
 #include "video_core/texture_cache/format_lookup_table.h"
 #include "video_core/texture_cache/formatter.h"
 #include "video_core/texture_cache/samples_helper.h"
@@ -1348,8 +1349,11 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
         ASSERT(copy.image_offset == Offset3D{});
         ASSERT(copy.image_subresource.base_layer == 0);
         ASSERT(copy.image_extent == mip_size);
-        ASSERT(copy.buffer_row_length == Common::AlignUp(mip_size.width, tile_size.width));
-        ASSERT(copy.buffer_image_height == Common::AlignUp(mip_size.height, tile_size.height));
+        const bool etc = VideoCore::Surface::IsPixelFormatETC2(info.format);
+        if (!etc || info.type != ImageType::Linear) {
+            ASSERT(copy.buffer_row_length == Common::AlignUp(mip_size.width, tile_size.width));
+            ASSERT(copy.buffer_image_height == Common::AlignUp(mip_size.height, tile_size.height));
+        }
 
         const auto input_offset = input.subspan(copy.buffer_offset);
         copy.buffer_offset = output_offset;
@@ -1361,7 +1365,7 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
             Tegra::Texture::ASTC::Decompress(
                 input_offset, copy.image_extent.width, copy.image_extent.height,
                 copy.image_subresource.num_layers * copy.image_extent.depth, tile_size.width,
-                tile_size.height, output.subspan(output_offset));
+                tile_size.height, output.subspan(output_offset), IsPixelFormatSRGB(info.format));
 
             output_offset += copy.image_extent.width * copy.image_extent.height *
                              copy.image_subresource.num_layers *
@@ -1384,7 +1388,7 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
             Tegra::Texture::ASTC::Decompress(
                 input_offset, copy.image_extent.width, copy.image_extent.height,
                 copy.image_subresource.num_layers * copy.image_extent.depth, tile_size.width,
-                tile_size.height, decode_scratch);
+                tile_size.height, decode_scratch, IsPixelFormatSRGB(info.format));
 
             compress(decode_scratch, copy.image_extent.width, copy.image_extent.height,
                      copy.image_subresource.num_layers * copy.image_extent.depth,
@@ -1396,6 +1400,9 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
             copy.buffer_size =
                 (aligned_plane_dim * copy.image_extent.depth * copy.image_subresource.num_layers) /
                 bpp_div;
+            output_offset += static_cast<u32>(copy.buffer_size);
+        } else if (etc) {
+            DecompressEtc2(input_offset, output.subspan(output_offset), copy, info.format);
             output_offset += static_cast<u32>(copy.buffer_size);
         } else {
             DecompressBCn(input_offset, output.subspan(output_offset), copy, info.format);
