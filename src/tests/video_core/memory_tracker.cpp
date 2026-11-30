@@ -729,6 +729,28 @@ TEST_CASE("MemoryTracker: a clean range stays clean across other writes", "[vide
     REQUIRE(tracker.IsRegionCpuModified(c, PAGE * 4));
 }
 
+TEST_CASE("MemoryTracker: repeated CPU writes restore tracking after each upload", "[video_core]") {
+    RasterizerInterface rasterizer;
+    MemoryTracker tracker{rasterizer};
+    tracker.UnmarkRegionAsCpuModified(c, PAGE * 2);
+
+    for (int write = 0; write < 2; ++write) {
+        tracker.MarkRegionAsCpuModified(c, 1);
+        REQUIRE(rasterizer.Count(c) == 0);
+
+        std::vector<Range> uploads;
+        tracker.ForEachDirtyUploadRange(
+            c, PAGE * 2, [&](u64 address, size_t size) { uploads.emplace_back(address, size); });
+        REQUIRE(uploads == std::vector<Range>{{c, PAGE}});
+        REQUIRE(rasterizer.Count(c) == 1);
+        REQUIRE(rasterizer.Count(c + PAGE) == 1);
+        REQUIRE(tracker.IsRegionUploadClean(c, PAGE * 2));
+        tracker.ForEachDirtyUploadRange(c, PAGE * 2, [](u64, size_t) {
+            FAIL("Unexpected upload of a clean page");
+        });
+    }
+}
+
 TEST_CASE("DeviceMemoryManager: UpdatePagesCachedBatch basic") {
     Core::DeviceMemory device_memory;
     Tegra::MaxwellDeviceMemoryManager manager(device_memory);

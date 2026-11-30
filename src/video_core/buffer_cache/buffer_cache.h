@@ -118,7 +118,6 @@ void BufferCache<P>::RunGarbageCollector(bool aggressive_gc) {
 
 template <class P>
 void BufferCache<P>::TickFrame() {
-    VideoCommon::g_hot_page_epoch.fetch_add(1, std::memory_order_relaxed);
     // Homebrew console apps don't create or bind any channels, so this will be nullptr.
     if (!channel_state) {
         return;
@@ -3327,8 +3326,7 @@ template <class P>
 void BufferCache<P>::BindMemoNote(BindMemo& memo, BufferId buffer_id, DAddr device_addr, u32 size,
                                   u64 cpu_epoch_before) {
     if constexpr (!IS_OPENGL) {
-        // A walk of the range leaves it clean unless something marked it meanwhile; a deduped
-        // sync did not walk it, so check.
+        // A deduped sync may skip the walk. Check that the range is clean before caching it.
         if (memory_tracker.CpuEpoch() != cpu_epoch_before ||
             (last_sync_deduped && memory_tracker.IsRegionCpuModified(device_addr, size))) {
             memo.valid = false;
@@ -3370,9 +3368,6 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
     const DAddr range_end = device_addr + size;
     static constexpr bool reuse_clean = true;
     const bool can_reuse_clean = reuse_clean && !IS_OPENGL;
-    static constexpr bool fused_clean = true;
-    const bool gather_clean = fused_clean && can_reuse_clean && !Nx2Perf::Verify();
-    bool upload_clean = true;
     const u64 cpu_epoch = can_reuse_clean ? memory_tracker.CpuEpoch() : 0;
     if (can_reuse_clean && buffer.upload_clean_epoch == cpu_epoch &&
         buffer.upload_clean_begin <= device_addr && range_end <= buffer.upload_clean_end &&
@@ -3394,9 +3389,9 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
         }
     }
     const auto note_synced_range = [&]() {
-        // Hot pages stay dirty and unprotected after a walk: they cannot seed this proof.
+        // The upload walk clears all CPU-dirty and untracked pages in the range.
         if (can_reuse_clean &&
-            (gather_clean ? upload_clean : memory_tracker.IsRegionUploadClean(device_addr, size)) &&
+            (!Nx2Perf::Verify() || memory_tracker.IsRegionUploadClean(device_addr, size)) &&
             memory_tracker.CpuEpoch() == cpu_epoch) {
             if (buffer.upload_clean_epoch == cpu_epoch &&
                 buffer.upload_clean_begin <= range_end && device_addr <= buffer.upload_clean_end) {
@@ -3435,11 +3430,10 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
         }
     }
     const auto for_each_upload_range = [&](auto&& func) {
-        bool* const clean = gather_clean ? &upload_clean : nullptr;
         if (skip_clean) {
-            memory_tracker.ForEachDirtyUploadRange(device_addr, size, func, clean);
+            memory_tracker.ForEachDirtyUploadRange(device_addr, size, func);
         } else {
-            memory_tracker.ForEachUploadRange(device_addr, size, func, clean);
+            memory_tracker.ForEachUploadRange(device_addr, size, func);
         }
     };
 #ifdef __ANDROID__
