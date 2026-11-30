@@ -814,6 +814,12 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     logical = vk::Device::Create(physical, queue_cis, ExtensionListForVulkan(loaded_extensions), first_next, dld);
     features.shader_float16_int8.shaderFloat16 = float16_math;
 
+    if (extensions.depth_clamp_control && !dld.vkCmdSetDepthClampRangeEXT) {
+        LOG_WARNING(Render_Vulkan,
+                    "VK_EXT_depth_clamp_control advertised without vkCmdSetDepthClampRangeEXT");
+        extensions.depth_clamp_control = false;
+    }
+
     graphics_queue = logical.GetQueue(graphics_family);
     present_queue = logical.GetQueue(present_family);
 
