@@ -891,6 +891,12 @@ private:
         u64 prime_seq{~u64{0}};
         u64 prime_bytes{};
         u32 prime_count{};
+        struct PrimeMemory {
+            u64 budget;
+            u64 used;
+            u64 storage_bytes;
+        };
+        std::optional<PrimeMemory> prime_memory;
         std::vector<u32> unprimed_slots;
         std::vector<u8> unprimed_queued;
         u32 requested_types_mask{0};
