@@ -87,7 +87,11 @@ constexpr FS::FileAccessMode ModeFlagsToFileAccessMode(OpenMode mode) {
 
 } // Anonymous namespace
 
-RealVfsFilesystem::RealVfsFilesystem() : VfsFilesystem(nullptr) {}
+RealVfsFilesystem::RealVfsFilesystem() : RealVfsFilesystem(MaxOpenFiles()) {}
+
+RealVfsFilesystem::RealVfsFilesystem(std::size_t max_open_files_)
+    : VfsFilesystem(nullptr), max_open_files(max_open_files_) {}
+
 RealVfsFilesystem::~RealVfsFilesystem() {
     in_dtor = true;
 }
@@ -342,13 +346,18 @@ void RealVfsFilesystem::CloseReferenceLocked(FileReference& reference) {
         return;
     }
     RemoveReferenceFromListLocked(reference);
+    if (reference.wrote) {
+        const bool had_error = reference.file->HasError();
+        reference.pending_close_error |= !reference.file->Close() || had_error;
+        reference.wrote = false;
+    }
     reference.file.reset();
     num_open_files--;
     InsertReferenceIntoListLocked(reference);
 }
 
 void RealVfsFilesystem::EvictSingleReferenceLocked() {
-    if (num_open_files < MaxOpenFiles() || open_references.empty()) {
+    if (num_open_files < max_open_files || open_references.empty()) {
         return;
     }
 
@@ -446,7 +455,9 @@ std::size_t RealVfsFile::Write(const u8* data, std::size_t length, std::size_t o
     if (!reference->file || !reference->file->Seek(static_cast<s64>(offset))) {
         return 0;
     }
-    return reference->file->WriteSpan(std::span{data, length});
+    const auto written = reference->file->WriteSpan(std::span{data, length});
+    reference->wrote |= written != 0;
+    return written;
 }
 
 bool RealVfsFile::Flush() {
@@ -454,7 +465,9 @@ bool RealVfsFile::Flush() {
         return true;
     }
     std::scoped_lock lk{base.list_lock};
-    return !reference->file || (reference->file->Flush() && !reference->file->HasError());
+    const bool close_failed = std::exchange(reference->pending_close_error, false);
+    const bool flushed = !reference->file || (reference->file->Flush() && !reference->file->HasError());
+    return flushed && !close_failed;
 }
 
 bool RealVfsFile::Rename(std::string_view name) {

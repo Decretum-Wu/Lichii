@@ -19,7 +19,7 @@ TEST_CASE("A guest flush writes buffered bytes while the file is still open",
           "[core][vfs][guest_flush]") {
     const Tests::TempDir temp{"lichii-save-flush"};
     const auto path = temp / "save.bin";
-    FileSys::RealVfsFilesystem real;
+    FileSys::RealVfsFilesystem real{1};
     const auto backend = real.CreateFile(Common::FS::PathToUTF8String(path));
     REQUIRE(backend);
     FileSys::Fsa::IFile file{backend};
@@ -32,6 +32,13 @@ TEST_CASE("A guest flush writes buffered bytes while the file is still open",
     SECTION("nonempty write with the flush flag") {
         REQUIRE(file.Write(0, &byte, sizeof(byte), FileSys::WriteOption::Flush) == ResultSuccess);
     }
+    SECTION("a healthy eviction writes the pending bytes before the guest flush") {
+        const auto other = real.CreateFile(Common::FS::PathToUTF8String(temp / "other.bin"));
+        REQUIRE(other);
+        REQUIRE(file.Write(0, &byte, sizeof(byte), FileSys::WriteOption::None) == ResultSuccess);
+        REQUIRE(std::filesystem::file_size(path) == 0);
+        CHECK(other->GetSize() == 0);
+    }
     CHECK(std::filesystem::file_size(path) == sizeof(byte));
     CHECK(file.Flush() == ResultSuccess);
 }
@@ -41,7 +48,7 @@ TEST_CASE("A guest flush reports a buffered write that the host rejected",
           "[core][vfs][guest_flush]") {
     const Tests::TempDir temp{"lichii-save-flush"};
     const auto path = temp / "save.bin";
-    FileSys::RealVfsFilesystem real;
+    FileSys::RealVfsFilesystem real{1};
     const auto backend = real.CreateFile(Common::FS::PathToUTF8String(path));
     REQUIRE(backend);
     FileSys::Fsa::IFile file{backend};
@@ -56,15 +63,34 @@ TEST_CASE("A guest flush reports a buffered write that the host rejected",
     REQUIRE(setrlimit(RLIMIT_FSIZE, &blocked_limit) == 0);
     SCOPE_EXIT { setrlimit(RLIMIT_FSIZE, &previous_limit); };
 
-    SECTION("explicit flush after a successful buffered write") {
-        REQUIRE(file.Write(0, &byte, sizeof(byte), FileSys::WriteOption::None) == ResultSuccess);
+    SECTION("the first guest flush fails while the stream is open") {
+        SECTION("explicit flush after a successful buffered write") {
+            REQUIRE(file.Write(0, &byte, sizeof(byte), FileSys::WriteOption::None) == ResultSuccess);
+            CHECK(file.Flush() == ResultUnknown);
+        }
+        SECTION("nonempty write with the flush flag") {
+            CHECK(file.Write(0, &byte, sizeof(byte), FileSys::WriteOption::Flush) == ResultUnknown);
+        }
+        REQUIRE(setrlimit(RLIMIT_FSIZE, &previous_limit) == 0);
         CHECK(file.Flush() == ResultUnknown);
+        CHECK(std::filesystem::file_size(path) == 0);
     }
-    SECTION("nonempty write with the flush flag") {
-        CHECK(file.Write(0, &byte, sizeof(byte), FileSys::WriteOption::Flush) == ResultUnknown);
+    SECTION("closing the evicted stream fails before any guest flush") {
+        const auto other = real.CreateFile(Common::FS::PathToUTF8String(temp / "other.bin"));
+        REQUIRE(other);
+        REQUIRE(file.Write(0, &byte, sizeof(byte), FileSys::WriteOption::None) == ResultSuccess);
+        CHECK(other->GetSize() == 0);
+        REQUIRE(setrlimit(RLIMIT_FSIZE, &previous_limit) == 0);
+        CHECK(std::filesystem::file_size(path) == 0);
+        SECTION("explicit flush reports the lost write once") {
+            CHECK(file.Flush() == ResultUnknown);
+            CHECK(file.Flush() == ResultSuccess);
+        }
+        SECTION("a write with the flush flag reports the lost write once after reopening") {
+            CHECK(file.Write(0, &byte, sizeof(byte), FileSys::WriteOption::Flush) == ResultUnknown);
+            CHECK(std::filesystem::file_size(path) == sizeof(byte));
+            CHECK(file.Flush() == ResultSuccess);
+        }
     }
-    REQUIRE(setrlimit(RLIMIT_FSIZE, &previous_limit) == 0);
-    CHECK(file.Flush() == ResultUnknown);
-    CHECK(std::filesystem::file_size(path) == 0);
 }
 #endif
