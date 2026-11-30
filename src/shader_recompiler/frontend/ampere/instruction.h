@@ -9,6 +9,8 @@
 #include <cstring>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/common_types.h"
@@ -53,6 +55,21 @@ struct NativeAmpereView {
 inline bool LowerExtended() {
     const char* value = std::getenv("EDEN_NX2_LOWER_EXTENDED");
     return value == nullptr || value[0] != '0';
+}
+
+[[nodiscard]] inline std::optional<std::string_view> ResolveTensorMode(
+    const LoweringOptions& options) {
+    static const std::optional<std::string> forced_mode = []() -> std::optional<std::string> {
+        const char* value = std::getenv("EDEN_NX2_TENSOR");
+        return value ? std::optional<std::string>{value} : std::nullopt;
+    }();
+    if (forced_mode) {
+        return std::string_view{*forced_mode};
+    }
+    if (!options.tensor) {
+        return std::nullopt;
+    }
+    return options.compact_tensor ? std::string_view{"compact"} : std::string_view{"1"};
 }
 
 // EDEN_NX2_STRONG_GLOBAL_FENCE=1: LDG/STG .STRONG.GPU fenced with MEMBAR.GL on both sides

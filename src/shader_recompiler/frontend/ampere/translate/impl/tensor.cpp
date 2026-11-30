@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
-#include <cstdlib>
 #include <optional>
 #include <string_view>
 
@@ -11,17 +10,6 @@
 
 namespace Shader::Ampere {
 namespace {
-
-[[nodiscard]] std::optional<std::string_view> ResolveTensorMode(
-    const LoweringOptions& options) noexcept {
-    if (const char* const forced_mode = std::getenv("EDEN_NX2_TENSOR"); forced_mode != nullptr) {
-        return std::string_view{forced_mode};
-    }
-    if (!options.tensor) {
-        return std::nullopt;
-    }
-    return options.compact_tensor ? std::string_view{"compact"} : std::string_view{"1"};
-}
 
 /// Rounds an F32 accumulator to IEEE-754 binary16 and converts back to F32 using explicit bit
 /// operations matching `emit_spirv_tensor.cpp`, preventing GPU compilers from eliminating an

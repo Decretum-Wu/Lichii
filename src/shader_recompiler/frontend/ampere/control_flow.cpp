@@ -120,7 +120,7 @@ void Split(Flow::Block* old_block, Flow::Block* new_block, Maxwell::Location pc)
 }
 
 [[nodiscard]] bool ValidateTier1Instruction(const Instruction& insn, const LoweringOptions& options,
-                                            std::string_view& error) noexcept {
+                                            bool lower_extended, std::string_view& error) noexcept {
     const u32 opcode = insn.Bits(0, 12);
     const u32 dest = insn.Bits(16, 8);
     const u32 pred = insn.Bits(12, 4);
@@ -182,11 +182,11 @@ void Split(Flow::Block* old_block, Flow::Block* new_block, Maxwell::Location pc)
     }
     case 0xab9: case 0xabb: {
         const u32 width = insn.Bits(73, 3);
-        const u32 alignment = !LowerExtended() ? 4U
+        const u32 alignment = !lower_extended ? 4U
                               : opcode == 0xabb ? 1U
                               : width >= 4     ? 4U
                                                : (width >= 2 ? 2U : 1U);
-        if ((!LowerExtended() && width < 4) || dest >= 63 || width > 5 ||
+        if ((!lower_extended && width < 4) || dest >= 63 || width > 5 ||
             (width == 5 && ((dest & 1) || dest + 1 >= 63)) || CbufBank(insn) >= 18 ||
             (insn.Bits(38, 16) % alignment) != 0 || insn.Bits(62, 2) ||
             (insn.words[2] & ~0xe00U) != (opcode == 0xab9 ? 0U : 0x08000000U) ||
@@ -1010,20 +1010,10 @@ struct AmpereBranchTableInfo {
     return std::nullopt;
 }
 
-[[nodiscard]] std::optional<std::string_view> ResolveTensorMode(
-    const LoweringOptions& options) noexcept {
-    if (const char* const forced_mode = std::getenv("EDEN_NX2_TENSOR"); forced_mode != nullptr) {
-        return std::string_view{forced_mode};
-    }
-    if (!options.tensor) {
-        return std::nullopt;
-    }
-    return options.compact_tensor ? std::string_view{"compact"} : std::string_view{"1"};
-}
-
 [[nodiscard]] bool ValidateTier2Instruction(std::span<const Instruction> code, u32 index,
                                             const Instruction& insn,
                                             const LoweringOptions& options,
+                                            bool lower_extended, bool tensor_enabled,
                                             u32& required_texture_buffer,
                                             const std::vector<u8>& branch_targets,
                                             std::string_view& error) noexcept {
@@ -1246,7 +1236,7 @@ struct AmpereBranchTableInfo {
     }
     case 0x243: // F2IP
         if ((insn.words[1] & ~0xffU) || (insn.words[2] & ~0xd8ffU) != 0x400U ||
-            (!LowerExtended() && insn.Bits(24, 8) != 255U)) {
+            (!lower_extended && insn.Bits(24, 8) != 255U)) {
             return fail("native packed float-to-byte mode");
         }
         return true;
@@ -1302,7 +1292,7 @@ struct AmpereBranchTableInfo {
             return true;
         }
         if ((insn.words[2] & ~0x400U) != (uniform ? 0x08001000U : 0x1000U) ||
-            (insn.words[1] & (!uniform || LowerExtended() ? 0xcfffff00U : 0xffffff00U))) {
+            (insn.words[1] & (!uniform || lower_extended ? 0xcfffff00U : 0xffffff00U))) {
             return fail("native byte-to-float conversion mode");
         }
         return true;
@@ -1920,7 +1910,7 @@ struct AmpereBranchTableInfo {
         }
         return true;
     case 0x23c: { // HMMA.1688/.16816.F16/F32
-        if (!ResolveTensorMode(options)) {
+        if (!tensor_enabled) {
             return fail("native matrix multiply (set EDEN_NX2_TENSOR to emulate)");
         }
         const u32 dest = insn.Bits(16, 8);
@@ -2253,6 +2243,8 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
         analysis.error = "invalid native program size";
         return analysis;
     }
+    const bool lower_extended = LowerExtended();
+    const bool tensor_enabled = ResolveTensorMode(options).has_value();
     analysis.uses_async_copy = std::any_of(code.begin(), code.end(), [](const Instruction& insn) {
         return insn.Bits(0, 12) == 0xfae;
     });
@@ -2483,14 +2475,15 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
         default: {
             if (IsDirectTier1Opcode(opcode)) {
                 std::string_view tier1_error;
-                if (!ValidateTier1Instruction(insn, options, tier1_error)) {
+                if (!ValidateTier1Instruction(insn, options, lower_extended, tier1_error)) {
                     return fail(index, tier1_error);
                 }
                 break;
             }
             if (IsDirectTier2Opcode(opcode)) {
                 std::string_view tier2_error;
-                if (!ValidateTier2Instruction(code, index, insn, options,
+                if (!ValidateTier2Instruction(code, index, insn, options, lower_extended,
+                                              tensor_enabled,
                                               analysis.required_texture_buffer,
                                               analysis.branch_targets, tier2_error)) {
                     return fail(index, tier2_error);
