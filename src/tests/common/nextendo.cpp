@@ -14,6 +14,7 @@
 #include <mutex>
 #include <random>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -632,6 +633,18 @@ TEST_CASE("Nextendo: a sign-in the authorize page refuses entirely doesn't open 
     REQUIRE(fake.Param(std::string{Nextendo::AuthorizePath}, "scope") ==
             std::string{Nextendo::OnlineScopes});
     REQUIRE(fake.Hits(TokenPath) == 0);
+}
+
+TEST_CASE("Nextendo: a sign-in cancelled while it checks the authorize page doesn't open it",
+          "[common]") {
+    FakeNextendo fake;
+    std::stop_source stop;
+    fake.Before(std::string{Nextendo::AuthorizePath}, [&stop] { stop.request_stop(); });
+    FakeBrowser browser{std::vector<std::string>{}};
+    const auto result = Nextendo::SignIn(ClientId, Profile, browser.Opener(), stop.get_token());
+    REQUIRE_FALSE(result.ok);
+    REQUIRE(result.error == "Sign-in was cancelled.");
+    REQUIRE(browser.scopes.empty());
 }
 
 TEST_CASE("Nextendo: a declined sign-in is not asked again", "[common]") {

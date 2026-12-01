@@ -1161,6 +1161,10 @@ SignInResult SignIn(std::string_view client_id, const Common::UUID& profile,
 
     ApiClient api{15};
     auto scope = AllowedScopes(api, client_id, callback_port);
+    if (stop.stop_requested()) {
+        out.error = "Sign-in was cancelled.";
+        return out;
+    }
     if (!scope) {
         out.error = "nextendo.network doesn't let Lichii sign in: the app may not use the scopes "
                     "online play needs.";
