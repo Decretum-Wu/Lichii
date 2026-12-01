@@ -22,6 +22,10 @@
 #include "core/hle/service/service.h"
 #include "tests/audio_core/sysmix_test_context.h"
 
+#ifdef _WIN32
+#undef GetObject
+#endif
+
 // A profile without a Nextendo account has no network service account. The licence context the
 // game waits on is done at once and reports that, rather than an event that never fires.
 TEST_CASE("acc licence kind context without a network service account", "[core][acc]") {

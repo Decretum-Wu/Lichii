@@ -22,6 +22,10 @@
 #include "core/internal_network/network.h"
 #include "tests/audio_core/sysmix_test_context.h"
 
+#ifdef _WIN32
+#undef GetObject
+#endif
+
 namespace {
 
 constexpr u32 OutMagic = 0x4f434653;
