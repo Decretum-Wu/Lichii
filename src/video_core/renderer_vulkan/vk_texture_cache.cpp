@@ -5098,7 +5098,10 @@ VkImageView ImageView::TypelessReadView(Shader::TextureType texture_type,
     }
     const VkFormat host_format{
         MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, false, read_pixel_format).format};
-    const auto rgba_format{TypelessReadViewFormat(host_format)};
+    // Without format lists images aren't mutable: keep the layout-identical A8B8G8R8 format.
+    const auto rgba_format{device->IsKhrImageFormatListSupported()
+                               ? TypelessReadViewFormat(host_format)
+                               : std::nullopt};
     const VkFormat vk_format{rgba_format.value_or(host_format)};
     const bool view_compatible{
         VideoCore::Surface::IsViewCompatible(format, read_pixel_format, false, true)};
