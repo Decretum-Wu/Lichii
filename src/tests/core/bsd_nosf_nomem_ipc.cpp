@@ -344,4 +344,49 @@ TEST_CASE("BSD Switch 2 NoSf eventfds and NoMem messages", "[sockets][ipc]") {
         CHECK(received.raw(2) == 4);
         CHECK(std::memcmp(memory + 0x1000, "ping", 4) == 0);
     }
+
+    // gRPC's wakeup fd: an availability check with EventFd(0, 0) and Close, then
+    // EventFd(0, EFD_NONBLOCK | EFD_CLOEXEC) = 6, which it drains until EAGAIN.
+    SECTION("gRPC's wakeup eventfd") {
+        constexpr u32 Again = 11;
+        constexpr u32 PollIn = 1;
+        const Reply probe = call(31, std::array{0u, 0u, 0u, 0u}, {}, {});
+        REQUIRE(probe.ret() >= 0);
+        CHECK(call(26, std::array{static_cast<u32>(probe.ret())}, {}, {}).ret() == 0);
+
+        const Reply created = call(31, std::array{6u, 0u, 0u, 0u}, {}, {});
+        REQUIRE(created.ret() >= 0);
+        const u32 fd = static_cast<u32>(created.ret());
+        SCOPE_EXIT {
+            call(26, std::array{fd}, {}, {});
+        };
+        // F_GETFL shows O_NONBLOCK.
+        CHECK(call(20, std::array{fd, 3u, 0u}, {}, {}).ret() == 0x800);
+
+        const std::array value{Buffer{Base, 8}};
+        const Reply empty = call(25, std::array{fd}, {}, value);
+        CHECK(empty.ret() == -1);
+        CHECK(empty.bsd_errno() == Again);
+
+        const u64 one = 1;
+        std::memcpy(memory, &one, sizeof(one));
+        CHECK(call(24, std::array{fd}, value, {}).ret() == 8);
+
+        // pollfd: fd, events, revents
+        const std::array<u32, 2> pollfd{fd, PollIn};
+        std::memcpy(memory + 0x100, pollfd.data(), sizeof(pollfd));
+        const std::array pollfds{Buffer{Base + 0x100, sizeof(pollfd)}};
+        const Reply polled = call(6, std::array{1u, 0u}, pollfds, pollfds);
+        CHECK(polled.ret() == 1);
+        u32 revents_word;
+        std::memcpy(&revents_word, memory + 0x104, sizeof(revents_word));
+        CHECK((revents_word >> 16) == PollIn);
+
+        std::memset(memory, 0, 8);
+        CHECK(call(25, std::array{fd}, {}, value).ret() == 8);
+        u64 read_value;
+        std::memcpy(&read_value, memory, sizeof(read_value));
+        CHECK(read_value == 1);
+        CHECK(call(25, std::array{fd}, {}, value).bsd_errno() == Again);
+    }
 }
