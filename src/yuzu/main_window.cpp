@@ -25,7 +25,6 @@
 #endif
 #include "updater/update_dialog.h"
 
-#include "common/fs/ryujinx_compat.h"
 #include "main_window.h"
 #include "network/network.h"
 #include "qt_common/discord/discord.h"
@@ -44,7 +43,6 @@
 #include "loading_screen.h"
 #include "qt_common/util/vk.h"
 #include "recommended_settings_dialog.h"
-#include "ryujinx_dialog.h"
 #include "set_play_time_dialog.h"
 #include "util/util.h"
 #include "yuzu/game/game_list.h"
@@ -1976,7 +1974,6 @@ void MainWindow::ConnectWidgetEvents() {
                 config->SaveAllValues();
                 Settings::values.players.SetGlobal(players_were_global);
             });
-    connect(game_list, &GameList::LinkToRyujinxRequested, this, &MainWindow::OnLinkToRyujinx);
 
     connect(this, &MainWindow::UpdateInstallProgress, this, &MainWindow::IncrementInstallProgress);
 
@@ -3485,51 +3482,6 @@ void MainWindow::OnGameListOpenPerGameProperties(const std::string& file) {
     }
 
     OpenPerGameConfiguration(title_id, file);
-}
-
-void MainWindow::OnLinkToRyujinx(const u64& program_id) {
-    namespace fs = std::filesystem;
-
-    fs::path ryu_dir;
-
-    // find an existing Ryujinx linked path in config.ini; if it exists, use it as a "hint"
-    // If it's not defined in config.ini, use default
-    const fs::path existing_path =
-        UISettings::values.ryujinx_link_paths
-            .value(program_id, QDir(Common::FS::GetLegacyPath(Common::FS::RyujinxDir)))
-            .filesystemAbsolutePath();
-
-    // this function also prompts the user to manually specify a portable location
-    ryu_dir = QtCommon::FS::GetRyujinxSavePath(existing_path, program_id);
-
-    if (ryu_dir.empty())
-        return;
-
-    const std::string user_id = GetProfileIDString();
-    if (user_id.empty())
-        return;
-
-    const std::string hex_program = fmt::format("{:016X}", program_id);
-
-    const fs::path eden_dir = FrontendCommon::DataManager::GetDataDir(
-                                  FrontendCommon::DataManager::DataDir::Saves, user_id) /
-                              hex_program;
-
-    // CheckUnlink basically just checks to see if one or both are linked, and prompts the user to
-    // unlink if this is the case.
-    // If it returns false, neither dir is linked so it's fine to continue
-    if (!QtCommon::FS::CheckUnlink(eden_dir, ryu_dir)) {
-        RyujinxDialog dialog(eden_dir, ryu_dir, this);
-        if (dialog.exec() == QDialog::Accepted) {
-            UISettings::values.ryujinx_link_paths.insert(
-                program_id,
-                QString::fromStdString(Common::FS::GetRyuPathFromSavePath(ryu_dir).string()));
-        }
-    } else {
-        UISettings::values.ryujinx_link_paths.remove(program_id);
-    }
-
-    config->SaveAllValues();
 }
 
 void MainWindow::OnMenuLoadFile() {

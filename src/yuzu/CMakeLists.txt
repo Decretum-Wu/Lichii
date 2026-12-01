@@ -263,6 +263,7 @@ add_executable(yuzu
     game/home_background.h game/home_background.cpp
     game/home_customize_panel.h game/home_customize_panel.cpp
     game/home_side_panel.h game/home_side_panel.cpp
+    game/menu_icons.h game/menu_icons.cpp
     game/game_details_panel.h game/game_details_panel.cpp
     game/game_details_info.h
     game/add_on_list.h game/add_on_list.cpp

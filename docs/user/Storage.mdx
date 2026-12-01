@@ -13,7 +13,7 @@ Eglantine stores its user data under a data directory. On Windows, an existing `
 | Cache | `cache/` | Cache data, including shaders. |
 | Logs | `log/` | Log files. |
 
-The Qt **File → Open Eglantine Folders** menu also provides **Open NAND Folder**, **Open SDMC Folder**, **Open Mod Folder**, and **Open Log Folder**. Save data is normally stored under `nand/user/save/`; the game's context menu item **Open Save Data Location** opens the user-save area. NAND and SDMC paths can be changed in **Emulation → Configure → System → Filesystem**. The **Save Data** path is configurable separately; by default, it follows the NAND path.
+The Qt **File → Open Eglantine Folders** menu also provides **Open NAND Folder**, **Open SDMC Folder**, **Open Mod Folder**, and **Open Log Folder**. Save data is normally stored under `nand/user/save/`; the game's context menu item **Open Data Folders → Open Save Data Location** opens the user-save area. NAND and SDMC paths can be changed in **Emulation → Configure → System → Filesystem**. The **Save Data** path is configurable separately; by default, it follows the NAND path.
 
 :::warning[Back up before changing or deleting data]
 
@@ -38,7 +38,7 @@ Cheats can be placed in either of these ways:
 
 **Method 1**
 
-- In the game list, right-click the game and choose **Open Mod Data Location**.
+- In the game list, right-click the game and choose **Open Data Folders → Open Mod Data Location**.
 - Create a file named `cheat_mycheat.txt` (the filename must start with `cheat_` to be recognized as a cheat).
 - Write the cheat into the text file.
 
@@ -46,7 +46,7 @@ This method does not account for build IDs, so cheats for previous builds will n
 
 **Method 2**
 
-- In the game list, right-click the game and choose **Open Mod Data Location**.
+- In the game list, right-click the game and choose **Open Data Folders → Open Mod Data Location**.
 - Create a folder, for example `My cheat`.
 - Inside it, create a `cheats` folder.
 - Inside `cheats`, create a file named with the build ID in hexadecimal, lowercase, and with a `.txt` extension; for example, `1234fbcde0000000.txt`.
@@ -56,7 +56,7 @@ To delete a cheat, delete its file or folder.
 
 ## Save files
 
-To open a game's save data, right-click the game in the game list and choose **Open Save Data Location**. The general user-save area can also be opened from **File → Open Eglantine Folders → Open NAND Folder**, then navigating into `user/save/`.
+To open a game's save data, right-click the game in the game list and choose **Open Data Folders → Open Save Data Location**. The general user-save area can also be opened from **File → Open Eglantine Folders → Open NAND Folder**, then navigating into `user/save/`.
 
 ## Maintaining a library
 

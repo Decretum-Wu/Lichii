@@ -541,7 +541,7 @@ GameDetailsPanel::GameDetailsPanel(QWidget* parent) : HomeSidePanel{parent} {
     body->addLayout(chip_row);
     body->addSpacing(10);
 
-    // Updates and DLC
+    // Add-ons
     add_ons_heading = MakeHeading(scroll_content);
     body->addWidget(add_ons_heading);
     add_on_list = new AddOnList(scroll_content);
@@ -868,7 +868,7 @@ void GameDetailsPanel::RetranslateUI() {
                                               : tr("Add to Favorites"));
     header->BannerEditButton()->setToolTip(tr("Change Banner"));
     header->IconEditButton()->setToolTip(tr("Change Icon"));
-    add_ons_heading->setText(tr("Updates & DLC"));
+    add_ons_heading->setText(tr("Add-Ons"));
     shaders_heading->setText(tr("Shaders"));
     pipeline_cache_key->setText(tr("Pipeline cache"));
     precompiled_key->setText(tr("Pre-compiled"));

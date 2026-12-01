@@ -65,6 +65,7 @@
 #include "yuzu/game/home_background.h"
 #include "yuzu/game/home_customize_panel.h"
 #include "yuzu/game/home_side_panel.h"
+#include "yuzu/game/menu_icons.h"
 #include "yuzu/game/search_field.h"
 #include "yuzu/main_window.h"
 #include "yuzu/shader_warm_dialog.h"
@@ -1498,62 +1499,105 @@ void GameList::PopupContextMenu(const QPoint& menu_location) {
 }
 
 void GameList::AddGamePopup(QMenu& context_menu, u64 program_id, const std::string& path) {
-    // TODO(crueter): Refactor this and make it less bad
-    QAction* favorite = context_menu.addAction(tr("Favorite"));
-    context_menu.addSeparator();
-    QAction* start_game = context_menu.addAction(tr("Start Game"));
-    QAction* start_game_global =
-        context_menu.addAction(tr("Start Game without Custom Configuration"));
-    context_menu.addSeparator();
-    QAction* open_save_location = context_menu.addAction(tr("Open Save Data Location"));
-    QAction* open_mod_location = context_menu.addAction(tr("Open Mod Data Location"));
-    QAction* open_transferable_shader_cache =
-        context_menu.addAction(tr("Open Transferable Pipeline Cache"));
     const bool has_shader_warm = ShaderWarmFilesExist(program_id);
-    QAction* prepare_shaders = context_menu.addAction(
-        has_shader_warm ? tr("Pre-compile Shaders Again") : tr("Pre-compile Shaders"));
-    QAction* delete_shader_warm = nullptr;
-    if (has_shader_warm) {
-        delete_shader_warm = context_menu.addAction(tr("Delete Pre-compiled Shaders"));
-    }
-    QAction* ryujinx = context_menu.addAction(tr("Link to Ryujinx"));
+    const bool is_nup_dump = FileSys::Nup::DumpRootFromMain(path).has_value();
+    const bool is_nup_archive =
+        !is_nup_dump &&
+        QString::fromStdString(path).endsWith(QStringLiteral(".nup"), Qt::CaseInsensitive);
+
+    QAction* favorite = context_menu.addAction(
+        MenuIcons::Make(UISettings::values.favorited_ids.contains(program_id)
+                            ? MenuIcons::Glyph::StarFilled
+                            : MenuIcons::Glyph::StarOutline),
+        tr("Favorite"));
     context_menu.addSeparator();
-    QMenu* remove_menu = context_menu.addMenu(tr("Remove"));
+    QAction* start_game =
+        context_menu.addAction(MenuIcons::Make(MenuIcons::Glyph::Play), tr("Start Game"));
+    QMenu* start_options_menu =
+        context_menu.addMenu(MenuIcons::Make(MenuIcons::Glyph::Configure),
+                             tr("Start Game Options"));
+    QAction* start_game_custom =
+        start_options_menu->addAction(tr("Start Game with Custom Configuration"));
+    QAction* start_game_global =
+        start_options_menu->addAction(tr("Start Game without Custom Configuration"));
+    context_menu.addSeparator();
+
+    QMenu* folders_menu =
+        context_menu.addMenu(MenuIcons::Make(MenuIcons::Glyph::Folder), tr("Open Data Folders"));
+    QAction* open_save_location = folders_menu->addAction(
+        MenuIcons::Make(MenuIcons::Glyph::SaveData), tr("Open Save Data Location"));
+    QAction* open_mod_location = folders_menu->addAction(
+        MenuIcons::Make(MenuIcons::Glyph::ModData), tr("Open Mod Data Location"));
+    QAction* open_transferable_shader_cache = folders_menu->addAction(
+        MenuIcons::Make(MenuIcons::Glyph::PipelineCache), tr("Open Transferable Pipeline Cache"));
+    QAction* prepare_shaders = context_menu.addAction(
+        MenuIcons::Make(MenuIcons::Glyph::Sparkles),
+        has_shader_warm ? tr("Pre-compile Shaders Again") : tr("Pre-compile Shaders"));
+    context_menu.addSeparator();
+
+    QMenu* remove_menu =
+        context_menu.addMenu(MenuIcons::Make(MenuIcons::Glyph::Trash), tr("Remove"));
     QAction* remove_update = remove_menu->addAction(tr("Remove Installed Update"));
     QAction* remove_dlc = remove_menu->addAction(tr("Remove All Installed DLC"));
     QAction* remove_custom_config = remove_menu->addAction(tr("Remove Custom Configuration"));
     QAction* remove_cache_storage = remove_menu->addAction(tr("Remove Cache Storage"));
+    remove_menu->addSeparator();
     QAction* remove_gl_shader_cache = remove_menu->addAction(tr("Remove OpenGL Pipeline Cache"));
     QAction* remove_vk_shader_cache = remove_menu->addAction(tr("Remove Vulkan Pipeline Cache"));
-    remove_menu->addSeparator();
     QAction* remove_shader_cache = remove_menu->addAction(tr("Remove All Pipeline Caches"));
+    QAction* delete_shader_warm = nullptr;
+    if (has_shader_warm) {
+        delete_shader_warm = remove_menu->addAction(tr("Remove Pre-compiled Shaders"));
+    }
+    remove_menu->addSeparator();
     QAction* remove_all_content = remove_menu->addAction(tr("Remove All Installed Contents"));
-    QMenu* play_time_menu = context_menu.addMenu(tr("Manage Play Time"));
+
+    QMenu* play_time_menu =
+        context_menu.addMenu(MenuIcons::Make(MenuIcons::Glyph::Clock), tr("Manage Play Time"));
     QAction* set_play_time = play_time_menu->addAction(tr("Edit Play Time Data"));
     QAction* remove_play_time_data = play_time_menu->addAction(tr("Remove Play Time Data"));
-    const bool is_nup_archive =
-        !FileSys::Nup::DumpRootFromMain(path) &&
-        QString::fromStdString(path).endsWith(QStringLiteral(".nup"), Qt::CaseInsensitive);
+
+    QMenu* dump_menu =
+        context_menu.addMenu(MenuIcons::Make(MenuIcons::Glyph::Dump), tr("Dump Assets"));
     // Music extraction reads the Alto-family Sound tree straight out of a NUP archive or a
     // loose dump; other content types (installed NSPs, XCI) are not supported.
     QAction* extract_music = nullptr;
-    if (is_nup_archive || FileSys::Nup::DumpRootFromMain(path)) {
-        extract_music = context_menu.addAction(tr("Dump Audio"));
+    if (is_nup_archive || is_nup_dump) {
+        extract_music = dump_menu->addAction(tr("Dump Audio"));
         extract_music->setEnabled(!nup_conversion_running);
     }
     QAction* extract_nup = nullptr;
     if (is_nup_archive) {
-        extract_nup = context_menu.addAction(tr("Dump NUP..."));
+        extract_nup = dump_menu->addAction(tr("Dump NUP..."));
         extract_nup->setEnabled(!nup_conversion_running);
     }
-    QMenu* dump_romfs_menu = context_menu.addMenu(tr("Dump RomFS"));
-    QAction* dump_romfs = dump_romfs_menu->addAction(tr("Dump RomFS"));
-    QAction* dump_romfs_sdmc = dump_romfs_menu->addAction(tr("Dump RomFS to SDMC"));
-    QAction* verify_integrity = context_menu.addAction(tr("Verify Integrity"));
-    QAction* copy_tid = context_menu.addAction(tr("Copy Title ID to Clipboard"));
+    QAction* dump_romfs = dump_menu->addAction(tr("Dump RomFS"));
+    QAction* dump_romfs_sdmc = dump_menu->addAction(tr("Dump RomFS to SDMC"));
+
+    QAction* verify_integrity =
+        context_menu.addAction(MenuIcons::Make(MenuIcons::Glyph::Verify), tr("Verify Integrity"));
+    QAction* copy_tid = context_menu.addAction(MenuIcons::Make(MenuIcons::Glyph::Copy),
+                                               tr("Copy Title ID to Clipboard"));
+
+#ifdef EGLANTINE_NX_TOOLS
+    const bool can_convert_nx = NxTools::CanConvert(path);
+#else
+    const bool can_convert_nx = false;
+#endif
+    // A single conversion stays a plain entry; only offering both keeps them behind a submenu.
+    QMenu* convert_menu = nullptr;
+    if (is_nup_dump && can_convert_nx) {
+        convert_menu = context_menu.addMenu(MenuIcons::Make(MenuIcons::Glyph::Convert),
+                                            tr("Convert ROM"));
+    }
+    const auto add_convert_action = [&](const QString& text) {
+        return convert_menu ? convert_menu->addAction(text)
+                            : context_menu.addAction(MenuIcons::Make(MenuIcons::Glyph::Convert),
+                                                     text);
+    };
     QAction* convert_nup = nullptr;
-    if (FileSys::Nup::DumpRootFromMain(path)) {
-        convert_nup = context_menu.addAction(tr("Convert to NUP..."));
+    if (is_nup_dump) {
+        convert_nup = add_convert_action(tr("Convert to NUP..."));
         convert_nup->setEnabled(!nup_conversion_running);
     }
     QAction* convert_nx = nullptr;
@@ -1562,14 +1606,15 @@ void GameList::AddGamePopup(QMenu& context_menu, u64 program_id, const std::stri
     QAction* remove_from_nx = nullptr;
     QAction* edit_nx_metadata = nullptr;
 #ifdef EGLANTINE_NX_TOOLS
-    if (NxTools::CanConvert(path)) {
-        convert_nx = context_menu.addAction(tr("Convert to NX..."));
+    if (can_convert_nx) {
+        convert_nx = add_convert_action(tr("Convert to NX..."));
         convert_nx->setEnabled(!nx_tool_running);
     }
     if (NxTools::IsNxArchive(path)) {
-        extract_nx = context_menu.addAction(tr("Dump NX..."));
+        extract_nx = dump_menu->addAction(tr("Dump NX..."));
         extract_nx->setEnabled(!nx_tool_running);
-        QMenu* nx_menu = context_menu.addMenu(tr("Manage NX Archive"));
+        QMenu* nx_menu = context_menu.addMenu(MenuIcons::Make(MenuIcons::Glyph::Archive),
+                                              tr("Manage NX Archive"));
         add_to_nx = nx_menu->addAction(tr("Add Update or DLC..."));
         remove_from_nx = nx_menu->addAction(tr("Remove Update or DLC..."));
         nx_menu->addSeparator();
@@ -1578,7 +1623,8 @@ void GameList::AddGamePopup(QMenu& context_menu, u64 program_id, const std::stri
     }
 #endif
 #if !defined(__APPLE__)
-    QMenu* shortcut_menu = context_menu.addMenu(tr("Create Shortcut"));
+    QMenu* shortcut_menu =
+        context_menu.addMenu(MenuIcons::Make(MenuIcons::Glyph::Shortcut), tr("Create Shortcut"));
     QAction* create_desktop_shortcut = shortcut_menu->addAction(tr("Add to Desktop"));
     QAction* create_applications_menu_shortcut =
         shortcut_menu->addAction(tr("Add to Applications Menu"));
@@ -1586,13 +1632,16 @@ void GameList::AddGamePopup(QMenu& context_menu, u64 program_id, const std::stri
     context_menu.addSeparator();
     QAction* edit_nup = nullptr;
     if (is_nup_archive) {
-        edit_nup = context_menu.addAction(tr("Edit NUP Metadata..."));
+        edit_nup = context_menu.addAction(MenuIcons::Make(MenuIcons::Glyph::Pencil),
+                                          tr("Edit NUP Metadata..."));
         edit_nup->setEnabled(!nup_conversion_running);
     }
-    QAction* properties = context_menu.addAction(tr("Configure Game"));
+    QAction* properties = context_menu.addAction(MenuIcons::Make(MenuIcons::Glyph::Configure),
+                                                 tr("Configure Game"));
     if (Settings::FindGamePreset(program_id) != nullptr) {
         QAction* reset_settings_prompt =
-            context_menu.addAction(tr("Show Recommended Settings Prompt Again"));
+            context_menu.addAction(MenuIcons::Make(MenuIcons::Glyph::Info),
+                                   tr("Show Recommended Settings Prompt Again"));
         reset_settings_prompt->setToolTip(
             tr("Ask about recommended settings the next time you start this game from the game "
                "list."));
@@ -1601,8 +1650,7 @@ void GameList::AddGamePopup(QMenu& context_menu, u64 program_id, const std::stri
     }
 
     favorite->setVisible(program_id != 0);
-    favorite->setCheckable(true);
-    favorite->setChecked(UISettings::values.favorited_ids.contains(program_id));
+    folders_menu->menuAction()->setVisible(program_id != 0);
     open_save_location->setVisible(program_id != 0);
     open_mod_location->setVisible(program_id != 0);
     open_transferable_shader_cache->setVisible(program_id != 0);
@@ -1620,6 +1668,8 @@ void GameList::AddGamePopup(QMenu& context_menu, u64 program_id, const std::stri
         emit OpenFolderRequested(program_id, GameListOpenTarget::SaveData, path);
     });
     connect(start_game, &QAction::triggered, this,
+            [this, path]() { emit BootGame(QString::fromStdString(path), StartGameType::Normal); });
+    connect(start_game_custom, &QAction::triggered, this,
             [this, path]() { emit BootGame(QString::fromStdString(path), StartGameType::Normal); });
     connect(start_game_global, &QAction::triggered, this,
             [this, path]() { emit BootGame(QString::fromStdString(path), StartGameType::Global); });
@@ -1719,9 +1769,6 @@ void GameList::AddGamePopup(QMenu& context_menu, u64 program_id, const std::stri
 #endif
     connect(properties, &QAction::triggered, this,
             [this, path]() { emit OpenPerGameGeneralRequested(path); });
-
-    connect(ryujinx, &QAction::triggered, this,
-            [this, program_id]() { emit LinkToRyujinxRequested(program_id); });
 };
 
 void GameList::AddCustomDirPopup(QMenu& context_menu, QModelIndex selected) {

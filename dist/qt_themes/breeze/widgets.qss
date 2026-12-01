@@ -265,6 +265,11 @@ QMenu::item {
     padding: 6px 24px;
 }
 
+QMenu::icon {
+    /* Nudge the icons off the menu's edge so they stand apart from the selection highlight. */
+    padding-left: 8px;
+}
+
 QMenu::item:selected:enabled {
     background: palette(highlight);
     color: palette(highlighted-text);
