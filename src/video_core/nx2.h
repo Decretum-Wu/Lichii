@@ -314,8 +314,22 @@ inline void Nx2ClearAsyncReports() {
 // region and GPU acquires read the same offsets in the first page (the CPU polls the second).
 // Something on the console copies one into the other; until that is known, the puller mirrors
 // releases that land in a second page. Every queue has such a region, so keep a small table.
+// Any two-page allocation is taken for one, though, and first-page words can have releases of
+// their own: Yoshi and the Mysterious Book releases a counter into the first word of a region
+// whose second page gets another queue's progress. Mirrored over it, the counter jumped back and
+// forth between the two sequences, and the game, reading it between releases, corrupted its heap
+// (2162-0001 after the first movie). A word that is released to directly is never mirrored into.
 inline constexpr size_t Nx2MaxSemaphoreRegions = 32;
 inline std::array<std::atomic<u64>, Nx2MaxSemaphoreRegions> g_nx2_semaphore_regions{}; // starts
+/// Per region, the first-page words (bit per 4 bytes) that a release wrote directly.
+inline std::array<std::array<std::atomic<u64>, 0x1000 / 4 / 64>, Nx2MaxSemaphoreRegions>
+    g_nx2_semaphore_direct{};
+
+inline void Nx2ClearSemaphoreDirect(size_t region) {
+    for (auto& bits : g_nx2_semaphore_direct[region]) {
+        bits.store(0, std::memory_order_relaxed);
+    }
+}
 
 inline void Nx2AddSemaphoreRegion(u64 start) {
     for (auto& region : g_nx2_semaphore_regions) {
@@ -323,9 +337,14 @@ inline void Nx2AddSemaphoreRegion(u64 start) {
             return;
         }
     }
-    for (auto& region : g_nx2_semaphore_regions) {
+    for (size_t i = 0; i < g_nx2_semaphore_regions.size(); ++i) {
+        if (g_nx2_semaphore_regions[i].load() != 0) {
+            continue;
+        }
+        // A free slot: forget the words of the region it held before.
+        Nx2ClearSemaphoreDirect(i);
         u64 expected = 0;
-        if (region.compare_exchange_strong(expected, start)) {
+        if (g_nx2_semaphore_regions[i].compare_exchange_strong(expected, start)) {
             return;
         }
     }
@@ -341,9 +360,38 @@ inline void Nx2RemoveSemaphoreRegion(u64 start) {
 
 /// A new emulation session starts: no queue has a region yet.
 inline void Nx2ClearSemaphoreRegions() {
-    for (auto& region : g_nx2_semaphore_regions) {
-        region.store(0);
+    for (size_t i = 0; i < g_nx2_semaphore_regions.size(); ++i) {
+        g_nx2_semaphore_regions[i].store(0);
+        Nx2ClearSemaphoreDirect(i);
     }
+}
+
+/// Set while the puller writes a mirror copy, so the copy doesn't count as a direct release.
+inline thread_local bool g_nx2_writing_mirror = false;
+
+/// A release (not a mirror) writes `size` bytes at `address`. Returns true the first time it lands
+/// on first-page words of a semaphore region, which are not mirrored into from then on. The puller
+/// calls it for its own releases before choosing their mirror, and the back again when it runs
+/// them, with every other engine's release.
+inline bool Nx2NoteSemaphoreRelease(u64 address, u64 size) {
+    for (size_t i = 0; i < g_nx2_semaphore_regions.size(); ++i) {
+        const u64 start = g_nx2_semaphore_regions[i].load(std::memory_order_relaxed);
+        if (start == 0 || address + size <= start || address >= start + 0x1000) {
+            continue;
+        }
+        const u64 first = (std::max)(address, start) - start;
+        const u64 end = (std::min)(address + size, start + 0x1000) - start;
+        bool marked = false;
+        for (u64 word = first / 4; word < (end + 3) / 4; ++word) {
+            const u64 bit = u64{1} << (word % 64);
+            auto& bits = g_nx2_semaphore_direct[i][word / 64];
+            if ((bits.load(std::memory_order_relaxed) & bit) == 0) {
+                marked |= (bits.fetch_or(bit, std::memory_order_relaxed) & bit) == 0;
+            }
+        }
+        return marked;
+    }
+    return false;
 }
 
 // Switch 2 sparse regions (nx2:gpu 214, word 7 bit 0x200: title 1's terrain texture arrays and
@@ -561,16 +609,24 @@ inline bool Nx2SparseUnwritten(u64 gpu_address, u64 size) {
     return true;
 }
 
-/// GPU VA in the first page that mirrors a release at `address`, or 0.
-inline u64 Nx2SemaphoreMirror(u64 address) {
-    for (const auto& region : g_nx2_semaphore_regions) {
-        const u64 start = region.load(std::memory_order_relaxed);
-        if (start == 0) {
+/// GPU VA in the first page that mirrors a `size`-byte release at `address`, or 0 (also when a
+/// first-page word the copy would write has releases of its own).
+inline u64 Nx2SemaphoreMirror(u64 address, u64 size) {
+    for (size_t i = 0; i < g_nx2_semaphore_regions.size(); ++i) {
+        const u64 start = g_nx2_semaphore_regions[i].load(std::memory_order_relaxed);
+        if (start == 0 || address < start + 0x1000 || address >= start + 0x2000) {
             continue;
         }
-        if (address >= start + 0x1000 && address < start + 0x2000) {
-            return address - 0x1000;
+        const u64 first = address - start - 0x1000;
+        const u64 end = (std::min<u64>)(first + size, 0x1000);
+        for (u64 word = first / 4; word < (end + 3) / 4; ++word) {
+            if ((g_nx2_semaphore_direct[i][word / 64].load(std::memory_order_relaxed) >>
+                 (word % 64)) &
+                1) {
+                return 0;
+            }
         }
+        return address - 0x1000;
     }
     return 0;
 }

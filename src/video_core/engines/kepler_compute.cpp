@@ -137,6 +137,7 @@ void KeplerCompute::ProcessNativeReportSemaphore(u32 argument) {
     }
     if ((argument >> 3) & 1) {
         const u32 reduction = (argument >> 9) & 7;
+        Tegra::Nx2NoteSemaphoreRelease(address, sizeof(u32));
         rasterizer->SignalFence([this, address, payload, reduction] {
             const u32 value = ReduceSemaphore(reduction, false,
                                               memory_manager.Read<u32>(address), payload);
@@ -404,6 +405,9 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                     device && (flags & ((1U << 26) | (1U << 19)))) {
                     Tegra::Nx2SemaphoreWaiters::Get().Note(
                         *device, payload, Tegra::Nx2SemaphoreWaiters::Event::Queued);
+                }
+                if (flags & ((1U << 26) | (1U << 19))) {
+                    Tegra::Nx2NoteSemaphoreRelease(address, sizeof(u32));
                 }
                 if (flags & (1U << 26)) {
                     rasterizer->SignalFence([this, address, payload, flags] {
