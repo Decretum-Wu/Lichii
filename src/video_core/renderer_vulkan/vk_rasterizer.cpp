@@ -2583,10 +2583,11 @@ void RasterizerVulkan::DrawIndirect() {
 
 VideoCommon::OotNetwork::BypassState* RasterizerVulkan::OotNetworkBypass() {
     // Temporal upscaling replaces the same output pass, so the network is skipped only while it
-    // really runs. Where it cannot evaluate — an unsupported scene depth, a draw it does not take —
-    // the bypass and the frames it saves stay, instead of paying for the network with no upscale.
+    // really runs. Without it the bypass applies as always; with it, the network runs unless the
+    // upscaler is parked between declines, because that dispatch is how it is tried again.
+    const bool temporal = OcarinaTemporalEnabled();
     const bool upscaling = VideoCommon::OotNetwork::UpscaleRanRecently(
-        OcarinaTemporalEnabled(), oot_live_dlss != nullptr,
+        temporal, oot_live_dlss != nullptr,
         oot_live_dlss && oot_live_dlss->EvaluationFailed(), oot_dlss_frame.value_or(0),
         render_trace_frame);
     if (upscaling) {
@@ -2596,10 +2597,11 @@ VideoCommon::OotNetwork::BypassState* RasterizerVulkan::OotNetworkBypass() {
         }
         return nullptr;
     }
-    if (VideoCommon::OotNetwork::BypassWhileParked(oot_fallback_retry_frame, render_trace_frame)) {
-        return &oot_network_bypass;
+    if (!VideoCommon::OotNetwork::BypassOotNetworkNow(temporal, oot_fallback_retry_frame,
+                                                      render_trace_frame)) {
+        return nullptr;
     }
-    return nullptr;
+    return &oot_network_bypass;
 }
 
 void RasterizerVulkan::TrackOotTonemappedImage() {
