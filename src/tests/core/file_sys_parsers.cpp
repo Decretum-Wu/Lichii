@@ -1602,7 +1602,7 @@ TEST_CASE("Game list platform detection reuses the selected loader",
     auto card = MakeXci({"normal", "secure"});
     constexpr size_t SecureEntry = 0x210 + 0x40;
     Put(card, SecureEntry + 8, static_cast<u64>(package.size()));
-    card.resize(card.size() - 0x10);
+    card.resize(card.size() - 0xC);
     card.insert(card.end(), package.begin(), package.end());
     Put(card, 0x138, static_cast<u64>(card.size() - 0x200));
 
