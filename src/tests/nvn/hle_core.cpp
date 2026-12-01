@@ -196,15 +196,69 @@ TEST_CASE("nvn hle device: initialize tags the object and stores the builder fla
     CHECK(rig.Call("nvnDeviceGetFlags", {Rig::I(DEVICE)}) == 0x1234);
 }
 
+TEST_CASE("nvn hle device: ray tracing sizing, uniform handles and fast-clear indices", "[nvn]") {
+    Rig rig;
+    const u64 out_as = Rig::SCRATCH;
+    const u64 out_build = Rig::SCRATCH + 8;
+    const u64 out_update = Rig::SCRATCH + 16;
+    const u64 info = Rig::SCRATCH + 64;
+    const u64 geom = Rig::SCRATCH + 128;
+    rig.memory.Put<std::array<u64, 4>>(info, {});
+    rig.memory.Put<u64>(out_as, 0x100000001ull);
+    rig.memory.Put<u64>(out_build, 0x100000001ull);
+    rig.memory.Put<u64>(out_update, 0x100000001ull);
+    rig.Call("nvnDeviceCalculateAccelerationStructureMemoryRequirements",
+             {Rig::I(DEVICE), Rig::I(info), Rig::I(out_as), Rig::I(out_build), Rig::I(out_update)});
+    CHECK(rig.memory.Get<u64>(out_as) == 0x100000);
+    CHECK(rig.memory.Get<u64>(out_build) == 0x100000);
+    CHECK(rig.memory.Get<u64>(out_update) == 0);
+
+    // Null optional output pointers are skipped without disturbing mapped outputs.
+    rig.memory.Put<u64>(out_as, 0xDEAD);
+    rig.Call("nvnDeviceCalculateAccelerationStructureMemoryRequirements",
+             {Rig::I(DEVICE), Rig::I(info), Rig::I(out_as), Rig::I(0), Rig::I(0)});
+    CHECK(rig.memory.Get<u64>(out_as) == 0x100000);
+
+    // Instance-geometry build info scales output sizes from instance count.
+    rig.memory.Put<std::array<u64, 4>>(geom, {});
+    rig.memory.Put<u32>(geom, 3);
+    rig.memory.Put<u64>(geom + 0x10, 4096);
+    rig.memory.Put<u64>(info + 0x08, geom);
+    rig.memory.Put<u64>(info + 0x10, 1);
+    rig.Call("nvnDeviceCalculateAccelerationStructureMemoryRequirements",
+             {Rig::I(DEVICE), Rig::I(info), Rig::I(out_as), Rig::I(out_build), Rig::I(out_update)});
+    CHECK(rig.memory.Get<u64>(out_as) == 0x1000 + u64{4096} * 0x130);
+    CHECK(rig.memory.Get<u64>(out_build) == u64{4096} * 0x70);
+    CHECK(rig.memory.Get<u64>(out_update) == 0);
+
+    CHECK(rig.Call("nvnDeviceRegisterFastClearStencil", {Rig::I(DEVICE), Rig::I(0)}) == 1);
+    CHECK(rig.Call("nvnDeviceRegisterFastClearColorIndex", {Rig::I(DEVICE), Rig::I(0)}) == 0);
+    CHECK(rig.Call("nvnDeviceRegisterFastClearColoriIndex", {Rig::I(DEVICE), Rig::I(0)}) == 0);
+    CHECK(rig.Call("nvnDeviceRegisterFastClearColoruiIndex", {Rig::I(DEVICE), Rig::I(0)}) == 0);
+    CHECK(rig.Call("nvnDeviceRegisterFastClearDepthIndex", {Rig::I(DEVICE), Rig::I(0)}) == 0);
+    CHECK(rig.Call("nvnDeviceRegisterFastClearStencilIndex", {Rig::I(DEVICE), Rig::I(0)}) == 0);
+
+    const u64 gpu_address = 0x1234567890ULL;
+    const u64 size = 0x100ULL;
+    const u64 expected_ubo =
+        ((u64{0x1e0000000000} + (size << 41)) & u64{0xffffe00000000000}) | (gpu_address >> 4);
+    CHECK(rig.Call("nvnDeviceGetUniformBufferHandle",
+                   {Rig::I(DEVICE), Rig::I(gpu_address), Rig::I(size)}) == expected_ubo);
+}
+
 TEST_CASE("nvn hle queue: builder layout and the SDK's queue memory size", "[nvn]") {
     Rig rig;
     rig.Call("nvnQueueBuilderSetDefaults", {Rig::I(BUILDER)});
-    // Device defaults: 64 KiB command, 256 KiB compute, 16 KiB control, 4 KiB flush threshold,
-    // NVN_QUEUE_PRIORITY_NORMAL.
-    CHECK(rig.Call("nvnQueueBuilderGetCommandMemorySize", {Rig::I(BUILDER)}) == 65536);
-    CHECK(rig.Call("nvnQueueBuilderGetComputeMemorySize", {Rig::I(BUILDER)}) == 262144);
-    CHECK(rig.Call("nvnQueueBuilderGetControlMemorySize", {Rig::I(BUILDER)}) == 16384);
-    CHECK(rig.Call("nvnQueueBuilderGetCommandFlushThreshold", {Rig::I(BUILDER)}) == 4096);
+    constexpr u64 output = BUILDER + 0x80;
+    rig.memory.Put<s32>(output, -1);
+    for (const char* getter : {"nvnQueueBuilderGetCommandMemorySize",
+                               "nvnQueueBuilderGetComputeMemorySize",
+                               "nvnQueueBuilderGetControlMemorySize",
+                               "nvnQueueBuilderGetCommandFlushThreshold",
+                               "nvnQueueBuilderGetRayTracingMemorySize"}) {
+        CHECK(rig.Call(getter, {Rig::I(BUILDER), Rig::I(output)}) == 0);
+        CHECK(rig.memory.Get<s32>(output) == 0);
+    }
     CHECK(rig.Call("nvnQueueBuilderGetQueuePriority", {Rig::I(BUILDER)}) == 100);
     // sdk+0x5e6fa0: 64 KiB command + 16 KiB control + the internal block (sdk+0x5e7cf4: scratch
     // 0x3900 + 0x1800 + a page, zcull page, 60 compute slots of 0x1100) rounded to 4 KiB.
@@ -220,12 +274,18 @@ TEST_CASE("nvn hle queue: builder layout and the SDK's queue memory size", "[nvn
     rig.Call("nvnQueueBuilderSetCommandMemorySize", {Rig::I(BUILDER), Rig::I(1000)});
     rig.Call("nvnQueueBuilderSetComputeMemorySize", {Rig::I(BUILDER), Rig::I(1000)});
     rig.Call("nvnQueueBuilderSetControlMemorySize", {Rig::I(BUILDER), Rig::I(1000)});
+    rig.Call("nvnQueueBuilderSetRayTracingMemorySize", {Rig::I(BUILDER), Rig::I(0x300000)});
+    CHECK(rig.Call("nvnQueueBuilderGetCommandMemorySize", {Rig::I(BUILDER), Rig::I(output)}) == 1);
+    CHECK(rig.memory.Get<s32>(output) == 1000);
+    CHECK(rig.Call("nvnQueueBuilderGetRayTracingMemorySize", {Rig::I(BUILDER), Rig::I(output)}) == 1);
+    CHECK(rig.memory.Get<s32>(output) == 0x300000);
     CHECK(rig.Call("nvnQueueBuilderGetQueueMemorySize", {Rig::I(BUILDER)}) == 2000 + 0x8000);
     // The builder's device survives SetDefaults, which forgets the set sizes.
     rig.Call("nvnQueueBuilderSetDevice", {Rig::I(BUILDER), Rig::I(DEVICE)});
     rig.Call("nvnQueueBuilderSetDefaults", {Rig::I(BUILDER)});
     CHECK(rig.Call("nvnQueueBuilderGetDevice", {Rig::I(BUILDER)}) == DEVICE);
-    CHECK(rig.memory.Get<u64>(BUILDER + 0x40) == 0);
+    CHECK(rig.Call("nvnQueueBuilderGetCommandMemorySize", {Rig::I(BUILDER), Rig::I(output)}) == 0);
+    CHECK(rig.Call("nvnQueueBuilderGetRayTracingMemorySize", {Rig::I(BUILDER), Rig::I(output)}) == 0);
     CHECK(rig.Call("nvnQueueBuilderGetQueueMemorySize", {Rig::I(BUILDER)}) == 376832);
 }
 

@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -215,8 +216,15 @@ struct Nx2VideoDecoder::Impl {
 
 Nx2VideoDecoder::Nx2VideoDecoder(std::string_view mime)
     : Nx2VideoDecoder{mime, {
+          // A host GPU decoder shares the GPU with the renderer: CUDA decoding on NVIDIA kept
+          // Mario Kart World at 6 fps while its looping 640x360 movie played. Movies decode on
+          // the CPU unless EDEN_NX2_VIDEO_GPU=1.
           .initialize_hardware = [](auto& hardware, auto& context, const auto& decoder) {
-              return hardware.InitializeForDecoder(context, decoder);
+              static const bool gpu_decode = [] {
+                  const char* value = std::getenv("EDEN_NX2_VIDEO_GPU");
+                  return value != nullptr && value[0] == '1';
+              }();
+              return gpu_decode && hardware.InitializeForDecoder(context, decoder);
           },
           .open = [](auto& context, const auto& decoder, bool) { return context.OpenContext(decoder); },
           .send = [](auto& context, const AVPacket* packet, bool) {

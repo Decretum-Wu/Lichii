@@ -30,7 +30,8 @@ class SdkDeviceInfo {
 public:
     /// Reads the switches out of a module image (module-relative addresses = offsets). nullopt
     /// when the image does not contain exactly one NVN2 DeviceGetInteger of the shape above.
-    [[nodiscard]] static std::optional<SdkDeviceInfo> Read(std::span<const u8> image);
+    [[nodiscard]] static std::optional<SdkDeviceInfo> Read(std::span<const u8> image,
+                                                            bool standalone = false);
 
     /// The SDK's answer for `item`; nullopt when it is not a constant (read from the device
     /// object at run time). Items past what the SDK's two switches cover answer 0, as the SDK
@@ -51,8 +52,9 @@ private:
         bool known{};
         s32 value{};
     };
-    /// Items 0..entries.size()-1; every item at or past that answers 0.
+    /// Items 0..entries.size()-1. A standalone loader can leave the other items to the driver.
     std::vector<Entry> entries;
+    bool has_complete_table{true};
     u32 constants{};
     u64 outer_switch{};
 };

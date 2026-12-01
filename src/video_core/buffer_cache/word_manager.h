@@ -12,20 +12,17 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
-#include <cstdlib>
 #include <limits>
 #include <span>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "common/alignment.h"
-#include "common/cityhash.h"
 #include "common/common_funcs.h"
 #include "common/common_types.h"
 #include "common/div_ceil.h"
-#include "video_core/buffer_cache/hot_sync.h"
 #include "common/logging.h"
+#include "common/settings.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/nx2_perf.h"
 
@@ -41,34 +38,8 @@ enum class Type {
     CachedCPU,
     Untracked,
     Preflushable,
-    Hot,   ///< Pages the CPU rewrites again and again: kept modified, never write-protected
-    Flip,  ///< Pages the CPU modified once, while tracked, since the last reset
-    NoHot, ///< Pages the GPU modified: never hot
-    HotClean, ///< Hot pages already uploaded this frame
-    FlipFrame, ///< Tracked pages the CPU modified this frame
     Max
 };
-
-/// Frames since start, moved by BufferCache::TickFrame. Hot page state is dropped every 128.
-inline std::atomic<u32> g_hot_page_epoch{0};
-
-/// EDEN_NX2_HOT_INTRA_FRAME=0 lets pages the CPU rewrites within one frame become hot again.
-[[nodiscard]] inline bool HotIntraFrameCheck() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_HOT_INTRA_FRAME");
-        return value == nullptr || value[0] != '0';
-    }();
-    return enabled;
-}
-
-/// EDEN_NX2_HOT_PAGES=0 turns the hot page handling off.
-[[nodiscard]] inline bool HotPagesEnabled() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_HOT_PAGES");
-        return value == nullptr || value[0] != '0';
-    }();
-    return enabled;
-}
 
 template <class DeviceTracker, size_t stack_words, size_t size_bytes>
 struct WordManager {
@@ -152,72 +123,13 @@ struct WordManager {
         }
     }
 
-    /// @brief Change the state of a range of pages
-    /// @param type          Type of the page
-    /// @param enable        If enabling or disabling
-    /// @param dirty_addr    Base address to mark or unmark as modified
-    /// @param size          Size in bytes to mark or unmark as modified
-    /// Forgets which pages are hot every 128 frames, so a page that stopped being rewritten gets
-    /// tracked again at its next upload.
-    void RefreshHotEpoch() noexcept {
-        const u32 frame = g_hot_page_epoch.load(std::memory_order_relaxed);
-        if (frame != hot_frame) {
-            hot_frame = frame;
-            std::fill_n(heap.data() + size_t(Type::HotClean) * num_words, num_words, u64{0});
-            std::fill_n(heap.data() + size_t(Type::FlipFrame) * num_words, num_words, u64{0});
-        }
-        const u32 now = frame >> 7;
-        if (now != hot_epoch) {
-            hot_epoch = now;
-            std::fill_n(heap.data() + size_t(Type::Hot) * num_words, num_words, u64{0});
-            std::fill_n(heap.data() + size_t(Type::Flip) * num_words, num_words, u64{0});
-            hot_hashes.clear();
-        }
-    }
-
+    /// Change the tracked state of a range of pages.
     void ChangeRegionState(Type type, bool enable, u64 dirty_addr, u64 size) noexcept {
-        const bool hot_pages = HotPagesEnabled();
-        if (hot_pages) {
-            RefreshHotEpoch();
-        }
-        std::span<u64> hot_words = Span(Type::Hot);
-        std::span<u64> flip_words = Span(Type::Flip);
-        std::span<u64> no_hot_words = Span(Type::NoHot);
-        std::span<u64> hot_clean_words = Span(Type::HotClean);
-        std::span<u64> flip_frame_words = Span(Type::FlipFrame);
         std::span<u64> state_words = Span(type);
         [[maybe_unused]] std::span<u64> untracked_words = Span(Type::Untracked);
         [[maybe_unused]] std::span<u64> cached_words = Span(Type::CachedCPU);
         CollectedRanges ranges;
         IterateWords(dirty_addr - cpu_addr, size, [&](size_t index, u64 mask) {
-            if (hot_pages && enable) {
-                if (type == Type::CPU) {
-                    // Whoever marks a hot page modified (a write made by the GPU in the middle of
-                    // the frame, a bank re-upload) wants it uploaded again, whatever was sent.
-                    hot_clean_words[index] &= ~mask;
-                    // Tracked pages the CPU just modified: the second time within the reset
-                    // period makes a page hot, unless the GPU ever wrote it.
-                    const u64 flipped = ~untracked_words[index] & mask;
-                    if (flipped != 0) {
-                        // A page modified, uploaded and modified again within one frame is
-                        // rewritten for several uses per frame (Yoshi and the Mysterious Book's
-                        // GPU scene upload rings): uploading it once per frame would let a later
-                        // use read the bytes of an earlier one. It never becomes hot.
-                        if (HotIntraFrameCheck()) {
-                            const u64 again = flip_frame_words[index] & flipped;
-                            no_hot_words[index] |= again;
-                            hot_words[index] &= ~again;
-                            flip_frame_words[index] |= flipped;
-                        }
-                        hot_words[index] |= flip_words[index] & flipped & ~no_hot_words[index];
-                        flip_words[index] |= flipped;
-                    }
-                } else if (type == Type::GPU) {
-                    no_hot_words[index] |= mask;
-                    hot_words[index] &= ~mask;
-                    hot_clean_words[index] &= ~mask;
-                }
-            }
             if (type == Type::CPU || type == Type::CachedCPU) {
                 CollectChangedRanges(!enable, index, untracked_words[index], mask, ranges);
             }
@@ -250,17 +162,9 @@ struct WordManager {
     /// @param query_cpu_range Base CPU address to loop over
     /// @param size            Size in bytes of the CPU range to loop over
     /// @param func            Function to call for each turned off region
-    /// @param upload_clean    Optional all-clean accumulator for a CPU/clear upload walk
     template <typename Func>
-    void ForEachModifiedRange(Type type, bool clear, VAddr query_cpu_range, s64 size, Func&& func,
-                              bool* upload_clean = nullptr) {
+    void ForEachModifiedRange(Type type, bool clear, VAddr query_cpu_range, s64 size, Func&& func) {
         //static_assert(type != Type::Untracked);
-        const bool hot_pages = HotPagesEnabled() && clear && type == Type::CPU;
-        if (hot_pages) {
-            RefreshHotEpoch();
-        }
-        std::span<u64> hot_words = Span(Type::Hot);
-        std::span<u64> hot_clean_words = Span(Type::HotClean);
         std::span<u64> state_words = Span(type);
         std::span<u64> untracked_words = Span(Type::Untracked);
         std::span<u64> cached_words = Span(Type::CachedCPU);
@@ -276,69 +180,21 @@ struct WordManager {
         IterateWords(offset, size, [&](size_t index, u64 mask) {
             if (type == Type::GPU)
                 mask &= ~untracked_words[index];
-            // Hot pages uploaded since the frame began are not modified again until the next frame.
-            u64 hot_clean = hot_pages ? hot_words[index] & hot_clean_words[index] & mask : 0;
-            // A hot page is untracked, so a CPU write to it after this frame's upload goes unseen:
-            // compare it with the bytes uploaded. Changed, it is rewritten within the frame (for
-            // another use of the same buffer): upload it again and never let it be hot again.
-            // Once per sync generation is enough (HotSyncGeneration): a write the game expects the GPU
-            // to see comes before the submission or wait that starts a new one.
-            if (hot_clean != 0 && HotIntraFrameCheck()) {
-                u64 changed = 0;
-                const u64 generation = HotSyncGeneration();
-                IteratePages(hot_clean, [&](size_t pages_offset, size_t pages_size) {
-                    for (size_t i = 0; i < pages_size; ++i) {
-                        const size_t page = index * PAGES_PER_WORD + pages_offset + i;
-                        const auto it = hot_hashes.find(static_cast<u32>(page));
-                        if (it == hot_hashes.end() || it->second.generation != generation) {
-                            if (it == hot_hashes.end() || HotPageHash(page) != it->second.hash) {
-                                changed |= u64{1} << (pages_offset + i);
-                            } else {
-                                it->second.generation = generation;
-                            }
-                        }
-                    }
-                });
-                if (changed != 0) {
-                    hot_clean &= ~changed;
-                    hot_clean_words[index] &= ~changed;
-                    hot_words[index] &= ~changed;
-                    Span(Type::NoHot)[index] |= changed;
-                }
-            }
-            const u64 word = state_words[index] & mask & ~hot_clean;
-            // Only hot pages retain CPU/Untracked bits after a CPU upload walk.
-            if (upload_clean != nullptr && hot_pages &&
-                ((state_words[index] | untracked_words[index]) & hot_words[index] & mask) != 0) {
-                *upload_clean = false;
-            }
+            const u64 word = state_words[index] & mask;
             if (word == 0 &&
                 (!clear || ((type != Type::CPU && type != Type::CachedCPU) ||
                             (untracked_words[index] & mask) == 0))) {
                 return;
             }
             if (clear) {
-                // Hot pages stay modified and untracked: their next use uploads them again,
-                // with no write protection to set and no write fault to take.
-                const u64 hot = hot_pages ? hot_words[index] & mask : 0;
-                hot_clean_words[index] |= hot & word;
-                if (HotIntraFrameCheck() && (hot & word) != 0) {
-                    IteratePages(hot & word, [&](size_t pages_offset, size_t pages_size) {
-                        for (size_t i = 0; i < pages_size; ++i) {
-                            const size_t page = index * PAGES_PER_WORD + pages_offset + i;
-                            hot_hashes[static_cast<u32>(page)] = {HotPageHash(page), HotSyncGeneration()};
-                        }
-                    });
-                }
-                const u64 clear_mask = mask & ~hot;
                 if (type == Type::CPU || type == Type::CachedCPU) {
-                    CollectChangedRanges(true, index, untracked_words[index], clear_mask, ranges);
+                    CollectChangedRanges(true, index, untracked_words[index], mask, ranges);
                 }
-                state_words[index] &= ~clear_mask;
+                state_words[index] &= ~mask;
                 if (type == Type::CPU || type == Type::CachedCPU)
-                    untracked_words[index] &= ~clear_mask;
+                    untracked_words[index] &= ~mask;
                 if (type == Type::CPU)
-                    cached_words[index] &= ~(word & ~hot);
+                    cached_words[index] &= ~word;
                 if (type == Type::CPU || type == Type::CachedCPU)
                     NoteCleanWord(index);
             }
@@ -538,27 +394,11 @@ struct WordManager {
     }
 
     std::array<u64, size_t(Type::Max) * num_words> heap = {};
-    /// Hash of each hot page's guest bytes at its last upload (HotIntraFrameCheck).
-    struct HotHash {
-        u64 hash;
-        u64 generation; ///< HotSyncGeneration when the bytes were last found equal to `hash`
-    };
-    std::unordered_map<u32, HotHash> hot_hashes;
-
-    [[nodiscard]] u64 HotPageHash(size_t page) const {
-        const u8* const pointer =
-            tracker->template GetPointer<u8>(cpu_addr + page * BYTES_PER_PAGE);
-        return pointer != nullptr
-                   ? Common::CityHash64(reinterpret_cast<const char*>(pointer), BYTES_PER_PAGE)
-                   : 0;
-    }
     /// Bit per word, set while the word has no CPU and no Untracked page (DirtyWords). Every
     /// change to those words updates it: a per-word form of PR #161's upload_words count.
     u64 clean_words = 0;
     DeviceTracker* tracker = nullptr;
     VAddr cpu_addr = 0;
-    u32 hot_epoch = 0;
-    u32 hot_frame = 0;
 };
 
 } // namespace VideoCommon

@@ -207,15 +207,29 @@ bool MatchSetBitIndex(const IR::U32& dynamic_offset, IR::U32& msb, u32& stride, 
     return false;
 }
 
-u32 DynamicDescriptorSizeShift(const IR::U32& dynamic_offset) {
+std::optional<u32> DescriptorStrideShift(const IR::U32& dynamic_offset) {
     const IR::Inst* const inst = dynamic_offset.InstRecursive();
-    if (!inst || inst->GetOpcode() != IR::Opcode::ShiftLeftLogical32)
-        return DESCRIPTOR_SIZE_SHIFT;
-    const IR::Value shift = inst->Arg(1);
-    if (!shift.IsImmediate())
-        return DESCRIPTOR_SIZE_SHIFT;
-    const u32 size_shift = shift.U32();
-    return size_shift >= DESCRIPTOR_SIZE_SHIFT && size_shift < 31 ? size_shift : DESCRIPTOR_SIZE_SHIFT;
+    if (!inst) {
+        return std::nullopt;
+    }
+    u32 shift{};
+    if (inst->GetOpcode() == IR::Opcode::ShiftLeftLogical32 && inst->Arg(1).IsImmediate()) {
+        shift = inst->Arg(1).U32();
+    } else if (inst->GetOpcode() == IR::Opcode::IMul32) {
+        const IR::Value stride = inst->Arg(1).IsImmediate() ? inst->Arg(1) : inst->Arg(0);
+        if (!stride.IsImmediate() || !std::has_single_bit(stride.U32())) {
+            return std::nullopt;
+        }
+        shift = std::countr_zero(stride.U32());
+    }
+    if (shift < DESCRIPTOR_SIZE_SHIFT || shift >= 31) {
+        return std::nullopt;
+    }
+    return shift;
+}
+
+u32 DynamicDescriptorSizeShift(const IR::U32& dynamic_offset) {
+    return DescriptorStrideShift(dynamic_offset).value_or(DESCRIPTOR_SIZE_SHIFT);
 }
 
 u32 DynamicDescriptorCount(u32 base_offset, u32 size_shift, u32 max_descriptors) {
@@ -1002,18 +1016,19 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         };
     }
     IR::Inst* const offset_inst{offset.InstRecursive()};
-    if (offset_inst->GetOpcode() != IR::Opcode::IAdd32) {
-        return std::nullopt;
-    }
     u32 base_offset{};
-    IR::U32 dynamic_offset;
-    if (offset_inst->Arg(0).IsImmediate()) {
-        base_offset = offset_inst->Arg(0).U32();
-        dynamic_offset = IR::U32{offset_inst->Arg(1)};
-    } else if (offset_inst->Arg(1).IsImmediate()) {
-        base_offset = offset_inst->Arg(1).U32();
-        dynamic_offset = IR::U32{offset_inst->Arg(0)};
-    } else {
+    IR::U32 dynamic_offset{offset};
+    if (offset_inst->GetOpcode() == IR::Opcode::IAdd32) {
+        if (offset_inst->Arg(0).IsImmediate()) {
+            base_offset = offset_inst->Arg(0).U32();
+            dynamic_offset = IR::U32{offset_inst->Arg(1)};
+        } else if (offset_inst->Arg(1).IsImmediate()) {
+            base_offset = offset_inst->Arg(1).U32();
+            dynamic_offset = IR::U32{offset_inst->Arg(0)};
+        } else {
+            return std::nullopt;
+        }
+    } else if (!DescriptorStrideShift(dynamic_offset)) {
         return std::nullopt;
     }
     auto const size_shift = DynamicDescriptorSizeShift(dynamic_offset);
@@ -1248,7 +1263,7 @@ private:
 
 // Expects the sample's descriptor to be assigned: the size query reads the same texture (and
 // the same element of a descriptor array).
-void PatchImageSampleImplicitLod(IR::Block& block, IR::Inst& inst) {
+void NormalizeRectangleCoordinates(IR::Block& block, IR::Inst& inst) {
     IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
     const auto info{inst.Flags<IR::TextureInstInfo>()};
     const IR::Value coord(inst.Arg(1));
@@ -1404,11 +1419,13 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             inst->SetFlags(flags);
             break;
         case IR::Opcode::ImageSampleImplicitLod:
+        case IR::Opcode::ImageSampleExplicitLod:
             if (flags.type != TextureType::Color2D) {
                 break;
             }
             // Normalized once the descriptor is known (below).
             is_rect_sample =
+                (!host_info.runtime_rectangle_sampling || program.stage == Stage::Compute) &&
                 !cbuf.bindless && ReadTextureTypeCached(env, cbuf) == TextureType::Color2DRect;
             break;
         case IR::Opcode::ImageFetch:
@@ -1455,7 +1472,8 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             }
             const bool is_written{inst->GetOpcode() != IR::Opcode::ImageRead};
             const bool is_read{inst->GetOpcode() != IR::Opcode::ImageWrite};
-            const bool is_integer{is_texture_pixel_format_integer(cbuf)};
+            const bool is_integer{cbuf.handle_program == ~0U &&
+                                  env.IsStorageImageFormatInteger(GetTextureHandleCached(env, cbuf))};
             if (flags.type == TextureType::Buffer) {
                 index = descriptors.Add(ImageBufferDescriptor{
                     .format = flags.image_format,
@@ -1568,7 +1586,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             inst->SetArg(0, IR::Value{});
         }
         if (is_rect_sample) {
-            PatchImageSampleImplicitLod(*texture_inst.block, *texture_inst.inst);
+            NormalizeRectangleCoordinates(*texture_inst.block, *texture_inst.inst);
         }
 
         if (!host_info.support_snorm_render_buffer && inst->GetOpcode() == IR::Opcode::ImageFetch &&

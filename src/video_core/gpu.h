@@ -131,6 +131,7 @@ class KeplerCompute;
 } // namespace Engines
 
 namespace Control {
+class Scheduler;
 struct ChannelState;
 }
 
@@ -290,6 +291,10 @@ public:
     void FlushAndInvalidateRegion(DAddr addr, u64 size);
 
 private:
+    friend class Control::Scheduler;
+
+    void ReleaseDispatchedChannel(s32 channel);
+
     struct Impl;
     mutable std::unique_ptr<Impl> impl;
 };

@@ -349,13 +349,13 @@ void TightenOutputVertices(IR::Program& program) {
 }
 } // Anonymous namespace
 
-IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Block>& block_pool,
-                             Environment& env, Flow::CFG& cfg, const HostTranslateInfo& host_info) {
+IR::Program FinalizeProgram(IR::AbstractSyntaxList&& syntax_list, Environment& env,
+                            const HostTranslateInfo& host_info) {
     HostTranslateInfo normalized_host_info{host_info};
     normalized_host_info.ApplyDescriptorLimitPolicy();
 
     IR::Program program;
-    program.syntax_list = BuildASL(inst_pool, block_pool, env, cfg, normalized_host_info);
+    program.syntax_list = std::move(syntax_list);
     program.blocks = GenerateBlocks(program.syntax_list);
     program.post_order_blocks = PostOrder(program.syntax_list.front());
     program.stage = env.ShaderStage();
@@ -448,6 +448,7 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     Optimization::SsaRewritePass(program);
 
     Optimization::ConstantPropagationPass(env, program);
+    Optimization::ValueNumberingPass(program);
 
     Optimization::PositionPass(env, program);
     Optimization::BlitConstantsPass(env, program);
@@ -456,6 +457,7 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     Optimization::GlobalMemoryToStorageBufferPass(env, program, normalized_host_info);
     Optimization::GeometryCompactionPass(program, normalized_host_info);
     Optimization::TexturePass(env, program, normalized_host_info);
+    Optimization::ValueNumberingPass(program);
 
     if (Settings::values.resolution_info.active && !host_info.skip_rescaling_pass) {
         Optimization::RescalingPass(program);
@@ -485,6 +487,14 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     AddNVNStorageBuffers(program, normalized_host_info);
     Optimization::AddRawGlobalTableDescriptor(program.info);
     return program;
+}
+
+IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Block>& block_pool,
+                             Environment& env, Flow::CFG& cfg, const HostTranslateInfo& host_info) {
+    HostTranslateInfo normalized_host_info{host_info};
+    normalized_host_info.ApplyDescriptorLimitPolicy();
+    return FinalizeProgram(BuildASL(inst_pool, block_pool, env, cfg, normalized_host_info), env,
+                           normalized_host_info);
 }
 
 IR::Program MergeDualVertexPrograms(IR::Program& vertex_a, IR::Program& vertex_b,
@@ -620,6 +630,61 @@ IR::Program GenerateGeometryPassthrough(ObjectPool<IR::Inst>& inst_pool,
     program.post_order_blocks = PostOrder(program.syntax_list.front());
     Optimization::SsaRewritePass(program);
 
+    return program;
+}
+
+IR::Program GenerateTessellationPassthrough(ObjectPool<IR::Inst>& inst_pool,
+                                           ObjectPool<IR::Block>& block_pool,
+                                           const IR::Program& vertex, u32 patch_size,
+                                           const std::array<u32, 6>& levels,
+                                           bool copy_clip_distances) {
+    using Type = IR::AbstractSyntaxNode::Type;
+    IR::Program program;
+    program.stage = Stage::TessellationControl;
+    program.invocations = patch_size;
+    program.info.uses_invocation_id = true;
+    program.info.stores_tess_level_outer = true;
+    program.info.stores_tess_level_inner = true;
+    program.info.legacy_stores_mapping = vertex.info.legacy_stores_mapping;
+
+    IR::Block* const entry = block_pool.Create(inst_pool);
+    IR::Block* const patch = block_pool.Create(inst_pool);
+    IR::Block* const exit = block_pool.Create(inst_pool);
+    IR::IREmitter ir{*entry};
+    const auto invocation = ir.InvocationId();
+    for (size_t i = 0; i < vertex.info.stores.mask.size(); ++i) {
+        const auto attr = static_cast<IR::Attribute>(i);
+        const bool per_vertex = IR::IsGeneric(attr) ||
+                                (attr >= IR::Attribute::PositionX && attr <= IR::Attribute::PositionW);
+        const bool clip_distance = attr >= IR::Attribute::ClipDistance0 &&
+                                   attr <= IR::Attribute::ClipDistance7;
+        if ((per_vertex && vertex.info.stores[attr]) ||
+            (clip_distance && copy_clip_distances)) {
+            program.info.loads.Set(attr, true);
+            program.info.stores.Set(attr, true);
+            ir.SetAttribute(attr, ir.GetAttribute(attr, invocation), invocation);
+        }
+    }
+    const auto first_invocation = ir.IEqual(invocation, ir.Imm32(0));
+    entry->AddBranch(patch);
+    entry->AddBranch(exit);
+    patch->AddBranch(exit);
+    IR::IREmitter patch_ir{*patch};
+    for (size_t i = 0; i < levels.size(); ++i) {
+        const auto attr = static_cast<IR::Patch>(static_cast<u64>(IR::Patch::TessellationLodLeft) + i);
+        patch_ir.SetPatch(attr, patch_ir.Imm32(std::bit_cast<float>(levels[i])));
+    }
+    IR::IREmitter{*exit}.Epilogue();
+    program.syntax_list = {
+        {.data = {.block = entry}, .type = Type::Block},
+        {.data = {.if_node = {first_invocation, patch, exit}}, .type = Type::If},
+        {.data = {.block = patch}, .type = Type::Block},
+        {.data = {.end_if = {exit}}, .type = Type::EndIf},
+        {.data = {.block = exit}, .type = Type::Block},
+        {.type = Type::Return},
+    };
+    program.blocks = GenerateBlocks(program.syntax_list);
+    program.post_order_blocks = PostOrder(program.syntax_list.front());
     return program;
 }
 

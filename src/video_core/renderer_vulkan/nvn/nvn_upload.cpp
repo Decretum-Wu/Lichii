@@ -235,7 +235,7 @@ void DecodeBlocks(const HostFormat& host, const BlockInfo& block, std::span<cons
                   u32 width, u32 height, u32 slices, std::span<u8> out) {
     if (VideoCore::Surface::IsPixelFormatASTC(host.pixel_format)) {
         Tegra::Texture::ASTC::Decompress(blocks, width, height, slices, block.width, block.height,
-                                         out);
+                                         out, VideoCore::Surface::IsPixelFormatSRGB(host.pixel_format));
         return;
     }
     VideoCommon::BufferImageCopy copy{};

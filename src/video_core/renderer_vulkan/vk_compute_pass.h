@@ -81,6 +81,31 @@ private:
     ComputePassDescriptorQueue& descriptor_queue;
 };
 
+class DepthStencilPackPass final : public ComputePass {
+public:
+    struct Parameters {
+        u32 packed_offset;
+        u32 row_texels;
+        u32 slice_texels;
+        u32 width;
+        u32 height;
+        u32 texels;
+        u32 layout_mode;
+        u32 pack;
+    };
+
+    DepthStencilPackPass(const Device& device, Scheduler& scheduler, DescriptorPool& pool,
+                         ComputePassDescriptorQueue& descriptor_queue);
+
+    void Dispatch(VkBuffer packed, VkDeviceSize packed_base, VkDeviceSize packed_size,
+                  VkBuffer planar, VkDeviceSize planar_base, VkDeviceSize planar_size,
+                  const Parameters& parameters);
+
+private:
+    Scheduler& scheduler;
+    ComputePassDescriptorQueue& descriptor_queue;
+};
+
 class PlainUnswizzlePass final : public ComputePass {
 public:
     PlainUnswizzlePass(const Device& device, Scheduler& scheduler, DescriptorPool& descriptor_pool,
@@ -120,7 +145,7 @@ public:
 
     std::pair<VkBuffer, VkDeviceSize> Assemble(
         Tegra::Engines::Maxwell3D::Regs::IndexFormat index_format, u32 num_vertices,
-        u32 base_vertex, VkBuffer src_buffer, u32 src_offset, bool is_strip);
+        u32 first_index, VkBuffer src_buffer, u32 src_offset, bool is_strip, bool provoke_last);
 
 private:
     Scheduler& scheduler;
@@ -179,6 +204,7 @@ public:
         bool initialized;
         std::function<VkImageView(s32 host_level)> level_view;
         bool wait; ///< Wait for the GPU afterwards (the decoded image itself is sampled).
+        bool compute_only_barrier{}; ///< Image is only accessed by compute shaders (e.g. transcode scratch).
         /// When set, the input holds only these layers (in order), each decoded into
         /// layer_view(host level, layer).
         std::span<const u32> layers{};

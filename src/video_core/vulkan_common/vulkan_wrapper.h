@@ -221,6 +221,7 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkCmdBindVertexBuffers2EXT vkCmdBindVertexBuffers2EXT{};
     PFN_vkCmdBlitImage vkCmdBlitImage{};
     PFN_vkCmdClearAttachments vkCmdClearAttachments{};
+    PFN_vkCmdClearDepthStencilImage vkCmdClearDepthStencilImage{};
     PFN_vkCmdClearColorImage vkCmdClearColorImage{};
     PFN_vkCmdCopyBuffer vkCmdCopyBuffer{};
     PFN_vkCmdCopyBufferToImage vkCmdCopyBufferToImage{};
@@ -262,6 +263,9 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkCmdSetDepthTestEnableEXT vkCmdSetDepthTestEnableEXT{};
     PFN_vkCmdSetDepthWriteEnableEXT vkCmdSetDepthWriteEnableEXT{};
     PFN_vkCmdSetPrimitiveRestartEnableEXT vkCmdSetPrimitiveRestartEnableEXT{};
+#ifdef VK_EXT_primitive_restart_index
+    PFN_vkCmdSetPrimitiveRestartIndexEXT vkCmdSetPrimitiveRestartIndexEXT{};
+#endif
     PFN_vkCmdSetRasterizerDiscardEnableEXT vkCmdSetRasterizerDiscardEnableEXT{};
     PFN_vkCmdSetAlphaToCoverageEnableEXT vkCmdSetAlphaToCoverageEnableEXT{};
     PFN_vkCmdSetAlphaToOneEnableEXT vkCmdSetAlphaToOneEnableEXT{};
@@ -272,9 +276,12 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkCmdSetDepthBiasEnableEXT vkCmdSetDepthBiasEnableEXT{};
     PFN_vkCmdSetLogicOpEnableEXT vkCmdSetLogicOpEnableEXT{};
     PFN_vkCmdSetDepthClampEnableEXT vkCmdSetDepthClampEnableEXT{};
+    PFN_vkCmdSetDepthClampRangeEXT vkCmdSetDepthClampRangeEXT{};
     PFN_vkCmdSetEvent vkCmdSetEvent{};
     PFN_vkCmdSetFrontFaceEXT vkCmdSetFrontFaceEXT{};
     PFN_vkCmdSetPatchControlPointsEXT vkCmdSetPatchControlPointsEXT{};
+    PFN_vkCmdSetPolygonModeEXT vkCmdSetPolygonModeEXT{};
+    PFN_vkCmdSetProvokingVertexModeEXT vkCmdSetProvokingVertexModeEXT{};
     PFN_vkCmdSetLogicOpEXT vkCmdSetLogicOpEXT{};
     PFN_vkCmdSetLineWidth vkCmdSetLineWidth{};
     PFN_vkCmdSetPrimitiveTopologyEXT vkCmdSetPrimitiveTopologyEXT{};
@@ -318,6 +325,7 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkDestroyBufferView vkDestroyBufferView{};
     PFN_vkDestroyCommandPool vkDestroyCommandPool{};
     PFN_vkDestroyDescriptorPool vkDestroyDescriptorPool{};
+    PFN_vkResetDescriptorPool vkResetDescriptorPool{};
     PFN_vkDestroyDescriptorSetLayout vkDestroyDescriptorSetLayout{};
     PFN_vkDestroyDescriptorUpdateTemplate vkDestroyDescriptorUpdateTemplate{};
     PFN_vkDestroyEvent vkDestroyEvent{};
@@ -970,6 +978,8 @@ class DescriptorPool : public Handle<VkDescriptorPool, VkDevice, DeviceDispatch>
 public:
     DescriptorSets Allocate(const VkDescriptorSetAllocateInfo& ai) const;
 
+    void Reset(VkDescriptorPoolResetFlags flags = 0) const;
+
     /// Set object name.
     void SetObjectNameEXT(const char* name) const;
 };
@@ -1249,10 +1259,17 @@ private:
 
 class CommandBuffer {
 public:
+    struct ComputeBinding {
+        VkPipeline pipeline{};
+        u64 requests{};
+        u64 reused{};
+    };
+
     CommandBuffer() noexcept = default;
 
-    explicit CommandBuffer(VkCommandBuffer handle_, const DeviceDispatch& dld_) noexcept
-        : handle{handle_}, dld{&dld_} {}
+    explicit CommandBuffer(VkCommandBuffer handle_, const DeviceDispatch& dld_,
+                           ComputeBinding* compute_binding_ = nullptr) noexcept
+        : handle{handle_}, dld{&dld_}, compute_binding{compute_binding_} {}
 
     const VkCommandBuffer* address() const noexcept {
         return &handle;
@@ -1263,6 +1280,9 @@ public:
     }
     void Begin(const VkCommandBufferBeginInfo& begin_info) const {
         Check(dld->vkBeginCommandBuffer(handle, &begin_info));
+        if (compute_binding) {
+            compute_binding->pipeline = VK_NULL_HANDLE;
+        }
     }
 
     void End() const {
@@ -1309,7 +1329,21 @@ public:
     }
 
     void BindPipeline(VkPipelineBindPoint bind_point, VkPipeline pipeline) const noexcept {
+        if (bind_point == VK_PIPELINE_BIND_POINT_COMPUTE && compute_binding) {
+            ++compute_binding->requests;
+            if (pipeline != VK_NULL_HANDLE && pipeline == compute_binding->pipeline) {
+                ++compute_binding->reused;
+                return;
+            }
+            compute_binding->pipeline = pipeline;
+        }
         dld->vkCmdBindPipeline(handle, bind_point, pipeline);
+    }
+
+    void ForgetComputePipeline() const noexcept {
+        if (compute_binding) {
+            compute_binding->pipeline = VK_NULL_HANDLE;
+        }
     }
 
     void BindIndexBuffer(VkBuffer buffer, VkDeviceSize offset,
@@ -1392,6 +1426,12 @@ public:
     void ClearColorImage(VkImage image, VkImageLayout layout, VkClearColorValue color,
                          Span<VkImageSubresourceRange> ranges) {
         dld->vkCmdClearColorImage(handle, image, layout, &color, ranges.size(), ranges.data());
+    }
+
+    void ClearDepthStencilImage(VkImage image, VkClearDepthStencilValue value,
+                                Span<VkImageSubresourceRange> ranges) const noexcept {
+        dld->vkCmdClearDepthStencilImage(handle, image, VK_IMAGE_LAYOUT_GENERAL, &value,
+                                        ranges.size(), ranges.data());
     }
 
     void BlitImage(VkImage src_image, VkImageLayout src_layout, VkImage dst_image,
@@ -1665,6 +1705,12 @@ public:
         dld->vkCmdSetPrimitiveRestartEnableEXT(handle, enable ? VK_TRUE : VK_FALSE);
     }
 
+#ifdef VK_EXT_primitive_restart_index
+    void SetPrimitiveRestartIndexEXT(u32 index) const noexcept {
+        dld->vkCmdSetPrimitiveRestartIndexEXT(handle, index);
+    }
+#endif
+
     void SetRasterizerDiscardEnableEXT(bool enable) const noexcept {
         dld->vkCmdSetRasterizerDiscardEnableEXT(handle, enable ? VK_TRUE : VK_FALSE);
     }
@@ -1709,6 +1755,12 @@ public:
         dld->vkCmdSetDepthClampEnableEXT(handle, enable ? VK_TRUE : VK_FALSE);
     }
 
+    void SetDepthClampRangeEXT(const VkDepthClampRangeEXT* range) const noexcept {
+        const auto mode = range ? VK_DEPTH_CLAMP_MODE_USER_DEFINED_RANGE_EXT
+                                : VK_DEPTH_CLAMP_MODE_VIEWPORT_RANGE_EXT;
+        dld->vkCmdSetDepthClampRangeEXT(handle, mode, range);
+    }
+
     void SetFrontFaceEXT(VkFrontFace front_face) const noexcept {
         dld->vkCmdSetFrontFaceEXT(handle, front_face);
     }
@@ -1719,6 +1771,14 @@ public:
 
     void SetPatchControlPointsEXT(uint32_t patch_control_points) const noexcept {
         dld->vkCmdSetPatchControlPointsEXT(handle, patch_control_points);
+    }
+
+    void SetPolygonModeEXT(VkPolygonMode polygon_mode) const noexcept {
+        dld->vkCmdSetPolygonModeEXT(handle, polygon_mode);
+    }
+
+    void SetProvokingVertexModeEXT(VkProvokingVertexModeEXT mode) const noexcept {
+        dld->vkCmdSetProvokingVertexModeEXT(handle, mode);
     }
 
     void SetColorWriteMaskEXT(u32 first, Span<VkColorComponentFlags> masks) const noexcept {
@@ -1806,8 +1866,9 @@ public:
     }
 
 private:
-    VkCommandBuffer handle;
-    const DeviceDispatch* dld;
+    VkCommandBuffer handle{};
+    const DeviceDispatch* dld{};
+    ComputeBinding* compute_binding{};
 };
 
 u32 AvailableVersion(const InstanceDispatch& dld) noexcept;

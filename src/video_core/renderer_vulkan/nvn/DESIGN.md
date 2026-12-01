@@ -2260,10 +2260,9 @@ texture/buffer a draw bound, by reason.
   EQUAL the terrain of the first area and the platform render the same as with LESS_OR_EQUAL; a
   LEQUAL+depth-write probe (`EDEN_NX2_NVN_DEPTH_PROBE=1`) only moves depth for fur shells and a few
   alpha-tested props (1.7% of the pixels, not ulp-level).
-- **Window origin.** NVN clip space is OpenGL's and row 0 of a render target is its top, so viewports
-  are always negative-height and the NVN winding is the Vulkan one (`nvn_viewport.h`); the origin only
-  places the rectangle. With the old rule (positive height for UPPER_LEFT) DK's G-buffer was stored
-  upside down and render-to-texture text (world banner) was sampled flipped.
+- **Window origin.** Both modes center the viewport at `y + height / 2` and use the scissor's Y
+  coordinate directly. LOWER_LEFT uses a positive viewport height and UPPER_LEFT uses a negative
+  one (`nvn_viewport.h`).
 - **Handles of the wrong dimensionality.** DK binds 1x1 / 4x4 2D placeholder textures to slots a
   shader samples as 3D / cube / cube array; they stay a counted dummy fallback (3 draws per frame in
   the cave, DK's head light). Handle words read from a uniform buffer are rebased with the bound

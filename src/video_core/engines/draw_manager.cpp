@@ -110,8 +110,6 @@ bool Maxwell3D::DrawManager::IsInstanceLoopMethod(u32 method) noexcept {
     case MAXWELL3D_REG_INDEX(inline_index_2x16.even):
     case MAXWELL3D_REG_INDEX(inline_index_4x8.count):
     case MAXWELL3D_REG_INDEX(inline_index_4x8.index0):
-    case MAXWELL3D_REG_INDEX(vertex_array_instance_first):
-    case MAXWELL3D_REG_INDEX(vertex_array_instance_subsequent):
         return true;
     default:
         return false;
@@ -127,17 +125,16 @@ void Maxwell3D::DrawManager::DrawArray(Maxwell3D& maxwell3d, Maxwell3D::Regs::Pr
 }
 
 void Maxwell3D::DrawManager::DrawArrayInstanced(Maxwell3D& maxwell3d, Maxwell3D::Regs::PrimitiveTopology topology, u32 vertex_first, u32 vertex_count, bool subsequent) {
+    DrawDeferred(maxwell3d);
     draw_state.topology = topology;
     draw_state.vertex_buffer.first = vertex_first;
     draw_state.vertex_buffer.count = vertex_count;
-    if (!subsequent) {
-        draw_state.instance_count = 1;
-        draw_state.drawn_instances = 0;
-    }
-    draw_state.base_instance = draw_state.instance_count - 1;
-    draw_state.draw_mode = DrawMode::Instance;
-    draw_state.instance_count++;
+    draw_state.array_instance = subsequent ? draw_state.array_instance + 1 : 0;
+    draw_state.base_instance = draw_state.array_instance;
+    draw_state.draw_mode = DrawMode::General;
+    draw_state.use_array_instance_id = draw_state.array_instance != 0;
     ProcessDraw(maxwell3d, false, 1);
+    draw_state.use_array_instance_id = false;
 }
 
 void Maxwell3D::DrawManager::DrawIndex(Maxwell3D& maxwell3d, Maxwell3D::Regs::PrimitiveTopology topology, u32 index_first, u32 index_count, u32 base_index, u32 base_instance, u32 num_instances) {

@@ -346,6 +346,7 @@ TEST_CASE("NVN bridge: thunk region code is written into the image", "[nvn][brid
 struct SyntheticSymbol {
     std::string name;
     u64 value;
+    u64 size{0x20};
 };
 
 constexpr u32 SyntheticRegionOffset = 0x2000;
@@ -380,7 +381,7 @@ std::vector<u8> MakeSdkImage(const std::vector<SyntheticSymbol>& symbols) {
         image[entry + 4] = 0x12;  // global func
         put(entry + 6, u16{1});   // defined
         put(entry + 8, symbols[i].value);
-        put(entry + 16, u64{0x20});
+        put(entry + 16, symbols[i].size);
         std::memcpy(image.data() + strtab + name_offset, symbols[i].name.c_str(),
                     symbols[i].name.size() + 1);
         name_offset += symbols[i].name.size() + 1;
@@ -1033,7 +1034,7 @@ TEST_CASE("NVN bridge: sdk module layout includes the thunk region only when ena
 
     SetEnvironment("EDEN_NX2_NVN_CENSUS", "1");
     REQUIRE(layout("sdk") == 0x8003000ULL + Thunk::RegionBytes);
-    REQUIRE(layout("main") == 0x8003000ULL); // other modules are never extended
+    REQUIRE(layout("main") == 0x8003000ULL);
     SetEnvironment("EDEN_NX2_NVN_CENSUS", "0");
     REQUIRE(layout("sdk") == 0x8003000ULL);
 
@@ -1041,6 +1042,57 @@ TEST_CASE("NVN bridge: sdk module layout includes the thunk region only when ena
     REQUIRE(layout("sdk") == 0x8003000ULL + Thunk::RegionBytes);
     SetEnvironment("EDEN_NX2_NVN_HLE", "");
     REQUIRE(layout("sdk") == 0x8003000ULL);
+}
+
+TEST_CASE("NVN bridge: a standalone bootstrap reserves and uses its thunk region",
+          "[nvn][bridge]") {
+    const SwitchGuard switch_guard;
+    constexpr u32 Entry = 0x1000;
+    constexpr u32 Target = 0x0F00;
+    auto image = MakeSdkImage({{"nvnBootstrapLoader", Entry, sizeof(u32)}});
+    const u32 original = 0x17FF'FFC0; // b -0x100
+    std::memcpy(image.data() + Entry, &original, sizeof(original));
+
+    const auto text = std::span<const u8>{image}.first(SyntheticRegionOffset);
+    const auto bootstrap = Core::NvnHle::FindStandaloneBootstrap(text, 0, text.size());
+    REQUIRE(bootstrap);
+    REQUIRE(bootstrap->entry == Entry);
+    REQUIRE(bootstrap->target == Target);
+    REQUIRE_FALSE(Core::NvnHle::FindStandaloneBootstrap(text, Entry, sizeof(u32)));
+
+    Loader::NSOHeader header{};
+    header.magic = Common::MakeMagic('N', 'S', 'O', '0');
+    constexpr u32 HeaderAndText = sizeof(header) + SyntheticRegionOffset;
+    header.segments[0] = {sizeof(header), 0, SyntheticRegionOffset, {}};
+    header.segments[1] = {HeaderAndText, SyntheticRegionOffset, 16, {}};
+    header.segments[2] = {HeaderAndText + 16, SyntheticRegionOffset + 0x1000, 16, {}};
+    header.segments_compressed_size = {SyntheticRegionOffset, 16, 16};
+    std::vector<u8> bytes(HeaderAndText + 32);
+    std::memcpy(bytes.data(), &header, sizeof(header));
+    std::memcpy(bytes.data() + sizeof(header), text.data(), text.size());
+
+    Core::System system;
+    Kernel::KProcess process{system.Kernel()};
+    FileSys::VectorVfsFile file{bytes, "main"};
+    SetEnvironment("EDEN_NX2_NVN_HLE", "1");
+    const bool old_switch2 = Settings::CurrentProgramIsSwitch2();
+    Settings::SetCurrentProgramIsSwitch2(true);
+    const auto layout = Loader::AppLoader_NSO::LoadModule(process, system, file, LoadBase, false,
+                                                          false);
+    Settings::SetCurrentProgramIsSwitch2(old_switch2);
+    REQUIRE(layout == LoadBase + 0x4000 + Thunk::RegionBytes);
+
+    Bridge bridge{Config{.hle = true}, FakeNames};
+    REQUIRE(bridge.PrepareSdk({image, SyntheticRegionOffset, LoadBase, "synthetic", bootstrap}) ==
+            1);
+    REQUIRE(ReadSymbolValue(image, 0) == SyntheticRegionOffset);
+    u32 patched{};
+    std::memcpy(&patched, image.data() + Entry, sizeof(patched));
+    REQUIRE(patched == 0x1400'0400); // b +0x1000
+    u64 fallback{};
+    std::memcpy(&fallback, image.data() + SyntheticRegionOffset + Thunk::TableEntryOffset(0),
+                sizeof(fallback));
+    REQUIRE(fallback == LoadBase + Target);
 }
 
 TEST_CASE("NVN bridge: switch parsing", "[nvn][bridge]") {

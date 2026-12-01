@@ -41,6 +41,7 @@ public:
         // Cleared on the next read: the texture cache invalidates every channel's tables for
         // each image it deletes, dozens of times a frame while its collector runs.
         invalidated = true;
+        ++binding_generation;
     }
 
     template <class MemoryManager>
@@ -176,6 +177,7 @@ public:
     }
 
     void Refresh(GPUVAddr gpu_addr, u32 limit) noexcept {
+        ++binding_generation;
         current_gpu_addr = gpu_addr;
         current_limit = limit;
         // Mario Brothership reallocates a lot of times, so use aggressive pre-alloc sizes
@@ -194,6 +196,7 @@ public:
     std::vector<Id> bound_ids;
     GPUVAddr current_gpu_addr{};
     u32 current_limit{};
+    u64 binding_generation{};
     bool invalidated{}; ///< read_descriptors is to be cleared before the next read
 
 private:

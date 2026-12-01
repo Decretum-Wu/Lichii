@@ -1223,7 +1223,7 @@ std::vector<u8> DecodeAstcBlocks(std::span<const u8> blocks, u32 bw, u32 bh) {
     std::vector<u8> padded(size_t{columns} * rows * 16, 0);
     std::memcpy(padded.data(), blocks.data(), size_t{count} * 16);
     std::vector<u8> texels(size_t{columns} * bw * rows * bh * 4);
-    Tegra::Texture::ASTC::Decompress(padded, columns * bw, rows * bh, 1, bw, bh, texels);
+    Tegra::Texture::ASTC::Decompress(padded, columns * bw, rows * bh, 1, bw, bh, texels, false);
     std::vector<u8> out(size_t{count} * bw * bh * 4);
     for (u32 i = 0; i < count; ++i) {
         const u32 row = i / columns;

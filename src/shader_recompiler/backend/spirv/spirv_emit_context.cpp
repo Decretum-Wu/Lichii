@@ -2036,10 +2036,16 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
 }
 
 void EmitContext::DefineRescalingInput(const Info& info) {
-    if (!info.uses_rescaling_uniform) {
+    const bool use_rectangle_mask = profile.runtime_rectangle_sampling && stage != Stage::Compute &&
+                                    stage != Stage::Task && stage != Stage::Mesh &&
+                                    !info.uses_render_area && !info.texture_descriptors.empty();
+    if (!info.uses_rescaling_uniform && !use_rectangle_mask) {
         return;
     }
     if (profile.unified_descriptor_binding) {
+        if (use_rectangle_mask) {
+            rectangle_textures_member_index = 3;
+        }
         DefineRescalingInputPushConstant();
     } else {
         DefineRescalingInputUniformConstant();
@@ -2047,7 +2053,7 @@ void EmitContext::DefineRescalingInput(const Info& info) {
 }
 
 void EmitContext::DefineRescalingInputPushConstant() {
-    boost::container::static_vector<Id, 3> members{};
+    boost::container::static_vector<Id, 4> members{};
     u32 member_index{0};
 
     rescaling_textures_type = TypeArray(U32[1], Const(4u));
@@ -2063,6 +2069,9 @@ void EmitContext::DefineRescalingInputPushConstant() {
     if (stage != Stage::Compute) {
         members.push_back(F32[1]);
         rescaling_downfactor_member_index = member_index++;
+    }
+    if (rectangle_textures_member_index != ~0U) {
+        members.push_back(rescaling_textures_type);
     }
     const Id push_constant_struct{TypeStruct(std::span(members.data(), members.size()))};
     Decorate(push_constant_struct, spv::Decoration::Block);
@@ -2081,6 +2090,10 @@ void EmitContext::DefineRescalingInputPushConstant() {
                        spv::Decoration::Offset,
                        static_cast<u32>(offsetof(RescalingLayout, down_factor)));
         MemberName(push_constant_struct, rescaling_downfactor_member_index, "down_factor");
+    }
+    if (rectangle_textures_member_index != ~0U) {
+        MemberDecorate(push_constant_struct, rectangle_textures_member_index,
+                       spv::Decoration::Offset, RECTANGLE_TEXTURES_OFFSET);
     }
     const Id pointer_type{TypePointer(spv::StorageClass::PushConstant, push_constant_struct)};
     rescaling_push_constants = AddGlobalVariable(pointer_type, spv::StorageClass::PushConstant);
@@ -2582,6 +2595,13 @@ void EmitContext::DefineInputs(const IR::Program& program) {
             }
         }
     }
+    if (runtime_info.clip_distance_varying_input) {
+        for (size_t i = 0; i < input_clip_distance_varyings.size(); ++i) {
+            const Id varying = DefineInput(*this, F32[4], true);
+            Decorate(varying, spv::Decoration::Location, runtime_info.clip_distance_locations[i]);
+            input_clip_distance_varyings[i] = varying;
+        }
+    }
     if (loads[IR::Attribute::InstanceId]) {
         if (profile.support_vertex_instance_id) {
             instance_id = DefineInput(*this, U32[1], true, spv::BuiltIn::InstanceId);
@@ -2679,6 +2699,16 @@ void EmitContext::DefineInputs(const IR::Program& program) {
         }
     }
     if (stage == Stage::TessellationEval) {
+        if (info.loads_tess_level_outer) {
+            const Id type{TypeArray(F32[1], Const(4U))};
+            input_tess_level_outer = DefineInput(*this, type, false, spv::BuiltIn::TessLevelOuter);
+            Decorate(input_tess_level_outer, spv::Decoration::Patch);
+        }
+        if (info.loads_tess_level_inner) {
+            const Id type{TypeArray(F32[1], Const(2U))};
+            input_tess_level_inner = DefineInput(*this, type, false, spv::BuiltIn::TessLevelInner);
+            Decorate(input_tess_level_inner, spv::Decoration::Patch);
+        }
         for (size_t index = 0; index < info.uses_patches.size(); ++index) {
             if (!info.uses_patches[index]) {
                 continue;
@@ -2880,6 +2910,16 @@ void EmitContext::DefineOutputs(const IR::Program& program) {
     if (runtime_info.convert_depth_mode || info.stores.AnyComponent(IR::Attribute::PositionX) ||
         stage == Stage::VertexB) {
         output_position = DefineOutput(*this, F32[4], invocations, spv::BuiltIn::Position);
+        const auto& capture =
+            runtime_info.xfb_varyings[static_cast<size_t>(IR::Attribute::PositionX)];
+        if (capture.components == 4) {
+            Decorate(output_position, spv::Decoration::XfbBuffer, capture.buffer);
+            Decorate(output_position, spv::Decoration::XfbStride, capture.stride);
+            Decorate(output_position, spv::Decoration::Offset, capture.offset);
+            if (stage == Stage::Geometry && capture.stream != 0) {
+                Decorate(output_position, spv::Decoration::Stream, capture.stream);
+            }
+        }
     }
     if (info.stores[IR::Attribute::PointSize] || runtime_info.fixed_state_point_size) {
         if (stage == Stage::Fragment) {
@@ -2891,13 +2931,28 @@ void EmitContext::DefineOutputs(const IR::Program& program) {
         if (stage == Stage::Fragment) {
             throw NotImplementedException("Storing ClipDistance in fragment stage");
         }
-        if (profile.max_user_clip_distances > 0) {
+        if (runtime_info.clip_distance_varying_output) {
+            const Id zero_vector = ConstantComposite(
+                F32[4], f32_zero_value, f32_zero_value, f32_zero_value, f32_zero_value);
+            for (size_t i = 0; i < output_clip_distance_varyings.size(); ++i) {
+                const std::optional<Id> initializer =
+                    stage == Stage::TessellationControl ? std::nullopt : std::optional{zero_vector};
+                const Id varying = DefineOutput(*this, F32[4], invocations, {}, initializer);
+                Decorate(varying, spv::Decoration::Location,
+                         runtime_info.clip_distance_locations[i]);
+                output_clip_distance_varyings[i] = varying;
+            }
+        } else if (profile.max_user_clip_distances > 0) {
+            AddCapability(spv::Capability::ClipDistance);
             const u32 used{(std::min)(profile.max_user_clip_distances, 8u)};
             const std::array<Id, 8> zero{f32_zero_value, f32_zero_value, f32_zero_value,
                                          f32_zero_value, f32_zero_value, f32_zero_value,
                                          f32_zero_value, f32_zero_value};
             const Id type{TypeArray(F32[1], Const(used))};
-            const Id initializer{ConstantComposite(type, std::span(zero).subspan(0, used))};
+            const std::optional<Id> initializer =
+                stage == Stage::TessellationControl
+                    ? std::nullopt
+                    : std::optional{ConstantComposite(type, std::span(zero).first(used))};
             clip_distances =
                 DefineOutput(*this, type, invocations, spv::BuiltIn::ClipDistance, initializer);
         }
@@ -2927,13 +2982,13 @@ void EmitContext::DefineOutputs(const IR::Program& program) {
     }
     switch (stage) {
     case Stage::TessellationControl:
-        if (info.stores_tess_level_outer) {
+        if (info.stores_tess_level_outer || info.loads_tess_level_outer) {
             const Id type{TypeArray(F32[1], Const(4U))};
             output_tess_level_outer =
                 DefineOutput(*this, type, std::nullopt, spv::BuiltIn::TessLevelOuter);
             Decorate(output_tess_level_outer, spv::Decoration::Patch);
         }
-        if (info.stores_tess_level_inner) {
+        if (info.stores_tess_level_inner || info.loads_tess_level_inner) {
             const Id type{TypeArray(F32[1], Const(2U))};
             output_tess_level_inner =
                 DefineOutput(*this, type, std::nullopt, spv::BuiltIn::TessLevelInner);

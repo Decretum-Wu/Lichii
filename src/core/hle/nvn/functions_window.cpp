@@ -336,6 +336,8 @@ void nvnWindowInitialize(Call& c) {
     StoreContentMetadata(c, window + WindowHdrContentMetadata, metadata);
     Runtime::WindowState state;
     state.count = used;
+    const u32 active = c.Load<u32>(builder + WbActiveTextureCount);
+    state.active_count = active > 0 && active <= used ? active : used;
     state.native_window = c.Load<u64>(builder + WbNative);
     state.color_space = c.Load<u32>(builder + WbColorSpace);
     state.present_interval = interval;
@@ -441,7 +443,20 @@ void nvnWindowGetNumTextures(Call& c) {
 }
 
 void nvnWindowSetNumActiveTextures(Call& c) {
-    static_cast<void>(c);
+    const u64 window = c.args.NextPointer();
+    const u32 active = c.args.NextU32();
+    std::scoped_lock lock{c.runtime.window_mutex};
+    if (const auto it = c.runtime.windows.find(window);
+        it != c.runtime.windows.end() && active > 0 && active <= it->second.count) {
+        it->second.active_count = active;
+    }
+}
+
+void nvnWindowGetNumActiveTextures(Call& c) {
+    const u64 window = c.args.NextPointer();
+    std::scoped_lock lock{c.runtime.window_mutex};
+    const auto it = c.runtime.windows.find(window);
+    c.ret.SetU32(it != c.runtime.windows.end() ? it->second.active_count : 0);
 }
 
 constexpr u64 DisplayPeriodNs = 16'666'667; // 60 Hz; a present interval counts these
@@ -468,7 +483,7 @@ int TryAcquireSlot(Call& c, u64 window, u64* wait_ns) {
     Runtime::WindowState& state = it->second;
     int best = -1;
     u64 best_seq = 0;
-    for (u32 slot = 0; slot < state.count; ++slot) {
+    for (u32 slot = 0; slot < state.active_count; ++slot) {
         if ((state.acquired_mask >> slot) & 1) {
             continue;
         }
@@ -476,7 +491,10 @@ int TryAcquireSlot(Call& c, u64 window, u64* wait_ns) {
         if (seq > completed) {
             continue;
         }
-        const u64 avail = state.avail_ns[slot];
+        u64 avail = state.avail_ns[slot];
+        if (avail == OnDisplay && state.active_count == 1) {
+            avail = state.last_display_ns + state.last_display_period_ns;
+        }
         if (avail > now) {
             if (avail != OnDisplay && wait_ns != nullptr && (*wait_ns == ~u64{0} || avail - now < *wait_ns)) {
                 *wait_ns = avail - now;
@@ -738,6 +756,7 @@ void nvnQueuePresentTexture(Call& c) {
             state.avail_ns[slot] = OnDisplay;
             state.displayed_slot = slot;
             state.last_display_ns = display;
+            state.last_display_period_ns = period;
         }
     }
     const u64 presents = c.runtime.presents.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -804,7 +823,7 @@ void RegisterWindowFunctions(Registry& registry) {
     NVN_HLE(registry, nvnWindowSetCrop);
     NVN_HLE(registry, nvnWindowGetCrop);
     NVN_HLE(registry, nvnWindowSetNumActiveTextures);
-    registry.Add<&nvnWindowGetNumTextures>("nvnWindowGetNumActiveTextures");
+    NVN_HLE(registry, nvnWindowGetNumActiveTextures);
     NVN_HLE(registry, nvnWindowGetNumTextures);
     NVN_HLE(registry, nvnQueueAcquireTexture);
     NVN_HLE(registry, nvnQueuePresentTexture);

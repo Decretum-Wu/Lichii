@@ -185,6 +185,16 @@ RenderPassKey MakeRenderPassKey(const FixedPipelineState& state, const Device& d
     const bool has_color = std::ranges::any_of(key.color_formats, [](PixelFormat format) {
         return format != PixelFormat::Invalid;
     });
+    if (state.depth_enabled) {
+        const auto raster_mode = MaxwellToVK::RasterSampleMode(device, state.msaa_mode,
+                                                              state.coverage_raster_mode, true);
+        const auto depth_samples = MaxwellToVK::MsaaMode(raster_mode);
+        if (!has_color) {
+            key.samples = depth_samples;
+        } else if (depth_samples != key.samples) {
+            key.depth_samples = depth_samples;
+        }
+    }
     key.resolve_color =
         key.samples != VK_SAMPLE_COUNT_1_BIT && has_color && device.IsTiler();
     return key;
@@ -233,7 +243,7 @@ bool Passes(const std::array<VkShaderModule, NUM_STAGES>& modules,
     return true;
 }
 
-using ConfigureFuncPtr = bool (*)(GraphicsPipeline*, bool);
+using ConfigureFuncPtr = bool (*)(GraphicsPipeline*, bool, bool);
 
 template <typename Spec, typename... Specs>
 ConfigureFuncPtr FindSpec(const std::array<VkShaderModule, NUM_STAGES>& modules,
@@ -379,7 +389,19 @@ GraphicsPipeline::GraphicsPipeline(
         num_descriptor_entries += NumDescriptorEntries(*info);
         has_render_area_push_constants |= info->uses_render_area;
     }
+    direct_sampled_bindings = num_textures != 0 && num_textures <= 32 &&
+                              num_image_elements == num_textures &&
+                              std::ranges::all_of(stage_infos, [](const Shader::Info& info) {
+                                  return std::ranges::all_of(info.texture_descriptors,
+                                                             [](const auto& desc) {
+                                      return desc.handle_program == ~0U && !desc.has_secondary;
+                                  });
+                              });
     fragment_has_color0_output = stage_infos[NUM_STAGES - 1].stores_frag_color[0];
+    selects_viewport = std::ranges::any_of(stage_infos, [](const Shader::Info& info) {
+        return info.stores[Shader::IR::Attribute::ViewportIndex] ||
+               info.stores[Shader::IR::Attribute::ViewportMask];
+    });
     // The guest leaves render target components the fragment shader doesn't output untouched,
     // while Vulkan writes undefined values to them (AMD writes garbage), so they are masked out.
     for (size_t rt = 0; rt < Maxwell::NumRenderTargets; ++rt) {
@@ -650,7 +672,7 @@ void GraphicsPipeline::AddTransition(GraphicsPipeline* transition) {
 }
 
 template <typename Spec>
-bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
+bool GraphicsPipeline::ConfigureImpl(bool is_indexed, bool use_generated_indices) {
     boost::container::small_vector<VideoCommon::ImageViewInOut, 160> views;
     boost::container::small_vector<VideoCommon::SamplerId, 96> samplers;
     views.reserve(num_image_elements);
@@ -666,6 +688,37 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
 
     const auto& regs{maxwell3d->regs};
     const bool via_header_index{regs.sampler_binding == Maxwell::SamplerBinding::ViaHeaderBinding};
+    enum class ReuseMode { Off, On, Verify };
+    static const ReuseMode reuse_mode = [] {
+        const char* value = std::getenv("EDEN_NX2_SAMPLED_BINDINGS");
+        if (value && std::string_view{value} == "verify") {
+            return ReuseMode::Verify;
+        }
+        return value && value[0] == '1' ? ReuseMode::On : ReuseMode::Off;
+    }();
+    const bool verify_sampled = reuse_mode == ReuseMode::Verify;
+    const bool use_sampled_memo = reuse_mode != ReuseMode::Off &&
+                                  direct_sampled_bindings && gpu_memory->UsesNativeTiling();
+    boost::container::small_vector<VideoCommon::SampledBindingInput, 32> sampled_inputs;
+    bool reuse_sampled = false;
+    if (use_sampled_memo && sampled_bindings.entries.size() == num_textures) {
+        views.resize(num_textures);
+        samplers.resize(num_textures);
+        reuse_sampled = texture_cache.ReuseSampledBindings(
+            sampled_bindings, via_header_index, {views.data(), views.size()},
+            {samplers.data(), samplers.size()}, verify_sampled);
+        if (!reuse_sampled || verify_sampled) {
+            views.clear();
+            samplers.clear();
+        }
+    }
+    const bool resolve_sampled = !reuse_sampled || verify_sampled;
+    if (use_sampled_memo) {
+        sampled_binding_misses = reuse_sampled ? 0 : sampled_binding_misses + 1;
+    }
+    const bool remember_sampled = use_sampled_memo &&
+                                  (verify_sampled || sampled_binding_misses <= 8 ||
+                                   (sampled_binding_misses & 15) == 0);
     u32 last_sampler_handle = ~0U;
     VideoCommon::SamplerId last_sampler{};
     const auto config_stage{[&](size_t stage) LAMBDA_FORCEINLINE {
@@ -680,6 +733,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                                                        desc.indirect_offset);
                 ++ssbo_index;
             }
+        }
+        if (!resolve_sampled) {
+            return true;
         }
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
         // A stage's handles mostly sit in one constant buffer page: translate it once.
@@ -735,7 +791,13 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                     return TexturePair(raw, via_header_index);
                 }
             }
-            return TexturePair(read_word(addr), via_header_index);
+            const u32 word = read_word(addr);
+            if (remember_sampled) {
+                sampled_inputs.push_back({addr, cbufs[desc.cbuf_index].address, word,
+                                          static_cast<u8>(stage),
+                                          static_cast<u8>(desc.cbuf_index)});
+            }
+            return TexturePair(word, via_header_index);
         }};
         const auto add_image{[&](const auto& desc, bool blacklist) LAMBDA_FORCEINLINE {
             for (u32 index = 0; index < desc.count; ++index) {
@@ -797,10 +859,39 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     }
     ASSERT(views.size() == num_image_elements);
     ASSERT(samplers.size() == num_textures);
-    if (!views.empty()) {
+    if (!resolve_sampled) {
+        texture_cache.FinishReusedSampledBindings({views.data(), views.size()});
+    } else if (!views.empty()) {
         Profile::Scope scope{Profile::Zone::FillImageViews};
-        texture_cache.FillImageViews(std::span(views.data(), views.size()), false,
-                                     Spec::has_images);
+        const std::span view_span{views.data(), views.size()};
+        const std::span sampler_span{samplers.data(), samplers.size()};
+        texture_cache.FillImageViews(view_span, false, Spec::has_images, !use_sampled_memo);
+        if (use_sampled_memo) {
+            static thread_local u64 verified_hits{};
+            static thread_local u64 eligible{};
+            if (reuse_sampled && verify_sampled &&
+                texture_cache.ReuseSampledBindings(sampled_bindings, via_header_index,
+                                                   view_span, sampler_span, true)) {
+                ++verified_hits;
+                for (size_t i = 0; i < views.size(); ++i) {
+                    const auto& entry = sampled_bindings.entries[i];
+                    if (samplers[i] != entry.sampler_id || views[i].id != entry.view.id ||
+                        views[i].index != entry.view.index) {
+                        LOG_ERROR(Render_Vulkan, "Sampled binding reuse mismatch at slot {}", i);
+                    }
+                }
+            }
+            if (verify_sampled && (++eligible & 0x3fff) == 0) {
+                LOG_INFO(Render_Vulkan, "Sampled binding reuse: {} verified hits in {} eligible draws",
+                         verified_hits, eligible);
+            }
+            if (remember_sampled) {
+                texture_cache.RememberSampledBindings(
+                    sampled_bindings, via_header_index,
+                    {sampled_inputs.data(), sampled_inputs.size()}, view_span, sampler_span);
+            }
+            texture_cache.ReplaceColorFeedbackViews(view_span);
+        }
     }
     if (RecordingSampledTextures() || VideoCommon::ResourceTrace::Sampling()) {
         sampled_images.clear();
@@ -913,7 +1004,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     {
         Profile::Scope scope{Profile::Zone::UpdateBuffers};
         buffer_cache.UpdateGraphicsBuffers(is_indexed);
-        buffer_cache.BindHostGeometryBuffers(is_indexed);
+        buffer_cache.BindHostGeometryBuffers(is_indexed, use_generated_indices);
     }
 
     {
@@ -1097,13 +1188,19 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                                            vk::CommandBuffer cmdbuf, VkDescriptorSet set) {
                 constexpr VkShaderStageFlags push_stages{VK_SHADER_STAGE_ALL_GRAPHICS |
                                                          VK_SHADER_STAGE_COMPUTE_BIT};
-                cmdbuf.PushConstants(pipeline_layout, push_stages, RESCALING_LAYOUT_WORDS_OFFSET,
-                                     sizeof(rescaling_data), rescaling_data.data());
+                struct ScalingConstants {
+                    std::array<u32, 6> words;
+                    f32 down_factor;
+                };
+                static_assert(sizeof(rescaling_data) == sizeof(ScalingConstants::words));
+                static_assert(RESCALING_LAYOUT_DOWN_FACTOR_OFFSET ==
+                              RESCALING_LAYOUT_WORDS_OFFSET +
+                                  offsetof(ScalingConstants, down_factor));
                 const f32 config_down_factor{Settings::values.resolution_info.down_factor};
-                const f32 down_factor{is_rescaling ? config_down_factor : 1.0f};
-                cmdbuf.PushConstants(pipeline_layout, push_stages,
-                                     RESCALING_LAYOUT_DOWN_FACTOR_OFFSET, sizeof(down_factor),
-                                     &down_factor);
+                const ScalingConstants constants{
+                    rescaling_data, is_rescaling ? config_down_factor : 1.0f};
+                cmdbuf.PushConstants(pipeline_layout, push_stages, RESCALING_LAYOUT_WORDS_OFFSET,
+                                     sizeof(constants), &constants);
                 if (uses_render_area) {
                     cmdbuf.PushConstants(pipeline_layout, push_stages, RENDERAREA_LAYOUT_OFFSET,
                                          sizeof(render_area_data), &render_area_data);
@@ -1229,13 +1326,19 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                 const auto bind_program_state = [&] {
                     constexpr VkShaderStageFlags push_stages{VK_SHADER_STAGE_ALL_GRAPHICS |
                                                              VK_SHADER_STAGE_COMPUTE_BIT};
-                    cmdbuf.PushConstants(pipeline_layout, push_stages, RESCALING_LAYOUT_WORDS_OFFSET,
-                                         sizeof(rescaling_data), rescaling_data.data());
+                    struct ScalingConstants {
+                        std::array<u32, 6> words;
+                        f32 down_factor;
+                    };
+                    static_assert(sizeof(rescaling_data) == sizeof(ScalingConstants::words));
+                    static_assert(RESCALING_LAYOUT_DOWN_FACTOR_OFFSET ==
+                                  RESCALING_LAYOUT_WORDS_OFFSET +
+                                      offsetof(ScalingConstants, down_factor));
                     const f32 config_down_factor{Settings::values.resolution_info.down_factor};
-                    const f32 down_factor{is_rescaling ? config_down_factor : 1.0f};
-                    cmdbuf.PushConstants(pipeline_layout, push_stages,
-                                         RESCALING_LAYOUT_DOWN_FACTOR_OFFSET, sizeof(down_factor),
-                                         &down_factor);
+                    const ScalingConstants constants{
+                        rescaling_data, is_rescaling ? config_down_factor : 1.0f};
+                    cmdbuf.PushConstants(pipeline_layout, push_stages, RESCALING_LAYOUT_WORDS_OFFSET,
+                                         sizeof(constants), &constants);
                     if (uses_render_area) {
                         cmdbuf.PushConstants(pipeline_layout, push_stages, RENDERAREA_LAYOUT_OFFSET,
                                              sizeof(render_area_data), &render_area_data);
@@ -1422,14 +1525,18 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         scheduler.InvalidateDescriptorBuffer();
     }
     const auto rescaling_data = rescaling.Data();
+    const auto rectangles = rescaling.RectangleTextures();
     const bool push_rescaling = !same_draw_state || !has_pushed_rescaling ||
                                 last_rescaling_words != rescaling_data;
+    const bool push_rectangles = num_textures != 0 &&
+                                 (!same_draw_state || last_rectangle_words != rectangles);
     const bool push_render_area = render_area.uses_render_area &&
                                   (!same_draw_state || !last_uses_render_area ||
                                    last_render_area_words != render_area.words);
     if (reuse_draw_state) {
         last_configure_recording_epoch = recording_epoch;
         last_rescaling_words = rescaling_data;
+        last_rectangle_words = rectangles;
         has_pushed_rescaling = true;
         last_render_area_words = render_area.words;
         last_uses_render_area = render_area.uses_render_area;
@@ -1443,7 +1550,7 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
     last_bound_descriptor_chunk = descriptor_buffer_chunk;
     if (VideoCommon::Nx2GpuSide::On(VideoCommon::Nx2GpuSide::Opt::DrawState) &&
         !mesh_emulation && !bind_pipeline && !bind_descriptor_buffer && !push_rescaling &&
-        !update_rescaling && !push_render_area &&
+        !update_rescaling && !push_render_area && !push_rectangles &&
         (!descriptor_set_layout ||
          (uses_descriptor_buffer ? !set_descriptor_offset : !update_descriptors))) {
         return true;
@@ -1452,7 +1559,7 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                       set_descriptor_offset,
                       descriptor_buffer_offset, descriptor_buffer_chunk, bind_descriptor_buffer,
                       mesh_set_slot, rescaling_data, is_rescaling, update_rescaling,
-                      push_rescaling, push_render_area,
+                      push_rescaling, push_render_area, push_rectangles, rectangles,
                       uses_render_area = render_area.uses_render_area,
                       render_area_data = render_area.words](vk::CommandBuffer cmdbuf) {
         if (bind_descriptor_buffer) {
@@ -1503,6 +1610,11 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
             cmdbuf.PushConstants(pipeline_layout, VK_SHADER_STAGE_ALL_GRAPHICS,
                                  RENDERAREA_LAYOUT_OFFSET, sizeof(render_area_data),
                                  &render_area_data);
+        }
+        if (push_rectangles) {
+            cmdbuf.PushConstants(pipeline_layout, push_stages,
+                                 Shader::Backend::SPIRV::RECTANGLE_TEXTURES_OFFSET,
+                                 sizeof(rectangles), rectangles.data());
         }
         if (!descriptor_set_layout) {
             return;
@@ -1669,7 +1781,8 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, bool parts_only) {
             vertex_attributes.push_back({
                 .location = static_cast<u32>(index),
                 .binding = attribute.buffer,
-                .format = MaxwellToVK::VertexFormat(device, attribute.Type(), attribute.Size()),
+                .format = MaxwellToVK::VertexFormat(device, attribute.Type(), attribute.Size(),
+                                                   attribute.bgra != 0),
                 .offset = attribute.offset,
             });
         }
@@ -1835,19 +1948,104 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, bool parts_only) {
 
     const bool supports_alpha_output = fragment_has_color0_output;
     const bool alpha_to_one_supported = device.SupportsAlphaToOne();
-    const VkPipelineMultisampleStateCreateInfo multisample_ci{
+    const auto color_samples = MaxwellToVK::MsaaMode(key.state.msaa_mode);
+    const auto raster_mode = MaxwellToVK::RasterSampleMode(
+        device, key.state.msaa_mode, key.state.coverage_raster_mode, key.state.depth_enabled);
+    const auto raster_samples = MaxwellToVK::MsaaMode(raster_mode);
+    const bool mixed_samples = raster_samples > color_samples;
+    VkPipelineMultisampleStateCreateInfo multisample_ci{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
-        .rasterizationSamples = MaxwellToVK::MsaaMode(key.state.msaa_mode),
-        .sampleShadingEnable = Settings::values.sample_shading.GetValue() > 0 ? VK_TRUE : VK_FALSE,
+        .rasterizationSamples = raster_samples,
+        .sampleShadingEnable = !mixed_samples && Settings::values.sample_shading.GetValue() > 0,
         .minSampleShading = f32(Settings::values.sample_shading.GetValue()) / 100.0f,
-        .pSampleMask = nullptr,
+        .pSampleMask = mixed_samples || color_samples > VK_SAMPLE_COUNT_1_BIT
+                           ? key.state.sample_mask.data()
+                           : nullptr,
         .alphaToCoverageEnable =
             supports_alpha_output && key.state.alpha_to_coverage_enabled != 0 ? VK_TRUE : VK_FALSE,
         .alphaToOneEnable = supports_alpha_output && alpha_to_one_supported &&
                            key.state.alpha_to_one_enabled != 0 ? VK_TRUE : VK_FALSE,
     };
+    std::array<VkSampleLocationEXT, 16> locations{};
+    VkPipelineSampleLocationsStateCreateInfoEXT sample_locations_ci{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SAMPLE_LOCATIONS_STATE_CREATE_INFO_EXT,
+        .sampleLocationsEnable = VK_TRUE,
+        .sampleLocationsInfo{
+            .sType = VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT,
+            .sampleLocationsPerPixel = raster_samples,
+            .sampleLocationGridSize = {1, 1},
+            .pSampleLocations = locations.data(),
+        },
+    };
+    const auto& location_props = device.SampleLocationProperties();
+    if (raster_samples > VK_SAMPLE_COUNT_1_BIT &&
+        (location_props.sampleLocationSampleCounts & raster_samples) != 0 &&
+        key.state.sample_locations != std::array<u32, 4>{}) {
+        u32 count = raster_samples;
+        bool can_use_locations = true;
+        if (count == 4 && !std::ranges::all_of(key.state.sample_locations, [&](u32 word) {
+                return word == key.state.sample_locations[0];
+            })) {
+            can_use_locations = location_props.maxSampleLocationGridSize.width >= 2 &&
+                                location_props.maxSampleLocationGridSize.height >= 2;
+            sample_locations_ci.sampleLocationsInfo.sampleLocationGridSize = {2, 2};
+            count = 16;
+        }
+        if (can_use_locations) {
+            for (u32 i = 0; i < count; ++i) {
+                const u32 coordinates = key.state.sample_locations[i / 4] >> (8 * (i % 4));
+                locations[i] = {float(coordinates & 15) / 16.0f,
+                                float((coordinates >> 4) & 15) / 16.0f};
+            }
+            sample_locations_ci.sampleLocationsInfo.sampleLocationsCount = count;
+            sample_locations_ci.pNext = std::exchange(multisample_ci.pNext, &sample_locations_ci);
+        }
+    }
+    VkPipelineCoverageModulationStateCreateInfoNV modulation{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COVERAGE_MODULATION_STATE_CREATE_INFO_NV,
+        .coverageModulationMode =
+            static_cast<VkCoverageModulationModeNV>(key.state.coverage_modulation.Value()),
+    };
+    std::array<float, 16> modulation_table{};
+    if (mixed_samples && modulation.coverageModulationMode != VK_COVERAGE_MODULATION_MODE_NONE_NV) {
+        if (key.state.use_coverage_modulation_table) {
+            const u32 count = raster_samples / color_samples;
+            for (u32 i = 0; i < count; ++i) {
+                // Maxwell indexes its 16 entries by the covered fraction. Vulkan uses the
+                // number of covered samples directly.
+                const u32 entry = (i + 1) * 16 / count - 1;
+                const u32 word = key.state.coverage_modulation_table[entry / 4];
+                modulation_table[i] = float((word >> ((entry % 4) * 8)) & 0xff) / 128.0f;
+            }
+            modulation.coverageModulationTableEnable = VK_TRUE;
+            modulation.coverageModulationTableCount = count;
+            modulation.pCoverageModulationTable = modulation_table.data();
+        }
+        modulation.pNext = std::exchange(multisample_ci.pNext, &modulation);
+    }
+    VkPipelineCoverageToColorStateCreateInfoNV coverage_to_color{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COVERAGE_TO_COLOR_STATE_CREATE_INFO_NV,
+        .coverageToColorEnable = VK_TRUE,
+    };
+    if (device.IsNvFragmentCoverageToColorSupported() && key.state.coverage_color_location_plus_one) {
+        const u32 location = key.state.coverage_color_location_plus_one.Value() - 1;
+        const auto format = DecodeFormat(key.state.color_formats[location]);
+        switch (format) {
+        case PixelFormat::R8_UINT:
+        case PixelFormat::R8_SINT:
+        case PixelFormat::R16_UINT:
+        case PixelFormat::R16_SINT:
+        case PixelFormat::R32_UINT:
+        case PixelFormat::R32_SINT:
+            coverage_to_color.coverageToColorLocation = location;
+            coverage_to_color.pNext = std::exchange(multisample_ci.pNext, &coverage_to_color);
+            break;
+        default:
+            break;
+        }
+    }
     const VkPipelineDepthStencilStateCreateInfo depth_stencil_ci{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
         .pNext = nullptr,
@@ -1911,6 +2109,9 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, bool parts_only) {
         VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
         VK_DYNAMIC_STATE_LINE_WIDTH,
     };
+    if (device.IsExtDepthClampControlSupported()) {
+        dynamic_states.push_back(VK_DYNAMIC_STATE_DEPTH_CLAMP_RANGE_EXT);
+    }
     if (key.state.extended_dynamic_state) {
         static constexpr std::array extended{
             VK_DYNAMIC_STATE_CULL_MODE_EXT,

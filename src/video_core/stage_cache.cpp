@@ -79,17 +79,12 @@ u64 StageCache::Recorder::ReadInstruction(u32 address) {
     return inner.ReadInstruction(address);
 }
 
-u32 StageCache::Recorder::TranslateProgramAddress(u32 address) const {
-    return inner.TranslateProgramAddress(address);
-}
-
 bool StageCache::Recorder::IsNativeProgram() const {
     return inner.IsNativeProgram();
 }
 
-std::span<const Shader::Ampere::NativeRegisterRemap> StageCache::Recorder::NativeRegisterRemaps()
-    const {
-    return inner.NativeRegisterRemaps();
+std::optional<Shader::Ampere::NativeAmpereView> StageCache::Recorder::NativeAmpereProgram() const {
+    return inner.NativeAmpereProgram();
 }
 
 bool StageCache::Recorder::IsCbufStorageBufferPointer(u32 index, u32 offset) {
@@ -462,6 +457,9 @@ std::vector<u8> StageCache::RuntimeKey(const Shader::RuntimeInfo& info,
         writer.Put(word);
     }
     writer.Put(static_cast<u32>(info.per_primitive_generics.to_ulong()));
+    writer.Put(info.clip_distance_locations);
+    writer.Put(info.clip_distance_varying_input);
+    writer.Put(info.clip_distance_varying_output);
     writer.Put(info.mesh_as_compute);
     writer.Put(static_cast<u32>(info.screen_linear_generics.to_ulong()));
     writer.Put(static_cast<u32>(info.previous_stage_legacy_stores_mapping.size()));
@@ -471,6 +469,8 @@ std::vector<u8> StageCache::RuntimeKey(const Shader::RuntimeInfo& info,
     }
     writer.Put(info.convert_depth_mode);
     writer.Put(info.force_early_z);
+    writer.Put(info.fragment_depth_clamp_range);
+    writer.Put(info.use_array_instance_id);
     writer.Put(info.tess_primitive);
     writer.Put(info.tess_spacing);
     writer.Put(info.tess_clockwise);

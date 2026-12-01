@@ -70,10 +70,15 @@ u32 GetElementSize(IR::Type& used_type, Shader::IR::Opcode opcode) {
 }
 
 void GetPatch(Info& info, IR::Patch patch) {
-    if (!IR::IsGeneric(patch)) {
-        throw NotImplementedException("Reading non-generic patch {}", patch);
+    if (IR::IsGeneric(patch)) {
+        info.uses_patches.at(IR::GenericPatchIndex(patch)) = true;
+    } else if (patch <= IR::Patch::TessellationLodBottom) {
+        info.loads_tess_level_outer = true;
+    } else if (patch <= IR::Patch::TessellationLodInteriorV) {
+        info.loads_tess_level_inner = true;
+    } else {
+        throw NotImplementedException("Read patch {}", patch);
     }
-    info.uses_patches.at(IR::GenericPatchIndex(patch)) = true;
 }
 
 void SetPatch(Info& info, IR::Patch patch) {

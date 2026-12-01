@@ -187,6 +187,39 @@ std::pair<size_t, size_t> DynstrRange(std::span<const u8> image) {
 
 } // namespace
 
+std::optional<StandaloneBootstrap> FindStandaloneBootstrap(std::span<const u8> image,
+                                                           u32 text_offset, u32 text_size) {
+    // A standalone program can take the address of its own export without a dynamic relocation.
+    // Redirect a tail branch at that entry and retain its target for the pass-through path.
+    constexpr u32 BranchOpcode = 0x1400'0000;
+    constexpr u32 BranchRange = 1u << 27;
+    if (image.size() + Thunk::CodeBytes >= BranchRange || text_size < sizeof(u32) ||
+        u64{text_offset} + text_size > image.size()) {
+        return std::nullopt;
+    }
+    const auto in_text = [=](s64 offset) {
+        return offset >= text_offset && offset % sizeof(u32) == 0 &&
+               offset <= s64{text_offset} + text_size - static_cast<s64>(sizeof(u32));
+    };
+    const auto hits = FindDynsymHits(image, [](std::string_view name) {
+        return name == BootstrapName;
+    });
+    if (hits.empty() || hits.front().size != sizeof(u32) ||
+        hits.front().value >= image.size() || !in_text(static_cast<s64>(hits.front().value))) {
+        return std::nullopt;
+    }
+    const u32 entry = static_cast<u32>(hits.front().value);
+    const u32 branch = U32At(image, entry);
+    if ((branch & 0xFC00'0000) != BranchOpcode) {
+        return std::nullopt;
+    }
+    const s64 target = s64{entry} + s64{static_cast<s32>(branch << 6) >> 6} * 4;
+    if (!in_text(target) || target == entry) {
+        return std::nullopt;
+    }
+    return StandaloneBootstrap{entry, static_cast<u32>(target)};
+}
+
 SdkProcNames FindSdkProcNames(std::span<const u8> image) {
     // 1. The table's string blob: NUL-separated names without the "nvn" prefix in ascending
     // order. Of the occurrences of one name every NVN SDK has, take the longest sorted run.
@@ -443,7 +476,7 @@ size_t Bridge::PrepareSdk(const SdkImage& sdk) {
     // nvnDeviceGetInteger answers, so they are read from it rather than taken from one fixed table.
     std::shared_ptr<const SdkDeviceInfo> device_info;
     if (hle) {
-        if (auto info = SdkDeviceInfo::Read(sdk.image)) {
+        if (auto info = SdkDeviceInfo::Read(sdk.image, sdk.standalone.has_value())) {
             LOG_INFO(Core, "[nvn] sdk device info: API {}.{}, GPU code {}.{}, {} constant items from "
                            "the switch at sdk+{:#x}",
                      info->Get(0).value_or(-1), info->Get(1).value_or(-1), info->Get(0x2E).value_or(-1),
@@ -533,6 +566,9 @@ size_t Bridge::PrepareSdk(const SdkImage& sdk) {
 
     std::map<std::string, u64, std::less<>> rewrites;
     for (const DynsymHit& hit : FindDynsymHits(sdk.image, IsHookedSymbol)) {
+        if (sdk.standalone && hit.name != BootstrapName) {
+            continue;
+        }
         const s32 slot = AllocateSlot();
         if (slot < 0) {
             LOG_ERROR(Core, "[nvn] out of thunk slots while hooking {}", hit.name);
@@ -540,7 +576,7 @@ size_t Bridge::PrepareSdk(const SdkImage& sdk) {
         }
         const u32 index = static_cast<u32>(slot);
         // The slot's pass-through target is the original function.
-        const u64 original = sdk.load_base + hit.value;
+        const u64 original = sdk.load_base + (sdk.standalone ? sdk.standalone->target : hit.value);
         std::memcpy(region.data() + Thunk::TableEntryOffset(index), &original, sizeof(original));
 
         SlotKind kind = SlotKind::Count;
@@ -566,7 +602,13 @@ size_t Bridge::PrepareSdk(const SdkImage& sdk) {
             }
         }
         Publish(index, kind, hit.name, ~0u, name_arg, hle_body, observer);
-        rewrites[hit.name] = u64{sdk.region_offset} + Thunk::SlotOffset(index);
+        const u32 trampoline = sdk.region_offset + Thunk::SlotOffset(index);
+        rewrites[hit.name] = trampoline;
+        if (sdk.standalone) {
+            const u32 entry = sdk.standalone->entry;
+            const u32 branch = 0x1400'0000u | ((trampoline - entry) >> 2);
+            std::memcpy(sdk.image.data() + entry, &branch, sizeof(branch));
+        }
         LOG_INFO(Core, "[nvn] hook {} sdk+{:#x} -> slot {}", hit.name, hit.value, index);
     }
     const size_t rewritten = RewriteSymbolValues(sdk.image, rewrites);

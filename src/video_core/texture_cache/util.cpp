@@ -33,6 +33,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/decode_bc.h"
+#include "video_core/texture_cache/decode_etc.h"
 #include "video_core/texture_cache/format_lookup_table.h"
 #include "video_core/texture_cache/formatter.h"
 #include "video_core/texture_cache/samples_helper.h"
@@ -790,8 +791,9 @@ boost::container::small_vector<ImageCopy, 16> MakeShrinkImageCopies(const ImageI
         copy.extent = AdjustSamplesSize(mip_size, dst.num_samples);
         if (both_2d && CanShareAttachmentStorage(dst, src)) {
             // Logical attachment growth can preserve tiled backing without enlarging the source.
-            copy.extent.width = (std::min)(copy.extent.width, src.size.width);
-            copy.extent.height = (std::min)(copy.extent.height, src.size.height);
+            const Extent3D src_extent = AdjustSamplesSize(src.size, src.num_samples);
+            copy.extent.width = (std::min)(copy.extent.width, src_extent.width);
+            copy.extent.height = (std::min)(copy.extent.height, src_extent.height);
         }
         if (is_dst_3d) {
             copy.extent.depth = src.size.depth;
@@ -1348,8 +1350,11 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
         ASSERT(copy.image_offset == Offset3D{});
         ASSERT(copy.image_subresource.base_layer == 0);
         ASSERT(copy.image_extent == mip_size);
-        ASSERT(copy.buffer_row_length == Common::AlignUp(mip_size.width, tile_size.width));
-        ASSERT(copy.buffer_image_height == Common::AlignUp(mip_size.height, tile_size.height));
+        const bool etc = VideoCore::Surface::IsPixelFormatETC2(info.format);
+        if (!etc || info.type != ImageType::Linear) {
+            ASSERT(copy.buffer_row_length == Common::AlignUp(mip_size.width, tile_size.width));
+            ASSERT(copy.buffer_image_height == Common::AlignUp(mip_size.height, tile_size.height));
+        }
 
         const auto input_offset = input.subspan(copy.buffer_offset);
         copy.buffer_offset = output_offset;
@@ -1361,7 +1366,7 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
             Tegra::Texture::ASTC::Decompress(
                 input_offset, copy.image_extent.width, copy.image_extent.height,
                 copy.image_subresource.num_layers * copy.image_extent.depth, tile_size.width,
-                tile_size.height, output.subspan(output_offset));
+                tile_size.height, output.subspan(output_offset), IsPixelFormatSRGB(info.format));
 
             output_offset += copy.image_extent.width * copy.image_extent.height *
                              copy.image_subresource.num_layers *
@@ -1384,7 +1389,7 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
             Tegra::Texture::ASTC::Decompress(
                 input_offset, copy.image_extent.width, copy.image_extent.height,
                 copy.image_subresource.num_layers * copy.image_extent.depth, tile_size.width,
-                tile_size.height, decode_scratch);
+                tile_size.height, decode_scratch, IsPixelFormatSRGB(info.format));
 
             compress(decode_scratch, copy.image_extent.width, copy.image_extent.height,
                      copy.image_subresource.num_layers * copy.image_extent.depth,
@@ -1396,6 +1401,9 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
             copy.buffer_size =
                 (aligned_plane_dim * copy.image_extent.depth * copy.image_subresource.num_layers) /
                 bpp_div;
+            output_offset += static_cast<u32>(copy.buffer_size);
+        } else if (etc) {
+            DecompressEtc2(input_offset, output.subspan(output_offset), copy, info.format);
             output_offset += static_cast<u32>(copy.buffer_size);
         } else {
             DecompressBCn(input_offset, output.subspan(output_offset), copy, info.format);
@@ -1593,9 +1601,10 @@ bool CanShareAttachmentStorage(const ImageInfo& lhs, const ImageInfo& rhs) {
     if (lhs.type != ImageType::e2D || rhs.type != ImageType::e2D ||
         lhs.resources.layers != 1 || rhs.resources.layers != 1 ||
         lhs.resources.levels != 1 || rhs.resources.levels != 1 ||
-        lhs.num_samples != 1 || rhs.num_samples != 1 || lhs.block.depth != 0 ||
+        lhs.num_samples != rhs.num_samples || lhs.block.depth != 0 ||
         rhs.block.depth != 0 || lhs.format != rhs.format || lhs.format == PixelFormat::Invalid ||
         lhs.block != rhs.block || lhs.tile_width_spacing != rhs.tile_width_spacing ||
+        lhs.maxwell_gob_layout != rhs.maxwell_gob_layout ||
         lhs.is_sparse || rhs.is_sparse || lhs.size.width == 0 || lhs.size.height == 0 ||
         rhs.size.width == 0 || rhs.size.height == 0) {
         return false;
@@ -1687,6 +1696,12 @@ std::optional<SubresourceBase> FindSubresource(const ImageInfo& candidate, const
     if (True(options & RelaxedOptions::RenderTarget) && candidate_addr == image.gpu_addr &&
         IsAttachmentBackingUsable(image) && CanShareAttachmentStorage(existing, candidate) &&
         existing.size.width >= candidate.size.width && existing.size.height >= candidate.size.height) {
+        return base;
+    }
+    // Render targets can pad the width to a GOB while the multisample descriptor contains the
+    // logical extent. Join them as aliases, leaving each host image with its declared dimensions.
+    if (True(options & RelaxedOptions::Size) && candidate_addr == image.gpu_addr &&
+        candidate.num_samples > 1 && CanShareAttachmentStorage(existing, candidate)) {
         return base;
     }
     if (True(options & RelaxedOptions::Format)) {

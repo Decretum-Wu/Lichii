@@ -186,10 +186,8 @@ void nvnBufferGetSize(Call& c) {
     c.ret.SetU64(info ? info->size : 0);
 }
 
-/// A stable id for debug tools: the host serial.
 void nvnBufferGetDebugID(Call& c) {
-    const auto info = c.rec.GetBuffer(c.args.NextPointer());
-    c.ret.SetU64(info ? info->serial : 0);
+    c.ret.SetU64(0);
 }
 
 } // namespace

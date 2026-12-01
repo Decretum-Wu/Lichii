@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -91,6 +92,8 @@ struct SamplerDesc {
     f32 max_anisotropy;
     f32 border[4];
     u64 serial;
+    std::array<u32, 4> border_words{};
+    f32 lod_snap{};
 };
 
 /// NVN program stages (NVNshaderStage; NVN2 adds 6 task and 7 mesh).

@@ -124,15 +124,17 @@ void DrawContext::OrderIndirectArguments(const BufferRef& args, u64 args_size,
         EndPass(BreakCause::PassBufferWrites);
         host->HostMarkWritten();
     }
-    // Arguments, counts or indices a counter report of the open pass writes (when the pass ends).
+    // Arguments, counts or indices a pending counter report writes.
     const auto reported = [&](const BufferRef& ref, u64 size) {
         return ref.pool != nullptr && host->HostReportPending(*ref.pool, ref.pool_offset, size);
     };
-    if (pass_open && host->HostReportsPending() &&
+    if (host->HostReportsPending() &&
         (reported(args, args_size) || (has_count && reported(count, COUNT_SIZE)) ||
          (index != nullptr && reported(*index, index->range)))) {
-        EndPass(BreakCause::ReportRead);
-        host->HostMarkWritten();
+        if (pass_open) {
+            EndPass(BreakCause::ReportRead);
+        }
+        host->HostResolveCounterBatch();
     }
 }
 
@@ -333,27 +335,24 @@ void DrawContext::DrawIndexedIndirect(const VC::DrawIndexedPayload& p) {
 
 void DrawContext::DrawMeshTasksIndirect(const VC::DrawMeshTasksPayload& p) {
     const bool counted = p.count_address != 0;
-    if (p.dims == 3) {
-        // The 3D macros launch x*y*z workgroups and leave {x, y, z} in the driver bank for the
-        // task program; GPU-written dims cannot reach the bank this replay builds on the CPU.
-        ++counters.draws;
-        ++counters.draws_skipped;
-        impl.stats.indirect_unsupported.fetch_add(1, std::memory_order_relaxed);
-        host->HostUnsupported("DrawMeshTasks3DIndirect",
-                              "3D indirect mesh-task draws: the task program reads the GPU-written "
-                              "workgroup counts from the driver bank");
-        return;
-    }
+    const u32 command_size = p.dims == 3 ? MESH_TASKS_3D_COMMAND_SIZE : MESH_TASKS_1D_COMMAND_SIZE;
     const IndirectCall call{
-        .op = "DrawMeshTasksIndirect",
+        .op = p.dims == 3 ? "DrawMeshTasks3DIndirect" : "DrawMeshTasksIndirect",
         .mode = MESH_DRAW_MODE,
-        .command_size = MESH_TASKS_1D_COMMAND_SIZE,
+        .command_size = command_size,
         .max_draws = p.max_draws,
-        .stride = p.stride != 0 ? p.stride : MESH_TASKS_1D_COMMAND_SIZE,
+        .stride = p.stride != 0 ? p.stride : command_size,
         .indirect = p.indirect,
         .count_address = p.count_address,
     };
     if (call.max_draws == 0) {
+        return;
+    }
+    const u64 bank_size =
+        VC::DriverMeshIndirectTable + u64{call.max_draws} * VC::DriverMeshIndirectStride;
+    if (bank_size > impl.device.GetMaxUniformBufferRange()) {
+        impl.stats.indirect_unsupported.fetch_add(1, std::memory_order_relaxed);
+        host->HostUnsupported(call.op, "draw parameters exceed maxUniformBufferRange");
         return;
     }
     BufferRef args;
@@ -372,8 +371,14 @@ void DrawContext::DrawMeshTasksIndirect(const VC::DrawMeshTasksPayload& p) {
                                            : "arguments not aligned to 4 bytes");
         return;
     }
+    const u64 storage_alignment = (std::max<u64>)(impl.device.GetStorageBufferAlignment(), 4);
+    if (args.offset % storage_alignment + args_size > impl.device.GetMaxStorageBufferRange()) {
+        impl.stats.indirect_unsupported.fetch_add(1, std::memory_order_relaxed);
+        host->HostUnsupported(call.op, "draw arguments exceed maxStorageBufferRange");
+        return;
+    }
     if (Debug::Tracing()) {
-        // The log line and EDEN_NX2_NVN_WATCH=ind: the first record's {count, first} as guest
+        // The log line and EDEN_NX2_NVN_WATCH=ind: the first record as guest
         // memory holds it now (what the GPU wrote there the last time the record was produced).
         dbg_call = {};
         dbg_call.indirect = p.indirect;
@@ -382,25 +387,26 @@ void DrawContext::DrawMeshTasksIndirect(const VC::DrawMeshTasksPayload& p) {
         dbg_call.stride = call.stride;
         dbg_call.args_backing = args.pool ? static_cast<s32>(args.pool->backing) : -1;
         dbg_call.args_flags = args.pool ? args.pool->flags : 0;
-        if (const u8* bytes = impl.GuestPointer(p.indirect, MESH_TASKS_1D_COMMAND_SIZE)) {
-            std::memcpy(dbg_call.args, bytes, MESH_TASKS_1D_COMMAND_SIZE);
+        if (const u8* bytes = impl.GuestPointer(p.indirect, command_size)) {
+            std::memcpy(dbg_call.args, bytes, command_size);
             dbg_call.args_read = true;
         }
         dbg_call.count = dbg_call.args[0];
         dbg_call.instances = 1;
-        dbg_call.first = dbg_call.args[1];
+        dbg_call.first = p.dims == 3 ? 0 : dbg_call.args[1];
         if (watch_indirect_hint == 0) {
             watch_indirect_hint = p.indirect;
         }
     }
     OrderIndirectArguments(args, args_size, count, counted, nullptr);
-    // NVN's {count, first} records become VkDrawMeshTasksIndirectCommandEXT {count, 1, 1} on the
-    // GPU, outside the pass and before conditional rendering begins (nvn_mesh_indirect.comp).
+    // The converter also writes each draw's original arguments for the task and mesh shaders.
     EndPass(BreakCause::MeshIndirectConvert);
-    u8* unused = nullptr;
     const BufferRef converted =
         AllocArena(static_cast<u64>(call.max_draws) * MESH_TASKS_3D_COMMAND_SIZE,
-                   impl.device.GetStorageBufferAlignment(), &unused);
+                   impl.device.GetStorageBufferAlignment(), nullptr);
+    u8* bank_cpu = nullptr;
+    const u64 alignment = (std::max)(impl.device.GetUniformBufferAlignment(), storage_alignment);
+    const BufferRef bank = AllocArena(bank_size, alignment, &bank_cpu);
     if (!converted.buffer) {
         host->HostFailed(call.op, "no arena space for the converted arguments");
         return;
@@ -408,16 +414,26 @@ void DrawContext::DrawMeshTasksIndirect(const VC::DrawMeshTasksPayload& p) {
     host->HostMarkWritten();
     host->HostFlushBarrier();
     if (Debug::Tracing()) {
-        DebugReadbackIndirect(p.indirect, args, MESH_TASKS_1D_COMMAND_SIZE,
-                              counted ? &count : nullptr);
+        DebugReadbackIndirect(p.indirect, args, command_size, counted ? &count : nullptr);
     }
+    const auto& limits = impl.device.MeshShaderProperties();
+    const auto program = impl.programs.find(stages[STAGE_TASK].program_serial);
+    const bool task = program != impl.programs.end() &&
+                      ((program->second->stage_mask >> STAGE_TASK) & 1);
+    const u32 largest_group_count =
+        task ? (std::min)(limits.maxTaskWorkGroupCount[0], limits.maxTaskWorkGroupTotalCount)
+             : (std::min)(limits.maxMeshWorkGroupCount[0], limits.maxMeshWorkGroupTotalCount);
     converter->Convert(host->HostCmd(), args.buffer, args.offset, call.stride, call.max_draws,
-                       converted.buffer, converted.offset);
+                       p.dims, largest_group_count, converted.buffer, converted.offset,
+                       bank.buffer, bank.offset + VC::DriverMeshIndirectTable);
     // The pass the draw opens starts with the barrier that makes the records visible.
     host->HostMarkWritten();
     if (!host->HostBeginRenderCondition()) {
         return;
     }
+    mesh_indirect_bank = bank;
+    mesh_indirect_bank_cpu = bank_cpu;
+    mesh_indirect_dimensions = p.dims;
     PreparedDraw prepared;
     HostIndex host_index;
     if (PrepareDraw(MESH_DRAW_MODE, 0, nullptr, prepared, host_index)) {
@@ -434,6 +450,9 @@ void DrawContext::DrawMeshTasksIndirect(const VC::DrawMeshTasksPayload& p) {
         impl.stats.indirect_draws.fetch_add(1, std::memory_order_relaxed);
         impl.stats.mesh_task_draws.fetch_add(1, std::memory_order_relaxed);
     }
+    mesh_indirect_bank = {};
+    mesh_indirect_bank_cpu = nullptr;
+    mesh_indirect_dimensions = 0;
     host->HostEndRenderCondition();
 }
 
