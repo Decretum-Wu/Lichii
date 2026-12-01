@@ -62,10 +62,13 @@ struct Theme {
     const char* id;
     bool dark;
     bool branded;
+    /// GPU accuracy status badge fills; 0 uses the palette accent.
+    u32 gpu_fast_color = 0;
+    u32 gpu_accurate_color = 0;
 };
 
 inline constexpr char system_theme[] = "system";
-inline constexpr char default_theme[] = "default_dark";
+inline constexpr char default_theme[] = "system";
 extern const std::array<Theme, 5> themes;
 const Theme& GetTheme(std::string_view id);
 
@@ -95,6 +98,7 @@ struct Values {
     Setting<bool> fullscreen{linkage, false, "fullscreen", Category::Ui};
     Setting<bool> show_filter_bar{linkage, true, "showFilterBar", Category::Ui};
     Setting<bool> show_status_bar{linkage, true, "showStatusBar", Category::Ui};
+    Setting<bool> show_session_timer{linkage, true, "showSessionTimer", Category::Ui};
 
     SwitchableSetting<ConfirmStop> confirm_before_stopping{linkage,
                                                            ConfirmStop::Ask_Always,

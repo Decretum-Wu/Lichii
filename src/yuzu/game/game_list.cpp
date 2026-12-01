@@ -566,7 +566,7 @@ void GameList::SetupCustomization() {
         case HomeBackground::Kind::Picture: {
             const QString saved =
                 QString::fromStdString(UISettings::values.home_background.GetValue());
-            if (!saved.isEmpty() && !background->SetSource(saved)) {
+            if (!background->SetSource(saved) && !saved.isEmpty()) {
                 LOG_WARNING(Frontend, "Home screen background {} could not be loaded",
                             saved.toStdString());
             }
@@ -592,6 +592,46 @@ void GameList::SetupCustomization() {
                 customize_panel->SyncFromSettings();
                 emit SaveConfig();
             });
+    connect(customize_panel, &HomeCustomizePanel::BackgroundColorResetRequested, this,
+            [this, apply_background](int index) {
+                auto& setting = index == 1 ? UISettings::values.home_background_color2
+                                           : UISettings::values.home_background_color;
+                setting = setting.GetDefault();
+                apply_background(HomeBackground::KindFromInt(
+                    UISettings::values.home_background_kind.GetValue()));
+                customize_panel->SyncFromSettings();
+                emit SaveConfig();
+            });
+    connect(customize_panel, &HomeCustomizePanel::ResetOptionsRequested, this, [this] {
+        // Restore every option the panel exposes. The view mode and icon size go through their
+        // own signals so the menus and views follow, as they do for a manual change.
+        UISettings::values.home_background_kind =
+            UISettings::values.home_background_kind.GetDefault();
+        UISettings::values.home_background = UISettings::values.home_background.GetDefault();
+        UISettings::values.home_background_color =
+            UISettings::values.home_background_color.GetDefault();
+        UISettings::values.home_background_color2 =
+            UISettings::values.home_background_color2.GetDefault();
+        UISettings::values.game_icon_borders = UISettings::values.game_icon_borders.GetDefault();
+        UISettings::values.game_cartridge_kind =
+            UISettings::values.game_cartridge_kind.GetDefault();
+        UISettings::values.carousel_card_size =
+            UISettings::values.carousel_card_size.GetDefault();
+        UISettings::values.carousel_side_count =
+            UISettings::values.carousel_side_count.GetDefault();
+        UISettings::values.carousel_banner_background =
+            UISettings::values.carousel_banner_background.GetDefault();
+
+        background->SetSource(QString{});
+        UpdateViewTransparency();
+        grid_view->UpdateIconSize();
+        carousel_view->viewport()->update();
+        surface->SetBannerGame(0);
+        emit GameListModeRequested(UISettings::values.game_list_mode.GetDefault());
+        emit GameIconSizeRequested(UISettings::values.game_icon_size.GetDefault());
+        customize_panel->SyncFromSettings();
+        emit SaveConfig();
+    });
     connect(customize_panel, &HomeCustomizePanel::GameListModeRequested, this,
             &GameList::GameListModeRequested);
     connect(customize_panel, &HomeCustomizePanel::GameIconSizeRequested, this,
@@ -1153,6 +1193,20 @@ void GameList::UpdateGameIcon(u64 program_id) {
         }
         details_panel->SetIcon(icon);
     }
+}
+
+void GameList::ApplyThemeBackgroundColor(const QColor& color) {
+    if (HomeBackground::KindFromInt(UISettings::values.home_background_kind.GetValue()) !=
+            HomeBackground::Kind::Solid ||
+        background->Color() == color) {
+        return;
+    }
+
+    UISettings::values.home_background_color = color.name().toStdString();
+    background->SetSolid(color);
+    UpdateViewTransparency();
+    customize_panel->SyncFromSettings();
+    emit SaveConfig();
 }
 
 void GameList::SetHomeBackground(const QString& path) {

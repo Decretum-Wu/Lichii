@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <type_traits>
 
+#include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QHBoxLayout>
@@ -19,9 +20,9 @@ namespace {
 constexpr int VersionWidth = 140;
 
 void SetMuted(QWidget* widget) {
-    QPalette pal = widget->palette();
-    QColor color = pal.color(QPalette::WindowText);
+    QColor color = QApplication::palette().color(QPalette::WindowText);
     color.setAlpha(150);
+    QPalette pal = widget->palette();
     pal.setColor(QPalette::WindowText, color);
     widget->setPalette(pal);
 }

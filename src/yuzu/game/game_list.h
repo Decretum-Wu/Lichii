@@ -28,6 +28,7 @@
 #include "qt_common/util/game.h"
 
 class QVariantAnimation;
+class QColor;
 
 class GameCard;
 class GameListModel;
@@ -105,6 +106,8 @@ public:
     void ResetViewMode();
 
     void ShowCustomizePanel(bool show);
+    /// Replaces a solid home background with the colour that suits the theme just applied.
+    void ApplyThemeBackgroundColor(const QColor& color);
     void ShowGameDetails(const QModelIndex& index);
     void HideGameDetails();
     /// Selects the game with this path and opens its sidebar, now and again after the next

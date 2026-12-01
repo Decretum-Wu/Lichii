@@ -182,15 +182,35 @@ QTreeView#profile_list::item:selected {
     color: palette(highlighted-text);
 }
 
+QHeaderView {
+    background: transparent;
+    border: 0;
+}
+
 QTreeView#hotkey_list QHeaderView::section,
 QTreeView#profile_list QHeaderView::section,
-GameTree QHeaderView::section {
+GameTree QHeaderView::section,
+QHeaderView::section {
     background: palette(alternate-base);
     color: palette(window-text);
     border: 0;
     border-bottom: 1px solid palette(midlight);
     padding: 7px 6px;
     font-weight: 600;
+}
+
+QTableCornerButton::section {
+    background: palette(alternate-base);
+    border: 0;
+    border-bottom: 1px solid palette(midlight);
+}
+
+QHeaderView::section:first {
+    border-top-left-radius: 9px;
+}
+
+QHeaderView::section:last {
+    border-top-right-radius: 9px;
 }
 
 QListWidget#selectorList {
@@ -344,6 +364,36 @@ QRadioButton::indicator:checked {
     border-radius: 8px;
 }
 
+QTreeView::indicator, QListView::indicator, QTableView::indicator {
+    width: 15px;
+    height: 15px;
+    background: palette(base);
+    border: 1px solid palette(mid);
+    border-radius: 5px;
+}
+
+QTreeView::indicator:hover, QTreeView::indicator:focus,
+QListView::indicator:hover, QListView::indicator:focus,
+QTableView::indicator:hover, QTableView::indicator:focus {
+    border-color: palette(highlight);
+}
+
+QTreeView::indicator:checked, QTreeView::indicator:indeterminate,
+QListView::indicator:checked, QListView::indicator:indeterminate,
+QTableView::indicator:checked, QTableView::indicator:indeterminate {
+    background: palette(highlight);
+    border-color: palette(highlight);
+}
+
+QTreeView::indicator:checked, QListView::indicator:checked, QTableView::indicator:checked {
+    image: url(:/appearance/check-@check-ink@.png);
+}
+
+QTreeView::indicator:indeterminate, QListView::indicator:indeterminate,
+QTableView::indicator:indeterminate {
+    image: url(:/appearance/mixed-@check-ink@.png);
+}
+
 QSlider::groove {
     background: palette(mid);
     border-radius: 2px;
@@ -438,16 +488,16 @@ QStatusBar QPushButton:enabled:hover, QStatusBar QPushButton:checked {
     background: palette(midlight);
 }
 
-QStatusBar QPushButton#RendererStatusBarButton:enabled {
-    background: rgba(61, 174, 233, 55);
+QStatusBar QPushButton#GPUStatusBarButton:enabled:checked {
+    background: @gpu-accurate-background@;
+    border: @gpu-accurate-border@;
+    color: @gpu-accurate-text@;
 }
 
-QStatusBar QPushButton#GPUStatusBarButton:enabled {
-    background: rgba(235, 165, 57, 55);
-}
-
-QStatusBar QPushButton#DockingStatusBarButton:enabled {
-    background: rgba(157, 113, 227, 55);
+QStatusBar QPushButton#GPUStatusBarButton:enabled:!checked {
+    background: @gpu-fast-background@;
+    border: @gpu-fast-border@;
+    color: @gpu-fast-text@;
 }
 
 QStatusBar QPushButton#TogglableStatusBarButton:checked:enabled {
@@ -493,10 +543,49 @@ QFrame#gameDetailsActions {
 
 QFrame#gameDetailsActions QPushButton:enabled {
     background: palette(highlight);
-    color: palette(highlighted-text);
+    color: palette(bright-text);
 }
 
 QFrame#gameDetailsActions QPushButton:enabled:hover,
 QFrame#gameDetailsActions QPushButton:focus {
     border-color: palette(text);
+}
+
+/* Applet overlays sit over the running game: the dialog dims it and the content column is a card.
+   The scrim lives on the stacked widget because a translucent dialog never paints its own
+   background. */
+QStackedWidget#stackedDialog {
+    background: rgba(14, 8, 11, 0.62);
+}
+
+QWidget#lineDialog,
+QWidget#richDialog {
+    background: transparent;
+}
+
+QWidget#contentDialog,
+QWidget#contentRichDialog {
+    background: palette(alternate-base);
+    border-radius: 16px;
+}
+
+QDialog#OverlayDialog QLabel,
+QDialog#OverlayDialog QTextBrowser {
+    color: palette(window-text);
+    background: transparent;
+}
+
+QDialog#OverlayDialog QTextBrowser {
+    background: palette(base);
+    border: 0;
+    border-radius: 10px;
+}
+
+/* The swatches paint themselves; the generic button padding must not enlarge the fixed box. */
+QPushButton#colorSwatch {
+    min-height: 24px;
+    max-height: 24px;
+    padding: 0;
+    border: 0;
+    background: transparent;
 }

@@ -5,6 +5,7 @@
 #include "game/home_side_panel.h"
 #include "game/search_field.h"
 
+#include <QApplication>
 #include <QKeyEvent>
 #include <QPainter>
 #include <QToolButton>
@@ -212,10 +213,12 @@ GameListSearchField::GameListSearchField(GameList* parent) : QWidget{parent} {
 }
 
 void GameListSearchField::RefreshResultPalette() {
-    // Muted like the details panel's secondary text.
+    // Muted like the details panel's secondary text. The application palette is the source so a
+    // label muted under the previous theme does not keep that theme's ink after a switch.
     QPalette pal = label_filter_result->palette();
-    pal.setColor(QPalette::WindowText,
-                 WithAlpha(palette().color(QPalette::WindowText), 160));
+    QColor color = QApplication::palette().color(QPalette::WindowText);
+    color.setAlpha(160);
+    pal.setColor(QPalette::WindowText, color);
     label_filter_result->setPalette(pal);
 }
 
@@ -232,16 +235,16 @@ void GameListSearchField::changeEvent(QEvent* event) {
     if (event->type() == QEvent::LanguageChange) {
         RetranslateUI();
     }
-    if (event->type() == QEvent::PaletteChange) {
-        RefreshResultPalette();
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) {
         // Setting child style sheets while Qt is still applying the change crashes it, so the
-        // styles follow on the next event loop turn.
+        // palette and styles follow on the next event loop turn.
         if (!style_refresh_queued) {
             style_refresh_queued = true;
             QMetaObject::invokeMethod(
                 this,
                 [this] {
                     style_refresh_queued = false;
+                    RefreshResultPalette();
                     RefreshStyles();
                 },
                 Qt::QueuedConnection);

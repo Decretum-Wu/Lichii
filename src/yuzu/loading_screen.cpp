@@ -79,7 +79,7 @@ public:
         busy_animation.setEndValue(1.0);
         busy_animation.setDuration(1400);
         busy_animation.setLoopCount(-1);
-        busy_animation.setEasingCurve(QEasingCurve::InOutSine);
+        busy_animation.setEasingCurve(QEasingCurve::Linear);
         QObject::connect(&busy_animation, &QVariantAnimation::valueChanged, this,
                          [this] { update(); });
     }
@@ -113,6 +113,12 @@ protected:
         const QPalette& pal = palette();
         const QRectF track = rect();
         const qreal radius = track.height() / 2.0;
+
+        // Keep the highlight inside the rounded track while the busy segment slides over its ends.
+        QPainterPath clip;
+        clip.addRoundedRect(track, radius, radius);
+        painter.setClipPath(clip);
+
         painter.setBrush(Mix(pal.color(QPalette::Window), pal.color(QPalette::WindowText), 0.14));
         painter.drawRoundedRect(track, radius, radius);
 
@@ -120,7 +126,9 @@ protected:
         if (busy_animation.state() == QAbstractAnimation::Running) {
             const qreal segment = track.width() * 0.3;
             const qreal phase = busy_animation.currentValue().toReal();
-            fill.setLeft((track.width() - segment) * phase);
+            // Travel from just outside the left end to just outside the right one, so the loop
+            // restart happens off-screen instead of jumping back to the left edge.
+            fill.setLeft(-segment + (track.width() + segment) * phase);
             fill.setWidth(segment);
         } else {
             fill.setWidth(std::max(track.height(), track.width() * fraction));
