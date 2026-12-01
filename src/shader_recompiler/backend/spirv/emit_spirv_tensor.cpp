@@ -450,8 +450,10 @@ void DefineSoftwareMatrixFunctions(EmitContext& ctx, const IR::Program& program)
         if (staged) {
             const Id g = ctx.OpShiftRightLogical(u32ty, row_base, imm(2));
             const Id t = and_(lane, 3);
-            // Clamped to the reserved warps, so a subgroup layout other than 32-lane warps can
-            // only give wrong values, never an access past the array.
+            // The array holds one region per 32 invocations. A host running subgroups narrower
+            // than 32 lanes would have more subgroups than regions, and SubgroupId would index past
+            // the array; the ceiling turns that into wrong values in one pass instead of an
+            // out-of-bounds workgroup access.
             const u32 warps = program.workgroup_size[0] * program.workgroup_size[1] *
                               program.workgroup_size[2] / GUEST_WARP_LANES;
             const Id warp = ctx.OpUMin(u32ty, ctx.OpLoad(u32ty, ctx.tensor_subgroup_id),
