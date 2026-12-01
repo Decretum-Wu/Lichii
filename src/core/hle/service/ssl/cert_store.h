@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -29,7 +30,8 @@ public:
 
     explicit CertStore(Core::System& system);
     /// The store with these system certificates. For tests.
-    explicit CertStore(std::map<CaCertificateId, Certificate> certs);
+    explicit CertStore(std::map<CaCertificateId, Certificate> certs,
+                       bool single_provider_ca = false);
     ~CertStore();
 
     Result GetCertificates(u32* out_num_entries, std::span<u8> out_data,
@@ -42,6 +44,8 @@ private:
     /// because the provider can be turned on or off while a game runs.
     template <typename F>
     void ForEachCertificate(std::span<const CaCertificateId> certs, bool provider, F&& f);
+    void LogRequest(std::string_view call, std::span<const CaCertificateId> certificate_ids,
+                    bool provider);
     Result GetCertificateBufSize(u32* out_size, u32* out_num_entries,
                                  std::span<const CaCertificateId> certificate_ids, bool provider);
 
@@ -57,6 +61,10 @@ private:
     /// place of the stock NintendoClass2CAG3, which has the same name, and is in every list for the
     /// same reason as m_test_ca.
     std::pair<const CaCertificateId, Certificate> m_provider_ca;
+    /// EDEN_NX2_NEXTENDO_CERT_SINGLE: while the provider is on, every requested id gets one entry
+    /// holding the provider's root, as real hardware answers one entry per id (mkwmp's
+    /// GetBuiltInCertificates answer).
+    bool m_single_provider_ca = false;
 };
 
 } // namespace Service::SSL
