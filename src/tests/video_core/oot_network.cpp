@@ -31,6 +31,20 @@ TEST_CASE("The network is bypassed between declines only while the upscaler is p
     CHECK_FALSE(BypassWhileParked(530, 531));
 }
 
+TEST_CASE("The bypass composes temporal state with the park", "[video_core][oot_network]") {
+    // Temporal upscaling off, or resolved to Native: the bypass is the whole feature and always
+    // applies, whether or not a park was ever set.
+    CHECK(BypassOotNetworkNow(false, 0, 500));
+    CHECK(BypassOotNetworkNow(false, 530, 500));
+    CHECK(BypassOotNetworkNow(false, 530, 599));
+    // Temporal upscaling on: the network runs unless the upscaler is parked, because that dispatch
+    // is how it gets tried again.
+    CHECK_FALSE(BypassOotNetworkNow(true, 0, 500));
+    CHECK(BypassOotNetworkNow(true, 530, 500));
+    CHECK(BypassOotNetworkNow(true, 530, 529));
+    CHECK_FALSE(BypassOotNetworkNow(true, 530, 530));
+}
+
 TEST_CASE("Unused AA dispatch requires confirmed output replacement and a skipped prepass",
           "[video_core][oot_network]") {
     CHECK_FALSE(ShouldSkipUnusedDispatch(UnusedDispatchProgramKey, false, false));
