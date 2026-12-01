@@ -20,6 +20,7 @@ inline constexpr u64 MarioKartWorldProgramId = 0x0400C3F00006E000ULL;
 inline constexpr u64 OcarinaOfTimeProgramId = 0x0400486024DEC000ULL;
 inline constexpr u64 HyruleWarriorsProgramId = 0x04003F40232DE000ULL;
 inline constexpr u64 DonkeyKongBananzaProgramId = 0x040074A01BF12000ULL;
+inline constexpr u64 SplatoonRaidersProgramId = 0x0400380020056000ULL;
 
 inline constexpr u64 YoshiProgramId = 0x0400245021D2C000ULL;
 
@@ -122,6 +123,7 @@ inline const std::map<u64, GamePreset> game_presets{
        {"use_docked_mode", ConsoleMode::Docked},
        {"scaling_filter", ScalingFilter::ScaleForce},
        {"anti_aliasing", AntiAliasing::None}}}},
+    {SplatoonRaidersProgramId, {"Splatoon Raiders", {{"use_vsync", VSyncMode::Mailbox}}}},
 };
 
 // Settings that only affect one game. Per-game configuration shows them in that game's Tweaks tab.

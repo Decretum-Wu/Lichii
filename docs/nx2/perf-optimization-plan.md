@@ -69,6 +69,10 @@ At 1× resolution, Vulkan can refresh a feedback snapshot of a large single-leve
 
 With that change, the matched 18-second tutorial window reached 19.74 FPS, up 38% from 14.29 FPS. Median GPU utilization fell from 100% to 39%. The screenshot retained the corrected lighting (mean luma 0.6586 in both runs), and the logs recorded no frame-ahead presents or fence timeouts. This benchmark covers the opening tutorial.
 
+The remaining ~20 FPS plateau in the hidden Wayland test was host presentation backpressure. Changing only Vulkan VSync to **Mailbox** on the same Wayland backend raised the matched 18-second window to **60.02 FPS**. The emulator's 100% speed limit, 1× resolution, emulated GPU, and current-frame fence stayed in effect. The Mailbox screenshot retained the corrected lighting (mean luma 0.6598). X11 with Immediate presentation also held 59.95 FPS.
+
+The per-game recommended settings for Splatoon Raiders offer **VSync: Mailbox**. Apply it in the recommended-settings dialog or set it in the game's graphics properties. Mailbox keeps synchronized presentation and falls back to FIFO on surfaces that do not support it. The recommendation does not change resolution, GPU accuracy, or frame generation. These measurements cover the opening tutorial on an RTX 4060 Laptop GPU running Linux; later raids were not measured.
+
 ## OoT at 60 FPS on the emulated GPU
 
 The uncapped Fast-mode Kokiri Forest run at 1× resolution averaged **21.09 ms (47.4 FPS)** over 900 steady frames on a Ryzen 7 9800X3D and RTX 4070 SUPER. It used the emulated Vulkan GPU, Default fence behavior, and no frame generation. The median of the one-second present p90s was 23.07 ms. Reaching a 16.67 ms average requires saving **4.42 ms per frame**. Stable 60 FPS also requires reducing the tail.
