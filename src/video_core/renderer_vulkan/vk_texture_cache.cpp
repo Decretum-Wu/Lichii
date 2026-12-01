@@ -46,6 +46,7 @@
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
+#include "video_core/compatible_formats.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/formatter.h"
 #include "video_core/texture_cache/samples_helper.h"
@@ -5026,7 +5027,8 @@ VkImageView ImageView::ColorView() {
 }
 
 VkImageView ImageView::StorageView(Shader::TextureType texture_type,
-                                   Shader::ImageFormat image_format, bool is_byte_addressed) {
+                                   Shader::ImageFormat image_format, bool is_byte_addressed,
+                                   std::optional<Shader::TexturePixelFormat> read_format) {
     if (is_byte_addressed &&
         (texture_type != Shader::TextureType::Color2D ||
          image_format != Shader::ImageFormat::R32_UINT ||
@@ -5041,6 +5043,11 @@ VkImageView ImageView::StorageView(Shader::TextureType texture_type,
     }
     if (image_handle) {
         if (image_format == Shader::ImageFormat::Typeless) {
+            if (read_format) {
+                if (const VkImageView view = TypelessReadView(texture_type, *read_format)) {
+                    return view;
+                }
+            }
             if (!typeless_storage_view) {
                 auto info = MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format);
                 typeless_storage_view = MakeView(info.format, VK_IMAGE_ASPECT_COLOR_BIT, texture_type);
@@ -5056,6 +5063,38 @@ VkImageView ImageView::StorageView(Shader::TextureType texture_type,
         return *view;
     }
     return VK_NULL_HANDLE;
+}
+
+VkImageView ImageView::TypelessReadView(Shader::TextureType texture_type,
+                                        Shader::TexturePixelFormat read_format) {
+    const auto read_pixel_format{static_cast<PixelFormat>(read_format)};
+    for (const ReadFormatView& view : typeless_read_views) {
+        if (view.format == read_pixel_format && view.texture_type == texture_type) {
+            return *view.handle;
+        }
+    }
+    const VkFormat vk_format{
+        MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, false, read_pixel_format).format};
+    const bool same_host_format{
+        vk_format == MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format).format};
+    if (!same_host_format &&
+        !VideoCore::Surface::IsViewCompatible(format, read_pixel_format, false, true)) {
+        static std::atomic_bool logged{};
+        if (!logged.exchange(true)) {
+            LOG_WARNING(Render_Vulkan,
+                        "Typeless image read declared format {} but the bound image at 0x{:x} is "
+                        "{}, which it can't view as; reading it in its own format",
+                        read_pixel_format, gpu_addr, format);
+        }
+        return VK_NULL_HANDLE;
+    }
+    return *typeless_read_views
+                .emplace_back(ReadFormatView{
+                    .format = read_pixel_format,
+                    .texture_type = texture_type,
+                    .handle = MakeView(vk_format, VK_IMAGE_ASPECT_COLOR_BIT, texture_type),
+                })
+                .handle;
 }
 
 bool ImageView::IsRescaled() const noexcept {
