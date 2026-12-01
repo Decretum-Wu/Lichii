@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -53,6 +54,33 @@
 namespace Service::Sockets {
 
 namespace {
+
+// Info lines for the calls a network client makes up to its first connection, each with the
+// calling guest thread, so a plain log shows the last call that entered and never came back.
+// Each kind logs its first 256 calls only.
+enum class TracedCall : size_t { Socket, SetSockOpt, Fcntl, Connect, Poll, EventFd, Read, Write };
+constexpr size_t TracedCallCount = 8;
+constexpr u32 TracedCallLimit = 256;
+std::array<std::atomic<u32>, TracedCallCount> traced_calls{};
+
+template <typename... Args>
+void TraceCall(HLERequestContext& ctx, TracedCall call, fmt::format_string<Args...> format,
+               Args&&... args) {
+    if (traced_calls[static_cast<size_t>(call)].fetch_add(1, std::memory_order_relaxed) >=
+        TracedCallLimit) {
+        return;
+    }
+    LOG_INFO(Service, "bsd thread {}: {}", ctx.GetThread().GetThreadId(),
+             fmt::format(format, std::forward<Args>(args)...));
+}
+
+std::string SockAddrString(std::span<const u8> addr) {
+    if (addr.size() >= 8 && addr[1] == 2) {
+        return fmt::format("{}.{}.{}.{}:{}", addr[4], addr[5], addr[6], addr[7],
+                           (addr[2] << 8) | addr[3]);
+    }
+    return fmt::format("family {} ({} bytes)", addr.size() >= 2 ? addr[1] : 0, addr.size());
+}
 
 bool IsConnectionBased(Type type) {
     switch (type) {
@@ -860,6 +888,8 @@ void BSD_USA::ConnectWork::Execute(BSD_USA* bsd) {
 }
 
 void BSD_USA::ConnectWork::Response(HLERequestContext& ctx) {
+    TraceCall(ctx, TracedCall::Connect, "Connect(fd {}) -> {} errno {}", fd,
+              bsd_errno == Errno::SUCCESS ? 0 : -1, static_cast<u32>(bsd_errno));
     IPC::ResponseBuilder rb{ctx, 4};
     rb.Push(ResultSuccess);
     rb.Push<s32>(bsd_errno == Errno::SUCCESS ? 0 : -1);
@@ -944,6 +974,8 @@ void BSD_USA::Socket(HLERequestContext& ctx) {
     LOG_DEBUG(Service, "called. domain={} type={} protocol={}", domain, type, protocol);
 
     const auto [fd, bsd_errno] = SocketImpl(Domain(domain), Type(type), Protocol(protocol));
+    TraceCall(ctx, TracedCall::Socket, "Socket({}, {}, {}) -> {} errno {}", domain, type,
+              protocol, fd, static_cast<u32>(bsd_errno));
 
     IPC::ResponseBuilder rb{ctx, 4};
     rb.Push(ResultSuccess);
@@ -1086,6 +1118,8 @@ void BSD_USA::Poll(HLERequestContext& ctx) {
         return;
     }
     const auto [ret, bsd_errno] = *result;
+    TraceCall(ctx, TracedCall::Poll, "Poll(nfds {}, timeout {}) -> {} errno {}", nfds, timeout,
+              ret, static_cast<u32>(bsd_errno));
     // As in FreeBSD, the pollfds go back only when the poll succeeds.
     if (ret >= 0) {
         ctx.WriteBuffer(write_buffer);
@@ -1122,6 +1156,8 @@ void BSD_USA::Connect(HLERequestContext& ctx) {
     const s32 fd = rp.Pop<s32>();
 
     LOG_DEBUG(Service, "called. fd={} addrlen={}", fd, ctx.GetReadBufferSize());
+    TraceCall(ctx, TracedCall::Connect, "Connect(fd {}, {}) enters", fd,
+              SockAddrString(ctx.ReadBuffer()));
 
     ExecuteWork(ctx, ConnectWork{
                          .fd = fd,
@@ -1216,6 +1252,8 @@ void BSD_USA::Fcntl(HLERequestContext& ctx) {
     LOG_DEBUG(Service, "called. fd={} cmd={} arg={}", fd, cmd, arg);
 
     const auto [ret, bsd_errno] = FcntlImpl(fd, static_cast<FcntlCmd>(cmd), arg);
+    TraceCall(ctx, TracedCall::Fcntl, "Fcntl(fd {}, cmd {}, {:#x}) -> {:#x} errno {}", fd, cmd,
+              arg, ret, static_cast<u32>(bsd_errno));
 
     IPC::ResponseBuilder rb{ctx, 4};
     rb.Push(ResultSuccess);
@@ -1234,7 +1272,11 @@ void BSD_USA::SetSockOpt(HLERequestContext& ctx) {
     LOG_DEBUG(Service, "called. fd={} level={} optname={:#x} optlen={}", fd, level,
               static_cast<u32>(optname), optval.size());
 
-    BuildErrnoResponse(ctx, SetSockOptImpl(fd, level, optname, optval));
+    const Errno bsd_errno = SetSockOptImpl(fd, level, optname, optval);
+    TraceCall(ctx, TracedCall::SetSockOpt,
+              "SetSockOpt(fd {}, level {:#x}, {:#x}, {} bytes) -> errno {}", fd, level,
+              static_cast<u32>(optname), optval.size(), static_cast<u32>(bsd_errno));
+    BuildErrnoResponse(ctx, bsd_errno);
 }
 
 void BSD_USA::Shutdown(HLERequestContext& ctx) {
@@ -1395,6 +1437,8 @@ void BSD_USA::Write(HLERequestContext& ctx) {
         return;
     }
     const auto [ret, bsd_errno] = *result;
+    TraceCall(ctx, TracedCall::Write, "Write(fd {}, {} bytes) -> {} errno {}", fd,
+              ctx.GetReadBufferSize(), ret, static_cast<u32>(bsd_errno));
 
     IPC::ResponseBuilder rb{ctx, 4};
     rb.Push(ResultSuccess);
@@ -1416,6 +1460,8 @@ void BSD_USA::Read(HLERequestContext& ctx) {
         return;
     }
     const auto [ret, bsd_errno] = *result;
+    TraceCall(ctx, TracedCall::Read, "Read(fd {}, {} bytes) -> {} errno {}", fd, message.size(),
+              ret, static_cast<u32>(bsd_errno));
     if (ret > 0) {
         ctx.WriteBuffer(message.data(), static_cast<size_t>(ret));
     }
@@ -1491,6 +1537,8 @@ void BSD_USA::EventFd(HLERequestContext& ctx) {
     LOG_DEBUG(Service, "called. initval={} flags={:#x}", input.initval, input.flags);
 
     const auto [fd, bsd_errno] = EventFdImpl(input.initval, input.flags);
+    TraceCall(ctx, TracedCall::EventFd, "EventFd({}, {:#x}) -> {} errno {}", input.initval,
+              input.flags, fd, static_cast<u32>(bsd_errno));
 
     IPC::ResponseBuilder rb{ctx, 4};
     rb.Push(ResultSuccess);
@@ -1834,6 +1882,13 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
     std::optional<SelectRequest> request = select_notifier->Take(ctx);
     if (!request) {
         LOG_DEBUG(Service, "called. nfds={} timeout={}", nfds, timeout);
+        if (nfds > 0 && ctx.ReadBuffer().size() >= sizeof(PollFD)) {
+            PollFD first;
+            std::memcpy(&first, ctx.ReadBuffer().data(), sizeof(first));
+            TraceCall(ctx, TracedCall::Poll,
+                      "Poll(nfds {}, timeout {}) enters, first fd {} events {:#x}", nfds, timeout,
+                      first.fd, static_cast<u16>(first.events));
+        }
         if (nfds <= 0) {
             // When no entries are provided, -1 is returned with errno zero
             return Outcome{-1, Errno::SUCCESS};
@@ -3038,6 +3093,9 @@ std::optional<std::pair<s32, Errno>> BSD_USA::ReadImpl(HLERequestContext& ctx, s
     // A read retried after waiting goes on only while its descriptor has not closed since, even
     // should the same eventfd or socket have been put back in the slot.
     const std::optional<SelectRequest> retried = select_notifier->Take(ctx);
+    if (!retried) {
+        TraceCall(ctx, TracedCall::Read, "Read(fd {}, {} bytes) enters", fd, message.size());
+    }
     u64 generation = 0;
     const auto descriptor = CopyFileDescriptor(fd, &generation);
     if (!descriptor || (retried && generation != retried->file_descriptor_generation)) {

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 
 #include "common/common_types.h"
@@ -761,21 +762,30 @@ static bool ReplyNextendoIdToken(Core::System& system, HLERequestContext& ctx,
     if (Network::LocalRedirect::LoopbackOnly()) {
         const std::size_t written =
             Nextendo::WriteIdToken(ctx, Nextendo::BuildLocalIdToken(system, profile));
+        LOG_INFO(Service_ACC, "Id token: the local one, {} bytes", written);
         IPC::ResponseBuilder rb{ctx, 3};
         rb.Push(ResultSuccess);
         rb.Push(static_cast<u32>(written));
         return true;
     }
     if (!Nextendo::LinkedAccount(profile)) {
+        LOG_INFO(Service_ACC, "Id token: the profile has no Nextendo account");
         return false;
     }
     const auto account =
         Common::Nextendo::EnsureGameToken(Settings::values.nextendo_client_id.GetValue(), profile);
     if (!account) {
+        LOG_INFO(Service_ACC, "Id token: the profile's Nextendo account is gone");
         return false;
     }
     const std::size_t written =
         Nextendo::WriteIdToken(ctx, Nextendo::BuildIdToken(system, *account));
+    const s64 now = std::chrono::duration_cast<std::chrono::seconds>(
+                        std::chrono::system_clock::now().time_since_epoch())
+                        .count();
+    LOG_INFO(Service_ACC, "Id token: Nextendo, {} bytes, nnex {}, game token expires in {} s",
+             written, account->nex_token.empty() ? "missing" : "present",
+             account->nex_expires - now);
 
     IPC::ResponseBuilder rb{ctx, 3};
     rb.Push(ResultSuccess);
