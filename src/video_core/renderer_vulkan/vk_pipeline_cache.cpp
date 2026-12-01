@@ -580,8 +580,13 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
       descriptor_buffer_ring{descriptor_buffer_ring_}, render_pass_cache{render_pass_cache_},
       buffer_cache{buffer_cache_}, texture_cache{texture_cache_}, shader_notify{shader_notify_},
       use_asynchronous_shaders{Settings::values.use_asynchronous_shaders.GetValue()},
+      // NVIDIA's disk cache writes its index only when the process exits cleanly, so a crash, a
+      // hang or a kill drops every pipeline built in the session and the next boot compiles them
+      // all again (Kirby Air Riders: ~2,700 boot pipelines, 5+ minutes). Keep the Vulkan cache
+      // there too: its timed flushes survive any exit.
       use_vulkan_pipeline_cache{Settings::values.use_vulkan_driver_pipeline_cache.GetValue() &&
-                                !device_.DriverCachesPipelines()},
+                                (!device_.DriverCachesPipelines() ||
+                                 device_.GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY)},
       serialization_thread(1, "VkPipelineSerialization", {}, Common::ThreadPlacement::Background) {
     // A sixty-fourth of the RAM (16 GB: 256 MB), about 25 KB per evicted pipeline
     const u64 ram = Common::GetMemInfo().TotalPhysicalMemory;
