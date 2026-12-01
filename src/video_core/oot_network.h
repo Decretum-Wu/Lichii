@@ -83,6 +83,13 @@ struct BypassState {
     return enabled && available && !failed && last_frame != 0 && last_frame + 1 >= frame;
 }
 
+/// Whether a frame no temporal upscale ran on may still take the bypass. Only while the upscaler is
+/// parked: the guest's network dispatch is the only way back to it, so skipping that too would end
+/// its attempts for good.
+[[nodiscard]] constexpr bool BypassWhileParked(u64 retry_frame, u64 frame) noexcept {
+    return retry_frame != 0 && frame < retry_frame;
+}
+
 constexpr bool IsTonemapCandidate(u64 address, u32 width, u32 height, u32 input_width,
                                   u32 input_height, u64 output_address) {
     return address != 0 && address != output_address && input_width != 0 && input_height != 0 &&

@@ -2592,7 +2592,10 @@ VideoCommon::OotNetwork::BypassState* RasterizerVulkan::OotNetworkBypass() {
         }
         return nullptr;
     }
-    return &oot_network_bypass;
+    if (VideoCommon::OotNetwork::BypassWhileParked(oot_fallback_retry_frame, render_trace_frame)) {
+        return &oot_network_bypass;
+    }
+    return nullptr;
 }
 
 void RasterizerVulkan::TrackOotTonemappedImage() {
@@ -5466,15 +5469,11 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
         }
         return false;
     }
-    if (oot_fallback_skip != 0) {
-        --oot_fallback_skip;
-        return false;
-    }
     // Logs why the game's own upscale draws, when the reason changes and every 120th repeat. A
-    // reason it keeps declining stops the walk for a while: a scene it cannot take would otherwise
-    // cost it every frame, which is the worst of both once the network runs again (below).
-    constexpr u32 GiveUpAfter = 8;
-    constexpr u32 RetryFrames = 120;
+    // reason it keeps declining parks the upscaler for a while, so a scene it cannot take is not
+    // walked on every frame; the park ends early enough to notice a scene that does suit it.
+    constexpr u32 GiveUpAfter = 4;
+    constexpr u64 RetryFrames = 30;
     const auto fail = [this](const char* reason, std::string_view detail = {}) {
         if (reason != oot_fallback_reason) {
             oot_fallback_reason = reason;
@@ -5486,8 +5485,8 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
                 LOG_INFO(Render_Vulkan, "Ocarina temporal: the game's upscale draws frame {} ({}{})",
                          render_trace_frame, reason, detail);
             }
-            if (oot_fallback_repeats == GiveUpAfter) {
-                oot_fallback_skip = RetryFrames;
+            if (oot_fallback_repeats % GiveUpAfter == 0) {
+                oot_fallback_retry_frame = render_trace_frame + RetryFrames;
             }
         }
         return false;
