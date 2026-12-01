@@ -7,6 +7,7 @@
 #include <atomic>
 #include <bit>
 #include <bitset>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -563,7 +564,7 @@ void KeplerCompute::CallMethod(Core::System& system, u32 method, u32 method_argu
             }
         }
         uploads.clear();
-        ProcessLaunch();
+        ProcessLaunch(system);
         indirect_compute = std::nullopt;
         break;
     }
@@ -1795,13 +1796,54 @@ bool KeplerCompute::TryFireEmblemUpscale(bool allow_history) {
     return done;
 }
 
-void KeplerCompute::ProcessLaunch() {
+void KeplerCompute::ProcessLaunch(Core::System& system) {
+    static const bool test_qmd_readback = [] {
+        const char* value = std::getenv("EDEN_NX2_FFR_QMD_READBACK");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    constexpr size_t qmd_size = sizeof(LaunchParams);
     const GPUVAddr launch_desc_loc = regs.launch_desc_loc.Address();
-    memory_manager.ReadBlockUnsafe(launch_desc_loc, &launch_description,
-                                   LaunchParams::NUM_LAUNCH_PARAMETERS * sizeof(u32));
+    memory_manager.ReadBlockUnsafe(launch_desc_loc, &launch_description, qmd_size);
+    const u64 program_id = test_qmd_readback ? system.GetApplicationProcessProgramID() : 0;
+    const bool measure = program_id == 0x0100606026F12000ULL || program_id == 0x0100B8A026F14000ULL;
+    const u32 before = launch_description.program_start;
+    bool dirty{};
+    s64 readback_us{};
+    if (measure) {
+        static std::atomic_bool announced{};
+        if (!announced.exchange(true, std::memory_order_relaxed)) {
+            LOG_INFO(HW_GPU, "FFR QMD readback experiment on");
+        }
+        constexpr auto buffer_cache = VideoCommon::CacheType::BufferCache;
+        dirty = memory_manager.IsMemoryDirty(launch_desc_loc + offsetof(LaunchParams, program_start),
+                                             sizeof(before), buffer_cache);
+        if (dirty) {
+            const auto start = std::chrono::steady_clock::now();
+            memory_manager.ReadBlock(launch_desc_loc, &launch_description, qmd_size, buffer_cache);
+            readback_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                              std::chrono::steady_clock::now() - start)
+                              .count();
+            static std::atomic_size_t samples{};
+            if (before != launch_description.program_start ||
+                samples.fetch_add(1, std::memory_order_relaxed) < 8) {
+                LOG_INFO(HW_GPU,
+                         "FFR QMD readback: qmd={:#x} base={:#x} start_before={:#x} "
+                         "start_after={:#x} readback_us={}",
+                         launch_desc_loc, regs.code_loc.Address(), before,
+                         launch_description.program_start, readback_us);
+            }
+        }
+    }
     try {
         rasterizer->DispatchCompute();
     } catch (const Shader::Exception& error) {
+        if (measure) {
+            LOG_INFO(HW_GPU,
+                     "FFR QMD rejected: qmd={:#x} base={:#x} offset_dirty={} start_before={:#x} "
+                     "start_after={:#x} readback_us={}",
+                     launch_desc_loc, regs.code_loc.Address(), dirty, before,
+                     launch_description.program_start, readback_us);
+        }
         LOG_ERROR(HW_GPU, "Legacy compute launch rejected at program {:#x} (QMD {:#x}): {}",
                   regs.code_loc.Address() + launch_description.program_start, launch_desc_loc,
                   error.what());
