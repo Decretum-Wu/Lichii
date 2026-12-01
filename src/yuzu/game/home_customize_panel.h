@@ -91,6 +91,10 @@ signals:
     /// `index` is 0 for the solid color and the gradient's start, 1 for the gradient's end.
     void BackgroundKindRequested(HomeBackground::Kind kind);
     void BackgroundColorRequested(int index, const QColor& color);
+    /// Restores the color at `index` to the theme's default.
+    void BackgroundColorResetRequested(int index);
+    /// Restores every option in the panel to its default.
+    void ResetOptionsRequested();
     void GameListModeRequested(Settings::GameListMode mode);
     void GameIconSizeRequested(u32 size);
     void GameIconBordersRequested(bool show);
@@ -123,10 +127,13 @@ private:
     QWidget* solid_row = nullptr;
     QLabel* solid_label = nullptr;
     ColorSwatchButton* solid_swatch = nullptr;
+    QToolButton* solid_reset = nullptr;
     QWidget* gradient_row = nullptr;
     QLabel* gradient_label = nullptr;
     ColorSwatchButton* gradient_swatch_start = nullptr;
     ColorSwatchButton* gradient_swatch_end = nullptr;
+    QToolButton* gradient_reset_start = nullptr;
+    QToolButton* gradient_reset_end = nullptr;
     BackgroundDropZone* drop_zone = nullptr;
     QLabel* recent_label = nullptr;
     QListWidget* recent_list = nullptr;
@@ -150,6 +157,7 @@ private:
     QLabel* icon_size_title = nullptr;
     QLabel* icon_size_value = nullptr;
     QSlider* icon_size_slider = nullptr;
+    QPushButton* reset_button = nullptr;
 
     QHash<QString, QPixmap> thumbnail_cache;
     bool syncing = false;

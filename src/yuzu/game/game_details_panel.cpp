@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numbers>
 
+#include <QApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QGridLayout>
@@ -17,7 +18,6 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
-#include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -36,6 +36,9 @@ constexpr int OverlayButtonSize = 28;
 /// Height of the action bar buttons. Buttons in the panel body match it so the panel reads as
 /// one set of controls.
 constexpr int ActionButtonHeight = 38;
+/// The primary action stands a little taller than the icon buttons beside it. The stylesheet pins
+/// the button's box, so the height also has to be passed to it below.
+constexpr int PlayButtonHeight = ActionButtonHeight + 4;
 
 enum class Glyph { Play, Configure, StarOutline, StarFilled, More };
 
@@ -109,8 +112,13 @@ QColor Emphasized(const QColor& color, int amount) {
 }
 
 void SetMuted(QWidget* widget, int alpha = 150) {
+    // Derive the muted ink from the application palette rather than the widget's own palette:
+    // widgets that were already muted carry their old colour, so re-muting them would keep the
+    // previous theme's text after a theme switch.
+    QColor color = QApplication::palette().color(QPalette::WindowText);
+    color.setAlpha(alpha);
     QPalette pal = widget->palette();
-    pal.setColor(QPalette::WindowText, WithAlpha(pal.color(QPalette::WindowText), alpha));
+    pal.setColor(QPalette::WindowText, color);
     widget->setPalette(pal);
 }
 
@@ -533,7 +541,7 @@ GameDetailsPanel::GameDetailsPanel(QWidget* parent) : HomeSidePanel{parent} {
     body->addLayout(chip_row);
     body->addSpacing(10);
 
-    // Updates and DLC
+    // Add-ons
     add_ons_heading = MakeHeading(scroll_content);
     body->addWidget(add_ons_heading);
     add_on_list = new AddOnList(scroll_content);
@@ -571,6 +579,7 @@ GameDetailsPanel::GameDetailsPanel(QWidget* parent) : HomeSidePanel{parent} {
 
     // Technical details, collapsed by default
     technical_toggle = new QToolButton(scroll_content);
+    technical_toggle->setObjectName(QStringLiteral("gameTechnicalDetails"));
     technical_toggle->setCheckable(true);
     technical_toggle->setAutoRaise(true);
     technical_toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -600,14 +609,21 @@ GameDetailsPanel::GameDetailsPanel(QWidget* parent) : HomeSidePanel{parent} {
     body->addStretch(1);
 
     // Action bar, pinned below the scrolled content
-    auto* action_bar = new QWidget(this);
+    auto* action_bar = new QFrame(this);
+    action_bar->setObjectName(QStringLiteral("gameDetailsActions"));
     auto* actions = new QHBoxLayout(action_bar);
     actions->setContentsMargins(SideMargin, 10, SideMargin, 12);
     actions->setSpacing(8);
     play_button = new QPushButton(action_bar);
-    play_button->setMinimumHeight(ActionButtonHeight);
+    play_button->setMinimumHeight(PlayButtonHeight);
     play_button->setDefault(true);
     play_button->setCursor(Qt::PointingHandCursor);
+    QFont play_font = play_button->font();
+    if (play_font.pointSizeF() > 0) {
+        play_font.setPointSizeF(play_font.pointSizeF() * 1.2);
+    }
+    play_font.setBold(true);
+    play_button->setFont(play_font);
     connect(play_button, &QPushButton::clicked, this, &GameDetailsPanel::PlayRequested);
     actions->addWidget(play_button, 1);
 
@@ -816,8 +832,22 @@ void GameDetailsPanel::RefreshGlyphs() {
     const qreal dpr = devicePixelRatioF();
     const QColor text = pal.color(QPalette::ButtonText);
     const QColor accent = pal.color(QPalette::Highlight);
+    const QColor on_accent = pal.color(QPalette::BrightText);
 
-    play_button->setIcon(style()->standardIcon(QStyle::SP_MediaPlay, nullptr, play_button));
+    // Pastel accents (the rose and sky dark themes) carry dark ink, which leaves white text hard to
+    // read, so the primary action gets a deeper fill while keeping its white label and glyph.
+    QColor play_fill = accent;
+    if (qGray(pal.color(QPalette::HighlightedText).rgb()) < 128) {
+        play_fill = accent.darker(170);
+    }
+    play_button->setStyleSheet(
+        QStringLiteral("QPushButton { min-height: %5px; padding: 0 14px; }"
+                       "QPushButton:enabled { background: %1; color: %2; }"
+                       "QPushButton:enabled:hover { background: %3; }"
+                       "QPushButton:enabled:pressed { background: %4; }")
+            .arg(Rgba(play_fill), Rgba(on_accent), Rgba(Emphasized(play_fill, 112)),
+                 Rgba(play_fill.darker(112)), QString::number(PlayButtonHeight)));
+    play_button->setIcon(MakeGlyph(Glyph::Play, on_accent, dpr, 22));
 
     configure_button->setIcon(MakeGlyph(Glyph::Configure, text, dpr));
     favorite_button->setIcon(game.favorite ? MakeGlyph(Glyph::StarFilled, accent, dpr)
@@ -838,7 +868,7 @@ void GameDetailsPanel::RetranslateUI() {
                                               : tr("Add to Favorites"));
     header->BannerEditButton()->setToolTip(tr("Change Banner"));
     header->IconEditButton()->setToolTip(tr("Change Icon"));
-    add_ons_heading->setText(tr("Updates & DLC"));
+    add_ons_heading->setText(tr("Add-Ons"));
     shaders_heading->setText(tr("Shaders"));
     pipeline_cache_key->setText(tr("Pipeline cache"));
     precompiled_key->setText(tr("Pre-compiled"));

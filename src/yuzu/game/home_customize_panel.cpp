@@ -318,6 +318,7 @@ void BackgroundDropZone::dropEvent(QDropEvent* event) {
 }
 
 ColorSwatchButton::ColorSwatchButton(QWidget* parent) : QPushButton{parent} {
+    setObjectName(QStringLiteral("colorSwatch"));
     setCursor(Qt::PointingHandCursor);
     setFixedSize(72, 24);
 }
@@ -373,6 +374,7 @@ HomeCustomizePanel::HomeCustomizePanel(HomeBackground* background_, QWidget* par
     title_icon = new QLabel(scroll_content);
     title_label = MakeHeading(scroll_content, 1.4);
     close_button = new QToolButton(scroll_content);
+    close_button->setObjectName(QStringLiteral("customizeClose"));
     close_button->setAutoRaise(true);
     close_button->setIconSize(QSize(16, 16));
     connect(close_button, &QToolButton::clicked, this, &HomeCustomizePanel::CloseRequested);
@@ -394,9 +396,9 @@ HomeCustomizePanel::HomeCustomizePanel(HomeBackground* background_, QWidget* par
         auto* button = new QToolButton(scroll_content);
         button->setCheckable(true);
         button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        button->setIconSize(QSize(40, 40));
+        button->setIconSize(QSize(34, 34));
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        button->setMinimumHeight(84);
+        button->setMinimumHeight(74);
         kind_group->addButton(button, static_cast<int>(i));
         kind_row->addWidget(button);
         kind_buttons[i] = button;
@@ -413,17 +415,28 @@ HomeCustomizePanel::HomeCustomizePanel(HomeBackground* background_, QWidget* par
             emit BackgroundColorRequested(index, picked);
         }
     };
+    const auto make_reset_button = [scroll_content](QToolButton*& button) {
+        button = new QToolButton(scroll_content);
+        button->setAutoRaise(true);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setText(QStringLiteral("\u21A9"));
+        button->setFixedSize(24, 24);
+    };
     solid_row = new QWidget(scroll_content);
     auto* solid_layout = new QHBoxLayout(solid_row);
     solid_layout->setContentsMargins(0, 0, 0, 0);
     solid_layout->setSpacing(8);
     solid_label = new QLabel(solid_row);
     solid_swatch = new ColorSwatchButton(solid_row);
+    make_reset_button(solid_reset);
     solid_layout->addWidget(solid_label);
     solid_layout->addStretch(1);
     solid_layout->addWidget(solid_swatch);
+    solid_layout->addWidget(solid_reset);
     connect(solid_swatch, &QAbstractButton::clicked, this,
             [this, choose_color] { choose_color(solid_swatch, 0); });
+    connect(solid_reset, &QAbstractButton::clicked, this,
+            [this] { emit BackgroundColorResetRequested(0); });
     layout->addWidget(solid_row);
 
     gradient_row = new QWidget(scroll_content);
@@ -433,14 +446,22 @@ HomeCustomizePanel::HomeCustomizePanel(HomeBackground* background_, QWidget* par
     gradient_label = new QLabel(gradient_row);
     gradient_swatch_start = new ColorSwatchButton(gradient_row);
     gradient_swatch_end = new ColorSwatchButton(gradient_row);
+    make_reset_button(gradient_reset_start);
+    make_reset_button(gradient_reset_end);
     gradient_layout->addWidget(gradient_label);
     gradient_layout->addStretch(1);
     gradient_layout->addWidget(gradient_swatch_start);
+    gradient_layout->addWidget(gradient_reset_start);
     gradient_layout->addWidget(gradient_swatch_end);
+    gradient_layout->addWidget(gradient_reset_end);
     connect(gradient_swatch_start, &QAbstractButton::clicked, this,
             [this, choose_color] { choose_color(gradient_swatch_start, 0); });
     connect(gradient_swatch_end, &QAbstractButton::clicked, this,
             [this, choose_color] { choose_color(gradient_swatch_end, 1); });
+    connect(gradient_reset_start, &QAbstractButton::clicked, this,
+            [this] { emit BackgroundColorResetRequested(0); });
+    connect(gradient_reset_end, &QAbstractButton::clicked, this,
+            [this] { emit BackgroundColorResetRequested(1); });
     layout->addWidget(gradient_row);
 
     drop_zone = new BackgroundDropZone(background, scroll_content);
@@ -490,9 +511,9 @@ HomeCustomizePanel::HomeCustomizePanel(HomeBackground* background_, QWidget* par
         auto* button = new QToolButton(scroll_content);
         button->setCheckable(true);
         button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        button->setIconSize(QSize(40, 40));
+        button->setIconSize(QSize(34, 34));
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        button->setMinimumHeight(84);
+        button->setMinimumHeight(74);
         mode_group->addButton(button, static_cast<int>(i));
         mode_row->addWidget(button);
         mode_buttons[i] = button;
@@ -627,6 +648,13 @@ HomeCustomizePanel::HomeCustomizePanel(HomeBackground* background_, QWidget* par
         emit GameIconSizeRequested(IconSizeSteps[icon_size_slider->value() - 1]);
     });
     layout->addWidget(icon_size_slider);
+
+    reset_button = new QPushButton(scroll_content);
+    reset_button->setCursor(Qt::PointingHandCursor);
+    connect(reset_button, &QAbstractButton::clicked, this,
+            &HomeCustomizePanel::ResetOptionsRequested);
+    layout->addSpacing(8);
+    layout->addWidget(reset_button);
 
     layout->addStretch(1);
 
@@ -852,8 +880,11 @@ void HomeCustomizePanel::RetranslateUI() {
     solid_label->setText(tr("Color"));
     gradient_label->setText(tr("Colors"));
     solid_swatch->setToolTip(tr("Choose the solid background color"));
+    solid_reset->setToolTip(tr("Reset to the default color"));
     gradient_swatch_start->setToolTip(tr("Choose the gradient start color"));
     gradient_swatch_end->setToolTip(tr("Choose the gradient end color"));
+    gradient_reset_start->setToolTip(tr("Reset to the default color"));
+    gradient_reset_end->setToolTip(tr("Reset to the default color"));
     drop_zone->setToolTip(tr("Click to choose a background, or drop an image or video here"));
     recent_label->setText(tr("Recent backgrounds"));
     mode_label->setText(tr("Display Mode"));
@@ -884,6 +915,8 @@ void HomeCustomizePanel::RetranslateUI() {
     banner_check->setToolTip(tr("Behind the carousel, show the centered game's banner, softly "
                                 "blurred, when the game has one"));
     icon_size_title->setText(tr("Icon size"));
+    reset_button->setText(tr("Reset options"));
+    reset_button->setToolTip(tr("Restore every customization option to its default"));
     UpdateIconSizeLabel();
 }
 

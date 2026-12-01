@@ -25,4 +25,11 @@ bool IsTitleEdit(std::string_view edited, std::string_view shown);
 /// "65536"), at most three levels down. Never throws.
 std::filesystem::path UpdateFolder(const std::filesystem::path& chosen);
 
+/// An nxformat import manifest (NXIMPORT 1, for `pack-tree PACKAGE MANIFEST ...`) describing a
+/// dump that nxformat's automatic pack-tree does not recognise: programs in program/<index>/
+/// folders under base/ and updates/<version>/, or add-ons holding base/ and updates/<version>/.
+/// Empty when the dump has neither layout, or when it cannot be described, with the reason in
+/// `error`. Never throws.
+std::string TreeImportManifest(const std::filesystem::path& dump_root, std::string& error);
+
 } // namespace FrontendCommon::NxArchive

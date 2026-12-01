@@ -38,6 +38,17 @@ constexpr u64 MAX_GROUPS_X = 65535;
 /// Bytes one dispatch covers at most (one invocation per word).
 constexpr u64 MAX_PART_BYTES = (MAX_GROUPS_X * GROUP_SIZE - MAX_UNIT_WORDS) * 4;
 
+/// std::atomic_ref is missing from the Android NDK's libc++, so store through the compiler
+/// builtin there. Both paths emit one relaxed store.
+template <typename T>
+void StoreRelaxed(T& target, T value) {
+#if defined(__cpp_lib_atomic_ref)
+    std::atomic_ref<T>(target).store(value, std::memory_order_relaxed);
+#else
+    __atomic_store_n(&target, value, __ATOMIC_RELAXED);
+#endif
+}
+
 } // Anonymous namespace
 
 u64 MergeChangedWords(std::span<u8> guest, std::span<const u8> snapshot,
@@ -50,7 +61,7 @@ u64 MergeChangedWords(std::span<u8> guest, std::span<const u8> snapshot,
     u64 written = 0;
     const auto merge_byte = [&](size_t i) {
         if (before[i] != after[i]) {
-            std::atomic_ref<u8>(out[i]).store(after[i], std::memory_order_relaxed);
+            StoreRelaxed(out[i], after[i]);
             ++written;
         }
     };
@@ -68,8 +79,7 @@ u64 MergeChangedWords(std::span<u8> guest, std::span<const u8> snapshot,
         std::memcpy(&old_word, before + i, sizeof(u32));
         std::memcpy(&new_word, after + i, sizeof(u32));
         if (old_word != new_word) {
-            std::atomic_ref<u32>(*reinterpret_cast<u32*>(out + i))
-                .store(new_word, std::memory_order_relaxed);
+            StoreRelaxed(*reinterpret_cast<u32*>(out + i), new_word);
             written += sizeof(u32);
         }
     }

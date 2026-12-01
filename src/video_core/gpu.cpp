@@ -349,58 +349,9 @@ struct GPU::Impl {
         gpu_thread.FlushRegion(addr, size, is_async);
     }
 
-    /// Preemptive areas are written back at fences, but the asynchronous GPU thread may not have
-    /// run the commands that write them yet, and report and semaphore values stay in the query
-    /// cache until it is flushed. Yoshi and the Mysterious Book read such stale values and
-    /// corrupted its own heap (2162-0001 after the first movie), then drew with garbage state.
-    /// Reads run behind the queued work, with synchronous GPU emulation too (Yoshi corrupted
-    /// itself there the same way).
-    ///
-    /// Only for Yoshi, behind its yoshi_ordered_reads tweak (on by default): every such read
-    /// waits for the GPU thread, which cost Ocarina of Time about a fifth of its frame time (about
-    /// 5,000 waits a second in Gerudo Valley). EDEN_NX2_ORDERED_READS=0 turns it off, any other
-    /// value turns it on for every game.
-    bool OrderedReads() const {
-        static const int forced = [] {
-            const char* value = std::getenv("EDEN_NX2_ORDERED_READS");
-            return value == nullptr ? -1 : value[0] != '0' ? 1 : 0;
-        }();
-        if (forced >= 0) {
-            return forced == 1;
-        }
-        return system.GetApplicationProcessProgramID() == Settings::YoshiProgramId &&
-               Settings::values.yoshi_ordered_reads.GetValue();
-    }
-
-    /// Runs a read's flush on the GPU thread and waits for it. Ordered reads run it after every
-    /// command queued before the read: a sync operation runs at the GPU thread's next TickWork,
-    /// which draws reach in the middle of a command list.
-    void RunReadFlush(std::function<void()>&& flush) {
-        if (OrderedReads()) {
-            gpu_thread.RunOrdered(std::move(flush), is_async);
-            return;
-        }
-        const u64 fence = RequestSyncOperation(std::move(flush));
-        gpu_thread.TickGPU(is_async);
-        WaitForSyncOperation(fence);
-    }
-
-    u64 ReadAreaEpoch() const {
-        return OrderedReads() ? gpu_thread.WorkPushed() : 0;
-    }
-
     VideoCore::RasterizerDownloadArea OnCPURead(DAddr addr, u64 size) {
         auto raster_area = renderer->ReadRasterizer()->GetFlushArea(addr, size);
         if (raster_area.preemtive) {
-            if (!OrderedReads()) {
-                return raster_area;
-            }
-            RunReadFlush([this, raster_area]() {
-                InvalidateGPUCache();
-                renderer->ReadRasterizer()->FlushRegion(
-                    raster_area.start_address, raster_area.end_address - raster_area.start_address,
-                    VideoCommon::CacheType::BufferCache | VideoCommon::CacheType::QueryCache);
-            });
             return raster_area;
         }
         raster_area.preemtive = true;
@@ -419,7 +370,7 @@ struct GPU::Impl {
         using Micros = std::chrono::microseconds;
         static std::atomic<u64> completed{}, cpu_wait_us{}, gpu_flush_us{};
         const auto started = readback_stats ? Clock::now() : Clock::time_point{};
-        RunReadFlush([this, raster_area]() {
+        const u64 fence = RequestSyncOperation([this, raster_area]() {
             const auto issuing = readback_stats ? Clock::now() : Clock::time_point{};
             // Apply collected guest writes before downloading GPU data over guest memory.
             InvalidateGPUCache();
@@ -429,6 +380,8 @@ struct GPU::Impl {
                 gpu_flush_us.fetch_add(elapsed.count(), std::memory_order_relaxed);
             }
         });
+        gpu_thread.TickGPU(is_async);
+        WaitForSyncOperation(fence);
         if (readback_stats) {
             const auto elapsed = std::chrono::duration_cast<Micros>(Clock::now() - started);
             cpu_wait_us.fetch_add(elapsed.count(), std::memory_order_relaxed);
@@ -789,10 +742,6 @@ void GPU::PushGPUEntries(s32 channel, Tegra::CommandList&& entries) {
 
 VideoCore::RasterizerDownloadArea GPU::OnCPURead(PAddr addr, u64 size) {
     return impl->OnCPURead(addr, size);
-}
-
-u64 GPU::ReadAreaEpoch() const {
-    return impl->ReadAreaEpoch();
 }
 
 void GPU::FlushRegion(DAddr addr, u64 size) {

@@ -25,7 +25,6 @@
 #endif
 #include "updater/update_dialog.h"
 
-#include "common/fs/ryujinx_compat.h"
 #include "main_window.h"
 #include "network/network.h"
 #include "qt_common/discord/discord.h"
@@ -44,7 +43,6 @@
 #include "loading_screen.h"
 #include "qt_common/util/vk.h"
 #include "recommended_settings_dialog.h"
-#include "ryujinx_dialog.h"
 #include "set_play_time_dialog.h"
 #include "util/util.h"
 #include "yuzu/game/game_list.h"
@@ -54,6 +52,13 @@
 #ifdef YUZU_ENABLE_MCP
 #include <atomic>
 #include <thread>
+#include <QScopedValueRollback>
+#include <QStyleHints>
+#ifdef Q_OS_LINUX
+#include <QDBusReply>
+#include <QDBusVariant>
+#endif
+#include <QWindow>
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -97,12 +102,9 @@
 // Qt Stuff //
 #define QT_NO_OPENGL
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-#include <QStyleHints>
-#endif
-
 #include <QAbstractButton>
 #include <QActionGroup>
+#include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QDesktopServices>
@@ -116,9 +118,12 @@
 #include <QGuiApplication>
 #include <QInputDialog>
 #include <QLabel>
+#include <QMenu>
 #include <QMimeData>
 #include <QPalette>
+#include <QPointer>
 #include <QProgressDialog>
+#include <QSaveFile>
 #include <QScreen>
 #include <QShortcut>
 #include <QStatusBar>
@@ -283,12 +288,23 @@ struct TitlebarFilter final : QObject {
         if (auto* w = qobject_cast<QWidget*>(obj)) {
             switch (ev->type()) {
             case QEvent::WinIdChange:
-            case QEvent::Show:
+            case QEvent::Polish:
             case QEvent::ShowToParent:
+            case QEvent::PlatformSurface:
             case QEvent::WindowStateChange:
             case QEvent::ZOrderChange:
                 ApplyDarkToTopLevel(w, dark);
                 break;
+            case QEvent::Show: {
+                // A dialog's frame may only exist once it is mapped; reapply on the next turn so
+                // its title bar matches the main window as well.
+                ApplyDarkToTopLevel(w, dark);
+                const bool value = dark;
+                QTimer::singleShot(0, w, [w = QPointer<QWidget>(w), value] {
+                    ApplyDarkToTopLevel(w, value);
+                });
+                break;
+            }
             default:
                 break;
             }
@@ -392,21 +408,6 @@ QString GetTranslatedGameIconSize(size_t index) {
 
 } // namespace
 
-#ifndef _WIN32
-// TODO(crueter): carboxyl does this, is it needed in qml?
-inline static bool isDarkMode() {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-    const auto scheme = QGuiApplication::styleHints()->colorScheme();
-    return scheme == Qt::ColorScheme::Dark;
-#else
-    const QPalette defaultPalette;
-    const auto text = defaultPalette.color(QPalette::WindowText);
-    const auto window = defaultPalette.color(QPalette::Window);
-    return text.lightness() > window.lightness();
-#endif // QT_VERSION
-}
-#endif // _WIN32
-
 #ifdef ENABLE_UPDATE_CHECKER
 // Release candidates are part of the Stable (nx2) channel.
 static Settings::UpdateChannel ToSettingsChannel(UpdateChecker::Channel channel) {
@@ -442,14 +443,18 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 
     setAcceptDrops(true);
     ui->setupUi(this);
+#ifdef Q_OS_LINUX
+    ui->menubar->setNativeMenuBar(false);
+#endif
     statusBar()->hide();
 
-    startup_icon_theme = QIcon::themeName();
-    // fallback can only be set once, colorful theme icons are okay on both light/dark
-    QIcon::setFallbackThemeName(QStringLiteral("colorful"));
-    QIcon::setFallbackSearchPaths(QStringList(QStringLiteral(":/icons")));
-
-    default_theme_paths = QIcon::themeSearchPaths();
+    auto fallback_icon_paths = QIcon::fallbackSearchPaths();
+    fallback_icon_paths.append(QStringLiteral(":/icons"));
+    QIcon::setFallbackSearchPaths(fallback_icon_paths);
+    auto icon_theme_paths = QIcon::themeSearchPaths();
+    icon_theme_paths.append(QStringLiteral(":/icons"));
+    QIcon::setThemeSearchPaths(icon_theme_paths);
+    qApp->installEventFilter(this);
     UpdateUITheme();
 
     SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
@@ -1418,13 +1423,15 @@ void MainWindow::InitializeWidgets() {
     game_fps_label = new QLabel();
     game_fps_label->setToolTip(tr("How many frames per second the game is currently displaying. "
                                   "This will vary from game to game and scene to scene."));
+    session_timer_label = new QLabel();
+    session_timer_label->setToolTip(tr("Elapsed time since the game started, including pauses."));
     emu_frametime_label = new QLabel();
     emu_frametime_label->setToolTip(
         tr("Time taken to emulate a Switch frame, not counting framelimiting or v-sync. For "
            "full-speed emulation this should be at most 16.67 ms."));
 
     for (auto& label : {shader_building_label, res_scale_label, emu_speed_label, game_fps_label,
-                        emu_frametime_label}) {
+                        session_timer_label, emu_frametime_label}) {
         label->setVisible(false);
         label->setFrameStyle(QFrame::NoFrame);
         label->setContentsMargins(4, 0, 4, 0);
@@ -1680,7 +1687,8 @@ void MainWindow::InitializeWidgets() {
 
     // Setup Refresh Button
     refresh_button = new QPushButton();
-    refresh_button->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh")));
+    refresh_button->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh-symbolic"),
+                                             QIcon::fromTheme(QStringLiteral("view-refresh"))));
     refresh_button->setObjectName(QStringLiteral("RefreshButton"));
     refresh_button->setFocusPolicy(Qt::NoFocus);
     connect(refresh_button, &QPushButton::clicked, this, &MainWindow::OnGameListRefresh);
@@ -1688,7 +1696,6 @@ void MainWindow::InitializeWidgets() {
     statusBar()->insertPermanentWidget(0, refresh_button);
 
     statusBar()->setVisible(true);
-    setStyleSheet(QStringLiteral("QStatusBar::item{border: none;}"));
 }
 
 void MainWindow::InitializeDebugWidgets() {
@@ -1967,7 +1974,6 @@ void MainWindow::ConnectWidgetEvents() {
                 config->SaveAllValues();
                 Settings::values.players.SetGlobal(players_were_global);
             });
-    connect(game_list, &GameList::LinkToRyujinxRequested, this, &MainWindow::OnLinkToRyujinx);
 
     connect(this, &MainWindow::UpdateInstallProgress, this, &MainWindow::IncrementInstallProgress);
 
@@ -2692,7 +2698,6 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         game_list->hide();
         game_list_placeholder->hide();
     }
-    status_bar_update_timer.start(500);
     renderer_status_button->setDisabled(true);
     refresh_button->setDisabled(true);
     SetFPSSuffix();
@@ -2739,6 +2744,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     loading_screen->show();
 
     emulation_running = true;
+    session_timer.start();
+    UpdateSessionTimer();
+    status_bar_update_timer.start(500);
     if (Settings::values.fullscreen_on_launch.GetValue()) {
         ui->action_Fullscreen->setChecked(true);
     }
@@ -2906,6 +2914,8 @@ void MainWindow::OnEmulationStopped() {
 
     // Disable status bar updates
     status_bar_update_timer.stop();
+    session_timer.invalidate();
+    UpdateSessionTimer();
     shader_building_label->setVisible(false);
     res_scale_label->setVisible(false);
     emu_speed_label->setVisible(false);
@@ -3474,51 +3484,6 @@ void MainWindow::OnGameListOpenPerGameProperties(const std::string& file) {
     OpenPerGameConfiguration(title_id, file);
 }
 
-void MainWindow::OnLinkToRyujinx(const u64& program_id) {
-    namespace fs = std::filesystem;
-
-    fs::path ryu_dir;
-
-    // find an existing Ryujinx linked path in config.ini; if it exists, use it as a "hint"
-    // If it's not defined in config.ini, use default
-    const fs::path existing_path =
-        UISettings::values.ryujinx_link_paths
-            .value(program_id, QDir(Common::FS::GetLegacyPath(Common::FS::RyujinxDir)))
-            .filesystemAbsolutePath();
-
-    // this function also prompts the user to manually specify a portable location
-    ryu_dir = QtCommon::FS::GetRyujinxSavePath(existing_path, program_id);
-
-    if (ryu_dir.empty())
-        return;
-
-    const std::string user_id = GetProfileIDString();
-    if (user_id.empty())
-        return;
-
-    const std::string hex_program = fmt::format("{:016X}", program_id);
-
-    const fs::path eden_dir = FrontendCommon::DataManager::GetDataDir(
-                                  FrontendCommon::DataManager::DataDir::Saves, user_id) /
-                              hex_program;
-
-    // CheckUnlink basically just checks to see if one or both are linked, and prompts the user to
-    // unlink if this is the case.
-    // If it returns false, neither dir is linked so it's fine to continue
-    if (!QtCommon::FS::CheckUnlink(eden_dir, ryu_dir)) {
-        RyujinxDialog dialog(eden_dir, ryu_dir, this);
-        if (dialog.exec() == QDialog::Accepted) {
-            UISettings::values.ryujinx_link_paths.insert(
-                program_id,
-                QString::fromStdString(Common::FS::GetRyuPathFromSavePath(ryu_dir).string()));
-        }
-    } else {
-        UISettings::values.ryujinx_link_paths.remove(program_id);
-    }
-
-    config->SaveAllValues();
-}
-
 void MainWindow::OnMenuLoadFile() {
     if (is_load_file_select_active) {
         return;
@@ -4082,6 +4047,14 @@ void MainWindow::ResetWindowSize(u32 width, u32 height) {
     const auto aspect_ratio = Layout::EmulationAspectRatio(Settings::values.aspect_ratio.GetValue(),
                                                            float(height) / width);
     const bool single_window = ui->action_Single_Window_Mode->isChecked();
+
+    // Wayland drops a window out of a compositor-managed fullscreen/maximized state when the
+    // client resizes it. Such a window was not sized by us, so leave it alone.
+    QWidget* const target = single_window ? static_cast<QWidget*>(this) : render_window;
+    if (target->isFullScreen() || target->isMaximized()) {
+        return;
+    }
+
     const bool show_status_bar = ui->action_Show_Status_Bar->isChecked();
     const auto status_bar_height = (single_window && show_status_bar) ? statusBar()->height() : 0;
     const auto menu_bar_height = single_window ? menuBar()->height() : 0;
@@ -4305,6 +4278,7 @@ void MainWindow::OpenConfigureDialog(bool select_profiles) {
 
     if (UISettings::values.theme != old_theme) {
         UpdateUITheme();
+        game_list->ApplyThemeBackgroundColor(qApp->palette().color(QPalette::AlternateBase));
     }
     if (UISettings::values.enable_discord_presence.GetValue() != old_discord_presence) {
         SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
@@ -4331,6 +4305,7 @@ void MainWindow::OpenConfigureDialog(bool select_profiles) {
 
     UISettings::values.configuration_applied = false;
 
+    UpdateSessionTimer();
     config->SaveAllValues();
 
 #ifdef ENABLE_UPDATE_CHECKER
@@ -5672,6 +5647,7 @@ void MainWindow::UpdateStatusBar() {
         fpsText = fpsText % QStringLiteral(" (%1)").arg(m_fpsSuffix);
 
     game_fps_label->setText(fpsText);
+    UpdateSessionTimer();
 
     emu_frametime_label->setText(tr("Frame: %1 ms").arg(results.frametime * 1000.0, 0, 'f', 2));
 
@@ -5680,6 +5656,25 @@ void MainWindow::UpdateStatusBar() {
     game_fps_label->setVisible(true);
     emu_frametime_label->setVisible(true);
     firmware_label->setVisible(false);
+}
+
+void MainWindow::UpdateSessionTimer() {
+    if (!session_timer_label) {
+        return;
+    }
+
+    if (!session_timer.isValid() || !UISettings::values.show_session_timer.GetValue()) {
+        session_timer_label->hide();
+        return;
+    }
+
+    const auto seconds = session_timer.elapsed() / 1000;
+    const auto time = QStringLiteral("%1:%2:%3")
+                          .arg(seconds / 3600, 2, 10, QLatin1Char('0'))
+                          .arg((seconds / 60) % 60, 2, 10, QLatin1Char('0'))
+                          .arg(seconds % 60, 2, 10, QLatin1Char('0'));
+    session_timer_label->setText(tr("Run: %1").arg(time));
+    session_timer_label->show();
 }
 
 void MainWindow::UpdateGPUAccuracyButton() {
@@ -5994,6 +5989,25 @@ bool MainWindow::ConfirmClose() {
     return question(this, tr("Eglantine"), text);
 }
 
+static void MakeMenuTranslucent(QMenu* menu);
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::Polish) {
+        if (auto* menu = qobject_cast<QMenu*>(watched)) {
+            MakeMenuTranslucent(menu);
+        }
+    }
+    if (!updating_theme && watched == qApp && event->type() == QEvent::ApplicationPaletteChange &&
+        UISettings::values.theme == UISettings::system_theme) {
+        QTimer::singleShot(0, this, [this] {
+            if (UISettings::values.theme == UISettings::system_theme) {
+                UpdateUITheme();
+            }
+        });
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
 /// Confirms closing, waits for emulation to stop, then saves state and shuts down.
 void MainWindow::closeEvent(QCloseEvent* event) {
     if (!close_pending) {
@@ -6150,70 +6164,284 @@ void MainWindow::filterBarSetChecked(bool state) {
     emit(OnToggleFilterBar());
 }
 
-static void AdjustLinkColor() {
-    QPalette new_pal(qApp->palette());
+#ifdef Q_OS_LINUX
+/// Writes a KDE colour scheme matching `palette` and returns its path. KWin reads the scheme
+/// named by the KDE_COLOR_SCHEME_PATH application property and paints server-side decorations
+/// (the title bar and the window frame) with it, so they follow the in-app theme rather than the
+/// desktop-wide colour scheme.
+static QString WriteKdeDecorationScheme(const UISettings::Theme& theme, const QPalette& palette) {
+    const auto color = [](const QColor& value) {
+        return QStringLiteral("%1,%2,%3").arg(value.red()).arg(value.green()).arg(value.blue());
+    };
 
-    if (UISettings::IsDarkTheme())
-        new_pal.setColor(QPalette::Link, QColor(0, 190, 255, 255));
-    else
-        new_pal.setColor(QPalette::Link, QColor(0, 140, 200, 255));
+    const QColor window = palette.color(QPalette::Window);
+    const QColor alternate = palette.color(QPalette::AlternateBase);
+    const QColor text = palette.color(QPalette::WindowText);
+    const QColor inactive = palette.color(QPalette::Disabled, QPalette::WindowText);
+    const QColor base = palette.color(QPalette::Base);
+    const QColor button = palette.color(QPalette::Button);
+    const QColor accent = palette.color(QPalette::Highlight);
+    const QColor accent_text = palette.color(QPalette::HighlightedText);
+    const QColor link = palette.color(QPalette::Link);
+    const QColor visited = palette.color(QPalette::LinkVisited);
+    const QColor negative(0xda, 0x44, 0x53);
+    const QColor neutral(0xf6, 0x9c, 0x2c);
+    const QColor positive(0x2e, 0xc4, 0x6b);
 
-    if (qApp->palette().color(QPalette::Link) != new_pal.color(QPalette::Link))
-        qApp->setPalette(new_pal);
+    const auto group = [&](const QString& section, const QColor& background,
+                           const QColor& background_alt, const QColor& foreground,
+                           const QColor& foreground_inactive) {
+        QString out = QStringLiteral("[%1]\n").arg(section);
+        out += QStringLiteral("BackgroundNormal=") + color(background) + QLatin1Char('\n');
+        out += QStringLiteral("BackgroundAlternate=") + color(background_alt) + QLatin1Char('\n');
+        out += QStringLiteral("DecorationFocus=") + color(accent) + QLatin1Char('\n');
+        out += QStringLiteral("DecorationHover=") + color(accent) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundActive=") + color(accent) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundInactive=") + color(foreground_inactive) +
+               QLatin1Char('\n');
+        out += QStringLiteral("ForegroundLink=") + color(link) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundNegative=") + color(negative) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundNeutral=") + color(neutral) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundNormal=") + color(foreground) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundPositive=") + color(positive) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundVisited=") + color(visited) + QLatin1Char('\n');
+        return out;
+    };
+
+    QString scheme = QStringLiteral("[General]\nName=%1\nColorScheme=%2\n")
+                         .arg(QString::fromUtf8(theme.name), QString::fromUtf8(theme.id));
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Window"), window, alternate, text,
+                                        inactive);
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Header"), window, alternate, text,
+                                        inactive);
+    scheme += QLatin1Char('\n') +
+              group(QStringLiteral("Colors:Header][Inactive"), window, alternate, inactive,
+                    inactive);
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Button"), button, alternate, text,
+                                        inactive);
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:View"), base, alternate, text,
+                                        inactive);
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Selection"), accent, accent,
+                                        accent_text, accent_text);
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Tooltip"),
+                                        palette.color(QPalette::ToolTipBase), alternate,
+                                        palette.color(QPalette::ToolTipText), inactive);
+    scheme += QStringLiteral("\n[WM]\nactiveBackground=") + color(window) +
+              QStringLiteral("\nactiveForeground=") + color(text) +
+              QStringLiteral("\ninactiveBackground=") + color(window) +
+              QStringLiteral("\ninactiveForeground=") + color(inactive) +
+              QStringLiteral("\nframe=") + color(window) +
+              QStringLiteral("\ninactiveFrame=") + color(window) + QLatin1Char('\n');
+
+    const QString directory = QString::fromStdString(Common::FS::PathToUTF8String(
+                                  Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir))) +
+                              QStringLiteral("/kde-color-schemes");
+    if (!QDir().mkpath(directory)) {
+        return {};
+    }
+    const QString path = directory + QLatin1Char('/') + QString::fromUtf8(theme.id) +
+                         QStringLiteral(".colors");
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return {};
+    }
+    file.write(scheme.toUtf8());
+    if (!file.commit()) {
+        return {};
+    }
+    return path;
+}
+#endif
+
+static QPalette MakePresetPalette(const UISettings::Theme& theme) {
+    const bool dark = theme.dark;
+    const auto color = [dark, branded = theme.branded](QRgb neutral_dark, QRgb neutral_light,
+                                                       QRgb rose_dark, QRgb rose_light) {
+        return QColor(branded ? (dark ? rose_dark : rose_light)
+                              : (dark ? neutral_dark : neutral_light));
+    };
+
+    const auto window = color(0x2a2e32, 0xeff0f1, 0x140c10, 0xfff8fa);
+    const auto base = color(0x1b1e20, 0xffffff, 0x1e1217, 0xfffdfd);
+    const auto text = color(0xeff0f1, 0x232629, 0xfff3f7, 0x2c1821);
+    const auto border = color(0x525960, 0xc0c6cb, 0x9a697b, 0xdbaebd);
+    const auto accent = color(0x3daee9, 0x0076ad, 0xff8fab, 0xc2185b);
+    const auto disabled_text = color(0x90979e, 0x6d767e, 0xdab5c2, 0x815967);
+
+    QPalette palette;
+    palette.setColor(QPalette::Window, window);
+    palette.setColor(QPalette::Base, base);
+    palette.setColor(QPalette::AlternateBase, color(0x232629, 0xf5f6f7, 0x2a151d, 0xfde8ee));
+    palette.setColor(QPalette::Button, color(0x383e44, 0xfcfcfc, 0x3a2029, 0xfffdfd));
+    palette.setColor(QPalette::WindowText, text);
+    palette.setColor(QPalette::Text, text);
+    palette.setColor(QPalette::ButtonText, text);
+    palette.setColor(QPalette::BrightText, Qt::white);
+    palette.setColor(QPalette::PlaceholderText, disabled_text);
+    palette.setColor(QPalette::ToolTipBase, base);
+    palette.setColor(QPalette::ToolTipText, text);
+    palette.setColor(QPalette::Light, color(0x474e55, 0xffffff, 0x522d3b, 0xffffff));
+    palette.setColor(QPalette::Midlight, color(0x3b4147, 0xf6f7f8, 0x482833, 0xf0d2dc));
+    palette.setColor(QPalette::Mid, border);
+    palette.setColor(QPalette::Dark, color(0x171a1c, 0x92999f, 0x0e070a, 0xb48193));
+    palette.setColor(QPalette::Shadow, color(0x101214, 0x6a737b, 0x090405, 0x815967));
+    palette.setColor(QPalette::Highlight, accent);
+    palette.setColor(QPalette::HighlightedText, color(0x171a1c, 0xffffff, 0x140c10, 0xffffff));
+    palette.setColor(QPalette::Link, accent);
+    palette.setColor(QPalette::LinkVisited, color(0xc5a4ee, 0x694798, 0xffabc0, 0x9e1b48));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    palette.setColor(QPalette::Accent, accent);
+#endif
+
+    palette.setColor(QPalette::Disabled, QPalette::WindowText, disabled_text);
+    palette.setColor(QPalette::Disabled, QPalette::Text, disabled_text);
+    palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabled_text);
+    palette.setColor(QPalette::Disabled, QPalette::Button, window);
+    palette.setColor(QPalette::Disabled, QPalette::Highlight, border);
+    palette.setColor(QPalette::Disabled, QPalette::HighlightedText, base);
+
+    return palette;
+}
+
+static void MakeMenuTranslucent(QMenu* menu) {
+    // A top-level QMenu paints its own window background, so a rounded style sheet border leaves
+    // square corners unless the menu window itself is translucent.
+    if (!menu->testAttribute(Qt::WA_TranslucentBackground)) {
+        menu->setAttribute(Qt::WA_TranslucentBackground);
+    }
 }
 
 void MainWindow::UpdateUITheme() {
-    const QString default_theme =
-        QString::fromUtf8(UISettings::themes[size_t(UISettings::default_theme)].second);
-    QString current_theme = QString::fromStdString(UISettings::values.theme);
-
-    if (current_theme.isEmpty())
-        current_theme = default_theme;
-
-#ifdef _WIN32
-    QIcon::setThemeName(current_theme);
-    AdjustLinkColor();
-#else
-    if (current_theme == QStringLiteral("default") || current_theme == QStringLiteral("colorful")) {
-        QIcon::setThemeName(current_theme == QStringLiteral("colorful") ? current_theme
-                                                                        : startup_icon_theme);
-        QIcon::setThemeSearchPaths(QStringList(default_theme_paths));
-        if (isDarkMode()) {
-            current_theme = QStringLiteral("default_dark");
-        }
+    const QScopedValueRollback guard(updating_theme, true);
+    const auto& theme = UISettings::GetTheme(UISettings::values.theme);
+    const bool use_system = UISettings::values.theme == UISettings::system_theme;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    QGuiApplication::styleHints()->setColorScheme(
+        use_system ? Qt::ColorScheme::Unknown
+                   : theme.dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+#endif
+    const QPalette preset_palette = use_system ? QPalette{} : MakePresetPalette(theme);
+#ifdef Q_OS_LINUX
+    const bool kde_desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP")
+                                 .contains(QStringLiteral("KDE"), Qt::CaseInsensitive);
+    if (use_system || !kde_desktop) {
+        qApp->setProperty("KDE_COLOR_SCHEME_PATH", QVariant());
     } else {
-        QIcon::setThemeName(current_theme);
-        QIcon::setThemeSearchPaths(QStringList(QStringLiteral(":/icons")));
-        AdjustLinkColor();
+        const QString scheme = WriteKdeDecorationScheme(theme, preset_palette);
+        qApp->setProperty("KDE_COLOR_SCHEME_PATH",
+                          scheme.isEmpty() ? QVariant{} : QVariant(scheme));
     }
 #endif
+    qApp->setPalette(preset_palette);
+#ifdef Q_OS_LINUX
+    if (use_system) {
+        auto request = QDBusMessage::createMethodCall(
+            QStringLiteral("org.freedesktop.portal.Desktop"),
+            QStringLiteral("/org/freedesktop/portal/desktop"),
+            QStringLiteral("org.freedesktop.portal.Settings"), QStringLiteral("Read"));
+        request << QStringLiteral("org.freedesktop.appearance") << QStringLiteral("color-scheme");
+        const QDBusReply<QDBusVariant> reply =
+            QDBusConnection::sessionBus().call(request, QDBus::Block, 250);
+        auto value = reply.isValid() ? reply.value().variant() : QVariant{};
+        while (value.metaType() == QMetaType::fromType<QDBusVariant>()) {
+            value = value.value<QDBusVariant>().variant();
+        }
+        const auto preference = value.toUInt();
+        const auto system_palette = qApp->palette();
+        const bool palette_dark = qGray(system_palette.color(QPalette::Window).rgb()) <
+                                  qGray(system_palette.color(QPalette::WindowText).rgb());
+        if ((preference == 1 && !palette_dark) || (preference == 2 && palette_dark)) {
+            auto fallback = theme;
+            fallback.dark = preference == 1;
+            qApp->setPalette(MakePresetPalette(fallback));
+        }
+    }
+#endif
+    const auto palette = qApp->palette();
+    const auto window = palette.color(QPalette::Window);
+    const bool dark = qGray(window.rgb()) < qGray(palette.color(QPalette::WindowText).rgb());
+    const bool dark_check_ink = qGray(palette.color(QPalette::HighlightedText).rgb()) < 128;
+    const bool window_color_changed = theme_window_color != window;
+    theme_window_color = window;
+    QIcon::setFallbackThemeName(dark ? QStringLiteral("colorful_dark") : QStringLiteral("colorful"));
 
-    if (current_theme != default_theme) {
-        QString theme_uri{QStringLiteral(":%1/style.qss").arg(current_theme)};
-        QFile f(theme_uri);
-        if (!f.open(QFile::ReadOnly | QFile::Text)) {
-            LOG_ERROR(Frontend, "Unable to open style \"{}\", fallback to the default theme",
-                      UISettings::values.theme);
-            current_theme = default_theme;
+    QFile stylesheet(QStringLiteral(":/appearance/widgets.qss"));
+    if (stylesheet.open(QFile::ReadOnly)) {
+        auto rules = QString::fromUtf8(stylesheet.readAll());
+        rules.replace(QStringLiteral("@check-ink@"),
+                      dark_check_ink ? QStringLiteral("dark") : QStringLiteral("light"));
+        rules.replace(QStringLiteral("@menu-bar-background@"), window.name());
+        // Eglantine themes fill both accuracy states with their own badge tint; the neutral and
+        // system themes fill FAST with the palette accent and give ACCURATE an accent outline.
+        const bool has_badge_tint = theme.gpu_fast_color != 0 && theme.gpu_accurate_color != 0;
+        const std::string_view theme_id = theme.id;
+        const auto accurate_text = [&theme_id]() -> QString {
+            if (theme_id == "default_dark") {
+                return QStringLiteral("white");
+            }
+            if (theme_id == "default_light") {
+                return QStringLiteral("black");
+            }
+            return QStringLiteral("palette(button-text)");
+        }();
+        rules.replace(QStringLiteral("@gpu-accurate-text@"), accurate_text);
+        if (has_badge_tint) {
+            rules.replace(QStringLiteral("@gpu-accurate-background@"),
+                          QColor(theme.gpu_accurate_color).name());
+            rules.replace(QStringLiteral("@gpu-accurate-border@"), QStringLiteral("none"));
+            rules.replace(QStringLiteral("@gpu-fast-background@"),
+                          QColor(theme.gpu_fast_color).name());
+            rules.replace(QStringLiteral("@gpu-fast-border@"), QStringLiteral("none"));
+            rules.replace(QStringLiteral("@gpu-fast-text@"),
+                          QStringLiteral("palette(button-text)"));
+        } else {
+            rules.replace(QStringLiteral("@gpu-accurate-background@"),
+                          QStringLiteral("transparent"));
+            rules.replace(QStringLiteral("@gpu-accurate-border@"),
+                          QStringLiteral("2px solid palette(highlight)"));
+            rules.replace(QStringLiteral("@gpu-fast-background@"),
+                          QStringLiteral("palette(highlight)"));
+            rules.replace(QStringLiteral("@gpu-fast-border@"),
+                          QStringLiteral("2px solid transparent"));
+            rules.replace(QStringLiteral("@gpu-fast-text@"),
+                          QStringLiteral("palette(highlighted-text)"));
+        }
+        if (qApp->styleSheet() != rules) {
+            qApp->setStyleSheet(rules);
         }
     }
 
-    QString theme_uri{QStringLiteral(":%1/style.qss").arg(current_theme)};
-    QFile f(theme_uri);
-    if (f.open(QFile::ReadOnly | QFile::Text)) {
-        QTextStream ts(&f);
-        qApp->setStyleSheet(ts.readAll());
-        setStyleSheet(ts.readAll());
-    } else {
-        LOG_ERROR(Frontend, "Unable to set style \"{}\", stylesheet file not found",
-                  UISettings::values.theme);
-        qApp->setStyleSheet({});
-        setStyleSheet({});
+    if (window_color_changed && isVisible() && windowHandle() &&
+        QGuiApplication::platformName().startsWith(QStringLiteral("wayland")) &&
+        !qEnvironmentVariable("XDG_CURRENT_DESKTOP")
+             .contains(QStringLiteral("KDE"), Qt::CaseInsensitive)) {
+        // Qt Wayland's client decoration reads the application palette when it is created, so
+        // recreate it for every open window, not only the main one. KWin draws server-side
+        // decorations and follows the KDE_COLOR_SCHEME_PATH hint set above instead.
+        for (QWidget* top_level : QApplication::topLevelWidgets()) {
+            auto* native_window = top_level->windowHandle();
+            const auto type = top_level->windowType();
+            if (!top_level->isVisible() || !native_window || type == Qt::Popup ||
+                type == Qt::ToolTip) {
+                continue;
+            }
+            const auto flags = native_window->flags();
+            if (!flags.testFlag(Qt::FramelessWindowHint)) {
+                native_window->setFlags(flags | Qt::FramelessWindowHint);
+                native_window->setFlags(flags);
+            }
+        }
+    }
+
+    for (QWidget* widget : QApplication::allWidgets()) {
+        if (auto* menu = qobject_cast<QMenu*>(widget)) {
+            MakeMenuTranslucent(menu);
+        }
     }
 
 #ifdef _WIN32
     RemoveTitlebarFilter();
-    ApplyGlobalDarkTitlebar(UISettings::IsDarkTheme());
+    ApplyGlobalDarkTitlebar(dark);
 #endif
 }
 
@@ -6278,26 +6506,6 @@ void MainWindow::SetGamemodeEnabled(bool state) {
         else
             Common::FeralGamemode::Stop();
     }
-}
-
-void MainWindow::changeEvent(QEvent* event) {
-#ifdef __unix__
-    // PaletteChange event appears to only reach so far into the GUI, explicitly asking to
-    // UpdateUITheme is a decent work around
-    if (event->type() == QEvent::PaletteChange) {
-        const QPalette test_palette(qApp->palette());
-        const QString current_theme = QString::fromStdString(UISettings::values.theme);
-        // Keeping eye on QPalette::Window to avoid looping. QPalette::Text might be useful too
-        static QColor last_window_color;
-        const QColor window_color = test_palette.color(QPalette::Active, QPalette::Window);
-        if (last_window_color != window_color && (current_theme == QStringLiteral("default") ||
-                                                  current_theme == QStringLiteral("colorful"))) {
-            UpdateUITheme();
-        }
-        last_window_color = window_color;
-    }
-#endif // __unix__
-    QWidget::changeEvent(event);
 }
 
 Service::AM::FrontendAppletParameters MainWindow::ApplicationAppletParameters() {

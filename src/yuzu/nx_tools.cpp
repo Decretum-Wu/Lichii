@@ -39,6 +39,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSlider>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -425,6 +426,8 @@ struct NxTools::Job {
     QStringList warnings;
     // The new icon given to set-metadata, removed when the job ends.
     std::unique_ptr<QTemporaryFile> icon_file;
+    // An import manifest and its receipt for pack-tree, removed when the job ends.
+    std::unique_ptr<QTemporaryDir> manifest_dir;
 
     bool WritesArchive() const {
         const auto& command = args.front();
@@ -670,15 +673,48 @@ void NxTools::ConvertToNx(const std::string& game_path) {
             "--frontend", "--no-trail"};
         break;
     }
-    case Kind::Dump:
+    case Kind::Dump: {
+        // Layouts nxformat does not recognise by itself (program/<index>/ folders, add-ons with
+        // their own updates) are described to it in an import manifest.
+        std::string manifest_error;
+        const auto manifest =
+            FrontendCommon::NxArchive::TreeImportManifest(source, manifest_error);
+        if (!manifest_error.empty()) {
+            QMessageBox::warning(parent_widget, title,
+                                 tr("This dump cannot be converted:\n%1")
+                                     .arg(QString::fromStdString(manifest_error)));
+            return;
+        }
+        if (manifest.empty()) {
+            job->args = {"pack-tree",
+                         ToUtf8(source),
+                         output,
+                         "--platform",
+                         PlatformArgument(DumpIsSwitch2(vfs, source)),
+                         "--frontend",
+                         "--no-trail"};
+            break;
+        }
+        job->manifest_dir = std::make_unique<QTemporaryDir>();
+        const auto manifest_path = ToPath(ToUtf8(job->manifest_dir->filePath(
+            QStringLiteral("dump.nximport"))));
+        QFile manifest_file(ToQString(manifest_path));
+        if (!job->manifest_dir->isValid() || !manifest_file.open(QIODevice::WriteOnly) ||
+            manifest_file.write(manifest.data(), static_cast<qint64>(manifest.size())) !=
+                static_cast<qint64>(manifest.size())) {
+            QMessageBox::warning(parent_widget, title,
+                                 tr("Cannot write the import manifest for this dump."));
+            return;
+        }
+        manifest_file.close();
         job->args = {"pack-tree",
                      ToUtf8(source),
+                     ToUtf8(manifest_path),
                      output,
-                     "--platform",
-                     PlatformArgument(DumpIsSwitch2(vfs, source)),
-                     "--frontend",
-                     "--no-trail"};
+                     ToUtf8(job->manifest_dir->filePath(QStringLiteral("dump.nxreceipt"))),
+                     "--frontend"};
         break;
+    }
     case Kind::None:
         return;
     }

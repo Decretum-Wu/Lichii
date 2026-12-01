@@ -1106,6 +1106,62 @@ TEST_CASE("NUP keeps every program of a multi-program application", "[nup]") {
             SourceTree(other / "updates/131072"));
 }
 
+TEST_CASE("NUP packs a dump with program/<index> folders", "[nup]") {
+    // A Switch 2 Edition update dump: program 0 is the Switch 1 game, program 1 the edition,
+    // and the add-on carries its own base and update.
+    constexpr u64 Switch1 = 0x0100ABCD00010000ULL;
+    constexpr u64 Edition = 0x0400ABCD00010001ULL;
+    constexpr u64 Addon = 0x0100ABCD00011001ULL;
+    TempDir t;
+    const auto root = t.path / "Game";
+    const auto update = root / "updates/327680/program";
+    Put(update / "0/exefs/main", "switch 1 main");
+    Put(update / "0/exefs/main.npdm", Npdm(Switch1));
+    Put(update / "0/romfs/data.bin", "switch 1 data");
+    Put(update / "1/exefs/main", "edition main");
+    Put(update / "1/exefs/main.npdm", Npdm(Edition));
+    Put(update / "1/romfs/System/RegionLangMask.txt", "mask");
+    const auto addon = root / "dlc" / fmt::format("{:016X}", Addon) / "0";
+    Put(addon / "base/program/0/romfs/pack.bin", "addon v0");
+    Put(addon / "updates/131072/program/0/romfs/pack.bin", "addon v2");
+
+    REQUIRE(FileSys::Nup::IsLooseDump(root));
+    REQUIRE(FileSys::Nup::DumpRootFromMain(update / "1/exefs/main") == root);
+    REQUIRE(FileSys::Nup::DumpRootFromMain(update / "0/exefs") == root);
+
+    const auto archive = t.path / "Game.nup";
+    std::string error;
+    REQUIRE(FileSys::Nup::PackDump(root, archive, {}, {}, nullptr, &error) ==
+            FileSys::Nup::PackResult::Success);
+    INFO(error);
+
+    FileSys::RealVfsFilesystem real;
+    NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    REQUIRE(nup.GetProgramIds() == std::vector<u64>{Switch1, Edition});
+    REQUIRE(nup.FindLaunchProgram() == Edition);
+    for (const auto& package : nup.GetPackages()) {
+        if (package.kind == NupContainer::PackageKind::Update) {
+            REQUIRE(package.standalone_update);
+            REQUIRE(package.version == 327680);
+            REQUIRE(package.launch_program == (package.title_id == Edition));
+        }
+    }
+    REQUIRE(Read(nup.GetProgramRomFSDir(Edition)->GetSubdirectory("System")->GetFile(
+                "RegionLangMask.txt")) == "mask");
+    REQUIRE(Read(nup.GetProgramRomFSDir(Switch1)->GetFile("data.bin")) == "switch 1 data");
+
+    // Only the newest add-on tree is packed, with its version.
+    const auto addons = nup.GetAddonPackages(Switch1);
+    REQUIRE(addons.size() == 1);
+    REQUIRE(addons[0].title_id == Addon);
+    REQUIRE(addons[0].version == 131072);
+    const auto addon_romfs = nup.GetAddonRomFS(Switch1);
+    REQUIRE(addon_romfs.size() == 1);
+    REQUIRE(Read(FileSys::ExtractRomFS(addon_romfs[0].second)->GetFile("pack.bin")) ==
+            "addon v2");
+}
+
 TEST_CASE("NUP single-program containers apply every update as in v1.0", "[nup]") {
     TempDir t;
     const auto root = t.path / "Game";

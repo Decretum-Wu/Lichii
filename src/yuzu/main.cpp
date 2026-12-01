@@ -12,6 +12,13 @@
 #include <string>
 
 #include <QApplication>
+#ifdef Q_OS_LINUX
+#include <QFont>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QSettings>
+#include <QStandardPaths>
+#endif
 
 #include "common/driver_shader_cache.h"
 #include "common/fs/path_util.h"
@@ -52,14 +59,55 @@
 
 #ifdef _WIN32
 #include <QScreen>
+#endif
 
-static void OverrideWindowsFont() {
-    // Qt5 chooses these fonts on Windows and they have fairly ugly alphanumeric/cyrillic characters
-    // Asking to use "MS Shell Dlg 2" gives better other chars while leaving the Chinese Characters.
-    const QString startup_font = QApplication::font().family();
-    const QStringList ugly_fonts = {QStringLiteral("SimSun"), QStringLiteral("PMingLiU")};
-    if (ugly_fonts.contains(startup_font)) {
-        QApplication::setFont(QFont(QStringLiteral("MS Shell Dlg 2"), 9, QFont::Normal));
+#ifdef Q_OS_LINUX
+static void ApplyDesktopInterfaceFont() {
+    const auto desktops = qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(QLatin1Char(':'));
+    if (desktops.contains(QStringLiteral("KDE"), Qt::CaseInsensitive)) {
+        const auto path = QStandardPaths::locate(QStandardPaths::GenericConfigLocation,
+                                                 QStringLiteral("kdeglobals"));
+        if (!path.isEmpty()) {
+            const QSettings settings(path, QSettings::IniFormat);
+            QFont font;
+            const auto description =
+                settings.value(QStringLiteral("font")).toStringList().join(QLatin1Char(','));
+            if (!description.isEmpty() && font.fromString(description)) {
+                QApplication::setFont(font);
+            }
+        }
+        return;
+    }
+    if (!desktops.contains(QStringLiteral("GNOME"), Qt::CaseInsensitive)) {
+        return;
+    }
+
+    QProcess settings;
+    settings.start(QStringLiteral("gsettings"),
+                   {QStringLiteral("get"), QStringLiteral("org.gnome.desktop.interface"),
+                    QStringLiteral("font-name")});
+    if (!settings.waitForFinished(350)) {
+        if (settings.state() != QProcess::NotRunning) {
+            settings.kill();
+            settings.waitForFinished();
+        }
+        return;
+    }
+    if (settings.exitStatus() != QProcess::NormalExit || settings.exitCode() != 0) {
+        return;
+    }
+
+    const QRegularExpression description(QStringLiteral(R"(^'(.+) ([0-9]+(?:\.[0-9]+)?)'$)"));
+    const auto match =
+        description.match(QString::fromUtf8(settings.readAllStandardOutput()).trimmed());
+    if (match.hasMatch() && match.captured(2).toDouble() > 0) {
+        QFont font = QApplication::font();
+        auto families = font.families();
+        families.prepend(QStringLiteral("Noto Sans"));
+        families.prepend(match.captured(1));
+        font.setFamilies(families);
+        font.setPointSizeF(match.captured(2).toDouble());
+        QApplication::setFont(font);
     }
 }
 #endif
@@ -295,14 +343,10 @@ int main(int argc, char* argv[]) {
     // Enables the core to make the qt created contexts current on std::threads
     QCoreApplication::setAttribute(Qt::AA_DontCheckOpenGLContextThreadAffinity);
 
-#ifdef _WIN32
-    QApplication::setStyle(QStringLiteral("windowsvista"));
-#endif
-
     QApplication app(argc, argv);
-
-#ifdef _WIN32
-    OverrideWindowsFont();
+    QApplication::setStyle(QStringLiteral("Fusion"));
+#ifdef Q_OS_LINUX
+    ApplyDesktopInterfaceFont();
 #endif
 
     // Workaround for QTBUG-85409, for Suzhou numerals the number 1 is actually \u3021

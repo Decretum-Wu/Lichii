@@ -69,19 +69,30 @@ const std::array<Shortcut, 32> default_hotkeys{{
 }};
 // clang-format on
 
-const Themes themes{{
-    {"Default", "default"},
-    {"Default Colorful", "colorful"},
-    {"Dark", "qdarkstyle"},
-    {"Dark Colorful", "colorful_dark"},
-    {"Midnight Blue", "qdarkstyle_midnight_blue"},
-    {"Midnight Blue Colorful", "colorful_midnight_blue"},
+const std::array<Theme, 5> themes{{
+    {QT_TRANSLATE_NOOP("ConfigureUi", "System"), system_theme, false, false},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Default Light"), "default_light", false, false},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Default Dark"), "default_dark", true, false},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Eglantine Light"), "eglantine_light", false, true,
+     0xffb2b8, 0xe6bdbe},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Eglantine Dark"), "eglantine_dark", true, true,
+     0x561d25, 0x44292b},
 }};
 
-bool IsDarkTheme() {
-    const auto& theme = UISettings::values.theme;
-    return theme == std::string("qdarkstyle") || theme == std::string("qdarkstyle_midnight_blue") ||
-           theme == std::string("colorful_dark") || theme == std::string("colorful_midnight_blue");
+const Theme& GetTheme(std::string_view id) {
+    if (id == "default" || id == "colorful") {
+        id = "default_light";
+    } else if (id == "qdarkstyle" || id == "colorful_dark" ||
+               id == "qdarkstyle_midnight_blue" || id == "colorful_midnight_blue") {
+        id = "default_dark";
+    }
+
+    for (const auto& theme : themes) {
+        if (id == theme.id) {
+            return theme;
+        }
+    }
+    return themes.front();
 }
 
 Values values = {};

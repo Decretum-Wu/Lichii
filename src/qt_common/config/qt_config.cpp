@@ -278,9 +278,8 @@ void QtConfig::ReadShortcutValues() {
 void QtConfig::ReadUIValues() {
     BeginGroup(Settings::TranslateCategory(Settings::Category::Ui));
 
-    UISettings::values.theme = ReadStringSetting(
-        std::string("theme"),
-        std::string(UISettings::themes[static_cast<size_t>(UISettings::default_theme)].second));
+    UISettings::values.theme =
+        UISettings::GetTheme(ReadStringSetting("theme", UISettings::default_theme)).id;
 
     ReadUIGamelistValues();
     ReadUILayoutValues();
@@ -539,10 +538,7 @@ void QtConfig::SaveUIValues() {
     }
     EndArray();
 
-    WriteStringSetting(
-        std::string("theme"), UISettings::values.theme,
-        std::make_optional(std::string(
-            UISettings::themes[static_cast<size_t>(UISettings::default_theme)].second)));
+    WriteStringSetting("theme", UISettings::values.theme, std::string(UISettings::default_theme));
 
     SaveUIGamelistValues();
     SaveUILayoutValues();

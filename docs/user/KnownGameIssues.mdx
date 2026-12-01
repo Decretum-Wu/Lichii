@@ -19,7 +19,7 @@ For environment-variable workarounds, set the variable only for a single test la
 
 | Reports | What to try |
 | --- | --- |
-| Reported problems include AMD GPU crashes or hangs, freezes during loading or races, stutter/performance drops, and rendering issues such as dark, missing, flickering, or corrupted graphics. Some symptoms are specific to a build, GPU, driver, or scene. | On AMD, if the game crashes, hangs, or has mesh-related rendering problems, try `EDEN_NX2_NO_MESH=1` for one launch. It skips task/mesh draws, so some mesh effects will be missing. For deadlocks/freezes, try **Performance > Fence wait on host** (or `EDEN_NX2_FENCE_WAIT=host`). For VRAM pressure on 8/12 GB cards, the texture-cache thresholds `EDEN_NX2_TC_EXPECTED_MIB` and `EDEN_NX2_TC_CRITICAL_MIB` have been reported as useful, but increase cautiously: overly high values can make out-of-memory problems worse. A report on an affected AMD build also found `EDEN_NX2_ASTC_FUSED=0` avoided dark grid/UV-seam corruption; this is build-specific and should not be assumed relevant to other visual defects. |
+| Reported problems include AMD GPU crashes or hangs, freezes during loading or races, stutter/performance drops, and rendering issues such as dark, missing, flickering, or corrupted graphics. Some symptoms are specific to a build, GPU, driver, or scene. | On AMD, if the game crashes, hangs, or has mesh-related rendering problems, try `EDEN_NX2_NO_MESH=1` for one launch. It skips task/mesh draws, so some mesh effects will be missing. For deadlocks/freezes, try **Performance > Fence wait on host** (or `EDEN_NX2_FENCE_WAIT=host`). For VRAM pressure on 8/12 GB cards, the texture-cache thresholds `EDEN_NX2_TC_EXPECTED_MIB` and `EDEN_NX2_TC_CRITICAL_MIB` have been reported as useful, but increase cautiously: overly high values can make out-of-memory problems worse. On AMD's proprietary Windows driver the fused ASTC transcode is skipped automatically because it produced dark grid/UV-seam corruption there ([#969](https://github.com/Eglantine-Community/Eglantine/issues/969)); `EDEN_NX2_ASTC_FUSED=1` forces it back for testing, and the two-pass path is used otherwise. |
 
 **Recommended settings:** Start with Vulkan and the default GPU accuracy and texture-cache settings. Keep mesh draws enabled unless testing the AMD workaround above. Avoid raising cache thresholds unless the report is specifically about VRAM pressure; record original values and change them only slightly.
 
@@ -41,6 +41,10 @@ Representative reports: [DLSS replacement boot-crash reports (#509)](https://git
 
 ## Ocarina of Time
 
+A brief burst of noise near the end of the Song of Time was traced to reversed
+ADPCM sample signs. The burst disappeared when the same save was replayed with
+the corrected decoder.
+
 | Reports | What to try |
 | --- | --- |
 | Reported symptoms include black screens after the intro or during gameplay, crashes or GPU hangs on AMD, missing mesh geometry, freezes during transitions, and occasional texture defects. Reports vary by renderer, GPU, and build. | For AMD crashes, black screens, or GPU hangs, try `EDEN_NX2_NO_MESH=1` for one launch. This skips task/mesh draws and can remove mesh effects. For improved stability at a performance cost, try `EDEN_NX2_SPLIT=0` for one launch; it runs GPU work on one thread. `EDEN_NX2_TENSOR=1` or `stub` are experimental options reported for native matrix-multiply programs; use only when testing a matching shader-related failure. One report found `EDEN_NX2_FRAMES_AHEAD=2` improved frame timing, but it is experimental and not a general stability setting. |
@@ -50,16 +54,6 @@ Representative reports: [DLSS replacement boot-crash reports (#509)](https://git
 **Attach to an issue:** Build, game update, GPU/driver, OS, backend, whether `EDEN_NX2_SPLIT` or `EDEN_NX2_NO_MESH` was set, the last scene/action before failure, steps to reproduce, and a fresh emulator log. Include screenshots for missing geometry or visual artifacts.
 
 Representative reports: [AMD gameplay GPU hang (#749)](https://github.com/Eglantine-Community/Eglantine/issues/749), [black screen on AMD (#658)](https://github.com/Eglantine-Community/Eglantine/issues/658), [missing mesh geometry (#730)](https://github.com/Eglantine-Community/Eglantine/issues/730), [GPU command-stream instability (#679)](https://github.com/Eglantine-Community/Eglantine/issues/679).
-
-## Yoshi and the Mysterious Book
-
-| Reports | What to try |
-| --- | --- |
-| Without ordered CPU reads the game corrupts its own memory after the first movie: it aborts with error 2162-0001, crashes on a null read, or draws garbage geometry. | Keep **Yoshi: Order CPU reads behind queued GPU work** enabled in the game's per-game configuration (Tweaks tab). It is on by default and makes the CPU wait for queued GPU work whenever it reads GPU-cached memory. Only this game uses it. `EDEN_NX2_ORDERED_READS=0` turns it off for a test launch; any other value turns it on for every game. |
-
-**Recommended settings:** Leave both Yoshi tweaks enabled. Turning off ordered reads gains some performance but the game crashes or corrupts itself after the first movie.
-
-**Attach to an issue:** Build, game update, GPU/driver, OS, whether the Yoshi tweaks were changed, the scene where it failed, and a fresh emulator log.
 
 ## Donkey Kong Bananza
 

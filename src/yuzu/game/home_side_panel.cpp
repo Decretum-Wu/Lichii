@@ -195,9 +195,7 @@ QLabel* HomeSidePanel::MakeHeading(QWidget* parent, qreal scale) {
 
 void HomeSidePanel::paintEvent(QPaintEvent* event) {
     QFrame::paintEvent(event);
-    // Mid is black on some dark palettes, so derive the border from the text colour.
-    QColor color = palette().color(QPalette::WindowText);
-    color.setAlpha(70);
+    const QColor color = palette().color(QPalette::Midlight);
     QPainter p(this);
     p.fillRect(QRect(0, 0, 1, height()), color);
     if (footer && footer->isVisible()) {

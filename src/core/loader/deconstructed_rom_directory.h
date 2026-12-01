@@ -55,6 +55,8 @@ public:
     LoadResult Load(Kernel::KProcess& process, Core::System& system) override;
 
     ResultStatus ReadRomFS(FileSys::VirtualFile& out_dir) override;
+    ResultStatus ReadProgramIds(std::vector<u64>& out_program_ids) override;
+    ResultStatus ReadProgramRomFS(u64 program_id, FileSys::VirtualFile& out_file) override;
     ResultStatus ReadIcon(std::vector<u8>& out_buffer) override;
     ResultStatus ReadProgramId(u64& out_program_id) override;
     ResultStatus ReadTitle(std::string& title) override;
@@ -80,6 +82,10 @@ private:
     std::string romfs_version;            ///< "1.8.0" from the RomFS's Product.180 tables, if any
     u64 title_id{};
     ExeFSPatching patching;
+
+    FileSys::VirtualDir dump_root; ///< The game folder, for its dlc/
+    /// Programs of a multi-program dump (program/<index>/ folders) and their romfs/
+    std::vector<std::pair<u64, FileSys::VirtualDir>> dump_programs;
 
     Modules modules;
 };

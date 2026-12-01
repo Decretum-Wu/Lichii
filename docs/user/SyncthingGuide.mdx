@@ -29,7 +29,7 @@ If the same file changes on multiple devices before they synchronize, Syncthing 
 
 ## Save-folder mapping
 
-Open a game's save folder in Eden using **Open Save Data Location**. To sync all per-user game saves together, select the common `user/save` directory above that game's title-ID folder, not the individual title-ID folder.
+Open a game's save folder in Eden using **Open Data Folders → Open Save Data Location**. To sync all per-user game saves together, select the common `user/save` directory above that game's title-ID folder, not the individual title-ID folder.
 
 | Platform / mode | Eden data directory | Folder to share |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ Open a game's save folder in Eden using **Open Save Data Location**. To sync all
 | Linux, portable | `./user/nand` from the working directory | `user/nand/user/save` |
 | Linux, standard | `$XDG_DATA_HOME/eglantine/nand` (or the system data directory when `XDG_DATA_HOME` is unset) | `nand/user/save` |
 
-The full directory contains title-ID subdirectories, for example `.../nand/user/save/0000000000000000/EC573727F509799675F6E5112C581D7E`. The precise path depends on your installation and portable-mode setup; use Eden's **Open Save Data Location** to locate it.
+The full directory contains title-ID subdirectories, for example `.../nand/user/save/0000000000000000/EC573727F509799675F6E5112C581D7E`. The precise path depends on your installation and portable-mode setup; use Eden's **Open Data Folders → Open Save Data Location** to locate it.
 
 ## Set up Syncthing
 

@@ -383,9 +383,6 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "Takes precedence over dynamic FPS."));
     INSERT(Settings, yoshi_sync_movie_submits, tr("Yoshi: Synchronize GPU submissions during movies"),
            tr("Prevents a green title movie when asynchronous GPU emulation is enabled."));
-    INSERT(Settings, yoshi_ordered_reads, tr("Yoshi: Order CPU reads behind queued GPU work"),
-           tr("Prevents crashes and corrupted graphics after the first movie. Costs some "
-              "performance."));
     INSERT(Settings, barrier_feedback_loops, tr("Barrier feedback loops"),
            tr("Improves rendering of transparency effects in specific games."));
     INSERT(Settings, enable_buffer_history, tr("Enable buffer history"),
