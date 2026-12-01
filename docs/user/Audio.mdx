@@ -46,6 +46,12 @@ sound output mode.
 Android's **Volume** control also uses percent units. Adjusting emulator volume
 does not replace the operating system's device-volume controls.
 
+## Audio renderer accuracy
+
+The default-quality resampler uses a filter matched to the conversion ratio.
+The renderer also preserves left and right channels in stereo circular-buffer
+recordings and applies the light limiter's selected processing mode.
+
 ## Troubleshooting
 
 - If there is no sound, check that **Mute audio** is off, emulator volume is above
