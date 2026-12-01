@@ -114,11 +114,22 @@ void DynarmicCallbacks64::TraceScalarRead(u64 vaddr, u64 value, u64 site) {
     if (Core::FfrFaultTrace::Record(read, !mapped)) {
         DumpFfrTrace("unmapped read");
     }
+    // The window's record loads read a transition record's table pointer at [x28]: a record that
+    // once held a table and now reads zero had it cleared while still referenced.
+    const u64 pc = site & ~u64{1};
+    const u64 base = Core::FfrFaultTrace::Base();
+    if (width == 64 && base != 0 &&
+        (pc == base + 0x164D8E8 || pc == base + 0x164D920 || pc == base + 0x164D938 ||
+         pc == base + 0x164D974)) {
+        if (Core::FfrFaultTrace::TrackRecord(address, value)) {
+            DumpFfrTrace("record cleared", true);
+        }
+    }
 }
 
-void DynarmicCallbacks64::DumpFfrTrace(const char* why) {
+void DynarmicCallbacks64::DumpFfrTrace(const char* why, bool record_event) {
     const auto& jit = *m_parent.m_jit;
-    Core::FfrFaultTrace::Dump(why, m_memory, jit.GetRegister(30), jit.GetSP());
+    Core::FfrFaultTrace::Dump(why, m_memory, jit.GetRegister(30), jit.GetSP(), record_event);
 }
 
 std::optional<u32> DynarmicCallbacks64::MemoryReadCode(u64 vaddr) {

@@ -30,8 +30,20 @@ struct Read {
     u8 page{};
 };
 
+/// EDEN_NX2_FFR_FAULT_TRACE (#1222): one transition record's table pointer, as the window's
+/// record loads (main+0x164D8E8, 0x164D920, 0x164D938, 0x164D974) saw it over the whole run.
+struct TrackedRecord {
+    u64 record{};
+    u64 first{};
+    u64 last{};
+    u32 reads{};
+    bool used{};
+};
+
 inline constexpr std::size_t ReadCount = 128;
+inline constexpr std::size_t RecordCount = 4096;
 inline constexpr u32 MaxDumps = 4;
+inline constexpr u32 MaxRecordDumps = 4;
 
 struct State {
     std::mutex mutex;
@@ -39,6 +51,12 @@ struct State {
     std::array<Read, ReadCount> reads{};
     std::size_t count{};
     u32 dumps{};
+    std::array<TrackedRecord, RecordCount> records{};
+    u64 tracked{};
+    u64 null_first{};
+    u64 cleared{};
+    u64 overflow{};
+    u32 record_dumps{};
 };
 
 inline State& Get() {
@@ -95,13 +113,66 @@ inline std::string Window(Core::Memory::Memory& memory, u64 base) {
     return text;
 }
 
-/// Copies the ring in order and spends one dump, or returns nothing when the budget is spent.
-inline std::vector<Read> ClaimDump() {
+/// Tracks a record's table pointer. Returns true when a record that once held a table now reads
+/// zero, which is the moment its owner cleared or freed it; null_first also comes back for the
+/// report so a record that was never constructed can be told apart.
+inline bool TrackRecord(u64 record, u64 table) {
     std::scoped_lock lock{Get().mutex};
-    if (Get().dumps >= MaxDumps) {
+    const std::size_t start = (record >> 4) % RecordCount;
+    for (std::size_t i = 0; i < RecordCount; ++i) {
+        auto& entry = Get().records[(start + i) % RecordCount];
+        if (!entry.used) {
+            entry.used = true;
+            entry.record = record;
+            entry.first = entry.last = table;
+            entry.reads = 1;
+            ++Get().tracked;
+            if (table == 0) {
+                ++Get().null_first;
+            }
+            return false;
+        }
+        if (entry.record != record) {
+            continue;
+        }
+        ++entry.reads;
+        const bool lost = entry.last != 0 && table == 0;
+        entry.last = table;
+        if (lost) {
+            ++Get().cleared;
+        }
+        return lost;
+    }
+    ++Get().overflow;
+    return false;
+}
+
+/// The run-long record summary printed with every dump.
+inline std::string RecordSummary() {
+    std::scoped_lock lock{Get().mutex};
+    std::string text = fmt::format(
+        "FFR records: tracked={} never_set={} cleared={} overflow={}", Get().tracked,
+        Get().null_first, Get().cleared, Get().overflow);
+    std::size_t shown = 0;
+    for (const auto& entry : Get().records) {
+        if (!entry.used || (entry.first != 0 && entry.last == 0) || shown >= 12) {
+            continue;
+        }
+        text += fmt::format("\nFFR record: {} first={:#x} last={:#x} reads={}", entry.record,
+                            entry.first, entry.last, entry.reads);
+        ++shown;
+    }
+    return text;
+}
+
+/// Copies the ring in order and spends one dump, or returns nothing when the budget is spent.
+inline std::vector<Read> ClaimDump(bool record_event = false) {
+    std::scoped_lock lock{Get().mutex};
+    u32& used = record_event ? Get().record_dumps : Get().dumps;
+    if (used >= (record_event ? MaxRecordDumps : MaxDumps)) {
         return {};
     }
-    ++Get().dumps;
+    ++used;
     const std::size_t first = Get().count - std::min(Get().count, ReadCount);
     std::vector<Read> reads;
     reads.reserve(Get().count - first);
@@ -111,14 +182,16 @@ inline std::vector<Read> ClaimDump() {
     return reads;
 }
 
-inline void Dump(const char* why, Core::Memory::Memory& memory, u64 lr, u64 sp) {
-    const auto reads = ClaimDump();
+inline void Dump(const char* why, Core::Memory::Memory& memory, u64 lr, u64 sp,
+                  bool record_event = false) {
+    const auto reads = ClaimDump(record_event);
     if (reads.empty()) {
         return;
     }
     const u64 base = Base();
     LOG_ERROR(Core_ARM, "FFR fault trace ({}): {} reads, main={:#x}, lr={:#x}, sp={:#x}", why,
               reads.size(), base, lr, sp);
+    LOG_ERROR(Core_ARM, "{}", RecordSummary());
     for (const auto& read : reads) {
         LOG_ERROR(Core_ARM, "FFR load: main+{:#x} read{} @ {:#x} -> {:#x} core={} tls={:#x} page={}",
                   read.site - base, read.width, read.address, read.value, read.core, read.tls,

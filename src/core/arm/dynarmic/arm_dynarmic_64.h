@@ -82,7 +82,7 @@ public:
     static constexpr u64 MinimumRunCycles = 10000U;
 
 private:
-    void DumpFfrTrace(const char* why);
+    void DumpFfrTrace(const char* why, bool record_event = false);
 };
 
 class ArmDynarmic64 final : public ArmInterface {
