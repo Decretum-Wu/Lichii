@@ -21,7 +21,6 @@
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
-#include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_instance.h"
@@ -97,6 +96,21 @@ constexpr VkPushConstantRange PUSH_CONSTANTS{
     .size = sizeof(Constants),
 };
 
+Vulkan::vk::Buffer HostBuffer(const Vulkan::MemoryAllocator& allocator, size_t size) {
+    return allocator.CreateBuffer(
+        VkBufferCreateInfo{
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .size = size,
+            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            .queueFamilyIndexCount = 0,
+            .pQueueFamilyIndices = nullptr,
+        },
+        Vulkan::MemoryUsage::Download);
+}
+
 std::vector<u32> DistributionCode() {
     Shader::Profile profile;
     profile.supported_spirv = 0x00010300;
@@ -109,18 +123,15 @@ class Distribution : public Vulkan::ComputePass {
 public:
     explicit Distribution(const Vulkan::Device& device_, Vulkan::Scheduler& scheduler_,
                           Vulkan::DescriptorPool& descriptor_pool_,
-                          Vulkan::StagingBufferPool& staging_,
+                          const Vulkan::MemoryAllocator& allocator_,
                           Vulkan::ComputePassDescriptorQueue& queue_,
                           std::span<const u32> code)
         : ComputePass(device_, scheduler_, descriptor_pool_, BINDINGS, TEMPLATE, BANK_INFO,
                       PUSH_CONSTANTS, code),
-          scheduler{scheduler_}, staging{staging_}, queue{queue_} {
-        counter = staging.Request(sizeof(u32), Vulkan::MemoryUsage::Download, true);
-        std::memset(counter.mapped_span.data(), 0, sizeof(u32));
-    }
-
-    ~Distribution() {
-        staging.FreeDeferred(counter);
+          scheduler{scheduler_}, allocator{allocator_}, queue{queue_},
+          counter{HostBuffer(allocator, sizeof(u32))} {
+        std::memset(counter.Mapped().data(), 0, sizeof(u32));
+        counter.Flush();
     }
 
     struct Result {
@@ -137,20 +148,21 @@ public:
         const size_t payload_bytes = requested.size() * payload_words * sizeof(u32);
         const size_t offsets_bytes = requested.size() * sizeof(u32);
         constexpr size_t args_bytes = SPIRV::MESH_EMULATION_ARGS_WORDS * sizeof(u32);
-        auto payload = staging.Request(payload_bytes, Vulkan::MemoryUsage::Upload, true);
-        auto offsets = staging.Request(offsets_bytes, Vulkan::MemoryUsage::Download, true);
-        auto args = staging.Request(args_bytes, Vulkan::MemoryUsage::Download, true);
+        Vulkan::vk::Buffer payload = HostBuffer(allocator, payload_bytes);
+        const Vulkan::vk::Buffer offsets = HostBuffer(allocator, offsets_bytes);
+        const Vulkan::vk::Buffer args = HostBuffer(allocator, args_bytes);
         for (size_t task = 0; task < requested.size(); ++task) {
             const std::array<u32, payload_words> words{0, requested[task]};
-            std::memcpy(payload.mapped_span.data() + task * sizeof(words), words.data(),
+            std::memcpy(payload.Mapped().data() + task * sizeof(words), words.data(),
                         sizeof(words));
         }
+        payload.Flush();
 
         queue.Acquire(scheduler, 4);
-        queue.AddBuffer(payload.buffer, payload.offset, payload_bytes);
-        queue.AddBuffer(offsets.buffer, offsets.offset, offsets_bytes);
-        queue.AddBuffer(args.buffer, args.offset, args_bytes);
-        queue.AddBuffer(counter.buffer, counter.offset, sizeof(u32));
+        queue.AddBuffer(*payload, 0, payload_bytes);
+        queue.AddBuffer(*offsets, 0, offsets_bytes);
+        queue.AddBuffer(*args, 0, args_bytes);
+        queue.AddBuffer(*counter, 0, sizeof(u32));
         const void* const descriptor_data{queue.UpdateData()};
         scheduler.RequestOutsideRenderPassOperationContext();
         scheduler.Record([this, descriptor_data, constants](Vulkan::vk::CommandBuffer cmdbuf) {
@@ -172,37 +184,36 @@ public:
         });
         scheduler.Finish();
 
+        offsets.Invalidate();
+        args.Invalidate();
+        counter.Invalidate();
         Result result{std::vector<u32>(requested.size()),
                       std::vector<u32>(SPIRV::MESH_EMULATION_ARGS_WORDS), 0};
-        std::memcpy(result.offsets.data(), offsets.mapped_span.data(), offsets_bytes);
-        std::memcpy(result.args.data(), args.mapped_span.data(), args_bytes);
-        std::memcpy(&result.counter, counter.mapped_span.data(), sizeof(u32));
-        staging.FreeDeferred(payload);
-        staging.FreeDeferred(offsets);
-        staging.FreeDeferred(args);
+        std::memcpy(result.offsets.data(), offsets.Mapped().data(), offsets_bytes);
+        std::memcpy(result.args.data(), args.Mapped().data(), args_bytes);
+        std::memcpy(&result.counter, counter.Mapped().data(), sizeof(u32));
         return result;
     }
 
 private:
     Vulkan::Scheduler& scheduler;
-    Vulkan::StagingBufferPool& staging;
+    const Vulkan::MemoryAllocator& allocator;
     Vulkan::ComputePassDescriptorQueue& queue;
-    Vulkan::StagingBufferRef counter;
+    Vulkan::vk::Buffer counter;
 };
 
 struct Harness {
     explicit Harness(const Vulkan::Device& device_)
         : device{device_}, allocator{device}, scheduler{device, state_tracker},
-          staging{device, allocator, scheduler}, descriptor_pool{device, scheduler},
+          descriptor_pool{device, scheduler},
           queue{device, Vulkan::UpdateDescriptorQueue::COMPUTE_FRAME_PAYLOAD_SIZE},
           code{DistributionCode()},
-          distribution{device, scheduler, descriptor_pool, staging, queue, code} {}
+          distribution{device, scheduler, descriptor_pool, allocator, queue, code} {}
 
     const Vulkan::Device& device;
     Vulkan::MemoryAllocator allocator;
     Vulkan::StateTracker state_tracker;
     Vulkan::Scheduler scheduler;
-    Vulkan::StagingBufferPool staging;
     Vulkan::DescriptorPool descriptor_pool;
     Vulkan::ComputePassDescriptorQueue queue;
     std::vector<u32> code;
