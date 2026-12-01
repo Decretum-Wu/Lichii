@@ -64,7 +64,10 @@ android {
     }
 
     defaultConfig {
-        applicationId = "dev.eden.eden_emulator"
+        // CI and local release builds pass -PappId to build the same sources under another
+        // package name; everything else uses the published one.
+        applicationId = providers.gradleProperty("appId").orNull
+            ?: "dev.eglantine.eglantine_emulator"
         minSdk = 24
         targetSdk = 36
         versionName = getGitVersion()

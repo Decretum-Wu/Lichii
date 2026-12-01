@@ -5,7 +5,7 @@ description: Eglantine CI pipeline and release workflow documentation
 
 # Eglantine CI and release guide
 
-The `ci` workflow builds Linux, Windows, and macOS packages, optionally builds Nix packages, and can publish a GitHub Release. Reusable platform workflows upload artifacts; `release` assembles them and publishes only when its conditions pass.
+The `ci` workflow builds Linux, Windows, macOS, and Android packages, optionally builds Nix packages, and can publish a GitHub Release. Reusable platform workflows upload artifacts; `release` assembles them and publishes only when its conditions pass.
 
 ## What runs when
 
@@ -34,7 +34,7 @@ The `ci` manual dispatch offers these options:
 | Input | Values | Default and behavior |
 | --- | --- | --- |
 | `kind` | `branch`, `daily` | `branch`; daily is allowed only from the configured daily branch |
-| `build_linux`, `build_windows`, `build_macos` | Boolean | All `true`; selects platform builds |
+| `build_linux`, `build_windows`, `build_macos`, `build_android` | Boolean | All `true`; selects platform builds |
 | `linux_arch` | `both`, `x86_64`, `aarch64` | `both`; also selects Linux systems for the Nix job |
 | `build_nix` | `yes`, `no`, `only` | `yes`; `only` skips the regular platform builds |
 | `pgo` | `none`, `both`, `only` | `none`; controls PGO variants on Linux and Windows |
@@ -52,11 +52,12 @@ The reusable workflows upload artifacts named with the build commit SHA. The rel
 | Linux x86_64 and aarch64 | Standard builds produce AppImage and `.tar.gz`; optional PGO builds produce the same formats | `eglantine-linux-x86_64-<sha>`, `eglantine-linux-aarch64-<sha>`; PGO names append `-pgo` before the SHA |
 | Windows x86_64 | Standard MSVC `.zip`; optional MinGW/clang PGO `.zip` | `eglantine-windows-x86_64-<sha>`; PGO appends `-pgo` before the SHA |
 | macOS Apple Silicon | App bundle `.zip` and `.dmg`; runner defaults to `macos-26` and can be overridden with `MACOS_RUNNER` | `eglantine-macos-arm64-<sha>` |
+| Android arm64 | Release APK from the `mainline` flavor, built and signed the same way a local `assembleMainlineRelease` build is | `eglantine-android-arm64-<sha>` |
 | Nix | Optional Nix packages; this job does not gate release publication | No platform release artifact is uploaded by this job |
 
 :::note[Package requirements]
 
-Linux AppImages require glibc 2.39 or newer. Linux tarballs use system Qt. Windows packages include deployed runtime dependencies. macOS packages are ad-hoc signed, not notarized.
+Linux AppImages require glibc 2.39 or newer. Linux tarballs use system Qt. Windows packages include deployed runtime dependencies. macOS packages are ad-hoc signed, not notarized. Android APKs are signed with the debug key unless a release keystore is configured, so they install over previous builds but cannot be uploaded to the Play Store.
 
 :::
 

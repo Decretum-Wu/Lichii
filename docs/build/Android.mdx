@@ -42,6 +42,23 @@ Use `assemble<Flavor><BuildType>` for another combination (for example, `assembl
 
 The APK is written under `app/build/outputs/apk/<flavor>/<buildType>/`. Bundle tasks (`bundle<Flavor><BuildType>`) write AABs under `app/build/outputs/bundle/<flavor><buildType>/`. The generated `copy<Flavor><BuildType>Outputs` task copies both artifacts, when built, into the repository's `artifacts/` directory.
 
+### Package name and compiler cache
+
+`-PappId` builds the same sources under another application ID, which is how CI produces the published package name:
+
+```sh
+./gradlew --no-daemon -PappId=dev.eglantine.eglantine_emulator \
+  -PYUZU_ANDROID_ARGS=-DUSE_CCACHE=ON assembleMainlineRelease
+```
+
+`-Pnightly=true` marks the build as a nightly, adding the `.nightly` package suffix and the Nightly name suffix. `GIT_TAG_NAME` sets the `versionName`; without it Gradle asks git, which a shallow checkout answers with a bare commit hash.
+
+`-DUSE_CCACHE=ON` puts ccache in front of every C and C++ compile. Install it first (`sudo apt install ccache`): configure stops with an error when the option is on and no `ccache` is on `PATH`. Gradle and ccache caches both survive between builds, so a rebuild after changing only Java or Kotlin code skips the native compile.
+
+## Continuous integration
+
+`build-android` builds the arm64 release APK on `ubuntu-24.04`, with the same identity files, CPM cache, and compiler cache as the desktop jobs, and uploads it as `eglantine-android-arm64-<sha>`. `ci` runs it alongside the other platforms and `release` publishes the APK, so a tag, branch, or daily build produces an installable APK without a local toolchain. See [CI](../CI.mdx).
+
 ## Build variants
 
 The Android Gradle project combines one product flavor with one build type. All listed flavors target `arm64-v8a` except ChromeOS, which targets `x86_64`.
