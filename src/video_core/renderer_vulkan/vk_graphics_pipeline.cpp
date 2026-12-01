@@ -22,6 +22,7 @@
 #include "common/bit_field.h"
 #include "common/cityhash.h"
 #include "common/logging.h"
+#include "common/scope_exit.h"
 #include "video_core/memory_manager.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
@@ -687,6 +688,26 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, bool use_generated_indices
     buffer_cache.SetUniformBuffersState(enabled_uniform_buffer_masks, &uniform_buffer_sizes);
 
     const auto& regs{maxwell3d->regs};
+    const auto& scissor = regs.scissor_test[0];
+    // This is the unscaled upper-left case of UpdateScissorsState. Other raster state
+    // and shaders with writes outside the attachment use full feedback snapshots.
+    if (regs.rt_control.count != 0 &&
+        regs.rt[regs.rt_control.Map(0)].width >= VideoCommon::MinFeedbackRegionWidth &&
+        regs.viewport_scale_offset_enabled &&
+        regs.window_origin.mode == Maxwell::WindowOrigin::Mode::UpperLeft &&
+        scissor.enable && scissor.max_x > scissor.min_x && scissor.max_y > scissor.min_y &&
+        !Settings::values.resolution_info.active &&
+        !regs.transform_feedback_enabled && !Nx2MayWriteMemory() &&
+        std::ranges::none_of(stage_infos, [](const Shader::Info& info) {
+            return info.stores[Shader::IR::Attribute::ViewportIndex];
+        })) {
+        texture_cache.SetFeedbackDrawRegion(VideoCommon::Region2D{
+            {static_cast<s32>(scissor.min_x.Value()), static_cast<s32>(scissor.min_y.Value())},
+            {static_cast<s32>(scissor.max_x.Value()), static_cast<s32>(scissor.max_y.Value())}});
+    }
+    SCOPE_EXIT {
+        texture_cache.SetFeedbackDrawRegion(std::nullopt);
+    };
     const bool via_header_index{regs.sampler_binding == Maxwell::SamplerBinding::ViaHeaderBinding};
     enum class ReuseMode { Off, On, Verify };
     static const ReuseMode reuse_mode = [] {

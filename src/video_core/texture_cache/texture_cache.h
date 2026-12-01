@@ -1039,8 +1039,17 @@ void TextureCache<P>::ReplaceColorFeedbackViews(std::span<ImageViewInOut> views)
         used_shadows.push_back(shadow_id);
         Image& image = slot_images[image_id];
         Image& shadow = slot_images[shadow_id];
-        const auto copies = MakeShrinkImageCopies(shadow.info, image.info, SubresourceBase{});
-        runtime.CopyImage(shadow, image, copies);
+        const bool current = it->source == image_id && it->source_tick == image.modification_tick &&
+                             False(image.flags & (ImageFlagBits::CpuModified | ImageFlagBits::Remapped));
+        if (current && it->dirty_region) {
+            runtime.CopyImage(shadow, image, std::span{&*it->dirty_region, 1});
+        } else {
+            const auto copies = MakeShrinkImageCopies(shadow.info, image.info, SubresourceBase{});
+            runtime.CopyImage(shadow, image, copies);
+        }
+        it->source = feedback_draw_region ? image_id : ImageId{};
+        it->source_tick = image.modification_tick;
+        it->dirty_region.reset();
         const auto view_it = std::ranges::find(image.image_view_ids, view.id);
         const ImageViewInfo view_info =
             image.image_view_infos[std::distance(image.image_view_ids.begin(), view_it)];
@@ -1332,7 +1341,7 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
         for (u32 mask = rt_active_mask & ((1u << NUM_RT) - 1); mask != 0; mask &= mask - 1) {
             const size_t index = static_cast<size_t>(std::countr_zero(mask));
             PrepareImage(rt_image_id[index], true,
-                         is_clear && IsFullClear(render_targets.color_buffer_ids[index]));
+                         is_clear && IsFullClear(render_targets.color_buffer_ids[index]), !is_clear);
         }
         if ((rt_active_mask & (1u << NUM_RT)) != 0) {
             PrepareImage(rt_depth_image_id, true,
@@ -1351,7 +1360,7 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
 
     for (size_t index = 0; index < NUM_RT; ++index) {
         ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
-        PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id));
+        PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id), !is_clear);
     }
     const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
 
@@ -4678,6 +4687,11 @@ void TextureCache<P>::UntrackImage(ImageBase& image, ImageId image_id) {
 template <class P>
 void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     ImageBase& image = slot_images[image_id];
+    for (FeedbackShadow& shadow : feedback_shadows) {
+        if (shadow.source == image_id) {
+            shadow.source = {};
+        }
+    }
     ResourceTrace::Image("delete", image, image_id.Value());
     ++images_deleted;
     // Drop every decode still queued for it, whatever IsDecoding says: an image re-decoded while
@@ -4939,7 +4953,8 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
 }
 
 template <class P>
-void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool invalidate) {
+void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool invalidate,
+                                   bool color_attachment) {
     Image& image = slot_images[image_id];
     if (True(image.flags & ImageFlagBits::SparseTilesUnmapped)) [[unlikely]] {
         RefreshUnmappedSparseTiles(image, image_id);
@@ -5013,7 +5028,37 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
             Tegra::Nx2SparseMarkWritten(image.gpu_addr, image.guest_size_bytes);
             image.flags |= ImageFlagBits::CpuModified | ImageFlagBits::Remapped;
         }
+        const u64 previous_tick = image.modification_tick;
         MarkModification(image);
+        // A scissored draw can only change its destination rectangle. Keep the rest of a
+        // feedback snapshot if it still matched this image after uploads and alias copies.
+        if (color_attachment && feedback_draw_region &&
+            image.info.size.width >= MinFeedbackRegionWidth &&
+            image.info.type == ImageType::e2D && image.info.resources == SubresourceExtent{} &&
+            image.info.num_samples == 1 && !image.HasScaled() &&
+            VideoCore::Surface::DefaultBlockWidth(image.info.format) == 1 &&
+            VideoCore::Surface::DefaultBlockHeight(image.info.format) == 1 &&
+            False(image.flags & (ImageFlagBits::SparseTiles | ImageFlagBits::SparseLayers |
+                                 ImageFlagBits::Unbacked | ImageFlagBits::Remapped))) {
+            const auto& [start, end] = *feedback_draw_region;
+            const s32 right = (std::min)(end.x, static_cast<s32>(image.info.size.width));
+            const s32 bottom = (std::min)(end.y, static_cast<s32>(image.info.size.height));
+            if (right > start.x && bottom > start.y) {
+                for (FeedbackShadow& shadow : feedback_shadows) {
+                    if (shadow.source != image_id || shadow.source_tick != previous_tick ||
+                        shadow.dirty_region) {
+                        continue;
+                    }
+                    const Offset3D offset{start.x, start.y, 0};
+                    const SubresourceLayers layer{0, 0, 1};
+                    shadow.source_tick = image.modification_tick;
+                    shadow.dirty_region = ImageCopy{
+                        layer, layer, offset, offset,
+                        Extent3D{static_cast<u32>(right - start.x),
+                                 static_cast<u32>(bottom - start.y), 1}};
+                }
+            }
+        }
         if (!clearing_render_targets) {
             const u64 current_frame = frame_tick + 1;
             if (image.first_written_frame == 0) {
@@ -5027,7 +5072,7 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
 
 template <class P>
 void TextureCache<P>::PrepareImageView(ImageViewId image_view_id, bool is_modification,
-                                       bool invalidate) {
+                                        bool invalidate, bool color_attachment) {
     if (!image_view_id) {
         return;
     }
@@ -5035,7 +5080,7 @@ void TextureCache<P>::PrepareImageView(ImageViewId image_view_id, bool is_modifi
     if (image_view.IsBuffer()) {
         return;
     }
-    PrepareImage(image_view.image_id, is_modification, invalidate);
+    PrepareImage(image_view.image_id, is_modification, invalidate, color_attachment);
 }
 
 template <class P>

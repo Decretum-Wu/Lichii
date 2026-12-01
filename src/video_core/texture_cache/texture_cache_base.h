@@ -69,6 +69,9 @@ using Tegra::Texture::TSCEntry;
 using VideoCore::Surface::PixelFormat;
 using namespace Common::Literals;
 
+// Smaller snapshots do not warrant the extra bookkeeping on the draw path.
+inline constexpr u32 MinFeedbackRegionWidth = 4096;
+
 struct ImageViewInOut {
     u32 index{};
     bool blacklist{};
@@ -347,6 +350,10 @@ public:
     /// Points sampled views of the draw's own colour targets at copies taken before the draw.
     void ReplaceColorFeedbackViews(std::span<ImageViewInOut> views);
 
+    void SetFeedbackDrawRegion(std::optional<Region2D> region) {
+        feedback_draw_region = region;
+    }
+
     /// Handle feedback loops during draws.
     void CheckFeedbackLoop(std::span<const ImageViewInOut> views);
 
@@ -483,7 +490,8 @@ public:
     void CreateChannel(Tegra::Control::ChannelState& channel) final override;
 
     /// Prepare an image to be used
-    void PrepareImage(ImageId image_id, bool is_modification, bool invalidate);
+    void PrepareImage(ImageId image_id, bool is_modification, bool invalidate,
+                      bool color_attachment = false);
 
     Common::SpinRecursiveMutex mutex;
 
@@ -631,7 +639,8 @@ private:
     void SynchronizeAliases(ImageId image_id);
 
     /// Prepare an image view to be used
-    void PrepareImageView(ImageViewId image_view_id, bool is_modification, bool invalidate);
+    void PrepareImageView(ImageViewId image_view_id, bool is_modification, bool invalidate,
+                          bool color_attachment = false);
 
     /// Execute copies from one image to the other, even if they are incompatible
     void CopyImage(ImageId dst_id, ImageId src_id, std::vector<ImageCopy> copies);
@@ -788,8 +797,12 @@ private:
     struct FeedbackShadow {
         ImageId id;
         u64 last_frame;
+        ImageId source{};
+        u64 source_tick{};
+        std::optional<ImageCopy> dirty_region{};
     };
     std::vector<FeedbackShadow> feedback_shadows;
+    std::optional<Region2D> feedback_draw_region;
 
     // Join caching
     boost::container::small_vector<ImageId, 4> join_overlap_ids;

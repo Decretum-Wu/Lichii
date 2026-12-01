@@ -57,6 +57,18 @@ Desktop defaults to GPU accuracy **High** (`src/common/settings.h:585`). So ever
   - `HostConditionalRenderingCompareValues` waits for pending host reports and synchronizes buffer-cache writes before Maxwell's CPU comparison. A pending report may have no corresponding buffer-cache dirty range.
   - The existing Vulkan resolve shader compares two 64-bit operands at offsets 0 and 16 of one buffer and emits a 32-bit predicate. The query lookup maps the operands separately. The GPU path needs proven mappings and report widths, ordered writes from both caches, and valid storage for the predicate. Report rewrites, invalidated reports, short reports, and drivers that skip GPU report publication also need coverage before replacing the fallback.
 
+## Splatoon Raiders present pacing
+
+On the emulated GPU, Splatoon Raiders waits for the current frame at present by default. The game reuses semaphore acquire packets and frame data that suspended GPU channels can still need. GPU splitting stays enabled; `EDEN_NX2_FRAMES_AHEAD=1` overrides the title default for testing.
+
+On a GeForce RTX 4060 Laptop GPU, the first Frye tutorial dialogue averaged 14.29 FPS with synchronous Vulkan presentation and 14.24 FPS with async presentation over matched 18-second windows. GPU utilization was 99–100%, and both captures retained the corrected lighting. The presentation worker did not improve steady performance in this scene.
+
+A Vulkan timestamp capture in the same scene measured 63.45 ms in 180 copies of a 6400×6400 image, out of 67.42 ms for the frame. The 180 render passes of that size totaled 0.43 ms.
+
+At 1× resolution, Vulkan can refresh a feedback snapshot of a large single-level, single-layer color attachment using the previous draw's scissor rectangle. The texture cache uses a full copy whenever it cannot verify that the rest of the snapshot is current.
+
+With that change, the matched 18-second tutorial window reached 19.74 FPS, up 38% from 14.29 FPS. Median GPU utilization fell from 100% to 39%. The screenshot retained the corrected lighting (mean luma 0.6586 in both runs), and the logs recorded no frame-ahead presents or fence timeouts. This benchmark covers the opening tutorial.
+
 ## OoT at 60 FPS on the emulated GPU
 
 The uncapped Fast-mode Kokiri Forest run at 1× resolution averaged **21.09 ms (47.4 FPS)** over 900 steady frames on a Ryzen 7 9800X3D and RTX 4070 SUPER. It used the emulated Vulkan GPU, Default fence behavior, and no frame generation. The median of the one-second present p90s was 23.07 ms. Reaching a 16.67 ms average requires saving **4.42 ms per frame**. Stable 60 FPS also requires reducing the tail.
