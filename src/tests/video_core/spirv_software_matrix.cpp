@@ -873,13 +873,15 @@ TEST_CASE("Software HMMA stages its operands in shared memory where shuffles cos
                 return words.size() == 3 && words[1] == 11 && words[2] == 40;
             });
         CHECK(subgroup_id);
-        u32 roundings = 0, fmas = 0;
+        u32 roundings = 0, fmas = 0, clamps = 0;
         for (const auto& words : Instructions(code, Op::ExtInst)) {
             roundings += words[3] == Op::RoundEven;
             fmas += words[3] == Op::Fma;
+            clamps += words[3] == 38; // GLSL.std.450 UMin: the warp index stays in the array
         }
         CHECK(roundings == 4);
         CHECK(fmas == 32);
+        CHECK(clamps == 1);
     }
 }
 

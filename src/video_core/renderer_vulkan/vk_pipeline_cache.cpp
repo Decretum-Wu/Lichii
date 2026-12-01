@@ -739,8 +739,12 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         LOG_INFO(Render_Vulkan, "Guest tensor operations run on 16x16x16 cooperative matrices");
     }
     // Ocarina's output network (145 HMMAs a thread): 47 ms a dispatch on an M4 Pro through
-    // shuffles, 8 ms through shared memory.
+    // shuffles, 8 ms through shared memory. Apple GPUs only: their compute SIMD groups are 32
+    // lanes, the staging's granularity, though MoltenVK reports a minimum subgroup size of 4;
+    // other MoltenVK hosts may run smaller subgroups.
+    constexpr u32 APPLE_VENDOR_ID = 0x106B;
     profile.software_hmma_through_shared_memory = device.IsMoltenVK() &&
+                                                  device.GetVendorID() == APPLE_VENDOR_ID &&
                                                   !profile.support_cooperative_hmma &&
                                                   !profile.support_cooperative_hmma_16x16x16;
     if (profile.software_hmma_through_shared_memory) {
