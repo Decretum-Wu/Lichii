@@ -639,19 +639,21 @@ void BufferCache<P>::UpdateComputeBuffers() {
 }
 
 template <class P>
-void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed) {
+void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed, bool use_generated_indices) {
     ++native_indirect_uniform_draw_ticket;
     last_synced_count = 0;
-    if (is_indexed) {
-        BindHostIndexBuffer();
-    } else if constexpr (!HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT) {
-        const auto& draw_state = maxwell3d->draw_manager.draw_state;
-        if (draw_state.topology == Maxwell::PrimitiveTopology::Quads ||
-            draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
-            runtime.BindQuadIndexBuffer(draw_state.topology, draw_state.vertex_buffer.first,
-                                        draw_state.vertex_buffer.count,
-                                        maxwell3d->regs.provoking_vertex ==
-                                            Maxwell::ProvokingVertex::Last);
+    if (!use_generated_indices) {
+        if (is_indexed) {
+            BindHostIndexBuffer();
+        } else if constexpr (!HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT) {
+            const auto& draw_state = maxwell3d->draw_manager.draw_state;
+            if (draw_state.topology == Maxwell::PrimitiveTopology::Quads ||
+                draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
+                runtime.BindQuadIndexBuffer(draw_state.topology, draw_state.vertex_buffer.first,
+                                            draw_state.vertex_buffer.count,
+                                            maxwell3d->regs.provoking_vertex ==
+                                                Maxwell::ProvokingVertex::Last);
+            }
         }
     }
     BindHostVertexBuffers();

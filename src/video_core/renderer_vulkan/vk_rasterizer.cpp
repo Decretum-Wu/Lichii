@@ -88,6 +88,14 @@ using VideoCommon::ImageViewId;
 using VideoCommon::ImageViewType;
 
 namespace {
+bool TrimDrawCommands() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_TRIM_DRAW_COMMANDS");
+        return value != nullptr && std::strcmp(value, "1") == 0;
+    }();
+    return enabled;
+}
+
 /// read_gpu_memory: the first address space (the bound channel's first) that maps the whole range,
 /// read as the GPU reads it, without flushing GPU caches.
 VideoCore::Nx2Debug::GpuReadResult ReadGpuMemory(std::span<Tegra::MemoryManager* const> spaces,
@@ -1005,7 +1013,7 @@ void DiagRecordDraw(Tegra::Engines::Maxwell3D& maxwell3d, Tegra::MemoryManager& 
 } // namespace
 
 template <typename Func>
-void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
+void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func, bool use_generated_indices) {
 
     SCOPE_EXIT {
         gpu.TickWork();
@@ -1260,7 +1268,10 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
         buffer_cache.Nx2CollectListCopies(false);
     };
 
-    if (Profile::Scope scope{Profile::Zone::Configure}; !pipeline->Configure(is_indexed)) {
+    const bool skip_guest_index_binding =
+        use_generated_indices && TrimDrawCommands() && !frame_dump.CapturingBuffers();
+    if (Profile::Scope scope{Profile::Zone::Configure};
+        !pipeline->Configure(is_indexed, skip_guest_index_binding)) {
         report_failure("configure failed");
         return;
     }
@@ -1667,7 +1678,7 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         draw_params.first_index = 0;
         draw_params.num_vertices = static_cast<u32>(generated_indices.size());
     }
-    PrepareDraw(is_indexed, [this, is_indexed, draw_params, &generated_indices] {
+    const auto draw = [this, is_indexed, draw_params, &generated_indices] {
 
         if (mesh_draw && mesh_emulation_vertices_per_group != 0) {
             const u32 vertices{mesh_emulation_groups * mesh_emulation_vertices_per_group};
@@ -1737,7 +1748,8 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
             GPU::Logging::GPULogger::GetInstance().LogVulkanCall(
                 is_indexed ? "vkCmdDrawIndexed" : "vkCmdDraw", params, VK_SUCCESS);
         }
-    });
+    };
+    PrepareDraw(is_indexed, draw, !generated_indices.empty());
 }
 
 void RasterizerVulkan::DrawIndirectWithGeneratedIndices() {
@@ -1820,7 +1832,7 @@ void RasterizerVulkan::DrawIndirectWithGeneratedIndices() {
     SCOPE_EXIT {
         dump_indirect = nullptr;
     };
-    PrepareDraw(params.is_indexed, [&] {
+    const auto draw = [&] {
         const auto upload = [this]<typename T>(const std::vector<T>& data) {
             const size_t size = data.size() * sizeof(T);
             const auto staging = staging_pool.Request(size, MemoryUsage::Upload);
@@ -1836,7 +1848,8 @@ void RasterizerVulkan::DrawIndirectWithGeneratedIndices() {
                                            sizeof(VkDrawIndexedIndirectCommand));
             }
         });
-    });
+    };
+    PrepareDraw(params.is_indexed, draw, true);
 }
 
 void RasterizerVulkan::DrawIndirect() {
@@ -4069,9 +4082,12 @@ void RasterizerVulkan::UpdateDynamicStates(const GraphicsPipeline* pipeline) {
                                min_depth < max_depth &&
                                (device.IsExtDepthRangeUnrestrictedSupported() ||
                                 (min_depth >= 0.0f && max_depth <= 1.0f));
-        scheduler.RecordState([use_range, range](vk::CommandBuffer cmdbuf) {
-            cmdbuf.SetDepthClampRangeEXT(use_range ? &range : nullptr);
-        });
+        if (!TrimDrawCommands() ||
+            state_tracker.ChangeDepthClampRange(use_range, min_depth, max_depth)) {
+            scheduler.RecordState([use_range, range](vk::CommandBuffer cmdbuf) {
+                cmdbuf.SetDepthClampRangeEXT(use_range ? &range : nullptr);
+            });
+        }
     }
     // A mesh emulation pipeline has static input assembly and vertex input. Binding it replaces
     // that dynamic state, so leave it to the next regular draw to set again.
