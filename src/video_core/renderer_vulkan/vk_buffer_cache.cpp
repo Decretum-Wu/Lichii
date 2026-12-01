@@ -563,10 +563,16 @@ void BufferCacheRuntime::TickFrame(Common::SlotVector<Buffer>& slot_buffers) noe
 }
 
 bool BufferCacheRuntime::RetireBufferIfSparseSource(Buffer& buffer) {
+    // Allocate the retirement slot before ownership changes hands: if the deque
+    // node allocation throws, the buffer is untouched and still owned, instead of
+    // the half-constructed RetiredSparseSource destroying it while the GPU may
+    // still be reading it.
+    RetiredSparseSource& slot = retired_sparse_sources.emplace_back();
     if (!multi_range_buffers.DropOwner(scheduler, buffer.Handle())) {
+        retired_sparse_sources.pop_back();
         return false;
     }
-    retired_sparse_sources.push_back({.buffer = std::move(buffer)});
+    slot.buffer.emplace(std::move(buffer));
     return true;
 }
 
