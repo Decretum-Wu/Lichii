@@ -467,8 +467,29 @@ VKAPI_ATTR VkResult VKAPI_CALL TimedAllocateMemory(VkDevice device,
                                                    const VkAllocationCallbacks* allocator,
                                                    VkDeviceMemory* memory) {
     using namespace VideoCommon::StutterTrace;
-    const SiteScope site{Site::MemoryAllocate};
-    return g_vma_allocate_memory(device, allocate_info, allocator, memory);
+    if (!Enabled() || t_thread != static_cast<size_t>(Thread::Back)) {
+        const SiteScope site{Site::MemoryAllocate};
+        return g_vma_allocate_memory(device, allocate_info, allocator, memory);
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const u64 start_ticks = SiteScope::Now();
+    const VkResult result = g_vma_allocate_memory(device, allocate_info, allocator, memory);
+    const u64 end_ticks = SiteScope::Now();
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    AddSite(Site::MemoryAllocate, start_ticks, end_ticks);
+    if (elapsed >= std::chrono::milliseconds{2}) {
+        bool dedicated_info = false;
+        for (auto* next = static_cast<const VkBaseInStructure*>(allocate_info->pNext); next;
+             next = next->pNext) {
+            dedicated_info |= next->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+        }
+        LOG_INFO(Render_Vulkan,
+                 "GPUBack vkAllocateMemory: ms={:.2f} bytes={} memory_type={} dedicated_info={} result={}",
+                 std::chrono::duration<double, std::milli>(elapsed).count(),
+                 allocate_info->allocationSize, allocate_info->memoryTypeIndex, dedicated_info,
+                 static_cast<int>(result));
+    }
+    return result;
 }
 
 VKAPI_ATTR void VKAPI_CALL TimedFreeMemory(VkDevice device, VkDeviceMemory memory,
@@ -1269,9 +1290,11 @@ void Device::ReportUnresponsive() const {
     std::_Exit(EXIT_FAILURE);
 }
 
-void Device::ReportLoss() const {
+void Device::ReportLoss(std::source_location location) const {
     ClaimDeviceReport();
-    LOG_CRITICAL(Render_Vulkan, "Device loss occurred!");
+    LOG_CRITICAL(Render_Vulkan, "Device loss occurred! First seen at {}:{} ({}) on thread {}",
+                 location.file_name(), location.line(), location.function_name(),
+                 std::hash<std::thread::id>{}(std::this_thread::get_id()));
     ReportDeviceFault();
     if (nsight_aftermath_tracker) {
         // Give Nsight Aftermath time to write its dump.
@@ -1803,6 +1826,10 @@ bool Device::GetSuitability(bool requires_swapchain) {
     properties.driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
     SetNext(next, properties.driver);
 
+    // Largest single allocation, for a dense image the backing limits would otherwise refuse.
+    properties.maintenance3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES;
+    SetNext(next, properties.maintenance3);
+
     // Retrieve subgroup properties.
     properties.subgroup_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
     SetNext(next, properties.subgroup_properties);
@@ -1832,6 +1859,11 @@ bool Device::GetSuitability(bool requires_swapchain) {
         properties.descriptor_buffer.sType =
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_PROPERTIES_EXT;
         SetNext(next, properties.descriptor_buffer);
+    }
+    if (extensions.graphics_pipeline_library) {
+        properties.graphics_pipeline_library.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT;
+        SetNext(next, properties.graphics_pipeline_library);
     }
     if (extensions.subgroup_size_control || features.subgroup_size_control.subgroupSizeControl) {
         properties.subgroup_size_control.sType =
@@ -2142,6 +2174,18 @@ void Device::RemoveUnsuitableExtensions() {
         RemoveExtensionFeature(extensions.pipeline_executable_properties,
                                features.pipeline_executable_properties,
                                VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+    }
+
+    if (!extensions.graphics_pipeline_library || !extensions.pipeline_library ||
+        !features.graphics_pipeline_library.graphicsPipelineLibrary ||
+        !properties.graphics_pipeline_library.graphicsPipelineLibraryFastLinking ||
+        !properties.graphics_pipeline_library.graphicsPipelineLibraryIndependentInterpolationDecoration ||
+        GetDriverID() != VK_DRIVER_ID_NVIDIA_PROPRIETARY ||
+        !Settings::values.use_graphics_pipeline_library.GetValue()) {
+        RemoveExtensionFeature(extensions.graphics_pipeline_library,
+                               features.graphics_pipeline_library,
+                               VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
+        RemoveExtension(extensions.pipeline_library, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
     }
 
     // VK_EXT_mesh_shader: Switch 2 titles draw some geometry with task and mesh programs. Only
