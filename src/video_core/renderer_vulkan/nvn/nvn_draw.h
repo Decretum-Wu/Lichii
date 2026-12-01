@@ -35,6 +35,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_barrier_track.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
 #include "video_core/nvn/record.h"
+#include "video_core/nvn/shader/nvn_driver_layout.h"
 #include "video_core/renderer_vulkan/nvn/nvn_draw_plan.h"
 #include "video_core/renderer_vulkan/nvn/nvn_draw_resources.h"
 #include "video_core/renderer_vulkan/nvn/nvn_diag_textures.h"
@@ -51,7 +52,6 @@ struct DumpTicket;
 namespace Vulkan::Nvn {
 
 inline constexpr u32 BIND_STAGES = 8;
-inline constexpr u32 PUSH_CONSTANT_BLOCK_SIZE = 256;
 inline constexpr u32 DRIVER_BANK_SIZE = 0x1000;
 /// The `mode` PrepareDraw / ResolvePipeline receive for a mesh-task draw (DrawMeshTasks op): the
 /// pipeline is built from the task, mesh and fragment programs and has no input assembly.
@@ -88,6 +88,12 @@ struct TargetBinding {
     std::shared_ptr<Texture> native;
 };
 
+struct MirrorUploadSpan {
+    Pool* pool;
+    u64 offset;
+    u64 size;
+};
+
 /// Services the draw path needs from the recorder that owns the command buffer.
 class DrawHost {
 public:
@@ -104,6 +110,14 @@ public:
     virtual void HostBarrierBeforePass() = 0;
     /// GPU writes happened: the next op outside a pass starts with a memory barrier.
     virtual void HostMarkWritten() = 0;
+    virtual void HostMarkPassWritten(bool has_color, bool has_depth, bool shader_writes) {
+        if (has_color || has_depth || shader_writes) {
+            HostMarkWritten();
+        }
+    }
+    virtual void HostMarkTransferWritten() {
+        HostMarkWritten();
+    }
     /// EDEN_NX2_TRY_BARRIER_MERGE: which parts are on (BARRIER_MERGE_* bits, 0 = off). With
     /// BARRIER_MERGE_BUFFERS the replay's own commands whose buffer ranges it knows (the guest ->
     /// mirror and mirror -> snapshot copies, the shadow copies, the write-back merges) skip their
@@ -145,8 +159,12 @@ public:
     virtual void HostNoteTouched(const std::shared_ptr<Storage>& storage) = 0;
     /// Creates the image and loads the guest contents on first use (outside a render pass only).
     /// False: the image could not be created (the op must be dropped).
-    virtual bool HostEnsureContents(Storage& storage, bool will_overwrite) = 0;
+    virtual bool HostEnsureContents(Storage& storage, bool will_overwrite,
+                                    const char* caller = "DrawOrDispatch") = 0;
     virtual bool HostEnsureAttachmentContents(Storage& storage) = 0;
+    virtual bool HostUpgradeImageCaps(Storage& storage, bool need_storage,
+                                      bool need_unrestricted_formats) = 0;
+    [[nodiscard]] virtual bool HostIsCpuReadablePool(const Storage& storage) const = 0;
     /// True when HostEnsureContents(storage, false) would record commands (first upload, CPU
     /// change, overlapping writes); creates the image. Safe inside a render pass.
     virtual bool HostNeedsCommands(Storage& storage, bool will_overwrite) = 0;
@@ -164,9 +182,22 @@ public:
     /// Mirror pools: copies the guest pages of the range that changed since the mirror last saw
     /// them (nothing when none did) into the mirror, before the GPU reads them (outside a pass).
     virtual void HostUploadRange(Pool& pool, u64 offset, u64 size) = 0;
+    virtual void HostUploadRanges(std::span<const MirrorUploadSpan> ranges) {
+        for (const MirrorUploadSpan& range : ranges) {
+            HostUploadRange(*range.pool, range.offset, range.size);
+        }
+    }
     /// Mirror pools: true when HostUploadRange(pool, offset, size) would record a copy (a guest
     /// page of the range changed). Safe inside a render pass: records nothing.
     virtual bool HostMirrorNeedsUpload(Pool& pool, u64 offset, u64 size) = 0;
+    /// Mirror pools: true when this submission still has uncompleted GPU writes overlapping
+    /// [offset, offset + size) (including pending linear writebacks).
+    virtual bool HostMirrorHasPendingGpuWrites(Pool& pool, u64 offset, u64 size) {
+        static_cast<void>(pool);
+        static_cast<void>(offset);
+        static_cast<void>(size);
+        return true;
+    }
     virtual void HostNotePoolWrite(Pool& pool, u64 offset, u64 size) = 0;
     /// A pool mirror entry was written back into the pool's guest bytes (they equal the mirror
     /// there now): as HostNotePoolWrite, but the mirror's pages stay valid.
@@ -205,19 +236,26 @@ public:
     /// A masked clear is about to draw through a pass of its own: its samples are not counted (a
     /// clear does not count; a query spanning passes ends here).
     virtual void HostPauseCounting() {}
-    /// A counter report of the open pass that is not written yet lands in
-    /// [offset, offset + size) of `pool`: a draw of this pass that reads or writes the range
-    /// must start a new pass.
-    [[nodiscard]] virtual bool HostReportPending(const Pool& pool, u64 offset, u64 size) {
+    /// A counter report not written yet lands in [offset, offset + size) of `pool`. When
+    /// `ordered_only` is true, only reports already ordered by an earlier pass end or game
+    /// barrier are checked.
+    [[nodiscard]] virtual bool HostReportPending(const Pool& pool, u64 offset, u64 size,
+                                                 bool ordered_only = false) {
         static_cast<void>(pool);
         static_cast<void>(offset);
         static_cast<void>(size);
+        static_cast<void>(ordered_only);
         return false;
     }
-    /// Some counter report of the open pass is not written yet.
+    /// Some counter report is still batched in the recorder's CounterBatch.
     [[nodiscard]] virtual bool HostReportsPending() {
         return false;
     }
+    [[nodiscard]] virtual bool HostOrderedReportsPending() {
+        return false;
+    }
+    virtual void HostMarkReportsOrdered() {}
+    virtual void HostResolveCounterBatch() {}
     /// The records after the one being replayed, to the end of its command list (lookahead only;
     /// empty when unknown).
     [[nodiscard]] virtual std::span<const u64> HostRecordsAhead() {
@@ -243,6 +281,12 @@ public:
         static_cast<void>(storage);
         static_cast<void>(job);
     }
+    /// Mid-batch upload submission: true when enough piece time has elapsed outside passes and
+    /// shadows to flush completed uploads to the GPU while subsequent uploads are recorded.
+    [[nodiscard]] virtual bool HostUploadEarlySubmitDue() const {
+        return false;
+    }
+    virtual void HostSubmitUploadPiece() {}
 };
 
 /// Where a buffer range ended up.
@@ -336,7 +380,7 @@ public:
     }
     /// Graphics (false) or compute (true) push constant block.
     [[nodiscard]] std::span<const u8> PushConstants(bool compute) const {
-        return push_constants[compute ? 1 : 0];
+        return std::span{push_constants[compute ? 1 : 0]}.first(VC::PushConstantTableSize);
     }
     [[nodiscard]] const DrawCounters& Counters() const {
         return counters;
@@ -364,6 +408,10 @@ public:
     /// Host buffer space for this submission (host visible; uniform/storage/index/vertex/transfer
     /// source). Valid until the submission completes.
     [[nodiscard]] BufferRef AllocArena(u64 size, u64 alignment, u8** pointer);
+    /// Copies a small read-only dirty mirrored pool range straight into the submission arena while
+    /// a render pass is open, avoiding a mid-pass `BreakCause::MirrorUpload` split.
+    [[nodiscard]] BufferRef TryCopyMirrorRangeToArena(Pool& pool, u64 pool_offset, u64 address,
+                                                      u64 size, u64 alignment);
 
     /// What a pool range the draw path resolves means for the storage shadows (nvn_draw_shadow.cpp):
     /// Flush: the live shadows that overlap the range are copied back first (the pass ends when
@@ -385,6 +433,12 @@ public:
     }
     [[nodiscard]] bool HasInlineUpdates() const noexcept {
         return !inline_updates.empty();
+    }
+    [[nodiscard]] bool HasPendingClears() const noexcept {
+        return pending_clears.Any();
+    }
+    void DiscardPendingClears() noexcept {
+        pending_clears.Reset();
     }
     /// UpdateUniformBuffer writes recorded but not copied yet (they land when the pass ends): true
     /// when one overlaps guest bytes [address, address + size).
@@ -567,6 +621,7 @@ private:
 
     // ---- compute (nvn_compute.cpp) ----
     void Dispatch(const VC::DispatchPayload& p);
+    void PrefetchBoundCompute(u64 skip_hash);
 
     // ---- upscaling (nvn_upscale.cpp) ----
     /// One image of an upscale: the texture and the level and layer (and format, when the game's
@@ -633,6 +688,9 @@ private:
     /// auxiliary images before its real output.
     bool UpscaleNetwork(const VideoCore::Upscaler::Rect& input_rect,
                         const VideoCore::Upscaler::Rect& output_rect, u32 output_id);
+    /// Replaces a multi-dispatch movie tensor upscale chain (detected structurally in
+    /// `Dispatch`) with the selected HLE upscale stage.
+    bool UpscaleMovieNetwork(Texture& input, Texture& output);
     /// The backend the setting selects for a game's upscale stage (SelectBackend with the
     /// device's tensor-core support, as the compute dispatch decides it).
     [[nodiscard]] VideoCore::Upscaler::Backend SelectedUpscaleBackend(
@@ -671,7 +729,7 @@ private:
     void FillComputeBank(const VC::ComputeDriverLayout& layout, u8* out) const;
 
     // ---- passes (nvn_draw.cpp) ----
-    bool BeginPass();
+    bool BeginPass(bool read_only_depth = false);
     /// Where a render target attaches: the view, its extent, layer count.
     struct AttachmentShape {
         ViewKey key;
@@ -702,6 +760,9 @@ private:
     UniformSnapshotView usnap;
 
     [[nodiscard]] VkRect2D ClearRect() const;
+    [[nodiscard]] bool TargetNativeExtent(VkExtent2D& out) const;
+    [[nodiscard]] bool ScissorCoversFullTarget(VkExtent2D native_extent) const;
+    void FlushPendingClears(BreakCause cause);
     bool MaskedColorClear(const VC::ClearColorPayload& p, VkRect2D rect, bool gated);
     bool MaskedStencilClear(const VC::ClearDepthStencilPayload& p, VkRect2D rect, bool gated);
     [[nodiscard]] RenderPassKey MakePassKey() const;
@@ -725,7 +786,7 @@ private:
     std::shared_ptr<GraphicsPipeline> ResolvePipeline(u32 mode, u32 element_count,
                                                       bool& awaiting_async,
                                                       const PipelineLookahead* lookahead = nullptr);
-    void PrefetchUpcomingGraphics(u32 current_mode, u64 current_key);
+    void PrefetchUpcomingGraphics(u32 current_mode, u64 current_key, u64 skip_compute_hash = 0);
     void ApplyDynamicState(const GraphicsPipeline& pipeline);
 
     // ---- descriptors (nvn_draw_descriptors.cpp) ----
@@ -748,25 +809,6 @@ private:
         std::array<VkImageView, Shader::BINDLESS_BINDING_COUNT> dummy{};
         std::array<std::vector<WrittenEntry>, Shader::BINDLESS_BINDING_COUNT> written;
         std::vector<VkSampler> written_samplers;
-        /// The storages of the entries that hold an image (their layouts are checked per draw).
-        std::vector<std::shared_ptr<Storage>> storages;
-        u64 storages_gen{0};
-        /// Fast-path state for BindlessPrepare: while inside the same open render pass with no
-        /// intervening GPU writes, pass breaks, or table updates, all table storages are already
-        /// in their read layout (or bound as targets).
-        u64 prepared_seq{~u64{0}};
-        u64 prepared_write_clock{~u64{0}};
-        u64 prepared_pass_breaks{~u64{0}};
-        u64 prepared_pass_begins{~u64{0}};
-        u64 prepared_storages_gen{~u64{0}};
-        /// Last descriptor set bind recorded by BindlessBind, to elide redundant binds on
-        /// consecutive bindless draws in the same open render pass with the same pipeline layout.
-        VkCommandBuffer bound_cmd{VK_NULL_HANDLE};
-        VkPipelineLayout bound_layout{VK_NULL_HANDLE};
-        VkPipelineBindPoint bound_point{VK_PIPELINE_BIND_POINT_GRAPHICS};
-        u64 bound_seq{~u64{0}};
-        u64 bound_pass_begins{~u64{0}};
-        u64 bound_draw{0};
         /// What entry `id` was last written from. While the registration, the texture, its
         /// storage and that storage's image are the same, the entry holds what it should and the
         /// sync leaves it (the pool has tens of thousands of registrations; walking each one's
@@ -776,6 +818,7 @@ private:
             /// The texture's node of Impl::textures (null: none); dies when the serial is erased.
             const std::shared_ptr<Texture>* texture{};
             const Storage* storage{};
+            std::weak_ptr<Storage> storage_ref;
             u32 image_gen{};
             VkFormat format{};
             VkImageLayout layout{};
@@ -783,13 +826,64 @@ private:
             bool any{};   ///< the entry holds a view of it
         };
         std::vector<Entry> entries;
+        std::vector<u64> synced_serials;
+        VC::IdSnapshot synced_texture_snapshot;
+        VC::IdSnapshot synced_sampler_snapshot;
+        size_t synced_texture_size{0};
+        size_t synced_sampler_size{0};
         u64 entries_epoch{}; ///< Impl::texture_epoch the node pointers were checked at
+        u64 storage_change_epoch{1};
+        u64 synced_samplers_epoch{0};
         u64 synced_seq{~u64{0}};
         const void* synced_textures{};
         const void* synced_samplers{};
         u32 synced_count{};
         u32 synced_sampler_count{};
         u32 sync_logs{};
+        struct SlotList {
+            static constexpr u32 EMPTY = ~u32{0};
+            u32 single{EMPTY};
+            std::vector<u32> extra;
+            void Add(u32 id) {
+                if (single == EMPTY) {
+                    single = id;
+                } else {
+                    extra.push_back(id);
+                }
+            }
+            void Remove(u32 id) {
+                if (single == id) {
+                    if (!extra.empty()) {
+                        single = extra.back();
+                        extra.pop_back();
+                    } else {
+                        single = EMPTY;
+                    }
+                    return;
+                }
+                for (size_t i = 0; i < extra.size(); ++i) {
+                    if (extra[i] == id) {
+                        extra[i] = extra.back();
+                        extra.pop_back();
+                        return;
+                    }
+                }
+            }
+            [[nodiscard]] bool Empty() const noexcept {
+                return single == EMPTY;
+            }
+            void AppendTo(std::vector<u32>& out) const {
+                if (single != EMPTY) {
+                    out.push_back(single);
+                    if (!extra.empty()) {
+                        out.insert(out.end(), extra.begin(), extra.end());
+                    }
+                }
+            }
+        };
+        std::unordered_map<const Storage*, SlotList> storage_slots;
+        std::unordered_map<u64, SlotList> serial_slots;
+        std::vector<u32> retry_slots;
         /// Textures registered without an image yet are created (and their data loaded) as draws
         /// need the table, within a budget per submission; a change makes the entries refresh
         /// before the set is bound.
@@ -797,22 +891,35 @@ private:
         u64 prime_seq{~u64{0}};
         u64 prime_bytes{};
         u32 prime_count{};
-        u32 prime_cursor{1};
-        /// Submission whose walk of the pool found nothing left to create (BindlessPrime).
-        u64 prime_exhausted_seq{~u64{0}};
+        struct PrimeMemory {
+            u64 budget;
+            u64 used;
+            u64 storage_bytes;
+        };
+        std::optional<PrimeMemory> prime_memory;
+        std::vector<u32> unprimed_slots;
+        std::vector<u8> unprimed_queued;
+        u32 requested_types_mask{0};
+        bool types_mask_dirty{false};
+        u32 prime_paused_logs{0};
         u32 primed_total{};
     } bindless;
     /// Creates the table on first use; false when the device cannot hold it.
     bool BindlessReady();
     /// Brings the table up to the submission's pool registrations (once per submission).
-    void BindlessSync(bool force = false);
+    void BindlessSync(bool force = false, DrawPlan* plan = nullptr);
     /// Adds to `plan` the registered textures that have no image yet, up to the submission's
     /// budget (creating one needs a pass break, and its memory counts).
     void BindlessPrime(DrawPlan& plan);
     /// Syncs the table and adds to `plan` the layout changes its images need.
-    bool BindlessPrepare(DrawPlan& plan);
+    bool BindlessPrepare(DrawPlan& plan, u32 types_mask = ~u32{0});
     /// Binds the table's set for the pipeline's layout.
     void BindlessBind(PipelineBase& pipeline, VkPipelineBindPoint bind_point);
+    static void BindlessDetachEntry(BindlessState& state, u32 id);
+    static void BindlessAttachEntry(BindlessState& state, u32 id, u64 serial,
+                                    const std::shared_ptr<Texture>* texture_node,
+                                    const std::shared_ptr<Storage>& storage_sp, u32 image_gen,
+                                    VkFormat format, VkImageLayout layout, bool ready, bool any);
     /// Phase B of the descriptors: creates the image views the plan resolved and patches the
     /// image infos (the images exist and are in layout by now).
     void FinishImages(DrawPlan& plan);
@@ -904,10 +1011,29 @@ private:
     f32 blend_color[4]{};
     f32 polygon_offset[3]{};
     f32 line_width{1.0f};
-    std::array<std::array<u8, PUSH_CONSTANT_BLOCK_SIZE>, 2> push_constants{};
+    std::array<std::array<u8, VC::PushConstantBankSize>, 2> push_constants{};
     std::vector<InlineUpdate> inline_updates;
-    /// Group counts of the compute dispatch being bound (c0+4..0xc of its driver bank).
+    struct PendingClears {
+        u8 color_mask{};
+        bool clear_depth{};
+        bool clear_stencil{};
+        std::array<VkClearColorValue, MAX_COLOR_TARGETS> color{};
+        f32 depth{};
+        u32 stencil{};
+        [[nodiscard]] bool Any() const noexcept {
+            return color_mask != 0 || clear_depth || clear_stencil;
+        }
+        void Reset() noexcept {
+            color_mask = 0;
+            clear_depth = false;
+            clear_stencil = false;
+        }
+    } pending_clears;
+    /// Group counts and workgroup size of the compute dispatch being bound (c0+4..0xc of its driver bank).
     std::array<u32, 3> compute_groups{};
+    std::array<u32, 3> compute_thread_group{};
+    std::shared_ptr<Texture> movie_network_input;
+    u32 movie_network_skip{};
 
     // ---- per command buffer / pass state ----
     // The flight owns this framebuffer and its attachments until execution completes.
@@ -917,8 +1043,50 @@ private:
         VkExtent2D extent{};
         u32 layers{};
         std::array<VkImageView, MAX_COLOR_TARGETS + 1> views{};
+        u32 count{};
+        u64 epoch{};
+        u64 retained_seq{~u64{0}};
     } last_framebuffer;
+    struct FramebufferKey {
+        VkRenderPass pass{};
+        VkExtent2D extent{};
+        u32 layers{};
+        u32 count{};
+        std::array<VkImageView, MAX_COLOR_TARGETS + 1> views{};
+        [[nodiscard]] bool operator==(const FramebufferKey& o) const noexcept {
+            return pass == o.pass && extent.width == o.extent.width &&
+                   extent.height == o.extent.height && layers == o.layers && count == o.count &&
+                   views == o.views;
+        }
+    };
+    struct FramebufferKeyHash {
+        size_t operator()(const FramebufferKey& k) const noexcept {
+            u64 h = static_cast<u64>(std::hash<VkRenderPass>{}(k.pass));
+            auto mix = [&](u64 v) {
+                h ^= v + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
+            };
+            mix((static_cast<u64>(k.extent.width) << 32) | k.extent.height);
+            mix((static_cast<u64>(k.layers) << 32) | k.count);
+            for (u32 i = 0; i < k.count; ++i) {
+                mix(static_cast<u64>(std::hash<VkImageView>{}(k.views[i])));
+            }
+            return static_cast<size_t>(h);
+        }
+    };
+    struct CachedFramebuffer {
+        std::shared_ptr<vk::Framebuffer> fb;
+        u64 last_used_seq{};
+        u64 last_retained_seq{~u64{0}};
+    };
+    static constexpr size_t FRAMEBUFFER_CACHE_MAX = 128;
+    u64 framebuffer_cache_epoch{0};
+    std::unordered_map<FramebufferKey, CachedFramebuffer, FramebufferKeyHash> framebuffer_cache;
+    mutable bool pass_key_valid{false};
+    mutable RenderPassKey cached_pass_key{};
     bool pass_open{false};
+    bool pass_read_only_depth{};
+    bool pass_has_color{false};
+    bool pass_has_depth{false};
     void NoteFlipTarget(const std::shared_ptr<Storage>& storage, VkImageLayout sampled_layout);
     /// Storages that flip between attachment and sampled use, with the layout they are sampled in:
     /// a pass that begins moves them to it before its first draw, so a draw that samples one
@@ -932,9 +1100,6 @@ private:
     /// memory): a game barrier that orders draws must end the pass.
     bool pass_shader_writes{false};
     bool pass_buffer_writes{false};
-    /// A game barrier that orders draws (NVN barrier bits 0xF) came after a counter report of the
-    /// open pass: later draws that read the report's bytes must see it (PrepareOutsidePass).
-    bool pass_reports_ordered{false};
     bool targets_dirty{true};
     bool pipeline_dirty{true};
     bool vertex_dirty{true};
@@ -954,12 +1119,19 @@ private:
     u32 dynamic_dirty{~0u};
     u32 last_mode{~0u};
     u32 last_viewport_count{0};
+    bool last_viewport_lower_left{};
     VkPipeline bound_pipeline{VK_NULL_HANDLE};
     /// GPL pipelines (GraphicsPipeline::dynamic_fixed): the cull, depth and stencil values set in
     /// the command buffer. Unknown after a pipeline with them static was bound, or one with no
     /// known predecessor (the same rule as `vertex_input_set`).
     bool fixed_state_set{false};
     DynamicFixedState fixed_state;
+    bool patch_control_points_set{false};
+    u32 bound_patch_control_points{0};
+    bool blend_state_set{false};
+    DynamicBlendState blend_state;
+    bool alpha_to_coverage_set{false};
+    bool bound_alpha_to_coverage{false};
     /// What the open pass has recorded already (pipeline layout, push constants, descriptors,
     /// vertex and index buffers): a draw that would record the same again skips it. Reset at every
     /// pass begin/end and command buffer start (nvn_pass_state.h).
@@ -1067,6 +1239,7 @@ private:
     /// the pass formats): a draw whose state words are the ones of an earlier draw finds its
     /// pipeline without canonicalizing and hashing the key again.
     struct PipelineMemo {
+        u64 hash{};
         std::array<u64, GRAPHICS_STAGE_COUNT> programs{};
         GraphicsFixedState state{};
         RenderPassKey targets{};
@@ -1085,18 +1258,29 @@ private:
                                        const std::array<u64, BIND_STAGES>& cached_gen,
                                        u64 cached_sub_seq, u64 cached_tex_epoch) const noexcept;
     u64 shader_generation{};
+    struct ComputeMemo {
+        u64 serial{};
+        u64 program_hash{};
+        std::shared_ptr<ComputePipeline> pipeline;
+    };
+    std::array<ComputeMemo, 16> compute_memo;
     /// The driver (c0) and handle (c2) banks of the graphics stages are rebuilt only when what
     /// they are made of changed (storage buffer table, push constants, handle tables, raw global
     /// table): the arena copy of the last build is reused by every draw of the submission until
     /// then. The generations come from `bank_clock`, bumped by the bind ops.
     u64 bank_clock{0};
+    u64 compute_uniform_gen{0};
     std::array<u64, BIND_STAGES> storage_gen{};
     std::array<u64, BIND_STAGES> handle_gen{};
     std::array<u64, 2> push_gen{};
     /// Workgroup counts of the last direct 3D mesh-task draw, left in the driver bank like the
-    /// draw macro does (VC::DriverMeshDimsOffset); `mesh_dims_gen` changes with them.
+    /// draw macro does (VC::DriverMeshDimsOffset).
     std::array<u32, 3> mesh_dims{};
-    u64 mesh_dims_gen{};
+    u32 mesh_first{};
+    u64 mesh_draw_gen{};
+    BufferRef mesh_indirect_bank{};
+    u8* mesh_indirect_bank_cpu{};
+    u32 mesh_indirect_dimensions{};
     struct BankCache {
         u64 seq{~u64{0}}; ///< the submission whose arena `ref` points into
         u64 a{};
@@ -1114,6 +1298,21 @@ private:
     /// The push-constant block as the bank shaders read it from (VC::PushConstantBank), graphics
     /// and compute.
     std::array<BankCache, 2> push_banks;
+    struct ComputeBankCache {
+        u64 seq{~u64{0}};
+        u64 uniform_gen{};
+        u64 storage_gen{};
+        u64 handle_gen{};
+        u64 push_gen{};
+        u64 raw_gen{};
+        const void* raw_device{};
+        u64 coverage_ring{};
+        u64 alias_gen{};
+        std::array<u32, 3> groups{};
+        VC::ComputeDriverLayout layout{};
+        BufferRef ref;
+    };
+    ComputeBankCache compute_driver_bank;
     /// The open pass's framebuffer in the game's pixels (viewports, scissors and the render area
     /// are the game's numbers).
     VkExtent2D framebuffer_extent{};
@@ -1167,6 +1366,9 @@ private:
     std::vector<VkDescriptorBufferInfo> scratch_buffers;
     std::vector<VkDescriptorImageInfo> scratch_images;
     std::vector<VkBufferView> scratch_views;
+    std::vector<DescriptorTemplateEntry> scratch_template_entries;
+    std::vector<MirrorUploadSpan> mirror_upload_scratch;
+    bool scratch_template_ok{false};
     /// Texture buffers bound in the current submission: a view over an arena copy of the guest
     /// bytes each, made once per submission (TexelBufferView).
     struct TexelView {

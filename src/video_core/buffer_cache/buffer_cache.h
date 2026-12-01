@@ -23,6 +23,7 @@
 
 #include "common/range_sets.inc"
 #include "video_core/buffer_cache/buffer_cache_base.h"
+#include "video_core/buffer_cache/download_coalesce.h"
 #include "video_core/buffer_cache/storage_buffer_size.h"
 #include "video_core/buffer_cache/buffer_bytes_equal.h"
 #include "video_core/buffer_cache/uniform_stream_reuse.h"
@@ -117,7 +118,6 @@ void BufferCache<P>::RunGarbageCollector(bool aggressive_gc) {
 
 template <class P>
 void BufferCache<P>::TickFrame() {
-    VideoCommon::g_hot_page_epoch.fetch_add(1, std::memory_order_relaxed);
     // Homebrew console apps don't create or bind any channels, so this will be nullptr.
     if (!channel_state) {
         return;
@@ -394,9 +394,21 @@ void BufferCache<P>::DownloadMemory(DAddr device_addr, u64 size) {
         }
     }
     ForEachBufferInRange(device_addr, size, [&](BufferId, Buffer& buffer) {
+        const DAddr buffer_end = buffer.CpuAddr() + buffer.SizeBytes();
         const DAddr start = (std::max)(device_addr, buffer.CpuAddr());
-        const DAddr end = (std::min)(device_addr + size, buffer.CpuAddr() + buffer.SizeBytes());
+        DAddr end = (std::min)(device_addr + size, buffer_end);
         if (start < end) {
+            if constexpr (USE_MEMORY_MAPS) {
+                constexpr u64 SMALL_DOWNLOAD_COALESCE_TRIGGER = 64_KiB;
+                constexpr u64 MAX_COALESCED_DOWNLOAD_BYTES = 256_KiB;
+                if (size <= SMALL_DOWNLOAD_COALESCE_TRIGGER &&
+                    memory_tracker.IsRegionGpuModified(start, end - start)) {
+                    end = CoalesceContiguousDownloadEnd(start, end, buffer_end,
+                                                        Core::DEVICE_PAGESIZE,
+                                                        MAX_COALESCED_DOWNLOAD_BYTES,
+                                                        gpu_modified_ranges);
+                }
+            }
             DownloadBufferMemory(buffer, start, end - start);
         }
     });
@@ -627,17 +639,21 @@ void BufferCache<P>::UpdateComputeBuffers() {
 }
 
 template <class P>
-void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed) {
+void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed, bool use_generated_indices) {
     ++native_indirect_uniform_draw_ticket;
     last_synced_count = 0;
-    if (is_indexed) {
-        BindHostIndexBuffer();
-    } else if constexpr (!HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT) {
-        const auto& draw_state = maxwell3d->draw_manager.draw_state;
-        if (draw_state.topology == Maxwell::PrimitiveTopology::Quads ||
-            draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
-            runtime.BindQuadIndexBuffer(draw_state.topology, draw_state.vertex_buffer.first,
-                                        draw_state.vertex_buffer.count);
+    if (!use_generated_indices) {
+        if (is_indexed) {
+            BindHostIndexBuffer();
+        } else if constexpr (!HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT) {
+            const auto& draw_state = maxwell3d->draw_manager.draw_state;
+            if (draw_state.topology == Maxwell::PrimitiveTopology::Quads ||
+                draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
+                runtime.BindQuadIndexBuffer(draw_state.topology, draw_state.vertex_buffer.first,
+                                            draw_state.vertex_buffer.count,
+                                            maxwell3d->regs.provoking_vertex ==
+                                                Maxwell::ProvokingVertex::Last);
+            }
         }
     }
     BindHostVertexBuffers();
@@ -1408,7 +1424,8 @@ void BufferCache<P>::BindHostIndexBuffer() {
         buffer.MarkUsage(offset, size);
         runtime.BindIndexBuffer(draw_state.topology, draw_state.index_buffer.format,
                                 draw_state.index_buffer.first, draw_state.index_buffer.count,
-                                buffer, offset, size);
+                                buffer, offset, size,
+                                maxwell3d->regs.provoking_vertex == Maxwell::ProvokingVertex::Last);
     }
 }
 
@@ -1613,11 +1630,10 @@ template <class P>
 void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 binding_index,
                                                    bool needs_bind) {
     ++channel_state->uniform_cache_shots[0];
-    // Bank 24 (root table 0, NVN2's push constants) is read from bank 17, which such games do not
-    // bind: stream the table's current words as that buffer.
+    // The Ampere lowering packs the root tables into bank 17.
     if (index == 17 && maxwell3d->root_tables.loaded &&
         channel_state->uniform_buffers[stage][index].size == 0) {
-        const auto& words = maxwell3d->root_tables.tables[0];
+        const auto& words = maxwell3d->root_tables.tables;
         const u32 size = (*channel_state->uniform_buffer_sizes)[stage][index];
         const u32 copied = (std::min)(size, static_cast<u32>(sizeof(words)));
         if constexpr (IS_OPENGL) {
@@ -2374,11 +2390,14 @@ void BufferCache<P>::UpdateIndexBuffer() {
     }
 
     const GPUVAddr gpu_addr_begin = index_buffer_ref.StartAddress();
-    const GPUVAddr gpu_addr_end = index_buffer_ref.EndAddress();
-    const u32 address_size = static_cast<u32>(gpu_addr_end - gpu_addr_begin);
-    const u32 draw_size = (index_buffer_ref.count + index_buffer_ref.first) *
-                          u32(index_buffer_ref.FormatSizeInBytes());
-    const u32 size = (std::min)(address_size, draw_size);
+    const u64 draw_size = (u64{index_buffer_ref.count} + index_buffer_ref.first) *
+                          index_buffer_ref.FormatSizeInBytes();
+    const u64 requested_size = (std::min)(draw_size, u64{(std::numeric_limits<u32>::max)()});
+    // C597/C797 removed the legacy index buffer limit registers.
+    const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
+    const u64 size_limit = native ? gpu_memory->MaxContinuousRange(gpu_addr_begin, requested_size)
+                                  : index_buffer_ref.SizeInBytes();
+    const u32 size = static_cast<u32>((std::min)(requested_size, size_limit));
     if (size == 0) {
         channel_state->index_buffer = NULL_BINDING;
         return;
@@ -2782,7 +2801,18 @@ bool BufferCache<P>::Nx2CopyListPages(u64 tick) {
             if (begin >= end) {
                 continue;
             }
-            Nx2Staging staging = runtime.DownloadStagingBuffer(page_size, true);
+            // A copy recorded earlier in the open tick is read only once the tick is done, after
+            // this one: copy into its buffer again.
+            std::optional<Nx2Staging> open_copy;
+            if (!nx2_writer_trace) {
+                std::scoped_lock lock{nx2_list_mutex};
+                const auto it = nx2_list_pages.find(page);
+                if (it != nx2_list_pages.end() && it->second.copy && it->second.copy_tick == tick) {
+                    open_copy = it->second.copy;
+                }
+            }
+            const Nx2Staging staging =
+                open_copy ? *open_copy : runtime.DownloadStagingBuffer(page_size, true);
             const BufferCopy copy{
                 .src_offset = buffer.Offset(begin),
                 .dst_offset = staging.offset + (begin - page),
@@ -2796,9 +2826,9 @@ bool BufferCache<P>::Nx2CopyListPages(u64 tick) {
             if (nx2_list_copy_log) {
                 ++nx2_list_copy_stats.copies;
                 nx2_list_copy_stats.bytes += copy.size;
-                nx2_list_copy_stats.replaced_unread += entry.copy && !entry.copy_read;
+                nx2_list_copy_stats.replaced_unread += entry.copy && !open_copy && !entry.copy_read;
             }
-            if (entry.copy) {
+            if (entry.copy && !open_copy) {
                 if (nx2_writer_trace) {
                     nx2_writer_trace->FreezeCopy(
                         reinterpret_cast<uintptr_t>(entry.copy->mapped_span.data()), entry.copy_writes);
@@ -2888,8 +2918,8 @@ auto BufferCache<P>::Nx2ReadListCopy(DAddr device_addr, std::span<u8> out, bool 
                 if (!past_sync) {
                     return Nx2ListRead::NeedsSync;
                 }
-                return entry.synced_writes == entry.writes ? Nx2ListRead::Synced
-                                                           : Nx2ListRead::Unknown;
+                // Past the sync the back noted every write the list can see: fall through to
+                // synced_writes / current(entry) without forcing a flush and Scheduler::Finish.
             }
             // Pages the CPU writes the lists of (GPU-written once, long before) stay synced.
             if (entry.synced_writes == entry.writes) {
@@ -3265,8 +3295,7 @@ bool BufferCache<P>::BindMemoHit(const BindMemo& memo, Buffer& buffer, BufferId 
             memo.device_addr != device_addr || memo.size != size ||
             memo.cpu_epoch != memory_tracker.CpuEpoch() ||
             memo.gpu_epoch != memory_tracker.GpuEpoch() || memo.frame != frame_tick ||
-            memo.tick != runtime.CurrentTick() ||
-            (memo.over_hot && memo.hot_generation != HotSyncGeneration())) {
+            memo.tick != runtime.CurrentTick()) {
             Nx2Profile::Add(Nx2Profile::Counter::BindMemoMisses, 1);
             return false;
         }
@@ -3298,24 +3327,11 @@ template <class P>
 void BufferCache<P>::BindMemoNote(BindMemo& memo, BufferId buffer_id, DAddr device_addr, u32 size,
                                   u64 cpu_epoch_before) {
     if constexpr (!IS_OPENGL) {
-        // A walk of the range leaves it clean unless something marked it meanwhile; a deduped
-        // sync did not walk it, so check. Hot pages stay CPU-modified after a walk, and CPU writes
-        // to them don't move the CPU epoch: a memo over them holds only until the next sync point
-        // (HotSyncGeneration), after which the walk compares them again (HotIntraFrameCheck).
-        const bool hot_check = HotPagesEnabled() && HotIntraFrameCheck();
-        bool over_hot = false;
-        if (memory_tracker.CpuEpoch() != cpu_epoch_before) {
+        // A deduped sync may skip the walk. Check that the range is clean before caching it.
+        if (memory_tracker.CpuEpoch() != cpu_epoch_before ||
+            (last_sync_deduped && memory_tracker.IsRegionCpuModified(device_addr, size))) {
             memo.valid = false;
             return;
-        }
-        if (last_sync_deduped || hot_check) {
-            if (memory_tracker.IsRegionCpuModified(device_addr, size)) {
-                if (last_sync_deduped) {
-                    memo.valid = false;
-                    return;
-                }
-                over_hot = true; // walked: only hot pages stay CPU-modified
-            }
         }
         memo = BindMemo{
             .channel = channel_state,
@@ -3328,8 +3344,6 @@ void BufferCache<P>::BindMemoNote(BindMemo& memo, BufferId buffer_id, DAddr devi
             .gpu_epoch = memory_tracker.GpuEpoch(),
             .tick = runtime.CurrentTick(),
             .frame = frame_tick,
-            .over_hot = over_hot,
-            .hot_generation = over_hot ? HotSyncGeneration() : 0,
         };
     }
 }
@@ -3355,9 +3369,6 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
     const DAddr range_end = device_addr + size;
     static constexpr bool reuse_clean = true;
     const bool can_reuse_clean = reuse_clean && !IS_OPENGL;
-    static constexpr bool fused_clean = true;
-    const bool gather_clean = fused_clean && can_reuse_clean && !Nx2Perf::Verify();
-    bool upload_clean = true;
     const u64 cpu_epoch = can_reuse_clean ? memory_tracker.CpuEpoch() : 0;
     if (can_reuse_clean && buffer.upload_clean_epoch == cpu_epoch &&
         buffer.upload_clean_begin <= device_addr && range_end <= buffer.upload_clean_end &&
@@ -3379,9 +3390,9 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
         }
     }
     const auto note_synced_range = [&]() {
-        // Hot pages stay dirty and unprotected after a walk: they cannot seed this proof.
+        // The upload walk clears all CPU-dirty and untracked pages in the range.
         if (can_reuse_clean &&
-            (gather_clean ? upload_clean : memory_tracker.IsRegionUploadClean(device_addr, size)) &&
+            (!Nx2Perf::Verify() || memory_tracker.IsRegionUploadClean(device_addr, size)) &&
             memory_tracker.CpuEpoch() == cpu_epoch) {
             if (buffer.upload_clean_epoch == cpu_epoch &&
                 buffer.upload_clean_begin <= range_end && device_addr <= buffer.upload_clean_end) {
@@ -3420,11 +3431,10 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
         }
     }
     const auto for_each_upload_range = [&](auto&& func) {
-        bool* const clean = gather_clean ? &upload_clean : nullptr;
         if (skip_clean) {
-            memory_tracker.ForEachDirtyUploadRange(device_addr, size, func, clean);
+            memory_tracker.ForEachDirtyUploadRange(device_addr, size, func);
         } else {
-            memory_tracker.ForEachUploadRange(device_addr, size, func, clean);
+            memory_tracker.ForEachUploadRange(device_addr, size, func);
         }
     };
 #ifdef __ANDROID__

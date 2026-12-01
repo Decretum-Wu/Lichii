@@ -178,9 +178,13 @@ void WriteLayout(Writer& w, const VC::DescriptorLayout& layout) {
     w.U8(layout.uses_render_area ? 1 : 0);
     // 4: raw_stores_written_through (records from before it read 0: the stores are not).
     // 8: requires_guest_warp (records from before it read 0).
+    // 32: bindless_types_mask word follows.
     w.U8((layout.uses_raw_global_memory ? 1 : 0) | (layout.stores_raw_global_memory ? 2 : 0) |
          (layout.raw_stores_written_through ? 4 : 0) | (layout.requires_guest_warp ? 8 : 0) |
-         (layout.uses_bindless_table ? 16 : 0));
+         (layout.uses_bindless_table ? 16 : 0) | (layout.bindless_types_mask != 0 ? 32 : 0));
+    if (layout.bindless_types_mask != 0) {
+        w.U32(layout.bindless_types_mask);
+    }
     w.U32(layout.unsupported_count);
     w.U32(static_cast<u32>(layout.bindings.size()));
     for (const VC::DescriptorBinding& b : layout.bindings) {
@@ -220,6 +224,11 @@ bool ReadLayout(Reader& r, VC::DescriptorLayout& out) {
     out.raw_stores_written_through = (raw_global & 4) != 0;
     out.requires_guest_warp = (raw_global & 8) != 0;
     out.uses_bindless_table = (raw_global & 16) != 0;
+    if ((raw_global & 32) != 0) {
+        out.bindless_types_mask = r.U32();
+    } else if (out.uses_bindless_table) {
+        out.bindless_types_mask = ~u32{0};
+    }
     out.unsupported_count = r.U32();
     const u32 count = r.U32();
     // Every binding takes at least 78 bytes: a count the input cannot hold is garbage.
@@ -273,6 +282,7 @@ void WriteQueries(Writer& w, std::span<const TextureQuery> queries) {
         w.U32(q.stage);
         w.U32(q.record.bank);
         w.U32(q.record.offset);
+        w.U8(q.record.storage_image);
         w.U32(static_cast<u32>(q.info.type));
         w.U32(static_cast<u32>(q.info.format));
         w.U8(q.info.is_integer ? 1 : 0);
@@ -281,7 +291,7 @@ void WriteQueries(Writer& w, std::span<const TextureQuery> queries) {
 
 bool ReadQueries(Reader& r, std::vector<TextureQuery>& out) {
     const u32 count = r.U32();
-    if (!r.Ok() || count > MAX_QUERIES || size_t{count} * 21 > r.Remaining()) {
+    if (!r.Ok() || count > MAX_QUERIES || size_t{count} * 22 > r.Remaining()) {
         return false;
     }
     out.reserve(count);
@@ -290,6 +300,7 @@ bool ReadQueries(Reader& r, std::vector<TextureQuery>& out) {
         q.stage = r.U32();
         q.record.bank = r.U32();
         q.record.offset = r.U32();
+        q.record.storage_image = r.U8() != 0;
         q.info.type = r.Enum<Shader::TextureType>(
             static_cast<u32>(Shader::TextureType::Color2DRect));
         // D32_FLOAT_S8_UINT is the last enumerator of TexturePixelFormat.
@@ -512,11 +523,12 @@ ContentId MakeContentId(u32 stage, u64 program_hash, u64 runtime_hash, u64 queri
 
 u64 HashQueries(std::span<const TextureQuery> queries) {
     Writer w;
-    w.data.reserve(queries.size() * 21);
+    w.data.reserve(queries.size() * 22);
     for (const TextureQuery& q : queries) {
         w.U32(q.stage);
         w.U32(q.record.bank);
         w.U32(q.record.offset);
+        w.U8(q.record.storage_image);
         w.U32(static_cast<u32>(q.info.type));
         w.U32(static_cast<u32>(q.info.format));
         w.U8(q.info.is_integer ? 1 : 0);

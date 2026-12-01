@@ -684,10 +684,11 @@ public:
         return waiters;
     }
 
-    void Add(const void* owner, u64 device_address, u32 value, u32 operation) {
+    void Add(const void* owner, u64 device_address, u32 value, u32 operation,
+             bool latched = false) {
         std::scoped_lock lk{mutex};
         std::erase_if(waiters, [owner](const Waiter& w) { return w.owner == owner; });
-        waiters.push_back({owner, device_address, value, operation, false});
+        waiters.push_back({owner, device_address, value, operation, latched});
         count.store(waiters.size(), std::memory_order_release);
     }
 

@@ -26,6 +26,7 @@
 #include "common/logging.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/shader_info.h"
+#include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/surface.h"
@@ -329,6 +330,23 @@ public:
         });
     }
 
+    /// The set and pipeline layouts from the cache, made on the first pipeline with these
+    /// bindings, set flags and push constant range.
+    const ComputePipelineLayoutCache::Entry& GetLayouts(ComputePipelineLayoutCache& cache,
+                                                        bool use_push_descriptor,
+                                                        bool use_descriptor_buffer = false) const {
+        return cache.Get(
+            ComputePipelineLayoutCache::MakeKey(use_push_descriptor, use_descriptor_buffer,
+                                                is_compute, uses_mesh, mesh_emulation,
+                                                std::span(bindings.data(), bindings.size())),
+            [&] {
+                ComputePipelineLayoutCache::Entry entry;
+                entry.set = CreateDescriptorSetLayout(use_push_descriptor, use_descriptor_buffer);
+                entry.pipeline = CreatePipelineLayout(*entry.set);
+                return entry;
+            });
+    }
+
     vk::DescriptorUpdateTemplate CreateTemplate(VkDescriptorSetLayout descriptor_set_layout,
                                                 VkPipelineLayout pipeline_layout,
                                                 bool use_push_descriptor) const {
@@ -605,7 +623,11 @@ class RescalingPushConstant {
 public:
     explicit RescalingPushConstant() noexcept {}
 
-    void PushTexture(bool is_rescaled) noexcept {
+    void PushTexture(bool is_rescaled, bool is_rectangle = false) noexcept {
+        if (texture_index < rectangles.size() * 32) {
+            rectangles[texture_index / 32] |= u32{is_rectangle} << (texture_index % 32);
+        }
+        ++texture_index;
         *texture_ptr |= is_rescaled ? texture_bit : 0u;
         texture_bit <<= 1u;
         if (texture_bit == 0u) {
@@ -627,8 +649,14 @@ public:
         return words;
     }
 
+    const auto& RectangleTextures() const noexcept {
+        return rectangles;
+    }
+
 private:
     std::array<u32, NUM_TEXTURE_AND_IMAGE_SCALING_WORDS> words{};
+    std::array<u32, Shader::Backend::SPIRV::NUM_TEXTURE_SCALING_WORDS> rectangles{};
+    size_t texture_index{};
     u32* texture_ptr{words.data()};
     u32* image_ptr{words.data() + Shader::Backend::SPIRV::NUM_TEXTURE_SCALING_WORDS};
     u32 texture_bit{1u};
@@ -656,6 +684,7 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
     const bool rescaling_active{Settings::values.resolution_info.active};
     for (const auto& desc : info.texture_descriptors) {
         bool is_rescaled{};
+        bool is_rectangle = true;
         // Dynamically indexed bindless tables are sized to the most a constant buffer could hold
         // (1024 entries; Welcome Tour binds two or three per pipeline) and are mostly zero
         // handles, which resolve to the same view and sampler over and over. An entry equal to
@@ -675,6 +704,7 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
                 continue;
             }
             ImageView& image_view{texture_cache.GetImageView(image_view_id)};
+            is_rectangle &= image_view.type == VideoCommon::ImageViewType::Rect;
             VkImageView vk_image_view{image_view.Handle(desc.type)};
             if (vk_image_view == VK_NULL_HANDLE) {
                 const VkImageView null_image_view{texture_cache.GetImageView(VideoCommon::NULL_IMAGE_VIEW_ID).Handle(desc.type)};
@@ -692,7 +722,7 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
             previous_vk_sampler = vk_sampler;
             has_previous = true;
         }
-        rescaling.PushTexture(is_rescaled);
+        rescaling.PushTexture(is_rescaled, is_rectangle);
     }
     if constexpr (HasImages) {
         for (const auto& desc : info.image_descriptors) {

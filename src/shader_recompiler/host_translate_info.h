@@ -18,6 +18,7 @@ namespace Shader {
 
 /// Misc information about the host
 struct HostTranslateInfo {
+    bool runtime_rectangle_sampling{};
     static constexpr u32 DEFAULT_DESCRIPTOR_LIMIT = 1024;
 
     u64 min_ssbo_alignment{};            ///< Minimum alignment supported by the device for SSBOs

@@ -253,7 +253,13 @@ std::optional<Switch> ParseSwitch(const Words& words, u64 branch) {
         }
     }
     if (!have_table) {
-        return std::nullopt;
+        const Op* table = find_last([&](const Op& op) {
+            return IsAdr(op.word) && Rd(op.word) == table_register && op.address < ldrb->address;
+        });
+        if (table == nullptr) {
+            return std::nullopt;
+        }
+        result.table = table->address + static_cast<u64>(AdrImmediate(table->word));
     }
 
     // cmp wX, #bound ; b.hi default
@@ -429,14 +435,62 @@ std::optional<Outer> ParseOuter(const Words& words, u64 branch) {
     return Outer{*sw, BranchTarget(sw->default_target + 4, *jump)};
 }
 
+/// A standalone loader can report the API version directly and delegate other device queries.
+std::optional<std::array<s32, 2>> InlineVersion(const Words& words, u64 branch) {
+    const auto sw = ParseSwitch(words, branch);
+    if (!sw || sw->index_offset != 0 || sw->bound < 2 || sw->bound >= 0x200) {
+        return std::nullopt;
+    }
+    const auto target = [&](u32 index) {
+        return sw->base + u64{*words.Byte(sw->table + index)} * 4;
+    };
+    const auto first_jump = words.At(target(0) + 4);
+    if (!first_jump || !IsB(*first_jump)) {
+        return std::nullopt;
+    }
+    const u64 exit = BranchTarget(target(0) + 4, *first_jump);
+    const auto store = words.At(exit);
+    if (!store || !IsStr32ZeroOffset(*store) || Rd(*store) != 0 || Rn(*store) != 2 ||
+        words.At(exit + 4).value_or(0) != 0xD65F03C0) {
+        return std::nullopt;
+    }
+    const auto major = ClassifyBody(words, target(0), 0, sw->preloaded, exit);
+    const auto minor = ClassifyBody(words, target(1), 0, sw->preloaded, exit);
+    if (major.source != Source::Constant || major.value != 231 ||
+        minor.source != Source::Constant || minor.value < 0 ||
+        !IsB(words.At(sw->default_target).value_or(0))) {
+        return std::nullopt;
+    }
+    for (u32 item = 2; item <= sw->bound; ++item) {
+        if (target(item) != sw->default_target) {
+            return std::nullopt;
+        }
+    }
+    return std::array{major.value, minor.value};
+}
+
 } // namespace
 
-std::optional<SdkDeviceInfo> SdkDeviceInfo::Read(std::span<const u8> image) {
+std::optional<SdkDeviceInfo> SdkDeviceInfo::Read(std::span<const u8> image, bool standalone) {
     const Words words{image};
     std::optional<Outer> outer;
     std::optional<Inner> inner;
+    std::optional<SdkDeviceInfo> version;
     for (u64 address = WindowInstructions * 4; address + 4 <= words.Size(); address += 4) {
         if (!IsBr(*words.At(address))) {
+            continue;
+        }
+        if (standalone) {
+            if (const auto values = InlineVersion(words, address)) {
+                if (version) {
+                    return std::nullopt;
+                }
+                version.emplace();
+                version->entries = {{true, (*values)[0]}, {true, (*values)[1]}};
+                version->has_complete_table = false;
+                version->constants = 2;
+                version->outer_switch = address;
+            }
             continue;
         }
         auto candidate = ParseOuter(words, address);
@@ -454,7 +508,7 @@ std::optional<SdkDeviceInfo> SdkDeviceInfo::Read(std::span<const u8> image) {
         inner = candidate_inner;
     }
     if (!outer || !inner) {
-        return std::nullopt;
+        return version;
     }
 
     const u32 inner_first = inner->sw.index_offset;
@@ -502,7 +556,7 @@ std::optional<SdkDeviceInfo> SdkDeviceInfo::Read(std::span<const u8> image) {
 
 std::optional<s32> SdkDeviceInfo::Get(u32 item) const {
     if (item >= entries.size()) {
-        return 0;
+        return has_complete_table ? std::optional<s32>{0} : std::nullopt;
     }
     const Entry& entry = entries[item];
     return entry.known ? std::optional<s32>{entry.value} : std::nullopt;

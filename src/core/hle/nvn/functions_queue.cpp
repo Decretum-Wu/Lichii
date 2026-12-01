@@ -23,15 +23,15 @@ constexpr u64 QbControlSize = 0x20;
 constexpr u64 QbFlushThreshold = 0x28;
 constexpr u64 QbMemory = 0x30;
 constexpr u64 QbMemorySize = 0x38;
-// NVNqueueBuilder fields nxnative does not have: priority lives in the 4 bytes of padding after
-// `flags`. The SDK builder is at least 0x48 bytes (its SetDefaults writes +0x44, 3.2.0
-// sdk+0x5e6ce0), so the "size set" bytes of the SDK builder (+0x24..+0x28 there) go after the
-// nxnative 0x40: a size the game never set is the SDK default and is not validated.
+// The SDK reads the sizes as 32-bit values. Keep their "size set" bytes and ray tracing size
+// in the padding of the HLE layout so all fields fit in the original 0x40-byte builder.
 constexpr u64 QbPriority = 0x0C;
-constexpr u64 QbCommandSet = 0x40;
-constexpr u64 QbComputeSet = 0x41;
-constexpr u64 QbControlSet = 0x42;
-constexpr u64 QbFlushThresholdSet = 0x43;
+constexpr u64 QbCommandSet = 0x14;
+constexpr u64 QbComputeSet = 0x15;
+constexpr u64 QbControlSet = 0x16;
+constexpr u64 QbFlushThresholdSet = 0x17;
+constexpr u64 QbRayTracingSet = 0x1C;
+constexpr u64 QbRayTracingSize = 0x24;
 
 /// NVN_QUEUE_PRIORITY_NORMAL, the SDK builder default (+0x44 = 100).
 constexpr s32 DefaultQueuePriority = 100;
@@ -61,7 +61,7 @@ s64 SizeOrDefault(Call& c, u64 builder, u64 set_offset, u64 value_offset, s64 fa
     if (c.Load<u8>(builder + set_offset) == 0) {
         return fallback;
     }
-    return static_cast<s64>(static_cast<s32>(c.Load<u64>(builder + value_offset)));
+    return c.Load<s32>(builder + value_offset);
 }
 
 constexpr u64 AlignUp(u64 value, u64 alignment) {
@@ -150,14 +150,8 @@ void nvnQueueBuilderSetDefaults(Call& c) {
     const u64 builder = c.args.NextPointer();
     const u64 device = c.Load<u64>(builder + QbDevice);
     c.Zero(builder, 0x40);
-    c.Zero(builder + QbCommandSet, 4);
     c.Store<u64>(builder + QbDevice, device);
     c.Store<s32>(builder + QbPriority, DefaultQueuePriority);
-    // What the getters answer for sizes the game did not set.
-    c.Store<u64>(builder + QbCommandSize, DefaultCommandSize);
-    c.Store<u64>(builder + QbComputeSize, DefaultComputeSize);
-    c.Store<u64>(builder + QbControlSize, DefaultControlSize);
-    c.Store<u64>(builder + QbFlushThreshold, 4096);
 }
 
 void nvnQueueBuilderSetDevice(Call& c) {
@@ -172,7 +166,7 @@ void nvnQueueBuilderSetFlags(Call& c) {
 
 void SetSize(Call& c, u64 value_offset, u64 set_offset) {
     const u64 builder = c.args.NextPointer();
-    c.Store<u64>(builder + value_offset, c.args.NextU64());
+    c.Store<u32>(builder + value_offset, static_cast<u32>(c.args.NextU64()));
     c.Store<u8>(builder + set_offset, 1);
 }
 
@@ -190,6 +184,10 @@ void nvnQueueBuilderSetControlMemorySize(Call& c) {
 
 void nvnQueueBuilderSetCommandFlushThreshold(Call& c) {
     SetSize(c, QbFlushThreshold, QbFlushThresholdSet);
+}
+
+void nvnQueueBuilderSetRayTracingMemorySize(Call& c) {
+    SetSize(c, QbRayTracingSize, QbRayTracingSet);
 }
 
 void nvnQueueBuilderGetQueueMemorySize(Call& c) {
@@ -219,20 +217,34 @@ void nvnQueueBuilderGetFlags(Call& c) {
     c.ret.SetU32(c.Load<u32>(c.args.NextPointer() + QbFlags));
 }
 
+void GetSize(Call& c, u64 value_offset, u64 set_offset) {
+    const u64 builder = c.args.NextPointer();
+    const u64 out = c.args.NextPointer();
+    const bool is_set = c.Load<u8>(builder + set_offset) != 0;
+    if (out) {
+        c.Store<s32>(out, c.Load<s32>(builder + value_offset));
+    }
+    c.ret.SetBool(is_set);
+}
+
 void nvnQueueBuilderGetCommandMemorySize(Call& c) {
-    c.ret.SetU64(c.Load<u64>(c.args.NextPointer() + QbCommandSize));
+    GetSize(c, QbCommandSize, QbCommandSet);
 }
 
 void nvnQueueBuilderGetComputeMemorySize(Call& c) {
-    c.ret.SetU64(c.Load<u64>(c.args.NextPointer() + QbComputeSize));
+    GetSize(c, QbComputeSize, QbComputeSet);
 }
 
 void nvnQueueBuilderGetControlMemorySize(Call& c) {
-    c.ret.SetU64(c.Load<u64>(c.args.NextPointer() + QbControlSize));
+    GetSize(c, QbControlSize, QbControlSet);
 }
 
 void nvnQueueBuilderGetCommandFlushThreshold(Call& c) {
-    c.ret.SetU64(c.Load<u64>(c.args.NextPointer() + QbFlushThreshold));
+    GetSize(c, QbFlushThreshold, QbFlushThresholdSet);
+}
+
+void nvnQueueBuilderGetRayTracingMemorySize(Call& c) {
+    GetSize(c, QbRayTracingSize, QbRayTracingSet);
 }
 
 void nvnQueueBuilderGetMemorySize(Call& c) {
@@ -353,9 +365,9 @@ void RegisterQueueFunctions(Registry& registry) {
     NVN_HLE(registry, nvnQueueBuilderGetMemorySize);
     NVN_HLE(registry, nvnQueueBuilderGetMemory);
     registry.Add<&nvnQueueBuilderNoOp>("nvnQueueBuilderSetPrimaryQueue");
-    registry.Add<&nvnQueueBuilderNoOp>("nvnQueueBuilderSetRayTracingMemorySize");
     registry.Add<&nvnQueueBuilderGetZero>("nvnQueueBuilderGetPrimaryQueue");
-    registry.Add<&nvnQueueBuilderGetZero>("nvnQueueBuilderGetRayTracingMemorySize");
+    NVN_HLE(registry, nvnQueueBuilderSetRayTracingMemorySize);
+    NVN_HLE(registry, nvnQueueBuilderGetRayTracingMemorySize);
     NVN_HLE(registry, nvnQueueInitialize);
     NVN_HLE(registry, nvnQueueFinalize);
     NVN_HLE(registry, nvnQueueSetDebugLabel);

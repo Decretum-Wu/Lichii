@@ -146,12 +146,7 @@ constexpr u64 PbDevice = 0x00;
 constexpr u64 PbMemory = 0x08;
 constexpr u64 PbSize = 0x10;
 constexpr u64 PbFlags = 0x18;
-
-// NVNsamplerBuilder in place (nxnative samp_builder_t): {NVNdevice* dev; samp_par p;}, samp_par =
-// {u8 minf, magf, ws, wt, wr, cmp_mode, cmp_func, reduction; f32 lod_min, lod_max, lod_bias, aniso,
-// border[4]}. The sampler family (functions_sampler.cpp) owns the setters.
-constexpr u64 SbParams = 0x08;
-constexpr size_t SampParBytes = 40;
+constexpr u64 PbNativeHandle = 0x20;
 
 // NVNmappingRequest (0x28 bytes): {pool, physical offset, virtual offset, size, storage class}.
 constexpr u64 MapRequestStride = 0x28;
@@ -234,6 +229,7 @@ void nvnMemoryPoolBuilderSetDefaults(Call& c) {
     c.Store<u64>(builder + PbMemory, 0);
     c.Store<u64>(builder + PbSize, 0);
     c.Store<u64>(builder + PbFlags, PoolBuilderDefaultFlags);
+    c.Store<s32>(builder + PbNativeHandle, 0);
 }
 
 void nvnMemoryPoolBuilderSetDevice(Call& c) {
@@ -247,6 +243,15 @@ void nvnMemoryPoolBuilderSetStorage(Call& c) {
     const u64 size = c.args.NextU64();
     c.Store<u64>(builder + PbMemory, memory);
     c.Store<u64>(builder + PbSize, size);
+    c.Store<s32>(builder + PbNativeHandle, 0);
+}
+
+void nvnMemoryPoolBuilderSetNativeHandleNVX(Call& c) {
+    const u64 builder = c.args.NextPointer();
+    const s32 handle = c.args.NextS32();
+    c.Store<u64>(builder + PbMemory, 0);
+    c.Store<u64>(builder + PbSize, 0);
+    c.Store<s32>(builder + PbNativeHandle, handle);
 }
 
 void nvnMemoryPoolBuilderSetFlags(Call& c) {
@@ -281,6 +286,10 @@ void nvnMemoryPoolBuilderGetFlags(Call& c) {
 void nvnMemoryPoolInitialize(Call& c) {
     const u64 pool = c.args.NextPointer();
     const u64 builder = c.args.NextPointer();
+    if (c.Load<s32>(builder + PbNativeHandle) != 0) {
+        c.ret.SetBool(false);
+        return;
+    }
     const u64 storage = c.Load<u64>(builder + PbMemory);
     const u64 size = c.Load<u64>(builder + PbSize);
     const u32 flags =
@@ -695,33 +704,6 @@ void nvnSamplerPoolRegisterSampler(Call& c) {
     c.rec.RegisterSampler(pool, id, sampler);
 }
 
-/// Registers straight from a builder, without a sampler object (nxnative: FINAL FANTASY TACTICS
-/// registers its samplers this way). The builder's parameters are decoded in place.
-void nvnSamplerPoolRegisterSamplerBuilder(Call& c) {
-    const u64 pool = c.args.NextPointer();
-    const s32 id = c.args.NextS32();
-    const u64 builder = c.args.NextPointer();
-    u8 raw[SampParBytes];
-    if (!c.mem.Read(builder + SbParams, raw, sizeof(raw))) {
-        return;
-    }
-    VideoCommon::Nvn::SamplerDesc desc{};
-    desc.min_filter = raw[0];
-    desc.mag_filter = raw[1];
-    desc.wrap_s = raw[2];
-    desc.wrap_t = raw[3];
-    desc.wrap_r = raw[4];
-    desc.compare_mode = raw[5];
-    desc.compare_func = raw[6];
-    desc.reduction = raw[7];
-    std::memcpy(&desc.lod_min, raw + 8, 4);
-    std::memcpy(&desc.lod_max, raw + 12, 4);
-    std::memcpy(&desc.lod_bias, raw + 16, 4);
-    std::memcpy(&desc.max_anisotropy, raw + 20, 4);
-    std::memcpy(desc.border, raw + 24, 16);
-    c.rec.RegisterSamplerParams(pool, id, desc);
-}
-
 void nvnSamplerPoolGetMemoryPool(Call& c) {
     const auto info = c.rec.GetSamplerPool(c.args.NextPointer());
     c.ret.SetU64(info ? MemoryPoolVaOfSerial(info->pool_serial) : 0);
@@ -743,6 +725,7 @@ void RegisterPoolFunctions(Registry& registry) {
     NVN_HLE(registry, nvnMemoryPoolBuilderSetDefaults);
     NVN_HLE(registry, nvnMemoryPoolBuilderSetDevice);
     NVN_HLE(registry, nvnMemoryPoolBuilderSetStorage);
+    NVN_HLE(registry, nvnMemoryPoolBuilderSetNativeHandleNVX);
     NVN_HLE(registry, nvnMemoryPoolBuilderSetFlags);
     NVN_HLE(registry, nvnMemoryPoolBuilderGetDevice);
     NVN_HLE(registry, nvnMemoryPoolBuilderGetMemory);
@@ -771,7 +754,6 @@ void RegisterPoolFunctions(Registry& registry) {
     NVN_HLE(registry, nvnSamplerPoolInitialize);
     NVN_HLE(registry, nvnSamplerPoolFinalize);
     NVN_HLE(registry, nvnSamplerPoolRegisterSampler);
-    NVN_HLE(registry, nvnSamplerPoolRegisterSamplerBuilder);
     NVN_HLE(registry, nvnSamplerPoolGetMemoryPool);
     NVN_HLE(registry, nvnSamplerPoolGetMemoryOffset);
     NVN_HLE(registry, nvnSamplerPoolGetSize);

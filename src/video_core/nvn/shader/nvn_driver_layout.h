@@ -17,6 +17,7 @@
 #include <fmt/format.h>
 
 #include "common/common_types.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/stage.h"
 
 namespace VideoCommon::Nvn {
@@ -27,11 +28,11 @@ constexpr u32 ProgramBank = 1;      ///< c1: the program's own constant segment 
 constexpr u32 HandleBank = 2;       ///< c2: texture/sampler/image handle tables
 constexpr u32 FirstUniformBank = 3; ///< c3..: uniform buffers bound by the game (slot = bank - 3)
 
-/// NVN2 shaders read the push-constant block as constant bank 24 (root table 0 of the hardware,
-/// 256 bytes; Maxwell3D::RootTables on the emulated path). The Ampere lowering turns bank 24 into
-/// bank 17, the last one the recompiler has, which games do not bind (uniform slot 14).
-constexpr u32 PushConstantBank = 17;
-constexpr u32 PushConstantBankSize = 0x100;
+/// The Ampere lowering packs the hardware root tables (constant banks 24–31) into bank 17.
+constexpr u32 PushConstantBank = Shader::Ampere::PackedRootTableBank;
+constexpr u32 PushConstantTableSize = Shader::Ampere::RootTableBytes;
+constexpr u32 PushConstantTables = Shader::Ampere::RootTableCount;
+constexpr u32 PushConstantBankSize = PushConstantTableSize * PushConstantTables;
 
 /// Handle tables inside the handle bank. Every entry is 8 bytes; the handle is the first word.
 constexpr u32 HandleStride = 8;
@@ -60,6 +61,12 @@ constexpr u32 StorageBufferSlots = 16;
 /// hardware launches as x*y*z workgroups in one dimension (the task program linearizes with them).
 constexpr u32 DriverDrawIdOffset = 0x648;
 constexpr u32 DriverMeshDimsOffset = 0x8e0;
+/// Host words in c0 for the first mesh/task workgroup and the source of the draw arguments.
+constexpr u32 DriverMeshFirstOffset = 0xf40;
+constexpr u32 DriverMeshIndirectOffset = 0xf44;
+constexpr u32 DriverMeshIndirectTable = 0x1000;
+/// One first-workgroup index and three group counts per indirect draw.
+constexpr u32 DriverMeshIndirectStride = 16;
 /// The base instance of an instanced draw, where vertex programs read gl_BaseInstance. The SDK's
 /// nvnCommandBufferDrawElementsInstanced / DrawArraysInstanced call another macro when the base
 /// instance (or, for elements, the base vertex) is not 0; replayed from OoT's macro RAM, the

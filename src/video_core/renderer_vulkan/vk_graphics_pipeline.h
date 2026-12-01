@@ -163,6 +163,10 @@ public:
         return fragment_has_color0_output;
     }
 
+    bool SelectsViewport() const noexcept {
+        return selects_viewport;
+    }
+
     /// Color components of a render target the fragment shader writes, as VkColorComponentFlags
     VkColorComponentFlags ColorOutputMask(size_t render_target) const noexcept {
         return (color_output_mask >> (render_target * 4)) & 0xF;
@@ -246,8 +250,8 @@ public:
 
     void AddTransition(GraphicsPipeline* transition);
 
-    bool Configure(bool is_indexed) {
-        return configure_func(this, is_indexed);
+    bool Configure(bool is_indexed, bool use_generated_indices) {
+        return configure_func(this, is_indexed, use_generated_indices);
     }
 
     [[nodiscard]] GraphicsPipeline* Next(const GraphicsPipelineCacheKey& current_key) noexcept;
@@ -309,7 +313,9 @@ public:
 
     template <typename Spec>
     static auto MakeConfigureSpecFunc() {
-        return [](GraphicsPipeline* pl, bool is_indexed) { return pl->ConfigureImpl<Spec>(is_indexed); };
+        return [](GraphicsPipeline* pl, bool is_indexed, bool use_generated_indices) {
+            return pl->ConfigureImpl<Spec>(is_indexed, use_generated_indices);
+        };
     }
 
     void SetEngine(Tegra::Engines::Maxwell3D* maxwell3d_, Tegra::MemoryManager* gpu_memory_) {
@@ -322,7 +328,7 @@ private:
     void RunBuild();
 
     template <typename Spec>
-    bool ConfigureImpl(bool is_indexed);
+    bool ConfigureImpl(bool is_indexed, bool use_generated_indices);
 
     bool ConfigureDraw(const RescalingPushConstant& rescaling,
                        const RenderAreaPushConstant& render_are, bool is_indexed);
@@ -349,7 +355,7 @@ private:
     GuestDescriptorQueue& guest_descriptor_queue;
     DescriptorBufferRing& descriptor_buffer_ring;
 
-    bool (*configure_func)(GraphicsPipeline*, bool){};
+    bool (*configure_func)(GraphicsPipeline*, bool, bool){};
 
     std::vector<GraphicsPipelineCacheKey> transition_keys;
     std::vector<GraphicsPipeline*> transitions;
@@ -380,6 +386,9 @@ private:
 
     std::array<Shader::Info, NUM_STAGES> stage_infos;
     std::array<std::vector<VideoCommon::TextureHandleCache>, NUM_STAGES> handle_caches;
+    VideoCommon::SampledBindingMemo sampled_bindings;
+    bool direct_sampled_bindings{};
+    u8 sampled_binding_misses{};
     std::array<u32, 5> enabled_uniform_buffer_masks{};
     VideoCommon::UniformBufferSizes uniform_buffer_sizes{};
     u64 nx2_skip_contents{}; ///< ... and its uniform bytes' hash
@@ -389,6 +398,7 @@ private:
     std::vector<SampledImage> sampled_images;
     u32 num_textures{};
     bool fragment_has_color0_output{};
+    bool selects_viewport{};
     u32 color_output_mask{};
     bool writes_storage{};
     bool has_render_area_push_constants{};
@@ -410,6 +420,7 @@ private:
     u32 last_descriptor_buffer_chunk{};
     u64 last_descriptor_buffer_generation{};
     std::array<u32, 6> last_rescaling_words{};
+    std::array<u32, 4> last_rectangle_words{};
     bool has_pushed_rescaling{false};
     u64 last_configure_recording_epoch{~u64{0}};
     std::array<f32, 4> last_render_area_words{};

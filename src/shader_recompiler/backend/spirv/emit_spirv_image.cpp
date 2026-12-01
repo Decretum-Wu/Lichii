@@ -73,10 +73,8 @@ void DecorateNonUniform(EmitContext& ctx, Id object) {
 
 class ImageOperands {
 public:
-    [[maybe_unused]] static constexpr bool ImageSampleOffsetAllowed = false;
     [[maybe_unused]] static constexpr bool ImageGatherOffsetAllowed = true;
     [[maybe_unused]] static constexpr bool ImageFetchOffsetAllowed = false;
-    [[maybe_unused]] static constexpr bool ImageGradientOffsetAllowed = false;
 
     explicit ImageOperands(EmitContext& ctx, bool has_bias, bool has_lod, bool has_lod_clamp,
                            Id lod, const IR::Value& offset) {
@@ -88,7 +86,7 @@ public:
             const Id lod_value{has_lod_clamp ? ctx.OpCompositeExtract(ctx.F32[1], lod, 0) : lod};
             Add(spv::ImageOperandsMask::Lod, lod_value);
         }
-        AddOffset(ctx, offset, ImageSampleOffsetAllowed);
+        AddOffset(ctx, offset, ctx.profile.support_spirv_variable_image_offsets);
         if (has_lod_clamp) {
             const Id lod_clamp{has_bias ? ctx.OpCompositeExtract(ctx.F32[1], lod, 1) : lod};
             Add(spv::ImageOperandsMask::MinLod, lod_clamp);
@@ -143,7 +141,7 @@ public:
         const Id derivatives_Y{ctx.OpCompositeConstruct(
             ctx.F32[num_derivatives], std::span{deriv_y_accum.data(), deriv_y_accum.size()})};
         Add(spv::ImageOperandsMask::Grad, derivatives_X, derivatives_Y);
-        AddOffset(ctx, offset, ImageGradientOffsetAllowed);
+        AddOffset(ctx, offset, ctx.profile.support_spirv_variable_image_offsets);
         if (has_lod_clamp) {
             Add(spv::ImageOperandsMask::MinLod, lod_clamp);
         }
@@ -169,7 +167,7 @@ public:
         const Id derivatives_id2{ctx.OpCompositeConstruct(
             ctx.F32[3], std::span{deriv_2_accum.data(), deriv_2_accum.size()})};
         Add(spv::ImageOperandsMask::Grad, derivatives_id1, derivatives_id2);
-        AddOffset(ctx, offset, ImageGradientOffsetAllowed);
+        AddOffset(ctx, offset, ctx.profile.support_spirv_variable_image_offsets);
         if (has_lod_clamp) {
             Add(spv::ImageOperandsMask::MinLod, lod_clamp);
         }
@@ -257,27 +255,52 @@ Id BindlessIndex(EmitContext& ctx, Id handle, bool sampler) {
     return clamped;
 }
 
-Id BindlessImage(EmitContext& ctx, const TextureDefinition& def, const IR::Value& handle_value) {
-    const Id handle{ctx.Def(handle_value)};
+u64 BindlessCacheKey(Id def_id, Id handle) noexcept {
+    return (static_cast<u64>(def_id.value) << 32) | static_cast<u64>(handle.value);
+}
+
+Id BindlessImage(EmitContext& ctx, const TextureDefinition& def, Id handle) {
+    const u64 key{BindlessCacheKey(def.id, handle)};
+    if (const auto it = ctx.bindless_block_cache.images.find(key);
+        it != ctx.bindless_block_cache.images.end()) {
+        return it->second;
+    }
     const Id pointer{
         ctx.OpAccessChain(def.pointer_type, def.id, BindlessIndex(ctx, handle, false))};
     const Id image{ctx.OpLoad(def.image_type, pointer)};
     DecorateNonUniform(ctx, pointer);
     DecorateNonUniform(ctx, image);
+    ctx.bindless_block_cache.images.emplace(key, image);
     return image;
 }
 
-Id BindlessSampled(EmitContext& ctx, const TextureDefinition& def, const IR::Value& handle_value) {
-    const Id handle{ctx.Def(handle_value)};
-    const Id image{BindlessImage(ctx, def, handle_value)};
+Id BindlessSampler(EmitContext& ctx, Id handle) {
+    if (const auto it = ctx.bindless_block_cache.samplers.find(handle.value);
+        it != ctx.bindless_block_cache.samplers.end()) {
+        return it->second;
+    }
     const Id sampler_pointer{ctx.OpAccessChain(ctx.bindless_sampler_pointer_type,
                                                ctx.bindless_samplers,
                                                BindlessIndex(ctx, handle, true))};
     const Id sampler{ctx.OpLoad(ctx.bindless_sampler_type, sampler_pointer)};
     DecorateNonUniform(ctx, sampler_pointer);
     DecorateNonUniform(ctx, sampler);
+    ctx.bindless_block_cache.samplers.emplace(handle.value, sampler);
+    return sampler;
+}
+
+Id BindlessSampled(EmitContext& ctx, const TextureDefinition& def, const IR::Value& handle_value) {
+    const Id handle{ctx.Def(handle_value)};
+    const u64 key{BindlessCacheKey(def.id, handle)};
+    if (const auto it = ctx.bindless_block_cache.sampled_images.find(key);
+        it != ctx.bindless_block_cache.sampled_images.end()) {
+        return it->second;
+    }
+    const Id image{BindlessImage(ctx, def, handle)};
+    const Id sampler{BindlessSampler(ctx, handle)};
     const Id combined{ctx.OpSampledImage(def.sampled_type, image, sampler)};
     DecorateNonUniform(ctx, combined);
+    ctx.bindless_block_cache.sampled_images.emplace(key, combined);
     return combined;
 }
 
@@ -320,7 +343,7 @@ Id TextureImage(EmitContext& ctx, IR::TextureInstInfo info, const IR::Value& ind
     } else {
         const TextureDefinition& def{ctx.textures.at(info.descriptor_index)};
         if (def.bindless) {
-            return BindlessImage(ctx, def, index);
+            return BindlessImage(ctx, def, ctx.Def(index));
         }
         if (def.count > 1) {
             auto const idx = index.IsImmediate() ? ctx.Const(index.U32()) : ctx.Def(index);
@@ -474,6 +497,24 @@ Id BitTest(EmitContext& ctx, Id mask, Id bit) {
     const Id shifted{ctx.OpShiftRightLogical(ctx.U32[1], mask, bit)};
     const Id bit_value{ctx.OpBitwiseAnd(ctx.U32[1], shifted, ctx.Const(1u))};
     return ctx.OpINotEqual(ctx.U1, bit_value, ctx.u32_zero_value);
+}
+
+Id NormalizeRectangleSample(EmitContext& ctx, const IR::TextureInstInfo& info,
+                           const IR::Value& index, Id coords) {
+    if (info.type != TextureType::Color2D || ctx.rectangle_textures_member_index == ~0U ||
+        ctx.texture_rescaling_index + info.descriptor_index.Value() >=
+            NUM_TEXTURE_SCALING_WORDS * 32) {
+        return coords;
+    }
+    const Id member = ctx.Const(ctx.rectangle_textures_member_index);
+    const Id rectangle = IsScaled(ctx, IR::Value{info.descriptor_index.Value()}, member,
+                                  ctx.texture_rescaling_index);
+    const Id image = TextureImage(ctx, info, index);
+    const Id size = ctx.OpImageQuerySizeLod(ctx.U32[2], image, ctx.u32_zero_value);
+    const Id extent = ctx.OpConvertUToF(ctx.F32[2], size);
+    const Id scaled = ctx.OpFDiv(ctx.F32[2], coords, extent);
+    const Id mask = ctx.OpCompositeConstruct(ctx.TypeVector(ctx.U1, 2), rectangle, rectangle);
+    return ctx.OpSelect(ctx.F32[2], mask, scaled, coords);
 }
 
 Id ImageGatherSubpixelOffset(EmitContext& ctx, const IR::TextureInstInfo& info, Id texture,
@@ -637,6 +678,7 @@ Id EmitBoundImageWrite(EmitContext&) {
 Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords,
                               Id bias_lc, const IR::Value& offset) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
+    coords = NormalizeRectangleSample(ctx, info, index, coords);
     const bool is_integer{IsTextureInteger(ctx, info)};
     const Id result_type{is_integer ? ctx.U32[4] : ctx.F32[4]};
     Id color;
@@ -662,6 +704,7 @@ Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value&
 Id EmitImageSampleExplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords,
                               Id lod, const IR::Value& offset) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
+    coords = NormalizeRectangleSample(ctx, info, index, coords);
     const bool is_integer{IsTextureInteger(ctx, info)};
     const Id result_type{is_integer ? ctx.U32[4] : ctx.F32[4]};
     const ImageOperands operands(ctx, false, true, false, lod, offset);

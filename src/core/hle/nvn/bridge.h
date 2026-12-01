@@ -69,12 +69,22 @@ enum class SlotKind : u8 {
     Return,
 };
 
-/// Everything LoadModule needs to prepare the sdk image (load pass).
+/// A locally linked bootstrap whose entry branches to its implementation.
+struct StandaloneBootstrap {
+    u32 entry;
+    u32 target;
+};
+
+[[nodiscard]] std::optional<StandaloneBootstrap> FindStandaloneBootstrap(
+    std::span<const u8> image, u32 text_offset, u32 text_size);
+
+/// Everything LoadModule needs to prepare the module image (load pass).
 struct SdkImage {
     std::span<u8> image;       ///< codeset.memory, already extended by Thunk::RegionBytes
     u32 region_offset{};       ///< offset of the thunk region in `image` (= module-relative)
     u64 load_base{};           ///< guest VA the module is loaded at
     std::string_view build_id; ///< hex build id for the log
+    std::optional<StandaloneBootstrap> standalone{};
 };
 
 /// The names the game sdk's own nvnDeviceGetProcAddress / nvnBootstrapLoader resolve (3.2.0

@@ -7,6 +7,7 @@
 #include <span>
 
 #include "video_core/host_shaders/nvn_mesh_indirect_comp_spv.h"
+#include "video_core/nvn/shader/nvn_driver_layout.h"
 #include "video_core/renderer_vulkan/nvn/nvn_mesh_indirect.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 
@@ -18,20 +19,22 @@ struct PushConstants {
     u32 first_word;
     u32 stride_words;
     u32 draws;
+    u32 dimensions;
+    u32 max_groups;
 };
-static_assert(sizeof(PushConstants) == 12);
+static_assert(sizeof(PushConstants) == 20);
 
 constexpr u32 WORKGROUP_SIZE = 64;
 
 } // Anonymous namespace
 
 bool MeshIndirectGpu::Supported(const Device& device) {
-    return device.IsKhrPushDescriptorSupported() && device.MaxPushDescriptors() >= 2;
+    return device.IsKhrPushDescriptorSupported() && device.MaxPushDescriptors() >= 3;
 }
 
 MeshIndirectGpu::MeshIndirectGpu(const Device& device_) : device{device_} {
     const vk::Device& logical = device.GetLogical();
-    const std::array<VkDescriptorSetLayoutBinding, 2> bindings{{
+    const std::array<VkDescriptorSetLayoutBinding, 3> bindings{{
         {
             .binding = 0,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -41,6 +44,13 @@ MeshIndirectGpu::MeshIndirectGpu(const Device& device_) : device{device_} {
         },
         {
             .binding = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+            .pImmutableSamplers = nullptr,
+        },
+        {
+            .binding = 2,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
             .descriptorCount = 1,
             .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
@@ -102,51 +112,46 @@ MeshIndirectGpu::MeshIndirectGpu(const Device& device_) : device{device_} {
 MeshIndirectGpu::~MeshIndirectGpu() = default;
 
 void MeshIndirectGpu::Convert(vk::CommandBuffer cmd, VkBuffer source, u64 source_offset,
-                              u32 stride, u32 draws, VkBuffer destination,
-                              u64 destination_offset) const {
+                              u32 stride, u32 draws, u32 dimensions, u32 max_groups,
+                              VkBuffer destination, u64 destination_offset, VkBuffer parameters,
+                              u64 parameters_offset) const {
     // The source descriptor starts at the aligned offset below the first record; the shader
     // indexes the remainder in words.
     const u64 alignment = (std::max<u64>)(device.GetStorageBufferAlignment(), 4);
     const u64 source_base = source_offset / alignment * alignment;
     const u64 source_range =
         source_offset - source_base + static_cast<u64>(draws - 1) * stride +
-        MESH_TASKS_1D_COMMAND_SIZE;
-    const std::array<VkDescriptorBufferInfo, 2> buffers{{
+        (dimensions == 3 ? MESH_TASKS_3D_COMMAND_SIZE : MESH_TASKS_1D_COMMAND_SIZE);
+    const std::array<VkDescriptorBufferInfo, 3> buffers{{
         {.buffer = source, .offset = source_base, .range = source_range},
         {.buffer = destination,
          .offset = destination_offset,
          .range = static_cast<u64>(draws) * MESH_TASKS_3D_COMMAND_SIZE},
+        {.buffer = parameters,
+         .offset = parameters_offset,
+         .range = static_cast<u64>(draws) * VideoCommon::Nvn::DriverMeshIndirectStride},
     }};
-    const std::array<VkWriteDescriptorSet, 2> writes{{
-        {
+    std::array<VkWriteDescriptorSet, 3> writes{};
+    for (u32 binding = 0; binding < writes.size(); ++binding) {
+        writes[binding] = {
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .pNext = nullptr,
             .dstSet = VK_NULL_HANDLE,
-            .dstBinding = 0,
+            .dstBinding = binding,
             .dstArrayElement = 0,
             .descriptorCount = 1,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
             .pImageInfo = nullptr,
-            .pBufferInfo = &buffers[0],
+            .pBufferInfo = &buffers[binding],
             .pTexelBufferView = nullptr,
-        },
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .pNext = nullptr,
-            .dstSet = VK_NULL_HANDLE,
-            .dstBinding = 1,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            .pImageInfo = nullptr,
-            .pBufferInfo = &buffers[1],
-            .pTexelBufferView = nullptr,
-        },
-    }};
+        };
+    }
     const PushConstants constants{
         .first_word = static_cast<u32>((source_offset - source_base) / sizeof(u32)),
         .stride_words = stride / static_cast<u32>(sizeof(u32)),
         .draws = draws,
+        .dimensions = dimensions,
+        .max_groups = max_groups,
     };
     cmd.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
     cmd.PushDescriptorSetKHR(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline_layout, 0, writes);

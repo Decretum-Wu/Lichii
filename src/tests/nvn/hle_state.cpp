@@ -411,7 +411,7 @@ TEST_CASE("NVN state: multisample state NVN2 additions", "[nvn][state]") {
     rig.Call("nvnMultisampleStateSetDefaults", {Rig::I(s)});
     CHECK(rig.Call("nvnMultisampleStateGetCoverageTruncationEnable", {Rig::I(s)}) == 0);
 
-    // Sample locations are not kept: the setter changes nothing, the grid reads 0 x 0.
+    // Sample locations are not kept, but the grid follows the effective sample count.
     const u64 values = Rig::SCRATCH + 0x100;
     rig.memory.Put<float>(values, 0.25f);
     rig.Call("nvnMultisampleStateSetSampleLocations",
@@ -420,8 +420,12 @@ TEST_CASE("NVN state: multisample state NVN2 additions", "[nvn][state]") {
     const u64 out = Rig::SCRATCH;
     rig.memory.Put<u64>(out, 0x1111'1111'2222'2222ull);
     rig.Call("nvnMultisampleStateGetSampleLocationsGrid", {Rig::I(s), Rig::I(out), Rig::I(out + 4)});
-    CHECK(rig.memory.Get<s32>(out) == 0);
-    CHECK(rig.memory.Get<s32>(out + 4) == 0);
+    CHECK(rig.memory.Get<s32>(out) == 4);
+    CHECK(rig.memory.Get<s32>(out + 4) == 4);
+    rig.Call("nvnMultisampleStateSetRasterSamples", {Rig::I(s), Rig::I(8)});
+    rig.Call("nvnMultisampleStateGetSampleLocationsGrid", {Rig::I(s), Rig::I(out), Rig::I(out + 4)});
+    CHECK(rig.memory.Get<s32>(out) == 1);
+    CHECK(rig.memory.Get<s32>(out + 4) == 2);
     // Null output pointers are skipped.
     rig.Call("nvnMultisampleStateGetSampleLocationsGrid", {Rig::I(s), Rig::I(0), Rig::I(0)});
 }

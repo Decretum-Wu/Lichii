@@ -18,7 +18,6 @@
 #include "core/core.h"
 #include "video_core/nx2_perf.h"
 #include "video_core/nx2_profile.h"
-#include "video_core/buffer_cache/hot_sync.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/dma_pusher.h"
 #include "video_core/engines/fermi_2d.h"
@@ -71,18 +70,23 @@ constexpr u32 Gf100BindClassMask = 0xffff;
 constexpr u32 Gf100BindValidMask =  0x1f0000 | Gf100BindClassMask;
 
 // Reads a semaphore word, flushing a GPU-written copy out of the buffer cache first.
-u32 ReadSemaphoreWord(DmaPusher& dma_pusher, GPUVAddr address) {
-    if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address);
-        device && dma_pusher.rasterizer->MustFlushRegion(*device, sizeof(u32),
-                                                          VideoCommon::CacheType::BufferCache)) {
+u32 ReadSemaphoreWord(MemoryManager& memory, VideoCore::RasterizerInterface& rasterizer,
+                      GPUVAddr address) {
+    if (const auto device = memory.GpuToCpuAddress(address);
+        device && rasterizer.MustFlushRegion(*device, sizeof(u32),
+                                             VideoCommon::CacheType::BufferCache)) {
         // The flush downloads through the Vulkan scheduler, which the split's back owns.
         VideoCommon::GpuSplit::Get().Run(
-            [rasterizer = dma_pusher.rasterizer, device = *device] {
-                rasterizer->FlushRegion(device, sizeof(u32), VideoCommon::CacheType::BufferCache);
+            [&rasterizer, device = *device] {
+                rasterizer.FlushRegion(device, sizeof(u32), VideoCommon::CacheType::BufferCache);
             },
             VideoCommon::DrainSite::SemaphoreFlush);
     }
-    return dma_pusher.memory_manager.Read<u32>(address);
+    return memory.Read<u32>(address);
+}
+
+u32 ReadSemaphoreWord(DmaPusher& dma_pusher, GPUVAddr address) {
+    return ReadSemaphoreWord(dma_pusher.memory_manager, *dma_pusher.rasterizer, address);
 }
 
 // With the GPU thread split (gpu_split.h) the rasterizer belongs to the back thread: work that
@@ -276,7 +280,8 @@ bool Puller::PollAcquire(DmaPusher& dma_pusher) {
     // A latched release resumes the channel whatever the word holds now: only the log below
     // reads it, so drain for it only while that log is still printing.
     static std::atomic<u32> rescued{};
-    if (Nx2SemaphoreWaiters::Get().Latched(this) && rescued.load(std::memory_order_relaxed) >= 64) {
+    if (Nx2SemaphoreWaiters::Get().Latched(this) &&
+        (pending_acquire->deferred_check || rescued.load(std::memory_order_relaxed) >= 64)) {
         return true;
     }
     if (!Nx2SemaphoreWaiters::Get().Latched(this) &&
@@ -419,7 +424,6 @@ void Puller::ProcessBindMethod(DmaPusher& dma_pusher, const MethodCall& method_c
 void Puller::ProcessFenceActionMethod(DmaPusher& dma_pusher) {
     switch (regs.fence_action.op) {
     case Puller::FenceOperation::Acquire:
-        VideoCommon::NoteHotSyncPoint();
         // UNIMPLEMENTED_MSG("Channel Scheduling pending.");
         // WaitFence(regs.fence_action.syncpoint_id, regs.fence_value);
         OnBack([rasterizer = dma_pusher.rasterizer] { rasterizer->ReleaseFences(); },
@@ -459,9 +463,8 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
     if (op == GpuSemaphoreOperation::WriteLong) {
         const GPUVAddr sequence_address{regs.semaphore_address.SemaphoreAddress()};
         const u32 payload = regs.semaphore_sequence;
-        // RELEASE_SIZE (bit 24) set means a 4-byte release without the timestamp; writing 16
-        // bytes there clobbers the words next to it (Switch 2 packs semaphores tightly).
-        const auto properties = g_nx2_ampere && (regs.semaphore_trigger & (1U << 24)) != 0
+        // RELEASE_SIZE selects a 4-byte payload instead of a 16-byte timestamped release.
+        const auto properties = (regs.semaphore_trigger & (1U << 24)) != 0
                                     ? VideoCommon::QueryPropertiesFlags::IsAFence
                                     : VideoCommon::QueryPropertiesFlags::HasTimeout;
         const u64 release_size =
@@ -507,12 +510,8 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
                 split.NoteAsyncWrite(*device, 16);
             }
         }
-    } else if (g_nx2_ampere) {
-        // Switch 2 waits on semaphores the CPU (or another channel) releases, e.g. once it has
-        // written the commands this channel runs next: suspend the channel until the value is
-        // met instead of reading ahead (approach from changes.patch).
-        // Commands after an acquire may read what the CPU wrote before the release.
-        VideoCommon::NoteHotSyncPoint();
+    } else {
+        // Allow the CPU or another channel to satisfy this wait before reading further commands.
         PendingAcquire acquire{
             .address = regs.semaphore_address.SemaphoreAddress(),
             .value = regs.semaphore_sequence,
@@ -559,6 +558,36 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
                          [&acquire](u32 word) { return acquire.Matches(word); })) {
             return;
         }
+        static const bool defer_check = [] {
+            const char* value = std::getenv("EDEN_NX2_DEFER_ACQUIRE");
+            return value && value[0] == '1';
+        }();
+        auto& split = VideoCommon::GpuSplit::Get();
+        if (defer_check && split.Active() && split.FrontMacros() &&
+            op == GpuSemaphoreOperation::AcquireGequal &&
+            split.ConsumedNow() < split.WritePosition()) {
+            // Check the word in order on the back. The front can feed other channels meanwhile.
+            acquire.deferred_check = true;
+            split.Defer([this, acquire, memory = &dma_pusher.memory_manager,
+                         rasterizer = dma_pusher.rasterizer] {
+                const bool met = acquire.Matches(ReadSemaphoreWord(*memory, *rasterizer,
+                                                                    acquire.address));
+                const auto device = memory->GpuToCpuAddress(acquire.address);
+                if (device || met) {
+                    Nx2SemaphoreWaiters::Get().Add(this, device.value_or(0), acquire.value,
+                                                  acquire.operation, met);
+                }
+                if (!met) {
+                    rasterizer->ReleaseFences();
+                }
+            });
+            acquire.registration_position = split.WritePosition();
+            pending_acquire = acquire;
+            dma_pusher.suspensions.fetch_add(1, std::memory_order_release);
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::AcquireWaits, 1);
+            split.Publish();
+            return;
+        }
         DrainBack(VideoCommon::DrainSite::AcquireTrigger);
         const u32 drained = ReadSemaphoreWord(dma_pusher, acquire.address);
         if (acquire.Matches(drained)) {
@@ -578,35 +607,6 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
         } else {
             waiters.Remove(this);
         }
-    } else {
-        DrainBack();
-        do {
-            const u32 word = dma_pusher.memory_manager.Read<u32>(regs.semaphore_address.SemaphoreAddress());
-            regs.acquire_source = true;
-            regs.acquire_value = regs.semaphore_sequence;
-            if (op == GpuSemaphoreOperation::AcquireEqual) {
-                regs.acquire_active = true;
-                regs.acquire_mode = false;
-                if (word != regs.acquire_value) {
-                    ReleaseFences(dma_pusher);
-                    continue;
-                }
-            } else if (op == GpuSemaphoreOperation::AcquireGequal) {
-                regs.acquire_active = true;
-                regs.acquire_mode = true;
-                if (word < regs.acquire_value) {
-                    ReleaseFences(dma_pusher);
-                    continue;
-                }
-            } else if (op == GpuSemaphoreOperation::AcquireMask) {
-                if (word && regs.semaphore_sequence == 0) {
-                    ReleaseFences(dma_pusher);
-                    continue;
-                }
-            } else {
-                LOG_ERROR(HW_GPU, "Invalid semaphore operation");
-            }
-        } while (false);
     }
 }
 

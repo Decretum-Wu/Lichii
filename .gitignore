@@ -30,6 +30,12 @@ dist/english_plurals/generated_en.ts
 profile.json.gz
 CMakeLists.txt.user*
 
+# Local notes and debugging tools
+/todo.txt
+/.claude/settings.json
+/.claude/skills/
+/*.sh
+
 # kdevelop
 .kdev4/
 *.kdev4

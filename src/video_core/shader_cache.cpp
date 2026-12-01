@@ -15,7 +15,6 @@
 #include <fmt/ranges.h>
 #include <array>
 #include <vector>
-#include <boost/container/small_vector.hpp>
 
 #include "common/assert.h"
 #include "common/cityhash.h"
@@ -69,7 +68,7 @@ void ShaderCache::RefreshDebugRejections(bool unrejected) {
     {
         std::scoped_lock lock{lookup_mutex};
         for (const auto& [addr, entry] : lookup_cache) {
-            const ShaderInfo* const info = entry->data;
+            const auto& info = entry->data;
             if (info->lowered_native &&
                 (VideoCore::Nx2Debug::IsRejected(info->unique_hash) ||
                  VideoCore::Nx2Debug::IsRejected(info->lowered_native->native_program_key))) {
@@ -100,7 +99,7 @@ std::array<u64, 6> ShaderCache::GraphicsNativeKeys(
     const std::array<u64, NUM_PROGRAMS>& unique_hashes) const {
     std::array<u64, NUM_PROGRAMS> keys{};
     for (size_t index = 0; index < NUM_PROGRAMS; ++index) {
-        const ShaderInfo* const info = shader_infos[index];
+        const auto& info = shader_infos[index];
         if (unique_hashes[index] != 0 && info && info->lowered_native) {
             keys[index] = info->lowered_native->native_program_key;
         }
@@ -112,7 +111,7 @@ u64 ShaderCache::ComputeNativeKey() {
     const GPUVAddr program_base{kepler_compute->regs.code_loc.Address()};
     const GPUVAddr shader_addr{program_base + kepler_compute->launch_description.program_start};
     const std::optional<VAddr> cpu_shader_addr{gpu_memory->GpuToCpuAddress(shader_addr)};
-    const ShaderInfo* const info{cpu_shader_addr ? TryGet(*cpu_shader_addr) : nullptr};
+    const auto info = cpu_shader_addr ? TryGet(*cpu_shader_addr) : nullptr;
     return info && info->lowered_native ? info->lowered_native->native_program_key : 0;
 }
 
@@ -137,17 +136,18 @@ u64 ShaderCache::MeshStateHash() const {
 
 bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
     auto& dirty{maxwell3d->dirty.flags};
-    if (!dirty[VideoCommon::Dirty::Shaders]) {
+    const u64 inv_serial = InvalidationSerial();
+    if (!dirty[VideoCommon::Dirty::Shaders] && graphics_stage_serial == inv_serial) {
         return last_shaders_valid;
     }
     dirty[VideoCommon::Dirty::Shaders] = false;
+    graphics_stage_serial = inv_serial;
 
     const GPUVAddr base_addr{maxwell3d->regs.program_region.Address()};
     const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
     const bool mesh{native && maxwell3d->regs.IsMeshEnabled()};
     const size_t memory_id = gpu_memory->GetID();
     const u64 map_serial = gpu_memory->GetMapSerial();
-    const u64 inv_serial = invalidation_serial.load(std::memory_order_acquire);
     // Read before anything is resolved: a program dropped meanwhile moved it on.
     const u64 code_epoch = Tegra::g_nx2_code_epoch.load(std::memory_order_acquire);
     nx2_resolved_epoch = 0;
@@ -155,6 +155,7 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
     bool code_ranges_known = true;
     for (size_t index = 0; index < Tegra::Engines::Maxwell3D::Regs::MaxShaderProgram; ++index) {
         if (!maxwell3d->regs.IsShaderConfigEnabled(index)) {
+            shader_infos[index].reset();
             unique_hashes[index] = 0;
             continue;
         }
@@ -162,11 +163,13 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
         const auto program{static_cast<Tegra::Engines::Maxwell3D::Regs::ShaderType>(index)};
         if (program == Tegra::Engines::Maxwell3D::Regs::ShaderType::Pixel &&
             !maxwell3d->regs.rasterize_enable) {
+            shader_infos[index].reset();
             unique_hashes[index] = 0;
             continue;
         }
         if (mesh && program == Tegra::Engines::Maxwell3D::Regs::ShaderType::Geometry) {
             // A header without code: the mesh program's environment reads its output map.
+            shader_infos[index].reset();
             unique_hashes[index] = 0;
             continue;
         }
@@ -174,8 +177,8 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
             ? (static_cast<u64>(shader_config.reserved[0] & 0xff) << 32) | shader_config.reserved[1]
             : base_addr + shader_config.offset};
         std::optional<VAddr> cpu_shader_addr;
-        const ShaderInfo* shader_info{
-            TryGetResolved(shader_addr, memory_id, map_serial, inv_serial, cpu_shader_addr)};
+        auto shader_info =
+            TryGetResolved(shader_addr, memory_id, map_serial, inv_serial, cpu_shader_addr);
         if (!shader_info && !cpu_shader_addr) {
             LOG_ERROR(HW_GPU, "Invalid GPU address for shader {:#016x}", shader_addr);
             last_shaders_valid = false;
@@ -213,7 +216,6 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
                 throw;
             }
         }
-        shader_infos[index] = shader_info;
         unique_hashes[index] = shader_info->unique_hash;
         if (mesh && (program == Tegra::Engines::Maxwell3D::Regs::ShaderType::VertexB ||
                      program == Tegra::Engines::Maxwell3D::Regs::ShaderType::Tessellation)) {
@@ -227,6 +229,7 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
             nx2_code_ranges[index] = {code ? *code : 0,
                                       code ? (std::max<u64>)(shader_info->size_bytes, 1) : 0};
         }
+        shader_infos[index] = std::move(shader_info);
     }
     last_shaders_valid = true;
     if (VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::MacroReadWriterSet) &&
@@ -264,7 +267,7 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
     return false;
 }
 
-const ShaderInfo* ShaderCache::ComputeShader() {
+std::shared_ptr<const ShaderInfo> ShaderCache::ComputeShader() {
     const GPUVAddr program_base{kepler_compute->regs.code_loc.Address()};
     const auto& qmd{kepler_compute->launch_description};
     const GPUVAddr shader_addr{program_base + qmd.program_start};
@@ -272,7 +275,7 @@ const ShaderInfo* ShaderCache::ComputeShader() {
     const u64 map_serial = gpu_memory->GetMapSerial();
     const u64 inv_serial = invalidation_serial.load(std::memory_order_acquire);
     std::optional<VAddr> cpu_shader_addr;
-    if (const ShaderInfo* const shader =
+    if (auto shader =
             TryGetResolved(shader_addr, memory_id, map_serial, inv_serial, cpu_shader_addr)) {
         return shader;
     }
@@ -283,7 +286,7 @@ const ShaderInfo* ShaderCache::ComputeShader() {
     RethrowIfRejected(*cpu_shader_addr);
     try {
         ComputeEnvironment env{*kepler_compute, *gpu_memory, program_base, qmd.program_start};
-        const ShaderInfo* const shader = MakeShaderInfo(env, *cpu_shader_addr);
+        auto shader = MakeShaderInfo(env, *cpu_shader_addr);
         CacheResolved(shader_addr, memory_id, map_serial, inv_serial, shader);
         return shader;
     } catch (const Shader::Exception&) {
@@ -338,7 +341,7 @@ void ShaderCache::GetGraphicsEnvironments(GraphicsEnvironments& result,
     }
 }
 
-ShaderInfo* ShaderCache::TryGet(VAddr addr) const {
+std::shared_ptr<const ShaderInfo> ShaderCache::TryGet(VAddr addr) const {
     std::scoped_lock lock{lookup_mutex};
 
     const auto it = lookup_cache.find(addr);
@@ -348,9 +351,9 @@ ShaderInfo* ShaderCache::TryGet(VAddr addr) const {
     return it->second->data;
 }
 
-const ShaderInfo* ShaderCache::TryGetResolved(GPUVAddr shader_addr, size_t memory_id,
-                                              u64 map_serial, u64 inv_serial,
-                                              std::optional<VAddr>& out_cpu_addr) {
+std::shared_ptr<const ShaderInfo> ShaderCache::TryGetResolved(
+    GPUVAddr shader_addr, size_t memory_id, u64 map_serial, u64 inv_serial,
+    std::optional<VAddr>& out_cpu_addr) {
     const size_t slot = ((shader_addr >> 4) ^ (shader_addr >> 16) ^ memory_id) &
                         (ResolvedShaderCacheSize - 1);
     auto& entry = resolved_shader_cache[slot];
@@ -363,19 +366,13 @@ const ShaderInfo* ShaderCache::TryGetResolved(GPUVAddr shader_addr, size_t memor
     if (!out_cpu_addr) {
         return nullptr;
     }
-    const ShaderInfo* const info = TryGet(*out_cpu_addr);
-    if (info != nullptr) {
-        entry.shader_addr = shader_addr;
-        entry.memory_id = memory_id;
-        entry.map_serial = map_serial;
-        entry.invalidation_serial = inv_serial;
-        entry.info = info;
-    }
+    const auto info = TryGet(*out_cpu_addr);
+    CacheResolved(shader_addr, memory_id, map_serial, inv_serial, info);
     return info;
 }
 
 void ShaderCache::CacheResolved(GPUVAddr shader_addr, size_t memory_id, u64 map_serial,
-                                u64 inv_serial, const ShaderInfo* info) noexcept {
+                                u64 inv_serial, const std::shared_ptr<const ShaderInfo>& info) noexcept {
     if (!info) {
         return;
     }
@@ -389,19 +386,20 @@ void ShaderCache::CacheResolved(GPUVAddr shader_addr, size_t memory_id, u64 map_
     entry.info = info;
 }
 
-void ShaderCache::Register(std::unique_ptr<ShaderInfo> data, VAddr addr, size_t size) {
+void ShaderCache::Register(const std::shared_ptr<const ShaderInfo>& data, VAddr addr, size_t size) {
     std::scoped_lock lock{invalidation_mutex, lookup_mutex};
 
     const VAddr addr_end = addr + size;
-    Entry* const entry = NewEntry(addr, addr_end, data.get());
+    auto [it, inserted] =
+        lookup_cache.try_emplace(addr, std::make_unique<Entry>(Entry{addr, addr_end, data}));
+    ASSERT(inserted);
+    Entry* const entry = it->second.get();
     page_filter.Mark(addr, size);
 
     const u64 page_end = (addr_end + YUZU_PAGESIZE - 1) >> YUZU_PAGEBITS;
     for (u64 page = addr >> YUZU_PAGEBITS; page < page_end; ++page) {
         invalidation_cache[page].push_back(entry);
     }
-
-    storage.push_back(std::move(data));
 
     device_memory.UpdatePagesCachedCount(addr, size, 1);
 }
@@ -431,35 +429,18 @@ void ShaderCache::RemovePendingShaders() {
     if (marked_for_removal.empty()) {
         return;
     }
-    invalidation_serial.fetch_add(1, std::memory_order_release);
     // Remove duplicates
     std::ranges::sort(marked_for_removal);
     marked_for_removal.erase(std::unique(marked_for_removal.begin(), marked_for_removal.end()),
                              marked_for_removal.end());
-    // Linear growth anyways - maybe consider static_vector instead?
-    boost::container::small_vector<ShaderInfo*, 16> removed_shaders;
     std::scoped_lock lock{lookup_mutex};
     for (Entry* const entry : marked_for_removal) {
-        removed_shaders.push_back(entry->data);
         auto const it = lookup_cache.find(entry->addr_start);
         ASSERT(it != lookup_cache.end());
         lookup_cache.erase(it);
     }
     marked_for_removal.clear();
-
-    if (!removed_shaders.empty()) {
-        if (removed_shaders.size() > 16) {
-            std::ranges::sort(removed_shaders, std::less<ShaderInfo*>{});
-            std::erase_if(storage, [&removed_shaders](const std::unique_ptr<ShaderInfo>& shader) {
-                return std::binary_search(removed_shaders.begin(), removed_shaders.end(),
-                                          shader.get(), std::less<ShaderInfo*>{});
-            });
-        } else {
-            std::erase_if(storage, [&removed_shaders](const std::unique_ptr<ShaderInfo>& shader) {
-                return std::ranges::find(removed_shaders, shader.get()) != removed_shaders.end();
-            });
-        }
-    }
+    invalidation_serial.fetch_add(1, std::memory_order_release);
 }
 
 void ShaderCache::InvalidatePageEntries(std::vector<Entry*>& entries, VAddr addr, VAddr addr_end) {
@@ -508,16 +489,9 @@ void ShaderCache::UnmarkMemory(Entry* entry) {
     device_memory.UpdatePagesCachedCount(addr, size, -1);
 }
 
-ShaderCache::Entry* ShaderCache::NewEntry(VAddr addr, VAddr addr_end, ShaderInfo* data) {
-    auto entry = std::make_unique<Entry>(Entry{addr, addr_end, data});
-    Entry* const entry_pointer = entry.get();
-
-    lookup_cache.emplace(addr, std::move(entry));
-    return entry_pointer;
-}
-
-const ShaderInfo* ShaderCache::MakeShaderInfo(GenericEnvironment& env, VAddr cpu_addr) {
-    auto info = std::make_unique<ShaderInfo>();
+std::shared_ptr<const ShaderInfo> ShaderCache::MakeShaderInfo(GenericEnvironment& env,
+                                                              VAddr cpu_addr) {
+    auto info = std::make_shared<ShaderInfo>();
     if (const std::optional<u64> cached_hash{env.Analyze()}) {
         info->unique_hash = *cached_hash;
         info->size_bytes = env.CachedSizeBytes();
@@ -530,10 +504,11 @@ const ShaderInfo* ShaderCache::MakeShaderInfo(GenericEnvironment& env, VAddr cpu
         info->size_bytes = env.ReadSizeBytes();
     }
     info->lowered_native = env.LoweredNative();
+    info->writes_fragment_depth =
+        env.ShaderStage() == Shader::Stage::Fragment && env.SPH().ps.omap.depth != 0;
     const size_t size_bytes{env.SourceSizeBytes() ? env.SourceSizeBytes() : info->size_bytes};
-    const ShaderInfo* const result{info.get()};
-    Register(std::move(info), cpu_addr, size_bytes);
-    return result;
+    Register(info, cpu_addr, size_bytes);
+    return info;
 }
 
 } // namespace VideoCommon

@@ -89,6 +89,9 @@ struct TransformFeedbackVarying {
 struct RuntimeInfo {
     std::array<AttributeType, 32> generic_input_types{};
     VaryingState previous_stage_stores;
+    std::array<u32, 2> clip_distance_locations{~0U, ~0U};
+    bool clip_distance_varying_input{};
+    bool clip_distance_varying_output{};
     /// Fragment stage after a mesh program: generic inputs it writes per primitive.
     std::bitset<32> per_primitive_generics{};
     /// Screen-linear generics the fragment stage reads: the last vertex stage writes them times
@@ -99,6 +102,8 @@ struct RuntimeInfo {
 
     bool convert_depth_mode{};
     bool force_early_z{};
+    std::array<f32, 2> fragment_depth_clamp_range{};
+    bool use_array_instance_id{};
 
     TessPrimitive tess_primitive{};
     TessSpacing tess_spacing{};

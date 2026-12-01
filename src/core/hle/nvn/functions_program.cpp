@@ -14,26 +14,27 @@
 // and the code areas at SetShaders (nxnative keyed its replay by the stage's hash instead) and
 // derives the stage of each entry from its control section.
 //
-// Functions of the program family without a body here (ray tracing: nvnProgramBuilder{Get,Set}
-// MaxCallableRecursionDepth / MaxTraceRecursionDepth / ProgramRayTracingFlags / RayTracingModules,
-// debug data hashes, subroutine linkage, nvnProgramGetDeviceComputeMemorySize / ScratchBytesPerWarp /
-// ShaderGroupHandle / SubtileSize) have no prototype and no known semantics: they stay unregistered
-// so the HLE counts them as unimplemented.
 namespace Core::NvnHle::Hle {
 namespace {
 
 /// One entry per NVN stage at most (0..5 as on NVN1, 6 task and 7 mesh).
 constexpr s32 MaxStages = static_cast<s32>(VideoCommon::Nvn::PROGRAM_STAGES);
 
-// NVN2 NVNprogramBuilder in place (nxnative prog_builder_t {NVNdevice* dev; const NVNshaderData* sd;
-// int n;}, 0x18 bytes with 4 bytes of padding after `n`). The padding holds the sample shading mode,
-// which nxnative does not keep. [UNVERIFIED] the real NVN2 builder's size (nxnative uses 0x18 as
-// well).
+// NVN2 NVNprogramBuilder in place. The extension fields fit within the opaque 0x80-byte builder.
 constexpr u64 PgbDevice = 0x00;
 constexpr u64 PgbShaders = 0x08;
 constexpr u64 PgbCount = 0x10;
 constexpr u64 PgbSampleShading = 0x14;
-constexpr u64 PgbBytes = 0x18;
+constexpr u64 PgbMaxCallableDepth = 0x18;
+constexpr u64 PgbMaxTraceDepth = 0x1C;
+constexpr u64 PgbRayTracingFlags = 0x20;
+constexpr u64 PgbLinkageCount = 0x24;
+constexpr u64 PgbLinkage = 0x28;
+constexpr u64 PgbHashCount = 0x30;
+constexpr u64 PgbModuleCount = 0x34;
+constexpr u64 PgbHashes = 0x38;
+constexpr u64 PgbModules = 0x40;
+constexpr u64 PgbBytes = 0x48;
 
 // nvnProgramSetShadersExt entry: NVNshaderData{data, control} plus an 8-byte extension field
 // (nxnative: filled from Super Mario Bros. Wonder's main 0x1074ff0, and by Donkey Kong Bananza).
@@ -161,6 +162,8 @@ void nvnProgramBuilderSetDefaults(Call& c) {
     const u64 device = c.Load<u64>(builder + PgbDevice);
     c.Zero(builder, PgbBytes);
     c.Store<u64>(builder + PgbDevice, device);
+    c.Store<s32>(builder + PgbMaxCallableDepth, 2);
+    c.Store<s32>(builder + PgbMaxTraceDepth, 2);
 }
 
 void nvnProgramBuilderSetDevice(Call& c) {
@@ -199,6 +202,36 @@ void nvnProgramBuilderGetSampleShading(Call& c) {
     c.ret.SetU32(c.Load<u32>(c.args.NextPointer() + PgbSampleShading));
 }
 
+template <u64 Offset>
+void SetProgramBuilderInteger(Call& c) {
+    const u64 builder = c.args.NextPointer();
+    c.Store<s32>(builder + Offset, c.args.NextS32());
+}
+
+template <u64 Offset, u64 CountOffset>
+void SetProgramBuilderArray(Call& c) {
+    const u64 builder = c.args.NextPointer();
+    c.Store<s32>(builder + CountOffset, c.args.NextS32());
+    c.Store<u64>(builder + Offset, c.args.NextPointer());
+}
+
+template <u64 Offset>
+void GetProgramBuilderInteger(Call& c) {
+    c.ret.SetU32(c.Load<u32>(c.args.NextPointer() + Offset));
+}
+
+template <u64 Offset>
+void GetProgramBuilderPointer(Call& c) {
+    c.ret.SetU64(c.Load<u64>(c.args.NextPointer() + Offset));
+}
+
+/// Programs without ray tracing stages have no handle to write.
+void nvnProgramGetShaderGroupHandle(Call&) {}
+
+void nvnProgramGetScratchBytesPerWarp(Call& c) {
+    c.ret.SetU64(0);
+}
+
 /// nvnProgramInitialize + SetShaders over the builder's array (3.2.0 sdk+0x5e56b0: the same object
 /// setup, then the SetShaders path). A builder without shaders gives an empty program.
 void nvnProgramInitializeFromBuilder(Call& c) {
@@ -230,6 +263,30 @@ void RegisterProgramFunctions(Registry& registry) {
     NVN_HLE(registry, nvnProgramBuilderGetShaderCount);
     NVN_HLE(registry, nvnProgramBuilderGetShaders);
     NVN_HLE(registry, nvnProgramBuilderGetSampleShading);
+    registry.Add<&SetProgramBuilderInteger<PgbMaxCallableDepth>>(
+        "nvnProgramBuilderSetMaxCallableRecursionDepth");
+    registry.Add<&GetProgramBuilderInteger<PgbMaxCallableDepth>>(
+        "nvnProgramBuilderGetMaxCallableRecursionDepth");
+    registry.Add<&SetProgramBuilderInteger<PgbMaxTraceDepth>>(
+        "nvnProgramBuilderSetMaxTraceRecursionDepth");
+    registry.Add<&GetProgramBuilderInteger<PgbMaxTraceDepth>>(
+        "nvnProgramBuilderGetMaxTraceRecursionDepth");
+    registry.Add<&SetProgramBuilderInteger<PgbRayTracingFlags>>(
+        "nvnProgramBuilderSetProgramRayTracingFlags");
+    registry.Add<&GetProgramBuilderInteger<PgbRayTracingFlags>>(
+        "nvnProgramBuilderGetProgramRayTracingFlags");
+    registry.Add<&SetProgramBuilderArray<PgbLinkage, PgbLinkageCount>>(
+        "nvnProgramBuilderSetSubroutineLinkage");
+    registry.Add<&GetProgramBuilderPointer<PgbLinkage>>("nvnProgramBuilderGetSubroutineLinkage");
+    registry.Add<&GetProgramBuilderInteger<PgbLinkageCount>>(
+        "nvnProgramBuilderGetSubroutineLinkageCount");
+    registry.Add<&SetProgramBuilderArray<PgbHashes, PgbHashCount>>(
+        "nvnProgramBuilderSetDebugDataHashes");
+    registry.Add<&GetProgramBuilderPointer<PgbHashes>>("nvnProgramBuilderGetDebugDataHashes");
+    registry.Add<&SetProgramBuilderArray<PgbModules, PgbModuleCount>>(
+        "nvnProgramBuilderSetRayTracingModules");
+    NVN_HLE(registry, nvnProgramGetShaderGroupHandle);
+    NVN_HLE(registry, nvnProgramGetScratchBytesPerWarp);
     NVN_HLE(registry, nvnProgramInitializeFromBuilder);
 }
 

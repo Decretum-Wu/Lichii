@@ -2247,6 +2247,12 @@ public:
                 return (GPUVAddr{limit_addr_high} << 32) | GPUVAddr{limit_addr_low};
             }
 
+            u64 SizeInBytes() const {
+                const GPUVAddr start = StartAddress();
+                const GPUVAddr last = EndAddress();
+                return last >= start ? last - start + 1 : 0;
+            }
+
             /// Adjust the index buffer offset so it points to the first desired index.
             GPUVAddr IndexStart() const {
                 return StartAddress() + size_t{first} * size_t{FormatSizeInBytes()};
@@ -3074,6 +3080,8 @@ public:
             Maxwell3D::Regs::VertexBuffer vertex_buffer;
             Maxwell3D::Regs::IndexBuffer index_buffer;
             u32 base_instance{};
+            u32 array_instance{};
+            bool use_array_instance_id{};
             u32 instance_count{};
             /// Deferred instances already drawn by flushes in the middle of the current loop.
             u32 drawn_instances{};
@@ -3215,8 +3223,9 @@ public:
 
     /// GpuSplit's back (fast_maxwell3d): CallMethod for each of up to 64 single writes to the
     /// constant buffer data registers, uploaded in one memory write within a device page.
-    void CallConstBufferWords(Core::System& system, const u32* methods, const u32* arguments,
-                              u32 count);
+    static constexpr u32 MaxConstBufferBatch = 64;
+    /// Replay validated split-ring method words for a constant-buffer upload.
+    void ReplayConstBufferWords(Core::System& system, std::span<const u64> entries);
 
     /// GpuSplit's back (fast_maxwell3d): processes a contiguous run of non-executable state
     /// register writes from the SPSC ring in one loop.

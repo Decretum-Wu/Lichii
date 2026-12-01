@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "common/alignment.h"
 #include "common/boot_counter.h"
 #include "common/logging.h"
 #include "core/hle/nvn/hle_call.h"
@@ -805,6 +806,27 @@ u32 SdkStorageClass(const SdkTexture& t, u32 device_flags) {
     return kind == KindGeneric ? 0x100 : kind | 0x100;
 }
 
+/// Raw classes distinguish linear layouts and the depth/stencil formats from tiled color.
+u32 SdkRawStorageClass(const SdkTexture& texture) {
+    if ((texture.flags & (Layout::TexFlag::Linear | Layout::TexFlag::LinearRenderTarget)) != 0) {
+        return 1;
+    }
+    switch (texture.format) {
+    case 0:
+        return 0;
+    case 0x31:
+    case 0x32:
+        return 3;
+    case 0x33:
+    case 0x35:
+        return 4;
+    case 0x36:
+        return 5;
+    default:
+        return 2;
+    }
+}
+
 /// Scaled aliquot count of a zcull mode letter (sdk+0x631b40).
 u32 ZcullScaled(u32 count, u8 mode) {
     switch (mode) {
@@ -1170,10 +1192,13 @@ void nvnTextureBuilderGetPackagedTextureData(Call& c) {
 }
 
 void nvnTextureBuilderGetPackagedTextureLayout(Call& c) {
-    // No prototype in the nxnative header. [INFERENCE] returns a pointer to the 8 layout bytes
-    // (NVNpackagedTextureLayout*), null when none was set.
     const u64 builder = c.args.NextPointer();
-    c.ret.SetU64(c.Load<u8>(builder + TbHasLayout) ? builder + TbLayout : 0);
+    const u64 out = c.args.NextPointer();
+    const bool present = c.Load<u8>(builder + TbHasLayout) != 0;
+    if (present && out != 0) {
+        c.Store(out, c.Load<std::array<u8, 8>>(builder + TbLayout));
+    }
+    c.ret.SetBool(present);
 }
 
 void nvnTextureBuilderGetSwizzle(Call& c) {
@@ -1229,11 +1254,9 @@ void nvnTextureBuilderGetStorageClass(Call& c) {
     c.ret.SetU32(SdkStorageClass(SdkTextureOf(b), c.runtime.device.flags.load()));
 }
 
-/// No prototype; nxnative returns 1 for the builder and the texture alike (the driver's raw
-/// class: meaning unverified; callers compare it with 1).
 void nvnTextureBuilderGetRawStorageClass(Call& c) {
-    static_cast<void>(c.args.NextPointer());
-    c.ret.SetU32(1);
+    const GuestTextureBuilder builder = c.Load<GuestTextureBuilder>(c.args.NextPointer());
+    c.ret.SetU32(SdkRawStorageClass(SdkTextureOf(builder)));
 }
 
 // ---- Texture views (in place, GuestTextureView) --------------------------------------------------
@@ -1639,8 +1662,8 @@ void nvnTextureGetStorageClass(Call& c) {
 }
 
 void nvnTextureGetRawStorageClass(Call& c) {
-    static_cast<void>(c.args.NextPointer());
-    c.ret.SetU32(1);
+    const auto desc = c.rec.GetTexture(c.args.NextPointer());
+    c.ret.SetU32(desc ? SdkRawStorageClass(SdkTextureOf(*desc)) : 0);
 }
 
 void nvnTextureGetMemoryPool(Call& c) {
@@ -1663,10 +1686,8 @@ void nvnTextureGetTextureAddress(Call& c) {
     c.ret.SetU64(binding ? binding->address : 0);
 }
 
-/// The unique id of the host object (not in nxnative; the NVN debug id only has to be unique).
 void nvnTextureGetDebugID(Call& c) {
-    const auto desc = c.rec.GetTexture(c.args.NextPointer());
-    c.ret.SetU64(desc ? desc->serial : 0);
+    c.ret.SetU64(0);
 }
 
 /// Two textures compare equal when they describe the same storage the same way. The channel
@@ -1710,6 +1731,25 @@ void nvnTextureGetViewOffset(Call& c) {
     const auto desc = c.rec.GetTexture(c.args.NextPointer());
     const u64 view = c.args.NextPointer();
     c.ret.SetU64(desc ? ViewOffset(c, ToLayout(*desc), view) : 0);
+}
+
+void nvnTextureGetNvRmSurfaceNVX(Call& c) {
+    const auto desc = c.rec.GetTexture(c.args.NextPointer());
+    const u64 view_va = c.args.NextPointer();
+    const u64 out = c.args.NextPointer();
+    if (!desc || out == 0) {
+        return;
+    }
+    const auto view = view_va ? c.Load<GuestTextureView>(view_va) : GuestTextureView{};
+    const u32 level = (view.set_bits & ::VideoCommon::Nvn::GUEST_VIEW_SET_LEVELS)
+                          ? std::min<u32>(view.base_level, 31)
+                          : 0;
+    const u64 offset = desc->pool_offset + ViewOffset(c, ToLayout(*desc), view_va);
+    c.Zero(out, 0x58);
+    c.Store<u32>(out, std::max(1u, desc->width >> level));
+    c.Store<u32>(out + 4, std::max(1u, desc->height >> level));
+    c.Store<u32>(out + 0x1C, static_cast<u32>(offset));
+    c.Store<u64>(out + 0x38, SdkStorageSize(SdkTextureOf(*desc), c.runtime.device.OlderSdk()));
 }
 
 /// No prototype and no nxnative body: the builder form of GetViewOffset, same arguments with the
@@ -1990,6 +2030,23 @@ void TexelAccess(Call& c, bool write, u64 texture, u64 view_va, u64 region_va, u
         return;
     }
 
+    const u64 stride =
+        Common::AlignUpLog2(u64{cols} * block.bytes, Tegra::Texture::GOB_SIZE_X_SHIFT);
+    const u64 gobs_in_x = stride >> Tegra::Texture::GOB_SIZE_X_SHIFT;
+    const u32 x_shift = Tegra::Texture::GOB_SIZE_SHIFT + tile_h + tile_d;
+    const u64 block_size = gobs_in_x << x_shift;
+    const u32 block_height_mask = (1u << tile_h) - 1u;
+    const u64 min_by = first_row >> Tegra::Texture::GOB_SIZE_Y_SHIFT;
+    const u64 max_by = (first_row + rows - 1) >> Tegra::Texture::GOB_SIZE_Y_SHIFT;
+    const u64 min_gx = (first_column_blocks * block.bytes) >> Tegra::Texture::GOB_SIZE_X_SHIFT;
+    const u64 max_gx =
+        ((first_column_blocks + region_cols) * block.bytes - 1) >> Tegra::Texture::GOB_SIZE_X_SHIFT;
+    const u64 calc_touch_begin = (min_by >> tile_h) * block_size + (min_gx << x_shift) +
+                                 ((min_by & block_height_mask) << Tegra::Texture::GOB_SIZE_SHIFT);
+    const u64 calc_touch_end =
+        (max_by >> tile_h) * block_size + (max_gx << x_shift) +
+        (((max_by & block_height_mask) + 1) << Tegra::Texture::GOB_SIZE_SHIFT);
+
     for (u32 slice = 0; slice < slice_count; ++slice) {
         u64 begin = 0;
         u64 end = 0;
@@ -1997,12 +2054,36 @@ void TexelAccess(Call& c, bool write, u64 texture, u64 view_va, u64 region_va, u
             bad("empty level");
             return;
         }
-        std::vector<u8> bytes(static_cast<size_t>(end - begin));
+        const u64 level_size = end - begin;
+        const bool narrowed = calc_touch_begin < calc_touch_end && calc_touch_end <= level_size &&
+                              calc_touch_begin <= 0xFFFFFFFFull;
+        const u64 touch_begin = narrowed ? calc_touch_begin : 0;
+        const u64 touch_size = narrowed ? (calc_touch_end - calc_touch_begin) : level_size;
+        const u32 base_offset = static_cast<u32>(touch_begin);
         const u64 guest_level = binding->address + begin;
-        if (!c.mem.Read(guest_level, bytes.data(), bytes.size())) {
-            bad("storage is not guest memory (virtual pool?)");
-            return;
+        const u64 touch_va = guest_level + touch_begin;
+        constexpr u64 PAGE_SIZE = 4096;
+        u8* direct_ptr = c.mem.Pointer(touch_va);
+        if (direct_ptr != nullptr && touch_size > 0) {
+            u64 offset = PAGE_SIZE - (touch_va & (PAGE_SIZE - 1));
+            while (offset < touch_size) {
+                if (c.mem.Pointer(touch_va + offset) != direct_ptr + offset) {
+                    direct_ptr = nullptr;
+                    break;
+                }
+                offset += PAGE_SIZE;
+            }
         }
+        std::vector<u8> bytes;
+        if (direct_ptr == nullptr) {
+            bytes.resize(static_cast<size_t>(touch_size));
+            if (!c.mem.Read(touch_va, bytes.data(), bytes.size())) {
+                bad("storage is not guest memory (virtual pool?)");
+                return;
+            }
+        }
+        const std::span<u8> tiled_span{direct_ptr != nullptr ? direct_ptr : bytes.data(),
+                                       static_cast<size_t>(touch_size)};
         const u64 caller = data + slice * image_pitch;
         // Packed host scratch (row_bytes per row, bounded by the level): the guest row stride
         // only places the rows in guest memory.
@@ -2015,23 +2096,24 @@ void TexelAccess(Call& c, bool write, u64 texture, u64 view_va, u64 region_va, u
                     return;
                 }
             }
-            Tegra::Texture::SwizzleSubrect(bytes, linear_bytes, block.bytes, cols, level_rows, 1,
-                                           static_cast<u32>(first_column_blocks),
+            Tegra::Texture::SwizzleSubrect(tiled_span, linear_bytes, block.bytes, cols, level_rows,
+                                           1, static_cast<u32>(first_column_blocks),
                                            static_cast<u32>(first_row), region_cols,
                                            static_cast<u32>(rows), tile_h, tile_d,
-                                           static_cast<u32>(row_bytes), true);
-            writes.Storage(guest_level, bytes.size());
-            if (!c.mem.Write(guest_level, bytes.data(), bytes.size())) {
+                                           static_cast<u32>(row_bytes), true, base_offset);
+            writes.Storage(touch_va, touch_size);
+            if (direct_ptr == nullptr &&
+                !c.mem.Write(touch_va, tiled_span.data(), tiled_span.size())) {
                 bad("guest memory access failed");
                 return;
             }
             continue;
         }
-        Tegra::Texture::UnswizzleSubrect(linear_bytes, bytes, block.bytes, cols, level_rows, 1,
+        Tegra::Texture::UnswizzleSubrect(linear_bytes, tiled_span, block.bytes, cols, level_rows, 1,
                                          static_cast<u32>(first_column_blocks),
                                          static_cast<u32>(first_row), region_cols,
                                          static_cast<u32>(rows), tile_h, tile_d,
-                                         static_cast<u32>(row_bytes), true);
+                                         static_cast<u32>(row_bytes), true, base_offset);
         for (u64 y = 0; y < rows; ++y) {
             writes.Caller(caller + y * pitch, row_bytes);
             if (!c.mem.Write(caller + y * pitch, linear_bytes.data() + y * row_bytes,
@@ -2178,6 +2260,7 @@ void RegisterTextureFunctions(Registry& registry) {
     NVN_HLE(registry, nvnTextureGetZCullStorageSize);
     NVN_HLE(registry, nvnTextureGetStorageClass);
     NVN_HLE(registry, nvnTextureGetRawStorageClass);
+    NVN_HLE(registry, nvnTextureGetNvRmSurfaceNVX);
     NVN_HLE(registry, nvnTextureGetViewOffset);
     NVN_HLE(registry, nvnTextureGetFlags);
     NVN_HLE(registry, nvnTextureGetTarget);

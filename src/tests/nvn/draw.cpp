@@ -638,38 +638,32 @@ TEST_CASE("NVN draw: a masked clear on a 3D texture slice only touches that slic
 }
 
 TEST_CASE("NVN draw: viewport and winding rules of the window origin", "[nvn]") {
-    using Vulkan::Nvn::ScissorTopRow;
     using Vulkan::Nvn::ToVulkanViewport;
     using Vulkan::Nvn::ViewportRect;
     using Vulkan::Nvn::VulkanFrontFaceCcw;
 
-    // The full-surface viewport is negative-height for both origins (clip +y lands on row 0).
     const ViewportRect full{0.0f, 0.0f, 1440.0f, 810.0f};
     for (const bool lower_left : {false, true}) {
-        const ViewportRect v = ToVulkanViewport(full, 810.0f, lower_left);
+        const ViewportRect v = ToVulkanViewport(full, lower_left);
         CHECK(v.x == 0.0f);
-        CHECK(v.y == 810.0f);
+        CHECK(v.y == (lower_left ? 0.0f : 810.0f));
         CHECK(v.width == 1440.0f);
-        CHECK(v.height == -810.0f);
+        CHECK(v.height == (lower_left ? 810.0f : -810.0f));
     }
 
-    // A sub-rectangle: UPPER_LEFT counts rows from the top, LOWER_LEFT from the bottom.
+    // Both origins place the rectangle on rows 100..400.
     const ViewportRect sub{10.0f, 100.0f, 200.0f, 300.0f};
-    const ViewportRect upper = ToVulkanViewport(sub, 810.0f, false);
+    const ViewportRect upper = ToVulkanViewport(sub, false);
     CHECK(upper.y == 400.0f); // rows 100..400, clip +y on row 100
     CHECK(upper.height == -300.0f);
-    const ViewportRect lower = ToVulkanViewport(sub, 810.0f, true);
-    CHECK(lower.y == 710.0f); // rows 410..710 (810 - 100 from the bottom edge)
-    CHECK(lower.height == -300.0f);
+    const ViewportRect lower = ToVulkanViewport(sub, true);
+    CHECK(lower.y == 100.0f);
+    CHECK(lower.height == 300.0f);
 
     // The experiment knob restores the positive-height viewport.
-    const ViewportRect inverted = ToVulkanViewport(sub, 810.0f, false, true);
+    const ViewportRect inverted = ToVulkanViewport(sub, false, true);
     CHECK(inverted.y == 100.0f);
     CHECK(inverted.height == 300.0f);
-
-    CHECK(ScissorTopRow(100, 300, 810, false) == 100);
-    CHECK(ScissorTopRow(100, 300, 810, true) == 410);
-    CHECK(ScissorTopRow(0, 810, 810, true) == 0);
 
     // The NVN winding is the Vulkan one.
     CHECK(VulkanFrontFaceCcw(true));

@@ -19,6 +19,7 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_host_import.h"
+#include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/renderer_vulkan/vk_multi_range_buffer.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
@@ -100,8 +101,7 @@ private:
     bool sparse_compatible{};
 };
 
-class QuadArrayIndexBuffer;
-class QuadStripIndexBuffer;
+class QuadIndexBuffer;
 
 class BufferCacheRuntime {
     friend Buffer;
@@ -125,7 +125,9 @@ public:
         return (vertex_repack_mask & (1U << binding)) != 0;
     }
 
-    u64 CurrentTick();
+    [[nodiscard]] u64 CurrentTick() const noexcept {
+        return master_semaphore.CurrentTick();
+    }
 
     bool IsFree(u64 tick);
 
@@ -166,10 +168,11 @@ public:
 
     void ClearBuffer(VkBuffer dest_buffer, u32 offset, size_t size, u32 value);
 
-    void BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format, u32 num_indices,
-                         u32 base_vertex, VkBuffer buffer, u32 offset, u32 size);
+    void BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format, u32 first_index,
+                         u32 num_indices, VkBuffer buffer, u32 offset, u32 size, bool provoke_last);
 
-    void BindQuadIndexBuffer(PrimitiveTopology topology, u32 first, u32 count);
+    void BindQuadIndexBuffer(PrimitiveTopology topology, u32 first, u32 count, bool provoke_last);
+    void BindGeneratedIndexBuffer(const StagingBufferRef& indices);
 
     void BindVertexBuffer(u32 index, VkBuffer buffer, u32 offset, u32 size, u32 stride);
 
@@ -340,12 +343,13 @@ private:
     const Device& device;
     MemoryAllocator& memory_allocator;
     Scheduler& scheduler;
+    const MasterSemaphore& master_semaphore;
     StagingBufferPool& staging_pool;
     HostImporter host_importer;
     GuestDescriptorQueue& guest_descriptor_queue;
 
-    std::shared_ptr<QuadArrayIndexBuffer> quad_array_index_buffer;
-    std::shared_ptr<QuadStripIndexBuffer> quad_strip_index_buffer;
+    std::array<std::shared_ptr<QuadIndexBuffer>, 2> quad_array_index_buffers;
+    std::array<std::shared_ptr<QuadIndexBuffer>, 2> quad_strip_index_buffers;
 
     vk::Buffer null_buffer;
 

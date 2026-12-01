@@ -26,6 +26,8 @@ set(SHADER_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/nvn_bc_copy.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/bc7_encoder.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/blit_color_float.frag
+    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_blit_color_point.frag
+    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_depth_stencil_pack.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/blit_color_srgb_to_linear.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/blit_color_square.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/block_linear_unswizzle_2d.comp
@@ -185,6 +187,8 @@ foreach(SOURCE_FILE IN ITEMS ${SHADER_FILES})
             set(SPIRV_DEPENDS astc_decode.glsl astc_bc.glsl bcn_encode.glsl)
         elseif (FILENAME STREQUAL "bc_encoder.comp")
             set(SPIRV_DEPENDS bcn_encode.glsl)
+        elseif (FILENAME MATCHES "^vulkan_fidelityfx_fsr_(easu|rcas)_")
+            set(SPIRV_DEPENDS fidelityfx_fsr.frag ${FIDELITYFX_FILES})
         endif()
         string(TOUPPER ${SHADER_NAME}_SPV SPIRV_VARIABLE_NAME)
         set(SPIRV_HEADER_FILE ${SHADER_DIR}/${SHADER_NAME}_spv.h)

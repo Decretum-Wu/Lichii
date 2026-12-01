@@ -22,6 +22,9 @@ struct HostTranslateInfo;
 
 namespace Shader::Maxwell {
 
+[[nodiscard]] IR::Program FinalizeProgram(IR::AbstractSyntaxList&& syntax_list, Environment& env,
+                                          const HostTranslateInfo& host_info);
+
 [[nodiscard]] IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool,
                                            ObjectPool<IR::Block>& block_pool, Environment& env,
                                            Flow::CFG& cfg, const HostTranslateInfo& host_info);
@@ -40,5 +43,10 @@ void ConvertLegacyToGeneric(IR::Program& program, const RuntimeInfo& runtime_inf
                                                       const HostTranslateInfo& host_info,
                                                       IR::Program& source_program,
                                                       Shader::OutputTopology output_topology);
+
+[[nodiscard]] IR::Program GenerateTessellationPassthrough(
+    ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Block>& block_pool,
+    const IR::Program& vertex, u32 patch_size, const std::array<u32, 6>& levels,
+    bool copy_clip_distances);
 
 } // namespace Shader::Maxwell
