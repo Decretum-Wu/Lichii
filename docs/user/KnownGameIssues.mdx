@@ -41,6 +41,10 @@ Representative reports: [DLSS replacement boot-crash reports (#509)](https://git
 
 ## Ocarina of Time
 
+A brief burst of noise near the end of the Song of Time was traced to reversed
+ADPCM sample signs. The burst disappeared when the same save was replayed with
+the corrected decoder.
+
 | Reports | What to try |
 | --- | --- |
 | Reported symptoms include black screens after the intro or during gameplay, crashes or GPU hangs on AMD, missing mesh geometry, freezes during transitions, and occasional texture defects. Reports vary by renderer, GPU, and build. | For AMD crashes, black screens, or GPU hangs, try `EDEN_NX2_NO_MESH=1` for one launch. This skips task/mesh draws and can remove mesh effects. For improved stability at a performance cost, try `EDEN_NX2_SPLIT=0` for one launch; it runs GPU work on one thread. `EDEN_NX2_TENSOR=1` or `stub` are experimental options reported for native matrix-multiply programs; use only when testing a matching shader-related failure. One report found `EDEN_NX2_FRAMES_AHEAD=2` improved frame timing, but it is experimental and not a general stability setting. |
