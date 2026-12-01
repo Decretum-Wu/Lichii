@@ -3,7 +3,6 @@
 
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -37,9 +36,8 @@ std::pair<const CaCertificateId, CertStore::Certificate> ProviderCa() {
 
 } // namespace
 
-CertStore::CertStore(std::map<CaCertificateId, Certificate> certs, bool single_provider_ca)
-    : m_certs{std::move(certs)}, m_provider_ca{ProviderCa()},
-      m_single_provider_ca{single_provider_ca} {
+CertStore::CertStore(std::map<CaCertificateId, Certificate> certs)
+    : m_certs{std::move(certs)}, m_provider_ca{ProviderCa()} {
     AddTestCa();
 }
 
@@ -53,9 +51,7 @@ void CertStore::AddTestCa() {
     }
 }
 
-CertStore::CertStore(Core::System& system)
-    : m_provider_ca{ProviderCa()},
-      m_single_provider_ca{std::getenv("EDEN_NX2_NEXTENDO_CERT_SINGLE") != nullptr} {
+CertStore::CertStore(Core::System& system) : m_provider_ca{ProviderCa()} {
     constexpr u64 CertStoreDataId = 0x0100000000000800ULL;
 
     AddTestCa();
@@ -121,15 +117,6 @@ CertStore::~CertStore() = default;
 template <typename F>
 void CertStore::ForEachCertificate(std::span<const CaCertificateId> certificate_ids, bool provider,
                                    F&& f) {
-    if (provider && m_single_provider_ca) {
-        for (const auto certificate_id : certificate_ids) {
-            const std::pair<const CaCertificateId, Certificate> entry{
-                certificate_id == CaCertificateId::All ? m_provider_ca.first : certificate_id,
-                m_provider_ca.second};
-            f(entry);
-        }
-        return;
-    }
     if (m_test_ca) {
         f(*m_test_ca);
     }
@@ -166,11 +153,9 @@ void CertStore::LogRequest(std::string_view call, std::span<const CaCertificateI
     this->ForEachCertificate(certificate_ids, provider, [&](const auto& entry) {
         returned.push_back(static_cast<s32>(entry.first));
     });
-    const char* const root = !provider                ? "no"
-                             : m_single_provider_ca ? "in every entry (single)"
-                                                    : "added";
     LOG_INFO(Service_SSL, "{}: ids [{}] -> {} entries [{}], provider root {}", call,
-             fmt::join(requested, ", "), returned.size(), fmt::join(returned, ", "), root);
+             fmt::join(requested, ", "), returned.size(), fmt::join(returned, ", "),
+             provider ? "added" : "no");
 }
 
 Result CertStore::GetCertificates(u32* out_num_entries, std::span<u8> out_data,

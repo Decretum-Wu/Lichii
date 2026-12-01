@@ -98,26 +98,3 @@ TEST_CASE("CertStore: the provider's NPLN root replaces the stock one while onli
     REQUIRE(Certificates(store, {CaCertificateId::NintendoClass2CAG3}) ==
             std::vector<Entry>{{CaCertificateId::NintendoClass2CAG3, {0x22, 0x22}}});
 }
-
-TEST_CASE("CertStore: one provider root entry per requested id in the single mode", "[core]") {
-    ResetSettings();
-    SCOPE_EXIT {
-        Settings::values.nextendo_enabled = false;
-    };
-    SSL::CertStore store{StockCertificates(), true};
-    const auto root = Common::Nextendo::NplnRootCertificate();
-
-    // Off the provider, the store answers as before.
-    REQUIRE(Certificates(store, {CaCertificateId::AmazonRootCA1}) ==
-            std::vector<Entry>{{CaCertificateId::AmazonRootCA1, {0x33, 0x33, 0x33}}});
-
-    Settings::values.nextendo_enabled = true;
-    REQUIRE(Certificates(store, {CaCertificateId::AmazonRootCA1}) ==
-            std::vector<Entry>{{CaCertificateId::AmazonRootCA1, root}});
-    REQUIRE(Certificates(store,
-                         {CaCertificateId::NintendoCAG3, CaCertificateId::NintendoClass2CAG3}) ==
-            std::vector<Entry>{{CaCertificateId::NintendoCAG3, root},
-                               {CaCertificateId::NintendoClass2CAG3, root}});
-    REQUIRE(Certificates(store, {CaCertificateId::All}) ==
-            std::vector<Entry>{{CaCertificateId::NintendoClass2CAG3, root}});
-}
