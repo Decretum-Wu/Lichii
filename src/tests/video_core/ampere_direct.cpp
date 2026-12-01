@@ -50,6 +50,8 @@ public:
         std::memset(&sph, 0, sizeof(sph));
         if (s == Shader::Stage::Fragment) {
             sph.ps.omap.target = 0xf;
+        } else if (s == Shader::Stage::TessellationControl) {
+            sph.common2.threads_per_input_primitive.Assign(3);
         }
     }
 
@@ -1238,6 +1240,46 @@ TEST_CASE("AnalyzeProgram records generic_attributes_read from native ALD instru
     INFO(analysis.error);
     REQUIRE(static_cast<bool>(analysis));
     CHECK(analysis.generic_attributes_read == ((1u << 0) | (1u << 3) | (1u << 4)));
+}
+
+TEST_CASE("Native Ampere tessellation uses patch inputs and outputs in Vulkan",
+          "[ampere_direct][video_core][tessellation]") {
+    using Shader::Ampere::TessellationStage;
+    using Shader::Stage;
+    constexpr LoweringOptions control{.tessellation_stage = TessellationStage::Control};
+    constexpr LoweringOptions evaluation{.tessellation_stage = TessellationStage::Evaluation};
+    constexpr Instruction write_outer{{0xff007322, 0xff, 0x000010ff, Sched}};
+    constexpr Instruction write_inner{{0xff007322, 0x000010ff, 0x000010ff, Sched}};
+    constexpr Instruction write_patch{{0xff007322, 0x000018ff, 0x000010ff, Sched}};
+    constexpr Instruction read_patch{{0xff057321, 0x000018ff, 0x00001000, Sched}};
+    constexpr Instruction read_outer{{0xff067321, 0x000000ff, 0x00001000, Sched}};
+    constexpr Instruction read_inner{{0xff077321, 0x000010ff, 0x00001000, Sched}};
+    constexpr Instruction read_coords{{0xff007321, 0x0002f000, 0x00008400, Sched}};
+    constexpr Instruction write_pos{{0xff007322, 0x00007000, 0x000004ff, Sched}};
+    constexpr Instruction write_varying{{0xff007322, 0x00008005, 0x000000ff, Sched}};
+    constexpr Instruction write_levels{{0xff007322, 0x00008406, 0x000004ff, Sched}};
+
+    IrPools control_pools;
+    const auto tcs = TranslateDirect(control_pools,
+        std::array{write_outer, write_inner, write_patch, EXIT}, {}, control,
+        Stage::TessellationControl);
+    CHECK(tcs.invocations == 3);
+    CHECK(tcs.info.stores_tess_level_outer);
+    CHECK(tcs.info.stores_tess_level_inner);
+    CHECK(tcs.info.uses_patches[0]);
+
+    IrPools eval_pools;
+    const auto tes = TranslateDirect(eval_pools,
+        std::array{read_patch, read_outer, read_inner, read_coords, write_pos, write_varying,
+                   write_levels, EXIT}, {}, evaluation,
+        Stage::TessellationEval);
+    CHECK(tes.info.uses_patches[0]);
+    CHECK(tes.info.loads_tess_level_outer);
+    CHECK(tes.info.loads_tess_level_inner);
+    CHECK(tes.info.loads[Shader::IR::Attribute::TessellationEvaluationPointU]);
+    CHECK(tes.info.loads[Shader::IR::Attribute::TessellationEvaluationPointV]);
+    CHECK_FALSE(AnalyzeProgram(std::array{write_patch, EXIT}, evaluation));
+    CHECK_FALSE(AnalyzeProgram(std::array{read_coords, EXIT}, control));
 }
 
 TEST_CASE("SPIR-V backend deduplicates bindless texture lookups per basic block",

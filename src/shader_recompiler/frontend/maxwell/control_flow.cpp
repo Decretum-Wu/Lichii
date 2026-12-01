@@ -292,7 +292,12 @@ CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Locati
             AnalyzeBRA(block, function_id, pc, inst, IsAbsoluteJump(opcode));
             break;
         case Opcode::RET:
-            block->end_class = EndClass::Return;
+            if (block->stack.Peek(Token::PRET)) {
+                const auto [target, stack]{block->stack.Pop(Token::PRET)};
+                block->branch_true = AddLabel(block, stack, target, function_id);
+            } else {
+                block->end_class = EndClass::Return;
+            }
             break;
         default:
             break;
@@ -331,7 +336,11 @@ CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Locati
     case Opcode::EXIT:
         return AnalyzeEXIT(block, function_id, pc, inst);
     case Opcode::PRET:
-        throw NotImplementedException("PRET flow analysis");
+        if (inst.branch.is_cbuf) {
+            throw NotImplementedException("PRET with constant buffer offset");
+        }
+        block->stack.Push(Token::PRET, BranchOffset(pc, inst));
+        return AnalysisState::Continue;
     case Opcode::CAL:
     case Opcode::JCAL: {
         const bool is_absolute{IsAbsoluteJump(opcode)};

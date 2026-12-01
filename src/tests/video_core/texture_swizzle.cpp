@@ -4,6 +4,7 @@
 // The block-linear swizzle copies whole 16-byte runs when the pixel size allows it. This checks
 // that against a pixel-at-a-time reference, in both directions and with the native GOB twist.
 
+#include <array>
 #include <cstring>
 #include <random>
 #include <span>
@@ -16,6 +17,57 @@
 #include "common/bit_util.h"
 #include "common/div_ceil.h"
 #include "video_core/textures/decoders.h"
+
+TEST_CASE("Tiled subrect copies honor reversed pitched rows", "[video_core][texture_swizzle]") {
+    using namespace Tegra::Texture;
+    constexpr u32 width = 4;
+    constexpr u32 height = 3;
+    constexpr u32 pitch = 6;
+    constexpr u8 padding = 0xaa;
+    constexpr std::array<u8, 12> linear{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    constexpr std::array<u8, 16> flipped{9, 10, 11, 12, padding, padding,
+                                         5, 6, 7, 8, padding, padding, 1, 2, 3, 4};
+    std::vector<u8> tiled(CalculateSize(true, 1, width, height, 1, 0, 0));
+    SwizzleSubrect(tiled, linear, 1, width, height, 1, 0, 0, width, height, 0, 0, width);
+    std::array<u8, flipped.size()> output;
+    output.fill(padding);
+    UnswizzleSubrect(output, tiled, 1, width, height, 1, 0, 0, width, height, 0, 0, pitch,
+                     false, 0, true);
+    CHECK(output == flipped);
+
+    SwizzleSubrect(tiled, flipped, 1, width, height, 1, 0, 0, width, height, 0, 0, pitch,
+                   false, 0, true);
+    std::array<u8, linear.size()> reloaded{};
+    UnswizzleSubrect(reloaded, tiled, 1, width, height, 1, 0, 0, width, height, 0, 0, width);
+    CHECK(reloaded == linear);
+}
+
+TEST_CASE("Tiled subrect copies start at the requested volume slice", "[video_core][texture_swizzle]") {
+    using namespace Tegra::Texture;
+    constexpr u32 width = 8;
+    constexpr u32 height = 8;
+    constexpr u32 depth = 4;
+    constexpr u32 block_depth = 1;
+    std::array<u8, width * height * depth> volume{};
+    std::array<u8, width * height> slice;
+    slice.fill(0x9a);
+    std::vector<u8> tiled(CalculateSize(true, 1, width, height, depth, 0, block_depth));
+
+    SwizzleSubrect(tiled, slice, 1, width, height, depth, 0, 0, width, height, 0, block_depth,
+                   width, false, 0, false, 3);
+    SwizzleSubrect(tiled, slice, 1, width, height, depth, 0, 0, width, height, 0, block_depth,
+                   width, false, 0, false, 1);
+    UnswizzleTexture(volume, tiled, 1, width, height, depth, 0, block_depth);
+    CHECK(std::ranges::equal(std::span{volume}.subspan(width * height, slice.size()), slice));
+    CHECK(std::ranges::equal(std::span{volume}.subspan(3 * width * height, slice.size()), slice));
+    CHECK(volume[0] == 0);
+    CHECK(volume[2 * width * height] == 0);
+
+    slice.fill(0);
+    UnswizzleSubrect(slice, tiled, 1, width, height, depth, 0, 0, width, height, 0, block_depth,
+                     width, false, 0, false, 3);
+    CHECK(std::ranges::all_of(slice, [](u8 value) { return value == 0x9a; }));
+}
 
 namespace {
 

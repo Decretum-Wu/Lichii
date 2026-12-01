@@ -59,8 +59,7 @@
 //                                  far their depth is from the pre-pass; dump the depth target)
 //   EDEN_NX2_NVN_ONLY_VS=h,h,..    draw only draws of the selected frame whose vertex program hash (hex) is listed
 //   EDEN_NX2_NVN_ONLY_DRAWS=a,b,.. draw only these draws (log numbering) of the selected frame
-//   EDEN_NX2_NVN_FLIP_VIEWPORT=1   positive-height viewports (the rule is negative; with it set
-//                                  use _FACE=1 too, see nvn_viewport.h)
+//   EDEN_NX2_NVN_FLIP_VIEWPORT=1   reverse the viewport's Y scale (see nvn_viewport.h)
 //   EDEN_NX2_NVN_DEPTH_MODE=0|1    override the device depth mode (0 near=-w, 1 near=0)
 
 #pragma once

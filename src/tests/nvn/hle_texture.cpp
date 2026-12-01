@@ -203,7 +203,8 @@ TEST_CASE("nvn hle texture: every builder setter lands at its nxnative offset", 
         CHECK(rig.Call("nvnTextureBuilderGetMemoryPool", {I(BUILDER)}) == POOL);
         CHECK(rig.Call("nvnTextureBuilderGetMemoryOffset", {I(BUILDER)}) == 0x2000);
         CHECK(rig.Call("nvnTextureBuilderGetPackagedTextureData", {I(BUILDER)}) == 0xABCDEF00);
-        CHECK(rig.Call("nvnTextureBuilderGetPackagedTextureLayout", {I(BUILDER)}) == BUILDER + 0x41);
+        CHECK(rig.Call("nvnTextureBuilderGetPackagedTextureLayout", {I(BUILDER), I(OUT)}) == 1);
+        CHECK(Get<std::array<u8, 8>>(rig, OUT) == Get<std::array<u8, 8>>(rig, BUILDER + 0x41));
         CHECK(rig.Call("nvnTextureBuilderGetDevice", {I(BUILDER)}) == 0xD0D0D0D0ULL);
         CHECK(static_cast<u32>(rig.Call("nvnTextureBuilderGetDepthStencilMode", {I(BUILDER)})) == 1);
         CHECK(static_cast<u32>(rig.Call("nvnTextureBuilderGetGLTextureName", {I(BUILDER)})) == 77);
@@ -221,7 +222,7 @@ TEST_CASE("nvn hle texture: every builder setter lands at its nxnative offset", 
         rig.Call("nvnTextureBuilderSetPackagedTextureLayout", {I(BUILDER), I(0)});
         CHECK(Get<u8>(rig, BUILDER + 0x40) == 0);
         CHECK(Get<s32>(rig, BUILDER + 0x2C) == 0);
-        CHECK(rig.Call("nvnTextureBuilderGetPackagedTextureLayout", {I(BUILDER)}) == 0);
+        CHECK(rig.Call("nvnTextureBuilderGetPackagedTextureLayout", {I(BUILDER), I(OUT)}) == 0);
     }
 
     SECTION("the swizzle is the identity until SetSwizzle is called") {
@@ -310,7 +311,7 @@ TEST_CASE("nvn hle texture: TextureInitialize produces the expected TextureDesc"
         CHECK(rig.Call("nvnTextureGetMemoryPool", {I(TEXTURE)}) == POOL);
         CHECK(rig.Call("nvnTextureGetMemoryOffset", {I(TEXTURE)}) == 0x4000);
         CHECK(rig.Call("nvnTextureGetTextureAddress", {I(TEXTURE)}) == pool->address + 0x4000);
-        CHECK(rig.Call("nvnTextureGetDebugID", {I(TEXTURE)}) == desc.serial);
+        CHECK(rig.Call("nvnTextureGetDebugID", {I(TEXTURE)}) == 0);
         rig.Call("nvnTextureGetSwizzle", {I(TEXTURE), I(OUT), I(OUT + 4), I(OUT + 8), I(OUT + 12)});
         CHECK(Get<std::array<s32, 4>>(rig, OUT) == std::array<s32, 4>{0, 1, 5, 2});
         // The SDK sizes the packaged layout from its first two bytes: block height 4, depth 2 and
@@ -936,7 +937,7 @@ TEST_CASE("nvn hle sampler: builder defaults write the nxnative layout verbatim"
     rig.Call("nvnSamplerBuilderSetDefaults", {I(SAMPLER_BUILDER)});
 
     std::vector<u8> expected(0x60, 0xCC);
-    std::fill(expected.begin(), expected.begin() + 0x30, 0);
+    std::fill(expected.begin(), expected.begin() + 0x38, 0);
     Put<u64>(expected, 0x00, 0xA1B2C3D4E5F60718ULL);
     Put<u8>(expected, 0x08, 1);  // min: LINEAR (SDK sdk+0x5ea460)
     Put<u8>(expected, 0x09, 1);  // mag: LINEAR
@@ -1002,20 +1003,18 @@ TEST_CASE("nvn hle sampler: setters mix floats and integers and land at their of
         CHECK(static_cast<u32>(rig.Call("nvnSamplerBuilderGetReductionFilter", {I(SAMPLER_BUILDER)})) == 2);
     }
 
-    SECTION("integer border colors are converted by value, not bit-cast") {
-        rig.memory.Put(INPUT, std::array<s32, 4>{1, -2, 3, 0});
+    SECTION("integer border colors retain all four words") {
+        const std::array<s32, 4> signed_border{1, -2, 3, 2147483647};
+        rig.memory.Put(INPUT, signed_border);
         rig.Call("nvnSamplerBuilderSetBorderColori", {I(SAMPLER_BUILDER), I(INPUT)});
-        CHECK(Get<std::array<f32, 4>>(rig, SAMPLER_BUILDER + 0x20) ==
-              std::array<f32, 4>{1.0f, -2.0f, 3.0f, 0.0f});
         rig.Call("nvnSamplerBuilderGetBorderColori", {I(SAMPLER_BUILDER), I(OUT)});
-        CHECK(Get<std::array<s32, 4>>(rig, OUT) == std::array<s32, 4>{1, -2, 3, 0});
+        CHECK(Get<std::array<s32, 4>>(rig, OUT) == signed_border);
 
-        rig.memory.Put(INPUT, std::array<u32, 4>{5, 6, 7, 1});
+        const std::array<u32, 4> unsigned_border{5, 6, 7, 0xfffffffeU};
+        rig.memory.Put(INPUT, unsigned_border);
         rig.Call("nvnSamplerBuilderSetBorderColorui", {I(SAMPLER_BUILDER), I(INPUT)});
-        CHECK(Get<std::array<f32, 4>>(rig, SAMPLER_BUILDER + 0x20) ==
-              std::array<f32, 4>{5.0f, 6.0f, 7.0f, 1.0f});
         rig.Call("nvnSamplerBuilderGetBorderColorui", {I(SAMPLER_BUILDER), I(OUT)});
-        CHECK(Get<std::array<u32, 4>>(rig, OUT) == std::array<u32, 4>{5, 6, 7, 1});
+        CHECK(Get<std::array<u32, 4>>(rig, OUT) == unsigned_border);
     }
 }
 
@@ -1072,7 +1071,7 @@ TEST_CASE("nvn hle sampler: SamplerInitialize produces the expected SamplerDesc"
         CHECK(Get<std::array<f32, 4>>(rig, OUT) == std::array<f32, 4>{1.0f, 0.5f, 0.25f, 0.125f});
         CHECK(rig.CallF("nvnSamplerGetMaxAnisotropy", {I(SAMPLER)}) == 16.0f);
         CHECK(static_cast<u32>(rig.Call("nvnSamplerGetReductionFilter", {I(SAMPLER)})) == 1);
-        CHECK(rig.Call("nvnSamplerGetDebugID", {I(SAMPLER)}) == desc.serial);
+        CHECK(rig.Call("nvnSamplerGetDebugID", {I(SAMPLER)}) == 0);
     }
 
     SECTION("Compare is true for equal state and false after any difference") {

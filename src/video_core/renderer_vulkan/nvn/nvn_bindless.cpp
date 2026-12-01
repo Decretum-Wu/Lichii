@@ -707,21 +707,31 @@ void DrawContext::BindlessPrime(DrawPlan& plan) {
         state.prime_seq = seq;
         state.prime_bytes = 0;
         state.prime_count = 0;
+        state.prime_memory.reset();
     }
-    if (budget_bytes == 0 || state.unprimed_slots.empty()) {
+    if (state.prime_bytes >= budget_bytes || state.prime_count >= BUDGET_COUNT ||
+        state.unprimed_slots.empty()) {
         return;
     }
-    const u64 device_budget = impl.device.GetDeviceMemoryBudget();
-    u64 device_used =
-        device_budget != 0
-            ? impl.device.GetDeviceMemoryUsage() + impl.device.GetDeviceMemorySlack()
-            : 0;
-    if (device_budget != 0 &&
-        (device_used >= device_budget - device_budget / 8 ||
-         impl.storage_cache_bytes >= impl.storage_cache_budget)) {
-        impl.TrimStorageCache();
-        device_used = impl.device.GetDeviceMemoryUsage() + impl.device.GetDeviceMemorySlack();
+    if (!state.prime_memory) {
+        const u64 budget = impl.device.GetDeviceMemoryBudget();
+        u64 used = 0;
+        if (budget != 0) {
+            used = impl.device.GetDeviceMemoryUsage() + impl.device.GetDeviceMemorySlack();
+            if (used >= budget - budget / 8 ||
+                impl.storage_cache_bytes >= impl.storage_cache_budget) {
+                impl.TrimStorageCache();
+                used = impl.device.GetDeviceMemoryUsage() + impl.device.GetDeviceMemorySlack();
+            }
+        }
+        state.prime_memory = BindlessState::PrimeMemory{budget, used, impl.storage_cache_bytes};
     }
+    const auto& memory = *state.prime_memory;
+    const u64 device_budget = memory.budget;
+    // Cache growth includes earlier primes. Account for planned primes too, before they allocate.
+    const u64 cache_growth =
+        (std::max)(impl.storage_cache_bytes, memory.storage_bytes) - memory.storage_bytes;
+    const u64 device_used = memory.used + (std::max)(cache_growth, state.prime_bytes);
     if (device_budget != 0 && device_used >= device_budget) {
         if (state.prime_paused_logs++ % 600 == 0) {
             LOG_INFO(Render_Vulkan,

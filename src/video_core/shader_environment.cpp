@@ -582,11 +582,18 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
         }
         if (status == Shader::Ampere::ProgramCaptureState::Result::Complete) break;
     }
+    using Shader::Ampere::TessellationStage;
+    const auto tessellation_stage = stage == Shader::Stage::TessellationControl
+                                        ? TessellationStage::Control
+                                    : stage == Shader::Stage::TessellationEval
+                                        ? TessellationStage::Evaluation
+                                        : TessellationStage::None;
     const Shader::Ampere::LoweringOptions opts{
         .geometry = geometry,
         .tensor = native_tensor,
         .compact_tensor = native_compact_tensor,
         .native_code_address = program_base + native_header_size,
+        .tessellation_stage = tessellation_stage,
     };
     auto analysis = Shader::Ampere::AnalyzeProgram(native, opts);
     // EDEN_NX2_REJECT=<hex address>,...: treat these programs as rejected (to find which newly
@@ -709,9 +716,13 @@ GraphicsEnvironment::GraphicsEnvironment(Tegra::Engines::Maxwell3D& maxwell3d_,
     const bool mesh_slot{native && regs.IsMeshEnabled() &&
                          (program == Maxwell::ShaderType::VertexB ||
                           program == Maxwell::ShaderType::Tessellation)};
+    const bool tessellation{!regs.IsMeshEnabled() &&
+                           (program == Maxwell::ShaderType::TessellationInit ||
+                            program == Maxwell::ShaderType::Tessellation) &&
+                           sph.common0.shader_type == static_cast<u32>(program)};
     if (native) {
         if (program != Maxwell::ShaderType::VertexB && program != Maxwell::ShaderType::Pixel &&
-            !mesh_slot && !geometry) {
+            !mesh_slot && !geometry && !tessellation) {
             throw Shader::RuntimeError("Unsupported native graphics shader stage {}", static_cast<u32>(program));
         }
         if (std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS")) {
@@ -724,7 +735,6 @@ GraphicsEnvironment::GraphicsEnvironment(Tegra::Engines::Maxwell3D& maxwell3d_,
                 dump.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
             }
         }
-        InitializeNativeCode(std::move(lowered_native_), 128, geometry);
     }
     gp_passthrough_mask = maxwell3d->regs.post_vtg_shader_attrib_skip_mask;
     switch (program) {
@@ -769,6 +779,9 @@ GraphicsEnvironment::GraphicsEnvironment(Tegra::Engines::Maxwell3D& maxwell3d_,
                                    geometry_pipeline.reserved[1]};
             gpu_memory->ReadBlock(address, &mesh_primitive_header, sizeof(mesh_primitive_header));
         }
+    }
+    if (native) {
+        InitializeNativeCode(std::move(lowered_native_), 128, geometry);
     }
     const u64 local_size{sph.LocalMemorySize()};
     ASSERT(local_size <= (std::numeric_limits<u32>::max)());
@@ -1091,6 +1104,9 @@ void FileEnvironment::Deserialize(std::ifstream& file, bool with_mesh_state, u64
     code.resize(Common::DivCeil(code_size, sizeof(u64)));
     file.read(reinterpret_cast<char*>(code.data()), code_size);
     unpacked_native = Shader::Ampere::UnpackNativeAmpereCode(code);
+    if (unpacked_native) {
+        native_branch_targets = Shader::Ampere::CollectBranchTargets(unpacked_native->instructions);
+    }
     for (size_t i = 0; i < num_texture_types; ++i) {
         u32 key;
         Shader::TextureType type;
@@ -1162,7 +1178,7 @@ std::optional<Shader::Ampere::NativeAmpereView> FileEnvironment::NativeAmperePro
         .code = unpacked_native->instructions,
         .options = unpacked_native->options,
         .uses_async_copy = unpacked_native->uses_async_copy,
-        .branch_targets = nullptr,
+        .branch_targets = &native_branch_targets,
     };
 }
 

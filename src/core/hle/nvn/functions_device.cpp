@@ -119,6 +119,11 @@ void nvnDeviceSetDebugLabel(Call& c) {
     static_cast<void>(c);
 }
 
+// The release driver accepts checkpoint configuration without enabling debug capture.
+void AcceptCheckpointSetting(Call& c) {
+    c.ret.SetBool(true);
+}
+
 /// The answers of the 1.0.0 SDK where they differ from 3.2.0's (see DeviceInfo).
 s32 OlderSdkDeviceInfo(u32 item, s32 value) {
     switch (item) {
@@ -446,6 +451,12 @@ void RegisterDeviceFunctions(Registry& registry) {
     NVN_HLE(registry, nvnDeviceInitialize);
     NVN_HLE(registry, nvnDeviceFinalize);
     NVN_HLE(registry, nvnDeviceSetDebugLabel);
+    registry.Add<&AcceptCheckpointSetting>("nvnDeviceSetAutomaticCheckpointsEnable");
+    registry.Add<&AcceptCheckpointSetting>("nvnDeviceSetAutomaticCheckpointsSamplingInterval");
+    registry.Add<&AcceptCheckpointSetting>("nvnDeviceSetAutomaticCheckpointsByDebugGroup");
+    registry.Add<&AcceptCheckpointSetting>("nvnDeviceSetCheckpointCallStacksEnable");
+    registry.Add<&AcceptCheckpointSetting>("nvnDeviceSetCheckpointMaxCallStacksDepth");
+    registry.Add<&AcceptCheckpointSetting>("nvnDeviceSetAutomaticCheckpointsMask");
     NVN_HLE(registry, nvnDeviceGetInteger);
     NVN_HLE(registry, nvnDeviceGetCurrentTimestampInNanoseconds);
     NVN_HLE(registry, nvnDeviceSetIntermediateShaderCache);

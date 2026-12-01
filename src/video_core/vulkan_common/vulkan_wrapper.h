@@ -221,6 +221,7 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkCmdBindVertexBuffers2EXT vkCmdBindVertexBuffers2EXT{};
     PFN_vkCmdBlitImage vkCmdBlitImage{};
     PFN_vkCmdClearAttachments vkCmdClearAttachments{};
+    PFN_vkCmdClearDepthStencilImage vkCmdClearDepthStencilImage{};
     PFN_vkCmdClearColorImage vkCmdClearColorImage{};
     PFN_vkCmdCopyBuffer vkCmdCopyBuffer{};
     PFN_vkCmdCopyBufferToImage vkCmdCopyBufferToImage{};
@@ -262,6 +263,9 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkCmdSetDepthTestEnableEXT vkCmdSetDepthTestEnableEXT{};
     PFN_vkCmdSetDepthWriteEnableEXT vkCmdSetDepthWriteEnableEXT{};
     PFN_vkCmdSetPrimitiveRestartEnableEXT vkCmdSetPrimitiveRestartEnableEXT{};
+#ifdef VK_EXT_primitive_restart_index
+    PFN_vkCmdSetPrimitiveRestartIndexEXT vkCmdSetPrimitiveRestartIndexEXT{};
+#endif
     PFN_vkCmdSetRasterizerDiscardEnableEXT vkCmdSetRasterizerDiscardEnableEXT{};
     PFN_vkCmdSetAlphaToCoverageEnableEXT vkCmdSetAlphaToCoverageEnableEXT{};
     PFN_vkCmdSetAlphaToOneEnableEXT vkCmdSetAlphaToOneEnableEXT{};
@@ -272,6 +276,7 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkCmdSetDepthBiasEnableEXT vkCmdSetDepthBiasEnableEXT{};
     PFN_vkCmdSetLogicOpEnableEXT vkCmdSetLogicOpEnableEXT{};
     PFN_vkCmdSetDepthClampEnableEXT vkCmdSetDepthClampEnableEXT{};
+    PFN_vkCmdSetDepthClampRangeEXT vkCmdSetDepthClampRangeEXT{};
     PFN_vkCmdSetEvent vkCmdSetEvent{};
     PFN_vkCmdSetFrontFaceEXT vkCmdSetFrontFaceEXT{};
     PFN_vkCmdSetPatchControlPointsEXT vkCmdSetPatchControlPointsEXT{};
@@ -1423,6 +1428,12 @@ public:
         dld->vkCmdClearColorImage(handle, image, layout, &color, ranges.size(), ranges.data());
     }
 
+    void ClearDepthStencilImage(VkImage image, VkClearDepthStencilValue value,
+                                Span<VkImageSubresourceRange> ranges) const noexcept {
+        dld->vkCmdClearDepthStencilImage(handle, image, VK_IMAGE_LAYOUT_GENERAL, &value,
+                                        ranges.size(), ranges.data());
+    }
+
     void BlitImage(VkImage src_image, VkImageLayout src_layout, VkImage dst_image,
                    VkImageLayout dst_layout, Span<VkImageBlit> regions,
                    VkFilter filter) const noexcept {
@@ -1694,6 +1705,12 @@ public:
         dld->vkCmdSetPrimitiveRestartEnableEXT(handle, enable ? VK_TRUE : VK_FALSE);
     }
 
+#ifdef VK_EXT_primitive_restart_index
+    void SetPrimitiveRestartIndexEXT(u32 index) const noexcept {
+        dld->vkCmdSetPrimitiveRestartIndexEXT(handle, index);
+    }
+#endif
+
     void SetRasterizerDiscardEnableEXT(bool enable) const noexcept {
         dld->vkCmdSetRasterizerDiscardEnableEXT(handle, enable ? VK_TRUE : VK_FALSE);
     }
@@ -1736,6 +1753,12 @@ public:
 
     void SetDepthClampEnableEXT(bool enable) const noexcept {
         dld->vkCmdSetDepthClampEnableEXT(handle, enable ? VK_TRUE : VK_FALSE);
+    }
+
+    void SetDepthClampRangeEXT(const VkDepthClampRangeEXT* range) const noexcept {
+        const auto mode = range ? VK_DEPTH_CLAMP_MODE_USER_DEFINED_RANGE_EXT
+                                : VK_DEPTH_CLAMP_MODE_VIEWPORT_RANGE_EXT;
+        dld->vkCmdSetDepthClampRangeEXT(handle, mode, range);
     }
 
     void SetFrontFaceEXT(VkFrontFace front_face) const noexcept {

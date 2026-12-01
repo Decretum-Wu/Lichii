@@ -12,6 +12,7 @@
 #include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/ampere/control_flow.h"
 #include "shader_recompiler/frontend/ir/attribute.h"
+#include "shader_recompiler/frontend/ir/patch.h"
 #include "shader_recompiler/frontend/ir/reg.h"
 
 namespace Shader::Ampere {
@@ -50,9 +51,32 @@ struct Compare {
     return static_cast<s64>(raw << 14) >> 14;
 }
 
+void MarkBranchTargets(std::span<u8> targets, u32 index, const Instruction& insn) {
+    const u32 opcode = insn.Bits(0, 12);
+    const u32 predicate = insn.Bits(12, 4);
+    if (predicate == 15 || (opcode == 0x947 && insn.Bits(32, 2) == 2)) {
+        return;
+    }
+    const auto mark = [&](s64 target) {
+        if (target >= 0 && static_cast<size_t>(target) < targets.size()) {
+            targets[static_cast<size_t>(target)] = 1;
+        }
+    };
+    if ((opcode == 0x947 || opcode == 0x94d) && predicate != 7 && insn.Bits(87, 4) != 7) {
+        mark(index + 1);
+    }
+    if (opcode == 0x944 || opcode == 0x947) {
+        const u32 low = opcode == 0x947 ? insn.words[1] & ~3U : insn.words[1];
+        const u64 raw = low | (u64{insn.words[2] & 0x3ffff} << 32);
+        const s64 target = s64{index} * 16 + 16 + SignExtend50(raw);
+        if (target >= 0 && target % 16 == 0) {
+            mark(target / 16);
+        }
+    }
+}
+
 [[nodiscard]] constexpr u32 CbufBank(const Instruction& insn) noexcept {
-    const u32 value = insn.Bits(54, 5);
-    return value == 24 ? 17U : value;
+    return ConstantBank(insn);
 }
 
 [[nodiscard]] constexpr bool ValidCbuf(const Instruction& insn) noexcept {
@@ -95,7 +119,7 @@ void Split(Flow::Block* old_block, Flow::Block* new_block, Maxwell::Location pc)
 }
 
 [[nodiscard]] bool ValidateTier1Instruction(const Instruction& insn, const LoweringOptions& options,
-                                            std::string_view& error) noexcept {
+                                            bool lower_extended, std::string_view& error) noexcept {
     const u32 opcode = insn.Bits(0, 12);
     const u32 dest = insn.Bits(16, 8);
     const u32 pred = insn.Bits(12, 4);
@@ -157,11 +181,11 @@ void Split(Flow::Block* old_block, Flow::Block* new_block, Maxwell::Location pc)
     }
     case 0xab9: case 0xabb: {
         const u32 width = insn.Bits(73, 3);
-        const u32 alignment = !LowerExtended() ? 4U
+        const u32 alignment = !lower_extended ? 4U
                               : opcode == 0xabb ? 1U
                               : width >= 4     ? 4U
                                                : (width >= 2 ? 2U : 1U);
-        if ((!LowerExtended() && width < 4) || dest >= 63 || width > 5 ||
+        if ((!lower_extended && width < 4) || dest >= 63 || width > 5 ||
             (width == 5 && ((dest & 1) || dest + 1 >= 63)) || CbufBank(insn) >= 18 ||
             (insn.Bits(38, 16) % alignment) != 0 || insn.Bits(62, 2) ||
             (insn.words[2] & ~0xe00U) != (opcode == 0xab9 ? 0U : 0x08000000U) ||
@@ -221,7 +245,12 @@ void Split(Flow::Block* old_block, Flow::Block* new_block, Maxwell::Location pc)
         if (first_out != 7 && first_out == second_out) {
             return fail("native three-input carry mode");
         }
-        if (!extended && (insn.Bits(77, 4) != 15 || insn.Bits(87, 4) != 15)) {
+        // Plain IADD3 also accepts zero in the unused carry input fields.
+        const u32 carry0 = insn.Bits(77, 4);
+        const u32 carry1 = insn.Bits(87, 4);
+        const bool no_carry = (carry0 == 15 && carry1 == 15) ||
+                              (!is_uniform && carry0 == 0 && carry1 == 0);
+        if (!extended && !no_carry) {
             return fail("native three-input carry mode");
         }
         if (form == 5 || form == 3) {
@@ -355,7 +384,8 @@ void Split(Flow::Block* old_block, Flow::Block* new_block, Maxwell::Location pc)
         if (is_uniform && (dest > 63 || insn.Bits(24, 8) > 63 || insn.Bits(64, 8) > 63)) {
             return fail("native uniform arithmetic register");
         }
-        return (insn.words[1] <= 0xffffU && (insn.words[2] & ~0xffU) == 0U)
+        const u32 uniform_flag = is_uniform ? 0x08000000U : 0U;
+        return (insn.words[1] <= 0xffffU && (insn.words[2] & ~0xffU) == uniform_flag)
                    ? true
                    : fail("native permutation mode");
     }
@@ -443,7 +473,7 @@ void Split(Flow::Block* old_block, Flow::Block* new_block, Maxwell::Location pc)
                    ? true
                    : fail("native uniform vote mode");
     case 0x3c2:
-        return (dest < 63 && !insn.words[1] && insn.words[2] == 0x000e0000U)
+        return (dest <= 63 && !insn.words[1] && (insn.words[2] & ~0x000e0000U) == 0)
                    ? true
                    : fail("native register-to-uniform mode");
     case 0x3c4: {
@@ -823,7 +853,7 @@ struct AmpereBranchTableInfo {
             return std::nullopt;
         }
         const Instruction& ldc = code[*ldc_idx];
-        return TrackGprJumpTable(code, *ldc_idx, ldc_reg, CbufBank(ldc), ldc.Bits(38, 16),
+        return TrackGprJumpTable(code, *ldc_idx, ldc_reg, CbufBank(ldc), ConstantOffset(ldc),
                                  GprReg(brx.Bits(24, 8)));
     }
 
@@ -856,7 +886,7 @@ struct AmpereBranchTableInfo {
     }
     const Instruction& uldc = code[*uldc_idx];
     const u32 cbuf_index = CbufBank(uldc);
-    const u32 cbuf_offset = uldc.Bits(38, 16);
+    const u32 cbuf_offset = ConstantOffset(uldc);
 
     std::optional<u32> shl_idx;
     u32 shl_ur = ldc_ur;
@@ -983,20 +1013,10 @@ struct AmpereBranchTableInfo {
     return std::nullopt;
 }
 
-[[nodiscard]] std::optional<std::string_view> ResolveTensorMode(
-    const LoweringOptions& options) noexcept {
-    if (const char* const forced_mode = std::getenv("EDEN_NX2_TENSOR"); forced_mode != nullptr) {
-        return std::string_view{forced_mode};
-    }
-    if (!options.tensor) {
-        return std::nullopt;
-    }
-    return options.compact_tensor ? std::string_view{"compact"} : std::string_view{"1"};
-}
-
 [[nodiscard]] bool ValidateTier2Instruction(std::span<const Instruction> code, u32 index,
                                             const Instruction& insn,
                                             const LoweringOptions& options,
+                                            bool lower_extended, bool tensor_enabled,
                                             u32& required_texture_buffer,
                                             const std::vector<u8>& branch_targets,
                                             std::string_view& error) noexcept {
@@ -1222,7 +1242,7 @@ struct AmpereBranchTableInfo {
     }
     case 0x243: // F2IP
         if ((insn.words[1] & ~0xffU) || (insn.words[2] & ~0xd8ffU) != 0x400U ||
-            (!LowerExtended() && insn.Bits(24, 8) != 255U)) {
+            (!lower_extended && insn.Bits(24, 8) != 255U)) {
             return fail("native packed float-to-byte mode");
         }
         return true;
@@ -1281,7 +1301,7 @@ struct AmpereBranchTableInfo {
             return true;
         }
         if ((insn.words[2] & ~0x400U) != (uniform ? 0x08001000U : 0x1000U) ||
-            (insn.words[1] & (!uniform || LowerExtended() ? 0xcfffff00U : 0xffffff00U))) {
+            (insn.words[1] & (!uniform || lower_extended ? 0xcfffff00U : 0xffffff00U))) {
             return fail("native byte-to-float conversion mode");
         }
         return true;
@@ -1314,7 +1334,8 @@ struct AmpereBranchTableInfo {
         }
         const u32 u_raw = insn.Bits(32, 6);
         const bool descriptor = (insn.words[2] & ~(0x3fU | 0xe00U)) == 0x0c1e1100U;
-        if ((!descriptor &&
+        const bool evict_first = (insn.words[2] & ~0xe00U) == 0x080e0100U; // LDG.E.EF
+        if ((!descriptor && !evict_first &&
              (insn.words[2] & ~(0x04000000U | 0x3fU | 0xe00U | 0x6000U)) != 0x081e8100U) ||
             insn.Bits(38, 2) || u_raw >= 63U || (u_raw & 1U)) {
             return fail("native global load uniform addressing mode");
@@ -1337,7 +1358,9 @@ struct AmpereBranchTableInfo {
         if (opcode == 0x986) {
             const u32 u_raw = insn.Bits(64, 6);
             const bool descriptor = (insn.words[2] & ~(0x3fU | 0xe00U)) == 0x0c101100U;
-            if ((!descriptor &&
+            const bool evict_first =
+                (insn.words[2] & ~(0x3fU | 0xe00U)) == 0x08000100U; // STG.E.EF
+            if ((!descriptor && !evict_first &&
                  (insn.words[2] & ~(0x04000000U | 0x3fU | 0xe00U | 0x4000U)) != 0x0810a100U) ||
                 u_raw >= 63U || (u_raw & 1U) || !insn.Bits(72, 1)) {
                 return fail("native global store uniform addressing mode");
@@ -1485,17 +1508,29 @@ struct AmpereBranchTableInfo {
         }
         return true;
     case 0x321: case 0x322: { // ALD / AST
-        if (insn.Bits(76, 2) || insn.Bits(79, 1)) {
-            return fail("native indexed/patch attribute access");
-        }
+        const bool load = opcode == 0x321;
+        const bool patch = insn.Bits(76, 1) != 0;
+        const bool output = insn.Bits(79, 1) != 0;
+        const bool tess_control = options.tessellation_stage == TessellationStage::Control;
+        const bool tess_eval = options.tessellation_stage == TessellationStage::Evaluation;
         const u32 address = insn.Bits(40, 10);
         const u32 components = insn.Bits(74, 2) + 1U;
+        const bool tess_coords = tess_eval && !patch && address >= 0x2f0U &&
+                                 address + components * 4U <= 0x2f8U;
+        if (insn.Bits(77, 1) || (output && (!load || (!patch && !tess_coords))) ||
+            (patch && (load ? !(tess_eval || tess_control) || output != tess_control
+                            : !tess_control))) {
+            return fail("native indexed/patch attribute access");
+        }
         if ((address % 4U) != 0U || address + components * 4U > 0x400U ||
             insn.Bits(24, 8) != 255U) {
             return fail("native attribute address or indexing");
         }
+        if (patch && address / 4U + components > static_cast<u32>(IR::Patch::Component119) + 1) {
+            return fail("native patch attribute range");
+        }
         const u32 value_reg = opcode == 0x321 ? insn.Bits(16, 8) : insn.Bits(32, 8);
-        if (!(opcode == 0x322 && address == 0x5cU && components == 1U) && value_reg != 255U &&
+        if (!(!load && !patch && address == 0x5cU && components == 1U) && value_reg != 255U &&
             value_reg + components > 255U) {
             return fail("native attribute register range");
         }
@@ -1513,9 +1548,13 @@ struct AmpereBranchTableInfo {
         }
         return true;
     case 0x923: case 0x927: { // ISBERD / ISBEWR
-        if (options.geometry) {
+        const bool tessellation = options.tessellation_stage != TessellationStage::None;
+        if (options.geometry || tessellation) {
+            if (tessellation && (insn.words[1] || insn.words[2] || insn.Bits(24, 8) == 255)) {
+                return fail("native tessellation ISBERD mode");
+            }
             if (opcode != 0x923 || insn.Bits(75, 5) || insn.Bits(40, 24)) {
-                return fail("native geometry ISBERD mode");
+                return fail("native vertex handle read mode");
             }
             return true;
         }
@@ -1807,7 +1846,8 @@ struct AmpereBranchTableInfo {
         const u32 channels = insn.Bits(72, 4);
         const u32 dimension = insn.Bits(61, 3);
         const u32 dest = insn.Bits(16, 8);
-        if ((insn.words[2] & ~0xf00U) != 0x001e0000U || channels == 0U ||
+        // The eviction hint does not affect the formatted load result.
+        if ((insn.words[2] & ~0x00100f00U) != 0x000e0000U || channels == 0U ||
             dimension == 2U || dimension > 5U || binding >= 18U ||
             offset > 0x1fffU || insn.Bits(59, 2) || dest == 255U ||
             coordinate > (dimension >= 4U ? 252U : dimension <= 1U ? 254U : 253U)) {
@@ -1843,7 +1883,8 @@ struct AmpereBranchTableInfo {
         const u32 channels = insn.Bits(72, 4);
         const u32 mode = insn.words[2] & ~0xf00U;
         const bool strong = mode == 0x0010a000U;
-        if ((mode != 0x00100000U && !strong) || channels == 0U || (dimension != 1U && dimension < 3U) ||
+        const bool relaxed = (mode & ~0x00100000U) == 0;
+        if ((!relaxed && !strong) || channels == 0U || (dimension != 1U && dimension < 3U) ||
             dimension > 5U || binding >= 18U || offset > 0x1fffU || insn.Bits(59, 2) ||
             (data != 255U && data + static_cast<u32>(std::popcount(channels)) > 255U) ||
             coordinate > (dimension >= 4U ? 252U : dimension == 1U ? 254U : 253U)) {
@@ -1920,8 +1961,8 @@ struct AmpereBranchTableInfo {
             return fail("native matrix move mode");
         }
         return true;
-    case 0x23c: { // HMMA.1688/.16816.F16
-        if (!ResolveTensorMode(options)) {
+    case 0x23c: { // HMMA.1688/.16816.F16/F32
+        if (!tensor_enabled) {
             return fail("native matrix multiply (set EDEN_NX2_TENSOR to emulate)");
         }
         const u32 dest = insn.Bits(16, 8);
@@ -1929,13 +1970,15 @@ struct AmpereBranchTableInfo {
         const u32 b = insn.Bits(32, 8);
         const u32 c = insn.Bits(64, 8);
         const u32 shape = insn.words[2] & ~0xffU;
-        const u32 depth = shape == 0U ? 8U : 16U;
+        const u32 depth = (shape & 0x800U) ? 16U : 8U;
+        const u32 accumulator_count = (shape & 0x1000U) ? 4U : 2U;
         const u32 a_count = depth / 4U;
         const u32 b_count = depth / 8U;
-        if ((shape != 0U && shape != 0x800U) || (insn.words[1] & ~0xffU) || (dest & 1U) ||
-            dest + 2U > 255U || (a & (a_count - 1U)) || a + a_count > 255U ||
+        if ((shape & ~0x1800U) || (insn.words[1] & ~0xffU) ||
+            (dest & (accumulator_count - 1U)) || dest + accumulator_count > 255U ||
+            (a & (a_count - 1U)) || a + a_count > 255U ||
             (b & (b_count - 1U)) || b + b_count > 255U ||
-            (c != 255U && ((c & 1U) || c + 2U > 255U))) {
+            (c != 255U && ((c & (accumulator_count - 1U)) || c + accumulator_count > 255U))) {
             return fail("native matrix multiply mode");
         }
         return true;
@@ -2260,6 +2303,8 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
         analysis.error = "invalid native program size";
         return analysis;
     }
+    const bool lower_extended = LowerExtended();
+    const bool tensor_enabled = ResolveTensorMode(options).has_value();
     analysis.uses_async_copy = std::any_of(code.begin(), code.end(), [](const Instruction& insn) {
         return insn.Bits(0, 12) == 0xfae;
     });
@@ -2281,11 +2326,6 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
         analysis.source_size = 0;
         return analysis;
     };
-    const auto mark_target = [&](s64 target) {
-        if (target >= 0 && static_cast<size_t>(target) < analysis.branch_targets.size()) {
-            analysis.branch_targets[static_cast<size_t>(target)] = 1;
-        }
-    };
     const auto finish = [&](u32 index) {
         for (const auto& relocation : relocations) {
             if (relocation.target > index) {
@@ -2304,6 +2344,7 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
         if (native_predicate == 15) {
             continue; // @!PT: compiler padding
         }
+        MarkBranchTargets(analysis.branch_targets, index, insn);
         std::optional<u32> active_link;
         if (main_exited) {
             u32 active_entry = 0;
@@ -2326,14 +2367,8 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
 
         switch (opcode) {
         case 0x949: case 0x958: { // BRX / BRXU
-            if (native_predicate != 7 ||
-                (insn.words[2] & ~0x3ffffU) != (opcode == 0x958 ? 0x0b800000U : 0x03800000U)) {
+            if ((insn.words[2] & ~0x3ffffU) != (opcode == 0x958 ? 0x0b800000U : 0x03800000U)) {
                 return fail(index, "native computed branch mode");
-            }
-            const u64 raw = insn.words[1] | (u64{insn.words[2] & 0x3ffff} << 32);
-            const s64 relative = SignExtend50(raw);
-            if (s64{index} * 16 + 16 + relative != 0) {
-                return fail(index, "native computed branch relative base");
             }
             if (opcode == 0x958 && insn.Bits(24, 8) >= 63) {
                 return fail(index, "native uniform computed branch source");
@@ -2345,11 +2380,10 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
             if (native_predicate != 7 && insn.words[1] == 16 && insn.words[2] == 0x03c00000 &&
                 index + 2 < code.size() && code[index + 1].Bits(0, 12) == 0x947) {
                 relocations.push_back({static_cast<s64>(index + 2), false});
-                mark_target(static_cast<s64>(index + 2));
                 break;
             }
             const std::optional<u32> link = FindCallLinkRegister(code, index);
-            if (main_exited || insn.words[0] != 0x7944 ||
+            if (main_exited || (insn.words[0] & ~0xf000U) != 0x944 ||
                 (insn.words[2] & ~0x3ffffU) != 0x03c00000 || !link) {
                 return fail(index, "native call linkage mode");
             }
@@ -2368,7 +2402,6 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
             call_targets.push_back(target_idx);
             call_links.push_back(*link);
             relocations.push_back({static_cast<s64>(target_idx), true});
-            mark_target(target_idx);
             break;
         }
         case 0x950: { // RET.REL.NODEC
@@ -2383,13 +2416,17 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
             }
             const bool linked =
                 main_exited && VerifyReturnLink(code, index, active_entry, active_link, return_reg);
-            if (!linked || (insn.words[0] & 0x00ffffffU) != 0x00007950 || return_reg >= 249 ||
+            if (!linked || (insn.words[0] & 0x00ff0fffU) != 0x950 || return_reg >= 249 ||
                 (insn.words[2] & ~0x3ffffU) != 0x03c00000) {
                 return fail(index, "native return linkage mode");
             }
             const u64 raw = insn.words[1] | (u64{insn.words[2] & 0x3ffff} << 32);
             if (s64{index} * 16 + 16 + SignExtend50(raw) != 0) {
                 return fail(index, "native return relative base");
+            }
+            if (native_predicate != 7) {
+                relocations.push_back({static_cast<s64>(index + 1), false});
+                break;
             }
             bool complete = !computed_branch;
             for (u32 target : call_targets) {
@@ -2408,9 +2445,6 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
             if (mode == 2) {
                 break; // .DIV is a no-op
             }
-            if (insn.Bits(87, 4) != 7 && native_predicate != 7) {
-                mark_target(static_cast<s64>(index + 1));
-            }
             const u64 raw = (insn.words[1] & ~3U) | (u64{insn.words[2] & 0x3ffff} << 32);
             const s64 relative = SignExtend50(raw);
             const s64 target = s64{index} * 16 + 16 + relative;
@@ -2419,7 +2453,6 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
             }
             const s64 target_idx = target / 16;
             relocations.push_back({target_idx, false});
-            mark_target(target_idx);
             const auto unconditional_jump = [&](const Instruction& before) {
                 const u32 op = before.Bits(0, 12);
                 return before.Bits(12, 4) == 7 &&
@@ -2442,7 +2475,6 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
             if (insn.Bits(87, 4) != 7) {
                 if (native_predicate != 7) {
                     relocations.push_back({static_cast<s64>(index + 1), false});
-                    mark_target(static_cast<s64>(index + 1));
                 }
                 break;
             }
@@ -2503,19 +2535,20 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
         default: {
             if (IsDirectTier1Opcode(opcode)) {
                 std::string_view tier1_error;
-                if (!ValidateTier1Instruction(insn, options, tier1_error)) {
+                if (!ValidateTier1Instruction(insn, options, lower_extended, tier1_error)) {
                     return fail(index, tier1_error);
                 }
                 break;
             }
             if (IsDirectTier2Opcode(opcode)) {
                 std::string_view tier2_error;
-                if (!ValidateTier2Instruction(code, index, insn, options,
+                if (!ValidateTier2Instruction(code, index, insn, options, lower_extended,
+                                              tensor_enabled,
                                               analysis.required_texture_buffer,
                                               analysis.branch_targets, tier2_error)) {
                     return fail(index, tier2_error);
                 }
-                if (opcode == 0x321U && insn.Bits(16, 8) != 255U) {
+                if (opcode == 0x321U && !insn.Bits(76, 1) && insn.Bits(16, 8) != 255U) {
                     const u32 address = insn.Bits(40, 10);
                     const u32 components = insn.Bits(74, 2) + 1U;
                     const u32 base_attr = address / 4U;
@@ -2537,6 +2570,14 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
     return fail(static_cast<u32>(code.size()),
                 main_exited ? "native program lacks captured library return"
                             : "native program has no unconditional EXIT");
+}
+
+std::vector<u8> CollectBranchTargets(std::span<const Instruction> code) {
+    std::vector<u8> targets(code.size());
+    for (u32 index = 0; index < code.size(); ++index) {
+        MarkBranchTargets(targets, index, code[index]);
+    }
+    return targets;
 }
 
 namespace Flow {
@@ -2639,11 +2680,11 @@ void CFG::AnalyzeCondInst(Block* block, FunctionId function_id, Maxwell::Locatio
     *block = std::move(virtual_block);
     conditional_block->end = NextLocation(pc);
     conditional_block->end_class = insn_end_class;
+    conditional_block->cond = IR::Condition{true};
     Block* const endif_block{
         AddLabel(conditional_block, block->stack, NextLocation(pc), function_id)};
     block->branch_false = endif_block;
     if (insn_end_class == EndClass::Branch || insn_end_class == EndClass::Kill) {
-        conditional_block->cond = IR::Condition{true};
         conditional_block->branch_true = endif_block;
         conditional_block->branch_false = nullptr;
     }
@@ -2674,7 +2715,7 @@ CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Maxwel
     case 0x944:
         return AnalyzeCALL(block, function_id, pc, index, insn);
     case 0x950:
-        return AnalyzeRET(block, pc, index, insn);
+        return AnalyzeRET(block, function_id, pc, index, insn);
     case 0x949:
     case 0x958:
         return AnalyzeBRX(block, function_id, pc, index, insn);
@@ -2994,7 +3035,7 @@ CFG::AnalysisState CFG::AnalyzeCALL(Block* block, FunctionId function_id, Maxwel
         return AnalysisState::Branch;
     }
     const std::optional<u32> link = FindCallLinkRegister(code, index);
-    if (pg != 7 || insn.words[0] != 0x7944 || (insn.words[2] & ~0x3ffffU) != 0x03c00000 ||
+    if ((insn.words[0] & ~0xf000U) != 0x944 || (insn.words[2] & ~0x3ffffU) != 0x03c00000 ||
         !link) {
         throw RuntimeError("Invalid native CALL linkage at instruction {}", index);
     }
@@ -3003,6 +3044,19 @@ CFG::AnalysisState CFG::AnalyzeCALL(Block* block, FunctionId function_id, Maxwel
     if (byte_target < 0 || (byte_target % 16) != 0 ||
         static_cast<size_t>(byte_target / 16) >= code.size()) {
         throw RuntimeError("Invalid native CALL target {}", byte_target);
+    }
+    Block* call_block = block;
+    Block* return_block{};
+    if (pg != 7) {
+        const bool starts_at_call = block->begin == pc;
+        AnalyzeCondInst(block, function_id, pc, EndClass::Call, GuardCondition(0x944, pg));
+        if (!starts_at_call) {
+            return AnalysisState::Branch;
+        }
+        call_block = block->branch_true;
+        return_block = block->branch_false;
+    } else {
+        return_block = AddLabel(block, block->stack, NextLocation(pc), function_id);
     }
     const u32 target_idx = static_cast<u32>(byte_target / 16);
     const Maxwell::Location cal_pc = LocationOf(target_idx);
@@ -3014,22 +3068,27 @@ CFG::AnalysisState CFG::AnalyzeCALL(Block* block, FunctionId function_id, Maxwel
         functions.emplace_back(block_pool, cal_pc);
         call_sites.push_back({target_idx, *link});
     }
-    block->end_class = EndClass::Call;
-    block->function_call = call_id;
-    block->return_block = AddLabel(block, block->stack, NextLocation(pc), function_id);
-    block->end = NextLocation(pc);
+    call_block->end_class = EndClass::Call;
+    call_block->function_call = call_id;
+    call_block->return_block = return_block;
+    call_block->end = NextLocation(pc);
     return AnalysisState::Branch;
 }
 
-CFG::AnalysisState CFG::AnalyzeRET(Block* block, Maxwell::Location pc, u32 index,
-                                   const Instruction& insn) {
-    if (insn.Bits(12, 4) != 7 || (insn.words[0] & 0x00ffffffU) != 0x00007950 ||
-        insn.Bits(24, 8) >= 249 || (insn.words[2] & ~0x3ffffU) != 0x03c00000) {
+CFG::AnalysisState CFG::AnalyzeRET(Block* block, FunctionId function_id, Maxwell::Location pc,
+                                   u32 index, const Instruction& insn) {
+    if ((insn.words[0] & 0x00ff0fffU) != 0x950 || insn.Bits(24, 8) >= 249 ||
+        (insn.words[2] & ~0x3ffffU) != 0x03c00000) {
         throw RuntimeError("Invalid native RET mode at instruction {}", index);
     }
     const u64 raw = insn.words[1] | (u64{insn.words[2] & 0x3ffff} << 32);
     if (s64{index} * 16 + 16 + SignExtend50(raw) != 0) {
         throw RuntimeError("Invalid native RET relative base at instruction {}", index);
+    }
+    const IR::Condition guard = GuardCondition(0x950, insn.Bits(12, 4));
+    if (guard != IR::Condition{true}) {
+        AnalyzeCondInst(block, function_id, pc, EndClass::Return, guard);
+        return AnalysisState::Branch;
     }
     block->cond = IR::Condition{true};
     block->end_class = EndClass::Return;
@@ -3040,14 +3099,21 @@ CFG::AnalysisState CFG::AnalyzeRET(Block* block, Maxwell::Location pc, u32 index
 CFG::AnalysisState CFG::AnalyzeBRX(Block* block, FunctionId function_id, Maxwell::Location pc,
                                    u32 index, const Instruction& insn) {
     const u32 opcode = insn.Bits(0, 12);
-    if (insn.Bits(12, 4) != 7 ||
-        (insn.words[2] & ~0x3ffffU) != (opcode == 0x958 ? 0x0b800000U : 0x03800000U)) {
-        throw RuntimeError("Conditional or invalid native BRX at instruction {}", index);
+    if ((insn.words[2] & ~0x3ffffU) != (opcode == 0x958 ? 0x0b800000U : 0x03800000U)) {
+        throw RuntimeError("Invalid native BRX mode at instruction {}", index);
     }
+    const IR::Condition guard = GuardCondition(opcode, insn.Bits(12, 4));
+    const bool predicated = guard != IR::Condition{true};
+    if (predicated && block->begin != pc) {
+        block->end = pc;
+        block->cond = IR::Condition{true};
+        block->branch_true = AddLabel(block, block->stack, pc, function_id);
+        block->branch_false = nullptr;
+        return AnalysisState::Branch;
+    }
+
     const u64 raw = insn.words[1] | (u64{insn.words[2] & 0x3ffff} << 32);
-    if (s64{index} * 16 + 16 + SignExtend50(raw) != 0) {
-        throw RuntimeError("Invalid native BRX relative base at instruction {}", index);
-    }
+    const s64 base = s64{index} * 16 + 16 + SignExtend50(raw);
     const auto table = TrackAmpereIndirectBranchTable(code, index);
     if (!table) {
         const u32 lo = index > 20 ? index - 20 : 0;
@@ -3062,28 +3128,44 @@ CFG::AnalysisState CFG::AnalyzeBRX(Block* block, FunctionId function_id, Maxwell
     std::vector<u32> targets;
     targets.reserve(table->num_entries);
     for (u32 i = 0; i < table->num_entries; ++i) {
-        const u32 target = env.ReadCbufValue(table->cbuf_index, table->cbuf_offset + i * 4);
-        if ((target % 16) != 0 || static_cast<size_t>(target / 16) >= code.size()) {
+        const s32 offset = static_cast<s32>(
+            env.ReadCbufValue(table->cbuf_index, table->cbuf_offset + i * 4));
+        const s64 target = base + offset;
+        if (target < 0 || (target % 16) != 0 || static_cast<size_t>(target / 16) >= code.size()) {
             throw RuntimeError("Invalid native indirect branch target {:#x}", target);
         }
-        targets.push_back(target);
+        targets.push_back(static_cast<u32>(target));
     }
     std::ranges::sort(targets);
     targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
 
-    block->indirect_branches.reserve(targets.size());
+    Block* const dispatch = predicated ? block_pool.Create() : block;
+    if (predicated) {
+        dispatch->begin = pc;
+        dispatch->stack = block->stack;
+    }
+    dispatch->indirect_branches.reserve(targets.size());
     for (const u32 target : targets) {
         Block* const branch = AddLabel(block, block->stack, LocationOf(target / 16), function_id);
-        block->indirect_branches.push_back({
+        dispatch->indirect_branches.push_back({
             .block = branch,
             .address = target,
         });
     }
-    block->cond = IR::Condition{true};
-    block->end = NextLocation(pc);
-    block->end_class = EndClass::IndirectBranch;
-    block->branch_reg = table->branch_reg;
-    block->branch_offset = 0;
+    dispatch->cond = IR::Condition{true};
+    dispatch->end = NextLocation(pc);
+    dispatch->end_class = EndClass::IndirectBranch;
+    dispatch->branch_reg = table->branch_reg;
+    dispatch->branch_offset = static_cast<s32>(base);
+    if (predicated) {
+        block->begin = pc.Virtual();
+        block->end = block->begin;
+        block->end_class = EndClass::Branch;
+        block->cond = guard;
+        block->branch_true = dispatch;
+        block->branch_false = AddLabel(block, block->stack, NextLocation(pc), function_id);
+        functions[function_id].blocks.insert(*dispatch);
+    }
     return AnalysisState::Branch;
 }
 

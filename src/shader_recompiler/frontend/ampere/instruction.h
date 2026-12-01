@@ -3,11 +3,14 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/common_types.h"
@@ -28,11 +31,32 @@ struct Instruction {
 };
 static_assert(sizeof(Instruction) == 16);
 
+constexpr u32 FirstRootTableBank = 24;
+constexpr u32 RootTableCount = 8;
+constexpr u32 RootTableBytes = 0x100;
+constexpr u32 PackedRootTableBank = 17;
+
+[[nodiscard]] constexpr u32 ConstantBank(const Instruction& insn) noexcept {
+    const u32 bank = insn.Bits(54, 5);
+    return bank >= FirstRootTableBank ? PackedRootTableBank : bank;
+}
+
+[[nodiscard]] constexpr u32 ConstantOffset(const Instruction& insn) noexcept {
+    const u32 bank = insn.Bits(54, 5);
+    const u32 table_offset =
+        bank >= FirstRootTableBank ? (bank - FirstRootTableBank) * RootTableBytes : 0;
+    return insn.Bits(38, 16) + table_offset;
+}
+
+enum class TessellationStage : u8 { None, Control, Evaluation };
+
 struct LoweringOptions {
     bool geometry{};
     bool tensor{};
     bool compact_tensor{};
     u64 native_code_address{};
+    // Validation only. Translation gets the stage from the live or cached environment.
+    TessellationStage tessellation_stage{};
 };
 
 /// Non-owning view of a native Ampere program ready for direct translation.
@@ -48,6 +72,21 @@ struct NativeAmpereView {
 inline bool LowerExtended() {
     const char* value = std::getenv("EDEN_NX2_LOWER_EXTENDED");
     return value == nullptr || value[0] != '0';
+}
+
+[[nodiscard]] inline std::optional<std::string_view> ResolveTensorMode(
+    const LoweringOptions& options) {
+    static const std::optional<std::string> forced_mode = []() -> std::optional<std::string> {
+        const char* value = std::getenv("EDEN_NX2_TENSOR");
+        return value ? std::optional<std::string>{value} : std::nullopt;
+    }();
+    if (forced_mode) {
+        return std::string_view{*forced_mode};
+    }
+    if (!options.tensor) {
+        return std::nullopt;
+    }
+    return options.compact_tensor ? std::string_view{"compact"} : std::string_view{"1"};
 }
 
 // EDEN_NX2_STRONG_GLOBAL_FENCE=1: LDG/STG .STRONG.GPU fenced with MEMBAR.GL on both sides
@@ -74,6 +113,19 @@ inline u64 NativeProgramKey(std::span<const Instruction> source) {
 
 constexpr u64 NativeAmpereCodeMagic = 0x455245504d41584eULL; // "NXAMPERE"
 
+[[nodiscard]] inline bool UsesNativeCodeAddress(std::span<const Instruction> code) {
+    return std::ranges::any_of(code, [](const Instruction& insn) {
+        // LEPC writing to a register, excluding instructions guarded by @!PT.
+        return insn.Bits(0, 12) == 0x34e && insn.Bits(16, 8) != 255 && insn.Bits(12, 4) != 15;
+    });
+}
+
+[[nodiscard]] inline bool UsesTensorMode(std::span<const Instruction> code) {
+    return std::ranges::any_of(code, [](const Instruction& insn) {
+        return insn.Bits(0, 12) == 0x23c && insn.Bits(12, 4) != 15; // HMMA, excluding @!PT
+    });
+}
+
 [[nodiscard]] inline bool HasNativeAmpereCode(std::span<const u64> code) noexcept {
     return code.size() >= 14 && code.back() == NativeAmpereCodeMagic;
 }
@@ -90,10 +142,16 @@ constexpr u64 NativeAmpereCodeMagic = 0x455245504d41584eULL; // "NXAMPERE"
         packed.resize(base + native.size() * 2);
         std::memcpy(packed.data() + base, native.data(), native.size_bytes());
     }
-    const u64 flags = (u64{options.geometry} << 0) | (u64{options.tensor} << 1) |
-                      (u64{options.compact_tensor} << 2) | (u64{uses_async_copy} << 3);
+    // The live title can enable tensor mode for every shader. Match the offline key when
+    // the program never uses that mode.
+    const bool uses_tensor = (options.tensor || options.compact_tensor) && UsesTensorMode(native);
+    const u64 flags = (u64{options.geometry} << 0) | (u64{uses_tensor && options.tensor} << 1) |
+                      (u64{uses_tensor && options.compact_tensor} << 2) |
+                      (u64{uses_async_copy} << 3);
     packed.push_back(flags);
-    packed.push_back(options.native_code_address);
+    packed.push_back(options.native_code_address && UsesNativeCodeAddress(native)
+                         ? options.native_code_address
+                         : 0);
     packed.push_back(static_cast<u64>(native.size()));
     packed.push_back(NativeAmpereCodeMagic);
     return packed;

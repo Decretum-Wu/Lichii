@@ -24,18 +24,16 @@ inline constexpr u32 MESH_TASKS_3D_COMMAND_SIZE = 12;
 /// passes; the caller orders the reads and writes with barriers.
 class MeshIndirectGpu {
 public:
-    /// Push descriptors for the two storage buffers.
+    /// Push descriptors for the three storage buffers.
     [[nodiscard]] static bool Supported(const Device& device);
 
     explicit MeshIndirectGpu(const Device& device);
     ~MeshIndirectGpu();
 
-    /// Converts `draws` records `stride` bytes apart starting at `source_offset` of `source`
-    /// into `draws` tightly packed 12-byte records at `destination_offset` of `destination`
-    /// (aligned to the device's storage buffer offset alignment). `source_offset` and `stride`
-    /// are multiples of 4.
+    /// Converts the argument records and writes the shader's companion table.
     void Convert(vk::CommandBuffer cmd, VkBuffer source, u64 source_offset, u32 stride, u32 draws,
-                 VkBuffer destination, u64 destination_offset) const;
+                 u32 dimensions, u32 max_groups, VkBuffer destination, u64 destination_offset,
+                 VkBuffer parameters, u64 parameters_offset) const;
 
 private:
     const Device& device;

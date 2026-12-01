@@ -12,6 +12,8 @@ constexpr std::array function_names{
 #define NVN_FUNCTION(id, name, has_signature) std::string_view{#name},
 #include "video_core/nvn/nvn_functions.inc"
 #undef NVN_FUNCTION
+    std::string_view{"nvnMemoryPoolBuilderSetNativeHandleNVX"},
+    std::string_view{"nvnTextureGetNvRmSurfaceNVX"},
 };
 
 } // namespace

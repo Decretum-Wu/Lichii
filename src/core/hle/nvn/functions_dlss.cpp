@@ -181,7 +181,8 @@ constexpr u32 MethodUltraPerformance = 3;
 constexpr u32 MethodUltraQuality = 4;
 constexpr u32 MethodDlaa = 5;
 
-/// NVNformat of the two working textures GetStorageSize sizes (RG16F, RGBA16F).
+/// NVN formats used by the network's working textures.
+constexpr u64 FormatR16F = 0x05;
 constexpr u64 FormatRG16F = 0x11;
 constexpr u64 FormatRGBA16F = 0x29;
 
@@ -297,6 +298,48 @@ u64 WorkingTextureSize(Call& c, const Builder& b, u64 format) {
     return c.CallNvn("nvnTextureBuilderGetStorageSize", {builder});
 }
 
+/// API 231.16 storage layout (Donkey Kong Bananza 1.0.0 sdk+0x5b8ee0).
+u64 OlderStorageSizeFor(Call& c, const Builder& b) {
+    const u64 width = static_cast<u64>(static_cast<s64>(b.width));
+    const u64 height = static_cast<u64>(static_cast<s64>(b.height));
+    const u64 area = (width + 64) * (height + 64);
+    const u64 area_pages = Page(area + 0xfff);
+    const u64 rg16f = Page(WorkingTextureSize(c, b, FormatRG16F) + 0xfff);
+    const u64 rgba16f = Page(WorkingTextureSize(c, b, FormatRGBA16F) + 0xfff);
+    const u64 entries = static_cast<u64>(static_cast<s64>(b.max_evaluation_entries)) << 16;
+    const bool extra = (b.flags & VC::DLSS_FLAG_EXTRA_STORAGE) != 0;
+    const bool preset_8 = b.preset == 8;
+    const bool balanced = b.method == MethodBalanced;
+
+    u64 total = rg16f + entries + 0x2000;
+    if (preset_8) {
+        total += 10 * area_pages + ((10 * area + 0x1ffe) & ~u64{0x1fff});
+        total += (balanced ? 0x114000 : 0x187000) + 0x4c000;
+        total += Page(area + 0x753ff) + 0x1000;
+        total += 6 * area_pages + (balanced ? 0x10d000 : 0x20c000);
+    } else if (extra) {
+        total += 0x142000 + 0x12000 + Page(area + 0x753ff) + 2 * area_pages + 0x10a000;
+    } else {
+        total += 0x142000 + 0x119000;
+    }
+    if (preset_8 || extra) {
+        total += Page(2 * area + 0xe97ff) + 0x1000;
+    }
+
+    const u64 temp = Page(area + 0x399ff);
+    total += rgba16f + temp + 0x2000;
+    if (preset_8) {
+        const u64 r16f = Page(WorkingTextureSize(c, b, FormatR16F) + 0xfff);
+        total += 2 * (r16f + 0x1000);
+    }
+    total += Page(8 * area + 0x75803f) + 0x7000;
+    if (preset_8) {
+        total += Page(2 * area + 0xfff) + 0x1000;
+    }
+    // The release configuration leaves the SDK's additional global scratch option off.
+    return Page(total + rg16f + temp + 2 * rgba16f + 0xa000 + 0xfff);
+}
+
 /// nvnDlssNetworkBuilderGetStorageSize as the SDK computes it (OoT sdk+0x659fc0, Star Fox
 /// sdk+0x661790; checked against both SDKs' code for 2560 input combinations each): the sum of its
 /// page-aligned sub-allocations, which depend on the output size, the entries, Balanced (method 1),
@@ -304,6 +347,9 @@ u64 WorkingTextureSize(Call& c, const Builder& b, u64 format) {
 /// for presets 8/9, the storage of an RG16F and an RGBA16F texture of the output size. All
 /// arithmetic wraps like the SDK's 64-bit registers; the sizes and entries are sign-extended.
 u64 StorageSizeFor(Call& c, const Builder& b) {
+    if (c.runtime.device.OlderSdk()) {
+        return OlderStorageSizeFor(c, b);
+    }
     const u64 width = static_cast<u64>(static_cast<s64>(b.width));
     const u64 height = static_cast<u64>(static_cast<s64>(b.height));
     const u64 entries = static_cast<u64>(static_cast<s64>(b.max_evaluation_entries)) << 16;

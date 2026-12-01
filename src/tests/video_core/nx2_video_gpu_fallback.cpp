@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -501,57 +502,13 @@ TEST_CASE("Nx2 video host GPU probe keeps a host GPU that rejects a later packet
     CHECK_FALSE(Judge(cpu_took_over).gpu);
 }
 
-TEST_CASE("Nx2 video decodes on the host GPU when FFmpeg can", "[nx2_video]") {
-    const HostProbe probe = [] {
-        FFmpeg::Decoder decoder{Tegra::Host1x::NvdecCommon::VideoCodec::H264};
-        FFmpeg::HardwareContext hardware;
-        FFmpeg::DecoderContext context{decoder};
-        std::vector<int> events;
-        if (!hardware.InitializeForDecoder(context, decoder) || !context.OpenContext(decoder, {})) {
-            return Judge(events);
-        }
-        const auto receive = [&] {
-            while (const auto frame = context.ReceiveFrame()) {
-                events.push_back(frame->GetFrame()->format);
-            }
-        };
-        std::vector<Packet> taken;
-        for (auto packet : Packets()) {
-            const size_t size = packet.size();
-            packet.resize(size + AV_INPUT_BUFFER_PADDING_SIZE);
-            const FFmpeg::Packet sent{std::span{packet.data(), size}};
-            if (context.SendPacket(sent)) {
-                taken.push_back(packet);
-            } else {
-                const bool no_frame = std::ranges::all_of(
-                    events, [](int event) { return event == AV_PIX_FMT_NONE; });
-                events.push_back(AV_PIX_FMT_NONE);
-                FFmpeg::DecoderContext cpu{decoder};
-                bool took = no_frame && cpu.OpenContext(decoder, {});
-                for (const auto& old : taken) {
-                    took = took && cpu.SendPacket(FFmpeg::Packet{std::span{
-                                       old.data(), old.size() - AV_INPUT_BUFFER_PADDING_SIZE}});
-                    while (took && cpu.ReceiveFrame()) {
-                    }
-                }
-                if (took && cpu.SendPacket(sent)) {
-                    events.push_back(AV_PIX_FMT_YUV420P);
-                    break;
-                }
-            }
-            receive();
-        }
-        avcodec_send_packet(context.GetCodecContext(), nullptr);
-        receive();
-        return Judge(events);
-    }();
-
+TEST_CASE("Nx2 video decodes on the CPU even with GPU video decoding", "[nx2_video]") {
+    // A host GPU decoder competes with the renderer for the GPU; EDEN_NX2_VIDEO_GPU=1 opts in.
+    if (std::getenv("EDEN_NX2_VIDEO_GPU") != nullptr) {
+        SKIP("EDEN_NX2_VIDEO_GPU is set");
+    }
     Decoder decoder{Settings::NvdecEmulation::Gpu, Fault::None, Avc()};
     const auto pts = decoder.Play(Packets(), Fault::None);
-    if (!probe.rejected) {
-        CHECK(pts == all_frames);
-    }
-    CHECK(!pts.empty());
-    const int format = probe.gpu ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
-    CHECK(decoder.formats == std::vector<int>(pts.size(), format));
+    CHECK(pts == all_frames);
+    CHECK(decoder.formats == std::vector<int>(pts.size(), AV_PIX_FMT_YUV420P));
 }

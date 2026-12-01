@@ -806,6 +806,27 @@ u32 SdkStorageClass(const SdkTexture& t, u32 device_flags) {
     return kind == KindGeneric ? 0x100 : kind | 0x100;
 }
 
+/// Raw classes distinguish linear layouts and the depth/stencil formats from tiled color.
+u32 SdkRawStorageClass(const SdkTexture& texture) {
+    if ((texture.flags & (Layout::TexFlag::Linear | Layout::TexFlag::LinearRenderTarget)) != 0) {
+        return 1;
+    }
+    switch (texture.format) {
+    case 0:
+        return 0;
+    case 0x31:
+    case 0x32:
+        return 3;
+    case 0x33:
+    case 0x35:
+        return 4;
+    case 0x36:
+        return 5;
+    default:
+        return 2;
+    }
+}
+
 /// Scaled aliquot count of a zcull mode letter (sdk+0x631b40).
 u32 ZcullScaled(u32 count, u8 mode) {
     switch (mode) {
@@ -1171,10 +1192,13 @@ void nvnTextureBuilderGetPackagedTextureData(Call& c) {
 }
 
 void nvnTextureBuilderGetPackagedTextureLayout(Call& c) {
-    // No prototype in the nxnative header. [INFERENCE] returns a pointer to the 8 layout bytes
-    // (NVNpackagedTextureLayout*), null when none was set.
     const u64 builder = c.args.NextPointer();
-    c.ret.SetU64(c.Load<u8>(builder + TbHasLayout) ? builder + TbLayout : 0);
+    const u64 out = c.args.NextPointer();
+    const bool present = c.Load<u8>(builder + TbHasLayout) != 0;
+    if (present && out != 0) {
+        c.Store(out, c.Load<std::array<u8, 8>>(builder + TbLayout));
+    }
+    c.ret.SetBool(present);
 }
 
 void nvnTextureBuilderGetSwizzle(Call& c) {
@@ -1230,11 +1254,9 @@ void nvnTextureBuilderGetStorageClass(Call& c) {
     c.ret.SetU32(SdkStorageClass(SdkTextureOf(b), c.runtime.device.flags.load()));
 }
 
-/// No prototype; nxnative returns 1 for the builder and the texture alike (the driver's raw
-/// class: meaning unverified; callers compare it with 1).
 void nvnTextureBuilderGetRawStorageClass(Call& c) {
-    static_cast<void>(c.args.NextPointer());
-    c.ret.SetU32(1);
+    const GuestTextureBuilder builder = c.Load<GuestTextureBuilder>(c.args.NextPointer());
+    c.ret.SetU32(SdkRawStorageClass(SdkTextureOf(builder)));
 }
 
 // ---- Texture views (in place, GuestTextureView) --------------------------------------------------
@@ -1640,8 +1662,8 @@ void nvnTextureGetStorageClass(Call& c) {
 }
 
 void nvnTextureGetRawStorageClass(Call& c) {
-    static_cast<void>(c.args.NextPointer());
-    c.ret.SetU32(1);
+    const auto desc = c.rec.GetTexture(c.args.NextPointer());
+    c.ret.SetU32(desc ? SdkRawStorageClass(SdkTextureOf(*desc)) : 0);
 }
 
 void nvnTextureGetMemoryPool(Call& c) {
@@ -1664,10 +1686,8 @@ void nvnTextureGetTextureAddress(Call& c) {
     c.ret.SetU64(binding ? binding->address : 0);
 }
 
-/// The unique id of the host object (not in nxnative; the NVN debug id only has to be unique).
 void nvnTextureGetDebugID(Call& c) {
-    const auto desc = c.rec.GetTexture(c.args.NextPointer());
-    c.ret.SetU64(desc ? desc->serial : 0);
+    c.ret.SetU64(0);
 }
 
 /// Two textures compare equal when they describe the same storage the same way. The channel
@@ -1711,6 +1731,25 @@ void nvnTextureGetViewOffset(Call& c) {
     const auto desc = c.rec.GetTexture(c.args.NextPointer());
     const u64 view = c.args.NextPointer();
     c.ret.SetU64(desc ? ViewOffset(c, ToLayout(*desc), view) : 0);
+}
+
+void nvnTextureGetNvRmSurfaceNVX(Call& c) {
+    const auto desc = c.rec.GetTexture(c.args.NextPointer());
+    const u64 view_va = c.args.NextPointer();
+    const u64 out = c.args.NextPointer();
+    if (!desc || out == 0) {
+        return;
+    }
+    const auto view = view_va ? c.Load<GuestTextureView>(view_va) : GuestTextureView{};
+    const u32 level = (view.set_bits & ::VideoCommon::Nvn::GUEST_VIEW_SET_LEVELS)
+                          ? std::min<u32>(view.base_level, 31)
+                          : 0;
+    const u64 offset = desc->pool_offset + ViewOffset(c, ToLayout(*desc), view_va);
+    c.Zero(out, 0x58);
+    c.Store<u32>(out, std::max(1u, desc->width >> level));
+    c.Store<u32>(out + 4, std::max(1u, desc->height >> level));
+    c.Store<u32>(out + 0x1C, static_cast<u32>(offset));
+    c.Store<u64>(out + 0x38, SdkStorageSize(SdkTextureOf(*desc), c.runtime.device.OlderSdk()));
 }
 
 /// No prototype and no nxnative body: the builder form of GetViewOffset, same arguments with the
@@ -2221,6 +2260,7 @@ void RegisterTextureFunctions(Registry& registry) {
     NVN_HLE(registry, nvnTextureGetZCullStorageSize);
     NVN_HLE(registry, nvnTextureGetStorageClass);
     NVN_HLE(registry, nvnTextureGetRawStorageClass);
+    NVN_HLE(registry, nvnTextureGetNvRmSurfaceNVX);
     NVN_HLE(registry, nvnTextureGetViewOffset);
     NVN_HLE(registry, nvnTextureGetFlags);
     NVN_HLE(registry, nvnTextureGetTarget);

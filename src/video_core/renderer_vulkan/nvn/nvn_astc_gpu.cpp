@@ -24,8 +24,9 @@ struct PushConstants {
     u32 block_height;
     u32 block_height_mask;
     u32 native_tiling;
+    u32 srgb;
 };
-static_assert(sizeof(PushConstants) == 32);
+static_assert(sizeof(PushConstants) == 36);
 
 constexpr u32 BINDING_INPUT = 0;
 constexpr u32 BINDING_OUTPUT = 1;
@@ -177,6 +178,7 @@ void AstcGpuDecoder::DispatchLevel(vk::CommandBuffer cmd, VkBuffer input, u64 in
         .block_height = level.tile_height,
         .block_height_mask = (1u << level.tile_height) - 1u,
         .native_tiling = 1,
+        .srgb = level.srgb,
     };
     cmd.PushConstants(*pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, constants);
     cmd.Dispatch((level.columns + 7) / 8, (level.rows + 7) / 8, level.layers);

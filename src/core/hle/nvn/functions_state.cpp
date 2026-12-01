@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Vortex727 (FUKKO)
 // SPDX-License-Identifier: GPL-3.0-or-later AND MIT
 
+#include <algorithm>
+
 #include "common/boot_counter.h"
 #include "common/logging.h"
 #include "core/hle/nvn/hle_call.h"
@@ -407,17 +409,18 @@ void nvnMultisampleStateGetCoverageTruncationEnable(Call& c) {
         LoadMultisampleByte(c, state, MultisampleState::OFFSET_COVERAGE_TRUNCATION_ENABLE) != 0);
 }
 
-// (state, int* width, int* height). nxnative has no body; the host keeps no programmable grid, so
-// it reports an empty one (0 x 0). [UNVERIFIED] against the NVN2 driver.
 void nvnMultisampleStateGetSampleLocationsGrid(Call& c) {
-    static_cast<void>(c.args.NextPointer());
+    const u64 state = c.args.NextPointer();
     const u64 width = c.args.NextPointer();
     const u64 height = c.args.NextPointer();
+    const u8 samples = std::max(LoadMultisampleByte(c, state, MultisampleState::OFFSET_SAMPLES),
+                                LoadMultisampleByte(c, state, MultisampleState::OFFSET_RASTER_SAMPLES));
+    // The sample locations table holds up to sixteen positions, split between the pixels.
     if (width != 0) {
-        c.Store<s32>(width, 0);
+        c.Store<s32>(width, samples <= 1 ? 4 : samples <= 4 ? 2 : 1);
     }
     if (height != 0) {
-        c.Store<s32>(height, 0);
+        c.Store<s32>(height, samples <= 2 ? 4 : samples <= 8 ? 2 : 1);
     }
 }
 

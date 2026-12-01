@@ -492,6 +492,24 @@ TEST_CASE("nvn hle dlss: storage size is the SDK's (reference values from its ow
     }
 }
 
+TEST_CASE("nvn hle dlss: API 231.16 uses the earlier storage layout", "[nvn][dlss]") {
+    Rig rig;
+    rig.runtime.device.sdk_api_minor = 16;
+    Defaults(rig);
+    rig.Call("nvnDlssNetworkBuilderSetDevice", {Rig::I(BUILDER), Rig::I(DEVICE)});
+    const u64 working_textures = 2 * TexturePages(rig, 256, 256, FormatRG16F) +
+                                 3 * TexturePages(rig, 256, 256, FormatRGBA16F);
+    Describe(rig, 256, 256, 0);
+    CHECK(StorageSize(rig) == 0xb44000 + working_textures);
+
+    Describe(rig, 256, 256, 1);
+    rig.Call("nvnDlssNetworkBuilderSetPreset", {Rig::I(BUILDER), Rig::I(8)});
+    rig.Call("nvnDlssNetworkBuilderSetFlags", {Rig::I(BUILDER), Rig::I(0x20000000)});
+    rig.Call("nvnDlssNetworkBuilderSetMaxEvaluationEntries", {Rig::I(BUILDER), Rig::I(3)});
+    const u64 r16f = TexturePages(rig, 256, 256, 0x05);
+    CHECK(StorageSize(rig) == 0xfe0000 + working_textures + 2 * r16f);
+}
+
 TEST_CASE("nvn hle dlss: storage size follows entries, flag bit 29 and the device flags",
           "[nvn][dlss]") {
     Rig rig;

@@ -125,6 +125,7 @@ void Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkCmdBindVertexBuffers);
     X(vkCmdBlitImage);
     X(vkCmdClearAttachments);
+    X(vkCmdClearDepthStencilImage);
     X(vkCmdClearColorImage);
     X(vkCmdCopyBuffer);
     X(vkCmdCopyBufferToImage);
@@ -173,6 +174,9 @@ void Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkCmdSetDepthTestEnableEXT);
     X(vkCmdSetDepthWriteEnableEXT);
     X(vkCmdSetPrimitiveRestartEnableEXT);
+#ifdef VK_EXT_primitive_restart_index
+    X(vkCmdSetPrimitiveRestartIndexEXT);
+#endif
     X(vkCmdSetRasterizerDiscardEnableEXT);
     X(vkCmdSetAlphaToCoverageEnableEXT);
     X(vkCmdSetAlphaToOneEnableEXT);
@@ -182,6 +186,7 @@ void Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkCmdSetDepthBiasEnableEXT);
     X(vkCmdSetLogicOpEnableEXT);
     X(vkCmdSetDepthClampEnableEXT);
+    X(vkCmdSetDepthClampRangeEXT);
     X(vkCmdSetFrontFaceEXT);
     X(vkCmdSetLogicOpEXT);
     X(vkCmdSetPatchControlPointsEXT);

@@ -351,6 +351,7 @@ public:
     Id point_coord{};
     Id tess_coord{};
     Id clip_distances{};
+    std::array<Id, 2> output_clip_distance_varyings{};
     Id layer{};
     Id viewport_index{};
     Id viewport_mask{};
@@ -369,6 +370,7 @@ public:
     u32 rescaling_textures_member_index{};
     u32 rescaling_images_member_index{};
     u32 rescaling_downfactor_member_index{};
+    u32 rectangle_textures_member_index{~0U};
     u32 texture_rescaling_index{};
     u32 image_rescaling_index{};
 
@@ -430,12 +432,15 @@ public:
 
     bool need_input_position_indirect{};
     Id input_position{};
+    std::array<Id, 2> input_clip_distance_varyings{};
     std::array<InputGenericInfo, 32> input_generics{};
 
     Id output_point_size{};
     Id output_position{};
     std::array<std::array<GenericElementInfo, 4>, 32> output_generics{};
 
+    Id input_tess_level_outer{};
+    Id input_tess_level_inner{};
     Id output_tess_level_outer{};
     Id output_tess_level_inner{};
     std::array<Id, 30> patches{};

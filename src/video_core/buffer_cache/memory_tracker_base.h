@@ -162,11 +162,9 @@ public:
 
     /// Call 'func' for each CPU modified range and unmark those pages as CPU modified
     template <typename Func>
-    void ForEachUploadRange(VAddr query_cpu_range, u64 query_size, Func&& func,
-                            bool* upload_clean = nullptr) {
-        IteratePages<true>(query_cpu_range, query_size, [&func, upload_clean](Manager* manager, u64 offset, size_t size) {
-            manager->ForEachModifiedRange(Type::CPU, true, manager->cpu_addr + offset, size, func,
-                                          upload_clean);
+    void ForEachUploadRange(VAddr query_cpu_range, u64 query_size, Func&& func) {
+        IteratePages<true>(query_cpu_range, query_size, [&func](Manager* manager, u64 offset, size_t size) {
+            manager->ForEachModifiedRange(Type::CPU, true, manager->cpu_addr + offset, size, func);
         });
     }
 
@@ -198,9 +196,8 @@ public:
     /// ForEachUploadRange without the clean words (word_manager.h) at either end of each manager's
     /// part of the range: they have nothing to find or change. A per-word form of PR #161's skip.
     template <typename Func>
-    void ForEachDirtyUploadRange(VAddr query_cpu_range, u64 query_size, Func&& func,
-                                 bool* upload_clean = nullptr) {
-        IteratePages<true>(query_cpu_range, query_size, [&func, upload_clean](Manager* manager, u64 offset, size_t size) {
+    void ForEachDirtyUploadRange(VAddr query_cpu_range, u64 query_size, Func&& func) {
+        IteratePages<true>(query_cpu_range, query_size, [&func](Manager* manager, u64 offset, size_t size) {
             const u64 dirty =
                 manager->DirtyWords(offset / BYTES_PER_WORD, (offset + size - 1) / BYTES_PER_WORD);
             if (dirty == 0) {
@@ -210,7 +207,7 @@ public:
             const u64 end =
                 (std::min<u64>)(offset + size, (64 - std::countl_zero(dirty)) * BYTES_PER_WORD);
             manager->ForEachModifiedRange(Type::CPU, true, manager->cpu_addr + begin,
-                                          static_cast<s64>(end - begin), func, upload_clean);
+                                          static_cast<s64>(end - begin), func);
         });
     }
     /// Requires the range to be protected and CPU-clean, including at partially covered words.

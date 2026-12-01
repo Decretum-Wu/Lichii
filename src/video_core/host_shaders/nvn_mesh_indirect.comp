@@ -5,11 +5,8 @@
 
 // NVN HLE (Vulkan::Nvn::MeshIndirectGpu). The 1D mesh-task entries of NVN2
 // (nvnCommandBufferDrawMeshTasksIndirect, MultiDrawMeshTasksIndirect[Count]) keep their arguments
-// as {count, first} per draw; VK_EXT_mesh_shader reads {groupCountX, groupCountY, groupCountZ}.
-// One invocation rewrites one draw record into the destination array (12 bytes per draw).
-// VK_EXT_mesh_shader has no first workgroup: a draw whose `first` is not 0 is written as an empty
-// draw (0 groups) instead of drawing the wrong workgroups; the replay counts such calls when it
-// can see them (direct draws).
+// as {count, first} or {x, y, z}. Vulkan launches a one-dimensional grid and the task and mesh
+// shaders read the original values from the companion table in their driver bank.
 
 layout(local_size_x = 64) in;
 
@@ -21,10 +18,16 @@ layout(std430, binding = 1) writeonly buffer Destination {
     uint destination[];
 };
 
+layout(std430, binding = 2) writeonly buffer DrawParameters {
+    uvec4 parameters[];
+};
+
 layout(push_constant) uniform PushConstants {
     uint first_word;   // word of the first record in `source`
     uint stride_words; // words between records
     uint draws;        // records to convert
+    uint dimensions;
+    uint max_groups;
 } pc;
 
 void main() {
@@ -33,9 +36,20 @@ void main() {
         return;
     }
     const uint base = pc.first_word + draw * pc.stride_words;
-    const uint count = source[base];
-    const uint first = source[base + 1u];
-    destination[draw * 3u] = first == 0u ? count : 0u;
+    const uint x = source[base];
+    uint count = x;
+    if (pc.dimensions == 3u) {
+        const uint y = source[base + 1u];
+        const uint z = source[base + 2u];
+        count = 0u;
+        if (y != 0u && z != 0u && x <= pc.max_groups / y / z) {
+            count = x * y * z;
+        }
+        parameters[draw] = uvec4(0u, x, y, z);
+    } else {
+        parameters[draw] = uvec4(source[base + 1u], x, 1u, 1u);
+    }
+    destination[draw * 3u] = count <= pc.max_groups ? count : 0u;
     destination[draw * 3u + 1u] = 1u;
     destination[draw * 3u + 2u] = 1u;
 }

@@ -104,6 +104,13 @@ size_t CountOpcode(const Shader::IR::Program& program, Shader::IR::Opcode op) {
     return count;
 }
 
+TEST_CASE("Ampere capture follows code after a secondary-predicate EXIT", "[video_core][ampere]") {
+    ProgramCaptureState capture;
+    constexpr Instruction conditional_exit{{0x0000794d, 0, 0, 0}}; // EXIT P0
+    CHECK(capture.Observe(conditional_exit, 0) == ProgramCaptureState::Result::Continue);
+    CHECK(capture.Observe(EXIT, 1) == ProgramCaptureState::Result::Complete);
+}
+
 TEST_CASE("Ampere BRA.CONV always branches and BRA.DIV never does", "[video_core][ampere]") {
     // BRA.CONV UR6 skips Stg(8); BRA.DIV ~URZ falls through to Stg(8).
     const std::array<Instruction, 6> convergent{{
@@ -180,6 +187,19 @@ TEST_CASE("Ampere SUST.P keeps its channel mask", "[video_core][ampere]") {
     const auto program = TranslateDirect(pools, code);
     CHECK(CountOpcode(program, Shader::IR::Opcode::ImageRead) >= 1);
     CHECK(CountOpcode(program, Shader::IR::Opcode::ImageWrite) == 1);
+}
+
+TEST_CASE("Ampere formatted surfaces accept the evict-first hint", "[video_core][ampere]") {
+    const std::array<Instruction, 3> code{{
+        {{0x04087b97, 0x60804a00, 0x000e0100, Sched}},
+        {{0x04007b9b, 0x60804808, 0x00000100, Sched}},
+        EXIT,
+    }};
+    IrPools pools;
+    const auto program = TranslateDirect(pools, code);
+    CHECK(CountOpcode(program, Shader::IR::Opcode::ImageRead) >= 1);
+    CHECK(CountOpcode(program, Shader::IR::Opcode::ImageWrite) == 1);
+    CHECK(CountOpcode(program, Shader::IR::Opcode::DeviceMemoryBarrier) == 0);
 }
 
 TEST_CASE("Ampere SHF.R.U64 immediate shifts keep their amount", "[video_core][ampere]") {

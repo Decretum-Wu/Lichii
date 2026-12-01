@@ -751,18 +751,20 @@ void DrawContext::PushConstantsOp(const VC::RecordHeader* header) {
     const auto* p = VC::RecordPayload<VC::PushConstantsPayload>(header);
     const u32 available = header->size - static_cast<u32>(sizeof(VC::RecordHeader) + sizeof(*p));
     const u32 size = (std::min)(p->size, available);
-    auto& block = push_constants[p->compute ? 1 : 0];
-    if (p->offset >= block.size() || size > block.size() - p->offset) {
+    if (p->word >= VC::PushConstantTables || p->offset >= VC::PushConstantTableSize ||
+        size > VC::PushConstantTableSize - p->offset) {
         host->HostUnsupported("PushConstants",
-                              fmt::format("range {:#x}+{:#x} exceeds the {}-byte block", p->offset,
-                                          size, PUSH_CONSTANT_BLOCK_SIZE));
+                              fmt::format("table {} range {:#x}+{:#x} is out of bounds",
+                                          p->word, p->offset, size));
         return;
     }
+    u8* const dest = push_constants[p->compute ? 1 : 0].data() +
+                     p->word * VC::PushConstantTableSize + p->offset;
     if (!Debug::Get().no_state_elide &&
-        std::memcmp(block.data() + p->offset, reinterpret_cast<const u8*>(p + 1), size) == 0) {
+        std::memcmp(dest, p + 1, size) == 0) {
         return;
     }
-    std::memcpy(block.data() + p->offset, reinterpret_cast<const u8*>(p + 1), size);
+    std::memcpy(dest, p + 1, size);
     push_gen[p->compute ? 1 : 0] = ++bank_clock;
 }
 
@@ -2702,17 +2704,15 @@ void DrawContext::PrefetchUpcomingGraphics(u32 current_mode, u64 current_key,
 void DrawContext::ApplyDynamicState(const GraphicsPipeline& active) {
     vk::CommandBuffer cmd = host->HostCmd();
     const u32 count = active.viewport_count;
+    const bool lower_left = impl.device_window_origin.load(std::memory_order_relaxed) == 0;
+    if (lower_left != last_viewport_lower_left) {
+        dynamic_dirty |= DIRTY_VIEWPORT;
+        last_viewport_lower_left = lower_left;
+    }
     if (count != last_viewport_count) {
         dynamic_dirty |= DIRTY_VIEWPORT | DIRTY_SCISSOR;
         last_viewport_count = count;
     }
-    // NVN clip space is OpenGL's (+y up) and the image's first row is its top whatever the window
-    // origin, so a viewport is always negative-height in Vulkan's terms (clip +y lands on the
-    // rectangle's first row). The origin only decides where the rectangle sits: rows count from the
-    // top for UPPER_LEFT and from the bottom for LOWER_LEFT. Proven on DK (UPPER_LEFT): with a
-    // positive height the G-buffer is stored upside down and render-to-texture text (the world
-    // banner) is sampled flipped. EDEN_NX2_NVN_FLIP_VIEWPORT=1 inverts the rule (experiments).
-    const bool lower_left = impl.device_window_origin.load(std::memory_order_relaxed) == 0;
     const float surface_height = static_cast<float>(framebuffer_extent.height);
     const bool invert_y = Debug::Get().flip_viewport;
     if (dynamic_dirty & DIRTY_VIEWPORT) {
@@ -2725,8 +2725,7 @@ void DrawContext::ApplyDynamicState(const GraphicsPipeline& active) {
                 const VC::ViewportRect& r = viewports[i];
                 rect = {r.x, r.y, (std::max)(r.width, 1.0f), (std::max)(r.height, 1.0f)};
             }
-            const ViewportRect placed =
-                ToVulkanViewport(rect, surface_height, lower_left, invert_y);
+            const ViewportRect placed = ToVulkanViewport(rect, lower_left, invert_y);
             vp[i] = {
                 .x = placed.x,
                 .y = placed.y,
@@ -2746,8 +2745,7 @@ void DrawContext::ApplyDynamicState(const GraphicsPipeline& active) {
         for (u32 i = 0; i < count; ++i) {
             if (scissors_set & (1u << i)) {
                 const VC::ScissorRect& s = scissors[i];
-                const s32 top = ScissorTopRow(
-                    s.y, s.height, static_cast<s32>(framebuffer_extent.height), lower_left);
+                const s32 top = s.y;
                 const s32 x0 = std::clamp(s.x, 0, static_cast<s32>(framebuffer_extent.width));
                 const s32 y0 = std::clamp(top, 0, static_cast<s32>(framebuffer_extent.height));
                 const s32 x1 = std::clamp(s.x + (std::max)(s.width, 0), x0,

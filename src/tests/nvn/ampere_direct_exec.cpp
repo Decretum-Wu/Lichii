@@ -185,7 +185,8 @@ public:
 
     bool Run(std::span<const Inst> instructions, std::span<const u32> c1_words, u32 thread_x,
              u32 dispatch_x, std::span<const u32> init_words, std::span<u32> out_words,
-             u32 reg_count = 32, u32 shared_bytes = 0, u32 local_bytes = 0) {
+             u32 reg_count = 32, u32 shared_bytes = 0, u32 local_bytes = 0,
+             u8 push_constant_words = 0) {
         using namespace std::chrono_literals;
         const u32 inst_bytes = static_cast<u32>(instructions.size() * sizeof(Inst));
         const u32 c1_offset = (inst_bytes + 0xffU) / 0x100U * 0x100U;
@@ -204,9 +205,12 @@ public:
         Put32(control, 0x5c, 1);
         Put32(control, 0x60, 1);
         Put32(control, 0x64, shared_bytes);
+        control[0xa9] = push_constant_words;
         control[0xb1] = 1;
         control[0xb2] = 1;
-        control[0xba] = 0x30;
+        const u32 end_of_bindings = (0x10 + push_constant_words * 4 + 0xf) / 0x10 * 0x10 + 0x20;
+        control[0xba] = static_cast<u8>(end_of_bindings);
+        control[0xbb] = static_cast<u8>(end_of_bindings >> 8);
 
         std::vector<u8> code(code_bytes, 0);
         std::memcpy(code.data(), instructions.data(), inst_bytes);
@@ -287,6 +291,48 @@ private:
 };
 
 } // namespace
+
+TEST_CASE("Amberlith SM86 scale dispatch matches its integer reference",
+          "[nvn][ampere_direct_exec][amberlith]") {
+    auto rig = CustomComputeRig::Create();
+    if (!rig) {
+        SKIP("no Vulkan device");
+    }
+
+    // Assembled from Amberlith contributors' ounce/shaders/scale.comp.sm86 (GPL-3.0-or-later),
+    // commit 285a0ff82e6f7f8842bfbe3078a9728ce554fd4d.
+    constexpr std::array<Inst, 11> shader{{
+        {{0x00007919U, 0x00000000U, 0x00002100U, 0x000fc000U}},
+        {{0x00017919U, 0x00000000U, 0x00002500U, 0x000fc000U}},
+        {{0x01017819U, 0x00000006U, 0x000006ffU, 0x000fc000U}},
+        {{0x00007210U, 0x00000001U, 0x007e00ffU, 0x000fc000U}},
+        {{0x00037819U, 0x00000002U, 0x000006ffU, 0x000fc000U}},
+        {{0x00047ab9U, 0x0000c400U, 0x00000a00U, 0x000fc000U}},
+        {{0x03027981U, 0x00000004U, 0x080e0900U, 0x000fc000U}},
+        {{0x02027824U, 0x00000003U, 0x00000000U, 0x000fc000U}},
+        {{0x03007986U, 0x00020002U, 0x08000904U, 0x000fc000U}},
+        {{0x0000794dU, 0x00000000U, 0x03800000U, 0x000fc000U}},
+        {{0x00007947U, 0xfffffff0U, 0x0383ffffU, 0x000fc000U}},
+    }};
+
+    constexpr u32 threads = 64;
+    constexpr u32 groups = 2;
+    constexpr u32 words = threads * groups;
+    std::array<u32, 2 * words> input;
+    std::fill(input.begin() + words, input.end(), 0xdeadbeefU);
+    for (u32 index = 0; index < words; ++index) {
+        input[index] = 0x01020304U + index * 0x00010203U;
+    }
+    std::array<u32, 2 * words> output{};
+    // Pad the fixture's driver table so the shader sees storage buffer 0 at c[0][0x310].
+    constexpr u8 push_constant_words = (0x310 - 0x20) / 4;
+    REQUIRE(rig->Run(shader, {}, threads, groups, input, output, 32, 0, 0, push_constant_words));
+    for (u32 index = 0; index < words; ++index) {
+        CAPTURE(index);
+        CHECK(output[index] == input[index]);
+        CHECK(output[words + index] == input[index] * 3 + index);
+    }
+}
 
 TEST_CASE("Direct Ampere GPU execution: integer multiply, wide/hi, and IDP.2A",
           "[nvn][ampere_direct_exec]") {
@@ -506,6 +552,34 @@ TEST_CASE("Direct Ampere GPU execution: logic, bitfield, shifts, predicates, P2R
     }
 }
 
+TEST_CASE("Direct Ampere GPU execution: UPRMT extends a signed byte into a uniform register",
+          "[nvn][ampere_direct_exec][uprmt]") {
+    auto rig = Rig::Create();
+    if (!rig) {
+        SKIP("no Vulkan device");
+    }
+
+    const std::array<Inst, 6> program{
+        R2ur(7, 8),
+        R2ur(8, 9),
+        Inst{{0x07047896, 0x00008880, 0x0800003f, 0x000fce00}}, // UPRMT UR4, UR7, 0x8880, URZ
+        MovFromUr(16, 4),
+        Inst{{0x08047896, 0x00008880, 0x0800003f, 0x000fcc00}}, // UPRMT UR4, UR8, 0x8880, URZ
+        MovFromUr(17, 4),
+    };
+    const std::array<Words, 3> inputs{{{0x1234567f, 0x65432180}, {0xabcdef91, 0xfedcba23},
+                                      {0xffff0000, 0x0000ffff}}};
+    const std::array<Words, 3> expected{{{0x7f, 0xffffff80}, {0xffffff91, 0x23}, {0, 0xffffffff}}};
+    const auto result = rig->Run(program, inputs);
+    INFO(result.error);
+    REQUIRE(result.error.empty());
+    REQUIRE(result.outputs.size() == expected.size());
+    for (size_t i = 0; i < expected.size(); ++i) {
+        CHECK(result.outputs[i][0] == expected[i][0]);
+        CHECK(result.outputs[i][1] == expected[i][1]);
+    }
+}
+
 TEST_CASE("Direct Ampere GPU execution: multi-lane warp ops and BRXU jump table",
           "[nvn][ampere_direct_exec]") {
     auto rig = CustomComputeRig::Create();
@@ -615,6 +689,46 @@ TEST_CASE("Direct Ampere GPU execution: multi-lane warp ops and BRXU jump table"
         CHECK(out[5] == 100U);
         CHECK(out[6] == 403U); // clamped to 3!
         CHECK(out[7] == 201U);
+
+        // @UP0 BRXU adds signed table offsets to a base in the middle of the table's targets.
+        // UP0 is false for input 99, so that invocation falls through to case 0.
+        constexpr u32 base = 18U * 16U;
+        const auto relative = Rel50(base - 12U * 16U);
+        full[11] = {{0x04000958U, relative[0], 0x0b800000U | relative[1], Sched}};
+        const std::vector<u32> offsets{12U * 16U - base, 15U * 16U - base, 0, 21U * 16U - base};
+        std::fill(out.begin(), out.end(), 0);
+        REQUIRE(rig->Run(full, offsets, 1, 4, init, out));
+        CHECK(out[4] == 302U);
+        CHECK(out[5] == 100U);
+        CHECK(out[6] == 100U);
+        CHECK(out[7] == 201U);
+    }
+
+    SECTION("Predicated calls and returns preserve per-lane fallthrough") {
+        const auto call_rel = Rel50(2 * 16);
+        const auto early_return_rel = Rel50(-14 * 16);
+        const auto final_return_rel = Rel50(-16 * 16);
+        const std::array<Inst, 16> shader{{
+            S2R(4, 33), // SR_TID_X
+            MovC0(2, 0x20),
+            MovC0(3, 0x24),
+            LeaReg(6, 4, 2, ZeroGpr, 2U, false, false, false, 0U),
+            Iadd3Reg(7, 3, ZeroGpr, ZeroGpr, false, false, false, 7U, 7U, true, 0U),
+            MovImm(9, 0),
+            {{0x0400780cU, 2U, 0x03f01000U, Sched}}, // ISETP.LT.U32 P0, PT, R4, 2, PT
+            {{0x0400780cU, 0U, 0x03f22000U, Sched}}, // ISETP.EQ.U32 P1, PT, R4, 0, PT
+            MovImm(11, 10 * 16),
+            {{0x00000944U, call_rel[0], 0x03c00000U | call_rel[1], Sched}}, // @P0 CALL -> 12
+            Stg(6, 0, 9),
+            Exit,
+            MovImm(9, 100),
+            {{0x0b001950U, early_return_rel[0], 0x03c00000U | early_return_rel[1], Sched}}, // @P1 RET
+            MovImm(9, 200),
+            {{0x0b007950U, final_return_rel[0], 0x03c00000U | final_return_rel[1], Sched}}, // RET
+        }};
+        std::vector<u32> out(4);
+        REQUIRE(rig->Run(shader, {}, 4, 1, {}, out));
+        CHECK(out == std::vector<u32>{100, 200, 0, 0});
     }
 }
 
@@ -981,6 +1095,89 @@ namespace {
 }
 
 } // namespace
+
+TEST_CASE("Amberlith SM86 HMMA.F32 matches its integer matrix reference",
+          "[nvn][ampere_direct_exec][amberlith]") {
+    const u64 prev_program_id = Settings::GetCurrentProgramID();
+    Settings::SetCurrentProgramID(VideoCommon::OcarinaOfTimeProgramId);
+    SCOPE_EXIT { Settings::SetCurrentProgramID(prev_program_id); };
+    auto rig = CustomComputeRig::Create();
+    if (!rig) {
+        SKIP("no Vulkan device");
+    }
+
+    // Assembled from Amberlith contributors' ounce/shaders/hmma.comp.sm86 (GPL-3.0-or-later),
+    // commit 285a0ff82e6f7f8842bfbe3078a9728ce554fd4d.
+    constexpr std::array<Inst, 16> shader{{
+        {{0x00007919U, 0x00000000U, 0x00002100U, 0x000fc000U}},
+        {{0x00017819U, 0x00000005U, 0x000006ffU, 0x000fc000U}},
+        {{0x00047ab9U, 0x0000c400U, 0x00000a00U, 0x000fc000U}},
+        {{0x01087981U, 0x00000004U, 0x080e0900U, 0x000fc000U}},
+        {{0x01097981U, 0x00000404U, 0x080e0900U, 0x000fc000U}},
+        {{0x010a7981U, 0x00000804U, 0x080e0900U, 0x000fc000U}},
+        {{0x010b7981U, 0x00000c04U, 0x080e0900U, 0x000fc000U}},
+        {{0x010c7981U, 0x00001004U, 0x080e0900U, 0x000fc000U}},
+        {{0x010d7981U, 0x00001404U, 0x080e0900U, 0x000fc000U}},
+        {{0x0810723cU, 0x0000000cU, 0x000018ffU, 0x000fc000U}},
+        {{0x01007986U, 0x00040010U, 0x08000904U, 0x000fc000U}},
+        {{0x01007986U, 0x00040411U, 0x08000904U, 0x000fc000U}},
+        {{0x01007986U, 0x00040812U, 0x08000904U, 0x000fc000U}},
+        {{0x01007986U, 0x00040c13U, 0x08000904U, 0x000fc000U}},
+        {{0x0000794dU, 0x00000000U, 0x03800000U, 0x000fc000U}},
+        {{0x00007947U, 0xfffffff0U, 0x0383ffffU, 0x000fc000U}},
+    }};
+
+    u32 seed = 0x2545f491U;
+    const auto quarters = [&] {
+        seed = seed * 1664525U + 1013904223U;
+        const s32 step = static_cast<s32>((seed >> 24) % 12);
+        return step < 6 ? step - 6 : step - 5;
+    };
+    std::array<std::array<s32, 16>, 16> a;
+    std::array<std::array<s32, 8>, 16> b;
+    for (auto& row : a) {
+        std::ranges::generate(row, quarters);
+    }
+    for (auto& row : b) {
+        std::ranges::generate(row, quarters);
+    }
+    const auto pack = [](s32 lo, s32 hi) { return PackF16Pair(lo * 0.25f, hi * 0.25f); };
+    constexpr u32 lanes = 32;
+    constexpr u32 stride = 8;
+    constexpr u32 output_offset = 0x400 / sizeof(u32);
+    std::array<u32, output_offset + lanes * stride> words{};
+    for (u32 lane = 0; lane < lanes; ++lane) {
+        const u32 row = lane / 4;
+        const u32 k = 2 * (lane % 4);
+        const std::array packed{pack(a[row][k], a[row][k + 1]),
+                                pack(a[row + 8][k], a[row + 8][k + 1]),
+                                pack(a[row][k + 8], a[row][k + 9]),
+                                pack(a[row + 8][k + 8], a[row + 8][k + 9]),
+                                pack(b[k][row], b[k + 1][row]),
+                                pack(b[k + 8][row], b[k + 9][row])};
+        std::ranges::copy(packed, words.begin() + lane * stride);
+        std::fill_n(words.begin() + output_offset + lane * stride, 4, 0xdeadbeefU);
+    }
+    decltype(words) output{};
+    constexpr u8 push_constant_words = (0x310 - 0x20) / 4;
+    REQUIRE(rig->Run(shader, {}, lanes, 1, words, output, 32, 0, 0, push_constant_words));
+    s32 total = 0;
+    for (u32 lane = 0; lane < lanes; ++lane) {
+        for (u32 element = 0; element < 4; ++element) {
+            const u32 row = lane / 4 + (element / 2) * 8;
+            const u32 column = 2 * (lane % 4) + element % 2;
+            s32 sixteenths = 0;
+            for (u32 k = 0; k < 16; ++k) {
+                sixteenths += a[row][k] * b[k][column];
+            }
+            total += sixteenths;
+            CAPTURE(row, column);
+            CHECK(output[output_offset + lane * stride + element] ==
+                  std::bit_cast<u32>(sixteenths / 16.0f));
+        }
+    }
+    CHECK(total == -176);
+}
 
 TEST_CASE("Direct Ampere GPU execution: Batch B3 SHFL, MATCH.ALL, MOVM, LDSM, and HMMA",
           "[nvn][ampere_direct_exec]") {

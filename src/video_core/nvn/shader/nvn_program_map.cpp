@@ -233,6 +233,12 @@ std::optional<NvnControl> ParseControl(std::span<const u8> control, std::string&
         layout.image_offset = layout.texture_offset + layout.texture_count * HandleStride;
         layout.end_offset = layout.image_offset + layout.image_count * HandleStride;
         layout.total_matches = layout.end_offset == layout.declared_total;
+        if (layout.declared_total == 0 && layout.end_offset == layout.push_constant_offset) {
+            // Metadata-free compute sections use the fixed SSBO bank window.
+            layout.storage_offset = StorageBufferBase(ShaderStage::Compute);
+            layout.storage_count = StorageBufferSlots;
+            layout.end_offset = layout.storage_offset + layout.storage_count * StorageBufferStride;
+        }
     }
     if (result.stage_byte == static_cast<u32>(ShaderStage::Task) ||
         result.stage_byte == static_cast<u32>(ShaderStage::Mesh)) {
@@ -430,22 +436,27 @@ u32 NvnEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
     if (!handle_word) {
         return 0;
     }
-    const u64 word_key = (u64{cbuf_index} << 32) | cbuf_offset;
-    u32 key;
-    if (const auto it = record_index.find(word_key); it != record_index.end()) {
-        key = it->second;
-    } else if (records.size() >= UnknownHandleKey - 1) {
-        key_overflow = true;
-        key = UnknownHandleKey; // never a record: RecordOf() yields nullptr for it
-    } else {
-        records.push_back({cbuf_index, cbuf_offset});
-        key = static_cast<u32>(records.size());
-        record_index.emplace(word_key, key);
-    }
-    // A separate sampler word holds `id << 20`, so it ORs cleanly with a texture word.
+    const u32 key = RecordHandle({cbuf_index, cbuf_offset});
+    // A separate sampler word holds the id in bits 20..31.
     if (cbuf_index == HandleBank && cbuf_offset >= SeparateSamplerBase) {
         return SeparateSamplerWord(key);
     }
+    return key;
+}
+
+u32 NvnEnvironment::RecordHandle(NvnHandleRecord record) {
+    const u64 word_key =
+        (u64{record.storage_image} << 63) | (u64{record.bank} << 32) | record.offset;
+    if (const auto it = record_index.find(word_key); it != record_index.end()) {
+        return it->second;
+    }
+    if (records.size() >= UnknownHandleKey - 1) {
+        key_overflow = true;
+        return UnknownHandleKey;
+    }
+    records.push_back(record);
+    const u32 key = static_cast<u32>(records.size());
+    record_index.emplace(word_key, key);
     return key;
 }
 
@@ -476,6 +487,14 @@ Shader::TexturePixelFormat NvnEnvironment::ReadTexturePixelFormat(u32 raw_handle
 
 bool NvnEnvironment::IsTexturePixelFormatInteger(u32 raw_handle) {
     return InfoOf(raw_handle).is_integer;
+}
+
+bool NvnEnvironment::IsStorageImageFormatInteger(u32 raw_handle) {
+    const auto* record = RecordOf(raw_handle);
+    if (!record) {
+        return false;
+    }
+    return InfoOf(RecordHandle({record->bank, record->offset, true})).is_integer;
 }
 
 u32 NvnEnvironment::ReadViewportTransformState() {
