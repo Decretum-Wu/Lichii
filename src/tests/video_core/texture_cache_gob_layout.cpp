@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <latch>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "common/page_table.h"
 #include "common/scope_exit.h"
@@ -235,7 +238,7 @@ struct TextureCacheTestAccess {
         auto& channel = *cache.channel_state;
         auto& image = cache.slot_images[id];
         const auto view = cache.FindOrEmplaceImageView(id, ImageViewInfo{tic, 0});
-        image.xc2_lut_view = true;
+        image.xenoblade_gob_view = true;
         channel.image_views.emplace(tic, view);
         cache.image_view_descriptors[view].emplace_back(cache.current_channel_id, tic);
     }
@@ -263,6 +266,36 @@ struct TextureCacheTestAccess {
     template <class C>
     static auto& Image(C& cache, ImageId id) {
         return cache.slot_images[id];
+    }
+    template <class C>
+    static void ScheduleDecode(C& cache, ImageId id, size_t bytes) {
+        cache.slot_images[id].flags |= ImageFlagBits::IsDecoding;
+        cache.slot_images[id].flags &= ~ImageFlagBits::CpuModified;
+        auto decode = std::make_unique<AsyncDecodeContext>();
+        decode->image_id = id;
+        auto* context = decode.get();
+        cache.async_decodes.push_back(std::move(decode));
+        cache.ScheduleAsyncDecode(context, bytes, {}, cache.slot_images[id].info, {});
+    }
+    template <class C>
+    static void QueueDecode(C& cache, ImageId id) {
+        auto& image = cache.slot_images[id];
+        image.flags &= ~ImageFlagBits::CpuModified;
+        image.flags |= ImageFlagBits::Converted | ImageFlagBits::ZeroFilled;
+        cache.QueueAsyncDecode(image, id);
+    }
+    template <class C>
+    static void BlockDecoder(C& cache, std::latch& release) {
+        cache.texture_decode_worker.QueueWork([&release] { release.wait(); });
+    }
+    template <class C>
+    static void WaitForDecodes(C& cache) {
+        cache.texture_decode_worker.WaitForRequests();
+    }
+    template <class C>
+    static void ApplyDecodes(C& cache) {
+        cache.TickAsyncDecode();
+        CHECK(cache.async_decodes.empty());
     }
     template <class C>
     static ImageViewId View(C& cache, ImageId id, ImageViewType type = ImageViewType::e2D) {
@@ -364,6 +397,47 @@ struct Fixture {
 };
 
 } // namespace
+
+TEST_CASE("Async texture allocation failure retires without uploading",
+          "[video_core][texture_cache][async_decode_oom]") {
+    using VideoCommon::ImageFlagBits;
+    std::latch release{1};
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.format = VideoCore::Surface::PixelFormat::ASTC_2D_4X4_UNORM;
+    info.size = {4, 4, 1};
+    f.bytes[0] = 0xFC;
+    f.bytes[1] = 0xFD;
+    f.runtime.allow_cpu_uploads = true;
+    const auto id = Access::Insert(cache, info, 0x100000, 0x10000);
+    auto target = id;
+
+    {
+        Access::BlockDecoder(cache, release);
+        SCOPE_EXIT { release.count_down(); };
+        Access::ScheduleDecode(cache, id, std::numeric_limits<size_t>::max());
+        SECTION("A later decode for another image still uploads") {
+            target = Access::Insert(cache, info, 0x104000, 0x14000);
+        }
+        SECTION("A newer decode for the same image supersedes the failure") {}
+        SECTION("Deletion cancels the failed job before slot reuse") {
+            Access::Delete(cache, id);
+            REQUIRE(Access::Insert(cache, info, 0x108000, 0x18000) == id);
+            target = Access::Insert(cache, info, 0x104000, 0x14000);
+            Access::Image(cache, id).flags &= ~ImageFlagBits::CpuModified;
+        }
+        Access::QueueDecode(cache, target);
+    }
+    Access::WaitForDecodes(cache);
+    Access::ApplyDecodes(cache);
+    CHECK(f.runtime.uploaded == std::vector<GPUVAddr>{Access::Image(cache, target).gpu_addr});
+    CHECK_FALSE(True(Access::Image(cache, target).flags & ImageFlagBits::IsDecoding));
+    CHECK_FALSE(True(Access::Image(cache, target).flags & ImageFlagBits::CpuModified));
+    CHECK_FALSE(True(Access::Image(cache, id).flags & ImageFlagBits::IsDecoding));
+    const bool retry = target != id && Access::Image(cache, id).gpu_addr == 0x100000;
+    CHECK(True(Access::Image(cache, id).flags & ImageFlagBits::CpuModified) == retry);
+}
 
 TEST_CASE("Async image downloads and the delete tick both hold the image alive",
           "[video_core][texture_cache][image_lifetime]") {
@@ -606,7 +680,7 @@ TEST_CASE("Hinted BC7 lookup waits for GPU-written native overlap bytes",
     }
 }
 
-TEST_CASE("Cached XC2 LUT layout is invalidated by a conflicting write",
+TEST_CASE("Cached Xenoblade LUT layout is invalidated by a conflicting write",
           "[video_core][texture_cache][gob_layout]") {
     using namespace VideoCommon;
     using namespace Tegra::Texture;
@@ -614,7 +688,9 @@ TEST_CASE("Cached XC2 LUT layout is invalidated by a conflicting write",
     Fixture f;
     const u64 saved_program_id = Settings::GetCurrentProgramID();
     SCOPE_EXIT { Settings::SetCurrentProgramID(saved_program_id); };
-    Settings::SetCurrentProgramID(Xc2ProgramId);
+    const auto program_id = GENERATE(0x0400E95004038001ULL, 0x0400FF500E34A001ULL);
+    CAPTURE(program_id);
+    Settings::SetCurrentProgramID(program_id);
     constexpr GPUVAddr gpu_addr = 0x100000;
     constexpr DAddr cpu_addr = 0x10000;
     TICEntry tic{};
