@@ -2520,7 +2520,7 @@ template <class P>
 void TextureCache<P>::MarkImageWritten(ImageId image_id, Image& image, DAddr cpu_addr,
                                        size_t size) {
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
-    InvalidateXc2LutViews(image);
+    InvalidateXc2GobViews(image);
     if (image.info.native_tiling && True(image.flags & ImageFlagBits::GpuModified) &&
         HasGuestRange(image) && False(image.flags & ImageFlagBits::NonContiguous) &&
         cpu_addr <= image.cpu_addr && image.cpu_addr_end - cpu_addr <= size) {
@@ -3817,11 +3817,21 @@ bool TextureCache<P>::UploadsByLayer(const ImageBase& image) const noexcept {
     // Title 1's terrain arrays (8192x8192x68 ASTC, 1.45 GB each) get a few layers streamed in at a
     // time; re-decoding all of them for each took a 2 GiB staging buffer and stalled the GPU.
     if constexpr (requires { &Runtime::AccelerateImageUploadLayers; }) {
+        // A sparse-layer array keeps the layer path it has always taken: its layers are bound and
+        // uploaded one at a time as the guest maps them, and its guest range is the whole sparse
+        // pool, so gating it on that range being continuous would put its arrays back on the full
+        // upload the layer path exists to avoid.
         if (True(image.flags & ImageFlagBits::SparseLayers)) {
             return true;
         }
+        if (!LayersByOffset(image.flags)) {
+            return false;
+        }
         if (True(image.flags & ImageFlagBits::CompactLayers)) {
-            return False(image.flags & ImageFlagBits::NonContiguous);
+            return true;
+        }
+        if (UploadsAdmittedLayers(image.flags)) {
+            return true;
         }
         return True(image.flags & ImageFlagBits::AcceleratedUpload) &&
                image.info.type == ImageType::e2D && image.info.resources.layers > 1 &&
@@ -4180,17 +4190,17 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     const u64 layer_offset = u64{config.BaseLayer()} * info.layer_stride;
     const GPUVAddr image_gpu_addr = config.Address() - layer_offset;
     ImageId image_id{};
-    const bool xc2_lut =
-        native && info.type == ImageType::e3D && info.format == PixelFormat::A8B8G8R8_UNORM &&
-        info.size == Extent3D{16, 16, 16} && info.resources.levels == 1 && info.num_samples == 1 &&
-        config.IsBlockLinear() && config.load_store_hint != 0 && config.BaseLayer() == 0 &&
-        Settings::GetCurrentProgramID() == Xc2ProgramId;
-    if (xc2_lut) {
+    const bool xc2_gob =
+        native && Settings::GetCurrentProgramID() == Xc2ProgramId &&
+        IsMaxwellGobUpload(info, config);
+    if (xc2_gob) {
         if (const ImageId native_id = FindImage(info, image_gpu_addr, RelaxedOptions{}); native_id) {
             const ImageBase& image = slot_images[native_id];
-            if (image.first_written_frame != 0 && image.gpu_addr == image_gpu_addr &&
+            // Bytes the GPU wrote - a draw, a blit, a copy or a DMA - are in the layout it was
+            // told, so this image is the one to sample. first_written_frame only counts draws.
+            if (image.IsSafeGpuCopy() && image.gpu_addr == image_gpu_addr &&
                 image.info.format == info.format && image.info.size == info.size &&
-                image.IsSafeGpuCopy() && False(image.flags & ImageFlagBits::GuestReplacedContents) &&
+                False(image.flags & ImageFlagBits::GuestReplacedContents) &&
                 std::ranges::none_of(image.overlapping_images, [&](ImageId other_id) {
                     const ImageBase& other = slot_images[other_id];
                     return !other.info.native_tiling &&
@@ -4224,7 +4234,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     ImageViewBase& image_view = slot_image_views[image_view_id];
     image_view.flags |= ImageViewFlagBits::Strong;
     image.flags |= ImageFlagBits::Strong;
-    image.xc2_lut_view |= xc2_lut;
+    image.xc2_gob_view |= xc2_gob;
     return image_view_id;
 }
 
@@ -4474,12 +4484,27 @@ void TextureCache<P>::QueueAsyncDecode(Image& image, ImageId image_id) {
         runtime.InsertUploadMemoryBarrier();
     }
 
-    auto func = [out_size, copies, info = image.info,
-                 input = std::move(local_unswizzle_data_buffer),
-                 async_decode = decode_ptr]() mutable {
-        async_decode->decoded_data.resize_destructive(out_size);
-        std::span copies_span{copies.data(), copies.size()};
-        ConvertImage(input, info, async_decode->decoded_data, copies_span);
+    ScheduleAsyncDecode(decode_ptr, out_size, copies, image.info,
+                        std::move(local_unswizzle_data_buffer));
+}
+
+template <class P>
+void TextureCache<P>::ScheduleAsyncDecode(
+    AsyncDecodeContext* decode, size_t out_size,
+    const boost::container::small_vector<BufferImageCopy, 16>& copies, const ImageInfo& info,
+    std::vector<u8> input) {
+    auto func = [out_size, copies = copies, info = info, input = std::move(input),
+                 async_decode = decode]() mutable {
+        try {
+            async_decode->decoded_data.resize_destructive(out_size);
+            std::span copies_span{copies.data(), copies.size()};
+            ConvertImage(input, info, async_decode->decoded_data, copies_span);
+        } catch (const std::bad_alloc&) {
+            std::scoped_lock lock{async_decode->mutex};
+            async_decode->failed = true;
+            async_decode->complete = true;
+            return;
+        }
 
         // TODO: Do we need this lock?
         std::unique_lock lock{async_decode->mutex};
@@ -4524,6 +4549,25 @@ void TextureCache<P>::TickAsyncDecode() {
             continue;
         }
         Image& image = slot_images[async_decode->image_id];
+        if (async_decode->failed) {
+            // A newer decode of this image finishes it; otherwise upload it again later.
+            const bool superseded = std::any_of(std::next(i), async_decodes.end(),
+                                                [&](const auto& other) {
+                                                    return other->image_id ==
+                                                               async_decode->image_id &&
+                                                           !other->cancelled;
+                                                });
+            if (!superseded) {
+                image.flags &= ~ImageFlagBits::IsDecoding;
+                image.flags |= ImageFlagBits::CpuModified;
+                if (True(image.flags & ImageFlagBits::Tracked)) {
+                    UntrackImage(image, async_decode->image_id);
+                }
+                NoteHostOutOfMemory("decode", image);
+            }
+            i = async_decodes.erase(i);
+            continue;
+        }
         if (async_decode->decoded_data.size() > MapSizeBytes(image)) {
             LOG_ERROR(HW_GPU, "Async decode of {} bytes for a {}-byte image at {:#x}, dropped",
                       async_decode->decoded_data.size(), MapSizeBytes(image), image.gpu_addr);
@@ -5967,11 +6011,11 @@ void TextureCache<P>::RemoveImageViewReferences(std::span<const ImageViewId> rem
 }
 
 template <class P>
-void TextureCache<P>::InvalidateXc2LutViews(ImageBase& image) {
-    if (!image.xc2_lut_view) {
+void TextureCache<P>::InvalidateXc2GobViews(ImageBase& image) {
+    if (!image.xc2_gob_view) {
         return;
     }
-    image.xc2_lut_view = false;
+    image.xc2_gob_view = false;
     RemoveImageViewReferences(image.image_view_ids);
     for (size_t channel : active_channel_ids) {
         auto& info = channel_storage[channel];
@@ -6079,7 +6123,7 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     for (ImageId other_id : image.overlapping_images) {
         ImageBase& other = slot_images[other_id];
         if (image.info.native_tiling != other.info.native_tiling) {
-            InvalidateXc2LutViews(other);
+            InvalidateXc2GobViews(other);
         }
     }
 }

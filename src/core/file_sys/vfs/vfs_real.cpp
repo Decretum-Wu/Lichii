@@ -331,8 +331,7 @@ void RealVfsFilesystem::DropReference(FileReference& reference) {
 
     // Close the file.
     if (reference.file) {
-        reference.file.reset();
-        num_open_files--;
+        CloseFileLocked(reference);
     }
 }
 
@@ -346,14 +345,27 @@ void RealVfsFilesystem::CloseReferenceLocked(FileReference& reference) {
         return;
     }
     RemoveReferenceFromListLocked(reference);
+    CloseFileLocked(reference);
+    InsertReferenceIntoListLocked(reference);
+}
+
+void RealVfsFilesystem::CloseFileLocked(FileReference& reference) {
     if (reference.wrote) {
         const bool had_error = reference.file->HasError();
-        reference.pending_close_error |= !reference.file->Close() || had_error;
-        reference.wrote = false;
+        if (!reference.file->Close() || had_error) {
+            reference.pending_close_error = true;
+            for (const auto& observer : writeback_observers) {
+                if (IsWithinRoot(observer.path, reference.path)) {
+                    if (const auto failed = observer.failed.lock()) {
+                        failed->store(true);
+                    }
+                }
+            }
+        }
     }
     reference.file.reset();
+    reference.wrote = false;
     num_open_files--;
-    InsertReferenceIntoListLocked(reference);
 }
 
 void RealVfsFilesystem::EvictSingleReferenceLocked() {
@@ -538,6 +550,15 @@ RealVfsDirectory::RealVfsDirectory(RealVfsFilesystem& base_, const std::string& 
 }
 
 RealVfsDirectory::~RealVfsDirectory() = default;
+
+std::shared_ptr<const std::atomic_bool> RealVfsDirectory::WatchWritebackErrors() {
+    auto failed = std::make_shared<std::atomic_bool>(false);
+    std::scoped_lock lk{base.list_lock};
+    std::erase_if(base.writeback_observers,
+                  [](const auto& observer) { return observer.failed.expired(); });
+    base.writeback_observers.push_back({path, failed});
+    return failed;
+}
 
 VirtualFile RealVfsDirectory::GetFileRelative(std::string_view relative_path) const {
     const auto full_path = FS::SanitizePath(path + '/' + std::string(relative_path));
