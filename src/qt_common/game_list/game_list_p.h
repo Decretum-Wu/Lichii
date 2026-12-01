@@ -159,7 +159,8 @@ public:
         const bool has_icon =
             picture.loadFromData(picture_data.data(), static_cast<u32>(picture_data.size()));
         if (!has_icon) {
-            picture = GetDefaultIcon(UISettings::CurrentGameIconSize().GetValue());
+            const auto size = UISettings::CurrentGameIconSize().GetValue();
+            picture = GetDefaultIcon(size == UISettings::AutomaticGameIconSize ? 64 : size);
         }
 
         item->setData(picture, Qt::DecorationRole);
