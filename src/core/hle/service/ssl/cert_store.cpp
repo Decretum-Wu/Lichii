@@ -3,6 +3,12 @@
 
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include <fmt/ranges.h>
+
 #include "common/alignment.h"
 #include "common/nextendo.h"
 #include "common/nextendo_switch2.h"
@@ -31,8 +37,9 @@ std::pair<const CaCertificateId, CertStore::Certificate> ProviderCa() {
 
 } // namespace
 
-CertStore::CertStore(std::map<CaCertificateId, Certificate> certs)
-    : m_certs{std::move(certs)}, m_provider_ca{ProviderCa()} {
+CertStore::CertStore(std::map<CaCertificateId, Certificate> certs, bool single_provider_ca)
+    : m_certs{std::move(certs)}, m_provider_ca{ProviderCa()},
+      m_single_provider_ca{single_provider_ca} {
     AddTestCa();
 }
 
@@ -46,7 +53,9 @@ void CertStore::AddTestCa() {
     }
 }
 
-CertStore::CertStore(Core::System& system) : m_provider_ca{ProviderCa()} {
+CertStore::CertStore(Core::System& system)
+    : m_provider_ca{ProviderCa()},
+      m_single_provider_ca{std::getenv("EDEN_NX2_NEXTENDO_CERT_SINGLE") != nullptr} {
     constexpr u64 CertStoreDataId = 0x0100000000000800ULL;
 
     AddTestCa();
@@ -112,6 +121,15 @@ CertStore::~CertStore() = default;
 template <typename F>
 void CertStore::ForEachCertificate(std::span<const CaCertificateId> certificate_ids, bool provider,
                                    F&& f) {
+    if (provider && m_single_provider_ca) {
+        for (const auto certificate_id : certificate_ids) {
+            const std::pair<const CaCertificateId, Certificate> entry{
+                certificate_id == CaCertificateId::All ? m_provider_ca.first : certificate_id,
+                m_provider_ca.second};
+            f(entry);
+        }
+        return;
+    }
     if (m_test_ca) {
         f(*m_test_ca);
     }
@@ -138,9 +156,27 @@ void CertStore::ForEachCertificate(std::span<const CaCertificateId> certificate_
     }
 }
 
+void CertStore::LogRequest(std::string_view call, std::span<const CaCertificateId> certificate_ids,
+                           bool provider) {
+    std::vector<s32> requested;
+    for (const auto certificate_id : certificate_ids) {
+        requested.push_back(static_cast<s32>(certificate_id));
+    }
+    std::vector<s32> returned;
+    this->ForEachCertificate(certificate_ids, provider, [&](const auto& entry) {
+        returned.push_back(static_cast<s32>(entry.first));
+    });
+    const char* const root = !provider                ? "no"
+                             : m_single_provider_ca ? "in every entry (single)"
+                                                    : "added";
+    LOG_INFO(Service_SSL, "{}: ids [{}] -> {} entries [{}], provider root {}", call,
+             fmt::join(requested, ", "), returned.size(), fmt::join(returned, ", "), root);
+}
+
 Result CertStore::GetCertificates(u32* out_num_entries, std::span<u8> out_data,
                                   std::span<const CaCertificateId> certificate_ids) {
     const bool provider = Common::Nextendo::OnlinePlayActive();
+    LogRequest("GetCertificates", certificate_ids, provider);
 
     // Ensure the buffer is large enough to hold the output.
     u32 required_size;
@@ -188,8 +224,9 @@ Result CertStore::GetCertificates(u32* out_num_entries, std::span<u8> out_data,
 
 Result CertStore::GetCertificateBufSize(u32* out_size, u32* out_num_entries,
                                         std::span<const CaCertificateId> certificate_ids) {
-    return GetCertificateBufSize(out_size, out_num_entries, certificate_ids,
-                                 Common::Nextendo::OnlinePlayActive());
+    const bool provider = Common::Nextendo::OnlinePlayActive();
+    LogRequest("GetCertificateBufSize", certificate_ids, provider);
+    return GetCertificateBufSize(out_size, out_num_entries, certificate_ids, provider);
 }
 
 Result CertStore::GetCertificateBufSize(u32* out_size, u32* out_num_entries,
