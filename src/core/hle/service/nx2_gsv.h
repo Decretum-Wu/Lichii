@@ -3715,6 +3715,12 @@ private:
                 value = reached;
             } else {
                 value = m_sync_base + ++m_handed;
+                // Kirby Air Riders keeps releasing images after Stop, and its GPU work waits on
+                // their fences before it calls Finalize: no frame will fill them, so complete
+                // them now as Stop does for the images already out (else the GPU deadlocks).
+                if (release_fence && !m_ready->IsRunning()) {
+                    CompleteHandedFences();
+                }
             }
             if (Nx2VideoTraceEnabled()) {
                 LOG_INFO(Service,
