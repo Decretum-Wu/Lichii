@@ -1,0 +1,12 @@
+{
+ "title": "0400380020056000",
+ "game": "Splatoon Raiders",
+ "notes": "",
+ "programs": [
+  {"key": "ab76dbd0c0550896", "stage": "fragment", "object": "Opaque material lighting", "how": "Frame capture pass 10 and cube-array lighting sample in disassembly", "updated": "2026-12-01T21:37:57Z"},
+  {"key": "4bdf7dbdbe62230c", "stage": "fragment", "object": "Scene depth linearization", "how": "Frame capture pass 7 and native shader disassembly", "updated": "2026-12-01T21:37:57Z"},
+  {"key": "6be8f8587b9e33f9", "hash": "87e5972b00b69946", "stage": "fragment", "object": "Screen-space shadow mask", "how": "Frame capture pass 9, depth comparison in disassembly, and live shader rejection", "updated": "2026-12-01T21:37:57Z"},
+  {"key": "66a94f93a717a142", "hash": "75088c3ee4d833a3", "stage": "fragment", "object": "Tutorial plume", "how": "Frame capture pass 36 and live shader rejection", "updated": "2026-12-01T21:37:57Z"},
+  {"key": "9b1f58b366818709", "hash": "aa8f1c34582e0ada", "stage": "fragment", "object": "Tutorial plume composite", "how": "Frame capture pass 37 and live shader rejection", "updated": "2026-12-01T21:37:57Z"}
+ ]
+}
