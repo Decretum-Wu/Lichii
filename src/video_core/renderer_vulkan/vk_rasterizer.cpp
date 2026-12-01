@@ -2582,8 +2582,14 @@ void RasterizerVulkan::DrawIndirect() {
 }
 
 VideoCommon::OotNetwork::BypassState* RasterizerVulkan::OotNetworkBypass() {
-    // Temporal upscaling replaces the same output pass and takes precedence until it fails.
-    if (OcarinaTemporalEnabled() && !(oot_live_dlss && oot_live_dlss->EvaluationFailed())) {
+    // Temporal upscaling replaces the same output pass, so the network is skipped only while it
+    // really runs. Where it cannot evaluate — an unsupported scene depth, a draw it does not take —
+    // the bypass and the frames it saves stay, instead of paying for the network with no upscale.
+    const bool upscaling = VideoCommon::OotNetwork::UpscaleRanRecently(
+        OcarinaTemporalEnabled(), oot_live_dlss != nullptr,
+        oot_live_dlss && oot_live_dlss->EvaluationFailed(), oot_dlss_frame.value_or(0),
+        render_trace_frame);
+    if (upscaling) {
         static bool logged = false;
         if (!std::exchange(logged, true)) {
             LOG_INFO(Render_Vulkan, "Ocarina of Time: No sharpening is off while temporal upscaling is on");
@@ -5456,15 +5462,29 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
         }
         return false;
     }
-    // Logs why the game's own upscale draws, when the reason changes and every 120th repeat.
+    if (oot_fallback_skip != 0) {
+        --oot_fallback_skip;
+        return false;
+    }
+    // Logs why the game's own upscale draws, when the reason changes and every 120th repeat. A
+    // reason it keeps declining stops the walk for a while: a scene it cannot take would otherwise
+    // cost it every frame, which is the worst of both once the network runs again (below).
+    constexpr u32 GiveUpAfter = 8;
+    constexpr u32 RetryFrames = 120;
     const auto fail = [this](const char* reason, std::string_view detail = {}) {
-        if (reason != oot_fallback_reason || ++oot_fallback_repeats % 120 == 0) {
-            LOG_INFO(Render_Vulkan, "Ocarina temporal: the game's upscale draws frame {} ({}{})",
-                     render_trace_frame, reason, detail);
-        }
         if (reason != oot_fallback_reason) {
             oot_fallback_reason = reason;
             oot_fallback_repeats = 0;
+            LOG_INFO(Render_Vulkan, "Ocarina temporal: the game's upscale draws frame {} ({}{})",
+                     render_trace_frame, reason, detail);
+        } else {
+            if (++oot_fallback_repeats % 120 == 0) {
+                LOG_INFO(Render_Vulkan, "Ocarina temporal: the game's upscale draws frame {} ({}{})",
+                         render_trace_frame, reason, detail);
+            }
+            if (oot_fallback_repeats == GiveUpAfter) {
+                oot_fallback_skip = RetryFrames;
+            }
         }
         return false;
     };

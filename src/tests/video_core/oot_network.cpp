@@ -7,6 +7,19 @@
 
 using namespace VideoCommon::OotNetwork;
 
+TEST_CASE("The network is bypassed only while a temporal upscale really runs",
+          "[video_core][oot_network]") {
+    CHECK(UpscaleRanRecently(true, true, false, 11, 11));
+    CHECK(UpscaleRanRecently(true, true, false, 10, 11));
+    // Two frames without an upscale, none ever run, a failed evaluation, no upscaler on this
+    // device, or the setting off: all of them keep the network bypassed.
+    CHECK_FALSE(UpscaleRanRecently(true, true, false, 9, 11));
+    CHECK_FALSE(UpscaleRanRecently(true, true, false, 0, 11));
+    CHECK_FALSE(UpscaleRanRecently(true, true, true, 11, 11));
+    CHECK_FALSE(UpscaleRanRecently(true, false, false, 11, 11));
+    CHECK_FALSE(UpscaleRanRecently(false, true, false, 11, 11));
+}
+
 TEST_CASE("Unused AA dispatch requires confirmed output replacement and a skipped prepass",
           "[video_core][oot_network]") {
     CHECK_FALSE(ShouldSkipUnusedDispatch(UnusedDispatchProgramKey, false, false));
