@@ -69,7 +69,7 @@ struct Launcher::BackdropScene {
     QColor tint;
     QImage icon;
     QRectF icon_target;
-    qreal hero_bottom;
+    QRect hero;
     bool light;
     QColor window;
     QColor window_bottom;
@@ -324,9 +324,14 @@ void Launcher::ShowArt(const QImage& image, const QColor& color) {
     art = image;
     tint = color;
     ++scene;
-    if (!backdrop.isNull()) {
+    // A hidden launcher renders when it paints again, with the hero laid out.
+    if (!backdrop.isNull() && isVisible()) {
         RequestBackdrop();
     }
+}
+
+QRect Launcher::HeroArea() const {
+    return hero->isVisibleTo(this) ? hero->geometry() : QRect{};
 }
 
 Launcher::BackdropScene Launcher::Scene(QSize pixels, qreal ratio) const {
@@ -335,18 +340,18 @@ Launcher::BackdropScene Launcher::Scene(QSize pixels, qreal ratio) const {
         .ratio = ratio,
         .art = art,
         .tint = tint,
-        .hero_bottom = hero->isVisible() ? hero->geometry().bottom() + 1.0 : 0.0,
+        .hero = HeroArea(),
         .light = IsLight(),
         .window = Color::Window(),
         .window_bottom = Color::WindowBottom(),
         .scrim = Color::Scrim(),
     };
     const qreal width = pixels.width() / ratio;
-    if (hero->isVisible() && art.isNull() && !fallback_art.isNull() && width >= 720) {
-        const qreal side = std::min(hero->height() * 0.76, width * 0.27);
+    if (!out.hero.isNull() && art.isNull() && !fallback_art.isNull() && width >= 720) {
+        const qreal side = std::min(out.hero.height() * 0.76, width * 0.27);
         out.icon = fallback_art.toImage();
         out.icon_target =
-            QRectF(width * 0.94 - side, hero->y() + (hero->height() - side) / 2, side, side);
+            QRectF(width * 0.94 - side, out.hero.y() + (out.hero.height() - side) / 2, side, side);
     }
     return out;
 }
@@ -359,30 +364,33 @@ void Launcher::RequestBackdrop() {
     rendering = true;
     const qreal ratio = devicePixelRatioF();
     const QSize pixels(qCeil(width() * ratio), qCeil(height() * ratio));
+    BackdropScene next = Scene(pixels, ratio);
     auto* watcher = new QFutureWatcher<QImage>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, rendered = scene, ratio] {
-        watcher->deleteLater();
-        rendering = false;
-        QImage image = watcher->result();
-        if (image.isNull()) {
-            return;
-        }
-        if (rendered < backdrop_scene) {
-            update();
-            return;
-        }
-        if (rendered != backdrop_scene) {
-            previous_backdrop = backdrop;
-            fade.stop();
-            fade.start();
-        }
-        backdrop = std::move(image);
-        backdrop_scene = rendered;
-        backdrop_ratio = ratio;
-        update();
-    });
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, rendered = scene, ratio, area = next.hero] {
+                watcher->deleteLater();
+                rendering = false;
+                QImage image = watcher->result();
+                if (image.isNull()) {
+                    return;
+                }
+                if (rendered < backdrop_scene) {
+                    update();
+                    return;
+                }
+                if (rendered != backdrop_scene) {
+                    previous_backdrop = backdrop;
+                    fade.stop();
+                    fade.start();
+                }
+                backdrop = std::move(image);
+                backdrop_scene = rendered;
+                backdrop_ratio = ratio;
+                backdrop_hero = area;
+                update();
+            });
     watcher->setFuture(QtConcurrent::run(
-        &backdrop_pool, [scene = Scene(pixels, ratio)] { return RenderBackdrop(scene); }));
+        &backdrop_pool, [scene = std::move(next)] { return RenderBackdrop(scene); }));
 }
 
 QImage Launcher::RenderBackdrop(const BackdropScene& scene) {
@@ -397,7 +405,8 @@ QImage Launcher::RenderBackdrop(const BackdropScene& scene) {
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     const qreal left = surface.width() * 0.14;
     const qreal art_height =
-        std::min(surface.height(), scene.hero_bottom + surface.height() * 0.32);
+        std::min(surface.height(),
+                 (scene.hero.isNull() ? 0.0 : scene.hero.bottom() + 1.0) + surface.height() * 0.32);
     const QRectF bounds(left, 0, surface.width() - left, art_height);
     if (!scene.art.isNull()) {
         painter.setOpacity(scene.light ? 0.45 : 0.9);
@@ -477,7 +486,9 @@ void Launcher::paintEvent(QPaintEvent*) {
         backdrop = RenderBackdrop(Scene(pixels, ratio));
         backdrop_scene = scene;
         backdrop_ratio = ratio;
-    } else if (backdrop_scene != scene || backdrop.size() != pixels || backdrop_ratio != ratio) {
+        backdrop_hero = HeroArea();
+    } else if (backdrop_scene != scene || backdrop.size() != pixels || backdrop_ratio != ratio ||
+               backdrop_hero != HeroArea()) {
         // Until the new one lands, a resize stretches the old backdrop.
         RequestBackdrop();
     }

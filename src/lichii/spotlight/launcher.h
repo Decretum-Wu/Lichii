@@ -69,6 +69,7 @@ private:
     void UpdateSelection(const QModelIndex& game, int count);
     void ShowArt(const QImage& image, const QColor& color);
     struct BackdropScene;
+    QRect HeroArea() const;
     BackdropScene Scene(QSize pixels, qreal ratio) const;
     static QImage RenderBackdrop(const BackdropScene& scene);
     void RequestBackdrop();
@@ -96,6 +97,7 @@ private:
     QImage backdrop;
     QImage previous_backdrop;
     qreal backdrop_ratio = 0;
+    QRect backdrop_hero;
     u64 scene = 0;
     u64 backdrop_scene = 0;
     bool rendering = false;
