@@ -83,6 +83,7 @@ add_executable(tests
     video_core/padded_square.cpp
     audio_core/batch_decoder.cpp
     audio_core/adpcm_decode.cpp
+    audio_core/resample.cpp
     audio_core/microphone.cpp
     audio_core/hardware_audio_codec.cpp
     core/gpu_dirty_memory.cpp
@@ -307,11 +308,13 @@ add_executable(tests
     core/bsd_sockopt_ipc.cpp
     core/bsd_ipv6_ipc.cpp
     core/bsd_airplane_loopback_ipc.cpp
+    core/bsd_nosf_nomem_ipc.cpp
     core/ipv6_sockets.cpp
     core/numeric_name_info.cpp
     core/numeric_name_info_ipc.cpp
     core/nifm_request.cpp
     core/prepo_async_context.cpp
+    core/acc_licence_kind_async.cpp
     core/cmif_out_buffer.cpp
     core/time_zone_fallback.cpp
     video_core/memory_tracker.cpp
