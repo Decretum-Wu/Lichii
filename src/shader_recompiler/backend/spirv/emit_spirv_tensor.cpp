@@ -484,6 +484,8 @@ void DefineSoftwareMatrixFunctions(EmitContext& ctx, const IR::Program& program)
             ctx.profile.support_cooperative_hmma_8x8x8
                 ? DefineCooperativeHmmaTileTypes(ctx, ctx.U32[1], ctx.profile.supported_spirv)
                 : DefineCooperativeHmmaTypes(ctx, ctx.U32[1], 16, ctx.profile.supported_spirv);
+        ctx.tensor_scratch_warps = program.workgroup_size[0] * program.workgroup_size[1] *
+                                   program.workgroup_size[2] / GUEST_WARP_LANES;
         ctx.AddCapability(spv::Capability::GroupNonUniform);
         const Id input_u32 = ctx.TypePointer(spv::StorageClass::Input, ctx.U32[1]);
         ctx.tensor_subgroup_id = ctx.AddGlobalVariable(input_u32, spv::StorageClass::Input);
@@ -714,10 +716,12 @@ Id EmitTensorMulAdd(EmitContext& ctx, IR::Inst* inst, Id a, Id b, Id c) {
         const Id u32ty = ctx.U32[1];
         const Id lane = ctx.OpBitwiseAnd(u32ty, ctx.OpLoad(u32ty, ctx.subgroup_local_invocation_id),
                                          ctx.Const(31U));
-        const Id base =
-            ctx.OpIAdd(u32ty, ctx.Const(*ctx.tensor_scratch_word),
-                       ctx.OpIMul(u32ty, ctx.OpLoad(u32ty, ctx.tensor_subgroup_id),
-                                  ctx.Const(TileScratchWords)));
+        // One region per 32 invocations: subgroups narrower than that would index past the
+        // scratch, and the ceiling turns that into wrong values instead (as the staged helper).
+        const Id warp = ctx.OpUMin(u32ty, ctx.OpLoad(u32ty, ctx.tensor_subgroup_id),
+                                   ctx.Const(ctx.tensor_scratch_warps - 1));
+        const Id base = ctx.OpIAdd(u32ty, ctx.Const(*ctx.tensor_scratch_word),
+                                   ctx.OpIMul(u32ty, warp, ctx.Const(TileScratchWords)));
         const TileScratch scratch{
             .u32_type = u32ty,
             .u32x2_type = ctx.U32[2],

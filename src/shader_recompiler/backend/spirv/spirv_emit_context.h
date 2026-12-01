@@ -424,6 +424,7 @@ public:
     /// subgroup owns 384 words (16x16x16: A, B and C/D of 16x16 fp16) or 256 words (8x8 tiles:
     /// 16x16 A, 16x8 B and C/D) of shared memory from this word.
     std::optional<u32> tensor_scratch_word;
+    u32 tensor_scratch_warps{}; ///< The 32-lane warps tensor_scratch_word reserves for
     Id tensor_subgroup_id{};
     /// Set when the software matrix helpers stage their operands in shared memory: 48 uvec4 a
     /// 32-lane subgroup, A's 16 rows then B's 8 columns, 2 uvec4 each.
