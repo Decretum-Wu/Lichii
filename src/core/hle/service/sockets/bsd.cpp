@@ -46,6 +46,10 @@
 #include "network/network.h"
 #include <common/settings.h>
 
+#ifdef _WIN32
+#undef CreateEvent
+#endif
+
 namespace Service::Sockets {
 
 namespace {
