@@ -170,6 +170,8 @@ struct CooperativeHmmaTypes {
     Id matrix_a{};
     Id matrix_b{};
     Id matrix_c{};
+    Id matrix_f32{}; ///< The fp32 accumulator of 8x8 tiles, unset for the other shapes
+    Id product{};    ///< The type multiply-adds return
 };
 
 class EmitContext final : public Sirit::Module {
@@ -418,8 +420,9 @@ public:
 
     std::array<Id, 2> software_matrix_functions{};
     std::optional<CooperativeHmmaTypes> cooperative_hmma; ///< Set when a program lowers HMMA to it
-    /// Set when HMMA runs on 16x16x16 matrices: each 32-lane subgroup owns 384 words of shared
-    /// memory from this word (A, B and C/D tiles of 16x16 fp16, 128 words each).
+    /// Set when HMMA runs through shared memory on 16x16x16 matrices or 8x8 tiles: each 32-lane
+    /// subgroup owns 384 words (16x16x16: A, B and C/D of 16x16 fp16) or 256 words (8x8 tiles:
+    /// 16x16 A, 16x8 B and C/D) of shared memory from this word.
     std::optional<u32> tensor_scratch_word;
     Id tensor_subgroup_id{};
     /// Set when the software matrix helpers stage their operands in shared memory: 48 uvec4 a
