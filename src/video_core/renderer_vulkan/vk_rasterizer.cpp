@@ -2586,10 +2586,9 @@ VideoCommon::OotNetwork::BypassState* RasterizerVulkan::OotNetworkBypass() {
     // really runs. Without it the bypass applies as always; with it, the network runs unless the
     // upscaler is parked between declines, because that dispatch is how it is tried again.
     const bool temporal = OcarinaTemporalEnabled();
+    const bool failed = oot_live_dlss && oot_live_dlss->EvaluationFailed();
     const bool upscaling = VideoCommon::OotNetwork::UpscaleRanRecently(
-        temporal, oot_live_dlss != nullptr,
-        oot_live_dlss && oot_live_dlss->EvaluationFailed(), oot_dlss_frame.value_or(0),
-        render_trace_frame);
+        temporal, oot_live_dlss != nullptr, failed, oot_dlss_frame.value_or(0), render_trace_frame);
     if (upscaling) {
         static bool logged = false;
         if (!std::exchange(logged, true)) {
@@ -2597,7 +2596,11 @@ VideoCommon::OotNetwork::BypassState* RasterizerVulkan::OotNetworkBypass() {
         }
         return nullptr;
     }
-    if (!VideoCommon::OotNetwork::BypassOotNetworkNow(temporal, oot_fallback_retry_frame,
+    // A failed evaluation is latched for the session and nothing clears it, so temporal upscaling
+    // is not in play any more: the bypass applies as it does with the setting off, instead of
+    // cycling the network for the retries the park leaves it.
+    const bool upscalable = temporal && !failed;
+    if (!VideoCommon::OotNetwork::BypassOotNetworkNow(upscalable, oot_fallback_retry_frame,
                                                       render_trace_frame)) {
         return nullptr;
     }
