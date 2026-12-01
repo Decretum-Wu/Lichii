@@ -622,14 +622,10 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
     if (driver_id == VK_DRIVER_ID_MESA_TURNIP) {
         supported_subgroup_stages &= ~(1u << static_cast<u32>(Shader::Stage::Geometry));
     }
-    // EDEN_NX2_NO_FORMATLESS_READS=1 takes the path of devices without formatless storage image
-    // reads (Kepler) on any device, so a trace replays it on lavapipe.
-    const bool formatless_reads{device.IsFormatlessImageLoadSupported() &&
-                                std::getenv("EDEN_NX2_NO_FORMATLESS_READS") == nullptr};
+    const bool formatless_reads{device.IsFormatlessImageLoadSupported()};
     if (!formatless_reads) {
-        LOG_INFO(Render_Vulkan, "No formatless storage image reads{}: typeless reads declare the "
-                                "format of the image bound at translation",
-                 device.IsFormatlessImageLoadSupported() ? " (EDEN_NX2_NO_FORMATLESS_READS)" : "");
+        LOG_INFO(Render_Vulkan, "No formatless storage image reads: typeless reads declare the "
+                                "format of the image bound at translation");
     }
     profile = Shader::Profile{
         .supported_spirv = device.SupportedSpirvVersion(),

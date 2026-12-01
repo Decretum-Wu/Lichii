@@ -27,6 +27,7 @@
 #include "common/settings.h"
 #include "shader_recompiler/byte_addressed_image.h"
 #include "shader_recompiler/exception.h"
+#include "shader_recompiler/typeless_read_format.h"
 
 #include <atomic>
 #include "video_core/gpu_logging/gpu_logging.h"
@@ -1157,6 +1158,23 @@ void TryTransformSwizzleIfNeeded(PixelFormat format, std::array<SwizzleSource, 4
 
 
 
+/// SPIR-V's Rgba8 family takes R8G8B8A8 views (the Vulkan formats it is compatible with), where
+/// the cache keeps A8B8G8R8 images.
+[[nodiscard]] std::optional<VkFormat> TypelessReadViewFormat(VkFormat host_format) {
+    switch (host_format) {
+    case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
+        return VK_FORMAT_R8G8B8A8_UNORM;
+    case VK_FORMAT_A8B8G8R8_SNORM_PACK32:
+        return VK_FORMAT_R8G8B8A8_SNORM;
+    case VK_FORMAT_A8B8G8R8_UINT_PACK32:
+        return VK_FORMAT_R8G8B8A8_UINT;
+    case VK_FORMAT_A8B8G8R8_SINT_PACK32:
+        return VK_FORMAT_R8G8B8A8_SINT;
+    default:
+        return std::nullopt;
+    }
+}
+
 [[nodiscard]] VkFormat Format(Shader::ImageFormat format) {
     switch (format) {
     case Shader::ImageFormat::Typeless:
@@ -1383,6 +1401,11 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
                 const auto view_info =
                     MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, true, view_format);
                 view_formats[index_a].push_back(view_info.format);
+                if (!device.IsFormatlessImageLoadSupported()) {
+                    if (const auto read_format = TypelessReadViewFormat(view_info.format)) {
+                        view_formats[index_a].push_back(*read_format);
+                    }
+                }
             }
         }
     }
@@ -5073,12 +5096,16 @@ VkImageView ImageView::TypelessReadView(Shader::TextureType texture_type,
             return *view.handle;
         }
     }
-    const VkFormat vk_format{
+    const VkFormat host_format{
         MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, false, read_pixel_format).format};
+    const auto rgba_format{TypelessReadViewFormat(host_format)};
+    const VkFormat vk_format{rgba_format.value_or(host_format)};
+    const bool view_compatible{
+        VideoCore::Surface::IsViewCompatible(format, read_pixel_format, false, true)};
     const bool same_host_format{
-        vk_format == MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format).format};
-    if (!same_host_format &&
-        !VideoCore::Surface::IsViewCompatible(format, read_pixel_format, false, true)) {
+        !rgba_format &&
+        host_format == MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format).format};
+    if (!view_compatible && !same_host_format) {
         static std::atomic_bool logged{};
         if (!logged.exchange(true)) {
             LOG_WARNING(Render_Vulkan,
@@ -5087,6 +5114,16 @@ VkImageView ImageView::TypelessReadView(Shader::TextureType texture_type,
                         read_pixel_format, gpu_addr, format);
         }
         return VK_NULL_HANDLE;
+    }
+    if (Shader::TypelessReadFormat(static_cast<Shader::TexturePixelFormat>(format), true) !=
+        read_format) {
+        static std::atomic_bool logged{};
+        if (!logged.exchange(true)) {
+            LOG_WARNING(Render_Vulkan,
+                        "Typeless image read translated for a {} image now binds a {} image at "
+                        "0x{:x}, whose texels it reads as {}",
+                        read_pixel_format, format, gpu_addr, read_pixel_format);
+        }
     }
     return *typeless_read_views
                 .emplace_back(ReadFormatView{
