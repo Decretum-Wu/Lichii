@@ -11,6 +11,13 @@
 #include <QPainter>
 #include <QWindow>
 
+#ifdef Q_OS_WIN
+#include <QtMath>
+#include <qt_windows.h>
+#include <shellapi.h>
+#include <windowsx.h>
+#endif
+
 #include "lichii/game/search_field.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/top_bar.h"
@@ -27,6 +34,8 @@ void ToggleMaximized(QWidget* window) {
         window->showMaximized();
     }
 }
+
+} // namespace
 
 class WindowButton final : public QAbstractButton {
 public:
@@ -51,11 +60,22 @@ public:
         });
     }
 
+#ifdef Q_OS_WIN
+    bool IsMaximizeButton() const {
+        return kind == Kind::Maximize;
+    }
+
+    void SetNativeHover(bool hover) {
+        native_hover = hover;
+        update();
+    }
+#endif
+
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        const bool hover = underMouse();
+        const bool hover = underMouse() || native_hover;
         const bool focused = HasKeyboardFocus(this);
         const bool close_hover = hover && kind == Kind::Close;
         const auto ink = close_hover ? Color::OnClose() : hover ? Color::Text() : Color::TextSoft();
@@ -82,7 +102,10 @@ protected:
 
 private:
     Kind kind;
+    bool native_hover = false;
 };
+
+namespace {
 
 /// Keeps a press on the button that opened a menu from reopening it: the press closes the menu,
 /// and Qt would otherwise replay it to the button.
@@ -151,6 +174,176 @@ protected:
 };
 
 } // namespace
+
+#ifdef Q_OS_WIN
+namespace {
+
+POINT NativeClientPoint(const MSG& msg) {
+    POINT point{GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam)};
+    MapWindowPoints(HWND_DESKTOP, msg.hwnd, &point, 1);
+    return point;
+}
+
+QWidget* CaptionChildAt(QWidget& window, const MSG& msg) {
+    const auto point = NativeClientPoint(msg);
+    const auto scale = window.devicePixelRatioF();
+    return window.childAt(qFloor(point.x / scale), qFloor(point.y / scale));
+}
+
+WindowButton* MaximizeButton(QWidget* child) {
+    auto* button = dynamic_cast<WindowButton*>(child);
+    return button && button->IsMaximizeButton() && button->isEnabled() ? button : nullptr;
+}
+
+void FitMaximizedClient(RECT& bounds) {
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    const auto handle = MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST);
+    RECT client{};
+    if (!GetMonitorInfoW(handle, &monitor) || !IntersectRect(&client, &bounds, &monitor.rcWork)) {
+        return;
+    }
+    bounds = client;
+
+    APPBARDATA bar{};
+    bar.cbSize = sizeof(bar);
+    bar.rc = monitor.rcMonitor;
+    for (const auto edge : {ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM}) {
+        bar.uEdge = edge;
+        if (!SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &bar)) {
+            continue;
+        }
+        switch (edge) {
+        case ABE_LEFT:
+            bounds.left += 2;
+            break;
+        case ABE_TOP:
+            bounds.top += 2;
+            break;
+        case ABE_RIGHT:
+            bounds.right -= 2;
+            break;
+        case ABE_BOTTOM:
+            bounds.bottom -= 2;
+            break;
+        }
+    }
+}
+
+qintptr NativeResizeHit(QWidget& window, const MSG& msg) {
+    RECT bounds{};
+    if (IsZoomed(msg.hwnd) || !GetWindowRect(msg.hwnd, &bounds)) {
+        return HTCLIENT;
+    }
+    const auto dpi = GetDpiForWindow(msg.hwnd);
+    const int padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+    const int width = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding;
+    const int height = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding;
+    const int x = GET_X_LPARAM(msg.lParam);
+    const int y = GET_Y_LPARAM(msg.lParam);
+    const bool horizontal = window.minimumWidth() != window.maximumWidth();
+    const bool vertical = window.minimumHeight() != window.maximumHeight();
+    const bool left = horizontal && x < bounds.left + width;
+    const bool right = horizontal && x >= bounds.right - width;
+    if (vertical && y < bounds.top + height) {
+        return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
+    }
+    if (vertical && y >= bounds.bottom - height) {
+        return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
+    }
+    return left ? HTLEFT : right ? HTRIGHT : HTCLIENT;
+}
+
+} // namespace
+
+bool WindowsWindowFrame::HandleMessage(QWidget& window, void* message, qintptr* result) {
+    const auto& msg = *static_cast<const MSG*>(message);
+    if (msg.message == WM_NCMOUSELEAVE || msg.message == WM_MOUSEMOVE ||
+        (msg.message == WM_SHOWWINDOW && !msg.wParam)) {
+        SetHoveredMaximize(nullptr);
+        return false;
+    }
+
+    const auto style = GetWindowLongPtrW(msg.hwnd, GWL_STYLE);
+    constexpr auto caption_frame = WS_CAPTION | WS_THICKFRAME;
+    if ((style & caption_frame) != caption_frame) {
+        return false;
+    }
+
+    switch (msg.message) {
+    case WM_NCCALCSIZE: {
+        auto& bounds = msg.wParam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(msg.lParam)->rgrc[0]
+                                  : *reinterpret_cast<RECT*>(msg.lParam);
+        if (IsZoomed(msg.hwnd)) {
+            FitMaximizedClient(bounds);
+        }
+        *result = 0;
+        return true;
+    }
+    case WM_NCHITTEST: {
+        *result = HTCLIENT;
+        if (QApplication::activePopupWidget()) {
+            return true;
+        }
+        auto* child = CaptionChildAt(window, msg);
+        if ((style & WS_MAXIMIZEBOX) && MaximizeButton(child)) {
+            *result = HTMAXBUTTON;
+            return true;
+        }
+        for (auto* parent = child ? child->parentWidget() : nullptr; parent && parent != &window;
+             parent = parent->parentWidget()) {
+            if (dynamic_cast<WindowDragBar*>(parent)) {
+                return true;
+            }
+        }
+        *result = NativeResizeHit(window, msg);
+        if (*result == HTCLIENT && dynamic_cast<WindowDragBar*>(child)) {
+            *result = HTCAPTION;
+        }
+        return true;
+    }
+    case WM_NCMOUSEMOVE: {
+        auto* button =
+            msg.wParam == HTMAXBUTTON ? MaximizeButton(CaptionChildAt(window, msg)) : nullptr;
+        if (button && !hovered_maximize) {
+            TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT), TME_LEAVE | TME_NONCLIENT, msg.hwnd, 0};
+            TrackMouseEvent(&track);
+        }
+        SetHoveredMaximize(button);
+        return false;
+    }
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+    case WM_NCLBUTTONUP:
+        if (msg.wParam == HTMAXBUTTON) {
+            const auto point = NativeClientPoint(msg);
+            const bool pressed = msg.message != WM_NCLBUTTONUP;
+            const auto keys = (pressed ? MK_LBUTTON : 0) |
+                              (GetKeyState(VK_SHIFT) < 0 ? MK_SHIFT : 0) |
+                              (GetKeyState(VK_CONTROL) < 0 ? MK_CONTROL : 0);
+            SendMessageW(msg.hwnd, pressed ? WM_LBUTTONDOWN : WM_LBUTTONUP, keys,
+                         MAKELPARAM(point.x, point.y));
+            *result = 0;
+            return true;
+        }
+        break;
+    }
+    return false;
+}
+
+void WindowsWindowFrame::SetHoveredMaximize(WindowButton* button) {
+    if (hovered_maximize == button) {
+        return;
+    }
+    if (hovered_maximize) {
+        hovered_maximize->SetNativeHover(false);
+    }
+    hovered_maximize = button;
+    if (button) {
+        button->SetNativeHover(true);
+    }
+}
+#endif
 
 FrameEdges::FrameEdges(QWidget* parent) : QWidget(parent) {
     setAttribute(Qt::WA_NoSystemBackground);

@@ -1892,8 +1892,27 @@ void MainWindow::SetDefaultUIGeometry() {
     setGeometry(x, y, w, h);
 }
 
+#ifdef Q_OS_WIN
+bool MainWindow::event(QEvent* event) {
+    if (event->type() == QEvent::WinIdChange && internalWinId() &&
+        !windowFlags().testFlag(Qt::FramelessWindowHint)) {
+        SetWindowPos(reinterpret_cast<HWND>(internalWinId()), nullptr, 0, 0, 0, 0,
+                     SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    return QMainWindow::event(event);
+}
+
+bool MainWindow::nativeEvent(const QByteArray& event_type, void* message, qintptr* result) {
+    if (event_type == QByteArrayLiteral("windows_generic_MSG") &&
+        window_frame.HandleMessage(*this, message, result)) {
+        return true;
+    }
+    return QMainWindow::nativeEvent(event_type, message, result);
+}
+#endif
+
 void MainWindow::RestoreUIState() {
-    setWindowFlag(Qt::FramelessWindowHint, Spotlight::ClientFrame);
+    setWindowFlag(Qt::FramelessWindowHint, Spotlight::QtFramelessMainWindow);
     restoreGeometry(UISettings::values.geometry);
     // Work-around because the games list isn't supposed to be full screen
     if (isFullScreen()) {
@@ -4806,7 +4825,7 @@ void MainWindow::HideFullscreen() {
             restoreGeometry(UISettings::values.geometry);
         } else {
             hide();
-            setWindowFlag(Qt::FramelessWindowHint, Spotlight::ClientFrame);
+            setWindowFlag(Qt::FramelessWindowHint, Spotlight::QtFramelessMainWindow);
             restoreGeometry(UISettings::values.geometry);
             raise();
             show();

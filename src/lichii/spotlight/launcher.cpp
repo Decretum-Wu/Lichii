@@ -111,7 +111,9 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
             temporary_menu = false;
             UpdateChrome();
         });
-        edges = new FrameEdges(owner);
+        if constexpr (!NativeMainWindowFrame) {
+            edges = new FrameEdges(owner);
+        }
         qApp->installEventFilter(this);
     }
 
@@ -199,9 +201,12 @@ void Launcher::UpdateChrome() {
         running_title->setVisible(inline_emulation && !inline_fullscreen);
         owner->menuBar()->setVisible(!inline_fullscreen &&
                                      (pin_menu->isChecked() || temporary_menu));
-        edges->setGeometry(owner->rect());
-        edges->setVisible(!inline_fullscreen && !owner->isFullScreen() && !owner->isMaximized());
-        edges->raise();
+        if constexpr (!NativeMainWindowFrame) {
+            edges->setGeometry(owner->rect());
+            edges->setVisible(!inline_fullscreen && !owner->isFullScreen() &&
+                              !owner->isMaximized());
+            edges->raise();
+        }
     }
 }
 
