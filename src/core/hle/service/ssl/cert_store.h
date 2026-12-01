@@ -62,8 +62,8 @@ private:
     /// same reason as m_test_ca.
     std::pair<const CaCertificateId, Certificate> m_provider_ca;
     /// EDEN_NX2_NEXTENDO_CERT_SINGLE: while the provider is on, every requested id gets one entry
-    /// holding the provider's root, as real hardware answers one entry per id (mkwmp's
-    /// GetBuiltInCertificates answer).
+    /// holding the provider's root and nothing else, m_test_ca included: real hardware answers one
+    /// entry per id (mkwmp's GetBuiltInCertificates answer).
     bool m_single_provider_ca = false;
 };
 
