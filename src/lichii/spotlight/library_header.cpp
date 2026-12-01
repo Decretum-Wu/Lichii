@@ -32,7 +32,7 @@ public:
     }
 
     QSize sizeHint() const override {
-        return {fontMetrics().horizontalAdvance(text()) + 69, 34};
+        return {fontMetrics().horizontalAdvance(text()) + 77, 34};
     }
 
     QSize minimumSizeHint() const override {
