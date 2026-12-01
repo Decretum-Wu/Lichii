@@ -685,14 +685,18 @@ public:
     }
 };
 
-// 6.0.0+. Only handed out while Nextendo Network is on, which treats every account as an
-// online subscriber (citron-nextendo, Ryujinx-Nextendo).
+// 6.0.0+ (IAsyncContextForLoginForOnlinePlay on Switch 2, whose 170 also ensures the id token
+// cache for online play). Done at once. A profile with a Nextendo account is an online subscriber,
+// as Nextendo Network treats every account (citron-nextendo, Ryujinx-Nextendo). Any other profile
+// has no network service account: the result asks to register one and the licence kind is none,
+// which the SDK reads only after a successful GetResult and aborts on if command 100 fails.
 class IAsyncNetworkServiceLicenseKindContext final
     : public ServiceFramework<IAsyncNetworkServiceLicenseKindContext> {
 public:
-    explicit IAsyncNetworkServiceLicenseKindContext(Core::System& system_)
+    explicit IAsyncNetworkServiceLicenseKindContext(Core::System& system_, bool available_)
         : ServiceFramework{system_, "IAsyncNetworkServiceLicenseKindContext"},
-          service_context{system_, "IAsyncNetworkServiceLicenseKindContext"} {
+          service_context{system_, "IAsyncNetworkServiceLicenseKindContext"},
+          available{available_} {
         // clang-format off
         static const FunctionInfo functions[] = {
             {0, &IAsyncNetworkServiceLicenseKindContext::GetSystemEvent, "GetSystemEvent"},
@@ -734,18 +738,20 @@ private:
 
     void GetResult(HLERequestContext& ctx) {
         IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultSuccess);
+        rb.Push(available ? ResultSuccess : ResultNetworkServiceAccountRegistrationRequired);
     }
 
     void GetNetworkServiceLicenseKind(HLERequestContext& ctx) {
+        constexpr u32 None = 0;
         constexpr u32 Subscribed = 1;
         IPC::ResponseBuilder rb{ctx, 3};
         rb.Push(ResultSuccess);
-        rb.Push(Subscribed);
+        rb.Push(available ? Subscribed : None);
     }
 
     KernelHelpers::ServiceContext service_context;
     Kernel::KEvent* completion_event{};
+    bool available;
 };
 
 // Under the host redirect with loopback only, answers with a token Lichii makes for the profile.
@@ -909,13 +915,16 @@ private:
     }
 
     void LoadNetworkServiceLicenseKindAsync(HLERequestContext& ctx) {
-        if (!Nextendo::LinkedAccount(profile)) {
-            StubReplyInterface(ctx);
-            return;
+        const bool available = Nextendo::LinkedAccount(profile).has_value();
+        if (!available) {
+            LOG_WARNING(Service_ACC,
+                        "Profile {} has no Nextendo account: no network service account for "
+                        "online play",
+                        profile.FormattedString());
         }
         IPC::ResponseBuilder rb{ctx, 2, 0, 1};
         rb.Push(ResultSuccess);
-        rb.PushIpcInterface<IAsyncNetworkServiceLicenseKindContext>(ctx, system);
+        rb.PushIpcInterface<IAsyncNetworkServiceLicenseKindContext>(ctx, system, available);
     }
 
     void StoreOpenContext(HLERequestContext& ctx) {
