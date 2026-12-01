@@ -33,6 +33,8 @@
 #include "common/env_gate.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
+#include "common/host_memory.h"
+#include "common/memory_detect.h"
 #include "common/scope_exit.h"
 #include "common/thread_worker.h"
 #include "core/core.h"
@@ -2339,51 +2341,75 @@ void PipelineCache::EvictUnusedPipelines() {
     if (device.IsMoltenVK()) {
         return;
     }
-    // Each built pipeline holds ~0.45 MB of driver memory and none was ever destroyed, so it grew
-    // with every place a session went (title 1: 1,500 on its title screen alone). One unused for
-    // this long is destroyed; rebuilding it later requires a full GPU-thread shader translation
-    // (~8.5 ms each) plus a driver pipeline cache hit.
+    // Rebuilding an idle pipeline requires translating its shaders again on the GPU thread.
+    // Keep cold pipelines within an estimated driver-memory budget while RAM is available.
     constexpr u64 EvictAfterFrames = 9000;
     if (frame_count <= EvictAfterFrames) {
         return;
     }
+    static const size_t retention_limit = []() -> size_t {
+#ifdef __ANDROID__
+        return 0;
+#else
+        constexpr u64 EstimatedBytesPerPipeline = 512 * 1024;
+        const u64 ram = Common::GetMemInfo().TotalPhysicalMemory;
+        if (ram < (u64{16} << 30) || !Common::EnvGate("EDEN_NX2_PIPELINE_BUDGET")) {
+            return 0;
+        }
+        return static_cast<size_t>(std::min<u64>(ram / 16, u64{2} << 30) /
+                                   EstimatedBytesPerPipeline);
+#endif
+    }();
+    const size_t keep_limit = retention_limit != 0 && !Common::MemoryIsLow() ? retention_limit : 0;
     const u64 cutoff = frame_count - EvictAfterFrames;
-    const u64 tick = scheduler.CurrentTick();
     // Nx2Perf pipeline_keep_preloaded (on by default): the ones built at boot from the used list
     // that this session has not drawn with yet keep LastUse() == 0; they are kept, not evicted
     // after 150 s and rebuilt on the GPU thread when the player enters their area.
     const bool keep_preloaded =
         VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::PipelineKeepPreloaded);
-    size_t evicted = 0;
+    size_t built = 0;
     size_t kept = 0;
-    for (auto it = graphics_cache.begin(); it != graphics_cache.end();) {
-        GraphicsPipeline* const pipeline = it->second.get();
-        if (pipeline == nullptr || pipeline == current_pipeline || !pipeline->IsBuilt() ||
-            pipeline->LastUse() >= cutoff) {
-            ++it;
+    std::vector<GraphicsPipeline*> cold;
+    if (graphics_cache.size() <= keep_limit) {
+        return;
+    }
+    for (const auto& entry : graphics_cache) {
+        GraphicsPipeline* const pipeline = entry.second.get();
+        if (pipeline == nullptr || !pipeline->IsBuilt()) {
+            continue;
+        }
+        ++built;
+        if (pipeline == current_pipeline || pipeline->LastUse() >= cutoff) {
             continue;
         }
         if (keep_preloaded && !used_this_session.contains(pipeline)) {
             ++kept;
-            ++it;
             continue;
         }
+        cold.push_back(pipeline);
+    }
+
+    const size_t evicted = built > keep_limit ? std::min(built - keep_limit, cold.size()) : 0;
+    if (keep_preloaded && VideoCommon::Nx2Perf::Verify()) {
+        LOG_INFO(Render_Vulkan,
+                 "Nx2Perf pipeline eviction: {} cold, {} kept preloaded, {} evicted (target {})",
+                 cold.size(), kept, evicted, keep_limit);
+    }
+    if (evicted == 0) {
+        return;
+    }
+    if (evicted < cold.size()) {
+        std::ranges::nth_element(cold, cold.begin() + evicted, {}, &GraphicsPipeline::LastUse);
+    }
+    const u64 tick = scheduler.CurrentTick();
+    for (GraphicsPipeline* const pipeline : std::span{cold}.first(evicted)) {
+        const auto it = graphics_cache.find(pipeline->Key());
         if (used_this_session.erase(pipeline) != 0) {
             used_and_evicted.insert(it->first.Hash());
         }
         evicted_keys.insert(it->first.Hash());
         evicted_pipelines.emplace_back(tick, std::move(it->second));
-        it = graphics_cache.erase(it);
-        ++evicted;
-    }
-    if (keep_preloaded && VideoCommon::Nx2Perf::Verify()) {
-        // Eviction only frees driver memory, so there is no wrong answer to fall back from.
-        LOG_INFO(Render_Vulkan,
-                 "Nx2Perf pipeline_keep_preloaded: old rule would evict {}, kept {} never-used",
-                 evicted + kept, kept);
-    }
-    if (evicted == 0) {
-        return;
+        graphics_cache.erase(it);
     }
     for (auto& [key, pipeline] : graphics_cache) {
         if (pipeline) {
@@ -2393,8 +2419,9 @@ void PipelineCache::EvictUnusedPipelines() {
     graphics_fast_cache.fill(nullptr);
     skipped_geometry = {};
     last_skipped_geometry_frame = ~u64{};
-    LOG_INFO(Render_Vulkan, "Evicted {} graphics pipelines unused for {} frames, {} left", evicted,
-             EvictAfterFrames, graphics_cache.size());
+    LOG_INFO(Render_Vulkan,
+             "Evicted {} graphics pipelines unused for {} frames, {} built left (target {})",
+             evicted, EvictAfterFrames, built - evicted, keep_limit);
 }
 
 std::unique_ptr<GraphicsPipeline> PipelineCache::TakeBackgroundPipeline(
