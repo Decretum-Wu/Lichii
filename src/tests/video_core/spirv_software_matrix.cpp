@@ -921,6 +921,7 @@ TEST_CASE("8x8x8 cooperative HMMA self-test shader runs the tile lowering",
                                std::ios::binary};
             file.write(reinterpret_cast<const char*>(code.data()),
                        static_cast<std::streamsize>(code.size() * sizeof(u32)));
+            REQUIRE(file.good());
         }
     }
 }

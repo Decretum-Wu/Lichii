@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <memory>
+#include <stdexcept>
 #include <span>
 #include <utility>
 #include <vector>
@@ -208,11 +210,33 @@ std::span<const u32> WarpWords(std::span<const u32> words, size_t warp) {
                          LANES * COOPERATIVE_HMMA_TEST_LANE_WORDS);
 }
 
-/// Runs a test shader in its own submission over the words of one warp a workgroup.
+/// How long a self-test waits for its dispatch before it gives up.
+constexpr u64 SUBMIT_TIMEOUT_NS = 10'000'000'000ULL;
+
+/// What a test dispatch uses, held together so that a dispatch the GPU never finishes can keep
+/// all of it. Members are destroyed in reverse order: the buffer before its allocator.
+struct Resources {
+    vk::ShaderModule module;
+    vk::DescriptorSetLayout set_layout;
+    vk::PipelineLayout layout;
+    vk::Pipeline pipeline;
+    vk::DescriptorPool pool;
+    vk::DescriptorSets sets;
+    std::unique_ptr<MemoryAllocator> allocator;
+    vk::Buffer buffer;
+    vk::CommandPool command_pool;
+    vk::CommandBuffers command_buffers;
+    vk::Fence fence;
+};
+
+/// Runs a test shader in its own submission over the words of one warp a workgroup. Throws when
+/// the GPU does not finish it in time, so the caller keeps the shader emulation.
 std::vector<u32> RunShader(const Device& device, std::span<const u32> code,
                            std::vector<u32> words) {
     const auto& logical = device.GetLogical();
-    const vk::ShaderModule module = logical.CreateShaderModule(VkShaderModuleCreateInfo{
+    auto resources = std::make_unique<Resources>();
+    auto& r = *resources;
+    r.module = logical.CreateShaderModule(VkShaderModuleCreateInfo{
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
@@ -226,16 +250,15 @@ std::vector<u32> RunShader(const Device& device, std::span<const u32> code,
         .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
         .pImmutableSamplers = nullptr,
     };
-    const vk::DescriptorSetLayout set_layout =
-        logical.CreateDescriptorSetLayout(VkDescriptorSetLayoutCreateInfo{
+    r.set_layout = logical.CreateDescriptorSetLayout(VkDescriptorSetLayoutCreateInfo{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
             .pNext = nullptr,
             .flags = 0,
             .bindingCount = 1,
             .pBindings = &binding,
         });
-    const VkDescriptorSetLayout set_layout_handle = *set_layout;
-    const vk::PipelineLayout layout = logical.CreatePipelineLayout(VkPipelineLayoutCreateInfo{
+    const VkDescriptorSetLayout set_layout_handle = *r.set_layout;
+    r.layout = logical.CreatePipelineLayout(VkPipelineLayoutCreateInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
@@ -244,7 +267,7 @@ std::vector<u32> RunShader(const Device& device, std::span<const u32> code,
         .pushConstantRangeCount = 0,
         .pPushConstantRanges = nullptr,
     });
-    const vk::Pipeline pipeline = logical.CreateComputePipeline(VkComputePipelineCreateInfo{
+    r.pipeline = logical.CreateComputePipeline(VkComputePipelineCreateInfo{
         .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
@@ -253,11 +276,11 @@ std::vector<u32> RunShader(const Device& device, std::span<const u32> code,
             .pNext = nullptr,
             .flags = VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT,
             .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-            .module = *module,
+            .module = *r.module,
             .pName = "main",
             .pSpecializationInfo = nullptr,
         },
-        .layout = *layout,
+        .layout = *r.layout,
         .basePipelineHandle = VK_NULL_HANDLE,
         .basePipelineIndex = 0,
     });
@@ -265,7 +288,7 @@ std::vector<u32> RunShader(const Device& device, std::span<const u32> code,
         .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
         .descriptorCount = 1,
     };
-    const vk::DescriptorPool pool = logical.CreateDescriptorPool(VkDescriptorPoolCreateInfo{
+    r.pool = logical.CreateDescriptorPool(VkDescriptorPoolCreateInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .pNext = nullptr,
         .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
@@ -273,17 +296,17 @@ std::vector<u32> RunShader(const Device& device, std::span<const u32> code,
         .poolSizeCount = 1,
         .pPoolSizes = &pool_size,
     });
-    const vk::DescriptorSets sets = pool.Allocate(VkDescriptorSetAllocateInfo{
+    r.sets = r.pool.Allocate(VkDescriptorSetAllocateInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
         .pNext = nullptr,
-        .descriptorPool = *pool,
+        .descriptorPool = *r.pool,
         .descriptorSetCount = 1,
         .pSetLayouts = &set_layout_handle,
     });
-    const VkDescriptorSet set = sets[0];
+    const VkDescriptorSet set = r.sets[0];
 
-    const MemoryAllocator allocator{device};
-    vk::Buffer buffer = allocator.CreateBuffer(
+    r.allocator = std::make_unique<MemoryAllocator>(device);
+    r.buffer = r.allocator->CreateBuffer(
         VkBufferCreateInfo{
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
             .pNext = nullptr,
@@ -297,11 +320,11 @@ std::vector<u32> RunShader(const Device& device, std::span<const u32> code,
         MemoryUsage::Download);
 
     const u32 warps = static_cast<u32>(words.size() / (LANES * COOPERATIVE_HMMA_TEST_LANE_WORDS));
-    std::memcpy(buffer.Mapped().data(), words.data(), words.size() * sizeof(u32));
-    buffer.Flush();
+    std::memcpy(r.buffer.Mapped().data(), words.data(), words.size() * sizeof(u32));
+    r.buffer.Flush();
 
     const VkDescriptorBufferInfo buffer_info{
-        .buffer = *buffer,
+        .buffer = *r.buffer,
         .offset = 0,
         .range = VK_WHOLE_SIZE,
     };
@@ -321,22 +344,22 @@ std::vector<u32> RunShader(const Device& device, std::span<const u32> code,
 
     // Its own submission: this runs while the renderer is being built, before the scheduler can
     // flush (it needs the query cache) and before anything else submits to the queue.
-    const vk::CommandPool command_pool = logical.CreateCommandPool(VkCommandPoolCreateInfo{
+    r.command_pool = logical.CreateCommandPool(VkCommandPoolCreateInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
         .queueFamilyIndex = device.GetGraphicsFamily(),
     });
-    const vk::CommandBuffers command_buffers = command_pool.Allocate(1);
-    const vk::CommandBuffer cmdbuf{command_buffers[0], device.GetDispatchLoader()};
+    r.command_buffers = r.command_pool.Allocate(1);
+    const vk::CommandBuffer cmdbuf{r.command_buffers[0], device.GetDispatchLoader()};
     cmdbuf.Begin(VkCommandBufferBeginInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .pNext = nullptr,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
         .pInheritanceInfo = nullptr,
     });
-    cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
-    cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
+    cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *r.pipeline);
+    cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *r.layout, 0, set, {});
     cmdbuf.Dispatch(warps, 1, 1);
     const VkMemoryBarrier read_results{
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -347,7 +370,7 @@ std::vector<u32> RunShader(const Device& device, std::span<const u32> code,
     cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
                            read_results);
     cmdbuf.End();
-    const vk::Fence fence = logical.CreateFence(VkFenceCreateInfo{
+    r.fence = logical.CreateFence(VkFenceCreateInfo{
         .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
@@ -364,11 +387,20 @@ std::vector<u32> RunShader(const Device& device, std::span<const u32> code,
         .signalSemaphoreCount = 0,
         .pSignalSemaphores = nullptr,
     };
-    vk::Check(device.GetGraphicsQueue().Submit(submit, *fence));
-    vk::Check(fence.Wait());
+    vk::Check(device.GetGraphicsQueue().Submit(submit, *r.fence));
+    const VkResult waited = r.fence.Wait(SUBMIT_TIMEOUT_NS);
+    if (waited != VK_SUCCESS) {
+        // The GPU may still run the dispatch: its objects must outlive it, so they are left
+        // allocated for the rest of the session.
+        static_cast<void>(resources.release());
+        if (waited == VK_TIMEOUT) {
+            throw std::runtime_error("the dispatch did not finish in 10 s");
+        }
+        vk::Check(waited);
+    }
 
-    buffer.Invalidate();
-    std::memcpy(words.data(), buffer.Mapped().data(), words.size() * sizeof(u32));
+    r.buffer.Invalidate();
+    std::memcpy(words.data(), r.buffer.Mapped().data(), words.size() * sizeof(u32));
     return words;
 }
 
