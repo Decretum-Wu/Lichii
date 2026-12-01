@@ -1690,9 +1690,17 @@ void BSD_USA::RecvMMsgNoMem(HLERequestContext& ctx) {
         const u32 vlen = static_cast<u32>(messages->iov_vectors.size());
         LOG_DEBUG(Service, "called. fd={} vlen={} flags={:#x} timeout={}s+{}ns", request.socket,
                   vlen, request.flags, timeout_seconds, timeout_nanoseconds);
-        const auto received =
-            RecvMMsgImpl(ctx, request.socket, vlen, static_cast<u32>(request.flags),
-                         timeout_seconds, timeout_nanoseconds, messages->serialized);
+        // A TCP message split over several entries asks MSG_DONTWAIT for its later parts in
+        // their own headers: such an entry first in the request makes the call not wait, and
+        // later ones keep it from waiting after the first receive.
+        u32 flags = static_cast<u32>(request.flags);
+        for (size_t i = 0; i < vlen; ++i) {
+            if ((static_cast<u32>(request.messages[i].flags) & Network::FLAG_MSG_DONTWAIT) != 0) {
+                flags |= i == 0 ? Network::FLAG_MSG_DONTWAIT : FLAG_MSG_WAITFORONE;
+            }
+        }
+        const auto received = RecvMMsgImpl(ctx, request.socket, vlen, flags, timeout_seconds,
+                                           timeout_nanoseconds, messages->serialized);
         if (!received) {
             return;
         }

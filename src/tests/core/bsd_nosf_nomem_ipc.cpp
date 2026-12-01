@@ -285,4 +285,59 @@ TEST_CASE("BSD Switch 2 NoSf eventfds and NoMem messages", "[sockets][ipc]") {
         CHECK(memory[0x1001] == 2);
         CHECK(std::equal(self.begin() + 2, self.begin() + 8, memory + 0x1002));
     }
+
+    SECTION("a split TCP message's later parts do not wait") {
+        constexpr u32 Inet = 2;
+        constexpr u32 Stream = 1;
+        constexpr u32 Tcp = 6;
+        const auto open = [&] {
+            const Reply socket = call(2, std::array{Inet, Stream, Tcp}, {}, {});
+            REQUIRE(socket.ret() >= 0);
+            return static_cast<u32>(socket.ret());
+        };
+        const u32 listener = open();
+        SCOPE_EXIT {
+            call(26, std::array{listener}, {}, {});
+        };
+        const std::array<u8, 16> loopback{16, 2, 0, 0, 127, 0, 0, 1};
+        std::copy(loopback.begin(), loopback.end(), memory);
+        REQUIRE(call(13, std::array{listener}, std::array{Buffer{Base, 16}}, {}).ret() == 0);
+        REQUIRE(call(16, std::array{listener}, {}, std::array{Buffer{Base, 16}}).ret() == 0);
+        REQUIRE(call(18, std::array{listener, 1u}, {}, {}).ret() == 0);
+        const u32 peer = open();
+        SCOPE_EXIT {
+            call(26, std::array{peer}, {}, {});
+        };
+        REQUIRE(call(14, std::array{peer}, std::array{Buffer{Base, 16}}, {}).ret() == 0);
+        const Reply accepted = call(12, std::array{listener}, {}, std::array{Buffer{Base, 16}});
+        REQUIRE(accepted.ret() >= 0);
+        const u32 fd = static_cast<u32>(accepted.ret());
+        SCOPE_EXIT {
+            call(26, std::array{fd}, {}, {});
+        };
+        std::memcpy(memory + 0x200, "ping", 4);
+        REQUIRE(call(24, std::array{peer}, std::array{Buffer{Base + 0x200, 4}}, {}).ret() == 4);
+
+        // The SDK's second part of a message carries MSG_DONTWAIT in its own header.
+        constexpr s32 DontWait = 0x80;
+        NoMemRequest receive = MakeNoMemRequest(static_cast<s32>(fd), Tcp, 0);
+        receive.messages[0].name_length = 0;
+        receive.messages[0].vector_count = 1;
+        receive.messages[0].control_length = 0;
+        receive.messages[0].flags = 0;
+        receive.messages[1] = receive.messages[0];
+        receive.messages[1].flags = DontWait;
+        std::memcpy(memory, &receive, sizeof(receive));
+        std::array<Buffer, 7> out{};
+        out[0] = {Base + 0x1000, 4};
+        out[1] = {Base + 0x1100, 8};
+        // The socket blocks: only the first part may wait, so the data must be there first.
+        std::this_thread::sleep_for(std::chrono::milliseconds{100});
+        const std::array<u32, 4> no_timeout{};
+        const Reply received =
+            call(43, no_timeout, std::array{Buffer{Base, sizeof(receive)}}, out);
+        REQUIRE(received.ret() == 1);
+        CHECK(received.raw(2) == 4);
+        CHECK(std::memcmp(memory + 0x1000, "ping", 4) == 0);
+    }
 }
