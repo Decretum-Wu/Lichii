@@ -128,7 +128,7 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(0);
     column->addWidget(top);
-    column->addWidget(hero);
+    column->addWidget(hero, 1);
     library_stack->addWidget(placeholder);
     library_stack->addWidget(games);
     placeholder->setContentsMargins(0, GameGrid::HeaderOverlap, 0, 0);
@@ -291,11 +291,13 @@ void Launcher::UpdateSelection(const QModelIndex& game, int count) {
         hero->SetEmpty(library_available, count == 0 && !games->IsPopulating());
     }
 
-    const QPixmap icon = game.data(Qt::DecorationRole).value<QPixmap>();
+    const QPixmap icon = game.data(GameListItemPath::HasIconRole).toBool()
+                             ? game.data(Qt::DecorationRole).value<QPixmap>()
+                             : QPixmap{};
     if (id != art_id || icon.cacheKey() != art_key) {
         art_id = id;
         art_key = icon.cacheKey();
-        fallback_art = game.data(GameListItemPath::HasIconRole).toBool() ? icon : QPixmap{};
+        fallback_art = icon;
         HeroArt::Instance().Request(id, title);
         ShowArt(HeroArt::Instance().Image(id), HeroArt::Tint(fallback_art));
     }
@@ -321,7 +323,7 @@ QPixmap Launcher::RenderBackdrop(const QSize& pixels, qreal ratio, const QImage&
     QPainter painter(&composite);
     const QRectF surface(QPointF{}, composite.deviceIndependentSize());
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
-    const qreal hero_bottom = hero->geometry().bottom() + 1;
+    const qreal hero_bottom = hero->isVisible() ? hero->geometry().bottom() + 1 : 0;
     const qreal left = surface.width() * 0.14;
     const qreal art_height = std::min(surface.height(), hero_bottom + surface.height() * 0.32);
     const QRectF bounds(left, 0, surface.width() - left, art_height);
@@ -358,7 +360,7 @@ QPixmap Launcher::RenderBackdrop(const QSize& pixels, qreal ratio, const QImage&
                        {0.70, scrim(0xed)},
                        {1.0, Color::WindowBottom()}});
     painter.fillRect(surface, vertical);
-    if (image.isNull() && !icon.isNull() && surface.width() >= 720) {
+    if (hero->isVisible() && image.isNull() && !icon.isNull() && surface.width() >= 720) {
         const qreal side = std::min(hero->height() * 0.76, surface.width() * 0.27);
         const QRectF target(surface.width() * 0.94 - side,
                             hero->y() + (hero->height() - side) / 2, side, side);
@@ -381,7 +383,9 @@ void Launcher::changeEvent(QEvent* event) {
 
 void Launcher::resizeEvent(QResizeEvent* event) {
     const auto size = event->size();
-    hero->setFixedHeight(std::clamp(std::min(size.width() / 4, size.height() * 43 / 100), 235, 620));
+    hero->setVisible(size.height() >= 560);
+    hero->setMaximumHeight(
+        std::clamp(std::min(size.width() / 4, size.height() * 43 / 100), 235, 620));
     QWidget::resizeEvent(event);
 }
 

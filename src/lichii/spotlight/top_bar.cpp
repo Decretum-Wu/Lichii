@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+
 #include <QAction>
 #include <QApplication>
 #include <QCursor>
@@ -9,6 +11,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QVBoxLayout>
 #include <QWindow>
 
 #ifdef Q_OS_WIN
@@ -38,6 +41,8 @@ void ToggleMaximized(QWidget* window) {
 } // namespace
 
 class WindowButton final : public QAbstractButton {
+    Q_OBJECT
+
 public:
     enum class Kind { Minimize, Maximize, Close };
 
@@ -191,7 +196,7 @@ QWidget* CaptionChildAt(QWidget& window, const MSG& msg) {
 }
 
 WindowButton* MaximizeButton(QWidget* child) {
-    auto* button = dynamic_cast<WindowButton*>(child);
+    auto* button = qobject_cast<WindowButton*>(child);
     return button && button->IsMaximizeButton() && button->isEnabled() ? button : nullptr;
 }
 
@@ -292,12 +297,12 @@ bool WindowsWindowFrame::HandleMessage(QWidget& window, void* message, qintptr* 
         }
         for (auto* parent = child ? child->parentWidget() : nullptr; parent && parent != &window;
              parent = parent->parentWidget()) {
-            if (dynamic_cast<WindowDragBar*>(parent)) {
+            if (qobject_cast<WindowDragBar*>(parent)) {
                 return true;
             }
         }
         *result = NativeResizeHit(window, msg);
-        if (*result == HTCLIENT && dynamic_cast<WindowDragBar*>(child)) {
+        if (*result == HTCLIENT && qobject_cast<WindowDragBar*>(child)) {
             *result = HTCAPTION;
         }
         return true;
@@ -407,9 +412,9 @@ void WindowDragBar::AddWindowControls(QHBoxLayout* row) {
         button->setAccessibleName(description);
         controls->addWidget(button);
     };
-    add(Minimize, tr("Minimize window"));
-    add(Maximize, tr("Maximize or restore window"));
-    add(Close, tr("Close window"));
+    add(Minimize, QWidget::tr("Minimize window"));
+    add(Maximize, QWidget::tr("Maximize or restore window"));
+    add(Close, QWidget::tr("Close window"));
     row->addLayout(controls);
 }
 
@@ -455,12 +460,21 @@ void WindowDragBar::mouseDoubleClickEvent(QMouseEvent* event) {
 
 TopBar::TopBar(GameListSearchField* search, QMenu* add, QAction* settings, QMenu* more,
                QWidget* parent)
-    : WindowDragBar(parent) {
+    : WindowDragBar(parent), row(new QHBoxLayout), compact_row(new QHBoxLayout),
+      platforms(new SegmentedControl({tr("All"), tr("Switch 2"), tr("Switch 1")},
+                                     SegmentedControl::Kind::Light, 40, this)),
+      search_field(search) {
     setObjectName(QStringLiteral("spotlightTopBar"));
     setFixedHeight(64);
-    auto* row = new QHBoxLayout(this);
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addLayout(row, 1);
+    layout->addLayout(compact_row);
     row->setContentsMargins(22, 0, ClientFrame ? 14 : 20, 0);
     row->setSpacing(10);
+    compact_row->setContentsMargins(row->contentsMargins());
+    compact_row->setSpacing(row->spacing());
 
     auto* logo = new QLabel(this);
     logo->setPixmap(
@@ -475,8 +489,6 @@ TopBar::TopBar(GameListSearchField* search, QMenu* add, QAction* settings, QMenu
     row->addWidget(wordmark);
     row->addSpacing(21);
 
-    auto* platforms = new SegmentedControl({tr("All"), tr("Switch 2"), tr("Switch 1")},
-                                           SegmentedControl::Kind::Light, 40, this);
     platforms->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     platforms->setAccessibleName(tr("Filter by console"));
     connect(platforms, &SegmentedControl::CurrentChanged, this, [this](int index) {
@@ -509,6 +521,31 @@ TopBar::TopBar(GameListSearchField* search, QMenu* add, QAction* settings, QMenu
     connect(configure, &QAbstractButton::clicked, settings, &QAction::trigger);
     link_menu(add_button(QStringLiteral("dots-three"), tr("More menus")), more);
     AddWindowControls(row);
+    wide_minimum = row->minimumSize().width();
+    const int filters_width = platforms->sizeHint().width() + search_field->minimumWidth();
+    compact_minimum = std::max(wide_minimum - filters_width - 2 * row->spacing(),
+                               filters_width + row->spacing() + row->contentsMargins().left() +
+                                   row->contentsMargins().right());
+}
+
+QSize TopBar::minimumSizeHint() const {
+    return {compact_minimum, height()};
+}
+
+void TopBar::resizeEvent(QResizeEvent* event) {
+    const bool needs_compact = event->size().width() < wide_minimum;
+    if (needs_compact != compact) {
+        compact = needs_compact;
+        if (compact) {
+            compact_row->addWidget(platforms);
+            compact_row->addWidget(search_field, 1);
+        } else {
+            row->insertWidget(3, platforms);
+            row->insertWidget(5, search_field);
+        }
+        setFixedHeight(compact ? 108 : 64);
+    }
+    WindowDragBar::resizeEvent(event);
 }
 
 RunningTitleBar::RunningTitleBar(QWidget* parent)
@@ -602,3 +639,5 @@ void RunningTitleBar::paintEvent(QPaintEvent*) {
 }
 
 } // namespace Spotlight
+
+#include "top_bar.moc"

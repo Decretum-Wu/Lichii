@@ -25,6 +25,7 @@ public:
     LibraryMenuButton(QStringView icon_name, QWidget* parent)
         : QAbstractButton(parent), glyph(icon_name) {
         setFixedHeight(34);
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         setFont(Font(13, 600));
         setCursor(Qt::PointingHandCursor);
         setFocusPolicy(Qt::TabFocus);
@@ -32,6 +33,10 @@ public:
 
     QSize sizeHint() const override {
         return {fontMetrics().horizontalAdvance(text()) + 69, 34};
+    }
+
+    QSize minimumSizeHint() const override {
+        return {48, 34};
     }
 
     void SetOpen(bool open_) {
@@ -47,14 +52,18 @@ protected:
         painter.setBrush(underMouse() || open ? Color::ControlHover() : Color::Ink(0x24, 0x14));
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 17, 17);
         const auto ratio = devicePixelRatioF();
-        painter.drawPixmap(12, 10, IconPixmap(glyph, 15, Color::Text(), ratio));
+        const bool icon_only = width() < 100;
+        painter.drawPixmap(icon_only ? 8 : 12, 10, IconPixmap(glyph, 15, Color::Text(), ratio));
         painter.drawPixmap(
-            width() - 26, 10,
+            width() - (icon_only ? 22 : 26), 10,
             IconPixmap(open ? u"caret-up" : u"caret-down", 14, Color::TextSecondary(), ratio));
+        if (icon_only) {
+            return;
+        }
         painter.setPen(Color::Text());
         painter.setFont(font());
         painter.drawText(QRect(35, 0, width() - 69, height()), Qt::AlignVCenter | Qt::AlignLeft,
-                         text());
+                         fontMetrics().elidedText(text(), Qt::ElideRight, width() - 69));
     }
 
     void enterEvent(QEnterEvent*) override {

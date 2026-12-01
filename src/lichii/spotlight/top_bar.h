@@ -19,6 +19,8 @@ class QMenu;
 
 namespace Spotlight {
 
+class SegmentedControl;
+
 #ifdef Q_OS_MACOS
 inline constexpr bool ClientFrame = false;
 #else
@@ -62,6 +64,8 @@ private:
 };
 
 class WindowDragBar : public QWidget {
+    Q_OBJECT
+
 public:
     explicit WindowDragBar(QWidget* parent);
     void AddWindowControls(QHBoxLayout* row);
@@ -84,8 +88,22 @@ public:
     TopBar(GameListSearchField* search, QMenu* add, QAction* settings, QMenu* more,
            QWidget* parent = nullptr);
 
+    QSize minimumSizeHint() const override;
+
 signals:
     void PlatformChanged(Lichii::LibraryPlatform platform);
+
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+
+private:
+    QHBoxLayout* row;
+    QHBoxLayout* compact_row;
+    SegmentedControl* platforms;
+    GameListSearchField* search_field;
+    int wide_minimum = 0;
+    int compact_minimum = 0;
+    bool compact = false;
 };
 
 class RunningTitleBar final : public WindowDragBar {
