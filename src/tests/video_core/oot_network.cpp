@@ -20,6 +20,17 @@ TEST_CASE("The network is bypassed only while a temporal upscale really runs",
     CHECK_FALSE(UpscaleRanRecently(false, true, false, 11, 11));
 }
 
+TEST_CASE("The network is bypassed between declines only while the upscaler is parked",
+          "[video_core][oot_network]") {
+    // Never parked: the network runs, which is how the upscaler gets tried at all.
+    CHECK_FALSE(BypassWhileParked(0, 500));
+    CHECK(BypassWhileParked(530, 500));
+    CHECK(BypassWhileParked(530, 529));
+    // The parked frame is the retry itself, so it runs the network.
+    CHECK_FALSE(BypassWhileParked(530, 530));
+    CHECK_FALSE(BypassWhileParked(530, 531));
+}
+
 TEST_CASE("Unused AA dispatch requires confirmed output replacement and a skipped prepass",
           "[video_core][oot_network]") {
     CHECK_FALSE(ShouldSkipUnusedDispatch(UnusedDispatchProgramKey, false, false));
