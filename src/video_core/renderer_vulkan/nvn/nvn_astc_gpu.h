@@ -34,6 +34,7 @@ public:
         u32 block_height{};
         u32 tile_height{};  ///< log2 of the GOBs per tile row (the level's block height)
         u32 tile_depth{};
+        bool srgb{};
     };
 
     /// True when the device can run the decoder (push descriptors, a storable RGBA8 format) and

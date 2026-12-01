@@ -241,6 +241,39 @@ TEST_CASE("nvn sdk device info: refuses what is not the NVN2 shape", "[nvn][sdki
     CHECK(!SdkDeviceInfo::Read(image.bytes).has_value());
 }
 
+TEST_CASE("nvn sdk device info: a standalone loader supplies its API version", "[nvn][sdkinfo]") {
+    Image image{};
+    constexpr u32 code = 0x200;
+    constexpr u32 table = code + 0x40;
+    constexpr u32 cases = code + 0x20;
+    constexpr u32 fallback = cases + 0x10;
+    constexpr u32 exit = fallback + 4;
+    image.Word(code + 0x04, CmpImm32(1, 2));
+    image.Word(code + 0x08, Bhi(code + 0x08, fallback));
+    image.Word(code + 0x0C, Adr(8, code + 0x0C, table));
+    image.Word(code + 0x10, Ldrb(9, 8, 1));
+    image.Word(code + 0x14, Adr(10, code + 0x14, cases));
+    image.Word(code + 0x18, AddLsl2(10, 10, 9));
+    image.Word(code + 0x1C, Br(10));
+    image.Word(cases, 0x52800000 | (231 << 5));
+    image.Word(cases + 4, B(cases + 4, exit));
+    image.Word(cases + 8, 0x52800000 | (16 << 5));
+    image.Word(cases + 12, B(cases + 12, exit));
+    image.Word(fallback, B(fallback, code + 0x64));
+    image.Word(exit, 0xB9000040); // str w0, [x2]
+    image.Word(exit + 4, 0xD65F03C0); // ret
+    image.bytes[table + 1] = 2;
+    image.bytes[table + 2] = 4;
+
+    const auto version = SdkDeviceInfo::Read(image.bytes, true);
+    REQUIRE(version.has_value());
+    CHECK(version->Get(0) == 231);
+    CHECK(version->Get(1) == 16);
+    CHECK_FALSE(version->Get(2).has_value());
+    CHECK_FALSE(version->Get(0x100).has_value());
+    CHECK_FALSE(SdkDeviceInfo::Read(image.bytes).has_value());
+}
+
 TEST_CASE("nvn sdk device info: nvnDeviceGetInteger answers the SDK first", "[nvn][sdkinfo]") {
     Rig rig;
     const u64 out = Rig::SCRATCH;

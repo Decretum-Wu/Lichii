@@ -9,6 +9,7 @@
 #include "shader_recompiler/frontend/ampere/control_flow.h"
 #include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ampere/translate/impl/impl.h"
+#include "video_core/nvn/shader/nvn_driver_layout.h"
 
 namespace Shader::Ampere {
 namespace {
@@ -582,7 +583,20 @@ void TranslatorVisitor::ISBE(const Instruction& insn) {
     const IR::U32 addr = IR::U32{ir.IAdd(R(insn.Bits(24, 8)), ir.Imm32(insn.Bits(40, 24)))};
     if (opcode == 0x923U) {
         const u32 dest = insn.Bits(16, 8);
-        R(dest, insn.Bits(79, 1) != 0U ? ir.IsbeReadOutput(addr) : ir.IsbeRead(addr));
+        if (insn.Bits(79, 1) != 0U) {
+            R(dest, ir.IsbeReadOutput(addr));
+            return;
+        }
+        IR::U32 value = ir.IsbeRead(addr);
+        // The task shader reads its launch index. Without a task shader, the mesh shader
+        // receives the launch index directly. Child mesh groups use their task's payload.
+        if (env.IsNvnHleProgram() && (stage == Stage::Task || env.MeshRegisters()[2] == 0)) {
+            const auto first = ir.GetCbuf(ir.Imm32(0), MeshDriverOffset(
+                0, VideoCommon::Nvn::DriverMeshFirstOffset));
+            const auto offset = IR::U32{ir.Select(ir.IEqual(addr, ir.Imm32(0)), first, ir.Imm32(0))};
+            value = ir.IAdd(value, offset);
+        }
+        R(dest, value);
         return;
     }
     const IR::U32 value = R(insn.Bits(32, 8));

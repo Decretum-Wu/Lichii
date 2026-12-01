@@ -282,6 +282,7 @@ void WriteQueries(Writer& w, std::span<const TextureQuery> queries) {
         w.U32(q.stage);
         w.U32(q.record.bank);
         w.U32(q.record.offset);
+        w.U8(q.record.storage_image);
         w.U32(static_cast<u32>(q.info.type));
         w.U32(static_cast<u32>(q.info.format));
         w.U8(q.info.is_integer ? 1 : 0);
@@ -290,7 +291,7 @@ void WriteQueries(Writer& w, std::span<const TextureQuery> queries) {
 
 bool ReadQueries(Reader& r, std::vector<TextureQuery>& out) {
     const u32 count = r.U32();
-    if (!r.Ok() || count > MAX_QUERIES || size_t{count} * 21 > r.Remaining()) {
+    if (!r.Ok() || count > MAX_QUERIES || size_t{count} * 22 > r.Remaining()) {
         return false;
     }
     out.reserve(count);
@@ -299,6 +300,7 @@ bool ReadQueries(Reader& r, std::vector<TextureQuery>& out) {
         q.stage = r.U32();
         q.record.bank = r.U32();
         q.record.offset = r.U32();
+        q.record.storage_image = r.U8() != 0;
         q.info.type = r.Enum<Shader::TextureType>(
             static_cast<u32>(Shader::TextureType::Color2DRect));
         // D32_FLOAT_S8_UINT is the last enumerator of TexturePixelFormat.
@@ -521,11 +523,12 @@ ContentId MakeContentId(u32 stage, u64 program_hash, u64 runtime_hash, u64 queri
 
 u64 HashQueries(std::span<const TextureQuery> queries) {
     Writer w;
-    w.data.reserve(queries.size() * 21);
+    w.data.reserve(queries.size() * 22);
     for (const TextureQuery& q : queries) {
         w.U32(q.stage);
         w.U32(q.record.bank);
         w.U32(q.record.offset);
+        w.U8(q.record.storage_image);
         w.U32(static_cast<u32>(q.info.type));
         w.U32(static_cast<u32>(q.info.format));
         w.U8(q.info.is_integer ? 1 : 0);

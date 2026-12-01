@@ -189,6 +189,19 @@ TEST_CASE("Ampere SUST.P keeps its channel mask", "[video_core][ampere]") {
     CHECK(CountOpcode(program, Shader::IR::Opcode::ImageWrite) == 1);
 }
 
+TEST_CASE("Ampere formatted surfaces accept the evict-first hint", "[video_core][ampere]") {
+    const std::array<Instruction, 3> code{{
+        {{0x04087b97, 0x60804a00, 0x000e0100, Sched}},
+        {{0x04007b9b, 0x60804808, 0x00000100, Sched}},
+        EXIT,
+    }};
+    IrPools pools;
+    const auto program = TranslateDirect(pools, code);
+    CHECK(CountOpcode(program, Shader::IR::Opcode::ImageRead) >= 1);
+    CHECK(CountOpcode(program, Shader::IR::Opcode::ImageWrite) == 1);
+    CHECK(CountOpcode(program, Shader::IR::Opcode::DeviceMemoryBarrier) == 0);
+}
+
 TEST_CASE("Ampere SHF.R.U64 immediate shifts keep their amount", "[video_core][ampere]") {
     for (const u32 shift : {0U, 1U, 21U, 31U, 32U}) {
         const std::array<Instruction, 6> code{{

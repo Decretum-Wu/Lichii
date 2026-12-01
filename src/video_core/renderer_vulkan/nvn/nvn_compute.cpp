@@ -77,7 +77,7 @@ void DrawContext::FillComputeBank(const VC::ComputeDriverLayout& layout, u8* out
     const VC::ComputeBankInputs inputs{
         .uniform_buffers = uniform,
         .storage_buffers = storage,
-        .push_constants = push_constants[1],
+        .push_constants = PushConstants(true),
         .textures = bound.combined,
         .images = bound.image,
         .group_counts = compute_groups,
@@ -383,13 +383,13 @@ void DrawContext::Dispatch(const VC::DispatchPayload& p) {
 
     const bool ndsr_shape = VideoCore::Upscaler::IsNdsrDispatchShape(
         control->thread_group, control->compute.texture_count, control->compute.image_count,
-        push_constants[1].size());
+        PushConstants(true).size());
     if (replacement_wanted && !ndsr_shape) {
         log_skip(program_hash, "dispatch shape", [&] {
             return fmt::format("hash={:016x} threads={}x{}x{} textures={} images={} push_bytes={}",
                                program_hash, control->thread_group[0], control->thread_group[1],
                                control->thread_group[2], control->compute.texture_count,
-                               control->compute.image_count, push_constants[1].size());
+                               control->compute.image_count, PushConstants(true).size());
         });
     }
     const bool tensor = ndsr_shape && !bound.combined.empty() && uses_tensor;
@@ -403,7 +403,7 @@ void DrawContext::Dispatch(const VC::DispatchPayload& p) {
     }
     if (replacement_wanted && tensor) {
         std::array<u32, 8> words{};
-        std::memcpy(words.data(), push_constants[1].data(), sizeof(words));
+        std::memcpy(words.data(), PushConstants(true).data(), sizeof(words));
         const u32 input_id = VideoCommon::Nvn::TextureIdOf(static_cast<u32>(bound.combined[0]));
         u32 output_id{};
         const auto input = TextureOfId(input_id);
@@ -435,7 +435,7 @@ void DrawContext::Dispatch(const VC::DispatchPayload& p) {
                 output_rect = candidate_output;
                 if (!VideoCore::Upscaler::IsUpscaleNetworkDispatch(
                         control->thread_group, control->compute.texture_count,
-                        control->compute.image_count, push_constants[1].size(), true,
+                        control->compute.image_count, PushConstants(true).size(), true,
                         candidate_input, candidate_output)) {
                     continue;
                 }

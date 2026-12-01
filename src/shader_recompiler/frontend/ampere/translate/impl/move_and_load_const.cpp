@@ -132,8 +132,12 @@ void TranslatorVisitor::LDC(const Instruction& insn) {
     const u32 dest = insn.Bits(16, 8);
     const u32 width = insn.Bits(73, 3);
     const u32 mode = insn.Bits(78, 2);
-    const IR::U32 imm_bank{ir.Imm32(CbufBank(insn))};
-    const IR::U32 address{ir.IAdd(R(insn.Bits(24, 8)), ir.Imm32(insn.Bits(38, 16)))};
+    const u32 bank = CbufBank(insn);
+    const IR::U32 imm_bank{ir.Imm32(bank)};
+    const u32 base = ConstantOffset(insn);
+    const IR::U32 address{insn.Bits(24, 8) == 255U && mode == 0U
+                              ? MeshDriverOffset(bank, base)
+                              : IR::U32{ir.IAdd(R(insn.Bits(24, 8)), ir.Imm32(base))}};
 
     IR::U32 index{imm_bank};
     IR::U32 offset{address};
@@ -150,10 +154,12 @@ void TranslatorVisitor::ULDC(const Instruction& insn) {
     const u32 opcode = insn.Bits(0, 12);
     const u32 dest = insn.Bits(16, 8);
     const u32 width = insn.Bits(73, 3);
-    const u32 raw_offset = insn.Bits(38, 16);
-    const IR::U32 index{ir.Imm32(CbufBank(insn))};
-    const IR::U32 offset{opcode == 0xabb ? IR::U32{ir.IAdd(UR(insn.Bits(24, 8)), ir.Imm32(raw_offset))}
-                                         : ir.Imm32(raw_offset)};
+    const u32 raw_offset = ConstantOffset(insn);
+    const u32 bank = CbufBank(insn);
+    const IR::U32 index{ir.Imm32(bank)};
+    const IR::U32 offset{opcode == 0xabb && insn.Bits(24, 8) != 63U
+                             ? IR::U32{ir.IAdd(UR(insn.Bits(24, 8)), ir.Imm32(raw_offset))}
+                             : MeshDriverOffset(bank, raw_offset)};
     EmitConstantLoad(ir, index, offset, width, [&](u32 component, const IR::U32& value) {
         UR(dest + component, value);
     });

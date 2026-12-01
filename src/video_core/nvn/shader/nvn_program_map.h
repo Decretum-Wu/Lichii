@@ -221,6 +221,7 @@ struct LoweredNvnProgram {
 struct NvnHandleRecord {
     u32 bank{};
     u32 offset{};
+    bool storage_image{};
 };
 
 struct NvnTextureInfo {
@@ -264,6 +265,7 @@ public:
     [[nodiscard]] Shader::TextureType ReadTextureType(u32 raw_handle) override;
     [[nodiscard]] Shader::TexturePixelFormat ReadTexturePixelFormat(u32 raw_handle) override;
     [[nodiscard]] bool IsTexturePixelFormatInteger(u32 raw_handle) override;
+    [[nodiscard]] bool IsStorageImageFormatInteger(u32 raw_handle) override;
     [[nodiscard]] u32 ReadViewportTransformState() override;
     [[nodiscard]] u32 TextureBoundBuffer() const override;
     [[nodiscard]] u32 SurfaceBoundBuffer() const;
@@ -290,6 +292,7 @@ public:
     }
 
 private:
+    [[nodiscard]] u32 RecordHandle(NvnHandleRecord record);
     [[nodiscard]] const NvnHandleRecord* RecordOf(u32 raw_handle) const noexcept;
     [[nodiscard]] NvnTextureInfo InfoOf(u32 raw_handle) const;
 

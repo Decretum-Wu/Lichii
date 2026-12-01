@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <string>
 
 #include <fmt/format.h>
@@ -32,27 +33,26 @@ void DrawContext::DrawMeshTasks(const VC::DrawMeshTasksPayload& p) {
         const std::array<u32, 3> dims{p.x, p.y, p.z};
         if (dims != mesh_dims) {
             mesh_dims = dims;
-            ++mesh_dims_gen;
+            ++mesh_draw_gen;
         }
     }
-    const u64 groups = u64{p.x} * p.y * p.z;
-    if (groups == 0) {
+    if (mesh_first != p.first) {
+        mesh_first = p.first;
+        ++mesh_draw_gen;
+    }
+    if (p.x == 0 || p.y == 0 || p.z == 0) {
         return; // no workgroups: the GPU launches nothing
     }
-    if (p.first != 0) {
-        // VK_EXT_mesh_shader numbers the task workgroups of a draw from 0; there is no first one.
-        ++counters.draws;
-        ++counters.draws_skipped;
-        host->HostUnsupported("DrawMeshTasks",
-                              "a first task workgroup other than 0 (VK_EXT_mesh_shader has none)");
-        return;
-    }
+    const u64 groups_xy = u64{p.x} * p.y;
+    const u64 groups = groups_xy > (std::numeric_limits<u32>::max)() / p.z
+                           ? u64{1} << 32
+                           : groups_xy * p.z;
     if (!host->HostBeginRenderCondition()) {
         return;
     }
     PreparedDraw prepared;
     HostIndex host_index;
-    dbg_call = {static_cast<u32>(groups), 1, 0, false};
+    dbg_call = {static_cast<u32>(groups), 1, p.first, false};
     if (impl.gpu_profiler) {
         prof_units = groups;
     }

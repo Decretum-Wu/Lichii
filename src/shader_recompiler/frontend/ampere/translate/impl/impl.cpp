@@ -7,6 +7,7 @@
 #include "shader_recompiler/frontend/ampere/control_flow.h"
 #include "shader_recompiler/frontend/ampere/translate/impl/impl.h"
 #include "shader_recompiler/program_header.h"
+#include "video_core/nvn/shader/nvn_driver_layout.h"
 
 namespace Shader::Ampere {
 
@@ -109,17 +110,37 @@ IR::U1 TranslatorVisitor::EvalGuard(const Instruction& insn) {
 }
 
 u32 TranslatorVisitor::CbufBank(const Instruction& insn) const noexcept {
-    const u32 value = insn.Bits(54, 5);
-    return value == 24U ? 17U : value;
+    return ConstantBank(insn);
+}
+
+IR::U32 TranslatorVisitor::MeshDriverOffset(u32 bank, u32 offset) {
+    using namespace VideoCommon::Nvn;
+    const auto direct = ir.Imm32(offset);
+    if (bank != DriverBank || !env.IsNvnHleProgram() ||
+        (env.ShaderStage() != Stage::Task && env.ShaderStage() != Stage::Mesh)) {
+        return direct;
+    }
+    const bool first = offset == DriverMeshFirstOffset;
+    if (!first && (offset < DriverMeshDimsOffset || offset >= DriverMeshDimsOffset + 12)) {
+        return direct;
+    }
+    const u32 field = first ? 0 : sizeof(u32) + offset - DriverMeshDimsOffset;
+    const auto mode = ir.GetCbuf(ir.Imm32(DriverBank), ir.Imm32(DriverMeshIndirectOffset));
+    const auto indirect = first ? ir.INotEqual(mode, ir.Imm32(0))
+                                : ir.IEqual(mode, ir.Imm32(3));
+    const auto draw = ir.GetAttributeU32(IR::Attribute::DrawID);
+    const auto relative = ir.IAdd(ir.Imm32(DriverMeshIndirectTable + field),
+                                 ir.IMul(draw, ir.Imm32(DriverMeshIndirectStride)));
+    return IR::U32{ir.Select(indirect, relative, direct)};
 }
 
 IR::U32 TranslatorVisitor::ReadCbuf32(const Instruction& insn) {
     const u32 bank = CbufBank(insn);
-    const u32 offset = insn.Bits(38, 16);
+    const u32 offset = ConstantOffset(insn);
     if (insn.Bits(91, 1) || bank >= 18U || (offset % 4U) != 0U) {
         throw RuntimeError("Invalid native constant buffer address");
     }
-    return ir.GetCbuf(ir.Imm32(bank), ir.Imm32(offset));
+    return ir.GetCbuf(ir.Imm32(bank), MeshDriverOffset(bank, offset));
 }
 
 IR::U32 TranslatorVisitor::AluSourceU32(const Instruction& insn, u32 which) {
@@ -151,11 +172,11 @@ IR::U32 TranslatorVisitor::AluSourceU32(const Instruction& insn, u32 which) {
 
 IR::F32 TranslatorVisitor::ReadCbufF32(const Instruction& insn) {
     const u32 bank = CbufBank(insn);
-    const u32 offset = insn.Bits(38, 16);
+    const u32 offset = ConstantOffset(insn);
     if (insn.Bits(91, 1) || bank >= 18U || (offset % 4U) != 0U) {
         throw RuntimeError("Invalid native constant buffer address");
     }
-    return ir.GetFloatCbuf(ir.Imm32(bank), ir.Imm32(offset));
+    return ir.GetFloatCbuf(ir.Imm32(bank), MeshDriverOffset(bank, offset));
 }
 
 IR::F32 TranslatorVisitor::AluSourceF32(const Instruction& insn, u32 which) {

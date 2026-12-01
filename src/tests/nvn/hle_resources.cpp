@@ -128,7 +128,8 @@ TEST_CASE("nvn hle pool: builder in place layout (nxnative pool_builder_t)", "[n
     CHECK(rig.memory.Get<u64>(BUILDER + 0x08) == 0);
     CHECK(rig.memory.Get<u64>(BUILDER + 0x10) == 0);
     CHECK(rig.memory.Get<u64>(BUILDER + 0x18) == 0x21);
-    CHECK(rig.memory.Get<u64>(BUILDER + 0x20) == ~0ull);
+    CHECK(rig.memory.Get<u32>(BUILDER + 0x20) == 0);
+    CHECK(rig.memory.Get<u32>(BUILDER + 0x24) == ~0u);
 
     rig.Call("nvnMemoryPoolBuilderSetDevice", {Rig::I(BUILDER), Rig::I(0x1122334455667788ull)});
     rig.Call("nvnMemoryPoolBuilderSetStorage", {Rig::I(BUILDER), Rig::I(STORAGE), Rig::I(0x40000)});
@@ -407,7 +408,7 @@ TEST_CASE("nvn hle buffer: initialize writes tag, offset and size; address follo
     CHECK(rig.Call("nvnBufferGetSize", {Rig::I(BUFFER)}) == 0x200);
     CHECK(rig.Call("nvnBufferGetMemoryOffset", {Rig::I(BUFFER)}) == 0x1000);
     CHECK(rig.Call("nvnBufferGetMemoryPool", {Rig::I(BUFFER)}) == POOL);
-    CHECK(rig.Call("nvnBufferGetDebugID", {Rig::I(BUFFER)}) == tag.serial);
+    CHECK(rig.Call("nvnBufferGetDebugID", {Rig::I(BUFFER)}) == 0);
     rig.Call("nvnBufferFlushMappedRange", {Rig::I(BUFFER), Rig::I(0), Rig::I(0x10)});
     rig.Call("nvnBufferInvalidateMappedRange", {Rig::I(BUFFER), Rig::I(0), Rig::I(0x10)});
     rig.Call("nvnBufferSetDebugLabel", {Rig::I(BUFFER), Rig::I(SCRATCH)});
@@ -750,15 +751,15 @@ TEST_CASE("nvn hle program: SetShadersExt entries have a 0x18 stride", "[nvn]") 
 
 TEST_CASE("nvn hle program: NVN2 builder in place and InitializeFromBuilder", "[nvn]") {
     Rig rig;
-    std::array<u8, 0x40> garbage;
+    std::array<u8, 0x80> garbage;
     garbage.fill(0xFF);
     rig.memory.Put(BUILDER, garbage);
     rig.Call("nvnProgramBuilderSetDefaults", {Rig::I(BUILDER)});
-    // nxnative prog_builder_t {dev, sd, int n} = 0x18 bytes.
     CHECK(rig.memory.Get<u64>(BUILDER + 0x00) == ~0ull); // the device survives (SDK sdk+0x5e47e0)
     CHECK(rig.memory.Get<u64>(BUILDER + 0x08) == 0);
     CHECK(rig.memory.Get<u64>(BUILDER + 0x10) == 0);
-    CHECK(rig.memory.Get<u64>(BUILDER + 0x18) == ~0ull);
+    CHECK(rig.Call("nvnProgramBuilderGetDebugDataHashes", {Rig::I(BUILDER)}) == 0);
+    CHECK(rig.Call("nvnProgramBuilderGetSubroutineLinkage", {Rig::I(BUILDER)}) == 0);
 
     PutControl(rig, SCRATCH, 1, 16);
     const std::vector<u8> fragment_bytes = PutCode(rig, STORAGE + 0x9000, 0xB2);
@@ -794,14 +795,13 @@ TEST_CASE("nvn hle program: NVN2 builder in place and InitializeFromBuilder", "[
     rig.Call("nvnProgramBuilderSetShaders", {Rig::I(BUILDER), Rig::I(9), Rig::I(data)});
     CHECK(rig.Call("nvnProgramInitializeFromBuilder", {Rig::I(PROGRAM_2), Rig::I(BUILDER)}) == 0);
 
-    // Ray-tracing shader group handle writes 32 zero bytes when non-null and tolerates null.
+    // A program with no ray tracing leaves the caller's handle untouched.
     std::array<u8, 32> nonzero;
     nonzero.fill(0xFF);
     rig.memory.Put(SCRATCH + 0x2000, nonzero);
     rig.Call("nvnProgramGetShaderGroupHandle",
              {Rig::I(PROGRAM), Rig::I(0), Rig::I(0), Rig::I(SCRATCH + 0x2000)});
-    const std::array<u8, 32> zero_expected{};
-    CHECK(rig.memory.Get<std::array<u8, 32>>(SCRATCH + 0x2000) == zero_expected);
+    CHECK(rig.memory.Get<std::array<u8, 32>>(SCRATCH + 0x2000) == nonzero);
     rig.Call("nvnProgramGetShaderGroupHandle", {Rig::I(PROGRAM), Rig::I(0), Rig::I(0), Rig::I(0)});
 }
 
@@ -851,8 +851,10 @@ TEST_CASE("nvn hle sync: wait on unfenced, completed and uninitialized syncs", "
     CHECK(rig.Call("nvnSyncWait", {Rig::I(UNINITIALIZED), Rig::I(0)}) == SYNC_FAILED);
     rig.Call("nvnSyncFinalize", {Rig::I(SYNC)});
     CHECK(rig.Call("nvnSyncWait", {Rig::I(SYNC), Rig::I(0)}) == SYNC_FAILED);
-    // GL interop does not exist.
-    CHECK(rig.Call("nvnSyncCreateGLSync", {Rig::I(SYNC)}) == 0);
+    constexpr u64 output = SCRATCH + 0x200;
+    rig.memory.Put<u64>(output, ~0ull);
+    CHECK(rig.Call("nvnSyncCreateGLSync", {Rig::I(SYNC), Rig::I(output)}) == 4);
+    CHECK(rig.memory.Get<u64>(output) == ~0ull);
 }
 
 TEST_CASE("nvn hle sync: the window's acquire sync is signalled without a fence", "[nvn]") {

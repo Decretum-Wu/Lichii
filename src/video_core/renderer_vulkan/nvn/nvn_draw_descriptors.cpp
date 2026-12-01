@@ -427,9 +427,10 @@ public:
     };
 
     [[nodiscard]] TextureInfo Query(u32 stage, const VC::NvnHandleRecord& record) const override {
+        const auto want = record.storage_image ? VC::HandleWant::Image : VC::HandleWant::Texture;
         VC::HandleClassification classified = VC::ClassifyHandleWord(
-            record.bank, record.offset, VC::HandleWant::Texture, compute ? &*compute : nullptr);
-        if (classified.source == VC::HandleSource::Unsupported && compute) {
+            record.bank, record.offset, want, compute ? &*compute : nullptr);
+        if (classified.source == VC::HandleSource::Unsupported && compute && !record.storage_image) {
             classified = VC::ClassifyHandleWord(record.bank, record.offset, VC::HandleWant::Image,
                                                 &*compute);
         }
@@ -624,9 +625,10 @@ std::unique_ptr<TextureOracle> DrawContext::FreezeOracle(
 
 TextureInfo DrawContext::QueryTexture(u32 stage, const VC::NvnHandleRecord& record,
                                       const VC::ComputeHandleTables* compute) const {
+    const auto want = record.storage_image ? VC::HandleWant::Image : VC::HandleWant::Texture;
     VC::HandleClassification classified =
-        VC::ClassifyHandleWord(record.bank, record.offset, VC::HandleWant::Texture, compute);
-    if (classified.source == VC::HandleSource::Unsupported && compute != nullptr) {
+        VC::ClassifyHandleWord(record.bank, record.offset, want, compute);
+    if (classified.source == VC::HandleSource::Unsupported && compute && !record.storage_image) {
         // A compute shader's image handle words sit in the image table of its driver bank.
         classified = VC::ClassifyHandleWord(record.bank, record.offset, VC::HandleWant::Image,
                                             compute);
@@ -650,12 +652,7 @@ TextureInfo DrawContext::QueryTexture(u32 stage, const VC::NvnHandleRecord& reco
 
 namespace {
 
-/// Fills the c0 driver bank of a graphics stage. `mesh_dims`: the workgroup counts of the last
-/// 3D mesh-task draw, which the draw macro leaves in the bank (VC::DriverMeshDimsOffset).
-void FillDriverBank(u32 stage, const StageBindings& bindings, std::span<const u8> push_constants,
-                    const std::array<u32, 3>& mesh_dims, u32 texture_pool_base,
-                    u32 sampler_pool_base, u8* out) {
-    std::memset(out, 0, DRIVER_BANK_SIZE);
+void WriteStorageTable(u32 stage, const StageBindings& bindings, u8* out) {
     if (stage < VC::ShaderStageCount) {
         const u32 base = VC::StorageBufferBase(static_cast<VC::ShaderStage>(stage));
         for (u32 slot = 0; slot < VC::StorageBufferSlots; ++slot) {
@@ -669,6 +666,14 @@ void FillDriverBank(u32 stage, const StageBindings& bindings, std::span<const u8
             std::memcpy(entry + 8, &size, sizeof(u32));
         }
     }
+}
+
+/// Fills the CPU state of a graphics driver bank.
+void FillDriverBank(u32 stage, const StageBindings& bindings, std::span<const u8> push_constants,
+                    const std::array<u32, 3>& mesh_dims, u32 mesh_first, u32 texture_pool_base,
+                    u32 sampler_pool_base, u8* out) {
+    std::memset(out, 0, DRIVER_BANK_SIZE);
+    WriteStorageTable(stage, bindings, out);
     // Push constants of the graphics block (offset 0x10 of the driver bank).
     std::memcpy(out + 0x10, push_constants.data(),
                 (std::min<size_t>)(push_constants.size(), 0x100));
@@ -676,6 +681,7 @@ void FillDriverBank(u32 stage, const StageBindings& bindings, std::span<const u8
     const float largest_point_size = 2047.0f;
     std::memcpy(out + 0x610, &largest_point_size, sizeof(largest_point_size));
     std::memcpy(out + VC::DriverMeshDimsOffset, mesh_dims.data(), sizeof(mesh_dims));
+    std::memcpy(out + VC::DriverMeshFirstOffset, &mesh_first, sizeof(mesh_first));
     // The bases a shader adds to the handles it reads from memory (bindless_table.h).
     std::memcpy(out + Shader::BINDLESS_DRIVER_TEXTURE_BASE, &texture_pool_base,
                 sizeof(texture_pool_base));
@@ -959,6 +965,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
 
     prof_zero_size = false;
     std::array<BufferRef, BIND_STAGES> driver_bank{};
+    bool mesh_indirect_bank_filled = false;
     std::array<BufferRef, BIND_STAGES> handle_bank{};
     // Untracked global memory: every pool is backed and its device address is in the table the
     // driver bank points at. The submission retains the pools the table covers (once per
@@ -1315,6 +1322,28 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
             for (u32 i = 0; i < count; ++i) {
                 switch (binding.role) {
                 case VC::DescriptorRole::DriverTable: {
+                    if (mesh_indirect_bank.buffer && (stage == STAGE_TASK || stage == STAGE_MESH)) {
+                        if (!mesh_indirect_bank_filled) {
+                            u8* const pointer = mesh_indirect_bank_cpu;
+                            FillDriverBank(STAGE_TASK, stages[STAGE_TASK], PushConstants(false),
+                                           mesh_dims, 0, texture_pool_base, sampler_pool_base,
+                                           pointer);
+                            WriteStorageTable(STAGE_MESH, stages[STAGE_MESH], pointer);
+                            std::memcpy(pointer + VC::DriverMeshIndirectOffset,
+                                        &mesh_indirect_dimensions, sizeof(mesh_indirect_dimensions));
+                            if (raw_table != nullptr) {
+                                WriteRawGlobalTable(raw_table->device.get(), coverage_ring,
+                                                    std::span<u8>{pointer, DRIVER_BANK_SIZE},
+                                                    alias_header);
+                            }
+                            ++counters.driver_bank_uploads;
+                            mesh_indirect_bank_filled = true;
+                        }
+                        scratch_buffers.push_back({mesh_indirect_bank.buffer,
+                                                   mesh_indirect_bank.offset,
+                                                   mesh_indirect_bank.range});
+                        break;
+                    }
                     BufferRef& ref = driver_bank[stage];
                     if (!ref.buffer) {
                         const u64 seq = host->HostFlight().seq;
@@ -1360,14 +1389,15 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                             const u64 pool_bases = u64{texture_pool_base} << 32 | sampler_pool_base;
                             if (cache.seq != seq || cache.a != storage_gen[stage] ||
                                 cache.b != push_gen[0] || cache.c != raw_generation ||
-                                cache.d != raw_device || cache.e != mesh_dims_gen ||
+                                cache.d != raw_device || cache.e != mesh_draw_gen ||
                                 cache.f != coverage_ring || cache.g != alias_generation ||
                                 cache.h != pool_bases) {
                                 u8* pointer = nullptr;
                                 cache.ref = AllocArena(DRIVER_BANK_SIZE, 256, &pointer);
                                 ++counters.driver_bank_uploads;
-                                FillDriverBank(stage, stages[stage], push_constants[0], mesh_dims,
-                                               texture_pool_base, sampler_pool_base, pointer);
+                                FillDriverBank(stage, stages[stage], PushConstants(false), mesh_dims,
+                                               mesh_first, texture_pool_base, sampler_pool_base,
+                                               pointer);
                                 if (raw_table != nullptr) {
                                     WriteRawGlobalTable(raw_table->device.get(), coverage_ring,
                                                         std::span<u8>{pointer, DRIVER_BANK_SIZE},
@@ -1378,7 +1408,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                                 cache.b = push_gen[0];
                                 cache.c = raw_generation;
                                 cache.d = raw_device;
-                                cache.e = mesh_dims_gen;
+                                cache.e = mesh_draw_gen;
                                 cache.f = coverage_ring;
                                 cache.g = alias_generation;
                                 cache.h = pool_bases;
@@ -1415,20 +1445,17 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                     const u32 slot = binding.slot + i;
                     const size_t block = binding.stage == VC::ShaderStage::Compute ? 1 : 0;
                     if (slot + VC::FirstUniformBank == VC::PushConstantBank &&
-                        !push_constants[block].empty() &&
                         (slot >= stages[stage].uniform.size() ||
                          stages[stage].uniform[slot].size == 0)) {
                         // The push constants, where the shader reads them when the game bound
-                        // no uniform buffer there (as the emulated path serves root table 0).
+                        // no uniform buffer there.
                         BankCache& cache = push_banks[block];
                         const u64 seq = host->HostFlight().seq;
                         if (cache.seq != seq || cache.a != push_gen[block]) {
                             u8* pointer = nullptr;
                             cache.ref = AllocArena(VC::PushConstantBankSize, 256, &pointer);
-                            std::memset(pointer, 0, VC::PushConstantBankSize);
                             std::memcpy(pointer, push_constants[block].data(),
-                                        (std::min<size_t>)(push_constants[block].size(),
-                                                           VC::PushConstantBankSize));
+                                        VC::PushConstantBankSize);
                             cache.seq = seq;
                             cache.a = push_gen[block];
                         }

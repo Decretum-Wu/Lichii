@@ -597,10 +597,10 @@ void DrawContext::ProbeDispatchDump(const Probe::DumpTicket& ticket, const Pipel
             "table). Each names where the GPU reads it from; bytes are what it reads as the CPU "
             "sees them when the dispatch is recorded (it runs later).\n";
     const size_t push_bytes = (std::min<size_t>)(u64{control.compute.push_constant_words} * 4,
-                                                  push_constants[1].size());
+                                                  PushConstants(true).size());
     if (push_bytes != 0) {
         text += fmt::format("push constants ({} bytes, in c0 too):\n", push_bytes);
-        Probe::AppendRows(text, std::span{push_constants[1]}.first(push_bytes));
+        Probe::AppendRows(text, PushConstants(true).first(push_bytes));
     }
     AppendBindingDump(text, pipe);
     text += '\n';

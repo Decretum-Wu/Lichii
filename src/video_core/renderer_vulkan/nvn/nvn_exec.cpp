@@ -27,6 +27,7 @@
 #include "common/settings.h"
 #include "core/perf_stats.h"
 #include "video_core/game_frame_size.h"
+#include "video_core/nvn/nvn_types.h"
 #include "video_core/nvn/timestamp_mode.h"
 #include "video_core/nvn_draw_probe.h"
 #include "video_core/nx2.h"
@@ -881,7 +882,7 @@ private:
                           bool flush_shadows = true, bool resolve_reports = true);
     bool MakeCopyGeometry(const Storage& s, u32 level, u32 layer, const VC::CopyRegion& region,
                           u32 row_stride, u32 image_stride, u64 buffer_offset,
-                          CopyGeometry& out) const;
+                          CopyGeometry& out, bool mirror_y = false) const;
     /// Brings the storage's image up to date before the GPU reads or writes it: creates the image,
     /// uploads the guest bytes on first use, uploads them again when the CPU changed them, and
     /// copies in what overlapping textures wrote. `will_overwrite`: the whole storage is about to
@@ -2232,9 +2233,9 @@ bool Recorder::ResolvePoolRange(u64 address, u64 size, Pool*& pool, u64& offset,
 
 bool Recorder::MakeCopyGeometry(const Storage& s, u32 level, u32 layer,
                                 const VC::CopyRegion& region, u32 row_stride, u32 image_stride,
-                                u64 buffer_offset, CopyGeometry& out) const {
+                                u64 buffer_offset, CopyGeometry& out, bool mirror_y) const {
     const BlockInfo block = FormatBlockInfo(s.desc.format);
-    if (!block.bytes || s.samples != VK_SAMPLE_COUNT_1_BIT) {
+    if (!block.bytes || s.samples != VK_SAMPLE_COUNT_1_BIT || (mirror_y && block.height != 1)) {
         return false;
     }
     const LevelExtent extent = ExtentOfLevel(s, level);
@@ -2293,7 +2294,7 @@ bool Recorder::MakeCopyGeometry(const Storage& s, u32 level, u32 layer,
         .layerCount = layer_count,
     };
     out.regions.clear();
-    if (buffer_offset % 4 == 0 && buffer_offset % block.bytes == 0 && rs % block.bytes == 0 &&
+    if (!mirror_y && buffer_offset % 4 == 0 && buffer_offset % block.bytes == 0 && rs % block.bytes == 0 &&
         is % rs == 0) {
         out.regions.push_back({
             .bufferOffset = buffer_offset,
@@ -2311,8 +2312,8 @@ bool Recorder::MakeCopyGeometry(const Storage& s, u32 level, u32 layer,
     }
     for (u32 slice = 0; slice < slices; ++slice) {
         for (u32 row = 0; row < rows; ++row) {
-            const u64 offset =
-                buffer_offset + static_cast<u64>(slice) * is + static_cast<u64>(row) * rs;
+            const u32 buffer_row = mirror_y ? rows - 1 - row : row;
+            const u64 offset = buffer_offset + u64{slice} * is + u64{buffer_row} * rs;
             if (offset % 4 != 0 || offset % block.bytes != 0) {
                 return false;
             }
@@ -3353,6 +3354,7 @@ bool Recorder::AstcGpuLevels(const Storage& s, const UploadPlan& plan, u64 input
             .block_height = block.height,
             .tile_height = piece.tile_h,
             .tile_depth = piece.tile_d,
+            .srgb = VideoCore::Surface::IsPixelFormatSRGB(s.host.pixel_format),
         });
     }
     // Every level of every layer must be in the plan (a level that starts past the storage is
@@ -5953,8 +5955,9 @@ void Recorder::CopyTextureToBuffer(const VC::CopyBufferTexturePayload& p) {
         return;
     }
     CopyGeometry geometry;
+    const bool mirror_y = (p.flags & static_cast<u32>(VC::NVNcopyFlags::MIRROR_Y_BIT)) != 0;
     if (!MakeCopyGeometry(s, level, layer, p.region, p.row_stride, p.image_stride, offset,
-                          geometry)) {
+                          geometry, mirror_y)) {
         Unsupported("CopyTextureToBuffer", "region/stride/alignment cannot be copied");
         return;
     }
@@ -6026,6 +6029,18 @@ void Recorder::CopyTextureToTexture(const VC::CopyTextureToTexturePayload& p) {
     }
     const bool resolve =
         src->samples != VK_SAMPLE_COUNT_1_BIT && dst->samples == VK_SAMPLE_COUNT_1_BIT;
+    const bool mirror_x = (p.flags & static_cast<u32>(VC::NVNcopyFlags::MIRROR_X_BIT)) != 0;
+    const bool mirror_y = (p.flags & static_cast<u32>(VC::NVNcopyFlags::MIRROR_Y_BIT)) != 0;
+    const bool mirror = mirror_x || mirror_y;
+    if (mirror && (src == dst || src->samples != VK_SAMPLE_COUNT_1_BIT ||
+                   dst->samples != VK_SAMPLE_COUNT_1_BIT || src->host.format != dst->host.format ||
+                   src->host.depth || src->host.stencil ||
+                   !impl.device.IsFormatSupported(src->host.format,
+                       VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT,
+                       FormatType::Optimal))) {
+        Unsupported("CopyTextureToTexture", "mirrored image copy needs distinct, blit-compatible color images");
+        return;
+    }
     if (src->samples != dst->samples && !resolve) {
         Unsupported("CopyTextureToTexture", "sample counts differ");
         return;
@@ -6148,7 +6163,7 @@ void Recorder::CopyTextureToTexture(const VC::CopyTextureToTexturePayload& p) {
     const bool dst_covered = !same && !dst_3d && dx == 0 && dy == 0 && width == dst_extent.width &&
                              height == dst_extent.height && dst->levels == 1 &&
                              layers == dst->layers && dst->samples == VK_SAMPLE_COUNT_1_BIT;
-    if (!resolve && !same && !src_3d && src_level == 0 && dst_level == 0 &&
+    if (!mirror && !resolve && !same && !src_3d && src_level == 0 && dst_level == 0 &&
         CopyTextureScaled(*src, *dst, src_first, dst_first, layers,
                           {static_cast<s32>(sx), static_cast<s32>(sy), static_cast<s32>(dx),
                            static_cast<s32>(dy), width, height},
@@ -6179,7 +6194,23 @@ void Recorder::CopyTextureToTexture(const VC::CopyTextureToTexturePayload& p) {
         .baseArrayLayer = dst_3d ? 0u : dst_first,
         .layerCount = layers,
     };
-    if (resolve) {
+    if (mirror) {
+        const VkImageBlit region{
+            .srcSubresource = src_sub,
+            .srcOffsets = {{static_cast<s32>(sx), static_cast<s32>(sy),
+                            static_cast<s32>(src_3d ? sz : 0)},
+                           {static_cast<s32>(sx + width), static_cast<s32>(sy + height),
+                            static_cast<s32>((src_3d ? sz : 0) + depth)}},
+            .dstSubresource = dst_sub,
+            .dstOffsets = {{static_cast<s32>(dx + (mirror_x ? width : 0)),
+                            static_cast<s32>(dy + (mirror_y ? height : 0)),
+                            static_cast<s32>(dst_3d ? dz : 0)},
+                           {static_cast<s32>(dx + (mirror_x ? 0 : width)),
+                            static_cast<s32>(dy + (mirror_y ? 0 : height)),
+                            static_cast<s32>((dst_3d ? dz : 0) + depth)}},
+        };
+        Cmd().BlitImage(*src->image, src_layout, *dst->image, dst_layout, region, VK_FILTER_NEAREST);
+    } else if (resolve) {
         const VkImageResolve region{
             .srcSubresource = src_sub,
             .srcOffset = {static_cast<s32>(sx), static_cast<s32>(sy),

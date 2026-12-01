@@ -117,10 +117,20 @@ void nvnSyncWait(Call& c) {
     c.ret.SetU32(signaled ? SyncConditionSatisfied : SyncTimeoutExpired);
 }
 
-/// GL interop does not exist on the console: the sync stays untouched and the calls fail as they
-/// do without a GL context (nxnative does not implement them either). No prototype in nvn.h.
-void nvnSyncGlInteropFails(Call& c) {
-    c.ret.SetU64(0);
+constexpr s32 SyncInteropUnavailable = 4;
+
+void nvnSyncInitializeFromFencedGLSync(Call& c) {
+    static_cast<void>(c.args.NextPointer()); // sync
+    static_cast<void>(c.args.NextPointer()); // device
+    static_cast<void>(c.args.NextU64());     // GL sync
+    if (const u64 result = c.args.NextPointer()) {
+        c.Store<s32>(result, SyncInteropUnavailable);
+    }
+    c.ret.SetBool(false);
+}
+
+void nvnSyncCreateGLSync(Call& c) {
+    c.ret.SetU32(SyncInteropUnavailable);
 }
 
 } // namespace
@@ -130,8 +140,8 @@ void RegisterSyncFunctions(Registry& registry) {
     NVN_HLE(registry, nvnSyncFinalize);
     NVN_HLE(registry, nvnSyncSetDebugLabel);
     NVN_HLE(registry, nvnSyncWait);
-    registry.Add<&nvnSyncGlInteropFails>("nvnSyncInitializeFromFencedGLSync");
-    registry.Add<&nvnSyncGlInteropFails>("nvnSyncCreateGLSync");
+    NVN_HLE(registry, nvnSyncInitializeFromFencedGLSync);
+    NVN_HLE(registry, nvnSyncCreateGLSync);
 }
 
 } // namespace Core::NvnHle::Hle

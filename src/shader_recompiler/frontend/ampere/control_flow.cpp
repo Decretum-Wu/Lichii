@@ -76,8 +76,7 @@ void MarkBranchTargets(std::span<u8> targets, u32 index, const Instruction& insn
 }
 
 [[nodiscard]] constexpr u32 CbufBank(const Instruction& insn) noexcept {
-    const u32 value = insn.Bits(54, 5);
-    return value == 24 ? 17U : value;
+    return ConstantBank(insn);
 }
 
 [[nodiscard]] constexpr bool ValidCbuf(const Instruction& insn) noexcept {
@@ -474,7 +473,7 @@ void Split(Flow::Block* old_block, Flow::Block* new_block, Maxwell::Location pc)
                    ? true
                    : fail("native uniform vote mode");
     case 0x3c2:
-        return (dest < 63 && !insn.words[1] && insn.words[2] == 0x000e0000U)
+        return (dest <= 63 && !insn.words[1] && (insn.words[2] & ~0x000e0000U) == 0)
                    ? true
                    : fail("native register-to-uniform mode");
     case 0x3c4: {
@@ -850,7 +849,7 @@ struct AmpereBranchTableInfo {
             return std::nullopt;
         }
         const Instruction& ldc = code[*ldc_idx];
-        return TrackGprJumpTable(code, *ldc_idx, ldc_reg, CbufBank(ldc), ldc.Bits(38, 16),
+        return TrackGprJumpTable(code, *ldc_idx, ldc_reg, CbufBank(ldc), ConstantOffset(ldc),
                                  GprReg(brx.Bits(24, 8)));
     }
 
@@ -883,7 +882,7 @@ struct AmpereBranchTableInfo {
     }
     const Instruction& uldc = code[*uldc_idx];
     const u32 cbuf_index = CbufBank(uldc);
-    const u32 cbuf_offset = uldc.Bits(38, 16);
+    const u32 cbuf_offset = ConstantOffset(uldc);
 
     std::optional<u32> shl_idx;
     u32 shl_ur = ldc_ur;
@@ -1812,7 +1811,8 @@ struct AmpereBranchTableInfo {
         const u32 channels = insn.Bits(72, 4);
         const u32 dimension = insn.Bits(61, 3);
         const u32 dest = insn.Bits(16, 8);
-        if ((insn.words[2] & ~0xf00U) != 0x001e0000U || channels == 0U ||
+        // The eviction hint does not affect the formatted load result.
+        if ((insn.words[2] & ~0x00100f00U) != 0x000e0000U || channels == 0U ||
             (dimension != 0U && dimension < 3U) || dimension > 5U || binding >= 18U ||
             offset > 0x1fffU || insn.Bits(59, 2) || dest == 255U ||
             coordinate > (dimension >= 4U ? 252U : dimension == 0U ? 254U : 253U)) {
@@ -1832,7 +1832,8 @@ struct AmpereBranchTableInfo {
         const u32 channels = insn.Bits(72, 4);
         const u32 mode = insn.words[2] & ~0xf00U;
         const bool strong = mode == 0x0010a000U;
-        if ((mode != 0x00100000U && !strong) || channels == 0U || dimension < 3U ||
+        const bool relaxed = (mode & ~0x00100000U) == 0;
+        if ((!relaxed && !strong) || channels == 0U || dimension < 3U ||
             dimension > 5U || binding >= 18U || offset > 0x1fffU || insn.Bits(59, 2) ||
             (data != 255U && data + static_cast<u32>(std::popcount(channels)) > 255U) ||
             coordinate > (dimension >= 4U ? 252U : 253U)) {

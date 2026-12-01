@@ -173,6 +173,7 @@ private:
     }
 
     [[nodiscard]] u32 CbufBank(const Instruction& insn) const noexcept;
+    [[nodiscard]] IR::U32 MeshDriverOffset(u32 bank, u32 offset);
     [[nodiscard]] IR::U32 ReadCbuf32(const Instruction& insn);
     [[nodiscard]] IR::U32 AluSourceU32(const Instruction& insn, u32 which);
     [[nodiscard]] IR::F32 ReadCbufF32(const Instruction& insn);

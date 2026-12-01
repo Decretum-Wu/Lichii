@@ -607,8 +607,6 @@ DynamicFixedState MakeDynamicFixedState(const GraphicsFixedState& state) {
         out.polygon_mode = VK_POLYGON_MODE_FILL;
         break;
     }
-    // The replay's viewports are negative-height whatever the window origin (nvn_viewport.h), so
-    // the NVN winding is the Vulkan one.
     const bool nvn_ccw = VCN::PolygonState::FrontFace(state.polygon) != 0;
     out.front_face = VulkanFrontFaceCcw(nvn_ccw, Debug::Get().face == 1)
                          ? VK_FRONT_FACE_COUNTER_CLOCKWISE

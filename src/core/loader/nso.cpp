@@ -390,10 +390,16 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
     }
 #endif
 
-    // NVN bridge: the sdk module gets a thunk region appended in both passes, so the process
-    // code layout stays consistent. Off (no switch set) means nothing here runs.
+    // Reserve the thunk region in both passes so the process code layout stays consistent.
     u32 nvn_region_offset = 0;
-    if (name == "sdk" && Core::NvnHle::ConfigFromEnvironment().AnyEnabled()) {
+    const auto nvn_config = Core::NvnHle::ConfigFromEnvironment();
+    std::optional<Core::NvnHle::StandaloneBootstrap> standalone_nvn;
+    if (name == "main" && nvn_config.hle && Settings::CurrentProgramIsSwitch2()) {
+        const auto& text = nso_header.segments[0];
+        standalone_nvn = Core::NvnHle::FindStandaloneBootstrap(
+            std::span{codeset.memory}.subspan(module_start), text.location, text.size);
+    }
+    if ((name == "sdk" && nvn_config.AnyEnabled()) || standalone_nvn) {
         bool allowed = true;
 #ifdef HAS_NCE
         allowed = patch == nullptr;
@@ -465,7 +471,7 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
             }
             Core::NvnHle::Bridge::Instance().PrepareSdk(
                 {std::span{codeset.memory}, nvn_region_offset, load_base,
-                 Common::HexToString(nso_header.build_id)});
+                 Common::HexToString(nso_header.build_id), standalone_nvn});
         }
     }
     if (name == "sdk" && nvn_region_offset == 0 && process.IsApplication()) {

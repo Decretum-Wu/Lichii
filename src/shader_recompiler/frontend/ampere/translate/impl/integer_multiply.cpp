@@ -142,7 +142,7 @@ void TranslatorVisitor::IMAD_WIDE(const Instruction& insn) {
     IR::U32 c_hi;
     if (opcode == 0x625) {
         const IR::U32 bank = ir.Imm32(CbufBank(insn));
-        const u32 off = insn.Bits(38, 16);
+        const u32 off = ConstantOffset(insn);
         c_lo = ir.GetCbuf(bank, ir.Imm32(off));
         c_hi = ir.GetCbuf(bank, ir.Imm32(off + 4U));
     } else if (c_reg == zero_reg) {

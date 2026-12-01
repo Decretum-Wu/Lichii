@@ -193,7 +193,7 @@ void RequireSameLayout(const VC::DescriptorLayout& x, const VC::DescriptorLayout
 std::vector<TextureQuery> MakeQueries() {
     TextureQuery a;
     a.stage = 1;
-    a.record = {2, 0x168};
+    a.record = {.bank = 2, .offset = 0x168, .storage_image = true};
     a.info = {Shader::TextureType::ColorCube, Shader::TexturePixelFormat::R8_UINT, true};
     TextureQuery b;
     b.stage = 0;
@@ -242,6 +242,7 @@ void RequireSameShader(const Disk::ShaderRecord& x, const Disk::ShaderRecord& y)
         REQUIRE(x.queries[i].stage == y.queries[i].stage);
         REQUIRE(x.queries[i].record.bank == y.queries[i].record.bank);
         REQUIRE(x.queries[i].record.offset == y.queries[i].record.offset);
+        REQUIRE(x.queries[i].record.storage_image == y.queries[i].record.storage_image);
         REQUIRE(x.queries[i].info.type == y.queries[i].info.type);
         REQUIRE(x.queries[i].info.format == y.queries[i].info.format);
         REQUIRE(x.queries[i].info.is_integer == y.queries[i].info.is_integer);

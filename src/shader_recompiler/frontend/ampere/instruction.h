@@ -31,6 +31,23 @@ struct Instruction {
 };
 static_assert(sizeof(Instruction) == 16);
 
+constexpr u32 FirstRootTableBank = 24;
+constexpr u32 RootTableCount = 8;
+constexpr u32 RootTableBytes = 0x100;
+constexpr u32 PackedRootTableBank = 17;
+
+[[nodiscard]] constexpr u32 ConstantBank(const Instruction& insn) noexcept {
+    const u32 bank = insn.Bits(54, 5);
+    return bank >= FirstRootTableBank ? PackedRootTableBank : bank;
+}
+
+[[nodiscard]] constexpr u32 ConstantOffset(const Instruction& insn) noexcept {
+    const u32 bank = insn.Bits(54, 5);
+    const u32 table_offset =
+        bank >= FirstRootTableBank ? (bank - FirstRootTableBank) * RootTableBytes : 0;
+    return insn.Bits(38, 16) + table_offset;
+}
+
 enum class TessellationStage : u8 { None, Control, Evaluation };
 
 struct LoweringOptions {

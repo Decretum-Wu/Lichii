@@ -35,6 +35,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_barrier_track.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
 #include "video_core/nvn/record.h"
+#include "video_core/nvn/shader/nvn_driver_layout.h"
 #include "video_core/renderer_vulkan/nvn/nvn_draw_plan.h"
 #include "video_core/renderer_vulkan/nvn/nvn_draw_resources.h"
 #include "video_core/renderer_vulkan/nvn/nvn_diag_textures.h"
@@ -51,7 +52,6 @@ struct DumpTicket;
 namespace Vulkan::Nvn {
 
 inline constexpr u32 BIND_STAGES = 8;
-inline constexpr u32 PUSH_CONSTANT_BLOCK_SIZE = 256;
 inline constexpr u32 DRIVER_BANK_SIZE = 0x1000;
 /// The `mode` PrepareDraw / ResolvePipeline receive for a mesh-task draw (DrawMeshTasks op): the
 /// pipeline is built from the task, mesh and fragment programs and has no input assembly.
@@ -380,7 +380,7 @@ public:
     }
     /// Graphics (false) or compute (true) push constant block.
     [[nodiscard]] std::span<const u8> PushConstants(bool compute) const {
-        return push_constants[compute ? 1 : 0];
+        return std::span{push_constants[compute ? 1 : 0]}.first(VC::PushConstantTableSize);
     }
     [[nodiscard]] const DrawCounters& Counters() const {
         return counters;
@@ -1011,7 +1011,7 @@ private:
     f32 blend_color[4]{};
     f32 polygon_offset[3]{};
     f32 line_width{1.0f};
-    std::array<std::array<u8, PUSH_CONSTANT_BLOCK_SIZE>, 2> push_constants{};
+    std::array<std::array<u8, VC::PushConstantBankSize>, 2> push_constants{};
     std::vector<InlineUpdate> inline_updates;
     struct PendingClears {
         u8 color_mask{};
@@ -1119,6 +1119,7 @@ private:
     u32 dynamic_dirty{~0u};
     u32 last_mode{~0u};
     u32 last_viewport_count{0};
+    bool last_viewport_lower_left{};
     VkPipeline bound_pipeline{VK_NULL_HANDLE};
     /// GPL pipelines (GraphicsPipeline::dynamic_fixed): the cull, depth and stencil values set in
     /// the command buffer. Unknown after a pipeline with them static was bound, or one with no
@@ -1273,9 +1274,13 @@ private:
     std::array<u64, BIND_STAGES> handle_gen{};
     std::array<u64, 2> push_gen{};
     /// Workgroup counts of the last direct 3D mesh-task draw, left in the driver bank like the
-    /// draw macro does (VC::DriverMeshDimsOffset); `mesh_dims_gen` changes with them.
+    /// draw macro does (VC::DriverMeshDimsOffset).
     std::array<u32, 3> mesh_dims{};
-    u64 mesh_dims_gen{};
+    u32 mesh_first{};
+    u64 mesh_draw_gen{};
+    BufferRef mesh_indirect_bank{};
+    u8* mesh_indirect_bank_cpu{};
+    u32 mesh_indirect_dimensions{};
     struct BankCache {
         u64 seq{~u64{0}}; ///< the submission whose arena `ref` points into
         u64 a{};

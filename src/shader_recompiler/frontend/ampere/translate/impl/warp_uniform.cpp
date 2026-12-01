@@ -28,13 +28,20 @@ void TranslatorVisitor::VOTE(const Instruction& insn) {
 void TranslatorVisitor::R2UR(const Instruction& insn) {
     const u32 dest = insn.Bits(16, 8);
     const u32 guard = insn.Bits(12, 4);
-    if (guard == 15U || dest == 63U) {
+    const u32 pred_dest = insn.Bits(81, 3);
+    if (guard == 15U || (dest == 63U && pred_dest == 7U)) {
         return;
     }
     const IR::U1 pred = P(guard);
     const IR::U32 ballot = ir.SubgroupBallot(pred);
     const IR::U32 lowest_bit = ir.BitwiseAnd(ballot, ir.INeg(ballot));
     const IR::U32 first_lane = ir.FindUMsb(lowest_bit);
+    if (pred_dest != 7U) {
+        SetP(pred_dest, ir.LogicalAnd(pred, ir.INotEqual(ir.LaneId(), first_lane)));
+    }
+    if (dest == 63U) {
+        return;
+    }
     const IR::U32 broadcast =
         ir.ShuffleIndex(R(insn.Bits(24, 8)), first_lane, ir.Imm32(31U), ir.Imm32(0U));
     if (guard == 7U) {
