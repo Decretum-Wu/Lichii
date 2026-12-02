@@ -178,6 +178,24 @@ TEST_CASE("Net: release target commit", "[tester]") {
     CHECK(release->target_commit.empty());
 }
 
+TEST_CASE("Net: malformed release metadata is rejected", "[tester]") {
+    using Common::Net::Release;
+    constexpr std::string_view host = "https://github.com";
+    CHECK_FALSE(Release::FromJson(std::string_view{"{"}, std::string{host}, "o/r"));
+    CHECK_FALSE(Release::FromJson(nlohmann::json{{"tag_name", 42}}, std::string{host}, "o/r"));
+    CHECK_FALSE(Release::FromJson(
+        std::string_view{R"({"tag_name":"a","assets":[{"browser_download_url":42}]})"},
+        std::string{host}, "o/r"));
+    CHECK(Release::ListFromJson(
+              std::string_view{R"([{"tag_name":"valid"},{"tag_name":"invalid","prerelease":[]}] )"},
+              std::string{host}, "o/r")
+              .empty());
+    const auto releases = Release::ListFromJson(
+        std::string_view{R"([{"draft":true},{"tag_name":"valid"}])"}, std::string{host}, "o/r");
+    REQUIRE(releases.size() == 1);
+    CHECK(releases.front().tag == "valid");
+}
+
 TEST_CASE("Net: FindReleaseForCommit", "[tester]") {
     using Common::Net::FindReleaseForCommit;
     using Common::Net::LinuxPackage;

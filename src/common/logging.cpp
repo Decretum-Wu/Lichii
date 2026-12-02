@@ -29,6 +29,7 @@
 #include <boost/algorithm/string/replace.hpp>
 #include <fmt/ranges.h>
 
+#include "common/exception_boundary.h"
 #include "common/fs/file.h"
 #include "common/fs/fs.h"
 #include "common/fs/fs_paths.h"
@@ -90,14 +91,16 @@ const char* GetLevelName(Level log_level) {
     }
 }
 
+constexpr char LogLineFormat[] = "[{:4d}.{:06d}] {} <{}> {}:{}:{}: {}\n";
+
 // Some IDEs prefer <file>:<line> instead, so let's just do that :)
-std::string FormatLogMessage(const Entry& entry) noexcept {
+std::string FormatLogMessage(const Entry& entry) {
     if (!entry.filename) return "";
     auto const time_seconds = uint32_t(entry.timestamp.count() / 1000000);
     auto const time_fractional = uint32_t(entry.timestamp.count() % 1000000);
     auto const class_name = GetLogClassName(entry.log_class);
     auto const level_name = GetLevelName(entry.log_level);
-    return fmt::format("[{:4d}.{:06d}] {} <{}> {}:{}:{}: {}\n", time_seconds, time_fractional, class_name, level_name, entry.filename, entry.line_num, entry.function, entry.message);
+    return fmt::format(LogLineFormat, time_seconds, time_fractional, class_name, level_name, entry.filename, entry.line_num, entry.function, entry.message);
 }
 
 template <typename It>
@@ -316,19 +319,15 @@ struct RingBackend final : public Backend {
         if (capacity.load(std::memory_order_relaxed) == 0) {
             return;
         }
-        try {
-            std::string text = FormatLogMessage(entry);
-            if (!text.empty() && text.back() == '\n') {
-                text.pop_back();
-            }
-            std::scoped_lock lock{mutex};
-            lines.push_back({next_sequence++, std::move(text)});
-            while (lines.size() > capacity.load(std::memory_order_relaxed)) {
-                lines.pop_front();
-            }
-        } catch (const std::exception&) {
-            // Out of memory: drop the line rather than the process.
+        if (!entry.filename) {
+            TryAppendRingLine(mutex, capacity, lines, next_sequence, "", {});
+            return;
         }
+        const auto format = GetDirectFormatArgs(entry);
+        TryAppendRingLine(mutex, capacity, lines, next_sequence, LogLineFormat,
+                          fmt::make_format_args(format.time_seconds, format.time_fractional,
+                                                format.class_name, format.level_name, entry.filename,
+                                                entry.line_num, entry.function, entry.message));
     }
     void Flush() noexcept override {}
 

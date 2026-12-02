@@ -51,6 +51,20 @@ endforeach()
 
 include(GenerateSCMRev)
 
+# Keep exception-enabled implementations at the remaining library boundaries.
+add_library(common_exception_boundary OBJECT
+    exception_boundary.cpp
+    exception_boundary.h
+    net/http_transport.cpp
+    net/update_metadata.cpp)
+target_link_libraries(common_exception_boundary PRIVATE
+    fmt::fmt httplib::httplib nlohmann_json::nlohmann_json OpenSSL::SSL)
+if (BOOST_NO_HEADERS)
+    target_link_libraries(common_exception_boundary PRIVATE Boost::algorithm)
+else()
+    target_link_libraries(common_exception_boundary PRIVATE Boost::headers)
+endif()
+
 add_library(
     common STATIC
     address_space.cpp
@@ -211,9 +225,11 @@ set_source_files_properties(zbic_compression.cpp PROPERTIES
 
 if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
     target_sources(common PRIVATE boost_throw_exception.cpp)
-    set_property(SOURCE boost_throw_exception.cpp param_package.cpp time_zone.cpp
-                 APPEND PROPERTY COMPILE_OPTIONS -fno-exceptions)
+    target_compile_options(common PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
+    set_property(SOURCE stream.cpp APPEND PROPERTY COMPILE_OPTIONS -fexceptions)
+    target_compile_options(common_exception_boundary PRIVATE -fexceptions)
 endif()
+target_link_libraries(common PRIVATE common_exception_boundary)
 
 if(WIN32)
     target_sources(common PRIVATE windows/cpu_layout.cpp windows/cpu_layout.h windows/timer_resolution.cpp

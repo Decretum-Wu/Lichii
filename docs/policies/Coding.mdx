@@ -18,8 +18,11 @@ Handle recoverable failures through return values or error codes. Use
 Boost.Asio error-code overloads for input socket operations. Boost's fatal
 error hooks log the diagnostic and abort if a failure still reaches them.
 Settings and input parameter parsing fall back to their defaults when a
-numeric conversion fails. In `common`, the Boost hooks, input parameter
-parser, and time zone lookup also compile with the flag.
+numeric conversion fails. The `common` target uses the flag by default and
+keeps exception support in `stream.cpp` for the VP9 decoder.
+The separate `common_exception_boundary` target keeps exception support for
+HTTP and JSON library integration, system time zone discovery, best effort
+log ring writes, and uncaught exception diagnostics.
 
 ### Containers and memory
 
