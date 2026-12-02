@@ -811,21 +811,32 @@ private:
         const bool square = IsZoomed(hwnd) || window->isFullScreen() ||
                             window->property(BorderlessFullscreenProperty).toBool() ||
                             Arranged(hwnd);
-        const int diameter = square ? 0 : MulDiv(2 * CornerRadius, GetDpiForWindow(hwnd), 96);
+        const UINT dpi = GetDpiForWindow(hwnd);
+        if (dpi == 0) {
+            return;
+        }
+        const int diameter = square ? 0 : MulDiv(2 * CornerRadius, dpi, 96);
         const QSize size(bounds.right - bounds.left, bounds.bottom - bounds.top);
         if (hwnd == shaped_window && size == shaped_size && diameter == shaped_diameter) {
+            return;
+        }
+        const HRGN region = square ? nullptr
+                                   : CreateRoundRectRgn(0, 0, size.width() + 1, size.height() + 1,
+                                                        diameter, diameter);
+        if (!square && region == nullptr) {
+            return;
+        }
+        // The system owns the region once it is set.
+        if (!SetWindowRgn(hwnd, region, TRUE)) {
+            if (region != nullptr) {
+                DeleteObject(region);
+            }
             return;
         }
         shaped_window = hwnd;
         shaped_size = size;
         shaped_diameter = diameter;
         window->setProperty(WindowCornerRadiusProperty, square ? 0 : CornerRadius);
-        // The system owns the region once it is set.
-        SetWindowRgn(hwnd,
-                     square ? nullptr
-                            : CreateRoundRectRgn(0, 0, size.width() + 1, size.height() + 1,
-                                                 diameter, diameter),
-                     TRUE);
     }
 
     QWidget* window;
