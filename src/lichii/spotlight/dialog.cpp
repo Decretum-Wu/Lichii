@@ -21,6 +21,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QStyle>
+#include <QTimer>
 #include <QWindow>
 
 #include "lichii/spotlight/theme.h"
@@ -774,6 +775,14 @@ protected:
         case QEvent::WinIdChange:
         case QEvent::Show:
             Update();
+            break;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        case QEvent::DevicePixelRatioChange:
+#endif
+        case QEvent::ScreenChangeInternal:
+            // A scale change resizes the native window without a logical Resize. Look once the
+            // system has moved it to the size the new DPI suggests.
+            QTimer::singleShot(0, this, [this] { Update(); });
             break;
         default:
             break;
