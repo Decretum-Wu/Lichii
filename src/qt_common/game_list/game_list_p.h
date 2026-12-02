@@ -125,6 +125,7 @@ public:
     static constexpr int LibraryFolderRole = SortRole + 7;
     /// The library folder's short name, set only when the same game is also in another folder.
     static constexpr int LibraryFolderNameRole = SortRole + 8;
+    static constexpr int VersionTooltipRole = SortRole + 9;
 
     GameListItemPath() = default;
     GameListItemPath(const QString& game_path, const std::vector<u8>& picture_data,
@@ -135,12 +136,6 @@ public:
         setData(game_name, TitleRole);
         setData(qulonglong(program_id), ProgramIdRole);
         setData(game_type, FileTypeRole);
-
-        const auto readable_play_time =
-            play_time > 0 ? QObject::tr("Play Time: %1")
-                                .arg(QString::fromStdString(
-                                    PlayTime::PlayTimeManager::GetReadablePlayTime(play_time)))
-                          : QObject::tr("Never Played");
 
         const auto enabled_update = [patch_versions]() -> QString {
             const QStringList lines = patch_versions.split(QLatin1Char('\n'));
@@ -153,11 +148,23 @@ public:
             return QObject::tr("Version: 1.0.0");
         }();
 
-        const auto tooltip = QStringLiteral("%1\n%2").arg(readable_play_time, enabled_update);
-
-        setData(tooltip, Qt::ToolTipRole);
+        setData(enabled_update, VersionTooltipRole);
+        SetPlayTimeTooltip(this, play_time);
 
         SetPicture(this, picture_data);
+    }
+
+    static void SetPlayTimeTooltip(QStandardItem* item, u64 seconds) {
+        const auto version = item->data(VersionTooltipRole).toString();
+        if (version.isEmpty()) {
+            return;
+        }
+        const auto play_time =
+            seconds > 0 ? QObject::tr("Play Time: %1")
+                              .arg(QString::fromStdString(
+                                  PlayTime::PlayTimeManager::GetReadablePlayTime(seconds)))
+                        : QObject::tr("Never Played");
+        item->setToolTip(QStringLiteral("%1\n%2").arg(play_time, version));
     }
 
     /// Shows an image file as a game's picture, or the default art when it is not an image.

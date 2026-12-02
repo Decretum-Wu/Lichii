@@ -66,6 +66,17 @@ void CheckPersistence(const QString& root) {
     Check(InDirectory(game, game_dir + u'/'));
     Check(!InDirectory(other_dir + QStringLiteral("/Fixture.nup"), game_dir));
 
+    const auto loose = game_dir + QStringLiteral("/game/updates/0100000000000800/exefs");
+    const auto dirs = LooseMetadataDirectories(loose + QStringLiteral("/main"));
+    Check(dirs == QStringList{loose, game_dir + QStringLiteral("/game/updates/0100000000000800"),
+                              game_dir + QStringLiteral("/game/updates"),
+                              game_dir + QStringLiteral("/game")});
+    Check(Loader::LooseMetadata::IsSidecar("main.npdm"));
+    Check(Loader::LooseMetadata::IsSidecar("control.nacp"));
+    Check(Loader::LooseMetadata::IsSidecar("icon_AmericanEnglish.dat"));
+    Check(Loader::LooseMetadata::IsSidecar("art.png"));
+    Check(!Loader::LooseMetadata::IsSidecar("main"));
+
     const Row row{
         .path = game,
         .name = QStringLiteral("Fixture"),
@@ -82,8 +93,8 @@ void CheckPersistence(const QString& root) {
     };
     const File cached_game{
         .stamp = {1824, 5},
-        .companion = {64, 4},
-        .has_companion = true,
+        .sidecars = {{loose + QStringLiteral("/main.npdm"), {64, 4}},
+                     {game_dir + QStringLiteral("/game/control.nacp"), {1024, 5}}},
         .rebuild_manual = false,
         .tickets = {{20, 16, QStringLiteral("Fixture.tik")}},
         .manual_entries = {{{200, 600, QStringLiteral("Fixture.nca")},
@@ -93,8 +104,7 @@ void CheckPersistence(const QString& root) {
     };
     const File cached_hidden{
         .stamp = {64, 9},
-        .companion = {},
-        .has_companion = false,
+        .sidecars = {},
         .rebuild_manual = true,
         .tickets = {},
         .manual_entries = {},

@@ -14,6 +14,8 @@
 #include <QSaveFile>
 #include <QStringList>
 
+#include "core/loader/loose_metadata.h"
+
 namespace GameListScanCache {
 
 struct Stamp {
@@ -55,6 +57,24 @@ inline bool InDirectory(const QString& path, const QString& directory) {
     return path.startsWith(directory.endsWith(u'/') ? directory : QString(directory + u'/'));
 }
 
+inline QStringList LooseMetadataDirectories(const QString& path) {
+    namespace fs = std::filesystem;
+    auto dir = fs::path{path.toStdU16String()}.parent_path();
+    QStringList dirs{ToString(dir)};
+    while (dirs.size() < static_cast<qsizetype>(Loader::LooseMetadata::MaxDirectories)) {
+        const auto parent = dir.parent_path();
+        if (parent == dir || parent.empty() || parent == parent.root_path()) {
+            break;
+        }
+        dirs.append(ToString(parent));
+        if (!Loader::LooseMetadata::IsStorageDirectory(ToString(parent.filename()).toStdString())) {
+            break;
+        }
+        dir = parent;
+    }
+    return dirs;
+}
+
 struct Row {
     QString path;
     QString name;
@@ -93,8 +113,7 @@ struct ManualEntry {
 
 struct File {
     Stamp stamp;
-    Stamp companion;
-    bool has_companion{};
+    QMap<QString, Stamp> sidecars;
     bool rebuild_manual{};
     QList<Slice> tickets;
     QList<ManualEntry> manual_entries;
@@ -164,12 +183,12 @@ inline QDataStream& operator>>(QDataStream& in, ManualEntry& entry) {
 }
 
 inline QDataStream& operator<<(QDataStream& out, const File& file) {
-    return out << file.stamp << file.companion << file.has_companion << file.rebuild_manual
+    return out << file.stamp << file.sidecars << file.rebuild_manual
                << file.tickets << file.manual_entries << file.manual_titles << file.rows;
 }
 
 inline QDataStream& operator>>(QDataStream& in, File& file) {
-    return in >> file.stamp >> file.companion >> file.has_companion >> file.rebuild_manual >>
+    return in >> file.stamp >> file.sidecars >> file.rebuild_manual >>
            file.tickets >> file.manual_entries >> file.manual_titles >> file.rows;
 }
 
@@ -237,7 +256,7 @@ struct Cache {
 
 private:
     static constexpr quint32 MAGIC = 0x4c58474c;
-    static constexpr quint32 VERSION = 2;
+    static constexpr quint32 VERSION = 3;
     static constexpr qint64 MAX_SIZE = 128 * 1024 * 1024;
 };
 

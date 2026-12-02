@@ -264,6 +264,7 @@ QList<QStandardItem*> MakeGameListEntry(const Scan::Row& row,
         custom_title.empty() ? row.name : QString::fromStdString(custom_title), row.file_type,
         row.program_id, play_time, missing_keys ? QString{} : patches);
     if (missing_keys) {
+        path_item->setData({}, GameListItemPath::VersionTooltipRole);
         path_item->setData(
             translate("%1\nDump current keys from your own console and install them with "
                       "Tools > Install Decryption Keys.")
@@ -1163,30 +1164,44 @@ void GameListWorker::run() {
                     cached = &it.value();
                 }
             }
-            const bool loose = IsExtractedNCAMain(path.toStdString());
-            const auto companion = QString(QFileInfo{path}.path() + QStringLiteral("/main.npdm"));
-            const bool stat = !cached || FileAffected(changed_paths, path) ||
-                              (loose && FileAffected(changed_paths, companion));
+            const bool stat = !cached || FileAffected(changed_paths, path);
             const auto stamp = stat ? Scan::ReadStamp(path) : std::optional{cached->stamp};
             if (!stamp || stamp->size < 0) {
                 continue;
             }
-            const auto companion_stamp = !loose ? std::nullopt
-                                         : stat ? Scan::ReadStamp(companion)
-                                         : cached->has_companion
-                                             ? std::optional{cached->companion}
-                                             : std::nullopt;
             source.watch_files.append(path);
-            if (companion_stamp) {
-                source.watch_files.append(companion);
+            QMap<QString, Scan::Stamp> sidecars;
+            if (IsExtractedNCAMain(path.toStdString())) {
+                for (const auto& directory : Scan::LooseMetadataDirectories(path)) {
+                    const auto listing = read(fs::path{directory.toStdU16String()});
+                    if (listing.present) {
+                        source.watch_paths.append(directory);
+                    }
+                    for (const auto& entry : listing.files) {
+                        const auto name = Common::FS::PathToUTF8String(entry.filename());
+                        if (!Loader::LooseMetadata::IsSidecar(name)) {
+                            continue;
+                        }
+                        const auto sidecar = Scan::ToString(entry);
+                        if (cached && !FileAffected(changed_paths, sidecar)) {
+                            if (const auto old_stamp = cached->sidecars.constFind(sidecar);
+                                old_stamp != cached->sidecars.cend()) {
+                                sidecars.insert(sidecar, old_stamp.value());
+                                continue;
+                            }
+                        }
+                        if (const auto sidecar_stamp = Scan::ReadStamp(sidecar)) {
+                            sidecars.insert(sidecar, *sidecar_stamp);
+                        }
+                    }
+                }
+                source.watch_files.append(sidecars.keys());
             }
             const bool unchanged = compatible && cached && cached->stamp == *stamp &&
-                                   cached->has_companion == companion_stamp.has_value() &&
-                                   (!companion_stamp || cached->companion == *companion_stamp);
+                                   cached->sidecars == sidecars;
             Scan::File file = unchanged ? *cached : Scan::File{
                 .stamp = *stamp,
-                .companion = companion_stamp.value_or(Scan::Stamp{}),
-                .has_companion = companion_stamp.has_value(),
+                .sidecars = std::move(sidecars),
             };
             if (!unchanged) {
                 dirty.insert(path);

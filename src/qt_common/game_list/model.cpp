@@ -39,9 +39,9 @@ GameListModel::GameListModel(std::shared_ptr<FileSys::VfsFilesystem> vfs_,
             &GameListModel::QueuePathChange);
     connect(watcher, &QFileSystemWatcher::fileChanged, this,
             &GameListModel::QueuePathChange);
-    connect(external_watcher, &QFileSystemWatcher::directoryChanged, this, [this] {
+    connect(external_watcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString& path) {
         content_changed = true;
-        ScheduleDirectoryChanges();
+        QueuePathChange(path);
     });
 
     ResetExternalWatcher();
@@ -281,10 +281,12 @@ void GameListModel::UpdatePlayTime(u64 program_id) {
     const auto seconds = play_time_manager.GetPlayTime(program_id);
     const auto update = [&](QStandardItem* parent) {
         for (int row = 0; row < parent->rowCount(); ++row) {
-            const auto* game = parent->child(row, COLUMN_NAME);
-            if (game->type() == static_cast<int>(GameListItemType::Game) &&
+            auto* game = parent->child(row, COLUMN_NAME);
+            if (game->data(GameListItem::TypeRole).toInt() ==
+                    static_cast<int>(GameListItemType::Game) &&
                 game->data(GameListItemPath::ProgramIdRole).toULongLong() == program_id) {
                 parent->setChild(row, COLUMN_PLAY_TIME, new GameListItemPlayTime(seconds));
+                GameListItemPath::SetPlayTimeTooltip(game, seconds);
             }
         }
     };
@@ -404,11 +406,11 @@ void GameListModel::ScheduleDirectoryChanges() {
         if (scan_in_progress || !scan_enabled || system.IsPoweredOn()) {
             return;
         }
-        if (content_changed) {
-            PopulateAsync(UISettings::values.game_dirs);
-        } else if (!changed_paths.isEmpty()) {
+        if (!changed_paths.isEmpty()) {
             auto paths = std::exchange(changed_paths, {});
             StartScan(UISettings::values.game_dirs, paths);
+        } else if (content_changed) {
+            PopulateAsync(UISettings::values.game_dirs);
         }
     });
 }
