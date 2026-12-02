@@ -443,7 +443,7 @@ static bool PackNup(const std::string& source, const std::string& output) {
     fmt::print(stderr, "\n");
     switch (result) {
     case FileSys::Nup::PackResult::Success:
-        fmt::print(stderr, "Wrote {} in {:.1f} s\n", archive.string(), seconds);
+        fmt::print(stderr, "Wrote {} in {:.1f} s\n", Common::FS::PathToUTF8String(archive), seconds);
         return true;
     case FileSys::Nup::PackResult::Cancelled:
         fmt::print(stderr, "Cancelled\n");
@@ -484,7 +484,8 @@ static bool UnpackNup(const std::string& source, const std::string& output) {
     fmt::print(stderr, "\n");
     switch (result) {
     case FileSys::Nup::ExtractResult::Success:
-        fmt::print(stderr, "Extracted to {} in {:.1f} s\n", out_dir.string(), seconds);
+        fmt::print(stderr, "Extracted to {} in {:.1f} s\n", Common::FS::PathToUTF8String(out_dir),
+                   seconds);
         return true;
     case FileSys::Nup::ExtractResult::Cancelled:
         fmt::print(stderr, "Cancelled\n");
@@ -536,7 +537,7 @@ static bool EditNup(const Core::LaunchParams& lp) {
     std::string error;
     switch (FileSys::Nup::EditNupMetadata(archive, edit, &error, &edit_nup_cancel)) {
     case FileSys::Nup::EditResult::Success:
-        fmt::print(stderr, "Updated {}\n", archive.string());
+        fmt::print(stderr, "Updated {}\n", Common::FS::PathToUTF8String(archive));
         return true;
     case FileSys::Nup::EditResult::NoChange:
         fmt::print(stderr, "No changes to apply\n");

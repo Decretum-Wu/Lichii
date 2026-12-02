@@ -187,8 +187,8 @@ void ConfigureFilesystem::SetSaveDirectory() {
 void ConfigureFilesystem::PromptSaveMigration(const QString& from_path, const QString& to_path) {
     namespace fs = std::filesystem;
 
-    const fs::path source_save_dir = fs::path(from_path.toStdString()) / "user" / "save";
-    const fs::path dest_save_dir = fs::path(to_path.toStdString()) / "user" / "save";
+    const fs::path source_save_dir = fs::path{from_path.toStdU16String()} / "user" / "save";
+    const fs::path dest_save_dir = fs::path{to_path.toStdU16String()} / "user" / "save";
 
     std::error_code ec;
 
@@ -216,14 +216,14 @@ void ConfigureFilesystem::PromptSaveMigration(const QString& from_path, const QS
                      "New: %2\n\n"
                      "Would you like to migrate saves from the old location?\n"
                      "WARNING: This will overwrite any conflicting saves in the new location!")
-                      .arg(QString::fromStdString(source_save_dir.string()))
-                      .arg(QString::fromStdString(dest_save_dir.string()));
+                      .arg(QString::fromStdU16String(source_save_dir.u16string()))
+                      .arg(QString::fromStdU16String(dest_save_dir.u16string()));
     } else {
         message = tr("Would you like to migrate your save data to the new location?\n\n"
                      "From: %1\n"
                      "To: %2")
-                      .arg(QString::fromStdString(source_save_dir.string()))
-                      .arg(QString::fromStdString(dest_save_dir.string()));
+                      .arg(QString::fromStdU16String(source_save_dir.u16string()))
+                      .arg(QString::fromStdU16String(dest_save_dir.u16string()));
     }
 
     QMessageBox::StandardButton reply =

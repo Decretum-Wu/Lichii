@@ -141,17 +141,21 @@ void CollectFromStreamDir(const VirtualDir& stream_dir, std::map<std::string, En
 }
 
 bool CollectLoose(const std::filesystem::path& dump_root, RealVfsFilesystem& vfs,
-                  Collected& collected, std::string& error) {
-    // base/romfs (or a bare romfs/), then every updates/<version>/romfs in ascending
-    // order so newer trees override older ones by file name.
+                  const std::string& program_index, Collected& collected, std::string& error) {
+    // Collect the selected program's base and updates in order so newer streams replace older ones.
     std::vector<std::filesystem::path> romfs_dirs;
-    if (const auto base = FindChildCI(dump_root, "base")) {
-        if (const auto romfs = FindChildCI(*base, "romfs")) {
-            romfs_dirs.push_back(*romfs);
+    const auto append_romfs = [&](const std::filesystem::path& storage) {
+        auto program = std::optional{storage};
+        if (const auto programs = FindChildCI(storage, "program")) {
+            program = FindChildCI(*programs, program_index);
         }
-    } else if (const auto romfs = FindChildCI(dump_root, "romfs")) {
-        romfs_dirs.push_back(*romfs);
-    }
+        if (program) {
+            if (const auto romfs = FindChildCI(*program, "romfs")) {
+                romfs_dirs.push_back(*romfs);
+            }
+        }
+    };
+    append_romfs(FindChildCI(dump_root, "base").value_or(dump_root));
     std::vector<std::pair<u64, std::filesystem::path>> updates;
     if (const auto updates_dir = FindChildCI(dump_root, "updates")) {
         std::error_code ec;
@@ -177,10 +181,8 @@ bool CollectLoose(const std::filesystem::path& dump_root, RealVfsFilesystem& vfs
     }
     std::sort(updates.begin(), updates.end(),
               [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (const auto& [version, dir] : updates) {
-        if (const auto romfs = FindChildCI(dir, "romfs")) {
-            romfs_dirs.push_back(*romfs);
-        }
+    for (const auto& update : updates) {
+        append_romfs(update.second);
     }
     if (romfs_dirs.empty()) {
         error = "no romfs in the dump";
@@ -291,15 +293,21 @@ bool Collect(const std::string& game_path, RealVfsFilesystem& vfs, Collected& co
     if (IsNupPath(game_path)) {
         return CollectNup(game_path, vfs, collected, error);
     }
-    const auto root = Nup::DumpRootFromMain(std::filesystem::path{game_path});
+    const std::filesystem::path path{Common::FS::ToU8String(game_path)};
+    const auto root = Nup::DumpRootFromMain(path);
     if (!root) {
         error = "not a NUP archive or a loose dump";
         return false;
     }
-    if (!CollectLoose(*root, vfs, collected, error)) {
-        return false;
-    }
-    return true;
+    const auto exefs = Lower(Common::FS::PathToUTF8String(path.filename())) == "exefs"
+                           ? path
+                           : path.parent_path();
+    const auto program = exefs.parent_path();
+    const auto index = Lower(Common::FS::PathToUTF8String(program.parent_path().filename())) ==
+                               "program"
+                           ? Common::FS::PathToUTF8String(program.filename())
+                           : "0";
+    return CollectLoose(*root, vfs, index, collected, error);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -419,7 +427,7 @@ bool FolderHasSymlink(const std::filesystem::path& out_dir, const std::string& f
             continue;
         }
         if (i > start) {
-            acc /= std::string{std::string_view{folder}.substr(start, i - start)};
+            acc /= Common::FS::ToU8String(std::string_view{folder}.substr(start, i - start));
             std::error_code ec;
             if (std::filesystem::is_symlink(std::filesystem::symlink_status(acc, ec)) && !ec) {
                 return true;
@@ -1708,7 +1716,8 @@ static Result ExtractMusicChecked(const std::string& game_path, const Options& o
             ec.clear();
             const auto sub = plan.folder.empty()
                                  ? options.out_dir
-                                 : options.out_dir / std::filesystem::path{plan.folder};
+                                 : options.out_dir / Common::FS::ToU8String(plan.folder);
+            const auto output = sub / Common::FS::ToU8String(plan.file_name);
             if (!plan.folder.empty() && FolderHasSymlink(options.out_dir, plan.folder,
                                                          verified_folders)) {
                 // A link inside the output tree could send the writes somewhere
@@ -1725,14 +1734,14 @@ static Result ExtractMusicChecked(const std::string& game_path, const Options& o
                     note = fmt::format("cannot create {}: {}",
                                        Common::FS::PathToUTF8String(sub), ec.message());
                 } else if (std::filesystem::is_symlink(
-                               std::filesystem::symlink_status(sub / plan.file_name, link_ec)) &&
+                               std::filesystem::symlink_status(output, link_ec)) &&
                            !link_ec) {
                     decoded = false;
                     note = "an existing symlink sits at the output path";
                 } else {
                     TrackTags tags = base_tags;
                     tags.title = plan.title;
-                    if (!WriteEncoded(sub / plan.file_name, track, options.encoding, tags)) {
+                    if (!WriteEncoded(output, track, options.encoding, tags)) {
                         decoded = false;
                         note = "write failed (is the disk full?)";
                     }

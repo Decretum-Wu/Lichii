@@ -22,6 +22,7 @@
 
 #include <fmt/format.h>
 
+#include "common/fs/fs_util.h"
 #include "core/file_sys/music_extract.h"
 #include "core/file_sys/nup_writer.h"
 
@@ -454,6 +455,36 @@ TEST_CASE("FileSys::Music round-trips through a loose dump", "[core][music]") {
     REQUIRE(manifest.find("Dm_Title_0005.bwav,Title/Title.wav,title,2,48000,") !=
             std::string::npos);
     REQUIRE(manifest.find("SE_Ignored") == std::string::npos);
+}
+
+TEST_CASE("FileSys::Music reads the selected program in a numbered loose dump", "[core][music]") {
+    TempDir temp;
+    const auto root = temp.path / u8"Wonder \u2013 \u30C6\u30B9\u30C8";
+    const auto legacy = root / "base/program/0";
+    Put(legacy / "exefs/main", "legacy main");
+    Put(legacy / "exefs/main.npdm", Npdm(0x0100ABCD00010000ULL));
+    Put(legacy / "romfs/Sound/Resource/Stream/BGM_Legacy.bwav", "legacy track");
+    const auto native = root / "updates/327680/program/1";
+    Put(native / "exefs/main", "native main");
+    Put(native / "exefs/main.npdm", Npdm(0x0400ABCD00010001ULL));
+    Put(native / u8"romfs/Sound/Resource/Stream/BGM_\u97F3\u697D.bwav",
+        MakePcm16Bwav(Ramp(7, 1, 28), Ramp(-7, -1, 28)));
+
+    FileSys::Music::SourceInfo info;
+    REQUIRE(FileSys::Music::ScanMusic(Common::FS::PathToUTF8String(native / "exefs"), info));
+    REQUIRE(info.stream_count == 1);
+
+    FileSys::Music::Options options;
+    options.out_dir = temp.path / u8"Music \u2013 \u30C6\u30B9\u30C8";
+    options.layout = FileSys::Music::Layout::Flat;
+    options.encoding = FileSys::Music::Encoding::Wav;
+    FileSys::Music::Summary summary;
+    std::string error;
+    const auto result = FileSys::Music::ExtractMusic(
+        Common::FS::PathToUTF8String(native / "exefs/main"), options, {}, nullptr, &summary, &error);
+    INFO(error);
+    REQUIRE(result == FileSys::Music::Result::Success);
+    REQUIRE(fs::is_regular_file(options.out_dir / u8"\u97F3\u697D.wav"));
 }
 
 TEST_CASE("FileSys::Music flat layout keeps every track in the output folder",

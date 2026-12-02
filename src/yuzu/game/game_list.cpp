@@ -1500,7 +1500,8 @@ void GameList::PopupContextMenu(const QPoint& menu_location) {
 
 void GameList::AddGamePopup(QMenu& context_menu, u64 program_id, const std::string& path) {
     const bool has_shader_warm = ShaderWarmFilesExist(program_id);
-    const bool is_nup_dump = FileSys::Nup::DumpRootFromMain(path).has_value();
+    const bool is_nup_dump = FileSys::Nup::DumpRootFromMain(
+        std::filesystem::path{Common::FS::ToU8String(path)}).has_value();
     const bool is_nup_archive =
         !is_nup_dump &&
         QString::fromStdString(path).endsWith(QStringLiteral(".nup"), Qt::CaseInsensitive);

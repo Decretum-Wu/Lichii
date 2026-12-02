@@ -55,6 +55,10 @@ eden-cli --pack-nup <dump> [output.nup]
 eden-cli --unpack-nup <file.nup> [output-directory]
 ```
 
+On desktop, right-click a loose dump in the game list and choose **Convert to NUP...**. Look under **Convert ROM** when both conversions are available. Dump paths can contain Unicode characters on Windows.
+
+For games with supported music streams, **Dump Assets → Dump Audio** can read loose dumps with numbered `program/<index>` folders. It reads the selected game-list entry's program, with newer streams replacing older ones of the same name.
+
 For metadata, `--edit-nup <file.nup>` can be combined with `--nup-name`, `--nup-icon`, `--nup-version` and `--nup-publisher`. The corresponding `--clear-nup-name`, `--clear-nup-icon`, `--clear-nup-version` and `--clear-nup-publisher` flags clear those fields. See [Command Line](./CommandLine.mdx) for details.
 
 On Android, open a NUP game's properties and use **NUP tools**: extract the archive into a folder next to itself, edit the title, publisher and display version, or pack a dump folder into a `.nup` next to that folder. A progress dialog follows the operation and can cancel it. The tools write real folders, so a game that lives on a storage provider without a filesystem path is rejected with a message instead of being copied first.
