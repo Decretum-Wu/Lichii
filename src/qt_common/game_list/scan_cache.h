@@ -24,7 +24,8 @@ struct Stamp {
 };
 
 inline QString ToString(const std::filesystem::path& path) {
-    return QString::fromStdU16String(path.generic_u16string());
+    const auto utf8 = path.generic_u8string();
+    return QString::fromUtf8(reinterpret_cast<const char*>(utf8.data()), qsizetype(utf8.size()));
 }
 
 inline std::optional<Stamp> ReadStamp(const QString& path) {
@@ -193,6 +194,8 @@ inline QDataStream& operator>>(QDataStream& in, Source& source) {
 struct Cache {
     QByteArray context;
     QByteArray dependencies;
+    QByteArray firmware;
+    QMap<quint64, QByteArray> storage_titles;
     QList<Source> sources;
 
     bool operator==(const Cache&) const = default;
@@ -210,7 +213,8 @@ struct Cache {
             return {};
         }
         Cache cache;
-        in >> cache.context >> cache.dependencies >> cache.sources;
+        in >> cache.context >> cache.dependencies >> cache.firmware >> cache.storage_titles >>
+            cache.sources;
         if (in.status() != QDataStream::Ok || !in.atEnd()) {
             return {};
         }
@@ -224,7 +228,7 @@ struct Cache {
         }
         QDataStream out{&file};
         out.setVersion(QDataStream::Qt_6_0);
-        out << MAGIC << VERSION << context << dependencies << sources;
+        out << MAGIC << VERSION << context << dependencies << firmware << storage_titles << sources;
         if (out.status() != QDataStream::Ok || file.size() > MAX_SIZE) {
             return false;
         }
@@ -233,7 +237,7 @@ struct Cache {
 
 private:
     static constexpr quint32 MAGIC = 0x4c58474c;
-    static constexpr quint32 VERSION = 1;
+    static constexpr quint32 VERSION = 2;
     static constexpr qint64 MAX_SIZE = 128 * 1024 * 1024;
 };
 

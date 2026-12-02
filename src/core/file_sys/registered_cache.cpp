@@ -1317,7 +1317,7 @@ bool ManualContentProvider::AddEntriesFromContainer(VirtualFile file, bool only_
             }
             auto content = BuildAddOnContentNca(title_id, romfs);
             AddEntry(TitleType::AOC, ContentRecordType::Data, title_id, content);
-            if (observer) {
+            if (observer && observer->entry) {
                 observer->entry(TitleType::AOC, ContentRecordType::Data, title_id, 0, {},
                                 content);
             }
@@ -1331,9 +1331,9 @@ bool ManualContentProvider::AddEntriesFromContainer(VirtualFile file, bool only_
         return false;
     }
 
-    if (observer && !nsp->IsExtractedType()) {
+    if (observer && observer->ticket && !nsp->IsExtractedType()) {
         for (const auto& entry : nsp->GetFiles()) {
-            if (entry->GetExtension() == "tik") {
+            if (entry && entry->GetExtension() == "tik") {
                 observer->ticket(entry);
             }
         }
@@ -1350,7 +1350,7 @@ bool ManualContentProvider::AddEntriesFromContainer(VirtualFile file, bool only_
             } else {
                 AddEntry(title_type, content_type, title_id, entry_file);
             }
-            if (observer) {
+            if (observer && observer->entry) {
                 observer->entry(title_type, content_type, title_id, version, version_string,
                                 entry_file);
             }

@@ -351,21 +351,90 @@ void AppendTreeStamps(QDataStream& out, const fs::path& path, unsigned depth,
     }
 }
 
-QByteArray StorageDependencies(const std::atomic_bool& stop_requested) {
+void ReadStorageDependencies(Scan::Cache& cache, const std::atomic_bool& stop_requested) {
     using Common::FS::EdenPath;
-    QByteArray data;
-    QDataStream out{&data, QIODevice::WriteOnly};
     const auto& nand = Common::FS::GetEdenPath(EdenPath::NANDDir);
-    AppendTreeStamps(out, nand / "system/Contents/registered", 3, stop_requested);
+    QByteArray data;
+    {
+        QDataStream out{&data, QIODevice::WriteOnly};
+        AppendTreeStamps(out, nand / "system/Contents/registered", 3, stop_requested);
+        cache.firmware = QCryptographicHash::hash(data, QCryptographicHash::Sha256);
+    }
+    data.clear();
+    QDataStream out{&data, QIODevice::WriteOnly};
     AppendTreeStamps(out, nand / "user/Contents/registered", 3, stop_requested);
     AppendTreeStamps(out, Common::FS::GetEdenPath(EdenPath::SDMCDir) /
                               "Nintendo/Contents/registered",
                      3, stop_requested);
-    out << Scan::ToString(Common::FS::GetEdenPath(EdenPath::LoadDir));
     for (const auto& directory : Settings::values.external_content_dirs) {
         AppendTreeStamps(out, fs::path{Common::FS::ToU8String(directory)}, 1, stop_requested);
     }
-    return QCryptographicHash::hash(data, QCryptographicHash::Sha256);
+    cache.dependencies = QCryptographicHash::hash(data, QCryptographicHash::Sha256);
+}
+
+QMap<quint64, QByteArray> InstalledDependencies(const FileSys::ContentProviderUnion& content,
+                                               const QByteArray& fallback,
+                                               const std::atomic_bool& stop_requested) {
+    using namespace FileSys;
+    QMap<quint64, QByteArray> data;
+    const auto append_file = [&](QDataStream& out, VirtualFile file) {
+        out << bool(file);
+        if (!file) {
+            return;
+        }
+        out << QString::fromStdString(file->GetName()) << quint64(file->GetSize());
+        while (const auto slice = file->GetBackingFileSlice()) {
+            out << quint64(slice->second);
+            file = slice->first;
+        }
+        const auto path = QString::fromStdString(file->GetFullPath());
+        const auto stamp = QFileInfo{path}.isAbsolute() ? Scan::ReadStamp(path) : std::nullopt;
+        if (stamp) {
+            out << path << *stamp;
+        } else {
+            out << fallback;
+        }
+    };
+    for (const auto slot : {ContentProviderUnionSlot::UserNAND, ContentProviderUnionSlot::SDMC,
+                            ContentProviderUnionSlot::External}) {
+        const auto* provider = content.GetSlotProvider(slot);
+        if (!provider || stop_requested) {
+            continue;
+        }
+        for (const auto title_type : {TitleType::Update, TitleType::AOC}) {
+            auto entries = provider->ListEntriesFilter(title_type, {}, {});
+            std::ranges::sort(entries, [](const auto& left, const auto& right) {
+                return left < right;
+            });
+            entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
+            u64 previous_update = 0;
+            for (const auto& entry : entries) {
+                if (stop_requested) {
+                    return {};
+                }
+                QDataStream out{&data[GetBaseTitleID(entry.title_id)], QIODevice::Append};
+                out << quint8(slot) << quint8(title_type) << quint64(entry.title_id)
+                    << quint8(entry.type) << provider->GetEntryVersion(entry.title_id).value_or(0);
+                append_file(out, provider->GetEntryUnparsed(entry));
+                if (title_type == TitleType::Update && slot == ContentProviderUnionSlot::External &&
+                    previous_update != entry.title_id) {
+                    previous_update = entry.title_id;
+                    const auto versions = content.GetExternalProvider()->ListUpdateVersions(
+                        entry.title_id);
+                    for (const auto& version : versions) {
+                        out << version.version << QString::fromStdString(version.version_string);
+                        for (const auto& file : version.files) {
+                            append_file(out, file);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (auto& value : data) {
+        value = QCryptographicHash::hash(value, QCryptographicHash::Sha256);
+    }
+    return data;
 }
 
 bool FileAffected(const QStringList& paths, const QString& path) {
@@ -406,18 +475,20 @@ GameListDiscovery::DirectoryEntries UnpackDirectory(const Scan::Directory& cache
 
 std::optional<Scan::Slice> FileSlice(const FileSys::VirtualFile& source,
                                     FileSys::VirtualFile file) {
+    if (!file) {
+        return std::nullopt;
+    }
     Scan::Slice slice{
         .size = file->GetSize(),
         .name = QString::fromStdString(file->GetName()),
     };
     while (file != source) {
-        const auto* offset_file = dynamic_cast<const FileSys::OffsetVfsFile*>(file.get());
-        if (!offset_file ||
-            offset_file->GetOffset() > std::numeric_limits<quint64>::max() - slice.offset) {
+        const auto backing = file->GetBackingFileSlice();
+        if (!backing || backing->second > std::numeric_limits<quint64>::max() - slice.offset) {
             return std::nullopt;
         }
-        slice.offset += offset_file->GetOffset();
-        file = offset_file->GetBaseFile();
+        slice.offset += backing->second;
+        file = backing->first;
     }
     return slice;
 }
@@ -479,6 +550,10 @@ bool SameRows(const Scan::Cache& a, const Scan::Cache& b) {
         const auto& left = a.sources[i];
         const auto& right = b.sources[i];
         if (left.path != right.path || left.installed_rows != right.installed_rows) {
+            return false;
+        }
+        if (left.directories.value(left.path).present !=
+            right.directories.value(right.path).present) {
             return false;
         }
         const auto visible = [](const Scan::Source& source) {
@@ -849,7 +924,10 @@ const QByteArray& GameListWorker::TitleConfiguration(u64 program_id) {
             out << disabled;
         };
         append_disabled(program_id);
-        append_disabled(FileSys::GetSwitch1ApplicationID(program_id));
+        const auto base = FileSys::GetBaseTitleID(program_id);
+        if (base != program_id) {
+            append_disabled(base);
+        }
         const auto name = fmt::format("{:016X}", program_id);
         const auto append_mods = [&](const fs::path& path, unsigned depth) {
             const auto contents = GameListDiscovery::ReadDirectory(
@@ -863,6 +941,12 @@ const QByteArray& GameListWorker::TitleConfiguration(u64 program_id) {
         };
         append_mods(Common::FS::GetEdenPath(EdenPath::LoadDir) / name, 1);
         append_mods(Common::FS::GetEdenPath(EdenPath::SDMCDir) / "atmosphere/contents" / name, 0);
+        if (base != program_id) {
+            const auto base_name = fmt::format("{:016X}", base);
+            append_mods(Common::FS::GetEdenPath(EdenPath::LoadDir) / base_name, 1);
+            append_mods(Common::FS::GetEdenPath(EdenPath::SDMCDir) / "atmosphere/contents" / base_name,
+                        0);
+        }
     }
     return title_configurations.insert(program_id, QCryptographicHash::hash(
                                                        data, QCryptographicHash::Sha256))
@@ -963,10 +1047,17 @@ void GameListWorker::run() {
     for (auto& path : changed_paths) {
         path = AbsoluteScanPath(path);
     }
-    current.dependencies = !compatible || VerifyStorage(changed_paths)
-                               ? StorageDependencies(stop_requested)
-                               : previous.dependencies;
+    if (!compatible || VerifyStorage(changed_paths)) {
+        ReadStorageDependencies(current, stop_requested);
+    } else {
+        current.dependencies = previous.dependencies;
+        current.firmware = previous.firmware;
+    }
     const bool storage_changed = current.dependencies != previous.dependencies;
+    current.storage_titles = storage_changed || !compatible
+                                 ? InstalledDependencies(system.GetContentProviderUnion(),
+                                                         current.dependencies, stop_requested)
+                                 : previous.storage_titles;
     bool stable = true;
     std::size_t listed{};
     std::size_t parsed{};
@@ -1111,7 +1202,8 @@ void GameListWorker::run() {
     const auto old_manual = GetManualDependencies(previous);
     const auto manual = GetManualDependencies(current);
     current.context = ScanContext();
-    const bool global_dirty = current.context != previous.context || storage_changed ||
+    const bool global_dirty = current.context != previous.context ||
+                              current.firmware != previous.firmware ||
                               old_manual.opaque != manual.opaque;
     const auto title_changed = [&](const Scan::Row& row) {
         const auto base = FileSys::GetBaseTitleID(row.program_id);
@@ -1119,7 +1211,9 @@ void GameListWorker::run() {
         return (changed_paths.isEmpty() && !row.configuration.isEmpty() &&
                 row.configuration != TitleConfiguration(row.program_id)) ||
                old_manual.titles.value(base) != manual.titles.value(base) ||
-               old_manual.titles.value(switch1) != manual.titles.value(switch1);
+               old_manual.titles.value(switch1) != manual.titles.value(switch1) ||
+               previous.storage_titles.value(base) != current.storage_titles.value(base) ||
+               previous.storage_titles.value(switch1) != current.storage_titles.value(switch1);
     };
     FileSys::GameListApplicationPaths application_paths;
     std::set<QString> loose_dumps;
@@ -1128,7 +1222,8 @@ void GameListWorker::run() {
         const auto* old = previous_sources[i];
         patch_cache.Clear();
         if (const auto installed = InstalledType(source.path)) {
-            if (!old || global_dirty || std::ranges::any_of(old->installed_rows, title_changed)) {
+            if (!old || global_dirty || storage_changed ||
+                std::ranges::any_of(old->installed_rows, title_changed)) {
                 source.installed_rows = ScanInstalledTitles(*installed);
             } else {
                 source.installed_rows = old->installed_rows;

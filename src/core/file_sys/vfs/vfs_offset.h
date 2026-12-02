@@ -21,6 +21,9 @@ public:
     std::string GetName() const override;
     std::size_t GetSize() const override;
     std::size_t GetHeldSizeInRange(std::size_t range_offset, std::size_t length) const override;
+    std::optional<std::pair<VirtualFile, std::size_t>> GetBackingFileSlice() const override {
+        return std::pair{file, offset};
+    }
     bool Resize(std::size_t new_size) override;
     VirtualDir GetContainingDirectory() const override;
     bool IsWritable() const override;
@@ -37,9 +40,6 @@ public:
     bool Rename(std::string_view new_name) override;
 
     std::size_t GetOffset() const;
-    const VirtualFile& GetBaseFile() const {
-        return file;
-    }
 
 private:
     std::size_t TrimToFit(std::size_t r_size, std::size_t r_offset) const;
