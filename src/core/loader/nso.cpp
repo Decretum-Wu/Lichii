@@ -26,6 +26,7 @@
 #include "core/core.h"
 #include "core/arm/dynarmic/window_trace.h"
 #include "core/ffr_fault_trace.h"
+#include "core/ffr_write_watch.h"
 #include "core/file_sys/patch_manager.h"
 #include "core/hle/kernel/code_set.h"
 #include "core/hle/kernel/k_page_table.h"
@@ -533,6 +534,15 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
             Common::AsArray("84E182F72EE1DA4F477804BD05B54C1500000000000000000000000000000000")) {
         Core::FfrFaultTrace::Arm(load_base);
         LOG_INFO(Loader, "FFR fault trace armed at main={:#x}", load_base);
+        const char* watch = std::getenv("EDEN_NX2_FFR_WRITE_WATCH");
+        if (watch != nullptr && std::strcmp(watch, "selftest") == 0) {
+            const std::string failure = Core::FfrWriteWatch::SelfTest();
+            if (failure.empty()) {
+                LOG_INFO(Loader, "FFR write watch self-test passed");
+            } else {
+                LOG_ERROR(Loader, "FFR write watch self-test failed: {}", failure);
+            }
+        }
     }
 #endif
     if (name == "main" && process.GetProgramId() == Settings::MarioKartWorldProgramId) {

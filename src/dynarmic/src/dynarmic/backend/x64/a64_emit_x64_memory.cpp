@@ -294,7 +294,9 @@ void A64EmitX64::GenFastmemFallbacks() {
 
 #define Axx A64
 #define TRACE_A64_SCALAR_READS
+#define TRACE_A64_SCALAR_WRITES
 #include "dynarmic/backend/x64/emit_x64_memory.cpp.inc"
+#undef TRACE_A64_SCALAR_WRITES
 #undef TRACE_A64_SCALAR_READS
 #undef Axx
 

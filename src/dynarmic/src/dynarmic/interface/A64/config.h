@@ -105,6 +105,8 @@ struct UserCallbacks {
         TraceScalarRead(vaddr, value, site);
         return value;
     }
+    virtual bool ShouldTraceScalarWrite(VAddr /*pc*/) const { return false; }
+    virtual void TraceScalarWrite(VAddr /*vaddr*/, std::uint64_t /*value*/, VAddr /*site*/) {}
 
     // Writes through these callbacks may not be aligned.
     virtual void MemoryWrite(VAddr vaddr, std::uint64_t value, std::size_t size) = 0;
@@ -150,6 +152,7 @@ struct UserConfig {
 
     UserCallbacks* callbacks;
     bool trace_scalar_reads = false;
+    bool trace_scalar_writes = false;
 
     ExclusiveMonitor* global_monitor = nullptr;
 

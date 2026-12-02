@@ -233,6 +233,18 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
     const auto fastmem_marker = ShouldFastmem(ctx, inst);
     std::optional<s32> disp = args[1].IsImmediate() ? std::nullopt : code.FoldedAddressDisp(args[1].GetInst());
 
+#ifdef TRACE_A64_SCALAR_WRITES
+    u64 trace_site = 0;
+    if constexpr (bitsize == 32 || bitsize == 64) {
+        if (conf.trace_scalar_writes) {
+            const u64 pc = A64::LocationDescriptor{IR::LocationDescriptor{inst->GetArg(0).GetU64()}}.PC();
+            if (conf.callbacks->ShouldTraceScalarWrite(pc)) {
+                trace_site = pc | (bitsize == 64 ? 1 : 0);
+            }
+        }
+    }
+#endif
+
     if (!conf.page_table && !fastmem_marker) {
         // Neither fastmem nor page table: Use callbacks
         if constexpr (bitsize == 128) {
@@ -328,6 +340,24 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
         });
     }
     code.L(*end);
+
+#ifdef TRACE_A64_SCALAR_WRITES
+    if (trace_site) {
+        code.pushfq();
+        ABI_PushCallerSaveRegistersAndAdjustStack(code);
+        code.push(vaddr);
+        code.push(Xbyak::Reg64{value_idx});
+        code.pop(code.ABI_PARAM3);
+        code.pop(code.ABI_PARAM2);
+        if (disp) {
+            code.lea(code.ABI_PARAM2, code.ptr[code.ABI_PARAM2 + FoldedDisp(*disp)]);
+        }
+        code.mov(code.ABI_PARAM4, trace_site);
+        Devirtualize<&A64::UserCallbacks::TraceScalarWrite>(conf.callbacks).EmitCall(code);
+        ABI_PopCallerSaveRegistersAndAdjustStack(code);
+        code.popfq();
+    }
+#endif
 }
 
 template<std::size_t bitsize, auto callback>

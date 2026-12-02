@@ -17,6 +17,7 @@
 #include "core/arm/dynarmic/window_trace.h"
 #include "core/core_timing.h"
 #include "core/ffr_fault_trace.h"
+#include "core/ffr_write_watch.h"
 #include "core/hardware_properties.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/nx2_thread_stats.h"
@@ -107,7 +108,7 @@ void DynarmicCallbacks64::TraceScalarRead(u64 vaddr, u64 value, u64 site) {
         .site = site,
         .address = address,
         .value = value,
-        .core = m_parent.m_core_index,
+        .core = static_cast<u32>(m_parent.m_core_index),
         .width = width,
         .page = static_cast<u8>(m_memory.GetPageType(address)),
     };
@@ -124,6 +125,13 @@ void DynarmicCallbacks64::TraceScalarRead(u64 vaddr, u64 value, u64 site) {
         if (Core::FfrFaultTrace::TrackRecord(address, value)) {
             DumpFfrTrace("record cleared", true);
         }
+    }
+    // Hand the record's page to the core's own drain, which puts it on the write-watch path at its
+    // next safe exit; nothing is inserted from here.
+    if (Core::FfrWriteWatch::WatchEnabled() && base != 0 && mapped &&
+        (pc == base + 0x164D8E8 || pc == base + 0x164D920 || pc == base + 0x164D938 ||
+         pc == base + 0x164D974)) {
+        Core::FfrWriteWatch::QueuePage(m_parent.m_core_index, address >> 12);
     }
     // The last reads before the insert's copy call (main+0x164D824) and its destroy call
     // (main+0x164DA08): snapshot the registers there, where a call's arguments still live.
@@ -154,6 +162,42 @@ void DynarmicCallbacks64::DumpFfrTrace(const char* why, bool record_event) {
     Core::FfrFaultTrace::Dump(why, m_memory, jit.GetRegister(30), jit.GetSP(), record_event);
 }
 
+bool DynarmicCallbacks64::ShouldTraceScalarWrite(u64 pc) const {
+    if (!Core::FfrWriteWatch::TraceEnabled()) {
+        return false;
+    }
+    const u64 base = Core::FfrFaultTrace::Base();
+    return base != 0 && pc >= base + 0x164D800 && pc < base + 0x164DA30;
+}
+
+void DynarmicCallbacks64::TraceScalarWrite(u64 vaddr, u64 value, u64 site) {
+    const auto& jit = *m_parent.m_jit;
+    Core::FfrWriteWatch::RecordWrite({
+        .site = site,
+        .address = vaddr,
+        .value = value,
+        .lr = jit.GetRegister(30),
+        .tls = m_tpidrro_el0,
+        .core = static_cast<u32>(m_parent.m_core_index),
+        .width = static_cast<u8>((site & 1) != 0 ? 64 : 32),
+    });
+}
+
+void DynarmicCallbacks64::RecordFfrWrite(u64 vaddr, u64 value) {
+    if (!Core::FfrWriteWatch::IsWatched(vaddr)) {
+        return;
+    }
+    const auto& jit = *m_parent.m_jit;
+    Core::FfrWriteWatch::RecordHit({
+        .address = vaddr,
+        .value = value,
+        .site = jit.GetPC(),
+        .lr = jit.GetRegister(30),
+        .tls = m_tpidrro_el0,
+        .core = static_cast<u32>(m_parent.m_core_index),
+    });
+}
+
 std::optional<u32> DynarmicCallbacks64::MemoryReadCode(u64 vaddr) {
     if (!m_memory.IsValidVirtualAddressRange(vaddr, sizeof(u32)))
         return std::nullopt;
@@ -177,6 +221,7 @@ std::optional<u32> DynarmicCallbacks64::MemoryReadCode(u64 vaddr) {
 }
 
 void DynarmicCallbacks64::MemoryWrite(Dynarmic::A64::VAddr vaddr, u64 value, std::size_t size) {
+    RecordFfrWrite(vaddr, value);
     if (CheckMemoryAccess(vaddr, size, Kernel::DebugWatchpointType::Write)) {
         switch (size) {
         case sizeof(u64): return m_memory.Write64(vaddr, u64(value));
@@ -188,6 +233,8 @@ void DynarmicCallbacks64::MemoryWrite(Dynarmic::A64::VAddr vaddr, u64 value, std
     }
 }
 void DynarmicCallbacks64::MemoryWrite128(u64 vaddr, Dynarmic::A64::Vector value) {
+    RecordFfrWrite(vaddr, value[0]);
+    RecordFfrWrite(vaddr + 8, value[1]);
     if (CheckMemoryAccess(vaddr, 16, Kernel::DebugWatchpointType::Write)) {
         m_memory.Write64(vaddr, value[0]);
         m_memory.Write64(vaddr + 8, value[1]);
@@ -203,10 +250,12 @@ bool DynarmicCallbacks64::MemoryWriteExclusive16(u64 vaddr, std::uint16_t value,
             m_memory.WriteExclusive16(vaddr, value, expected);
 }
 bool DynarmicCallbacks64::MemoryWriteExclusive32(u64 vaddr, std::uint32_t value, std::uint32_t expected) {
+    RecordFfrWrite(vaddr, value);
     return CheckMemoryAccess(vaddr, 4, Kernel::DebugWatchpointType::Write) &&
             m_memory.WriteExclusive32(vaddr, value, expected);
 }
 bool DynarmicCallbacks64::MemoryWriteExclusive64(u64 vaddr, std::uint64_t value, std::uint64_t expected) {
+    RecordFfrWrite(vaddr, value);
     return CheckMemoryAccess(vaddr, 8, Kernel::DebugWatchpointType::Write) &&
             m_memory.WriteExclusive64(vaddr, value, expected);
 }
@@ -419,6 +468,7 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
 #if defined(ARCHITECTURE_x86_64)
     config.trace_scalar_reads =
         page_table && m_cb->m_process->GetProgramId() == 0x0100606026F12000ULL;
+    config.trace_scalar_writes = config.trace_scalar_reads && Core::FfrWriteWatch::TraceEnabled();
 #endif
 
     // Memory
@@ -632,7 +682,37 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
     m_jit.emplace(config);
 }
 
+bool ArmDynarmic64::ArmWatchPage(void* context, u64 page) {
+    auto* self = static_cast<ArmDynarmic64*>(context);
+    if (std::scoped_lock lock{Core::FfrWriteWatch::Get().arm_mutex};
+        Core::FfrWriteWatch::IsArmed(page)) {
+        return true;
+    }
+    if (!self->m_cb->m_process->InsertWatchpoint(self->m_system.Kernel(), page << 12, Kernel::PageSize,
+                                                 Kernel::DebugWatchpointType::Write)) {
+        return false;
+    }
+    Core::FfrWriteWatch::MarkArmed(page);
+    return true;
+}
+
+void ArmDynarmic64::DrainWriteWatch() {
+    if (!Core::FfrWriteWatch::WatchEnabled()) {
+        return;
+    }
+    u64 page = 0;
+    while (Core::FfrWriteWatch::PopPage(m_core_index, page)) {
+        ArmWatchPage(this, page);
+    }
+    if (Core::FfrWriteWatch::TakeDumpRequest()) {
+        const auto& jit = *m_jit;
+        Core::FfrFaultTrace::Dump("watched write", m_cb->m_memory, jit.GetRegister(30), jit.GetSP());
+    }
+    Core::FfrWriteWatch::Flush("run");
+}
+
 HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
+    DrainWriteWatch();
     m_jit->ClearExclusiveState();
     if (m_core_index >= g_jit_counters.size()) {
         return TranslateHaltReason(m_jit->Run());

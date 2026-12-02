@@ -45,6 +45,8 @@ public:
     Dynarmic::A64::Vector MemoryRead128(u64 vaddr) override;
     bool ShouldTraceScalarRead(u64 pc) const override;
     void TraceScalarRead(u64 vaddr, u64 value, u64 site) override;
+    bool ShouldTraceScalarWrite(u64 pc) const override;
+    void TraceScalarWrite(u64 vaddr, u64 value, u64 site) override;
     std::optional<u32> MemoryReadCode(u64 vaddr) override;
     void InstructionSynchronizationBarrierRaised() override {
         last_code_addr = u64(-1); //reset back, force refetch
@@ -64,6 +66,7 @@ public:
     u64 GetCNTPCT() override;
     bool CheckMemoryAccess(u64 addr, u64 size, Kernel::DebugWatchpointType type);
     void ReturnException(u64 pc, Dynarmic::HaltReason hr);
+    void RecordFfrWrite(u64 vaddr, u64 value);
 
     Dynarmic::CodePage cached_code_page;
     u64 last_code_addr = u64(-1);
@@ -122,6 +125,8 @@ private:
     friend class DynarmicCallbacks64;
 
     void MakeJit(Common::PageTable* page_table, std::size_t address_space_bits);
+    static bool ArmWatchPage(void* context, u64 page);
+    void DrainWriteWatch();
     std::optional<DynarmicCallbacks64> m_cb{};
     std::size_t m_core_index{};
 
