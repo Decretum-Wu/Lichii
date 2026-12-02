@@ -10,6 +10,7 @@
 #include <boost/icl/separate_interval_set.hpp>
 #include <windows.h>
 #include <psapi.h>
+#include <chrono>
 #include <shared_mutex>
 #include <span>
 #include <thread>
@@ -293,8 +294,17 @@ void RemoveRange(uintptr_t begin) {
         const u64 sequence = range.sequence.load(std::memory_order_relaxed);
         range.sequence.store(sequence + 1, std::memory_order_seq_cst);
         // A handler that took its hold before it could see the odd sequence finishes first; one
-        // that takes it later sees the slot changing and declines.
+        // that takes it later sees the slot changing and declines. A handler holds the slot for a
+        // VirtualQuery and a VirtualAlloc: one still holding it after seconds belongs to a thread
+        // that was killed inside it (process exit), so the wait gives up then, with a log line.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
         while (range.in_flight.load(std::memory_order_seq_cst) != 0) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                LOG_ERROR(HW_Memory,
+                          "A guest memory fault handler still holds a section being released "
+                          "after 5 s; releasing it anyway");
+                break;
+            }
             std::this_thread::yield();
         }
         std::atomic_thread_fence(std::memory_order_release);
@@ -359,6 +369,8 @@ LONG WINAPI ReservedBackingFaultHandler(PEXCEPTION_POINTERS info) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
         // The view stays mapped from here until this returns: RemoveRange waits for the hold.
+        // Nothing from here to the return may fault: an exception unwinding through this frame
+        // would skip SlotHold's destructor and leave the slot held for good.
         const SlotHold hold{range, *registration};
         if (!hold.Held()) {
             return EXCEPTION_CONTINUE_SEARCH;

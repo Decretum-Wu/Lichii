@@ -240,6 +240,7 @@ TEST_CASE("The fault handler commits a section's pages while other sections come
     CHECK(churned.load() > 0);
 }
 
+#ifdef _MSC_VER
 namespace {
 // The fault handler's pause in the test below: says it stopped, waits to be let go, and records
 // when it was, still holding the view (before the handler commits and lets go of it).
@@ -255,15 +256,17 @@ void PauseHandler() {
     g_handler_resumed = ++g_order;
 }
 
-// Writes the byte; false if the access still faulted after the vectored handler. That happens if
-// the teardown unmapped the view between the handler's return and the retried instruction: an
-// access to a section while it is destroyed, which the hold does not cover and is the caller's
-// bug. Kept apart from C++ objects with destructors, which __try does not allow beside it.
+// Writes the byte; false if the access still faulted after the vectored handler. That happens
+// when the handler declined it, or when the teardown unmapped the view between the handler's
+// return and the retried instruction (an access to a section while it is destroyed, which the
+// hold does not cover). Kept apart from C++ objects with destructors, which __try does not allow
+// beside it. SEH needs MSVC or clang-cl: MinGW builds leave the test out.
 bool WriteByte(volatile u8* address, u8 value) {
     __try {
         *address = value;
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER
+                                                                 : EXCEPTION_CONTINUE_SEARCH) {
         return false;
     }
 }
@@ -295,8 +298,16 @@ TEST_CASE("A section's teardown waits for a fault handler that accepted it",
         // Faults: the handler accepts it and pauses before committing.
         written = WriteByte(backing + 0x10000, 0x5a);
     }};
-    while (!g_handler_paused.load()) {
+    // A handler that declines the fault (or isn't the one that sees it) never pauses: the write
+    // then fails in WriteByte and the writer ends. Give up after a deadline instead of waiting.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (!g_handler_paused.load() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::yield();
+    }
+    if (!g_handler_paused.load()) {
+        g_handler_released = true;
+        writer.join();
+        FAIL("the fault handler never accepted the write (written: " << written.load() << ")");
     }
     // The handler holds the view, before its commit. A teardown now must not unmap it.
     std::atomic<int> teardown_done{0};
@@ -315,8 +326,13 @@ TEST_CASE("A section's teardown waits for a fault handler that accepted it",
     teardown.join();
     CHECK(g_handler_resumed.load() == 1);
     CHECK(teardown_done.load() == 2);
-    CHECK(written.load()); // the retried write normally lands before the unmap
+    // Once the handler let go, the teardown may unmap before the retried store runs: the order
+    // above is what the hold guarantees, the store's fate is not.
+    if (!written.load()) {
+        WARN("the retried write ran after the teardown unmapped the view");
+    }
 }
+#endif
 #endif
 
 TEST_CASE("Kernel allocations fail softly when guest memory can't be committed",
