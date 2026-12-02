@@ -69,9 +69,16 @@ QSize GameCard::UpdateSize(QSize available, bool carousel) {
     const int preferred = setting == UISettings::AutomaticGameIconSize ? (carousel ? 240 : 192)
                                                                        : static_cast<int>(setting);
     const int max_width = available.width() - TileOffset - 8;
-    const int max_height = available.height() - TileOffset - (show_name ? 22 : 0) -
-                           (folder_row && preferred < BadgeOnArt ? BadgeRow : 0) - 16;
-    icon_size = std::min(preferred, std::max(32, std::min(max_width, max_height)));
+    const auto fit = [&](int badge_row) {
+        const int max_height =
+            available.height() - TileOffset - (show_name ? 22 : 0) - badge_row - 16;
+        return std::min(preferred, std::max(32, std::min(max_width, max_height)));
+    };
+    icon_size = fit(0);
+    if (folder_row && icon_size < BadgeOnArt) {
+        // The badge moves under the tile, so its row has to fit in the height too.
+        icon_size = fit(BadgeRow);
+    }
     tile_size = icon_size == 0 ? 132 : icon_size + 8;
     const int width = tile_size + 20;
     cell_size = {BadgeBelow() ? std::max(width, BadgeCell) : width,
