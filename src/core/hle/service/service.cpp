@@ -242,10 +242,6 @@ namespace {
 // EDEN_NX2_IPC_SUMMARY: every 5 s, log how often each service command ran and with which result
 // since the last summary (finds a game polling something that never becomes ready).
 void CountRequest(const std::string& service, u32 command, u32 type, u32 result) {
-    static const bool enabled = std::getenv("EDEN_NX2_IPC_SUMMARY") != nullptr;
-    if (!enabled) {
-        return;
-    }
     static std::mutex mutex;
     static std::map<std::tuple<std::string, u32, u32, u32>, u32> counts;
     static auto last = std::chrono::steady_clock::now();
@@ -276,6 +272,10 @@ Result ServiceFrameworkBase::HandleSyncRequest(Kernel::KServerSession& session,
                                                HLERequestContext& ctx) {
     const auto guard = LockService();
     SCOPE_EXIT {
+        static const bool ipc_summary = std::getenv("EDEN_NX2_IPC_SUMMARY") != nullptr;
+        if (!ipc_summary) {
+            return;
+        }
         const auto* cmd_buf = ctx.CommandBuffer();
         u32 result_word = 0;
         const u32 type = static_cast<u32>(ctx.GetCommandType());
