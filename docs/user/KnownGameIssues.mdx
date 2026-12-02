@@ -91,6 +91,8 @@ Representative reports: [filesystem interface failure from base executable (#414
 | --- | --- |
 | Reported symptoms include freezes or instability over longer play, reduced performance, rendering artifacts or color/bloom issues, and intermittent ink/visual-effect problems. Several older reports were later marked fixed, so retest the latest release before reporting a regression. | For freezes, try **Performance > GPU > Wait for the frame fence on the host** (or `EDEN_NX2_FENCE_WAIT=host`) for one launch; that control is only offered on AMD, and reports also associate this setting with MKW deadlocks. Clear the shader cache after changing builds or renderer. Do not assume the older ink, brightness, or effect reports still apply: verify them on the latest release first. |
 
+**First-entry bake:** A raid entered for the first time after clearing the shader cache could load with a blown-out, tinted scene and ink that would not stick until the level was left and re-entered. The emulator now waits for the level's one-time bake pipelines on the first entry, so that entry can take longer; later entries use the shader cache.
+
 **Recommended settings:** Start with Vulkan and defaults. Keep resolution, GPU mode, and other performance options unchanged for a baseline; test host fence wait only for a reproducible freeze, then retest without it.
 
 **Attach to an issue:** Build, game update, GPU/driver, OS, backend, resolution and GPU mode, exact level/action and duration before the issue appears, whether a restart changes it, and a fresh emulator log. Include screenshots or a short capture for visual/inking problems.

@@ -77,6 +77,14 @@ The remaining ~20 FPS plateau in the hidden Wayland test was host presentation b
 
 The per-game recommended settings for Splatoon Raiders offer **VSync: Mailbox**. Apply it in the recommended-settings dialog or set it in the game's graphics properties. Mailbox keeps synchronized presentation and falls back to FIFO on surfaces that do not support it. The recommendation does not change resolution, GPU accuracy, or frame generation. These measurements cover the opening tutorial on an RTX 4060 Laptop GPU running Linux; later raids were not measured.
 
+## Splatoon Raiders one-time level bakes
+
+Raiders renders lighting probes and other level data with depth-tested draws into color targets that have no earlier output, then samples the result for the rest of the level. With asynchronous shaders and a cold pipeline cache, those first draws were skipped while their pipelines translated. The bake kept recycled allocation contents, and the scene stayed blown out and tinted (reported as a discoloration after entering a raid, with ink unusable until the level was re-entered).
+
+Vulkan now waits for a Raiders draw into such a target instead of skipping or deferring it (`PipelineCache::OneTimeColorDraw`), including when another draw already queued the translation. Warm pipelines and cached loads are unchanged; the first entry after a shader cache clear can take longer while those pipelines build.
+
+The entry to Alphreydo Buried Ruins sublevel 1 at 1× reproduced the fault with a fresh `XDG_CACHE_HOME`: the first gameplay frame was white and magenta instead of the dark green ruins. Disabling asynchronous shaders (zero skipped draws) rendered it normally, and the final build rendered the same cold entry normally. The other raids were not re-timed.
+
 ## OoT at 60 FPS on the emulated GPU
 
 The uncapped Fast-mode Kokiri Forest run at 1× resolution averaged **21.09 ms (47.4 FPS)** over 900 steady frames on a Ryzen 7 9800X3D and RTX 4070 SUPER. It used the emulated Vulkan GPU, Default fence behavior, and no frame generation. The median of the one-second present p90s was 23.07 ms. Reaching a 16.67 ms average requires saving **4.42 ms per frame**. Stable 60 FPS also requires reducing the tail.

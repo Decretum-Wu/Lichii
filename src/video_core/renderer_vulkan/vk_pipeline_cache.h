@@ -185,6 +185,7 @@ private:
                                                   bool is_indexed) noexcept;
 
     void RecordSkippedGeometry(bool is_indexed, const GraphicsPipeline* pipeline) noexcept;
+    [[nodiscard]] bool OneTimeColorDraw() noexcept;
     [[nodiscard]] bool ShouldSkipDepthOnlyGeometry(bool is_indexed,
                                                     const GraphicsPipeline& pipeline) noexcept;
     void ClearSkippedGeometryIfDrawn(bool is_indexed) noexcept;

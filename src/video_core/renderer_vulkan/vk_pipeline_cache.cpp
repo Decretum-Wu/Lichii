@@ -29,10 +29,12 @@
 #include <thread>
 #include <unordered_set>
 #include <vector>
+
 #include "common/cityhash.h"
 #include "common/env_gate.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
+#include "common/game_ids.h"
 #include "common/host_memory.h"
 #include "common/memory_detect.h"
 #include "common/scope_exit.h"
@@ -2016,6 +2018,20 @@ void PipelineCache::RecordSkippedGeometry(bool is_indexed,
     last_skipped_geometry_frame = frame_count;
 }
 
+bool PipelineCache::OneTimeColorDraw() noexcept {
+    // Raiders bakes lighting probes and other level data with depth testing, then samples the
+    // result for the whole level. A skipped first draw leaves recycled contents in the target: the
+    // scene comes out blown out and tinted until another level reloads it. Wait for those
+    // pipelines instead of skipping the bake.
+    if (!maxwell3d ||
+        Settings::GetCurrentProgramID() != Common::GameIds::SplatoonRaidersProgramId) {
+        return false;
+    }
+    const auto& regs = maxwell3d->regs;
+    return regs.zeta_enable != 0 && regs.depth_test_enable != 0 &&
+           ActiveColorTargetCount(regs) != 0 && !texture_cache.ColorTargetHasPriorFrameOutput();
+}
+
 bool PipelineCache::ShouldSkipDepthOnlyGeometry(bool is_indexed,
                                                 const GraphicsPipeline& pipeline) noexcept {
     if (!maxwell3d || last_skipped_geometry_frame == ~u64{} ||
@@ -2081,6 +2097,9 @@ bool PipelineCache::DeferRuntimeBuild() {
         return false;
     }
     const auto& regs = maxwell3d->regs;
+    if (OneTimeColorDraw()) {
+        return false;
+    }
     const bool use_priority =
         VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::BuildOrderPriority);
     const u64 key_hash = use_priority ? graphics_key.Hash() : 0;
@@ -2749,6 +2768,10 @@ GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline,
             return pipeline;
         }
     }
+    if (OneTimeColorDraw()) {
+        ClearSkippedGeometryIfDrawn(is_indexed);
+        return pipeline;
+    }
     // If something is using depth, we can assume that games are not rendering anything which
     // will be used one time.
     if (maxwell3d->regs.zeta_enable) {
@@ -2784,6 +2807,9 @@ GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline,
 
 bool PipelineCache::CanSkipDraw() noexcept {
     // The rules BuiltPipeline and DeferRuntimeBuild apply, for a pipeline still translating.
+    if (OneTimeColorDraw()) {
+        return false;
+    }
     const auto& regs = maxwell3d->regs;
     if (regs.IsMeshEnabled() || regs.zeta_enable) {
         return true;
@@ -2832,7 +2858,7 @@ bool PipelineCache::BuildNewGraphicsPipeline(bool is_indexed) {
         return false;
     }
     ReportNewPipelineKey(graphics_key);
-    if (!pipeline && CanTranslateAsynchronously()) {
+    if (!pipeline && !OneTimeColorDraw() && CanTranslateAsynchronously()) {
         if (const auto done{QueueGraphicsTranslation()}) {
             if (!WaitForGraphicsTranslation(*done)) {
                 RecordSkippedGeometry(is_indexed, nullptr);
