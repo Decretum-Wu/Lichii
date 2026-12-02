@@ -415,7 +415,8 @@ void FrameEdges::paintEvent(QPaintEvent*) {
     }
 #ifdef Q_OS_WIN
     // DWM draws the border of the rounded windows ApplyDarkToTopLevel asks for.
-    if (QOperatingSystemVersion::current() >= QOperatingSystemVersion::Windows11) {
+    if (QOperatingSystemVersion::current() >=
+        QOperatingSystemVersion(QOperatingSystemVersion::Windows, 10, 0, 22000)) {
         return;
     }
 #endif
