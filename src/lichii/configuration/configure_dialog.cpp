@@ -1105,7 +1105,8 @@ void ConfigureDialog::BuildSettings() {
                            "section says when to touch it.")},
              {audio, tr("Set the host audio backend and the sound mode games see.")},
              {system_page, tr("Advanced: CPU, speed, console identity, storage and applets.")},
-             {multiplayer, tr("Advanced: network adapter, custom servers and the public lobby.")},
+             {multiplayer,
+              tr("Advanced: Nextendo profile sync, custom servers and the public lobby.")},
          }) {
         settings_page->SetAdvancedSubtitle(category, text);
     }
