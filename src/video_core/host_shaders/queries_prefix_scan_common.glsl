@@ -2,14 +2,14 @@
 
 #ifdef VULKAN
 layout(push_constant) uniform PushConstants {
-    uint min_accumulation_base;
-    uint max_accumulation_base;
+    uint range_start;
+    uint read_carry;
     uint accumulation_limit;
     uint buffer_offset;
 };
 #else
-layout(location = 0) uniform uint min_accumulation_base;
-layout(location = 1) uniform uint max_accumulation_base;
+layout(location = 0) uniform uint range_start;
+layout(location = 1) uniform uint read_carry;
 layout(location = 2) uniform uint accumulation_limit;
 layout(location = 3) uniform uint buffer_offset;
 #endif
@@ -91,26 +91,18 @@ uvec2 WorkgroupPrefixBase(uint lane, uvec2 lane_total) {
 }
 
 void WritePrefixes(uint first_slot, uvec2 results[LOCAL_RESULTS], uvec2 workgroup_base) {
-    const uvec2 initial = accumulated_data;
-    uvec2 base_before_reset = initial;
-    uvec2 base_after_reset = uvec2(0);
-    if (buffer_offset != 0) {
-        const uvec2 previous = OUTPUT_AT(buffer_offset - 1);
-        if (buffer_offset <= min_accumulation_base) {
-            base_before_reset = previous;
-            base_after_reset = SubUint64(previous, initial);
-        } else {
-            base_after_reset = previous;
-        }
+    uvec2 base = uvec2(0);
+    if (buffer_offset != range_start) {
+        base = OUTPUT_AT(buffer_offset - 1);
+    } else if (read_carry != 0) {
+        base = accumulated_data;
     }
 
-    base_before_reset = AddUint64(base_before_reset, workgroup_base);
-    base_after_reset = AddUint64(base_after_reset, workgroup_base);
+    base = AddUint64(base, workgroup_base);
     for (uint i = 0; i < LOCAL_RESULTS; ++i) {
         const uint local_slot = first_slot + i;
         if (local_slot <= accumulation_limit) {
             const uint slot = buffer_offset + local_slot;
-            const uvec2 base = slot < min_accumulation_base ? base_before_reset : base_after_reset;
             OUTPUT_AT(slot) = AddUint64(results[i], base);
         }
     }
@@ -121,12 +113,7 @@ void WritePrefixes(uint first_slot, uvec2 results[LOCAL_RESULTS], uvec2 workgrou
         memoryBarrierBuffer();
         barrier();
         if (gl_LocalInvocationID.x == 0) {
-            const uint reset = min(max_accumulation_base, count);
-            uvec2 total = OUTPUT_AT(count - 1);
-            if (end > min_accumulation_base && reset != 0) {
-                total = SubUint64(total, OUTPUT_AT(reset - 1));
-            }
-            accumulated_data = total;
+            accumulated_data = OUTPUT_AT(count - 1);
         }
     }
 }
