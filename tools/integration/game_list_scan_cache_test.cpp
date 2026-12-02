@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <source_location>
+
+#include <QFile>
+#include <QTemporaryDir>
+
+#include "qt_common/game_list/scan_cache.h"
+
+namespace {
+
+using namespace GameListScanCache;
+
+void Check(bool condition, std::source_location location = std::source_location::current()) {
+    if (!condition) {
+        std::cerr << "Game-list cache regression failed at line " << location.line() << '\n';
+        std::exit(1);
+    }
+}
+
+void CheckStamps(const QString& root) {
+    const auto path = root + QStringLiteral("/fixture.nsp");
+    const std::filesystem::path native{path.toStdU16String()};
+    QFile file{path};
+    Check(!ReadStamp(path));
+    Check(file.open(QIODevice::WriteOnly));
+    Check(file.write("first") == 5);
+    file.close();
+
+    const auto initial = ReadStamp(path);
+    Check(initial && initial->size == 5);
+    Check(ReadStamp(path) == initial);
+
+    using namespace std::chrono_literals;
+    const auto modified = std::filesystem::last_write_time(native) - 4s;
+    std::filesystem::last_write_time(native, modified);
+    const auto same_size = ReadStamp(path);
+    Check(same_size && same_size->size == initial->size && same_size->mtime != initial->mtime);
+
+    const auto previous_mtime = std::filesystem::last_write_time(native);
+    Check(file.open(QIODevice::Append));
+    Check(file.write("!") == 1);
+    file.close();
+    std::filesystem::last_write_time(native, previous_mtime);
+    const auto same_mtime = ReadStamp(path);
+    Check(same_mtime && same_mtime->size == 6 && same_mtime->mtime == same_size->mtime);
+    Check(file.remove());
+    Check(!ReadStamp(path));
+
+    const auto directory = ReadStamp(root);
+    Check(directory && directory->size == -1);
+}
+
+void CheckPersistence(const QString& root) {
+    const auto game_dir = root + QStringLiteral("/games");
+    const auto other_dir = root + QStringLiteral("/games-archive");
+    const auto game = game_dir + QStringLiteral("/folder/Fixture.nup");
+    const auto hidden = game_dir + QStringLiteral("/folder/Update.nsp");
+    const auto folder = game_dir + QStringLiteral("/folder");
+    Check(InDirectory(game, game_dir));
+    Check(InDirectory(game_dir, game_dir));
+    Check(InDirectory(game, game_dir + u'/'));
+    Check(!InDirectory(other_dir + QStringLiteral("/Fixture.nup"), game_dir));
+
+    const Row row{
+        .path = game,
+        .name = QStringLiteral("Fixture"),
+        .file_type = QStringLiteral("NUP"),
+        .patches = QStringLiteral("Update (1.1.0)"),
+        .missing_key_reason = {},
+        .icon = "icon",
+        .configuration = "config",
+        .program_id = 0x0400000000001000ULL,
+        .size = 1824,
+        .switch2 = true,
+        .loose = false,
+        .can_forward = true,
+    };
+    File cached_game{
+        .stamp = {1824, 5},
+        .companion = {64, 4},
+        .has_companion = true,
+        .rebuild_manual = false,
+        .tickets = {{20, 16, QStringLiteral("Fixture.tik")}},
+        .manual_entries = {{{200, 600, QStringLiteral("Fixture.nca")},
+                            row.program_id, 1, QStringLiteral("1.1.0"), 0x80, 0x01}},
+        .rows = {row},
+    };
+    File cached_hidden{
+        .stamp = {64, 9},
+        .companion = {},
+        .has_companion = false,
+        .rebuild_manual = true,
+        .tickets = {},
+        .manual_entries = {},
+        .rows = {},
+    };
+    const Cache initial{
+        .context = "metadata context",
+        .dependencies = "content dependencies",
+        .sources = {
+            {
+                .path = game_dir,
+                .deep_scan = true,
+                .directories = {
+                    {game_dir, {{-1, 16}, true, {folder}, {}}},
+                    {folder, {{-1, 32}, true, {}, {game, hidden}}},
+                },
+                .files = {{game, cached_game}, {hidden, cached_hidden}},
+                .installed_rows = {},
+                .watch_paths = {game_dir, folder},
+            },
+            {
+                .path = QStringLiteral("UserNAND"),
+                .deep_scan = false,
+                .directories = {},
+                .files = {},
+                .installed_rows = {row},
+                .watch_paths = {},
+            },
+        },
+    };
+
+    const auto path = root + QStringLiteral("/cache/library.bin");
+    Check(Cache::Load(path) == Cache{});
+    Check(initial.Save(path));
+    Check(Cache::Load(path) == initial);
+
+    auto changed = initial;
+    changed.sources[0].files.remove(game);
+    changed.sources[0].directories[folder].files.removeOne(game);
+    Check(changed.Save(path));
+    Check(Cache::Load(path) == changed);
+
+    QFile file{path};
+    Check(file.open(QIODevice::ReadWrite));
+    Check(file.resize(file.size() - 1));
+    file.close();
+    Check(Cache::Load(path) == Cache{});
+}
+
+} // namespace
+
+int main() {
+    const QTemporaryDir dir;
+    Check(dir.isValid());
+    CheckStamps(dir.path());
+    CheckPersistence(dir.path());
+}

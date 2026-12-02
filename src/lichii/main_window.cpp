@@ -2756,6 +2756,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
     disconnect(library_launch_connection);
     if (game_list->HasUnverifiedSnapshot()) {
+        disconnect(startup_qlaunch_connection);
         library_launch_connection = connect(
             game_list, &GameList::PopulatingCompleted, this,
             [this, filename, params, type] { BootGame(filename, params, type); },
@@ -5054,6 +5055,7 @@ GameListScanSettings CaptureGameListScanSettings() {
         .load_dir = GetEdenPath(EdenPath::LoadDir),
         .keys = {},
         .firmware_mtime = {},
+        .locale = UISettings::values.language.GetValue(),
         .language = static_cast<u32>(Settings::values.language_index.GetValue(true)),
         .region = static_cast<u32>(Settings::values.region_index.GetValue(true)),
         .use_dev_keys = Settings::values.use_dev_keys.GetValue(),
@@ -5227,15 +5229,11 @@ void MainWindow::OnConfigure() {
 
     const auto reload = UISettings::values.is_game_list_reload_pending.exchange(false);
     const auto library = CaptureGameListScanSettings();
-    if (!QtCommon::system->IsPoweredOn() &&
-        (library.keys != old_library.keys || library.use_dev_keys != old_library.use_dev_keys)) {
-        game_list->SetScanEnabled(false);
-        Core::Crypto::KeyManager::Instance().ResetKeys();
-        game_list->SetScanEnabled(true);
-    }
     const auto refresh = library.ChangesSince(old_library);
     if (refresh == GameListScanSettings::Refresh::ReloadContent) {
-        OnGameListRefresh();
+        game_list->RefreshContent(library.keys != old_library.keys ||
+                                  library.use_dev_keys != old_library.use_dev_keys);
+        SetFirmwareVersion();
     } else if (reload || refresh == GameListScanSettings::Refresh::Verify) {
         game_list->PopulateAsync(UISettings::values.game_dirs);
     }
@@ -5829,7 +5827,7 @@ void MainWindow::OnInstallDecryptionKeys() {
     const auto before = CaptureGameListScanSettings();
     QtCommon::Content::InstallKeys();
     if (CaptureGameListScanSettings() != before) {
-        game_list->RefreshContent();
+        game_list->RefreshContent(true);
     }
     OnCheckFirmwareDecryption();
 }

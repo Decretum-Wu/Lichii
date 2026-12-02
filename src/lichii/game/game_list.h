@@ -113,7 +113,7 @@ public slots:
     void SetNupConversionRunning(bool running);
     void SetNxToolRunning(bool running);
     void RefreshPresentation();
-    void RefreshContent();
+    void RefreshContent(bool reload_keys = false);
     void RefreshPath(const QString& path);
     void UpdatePlayTime(u64 program_id);
     /// Shows a new name for every library entry of the program, without a rescan.

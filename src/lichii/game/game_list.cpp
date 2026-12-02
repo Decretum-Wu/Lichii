@@ -851,12 +851,12 @@ void GameList::RefreshPresentation() {
     QueueArtworkLookups();
 }
 
-void GameList::RefreshContent() {
-    item_model->RefreshContent();
+void GameList::RefreshContent(bool reload_keys) {
+    item_model->RefreshContent(reload_keys);
 }
 
 void GameList::RefreshPath(const QString& path) {
-    item_model->QueueDirectoryChange(path);
+    item_model->QueuePathChange(path);
 }
 
 void GameList::UpdatePlayTime(u64 program_id) {

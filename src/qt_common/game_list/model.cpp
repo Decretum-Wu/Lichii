@@ -14,6 +14,7 @@
 
 #include "common/settings.h"
 #include "core/core.h"
+#include "core/crypto/key_manager.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "qt_common/config/uisettings.h"
 #include "qt_common/qt_common.h"
@@ -32,9 +33,9 @@ GameListModel::GameListModel(std::shared_ptr<FileSys::VfsFilesystem> vfs_,
     external_watcher = new QFileSystemWatcher(this);
 
     connect(watcher, &QFileSystemWatcher::directoryChanged, this,
-            &GameListModel::QueueDirectoryChange);
+            &GameListModel::QueuePathChange);
     connect(watcher, &QFileSystemWatcher::fileChanged, this,
-            &GameListModel::QueueDirectoryChange);
+            &GameListModel::QueuePathChange);
     connect(external_watcher, &QFileSystemWatcher::directoryChanged, this, [this] {
         content_changed = true;
         ScheduleDirectoryChanges();
@@ -73,6 +74,9 @@ void GameListModel::StartScan(QVector<UISettings::GameDir>& game_dirs, const QSt
     StopWorker();
 
     if (std::exchange(content_changed, false)) {
+        if (std::exchange(keys_changed, false)) {
+            Core::Crypto::KeyManager::Instance().ResetKeys();
+        }
         system.GetFileSystemController().CreateFactories(*vfs);
         ResetExternalWatcher();
     }
@@ -115,9 +119,8 @@ void GameListModel::AddEntry(const QList<QStandardItem*>& entry_items, GameListD
     }
 }
 
-void GameListModel::ShowCachedScan(const QStringList& watch_list) {
+void GameListModel::ShowCachedScan() {
     showing_snapshot = true;
-    SetWatchedPaths(watch_list);
     FinishRows();
 }
 
@@ -365,12 +368,13 @@ void GameListModel::StopWorker() {
     current_worker.release()->deleteLater();
 }
 
-void GameListModel::RefreshContent() {
+void GameListModel::RefreshContent(bool reload_keys) {
+    keys_changed |= reload_keys;
     content_changed = true;
     PopulateAsync(UISettings::values.game_dirs);
 }
 
-void GameListModel::QueueDirectoryChange(const QString& path) {
+void GameListModel::QueuePathChange(const QString& path) {
     if (!changed_paths.contains(path)) {
         changed_paths.append(path);
     }

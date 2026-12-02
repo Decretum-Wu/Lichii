@@ -50,6 +50,17 @@ if (LICHII_TESTS)
     target_include_directories(game_list_patch_cache_tests PRIVATE ..)
     target_link_libraries(game_list_patch_cache_tests PRIVATE Qt6::Core)
     add_test(NAME game_list_patch_cache_tests COMMAND game_list_patch_cache_tests)
+
+    add_executable(game_list_scan_settings_tests
+        ../../tools/integration/game_list_scan_settings_test.cpp)
+    target_include_directories(game_list_scan_settings_tests PRIVATE ..)
+    add_test(NAME game_list_scan_settings_tests COMMAND game_list_scan_settings_tests)
+
+    add_executable(game_list_scan_cache_tests
+        ../../tools/integration/game_list_scan_cache_test.cpp)
+    target_include_directories(game_list_scan_cache_tests PRIVATE ..)
+    target_link_libraries(game_list_scan_cache_tests PRIVATE Qt6::Core)
+    add_test(NAME game_list_scan_cache_tests COMMAND game_list_scan_cache_tests)
 endif()
 
 if (UNIX)

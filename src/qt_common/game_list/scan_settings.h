@@ -32,6 +32,7 @@ struct GameListScanSettings {
     std::filesystem::path load_dir;
     std::vector<KeyFile> keys;
     std::optional<std::filesystem::file_time_type> firmware_mtime;
+    std::string locale;
     std::uint32_t language = 0;
     std::uint32_t region = 0;
     bool use_dev_keys = false;

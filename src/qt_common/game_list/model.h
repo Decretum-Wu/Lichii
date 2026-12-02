@@ -67,8 +67,8 @@ public:
 
     void ToggleFavorite(u64 program_id);
 
-    void RefreshContent();
-    void QueueDirectoryChange(const QString& path);
+    void RefreshContent(bool reload_keys = false);
+    void QueuePathChange(const QString& path);
 
     void RetranslateUI();
 
@@ -87,7 +87,7 @@ private:
     void AddFavorite(u64 program_id);
     void RemoveFavorite(u64 program_id);
     void StartScan(QVector<UISettings::GameDir>& game_dirs, const QStringList& changed_paths);
-    void ShowCachedScan(const QStringList& watch_list);
+    void ShowCachedScan();
     void ResetForVerifiedScan();
     void DonePopulating(const QStringList& watch_list);
     void FinishRows();
@@ -107,6 +107,7 @@ private:
     bool showing_snapshot = false;
     bool scan_queued = false;
     bool content_changed = false;
+    bool keys_changed = false;
     QStringList changed_paths;
 
     std::shared_ptr<FileSys::VfsFilesystem> vfs;
