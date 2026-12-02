@@ -12,9 +12,10 @@ Everyone has their own way of viewing good/bad C++ practices, my general outline
 
 ### Exception handling
 
-The TAS driver compiles with `-fno-exceptions` on GCC, Clang, and Apple
-Clang builds outside MSVC mode. TAS and shared settings use explicit checks
-for malformed numeric values and preserve their existing fallbacks.
+The `audio_core` target and the TAS driver compile with `-fno-exceptions`
+on GCC, Clang, and Apple Clang builds outside MSVC mode. Audio device errors
+use backend return codes. TAS and shared settings handle malformed numeric
+values with explicit checks.
 
 ### Containers and memory
 
