@@ -104,6 +104,8 @@ void CheckPersistence(const QString& root) {
     const Cache initial{
         .context = "metadata context",
         .dependencies = "content dependencies",
+        .firmware = "firmware context",
+        .storage_titles = {{row.program_id, "installed update"}},
         .sources = {
             {
                 .path = game_dir,
