@@ -25,10 +25,10 @@
 #include <QWindow>
 
 #include "lichii/spotlight/theme.h"
-#include "lichii/spotlight/top_bar.h"
 #include "lichii/spotlight/widgets.h"
 
 #ifdef _WIN32
+#include <QOperatingSystemVersion>
 #include <qt_windows.h>
 #endif
 
@@ -836,6 +836,17 @@ private:
 #endif
 
 } // namespace
+
+bool SystemRoundsWindows() {
+#ifdef _WIN32
+    static const bool rounds =
+        QOperatingSystemVersion::current() >=
+        QOperatingSystemVersion(QOperatingSystemVersion::Windows, 10, 0, 22000);
+    return rounds;
+#else
+    return false;
+#endif
+}
 
 void RoundWindowCorners(QWidget* window) {
     if (window->findChild<QObject*>(QStringLiteral("windowCorners"), Qt::FindDirectChildrenOnly)) {

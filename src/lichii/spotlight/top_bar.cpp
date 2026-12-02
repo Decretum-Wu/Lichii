@@ -16,7 +16,6 @@
 #include <QWindow>
 
 #ifdef Q_OS_WIN
-#include <QOperatingSystemVersion>
 #include <QtMath>
 #include <qt_windows.h>
 #include <shellapi.h>
@@ -24,6 +23,7 @@
 #endif
 
 #include "lichii/game/search_field.h"
+#include "lichii/spotlight/dialog.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/top_bar.h"
 #include "lichii/spotlight/widgets.h"
@@ -37,17 +37,6 @@ bool ClientFrame() {
 #else
     static const bool client = !UISettings::values.system_title_bar.GetValue();
     return client;
-#endif
-}
-
-bool SystemRoundsWindows() {
-#ifdef Q_OS_WIN
-    static const bool rounds =
-        QOperatingSystemVersion::current() >=
-        QOperatingSystemVersion(QOperatingSystemVersion::Windows, 10, 0, 22000);
-    return rounds;
-#else
-    return false;
 #endif
 }
 
