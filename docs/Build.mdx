@@ -222,6 +222,19 @@ The Qt application is built to:
 
 The optional SDL command-line frontend (`YUZU_CMD`, enabled by default on non-Android builds) is output as `eden-cli` in the same `build/bin` directory.
 
+## Faster rebuilds
+
+`USE_CCACHE=ON` — the default for the CMake presets and `tools/configure.py` — runs the compiler through [ccache](https://ccache.dev/). The module rewrites absolute paths under the checkout to paths relative to the build directory before hashing, and keeps the working directory and compiler timestamp out of the key, so the same sources compiled in another git worktree hit the shared cache and a fresh worktree mostly links instead of compiling. Entries only match when the build directory sits at the checkout root with the same name (`build`), as the presets and `tools/configure.py` do.
+
+Give the cache room. The 5 GiB default fills up on this project and constantly evicts useful objects:
+
+```sh
+ccache --max-size 20G
+ccache --show-stats
+```
+
+A linked worktree also gets a `.cache/cpm` symlink to the main checkout's package cache at configure time, so dependencies are not downloaded again. Set `CPM_SOURCE_CACHE` in the environment to share a different directory instead. Re-run CMake on an existing build directory after upgrading so it picks up the new compiler launcher; changing the launcher rebuilds everything once.
+
 ## Scripts
 
 Take a look at our [CI scripts](https://github.com/Eglantine-CI/Workflow). You can use `.ci/common/configure.sh` on any POSIX-compliant shell, but you are heavily encouraged to instead write your own based. It's not really that hard, provided you can read CMake.

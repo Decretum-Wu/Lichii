@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | A game reports missing or invalid keys, or cannot decrypt content | Decryption keys are absent, outdated, or in the wrong location | Install your legally obtained keys using **Tools > Install Decryption Keys**. |
 | A game requires system firmware or system applications | Firmware has not been installed, or the installed version is insufficient | Use **Tools > Install Firmware** and install firmware dumped from your console. |
+| A game aborts at boot with an AES assertion (`EVP_CipherInit_ex2`) and `Installed firmware: No firmware available` in the log | Keys or firmware are missing, so decryption cannot start | Install keys with **Tools > Install Decryption Keys** and firmware with **Tools > Install Firmware**; see [Keys or firmware are not recognized](#keys-or-firmware-are-not-recognized). Reports include [#192](https://github.com/Eglantine-Community/Eglantine/issues/192). |
 | Vulkan fails to initialize or the game window is blank | GPU driver, selected GPU, or Vulkan device compatibility | Update the graphics driver from your GPU vendor. In **Emulation > Configure > Graphics**, try another available **API** or select the intended **Device** (Vulkan only), then restart the game. |
 | A mod behaves differently on repeated runs | The game uses random values | If appropriate for the mod, enable **RNG Seed** and set it to `0` for a repeatable seed. |
 | The application exits immediately and creates no log | A startup dependency or system-level problem may be preventing initialization | On Windows, check the Microsoft Visual C++ Redistributable and Event Viewer as described below. |
@@ -18,7 +19,7 @@ Only use keys and firmware dumped from your own console. Do not download or shar
 
 ### Cause
 
-The emulator cannot decrypt some game content without valid keys. Firmware is separately installed and may be required by particular games or system components. A key file in an arbitrary directory is not necessarily installed.
+The emulator cannot decrypt some game content without valid keys. Firmware is separately installed and may be required by particular games or system components. A key file in an arbitrary directory is not necessarily installed. A launch that stops inside the AES helper (an asserted `EVP_CipherInit_ex2`) with `Installed firmware: No firmware available` in the log is the same missing-file problem, not a game or shader defect.
 
 ### Fix
 

@@ -17,14 +17,12 @@
 #include "common/common_types.h"
 #include "yuzu/render/perf_sampler.h"
 
-namespace VideoCore {
-class ShaderNotify;
-}
 namespace Core {
 struct PerfStatsResults;
+class System;
 }
 
-class MainWindow;
+class QImage;
 class QPainter;
 class QWindow;
 class PerformanceOverlaySurface;
@@ -38,10 +36,15 @@ public:
     /// On Wayland, where a top-level window cannot place itself, the overlay is drawn in a child
     /// window of the top-level holding `render_window` (a subsurface over the game) instead of
     /// a tool window that follows the main window.
-    explicit PerformanceOverlay(MainWindow* parent, QWidget* render_window);
+    explicit PerformanceOverlay(Core::System& system, QWidget* parent = nullptr,
+                                QWidget* render_window = nullptr);
     ~PerformanceOverlay() override;
 
     void setVisible(bool visible) override;
+    void resetPosition();
+    void updateStats(const Core::PerfStatsResults& results);
+    /// Render the built-in panel without creating a visible Qt window.
+    QImage RenderImage(const Core::PerfStatsResults& results);
 
     /// Draws the panel; shared by the widget and the Wayland child window.
     void Paint(QPainter& p, const QSize& size);
@@ -69,8 +72,6 @@ private:
         int hitches = 0;
     };
 
-    void resetPosition(const QPoint& pos);
-    void updateStats(const Core::PerfStatsResults& results, const VideoCore::ShaderNotify& shaders);
     void Tick();
     void SetActive(bool active);
     /// Wayland: keeps the child window on the render window's top-level at m_offset.
@@ -84,7 +85,7 @@ private:
     std::vector<PerfThreadGroup> ShownThreads(int& hidden) const;
     int ThreadColumns(size_t rows) const;
 
-    MainWindow* m_mainWindow = nullptr;
+    Core::System& m_system;
     bool m_embedded = false;
     QPointer<QWidget> m_renderWindow;
     QPointer<PerformanceOverlaySurface> m_surface;

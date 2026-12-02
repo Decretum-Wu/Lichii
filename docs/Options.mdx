@@ -43,6 +43,9 @@ Defaults shown as “platform-dependent” vary according to the conditions in C
 | `ENABLE_DEBUG_TOOLS` | `OFF` | Build debugging tools such as the Maxwell disassembler and SPIR-V translator. |
 | `ENABLE_WERROR` | `ON` | Treat compiler warnings as errors, with selected warning exceptions. |
 | `ENABLE_LTO` | `OFF` | Enable link-time optimization. |
+| `USE_CCACHE` | `OFF`; `ON` with the presets and `tools/configure.py` | Run the compiler through ccache, with cross-worktree cache sharing. |
+| `CCACHE_PATH` | `ccache` | ccache executable to use when `USE_CCACHE` is on. |
+| `USE_FASTER_LINKER` | `OFF` | Use mold, gold, or lld when one is installed. |
 | `ENABLE_LSFG` | `ON` | Enable LSFG and FSR 3 Fluid Motion frame generation. |
 | `ENABLE_RESHADE` | `ON` | Enable ReShade FX post-processing effects. |
 | `ENABLE_RENHDRUM` | `ON` | Enable RenHDrum controller vibration support when `renhdrum.dll` is present. |

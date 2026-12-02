@@ -20,7 +20,7 @@ An NCA is a content archive found inside these packages. A standalone NCA may be
 </TabItem>
 <TabItem value="loose" label="Loose dumps">
 
-A loose dump is a game extracted into folders rather than kept in a package. Eglantine recognizes a dump containing `exefs/main` and `main.npdm` (directly or within a base/update folder) and a `romfs` folder. Folder names are matched case-insensitively.
+A loose dump is a game extracted into folders rather than kept in a package. Eglantine recognizes a dump containing `exefs/main` and `main.npdm` (directly, within a base/update folder, or in the `program/<index>/` folder of a multi-program dump) and a `romfs` folder. Folder names are matched case-insensitively.
 
 The layout can hold the base game and multiple updates or DLC packages:
 
@@ -35,16 +35,44 @@ game/
 │       └── romfs/
 └── dlc/
     └── <titleid>/
-        └── <version>/
+        └── <content>/
             └── ...
 ```
 
 `base/` is optional in a base-only dump. Each package is retained when packing a dump, including each update version and DLC package. After unpacking, add the output folder as a game directory or open the game from that folder; do not try to launch an individual file inside the extracted tree.
 
+Some dumps keep each program of an application in a `program/<index>/` folder instead, with its own `exefs/`, `romfs/` and `control/`:
+
+```text
+game/
+├── base/
+│   └── program/
+│       ├── 0/
+│       │   ├── exefs/
+│       │   ├── romfs/
+│       │   └── control/
+│       └── 1/
+│           ├── exefs/
+│           ├── romfs/
+│           └── control/
+├── updates/
+│   └── <version>/
+│       └── program/
+│           └── <index>/
+└── dlc/
+    └── <titleid>/
+        └── <content>/
+            └── romfs/
+```
+
+This is how a game that ships more than one program is laid out, and a Switch 2 Edition can supply the Switch 1 program at index `0` plus the upgrade. Each program's RomFS is served to the game when it asks for that program, add-ons are read from `dlc/<titleid>/<content>/` (only the newest complete tree is used), and `control/` folders supply icon and metadata. Older dumps that put `exefs/` and `romfs/` directly in `base/` or `updates/<version>/` still load. A multi-program dump needs a build newer than `daily-20261130`: earlier builds neither boot it from the game list nor pack it.
+
 </TabItem>
 <TabItem value="nup" label="NUP">
 
 NUP is Eglantine's container for a loose dump and its packages. A NUP can contain the base game, updates and DLC together; it can be opened as a game where supported, or extracted back to a loose dump.
+
+A dump that uses `program/<index>/` folders packs with the same commands: the programs are grouped by NPDM program ID, the Switch 2 program gets the launch flag and names the application, and add-ons pack only their newest tree. This needs a build newer than `daily-20261130`.
 
 When a Switch 2 Edition requests an add-on from the same application's Switch 1 or Switch 2 title ID, Eglantine can use the matching bundled RomFS from either ID. If both packages are present, it serves the exact ID requested. Existing NUP archives containing the add-on can be opened directly.
 

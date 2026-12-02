@@ -254,10 +254,9 @@ class Configurator:
                 command.append(f"-D{linked}={value}")
 
         if self.cache == "ccache":
-            command += [
-                "-DCMAKE_C_COMPILER_LAUNCHER=ccache",
-                "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache",
-            ]
+            # UseCcache also exports the cross-worktree environment; a raw launcher here
+            # would bypass it.
+            command.append("-DUSE_CCACHE=ON")
         elif self.cache == "sccache":
             command += [
                 "-DCMAKE_C_COMPILER_LAUNCHER=sccache",

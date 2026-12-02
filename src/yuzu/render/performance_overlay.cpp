@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QImage>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -20,10 +21,8 @@
 #include "common/memory_detect.h"
 #include "core/core.h"
 #include "core/perf_stats.h"
-#include "qt_common/qt_common.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_base.h"
-#include "yuzu/main_window.h"
 #include "yuzu/render/performance_overlay.h"
 
 namespace {
@@ -152,8 +151,8 @@ private:
     PerformanceOverlay* overlay;
 };
 
-PerformanceOverlay::PerformanceOverlay(MainWindow* parent, QWidget* render_window)
-    : QWidget(parent), m_mainWindow{parent} {
+PerformanceOverlay::PerformanceOverlay(Core::System& system, QWidget* parent, QWidget* render_window)
+    : QWidget(parent), m_system{system} {
     setAttribute(Qt::WA_TranslucentBackground);
     m_embedded = render_window != nullptr &&
                  QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
@@ -183,15 +182,12 @@ PerformanceOverlay::PerformanceOverlay(MainWindow* parent, QWidget* render_windo
                        (3 + (RowsPerColumn + 1) * LineHeight) +
                        (3 + LimiterLineCount * LineHeight) + Pad;
     setFixedSize(PanelWidth, height);
-    if (!m_embedded) {
+    if (parent && !m_embedded) {
         raise();
     }
-
-    resetPosition(m_mainWindow->pos());
-    if (!m_embedded) {
-        connect(parent, &MainWindow::positionChanged, this, &PerformanceOverlay::resetPosition);
+    if (parent) {
+        resetPosition();
     }
-    connect(m_mainWindow, &MainWindow::statsUpdated, this, &PerformanceOverlay::updateStats);
 }
 
 PerformanceOverlay::~PerformanceOverlay() {
@@ -266,30 +262,41 @@ void PerformanceOverlay::PlaceSurface() {
     }
 }
 
-void PerformanceOverlay::resetPosition(const QPoint& _) {
+void PerformanceOverlay::resetPosition() {
     if (m_embedded) {
-        PlaceSurface();
         return;
     }
-    auto pos = m_mainWindow->pos();
+    const QPoint pos = parentWidget()->pos();
     move(pos.x() + m_offset.x(), pos.y() + m_offset.y());
 }
 
-void PerformanceOverlay::updateStats(const Core::PerfStatsResults& results,
-                                     const VideoCore::ShaderNotify&) {
+void PerformanceOverlay::updateStats(const Core::PerfStatsResults& results) {
     if (!std::isnan(results.emulation_speed)) {
         m_speed = results.emulation_speed * 100.0;
     }
 }
 
+QImage PerformanceOverlay::RenderImage(const Core::PerfStatsResults& results) {
+    if (!m_sampler) {
+        m_sampler = std::make_unique<PerfSampler>();
+    }
+    updateStats(results);
+    Tick();
+    QImage image(size(), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    Paint(painter, size());
+    painter.end();
+    return image;
+}
+
 void PerformanceOverlay::Tick() {
-    auto& system = QtCommon::system;
-    if (!system || !system->IsPoweredOn()) {
+    if (!m_system.IsPoweredOn()) {
         return;
     }
 
     const std::vector<double> recent =
-        system->GetPerfStats().GetRecentFrameTimes(std::chrono::seconds{30});
+        m_system.GetPerfStats().GetRecentFrameTimes(std::chrono::seconds{30});
     m_graph_ms.assign(recent.end() - static_cast<std::ptrdiff_t>(
                                          std::min(recent.size(), GraphFrames)),
                       recent.end());
@@ -317,7 +324,7 @@ void PerformanceOverlay::Tick() {
     }
 
     m_host = m_sampler ? m_sampler->Snapshot() : PerfHostSnapshot{};
-    if (const auto memory = system->GPU().Renderer().GetDeviceMemory()) {
+    if (const auto memory = m_system.GPU().Renderer().GetDeviceMemory()) {
         m_vram_used = memory->used;
         m_vram_total = memory->total;
     } else {
@@ -646,7 +653,7 @@ void PerformanceOverlay::DragMove(const QPoint& local, const QPoint& global) {
         return;
     }
     QPoint new_global_pos = global - m_drag_start_pos;
-    m_offset = new_global_pos - m_mainWindow->pos();
+    m_offset = new_global_pos - parentWidget()->pos();
     move(new_global_pos);
 }
 

@@ -13,7 +13,44 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/CMakeModules")
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/CMakeModules/find")
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/externals/cmake-modules")
 
-set(CPM_SOURCE_CACHE ${CMAKE_SOURCE_DIR}/.cache/cpm)
+if(NOT DEFINED CPM_SOURCE_CACHE)
+    if(DEFINED ENV{CPM_SOURCE_CACHE})
+        set(CPM_SOURCE_CACHE "$ENV{CPM_SOURCE_CACHE}")
+    else()
+        set(CPM_SOURCE_CACHE "${CMAKE_SOURCE_DIR}/.cache/cpm")
+        # A linked worktree gets its own .cache/cpm, so point it at the main checkout's
+        # cache instead of downloading every dependency again. The link stays inside the
+        # worktree, so the paths ccache rewrites are the same in every checkout.
+        if(EXISTS "${CMAKE_SOURCE_DIR}/.git" AND NOT IS_DIRECTORY "${CMAKE_SOURCE_DIR}/.git")
+            file(READ "${CMAKE_SOURCE_DIR}/.git" git_file LIMIT 1024)
+            string(REGEX MATCH "gitdir: *([^\n\r]+)" git_match "${git_file}")
+            if(CMAKE_MATCH_1)
+                get_filename_component(git_dir "${CMAKE_MATCH_1}" ABSOLUTE
+                    BASE_DIR "${CMAKE_SOURCE_DIR}")
+                string(REGEX REPLACE "/worktrees/[^/]+/?$" "" git_common_dir "${git_dir}")
+                if(git_common_dir MATCHES "/\\.git/?$")
+                    get_filename_component(main_checkout "${git_common_dir}" DIRECTORY)
+                    if(EXISTS "${main_checkout}/CMakeLists.txt" AND
+                       NOT EXISTS "${CMAKE_SOURCE_DIR}/.cache/cpm" AND
+                       NOT IS_SYMLINK "${CMAKE_SOURCE_DIR}/.cache/cpm")
+                        file(MAKE_DIRECTORY "${main_checkout}/.cache/cpm")
+                        file(MAKE_DIRECTORY "${CMAKE_SOURCE_DIR}/.cache")
+                        file(CREATE_LINK "${main_checkout}/.cache/cpm"
+                            "${CMAKE_SOURCE_DIR}/.cache/cpm" SYMBOLIC RESULT link_result)
+                        if(link_result STREQUAL "0")
+                            message(STATUS "[CPM] Sharing downloads with ${main_checkout}")
+                        else()
+                            message(STATUS "[CPM] Could not share downloads with "
+                                "${main_checkout}: ${link_result}")
+                        endif()
+                    endif()
+                endif()
+            endif()
+        endif()
+    endif()
+    set(CPM_SOURCE_CACHE "${CPM_SOURCE_CACHE}" CACHE PATH
+        "Cache for downloaded CPM packages")
+endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_SCAN_FOR_MODULES 0)
 

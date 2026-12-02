@@ -211,6 +211,8 @@ If you're only concerned with basic usage, you can stop reading. For more advanc
 
 CPMUtil stores downloaded packages within `.cache/cpm` by default (see `CPM_SOURCE_CACHE`). Subdirectories stored within are lowercase representations of the `find_package` name for the package; for instance, a `vulkan-headers` definition with `package: "VulkanHeaders"` would be stored in `.cache/cpm/vulkanheaders`.
 
+A linked git worktree starts with a `.cache/cpm` symlink to the main checkout's cache, so packages are fetched once per repository rather than once per worktree. Set `CPM_SOURCE_CACHE` in the environment to use another directory.
+
 Within these subdirectories, additional directories are created for each individual version, corresponding directly to their `version` field. CI packages use `<platform>-<architecture>-<version>` unconditionally.
 
 | Command | Description |

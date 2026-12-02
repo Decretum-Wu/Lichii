@@ -18,6 +18,7 @@ pkgs.mkShellNoCC {
     git
     cmake
     clang
+    ccache
     gnumake
     ninja
     patch

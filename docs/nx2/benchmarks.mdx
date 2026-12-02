@@ -1,0 +1,176 @@
+---
+title: NX2 Benchmarks
+---
+
+# NX2 benchmarks
+
+`tools/nx2/benchmark.py` replays the same controller input from the same save
+across a settings matrix. Its default variants are **Emulated GPU** and
+**VTX-HLE (NVN)**. Each trial starts a fresh `eden-cli` and checks the actual
+graphics path through the NX2 debug server. A fallback, failed checkpoint, or
+timed-out route is recorded as a failure and excluded from the comparison.
+
+## Run a suite
+
+Use Linux with a working X11 or XWayland `DISPLAY`, a current `eden-cli` build
+configured with `ENABLE_QT=ON`, Python 3, GNU coreutils, and FFmpeg with
+`x11grab` window-ID support, `overlay`, `drawtext`, and `libx264`. Recording
+uses the Qt offscreen platform plugin to render the built-in performance panel.
+Checkpoints that read text also need Tesseract and the language data matching
+the game. Keep the emulator window visible, on-screen, and at its original
+size during recording. Close other emulator sessions before running.
+
+### PySide6 launcher
+
+Install PySide6 for the Python interpreter you use to launch the UI; the UI
+also uses Qt Multimedia for playback.
+
+```sh
+python3 -I tools/nx2/benchmark_ui.py
+```
+
+In **Setup**, select the suite JSON, games and emulator data directories,
+the SDL executable, and a results directory. Check an entire game or individual
+save routes, choose graphics variants, and enter the repeat count per
+case and variant. Selecting a game shows its populated NAND save paths and
+any `slot_*` directories. This listing reflects files on disk; the case's
+boot route determines which in-game menu slot it loads. To use an exported
+save, set the case's `save` field as described below.
+
+In **Results**, select a saved trial to play or seek through its video, open
+it in an external player, or open its log and the suite's comparison CSV.
+The results directory can point to a single existing run or to a parent
+containing multiple runs, including runs made from the command line.
+
+### Command line
+
+```sh
+ninja -C build -j"$(nproc)" eden-cli
+python3 -I tools/nx2/benchmark.py tools/nx2/benchmarks/example.json \
+  --games-dir "$HOME/Nextcloud/SwitchGames" --dry-run
+python3 -I tools/nx2/benchmark.py tools/nx2/benchmarks/example.json \
+  --games-dir "$HOME/Nextcloud/SwitchGames" --case oot-save-01 \
+  --repeats 1 --output "$HOME/benchmarks/oot-first-pass"
+```
+
+The output directory must be new. Remove `--case` to run every enabled case;
+the example defaults to two repeats and rotates variant order. `--binary`
+selects another compatible SDL build. `--data-dir` selects the source profile
+(default: `$XDG_DATA_HOME/eglantine` or `~/.local/share/eglantine`). The runner takes
+private copies of its keys, NAND, SD card, and any supplied snapshots before
+replay, then restores the same starting data for each trial. The source profile
+must use the `nand` layout, with the firmware, profile and saves already in place.
+Use `--scratch-dir` to put working copies on a disk with enough space.
+
+The base INI defaults to the installed Qt config if present, then the SDL config.
+Use `--config` to fix the baseline settings and profile index. The runner
+redirects storage into the trial profile, disables TAS and mutes audio.
+Mods are off by default; `--load-dir` copies a mod directory into every trial.
+Each trial starts with an empty emulator shader cache. Host driver caches are
+outside the runner's control.
+
+## Define a case per game and save
+
+Copy the example suite and add one case per save or starting scene, with a unique
+`id`, `program_id`, and `game`. An optional `title` labels the game in the launcher.
+A boot sequence can select a particular in-game
+slot; if a title supports only one active save, supply a separate exported save
+directory for each case:
+
+```json
+{
+  "source": "snapshots/forest-slot-2",
+  "target": "user/save/0000000000000000/PROFILE_HEX/0400486024DEC000"
+}
+```
+
+Put this object in the case's `save` field. `source` is relative to the manifest
+directory and should contain the contents of the title save directory.
+`target` is the active title save path relative to NAND. Newer layouts use
+`user/save/account/PROFILE_UUID/BASE_PROGRAM_ID/0` or
+`user/save/device/BASE_PROGRAM_ID/0`, where the low byte of `BASE_PROGRAM_ID`
+is zero. A legacy target is rejected if the cloned NAND has a newer save
+for the title that could take precedence. Without `save`, the case starts with the title
+data already in the cloned profile. The runner cannot infer a game's slot menu
+or a valid movement path from its save files.
+
+For a load menu that opens on its first entry and advances with D-pad Down, set
+`"save_slots": 6` and insert `{"select_save_slot": true}` at that point in `boot`,
+before confirming. The runner expands the case into `-01` through `-06` IDs
+and sends the corresponding number of Down presses. These numbers refer to
+menu order. Set the count to the number of populated entries for your profile.
+
+`boot` runs before recording. Use `{"wait_s": 5}` for a wall-clock delay,
+`{"steps": [{"frames": 12, "buttons": ["A"]}]}` for controller input,
+`{"min_luma": 0.3}` or `{"max_luma": 0.12}` for brightness checkpoints, or
+`{"wait_text": "Camera"}` to wait for text in a screenshot. The last three
+support `timeout_s`. A text checkpoint may also include `steps` to replay
+between unsuccessful checks, for example to advance tutorial dialogue.
+`measure` is one array of controller steps issued as a
+single [NX2 input sequence](./debug-mcp). Each step holds for `frames`
+**presents**, with optional `buttons`, `left_stick`, and `right_stick`. Stick
+axes range from −1 to 1, with positive Y up. For example:
+
+```json
+[
+  {"frames": 120, "right_stick": [0.65, 0]},
+  {"frames": 120, "right_stick": [-0.65, 0]},
+  {"frames": 180, "left_stick": [0, 1]}
+]
+```
+
+Case `timeout_s` caps the measured input (default 120 seconds); `max_seconds`
+caps the emulator lifetime (default 360 seconds). A case's `expected_scene`
+describes what should be visible in `start.png`; it is descriptive only.
+
+The starter cases are based on existing lab routes. Ocarina of Time expands
+into six load-menu entries, matching the number of local save directories.
+The existing lab route used the first entry; check the expanded entries'
+screenshots before comparing them. Mario Kart World
+uses the historically scripted Mushroom Cup menu with a short candidate steering
+sequence. Check timing and menu selections for the installed game version.
+Splatoon Raiders defaults to a stationary benchmark at the motion-aim tutorial,
+which needs no gyro setup. The separate `raiders-opening-island` walk, pan and
+shoot route requires a save that can reach the beach after that tutorial. It is
+disabled by default; select it explicitly with `--case raiders-opening-island`
+or enable it in your manifest once you have a matching save. Inspect the start
+images and videos before interpreting results.
+
+## Compare settings
+
+Define `variants` in the suite to replace the default matrix. Each variant
+selects a graphics path and can add `Renderer`, `Cpu`, `Core`, or `System` INI
+settings and NX2 environment overrides. The runner writes the INI keys with
+their default flags cleared. It owns the environment switches that select the
+graphics path, input, debug server, and capture.
+
+```json
+{
+  "baseline": "emulated",
+  "variants": {
+    "emulated": {"gpu": "emulated"},
+    "hle": {"gpu": "hle"},
+    "hle-docked": {"gpu": "hle", "ini": {"System": {"use_docked_mode": 1}}}
+  }
+}
+```
+
+Within a trial directory, `run.mp4` records the SDL game window with the
+case and variant name and the desktop **EGL PERF** panel. It uses the same
+renderer as the desktop performance overlay: frame-time graph, FPS, lows,
+hitches, host resource and thread load, and limiter estimate. The recorder
+composites the panel snapshots after the measured input ends.
+`samples.csv` contains the quarter-second SDL readings; `result.json` includes
+the build, input result and route metrics, and `emulator.log` contains boot
+and failure details. A timed-out visual checkpoint saves its last screenshot
+as `checkpoint-failed.png` when one was available.
+`comparison.csv` compares the median presents per second
+across successful repeats and reports the percentage change from the baseline.
+It also includes median game FPS, emulation speed, and core frame time.
+`start.png` is taken before capture starts, so it may predate the first
+measured input. Very short routes can complete between SDL samples; these
+report presents per second with no sampled game FPS. The panel graph shows
+visible frame intervals; the CSV's core frame time excludes waits. Neither
+is a GPU execution trace.
+Video is silent and contributes capture/encoding load; keep `--video-fps` and
+desktop conditions the same when comparing runs.

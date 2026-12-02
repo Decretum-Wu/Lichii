@@ -3821,7 +3821,9 @@ bool MainWindow::ConfirmShutdownGame() {
 void MainWindow::OnLoadComplete() {
     loading_screen->OnLoadComplete();
 
-    perf_overlay = new PerformanceOverlay(this, render_window);
+    perf_overlay = new PerformanceOverlay(*QtCommon::system, this, render_window);
+    connect(this, &MainWindow::positionChanged, perf_overlay, &PerformanceOverlay::resetPosition);
+    connect(this, &MainWindow::statsUpdated, perf_overlay, &PerformanceOverlay::updateStats);
     perf_overlay->setVisible(ui->action_Show_Performance_Overlay->isChecked());
 
     connect(perf_overlay, &PerformanceOverlay::closed, perf_overlay,
