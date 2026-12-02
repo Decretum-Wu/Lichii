@@ -72,12 +72,9 @@ struct BypassState {
     std::atomic<u64> after_network{};
 };
 
-/// Whether a B10G11R11 draw can hold the image the output pass shows: it has the size of the
-/// output pass's input and is not its output. The latest such draw before the output pass is the
-/// tonemap, whichever shader draws it, because it comes after the scene draws into the input.
 /// Whether a temporal upscale ran on this frame or the one before it, last_frame 0 meaning it never
-/// ran. The network stays bypassed only while the upscaler really produces frames: a device or a
-/// scene where it declines keeps the bypass and the frames that saves.
+/// ran. The network is not bypassed while the upscaler really produces frames: a device or a scene
+/// where it declines keeps the bypass and the frames that saves.
 [[nodiscard]] constexpr bool UpscaleRanRecently(bool enabled, bool available, bool failed,
                                                 u64 last_frame, u64 frame) noexcept {
     return enabled && available && !failed && last_frame != 0 && last_frame + 1 >= frame;
@@ -97,6 +94,9 @@ struct BypassState {
     return !temporal || BypassWhileParked(retry_frame, frame);
 }
 
+/// Whether a B10G11R11 draw can hold the image the output pass shows: it has the size of the
+/// output pass's input and is not its output. The latest such draw before the output pass is the
+/// tonemap, whichever shader draws it, because it comes after the scene draws into the input.
 constexpr bool IsTonemapCandidate(u64 address, u32 width, u32 height, u32 input_width,
                                   u32 input_height, u64 output_address) {
     return address != 0 && address != output_address && input_width != 0 && input_height != 0 &&

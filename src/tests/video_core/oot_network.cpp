@@ -7,7 +7,7 @@
 
 using namespace VideoCommon::OotNetwork;
 
-TEST_CASE("The network is bypassed only while a temporal upscale really runs",
+TEST_CASE("The network is not bypassed while a temporal upscale really runs",
           "[video_core][oot_network]") {
     CHECK(UpscaleRanRecently(true, true, false, 11, 11));
     CHECK(UpscaleRanRecently(true, true, false, 10, 11));
