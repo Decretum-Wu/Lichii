@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <deque>
 #include <fstream>
+#include <initializer_list>
 #include <map>
 #include <thread>
 
@@ -21,11 +22,15 @@
 #include <pdhmsg.h>
 #include <psapi.h>
 #include <tlhelp32.h>
+#include <winreg.h>
 #include <string_view>
 #else
 #include <dirent.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #endif
 
 namespace {
@@ -47,7 +52,184 @@ std::string ReadFirstLine(const std::string& path) {
     std::getline(file, line);
     return line;
 }
+
+std::string Trim(std::string text) {
+    const size_t first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) {
+        return {};
+    }
+    const size_t last = text.find_last_not_of(" \t\r\n");
+    return text.substr(first, last - first + 1);
+}
+
+/// The first temp1_input under /sys/class/hwmon whose chip name contains one of `wanted`,
+/// in order of preference.
+[[maybe_unused]] std::string FindHwmonTemp(std::initializer_list<const char*> wanted) {
+    for (const char* const name : wanted) {
+        for (int i = 0; i < 64; ++i) {
+            const std::string base = "/sys/class/hwmon/hwmon" + std::to_string(i);
+            if (ReadFirstLine(base + "/name").find(name) == std::string::npos) {
+                continue;
+            }
+            const std::string path = base + "/temp1_input";
+            if (!ReadFirstLine(path).empty()) {
+                return path;
+            }
+        }
+    }
+    return {};
+}
+
+/// A temp1_input in the hwmon directory below `device`, for drivers that only expose it there.
+std::string FindDeviceHwmonTemp(const std::string& device) {
+    const std::string hwmon = device + "/hwmon";
+    DIR* const dir = opendir(hwmon.c_str());
+    if (dir == nullptr) {
+        return {};
+    }
+    std::string found;
+    while (const dirent* const entry = readdir(dir)) {
+        if (entry->d_name[0] == '.') {
+            continue;
+        }
+        const std::string path = hwmon + "/" + entry->d_name + "/temp1_input";
+        if (!ReadFirstLine(path).empty()) {
+            found = path;
+            break;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
+[[maybe_unused]] std::string FindThermalZoneTemp(std::initializer_list<const char*> wanted) {
+    for (const char* const name : wanted) {
+        for (int i = 0; i < 64; ++i) {
+            const std::string base = "/sys/class/thermal/thermal_zone" + std::to_string(i);
+            if (ReadFirstLine(base + "/type").find(name) == std::string::npos) {
+                continue;
+            }
+            const std::string path = base + "/temp";
+            if (!ReadFirstLine(path).empty()) {
+                return path;
+            }
+        }
+    }
+    return {};
+}
+
+std::optional<double> ReadMillidegrees(const std::string& path) {
+    if (path.empty()) {
+        return std::nullopt;
+    }
+    const std::string text = ReadFirstLine(path);
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    const double celsius = std::strtod(text.c_str(), nullptr) / 1000.0;
+    if (celsius <= 0.0 || celsius > 150.0) {
+        return std::nullopt;
+    }
+    return celsius;
+}
 #endif
+
+/// The host CPU's model name and package temperature.
+class CpuSampler {
+public:
+    CpuSampler() {
+#ifdef _WIN32
+        name = WindowsName();
+#elif defined(__APPLE__)
+        char buffer[256]{};
+        size_t size = sizeof(buffer);
+        if (sysctlbyname("machdep.cpu.brand_string", buffer, &size, nullptr, 0) == 0) {
+            name = buffer;
+        } else {
+            size = sizeof(buffer);
+            if (sysctlbyname("hw.model", buffer, &size, nullptr, 0) == 0) {
+                name = buffer;
+            }
+        }
+#else
+        name = LinuxName();
+        temp_path = FindHwmonTemp({"coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal",
+                                   "acpitz"});
+        if (temp_path.empty()) {
+            temp_path =
+                FindThermalZoneTemp({"x86_pkg_temp", "cpu-thermal", "soc_thermal", "acpitz"});
+        }
+#endif
+    }
+
+    const std::string& Name() const {
+        return name;
+    }
+
+    std::optional<double> Temperature() const {
+#ifdef _WIN32
+        // Windows has no dependable CPU temperature API outside vendor tools.
+        return std::nullopt;
+#else
+        return ReadMillidegrees(temp_path);
+#endif
+    }
+
+private:
+#ifdef _WIN32
+    static std::string WindowsName() {
+        HKEY key = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                          0, KEY_READ, &key) != ERROR_SUCCESS) {
+            return {};
+        }
+        wchar_t buffer[256]{};
+        DWORD size = static_cast<DWORD>(sizeof(buffer));
+        DWORD type = 0;
+        std::string name;
+        if (RegQueryValueExW(key, L"ProcessorNameString", nullptr, &type,
+                             reinterpret_cast<LPBYTE>(buffer), &size) == ERROR_SUCCESS &&
+            type == REG_SZ) {
+            const int utf8 = WideCharToMultiByte(CP_UTF8, 0, buffer, -1, nullptr, 0, nullptr,
+                                                 nullptr);
+            if (utf8 > 1) {
+                name.resize(static_cast<size_t>(utf8));
+                WideCharToMultiByte(CP_UTF8, 0, buffer, -1, name.data(), utf8, nullptr, nullptr);
+                name.resize(static_cast<size_t>(utf8 - 1));
+            }
+        }
+        RegCloseKey(key);
+        return name;
+    }
+#else
+    static std::string LinuxName() {
+        std::ifstream file("/proc/cpuinfo");
+        std::string fallback;
+        std::string line;
+        while (std::getline(file, line)) {
+            const size_t colon = line.find(':');
+            if (colon == std::string::npos) {
+                continue;
+            }
+            const std::string key = Trim(line.substr(0, colon));
+            const std::string value = Trim(line.substr(colon + 1));
+            if (value.empty()) {
+                continue;
+            }
+            if (key == "model name") {
+                return value;
+            }
+            if (fallback.empty() && (key == "Model" || key == "Hardware")) {
+                fallback = value;
+            }
+        }
+        return fallback;
+    }
+
+    std::string temp_path;
+#endif
+    std::string name;
+};
 
 /// Per-thread CPU time from the OS, grouped by thread name.
 class ThreadSampler {
@@ -294,6 +476,7 @@ public:
         }
         initialized = true;
         (void)library.GetSymbol("nvmlDeviceGetProcessUtilization", &get_process_utilization);
+        (void)library.GetSymbol("nvmlDeviceGetTemperature", &get_temperature);
         unsigned count = 0;
         if (get_count(&count) == 0) {
             for (unsigned i = 0; i < count; ++i) {
@@ -341,6 +524,22 @@ public:
             return std::nullopt;
         }
         return std::pair{*best, true};
+    }
+
+    /// The hottest GPU temperature the driver reports, in degrees Celsius.
+    std::optional<double> Temperature() const {
+        if (!Available() || get_temperature == nullptr) {
+            return std::nullopt;
+        }
+        std::optional<double> best;
+        for (void* device : devices) {
+            unsigned temperature = 0;
+            // NVML_TEMPERATURE_GPU
+            if (get_temperature(device, 0, &temperature) == 0 && temperature > 0) {
+                best = std::max(best.value_or(0.0), static_cast<double>(temperature));
+            }
+        }
+        return best;
     }
 
 private:
@@ -396,6 +595,7 @@ private:
     int (*get_handle)(unsigned, void**) = nullptr;
     int (*get_utilization)(void*, Utilization*) = nullptr;
     int (*get_process_utilization)(void*, ProcessSample*, unsigned*, unsigned long long) = nullptr;
+    int (*get_temperature)(void*, int, unsigned*) = nullptr;
     std::vector<void*> devices;
     unsigned pid = 0;
     bool initialized = false;
@@ -521,6 +721,7 @@ public:
             if (ReadFirstLine(device + "/vendor") == "0x1002" &&
                 !ReadFirstLine(device + "/gpu_busy_percent").empty()) {
                 path = device + "/gpu_busy_percent";
+                temp_path = FindDeviceHwmonTemp(device);
                 break;
             }
         }
@@ -537,8 +738,13 @@ public:
         return std::strtod(text.c_str(), nullptr);
     }
 
+    std::optional<double> Temperature() const {
+        return ReadMillidegrees(temp_path);
+    }
+
 private:
     std::string path;
+    std::string temp_path;
 };
 #endif
 
@@ -547,6 +753,7 @@ private:
 struct PerfSampler::Impl {
     ThreadSampler threads;
     ProcessSampler process;
+    CpuSampler cpu;
     NvmlSampler nvml;
 #ifdef _WIN32
     PdhGpuSampler pdh;
@@ -560,18 +767,24 @@ struct PerfSampler::Impl {
             if (const auto busy = pdh.Sample()) {
                 out.gpu_busy = busy;
             }
-            return;
-        }
+        } else
 #endif
         if (const auto sample = nvml.Sample()) {
             out.gpu_busy = sample->first;
             out.gpu_busy_device_wide = sample->second;
-            return;
         }
 #ifndef _WIN32
-        if (const auto busy = amd.Sample()) {
+        else if (const auto busy = amd.Sample()) {
             out.gpu_busy = busy;
             out.gpu_busy_device_wide = true;
+        }
+#endif
+        if (const auto temperature = nvml.Temperature()) {
+            out.gpu_temp = temperature;
+        }
+#ifndef _WIN32
+        else if (const auto temperature = amd.Temperature()) {
+            out.gpu_temp = temperature;
         }
 #endif
     }
@@ -604,6 +817,8 @@ void PerfSampler::Run(std::stop_token stop) {
         sample.threads = impl->threads.Sample();
         sample.process_cpu = impl->process.CpuPercent(Seconds(Clock::now()));
         sample.ram_used = impl->process.ResidentBytes();
+        sample.cpu_name = impl->cpu.Name();
+        sample.cpu_temp = impl->cpu.Temperature();
         impl->SampleGpu(sample);
         // Rate counters skip a beat now and then: keep the previous GPU figures meanwhile.
         if (!sample.gpu_busy) {

@@ -24,6 +24,10 @@ public:
 
     [[nodiscard]] std::string GetVendorName() const;
 
+    [[nodiscard]] const std::string& GetRendererName() const {
+        return renderer_name;
+    }
+
     u64 GetCurrentDedicatedVideoMemory() const;
 
     u32 GetMaxUniformBuffers(Shader::Stage stage) const noexcept {
@@ -252,6 +256,7 @@ private:
     bool has_lmem_perf_bug{};
 
     std::string vendor_name;
+    std::string renderer_name;
 };
 
 } // namespace OpenGL

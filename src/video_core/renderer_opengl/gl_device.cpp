@@ -176,7 +176,8 @@ Device::Device(Core::Frontend::EmuWindow& emu_window) {
 
     vendor_name = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
     const std::string version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
-    const std::string renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    renderer_name = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    const std::string& renderer = renderer_name;
     const std::vector<std::string> extensions = GetExtensions();
 
     const bool is_nvidia = vendor_name == "NVIDIA Corporation";

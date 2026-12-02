@@ -166,6 +166,50 @@
     </widget>
    </item>
    <item>
+    <widget class="QGroupBox" name="perf_overlay_GroupBox">
+     <property name="title">
+      <string>Performance Overlay</string>
+     </property>
+     <layout class="QVBoxLayout" name="perf_overlay_layout">
+      <item>
+       <widget class="QCheckBox" name="perf_overlay_show_specs">
+        <property name="text">
+         <string>Show CPU and GPU Names</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="perf_overlay_show_temps">
+        <property name="text">
+         <string>Show CPU and GPU Temperatures</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="perf_overlay_show_threads">
+        <property name="text">
+         <string>Show Host Threads</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <layout class="QHBoxLayout" name="perf_overlay_position_layout">
+        <item>
+         <widget class="QLabel" name="perf_overlay_position_label">
+          <property name="text">
+           <string>Position:</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QComboBox" name="perf_overlay_position_combobox"/>
+        </item>
+       </layout>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
     <widget class="QGroupBox" name="screenshots_GroupBox">
      <property name="title">
       <string>Screenshots</string>

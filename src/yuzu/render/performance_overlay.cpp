@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <utility>
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -37,6 +38,10 @@ constexpr int RowsPerColumn = 6;
 constexpr int MaxColumns = 2;
 constexpr double VsyncMs = 1000.0 / 60.0;
 constexpr double BusyLimit = 85.0;
+/// Gap between a label and its value, in pixels (trailing spaces in labels are unreliable).
+constexpr int LabelGap = 6;
+/// Gap between two labelled values on the same line.
+constexpr int FieldGap = 12;
 /// A thread named as the limiter stays it until it drops below 82 %.
 constexpr double BusyHysteresis = 3.0;
 /// Lines kept for the limiter verdict, so the panel never changes size.
@@ -55,6 +60,10 @@ const QColor GuideText{200, 204, 212};
 
 QColor BusyColour(double percent) {
     return percent >= 85 ? Red : percent >= 60 ? Yellow : Green;
+}
+
+QColor TempColour(double celsius) {
+    return celsius >= 90 ? Red : celsius >= 80 ? Yellow : White;
 }
 
 QString Number(double value, int digits = 1) {
@@ -176,12 +185,7 @@ PerformanceOverlay::PerformanceOverlay(Core::System& system, QWidget* parent, QW
     m_timer.setInterval(250);
     connect(&m_timer, &QTimer::timeout, this, &PerformanceOverlay::Tick);
 
-    // Room for the most the panel shows: two columns of threads, the "+N more" line and a
-    // two-line limiter verdict.
-    const int height = Pad + (LineHeight + 2) + 34 + (2 + GraphHeight + 4) + (2 + LineHeight) +
-                       (3 + (RowsPerColumn + 1) * LineHeight) +
-                       (3 + LimiterLineCount * LineHeight) + Pad;
-    setFixedSize(PanelWidth, height);
+    SyncPanelSize();
     if (parent && !m_embedded) {
         raise();
     }
@@ -276,6 +280,110 @@ void PerformanceOverlay::updateStats(const Core::PerfStatsResults& results) {
     }
 }
 
+void PerformanceOverlay::SetOptions(PerfOverlayOptions options) {
+    m_options = options;
+    SyncPanelSize();
+    UpdatePosition();
+    update();
+}
+
+void PerformanceOverlay::SetOptionsProvider(OptionsProvider provider) {
+    m_options_provider = std::move(provider);
+    if (m_options_provider) {
+        m_options = m_options_provider();
+        SyncPanelSize();
+        UpdatePosition();
+    }
+}
+
+bool PerformanceOverlay::ShowCpuSpec() const {
+    return m_options.show_specs && !m_host.cpu_name.empty();
+}
+
+bool PerformanceOverlay::ShowGpuSpec() const {
+    return m_options.show_specs && !m_gpu_name.isEmpty();
+}
+
+bool PerformanceOverlay::ShowTemps() const {
+    return m_options.show_temps && (m_host.cpu_temp || m_host.gpu_temp);
+}
+
+int PerformanceOverlay::ContentHeight() const {
+    int height = Pad;
+    height += LineHeight + 2; // header
+    if (ShowCpuSpec()) {
+        height += LineHeight;
+    }
+    if (ShowGpuSpec()) {
+        height += LineHeight;
+    }
+    height += 34;                  // FPS and frame times
+    height += 2 + GraphHeight + 4; // frame-time graph
+    height += 2 + LineHeight;      // host resources
+    if (ShowTemps()) {
+        height += LineHeight;
+    }
+    if (m_options.show_threads) {
+        // Room for two columns of threads plus the "+N more" line.
+        height += 3 + (RowsPerColumn + 1) * LineHeight;
+    }
+    // Room for a two-line limiter verdict.
+    height += 3 + LimiterLineCount * LineHeight;
+    height += Pad;
+    return height;
+}
+
+void PerformanceOverlay::SyncPanelSize() {
+    const int height = ContentHeight();
+    if (height == m_panel_height) {
+        return;
+    }
+    m_panel_height = height;
+    setFixedSize(PanelWidth, height);
+    if (m_surface) {
+        m_surface->resize(size());
+        PlaceSurface();
+    }
+}
+
+QPoint PerformanceOverlay::CornerOffset() const {
+    const QWidget* const reference = m_embedded ? m_renderWindow.data() : parentWidget();
+    if (!reference) {
+        return m_offset;
+    }
+    // The Wayland subsurface sits inside the render widget; a tool window is placed inside the
+    // main window, whose top margin leaves room for the menu bar.
+    const int margin_x = m_embedded ? 12 : 25;
+    const int margin_top = m_embedded ? 12 : 75;
+    const int margin_bottom = m_embedded ? 12 : 25;
+    const bool right = m_options.position == PerfOverlayPosition::TopRight ||
+                       m_options.position == PerfOverlayPosition::BottomRight;
+    const bool bottom = m_options.position == PerfOverlayPosition::BottomLeft ||
+                        m_options.position == PerfOverlayPosition::BottomRight;
+    const int x = right ? reference->width() - width() - margin_x : margin_x;
+    const int y = bottom ? reference->height() - height() - margin_bottom : margin_top;
+    return {std::max(0, x), std::max(0, y)};
+}
+
+void PerformanceOverlay::UpdatePosition() {
+    const bool position_changed = m_options.position != m_position;
+    // A dragged panel stays where the user put it until the setting changes.
+    if (m_dragged && !position_changed) {
+        return;
+    }
+    m_position = m_options.position;
+    const QPoint offset = CornerOffset();
+    if (offset != m_offset) {
+        m_offset = offset;
+        if (m_embedded) {
+            PlaceSurface();
+        } else {
+            resetPosition();
+        }
+    }
+    m_dragged = false;
+}
+
 QImage PerformanceOverlay::RenderImage(const Core::PerfStatsResults& results) {
     if (!m_sampler) {
         m_sampler = std::make_unique<PerfSampler>();
@@ -293,6 +401,10 @@ QImage PerformanceOverlay::RenderImage(const Core::PerfStatsResults& results) {
 void PerformanceOverlay::Tick() {
     if (!m_system.IsPoweredOn()) {
         return;
+    }
+
+    if (m_options_provider) {
+        m_options = m_options_provider();
     }
 
     const std::vector<double> recent =
@@ -324,6 +436,11 @@ void PerformanceOverlay::Tick() {
     }
 
     m_host = m_sampler ? m_sampler->Snapshot() : PerfHostSnapshot{};
+    if (m_gpu_name.isEmpty()) {
+        m_gpu_name = QString::fromStdString(m_system.GPU().Renderer().GetDeviceName());
+    }
+    SyncPanelSize();
+    UpdatePosition();
     if (const auto memory = m_system.GPU().Renderer().GetDeviceMemory()) {
         m_vram_used = memory->used;
         m_vram_total = memory->total;
@@ -437,6 +554,19 @@ void PerformanceOverlay::Paint(QPainter& p, const QSize& size) {
         text(right, y, value, *m_speed >= 97 ? White : Yellow, m_font);
     }
     y += LineHeight + 2;
+
+    // Host specs, when the settings ask for them
+    const auto spec = [&](const QString& label, const QString& value) {
+        const int value_x = Pad + text(Pad, y, label, Dim, m_font) + LabelGap;
+        text(value_x, y, fm.elidedText(value, Qt::ElideRight, w - Pad - value_x), White, m_font);
+        y += LineHeight;
+    };
+    if (ShowCpuSpec()) {
+        spec(tr("CPU"), QString::fromStdString(m_host.cpu_name));
+    }
+    if (ShowGpuSpec()) {
+        spec(tr("GPU"), m_gpu_name);
+    }
 
     // FPS and frame-time stats
     const QString fps = m_frames.valid ? Number(m_frames.fps, 0) : QStringLiteral("-");
@@ -561,42 +691,62 @@ void PerformanceOverlay::Paint(QPainter& p, const QSize& size) {
     }
     y += LineHeight;
 
-    // Host threads, in two columns once there are more than fit in one
-    y += 3;
-    int hidden = 0;
-    const auto rows = ShownThreads(hidden);
-    const int columns = ThreadColumns(rows.size());
-    const int per_column = static_cast<int>((rows.size() + columns - 1) / columns);
-    const int column_width = (w - 2 * Pad - (columns - 1) * ColumnGap) / columns;
-    const int name_width = columns > 1 ? 104 : 150;
-    const int percent_width = fm.horizontalAdvance(QStringLiteral("100%")) + 6;
-    for (size_t i = 0; i < rows.size(); ++i) {
-        const auto& group = rows[i];
-        const int column = static_cast<int>(i) / std::max(1, per_column);
-        const int row = static_cast<int>(i) % std::max(1, per_column);
-        const int cx = Pad + column * (column_width + ColumnGap);
-        const int cy = y + row * LineHeight;
-
-        QString name = QString::fromStdString(group.name);
-        if (group.count > 1) {
-            name += QStringLiteral(" x%1").arg(group.count);
+    // Host temperatures, when sensors report them and the settings ask for them
+    if (ShowTemps()) {
+        x = Pad + text(Pad, y, tr("temps"), Dim, m_font) + LabelGap;
+        const auto temperature = [&](const QString& label, double celsius) {
+            const int value_x = x + text(x, y, label, Dim, m_font) + LabelGap;
+            const QString value = QStringLiteral("%1 °C").arg(celsius, 0, 'f', 0);
+            x = value_x + text(value_x, y, value, TempColour(celsius), m_font) + FieldGap;
+        };
+        if (m_host.cpu_temp) {
+            temperature(tr("CPU"), *m_host.cpu_temp);
         }
-        text(cx, cy, fm.elidedText(name, Qt::ElideRight, name_width - 6), White, m_font);
-
-        const int bar_x = cx + name_width;
-        const int bar_w = column_width - name_width - percent_width;
-        const int bar_h = 10;
-        const int bar_y = cy + (LineHeight - bar_h) / 2;
-        p.fillRect(bar_x, bar_y, bar_w, bar_h, BarTrack);
-        p.fillRect(bar_x, bar_y, static_cast<int>(bar_w * std::min(group.busy_max, 100.0) / 100.0),
-                   bar_h, BusyColour(group.busy_max));
-        const QString busy_text = QStringLiteral("%1%").arg(group.busy_max, 0, 'f', 0);
-        text(cx + column_width - fm.horizontalAdvance(busy_text), cy, busy_text, White, m_font);
-    }
-    y += per_column * LineHeight;
-    if (hidden > 0) {
-        text(Pad, y, tr("+%n more busy thread(s)", "", hidden), Dim, m_font);
+        if (m_host.gpu_temp) {
+            temperature(tr("GPU"), *m_host.gpu_temp);
+        }
         y += LineHeight;
+    }
+
+    // Host threads, in two columns once there are more than fit in one
+    if (m_options.show_threads) {
+        y += 3;
+        int hidden = 0;
+        const auto rows = ShownThreads(hidden);
+        const int columns = ThreadColumns(rows.size());
+        const int per_column = static_cast<int>((rows.size() + columns - 1) / columns);
+        const int column_width = (w - 2 * Pad - (columns - 1) * ColumnGap) / columns;
+        const int name_width = columns > 1 ? 104 : 150;
+        const int percent_width = fm.horizontalAdvance(QStringLiteral("100%")) + 6;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto& group = rows[i];
+            const int column = static_cast<int>(i) / std::max(1, per_column);
+            const int row = static_cast<int>(i) % std::max(1, per_column);
+            const int cx = Pad + column * (column_width + ColumnGap);
+            const int cy = y + row * LineHeight;
+
+            QString name = QString::fromStdString(group.name);
+            if (group.count > 1) {
+                name += QStringLiteral(" x%1").arg(group.count);
+            }
+            text(cx, cy, fm.elidedText(name, Qt::ElideRight, name_width - 6), White, m_font);
+
+            const int bar_x = cx + name_width;
+            const int bar_w = column_width - name_width - percent_width;
+            const int bar_h = 10;
+            const int bar_y = cy + (LineHeight - bar_h) / 2;
+            p.fillRect(bar_x, bar_y, bar_w, bar_h, BarTrack);
+            p.fillRect(bar_x, bar_y,
+                       static_cast<int>(bar_w * std::min(group.busy_max, 100.0) / 100.0), bar_h,
+                       BusyColour(group.busy_max));
+            const QString busy_text = QStringLiteral("%1%").arg(group.busy_max, 0, 'f', 0);
+            text(cx + column_width - fm.horizontalAdvance(busy_text), cy, busy_text, White, m_font);
+        }
+        y += per_column * LineHeight;
+        if (hidden > 0) {
+            text(Pad, y, tr("+%n more busy thread(s)", "", hidden), Dim, m_font);
+            y += LineHeight;
+        }
     }
 
     // Limiter verdict, wrapped with continuation lines under the text
@@ -647,6 +797,7 @@ void PerformanceOverlay::DragStart(const QPoint& local) {
 }
 
 void PerformanceOverlay::DragMove(const QPoint& local, const QPoint& global) {
+    m_dragged = true;
     if (m_embedded) {
         m_offset += local - m_drag_start_pos;
         PlaceSurface();

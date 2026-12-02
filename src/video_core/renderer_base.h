@@ -84,6 +84,9 @@ public:
 
     [[nodiscard]] virtual std::string GetDeviceVendor() const = 0;
 
+    /// The graphics adapter's model name, as reported by the backend.
+    [[nodiscard]] virtual std::string GetDeviceName() const = 0;
+
     /// VTX-HLE (NVN high-level emulation) sink. Only the Vulkan renderer provides one, and only
     /// while the game runs on VTX-HLE (nullptr otherwise).
     [[nodiscard]] virtual VideoCommon::Nvn::Sink* NvnSink() {

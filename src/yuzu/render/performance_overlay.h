@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -27,12 +28,34 @@ class QPainter;
 class QWindow;
 class PerformanceOverlaySurface;
 
+/// The corner the panel starts in; dragging it overrides this until the setting changes.
+enum class PerfOverlayPosition : u8 {
+    TopLeft = 0,
+    TopRight = 1,
+    BottomLeft = 2,
+    BottomRight = 3,
+};
+
+/// What the panel shows besides frame pacing and host load.
+struct PerfOverlayOptions {
+    /// The host CPU and GPU model names.
+    bool show_specs = false;
+    /// Host CPU and GPU temperatures, when sensors report them.
+    bool show_temps = false;
+    /// The per-thread busy rows and their percentages.
+    bool show_threads = true;
+    /// The corner the panel starts in.
+    PerfOverlayPosition position = PerfOverlayPosition::TopLeft;
+};
+
 /// Frame pacing, host GPU load and host thread load over the running game. Frame times come
 /// from PerfStats; threads and GPU load from a PerfSampler while the overlay is shown.
 class PerformanceOverlay : public QWidget {
     Q_OBJECT
 
 public:
+    using OptionsProvider = std::function<PerfOverlayOptions()>;
+
     /// On Wayland, where a top-level window cannot place itself, the overlay is drawn in a child
     /// window of the top-level holding `render_window` (a subsurface over the game) instead of
     /// a tool window that follows the main window.
@@ -45,6 +68,10 @@ public:
     void updateStats(const Core::PerfStatsResults& results);
     /// Render the built-in panel without creating a visible Qt window.
     QImage RenderImage(const Core::PerfStatsResults& results);
+
+    void SetOptions(PerfOverlayOptions options);
+    /// Reads the options again on every tick, so UI settings apply while the panel is shown.
+    void SetOptionsProvider(OptionsProvider provider);
 
     /// Draws the panel; shared by the widget and the Wayland child window.
     void Paint(QPainter& p, const QSize& size);
@@ -84,6 +111,17 @@ private:
     /// Thread rows to draw, and how many busy ones did not fit.
     std::vector<PerfThreadGroup> ShownThreads(int& hidden) const;
     int ThreadColumns(size_t rows) const;
+    /// Whether each optional line is drawn (the option is on and there is something to show).
+    bool ShowCpuSpec() const;
+    bool ShowGpuSpec() const;
+    bool ShowTemps() const;
+    int ContentHeight() const;
+    /// Keeps the panel and its Wayland surface the size of the enabled content.
+    void SyncPanelSize();
+    /// The offset of the selected corner from the reference window.
+    QPoint CornerOffset() const;
+    /// Moves the panel to the selected corner, unless the user dragged it there.
+    void UpdatePosition();
 
     Core::System& m_system;
     bool m_embedded = false;
@@ -100,6 +138,13 @@ private:
     QFont m_font;
     QFont m_bold;
     QFont m_big;
+
+    PerfOverlayOptions m_options;
+    OptionsProvider m_options_provider;
+    QString m_gpu_name;
+    int m_panel_height = 0;
+    PerfOverlayPosition m_position = PerfOverlayPosition::TopLeft;
+    bool m_dragged = false;
 
     // Refreshed every tick
     std::vector<double> m_graph_ms; ///< the last 300 frame intervals

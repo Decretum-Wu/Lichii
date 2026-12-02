@@ -45,6 +45,13 @@ constexpr std::array default_folder_icon_sizes{
     std::make_pair(72, QT_TRANSLATE_NOOP("ConfigureUI", "Large (72x72)")),
 };
 
+constexpr std::array perf_overlay_positions{
+    QT_TRANSLATE_NOOP("ConfigureUI", "Top Left"),
+    QT_TRANSLATE_NOOP("ConfigureUI", "Top Right"),
+    QT_TRANSLATE_NOOP("ConfigureUI", "Bottom Left"),
+    QT_TRANSLATE_NOOP("ConfigureUI", "Bottom Right"),
+};
+
 // clang-format off
 constexpr std::array row_text_names{
     QT_TRANSLATE_NOOP("ConfigureUI", "Filename"),
@@ -61,6 +68,10 @@ QString GetTranslatedFolderIconSize(size_t index) {
 
 QString GetTranslatedRowTextName(size_t index) {
     return QCoreApplication::translate("ConfigureUI", row_text_names[index]);
+}
+
+QString GetTranslatedPerfOverlayPosition(size_t index) {
+    return QCoreApplication::translate("ConfigureUI", perf_overlay_positions[index]);
 }
 } // Anonymous namespace
 
@@ -108,6 +119,11 @@ ConfigureUi::ConfigureUi(Core::System& system_, QWidget* parent)
 
     InitializeIconSizeComboBox();
     InitializeRowComboBoxes();
+
+    for (size_t i = 0; i < perf_overlay_positions.size(); ++i) {
+        ui->perf_overlay_position_combobox->addItem(GetTranslatedPerfOverlayPosition(i),
+                                                    static_cast<int>(i));
+    }
 
     PopulateResolutionComboBox(ui->screenshot_height, this);
 
@@ -164,6 +180,11 @@ void ConfigureUi::ApplyConfiguration() {
     UISettings::values.show_types = ui->show_types->isChecked();
     UISettings::values.show_play_time = ui->show_play_time->isChecked();
     UISettings::values.show_path = ui->show_path->isChecked();
+    UISettings::values.perf_overlay_show_specs = ui->perf_overlay_show_specs->isChecked();
+    UISettings::values.perf_overlay_show_temps = ui->perf_overlay_show_temps->isChecked();
+    UISettings::values.perf_overlay_show_threads = ui->perf_overlay_show_threads->isChecked();
+    UISettings::values.perf_overlay_position =
+        static_cast<u8>(ui->perf_overlay_position_combobox->currentData().toInt());
     UISettings::values.folder_icon_size = ui->folder_icon_size_combobox->currentData().toUInt();
     UISettings::values.row_1_text_id = ui->row_1_text_combobox->currentData().toUInt();
     UISettings::values.row_2_text_id = ui->row_2_text_combobox->currentData().toUInt();
@@ -194,6 +215,15 @@ void ConfigureUi::SetConfiguration() {
     ui->show_types->setChecked(UISettings::values.show_types.GetValue());
     ui->show_play_time->setChecked(UISettings::values.show_play_time.GetValue());
     ui->show_path->setChecked(UISettings::values.show_path.GetValue());
+    ui->perf_overlay_show_specs->setChecked(
+        UISettings::values.perf_overlay_show_specs.GetValue());
+    ui->perf_overlay_show_temps->setChecked(
+        UISettings::values.perf_overlay_show_temps.GetValue());
+    ui->perf_overlay_show_threads->setChecked(
+        UISettings::values.perf_overlay_show_threads.GetValue());
+    ui->perf_overlay_position_combobox->setCurrentIndex(
+        ui->perf_overlay_position_combobox->findData(
+            static_cast<int>(UISettings::values.perf_overlay_position.GetValue())));
     ui->folder_icon_size_combobox->setCurrentIndex(
         ui->folder_icon_size_combobox->findData(UISettings::values.folder_icon_size.GetValue()));
 
@@ -231,6 +261,11 @@ void ConfigureUi::RetranslateUI() {
 
         ui->row_1_text_combobox->setItemText(i, name);
         ui->row_2_text_combobox->setItemText(i, name);
+    }
+
+    for (int i = 0; i < ui->perf_overlay_position_combobox->count(); i++) {
+        ui->perf_overlay_position_combobox->setItemText(
+            i, GetTranslatedPerfOverlayPosition(static_cast<size_t>(i)));
     }
 }
 

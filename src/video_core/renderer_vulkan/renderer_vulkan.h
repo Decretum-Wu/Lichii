@@ -64,6 +64,10 @@ public:
         return device.GetDriverName();
     }
 
+    [[nodiscard]] std::string GetDeviceName() const override {
+        return std::string{device.GetModelName()};
+    }
+
     [[nodiscard]] VideoCommon::Nvn::Sink* NvnSink() override {
         return nvn_context ? &*nvn_context : nullptr;
     }
