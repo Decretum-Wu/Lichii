@@ -103,7 +103,7 @@ protected:
         QPainter painter(this);
         const QColor top = Color::SettingsTop();
         const QColor bottom = Color::SettingsBottom();
-        backdrop.Draw(painter, *this, {top, bottom}, [&](QPainter& image) {
+        backdrop.Draw(painter, {top, bottom}, [&](QPainter& image) {
             QLinearGradient fill(0, 0, width() * 0.3, height());
             fill.setColorAt(0, top);
             fill.setColorAt(1, bottom);
@@ -112,7 +112,7 @@ protected:
     }
 
 private:
-    DitheredBackdrop backdrop;
+    DitheredBackdrop backdrop{this};
 };
 
 class IconTile final : public QWidget {

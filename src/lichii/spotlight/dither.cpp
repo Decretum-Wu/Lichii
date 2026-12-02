@@ -53,14 +53,34 @@ QImage PaintDithered(QSize pixels, qreal ratio, const std::function<void(QPainte
     return result;
 }
 
-void DitheredBackdrop::Draw(QPainter& painter, const QWidget& widget, const QList<QColor>& colors,
+DitheredBackdrop::DitheredBackdrop(QWidget* widget_) : widget(widget_) {
+    settle.setSingleShot(true);
+    settle.setInterval(SettleDelay);
+    settle.callOnTimeout(widget, qOverload<>(&QWidget::update));
+}
+
+void DitheredBackdrop::Draw(QPainter& painter, const QList<QColor>& colors,
                             const std::function<void(QPainter&)>& paint) {
-    const qreal ratio = widget.devicePixelRatioF();
-    const QSize pixels = widget.size() * ratio;
-    if (image.size() != pixels || image.devicePixelRatio() != ratio || painted_colors != colors) {
+    const qreal ratio = widget->devicePixelRatioF();
+    const QSize pixels = widget->size() * ratio;
+    const bool look_changed =
+        image.isNull() || image.devicePixelRatio() != ratio || painted_colors != colors;
+    if (!look_changed && image.size() != pixels) {
+        if (pixels != pending_pixels) {
+            pending_pixels = pixels;
+            settle.start();
+        }
+        if (settle.isActive()) {
+            painter.drawImage(widget->rect(), image);
+            return;
+        }
+    }
+    if (look_changed || image.size() != pixels) {
+        settle.stop();
         image = PaintDithered(pixels, ratio, paint);
         painted_colors = colors;
     }
+    pending_pixels = pixels;
     painter.drawImage(QPointF{}, image);
 }
 

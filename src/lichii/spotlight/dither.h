@@ -7,6 +7,7 @@
 #include <QColor>
 #include <QImage>
 #include <QList>
+#include <QTimer>
 
 class QPainter;
 class QWidget;
@@ -21,16 +22,24 @@ QImage Dither(const QImage& image);
 /// result. The image carries `ratio`.
 QImage PaintDithered(QSize pixels, qreal ratio, const std::function<void(QPainter&)>& paint);
 
-/// A widget's dithered backdrop, painted again only when the widget's size or scale or the colours
-/// it is painted with change.
+/// A widget's dithered backdrop. It is painted again at once when the widget's scale or the colours
+/// it is painted with change. While the widget is being resized, the last one is stretched over
+/// it, and it is painted again once the size has held for SettleDelay.
 class DitheredBackdrop {
 public:
-    void Draw(QPainter& painter, const QWidget& widget, const QList<QColor>& colors,
+    static constexpr int SettleDelay = 150;
+
+    explicit DitheredBackdrop(QWidget* widget);
+
+    void Draw(QPainter& painter, const QList<QColor>& colors,
               const std::function<void(QPainter&)>& paint);
 
 private:
+    QWidget* widget;
+    QTimer settle;
     QImage image;
     QList<QColor> painted_colors;
+    QSize pending_pixels;
 };
 
 } // namespace Spotlight

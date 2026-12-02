@@ -80,7 +80,7 @@ private:
     Setup setup;
     QList<Step*> steps;
     Progress* progress;
-    DitheredBackdrop backdrop;
+    DitheredBackdrop backdrop{this};
     QLabel* counter;
     QLabel* title;
     QLabel* description;

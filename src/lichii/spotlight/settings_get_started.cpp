@@ -784,7 +784,7 @@ void GetStarted::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     const QList<QColor> colors{Color::SettingsTop(), Color::SettingsBottom(),
                                Color::SettingsSidebar(), Color::SettingsSidebarBottom()};
-    backdrop.Draw(painter, *this, colors, [&](QPainter& image) {
+    backdrop.Draw(painter, colors, [&](QPainter& image) {
         QLinearGradient fill(SidebarWidth, 0, SidebarWidth + (width() - SidebarWidth) * 0.3,
                              height());
         fill.setColorAt(0, colors[0]);

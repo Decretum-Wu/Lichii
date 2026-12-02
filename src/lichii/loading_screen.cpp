@@ -104,6 +104,12 @@ LoadingScreen::LoadingScreen(QWidget* parent) : QWidget(parent), stage(LoadCallb
     repaint.setSingleShot(true);
     repaint.setInterval(33);
     connect(&repaint, &QTimer::timeout, this, qOverload<>(&QWidget::update));
+    backdrop_settle.setSingleShot(true);
+    backdrop_settle.setInterval(DitheredBackdrop::SettleDelay);
+    connect(&backdrop_settle, &QTimer::timeout, this, [this] {
+        UpdateBackdrop();
+        update();
+    });
 
     fade.setDuration(Motion::Fade);
     fade.setStartValue(1.0);
@@ -198,6 +204,7 @@ void LoadingScreen::Prepare(Loader::AppLoader& loader, QString game_title, QStri
 void LoadingScreen::Clear() {
     fade.stop();
     repaint.stop();
+    backdrop_settle.stop();
     icon = {};
     art = {};
     hero_art = {};
@@ -283,7 +290,11 @@ void LoadingScreen::LayoutButtons() {
 
 void LoadingScreen::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
-    UpdateBackdrop();
+    if (backdrop.isNull()) {
+        UpdateBackdrop();
+    } else {
+        backdrop_settle.start();
+    }
     LayoutButtons();
 }
 
@@ -298,6 +309,8 @@ void LoadingScreen::UpdateBackdrop() {
                                       Qt::SmoothTransformation);
     art.setDevicePixelRatio(ratio);
 
+    backdrop_settle.stop();
+    backdrop_scrim = Color::Scrim();
     backdrop = QPixmap::fromImage(PaintDithered(size() * ratio, ratio, [this](QPainter& painter) {
         painter.fillRect(rect(), Color::Scrim());
         if (!hero_art.isNull()) {
@@ -331,8 +344,14 @@ void LoadingScreen::paintEvent(QPaintEvent*) {
     if (fade.state() == QAbstractAnimation::Running) {
         painter.setOpacity(fade.currentValue().toReal());
     }
+    if (!backdrop.isNull() &&
+        (backdrop.devicePixelRatio() != devicePixelRatioF() || backdrop_scrim != Color::Scrim())) {
+        UpdateBackdrop();
+    }
     if (backdrop.isNull()) {
         painter.fillRect(rect(), Color::Scrim());
+    } else if (backdrop_settle.isActive()) {
+        painter.drawPixmap(rect(), backdrop);
     } else {
         painter.drawPixmap(0, 0, backdrop);
     }
