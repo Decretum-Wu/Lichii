@@ -556,6 +556,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 
     default_theme_paths = QIcon::themeSearchPaths();
 
+    Spotlight::SetBackgroundTone(UISettings::values.background_tone.GetValue());
     UpdateUITheme();
 
     SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
@@ -5067,6 +5068,17 @@ void MainWindow::OnConfigure() {
         game_list->PopulateAsync(UISettings::values.game_dirs);
         OnCheckFirmwareDecryption(false);
     });
+    connect(&configure_dialog, &ConfigureDialog::BackgroundTonePreviewed, this,
+            &MainWindow::UpdateUITheme);
+    // The dialog previews its background brightness; a dialog closed without applying it goes back.
+    const auto restore_background_tone = [this] {
+        const int tone = UISettings::values.background_tone.GetValue();
+        if (Spotlight::BackgroundTone() == tone) {
+            return false;
+        }
+        Spotlight::SetBackgroundTone(tone);
+        return true;
+    };
 
     const auto result = configure_dialog.exec();
     if (result != QDialog::Accepted && !UISettings::values.configuration_applied &&
@@ -5074,6 +5086,9 @@ void MainWindow::OnConfigure() {
         // Runs if the user hit Cancel or closed the window, and did not ever press the Apply button
         // or `Reset to Defaults` button
         configure_dialog.RestoreInputConfiguration();
+        if (restore_background_tone()) {
+            UpdateUITheme();
+        }
         return;
     }
     // Applied settings (OK, Apply or Reset to Defaults) replace the speed limit the hotkeys changed.
@@ -5117,7 +5132,8 @@ void MainWindow::OnConfigure() {
     }
     InitializeHotkeys();
 
-    if (UISettings::values.theme != old_theme) {
+    const bool background_tone_restored = restore_background_tone();
+    if (background_tone_restored || UISettings::values.theme != old_theme) {
         UpdateUITheme();
     }
     if (UISettings::values.enable_discord_presence.GetValue() != old_discord_presence) {
