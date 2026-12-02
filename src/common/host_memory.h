@@ -148,6 +148,10 @@ private:
     /// Windows: the fault handler calls `pause` once it has accepted a fault, before it commits
     /// or retries (nullptr: none). Elsewhere it does nothing.
     static void SetFaultCommitPauseForTest(void (*pause)());
+    /// Windows: a section's release calls `entered` once it has marked its registration as being
+    /// removed, before it waits for the fault handlers holding it (nullptr: none). Elsewhere it
+    /// does nothing.
+    static void SetRemoveRangeEnteredForTest(void (*entered)());
 
     size_t backing_size{};
     size_t virtual_size{};

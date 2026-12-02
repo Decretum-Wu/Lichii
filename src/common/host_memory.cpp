@@ -89,6 +89,7 @@ thread_local HostMemory::AllocationTestControl* HostMemory::allocation_test_cont
 
 #ifndef _WIN32
 void HostMemory::SetFaultCommitPauseForTest(void (*)()) {}
+void HostMemory::SetRemoveRangeEnteredForTest(void (*)()) {}
 #endif
 
 [[maybe_unused]] constexpr size_t PageAlignment = 0x1000;
@@ -187,6 +188,8 @@ CommitStats g_untracked_stats; ///< Counts for a section committed whole, which 
 std::mutex g_backing_ranges_mutex;
 /// Tests: called by the handler once it has accepted a fault, before it commits or retries.
 std::atomic<void (*)()> g_fault_commit_pause{};
+/// Tests: called by RemoveRange once the slot is marked odd, before it waits for the handlers.
+std::atomic<void (*)()> g_remove_range_entered{};
 
 /// One registration as the handler read it, and the sequence it read it at.
 struct Registration {
@@ -293,6 +296,9 @@ void RemoveRange(uintptr_t begin) {
         }
         const u64 sequence = range.sequence.load(std::memory_order_relaxed);
         range.sequence.store(sequence + 1, std::memory_order_seq_cst);
+        if (auto* const entered = g_remove_range_entered.load(std::memory_order_acquire)) {
+            entered();
+        }
         // A handler that took its hold before it could see the odd sequence finishes first; one
         // that takes it later sees the slot changing and declines. The wait never gives up: a
         // handler held for long (its thread suspended by a debugger or the system) must not commit
@@ -418,6 +424,10 @@ LONG WINAPI ReservedBackingFaultHandler(PEXCEPTION_POINTERS info) {
 
 void HostMemory::SetFaultCommitPauseForTest(void (*pause)()) {
     g_fault_commit_pause.store(pause, std::memory_order_release);
+}
+
+void HostMemory::SetRemoveRangeEnteredForTest(void (*entered)()) {
+    g_remove_range_entered.store(entered, std::memory_order_release);
 }
 
 class HostMemory::Impl {

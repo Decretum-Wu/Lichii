@@ -57,6 +57,12 @@ public:
         HostMemory::SetFaultCommitPauseForTest(pause);
     }
 
+    /// Windows: a section's release calls `entered` once it has marked its registration as being
+    /// removed, before it waits for the fault handlers holding it (nullptr: none).
+    static void SetRemoveRangeEntered(void (*entered)()) {
+        HostMemory::SetRemoveRangeEnteredForTest(entered);
+    }
+
     /// Makes every CommitBacking of the memory fail, as when Windows is out of commit.
     static void FailCommits(HostMemory& memory, bool fail) {
         memory.commits_left_for_test = fail ? 0 : HostMemory::NoCommitLimit;

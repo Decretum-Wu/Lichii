@@ -248,12 +248,22 @@ std::atomic<bool> g_handler_paused{false};
 std::atomic<bool> g_handler_released{false};
 std::atomic<int> g_order{0};
 std::atomic<int> g_handler_resumed{0};
+std::atomic<bool> g_teardown_entered{false};
 void PauseHandler() {
     g_handler_paused.store(true);
     while (!g_handler_released.load()) {
         std::this_thread::yield();
     }
     g_handler_resumed = ++g_order;
+}
+void TeardownEntered() {
+    g_teardown_entered.store(true);
+}
+
+/// VirtualQuery without Catch2's REQUIRE: for the interval in which the handler is paused, where a
+/// throw would unwind into the threads' joins before the pause is released. False if it failed.
+bool QueryQuiet(const void* address, MEMORY_BASIC_INFORMATION& info) {
+    return VirtualQuery(address, &info, sizeof(info)) == sizeof(info);
 }
 
 // Writes the byte; false if the access still faulted after the vectored handler. That happens
@@ -288,16 +298,24 @@ TEST_CASE("A section's teardown waits for a fault handler that accepted it",
     g_handler_released = false;
     g_order = 0;
     g_handler_resumed = 0;
+    g_teardown_entered = false;
     Common::HostMemoryTestAccess::SetFaultCommitPause(&PauseHandler);
+    Common::HostMemoryTestAccess::SetRemoveRangeEntered(&TeardownEntered);
     SCOPE_EXIT {
         g_handler_released = true;
         Common::HostMemoryTestAccess::SetFaultCommitPause(nullptr);
+        Common::HostMemoryTestAccess::SetRemoveRangeEntered(nullptr);
     };
     std::atomic<bool> written{false};
     std::jthread writer{[&] {
         // Faults: the handler accepts it and pauses before committing.
         written = WriteByte(backing + 0x10000, 0x5a);
     }};
+    // Declared after the threads, so it runs before their joins: whatever leaves this scope, the
+    // handler is let go first and the joins can't wait on it.
+    SCOPE_EXIT {
+        g_handler_released = true;
+    };
     // A handler that declines the fault (or isn't the one that sees it) never pauses: the write
     // then fails in WriteByte and the writer ends. Give up after a deadline instead of waiting.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
@@ -315,15 +333,32 @@ TEST_CASE("A section's teardown waits for a fault handler that accepted it",
         memory.reset();
         teardown_done = ++g_order;
     }};
-    std::this_thread::sleep_for(std::chrono::milliseconds{200});
-    CHECK(teardown_done.load() == 0);
-    CHECK(Query(backing).Type == MEM_MAPPED);
-    CHECK(Query(backing + 0x10000).State == MEM_RESERVE);
+    SCOPE_EXIT {
+        g_handler_released = true; // before the teardown's join, as for the writer's
+    };
+    // Nothing in the interval until the handler is let go may throw (see QueryQuiet): the results
+    // are recorded and checked after.
+    const auto entered_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (!g_teardown_entered.load() && std::chrono::steady_clock::now() < entered_deadline) {
+        std::this_thread::yield();
+    }
+    const bool entered = g_teardown_entered.load();
+    // The teardown is inside RemoveRange, waiting for the handler. Give it time to go on wrongly.
+    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+    const int done_while_held = teardown_done.load();
+    MEMORY_BASIC_INFORMATION view{};
+    MEMORY_BASIC_INFORMATION page{};
+    const bool queried = QueryQuiet(backing, view) && QueryQuiet(backing + 0x10000, page);
     // Let the handler go: it commits in the view that is still mapped, and only once it has let
     // go does the teardown remove the registration and unmap.
     g_handler_released = true;
     writer.join();
     teardown.join();
+    CHECK(entered);
+    CHECK(done_while_held == 0);
+    REQUIRE(queried);
+    CHECK(view.Type == MEM_MAPPED);
+    CHECK(page.State == MEM_RESERVE);
     CHECK(g_handler_resumed.load() == 1);
     CHECK(teardown_done.load() == 2);
     // Once the handler let go, the teardown may unmap before the retried store runs: the order
