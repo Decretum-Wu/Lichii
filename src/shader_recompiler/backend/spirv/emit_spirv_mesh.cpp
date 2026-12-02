@@ -905,9 +905,9 @@ std::vector<u32> EmitMeshEmulationDistribution(const Profile& profile) {
     const Id begin_draw{module.OpLabel()};
     const Id continue_draw{module.OpLabel()};
     const Id draw_merge{module.OpLabel()};
+    const Id first_chunk{module.OpIEqual(bool_type, args_base, constant(0))};
     module.OpSelectionMerge(draw_merge, spv::SelectionControlMask::MaskNone);
-    module.OpBranchConditional(module.OpIEqual(bool_type, args_base, constant(0)), begin_draw,
-                               continue_draw);
+    module.OpBranchConditional(first_chunk, begin_draw, continue_draw);
     module.AddLabel(begin_draw);
     module.OpStore(word(args, constant(draw + 1)), constant(1));
     module.OpStore(word(args, constant(draw + 2)), constant(0));
