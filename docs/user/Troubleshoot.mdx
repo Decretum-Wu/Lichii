@@ -64,6 +64,12 @@ Corrupted Windows system files are only one possible cause of a no-log startup f
 2. Open **Event Viewer** (`eventvwr.msc`), then check **Windows Logs > Application** for an error at the time of the failed launch.
 3. If the runtime is installed and the issue persists, use Microsoft's guidance to diagnose Windows system-file problems.
 
+## A game shows an error dialog
+
+The desktop app shows the error code supplied by the game. Choose **OK** to dismiss the dialog, or use the window close control or system close shortcut to quit Eglantine while the dialog is open.
+
+If a game shows `2162-0102`, it reported a userland assertion. Include the emulator log and the steps leading up to the dialog when reporting the issue. See [How to Access Logs](./HowToAccessLogs.mdx).
+
 ## Linux: frames take seconds after a firmware TSC desync
 
 ### Symptom

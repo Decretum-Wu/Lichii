@@ -2803,6 +2803,7 @@ bool MainWindow::OnShutdownBegin() {
     }
 
     QtCommon::system->SetShuttingDown(true);
+    ErrorDisplayRequestExit();
     status_bar_update_timer.stop();
     LOG_INFO(Frontend, "Shutdown requested; waiting for emulation thread");
     discord_rpc->Pause();
@@ -2886,6 +2887,7 @@ void MainWindow::OnEmulationStopped() {
     }
 
     emulation_running = false;
+    ErrorDisplayRequestExit();
 
     discord_rpc->Update();
     Common::FeralGamemode::Stop();
@@ -3864,15 +3866,23 @@ void MainWindow::OnSaveConfig() {
 }
 
 void MainWindow::ErrorDisplayDisplayError(QString error_code, QString error_text) {
+    if (!emulation_running || close_pending || QtCommon::system->IsShuttingDown() ||
+        error_applet) {
+        return;
+    }
+
     error_applet = new OverlayDialog(render_window, *QtCommon::system, error_code, error_text,
                                      QString{}, tr("OK"), Qt::AlignLeft | Qt::AlignVCenter);
-    SCOPE_EXIT {
-        error_applet->deleteLater();
-        error_applet = nullptr;
-    };
-    error_applet->exec();
-
-    emit ErrorDisplayFinished();
+    error_applet->setWindowModality(Qt::NonModal);
+    error_applet->installEventFilter(this);
+    connect(error_applet, &QDialog::finished, this, [this] {
+        auto* dialog = std::exchange(error_applet, nullptr);
+        dialog->deleteLater();
+        if (emulation_running) {
+            emit ErrorDisplayFinished();
+        }
+    });
+    error_applet->show();
 }
 
 void MainWindow::ErrorDisplayRequestExit() {
@@ -6001,6 +6011,11 @@ bool MainWindow::ConfirmClose() {
 static void MakeMenuTranslucent(QMenu* menu);
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == error_applet && event->type() == QEvent::Close) {
+        event->ignore();
+        QTimer::singleShot(0, this, &QWidget::close);
+        return true;
+    }
     if (event->type() == QEvent::Polish) {
         if (auto* menu = qobject_cast<QMenu*>(watched)) {
             MakeMenuTranslucent(menu);
