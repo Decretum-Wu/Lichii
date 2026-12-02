@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <memory>
@@ -313,11 +314,17 @@ public:
         size_t resolve_buffer_index = ObtainBuffer<true>(num_slots_used);
         resolve_buffers.push_back(resolve_buffer_index);
         size_t base_offset = 0;
-        // AMD's drivers wait on each query of a WAIT_BIT copy separately (3.8 us per query, ~5 ms
-        // a frame in Ocarina). Queries complete in order on the queue, so waiting for the newest
-        // one is enough before copying the range without the wait.
+        // AMD's existing workaround waits on the newest query to avoid a wait for each slot.
+        // The Windows Intel path is a tester trial, not a driver ordering guarantee.
         const bool wait_on_last =
-            driver_id == VK_DRIVER_ID_AMD_PROPRIETARY || driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE;
+            driver_id == VK_DRIVER_ID_AMD_PROPRIETARY || driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
+            (driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS && [] {
+                static const bool enabled = [] {
+                    const char* const value = std::getenv("EDEN_NX2_INTEL_QUERY_WAIT_LAST");
+                    return value && value[0] == '1' && value[1] == '\0';
+                }();
+                return enabled;
+            }());
 
         ApplyBanksWideOp<true>(pending_sync, [&](SamplesQueryBank* bank, size_t start,
                                                  size_t amount) {
