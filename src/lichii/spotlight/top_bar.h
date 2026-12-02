@@ -34,6 +34,17 @@ inline constexpr bool HiddenMenuBar = true;
 /// after a restart.
 bool ClientFrame();
 
+/// Whether the system rounds windows and draws their border itself, as Windows 11 does.
+bool SystemRoundsWindows();
+
+/// The radius, in device-independent pixels, a window's corners are clipped to now. FrameEdges
+/// draws the outline along it. Unset or 0 while the window is square.
+inline constexpr char WindowCornerRadiusProperty[] = "windowCornerRadius";
+
+/// Set on a window while it fills its screen as a borderless window instead of exclusive
+/// fullscreen. Its corners stay square.
+inline constexpr char BorderlessFullscreenProperty[] = "lichiiBorderlessFullscreen";
+
 #ifdef Q_OS_WIN
 inline constexpr bool NativeMainWindowFrame = true;
 
@@ -61,7 +72,8 @@ inline bool QtFramelessMainWindow() {
 }
 
 /// Resize handles along the edges of a frameless window, masked to leave the inside clickable.
-/// They also draw the window's 1 px outline, which Windows 11 draws itself.
+/// They also draw the window's 1 px outline, which Windows 11 draws itself. On Windows they only
+/// draw it: the native frame handles resizing.
 class FrameEdges final : public QWidget {
 public:
     explicit FrameEdges(QWidget* parent);

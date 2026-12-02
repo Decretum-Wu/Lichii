@@ -40,6 +40,17 @@ bool ClientFrame() {
 #endif
 }
 
+bool SystemRoundsWindows() {
+#ifdef Q_OS_WIN
+    static const bool rounds =
+        QOperatingSystemVersion::current() >=
+        QOperatingSystemVersion(QOperatingSystemVersion::Windows, 10, 0, 22000);
+    return rounds;
+#else
+    return false;
+#endif
+}
+
 namespace {
 
 void ToggleMaximized(QWidget* window) {
@@ -409,22 +420,20 @@ FrameEdges::FrameEdges(QWidget* parent) : QWidget(parent) {
 
 void FrameEdges::paintEvent(QPaintEvent*) {
     const QWidget* frame = window();
-    if (!frame->windowFlags().testFlag(Qt::FramelessWindowHint) ||
+    // On Windows the main window keeps its native frame without the caption.
+    if ((!frame->windowFlags().testFlag(Qt::FramelessWindowHint) && !NativeMainWindowFrame) ||
         (frame->windowState() & (Qt::WindowMaximized | Qt::WindowFullScreen))) {
         return;
     }
-#ifdef Q_OS_WIN
     // DWM draws the border of the rounded windows ApplyDarkToTopLevel asks for.
-    if (QOperatingSystemVersion::current() >=
-        QOperatingSystemVersion(QOperatingSystemVersion::Windows, 10, 0, 22000)) {
+    if (SystemRoundsWindows()) {
         return;
     }
-#endif
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(QPen(Color::WindowOutline(), 1));
     painter.setBrush(Qt::NoBrush);
-    const qreal radius = frame->mask().isEmpty() ? 0 : Radius::Tile - 0.5;
+    const qreal radius = std::max(0.0, frame->property(WindowCornerRadiusProperty).toReal() - 0.5);
     painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
 }
 
