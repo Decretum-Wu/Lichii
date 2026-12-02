@@ -2218,6 +2218,10 @@ void Maxwell3D::FrontTrackInstanceLoop(FrontState& fs, u32 method, u32 value) {
     case MAXWELL3D_REG_INDEX(inline_index_4x8.index0):
         fs.instance_loop = false; // DrawMode::InlineIndex: draw.end draws
         break;
+    case MAXWELL3D_REG_INDEX(vertex_array_instance_first):
+    case MAXWELL3D_REG_INDEX(vertex_array_instance_subsequent):
+        fs.instance_loop = false; // They draw at once and leave DrawMode::General
+        break;
     default:
         break;
     }
