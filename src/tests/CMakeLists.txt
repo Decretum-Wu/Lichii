@@ -571,6 +571,7 @@ if (NOT ANDROID)
 
     add_executable(config_tests
         common/first_run_config.cpp
+        common/online_speed.cpp
         common/recommended_settings.cpp
         common/resolution_scaling.cpp
         ../frontend_common/profile_import.cpp
