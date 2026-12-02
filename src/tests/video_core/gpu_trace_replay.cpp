@@ -128,12 +128,17 @@ TEST_CASE("A replay fails its bring-up when a snapshot SMMU map is refused",
         WriteConfig(writer);
         writer.WritePod(RecordType::SmmuMap, SmmuMapRecord{0x100000, 0x10000, 0x1000});
         writer.Write(RecordType::SnapshotEnd, std::span<const u8>{});
+        // A record the stream rejects with an error of its own: a replay that went on past the
+        // dropped map fails here instead, so the commit error can only come from the bring-up.
+        const u8 short_present = 0;
+        writer.Write(RecordType::Present, std::span<const u8>{&short_present, 1});
         REQUIRE(writer.Finish());
     }
     std::string error;
-    // Before the fix, the dropped map was only noticed at the end of the stream.
+    // Before the fix, the replay went on into the stream and stopped at the short present.
     CHECK_FALSE(ReplayRefusingCommits(trace, directory / "out", error));
     CHECK(error.find("could not be committed") != std::string::npos);
+    CHECK(error.find("short present record") == std::string::npos);
     CHECK_FALSE(std::filesystem::exists(directory / "out" / "frames.json"));
 }
 

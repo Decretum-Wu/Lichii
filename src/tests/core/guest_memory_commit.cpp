@@ -208,10 +208,11 @@ TEST_CASE("The fault handler commits a section's pages while other sections come
     // Another thread registers and removes sections the whole time, reusing the handler's slots.
     // A handler that read a slot's range from two registrations, or committed in a view that went,
     // shows here as a missed or wrong commit, or as an access violation.
-    std::atomic<bool> stop{false};
+    // A jthread: a REQUIRE that throws below stops and joins it on the way out, where a joinable
+    // std::thread would end the whole tests binary (std::terminate).
     std::atomic<size_t> churned{0};
-    std::thread churn{[&] {
-        while (!stop.load(std::memory_order_relaxed)) {
+    std::jthread churn{[&churned](std::stop_token stop) {
+        while (!stop.stop_requested()) {
             const Common::HostMemory other{Backing, Virtual};
             churned.fetch_add(1, std::memory_order_relaxed);
         }
@@ -233,7 +234,7 @@ TEST_CASE("The fault handler commits a section's pages while other sections come
         backing[offset] = 0x5a;
         CHECK(backing[offset] == 0x5a);
     }
-    stop = true;
+    churn.request_stop();
     churn.join();
     CHECK(churned.load() > 0);
 }
