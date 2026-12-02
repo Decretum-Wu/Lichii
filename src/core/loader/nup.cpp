@@ -241,7 +241,8 @@ AppLoader::LoadResult AppLoader_NUP::Load(Kernel::KProcess& process, Core::Syste
 
     // Publish only after loading succeeds, before the guest can enumerate content.
     // Switch 2 edition programs can retain their Switch 1 application's DLC IDs.
-    FileSys::SetLooseAOC(nup->GetAddonRomFS(AddonApplicationId()));
+    FileSys::SetLooseAOC(nup->GetAddonRomFS(AddonApplicationId(), AlternateAddonApplicationId()),
+                        base_title_id);
 
     system.GetFileSystemController().RegisterProcess(
         process.GetProcessId(), base_title_id,
@@ -349,6 +350,20 @@ u64 AppLoader_NUP::AddonApplicationId() const {
                : base_title_id;
 }
 
+u64 AppLoader_NUP::AlternateAddonApplicationId() const {
+    const u64 native_base = FileSys::GetBaseTitleID(base_title_id);
+    const u64 legacy_base = FileSys::GetSwitch1ApplicationID(native_base);
+    if (native_base == legacy_base || (base_title_id & 0xF) == 0) {
+        return 0;
+    }
+
+    const u64 preferred = FileSys::GetBaseTitleID(AddonApplicationId());
+    if (preferred == native_base) {
+        return legacy_base;
+    }
+    return preferred == legacy_base ? native_base : 0;
+}
+
 ResultStatus AppLoader_NUP::ReadAddOnContent(std::vector<std::pair<u64, u32>>& out_content) {
     if (nup->GetStatus() != ResultStatus::Success) {
         return nup->GetStatus();
@@ -356,7 +371,8 @@ ResultStatus AppLoader_NUP::ReadAddOnContent(std::vector<std::pair<u64, u32>>& o
     if (!has_program) {
         return ResultStatus::ErrorNotInitialized;
     }
-    for (const auto& package : nup->GetAddonPackages(AddonApplicationId())) {
+    for (const auto& package :
+         nup->GetAddonPackages(AddonApplicationId(), AlternateAddonApplicationId())) {
         out_content.emplace_back(package.title_id, package.version);
     }
     return ResultStatus::Success;

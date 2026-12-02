@@ -7,6 +7,7 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include "common/assert.h"
@@ -143,17 +144,44 @@ namespace {
 // One global set, cleared on every boot and shutdown; only one title runs at a time.
 std::mutex loose_aoc_mutex;
 std::vector<std::pair<u64, VirtualFile>> loose_aoc;
+std::vector<std::pair<u64, VirtualFile>> loose_aoc_aliases;
 } // namespace
 
-void SetLooseAOC(std::vector<std::pair<u64, VirtualFile>> entries) {
+void SetLooseAOC(std::vector<std::pair<u64, VirtualFile>> entries, u64 program_id) {
     std::scoped_lock lk{loose_aoc_mutex};
     loose_aoc = std::move(entries);
+    loose_aoc_aliases.clear();
+
+    const u64 native_base = GetBaseTitleID(program_id);
+    const u64 legacy_base = GetSwitch1ApplicationID(native_base);
+    if (native_base == legacy_base || (program_id & 0xF) == 0) {
+        return;
+    }
+
+    // The guest may use either platform ID for the same edition add-on. Preserve both
+    // authored packages when present, and alias only the missing counterpart.
+    for (const auto& [id, romfs] : loose_aoc) {
+        const u64 base = GetBaseTitleID(id);
+        if ((base != native_base && base != legacy_base) ||
+            id != GetAOCBaseTitleID(base) + GetAOCID(id)) {
+            continue;
+        }
+        const u64 counterpart =
+            GetAOCBaseTitleID(base == native_base ? legacy_base : native_base) + GetAOCID(id);
+        if (std::ranges::find(loose_aoc, counterpart,
+                              &std::pair<u64, VirtualFile>::first) == loose_aoc.end()) {
+            loose_aoc_aliases.emplace_back(counterpart, romfs);
+        }
+    }
 }
 
 std::vector<u64> GetLooseAOCTitleIDs() {
     std::scoped_lock lk{loose_aoc_mutex};
     std::vector<u64> ids;
     for (const auto& [id, romfs] : loose_aoc) {
+        ids.push_back(id);
+    }
+    for (const auto& [id, romfs] : loose_aoc_aliases) {
         ids.push_back(id);
     }
     return ids;
@@ -171,11 +199,23 @@ VirtualFile RomFSFactory::Open(u64 title_id, StorageId storage, ContentRecordTyp
     }
 
     const std::shared_ptr<NCA> res = GetEntry(title_id, storage, type);
-    if (res == nullptr) {
-        return nullptr;
+    if (res != nullptr) {
+        if (auto romfs = res->GetRomFS()) {
+            return romfs;
+        }
     }
 
-    return res->GetRomFS();
+    if (type == ContentRecordType::Data) {
+        std::scoped_lock lk{loose_aoc_mutex};
+        for (const auto& [id, romfs] : loose_aoc_aliases) {
+            if (id == title_id) {
+                LOG_INFO(Service_FS, "Serving Switch 2 Edition add-on content {:016X} via alias",
+                         title_id);
+                return romfs;
+            }
+        }
+    }
+    return nullptr;
 }
 
 std::shared_ptr<NCA> RomFSFactory::GetEntry(u64 title_id, StorageId storage,

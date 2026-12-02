@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -19,10 +20,16 @@
 #include <fmt/format.h>
 #include <openssl/evp.h>
 
+#include "common/scope_exit.h"
+#include "core/core.h"
 #include "core/file_sys/nup_container.h"
 #include "core/file_sys/nup_writer.h"
 #include "core/file_sys/control_metadata.h"
+#include "core/file_sys/nca_metadata.h"
+#include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs.h"
+#include "core/file_sys/romfs_factory.h"
+#include "core/file_sys/system_archive/system_archive.h"
 #include "core/file_sys/vfs/vfs_real.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/loader/nup.h"
@@ -1160,6 +1167,65 @@ TEST_CASE("NUP packs a dump with program/<index> folders", "[nup]") {
     REQUIRE(addon_romfs.size() == 1);
     REQUIRE(Read(FileSys::ExtractRomFS(addon_romfs[0].second)->GetFile("pack.bin")) ==
             "addon v2");
+}
+
+TEST_CASE("NUP serves legacy edition DLC under the native data ID", "[nup]") {
+    constexpr u64 Edition = 0x040015100B514001ULL;
+    constexpr u64 LegacyBase = 0x010015100B514000ULL;
+    constexpr u64 NativeBase = 0x040015100B514000ULL;
+    constexpr u64 LegacyAddon = LegacyBase + 0x1001;
+    constexpr u64 NativeAddon = NativeBase + 0x1001;
+    TempDir temp;
+    const auto root = temp.path / "Wonder";
+    const auto update = root / "updates/327680/program/1";
+    Put(update / "exefs/main", "edition main");
+    Put(update / "exefs/main.npdm", Npdm(Edition));
+    Put(update / "romfs/data.bin", "edition data");
+    Put(root / "dlc/010015100B515001/0/updates/131072/program/0/romfs/addon.bin",
+        "legacy add-on");
+
+    bool has_native_addon = false;
+    SECTION("Legacy package only") {}
+    SECTION("Both platform packages are present") {
+        has_native_addon = true;
+        Put(root / "dlc/040015100B515001/0/romfs/addon.bin", "native add-on");
+    }
+
+    const auto archive = temp.path / "Wonder.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive, {}, {}, nullptr, nullptr) ==
+            FileSys::Nup::PackResult::Success);
+    FileSys::RealVfsFilesystem vfs;
+    const auto file = vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
+    Loader::AppLoader_NUP loader{file};
+    std::vector<std::pair<u64, u32>> content;
+    REQUIRE(loader.ReadAddOnContent(content) == Loader::ResultStatus::Success);
+    REQUIRE(content.size() == 1);
+    CHECK(content[0].first == (has_native_addon ? NativeAddon : LegacyAddon));
+    CHECK(content[0].second == (has_native_addon ? 0 : 131072));
+
+    NupContainer nup{file};
+    FileSys::SetLooseAOC(nup.GetAddonRomFS(NativeBase, LegacyBase), Edition);
+    SCOPE_EXIT { FileSys::SetLooseAOC({}); };
+    const auto registered = FileSys::GetLooseAOCTitleIDs();
+    CHECK(std::ranges::count(registered, NativeAddon) == 1);
+    CHECK(std::ranges::count(registered, LegacyAddon) == 1);
+
+    Core::System system;
+    FileSys::ContentProviderUnion provider;
+    const FileSys::RomFSFactory factory{loader, provider, system.GetFileSystemController()};
+    const auto read_addon = [&](u64 id) {
+        const auto romfs =
+            factory.Open(id, FileSys::StorageId::None, FileSys::ContentRecordType::Data);
+        REQUIRE(romfs);
+        const auto tree = FileSys::ExtractRomFS(romfs);
+        REQUIRE(tree);
+        return Read(tree->GetFile("addon.bin"));
+    };
+    CHECK(read_addon(LegacyAddon) == "legacy add-on");
+    CHECK(read_addon(NativeAddon) == (has_native_addon ? "native add-on" : "legacy add-on"));
+    CHECK_FALSE(factory.Open(NativeAddon + 1, FileSys::StorageId::None,
+                             FileSys::ContentRecordType::Data));
+    CHECK_FALSE(FileSys::SystemArchive::SynthesizeSystemArchive(NativeAddon + 1));
 }
 
 TEST_CASE("NUP single-program containers apply every update as in v1.0", "[nup]") {

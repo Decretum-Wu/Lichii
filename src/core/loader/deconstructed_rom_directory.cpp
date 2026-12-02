@@ -722,7 +722,7 @@ AppLoader_DeconstructedRomDirectory::LoadResult AppLoader_DeconstructedRomDirect
             for (const auto& [id, addon] : addons) {
                 LOG_INFO(Loader, "Loose add-on content {:016X} from the dump", id);
             }
-            FileSys::SetLooseAOC(std::move(addons));
+            FileSys::SetLooseAOC(std::move(addons), metadata.GetTitleID());
         }
 
         // Without this, fsp-srv SetCurrentProcess fails with ResultTargetNotFound.

@@ -60,6 +60,7 @@ public:
 private:
     /// Base title whose DLC IDs this container's add-on content uses (edition metadata aware).
     [[nodiscard]] u64 AddonApplicationId() const;
+    [[nodiscard]] u64 AlternateAddonApplicationId() const;
 
     std::unique_ptr<FileSys::NupContainer> nup;
     std::unique_ptr<AppLoader> secondary_loader;
