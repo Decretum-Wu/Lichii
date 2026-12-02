@@ -124,6 +124,12 @@ void Controller::Initialize() {
         ASSERT(user_arg_storage != nullptr);
 
         const auto& user_arg = user_arg_storage->GetData();
+        LOG_DEBUG(Service_HID,
+                  "Controller Support args: library_version={:#x}, mode={}, style_set={:#010x}, "
+                  "arg_size={:#x}, storage_size={:#x}",
+                  common_args.library_version, controller_private_arg.mode,
+                  static_cast<u32>(controller_private_arg.style_set),
+                  controller_private_arg.arg_size, user_arg.size());
         switch (controller_applet_version) {
         case ControllerAppletVersion::Version3:
         case ControllerAppletVersion::Version4:
