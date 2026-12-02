@@ -117,7 +117,7 @@ set(SHADER_FILES
 
 if (HAIKUOS)
     # glslangValidator WILL crash, glslang will not
-    set(GLSLANGVALIDATOR "glslang")
+    set(GLSLANGVALIDATOR "glslang" CACHE STRING "Shader compiler")
 else()
     # Normal sane platform who doesn't have a CRASHING glslangValidator
     find_program(GLSLANGVALIDATOR "glslangValidator")
