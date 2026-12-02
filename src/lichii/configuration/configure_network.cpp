@@ -209,7 +209,11 @@ void ConfigureNetwork::ShowNetworkInterfaces(const std::string& saved) {
     ui->network_interface->addItem(
         automatic ? tr("Automatic: %1").arg(label(*automatic)) : tr("Automatic"), QString{});
     for (const auto& iface : interfaces) {
-        ui->network_interface->addItem(label(iface), QString::fromStdString(iface.name));
+        const auto name = QString::fromStdString(iface.name);
+        // A saved name resolves to the adapter's first address, so list only that one.
+        if (ui->network_interface->findData(name) < 0) {
+            ui->network_interface->addItem(label(iface), name);
+        }
     }
     ui->network_interface->setCurrentIndex(
         std::max(ui->network_interface->findData(QString::fromStdString(saved)), 0));

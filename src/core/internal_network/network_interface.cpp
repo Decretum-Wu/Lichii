@@ -332,10 +332,16 @@ std::optional<NetworkInterface> GetDefaultNetworkInterface(
         return std::nullopt;
     }
     if (const auto address = DefaultRouteAddress()) {
-        const auto found = std::ranges::find_if(interfaces, [&address](const auto& iface) {
+        const auto has_address = [&address](const auto& iface) {
             return iface.ip_address.s_addr == address->s_addr;
-        });
-        if (found != interfaces.end()) {
+        };
+        if (const auto found = std::ranges::find_if(interfaces, has_address);
+            found != interfaces.end()) {
+            return *found;
+        }
+        // The route may leave from an adapter's secondary address, which the list leaves out.
+        const auto all = GetAvailableNetworkInterfaces(true);
+        if (const auto found = std::ranges::find_if(all, has_address); found != all.end()) {
             return *found;
         }
     }
