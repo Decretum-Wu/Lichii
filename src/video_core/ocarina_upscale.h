@@ -21,8 +21,6 @@
 
 namespace VideoCommon::OcarinaUpscale {
 
-constexpr u64 ProgramId = 0x0400486024DEC000ULL;
-
 // The post-tonemap chain is four dispatches; the third samples the tonemapped 3D scene frame and
 // the fourth writes the anti-aliased / upscaled result before HUD rendering.
 // Match by either lowered ShaderInfo::unique_identifier (*Hash) or raw guest code key (*Key):

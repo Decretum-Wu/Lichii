@@ -71,6 +71,9 @@ outside the runner's control.
 
 ## Define a case per game and save
 
+See the [benchmark save bank](./save-bank) for the folder structure and how to
+package a save with its replay route.
+
 Copy the example suite and add one case per save or starting scene, with a unique
 `id`, `program_id`, and `game`. An optional `title` labels the game in the launcher.
 A boot sequence can select a particular in-game
@@ -86,7 +89,9 @@ directory for each case:
 
 Put this object in the case's `save` field. `source` is relative to the manifest
 directory and should contain the contents of the title save directory.
-`target` is the active title save path relative to NAND. Newer layouts use
+Use `"target": "auto"` to find the single matching title save in the local NAND.
+When the lookup is ambiguous, set `target` to the active title save path
+relative to NAND. Newer layouts use
 `user/save/account/PROFILE_UUID/BASE_PROGRAM_ID/0` or
 `user/save/device/BASE_PROGRAM_ID/0`, where the low byte of `BASE_PROGRAM_ID`
 is zero. A legacy target is rejected if the cloned NAND has a newer save
@@ -106,7 +111,10 @@ menu order. Set the count to the number of populated entries for your profile.
 `{"wait_text": "Camera"}` to wait for text in a screenshot. The last three
 support `timeout_s`. A text checkpoint may also include `steps` to replay
 between unsuccessful checks, for example to advance tutorial dialogue.
-`measure` is one array of controller steps issued as a
+Omit both `measure` and `input_file` for the default right-stick camera sweep.
+Use `input_file` for a separate JSON route or player-one TAS `.txt` recording;
+the path is relative to the suite. Inline `measure` is an alternative to
+`input_file`. It is one array of controller steps issued as a
 single [NX2 input sequence](./debug-mcp). Each step holds for `frames`
 **presents**, with optional `buttons`, `left_stick`, and `right_stick`. Stick
 axes range from −1 to 1, with positive Y up. For example:

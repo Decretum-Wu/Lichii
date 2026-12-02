@@ -36,6 +36,7 @@
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include "common/game_ids.h"
 #include "common/httplib.h"
 #include "common/logging.h"
 #include "common/string_util.h"
@@ -108,7 +109,7 @@ std::string NormalizeGameSlug(std::string title) {
 
 std::string ResolveGameNameAlias(const std::string& raw_name, u64 title_id) {
     static const std::unordered_map<u64, std::string> by_title_id{
-        {0x0400C3F00006E000ULL, "Mario Kart World"},
+        {Common::GameIds::MarioKartWorldProgramId, "Mario Kart World"},
         {0x0100000000010000ULL, "Super Mario Odyssey"},
         {0x0100152000022000ULL, "Mario Kart 8 Deluxe"},
         {0x01007EF00011E000ULL, "The Legend of Zelda: Breath of the Wild"},

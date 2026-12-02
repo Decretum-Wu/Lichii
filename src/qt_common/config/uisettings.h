@@ -261,15 +261,11 @@ struct Values {
 
     // perf overlay
     Setting<bool> show_perf_overlay{linkage, false, "show_perf_overlay", Category::UiGameList};
-    /// The overlay also shows the host CPU and GPU model names.
-    Setting<bool> perf_overlay_show_specs{linkage, false, "perf_overlay_show_specs",
-                                          Category::UiGameList};
-    /// The overlay also shows host CPU and GPU temperatures, where sensors report them.
-    Setting<bool> perf_overlay_show_temps{linkage, false, "perf_overlay_show_temps",
-                                          Category::UiGameList};
-    /// The overlay shows the busy host threads and their percentages.
-    Setting<bool> perf_overlay_show_threads{linkage, true, "perf_overlay_show_threads",
-                                            Category::UiGameList};
+    /// Item order and visibility for the overlay; a leading '-' hides an item. The default must
+    /// match PerfOverlayDefaultLayout in yuzu/render/perf_overlay_layout.h.
+    Setting<std::string> perf_overlay_layout{
+        linkage, "stats,graph,-specs,resources,-temps,threads,limiter", "perf_overlay_layout",
+        Category::UiGameList};
     /// The overlay's starting corner: 0 top left, 1 top right, 2 bottom left, 3 bottom right.
     Setting<u8> perf_overlay_position{linkage, 0, "perf_overlay_position", Category::UiGameList};
 

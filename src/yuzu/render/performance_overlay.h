@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <QFont>
@@ -16,6 +17,7 @@
 #include <QWidget>
 
 #include "common/common_types.h"
+#include "yuzu/render/perf_overlay_layout.h"
 #include "yuzu/render/perf_sampler.h"
 
 namespace Core {
@@ -38,12 +40,8 @@ enum class PerfOverlayPosition : u8 {
 
 /// What the panel shows besides frame pacing and host load.
 struct PerfOverlayOptions {
-    /// The host CPU and GPU model names.
-    bool show_specs = false;
-    /// Host CPU and GPU temperatures, when sensors report them.
-    bool show_temps = false;
-    /// The per-thread busy rows and their percentages.
-    bool show_threads = true;
+    /// Item order and visibility, as serialized by SerializePerfOverlayLayout.
+    std::string layout = std::string{PerfOverlayDefaultLayout};
     /// The corner the panel starts in.
     PerfOverlayPosition position = PerfOverlayPosition::TopLeft;
 };
@@ -111,10 +109,12 @@ private:
     /// Thread rows to draw, and how many busy ones did not fit.
     std::vector<PerfThreadGroup> ShownThreads(int& hidden) const;
     int ThreadColumns(size_t rows) const;
-    /// Whether each optional line is drawn (the option is on and there is something to show).
-    bool ShowCpuSpec() const;
-    bool ShowGpuSpec() const;
-    bool ShowTemps() const;
+    /// Whether there is data for each optional line.
+    bool HasCpuSpec() const;
+    bool HasGpuSpec() const;
+    bool HasTemps() const;
+    /// The space reserved for an item, whether or not it is enabled.
+    int SectionHeight(PerfOverlayItem item) const;
     int ContentHeight() const;
     /// Keeps the panel and its Wayland surface the size of the enabled content.
     void SyncPanelSize();
@@ -141,6 +141,7 @@ private:
 
     PerfOverlayOptions m_options;
     OptionsProvider m_options_provider;
+    std::vector<PerfOverlayEntry> m_layout;
     QString m_gpu_name;
     int m_panel_height = 0;
     PerfOverlayPosition m_position = PerfOverlayPosition::TopLeft;

@@ -29,9 +29,11 @@ VSync controls synchronization with display refresh and can affect tearing and p
 
 **View > Show Performance Overlay** (default hotkey `Ctrl+V`) draws the **EGL PERF** panel over the running game. It shows emulation speed, FPS and frame-time statistics, a frame-time graph, host CPU and GPU load, RAM and VRAM use, busy emulator threads, and a limiter verdict.
 
-The **UI** configuration page has a **Performance Overlay** section. **Show CPU and GPU Names** adds the detected model names to the panel. **Show CPU and GPU Temperatures** adds sensor readings where the system reports them. On Linux, the CPU package temperature comes from hwmon or thermal zones, and the GPU temperature from NVIDIA's NVML driver or the AMD GPU's hwmon interface. On Windows, NVIDIA GPU temperatures come from NVML; there is no dependable CPU temperature source outside vendor tools. macOS exposes neither through a supported interface. The panel omits readings that are unavailable.
+The **UI** configuration page has a **Performance Overlay** section. Its **Items** list controls which blocks the panel draws and in what order: check an item to show it, clear it to hide it, and drag the row to move it. Each row has a small grip on the left to show it can be dragged, and a highlight line shows where it will land. The available items are frame statistics, the frame-time graph, CPU and GPU names, host resources, CPU and GPU temperatures, host threads with their percentages, and the limiter verdict. The panel header stays at the top.
 
-**Show Host Threads** controls the per-thread busy rows and percentages. **Position** selects the corner the panel starts in: top left, top right, bottom left, or bottom right. Dragging the panel moves it elsewhere for that session; choosing another position, or starting the next game, puts it back in the selected corner.
+Temperatures appear where the system reports them. On Linux, the CPU package temperature comes from hwmon or thermal zones, and the GPU temperature from NVIDIA's NVML driver or the AMD GPU's hwmon interface. On Windows, NVIDIA GPU temperatures come from NVML; there is no dependable CPU temperature source outside vendor tools. macOS exposes neither through a supported interface. The panel omits readings that are unavailable.
+
+**Position** selects the corner the panel starts in: top left, top right, bottom left, or bottom right. Dragging the panel moves it elsewhere for that session; choosing another position, or starting the next game, puts it back in the selected corner.
 
 ## Performance tab and NX2 switches
 

@@ -26,6 +26,7 @@ import time
 # Python -I omits the script directory; these modules come from this checkout.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from debug_mcp import BUTTONS, Emulator, EmulatorError
+from benchmark_input import CAMERA, read_input
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,6 +61,17 @@ def source_path(base, value):
     return (base / Path(expanded).expanduser()).resolve()
 
 
+def title_save_paths(nand, program):
+    root = nand / "user/save"
+    base = f"{int(program, 16) & ~0xFF:016X}"
+    candidates = [
+        *root.glob(f"0000000000000000/*/{program.upper()}"),
+        *root.glob(f"account/*/{base}/0"),
+        root / "device" / base / "0",
+    ]
+    return sorted(path for path in candidates if path.is_dir())
+
+
 def validate_steps(steps):
     require(isinstance(steps, list) and 1 <= len(steps) <= 1000,
             "expected 1–1000 input steps")
@@ -82,14 +94,19 @@ def validate_steps(steps):
 
 def validate_case(case):
     require(case.keys() <= {"id", "title", "game", "program_id", "boot", "measure", "enabled", "save",
-                            "max_seconds", "timeout_s", "expected_scene"},
+                            "max_seconds", "timeout_s", "expected_scene", "input_file"},
             f"unknown fields in case {case['id']}")
     if "title" in case:
         require(isinstance(case["title"], str) and case["title"].strip(), "title must be nonempty text")
     require(type(case.get("enabled", True)) is bool, "enabled must be true or false")
     require(re.fullmatch(r"[0-9A-Fa-f]{16}", case.get("program_id", "")),
             "program_id must contain 16 hex digits")
-    validate_steps(case.get("measure"))
+    if "input_file" in case:
+        require("measure" not in case, "use either measure or input_file")
+        require(isinstance(case["input_file"], str) and case["input_file"].strip(),
+                "input_file must be a path")
+    elif "measure" in case:
+        validate_steps(case["measure"])
     require(seconds(case.get("timeout_s", 120)), "invalid measurement timeout_s")
     require(seconds(case.get("max_seconds", 360)), "invalid max_seconds")
     boot = case.get("boot", [])
@@ -115,6 +132,8 @@ def validate_case(case):
         save = case["save"]
         require(isinstance(save, dict) and save.keys() == {"source", "target"},
                 "save needs source and target")
+        if save["target"] == "auto":
+            return
         target = Path(save["target"]).as_posix()
         title = case["program_id"].upper()
         base_title = f"{int(title, 16) & ~0xFF:016X}"
@@ -192,6 +211,18 @@ def load_suite(manifest, selected_cases, selected_variants, *, include_disabled=
     variants = {key: value for key, value in variants.items()
                 if not selected_variants or key in selected_variants}
     require(cases and variants, "select at least one case and one variant")
+    for name, case in cases.items():
+        if "input_file" in case:
+            path = source_path(manifest.parent, case["input_file"])
+            try:
+                steps = read_input(path)
+                validate_steps(steps)
+            except (OSError, ValueError) as error:
+                raise ValueError(f"{name}: {path}: {error}") from error
+            cases[name] = {key: value for key, value in case.items() if key != "input_file"}
+            cases[name]["measure"] = steps
+        elif "measure" not in case:
+            cases[name] = {**case, "measure": CAMERA}
     return suite, cases, variants
 
 
@@ -583,6 +614,9 @@ def main():
         require(1 <= args.video_fps <= 60, "video-fps must be in 1..60")
         baseline = suite.get("baseline", next(iter(variants)))
         require(baseline in suite.get("variants", DEFAULT_VARIANTS), "unknown baseline variant")
+        home = Path.home()
+        data_home = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
+        args.data_dir = (args.data_dir or data_home / "eglantine").resolve()
         for case in cases.values():
             game = source_path(args.games_dir or manifest.parent, case["game"])
             require(game.is_file() or game.is_dir(), f"missing game for {case['id']}: {game}")
@@ -591,6 +625,13 @@ def main():
                 snapshot = source_path(manifest.parent, case["save"]["source"])
                 require(snapshot.is_dir(), f"missing snapshot for {case['id']}: {snapshot}")
                 case["save"]["source"] = str(snapshot)
+                if case["save"]["target"] == "auto":
+                    nand = args.data_dir / "nand"
+                    paths = title_save_paths(nand, case["program_id"])
+                    require(len(paths) == 1, f"{case['id']}: found {len(paths)} matching NAND save "
+                            "directories; start the game and create a local save if none exist, "
+                            "or set save.target to the active NAND-relative path if ambiguous")
+                    case["save"]["target"] = paths[0].relative_to(nand).as_posix()
         for case in cases.values():
             print(f"{case['id']}: {case['game']} — {', '.join(variants)} × {repeats}", flush=True)
         if args.dry_run:
@@ -599,10 +640,7 @@ def main():
         args.output = args.output.resolve()
         args.binary = args.binary.resolve()
         require(args.binary.is_file() and os.access(args.binary, os.X_OK), f"missing executable: {args.binary}")
-        home = Path.home()
-        data_home = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
         config_home = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
-        args.data_dir = (args.data_dir or data_home / "eglantine").resolve()
         for name in ("keys", "nand"):
             require((args.data_dir / name).is_dir(), f"missing {name} directory in {args.data_dir}")
         if not args.config:

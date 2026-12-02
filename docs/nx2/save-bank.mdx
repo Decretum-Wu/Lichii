@@ -1,0 +1,143 @@
+---
+title: NX2 Benchmark Save Bank
+---
+
+# NX2 benchmark save bank
+
+Keep one folder per game, named with its 16-digit program ID, and one export per
+benchmark scene. A scene can hold a single game save or a complete title save
+with several in-game slots.
+
+## What to fill in
+
+Keep the bank in the [Eglantine docs repository](https://github.com/Eglantine-Community/docs/tree/master/benchmark-saves),
+in its top-level `benchmark-saves/` directory. In a checkout next to Emulator,
+that is `../eglantine-docs/benchmark-saves/`. The Emulator repository contains
+the runner and this index. A separate data repository is only needed if the
+bank grows enough to make normal docs checkouts unwieldy.
+
+Copy `_template/` to a new program-ID directory and adapt it:
+
+```text
+benchmark-saves/
+├── 0400486024DEC000/             # Ocarina of Time
+│   ├── suite.json                 # Benchmark cases for this game
+│   └── scenes/
+│       └── kokiri-forest/
+│           ├── README.md          # Version, spawn point, load slot, caveats
+│           ├── save/              # Contents of the title save directory
+│           └── input.txt           # Optional TAS recording (or input.json)
+├── 0400C3F00006E000/             # Mario Kart World
+│   ├── suite.json
+│   └── scenes/
+│       └── mushroom-cup/
+│           ├── README.md
+│           └── save/
+└── 0400380020056000/             # Splatoon Raiders
+    ├── suite.json
+    └── scenes/
+        └── opening-island-post-tutorial/
+            ├── README.md
+            └── save/
+```
+
+In Eglantine, open the game's save data location. Copy the contents of that
+directory into the scene's `save/` folder, preserving everything below it.
+For Ocarina of Time this means keeping `slot_*` directories and any
+title-level files together. Do not copy the parent profile or NAND directory.
+
+For each scene, record the game version, language if the route checks
+on-screen text, the slot or checkpoint to load, and what should be visible
+when the route starts. Note which graphics variants reached that scene.
+
+## Point the runner at a save
+
+Copy the relevant case from the starter suite into the game's `suite.json`,
+or adapt the template. Update its `boot` sequence so it opens the exported
+save and reaches the desired scene before measurement. Add a `save` field:
+
+```json
+{
+  "save": {
+    "source": "scenes/kokiri-forest/save",
+    "target": "auto"
+  }
+}
+```
+
+`source` is relative to `suite.json`. `auto` uses the unique matching title
+save folder in the downloader's NAND. If there is none, boot the game once
+and create a local save. If there are multiple, use Eglantine's **Open Save
+Data Location** and put the active directory's path relative to `nand/` in
+`target` in your local copy of the suite. The runner installs the export in
+temporary NAND for each trial.
+
+Open the game's `suite.json` in the [benchmark launcher](./benchmarks#pyside6-launcher).
+Set **Games directory** to your ROM library and adjust `game` in the local
+suite if your file has a different name. The bank does not include games.
+
+## Input mode 1: default camera sweep
+
+Leave both `measure` and `input_file` out of the case. Once `boot` finishes,
+the runner holds the left stick neutral and uses the right stick to pan
+right, left, up, and down, with neutral holds at the start and end. The
+sweep lasts 660 presents. Start in a scene with camera control; a menu,
+fixed-camera scene, or gyro-only tutorial needs a different boot point or
+an explicit input route.
+
+## Input mode 2: recorded replay
+
+1. In desktop Eglantine, open **TAS → Configure TAS** and enable TAS features.
+2. Load the bank save or reach its documented starting scene. Press the
+   **TAS Record** hotkey (default **Ctrl+F7**), play the segment, and press
+   it again to stop. If asked whether to overwrite player one's playback
+   script, you can choose **No**: the recorder still writes `record.txt`
+   to the configured TAS directory.
+3. Copy `record.txt` to `scenes/<scene>/input.txt`. In the case, add
+   `"input_file": "scenes/<scene>/input.txt"` and remove any inline `measure`.
+   To offer both modes for one save, give the two cases distinct IDs and
+   use the same `boot` and `save` for both.
+
+The runner converts a player-one TAS file to presented-frame holds and
+combines adjacent identical inputs. It accepts the standard buttons,
+D-pad, and two sticks; motion controls, touch, SL/SR, and other players
+are outside this replay format. Keep the route short: the limit is 36,000
+presents and 1,000 input steps after conversion. A noisy analog recording
+can hit the latter limit before the former.
+
+If you prefer to author the route by hand, save a JSON array next to the
+save and point `input_file` at it instead:
+
+```json
+[
+  {"frames": 60},
+  {"frames": 120, "right_stick": [0.65, 0]},
+  {"frames": 180, "left_stick": [0, 1], "buttons": ["ZR"]}
+]
+```
+
+In JSON, axes are `[-1, 1]` with positive Y up; omitted sticks and buttons
+are neutral. Test both graphics paths from a fresh copy of the save and
+check the starting screenshots before publishing.
+
+## Share downloads
+
+Package each program-ID folder as its own ZIP from a tagged revision of the
+docs repository. Attach the versioned ZIP to a docs repository release, then
+link the direct download below with the game version and included scenes.
+For example, from the docs checkout:
+
+```sh
+git archive --format=zip --output=0400486024DEC000-benchmark-saves-v1.zip \
+  benchmark-saves-v1 benchmark-saves/0400486024DEC000
+```
+
+Keep ROMs, firmware, keys,
+full NANDs, and screenshots or saves containing personal information out of
+the downloads. Share only exports you have permission to redistribute.
+
+| Game | Program ID | Suggested first export | Download |
+| --- | --- | --- | --- |
+| The Legend of Zelda: Ocarina of Time | `0400486024DEC000` | Kokiri Forest, with the slot identified | Not published |
+| Mario Kart World | `0400C3F00006E000` | Profile ready to enter Mushroom Cup | Not published |
+| Splatoon Raiders | `0400380020056000` | Opening island after the motion-aim tutorial | Not published |

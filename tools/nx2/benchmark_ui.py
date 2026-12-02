@@ -24,24 +24,13 @@ from PySide6.QtWidgets import (
 
 # Python -I omits the script directory; load the runner from this checkout.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from benchmark import ROOT, load_suite, source_path
+from benchmark import ROOT, load_suite, source_path, title_save_paths
 
 
 ROLE = Qt.ItemDataRole.UserRole
 CHECKED = Qt.CheckState.Checked
 UNCHECKED = Qt.CheckState.Unchecked
 EXAMPLE = Path(__file__).resolve().parent / "benchmarks/example.json"
-
-
-def existing_saves(nand, program):
-    root = nand / "user/save"
-    base = f"{int(program, 16) & ~0xff:016X}"
-    paths = [
-        *root.glob(f"0000000000000000/*/{program.upper()}"),
-        *root.glob(f"account/*/{base}/0"),
-        root / "device" / base / "0",
-    ]
-    return sorted(path for path in paths if path.is_dir() and any(path.iterdir()))
 
 
 class BenchmarkWindow(QMainWindow):
@@ -278,7 +267,7 @@ class BenchmarkWindow(QMainWindow):
         game = item.parent() or item
         nand = Path(self.data.text().strip()).expanduser() / "nand"
         try:
-            saves = existing_saves(nand, game.data(0, ROLE))
+            saves = [path for path in title_save_paths(nand, game.data(0, ROLE)) if any(path.iterdir())]
             for path in saves:
                 entry = QListWidgetItem(str(path.relative_to(nand)), self.saves)
                 entry.setToolTip(str(path))

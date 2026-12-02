@@ -14,6 +14,7 @@
 #include <span>
 
 #include "common/assert.h"
+#include "common/game_ids.h"
 #include "common/hex_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
@@ -84,7 +85,7 @@ constexpr std::array BUILTIN_PATCHES{
     // instead of following the GPU-time controller down to its 480p floor.
     BuiltinPatch{
         .name = "Max Resolution (built-in)",
-        .title_id = 0x0400486024DEC000,
+        .title_id = Common::GameIds::OcarinaOfTimeProgramId,
         .module = "main",
         .build_id = "E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348",
         .words = OCARINA_MAX_RESOLUTION,
@@ -93,7 +94,7 @@ constexpr std::array BUILTIN_PATCHES{
     // motion below 60 fps: see nx2_oot_time.h.
     BuiltinPatch{
         .name = "Real-time speed (built-in)",
-        .title_id = Service::Nx2OotTime::ProgramId,
+        .title_id = Common::GameIds::OcarinaOfTimeProgramId,
         .module = "main",
         .build_id = "E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348",
         .words = OCARINA_REAL_TIME,

@@ -33,6 +33,7 @@
 
 #include "common/alignment.h"
 #include "common/div_ceil.h"
+#include "common/game_ids.h"
 #include "common/game_presets.h"
 #include "common/nx2_sampler.h"
 #include "common/settings.h"
@@ -1906,16 +1907,14 @@ private:
         // the frame rendered with the next one's (one-frame white or overexposed flashes).
         // Splatoon Raiders also reuses its acquire packets while suspended GPU channels can
         // still read them.
-        constexpr u64 DonkeyKongBananzaProgramId = 0x040074A01BF12000ULL;
-        constexpr u64 OcarinaOfTimeProgramId = 0x0400486024DEC000ULL;
         // Debug knob 1 (debug_knobs) inverts EDEN_NX2_FRAMES_AHEAD=1 while the game runs.
         const bool ahead_start = frames_ahead_setting == 1;
         int frames_ahead = Settings::GetDebugKnobAt(1) != ahead_start
                                ? 1
                                : (ahead_start ? -1 : frames_ahead_setting);
         const u64 app_program_id = system.GetApplicationProcessProgramID();
-        if (frames_ahead == -1 && (app_program_id == DonkeyKongBananzaProgramId ||
-                                   app_program_id == OcarinaOfTimeProgramId ||
+        if (frames_ahead == -1 && (app_program_id == Common::GameIds::DonkeyKongBananzaProgramId ||
+                                   app_program_id == Common::GameIds::OcarinaOfTimeProgramId ||
                                    app_program_id == Settings::SplatoonRaidersProgramId)) {
             frames_ahead = 0;
         }
@@ -2042,11 +2041,11 @@ private:
     /// This keeps the display wait out of Wonder's CPU frame measurement.
     /// Off by default for Ocarina of Time; EDEN_NX2_PRESENT_QUEUE=0/1 overrides.
     bool PresentQueue() const {
-        constexpr u64 OcarinaOfTimeProgramId = 0x0400486024DEC000ULL;
         static const char* const forced = std::getenv("EDEN_NX2_PRESENT_QUEUE");
         const bool enabled =
             forced != nullptr ? forced[0] != '0'
-                              : system.GetApplicationProcessProgramID() != OcarinaOfTimeProgramId;
+                              : system.GetApplicationProcessProgramID() !=
+                                    Common::GameIds::OcarinaOfTimeProgramId;
         // Single core: CoreTiming counts guest ticks, not wall time, so the release timer would
         // not pace in real time, and DoSpeedLimiting (skipped with the queue) is the only limiter.
         return enabled && Settings::values.use_multi_core.GetValue();
@@ -2567,7 +2566,8 @@ private:
             crop_width = (std::min)(crop_width, 1920U);
             crop_height = (std::min)(crop_height, 1080U);
         } else if (!has_shown_size &&
-                   system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL &&
+                   system.GetApplicationProcessProgramID() ==
+                       Common::GameIds::MarioKartWorldProgramId &&
                    layout.width == 3840 && layout.height == 2160) {
             // Mario Kart World docked draws 2560x1440 into the top-left of its 4K images.
             crop_width = 2560;
@@ -3094,7 +3094,7 @@ public:
             m_cv.notify_all();
             m_worker.join();
         }
-        if (m_movie_program_id == 0x0400C3F00006E000ULL && m_width >= 1920) {
+        if (m_movie_program_id == Common::GameIds::MarioKartWorldProgramId && m_width >= 1920) {
             m_objects->mkw_movie_activity.Reset();
         }
         // The ready timer runs on the HostTiming thread: clear its event under its lock first.

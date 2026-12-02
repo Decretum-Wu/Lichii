@@ -182,6 +182,8 @@ PerformanceOverlay::PerformanceOverlay(Core::System& system, QWidget* parent, QW
 
     m_title = QFileInfo(QCoreApplication::applicationFilePath()).fileName();
 
+    m_layout = ParsePerfOverlayLayout(m_options.layout);
+
     m_timer.setInterval(250);
     connect(&m_timer, &QTimer::timeout, this, &PerformanceOverlay::Tick);
 
@@ -282,6 +284,7 @@ void PerformanceOverlay::updateStats(const Core::PerfStatsResults& results) {
 
 void PerformanceOverlay::SetOptions(PerfOverlayOptions options) {
     m_options = options;
+    m_layout = ParsePerfOverlayLayout(m_options.layout);
     SyncPanelSize();
     UpdatePosition();
     update();
@@ -291,45 +294,52 @@ void PerformanceOverlay::SetOptionsProvider(OptionsProvider provider) {
     m_options_provider = std::move(provider);
     if (m_options_provider) {
         m_options = m_options_provider();
+        m_layout = ParsePerfOverlayLayout(m_options.layout);
         SyncPanelSize();
         UpdatePosition();
     }
 }
 
-bool PerformanceOverlay::ShowCpuSpec() const {
-    return m_options.show_specs && !m_host.cpu_name.empty();
+bool PerformanceOverlay::HasCpuSpec() const {
+    return !m_host.cpu_name.empty();
 }
 
-bool PerformanceOverlay::ShowGpuSpec() const {
-    return m_options.show_specs && !m_gpu_name.isEmpty();
+bool PerformanceOverlay::HasGpuSpec() const {
+    return !m_gpu_name.isEmpty();
 }
 
-bool PerformanceOverlay::ShowTemps() const {
-    return m_options.show_temps && (m_host.cpu_temp || m_host.gpu_temp);
+bool PerformanceOverlay::HasTemps() const {
+    return m_host.cpu_temp || m_host.gpu_temp;
+}
+
+int PerformanceOverlay::SectionHeight(PerfOverlayItem item) const {
+    switch (item) {
+    case PerfOverlayItem::Stats:
+        return 34;
+    case PerfOverlayItem::Graph:
+        return 2 + GraphHeight + 4;
+    case PerfOverlayItem::Specs:
+        return (HasCpuSpec() ? LineHeight : 0) + (HasGpuSpec() ? LineHeight : 0);
+    case PerfOverlayItem::Resources:
+        return 2 + LineHeight;
+    case PerfOverlayItem::Temps:
+        return HasTemps() ? LineHeight : 0;
+    case PerfOverlayItem::Threads:
+        // Room for two columns of threads plus the "+N more" line.
+        return 3 + (RowsPerColumn + 1) * LineHeight;
+    case PerfOverlayItem::Limiter:
+        return 3 + LimiterLineCount * LineHeight;
+    }
+    return 0;
 }
 
 int PerformanceOverlay::ContentHeight() const {
-    int height = Pad;
-    height += LineHeight + 2; // header
-    if (ShowCpuSpec()) {
-        height += LineHeight;
+    int height = Pad + LineHeight + 2 + Pad; // panel padding and header
+    for (const PerfOverlayEntry& entry : m_layout) {
+        if (entry.enabled) {
+            height += SectionHeight(entry.item);
+        }
     }
-    if (ShowGpuSpec()) {
-        height += LineHeight;
-    }
-    height += 34;                  // FPS and frame times
-    height += 2 + GraphHeight + 4; // frame-time graph
-    height += 2 + LineHeight;      // host resources
-    if (ShowTemps()) {
-        height += LineHeight;
-    }
-    if (m_options.show_threads) {
-        // Room for two columns of threads plus the "+N more" line.
-        height += 3 + (RowsPerColumn + 1) * LineHeight;
-    }
-    // Room for a two-line limiter verdict.
-    height += 3 + LimiterLineCount * LineHeight;
-    height += Pad;
     return height;
 }
 
@@ -405,6 +415,7 @@ void PerformanceOverlay::Tick() {
 
     if (m_options_provider) {
         m_options = m_options_provider();
+        m_layout = ParsePerfOverlayLayout(m_options.layout);
     }
 
     const std::vector<double> recent =
@@ -541,59 +552,32 @@ void PerformanceOverlay::Paint(QPainter& p, const QSize& size) {
         return x;
     };
 
-    int y = Pad;
+    const auto paint_stats = [&](int y) {
+        const QString fps = m_frames.valid ? Number(m_frames.fps, 0) : QStringLiteral("-");
+        p.setFont(m_big);
+        p.setPen(White);
+        const QFontMetrics big(m_big);
+        p.drawText(Pad, y - 2 + big.ascent(), fps);
+        text(Pad + big.horizontalAdvance(fps) + 4, y + 14, QStringLiteral("fps"), Dim, m_font);
 
-    // Header: tool name and executable, emulation speed on the right
-    int x = Pad + text(Pad, y, QStringLiteral("EGL PERF "), Cyan, m_bold);
-    text(x, y, m_title, Dim, m_font);
-    if (m_speed) {
-        const QString value = QStringLiteral("%1%").arg(std::round(*m_speed), 0, 'f', 0);
-        const QString label = tr("speed ");
-        const int right = w - Pad - fm.horizontalAdvance(value);
-        text(right - fm.horizontalAdvance(label), y, label, Dim, m_font);
-        text(right, y, value, *m_speed >= 97 ? White : Yellow, m_font);
-    }
-    y += LineHeight + 2;
-
-    // Host specs, when the settings ask for them
-    const auto spec = [&](const QString& label, const QString& value) {
-        const int value_x = Pad + text(Pad, y, label, Dim, m_font) + LabelGap;
-        text(value_x, y, fm.elidedText(value, Qt::ElideRight, w - Pad - value_x), White, m_font);
-        y += LineHeight;
+        const int stats_x = Pad + 118;
+        const auto value = [&](double v, int digits = 1) {
+            return m_frames.valid ? Number(v, digits) : QStringLiteral("-");
+        };
+        spans(stats_x, y,
+              {{tr("avg "), Dim}, {value(m_frames.avg_ms), White}, {tr(" ms  max "), Dim},
+               {value(m_frames.max_ms), White}, {tr(" ms"), Dim}});
+        spans(stats_x, y + LineHeight,
+              {{QStringLiteral("1% "), Dim},
+               {value(m_frames.low1_fps), White},
+               {QStringLiteral("  0.1% "), Dim},
+               {value(m_frames.low01_fps), White},
+               {tr("  hitch "), Dim},
+               {QString::number(m_frames.hitches), m_frames.hitches > 0 ? Yellow : White}});
+        return y + 34;
     };
-    if (ShowCpuSpec()) {
-        spec(tr("CPU"), QString::fromStdString(m_host.cpu_name));
-    }
-    if (ShowGpuSpec()) {
-        spec(tr("GPU"), m_gpu_name);
-    }
 
-    // FPS and frame-time stats
-    const QString fps = m_frames.valid ? Number(m_frames.fps, 0) : QStringLiteral("-");
-    p.setFont(m_big);
-    p.setPen(White);
-    const QFontMetrics big(m_big);
-    p.drawText(Pad, y - 2 + big.ascent(), fps);
-    text(Pad + big.horizontalAdvance(fps) + 4, y + 14, QStringLiteral("fps"), Dim, m_font);
-
-    const int stats_x = Pad + 118;
-    const auto value = [&](double v, int digits = 1) {
-        return m_frames.valid ? Number(v, digits) : QStringLiteral("-");
-    };
-    spans(stats_x, y,
-          {{tr("avg "), Dim}, {value(m_frames.avg_ms), White}, {tr(" ms  max "), Dim},
-           {value(m_frames.max_ms), White}, {tr(" ms"), Dim}});
-    spans(stats_x, y + LineHeight,
-          {{QStringLiteral("1% "), Dim},
-           {value(m_frames.low1_fps), White},
-           {QStringLiteral("  0.1% "), Dim},
-           {value(m_frames.low01_fps), White},
-           {tr("  hitch "), Dim},
-           {QString::number(m_frames.hitches), m_frames.hitches > 0 ? Yellow : White}});
-    y += 34;
-
-    // Frame-time graph: one bar per frame, slow frames yellow, hitches red
-    {
+    const auto paint_graph = [&](int y) {
         const QRectF area(Pad, y + 2, w - 2 * Pad, GraphHeight);
         p.fillRect(area, GraphBackground);
         const double peak =
@@ -641,7 +625,8 @@ void PerformanceOverlay::Paint(QPainter& p, const QSize& size) {
         }
 
         for (const auto& [guide, label] :
-             {std::pair{VsyncMs, QStringLiteral("16.7")}, std::pair{2 * VsyncMs, QStringLiteral("33.3")}}) {
+             {std::pair{VsyncMs, QStringLiteral("16.7")},
+              std::pair{2 * VsyncMs, QStringLiteral("33.3")}}) {
             const int gy = static_cast<int>(bar_y(guide));
             const int lw = fm.horizontalAdvance(label);
             p.fillRect(QRect(static_cast<int>(area.right()) - lw - 4, gy - 15, lw + 4, 14),
@@ -650,50 +635,71 @@ void PerformanceOverlay::Paint(QPainter& p, const QSize& size) {
         }
         text(Pad + 3, static_cast<int>(area.top()), QStringLiteral("%1 ms").arg(top, 0, 'f', 0),
              GuideText, m_font);
-        y = static_cast<int>(area.bottom()) + 4;
-    }
+        return static_cast<int>(area.bottom()) + 4;
+    };
 
-    // Host resources: process CPU and GPU load, RAM and VRAM against what the machine has
-    y += 2;
-    x = Pad;
-    const auto percent = [](const std::optional<double>& load) {
-        return load ? QStringLiteral("%1%").arg(*load, 0, 'f', 0) : QStringLiteral("-");
+    const auto paint_specs = [&](int y) {
+        const auto spec = [&](const QString& label, const QString& value) {
+            const int value_x = Pad + text(Pad, y, label, Dim, m_font) + LabelGap;
+            text(value_x, y, fm.elidedText(value, Qt::ElideRight, w - Pad - value_x), White,
+                 m_font);
+            y += LineHeight;
+        };
+        if (HasCpuSpec()) {
+            spec(tr("CPU"), QString::fromStdString(m_host.cpu_name));
+        }
+        if (HasGpuSpec()) {
+            spec(tr("GPU"), m_gpu_name);
+        }
+        return y;
     };
-    const auto gib = [](u64 bytes) {
-        return QString::number(static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0), 'f', 1);
-    };
-    // Memory turns yellow past 85 % of the total and red past 95 %.
-    const auto fill_colour = [](u64 used, u64 total) {
-        const double share = total ? static_cast<double>(used) / static_cast<double>(total) : 0;
-        return share >= 0.95 ? Red : share >= 0.85 ? Yellow : White;
-    };
-    x = spans(x, y,
-              {{tr("CPU "), Dim},
-               {percent(m_host.process_cpu), White},
-               {QStringLiteral("  "), Dim},
-               // GPU* marks a whole-device figure, when this process's own is not reported.
-               {m_host.gpu_busy_device_wide ? tr("GPU* ") : tr("GPU "), Dim},
-               {percent(m_host.gpu_busy),
-                m_host.gpu_busy ? BusyColour(*m_host.gpu_busy * 0.95) : White},
-               {QStringLiteral("  "), Dim}});
-    const u64 ram_total = Common::GetMemInfo().TotalPhysicalMemory;
-    if (m_host.ram_used && ram_total) {
+
+    const auto paint_resources = [&](int y) {
+        y += 2;
+        int x = Pad;
+        const auto percent = [](const std::optional<double>& load) {
+            return load ? QStringLiteral("%1%").arg(*load, 0, 'f', 0) : QStringLiteral("-");
+        };
+        const auto gib = [](u64 bytes) {
+            return QString::number(static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0), 'f',
+                                   1);
+        };
+        // Memory turns yellow past 85 % of the total and red past 95 %.
+        const auto fill_colour = [](u64 used, u64 total) {
+            const double share =
+                total ? static_cast<double>(used) / static_cast<double>(total) : 0;
+            return share >= 0.95 ? Red : share >= 0.85 ? Yellow : White;
+        };
         x = spans(x, y,
-                  {{tr("RAM "), Dim},
-                   {gib(*m_host.ram_used), fill_colour(*m_host.ram_used, ram_total)},
-                   {QStringLiteral("/%1 GiB  ").arg(gib(ram_total)), Dim}});
-    }
-    if (m_vram_used && m_vram_total) {
-        spans(x, y,
-              {{tr("VRAM "), Dim},
-               {gib(*m_vram_used), fill_colour(*m_vram_used, m_vram_total)},
-               {QStringLiteral("/%1 GiB").arg(gib(m_vram_total)), Dim}});
-    }
-    y += LineHeight;
+                  {{tr("CPU "), Dim},
+                   {percent(m_host.process_cpu), White},
+                   {QStringLiteral("  "), Dim},
+                   // GPU* marks a whole-device figure, when this process's own is not reported.
+                   {m_host.gpu_busy_device_wide ? tr("GPU* ") : tr("GPU "), Dim},
+                   {percent(m_host.gpu_busy),
+                    m_host.gpu_busy ? BusyColour(*m_host.gpu_busy * 0.95) : White},
+                   {QStringLiteral("  "), Dim}});
+        const u64 ram_total = Common::GetMemInfo().TotalPhysicalMemory;
+        if (m_host.ram_used && ram_total) {
+            x = spans(x, y,
+                      {{tr("RAM "), Dim},
+                       {gib(*m_host.ram_used), fill_colour(*m_host.ram_used, ram_total)},
+                       {QStringLiteral("/%1 GiB  ").arg(gib(ram_total)), Dim}});
+        }
+        if (m_vram_used && m_vram_total) {
+            spans(x, y,
+                  {{tr("VRAM "), Dim},
+                   {gib(*m_vram_used), fill_colour(*m_vram_used, m_vram_total)},
+                   {QStringLiteral("/%1 GiB").arg(gib(m_vram_total)), Dim}});
+        }
+        return y + LineHeight;
+    };
 
-    // Host temperatures, when sensors report them and the settings ask for them
-    if (ShowTemps()) {
-        x = Pad + text(Pad, y, tr("temps"), Dim, m_font) + LabelGap;
+    const auto paint_temps = [&](int y) {
+        if (!HasTemps()) {
+            return y;
+        }
+        int x = Pad + text(Pad, y, tr("temps"), Dim, m_font) + LabelGap;
         const auto temperature = [&](const QString& label, double celsius) {
             const int value_x = x + text(x, y, label, Dim, m_font) + LabelGap;
             const QString value = QStringLiteral("%1 °C").arg(celsius, 0, 'f', 0);
@@ -705,11 +711,10 @@ void PerformanceOverlay::Paint(QPainter& p, const QSize& size) {
         if (m_host.gpu_temp) {
             temperature(tr("GPU"), *m_host.gpu_temp);
         }
-        y += LineHeight;
-    }
+        return y + LineHeight;
+    };
 
-    // Host threads, in two columns once there are more than fit in one
-    if (m_options.show_threads) {
+    const auto paint_threads = [&](int y) {
         y += 3;
         int hidden = 0;
         const auto rows = ShownThreads(hidden);
@@ -747,23 +752,67 @@ void PerformanceOverlay::Paint(QPainter& p, const QSize& size) {
             text(Pad, y, tr("+%n more busy thread(s)", "", hidden), Dim, m_font);
             y += LineHeight;
         }
-    }
+        return y;
+    };
 
-    // Limiter verdict, wrapped with continuation lines under the text
-    y += 3;
-    const bool notable = !m_limiter.isEmpty() &&
-                         !m_limiter.startsWith(QStringLiteral("Steady")) &&
-                         !m_limiter.startsWith(QStringLiteral("No thread"));
-    const int label_w = text(Pad, y, tr("limit") + QLatin1Char(' '), Dim, m_font);
-    QStringList lines = LimiterLines(w - 2 * Pad - label_w);
-    if (lines.size() > LimiterLineCount) {
-        lines = lines.mid(0, LimiterLineCount);
-        lines.back() = p.fontMetrics().elidedText(lines.back() + QStringLiteral(" ..."),
-                                                  Qt::ElideRight, w - 2 * Pad - label_w);
+    const auto paint_limiter = [&](int y) {
+        y += 3;
+        const bool notable = !m_limiter.isEmpty() &&
+                             !m_limiter.startsWith(QStringLiteral("Steady")) &&
+                             !m_limiter.startsWith(QStringLiteral("No thread"));
+        const int label_w = text(Pad, y, tr("limit") + QLatin1Char(' '), Dim, m_font);
+        QStringList lines = LimiterLines(w - 2 * Pad - label_w);
+        if (lines.size() > LimiterLineCount) {
+            lines = lines.mid(0, LimiterLineCount);
+            lines.back() = p.fontMetrics().elidedText(lines.back() + QStringLiteral(" ..."),
+                                                      Qt::ElideRight, w - 2 * Pad - label_w);
+        }
+        for (const QString& line : lines) {
+            text(Pad + label_w, y, line, notable ? Yellow : White, m_bold);
+            y += LineHeight;
+        }
+        return y;
+    };
+
+    int y = Pad;
+    int x = Pad + text(Pad, y, QStringLiteral("EGL PERF "), Cyan, m_bold);
+    text(x, y, m_title, Dim, m_font);
+    if (m_speed) {
+        const QString value = QStringLiteral("%1%").arg(std::round(*m_speed), 0, 'f', 0);
+        const QString label = tr("speed ");
+        const int right = w - Pad - fm.horizontalAdvance(value);
+        text(right - fm.horizontalAdvance(label), y, label, Dim, m_font);
+        text(right, y, value, *m_speed >= 97 ? White : Yellow, m_font);
     }
-    for (const QString& line : lines) {
-        text(Pad + label_w, y, line, notable ? Yellow : White, m_bold);
-        y += LineHeight;
+    y += LineHeight + 2;
+
+    for (const PerfOverlayEntry& entry : m_layout) {
+        if (!entry.enabled) {
+            continue;
+        }
+        switch (entry.item) {
+        case PerfOverlayItem::Stats:
+            y = paint_stats(y);
+            break;
+        case PerfOverlayItem::Graph:
+            y = paint_graph(y);
+            break;
+        case PerfOverlayItem::Specs:
+            y = paint_specs(y);
+            break;
+        case PerfOverlayItem::Resources:
+            y = paint_resources(y);
+            break;
+        case PerfOverlayItem::Temps:
+            y = paint_temps(y);
+            break;
+        case PerfOverlayItem::Threads:
+            y = paint_threads(y);
+            break;
+        case PerfOverlayItem::Limiter:
+            y = paint_limiter(y);
+            break;
+        }
     }
 }
 
