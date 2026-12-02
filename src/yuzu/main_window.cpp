@@ -58,11 +58,11 @@
 #include <QDBusReply>
 #include <QDBusVariant>
 #endif
-#include <QWindow>
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QSignalBlocker>
+#include <QWindow>
 #include "mcp/server.h"
 #include "yuzu/mcp_host_qt.h"
 #endif
@@ -116,6 +116,7 @@
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
@@ -126,7 +127,6 @@
 #include <QSaveFile>
 #include <QScreen>
 #include <QShortcut>
-#include <QHBoxLayout>
 #include <QStatusBar>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
@@ -301,9 +301,8 @@ struct TitlebarFilter final : QObject {
                 // its title bar matches the main window as well.
                 ApplyDarkToTopLevel(w, dark);
                 const bool value = dark;
-                QTimer::singleShot(0, w, [w = QPointer<QWidget>(w), value] {
-                    ApplyDarkToTopLevel(w, value);
-                });
+                QTimer::singleShot(
+                    0, w, [w = QPointer<QWidget>(w), value] { ApplyDarkToTopLevel(w, value); });
                 break;
             }
             default:
@@ -486,8 +485,8 @@ MainWindow::MainWindow(bool has_broken_vulkan)
             &MainWindow::OnEmulatorUpdateAvailable);
     // A CI build of a branch follows that branch, like a tester build does.
     if (TesterLauncher::IsTesterBuild() || Common::g_build_follow_branch[0] != '\0') {
-        tester_monitor = std::make_unique<TesterBuildMonitor>(
-            [this] { return emulation_running; }, this);
+        tester_monitor =
+            std::make_unique<TesterBuildMonitor>([this] { return emulation_running; }, this);
         tester_monitor->Start();
     } else if (const auto build_channel = UpdateChecker::BuildChannel()) {
         // The first tagged release or daily build to run picks the channel, and it stays until
@@ -3868,8 +3867,7 @@ void MainWindow::OnSaveConfig() {
 }
 
 void MainWindow::ErrorDisplayDisplayError(QString error_code, QString error_text) {
-    if (!emulation_running || close_pending || QtCommon::system->IsShuttingDown() ||
-        error_applet) {
+    if (!emulation_running || close_pending || QtCommon::system->IsShuttingDown() || error_applet) {
         return;
     }
 
@@ -4771,8 +4769,8 @@ bool MainWindow::PrepareNxWrite() {
         return false;
     }
     if (emulation_running || QtCommon::system->IsPoweredOn()) {
-        QMessageBox::information(
-            this, tr("NX Archive"), tr("Stop emulation before changing the archive or its sources."));
+        QMessageBox::information(this, tr("NX Archive"),
+                                 tr("Stop emulation before changing the archive or its sources."));
         return false;
     }
     nx_write_in_progress = true;
@@ -4786,8 +4784,8 @@ void MainWindow::OnGameListConvertToNup(const std::string& game_path) {
     if (nup_running)
         return;
 
-    const auto root = FileSys::Nup::DumpRootFromMain(
-        std::filesystem::path{Common::FS::ToU8String(game_path)});
+    const auto root =
+        FileSys::Nup::DumpRootFromMain(std::filesystem::path{Common::FS::ToU8String(game_path)});
     if (!root)
         return;
     const QString convert_title = tr("Convert to NUP");
@@ -5417,8 +5415,8 @@ void MainWindow::CheckForUpdates(bool manual) {
     update_check_running = true;
     update_check_manual = manual;
     update_future = QtConcurrent::run(
-        [channel = update_check_channel,
-         platform = UpdateChecker::DownloadPlatform(UISettings::values.update_variant.GetValue())]() {
+        [channel = update_check_channel, platform = UpdateChecker::DownloadPlatform(
+                                             UISettings::values.update_variant.GetValue())]() {
             return UpdateChecker::Check(channel, platform);
         });
     update_watcher.setFuture(update_future);
@@ -6223,8 +6221,8 @@ static QString WriteKdeDecorationScheme(const UISettings::Theme& theme, const QP
         out += QStringLiteral("DecorationFocus=") + color(accent) + QLatin1Char('\n');
         out += QStringLiteral("DecorationHover=") + color(accent) + QLatin1Char('\n');
         out += QStringLiteral("ForegroundActive=") + color(accent) + QLatin1Char('\n');
-        out += QStringLiteral("ForegroundInactive=") + color(foreground_inactive) +
-               QLatin1Char('\n');
+        out +=
+            QStringLiteral("ForegroundInactive=") + color(foreground_inactive) + QLatin1Char('\n');
         out += QStringLiteral("ForegroundLink=") + color(link) + QLatin1Char('\n');
         out += QStringLiteral("ForegroundNegative=") + color(negative) + QLatin1Char('\n');
         out += QStringLiteral("ForegroundNeutral=") + color(neutral) + QLatin1Char('\n');
@@ -6236,19 +6234,18 @@ static QString WriteKdeDecorationScheme(const UISettings::Theme& theme, const QP
 
     QString scheme = QStringLiteral("[General]\nName=%1\nColorScheme=%2\n")
                          .arg(QString::fromUtf8(theme.name), QString::fromUtf8(theme.id));
-    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Window"), window, alternate, text,
-                                        inactive);
-    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Header"), window, alternate, text,
-                                        inactive);
     scheme += QLatin1Char('\n') +
-              group(QStringLiteral("Colors:Header][Inactive"), window, alternate, inactive,
-                    inactive);
-    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Button"), button, alternate, text,
-                                        inactive);
-    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:View"), base, alternate, text,
-                                        inactive);
-    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Selection"), accent, accent,
-                                        accent_text, accent_text);
+              group(QStringLiteral("Colors:Window"), window, alternate, text, inactive);
+    scheme += QLatin1Char('\n') +
+              group(QStringLiteral("Colors:Header"), window, alternate, text, inactive);
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Header][Inactive"), window,
+                                        alternate, inactive, inactive);
+    scheme += QLatin1Char('\n') +
+              group(QStringLiteral("Colors:Button"), button, alternate, text, inactive);
+    scheme +=
+        QLatin1Char('\n') + group(QStringLiteral("Colors:View"), base, alternate, text, inactive);
+    scheme += QLatin1Char('\n') +
+              group(QStringLiteral("Colors:Selection"), accent, accent, accent_text, accent_text);
     scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Tooltip"),
                                         palette.color(QPalette::ToolTipBase), alternate,
                                         palette.color(QPalette::ToolTipText), inactive);
@@ -6256,8 +6253,8 @@ static QString WriteKdeDecorationScheme(const UISettings::Theme& theme, const QP
               QStringLiteral("\nactiveForeground=") + color(text) +
               QStringLiteral("\ninactiveBackground=") + color(window) +
               QStringLiteral("\ninactiveForeground=") + color(inactive) +
-              QStringLiteral("\nframe=") + color(window) +
-              QStringLiteral("\ninactiveFrame=") + color(window) + QLatin1Char('\n');
+              QStringLiteral("\nframe=") + color(window) + QStringLiteral("\ninactiveFrame=") +
+              color(window) + QLatin1Char('\n');
 
     const QString directory = QString::fromStdString(Common::FS::PathToUTF8String(
                                   Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir))) +
@@ -6265,8 +6262,8 @@ static QString WriteKdeDecorationScheme(const UISettings::Theme& theme, const QP
     if (!QDir().mkpath(directory)) {
         return {};
     }
-    const QString path = directory + QLatin1Char('/') + QString::fromUtf8(theme.id) +
-                         QStringLiteral(".colors");
+    const QString path =
+        directory + QLatin1Char('/') + QString::fromUtf8(theme.id) + QStringLiteral(".colors");
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         return {};
@@ -6342,9 +6339,9 @@ void MainWindow::UpdateUITheme() {
     const auto& theme = UISettings::GetTheme(UISettings::values.theme);
     const bool use_system = UISettings::values.theme == UISettings::system_theme;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    QGuiApplication::styleHints()->setColorScheme(
-        use_system ? Qt::ColorScheme::Unknown
-                   : theme.dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+    QGuiApplication::styleHints()->setColorScheme(use_system   ? Qt::ColorScheme::Unknown
+                                                  : theme.dark ? Qt::ColorScheme::Dark
+                                                               : Qt::ColorScheme::Light);
 #endif
     const QPalette preset_palette = use_system ? QPalette{} : MakePresetPalette(theme);
 #ifdef Q_OS_LINUX
@@ -6389,7 +6386,8 @@ void MainWindow::UpdateUITheme() {
     const bool dark_check_ink = qGray(palette.color(QPalette::HighlightedText).rgb()) < 128;
     const bool window_color_changed = theme_window_color != window;
     theme_window_color = window;
-    QIcon::setFallbackThemeName(dark ? QStringLiteral("colorful_dark") : QStringLiteral("colorful"));
+    QIcon::setFallbackThemeName(dark ? QStringLiteral("default_dark")
+                                     : QStringLiteral("default_dark"));
 
     QFile stylesheet(QStringLiteral(":/appearance/widgets.qss"));
     if (stylesheet.open(QFile::ReadOnly)) {
