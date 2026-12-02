@@ -160,10 +160,8 @@ void Error::Execute() {
 
     switch (mode) {
     case ErrorAppletMode::ShowError:
-        reporter.SaveErrorReport(title_id, error_code);
-        frontend.ShowError(error_code, callback);
-        break;
     case ErrorAppletMode::ShowErrorPctl:
+        reporter.SaveErrorReport(title_id, error_code);
         frontend.ShowError(error_code, callback);
         break;
     case ErrorAppletMode::ShowSystemError:
