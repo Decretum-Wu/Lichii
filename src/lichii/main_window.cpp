@@ -1916,7 +1916,7 @@ bool MainWindow::event(QEvent* event) {
 }
 
 bool MainWindow::nativeEvent(const QByteArray& event_type, void* message, qintptr* result) {
-    if (event_type == QByteArrayLiteral("windows_generic_MSG") &&
+    if (event_type == QByteArrayLiteral("windows_generic_MSG") && Spotlight::ClientFrame() &&
         window_frame.HandleMessage(*this, message, result)) {
         return true;
     }
@@ -1925,7 +1925,7 @@ bool MainWindow::nativeEvent(const QByteArray& event_type, void* message, qintpt
 #endif
 
 void MainWindow::RestoreUIState() {
-    setWindowFlag(Qt::FramelessWindowHint, Spotlight::QtFramelessMainWindow);
+    setWindowFlag(Qt::FramelessWindowHint, Spotlight::QtFramelessMainWindow());
     restoreGeometry(UISettings::values.geometry);
     // Work-around because the games list isn't supposed to be full screen
     if (isFullScreen()) {
@@ -4812,7 +4812,7 @@ void MainWindow::ShowFullscreen() {
         UISettings::values.geometry = saveGeometry();
 
         launcher->SetInlineFullscreen(true);
-        if constexpr (!Spotlight::ClientFrame) {
+        if constexpr (!Spotlight::HiddenMenuBar) {
             ui->menubar->hide();
         }
 
@@ -4850,14 +4850,14 @@ void MainWindow::HideFullscreen() {
             restoreGeometry(UISettings::values.geometry);
         } else {
             hide();
-            setWindowFlag(Qt::FramelessWindowHint, Spotlight::QtFramelessMainWindow);
+            setWindowFlag(Qt::FramelessWindowHint, Spotlight::QtFramelessMainWindow());
             restoreGeometry(UISettings::values.geometry);
             raise();
             show();
         }
 
         launcher->SetInlineFullscreen(false);
-        if constexpr (!Spotlight::ClientFrame) {
+        if constexpr (!Spotlight::HiddenMenuBar) {
             ui->menubar->show();
         }
     } else {
