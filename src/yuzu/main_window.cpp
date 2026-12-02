@@ -126,6 +126,7 @@
 #include <QSaveFile>
 #include <QScreen>
 #include <QShortcut>
+#include <QHBoxLayout>
 #include <QStatusBar>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
@@ -1694,6 +1695,13 @@ void MainWindow::InitializeWidgets() {
     connect(refresh_button, &QPushButton::clicked, this, &MainWindow::OnGameListRefresh);
 
     statusBar()->insertPermanentWidget(0, refresh_button);
+
+    for (auto* layout : statusBar()->findChildren<QHBoxLayout*>()) {
+        if (layout->indexOf(refresh_button) != -1) {
+            layout->setSpacing(4);
+            break;
+        }
+    }
 
     statusBar()->setVisible(true);
 }
