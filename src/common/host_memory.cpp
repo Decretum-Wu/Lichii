@@ -158,7 +158,13 @@ struct CommitStats {
     std::array<std::atomic<bool>, FaultSlots> ready{};
 };
 
+/// A slot of the fault handler's table: one backing view's range while registered. The fields
+/// change together under a sequence (a seqlock): odd while a registration is written or removed,
+/// even while the fields hold one registration, or none (begin 0). The handler takes the fields
+/// only between two equal even reads of it, so it never mixes the range of one registration with
+/// that of the slot's next one.
 struct AddressRange {
+    std::atomic<u64> sequence{};
     std::atomic<uintptr_t> begin{};
     std::atomic<uintptr_t> end{};
     std::atomic<CommitStats*> stats{};
@@ -167,6 +173,55 @@ constexpr size_t MaxRanges = 16;
 std::array<AddressRange, MaxRanges> g_backing_ranges;
 std::array<CommitStats, MaxRanges> g_backing_stats;
 CommitStats g_untracked_stats; ///< Counts for a section committed whole, which never faults
+/// Serializes registrations and removals (never the handler, which takes no lock).
+std::mutex g_backing_ranges_mutex;
+
+/// One registration as the handler read it, and the sequence it read it at.
+struct Registration {
+    u64 sequence;
+    uintptr_t begin;
+    uintptr_t end;
+    CommitStats* stats;
+};
+
+/// Writes a slot's fields as one change (the caller holds g_backing_ranges_mutex).
+void WriteRange(AddressRange& range, uintptr_t begin, uintptr_t end, CommitStats* stats) {
+    const u64 sequence = range.sequence.load(std::memory_order_relaxed);
+    range.sequence.store(sequence + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    range.begin.store(begin, std::memory_order_relaxed);
+    range.end.store(end, std::memory_order_relaxed);
+    range.stats.store(stats, std::memory_order_relaxed);
+    range.sequence.store(sequence + 2, std::memory_order_release);
+}
+
+/// The slot's registration, if it holds one and it didn't change while read. A slot being
+/// written is skipped: it is a section being registered (nothing in it can fault yet) or one
+/// being removed (its view goes next).
+std::optional<Registration> ReadRange(const AddressRange& range) {
+    const u64 sequence = range.sequence.load(std::memory_order_acquire);
+    if ((sequence & 1) != 0) {
+        return std::nullopt;
+    }
+    const Registration registration{
+        .sequence = sequence,
+        .begin = range.begin.load(std::memory_order_relaxed),
+        .end = range.end.load(std::memory_order_relaxed),
+        .stats = range.stats.load(std::memory_order_relaxed),
+    };
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (range.sequence.load(std::memory_order_relaxed) != sequence || registration.begin == 0 ||
+        registration.stats == nullptr) {
+        return std::nullopt;
+    }
+    return registration;
+}
+
+/// Whether the slot still holds the registration read at `registration.sequence`.
+bool StillRegistered(const AddressRange& range, const Registration& registration) {
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return range.sequence.load(std::memory_order_acquire) == registration.sequence;
+}
 
 void ResetStats(CommitStats& stats) {
     stats.committed_bytes.store(0, std::memory_order_relaxed);
@@ -182,14 +237,12 @@ void ResetStats(CommitStats& stats) {
 /// Registers a backing range for the fault handler; returns the counters of its slot, or nullptr
 /// when every slot is taken.
 CommitStats* AddRange(uintptr_t begin, uintptr_t end) {
+    std::scoped_lock lock{g_backing_ranges_mutex};
     for (size_t i = 0; i < MaxRanges; ++i) {
         auto& range = g_backing_ranges[i];
-        uintptr_t expected = 0;
-        if (range.begin.compare_exchange_strong(expected, begin, std::memory_order_acq_rel)) {
-            // The handler skips the slot until its end is stored.
+        if (range.begin.load(std::memory_order_relaxed) == 0) {
             ResetStats(g_backing_stats[i]);
-            range.stats.store(&g_backing_stats[i], std::memory_order_release);
-            range.end.store(end, std::memory_order_release);
+            WriteRange(range, begin, end, &g_backing_stats[i]);
             return &g_backing_stats[i];
         }
     }
@@ -197,11 +250,10 @@ CommitStats* AddRange(uintptr_t begin, uintptr_t end) {
 }
 
 void RemoveRange(uintptr_t begin) {
+    std::scoped_lock lock{g_backing_ranges_mutex};
     for (auto& range : g_backing_ranges) {
-        if (range.begin.load(std::memory_order_acquire) == begin) {
-            range.end.store(0, std::memory_order_release);
-            range.stats.store(nullptr, std::memory_order_release);
-            range.begin.store(0, std::memory_order_release);
+        if (range.begin.load(std::memory_order_relaxed) == begin) {
+            WriteRange(range, 0, 0, nullptr);
         }
     }
 }
@@ -247,19 +299,28 @@ LONG WINAPI ReservedBackingFaultHandler(PEXCEPTION_POINTERS info) {
     }
     const ULONG_PTR access = record->ExceptionInformation[0];
     const auto address = static_cast<uintptr_t>(record->ExceptionInformation[1]);
-    for (auto& range : g_backing_ranges) {
-        const uintptr_t begin = range.begin.load(std::memory_order_acquire);
-        const uintptr_t end = range.end.load(std::memory_order_acquire);
-        CommitStats* const stats = range.stats.load(std::memory_order_acquire);
-        if (begin == 0 || address < begin || address >= end || stats == nullptr) {
+    for (const auto& range : g_backing_ranges) {
+        const std::optional<Registration> registration = ReadRange(range);
+        if (!registration || address < registration->begin || address >= registration->end) {
             continue;
         }
+        const uintptr_t begin = registration->begin;
+        const uintptr_t end = registration->end;
+        CommitStats* const stats = registration->stats;
         // Only reads and writes: the backing view is never executable.
         if (access > 1) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
         MEMORY_BASIC_INFORMATION mbi{};
         if (VirtualQuery(reinterpret_cast<void*>(address), &mbi, sizeof(mbi)) == 0) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        // The address must still be in this registration's view: a view mapped at `begin` (the
+        // view's allocation base), and the slot unchanged since it was read. A view released and
+        // its addresses reused by another allocation would otherwise get pages committed, or an
+        // access retried, on the registration's word.
+        if (mbi.Type != MEM_MAPPED || reinterpret_cast<uintptr_t>(mbi.AllocationBase) != begin ||
+            !StillRegistered(range, *registration)) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
         if (mbi.State == MEM_COMMIT) {

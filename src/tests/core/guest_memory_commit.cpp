@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -190,6 +192,50 @@ TEST_CASE("Windows guest memory is committed whole when the fault handler can't 
     backing[0] = 0x5a;
     CHECK(backing[0] == 0x5a);
     CHECK(Query(backing).State == MEM_COMMIT);
+}
+
+TEST_CASE("The fault handler commits a section's pages while other sections come and go",
+          "[host_memory_commit]") {
+    if (!ReservesSection()) {
+        SKIP("the section is committed whole");
+    }
+    Common::HostMemory memory{Backing, Virtual};
+    u8* const backing = memory.BackingBasePointer();
+    REQUIRE(backing != nullptr);
+    if (memory.VirtualBasePointer() == nullptr) {
+        SKIP("no fastmem arena");
+    }
+    // Another thread registers and removes sections the whole time, reusing the handler's slots.
+    // A handler that read a slot's range from two registrations, or committed in a view that went,
+    // shows here as a missed or wrong commit, or as an access violation.
+    std::atomic<bool> stop{false};
+    std::atomic<size_t> churned{0};
+    std::thread churn{[&] {
+        while (!stop.load(std::memory_order_relaxed)) {
+            const Common::HostMemory other{Backing, Virtual};
+            churned.fetch_add(1, std::memory_order_relaxed);
+        }
+    }};
+    for (size_t round = 0; round < 64; ++round) {
+        Common::HostMemory section{Backing, Virtual};
+        u8* const base = section.BackingBasePointer();
+        REQUIRE(base != nullptr);
+        for (size_t offset = 0; offset < Backing; offset += 0x10000) {
+            if (Query(base + offset).State != MEM_RESERVE) {
+                continue; // committed whole: past the tracked slots
+            }
+            base[offset] = static_cast<u8>(round);
+            CHECK(base[offset] == static_cast<u8>(round));
+            CHECK(Query(base + offset).State == MEM_COMMIT);
+        }
+    }
+    for (size_t offset = 0; offset < Backing; offset += 0x10000) {
+        backing[offset] = 0x5a;
+        CHECK(backing[offset] == 0x5a);
+    }
+    stop = true;
+    churn.join();
+    CHECK(churned.load() > 0);
 }
 #endif
 
