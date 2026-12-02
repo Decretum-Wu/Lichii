@@ -12,10 +12,14 @@ Everyone has their own way of viewing good/bad C++ practices, my general outline
 
 ### Exception handling
 
-The `audio_core` target and the TAS driver compile with `-fno-exceptions`
-on GCC, Clang, and Apple Clang builds outside MSVC mode. Audio device errors
-use backend return codes. TAS and shared settings handle malformed numeric
-values with explicit checks.
+The `audio_core`, `hid_core`, `input_common`, and `network` targets compile with
+`-fno-exceptions` on GCC, Clang, and Apple Clang builds outside MSVC mode.
+Handle recoverable failures through return values or error codes. Use
+Boost.Asio error-code overloads for input socket operations. Boost's fatal
+error hooks log the diagnostic and abort if a failure still reaches them.
+Settings and input parameter parsing fall back to their defaults when a
+numeric conversion fails. In `common`, the Boost hooks, input parameter
+parser, and time zone lookup also compile with the flag.
 
 ### Containers and memory
 

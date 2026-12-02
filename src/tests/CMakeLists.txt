@@ -131,6 +131,7 @@ add_executable(tests
     video_core/indirect_reset.cpp
     video_core/ocarina_upscale.cpp
     input_common/calibration_configuration_job.cpp
+    input_common/input_engine.cpp
     common/vtx_hle_settings.cpp
     nvn/ampere_exec.cpp
     nvn/ampere_direct_exec.cpp
