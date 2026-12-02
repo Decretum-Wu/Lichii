@@ -4,7 +4,8 @@ run-name: >-
   ci (${{ github.event_name }}${{ github.event_name == 'pull_request' && format(' #{0}', github.event.pull_request.number) || '' }})
 
 # Entry point of every build. It decides what the run is (daily / rc / stable / branch), then calls
-# one reusable workflow per OS and a final one that publishes the GitHub release.
+# one reusable workflow per platform (Linux, Windows, macOS, Android) and a final one that publishes
+# the GitHub release.
 #
 #   push to nx2 touching VERSION   stable or rc release, aborted when that tag already exists
 #   workflow_dispatch, kind=daily  daily build of the daily branch, started by daily.yml on nx2
@@ -39,6 +40,10 @@ on:
         default: true
       build_macos:
         description: Build macOS binaries
+        type: boolean
+        default: true
+      build_android:
+        description: Build the Android arm64 APK
         type: boolean
         default: true
       build_nix:
@@ -210,6 +215,23 @@ jobs:
       runner: ${{ vars.MACOS_RUNNER || 'macos-26' }}
       save_cache: ${{ inputs.save_cache || (needs.prepare.outputs.kind == 'daily') }}
 
+  android:
+    name: Android
+    needs: prepare
+    if: >-
+      needs.prepare.outputs.skip != 'true' &&
+      (github.event_name != 'workflow_dispatch' ||
+       (inputs.build_nix != 'only' && inputs.build_android))
+    uses: ./.github/workflows/build-android.yml
+    with:
+      sha: ${{ needs.prepare.outputs.sha }}
+      display: ${{ needs.prepare.outputs.display }}
+      refspec: ${{ needs.prepare.outputs.refspec }}
+      tag: ${{ needs.prepare.outputs.tag }}
+      release: ${{ needs.prepare.outputs.kind == 'stable' || needs.prepare.outputs.kind == 'rc' }}
+      nightly: ${{ needs.prepare.outputs.nightly == 'true' }}
+      save_cache: ${{ inputs.save_cache || (needs.prepare.outputs.kind == 'daily') }}
+
   # Nix will not gate a release and notifies
   # about a failure when non-Nix Nix-supported targets succeed
   # -> see nix-failure-notice
@@ -280,7 +302,7 @@ jobs:
   # Publishes only when every OS that ran succeeded (skipped OSes don't count).
   release:
     name: Publish release
-    needs: [prepare, linux, windows, macos]
+    needs: [prepare, linux, windows, macos, android]
     if: >-
       always() &&
       needs.prepare.result == 'success' &&
