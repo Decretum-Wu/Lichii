@@ -5053,6 +5053,8 @@ void MainWindow::OnConfigure() {
 
     Settings::SetConfiguringGlobal(true);
     UISettings::values.fullscreen = ui->action_Fullscreen->isChecked();
+    // The tone the stylesheet and palette were last resolved with; the dialog previews others.
+    int themed_tone = Spotlight::BackgroundTone();
     ConfigureDialog configure_dialog(this, hotkey_registry, input_subsystem.get(),
                                      vk_device_records, *QtCommon::system, *config,
                                      !multiplayer_state->IsHostingPublicRoom());
@@ -5069,15 +5071,15 @@ void MainWindow::OnConfigure() {
         OnCheckFirmwareDecryption(false);
     });
     connect(&configure_dialog, &ConfigureDialog::BackgroundTonePreviewed, this,
-            &MainWindow::UpdateUITheme);
-    // The dialog previews its background brightness; a dialog closed without applying it goes back.
-    const auto restore_background_tone = [this] {
-        const int tone = UISettings::values.background_tone.GetValue();
-        if (Spotlight::BackgroundTone() == tone) {
-            return false;
-        }
-        Spotlight::SetBackgroundTone(tone);
-        return true;
+            [this, &themed_tone] {
+                themed_tone = Spotlight::BackgroundTone();
+                UpdateUITheme();
+            });
+    // Settles on the saved tone, which a dialog closed without applying it never changed. Returns
+    // whether the theme needs resolving again, also for a last move the preview had not shown yet.
+    const auto restore_background_tone = [&themed_tone] {
+        Spotlight::SetBackgroundTone(UISettings::values.background_tone.GetValue());
+        return Spotlight::BackgroundTone() != themed_tone;
     };
 
     const auto result = configure_dialog.exec();
