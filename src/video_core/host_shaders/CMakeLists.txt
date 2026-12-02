@@ -179,6 +179,8 @@ foreach(SOURCE_FILE IN ITEMS ${SHADER_FILES})
         set(SPIRV_DEPENDENCIES)
         if (FILENAME MATCHES "^smaa_")
             list(APPEND SPIRV_DEPENDENCIES ${CMAKE_CURRENT_SOURCE_DIR}/opengl_smaa.glsl)
+        elseif (FILENAME MATCHES "^queries_prefix_scan_sum")
+            list(APPEND SPIRV_DEPENDENCIES ${CMAKE_CURRENT_SOURCE_DIR}/queries_prefix_scan_common.glsl)
         elseif (FILENAME STREQUAL "convert_abgr8_to_x8d24.frag" OR
             FILENAME STREQUAL "convert_x8d24_to_abgr8.frag")
             list(APPEND SPIRV_DEPENDENCIES ${CMAKE_CURRENT_SOURCE_DIR}/x8d24_conversion.glsl)
