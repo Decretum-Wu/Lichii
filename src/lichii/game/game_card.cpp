@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+
 #include <QPainter>
 #include <QPixmapCache>
 
@@ -49,22 +51,29 @@ QPixmap SoftShadow(QSizeF size, qreal radius, int blur, const QColor& color, qre
 
 void PaintShadow(QPainter& painter, const QRectF& rect, qreal radius, int blur, int offset,
                  const QColor& color) {
-    painter.drawPixmap(rect.topLeft() + QPointF(-blur, offset - blur),
-                       SoftShadow(rect.size(), radius, blur, color,
-                                  painter.device()->devicePixelRatioF()));
+    ArtworkImage::DrawPixmap(
+        painter, rect.topLeft() + QPointF(-blur, offset - blur),
+        SoftShadow(rect.size(), radius, blur, color, painter.device()->devicePixelRatioF()));
 }
 
 } // namespace
 
 GameCard::GameCard(QObject* parent) : QStyledItemDelegate(parent) {}
 
-QSize GameCard::UpdateSize(int viewport_height) {
-    const int setting = int(UISettings::values.game_cover_size.GetValue());
-    icon_size = setting == 128 ? 124 : setting;
+QSize GameCard::UpdateSize(QSize available, bool carousel) {
+    const auto setting = UISettings::values.game_cover_size.GetValue();
     show_name = UISettings::values.show_game_name.GetValue();
+    // Automatic artwork keeps one size, like the chrome around it, so a larger window shows more
+    // games instead of larger ones.
+    const int preferred = setting == UISettings::AutomaticGameIconSize ? (carousel ? 240 : 192)
+                                                                       : static_cast<int>(setting);
+    const int max_width = available.width() - TileOffset - 8;
+    const int max_height = available.height() - TileOffset - (show_name ? 22 : 0) - 16;
+    icon_size = std::min(preferred, std::max(32, std::min(max_width, max_height)));
     tile_size = icon_size == 0 ? 132 : icon_size + 8;
     const int height = icon_size == 0 ? 48 : tile_size;
-    cell_size = {tile_size + 20, std::max(viewport_height, height + (show_name ? 22 : 0) + 16)};
+    const int content_height = height + (show_name && icon_size > 0 ? 22 : 0) + 16;
+    cell_size = {tile_size + 20, std::max(carousel ? available.height() : 0, content_height)};
     return cell_size;
 }
 
@@ -81,6 +90,9 @@ QRect GameCard::CardRect(const QRect& cell) const {
 }
 
 QRect GameCard::PlayRect(const QRect& cell) const {
+    if (icon_size < 60) {
+        return {};
+    }
     const QRect tile = CardRect(cell);
     const int side = std::min(34, tile.height() - 12);
     return {tile.right() - 7 - side, tile.bottom() - 7 - side, side, side};

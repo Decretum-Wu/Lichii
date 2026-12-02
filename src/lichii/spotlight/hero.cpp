@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QVBoxLayout>
@@ -21,9 +23,10 @@ Hero::Hero(QWidget* parent)
       add(new PillButton(tr("Add game folder"), QStringLiteral("folder-open"),
                          PillButton::Kind::Accent, 44, this)) {
     setObjectName(QStringLiteral("spotlightHero"));
-    setFixedHeight(290);
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Ignored);
+    setMaximumHeight(290);
     auto* column = new QVBoxLayout(this);
-    column->setContentsMargins(40, 60, 40, 0);
+    column->setContentsMargins(40, 12, 40, 0);
     column->setSpacing(12);
 
     auto* metadata = new QHBoxLayout;
@@ -83,7 +86,6 @@ void Hero::SetGame(const QString& name, Lichii::LibraryPlatform console, u64 sec
     play->show();
     menu->show();
     add->hide();
-    layout()->setContentsMargins(40, 60, 40, 0);
     SetTitle(name);
 }
 
@@ -94,7 +96,6 @@ void Hero::SetEmpty(bool has_library, bool filtered) {
     play->hide();
     menu->hide();
     add->setVisible(!has_library);
-    layout()->setContentsMargins(40, 80, 40, 0);
     SetTitle(!has_library ? tr("Add your games")
              : filtered   ? tr("No games found")
                           : tr("Select a game"));
@@ -113,6 +114,8 @@ void Hero::UpdateTitle() {
 }
 
 void Hero::resizeEvent(QResizeEvent* event) {
+    const int top_margin = std::clamp((height() - 180) / 3, 12, 60);
+    layout()->setContentsMargins(40, top_margin, 40, 0);
     QWidget::resizeEvent(event);
     UpdateTitle();
 }
