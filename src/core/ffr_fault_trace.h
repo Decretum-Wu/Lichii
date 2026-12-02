@@ -40,8 +40,29 @@ struct TrackedRecord {
     bool used{};
 };
 
+/// EDEN_NX2_FFR_FAULT_TRACE (#1222): the transition frame's registers, taken at the reads that
+/// sit just before the two calls the panic comes from, so a call's arguments survive into the dump.
+struct Snapshot {
+    u64 site{};
+    u64 x0{};
+    u64 x1{};
+    u64 x2{};
+    u64 x3{};
+    u64 x4{};
+    u64 x5{};
+    u64 x20{};
+    u64 x21{};
+    u64 x24{};
+    u64 x27{};
+    u64 x28{};
+    u64 x29{};
+    u64 sp{};
+    u32 hits{};
+};
+
 inline constexpr std::size_t ReadCount = 128;
 inline constexpr std::size_t RecordCount = 4096;
+inline constexpr std::size_t SnapshotCount = 4;
 inline constexpr u32 MaxDumps = 4;
 inline constexpr u32 MaxRecordDumps = 4;
 
@@ -57,6 +78,8 @@ struct State {
     u64 cleared{};
     u64 overflow{};
     u32 record_dumps{};
+    std::array<Snapshot, SnapshotCount> snapshots{};
+    u32 snapshot_count{};
 };
 
 inline State& Get() {
@@ -113,6 +136,46 @@ inline std::string Window(Core::Memory::Memory& memory, u64 base) {
     return text;
 }
 
+/// A guest code window with its words, so a callee's own check can be read from the log.
+inline std::string TextRange(Core::Memory::Memory& memory, u64 base, u64 offset, u64 size) {
+    std::string text;
+    const u64 end = offset + size;
+    for (u64 start = offset; start < end; start += 16 * sizeof(u32)) {
+        std::string words;
+        for (u64 at = start; at < std::min<u64>(start + 16 * sizeof(u32), end);
+             at += sizeof(u32)) {
+            const auto* ptr = memory.GetPointerSilent(base + at);
+            u32 instruction = 0;
+            if (ptr == nullptr) {
+                words += " ????????";
+                continue;
+            }
+            std::memcpy(&instruction, ptr, sizeof(instruction));
+            words += fmt::format(" {:08x}", instruction);
+        }
+        text += fmt::format("\nFFR code: main+{:#x}:{}", start, words);
+    }
+    return text;
+}
+
+/// Keeps the last registers seen at each traced call site.
+inline void Capture(const Snapshot& snapshot) {
+    std::scoped_lock lock{Get().mutex};
+    for (u32 i = 0; i < Get().snapshot_count; ++i) {
+        if (Get().snapshots[i].site != snapshot.site) {
+            continue;
+        }
+        const u32 hits = Get().snapshots[i].hits;
+        Get().snapshots[i] = snapshot;
+        Get().snapshots[i].hits = hits + 1;
+        return;
+    }
+    if (Get().snapshot_count < SnapshotCount) {
+        Get().snapshots[Get().snapshot_count++] = snapshot;
+        Get().snapshots[Get().snapshot_count - 1].hits = 1;
+    }
+}
+
 /// Tracks a record's table pointer. Returns true when a record that once held a table now reads
 /// zero, which is the moment its owner cleared or freed it; null_first also comes back for the
 /// report so a record that was never constructed can be told apart.
@@ -165,6 +228,22 @@ inline std::string RecordSummary() {
     return text;
 }
 
+/// The registers the transition frame had at each traced call site.
+inline std::string SnapshotSummary() {
+    std::scoped_lock lock{Get().mutex};
+    std::string text;
+    const u64 base = Base();
+    for (u32 i = 0; i < Get().snapshot_count; ++i) {
+        const auto& s = Get().snapshots[i];
+        text += fmt::format(
+            "\nFFR call: main+{:#x} x0={:#x} x1={:#x} x2={:#x} x3={:#x} x4={:#x} x5={:#x} "
+            "x20={:#x} x21={:#x} x24={:#x} x27={:#x} x28={:#x} x29={:#x} sp={:#x} hits={}",
+            s.site >= base ? s.site - base : s.site, s.x0, s.x1, s.x2, s.x3, s.x4, s.x5, s.x20,
+            s.x21, s.x24, s.x27, s.x28, s.x29, s.sp, s.hits);
+    }
+    return text;
+}
+
 /// Copies the ring in order and spends one dump, or returns nothing when the budget is spent.
 inline std::vector<Read> ClaimDump(bool record_event = false) {
     std::scoped_lock lock{Get().mutex};
@@ -197,7 +276,13 @@ inline void Dump(const char* why, Core::Memory::Memory& memory, u64 lr, u64 sp,
                   read.site - base, read.width, read.address, read.value, read.core, read.tls,
                   PageName(read.page));
     }
-    LOG_ERROR(Core_ARM, "{}", Window(memory, base));
+    LOG_ERROR(Core_ARM, "{}{}", Window(memory, base), SnapshotSummary());
+    // The two callees the panic comes from and the caller of the transition routine, so the check
+    // that failed is in the log next to the arguments it saw.
+    LOG_ERROR(Core_ARM, "{}", TextRange(memory, base, 0xbca4f0, 0x300));
+    LOG_ERROR(Core_ARM, "{}", TextRange(memory, base, 0x5d500, 0x400));
+    LOG_ERROR(Core_ARM, "{}", TextRange(memory, base, 0xb70f8, 0x300));
+    LOG_ERROR(Core_ARM, "{}", TextRange(memory, base, 0x1644000, 0x700));
     // The pointer slots the transition code read from, so a float matrix or a stale object shows.
     u64 dumped[4]{};
     std::size_t dumped_count = 0;

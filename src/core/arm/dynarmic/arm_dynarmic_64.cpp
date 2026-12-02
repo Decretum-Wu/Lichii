@@ -125,6 +125,28 @@ void DynarmicCallbacks64::TraceScalarRead(u64 vaddr, u64 value, u64 site) {
             DumpFfrTrace("record cleared", true);
         }
     }
+    // The last reads before the insert's copy call (main+0x164D824) and its destroy call
+    // (main+0x164DA08): snapshot the registers there, where a call's arguments still live.
+    if (width == 64 && base != 0 && (pc == base + 0x164D814 || pc == base + 0x164DA00)) {
+        const auto& jit = *m_parent.m_jit;
+        const auto reg = jit.GetRegisters();
+        Core::FfrFaultTrace::Capture({
+            .site = pc,
+            .x0 = reg[0],
+            .x1 = reg[1],
+            .x2 = reg[2],
+            .x3 = reg[3],
+            .x4 = reg[4],
+            .x5 = reg[5],
+            .x20 = reg[20],
+            .x21 = reg[21],
+            .x24 = reg[24],
+            .x27 = reg[27],
+            .x28 = reg[28],
+            .x29 = reg[29],
+            .sp = jit.GetSP(),
+        });
+    }
 }
 
 void DynarmicCallbacks64::DumpFfrTrace(const char* why, bool record_event) {
