@@ -3968,7 +3968,7 @@ void RasterizerVulkan::SubmitNx2ListCopies() {
     // Batched like fences (DeferFlush): one submission per dispatch was ~6,000 a second in Hyrule
     // Warriors: Age of Imprisonment fights. A front that waits on a copy whose tick isn't
     // submitted yet has the back submit it between entries (IsGpuTickDone, WaitSubmittedTick).
-    if (buffer_cache.Nx2CopyListPages(scheduler.CurrentTick()) && !scheduler.DeferFlush()) {
+    if (buffer_cache.Nx2CopyListPages(scheduler.CurrentTick(), true) && !scheduler.DeferFlush()) {
         scheduler.Flush();
     }
 }
