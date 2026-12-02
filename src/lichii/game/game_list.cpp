@@ -382,7 +382,7 @@ void GameList::PlaySingleResult() {
 }
 
 void GameList::ShowSelectedGameMenu(const QPoint& position) {
-    if (HasUnverifiedSnapshot()) {
+    if (IsVerifyingVisibleRows()) {
         return;
     }
     const auto game = SelectedGame();
@@ -397,11 +397,11 @@ void GameList::ShowSelectedGameMenu(const QPoint& position) {
 }
 
 bool GameList::IsPopulating() const {
-    return m_populating || HasUnverifiedSnapshot();
+    return m_populating || item_model->IsVerifying();
 }
 
-bool GameList::HasUnverifiedSnapshot() const {
-    return item_model->HasUnverifiedSnapshot();
+bool GameList::IsVerifyingVisibleRows() const {
+    return !m_populating && item_model->IsVerifying();
 }
 
 void GameList::OnPopulate() {

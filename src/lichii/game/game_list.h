@@ -93,7 +93,7 @@ public:
     void PlaySingleResult();
     void ShowSelectedGameMenu(const QPoint& global_position);
     bool IsPopulating() const;
-    bool HasUnverifiedSnapshot() const;
+    bool IsVerifyingVisibleRows() const;
 
     void PopulateAsync(QVector<UISettings::GameDir>& game_dirs);
     void SetScanEnabled(bool enabled, bool stop_worker = true);

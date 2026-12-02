@@ -48,8 +48,8 @@ public:
 
     void AddDirEntry(GameListDir* entry_items);
     void AddEntry(const QList<QStandardItem*>& entry_items, GameListDir* parent);
-    bool HasUnverifiedSnapshot() const {
-        return showing_snapshot;
+    bool IsVerifying() const {
+        return scan_in_progress;
     }
     /// Whether a game shows the library folder it came from because another folder has it too.
     bool HasLibraryFolderNames() const {

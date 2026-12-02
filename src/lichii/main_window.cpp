@@ -2756,7 +2756,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     }
 
     disconnect(library_launch_connection);
-    if (game_list->HasUnverifiedSnapshot()) {
+    if (game_list->IsVerifyingVisibleRows()) {
         disconnect(startup_qlaunch_connection);
         library_launch_connection = connect(
             game_list, &GameList::PopulatingCompleted, this,
