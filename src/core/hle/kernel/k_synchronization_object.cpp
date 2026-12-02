@@ -120,9 +120,7 @@ Result KSynchronizationObject::Wait(KernelCore& kernel, s32* out_index,
 
         // Add the waiters.
         for (auto i = 0; i < num_objects; ++i) {
-            thread_nodes[i].thread = thread;
-            thread_nodes[i].next = nullptr;
-
+            thread_nodes[i] = {.next = nullptr, .thread = thread};
             objects[i]->LinkNode(std::addressof(thread_nodes[i]));
         }
 
