@@ -145,6 +145,9 @@ private:
 
     std::unique_ptr<HeadlessWindow> window;
     bool powered = false;
+    /// Whether the GPU worker runs: only then can Shutdown wait for it to be idle. A bring-up
+    /// that fails before it starts would wait forever for a worker that never ran.
+    bool gpu_started = false;
     std::unique_ptr<Kernel::KProcess> process;
     Core::Asid asid{};
     std::unordered_map<u32, std::shared_ptr<Tegra::MemoryManager>> memory_managers;
@@ -271,7 +274,9 @@ bool Replayer::BringUp(std::string& error) {
         return false;
     }
     const bool switch2 = config.value("switch2", true);
-    Settings::values.renderer_backend.SetValue(Settings::RendererBackend::Vulkan);
+    Settings::values.renderer_backend.SetValue(options.null_renderer
+                                                   ? Settings::RendererBackend::Null
+                                                   : Settings::RendererBackend::Vulkan);
     Settings::values.use_asynchronous_gpu_emulation.SetValue(true);
     Settings::values.use_multi_core.SetValue(false);
     Settings::values.memory_layout_mode.SetValue(
@@ -294,7 +299,11 @@ bool Replayer::BringUp(std::string& error) {
         error = "the GPU could not start (is a Vulkan device available?)";
         return false;
     }
+    // Before anything below can fail: Shutdown then still shuts the System down.
     powered = true;
+    if (options.on_system_up) {
+        options.on_system_up(system);
+    }
 
     auto& backing = system.DeviceMemory().buffer;
     for (const MemoryRecord& memory : start_memory) {
@@ -366,6 +375,7 @@ bool Replayer::BringUp(std::string& error) {
     }
 
     system.GPU().Start();
+    gpu_started = true;
     if (!states.empty()) {
         std::promise<void> rebound;
         system.GPU().RunInOrder([this, &rebound] {
@@ -743,7 +753,10 @@ void Replayer::Shutdown() {
         return;
     }
     powered = false;
-    (void)system.GPU().WaitForIdle();
+    if (gpu_started) {
+        gpu_started = false;
+        (void)system.GPU().WaitForIdle();
+    }
     channels.clear();
     system.ShutdownMainProcess();
     memory_managers.clear();
