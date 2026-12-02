@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <tuple>
+#include <utility>
 #include <QSysInfo>
 #include <boost/algorithm/string/split.hpp>
 #include "common/fs/path_util.h"
@@ -5175,10 +5176,7 @@ void MainWindow::OnConfigure() {
                 Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir) / "custom")) {
             LOG_WARNING(Frontend, "Failed to remove custom configuration files");
         }
-        if (!Common::FS::RemoveDirRecursively(
-                Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir) / "game_list")) {
-            LOG_WARNING(Frontend, "Failed to remove game metadata cache files");
-        }
+        UISettings::values.reset_game_list_cache_pending = true;
 
         // Explicitly save the game directories, since reinitializing config does not explicitly do
         // so.
@@ -5228,13 +5226,17 @@ void MainWindow::OnConfigure() {
     emit UpdateThemedIcons();
 
     const auto reload = UISettings::values.is_game_list_reload_pending.exchange(false);
+    const bool reset_cache = std::exchange(UISettings::values.reset_game_list_cache_pending, false);
+    if (reset_cache) {
+        game_list->InvalidateCache();
+    }
     const auto library = CaptureGameListScanSettings();
     const auto refresh = library.ChangesSince(old_library);
     if (refresh == GameListScanSettings::Refresh::ReloadContent) {
         game_list->RefreshContent(library.keys != old_library.keys ||
                                   library.use_dev_keys != old_library.use_dev_keys);
         SetFirmwareVersion();
-    } else if (reload || refresh == GameListScanSettings::Refresh::Verify) {
+    } else if (reload || reset_cache || refresh == GameListScanSettings::Refresh::Verify) {
         game_list->PopulateAsync(UISettings::values.game_dirs);
     }
     if (CaptureGameListPresentation() != old_library_presentation) {

@@ -12,6 +12,9 @@
 #include <QThreadPool>
 #include <QTimer>
 
+#include "common/fs/fs.h"
+#include "common/fs/path_util.h"
+#include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/crypto/key_manager.h"
@@ -372,6 +375,15 @@ void GameListModel::RefreshContent(bool reload_keys) {
     keys_changed |= reload_keys;
     content_changed = true;
     PopulateAsync(UISettings::values.game_dirs);
+}
+
+void GameListModel::InvalidateCache() {
+    StopWorker();
+    using Common::FS::EdenPath;
+    const auto path = Common::FS::GetEdenPath(EdenPath::CacheDir) / "game_list";
+    if (Common::FS::Exists(path) && !Common::FS::RemoveDirRecursively(path)) {
+        LOG_WARNING(Frontend, "Failed to remove game metadata cache files");
+    }
 }
 
 void GameListModel::QueuePathChange(const QString& path) {

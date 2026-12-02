@@ -68,6 +68,7 @@ public:
     void ToggleFavorite(u64 program_id);
 
     void RefreshContent(bool reload_keys = false);
+    void InvalidateCache();
     void QueuePathChange(const QString& path);
 
     void RetranslateUI();

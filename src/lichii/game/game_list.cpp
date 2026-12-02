@@ -855,6 +855,10 @@ void GameList::RefreshContent(bool reload_keys) {
     item_model->RefreshContent(reload_keys);
 }
 
+void GameList::InvalidateCache() {
+    item_model->InvalidateCache();
+}
+
 void GameList::RefreshPath(const QString& path) {
     item_model->QueuePathChange(path);
 }

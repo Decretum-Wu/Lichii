@@ -23,7 +23,7 @@ void Check(bool condition, std::source_location location = std::source_location:
 }
 
 void CheckStamps(const QString& root) {
-    const auto path = root + QStringLiteral("/fixture.nsp");
+    const auto path = root + QStringLiteral("/fixture-\u00e9.nsp");
     const std::filesystem::path native{path.toStdU16String()};
     QFile file{path};
     Check(!ReadStamp(path));
@@ -80,7 +80,7 @@ void CheckPersistence(const QString& root) {
         .loose = false,
         .can_forward = true,
     };
-    File cached_game{
+    const File cached_game{
         .stamp = {1824, 5},
         .companion = {64, 4},
         .has_companion = true,
@@ -88,15 +88,17 @@ void CheckPersistence(const QString& root) {
         .tickets = {{20, 16, QStringLiteral("Fixture.tik")}},
         .manual_entries = {{{200, 600, QStringLiteral("Fixture.nca")},
                             row.program_id, 1, QStringLiteral("1.1.0"), 0x80, 0x01}},
+        .manual_titles = {row.program_id},
         .rows = {row},
     };
-    File cached_hidden{
+    const File cached_hidden{
         .stamp = {64, 9},
         .companion = {},
         .has_companion = false,
         .rebuild_manual = true,
         .tickets = {},
         .manual_entries = {},
+        .manual_titles = {},
         .rows = {},
     };
     const Cache initial{
@@ -113,6 +115,7 @@ void CheckPersistence(const QString& root) {
                 .files = {{game, cached_game}, {hidden, cached_hidden}},
                 .installed_rows = {},
                 .watch_paths = {game_dir, folder},
+                .watch_files = {game, hidden},
             },
             {
                 .path = QStringLiteral("UserNAND"),
@@ -121,6 +124,7 @@ void CheckPersistence(const QString& root) {
                 .files = {},
                 .installed_rows = {row},
                 .watch_paths = {},
+                .watch_files = {},
             },
         },
     };
@@ -133,6 +137,7 @@ void CheckPersistence(const QString& root) {
     auto changed = initial;
     changed.sources[0].files.remove(game);
     changed.sources[0].directories[folder].files.removeOne(game);
+    changed.sources[0].watch_files.removeOne(game);
     Check(changed.Save(path));
     Check(Cache::Load(path) == changed);
 
