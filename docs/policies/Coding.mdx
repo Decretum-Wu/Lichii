@@ -10,6 +10,12 @@ Keep your code simple, efficient, and readable.
 
 Everyone has their own way of viewing good/bad C++ practices, my general outline:
 
+### Exception handling
+
+The TAS driver compiles with `-fno-exceptions` on GCC, Clang, and Apple
+Clang builds outside MSVC mode. TAS and shared settings use explicit checks
+for malformed numeric values and preserve their existing fallbacks.
+
 ### Containers and memory
 
 - At your disposal you may use `boost::container::static_vector<>` (beware it has a ctor/initialization cost which goes up the more elements you add).

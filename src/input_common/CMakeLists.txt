@@ -37,6 +37,10 @@ add_library(input_common STATIC
     main.h
 )
 
+if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    set_property(SOURCE drivers/tas_input.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-exceptions)
+endif()
+
 if (MSVC)
     target_compile_options(input_common PRIVATE
         /we4242 # 'identifier': conversion from 'type1' to 'type2', possible loss of data
