@@ -5030,8 +5030,8 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
         }
         const u64 previous_tick = image.modification_tick;
         MarkModification(image);
-        // A scissored draw can only change its destination rectangle. Keep the rest of a
-        // feedback snapshot if it still matched this image after uploads and alias copies.
+        // Accumulate scissored writes while the snapshot accounts for every modification.
+        // An upload, alias copy or untracked draw breaks the tick chain and forces a full copy.
         if (color_attachment && feedback_draw_region &&
             image.info.size.width >= MinFeedbackRegionWidth &&
             image.info.type == ImageType::e2D && image.info.resources == SubresourceExtent{} &&
@@ -5045,17 +5045,29 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
             const s32 bottom = (std::min)(end.y, static_cast<s32>(image.info.size.height));
             if (right > start.x && bottom > start.y) {
                 for (FeedbackShadow& shadow : feedback_shadows) {
-                    if (shadow.source != image_id || shadow.source_tick != previous_tick ||
-                        shadow.dirty_region) {
+                    if (shadow.source != image_id || shadow.source_tick != previous_tick) {
                         continue;
                     }
-                    const Offset3D offset{start.x, start.y, 0};
+                    s32 left = start.x;
+                    s32 top = start.y;
+                    s32 merged_right = right;
+                    s32 merged_bottom = bottom;
+                    if (shadow.dirty_region) {
+                        const auto& dirty = *shadow.dirty_region;
+                        left = (std::min)(left, dirty.src_offset.x);
+                        top = (std::min)(top, dirty.src_offset.y);
+                        merged_right = (std::max)(
+                            merged_right, dirty.src_offset.x + static_cast<s32>(dirty.extent.width));
+                        merged_bottom = (std::max)(
+                            merged_bottom, dirty.src_offset.y + static_cast<s32>(dirty.extent.height));
+                    }
+                    const Offset3D offset{left, top, 0};
                     const SubresourceLayers layer{0, 0, 1};
                     shadow.source_tick = image.modification_tick;
                     shadow.dirty_region = ImageCopy{
                         layer, layer, offset, offset,
-                        Extent3D{static_cast<u32>(right - start.x),
-                                 static_cast<u32>(bottom - start.y), 1}};
+                        Extent3D{static_cast<u32>(merged_right - left),
+                                 static_cast<u32>(merged_bottom - top), 1}};
                 }
             }
         }

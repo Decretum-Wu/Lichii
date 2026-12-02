@@ -65,7 +65,9 @@ On a GeForce RTX 4060 Laptop GPU, the first Frye tutorial dialogue averaged 14.2
 
 A Vulkan timestamp capture in the same scene measured 63.45 ms in 180 copies of a 6400×6400 image, out of 67.42 ms for the frame. The 180 render passes of that size totaled 0.43 ms.
 
-At 1× resolution, Vulkan can refresh a feedback snapshot of a large single-level, single-layer color attachment using the previous draw's scissor rectangle. The texture cache uses a full copy whenever it cannot verify that the rest of the snapshot is current.
+At 1× resolution, Vulkan can refresh a feedback snapshot of a large single-level, single-layer color attachment using the bounding rectangle of consecutive scissored writes. The texture cache uses a full copy whenever it cannot verify that the rest of the snapshot is current.
+
+The opening raid transition writes to a 6400×6400 atlas twice between feedback reads. Tracking both writes let 8,191 of the first 8,192 snapshots in the diagnostic run use a partial copy. On the same 1× Mailbox route, the largest frame interval during the atlas burst fell from 2.14 s to 0.25–0.50 s across two runs with the fix. Earlier loading stalls are separate.
 
 With that change, the matched 18-second tutorial window reached 19.74 FPS, up 38% from 14.29 FPS. Median GPU utilization fell from 100% to 39%. The screenshot retained the corrected lighting (mean luma 0.6586 in both runs), and the logs recorded no frame-ahead presents or fence timeouts. This benchmark covers the opening tutorial.
 
