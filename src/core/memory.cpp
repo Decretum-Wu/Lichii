@@ -359,7 +359,9 @@ struct Memory::Impl {
         std::size_t page_offset = addr & LICHII_PAGEMASK;
         bool user_accessible = true;
 
+#ifdef _WIN32
         current_page_table->entries.CommitRegion(page_index, page_index + (size >> LICHII_PAGEBITS) + 1);
+#endif
         while (remaining_size != 0) {
             const std::size_t copy_amount = (std::min)(std::size_t(LICHII_PAGESIZE) - page_offset, remaining_size);
             const auto current_vaddr = u64((page_index << LICHII_PAGEBITS) + page_offset);
