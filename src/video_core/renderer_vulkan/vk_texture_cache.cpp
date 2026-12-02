@@ -22,6 +22,7 @@
 #include "common/alignment.h"
 #include "common/bit_util.h"
 #include "common/div_ceil.h"
+#include "common/game_presets.h"
 #include "common/literals.h"
 #include "common/settings.h"
 
@@ -3112,9 +3113,17 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
     : VideoCommon::ImageBase(info_, gpu_addr_, cpu_addr_), scheduler{&runtime_.scheduler},
       runtime{&runtime_}, aspect_mask(ImageAspectMask(info.format)) {
     const auto host_info = TrimmedHostInfo(runtime_.device, info, host_level_offset);
-    const bool unbacked = UsesSparseLayers(runtime_.device, info, gpu_addr_) ||
-                          UsesSparseTiles(runtime_.device, info, gpu_addr_) ||
-                          IsUnwrittenSparse(runtime_.device, info, gpu_addr_);
+    // Raiders needs the whole ink mask to retain GPU writes, including over guest sparse holes.
+    const bool dense_ink_mask =
+        info.format == PixelFormat::R16_FLOAT && info.type == ImageType::e2D &&
+        info.size == VideoCommon::Extent3D{6400, 6400, 1} &&
+        info.resources == VideoCommon::SubresourceExtent{} && info.num_samples == 1 &&
+        Settings::GetCurrentProgramID() == Settings::SplatoonRaidersProgramId &&
+        Tegra::Nx2InSparseRegion(gpu_addr_, VideoCommon::CalculateGuestSizeInBytes(info));
+    const bool sparse_tiles = !dense_ink_mask && UsesSparseTiles(runtime_.device, info, gpu_addr_);
+    const bool sparse_layers = !dense_ink_mask && UsesSparseLayers(runtime_.device, info, gpu_addr_);
+    const bool unbacked = sparse_tiles || sparse_layers ||
+                          (!dense_ink_mask && IsUnwrittenSparse(runtime_.device, info, gpu_addr_));
     if (!unbacked) {
         original_image = runtime_.AcquireImageAllocation(host_info);
     }
@@ -3127,16 +3136,16 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
                                    : runtime->ViewFormats(info.format),
                                AstcHostFormat(runtime_.device, info),
                                unbacked,
-                               UsesSparseTiles(runtime_.device, info, gpu_addr_) &&
+                               sparse_tiles &&
                                    SparseTilesModeOf(runtime_.device) == SparseTilesMode::Aliased);
     }
     if (original_image.IsUnbacked()) {
         flags |= VideoCommon::ImageFlagBits::Unbacked;
         const u64 texels = u64{host_info.size.width} * host_info.size.height *
                            host_info.size.depth * static_cast<u64>(host_info.resources.layers);
-        if (UsesSparseTiles(runtime_.device, info, gpu_addr_) && InitSparseTiles()) {
+        if (sparse_tiles && InitSparseTiles()) {
             flags |= VideoCommon::ImageFlagBits::SparseTiles;
-        } else if (UsesSparseLayers(runtime_.device, info, gpu_addr_) && InitSparseLayers()) {
+        } else if (sparse_layers && InitSparseLayers()) {
             flags |= VideoCommon::ImageFlagBits::SparseLayers;
         } else if (texels <= (u64{1} << 28)) {
             // Not too big to back (see MemoryAllocator::CreateImage): unbacked because nothing

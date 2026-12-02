@@ -69,6 +69,8 @@ At 1× resolution, Vulkan can refresh a feedback snapshot of a large single-leve
 
 The opening raid transition writes to a 6400×6400 atlas twice between feedback reads. Tracking both writes let 8,191 of the first 8,192 snapshots in the diagnostic run use a partial copy. On the same 1× Mailbox route, the largest frame interval during the atlas burst fell from 2.14 s to 0.25–0.50 s across two runs with the fix. Earlier loading stalls are separate.
 
+Vulkan gives Raiders' 6400×6400 single-level `R16_FLOAT` ink mask full backing even when its guest allocation is sparse. This keeps painted grass visible after the shot's splash clears. The mask has about 78 MiB of texel data before allocation padding; other textures keep their usual backing policy.
+
 With that change, the matched 18-second tutorial window reached 19.74 FPS, up 38% from 14.29 FPS. Median GPU utilization fell from 100% to 39%. The screenshot retained the corrected lighting (mean luma 0.6586 in both runs), and the logs recorded no frame-ahead presents or fence timeouts. This benchmark covers the opening tutorial.
 
 The remaining ~20 FPS plateau in the hidden Wayland test was host presentation backpressure. Changing only Vulkan VSync to **Mailbox** on the same Wayland backend raised the matched 18-second window to **60.02 FPS**. The emulator's 100% speed limit, 1× resolution, emulated GPU, and current-frame fence stayed in effect. The Mailbox screenshot retained the corrected lighting (mean luma 0.6598). X11 with Immediate presentation also held 59.95 FPS.
