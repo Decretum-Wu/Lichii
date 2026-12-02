@@ -594,6 +594,7 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineWriteStorageCasLoopFunction(program.info);
     DefineGlobalMemoryFunctions(program);
     DefineMeshEmulationOutput();
+    DefineComputeMeshPrologue();
     DefineRescalingInput(program.info);
     DefineRenderArea(program.info);
 }
@@ -2385,6 +2386,10 @@ void EmitContext::DefineMesh(const IR::Program& program) {
         : primitive_vertices == 2 ? spv::BuiltIn::PrimitiveLineIndicesEXT
                                   : spv::BuiltIn::PrimitiveTriangleIndicesEXT,
         spv::StorageClass::Output);
+    mesh_cull_primitive =
+        DefineVariable(*this, TypeArray(U1, primitive_count), spv::BuiltIn::CullPrimitiveEXT,
+                       spv::StorageClass::Output);
+    Decorate(mesh_cull_primitive, spv::Decoration::PerPrimitiveEXT);
     std::array<Id, IR::NUM_GENERICS> generics[2]{};
     Id& point_size{mesh_point_size};
     Id primitive_layer{}, primitive_viewport{}, primitive_id_output{};
@@ -2506,6 +2511,7 @@ void EmitContext::DefineMeshEmulationOutput() {
         if (profile.supported_spirv >= 0x00010400) {
             interfaces.push_back(mesh_group_index);
         }
+        DefineMeshTaskLookup();
     }
 }
 

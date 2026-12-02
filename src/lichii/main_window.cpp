@@ -135,6 +135,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStatusBar>
+#include <QToolTip>
 #include <QVBoxLayout>
 #include <QWidgetAction>
 #include <QtConcurrentRun>
@@ -555,6 +556,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 
     default_theme_paths = QIcon::themeSearchPaths();
 
+    Spotlight::SetBackgroundTone(UISettings::values.background_tone.GetValue());
     UpdateUITheme();
 
     SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
@@ -1322,6 +1324,15 @@ void MainWindow::InitializeWidgets() {
             render_window->show();
             render_window->setFocus();
             OnToggleStatusBar();
+            if (std::exchange(online_speed_notice_pending, false)) {
+                const auto message = tr("Speed locked to 100% for online play");
+                if (statusBar()->isVisible() && ui->action_Show_Status_Bar->isChecked()) {
+                    statusBar()->showMessage(message, 5000);
+                } else if (!RunningUnderGamescope()) {
+                    QToolTip::showText(render_window->mapToGlobal(QPoint{16, 16}), message,
+                                       render_window, {}, 5000);
+                }
+            }
         }
     });
 
@@ -1916,7 +1927,7 @@ bool MainWindow::event(QEvent* event) {
 }
 
 bool MainWindow::nativeEvent(const QByteArray& event_type, void* message, qintptr* result) {
-    if (event_type == QByteArrayLiteral("windows_generic_MSG") &&
+    if (event_type == QByteArrayLiteral("windows_generic_MSG") && Spotlight::ClientFrame() &&
         window_frame.HandleMessage(*this, message, result)) {
         return true;
     }
@@ -1925,7 +1936,7 @@ bool MainWindow::nativeEvent(const QByteArray& event_type, void* message, qintpt
 #endif
 
 void MainWindow::RestoreUIState() {
-    setWindowFlag(Qt::FramelessWindowHint, Spotlight::QtFramelessMainWindow);
+    setWindowFlag(Qt::FramelessWindowHint, Spotlight::QtFramelessMainWindow());
     restoreGeometry(UISettings::values.geometry);
     // Work-around because the games list isn't supposed to be full screen
     if (isFullScreen()) {
@@ -2320,9 +2331,10 @@ void MainWindow::UpdateMenuState() {
     for (QAction* action : running_actions) {
         action->setEnabled(emulation_running);
     }
-    speed_limit_action->setEnabled(emulation_running);
-    turbo_action->setEnabled(emulation_running);
-    slow_action->setEnabled(emulation_running);
+    const bool can_change_speed = emulation_running && !Settings::OnlineSpeedLocked();
+    speed_limit_action->setEnabled(can_change_speed);
+    turbo_action->setEnabled(can_change_speed);
+    slow_action->setEnabled(can_change_speed);
     ingame_menu_action->setEnabled(emulation_running);
 
     ui->action_Firmware_From_Folder->setEnabled(!emulation_running);
@@ -3090,6 +3102,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     frame_gen_fps = 0.0;
     frame_gen_fps_timer.invalidate();
     refresh_action->setDisabled(true);
+    online_speed_notice_pending = Settings::OnlineSpeedLocked();
     SetFPSSuffix();
 
     if (UISettings::values.hide_mouse || Settings::values.mouse_panning) {
@@ -4812,7 +4825,7 @@ void MainWindow::ShowFullscreen() {
         UISettings::values.geometry = saveGeometry();
 
         launcher->SetInlineFullscreen(true);
-        if constexpr (!Spotlight::ClientFrame) {
+        if constexpr (!Spotlight::HiddenMenuBar) {
             ui->menubar->hide();
         }
 
@@ -4850,14 +4863,14 @@ void MainWindow::HideFullscreen() {
             restoreGeometry(UISettings::values.geometry);
         } else {
             hide();
-            setWindowFlag(Qt::FramelessWindowHint, Spotlight::QtFramelessMainWindow);
+            setWindowFlag(Qt::FramelessWindowHint, Spotlight::QtFramelessMainWindow());
             restoreGeometry(UISettings::values.geometry);
             raise();
             show();
         }
 
         launcher->SetInlineFullscreen(false);
-        if constexpr (!Spotlight::ClientFrame) {
+        if constexpr (!Spotlight::HiddenMenuBar) {
             ui->menubar->show();
         }
     } else {
@@ -5040,6 +5053,8 @@ void MainWindow::OnConfigure() {
 
     Settings::SetConfiguringGlobal(true);
     UISettings::values.fullscreen = ui->action_Fullscreen->isChecked();
+    // The tone the stylesheet and palette were last resolved with; the dialog previews others.
+    int themed_tone = Spotlight::BackgroundTone();
     ConfigureDialog configure_dialog(this, hotkey_registry, input_subsystem.get(),
                                      vk_device_records, *QtCommon::system, *config,
                                      !multiplayer_state->IsHostingPublicRoom());
@@ -5055,6 +5070,17 @@ void MainWindow::OnConfigure() {
         game_list->PopulateAsync(UISettings::values.game_dirs);
         OnCheckFirmwareDecryption(false);
     });
+    connect(&configure_dialog, &ConfigureDialog::BackgroundTonePreviewed, this,
+            [this, &themed_tone] {
+                themed_tone = Spotlight::BackgroundTone();
+                UpdateUITheme();
+            });
+    // Settles on the saved tone, which a dialog closed without applying it never changed. Returns
+    // whether the theme needs resolving again, also for a last move the preview had not shown yet.
+    const auto restore_background_tone = [&themed_tone] {
+        Spotlight::SetBackgroundTone(UISettings::values.background_tone.GetValue());
+        return Spotlight::BackgroundTone() != themed_tone;
+    };
 
     const auto result = configure_dialog.exec();
     if (result != QDialog::Accepted && !UISettings::values.configuration_applied &&
@@ -5062,6 +5088,9 @@ void MainWindow::OnConfigure() {
         // Runs if the user hit Cancel or closed the window, and did not ever press the Apply button
         // or `Reset to Defaults` button
         configure_dialog.RestoreInputConfiguration();
+        if (restore_background_tone()) {
+            UpdateUITheme();
+        }
         return;
     }
     // Applied settings (OK, Apply or Reset to Defaults) replace the speed limit the hotkeys changed.
@@ -5105,7 +5134,8 @@ void MainWindow::OnConfigure() {
     }
     InitializeHotkeys();
 
-    if (UISettings::values.theme != old_theme) {
+    const bool background_tone_restored = restore_background_tone();
+    if (background_tone_restored || UISettings::values.theme != old_theme) {
         UpdateUITheme();
     }
     if (UISettings::values.enable_discord_presence.GetValue() != old_discord_presence) {
@@ -7106,7 +7136,7 @@ void MainWindow::UpdateStatusBar() {
 
     QStringList status{fpsText, tr("Frame: %1 ms").arg(results.frametime * 1000.0, 0, 'f', 2),
                        tr("Scale: %1×").arg(Settings::values.resolution_info.up_factor)};
-    const bool limited = Settings::values.use_speed_limit.GetValue();
+    const bool limited = Settings::SpeedLimitEnabled();
     const auto speed_limit = Settings::SpeedLimit();
     if (!Settings::values.use_multi_core.GetValue()) {
         const double speed = results.emulation_speed * 100.0;
@@ -7521,7 +7551,8 @@ void MainWindow::SetFirmwareVersion() {
 }
 
 void MainWindow::SetFPSSuffix() {
-    const auto mode = Settings::values.current_speed_mode.GetValue();
+    const auto mode = Settings::OnlineSpeedLocked() ? Settings::SpeedMode::Standard
+                                                    : Settings::values.current_speed_mode.GetValue();
     turbo_action->setChecked(mode == Settings::SpeedMode::Turbo);
     slow_action->setChecked(mode == Settings::SpeedMode::Slow);
     switch (mode) {
@@ -7532,7 +7563,7 @@ void MainWindow::SetFPSSuffix() {
         m_fpsSuffix = tr("Turbo");
         break;
     case Settings::SpeedMode::Standard:
-        const bool limited = Settings::values.use_speed_limit.GetValue();
+        const bool limited = Settings::SpeedLimitEnabled();
         m_fpsSuffix = limited ? QString{} : tr("Unlocked");
         break;
     }
