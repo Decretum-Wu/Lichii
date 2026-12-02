@@ -294,16 +294,18 @@ void RemoveRange(uintptr_t begin) {
         const u64 sequence = range.sequence.load(std::memory_order_relaxed);
         range.sequence.store(sequence + 1, std::memory_order_seq_cst);
         // A handler that took its hold before it could see the odd sequence finishes first; one
-        // that takes it later sees the slot changing and declines. A handler holds the slot for a
-        // VirtualQuery and a VirtualAlloc: one still holding it after seconds belongs to a thread
-        // that was killed inside it (process exit), so the wait gives up then, with a log line.
+        // that takes it later sees the slot changing and declines. The wait never gives up: a
+        // handler held for long (its thread suspended by a debugger or the system) must not commit
+        // in a released view. One whose thread was killed inside the hold, at process exit, hangs
+        // the release instead, which is the safer failure; a log line says so after 5 s.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        bool logged = false;
         while (range.in_flight.load(std::memory_order_seq_cst) != 0) {
-            if (std::chrono::steady_clock::now() >= deadline) {
+            if (!logged && std::chrono::steady_clock::now() >= deadline) {
                 LOG_ERROR(HW_Memory,
                           "A guest memory fault handler still holds a section being released "
-                          "after 5 s; releasing it anyway");
-                break;
+                          "after 5 s; waiting for it");
+                logged = true;
             }
             std::this_thread::yield();
         }
