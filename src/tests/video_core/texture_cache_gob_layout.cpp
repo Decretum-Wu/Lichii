@@ -894,3 +894,65 @@ TEST_CASE("The Xenoblade GOB selector covers XC2, DE and X",
     CHECK(VideoCommon::UsesXenobladeLutLayout(0x0100453019AA8000ULL));
     CHECK_FALSE(VideoCommon::UsesXenobladeLutLayout(0x0400C3F00006E000ULL));
 }
+
+TEST_CASE("A hinted cube array takes the Maxwell GOB order",
+          "[video_core][texture_cache][gob_layout]") {
+    using namespace Tegra::Texture;
+    using VideoCore::Surface::PixelFormat;
+
+    const auto make_tic = [](TextureFormat format, ComponentType type, TextureType texture_type,
+                             u32 hint) {
+        TICEntry tic{};
+        tic.address_low = 0x100000;
+        tic.format.Assign(format);
+        tic.r_type.Assign(type);
+        tic.g_type.Assign(type);
+        tic.b_type.Assign(type);
+        tic.a_type.Assign(type);
+        tic.texture_type.Assign(texture_type);
+        tic.header_version.Assign(TICHeaderVersion::BlockLinear);
+        tic.load_store_hint.Assign(hint);
+        tic.width_minus_one.Assign(63);
+        tic.height_minus_1.Assign(63);
+        tic.depth_minus_1.Assign(0);
+        return tic;
+    };
+
+    SECTION("A hinted BC6H cube array keeps the Maxwell order") {
+        const auto tic = make_tic(TextureFormat::BC6H_U16, ComponentType::FLOAT,
+                                  TextureType::TextureCubeArray, 1);
+        const VideoCommon::ImageInfo info{tic};
+        CHECK(info.format == PixelFormat::BC6H_UFLOAT);
+        CHECK(info.type == VideoCommon::ImageType::e2D);
+        CHECK(info.resources.layers == 6);
+        CHECK(info.maxwell_gob_layout);
+    }
+
+    SECTION("A hinted RGBA8 cube array keeps the Maxwell order") {
+        const auto tic = make_tic(TextureFormat::A8B8G8R8, ComponentType::UNORM,
+                                  TextureType::TextureCubeArray, 1);
+        const VideoCommon::ImageInfo info{tic};
+        CHECK(info.format == PixelFormat::A8B8G8R8_UNORM);
+        CHECK(info.maxwell_gob_layout);
+    }
+
+    SECTION("The cache keeps the cube array's Maxwell order") {
+        Fixture f;
+        const auto tic = make_tic(TextureFormat::BC6H_U16, ComponentType::FLOAT,
+                                  TextureType::TextureCubeArray, 1);
+        const auto id = Access::Insert(*f.cache, VideoCommon::ImageInfo{tic}, 0x100000, 0x10000);
+        CHECK(Access::Info(*f.cache, id).maxwell_gob_layout);
+    }
+
+    SECTION("An unhinted cube array and a hinted 2D or 3D image keep the native order") {
+        CHECK_FALSE(VideoCommon::ImageInfo{make_tic(TextureFormat::BC6H_U16, ComponentType::FLOAT,
+                                                    TextureType::TextureCubeArray, 0)}
+                        .maxwell_gob_layout);
+        CHECK_FALSE(VideoCommon::ImageInfo{make_tic(TextureFormat::BC6H_U16, ComponentType::FLOAT,
+                                                    TextureType::Texture2D, 1)}
+                        .maxwell_gob_layout);
+        CHECK_FALSE(VideoCommon::ImageInfo{make_tic(TextureFormat::A8B8G8R8, ComponentType::UNORM,
+                                                    TextureType::Texture3D, 1)}
+                        .maxwell_gob_layout);
+    }
+}

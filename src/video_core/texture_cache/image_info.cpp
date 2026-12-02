@@ -86,9 +86,11 @@ ImageInfo::ImageInfo(const TICEntry& config) noexcept {
             .height = config.block_height,
             .depth = config.block_depth,
         };
-        maxwell_gob_layout = config.load_store_hint != 0 &&
-                             config.texture_type != TextureType::Texture3D &&
-                             (format == PixelFormat::BC7_UNORM || format == PixelFormat::BC7_SRGB);
+        maxwell_gob_layout =
+            config.load_store_hint != 0 &&
+            (config.texture_type == TextureType::TextureCubeArray ||
+             (config.texture_type != TextureType::Texture3D &&
+              (format == PixelFormat::BC7_UNORM || format == PixelFormat::BC7_SRGB)));
     }
     rescaleable = false;
     is_sparse = config.is_sparse != 0;
