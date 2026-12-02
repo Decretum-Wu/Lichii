@@ -41,6 +41,7 @@
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/rasterizer_download_area.h"
 #include "video_core/render_trace.h"
 #include "video_core/texture_cache/conversion.h"
 #include "video_core/texture_cache/eviction_age.h"
@@ -176,11 +177,16 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
     u64 mode_age = 0;
     u64 ticks_to_destroy = 0;
     size_t num_iterations = 0;
+    // Memory the images queued for a write-back give back when they go (after their write-back), so
+    // the pass's modes see it already.
+    u64 pending_freed_bytes = 0;
+    const auto UsedMemory = [&] {
+        return total_used_memory - (std::min)(total_used_memory, pending_freed_bytes);
+    };
     const auto Configure = [&](bool allow_aggressive) {
-        high_priority_mode =
-            out_of_memory || at_critical || total_used_memory >= expected_memory;
-        aggressive_mode = allow_aggressive &&
-                          (out_of_memory || at_critical || total_used_memory >= critical_memory);
+        high_priority_mode = out_of_memory || at_critical || UsedMemory() >= expected_memory;
+        aggressive_mode =
+            allow_aggressive && (out_of_memory || at_critical || UsedMemory() >= critical_memory);
         mode_age = aggressive_mode ? 10ULL : high_priority_mode ? 25ULL : 50ULL;
         // EDEN_NX2_TC_MIN_AGE=<frames>: keep images used more recently while there is room
         // (thrash tests).
@@ -243,46 +249,125 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
         }
         return true;
     };
-    const auto Cleanup = [this, &num_iterations, &high_priority_mode, &aggressive_mode, &CanEvict,
-                          &evict_bad_overlaps, &keep, &keep_ticks, out_of_memory,
-                          &overlap_downloads, download_overlaps, async_downloads](ImageId image_id) {
-        if (num_iterations == 0) {
-            return true;
-        }
-        bool must_download = false;
-        if (!CanEvict(image_id, &must_download)) {
-            return false;
-        }
-        --num_iterations;
+    // Images the GPU wrote are downloaded before the collector drops them. Each used to wait for the
+    // GPU on its own (Finish per image), so a pass with dozens of them drained the GPU dozens of
+    // times. A pass now records the copies, waits once and writes them back in the order they were
+    // queued (the order the writes used to land in), as DownloadMemory does. Such an image stays
+    // registered and tracked until its data is written back, and only then goes: a guest write to
+    // its pages in between waits on the cache's lock and lands after the write-back, as it did when
+    // each image was written back on its own. A batch is capped so the staging memory held at once
+    // stays bounded; its staging buffers are reserved (deferred) until their swizzle has read them.
+    constexpr size_t MaxWriteBackBatchBytes = 64_MiB;
+    using WriteBackCopies = decltype(FullDownloadCopies(std::declval<const ImageInfo&>()));
+    struct PendingWriteBack {
+        ImageId image_id;
+        WriteBackCopies copies;
+        DownloadMap map;
+        const char* trace_reason; ///< DeleteReason when it was queued
+    };
+    boost::container::small_vector<PendingWriteBack, 16> pending_write_backs;
+    size_t pending_write_back_bytes = 0;
+    const auto IsPending = [&](ImageId image_id) {
+        return std::ranges::any_of(pending_write_backs, [image_id](const PendingWriteBack& entry) {
+            return entry.image_id == image_id;
+        });
+    };
+    // The device range a write-back lands in. A sparse image's isn't one range: everything.
+    const auto LandingFor = [](const Image& image) {
+        return True(image.flags & ImageFlagBits::Sparse)
+                   ? std::pair<DAddr, DAddr>{0, ~DAddr{0}}
+                   : std::pair<DAddr, DAddr>{image.cpu_addr, image.cpu_addr_end};
+    };
+    const auto OverlapsPending = [&](const Image& image) {
+        const auto [begin, end] = LandingFor(image);
+        return std::ranges::any_of(pending_write_backs, [&](const PendingWriteBack& entry) {
+            const auto [pending_begin, pending_end] = LandingFor(slot_images[entry.image_id]);
+            return pending_begin < end && begin < pending_end;
+        });
+    };
+    // The mode that picked an image, for EDEN_NX2_TC_TRACE. A write-back victim goes after its
+    // write-back, when the pass may have changed the mode, so it keeps the one it was picked in.
+    const auto DeleteReason = [&] {
+        return evict_bad_overlaps   ? "gc-bad-overlap"
+               : aggressive_mode    ? "gc-aggressive"
+               : high_priority_mode ? "gc-high-priority"
+                                    : "gc";
+    };
+    // `download_queued`: an overlap write-back still reads the image on the GPU.
+    const auto RemoveImage = [this](ImageId image_id, bool downloaded, bool download_queued,
+                                    const char* reason) {
         auto& image = slot_images[image_id];
-        bool download_queued = false;
-        // A GPU-written overlap the collector may write back, and whether newer write-backs
-        // already hold all of it (then its data is not lost with it).
-        const bool overlap_writeback =
-            download_overlaps && True(image.flags & ImageFlagBits::BadOverlap) &&
-            (async_downloads || image.guest_size_bytes <= OverlapDownloadMaxBytes()) &&
-            IsDownloadable(image) && HasGuestRange(image);
-        const bool covered =
-            overlap_writeback && OverlapHasNewerData(image_id, image, keep, &keep_ticks);
-        if (must_download) {
-            auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes);
-            const auto copies = FullDownloadCopies(image.info);
-            image.DownloadMemory(map, copies);
-            runtime.Finish();
-            bool written;
-            try {
-                // Newer data that landed over it stays; write-backs this pass queued land after it.
-                boost::container::small_vector<WritebackRanges::TickedRange, 8> queued;
-                for (const auto& download : overlap_downloads) {
-                    queued.push_back({download.cpu_addr, download.cpu_addr + download.size,
-                                      download.tick});
+        if (True(image.flags & ImageFlagBits::Tracked)) {
+            UntrackImage(image, image_id);
+        }
+        if constexpr (requires(const Image& img) { img.MemoryBlock(); }) {
+            const auto block = image.MemoryBlock();
+            if (block.block != 0) {
+                const auto it = block_image_bytes.find(block.block);
+                if (it != block_image_bytes.end()) {
+                    it->second -= (std::min)(it->second, block.size);
                 }
-                KeepRanges newer;
-                KeepNewerLanded(image, image.modification_tick, newer, queued);
-                written = WriteBackImage(image, copies, map.mapped_span, newer);
-            } catch (const std::bad_alloc&) {
-                NoteHostOutOfMemory("write back", image);
-                return false;
+            }
+        }
+        ++(True(image.flags & ImageFlagBits::CostlyLoad) ? gc_costly_deletes : gc_deletes);
+        trace_delete_flags = static_cast<u32>(image.flags);
+        trace_delete_downloaded = downloaded;
+        UnregisterImage(image_id);
+        trace_delete_reason = reason;
+        DeleteImage(image_id, !download_queued && image.scale_tick > frame_tick + 5);
+    };
+    const auto FlushWriteBacks = [&] {
+        if (pending_write_backs.empty()) {
+            return;
+        }
+        runtime.Finish();
+        // A guest CPU write into memory the buffer cache holds GPU-written bytes of is stored at
+        // once and reaches this cache only later (OnCacheInvalidations, which waits for this
+        // lock). So each image is written back inside a DownloadLanding over its device range:
+        // writes there collected from then on store their bytes once it has ended
+        // (DownloadLanding::Await), and one collected before is still pending. An image under a
+        // pending one isn't written back and stays cached, as if the collector hadn't picked it:
+        // its bytes would land over the guest's newer ones.
+        const auto IsWrittenByCpu = [this](DAddr begin, DAddr end) {
+            bool written = false;
+            if (pending_cpu_writes) {
+                pending_cpu_writes([&](DAddr addr, size_t size) {
+                    written |= addr < end && begin < addr + size;
+                });
+            }
+            return written;
+        };
+        for (PendingWriteBack& entry : pending_write_backs) {
+            Image& image = slot_images[entry.image_id];
+            bool kept = false;
+            bool written = false;
+            {
+                const auto [landing_begin, landing_end] = LandingFor(image);
+                const VideoCore::DownloadLanding landing{
+                    landing_begin, landing_end, VideoCore::DownloadLanding::Source::TextureCache};
+                kept = IsWrittenByCpu(landing_begin, landing_end);
+                if (!kept) {
+                    try {
+                        // Newer data that landed over it stays; write-backs this pass queued land
+                        // after it.
+                        boost::container::small_vector<WritebackRanges::TickedRange, 8> queued;
+                        for (const auto& download : overlap_downloads) {
+                            queued.push_back({download.cpu_addr,
+                                              download.cpu_addr + download.size, download.tick});
+                        }
+                        KeepRanges newer;
+                        KeepNewerLanded(image, image.modification_tick, newer, queued);
+                        written = WriteBackImage(image, entry.copies, entry.map.mapped_span, newer);
+                    } catch (const std::bad_alloc&) {
+                        // As the per-image write-back did: the image stays for a later pass.
+                        NoteHostOutOfMemory("write back", image);
+                        kept = true;
+                    }
+                }
+            }
+            runtime.FreeDeferredStagingBuffer(entry.map);
+            if (kept) {
+                continue;
             }
             if (!written) {
                 MarkStale(image);
@@ -300,69 +385,100 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
                 NoteFlushed(image);
             }
             ++gc_download_deletes;
-        } else if (overlap_writeback && !covered) {
-            download_queued = true;
-            NoteOverlapWriteback(image);
-            // Deferred also when waiting: a later image's synchronous download in this pass
-            // finishes the GPU work, after which the pool would hand this buffer out again.
-            auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes, true);
-            auto copies = FullDownloadCopies(image.info);
-            image.DownloadMemory(map, copies);
-            overlap_downloads.push_back(OverlapDownload{
-                .tick = image.modification_tick,
-                .gpu_addr = image.gpu_addr,
-                .cpu_addr = image.cpu_addr,
-                .size = image.guest_size_bytes,
-                .info = image.info,
-                .copies = std::move(copies),
-                .map = std::move(map),
-                .keep = keep,
-                .keep_ticks = keep_ticks,
-                .address_space = image.address_space,
-            });
-            ++gc_download_deletes;
-            if (False(image.flags & ImageFlagBits::Sparse)) {
-                ClearStale(image.cpu_addr, image.guest_size_bytes);
-            } else if (const auto memory = WriteBackMemory(image)) {
-                ClearStaleGpu(*memory, image.gpu_addr, image.guest_size_bytes);
-            }
+            RemoveImage(entry.image_id, true, false, entry.trace_reason);
+        }
+        pending_write_backs.clear();
+        pending_write_back_bytes = 0;
+        pending_freed_bytes = 0;
+    };
+    const auto QueueWriteBack = [&](Image& image, ImageId image_id) {
+        if (pending_write_back_bytes + image.unswizzled_size_bytes > MaxWriteBackBatchBytes) {
+            FlushWriteBacks();
+        }
+        auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes, true);
+        auto copies = FullDownloadCopies(image.info);
+        image.DownloadMemory(map, copies);
+        pending_write_back_bytes += image.unswizzled_size_bytes;
+        pending_freed_bytes += (image.HasScaled() ? GetScaledImageSizeBytes(image) : 0) +
+                               ImageMemoryBytes(image);
+        pending_write_backs.push_back(
+            {image_id, std::move(copies), std::move(map), DeleteReason()});
+    };
+    const auto Cleanup = [this, &num_iterations, &high_priority_mode, &aggressive_mode, &CanEvict,
+                          &keep, &keep_ticks, out_of_memory, &overlap_downloads, download_overlaps,
+                          async_downloads, &QueueWriteBack, &FlushWriteBacks, &IsPending,
+                          &OverlapsPending, &DeleteReason, &RemoveImage,
+                          &UsedMemory](ImageId image_id) {
+        if (num_iterations == 0) {
+            return true;
+        }
+        bool must_download = false;
+        if (IsPending(image_id) || !CanEvict(image_id, &must_download)) {
+            return false;
+        }
+        --num_iterations;
+        if (must_download) {
+            QueueWriteBack(slot_images[image_id], image_id);
         } else {
-            if (OverlapWritebacksEnabled() && True(image.flags & ImageFlagBits::GpuModified) &&
-                HasGuestRange(image)) {
-                // Its data is lost, but it is newer than what older images would write back.
-                // Under newer write-backs it is not lost: they hold what supersedes it.
-                NoteOverlapWriteback(image, !covered || last_cover_lost);
+            // What this one marks (stale pages, a lost or queued write-back) goes over what
+            // queued write-backs under it write, as when they were written back at once.
+            if (OverlapsPending(slot_images[image_id])) {
+                FlushWriteBacks();
             }
-            MarkStale(image); // before UntrackImage (see MarkStale)
-        }
-        if (True(image.flags & ImageFlagBits::Tracked)) {
-            UntrackImage(image, image_id);
-        }
-        if constexpr (requires(const Image& img) { img.MemoryBlock(); }) {
-            const auto block = image.MemoryBlock();
-            if (block.block != 0) {
-                const auto it = block_image_bytes.find(block.block);
-                if (it != block_image_bytes.end()) {
-                    it->second -= (std::min)(it->second, block.size);
+            auto& image = slot_images[image_id];
+            bool download_queued = false;
+            // A GPU-written overlap the collector may write back, and whether newer write-backs
+            // already hold all of it (then its data is not lost with it).
+            const bool overlap_writeback =
+                download_overlaps && True(image.flags & ImageFlagBits::BadOverlap) &&
+                (async_downloads || image.guest_size_bytes <= OverlapDownloadMaxBytes()) &&
+                IsDownloadable(image) && HasGuestRange(image);
+            const bool covered =
+                overlap_writeback && OverlapHasNewerData(image_id, image, keep, &keep_ticks);
+            if (overlap_writeback && !covered) {
+                download_queued = true;
+                NoteOverlapWriteback(image);
+                // Deferred also when waiting: a later image's synchronous download in this pass
+                // finishes the GPU work, after which the pool would hand this buffer out again.
+                auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes, true);
+                auto copies = FullDownloadCopies(image.info);
+                image.DownloadMemory(map, copies);
+                overlap_downloads.push_back(OverlapDownload{
+                    .tick = image.modification_tick,
+                    .gpu_addr = image.gpu_addr,
+                    .cpu_addr = image.cpu_addr,
+                    .size = image.guest_size_bytes,
+                    .info = image.info,
+                    .copies = std::move(copies),
+                    .map = std::move(map),
+                    .keep = keep,
+                    .keep_ticks = keep_ticks,
+                    .address_space = image.address_space,
+                });
+                ++gc_download_deletes;
+                if (False(image.flags & ImageFlagBits::Sparse)) {
+                    ClearStale(image.cpu_addr, image.guest_size_bytes);
+                } else if (const auto memory = WriteBackMemory(image)) {
+                    ClearStaleGpu(*memory, image.gpu_addr, image.guest_size_bytes);
                 }
+            } else {
+                if (OverlapWritebacksEnabled() && True(image.flags & ImageFlagBits::GpuModified) &&
+                    HasGuestRange(image)) {
+                    // Its data is lost, but it is newer than what older images would write back.
+                    // Under newer write-backs it is not lost: they hold what supersedes it.
+                    NoteOverlapWriteback(image, !covered || last_cover_lost);
+                }
+                MarkStale(image); // before UntrackImage (see MarkStale)
             }
+            RemoveImage(image_id, false, download_queued, DeleteReason());
         }
-        ++(True(image.flags & ImageFlagBits::CostlyLoad) ? gc_costly_deletes : gc_deletes);
-        trace_delete_flags = static_cast<u32>(image.flags);
-        trace_delete_downloaded = must_download;
-        UnregisterImage(image_id);
-        trace_delete_reason = evict_bad_overlaps   ? "gc-bad-overlap"
-                              : aggressive_mode    ? "gc-aggressive"
-                              : high_priority_mode ? "gc-high-priority"
-                                                   : "gc";
-        DeleteImage(image_id, !download_queued && image.scale_tick > frame_tick + 5);
         if (out_of_memory) {
             return false;
         }
-        if (aggressive_mode && total_used_memory < critical_memory) {
+        if (aggressive_mode && UsedMemory() < critical_memory) {
             num_iterations >>= 2;
             aggressive_mode = false;
-        } else if (high_priority_mode && total_used_memory < expected_memory) {
+        } else if (high_priority_mode && UsedMemory() < expected_memory) {
             num_iterations >>= 1;
             high_priority_mode = false;
         }
@@ -384,7 +500,11 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
             std::vector<ImageId> candidates;
             const size_t limit = num_iterations * 8;
             lru_cache.ForEachItemBelow(last_tick, [&](ImageId image_id) {
-                if (CanEvict(image_id)) {
+                // An image an earlier pass of this run queued for write-back is still registered
+                // and in the LRU, but a write-back this pass queues can flush the batch and
+                // delete it before the loop reaches it: Cleanup would then download a deleted
+                // image ("Missing image at download", then a crash). It goes with the batch.
+                if (!IsPending(image_id) && CanEvict(image_id)) {
                     candidates.push_back(image_id);
                 }
                 return candidates.size() >= limit;
@@ -449,11 +569,12 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
     }
     Collect();
     // A spill collect takes the aggressive pass only while the passes above freed nothing.
-    if (out_of_memory || total_used_memory >= critical_memory ||
-        (at_critical && total_used_memory >= usage_at_start)) {
+    if (out_of_memory || UsedMemory() >= critical_memory ||
+        (at_critical && UsedMemory() >= usage_at_start)) {
         Configure(true);
         Collect();
     }
+    FlushWriteBacks();
     if (!overlap_downloads.empty() && async_downloads) {
         std::stable_sort(overlap_downloads.begin(), overlap_downloads.end(),
                          [](const auto& a, const auto& b) { return a.tick < b.tick; });
