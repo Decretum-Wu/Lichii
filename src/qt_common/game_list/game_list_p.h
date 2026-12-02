@@ -359,13 +359,12 @@ class GameListDir : public GameListItem {
 public:
     static constexpr int GameDirRole = Qt::UserRole + 2;
 
-    explicit GameListDir(UISettings::GameDir& directory,
+    explicit GameListDir(const UISettings::GameDir& directory, qsizetype directory_index,
+                         bool folder_exists,
                          GameListItemType dir_type_ = GameListItemType::CustomDir)
         : dir_type{dir_type_} {
         setData(type(), TypeRole);
-
-        UISettings::GameDir* game_dir = &directory;
-        setData(QVariant(UISettings::values.game_dirs.indexOf(directory)), GameDirRole);
+        setData(QVariant(directory_index), GameDirRole);
 
         const char* icon_name = nullptr;
 
@@ -383,8 +382,8 @@ public:
             setData(QObject::tr("System Titles"), Qt::DisplayRole);
             break;
         case GameListItemType::CustomDir: {
-            const QString path = QString::fromStdString(game_dir->path);
-            icon_name = QFileInfo::exists(path) ? "folder" : "bad_folder";
+            const QString path = QString::fromStdString(directory.path);
+            icon_name = folder_exists ? "folder" : "bad_folder";
             setData(path, Qt::DisplayRole);
             break;
         }

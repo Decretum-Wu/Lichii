@@ -37,6 +37,9 @@ public:
     bool Rename(std::string_view new_name) override;
 
     std::size_t GetOffset() const;
+    const VirtualFile& GetBaseFile() const {
+        return file;
+    }
 
 private:
     std::size_t TrimToFit(std::size_t r_size, std::size_t r_offset) const;
