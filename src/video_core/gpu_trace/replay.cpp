@@ -163,6 +163,11 @@ private:
     std::atomic<bool> memory_dropped{false};
 };
 
+/// The error of a replay that dropped guest memory: the GPU would read zeros where the trace had
+/// data, so its frames wouldn't be the trace's.
+constexpr const char* DroppedMemoryError =
+    "guest memory for an SMMU map or a memory record could not be committed";
+
 bool Replayer::Run(std::string& error) {
     if (!reader.Error().empty()) {
         error = reader.Error();
@@ -335,6 +340,12 @@ bool Replayer::BringUp(std::string& error) {
     asid = smmu.RegisterProcess(&process->GetMemory());
     for (const SmmuMapRecord& map : smmu_maps) {
         MapSmmu(map);
+    }
+    // MapSmmu runs on this thread here, before the GPU starts: a map it dropped fails the bring-up
+    // now, instead of letting the replay render frames over the missing memory.
+    if (memory_dropped) {
+        error = DroppedMemoryError;
+        return false;
     }
 
     for (const AddressSpaceRecord& space : spaces) {
@@ -550,6 +561,12 @@ bool Replayer::Present(const Record& record, std::string& error) {
         nv_fences.push_back({fence.id, fence.value});
     }
     if (width == 0 || height == 0) {
+        // No capture, so no drain: a drop already made stops the replay before the composite,
+        // and Stream's end check sees a later one.
+        if (memory_dropped) {
+            error = DroppedMemoryError;
+            return false;
+        }
         system.GPU().RequestComposite(std::move(configs), std::move(nv_fences));
         return true;
     }
@@ -567,6 +584,12 @@ bool Replayer::Present(const Record& record, std::string& error) {
     std::promise<void> drained;
     system.GPU().RunInOrder([&drained] { drained.set_value(); });
     drained.get_future().wait();
+    // Every write and map queued before this present has run: one dropped means the frame would
+    // show zeros where the trace had data. Stop before compositing or capturing it.
+    if (memory_dropped) {
+        error = DroppedMemoryError;
+        return false;
+    }
 
     std::vector<u8> pixels(size_t{width} * height * 4);
     std::promise<bool> captured;
@@ -727,7 +750,7 @@ bool Replayer::Stream(std::string& error) {
     drained.get_future().wait();
     // The GPU then read zeros where the trace had data: the replay's output isn't the trace's.
     if (memory_dropped) {
-        error = "guest memory for an SMMU map or a memory record could not be committed";
+        error = DroppedMemoryError;
         return false;
     }
     if (!options.record.empty()) {

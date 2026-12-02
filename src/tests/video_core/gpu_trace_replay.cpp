@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -113,4 +114,56 @@ TEST_CASE("A replay whose snapshot memory is refused fails without waiting for a
     // the replay hung.
     CHECK_FALSE(ReplayRefusingCommits(trace, directory / "out", error));
     CHECK(error.find("could not be committed") != std::string::npos);
+}
+
+TEST_CASE("A replay fails its bring-up when a snapshot SMMU map is refused",
+          "[video_core][gpu_trace][replay]") {
+    const ScopedSystemTestContext context;
+    const ReplaySettingsGuard settings;
+    const Tests::TempDir directory{"lichii-gpu-trace-replay"};
+    const auto trace = directory / "trace.lxtrace";
+    {
+        Writer writer{trace};
+        REQUIRE(writer.IsOpen());
+        WriteConfig(writer);
+        writer.WritePod(RecordType::SmmuMap, SmmuMapRecord{0x100000, 0x10000, 0x1000});
+        writer.Write(RecordType::SnapshotEnd, std::span<const u8>{});
+        REQUIRE(writer.Finish());
+    }
+    std::string error;
+    // Before the fix, the dropped map was only noticed at the end of the stream.
+    CHECK_FALSE(ReplayRefusingCommits(trace, directory / "out", error));
+    CHECK(error.find("could not be committed") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(directory / "out" / "frames.json"));
+}
+
+TEST_CASE("A replay stops before capturing a present over memory it dropped",
+          "[video_core][gpu_trace][replay]") {
+    const ScopedSystemTestContext context;
+    const ReplaySettingsGuard settings;
+    const Tests::TempDir directory{"lichii-gpu-trace-replay"};
+    const auto trace = directory / "trace.lxtrace";
+    {
+        Writer writer{trace};
+        REQUIRE(writer.IsOpen());
+        WriteConfig(writer);
+        writer.Write(RecordType::SnapshotEnd, std::span<const u8>{});
+        // A guest CPU write the replay can't commit, then a present that would capture a frame.
+        writer.WriteMemory(0x10000, Page(0x5a));
+        PresentLayer layer{};
+        layer.width = 64;
+        layer.height = 64;
+        layer.stride = 64 * 4;
+        std::vector<u8> present(sizeof(PresentRecord) + sizeof(PresentLayer));
+        const PresentRecord header{.time_ns = 0, .layer_count = 1, .fence_count = 0};
+        std::memcpy(present.data(), &header, sizeof(header));
+        std::memcpy(present.data() + sizeof(header), &layer, sizeof(layer));
+        writer.Write(RecordType::Present, present);
+        REQUIRE(writer.Finish());
+    }
+    std::string error;
+    // Before the fix, the present was composited and captured, and the drop was reported after.
+    CHECK_FALSE(ReplayRefusingCommits(trace, directory / "out", error));
+    CHECK(error.find("could not be committed") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(directory / "out" / "frame-0000.png"));
 }
