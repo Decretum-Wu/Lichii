@@ -12,6 +12,7 @@
 #include <psapi.h>
 #include <shared_mutex>
 #include <span>
+#include <thread>
 #include <vector>
 #include "common/dynamic_library.h"
 
@@ -84,6 +85,10 @@ static int memfd_create(const char* name, unsigned int flags) {
 namespace Common {
 
 thread_local HostMemory::AllocationTestControl* HostMemory::allocation_test_control{};
+
+#ifndef _WIN32
+void HostMemory::SetFaultCommitPauseForTest(void (*)()) {}
+#endif
 
 [[maybe_unused]] constexpr size_t PageAlignment = 0x1000;
 [[maybe_unused]] constexpr int BackingAttempts = 5; // fastmem backing allocation tries (Windows)
@@ -163,11 +168,15 @@ struct CommitStats {
 /// even while the fields hold one registration, or none (begin 0). The handler takes the fields
 /// only between two equal even reads of it, so it never mixes the range of one registration with
 /// that of the slot's next one.
+/// in_flight counts the handlers that hold the slot's view (SlotHold): RemoveRange marks the slot
+/// odd, then waits until none does, so its caller never unmaps a view a handler is about to commit
+/// pages in or retry an access on.
 struct AddressRange {
     std::atomic<u64> sequence{};
     std::atomic<uintptr_t> begin{};
     std::atomic<uintptr_t> end{};
     std::atomic<CommitStats*> stats{};
+    std::atomic<u32> in_flight{};
 };
 constexpr size_t MaxRanges = 16;
 std::array<AddressRange, MaxRanges> g_backing_ranges;
@@ -175,6 +184,8 @@ std::array<CommitStats, MaxRanges> g_backing_stats;
 CommitStats g_untracked_stats; ///< Counts for a section committed whole, which never faults
 /// Serializes registrations and removals (never the handler, which takes no lock).
 std::mutex g_backing_ranges_mutex;
+/// Tests: called by the handler once it has accepted a fault, before it commits or retries.
+std::atomic<void (*)()> g_fault_commit_pause{};
 
 /// One registration as the handler read it, and the sequence it read it at.
 struct Registration {
@@ -217,11 +228,32 @@ std::optional<Registration> ReadRange(const AddressRange& range) {
     return registration;
 }
 
-/// Whether the slot still holds the registration read at `registration.sequence`.
-bool StillRegistered(const AddressRange& range, const Registration& registration) {
-    std::atomic_thread_fence(std::memory_order_acquire);
-    return range.sequence.load(std::memory_order_acquire) == registration.sequence;
-}
+/// A handler's hold on a slot's view, from its last check that the slot holds `registration`
+/// until it has committed or decided. The counter goes up before that check and the removal marks
+/// the slot odd before it reads the counter, all sequentially consistent: either this check sees
+/// the removal and the handler declines, or the removal sees the hold and waits for it. The handler
+/// itself never waits.
+class SlotHold {
+public:
+    SlotHold(AddressRange& range_, const Registration& registration) : range{range_} {
+        range.in_flight.fetch_add(1, std::memory_order_seq_cst);
+        held = range.sequence.load(std::memory_order_seq_cst) == registration.sequence;
+    }
+    ~SlotHold() {
+        range.in_flight.fetch_sub(1, std::memory_order_release);
+    }
+    SlotHold(const SlotHold&) = delete;
+    SlotHold& operator=(const SlotHold&) = delete;
+
+    /// Whether the slot still held the registration when the hold was taken.
+    bool Held() const {
+        return held;
+    }
+
+private:
+    AddressRange& range;
+    bool held{};
+};
 
 void ResetStats(CommitStats& stats) {
     stats.committed_bytes.store(0, std::memory_order_relaxed);
@@ -249,12 +281,27 @@ CommitStats* AddRange(uintptr_t begin, uintptr_t end) {
     return nullptr;
 }
 
+/// Unregisters a backing range, once no fault handler holds its view: the caller unmaps it after
+/// this returns. Never called from the handler, which takes no lock and never waits, so a handler
+/// that holds the slot always lets go.
 void RemoveRange(uintptr_t begin) {
     std::scoped_lock lock{g_backing_ranges_mutex};
     for (auto& range : g_backing_ranges) {
-        if (range.begin.load(std::memory_order_relaxed) == begin) {
-            WriteRange(range, 0, 0, nullptr);
+        if (range.begin.load(std::memory_order_relaxed) != begin) {
+            continue;
         }
+        const u64 sequence = range.sequence.load(std::memory_order_relaxed);
+        range.sequence.store(sequence + 1, std::memory_order_seq_cst);
+        // A handler that took its hold before it could see the odd sequence finishes first; one
+        // that takes it later sees the slot changing and declines.
+        while (range.in_flight.load(std::memory_order_seq_cst) != 0) {
+            std::this_thread::yield();
+        }
+        std::atomic_thread_fence(std::memory_order_release);
+        range.begin.store(0, std::memory_order_relaxed);
+        range.end.store(0, std::memory_order_relaxed);
+        range.stats.store(nullptr, std::memory_order_relaxed);
+        range.sequence.store(sequence + 2, std::memory_order_release);
     }
 }
 
@@ -299,7 +346,7 @@ LONG WINAPI ReservedBackingFaultHandler(PEXCEPTION_POINTERS info) {
     }
     const ULONG_PTR access = record->ExceptionInformation[0];
     const auto address = static_cast<uintptr_t>(record->ExceptionInformation[1]);
-    for (const auto& range : g_backing_ranges) {
+    for (auto& range : g_backing_ranges) {
         const std::optional<Registration> registration = ReadRange(range);
         if (!registration || address < registration->begin || address >= registration->end) {
             continue;
@@ -311,17 +358,22 @@ LONG WINAPI ReservedBackingFaultHandler(PEXCEPTION_POINTERS info) {
         if (access > 1) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
+        // The view stays mapped from here until this returns: RemoveRange waits for the hold.
+        const SlotHold hold{range, *registration};
+        if (!hold.Held()) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
         MEMORY_BASIC_INFORMATION mbi{};
         if (VirtualQuery(reinterpret_cast<void*>(address), &mbi, sizeof(mbi)) == 0) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
-        // The address must still be in this registration's view: a view mapped at `begin` (the
-        // view's allocation base), and the slot unchanged since it was read. A view released and
-        // its addresses reused by another allocation would otherwise get pages committed, or an
-        // access retried, on the registration's word.
-        if (mbi.Type != MEM_MAPPED || reinterpret_cast<uintptr_t>(mbi.AllocationBase) != begin ||
-            !StillRegistered(range, *registration)) {
+        // The address must be in this registration's view: a view mapped at `begin` (the view's
+        // allocation base). The hold keeps it so until the commit or the retry below.
+        if (mbi.Type != MEM_MAPPED || reinterpret_cast<uintptr_t>(mbi.AllocationBase) != begin) {
             return EXCEPTION_CONTINUE_SEARCH;
+        }
+        if (auto* const pause = g_fault_commit_pause.load(std::memory_order_acquire)) {
+            pause();
         }
         if (mbi.State == MEM_COMMIT) {
             // Another thread committed it after the fault: the access succeeds on a retry. Any
@@ -349,6 +401,10 @@ LONG WINAPI ReservedBackingFaultHandler(PEXCEPTION_POINTERS info) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 } // namespace
+
+void HostMemory::SetFaultCommitPauseForTest(void (*pause)()) {
+    g_fault_commit_pause.store(pause, std::memory_order_release);
+}
 
 class HostMemory::Impl {
 public:

@@ -51,6 +51,12 @@ public:
         return control.fallback_attempts;
     }
 
+    /// Windows: the fault handler calls `pause` once it has accepted a fault, before it commits or
+    /// retries (nullptr: none).
+    static void SetFaultCommitPause(void (*pause)()) {
+        HostMemory::SetFaultCommitPauseForTest(pause);
+    }
+
     /// Makes every CommitBacking of the memory fail, as when Windows is out of commit.
     static void FailCommits(HostMemory& memory, bool fail) {
         memory.commits_left_for_test = fail ? 0 : HostMemory::NoCommitLimit;

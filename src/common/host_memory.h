@@ -145,6 +145,9 @@ private:
         bool fail_fault_handler{}; ///< Windows: as if the fault handler's registration failed
     };
     static thread_local AllocationTestControl* allocation_test_control;
+    /// Windows: the fault handler calls `pause` once it has accepted a fault, before it commits
+    /// or retries (nullptr: none). Elsewhere it does nothing.
+    static void SetFaultCommitPauseForTest(void (*pause)());
 
     size_t backing_size{};
     size_t virtual_size{};

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -237,6 +238,84 @@ TEST_CASE("The fault handler commits a section's pages while other sections come
     churn.request_stop();
     churn.join();
     CHECK(churned.load() > 0);
+}
+
+namespace {
+// The fault handler's pause in the test below: says it stopped, waits to be let go, and records
+// when it was, still holding the view (before the handler commits and lets go of it).
+std::atomic<bool> g_handler_paused{false};
+std::atomic<bool> g_handler_released{false};
+std::atomic<int> g_order{0};
+std::atomic<int> g_handler_resumed{0};
+void PauseHandler() {
+    g_handler_paused.store(true);
+    while (!g_handler_released.load()) {
+        std::this_thread::yield();
+    }
+    g_handler_resumed = ++g_order;
+}
+
+// Writes the byte; false if the access still faulted after the vectored handler. That happens if
+// the teardown unmapped the view between the handler's return and the retried instruction: an
+// access to a section while it is destroyed, which the hold does not cover and is the caller's
+// bug. Kept apart from C++ objects with destructors, which __try does not allow beside it.
+bool WriteByte(volatile u8* address, u8 value) {
+    __try {
+        *address = value;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+} // namespace
+
+TEST_CASE("A section's teardown waits for a fault handler that accepted it",
+          "[host_memory_commit]") {
+    if (!ReservesSection()) {
+        SKIP("the section is committed whole");
+    }
+    auto memory = std::make_unique<Common::HostMemory>(Backing, Virtual);
+    u8* const backing = memory->BackingBasePointer();
+    REQUIRE(backing != nullptr);
+    if (memory->VirtualBasePointer() == nullptr) {
+        SKIP("no fastmem arena");
+    }
+    REQUIRE(Query(backing + 0x10000).State == MEM_RESERVE);
+    g_handler_paused = false;
+    g_handler_released = false;
+    g_order = 0;
+    g_handler_resumed = 0;
+    Common::HostMemoryTestAccess::SetFaultCommitPause(&PauseHandler);
+    SCOPE_EXIT {
+        g_handler_released = true;
+        Common::HostMemoryTestAccess::SetFaultCommitPause(nullptr);
+    };
+    std::atomic<bool> written{false};
+    std::jthread writer{[&] {
+        // Faults: the handler accepts it and pauses before committing.
+        written = WriteByte(backing + 0x10000, 0x5a);
+    }};
+    while (!g_handler_paused.load()) {
+        std::this_thread::yield();
+    }
+    // The handler holds the view, before its commit. A teardown now must not unmap it.
+    std::atomic<int> teardown_done{0};
+    std::jthread teardown{[&] {
+        memory.reset();
+        teardown_done = ++g_order;
+    }};
+    std::this_thread::sleep_for(std::chrono::milliseconds{200});
+    CHECK(teardown_done.load() == 0);
+    CHECK(Query(backing).Type == MEM_MAPPED);
+    CHECK(Query(backing + 0x10000).State == MEM_RESERVE);
+    // Let the handler go: it commits in the view that is still mapped, and only once it has let
+    // go does the teardown remove the registration and unmap.
+    g_handler_released = true;
+    writer.join();
+    teardown.join();
+    CHECK(g_handler_resumed.load() == 1);
+    CHECK(teardown_done.load() == 2);
+    CHECK(written.load()); // the retried write normally lands before the unmap
 }
 #endif
 
