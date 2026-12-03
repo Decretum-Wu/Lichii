@@ -390,7 +390,9 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
         const auto& text = nso_header.segments[0];
         const u64 next_segment = nso_header.segments.size() > 1 ? nso_header.segments[1].location : 0;
         const auto patch = FfrTransitionPatch::Apply(std::span{codeset.memory}.subspan(module_start),
-                                                    text.location, text.size, next_segment);
+                                                    text.location, text.size,
+                                                    text.location + PageAlignSize(text.size),
+                                                    next_segment);
         if (patch.applied) {
             LOG_INFO(Loader,
                      "Final Fantasy Resonance: transition free fix applied (main+{:#x} clears "
