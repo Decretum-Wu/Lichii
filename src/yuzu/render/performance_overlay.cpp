@@ -312,18 +312,19 @@ bool PerformanceOverlay::HasTemps() const {
     return m_host.cpu_temp || m_host.gpu_temp;
 }
 
-int PerformanceOverlay::SectionHeight(PerfOverlayItem item) const {
+int PerformanceOverlay::SectionHeight(PerfOverlayItem item, bool reserve_missing) const {
     switch (item) {
     case PerfOverlayItem::Stats:
         return 34;
     case PerfOverlayItem::Graph:
         return 2 + GraphHeight + 4;
     case PerfOverlayItem::Specs:
-        return (HasCpuSpec() ? LineHeight : 0) + (HasGpuSpec() ? LineHeight : 0);
+        return (reserve_missing || HasCpuSpec() ? LineHeight : 0) +
+               (reserve_missing || HasGpuSpec() ? LineHeight : 0);
     case PerfOverlayItem::Resources:
         return 2 + LineHeight;
     case PerfOverlayItem::Temps:
-        return HasTemps() ? LineHeight : 0;
+        return reserve_missing || HasTemps() ? LineHeight : 0;
     case PerfOverlayItem::Threads:
         // Room for two columns of threads plus the "+N more" line.
         return 3 + (RowsPerColumn + 1) * LineHeight;
@@ -333,11 +334,11 @@ int PerformanceOverlay::SectionHeight(PerfOverlayItem item) const {
     return 0;
 }
 
-int PerformanceOverlay::ContentHeight() const {
+int PerformanceOverlay::ContentHeight(bool reserve_missing) const {
     int height = Pad + LineHeight + 2 + Pad; // panel padding and header
     for (const PerfOverlayEntry& entry : m_layout) {
         if (entry.enabled) {
-            height += SectionHeight(entry.item);
+            height += SectionHeight(entry.item, reserve_missing);
         }
     }
     return height;
@@ -400,9 +401,14 @@ QImage PerformanceOverlay::RenderImage(const Core::PerfStatsResults& results) {
     }
     updateStats(results);
     Tick();
-    QImage image(size(), QImage::Format_ARGB32_Premultiplied);
+    // Keep the video input size stable as sensor and hardware information arrives.
+    QImage image(width(), ContentHeight(true), QImage::Format_ARGB32_Premultiplied);
     image.fill(Qt::transparent);
     QPainter painter(&image);
+    if (m_options.position == PerfOverlayPosition::BottomLeft ||
+        m_options.position == PerfOverlayPosition::BottomRight) {
+        painter.translate(0, image.height() - height());
+    }
     Paint(painter, size());
     painter.end();
     return image;

@@ -114,8 +114,8 @@ private:
     bool HasGpuSpec() const;
     bool HasTemps() const;
     /// The space reserved for an item, whether or not it is enabled.
-    int SectionHeight(PerfOverlayItem item) const;
-    int ContentHeight() const;
+    int SectionHeight(PerfOverlayItem item, bool reserve_missing = false) const;
+    int ContentHeight(bool reserve_missing = false) const;
     /// Keeps the panel and its Wayland surface the size of the enabled content.
     void SyncPanelSize();
     /// The offset of the selected corner from the reference window.

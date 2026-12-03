@@ -47,7 +47,17 @@
 class EmuWindow_SDL3::BenchmarkOverlay {
 public:
     explicit BenchmarkOverlay(Core::System& system)
-        : application{argc, argv}, overlay{system} {}
+        : application{argc, argv}, overlay{system} {
+        PerfOverlayOptions options;
+        if (const char* layout = std::getenv("EDEN_NX2_BENCHMARK_OVERLAY_LAYOUT")) {
+            options.layout = layout;
+        }
+        if (const char* position = std::getenv("EDEN_NX2_BENCHMARK_OVERLAY_POSITION");
+            position && position[0] >= '0' && position[0] <= '3' && position[1] == '\0') {
+            options.position = static_cast<PerfOverlayPosition>(position[0] - '0');
+        }
+        overlay.SetOptions(std::move(options));
+    }
 
     void Save(const Core::PerfStatsResults& stats, const std::filesystem::path& path) {
         QSaveFile file(QString::fromStdString(path.string()));

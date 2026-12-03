@@ -17,17 +17,22 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QPlainTextEdit, QPushButton, QSlider,
-    QSpinBox, QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+    QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+    QPlainTextEdit, QProgressBar, QPushButton, QSlider,
+    QSpinBox, QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator,
+    QVBoxLayout, QWidget,
 )
 
 # Python -I omits the script directory; load the runner from this checkout.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from benchmark import ROOT, load_suite, source_path, title_save_paths
+from benchmark import PROGRESS_PREFIX, RESOLUTIONS, ROOT, expand_slots, load_suite, source_path, title_save_paths
+from benchmark_bank import cached_suites
+from benchmark_capture import OVERLAY_CORNERS, OVERLAY_DEFAULT, OVERLAY_SECTIONS
 
 
 ROLE = Qt.ItemDataRole.UserRole
+CASE_ROLE = ROLE + 1
 CHECKED = Qt.CheckState.Checked
 UNCHECKED = Qt.CheckState.Unchecked
 EXAMPLE = Path(__file__).resolve().parent / "benchmarks/example.json"
@@ -42,12 +47,17 @@ class BenchmarkWindow(QMainWindow):
         self.manifest_override = manifest
         self.output = None
         self.closing = False
+        self.hidden_case_selection = set()
 
         self.process = QProcess(self)
         self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.process.readyReadStandardOutput.connect(self.read_log)
         self.process.finished.connect(self.finished)
         self.process.errorOccurred.connect(self.process_error)
+        self.bank_process = QProcess(self)
+        self.bank_process.finished.connect(self.bank_refreshed)
+        self.bank_process.errorOccurred.connect(self.bank_error)
+        self.bank_process.stateChanged.connect(self.update_count)
 
         self.tabs = QTabWidget()
         self.setCentralWidget(self.tabs)
@@ -59,10 +69,12 @@ class BenchmarkWindow(QMainWindow):
     def path_picker(self, form, label, key, default, files=False):
         entry = QLineEdit(str(self.settings.value(key, str(default or ""))))
         browse = QPushButton("Browse…")
-        row = QHBoxLayout()
+        picker = QWidget()
+        row = QHBoxLayout(picker)
+        row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(entry)
         row.addWidget(browse)
-        form.addRow(label, row)
+        form.addRow(label, picker)
 
         def choose():
             path = (QFileDialog.getOpenFileName(self, label, entry.text())[0] if files else
@@ -85,6 +97,18 @@ class BenchmarkWindow(QMainWindow):
         self.manifest = self.path_picker(form, "Benchmark suite", "manifest", EXAMPLE, files=True)
         if self.manifest_override:
             self.manifest.setText(str(self.manifest_override))
+        bank = QWidget()
+        bank_layout = QHBoxLayout(bank)
+        bank_layout.setContentsMargins(0, 0, 0, 0)
+        self.online = QCheckBox("Fetch save bank from GitHub")
+        self.bank_games = QComboBox()
+        self.bank_games.setEnabled(False)
+        self.refresh_bank = QPushButton("Refresh GitHub bank")
+        self.refresh_bank.setEnabled(False)
+        bank_layout.addWidget(self.online)
+        bank_layout.addWidget(self.bank_games, 1)
+        bank_layout.addWidget(self.refresh_bank)
+        form.addRow("Online mode", bank)
         games_default = home / "Nextcloud/SwitchGames"
         self.games = self.path_picker(form, "Games directory", "games",
                                       games_default if games_default.is_dir() else None)
@@ -101,10 +125,30 @@ class BenchmarkWindow(QMainWindow):
         options = QHBoxLayout()
         options.addWidget(QLabel("Repeats per case and variant"))
         options.addWidget(self.repeats)
+        self.latest_only = QCheckBox("Only newest slot per save")
+        self.latest_only.setToolTip("Show only the first load-menu entry from each multi-slot save.")
+        options.addWidget(self.latest_only)
         options.addWidget(QLabel("Video FPS"))
         options.addWidget(self.video_fps)
+        profiler = QPushButton("EGL PERF options…")
+        profiler.clicked.connect(self.configure_overlay)
+        options.addWidget(profiler)
         options.addStretch()
         layout.addLayout(options)
+
+        graphics = QHBoxLayout()
+        graphics.addWidget(QLabel("Render resolution"))
+        self.resolution = QComboBox()
+        self.resolution.addItem("Use emulator settings")
+        for scale in RESOLUTIONS:
+            self.resolution.addItem(scale, scale)
+        graphics.addWidget(self.resolution)
+        self.clear_shader_cache = QCheckBox("Clear shader cache before each trial")
+        self.clear_shader_cache.setToolTip(
+            "Start each trial with an empty benchmark cache. Your emulator cache is untouched.")
+        graphics.addWidget(self.clear_shader_cache)
+        graphics.addStretch()
+        layout.addLayout(graphics)
 
         split = QSplitter()
         self.routes = QTreeWidget()
@@ -137,13 +181,125 @@ class BenchmarkWindow(QMainWindow):
         self.count = QLabel()
         buttons.addWidget(self.count)
         buttons.addWidget(self.run)
-        self.routes.itemChanged.connect(self.update_count)
+        self.routes.itemChanged.connect(self.route_selection_changed)
         self.variants.itemChanged.connect(self.update_count)
         self.repeats.valueChanged.connect(self.update_count)
+        self.latest_only.toggled.connect(lambda: self.reload_suite(keep_selection=True))
         self.manifest.editingFinished.connect(self.reload_suite)
         self.games.editingFinished.connect(lambda: self.reload_suite(keep_selection=True))
         self.data.editingFinished.connect(lambda: self.show_saves(self.routes.currentItem()))
+        self.online.toggled.connect(self.change_source)
+        self.bank_games.currentIndexChanged.connect(lambda: self.reload_suite())
+        self.refresh_bank.clicked.connect(self.fetch_bank)
         self.tabs.addTab(self.setup, "Setup")
+
+    def active_manifest(self):
+        if self.online.isChecked():
+            path = self.bank_games.currentData()
+            return Path(path) if path else None
+        path = self.manifest.text().strip()
+        return Path(path).expanduser().resolve() if path else None
+
+    def change_source(self, online):
+        self.manifest.parentWidget().setEnabled(not online)
+        self.refresh_bank.setEnabled(online and self.bank_process.state() == QProcess.NotRunning)
+        self.bank_games.setEnabled(online)
+        if online:
+            self.load_cached_bank()
+            self.fetch_bank()
+        else:
+            self.reload_suite()
+
+    def load_cached_bank(self):
+        previous = self.active_manifest()
+        previous_title = previous.parent.name if previous else None
+        selected = 0
+        self.bank_games.blockSignals(True)
+        self.bank_games.clear()
+        for path in cached_suites():
+            try:
+                first = json.loads(path.read_text(encoding="utf-8"))["cases"][0]
+                name = first.get("title") or path.parent.name
+            except (OSError, ValueError, KeyError, IndexError, TypeError):
+                continue
+            if path.parent.name == previous_title:
+                selected = self.bank_games.count()
+            self.bank_games.addItem(name, str(path))
+        self.bank_games.setCurrentIndex(selected)
+        self.bank_games.blockSignals(False)
+        current = self.active_manifest()
+        self.reload_suite(keep_selection=previous is not None and current is not None
+                          and previous.parent.name == current.parent.name)
+
+    def fetch_bank(self):
+        if self.bank_process.state() != QProcess.NotRunning:
+            return
+        self.refresh_bank.setEnabled(False)
+        self.statusBar().showMessage("Fetching the benchmark save bank from GitHub…")
+        script = Path(__file__).resolve().with_name("benchmark_bank.py")
+        self.bank_process.start(sys.executable, ["-I", "-B", str(script)])
+
+    def bank_refreshed(self, exit_code, _status=None):
+        error = self.bank_process.readAllStandardError().data().decode(errors="replace").strip()
+        if not self.online.isChecked():
+            return
+        self.refresh_bank.setEnabled(True)
+        if exit_code == 0:
+            self.load_cached_bank()
+            self.statusBar().showMessage("GitHub save bank is up to date.")
+        else:
+            cached = " Using the cached bank." if self.active_manifest() else ""
+            self.statusBar().showMessage(f"GitHub save bank: {error or 'refresh failed.'}{cached}")
+
+    def bank_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart and self.online.isChecked():
+            self.refresh_bank.setEnabled(True)
+            self.statusBar().showMessage(f"Could not start GitHub refresh: {self.bank_process.errorString()}")
+
+    def configure_overlay(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("EGL PERF recording options")
+        layout = QVBoxLayout(dialog)
+        form = QFormLayout()
+        layout.addLayout(form)
+        corner = QComboBox()
+        for value in OVERLAY_CORNERS:
+            corner.addItem(value.replace("-", " ").title(), value)
+        corner.setCurrentIndex(max(0, corner.findData(self.settings.value("overlay_corner", "top-left"))))
+        form.addRow("Video corner", corner)
+        layout.addWidget(QLabel("Check sections to show. Drag them into the order you want."))
+        sections = QListWidget()
+        sections.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        layout.addWidget(sections)
+
+        def populate(value):
+            sections.clear()
+            for token in value.split(","):
+                key = token.removeprefix("-")
+                item = QListWidgetItem(OVERLAY_SECTIONS[key], sections)
+                item.setData(ROLE, key)
+                item.setCheckState(CHECKED if key == token else UNCHECKED)
+
+        populate(self.settings.value("overlay_layout", OVERLAY_DEFAULT))
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel |
+                                   QDialogButtonBox.RestoreDefaults)
+        layout.addWidget(buttons)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+
+        def restore_defaults():
+            populate(OVERLAY_DEFAULT)
+            corner.setCurrentIndex(0)
+
+        buttons.button(QDialogButtonBox.RestoreDefaults).clicked.connect(restore_defaults)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            entries = []
+            for index in range(sections.count()):
+                item = sections.item(index)
+                prefix = "" if item.checkState() == CHECKED else "-"
+                entries.append(prefix + item.data(ROLE))
+            self.settings.setValue("overlay_layout", ",".join(entries))
+            self.settings.setValue("overlay_corner", corner.currentData())
 
     def build_results(self):
         widget = QWidget()
@@ -161,6 +317,14 @@ class BenchmarkWindow(QMainWindow):
         tools.addStretch()
         tools.addWidget(self.cancel)
         layout.addLayout(tools)
+
+        self.trial_progress = QProgressBar()
+        self.trial_progress.setFormat("%v / %m trials finished")
+        self.trial_progress.hide()
+        self.trial_status = QLabel()
+        layout.addWidget(self.trial_progress)
+        layout.addWidget(self.trial_status)
+        self.failed_trials = 0
 
         self.recordings = QTreeWidget()
         self.recordings.setHeaderLabels(["Suite / case / variant", "Status", "Presents/s"])
@@ -207,27 +371,48 @@ class BenchmarkWindow(QMainWindow):
 
     def selected(self):
         cases = []
-        for index in range(self.routes.topLevelItemCount()):
-            game = self.routes.topLevelItem(index)
-            for number in range(game.childCount()):
-                item = game.child(number)
-                if item.checkState(0) == CHECKED and item.flags() & Qt.ItemFlag.ItemIsEnabled:
-                    cases.append(item.data(0, ROLE))
+        flags = QTreeWidgetItemIterator.IteratorFlag
+        iterator = QTreeWidgetItemIterator(self.routes, flags.Checked | flags.Enabled)
+        while (item := iterator.value()) is not None:
+            if case_id := item.data(0, CASE_ROLE):
+                cases.append(case_id)
+            iterator += 1
         variants = [self.variants.item(index).data(ROLE) for index in range(self.variants.count())
                     if self.variants.item(index).checkState() == CHECKED]
         return cases, variants
 
     def reload_suite(self, keep_selection=False):
         previous_cases, previous_variants = self.selected() if keep_selection else ([], [])
+        previous_cases = set(previous_cases)
+        if keep_selection:
+            previous_cases.update(self.hidden_case_selection)
+        self.hidden_case_selection.clear()
         self.routes.clear()
         self.variants.clear()
+        manifest = self.active_manifest()
+        if manifest is None:
+            self.update_count()
+            return
         try:
-            manifest = Path(self.manifest.text().strip()).expanduser().resolve()
             suite, cases, variants = load_suite(manifest, None, None, include_disabled=True)
+            older_slots = set()
+            if self.latest_only.isChecked():
+                for template in suite["cases"]:
+                    if "save_slots" in template:
+                        slots = iter(expand_slots(template))
+                        next(slots)  # The first load-menu entry is the newest in Ocarina of Time.
+                        older_slots.update(slot["id"] for slot in slots)
             self.repeats.setValue(self.repeats.value() if keep_selection else suite.get("repeats", 1))
             game_root = Path(self.games.text().strip()).expanduser() if self.games.text().strip() else manifest.parent
             games = {}
+            save_groups = {}
             for case in cases.values():
+                name = case["id"]
+                enabled = name in previous_cases if keep_selection else case.get("enabled", True)
+                if name in older_slots:
+                    if enabled:
+                        self.hidden_case_selection.add(name)
+                    continue
                 key = case["program_id"].upper()
                 path = source_path(game_root, case["game"])
                 game = games.get(key)
@@ -237,22 +422,34 @@ class BenchmarkWindow(QMainWindow):
                     game.setFlags(game.flags() | Qt.ItemFlag.ItemIsAutoTristate)
                     game.setCheckState(0, UNCHECKED)
                     games[key] = game
-                name = case["id"]
                 description = case.get("expected_scene", "")
-                item = QTreeWidgetItem(game, [name, description])
-                item.setData(0, ROLE, name)
+                parent = game
+                if "save" in case:
+                    source = case["save"]["source"]
+                    group_key = (key, source)
+                    if group_key not in save_groups:
+                        group = QTreeWidgetItem(game, [description or source, "Save export"])
+                        group.setToolTip(0, source)
+                        group.setFlags(group.flags() | Qt.ItemFlag.ItemIsAutoTristate)
+                        group.setCheckState(0, UNCHECKED)
+                        save_groups[group_key] = group
+                    parent = save_groups[group_key]
+                item = QTreeWidgetItem(parent, [name, description])
+                item.setData(0, CASE_ROLE, name)
                 item.setToolTip(0, str(path))
                 item.setToolTip(1, description)
-                if not path.exists():
-                    item.setText(1, "Game file missing")
+                available = path.exists() and (not self.online.isChecked()
+                                               or bool(self.games.text().strip()))
+                if not available:
+                    item.setText(1, "Game file missing — select your Games directory")
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
-                enabled = name in previous_cases if keep_selection else case.get("enabled", True)
-                item.setCheckState(0, CHECKED if enabled and path.exists() else UNCHECKED)
+                item.setCheckState(0, CHECKED if enabled and available else UNCHECKED)
             for name, variant in variants.items():
                 item = QListWidgetItem(f"{name} ({variant['gpu']})", self.variants)
                 item.setData(ROLE, name)
                 item.setCheckState(CHECKED if not keep_selection or name in previous_variants else UNCHECKED)
-            self.routes.expandAll()
+            for game in games.values():
+                game.setExpanded(True)
             if self.routes.topLevelItemCount():
                 self.routes.setCurrentItem(self.routes.topLevelItem(0))
             self.statusBar().clearMessage()
@@ -264,7 +461,9 @@ class BenchmarkWindow(QMainWindow):
         self.saves.clear()
         if item is None:
             return
-        game = item.parent() or item
+        game = item
+        while game.parent() is not None:
+            game = game.parent()
         nand = Path(self.data.text().strip()).expanduser() / "nand"
         try:
             saves = [path for path in title_save_paths(nand, game.data(0, ROLE)) if any(path.iterdir())]
@@ -281,32 +480,51 @@ class BenchmarkWindow(QMainWindow):
         except OSError as error:
             self.saves.addItem(str(error))
 
+    def route_selection_changed(self, *_):
+        # Qt can propagate an auto-tristate check without repainting all visible descendants.
+        self.routes.viewport().update()
+        self.update_count()
+
     def update_count(self, *_):
         cases, variants = self.selected()
         trials = len(cases) * len(variants) * self.repeats.value()
         self.count.setText(f"{len(cases)} cases × {len(variants)} variants × {self.repeats.value()} = {trials} trials")
-        self.run.setEnabled(bool(trials) and self.process.state() == QProcess.NotRunning)
+        self.run.setEnabled(bool(trials) and self.process.state() == QProcess.NotRunning
+                            and self.bank_process.state() == QProcess.NotRunning)
 
     def start(self):
         cases, variants = self.selected()
         if not cases or not variants:
             return
-        if not all(entry.text().strip() for entry in (self.manifest, self.binary, self.data, self.results)):
+        manifest = self.active_manifest()
+        if not manifest or not all(entry.text().strip() for entry in (self.binary, self.data, self.results)):
             self.statusBar().showMessage("Set the suite, emulator executable, data and results paths.")
             return
         stem = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
         self.output = Path(self.results.text().strip()).expanduser().resolve() / stem
         args = ["-I", "-B", str(EXAMPLE.parents[1] / "benchmark.py"),
-                str(Path(self.manifest.text().strip()).expanduser()),
+                str(manifest),
                 "--binary", str(Path(self.binary.text().strip()).expanduser()),
                 "--data-dir", str(Path(self.data.text().strip()).expanduser()), "--output", str(self.output),
-                "--repeats", str(self.repeats.value()), "--video-fps", str(self.video_fps.value())]
+                "--repeats", str(self.repeats.value()), "--video-fps", str(self.video_fps.value()),
+                "--overlay-layout=" + self.settings.value("overlay_layout", OVERLAY_DEFAULT),
+                "--overlay-corner", self.settings.value("overlay_corner", "top-left"),
+                "--progress"]
+        if resolution := self.resolution.currentData():
+            args.extend(["--resolution", resolution])
+        if self.clear_shader_cache.isChecked():
+            args.append("--clear-shader-cache")
         if self.games.text().strip():
             args.extend(["--games-dir", str(Path(self.games.text().strip()).expanduser())])
         for option, values in (("--case", cases), ("--variant", variants)):
             for value in values:
                 args.extend((option, value))
         self.log.clear()
+        self.failed_trials = 0
+        self.trial_progress.setRange(0, len(cases) * len(variants) * self.repeats.value())
+        self.trial_progress.setValue(0)
+        self.trial_progress.show()
+        self.trial_status.setText("Preparing benchmark…")
         self.player.stop()
         self.setup.setEnabled(False)
         self.cancel.setEnabled(True)
@@ -314,10 +532,26 @@ class BenchmarkWindow(QMainWindow):
         self.statusBar().showMessage("Benchmark running…")
         self.process.start(sys.executable, args)
 
-    def read_log(self):
-        text = self.process.readAllStandardOutput().data().decode(errors="replace").rstrip()
-        if text:
-            self.log.appendPlainText(text)
+    def read_log(self, final=False):
+        lines = []
+        while self.process.canReadLine():
+            line = self.process.readLine().data().decode(errors="replace").rstrip("\r\n")
+            if line.startswith(PROGRESS_PREFIX):
+                event = json.loads(line[len(PROGRESS_PREFIX):])
+                if "running" in event:
+                    number = self.trial_progress.value() + 1
+                    self.trial_status.setText(f"Trial {number}: {event['running']}")
+                elif event["status"] in ("ok", "failed"):
+                    self.failed_trials += event["status"] == "failed"
+                    self.trial_progress.setValue(self.trial_progress.value() + 1)
+            else:
+                lines.append(line)
+        if final:
+            tail = self.process.readAllStandardOutput().data().decode(errors="replace").rstrip()
+            if tail:
+                lines.append(tail)
+        if lines:
+            self.log.appendPlainText("\n".join(lines))
 
     def stop(self):
         if self.process.state() != QProcess.NotRunning:
@@ -331,13 +565,15 @@ class BenchmarkWindow(QMainWindow):
             self.finished(1)
 
     def finished(self, exit_code, _status=None):
-        self.read_log()
+        self.read_log(final=True)
         self.setup.setEnabled(True)
         self.cancel.setEnabled(False)
         self.update_count()
         self.refresh_results()
-        self.statusBar().showMessage({0: "Benchmark complete", 130: "Benchmark stopped"}.get(
-            exit_code, "Benchmark ended with errors. See the run and trial logs."))
+        message = {0: "Benchmark complete", 130: "Benchmark stopped"}.get(
+            exit_code, "Benchmark ended with errors")
+        self.trial_status.setText(f"{message} — {self.failed_trials} failed")
+        self.statusBar().showMessage(message)
         if self.closing:
             self.close()
 
@@ -416,6 +652,9 @@ class BenchmarkWindow(QMainWindow):
             self.stop()
             event.ignore()
         else:
+            if self.bank_process.state() != QProcess.NotRunning:
+                self.bank_process.terminate()
+                self.bank_process.waitForFinished(1000)
             super().closeEvent(event)
 
 

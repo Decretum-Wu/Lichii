@@ -27,17 +27,24 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from debug_mcp import BUTTONS, Emulator, EmulatorError
 from benchmark_input import CAMERA, read_input
+from benchmark_capture import OVERLAY_CORNERS, OVERLAY_DEFAULT, OVERLAY_SECTIONS
 
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_VARIANTS = {"emulated": {"gpu": "emulated"}, "hle": {"gpu": "hle"}}
+# Order matches Settings::ResolutionSetup in src/common/settings_enums.h.
+RESOLUTIONS = {scale: index for index, scale in enumerate(
+    ("0.25x", "0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x", "3x", "4x", "5x", "6x", "7x", "8x")
+)}
 ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
 LISTENING = re.compile(rb"Debug server listening on (127\.0\.0\.1:\d+),")
 STICKS = {"left_stick", "right_stick"}
 SAMPLE_METRICS = ("game_fps", "speed_percent", "frametime_ms")
+PROGRESS_PREFIX = "BENCHMARK_PROGRESS "
 MANAGED_ENV = {
     "EDEN_NX2_DEBUG_SERVER", "EDEN_NX2_DEBUG_WRITE", "EDEN_NX2_NVN_HLE",
     "EDEN_NX2_HIDE_WINDOW", "EDEN_NX2_KEY_SCRIPT", "EDEN_NX2_KEY_RECORD", "EDEN_NX2_DIAG_DIR",
+    "EDEN_NX2_PRIVATE_DRIVER_CACHE",
 }
 
 
@@ -246,7 +253,7 @@ def set_ini(config, section, key, value):
     config[section][key + r"\default"] = "false"
 
 
-def isolated_config(source, destination, profile, variant):
+def isolated_config(source, destination, profile, variant, resolution):
     config = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",))
     config.optionxform = str
     if source:
@@ -265,6 +272,9 @@ def isolated_config(source, destination, profile, variant):
     for section, settings in variant.get("ini", {}).items():
         for key, value in settings.items():
             set_ini(config, section, key, value)
+    if resolution is not None:
+        set_ini(config, "Renderer", "resolution_setup", RESOLUTIONS[resolution])
+    set_ini(config, "Renderer", "private_driver_shader_cache", True)
     set_ini(config, "Audio", "audio_muted", True)
     set_ini(config, "Debugging", "enable_mcp_server", False)
     set_ini(config, "Debugging", "use_gdbstub", False)
@@ -282,15 +292,17 @@ def copy_tree(source, destination):
     subprocess.run(["cp", "-aL", "--reflink=auto", "--", f"{source}/.", destination], check=True)
 
 
-def benchmark_environment(scratch, variant, capture_env):
+def benchmark_environment(scratch, cache, variant, capture_env):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("EDEN_", "SDL_", "MANGOHUD")) and key != "VK_INSTANCE_LAYERS"}
+    for key in ("__GL_SHADER_DISK_CACHE_PATH", "MESA_SHADER_CACHE_DIR", "MESA_GLSL_CACHE_DIR"):
+        env.pop(key, None)
     env.update(variant.get("env", {}))
     env.update(capture_env)
     env.update(
         XDG_DATA_HOME=str(scratch / "data"),
         XDG_CONFIG_HOME=str(scratch / "config"),
-        XDG_CACHE_HOME=str(scratch / "cache"),
+        XDG_CACHE_HOME=str(cache),
         EDEN_NX2_NVN_HLE="1" if variant["gpu"] == "hle" else "0",
         EDEN_NX2_DEBUG_SERVER="127.0.0.1:0",
     )
@@ -413,7 +425,7 @@ def prepare_scene(client, process, case, deadline, out):
             wait_for_scene(client, stage, stage_deadline, out)
 
 
-def measure(capture_module, client, pid, out, case, name, variant, fps, deadline, metadata):
+def measure(capture_module, client, pid, out, case, name, variant, args, deadline, metadata):
     status = client.call("status", {"fps_window_ms": 0}, 3)
     verify_gpu(status, case, variant)
     metadata["emulator"] = status
@@ -422,7 +434,7 @@ def measure(capture_module, client, pid, out, case, name, variant, fps, deadline
     gpu = "VTX-HLE" if variant["gpu"] == "hle" else "Emulated GPU"
     label = f"{status['title']} / {case['id']} / {name} ({gpu})"
     capture = capture_module.start_capture(pid, out, out / "run.mp4", label, timeout + 3,
-                                           fps=fps)
+                                           fps=args.video_fps, corner=args.overlay_corner)
     try:
         try:
             metadata["input"] = replay(client, case["measure"], remaining(deadline, timeout))
@@ -452,7 +464,7 @@ def measure(capture_module, client, pid, out, case, name, variant, fps, deadline
         metadata["result"][f"median_{metric}"] = statistics.median(values) if values else None
 
 
-def run_trial(args, capture_module, seed, case, name, variant, out, metadata):
+def run_trial(args, capture_module, seed, case, name, variant, out, metadata, shared_cache):
     with tempfile.TemporaryDirectory(prefix="eglantine-trial-", dir=args.scratch_dir) as temporary:
         scratch = Path(temporary)
         profile = scratch / "data" / "eglantine"
@@ -464,14 +476,17 @@ def run_trial(args, capture_module, seed, case, name, variant, out, metadata):
                 shutil.rmtree(target)
             copy_tree(case["save"]["source"], target)
         config = scratch / "sdl.ini"
-        isolated_config(args.config, config, profile, variant)
+        isolated_config(args.config, config, profile, variant, args.resolution)
         max_seconds = case.get("max_seconds", 360)
         pid_path = scratch / "emulator.pid"
         # GNU timeout keeps the process bounded even if the Python runner is killed.
         command = ["timeout", "--kill-after=5s", f"{max_seconds}s", "/bin/sh", "-c",
                    'ulimit -c 0; printf "%s\\n" "$$" > "$1"; shift; exec "$@"',
                    "benchmark", pid_path, args.binary, "-c", config, "-g", case["game"]]
-        env = benchmark_environment(scratch, variant, capture_module.capture_environment(out))
+        capture_env = capture_module.capture_environment(out, args.overlay_layout, args.overlay_corner)
+        cache = shared_cache if shared_cache is not None else scratch / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        env = benchmark_environment(scratch, cache, variant, capture_env)
         check_idle(args.binary)
         deadline = time.monotonic() + max_seconds
         log_path = out / "emulator.log"
@@ -485,7 +500,7 @@ def run_trial(args, capture_module, seed, case, name, variant, out, metadata):
                 verify_title(metadata["emulator"], case)
                 prepare_scene(client, process, case, deadline, out)
                 measure(capture_module, client, int(pid_path.read_text()),
-                        out, case, name, variant, args.video_fps, deadline, metadata)
+                        out, case, name, variant, args, deadline, metadata)
             finally:
                 if client:
                     client.close()
@@ -530,9 +545,12 @@ def run_suite(args, cases, variants, repeats, baseline):
         require(shutil.which("tesseract"), "wait_text boot stages need Tesseract OCR")
     plan = {
         "cases": list(cases.values()), "variants": variants, "repeats": repeats, "baseline": baseline,
-        "video_fps": args.video_fps, "binary": str(args.binary),
+        "video_fps": args.video_fps, "overlay_layout": args.overlay_layout,
+        "overlay_corner": args.overlay_corner, "binary": str(args.binary),
         "config": str(args.config) if args.config else None, "data_dir": str(args.data_dir),
-        "mods": str(args.load_dir) if args.load_dir else None, "cache": "cold per trial",
+        "mods": str(args.load_dir) if args.load_dir else None,
+        "cache": "cold per trial" if args.clear_shader_cache else "shared per game and variant within suite",
+        "resolution": args.resolution,
     }
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     write_json(args.output / "suite.json", plan)
@@ -563,17 +581,24 @@ def run_suite(args, cases, variants, repeats, baseline):
                 copy_tree(save["source"], snapshot)
                 case["save"] = {**save, "source": str(snapshot)}
         names = list(variants)
+        caches = {}
         for case in cases.values():
             for repetition in range(repeats):
                 offset = repetition % len(names)
                 for name in names[offset:] + names[:offset]:
+                    cache = None
+                    if not args.clear_shader_cache:
+                        key = (case["program_id"].upper(), case["game"], name)
+                        cache = caches.setdefault(key, suite_dir / "caches" / str(len(caches)))
                     out = args.output / case["id"] / name / f"{repetition + 1:02d}"
                     out.mkdir(parents=True)
                     trial = {"case": case["id"], "variant": name, "repeat": repetition + 1,
                              "directory": str(out.relative_to(args.output))}
                     print(f"{trial['directory']} …", flush=True)
+                    if args.progress:
+                        print(PROGRESS_PREFIX + json.dumps({"running": trial["directory"]}), flush=True)
                     try:
-                        run_trial(args, benchmark_capture, seed, case, name, variants[name], out, trial)
+                        run_trial(args, benchmark_capture, seed, case, name, variants[name], out, trial, cache)
                         trial["status"] = "ok"
                     except (EmulatorError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                         trial.update(status="failed", error=str(error))
@@ -587,6 +612,8 @@ def run_suite(args, cases, variants, repeats, baseline):
                             write_json(out / "result.json", trial)
                             write_json(args.output / "trials.json", trials)
                             summarize(args.output, trials, baseline)
+                            if args.progress:
+                                print(PROGRESS_PREFIX + json.dumps({"status": trial["status"]}), flush=True)
     return int(any(trial["status"] != "ok" for trial in trials))
 
 
@@ -604,7 +631,14 @@ def main():
     parser.add_argument("--variant", action="append", help="select a variant (repeatable)")
     parser.add_argument("--repeats", type=int)
     parser.add_argument("--video-fps", type=int, default=30)
+    parser.add_argument("--resolution", choices=RESOLUTIONS, help="override the internal render scale")
+    parser.add_argument("--clear-shader-cache", action="store_true",
+                        help="start every trial with an empty benchmark cache")
+    parser.add_argument("--overlay-layout", default=OVERLAY_DEFAULT,
+                        help="ordered comma-separated EGL PERF sections; prefix hidden sections with '-'")
+    parser.add_argument("--overlay-corner", choices=OVERLAY_CORNERS, default="top-left")
     parser.add_argument("--dry-run", action="store_true", help="validate and show the trial plan")
+    parser.add_argument("--progress", action="store_true", help="emit trial progress events for the launcher")
     args = parser.parse_args()
     try:
         manifest = args.manifest.resolve()
@@ -612,6 +646,10 @@ def main():
         repeats = args.repeats if args.repeats is not None else suite.get("repeats", 1)
         require(type(repeats) is int and 1 <= repeats <= 100, "repeats must be in 1..100")
         require(1 <= args.video_fps <= 60, "video-fps must be in 1..60")
+        layout = args.overlay_layout.split(",")
+        keys = [item.removeprefix("-") for item in layout]
+        require(len(keys) == len(OVERLAY_SECTIONS) and set(keys) == OVERLAY_SECTIONS.keys(),
+                "overlay-layout must list each section once: " + ", ".join(OVERLAY_SECTIONS))
         baseline = suite.get("baseline", next(iter(variants)))
         require(baseline in suite.get("variants", DEFAULT_VARIANTS), "unknown baseline variant")
         home = Path.home()

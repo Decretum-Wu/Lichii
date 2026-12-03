@@ -122,6 +122,15 @@ check the starting screenshots before publishing.
 
 ## Share downloads
 
+The launcher's **Fetch save bank from GitHub** mode reads the program-ID
+folders published under `benchmark-saves/` on the docs repository's `master`
+branch. It refreshes when enabled and when **Refresh GitHub bank** is pressed.
+The cache lives under `$XDG_CACHE_HOME/eglantine/benchmark-save-bank` (normally
+`~/.cache/eglantine/benchmark-save-bank`). Unpublished files in a local docs
+checkout are available through local mode. Online suites use `save.target:
+"auto"` and relative paths for the game, save, and optional replay; custom
+graphics variant overrides belong in a local suite.
+
 Package each program-ID folder as its own ZIP from a tagged revision of the
 docs repository. Attach the versioned ZIP to a docs repository release, then
 link the direct download below with the game version and included scenes.
@@ -138,6 +147,13 @@ the downloads. Share only exports you have permission to redistribute.
 
 | Game | Program ID | Suggested first export | Download |
 | --- | --- | --- | --- |
-| The Legend of Zelda: Ocarina of Time | `0400486024DEC000` | Kokiri Forest, with the slot identified | Not published |
+| The Legend of Zelda: Ocarina of Time | `0400486024DEC000` | 15 exports, six menu entries each; default camera sweep | [Docs repository suite](https://github.com/Eglantine-Community/docs/tree/master/benchmark-saves/0400486024DEC000); no ZIP release |
 | Mario Kart World | `0400C3F00006E000` | Profile ready to enter Mushroom Cup | Not published |
 | Splatoon Raiders | `0400380020056000` | Opening island after the motion-aim tutorial | Not published |
+
+For Ocarina of Time, open
+`benchmark-saves/0400486024DEC000/suite.json` from the docs checkout. The
+case suffix is a load-menu position; saves may be displayed in a different
+order from their folder names, and archive names only describe the export
+as a whole. Try `oot-hyrule-field-01` and verify the start screenshot before
+running the full 180-trial matrix.
