@@ -1,0 +1,16 @@
+diff --git a/libusb/os/windows_winusb.c b/libusb/os/windows_winusb.c
+--- a/libusb/os/windows_winusb.c
++++ b/libusb/os/windows_winusb.c
+@@ -1603,6 +1603,7 @@
+  */
+ static int winusb_get_device_list(struct libusb_context *ctx, struct discovered_devs **_discdevs)
+ {
++	static const char xinput_360_instance_prefix[] = "USB\\VID_045E&PID_028E\\";
+ 	struct discovered_devs *discdevs;
+ 	HDEVINFO *dev_info, dev_info_intf, dev_info_enum;
+ 	SP_DEVINFO_DATA dev_info_data;
+@@ -1741 +1742,4 @@ static int winusb_get_device_list(struct libusb_context *ctx, struct discovered_devs **_discdevs)
++			if (_strnicmp(dev_id, xinput_360_instance_prefix, sizeof(xinput_360_instance_prefix) - 1) == 0)
++				continue;
++
+ 			usbi_dbg(ctx, "ENUM processing %s", dev_id);
