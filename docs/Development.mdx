@@ -33,6 +33,8 @@ cmake --build build --target tests --parallel
 ctest --test-dir build --output-on-failure
 ```
 
+Configure with `-DDYNARMIC_TESTS=ON` to include the Dynarmic tests and replay tools in the default build.
+
 To run a Catch2 test by tag directly:
 
 ```sh
