@@ -61,7 +61,11 @@ public:
                                  BufferCache& buffer_cache, TextureCache& texture_cache);
 
     bool IsBound() const noexcept {
-        return static_cast<bool>(pipeline);
+        return IsBuilt() && static_cast<bool>(pipeline);
+    }
+
+    [[nodiscard]] bool IsRejected() const noexcept {
+        return IsBuilt() && !pipeline;
     }
 
     /// Whether no build of this pipeline is left queued on a worker thread, which holds it

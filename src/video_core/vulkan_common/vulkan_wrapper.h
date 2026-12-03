@@ -134,10 +134,12 @@ private:
     VkResult result;
 };
 
+[[noreturn]] void ThrowException(VkResult result);
+
 /// Throws a Vulkan exception if result is not success.
 inline void Check(VkResult result) {
     if (result != VK_SUCCESS) {
-        throw Exception(result);
+        ThrowException(result);
     }
 }
 
@@ -145,7 +147,7 @@ inline void Check(VkResult result) {
 /// @return result
 inline VkResult Filter(VkResult result) {
     if (result < 0) {
-        throw Exception(result);
+        ThrowException(result);
     }
     return result;
 }
@@ -674,14 +676,13 @@ class Instance : public Handle<VkInstance, NoOwner, InstanceDispatch> {
 
 public:
     /// Creates a Vulkan instance.
-    /// @throw Exception on initialization error.
-    [[nodiscard]] static Instance Create(u32 version, Span<const char*> layers, Span<const char*> extensions,
-                           InstanceDispatch& dispatch);
+    [[nodiscard]] static VkResult Create(Span<const char*> layers, Span<const char*> extensions,
+                                          InstanceDispatch& dispatch, Instance& instance);
 
     /// Enumerates physical devices.
-    /// @return Physical devices and an empty handle on failure.
     /// @throw Exception on Vulkan error.
     std::vector<VkPhysicalDevice> EnumeratePhysicalDevices() const;
+    [[nodiscard]] VkResult EnumeratePhysicalDevices(std::vector<VkPhysicalDevice>& devices) const;
 
     /// Creates a debug callback messenger.
     /// @throw Exception on creation failure.
@@ -960,7 +961,11 @@ public:
     }
 
     void Reset() const {
-        Check(dld->vkResetFences(owner, 1, &handle));
+        Check(TryReset());
+    }
+
+    [[nodiscard]] VkResult TryReset() const {
+        return dld->vkResetFences(owner, 1, &handle);
     }
 };
 
@@ -999,7 +1004,7 @@ class SwapchainKHR : public Handle<VkSwapchainKHR, VkDevice, DeviceDispatch> {
     using Handle<VkSwapchainKHR, VkDevice, DeviceDispatch>::Handle;
 
 public:
-    std::vector<VkImage> GetImages() const;
+    [[nodiscard]] VkResult GetImages(std::vector<VkImage>& images) const;
 };
 
 class Event : public Handle<VkEvent, VkDevice, DeviceDispatch> {
@@ -1043,8 +1048,12 @@ public:
 
     [[nodiscard]] u64 GetCounter() const {
         u64 value;
-        Check(dld->vkGetSemaphoreCounterValue(owner, handle, &value));
+        Check(TryGetCounter(value));
         return value;
+    }
+
+    [[nodiscard]] VkResult TryGetCounter(u64& value) const {
+        return dld->vkGetSemaphoreCounterValue(owner, handle, &value);
     }
 
     /**
@@ -1055,6 +1064,16 @@ public:
      * @return        True on successful wait, false on timeout
      */
     bool Wait(u64 value, u64 timeout = (std::numeric_limits<u64>::max)()) const {
+        const VkResult result = WaitResult(value, timeout);
+        if (result == VK_TIMEOUT) {
+            return false;
+        }
+        Check(result);
+        return true;
+    }
+
+    [[nodiscard]] VkResult WaitResult(u64 value,
+                                      u64 timeout = (std::numeric_limits<u64>::max)()) const {
         const VkSemaphoreWaitInfo wait_info{
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
             .pNext = nullptr,
@@ -1063,15 +1082,7 @@ public:
             .pSemaphores = &handle,
             .pValues = &value,
         };
-        const VkResult result = dld->vkWaitSemaphores(owner, &wait_info, timeout);
-        switch (result) {
-        case VK_SUCCESS:
-            return true;
-        case VK_TIMEOUT:
-            return false;
-        default:
-            throw Exception(result);
-        }
+        return dld->vkWaitSemaphores(owner, &wait_info, timeout);
     }
 };
 
@@ -1093,14 +1104,20 @@ public:
     [[nodiscard]] Semaphore CreateSemaphore() const;
 
     [[nodiscard]] Semaphore CreateSemaphore(const VkSemaphoreCreateInfo& ci) const;
+    [[nodiscard]] VkResult CreateSemaphore(const VkSemaphoreCreateInfo& ci,
+                                           Semaphore& semaphore) const;
 
     [[nodiscard]] Fence CreateFence(const VkFenceCreateInfo& ci) const;
+    [[nodiscard]] VkResult CreateFence(const VkFenceCreateInfo& ci, Fence& fence) const;
 
     [[nodiscard]] DescriptorPool CreateDescriptorPool(const VkDescriptorPoolCreateInfo& ci) const;
 
     [[nodiscard]] RenderPass CreateRenderPass(const VkRenderPassCreateInfo& ci) const;
+    [[nodiscard]] VkResult CreateRenderPass(const VkRenderPassCreateInfo& ci,
+                                            RenderPass& render_pass) const;
 
-    [[nodiscard]] RenderPass CreateRenderPass2(const VkRenderPassCreateInfo2& ci) const;
+    [[nodiscard]] VkResult CreateRenderPass2(const VkRenderPassCreateInfo2& ci,
+                                             RenderPass& render_pass) const;
 
     [[nodiscard]] DescriptorSetLayout CreateDescriptorSetLayout(
         const VkDescriptorSetLayoutCreateInfo& ci) const;
@@ -1130,7 +1147,8 @@ public:
 
     [[nodiscard]] Event CreateEvent() const;
 
-    [[nodiscard]] SwapchainKHR CreateSwapchainKHR(const VkSwapchainCreateInfoKHR& ci) const;
+    [[nodiscard]] VkResult CreateSwapchainKHR(const VkSwapchainCreateInfoKHR& ci,
+                                              SwapchainKHR& swapchain) const;
 
     [[nodiscard]] DeviceMemory TryAllocateMemory(const VkMemoryAllocateInfo& ai) const noexcept;
 
@@ -1233,6 +1251,8 @@ public:
     VkFormatProperties3 GetFormatProperties3(VkFormat) const noexcept;
 
     std::vector<VkExtensionProperties> EnumerateDeviceExtensionProperties() const;
+    [[nodiscard]] VkResult EnumerateDeviceExtensionProperties(
+        std::vector<VkExtensionProperties>& properties) const;
 
     std::vector<VkQueueFamilyProperties> GetQueueFamilyProperties() const;
 
@@ -1243,11 +1263,15 @@ public:
 
     bool GetSurfaceSupportKHR(u32 queue_family_index, VkSurfaceKHR) const;
 
-    VkSurfaceCapabilitiesKHR GetSurfaceCapabilitiesKHR(VkSurfaceKHR) const;
+    [[nodiscard]] VkResult GetSurfaceCapabilitiesKHR(
+        VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR& capabilities) const;
 
-    std::vector<VkSurfaceFormatKHR> GetSurfaceFormatsKHR(VkSurfaceKHR) const;
+    [[nodiscard]] VkResult GetSurfaceFormatsKHR(VkSurfaceKHR surface,
+                                                 std::vector<VkSurfaceFormatKHR>& formats) const;
 
     std::vector<VkPresentModeKHR> GetSurfacePresentModesKHR(VkSurfaceKHR) const;
+    [[nodiscard]] VkResult GetSurfacePresentModesKHR(VkSurfaceKHR surface,
+                                                      std::vector<VkPresentModeKHR>& modes) const;
 
     VkPhysicalDeviceMemoryProperties2 GetMemoryProperties(
         void* next_structures = nullptr) const noexcept;
@@ -1279,14 +1303,23 @@ public:
         return handle;
     }
     void Begin(const VkCommandBufferBeginInfo& begin_info) const {
-        Check(dld->vkBeginCommandBuffer(handle, &begin_info));
-        if (compute_binding) {
+        Check(TryBegin(begin_info));
+    }
+
+    [[nodiscard]] VkResult TryBegin(const VkCommandBufferBeginInfo& begin_info) const {
+        const VkResult result = dld->vkBeginCommandBuffer(handle, &begin_info);
+        if (result == VK_SUCCESS && compute_binding) {
             compute_binding->pipeline = VK_NULL_HANDLE;
         }
+        return result;
     }
 
     void End() const {
-        Check(dld->vkEndCommandBuffer(handle));
+        Check(TryEnd());
+    }
+
+    [[nodiscard]] VkResult TryEnd() const {
+        return dld->vkEndCommandBuffer(handle);
     }
 
     void BeginRenderPass(const VkRenderPassBeginInfo& renderpass_bi,

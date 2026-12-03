@@ -1304,7 +1304,7 @@ bool TextureCacheRuntime::CopyPackedDepthStencil(
                             format == PixelFormat::X8_D24_UNORM;
     const bool stencil = depth32 || format == PixelFormat::D24_UNORM_S8_UINT ||
                          format == PixelFormat::S8_UINT_D24_UNORM;
-    if (!stencil && !depth_high) {
+    if ((!stencil && !depth_high) || depth_stencil_pack_rejected) {
         return false;
     }
     if (copies.empty()) {
@@ -1388,13 +1388,24 @@ bool TextureCacheRuntime::CopyPackedDepthStencil(
         }
     }
 
+    if (!depth_stencil_pack_pass) {
+        try {
+            depth_stencil_pack_pass.emplace(device, scheduler, descriptor_pool,
+                                            compute_pass_descriptor_queue);
+        } catch (const vk::Exception& exception) {
+            if (exception.GetResult() != VK_ERROR_INVALID_SHADER_NV) {
+                throw;
+            }
+            depth_stencil_pack_rejected = true;
+            LOG_WARNING(Render_Vulkan, "Depth/stencil conversion shader rejected: {}. "
+                                       "Using direct depth/stencil copies.",
+                        exception.what());
+            return false;
+        }
+    }
     const auto scratch = staging_buffer_pool.Request(scratch_size, MemoryUsage::DeviceLocal);
     for (auto& copy : image_copies) {
         copy.bufferOffset += scratch.offset;
-    }
-    if (!depth_stencil_pack_pass) {
-        depth_stencil_pack_pass.emplace(device, scheduler, descriptor_pool,
-                                        compute_pass_descriptor_queue);
     }
     const auto convert = [&](size_t index) {
         for (size_t i = 0; i < transfers.size(); ++i) {

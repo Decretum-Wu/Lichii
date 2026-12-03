@@ -14,6 +14,7 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <vulkan/vulkan_core.h>
 
 namespace Vulkan::Nx2Sync {
 
@@ -85,72 +86,67 @@ private:
 class TimelineWaits {
 public:
     template <typename IsFree, typename Refresh, typename Wait>
-    void Run(uint64_t tick, IsFree&& is_free, Refresh&& refresh, Wait&& wait) {
+    VkResult Run(uint64_t tick, IsFree&& is_free, Refresh&& refresh, Wait&& wait) {
         if (is_free(tick)) {
-            return;
+            return VK_SUCCESS;
         }
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds{20};
         for (unsigned poll = 0; poll < 8; ++poll) {
-            refresh();
+            if (const VkResult result = refresh(); result != VK_SUCCESS) {
+                return result;
+            }
             if (is_free(tick)) {
-                return;
+                return VK_SUCCESS;
             }
             if (std::chrono::steady_clock::now() >= deadline) {
                 break;
             }
         }
         std::unique_lock lock{mutex};
-        while (!is_free(tick)) {
-            Slot* slot = nullptr;
-            Slot* free_slot = nullptr;
-            for (auto& candidate : slots) {
-                if (candidate.users != 0 && candidate.tick == tick) {
-                    slot = &candidate;
-                    break;
-                }
-                if (candidate.users == 0) {
-                    free_slot = &candidate;
-                }
-            }
-            if (slot != nullptr && slot->waiting) {
-                ++slot->users;
-                cv.wait(lock, [&] { return !slot->waiting || is_free(tick); });
-                --slot->users;
-                continue;
-            }
-            if (slot == nullptr) {
-                slot = free_slot;
-            }
-            if (slot == nullptr) {
-                // A busy table must never serialize an earlier tick behind a later one.
-                lock.unlock();
-                wait(tick);
-                refresh();
-                return;
-            }
-            slot->tick = tick;
-            slot->waiting = true;
-            ++slot->users;
-            lock.unlock();
-            try {
-                refresh();
-                if (!is_free(tick)) {
-                    wait(tick);
-                    refresh();
-                }
-            } catch (...) {
-                lock.lock();
-                slot->waiting = false;
-                --slot->users;
-                lock.unlock();
-                cv.notify_all();
-                throw;
-            }
-            lock.lock();
-            slot->waiting = false;
-            --slot->users;
-            cv.notify_all();
+        if (is_free(tick)) {
+            return VK_SUCCESS;
         }
+        Slot* slot = nullptr;
+        Slot* free_slot = nullptr;
+        for (auto& candidate : slots) {
+            if (candidate.users != 0 && candidate.tick == tick) {
+                slot = &candidate;
+                break;
+            }
+            if (candidate.users == 0) {
+                free_slot = &candidate;
+            }
+        }
+        if (slot != nullptr) {
+            ++slot->users;
+            cv.wait(lock, [&] { return !slot->waiting || is_free(tick); });
+            --slot->users;
+            return is_free(tick) ? VK_SUCCESS : slot->result;
+        }
+        slot = free_slot;
+        if (slot == nullptr) {
+            // A busy table must never serialize an earlier tick behind a later one.
+            lock.unlock();
+            const VkResult result = wait(tick);
+            return result == VK_SUCCESS ? refresh() : result;
+        }
+        slot->tick = tick;
+        slot->waiting = true;
+        ++slot->users;
+        lock.unlock();
+        VkResult result = refresh();
+        if (result == VK_SUCCESS && !is_free(tick)) {
+            result = wait(tick);
+            if (result == VK_SUCCESS) {
+                result = refresh();
+            }
+        }
+        lock.lock();
+        slot->result = result;
+        slot->waiting = false;
+        --slot->users;
+        cv.notify_all();
+        return result;
     }
 
 private:
@@ -158,6 +154,7 @@ private:
         uint64_t tick{};
         size_t users{};
         bool waiting{};
+        VkResult result{VK_SUCCESS};
     };
     std::array<Slot, 16> slots{};
     std::mutex mutex;

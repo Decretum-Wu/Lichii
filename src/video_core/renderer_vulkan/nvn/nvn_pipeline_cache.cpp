@@ -120,7 +120,8 @@ bool PipelineBase::QueriesMatch(const TextureOracle& oracle) const {
 
 namespace {
 
-using Shader::Backend::SPIRV::EmitSPIRV;
+using Shader::Backend::SPIRV::EmitError;
+using Shader::Backend::SPIRV::TryEmitSPIRV;
 using Shader::Maxwell::ConvertLegacyToGeneric;
 
 /// Components of the input interface the emitter declares for a geometry stage: the generic
@@ -1060,7 +1061,6 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
                 }
             }
             program.info.raw_coverage_program = program.info.raw_coverage ? source.hash : 0;
-            spirv = EmitSPIRV(translation_profile, runtime_info, program, bindings);
         } catch (const Shader::NotImplementedException& e) {
             reject(source.hash, stage, "emit", std::string{"NotImplemented: "} + e.what());
             return false;
@@ -1072,6 +1072,25 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
             return false;
         } catch (const std::exception& e) {
             reject(source.hash, stage, "emit", std::string{"Exception: "} + e.what());
+            return false;
+        }
+        if (const auto error =
+                TryEmitSPIRV(translation_profile, runtime_info, program, bindings, spirv)) {
+            std::string_view kind = "Exception";
+            switch (error->kind) {
+            case EmitError::Kind::NotImplemented:
+                kind = "NotImplemented";
+                break;
+            case EmitError::Kind::Logic:
+                kind = "Logic";
+                break;
+            case EmitError::Kind::Runtime:
+                kind = "Runtime";
+                break;
+            case EmitError::Kind::Other:
+                break;
+            }
+            reject(source.hash, stage, "emit", fmt::format("{}: {}", kind, error->message));
             return false;
         }
         if (stage == STAGE_GEOMETRY) {

@@ -171,6 +171,11 @@ static std::string_view StageToPrefix(Shader::Stage stage) {
 static void DumpImpl(u64 /*pipeline_hash*/, u64 shader_hash, std::span<const u64> code,
                      [[maybe_unused]] u32 read_highest, [[maybe_unused]] u32 read_lowest,
                      u32 initial_offset, Shader::Stage stage) {
+    if (initial_offset % sizeof(u64) != 0 || initial_offset >= code.size_bytes()) {
+        LOG_DEBUG(HW_GPU, "Skipping shader dump {:016x}: offset {:#x} outside {} bytes",
+                  shader_hash, initial_offset, code.size_bytes());
+        return;
+    }
     const auto dump_dir{Common::FS::GetEdenPath(Common::FS::EdenPath::DumpDir)};
     if (!Common::FS::CreateDir(dump_dir)) {
         LOG_ERROR(Common_Filesystem, "Failed to create dump directory");
@@ -181,7 +186,6 @@ static void DumpImpl(u64 /*pipeline_hash*/, u64 shader_hash, std::span<const u64
                     fmt::format("{:016x}_{:016x}_{}.ash",
                                 Settings::GetCurrentProgramID(), shader_hash, prefix)};
     std::fstream shader_file(name, std::ios::out | std::ios::binary);
-    ASSERT(initial_offset % sizeof(u64) == 0);
     const size_t jump_index = initial_offset / sizeof(u64);
     const size_t code_size = code.size_bytes() - initial_offset;
     shader_file.write(reinterpret_cast<const char*>(&code[jump_index]), code_size);

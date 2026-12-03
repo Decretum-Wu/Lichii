@@ -77,7 +77,13 @@ class RenderPassCache {
 public:
     explicit RenderPassCache(const Device& device_);
 
-    VkRenderPass Get(const RenderPassKey& key);
+    [[nodiscard]] VkResult TryGet(const RenderPassKey& key, VkRenderPass& render_pass);
+
+    VkRenderPass Get(const RenderPassKey& key) {
+        VkRenderPass render_pass{};
+        vk::Check(TryGet(key, render_pass));
+        return render_pass;
+    }
 
 private:
     const Device* device{};

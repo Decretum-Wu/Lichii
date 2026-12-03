@@ -411,11 +411,19 @@ public:
     /// wait for the recording thread to submit the tick instead, and give up after 20 ms (it may
     /// be waiting for them).
     void Wait(u64 tick, double target_fps = 0.0, bool may_flush = true) {
+        vk::Check(TryWait(tick, target_fps, may_flush));
+    }
+
+    [[nodiscard]] VkResult TryWait(u64 tick, double target_fps = 0.0, bool may_flush = true) {
         if (tick > 0 && (may_flush || WaitForSubmission(tick))) {
             if (tick >= master_semaphore->CurrentTick()) {
-                Flush();
+                if (const VkResult result = FlushForWait(tick); result != VK_SUCCESS) {
+                    return result;
+                }
             }
-            master_semaphore->Wait(tick);
+            if (const VkResult result = master_semaphore->TryWait(tick); result != VK_SUCCESS) {
+                return result;
+            }
         }
         if (Settings::values.use_speed_limit.GetValue() && target_fps > 0.0) {
             auto now = std::chrono::steady_clock::now();
@@ -442,6 +450,7 @@ public:
                 start_time = now;
             }
         }
+        return VK_SUCCESS;
     }
 
     /// Returns the master timeline semaphore.
@@ -452,6 +461,8 @@ public:
     std::mutex submit_mutex;
 
 private:
+    [[nodiscard]] VkResult FlushForWait(u64 tick);
+
     std::chrono::steady_clock::time_point last_flush{};
     bool flush_pending{};
     bool commands_pending{};

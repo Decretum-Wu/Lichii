@@ -226,7 +226,6 @@ set_source_files_properties(zbic_compression.cpp PROPERTIES
 if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
     target_sources(common PRIVATE boost_throw_exception.cpp)
     target_compile_options(common PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
-    set_property(SOURCE stream.cpp APPEND PROPERTY COMPILE_OPTIONS -fexceptions)
     target_compile_options(common_exception_boundary PRIVATE -fexceptions)
 endif()
 target_link_libraries(common PRIVATE common_exception_boundary)

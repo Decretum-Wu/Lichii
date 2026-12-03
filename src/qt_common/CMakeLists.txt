@@ -47,6 +47,10 @@ if (UNIX)
     target_sources(qt_common PRIVATE gui_settings.cpp gui_settings.h)
 endif()
 
+if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    set_property(SOURCE util/vk.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-exceptions)
+endif()
+
 create_target_directory_groups(qt_common)
 
 if (USE_DISCORD_PRESENCE)

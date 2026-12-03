@@ -253,7 +253,8 @@ void EmuWindow_SDL3::SampleBenchmarkPerformance() {
 #ifdef EGLANTINE_BENCHMARK_OVERLAY
     const auto overlay_directory = std::filesystem::path{benchmark_directory} /
                                    fmt::format("overlay.{}", getpid());
-    if (std::filesystem::exists(overlay_directory / "active")) {
+    std::error_code error;
+    if (std::filesystem::exists(overlay_directory / "active", error)) {
         if (!benchmark_overlay) {
             benchmark_overlay = std::make_unique<BenchmarkOverlay>(system);
         }

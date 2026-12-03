@@ -183,6 +183,22 @@ void RequireNoMeshShading(const std::vector<u32>& code) {
 }
 } // Anonymous namespace
 
+TEST_CASE("SPIR-V emission reports rejection without changing its outputs", "[spirv]") {
+    IR::Program fragment{};
+    fragment.stage = Stage::Fragment;
+    fragment.info.stores.Set(IR::Attribute::PointSize);
+    Backend::Bindings bindings{.unified = 19};
+    std::vector<u32> code{42};
+
+    const auto error = SPIRV::TryEmitSPIRV(Profile{}, RuntimeInfo{}, fragment, bindings, code);
+
+    REQUIRE(error);
+    REQUIRE(error->kind == SPIRV::EmitError::Kind::NotImplemented);
+    REQUIRE(error->message.find("PointSize") != std::string::npos);
+    REQUIRE(code == std::vector<u32>{42});
+    REQUIRE(bindings.unified == 19);
+}
+
 TEST_CASE("Mesh fallback leaves native task and mesh programs as mesh shaders",
           "[video_core][spirv][mesh_fallback]") {
     const std::vector<u32> mesh{EmitProgram(Stage::Mesh, false, false)};

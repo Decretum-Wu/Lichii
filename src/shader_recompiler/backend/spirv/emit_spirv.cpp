@@ -693,6 +693,23 @@ std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_in
     return code;
 }
 
+std::optional<EmitError> TryEmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_info,
+                                     IR::Program& program, Bindings& bindings,
+                                     std::vector<u32>& code) try {
+    Bindings next_bindings = bindings;
+    code = EmitSPIRV(profile, runtime_info, program, next_bindings);
+    bindings = next_bindings;
+    return std::nullopt;
+} catch (const NotImplementedException& error) {
+    return EmitError{EmitError::Kind::NotImplemented, error.what()};
+} catch (const LogicError& error) {
+    return EmitError{EmitError::Kind::Logic, error.what()};
+} catch (const RuntimeError& error) {
+    return EmitError{EmitError::Kind::Runtime, error.what()};
+} catch (const std::exception& error) {
+    return EmitError{EmitError::Kind::Other, error.what()};
+}
+
 Id EmitPhi(EmitContext& ctx, IR::Inst* inst) {
     const size_t num_args{inst->NumArgs()};
     boost::container::small_vector<Id, 32> blocks;

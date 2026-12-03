@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "common/common_types.h"
@@ -43,6 +45,18 @@ constexpr u32 RENDERAREA_LAYOUT_OFFSET = offsetof(RenderAreaLayout, render_area)
     Bindings binding;
     return EmitSPIRV(profile, {}, program, binding);
 }
+
+struct EmitError {
+    enum class Kind { NotImplemented, Logic, Runtime, Other };
+    Kind kind;
+    std::string message;
+};
+
+/// Returns an error when the emitter rejects a program. Code and bindings change only on success.
+[[nodiscard]] std::optional<EmitError> TryEmitSPIRV(const Profile& profile,
+                                                   const RuntimeInfo& runtime_info,
+                                                   IR::Program& program, Bindings& bindings,
+                                                   std::vector<u32>& code);
 
 /// Words per lane in the buffer of EmitCooperativeHmmaTest: the guest registers a0 a1 a2 a3 b0 b1
 /// c0 c1 as input, then d0 d1 as output.

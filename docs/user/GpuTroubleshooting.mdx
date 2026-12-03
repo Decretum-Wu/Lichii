@@ -20,6 +20,8 @@ The `EDEN_NX2_*` examples below are environment variables. They can be placed in
 
 First update the GPU driver from the vendor's official source, restart the emulator, and check whether the problem occurs in the latest release. A `VK_ERROR_DEVICE_LOST` message or a frozen frame does not by itself identify the cause. Note the game, GPU, driver, operating system, and the point where it happens; include a log if asking for help ([access logs](./HowToAccessLogs.mdx)).
 
+For a Vulkan crash, check `eden_log.txt` for critical `Render.Vulkan` messages near the crash report. Presentation and queue failures can include the Vulkan result, frame slot and dimensions, or GPU tick. The last lines may still be in the log file when redirected terminal output ends abruptly.
+
 <Tabs>
 <TabItem value="amd" label="AMD">
 

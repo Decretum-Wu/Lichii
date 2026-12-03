@@ -51,7 +51,17 @@ Catch exceptions from dependencies inside a small adapter compiled with exceptio
 
 Report success, failure, or cancellation through the same completion path for asynchronous work so waiters wake and resources are released. Use `noexcept` only when the function can uphold the contract or an interface requires it. Follow the project's assertion policy for broken internal invariants.
 
-Log unexpected failures where the code decides how to handle them. Include the operation, original status, and enough context to identify the work that failed.
+Log unexpected failures where the code decides how to handle them. Include the operation, original status, and enough context to identify the work that failed. Vulkan presentation logs fatal results with the frame dimensions and pacing mode. It logs retries at debug level and warns once per stretch of dropped frames. Swapchain recreation retries an out-of-date or lost surface or an incomplete enumeration. A swapchain with no usable extent or missing resources cannot be acquired.
+
+Vulkan timeline callers waiting on the same GPU tick share the result of the wait. Fence-backed waits wake on a fence failure and preserve the last completed tick for diagnosis.
+
+Vulkan compute and NVN pipeline builds use the SPIR-V emitter's result API. An emitter rejection carries its error category and message to the pipeline cache, which can associate the diagnostic with the shader.
+
+A rejected guest shader leaves its pipeline unavailable. Graphics and compute workers publish completion and wake callers even on rejection. Draws and dispatches skip the unavailable pipeline. Shader dumps are best-effort and validate the captured code range before reading it.
+
+Render-pass creation uses attachment arrays sized for the color and depth/stencil targets and their resolves. A driver rejection returns its Vulkan status to the graphics worker, completes the failed pipeline build, and leaves no cache entry so a later lookup can retry. Graphics pipeline creation sizes vertex and blend state from the guest limits and accommodates all supported combinations of dynamic state.
+
+If the driver rejects the optional packed depth/stencil conversion shader, the texture cache logs the reason once and uses its direct copy path for the rest of the session.
 
 The NCZ loader rejects invalid extents and block tables at open time. A failed block read returns a short read through the VFS and logs the block index and source offset when decoding or reading the payload fails.
 
@@ -67,7 +77,9 @@ Music and NUP extraction use status codes for cancellation and file errors. The 
 
 The GDB transport reports failed socket operations through status codes. The packet reader discards an unfinished packet if the client disconnects. The NX2 debug server returns an error response for invalid requests and leaves exceptions from tool handlers inside the RPC boundary.
 
-The shared frontend target defaults to `-fno-exceptions` and uses filesystem error codes for data directory operations.
+The shared frontend target defaults to `-fno-exceptions` and uses filesystem error codes for data directory operations. Vulkan instance creation returns the driver status to the Qt startup and device probes, while the renderer constructor retains its compatibility adapter.
+
+Qt's device probe handles Vulkan enumeration failures with result codes. If one device cannot report its present modes, the probe logs the error and continues querying the other devices.
 
 ## Formatting and spelling
 
