@@ -96,6 +96,7 @@ add_executable(tests
     core/memory_span.cpp
     core/kip_blz.cpp
     core/builtin_patches.cpp
+    core/ffr_transition_patch.cpp
     core/cheat_parser.cpp
     core/builtin_font_glyphs.cpp
     core/error_applet_code.cpp

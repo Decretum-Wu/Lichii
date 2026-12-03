@@ -468,6 +468,10 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
            tr("Lets the game adjust between 30 and 60 FPS using whole-frame timing to maintain "
               "normal game speed. Takes effect after restarting the game and takes precedence over "
               "the 30 FPS mode."));
+    INSERT(Settings, ffr_transition_fix,
+           tr("Final Fantasy Resonance: transition crash fix"),
+           tr("Clears the transition routine's freed pointer so a later pass cannot use it again. "
+              "Takes effect after restarting the game."));
     INSERT(Settings, hyrule_dynamic_fps,
            tr("Hyrule Warriors: Age of Imprisonment: dynamic FPS (experimental)"),
            tr("Drops to 30 FPS with the game's split-screen time step while the game runs below "
