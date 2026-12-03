@@ -8,6 +8,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 add_executable(tests
+    audio_core/opus_mailbox.cpp
     core/nx2_frame_interval.cpp
     video_core/upload_batch.cpp
     video_core/end_renderpass_barriers.cpp

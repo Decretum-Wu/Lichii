@@ -52,6 +52,10 @@ The default-quality resampler uses a filter matched to the conversion ratio.
 The renderer also preserves left and right channels in stereo circular-buffer
 recordings and applies the light limiter's selected processing mode.
 
+The legacy and Switch 2 Opus services share a decoder worker. Their requests
+are processed one at a time, and invalid decoder setup is reported as an
+audio error.
+
 ## Troubleshooting
 
 - If there is no sound, check that **Mute audio** is off, emulator volume is above
