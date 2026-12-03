@@ -381,28 +381,25 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
         }
     }
 
-    // Final Fantasy Resonance's transition routine frees the pointer it moved out of an item and
-    // leaves it in [x29,#-64], so the next item that reaches the epilogue walks or frees it again
+    // Final Fantasy Resonance's transition routine frees the record array its own loop is still
+    // indexing, and the next item reads the freed block's first word as a table pointer
     // (loader/ffr_transition_patch.h, #1222).
     if (Settings::values.ffr_transition_fix.GetValue() && name == "main" &&
         (process.GetProgramId() == 0x0100606026F12000ULL ||
          process.GetProgramId() == 0x0100B8A026F14000ULL)) {
         const auto& text = nso_header.segments[0];
-        const u64 next_segment = nso_header.segments.size() > 1 ? nso_header.segments[1].location : 0;
         const auto patch = FfrTransitionPatch::Apply(std::span{codeset.memory}.subspan(module_start),
-                                                    text.location, text.size,
-                                                    text.location + PageAlignSize(text.size),
-                                                    next_segment);
+                                                    text.location, text.size);
         if (patch.applied) {
             LOG_INFO(Loader,
-                     "Final Fantasy Resonance: transition free fix applied (main+{:#x} clears "
-                     "main+{:#x} through the stub at main+{:#x})",
-                     patch.site + 8, patch.site, patch.stub);
+                     "Final Fantasy Resonance: transition free fix applied (main+{:#x} skips the "
+                     "free of main+{:#x})",
+                     patch.site + 8, patch.site);
         } else {
             LOG_INFO(Loader,
                      "Final Fantasy Resonance: transition free fix skipped (analysed code {}, "
-                     "main+{:#x}, padding at main+{:#x})",
-                     patch.words_match, u64{FfrTransitionPatch::SiteOffset}, patch.cave);
+                     "main+{:#x})",
+                     patch.words_match, u64{FfrTransitionPatch::SiteOffset});
         }
     }
 
