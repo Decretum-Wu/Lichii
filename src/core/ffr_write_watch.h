@@ -14,6 +14,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "core/ffr_fault_trace.h"
 
 namespace Core::FfrWriteWatch {
 
@@ -79,6 +80,7 @@ struct State {
     std::atomic<u32> write_flushed{};
     std::array<WriteEvent, WriteCount> writes{};
     std::atomic<u64> dropped{};
+    std::atomic<u64> ignored{};
 };
 
 inline State& Get() {
@@ -155,9 +157,14 @@ inline bool IsWatched(u64 address) {
     return false;
 }
 
-/// Called from the guest's write path. No locks, no logging: the watcher only fills a ring slot.
+/// Called from the guest's write path. Only a store that zeroes a record the window's loads have
+/// seen is kept, so the log stays small enough for the game to run at speed; no logging happens here.
 inline void RecordHit(const Hit& hit) {
     auto& state = Get();
+    if (hit.value != 0 || !Core::FfrFaultTrace::IsTrackedRecord(hit.address)) {
+        state.ignored.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     const u32 index = state.hit_index.fetch_add(1, std::memory_order_acq_rel);
     if (index - state.hit_flushed.load(std::memory_order_relaxed) >= HitCount) {
         state.dropped.fetch_add(1, std::memory_order_relaxed);
@@ -216,10 +223,11 @@ inline bool TakeDumpRequest() {
 
 inline std::string Summary() {
     auto& state = Get();
-    return fmt::format("FFR watch: armed={} hits={} stores={} dropped={}",
+    return fmt::format("FFR watch: armed={} hits={} stores={} ignored={} dropped={}",
                        state.armed_count.load(std::memory_order_relaxed),
                        state.hit_index.load(std::memory_order_relaxed),
                        state.write_index.load(std::memory_order_relaxed),
+                       state.ignored.load(std::memory_order_relaxed),
                        state.dropped.load(std::memory_order_relaxed));
 }
 
@@ -251,11 +259,18 @@ inline std::string SelfTest() {
     if (IsWatched(0x90000000)) {
         return "unarmed page watched";
     }
+    const u64 watched_record = 0x500000;
+    Core::FfrFaultTrace::TrackRecord(watched_record, 0x1000);
     for (u32 i = 0; i < HitCount + 16; ++i) {
-        RecordHit({.address = 0x1000, .value = i, .site = 0x10, .lr = 0x20, .tls = 0x30, .core = 0});
+        RecordHit({.address = watched_record, .value = i == 0 ? u64{1} : u64{0}, .site = 0x10, .lr = 0x20,
+                   .tls = 0x30, .core = 0});
     }
-    if (state.hit_index.load() != HitCount + 16) {
-        return "hit ring lost its index";
+    if (state.hit_index.load() != HitCount + 15) {
+        return fmt::format("hit ring kept {} entries, expected {}", state.hit_index.load(),
+                           HitCount + 15);
+    }
+    if (state.ignored.load() == 0) {
+        return "an unrelated hit was not filtered";
     }
     for (u32 i = 0; i < WriteCount + 16; ++i) {
         RecordWrite({.site = 0x10, .address = 0x1000, .value = 0, .lr = 0x20, .tls = 0x30, .core = 0,
@@ -274,6 +289,7 @@ inline std::string SelfTest() {
     state.dump_requested.store(false, std::memory_order_relaxed);
     state.armed_count.store(0, std::memory_order_relaxed);
     state.dropped.store(0, std::memory_order_relaxed);
+    state.ignored.store(0, std::memory_order_relaxed);
     return {};
 }
 

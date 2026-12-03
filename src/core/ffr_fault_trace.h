@@ -210,6 +210,20 @@ inline bool TrackRecord(u64 record, u64 table) {
     return false;
 }
 
+/// True when the window's record loads have seen this address. Used to keep the write watch's
+/// logging to the slots a record read actually touches.
+inline bool IsTrackedRecord(u64 record) {
+    std::scoped_lock lock{Get().mutex};
+    const std::size_t start = (record >> 4) % RecordCount;
+    for (std::size_t i = 0; i < RecordCount; ++i) {
+        const auto& entry = Get().records[(start + i) % RecordCount];
+        if (!entry.used || entry.record == record) {
+            return entry.used;
+        }
+    }
+    return false;
+}
+
 /// The run-long record summary printed with every dump.
 inline std::string RecordSummary() {
     std::scoped_lock lock{Get().mutex};
