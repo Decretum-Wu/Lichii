@@ -4,6 +4,7 @@
 #pragma once
 
 #include "common/common_types.h"
+#include "common/game_ids.h"
 
 namespace VideoCommon {
 
@@ -14,10 +15,6 @@ enum class NativeTensorLowering : u8 {
     Compact, ///< one call of a shared helper per HMMA; needs compute shaders 32 threads wide
 };
 
-inline constexpr u64 DonkeyKongBananzaProgramId = 0x040074A01BF12000ULL;
-inline constexpr u64 OcarinaOfTimeProgramId = 0x0400486024DEC000ULL;
-inline constexpr u64 YoshiMysteriousBookProgramId = 0x0400245021D2C000ULL;
-
 /// The titles whose tensor programs are lowered at all, chosen per title, not per dispatch.
 /// Donkey Kong Bananza's programs write nothing when rejected (the screen is purple from its mode
 /// select on). Ocarina of Time draws its final image through an 11-program network after the
@@ -27,14 +24,15 @@ inline constexpr u64 YoshiMysteriousBookProgramId = 0x0400245021D2C000ULL;
 /// expansion. Other titles keep them rejected: emulating title 4's network takes the host
 /// driver minutes to compile.
 [[nodiscard]] constexpr bool LowersNativeTensorPrograms(u64 program_id) noexcept {
-    return program_id == DonkeyKongBananzaProgramId || program_id == OcarinaOfTimeProgramId ||
-           program_id == YoshiMysteriousBookProgramId;
+    return program_id == Common::GameIds::DonkeyKongBananzaProgramId ||
+           program_id == Common::GameIds::OcarinaOfTimeProgramId ||
+           program_id == Common::GameIds::YoshiProgramId;
 }
 
 /// Of those, the titles lowered in the compact form where compute shaders can be created 32
 /// threads wide (the helper shuffles across 32 lanes).
 [[nodiscard]] constexpr bool UsesCompactNativeTensorPrograms(u64 program_id) noexcept {
-    return program_id == OcarinaOfTimeProgramId;
+    return program_id == Common::GameIds::OcarinaOfTimeProgramId;
 }
 
 /// The lowering for `program_id`'s compute programs when the host can (`guest_warp_compute`) or

@@ -27,6 +27,11 @@ struct PerfHostSnapshot {
     std::optional<double> process_cpu;
     /// Resident memory of this process (working set on Windows), in bytes.
     std::optional<unsigned long long> ram_used;
+    /// Host CPU model name, when the platform exposes one.
+    std::string cpu_name;
+    /// Host CPU and GPU temperatures in degrees Celsius, when a sensor reports them.
+    std::optional<double> cpu_temp;
+    std::optional<double> gpu_temp;
 };
 
 /// Samples host thread and process CPU time, process memory and GPU load every 250 ms on its

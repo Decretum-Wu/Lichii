@@ -1,11 +1,13 @@
 # Recommended game settings
 
 `src/common/game_presets.h` contains the `Settings::game_presets` catalogue, keyed
-by program ID. Each entry supplies a display name and the settings to recommend:
+by program ID. The IDs themselves live in `src/common/game_ids.h`, in
+`Common::GameIds`; `Settings` re-exports the ones with presets under the same
+names. Each entry supplies a display name and the settings to recommend:
 
 ```cpp title="src/common/game_presets.h"
-{0x0100000000000000ULL,
- {"Example Game",
+{Common::GameIds::OcarinaOfTimeProgramId,
+ {"The Legend of Zelda: Ocarina of Time",
   {{"renderer_backend", RendererBackend::Vulkan},
     {"resolution_setup", ResolutionSetup::Res1X},
     {"use_asynchronous_shaders", true}}}},
@@ -18,9 +20,10 @@ file: enum values are stored by their underlying integer, booleans as `true` or
 
 | Step | What to do |
 | --- | --- |
-| 1 | Add the program ID and `GamePreset` to `Settings::game_presets` in `src/common/game_presets.h`. |
-| 2 | List only settings that need recommendations; unlisted settings are unchanged. |
-| 3 | Run `./build/bin/tests "[game_presets]"` to validate keys and values. |
+| 1 | Add the program ID to `Common::GameIds` in `src/common/game_ids.h` if it is not there yet. |
+| 2 | Add its `GamePreset` to `Settings::game_presets` in `src/common/game_presets.h`, using that constant. |
+| 3 | List only settings that need recommendations; unlisted settings are unchanged. |
+| 4 | Run `./build/bin/tests "[game_presets]"` to validate keys and values. |
 
 :::warning[Requirements]
 

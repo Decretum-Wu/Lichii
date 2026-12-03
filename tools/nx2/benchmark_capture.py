@@ -16,14 +16,27 @@ import time
 
 
 _TRACE_FIELDS = ("monotonic_seconds", "presents", "game_fps", "speed_percent", "frametime_ms")
+OVERLAY_SECTIONS = {
+    "stats": "FPS and frame stats",
+    "graph": "Frame-time graph",
+    "specs": "CPU and GPU models",
+    "resources": "CPU, GPU, RAM and VRAM usage",
+    "temps": "Temperatures",
+    "threads": "Thread load",
+    "limiter": "Limiter estimate",
+}
+OVERLAY_DEFAULT = "stats,graph,-specs,resources,-temps,threads,limiter"
+OVERLAY_CORNERS = ("top-left", "top-right", "bottom-left", "bottom-right")
 
 
-def capture_environment(diag_dir):
+def capture_environment(diag_dir, layout=OVERLAY_DEFAULT, corner="top-left"):
     """Environment overrides for the visible SDL benchmark process."""
     return {
         "SDL_VIDEO_DRIVER": "x11",
         "EDEN_NX2_HIDE_WINDOW": "0",
         "EDEN_NX2_BENCHMARK_DIR": str(Path(diag_dir).resolve()),
+        "EDEN_NX2_BENCHMARK_OVERLAY_LAYOUT": layout,
+        "EDEN_NX2_BENCHMARK_OVERLAY_POSITION": str(OVERLAY_CORNERS.index(corner)),
     }
 
 
@@ -96,7 +109,7 @@ def _open_trace(path):
     raise RuntimeError(f"no SDL benchmark trace at {path}; use a current, visible X11 eden-cli")
 
 
-def start_capture(pid, diag_dir, output, label, max_seconds, *, fps=30):
+def start_capture(pid, diag_dir, output, label, max_seconds, *, fps=30, corner="top-left"):
     """Start recording `pid`'s SDL window; return once the first frame is encoded."""
     if not math.isfinite(max_seconds) or max_seconds <= 0 or not 1 <= fps <= 120:
         raise ValueError("benchmark capture requires a positive deadline and 1–120 video fps")
@@ -104,17 +117,18 @@ def start_capture(pid, diag_dir, output, label, max_seconds, *, fps=30):
     try:
         overlay_directory = Path(diag_dir).resolve() / f"overlay.{pid}"
         return Capture(trace, window, overlay_directory, Path(output).resolve(), label,
-                       max_seconds, fps)
+                       max_seconds, fps, corner)
     except BaseException:
         trace.close()
         raise
 
 
 class Capture:
-    def __init__(self, trace, window, overlay_directory, output, label, max_seconds, fps):
+    def __init__(self, trace, window, overlay_directory, output, label, max_seconds, fps, corner):
         self._trace = trace
         self._output = output
         self._label = label
+        self._corner = corner
         self._overlay_directory = overlay_directory
         self._active = overlay_directory / "active"
         self._max_seconds = max_seconds
@@ -208,8 +222,12 @@ class Capture:
                     start = stamp if index else 0
                     file.write(f"duration {max(0.001, panels[index + 1][0] - start):.6f}\n")
         (self._directory / "label.txt").write_text(self._label, encoding="utf-8")
-        filters = ("[0:v][1:v]overlay=12:12:eof_action=repeat,"
-                   "drawtext=textfile=label.txt:expansion=none:x=16:y=h-th-16:"
+        x = "main_w-overlay_w-12" if self._corner.endswith("-right") else "12"
+        bottom = self._corner.startswith("bottom-")
+        y = "main_h-overlay_h-12" if bottom else "12"
+        label_y = "16" if bottom else "h-th-16"
+        filters = (f"[0:v][1:v]overlay={x}:{y}:eof_action=repeat,"
+                   f"drawtext=textfile=label.txt:expansion=none:x=16:y={label_y}:"
                    "fontsize=20:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=6")
         command = [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-filter_complex_threads", "1",

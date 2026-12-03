@@ -114,9 +114,19 @@ bool Scheduler::DeferListCopyFlush() {
 }
 
 void Scheduler::FlushDeferred() {
-    if (flush_pending) {
-        Flush();
+    if (!flush_pending) {
+        return;
     }
+    // Outside the back, a flush would record its submit closure into a chunk the back owns.
+    // Ask the back to submit what it deferred instead.
+    auto& split = VideoCommon::GpuSplit::Get();
+    if (!VideoCommon::GpuSplit::OwnsScheduler() && split.Active()) {
+        split.RequestIdleHook();
+        if (WaitSubmitted(master_semaphore->CurrentTick()) || split.BackRunning()) {
+            return;
+        }
+    }
+    Flush();
 }
 
 bool Scheduler::WaitSubmitted(u64 tick) {

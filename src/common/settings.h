@@ -628,7 +628,12 @@ struct Values {
                                                   Category::RendererAdvanced,
                                                   Specialization::Countable};
 
-    SwitchableSetting<NvdecEmulation> nvdec_emulation{linkage, NvdecEmulation::Cpu,
+    SwitchableSetting<NvdecEmulation> nvdec_emulation{linkage,
+#ifdef __ANDROID__
+                                                      NvdecEmulation::Cpu,
+#else
+                                                      NvdecEmulation::Gpu,
+#endif
                                                       "nvdec_emulation", Category::RendererAdvanced};
 
     SwitchableSetting<AnisotropyMode, true> max_anisotropy{linkage,

@@ -261,6 +261,13 @@ struct Values {
 
     // perf overlay
     Setting<bool> show_perf_overlay{linkage, false, "show_perf_overlay", Category::UiGameList};
+    /// Item order and visibility for the overlay; a leading '-' hides an item. The default must
+    /// match PerfOverlayDefaultLayout in yuzu/render/perf_overlay_layout.h.
+    Setting<std::string> perf_overlay_layout{
+        linkage, "stats,graph,-specs,resources,-temps,threads,limiter", "perf_overlay_layout",
+        Category::UiGameList};
+    /// The overlay's starting corner: 0 top left, 1 top right, 2 bottom left, 3 bottom right.
+    Setting<u8> perf_overlay_position{linkage, 0, "perf_overlay_position", Category::UiGameList};
 
     // Size & File Types Column
     Setting<bool> show_size{linkage, true, "show_size", Category::UiGameList};

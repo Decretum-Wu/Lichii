@@ -3132,8 +3132,9 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
         Settings::GetCurrentProgramID() == Settings::SplatoonRaidersProgramId &&
         Tegra::Nx2InSparseRegion(gpu_addr_, VideoCommon::CalculateGuestSizeInBytes(info));
     const bool sparse_tiles = !dense_ink_mask && UsesSparseTiles(runtime_.device, info, gpu_addr_);
-    const bool sparse_layers = !dense_ink_mask && UsesSparseLayers(runtime_.device, info, gpu_addr_);
-    const bool unbacked = sparse_tiles || sparse_layers ||
+    const bool uses_sparse_layers =
+        !dense_ink_mask && UsesSparseLayers(runtime_.device, info, gpu_addr_);
+    const bool unbacked = sparse_tiles || uses_sparse_layers ||
                           (!dense_ink_mask && IsUnwrittenSparse(runtime_.device, info, gpu_addr_));
     if (!unbacked) {
         original_image = runtime_.AcquireImageAllocation(host_info);
@@ -3156,7 +3157,7 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
                            host_info.size.depth * static_cast<u64>(host_info.resources.layers);
         if (sparse_tiles && InitSparseTiles()) {
             flags |= VideoCommon::ImageFlagBits::SparseTiles;
-        } else if (sparse_layers && InitSparseLayers()) {
+        } else if (uses_sparse_layers && InitSparseLayers()) {
             flags |= VideoCommon::ImageFlagBits::SparseLayers;
         } else if (texels <= (u64{1} << 28)) {
             // Not too big to back (see MemoryAllocator::CreateImage): unbacked because nothing

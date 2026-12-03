@@ -77,6 +77,14 @@ The remaining ~20 FPS plateau in the hidden Wayland test was host presentation b
 
 The per-game recommended settings for Splatoon Raiders offer **VSync: Mailbox**. Apply it in the recommended-settings dialog or set it in the game's graphics properties. Mailbox keeps synchronized presentation and falls back to FIFO on surfaces that do not support it. The recommendation does not change resolution, GPU accuracy, or frame generation. These measurements cover the opening tutorial on an RTX 4060 Laptop GPU running Linux; later raids were not measured.
 
+## Splatoon Raiders one-time level bakes
+
+Raiders renders lighting probes and other level data with depth-tested draws into color targets that have no earlier output, then samples the result for the rest of the level. With asynchronous shaders and a cold pipeline cache, those first draws were skipped while their pipelines translated. The bake kept recycled allocation contents, and the scene stayed blown out and tinted (reported as a discoloration after entering a raid, with ink unusable until the level was re-entered).
+
+Vulkan now waits for a Raiders draw into such a target instead of skipping or deferring it (`PipelineCache::OneTimeColorDraw`), including when another draw already queued the translation. Warm pipelines and cached loads are unchanged; the first entry after a shader cache clear can take longer while those pipelines build.
+
+The entry to Alphreydo Buried Ruins sublevel 1 at 1× reproduced the fault with a fresh `XDG_CACHE_HOME`: the first gameplay frame was white and magenta instead of the dark green ruins. Disabling asynchronous shaders (zero skipped draws) rendered it normally, and the final build rendered the same cold entry normally. The other raids were not re-timed.
+
 ## OoT at 60 FPS on the emulated GPU
 
 The uncapped Fast-mode Kokiri Forest run at 1× resolution averaged **21.09 ms (47.4 FPS)** over 900 steady frames on a Ryzen 7 9800X3D and RTX 4070 SUPER. It used the emulated Vulkan GPU, Default fence behavior, and no frame generation. The median of the one-second present p90s was 23.07 ms. Reaching a 16.67 ms average requires saving **4.42 ms per frame**. Stable 60 FPS also requires reducing the tail.
@@ -128,6 +136,14 @@ The Kokiri Forest A/Bs used Fast, emulated GPU split mode 2, default fences, 1×
 The two drafts are opt-in. The timings give priority to reuse that avoids work earlier in draw preparation, such as a write-tracked delta that can skip rereading the descriptor records.
 
 The final OoT verification run logged over 680,000 binding hits with matching view and sampler IDs. Accurate Amberlith with sampled binding reuse enabled matched all 868 reference cases, with 854 passes and the same 14 failures. All 141 targeted unit tests passed, including descriptor-table invalidation and GPU split write tracking.
+
+## Mario Kart World GPU thread split
+
+With GPU accuracy **Low**, Mario Kart World uses the GPU thread split. It is worth about 29% in races: the same Mushroom Cup route measured **38.9 FPS** with the split against **30.2 FPS** on one thread (RTX 4060 Laptop, 1×, Low, Default fences). Crown City free roam measured about 20 FPS either way, so the split costs nothing there.
+
+The split could wedge while free-roam content streamed: the host GPU went idle and the timeline stopped being signalled, which reached the device-loss report. The scheduler's submit path was reachable from threads that do not own it (the fencing and present threads' `Wait` path, and `FlushDeferred` from query waits), so a flush could record its submit closure into a chunk the back had already ended. `Scheduler::Wait` and `FlushDeferred` now ask the owner to submit and wait on the timeline; `IsSubmitted` follows dispatched ticks rather than the allocated tick. A ten-chunk Crown City drive stayed at ~20 FPS with no lost device.
+
+The one-thread fallback tried earlier (`fix/mkw-one-thread`) is not needed: it cost the race gain and did not change warm free-roam throughput.
 
 ## Tier 3: NVN hot paths (mostly MKW)
 

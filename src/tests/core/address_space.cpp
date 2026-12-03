@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/game_ids.h"
 #include "common/literals.h"
 #include "core/hle/kernel/k_address_space_info.h"
 
@@ -11,7 +12,7 @@ using Space = Kernel::KAddressSpaceInfo;
 using Type = Space::Type;
 
 namespace {
-constexpr u64 Xenoblade2Switch2 = 0x0400E95004038001ULL;
+constexpr u64 Xenoblade2Switch2 = Common::GameIds::XenobladeChronicles2ProgramId;
 constexpr u64 Xenoblade2Switch1 = 0x0100E95004038000ULL;
 } // namespace
 

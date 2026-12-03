@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "common/game_ids.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -267,10 +268,9 @@ bool DmaPusher::Step() {
         // entry: OoT's market waited ~7,400 times a frame and never found newly GPU-written
         // words, 49 -> 59 FPS without the waits. Only title 040041E0212AE000 keeps them (it
         // read stale culling arguments without).
-        constexpr u64 EntryWriterWaitProgramId = 0x040041E0212AE000ULL;
         const bool wait_entry_writers =
             (front_lean ? dispatch_program_id : system.GetApplicationProcessProgramID()) ==
-            EntryWriterWaitProgramId;
+            Common::GameIds::CullingArgumentsProgramId;
         if (!skip_record_read && !gpu_written && VideoCommon::GpuSplit::Get().Active() &&
             wait_entry_writers && VideoCommon::GpuSplit::Get().WaitForWriters()) {
             gpu_written = (front_lean ? IsGpuWrittenCommandsFront(dma_state.dma_get,

@@ -18,6 +18,7 @@
 #include <fmt/format.h>
 #include "common/common_funcs.h"
 #include "common/fs/path_util.h"
+#include "common/game_ids.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/file_sys/patch_manager.h"
@@ -28,7 +29,7 @@
 
 namespace {
 
-constexpr u64 OcarinaTitleId = 0x0400486024DEC000;
+constexpr u64 OcarinaTitleId = Common::GameIds::OcarinaOfTimeProgramId;
 constexpr u64 OtherTitleId = 0x0100000000010000;
 constexpr std::string_view MaxResolution = "Max Resolution (built-in)";
 constexpr std::string_view OcarinaBuildIdHex = "E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348";

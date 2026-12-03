@@ -3821,6 +3821,13 @@ void MainWindow::OnLoadComplete() {
     loading_screen->OnLoadComplete();
 
     perf_overlay = new PerformanceOverlay(*QtCommon::system, this, render_window);
+    perf_overlay->SetOptionsProvider([] {
+        PerfOverlayOptions options;
+        options.layout = UISettings::values.perf_overlay_layout.GetValue();
+        options.position = static_cast<PerfOverlayPosition>(
+            UISettings::values.perf_overlay_position.GetValue());
+        return options;
+    });
     connect(this, &MainWindow::positionChanged, perf_overlay, &PerformanceOverlay::resetPosition);
     connect(this, &MainWindow::statsUpdated, perf_overlay, &PerformanceOverlay::updateStats);
     perf_overlay->setVisible(ui->action_Show_Performance_Overlay->isChecked());

@@ -17,7 +17,6 @@ namespace Service::Nx2OotTime {
 // never looks at the clock, so everything runs in slow motion below that rate. The built-in patch
 // in patch_manager.cpp makes the loop load the delta from a word in the zeros after .text, and the
 // present path writes the measured frame time there.
-inline constexpr u64 ProgramId = 0x0400486024DEC000ULL;
 inline constexpr u64 DeltaOffset = 0x3C461E0;
 inline constexpr u64 LoadDeltaOffset = 0x3C461E4;
 inline constexpr u64 ReturnOffset = 0x3C461E8;

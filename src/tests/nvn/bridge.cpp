@@ -18,6 +18,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/common_funcs.h"
+#include "common/game_ids.h"
 #include "core/core.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/hle/kernel/k_process.h"
@@ -497,7 +498,7 @@ public:
 
 constexpr u64 LoadBase = 0x80000000;
 constexpr u64 RegionBase = LoadBase + SyntheticRegionOffset;
-constexpr u64 TitleId = 0x040074A01BF12000ULL;
+constexpr u64 TitleId = Common::GameIds::DonkeyKongBananzaProgramId;
 constexpr u64 NamePointer = 0x900000;
 
 std::filesystem::path TemporaryDirectory(const char* tag) {

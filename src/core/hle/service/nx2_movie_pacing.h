@@ -9,6 +9,7 @@
 #include <chrono>
 
 #include "common/common_types.h"
+#include "common/game_ids.h"
 
 namespace Service {
 
@@ -17,7 +18,7 @@ public:
     using Clock = std::chrono::steady_clock;
 
     static constexpr bool IsLargeMovie(u64 program_id, u32 width) {
-        return program_id == 0x0400C3F00006E000ULL && width >= 1920;
+        return program_id == Common::GameIds::MarioKartWorldProgramId && width >= 1920;
     }
 
     void RecordFrame(Clock::time_point now) {

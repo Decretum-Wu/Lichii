@@ -5,13 +5,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/game_ids.h"
 #include "core/hle/service/nx2_movie_pacing.h"
 
 TEST_CASE("MKW movie pacing is limited to recent large frames in the current session", "[nx2]") {
     using Service::MkwMovieActivity;
     using namespace std::chrono_literals;
-    CHECK(MkwMovieActivity::IsLargeMovie(0x0400C3F00006E000ULL, 2560));
-    CHECK_FALSE(MkwMovieActivity::IsLargeMovie(0x0400C3F00006E000ULL, 640));
+    CHECK(MkwMovieActivity::IsLargeMovie(Common::GameIds::MarioKartWorldProgramId, 2560));
+    CHECK_FALSE(MkwMovieActivity::IsLargeMovie(Common::GameIds::MarioKartWorldProgramId, 640));
     CHECK_FALSE(MkwMovieActivity::IsLargeMovie(0x0400123400000000ULL, 2560));
 
     MkwMovieActivity activity;

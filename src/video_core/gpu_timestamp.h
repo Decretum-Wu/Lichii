@@ -7,6 +7,7 @@
 #pragma once
 
 #include "common/common_types.h"
+#include "common/game_ids.h"
 #include "common/settings_enums.h"
 
 namespace Tegra {
@@ -29,8 +30,7 @@ namespace Tegra {
 /// changes every few frames, and each change recreates and re-uploads its render targets (~20 fps
 /// instead of ~28-30 on an RX 6700S, 16x the texture cache image creations).
 [[nodiscard]] constexpr bool UsesLegacyAmpereTimestamps(u64 program_id) {
-    constexpr u64 MarioKartWorldProgramId = 0x0400C3F00006E000ULL;
-    return program_id == MarioKartWorldProgramId;
+    return program_id == Common::GameIds::MarioKartWorldProgramId;
 }
 
 /// Switch 2 titles read report timestamps as nanoseconds and calibrate them against CPU time, so

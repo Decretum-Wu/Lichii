@@ -166,6 +166,55 @@
     </widget>
    </item>
    <item>
+    <widget class="QGroupBox" name="perf_overlay_GroupBox">
+     <property name="title">
+      <string>Performance Overlay</string>
+     </property>
+     <layout class="QVBoxLayout" name="perf_overlay_group_layout">
+      <item>
+       <widget class="QLabel" name="perf_overlay_items_label">
+        <property name="text">
+         <string>Items (checked items are drawn in this order; drag a row to reorder):</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="PerfOverlayItemList" name="perf_overlay_items_list">
+        <property name="minimumSize">
+         <size>
+          <width>0</width>
+          <height>150</height>
+         </size>
+        </property>
+        <property name="dragDropMode">
+         <enum>QAbstractItemView::DragDropMode::InternalMove</enum>
+        </property>
+        <property name="defaultDropAction">
+         <enum>Qt::DropAction::MoveAction</enum>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <layout class="QHBoxLayout" name="perf_overlay_position_layout">
+        <item>
+         <widget class="QLabel" name="perf_overlay_position_label">
+          <property name="text">
+           <string>Position:</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QComboBox" name="perf_overlay_position_combobox"/>
+        </item>
+       </layout>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
     <widget class="QGroupBox" name="screenshots_GroupBox">
      <property name="title">
       <string>Screenshots</string>
@@ -256,6 +305,13 @@
    </item>
   </layout>
  </widget>
+ <customwidgets>
+  <customwidget>
+   <class>PerfOverlayItemList</class>
+   <extends>QListWidget</extends>
+   <header>yuzu/configuration/configure_ui.h</header>
+  </customwidget>
+ </customwidgets>
  <resources/>
  <connections/>
 </ui>

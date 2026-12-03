@@ -35,12 +35,30 @@ python3 -I tools/nx2/benchmark_ui.py
 ```
 
 In **Setup**, select the suite JSON, games and emulator data directories,
-the SDL executable, and a results directory. Check an entire game or individual
-save routes, choose graphics variants, and enter the repeat count per
-case and variant. Selecting a game shows its populated NAND save paths and
+the SDL executable, and a results directory. Check an entire game, a save
+export, or individual routes inside an export. Choose graphics variants and
+enter the repeat count per case and variant. Selecting a game shows its populated NAND save paths and
 any `slot_*` directories. This listing reflects files on disk; the case's
 boot route determines which in-game menu slot it loads. To use an exported
 save, set the case's `save` field as described below.
+
+**Only newest slot per save** narrows each multi-slot case to its first
+load-menu entry (the newest save in Ocarina of Time). Clearing the option
+restores the other slots and their previous selections.
+
+Use **EGL PERF options…** to choose the panel's video corner and which sections
+are shown. Drag the sections to reorder them. The choices apply to every
+variant in the run and are remembered by the launcher.
+
+Enable **Fetch save bank from GitHub** to refresh the published bank and select
+a game's suite from the dropdown. If GitHub is unavailable, the launcher can
+use a previously downloaded copy. Point **Games directory** to your own game
+files; the bank supplies save exports and routes. Turn online mode off to
+return to a local suite.
+
+During a run, **Results** shows the active trial and a progress bar counting
+finished trials. Failed trials count toward progress; stopping leaves unrun
+trials uncounted. The final status shows how many trials failed.
 
 In **Results**, select a saved trial to play or seek through its video, open
 it in an external player, or open its log and the suite's comparison CSV.
@@ -62,8 +80,11 @@ The output directory must be new. Remove `--case` to run every enabled case;
 the example defaults to two repeats and rotates variant order. `--binary`
 selects another compatible SDL build. `--data-dir` selects the source profile
 (default: `$XDG_DATA_HOME/eglantine` or `~/.local/share/eglantine`). The runner takes
-private copies of its keys, NAND, SD card, and any supplied snapshots before
-replay, then restores the same starting data for each trial. The source profile
+private copies of its keys, NAND and SD card, including the existing user
+profile and other saves. Each trial starts from a fresh copy. A case with an
+export replaces the target title save folder in that copy, including all
+slots in the export. Autosaves and settings stay in the temporary profile,
+which is removed when the trial ends. The source profile
 must use the `nand` layout, with the firmware, profile and saves already in place.
 Use `--scratch-dir` to put working copies on a disk with enough space.
 
@@ -71,10 +92,23 @@ The base INI defaults to the installed Qt config if present, then the SDL config
 Use `--config` to fix the baseline settings and profile index. The runner
 redirects storage into the trial profile, disables TAS and mutes audio.
 Mods are off by default; `--load-dir` copies a mod directory into every trial.
-Each trial starts with an empty emulator shader cache. Host driver caches are
-outside the runner's control.
+Trials run one at a time. By default, the first trial for each game and graphics
+variant starts with an empty cache. Later trials of the same game and variant
+reuse what was written, including across different saves. This applies to
+Eglantine's disk cache and its private Mesa and NVIDIA caches when enabled.
+Choose **Clear shader cache before each trial** (`--clear-shader-cache`) for
+cold-cache measurements. Benchmark caches are removed at the end of the run;
+the launcher does not clear your regular emulator cache.
+
+**Render resolution** controls the internal render scale (for example,
+`--resolution 2x`). An explicit scale overrides the INI and variant settings
+for every selected trial. Leave it at **Use emulator settings** to keep those
+settings. This does not set the recorded video's dimensions.
 
 ## Define a case per game and save
+
+See the [benchmark save bank](./save-bank) for the folder structure and how to
+package a save with its replay route.
 
 Copy the example suite and add one case per save or starting scene, with a unique
 `id`, `program_id`, and `game`. An optional `title` labels the game in the launcher.
@@ -91,7 +125,9 @@ directory for each case:
 
 Put this object in the case's `save` field. `source` is relative to the manifest
 directory and should contain the contents of the title save directory.
-`target` is the active title save path relative to NAND. Newer layouts use
+Use `"target": "auto"` to find the single matching title save in the local NAND.
+When the lookup is ambiguous, set `target` to the active title save path
+relative to NAND. Newer layouts use
 `user/save/account/PROFILE_UUID/BASE_PROGRAM_ID/0` or
 `user/save/device/BASE_PROGRAM_ID/0`, where the low byte of `BASE_PROGRAM_ID`
 is zero. A legacy target is rejected if the cloned NAND has a newer save
@@ -111,7 +147,13 @@ menu order. Set the count to the number of populated entries for your profile.
 `{"wait_text": "Camera"}` to wait for text in a screenshot. The last three
 support `timeout_s`. A text checkpoint may also include `steps` to replay
 between unsuccessful checks, for example to advance tutorial dialogue.
-`measure` is one array of controller steps issued as a
+For dark scenes, tune `min_luma` per case using the saved
+`checkpoint-failed.png`. The Ocarina of Time Adult Link export uses `0.20`
+after the loading fade because its first slot opens in a dark area.
+Omit both `measure` and `input_file` for the default right-stick camera sweep.
+Use `input_file` for a separate JSON route or player-one TAS `.txt` recording;
+the path is relative to the suite. Inline `measure` is an alternative to
+`input_file`. It is one array of controller steps issued as a
 single [NX2 input sequence](./debug-mcp). Each step holds for `frames`
 **presents**, with optional `buttons`, `left_stick`, and `right_stick`. Stick
 axes range from −1 to 1, with positive Y up. For example:
@@ -179,3 +221,7 @@ visible frame intervals; the CSV's core frame time excludes waits. Neither
 is a GPU execution trace.
 Video is silent and contributes capture/encoding load; keep `--video-fps` and
 desktop conditions the same when comparing runs.
+On the command line, use `--overlay-corner bottom-right`, for example, and
+`--overlay-layout=stats,graph,specs,resources,temps,-threads,limiter` to reorder
+or hide sections. List each section once, with a leading `-` for a hidden
+section. Temperature readings depend on the host's available sensors.

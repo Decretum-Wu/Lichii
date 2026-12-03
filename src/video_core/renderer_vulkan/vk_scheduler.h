@@ -75,9 +75,12 @@ public:
     /// submit deferred work (logged every 2 s while it waits). False only when the back thread
     /// is not running, so nothing will submit it: the caller then submits it itself.
     bool WaitSubmitted(u64 tick);
-    /// Whether everything up to tick has been handed to the worker for submission.
+    /// Whether everything up to tick has been handed to the worker for submission. A tick is
+    /// allocated (CurrentTick) before its submit closure is recorded and dispatched; a waiter
+    /// must not treat that window as submitted or it can block on a timeline value that was
+    /// never queued.
     [[nodiscard]] bool IsSubmitted(u64 tick) const noexcept {
-        return tick < master_semaphore->CurrentTick();
+        return tick < submitted_ticks.Value();
     }
 
     /// Whether any command, batched upload, or deferred clear is recorded for the current tick.
@@ -415,7 +418,23 @@ public:
     }
 
     [[nodiscard]] VkResult TryWait(u64 tick, double target_fps = 0.0, bool may_flush = true) {
-        if (tick > 0 && (may_flush || WaitForSubmission(tick))) {
+        auto& split = VideoCommon::GpuSplit::Get();
+        if (tick > 0 && !VideoCommon::GpuSplit::OwnsScheduler() && split.Active()) {
+            // Only the back records into the scheduler. Asking it to submit a deferred tick and
+            // waiting on the timeline keeps this thread out of its open command chunk; a flush
+            // from here can land the submit closure in a chunk the worker already ended (GPU
+            // idle, timeline never signalled).
+            split.RequestIdleHook();
+            if (!WaitSubmitted(tick) && !split.BackRunning() &&
+                tick >= master_semaphore->CurrentTick()) {
+                if (const VkResult result = FlushForWait(tick); result != VK_SUCCESS) {
+                    return result;
+                }
+            }
+            if (const VkResult result = master_semaphore->TryWait(tick); result != VK_SUCCESS) {
+                return result;
+            }
+        } else if (tick > 0 && (may_flush || WaitForSubmission(tick))) {
             if (tick >= master_semaphore->CurrentTick()) {
                 if (const VkResult result = FlushForWait(tick); result != VK_SUCCESS) {
                     return result;

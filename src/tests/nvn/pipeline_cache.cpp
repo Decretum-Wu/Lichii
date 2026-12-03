@@ -1782,15 +1782,15 @@ TEST_CASE("Tensor programs are lowered for the titles the emulated GPU lowers th
     using VideoCommon::NativeTensorLowering;
     using VideoCommon::NativeTensorLoweringFor;
     // Ocarina of Time: compact where compute shaders can be 32 threads wide, else the expansion.
-    CHECK(NativeTensorLoweringFor(VideoCommon::OcarinaOfTimeProgramId, true) ==
+    CHECK(NativeTensorLoweringFor(Common::GameIds::OcarinaOfTimeProgramId, true) ==
           NativeTensorLowering::Compact);
-    CHECK(NativeTensorLoweringFor(VideoCommon::OcarinaOfTimeProgramId, false) ==
+    CHECK(NativeTensorLoweringFor(Common::GameIds::OcarinaOfTimeProgramId, false) ==
           NativeTensorLowering::Full);
     // Yoshi and the Mysterious Book: the expansion (the compact form smears in handheld mode).
-    CHECK(NativeTensorLoweringFor(VideoCommon::YoshiMysteriousBookProgramId, true) ==
+    CHECK(NativeTensorLoweringFor(Common::GameIds::YoshiProgramId, true) ==
           NativeTensorLowering::Full);
     // Donkey Kong Bananza: the expansion.
-    CHECK(NativeTensorLoweringFor(VideoCommon::DonkeyKongBananzaProgramId, true) ==
+    CHECK(NativeTensorLoweringFor(Common::GameIds::DonkeyKongBananzaProgramId, true) ==
           NativeTensorLowering::Full);
     // Everyone else: rejected, as before.
     CHECK(NativeTensorLoweringFor(0x0100000000010000ULL, true) == NativeTensorLowering::None);
