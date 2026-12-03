@@ -111,7 +111,7 @@ void OpusDecoder::Main(std::stop_token stop_token) {
             if (sample_rate <= 0 || !IsValidChannelCount(channel_count) || buffer == 0 ||
                 buffer % alignof(OpusDecodeObject) != 0 ||
                 buffer_size < OpusDecodeObject::GetWorkBufferSize(channel_count)) {
-                shared_memory.dsp_return_data[0] = OPUS_BAD_ARG;
+                shared_memory.dsp_return_data[0] = static_cast<u64>(OPUS_BAD_ARG);
                 Send(Direction::Host, Message::InitializeDecodeObjectOK);
                 break;
             }
@@ -214,7 +214,7 @@ void OpusDecoder::Main(std::stop_token stop_token) {
                 buffer == 0 || buffer % alignof(OpusMultiStreamDecodeObject) != 0 ||
                 buffer_size < OpusMultiStreamDecodeObject::GetWorkBufferSize(total_stream_count,
                                                                            stereo_stream_count)) {
-                shared_memory.dsp_return_data[0] = OPUS_BAD_ARG;
+                shared_memory.dsp_return_data[0] = static_cast<u64>(OPUS_BAD_ARG);
                 Send(Direction::Host, Message::InitializeMultiStreamDecodeObjectOK);
                 break;
             }
