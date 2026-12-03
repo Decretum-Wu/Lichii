@@ -83,7 +83,9 @@ The GDB transport reports failed socket operations through status codes. The pac
 
 The shared frontend target defaults to `-fno-exceptions` and uses filesystem error codes for data directory operations. Vulkan instance creation returns the driver status to the Qt startup and device probes, while the renderer constructor retains its compatibility adapter.
 
-Qt's device probe handles Vulkan enumeration failures with result codes. If one device cannot report its present modes, the probe logs the error and continues querying the other devices.
+Qt's device probe handles Vulkan enumeration failures with result codes. If one device cannot report its present modes, the probe logs the error and continues querying the other devices. The Qt Ryujinx save-link utility uses filesystem error codes and reports a failed unlink or copy to the user.
+
+Web-service JSON adapters handle malformed room replies, profiles, and JWT claims locally. A room registration updates local room state only after the full reply has decoded. HTTP client exceptions map to the existing web-service error result. The MCP game-state store uses the parser's status mode and treats malformed JSON as an empty store.
 
 ## Formatting and spelling
 

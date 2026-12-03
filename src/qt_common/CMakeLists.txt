@@ -48,7 +48,7 @@ if (UNIX)
 endif()
 
 if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
-    set_property(SOURCE util/vk.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-exceptions)
+    set_property(SOURCE util/fs.cpp util/vk.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-exceptions)
 endif()
 
 create_target_directory_groups(qt_common)

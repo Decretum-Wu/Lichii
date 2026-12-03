@@ -68,11 +68,8 @@ json LoadStore(std::string_view kind, u64 program_id) {
     if (text.empty()) {
         return json::object();
     }
-    try {
-        return json::parse(text);
-    } catch (...) {
-        return json::object();
-    }
+    auto value = json::parse(text, nullptr, false);
+    return value.is_discarded() ? json::object() : std::move(value);
 }
 
 /// Writes a store file, creating its directory. A failed write is only logged.
