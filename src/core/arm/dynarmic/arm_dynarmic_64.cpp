@@ -93,7 +93,14 @@ Dynarmic::A64::Vector DynarmicCallbacks64::MemoryRead128(u64 vaddr) {
 
 bool DynarmicCallbacks64::ShouldTraceScalarRead(u64 pc) const {
     const u64 base = Core::FfrFaultTrace::Base();
-    return base != 0 && pc >= base + 0x164D800 && pc < base + 0x164DA30;
+    if (base == 0) {
+        return false;
+    }
+    if (pc >= base + 0x164D800 && pc < base + 0x164DA30) {
+        return true;
+    }
+    // The free trampoline's vtable loads, so the dump can name the allocator the destroy call runs.
+    return pc >= base + 0xB70F8 && pc < base + 0xB7130;
 }
 
 // EDEN_NX2_FFR_FAULT_TRACE (#1222): the transition code dereferences a pointer that holds an offset
@@ -102,6 +109,16 @@ bool DynarmicCallbacks64::ShouldTraceScalarRead(u64 pc) const {
 void DynarmicCallbacks64::TraceScalarRead(u64 vaddr, u64 value, u64 site) {
     const u64 address = vaddr & 0xffffffffffffULL;
     const u8 width = (site & 1) != 0 ? 64 : 32;
+    const u64 pc = site & ~u64{1};
+    const u64 base = Core::FfrFaultTrace::Base();
+    // The trampoline's vtable slot load names the allocator's free. None of the trampoline's loads go
+    // into the read ring, so the transition's own reads survive to the dump.
+    if (base != 0 && pc >= base + 0xB70F8 && pc < base + 0xB7130) {
+        if (width == 64 && pc == base + 0xB7114) {
+            Core::FfrFaultTrace::RecordFreeTarget(value);
+        }
+        return;
+    }
     const bool mapped = m_memory.IsValidVirtualAddressRange(address, width / 8);
     const Core::FfrFaultTrace::Read read{
         .tls = m_tpidrro_el0,
@@ -117,8 +134,6 @@ void DynarmicCallbacks64::TraceScalarRead(u64 vaddr, u64 value, u64 site) {
     }
     // The window's record loads read a transition record's table pointer at [x28]: a record that
     // once held a table and now reads zero had it cleared while still referenced.
-    const u64 pc = site & ~u64{1};
-    const u64 base = Core::FfrFaultTrace::Base();
     if (width == 64 && base != 0 &&
         (pc == base + 0x164D8E8 || pc == base + 0x164D920 || pc == base + 0x164D938 ||
          pc == base + 0x164D974)) {

@@ -80,6 +80,8 @@ struct State {
     u32 record_dumps{};
     std::array<Snapshot, SnapshotCount> snapshots{};
     u32 snapshot_count{};
+    std::atomic<u64> free_target{};
+    std::atomic<u64> free_calls{};
 };
 
 inline State& Get() {
@@ -258,6 +260,29 @@ inline std::string SnapshotSummary() {
     return text;
 }
 
+/// The free trampoline the transition's destroy call reaches (main+0xB70F8) dispatches through a
+/// vtable slot to the game's allocator. Keeping the last target lets the dump carry the allocator's
+/// own free code next to the store that overwrote the record.
+inline void RecordFreeTarget(u64 target) {
+    Get().free_target.store(target, std::memory_order_relaxed);
+    Get().free_calls.fetch_add(1, std::memory_order_relaxed);
+}
+
+inline std::string FreeTargetSummary() {
+    const u64 target = Get().free_target.load(std::memory_order_relaxed);
+    const u64 calls = Get().free_calls.load(std::memory_order_relaxed);
+    const u64 base = Base();
+    if (target == 0) {
+        return fmt::format("\nFFR free target: none after {} trampoline calls", calls);
+    }
+    if (target >= base && target - base < 0x10000000) {
+        return fmt::format("\nFFR free target: main+{:#x} after {} trampoline calls",
+                           target - base, calls);
+    }
+    return fmt::format("\nFFR free target: {:#x} outside main after {} trampoline calls", target,
+                       calls);
+}
+
 /// Copies the ring in order and spends one dump, or returns nothing when the budget is spent.
 inline std::vector<Read> ClaimDump(bool record_event = false) {
     std::scoped_lock lock{Get().mutex};
@@ -296,7 +321,17 @@ inline void Dump(const char* why, Core::Memory::Memory& memory, u64 lr, u64 sp,
     LOG_ERROR(Core_ARM, "{}", TextRange(memory, base, 0xbca4f0, 0x300));
     LOG_ERROR(Core_ARM, "{}", TextRange(memory, base, 0x5d500, 0x400));
     LOG_ERROR(Core_ARM, "{}", TextRange(memory, base, 0xb70f8, 0x300));
-    LOG_ERROR(Core_ARM, "{}", TextRange(memory, base, 0x1644000, 0x700));
+    LOG_ERROR(Core_ARM, "{}", TextRange(memory, base, 0x1643f00, 0x800));
+    // The transition routine's prologue and its single return, where the temporary in [x29,#-64]
+    // and the walk's bounds are built, and the gather itself above.
+    LOG_ERROR(Core_ARM, "{}", TextRange(memory, base, 0x164d620, 0x1e0));
+    // The allocator the destroy call dispatches to, so the store that overwrites the record's first
+    // word can be read where it happens.
+    LOG_ERROR(Core_ARM, "{}", FreeTargetSummary());
+    const u64 free_target = Get().free_target.load(std::memory_order_relaxed);
+    if (free_target >= base && free_target - base < 0x10000000) {
+        LOG_ERROR(Core_ARM, "{}", TextRange(memory, base, free_target - base, 0x300));
+    }
     // The pointer slots the transition code read from, so a float matrix or a stale object shows.
     u64 dumped[4]{};
     std::size_t dumped_count = 0;
