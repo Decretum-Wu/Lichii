@@ -481,6 +481,10 @@ add_executable(log_file_flush_tests
 target_link_libraries(log_file_flush_tests PRIVATE common Catch2::Catch2WithMain)
 add_test(NAME log_file_flush_tests COMMAND log_file_flush_tests)
 
+add_executable(log_file_oom_tests common/log_file_oom.cpp)
+target_link_libraries(log_file_oom_tests PRIVATE common Catch2::Catch2WithMain)
+add_test(NAME log_file_oom_tests COMMAND log_file_oom_tests)
+
 # One process per test case: the log backend is made once per process.
 add_executable(log_file_lock_tests
     common/log_file_lock.cpp)

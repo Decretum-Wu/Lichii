@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <deque>
 #include <mutex>
+#include <new>
 #include <regex>
 #include <thread>
 
@@ -87,7 +88,7 @@ const char* GetLevelName(Level log_level) {
 }
 
 // Some IDEs prefer <file>:<line> instead, so let's just do that :)
-std::string FormatLogMessage(const Entry& entry) noexcept {
+std::string FormatLogMessage(const Entry& entry) {
     if (!entry.filename) return "";
     auto const time_seconds = uint32_t(entry.timestamp.count() / 1000000);
     auto const time_fractional = uint32_t(entry.timestamp.count() % 1000000);
@@ -154,8 +155,16 @@ constexpr const char* TrimSourcePath(std::string_view source) noexcept {
 /// @brief Interface for logging backends.
 struct Backend {
     virtual ~Backend() noexcept = default;
-    virtual void Write(const Entry& entry) noexcept = 0;
+    void Write(const Entry& entry) noexcept {
+        try {
+            WriteImpl(entry);
+        } catch (const std::bad_alloc&) {
+        }
+    }
     virtual void Flush() noexcept = 0;
+
+protected:
+    virtual void WriteImpl(const Entry& entry) = 0;
 };
 
 /// @brief Instead of using fmt::format() just use the system's formatting capabilities directly
@@ -184,7 +193,7 @@ struct ColorConsoleBackend final : public Backend {
     ~ColorConsoleBackend() noexcept override {
         SetConsoleTextAttribute(console_handle, original_info.wAttributes);
     }
-    void Write(const Entry& entry) noexcept override {
+    void WriteImpl(const Entry& entry) override {
         if (enabled && console_handle != INVALID_HANDLE_VALUE) {
             WORD color = WORD([&entry]() {
                 switch (entry.log_level) {
@@ -215,7 +224,7 @@ struct ColorConsoleBackend final : public Backend {
 #else // ^^^ Windows vvv POSIX
     explicit ColorConsoleBackend() noexcept {}
     ~ColorConsoleBackend() noexcept override {}
-    void Write(const Entry& entry) noexcept override {
+    void WriteImpl(const Entry& entry) override {
         if (enabled) {
             auto const color_str = [&entry]() -> const char* {
                 switch (entry.log_level) {
@@ -329,7 +338,7 @@ struct FileBackend final : public Backend {
     }
     ~FileBackend() noexcept override = default;
 
-    void Write(const Entry& entry) noexcept override {
+    void WriteImpl(const Entry& entry) override {
         if (!enabled)
             return;
 
@@ -376,8 +385,11 @@ struct FileBackend final : public Backend {
         if (flushing)
             return;
         flushing = true;
-        if (file)
-            file->Flush();
+        try {
+            if (file)
+                file->Flush();
+        } catch (const std::bad_alloc&) {
+        }
         flushing = false;
     }
 
@@ -395,7 +407,7 @@ private:
 #endif
 /// @brief Backend that keeps the last lines in memory, off unless the debug server turns it on
 struct RingBackend final : public Backend {
-    void Write(const Entry& entry) noexcept override {
+    void WriteImpl(const Entry& entry) override {
         if (capacity.load(std::memory_order_relaxed) == 0) {
             return;
         }
@@ -425,7 +437,7 @@ struct RingBackend final : public Backend {
 struct DebuggerBackend final : public Backend {
     explicit DebuggerBackend() noexcept = default;
     ~DebuggerBackend() noexcept override = default;
-    void Write(const Entry& entry) noexcept override {
+    void WriteImpl(const Entry& entry) override {
         ::OutputDebugStringW(UTF8ToUTF16W(FormatLogMessage(entry)).c_str());
     }
     void Flush() noexcept override {}
@@ -436,7 +448,7 @@ struct DebuggerBackend final : public Backend {
 struct LogcatBackend : public Backend {
     explicit LogcatBackend() noexcept = default;
     ~LogcatBackend() noexcept override = default;
-    void Write(const Entry& entry) noexcept override {
+    void WriteImpl(const Entry& entry) override {
         android_LogPriority android_log_priority = [&]() {
             switch (entry.log_level) {
             case Level::Debug: return ANDROID_LOG_DEBUG;
@@ -624,7 +636,7 @@ bool IsLevelEnabled(Class log_class, Level log_level) {
     return logging_instance && logging_instance->filter.CheckMessage(log_class, log_level);
 }
 
-void FmtLogMessageImpl(Class log_class, Level log_level, const char* filename, unsigned int line_num, const char* function, fmt::string_view format, const fmt::format_args& args) {
+void FmtLogMessageImpl(Class log_class, Level log_level, const char* filename, unsigned int line_num, const char* function, fmt::string_view format, const fmt::format_args& args) try {
     if (logging_instance && logging_instance->filter.CheckMessage(log_class, log_level)) {
         auto const flush = ::Settings::values.log_flush_line.GetValue();
         char buffer[BUFSIZ];
@@ -657,5 +669,6 @@ void FmtLogMessageImpl(Class log_class, Level log_level, const char* filename, u
             });
         }
     }
+} catch (const std::bad_alloc&) {
 }
 } // namespace Common::Log
