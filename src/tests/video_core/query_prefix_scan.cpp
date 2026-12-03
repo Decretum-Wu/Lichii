@@ -5,6 +5,7 @@
 #include <array>
 #include <cstring>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "common/common_types.h"
 #include "queries_prefix_scan_sum_checked_spv.h"
 #include "queries_prefix_scan_sum_nosubgroups_checked_spv.h"
+#include "video_core/query_cache/samples_query_resolve.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -138,26 +140,23 @@ struct Expected {
     u64 accumulation;
 };
 
-/// The scan's contract: slots before the first reset (min_accumulation_base) carry the
-/// accumulation from the previous scan, and the accumulation left for the next one is the total,
-/// or after a reset what was counted from the last reset (max_accumulation_base) on.
-Expected Reference(std::span<const u64> samples, size_t count, size_t first_reset,
-                   size_t last_reset) {
+Expected Reference(std::span<const u64> samples, size_t count, size_t reset_at) {
     Expected expected{std::vector<u64>(count), 0};
-    u64 sum = 0;
+    u64 sum = INITIAL_ACCUMULATION;
     for (size_t slot = 0; slot < count; ++slot) {
+        if (slot == reset_at) {
+            sum = 0;
+        }
         sum += samples[slot];
-        expected.prefixes[slot] = sum + (slot < first_reset ? INITIAL_ACCUMULATION : 0);
+        expected.prefixes[slot] = sum;
     }
-    expected.accumulation = count <= first_reset
-                                ? expected.prefixes[count - 1]
-                                : expected.prefixes[count - 1] - expected.prefixes[last_reset - 1];
+    expected.accumulation = sum;
     return expected;
 }
 
 struct PushConstants {
-    u32 min_accumulation_base;
-    u32 max_accumulation_base;
+    u32 first_slot;
+    u32 read_carry;
     u32 accumulation_limit;
     u32 buffer_offset;
 };
@@ -203,20 +202,21 @@ public:
                       code),
           harness{harness_} {}
 
-    void Run(VkBuffer accumulation, VkBuffer dst, VkBuffer src, VkBuffer out_of_range, size_t count,
-             size_t first_reset, size_t last_reset) {
+    void Run(VkBuffer accumulation, VkBuffer dst, VkBuffer src, VkBuffer out_of_range,
+             size_t first_slot, size_t count, bool read_carry) {
         auto& scheduler = harness.scheduler;
-        for (size_t offset = 0; offset < count; offset += DISPATCH_SIZE) {
-            const size_t runs = (std::min)(count - offset, DISPATCH_SIZE);
+        const size_t end = first_slot + count;
+        for (size_t offset = first_slot; offset < end; offset += DISPATCH_SIZE) {
+            const size_t runs = (std::min)(end - offset, DISPATCH_SIZE);
             harness.queue.Acquire(scheduler, 4);
-            harness.queue.AddBuffer(src, 0, count * sizeof(u64));
-            harness.queue.AddBuffer(dst, 0, count * sizeof(u64));
+            harness.queue.AddBuffer(src, 0, end * sizeof(u64));
+            harness.queue.AddBuffer(dst, 0, end * sizeof(u64));
             harness.queue.AddBuffer(accumulation, 0, sizeof(u64));
             harness.queue.AddBuffer(out_of_range, 0, sizeof(u32));
             const void* const descriptor_data{harness.queue.UpdateData()};
             const PushConstants constants{
-                .min_accumulation_base = static_cast<u32>(first_reset),
-                .max_accumulation_base = static_cast<u32>(last_reset),
+                .first_slot = static_cast<u32>(first_slot),
+                .read_carry = read_carry ? 1U : 0U,
                 .accumulation_limit = static_cast<u32>(runs - 1),
                 .buffer_offset = static_cast<u32>(offset),
             };
@@ -260,9 +260,9 @@ struct ScanBuffers {
     }
 
     void Check(Vulkan::Scheduler& scheduler, std::span<const u64> samples, size_t count,
-               size_t first_reset, size_t last_reset) {
+               size_t reset_at) {
         WaitForHost(scheduler);
-        const Expected expected = Reference(samples, count, first_reset, last_reset);
+        const Expected expected = Reference(samples, count, reset_at);
         const std::vector<u64> written = Read(dst, samples.size());
         size_t wrong = 0;
         size_t first_wrong = count;
@@ -302,19 +302,30 @@ TEST_CASE("Query prefix scans stay in the scanned slots and match a reference su
     const size_t count =
         GENERATE(size_t{1}, size_t{257}, size_t{2048}, size_t{2049}, size_t{4096}, size_t{5000});
     const bool reset = GENERATE(false, true);
-    const size_t first_reset = reset ? count / 3 : count;
-    const size_t last_reset = count;
-    CAPTURE(count, first_reset, last_reset);
+    const size_t reset_at = reset ? count / 3 : count + 1;
+    CAPTURE(count, reset_at);
     TestDevice test_device;
     Harness harness{*test_device.device};
-    const std::vector<u64> samples = Samples(count);
+    const std::vector<u64> samples = Samples(count + 1);
+    ScanBuffers buffers{harness.allocator, samples};
+    const auto check = [&](auto&& run) {
+        if (reset_at > 0) {
+            run(0, (std::min)(count, reset_at), true);
+        }
+        if (reset) {
+            run(reset_at, count - reset_at, false);
+        }
+        buffers.Check(harness.scheduler, samples, count, reset_at);
+        run(count, 1, true);
+        buffers.Check(harness.scheduler, samples, count + 1, reset_at);
+    };
 
     SECTION("QueriesPrefixScanPass") {
         Vulkan::QueriesPrefixScanPass pass{harness.device, harness.scheduler,
                                            harness.descriptor_pool, harness.queue};
-        ScanBuffers buffers{harness.allocator, samples};
-        pass.Run(*buffers.accumulation, *buffers.dst, *buffers.src, count, first_reset, last_reset);
-        buffers.Check(harness.scheduler, samples, count, first_reset, last_reset);
+        check([&](size_t start, size_t length, bool read_carry) {
+            pass.Run(*buffers.accumulation, *buffers.dst, *buffers.src, start, length, read_carry);
+        });
     }
 
     SECTION("Bounds-checked shaders") {
@@ -327,13 +338,85 @@ TEST_CASE("Query prefix scans stay in the scanned slots and match a reference su
             subgroups ? std::span<const u32>(QUERIES_PREFIX_SCAN_SUM_CHECKED_SPV)
                       : std::span<const u32>(QUERIES_PREFIX_SCAN_SUM_NOSUBGROUPS_CHECKED_SPV);
         CheckedScan pass{harness, code};
-        ScanBuffers buffers{harness.allocator, samples};
-        pass.Run(*buffers.accumulation, *buffers.dst, *buffers.src, *buffers.out_of_range, count,
-                 first_reset, last_reset);
-        buffers.Check(harness.scheduler, samples, count, first_reset, last_reset);
+        check([&](size_t start, size_t length, bool read_carry) {
+            pass.Run(*buffers.accumulation, *buffers.dst, *buffers.src, *buffers.out_of_range, start,
+                     length, read_carry);
+        });
         buffers.out_of_range.Invalidate();
         u32 out_of_range = 0;
         std::memcpy(&out_of_range, buffers.out_of_range.Mapped().data(), sizeof(u32));
         CHECK(out_of_range == 0);
     }
+}
+
+TEST_CASE("Query resolve covers the live tail without adding a report",
+          "[video_core][query_cache]") {
+    // The contributor's stale-slot oracle, with the production resolve plan selecting the input.
+    struct Query {
+        size_t size_slots;
+    };
+    constexpr std::array<u64, 6> samples{2, 3, 7, 11, 13, 17};
+    const auto sum = [&](size_t count) {
+        return std::accumulate(samples.begin(), samples.begin() + count, u64{0});
+    };
+
+    const size_t reported = GENERATE(size_t{1}, size_t{2}, size_t{3});
+    const size_t tail = GENERATE(size_t{0}, size_t{1}, size_t{2}, size_t{3});
+    const u64 stale = GENERATE(u64{0}, u64{99});
+    const u64 initial = GENERATE(u64{0}, u64{17}, ~u64{0});
+    const u64 next = GENERATE(u64{1}, u64{9}, u64{17}, u64{35});
+    const Query report{reported};
+    const Query live{reported + tail};
+    constexpr std::array<size_t, 1> reports{0};
+    std::array<u64, samples.size()> packed;
+    packed.fill(stale);
+    u64 carry = initial;
+    VideoCommon::ResolveSamplesQueryRanges(
+        reports, {}, &live, initial != 0, [&](size_t) -> const Query& { return report; },
+        [&](std::span<const size_t> range, const Query& coverage, size_t start, bool read_carry,
+            bool scan) {
+            REQUIRE(range.size() == 1);
+            CHECK(start == 0);
+            CHECK(scan);
+            std::copy_n(samples.begin(), coverage.size_slots, packed.begin() + start);
+            carry = read_carry ? carry : 0;
+            for (size_t slot = start; slot < start + coverage.size_slots; ++slot) {
+                carry += packed[slot];
+                packed[slot] = carry;
+            }
+        });
+    CHECK(packed[reported - 1] == initial + sum(reported));
+    CHECK(carry + next == initial + sum(reported + tail) + next);
+}
+
+TEST_CASE("Query resolve packs only the reported prefixes and the post-reset tail",
+          "[video_core][query_cache]") {
+    struct Query {
+        std::span<const u64> samples;
+        size_t size_slots;
+    };
+    constexpr std::array<u64, 3> before{1, 1, 99};
+    constexpr std::array<u64, 2> after{1, 1};
+    const Query report{before, 2};
+    const Query live{after, 2};
+    constexpr std::array<size_t, 1> reports{0};
+    constexpr std::array<size_t, 1> resets{1};
+    const u64 initial = GENERATE(u64{0}, u64{17}, ~u64{0});
+    u64 carry = initial;
+    std::vector<u64> results;
+    VideoCommon::ResolveSamplesQueryRanges(
+        reports, resets, &live, true, [&](size_t) -> const Query& { return report; },
+        [&](std::span<const size_t> range, const Query& coverage, size_t start, bool read_carry,
+            bool scan) {
+            CHECK(start == results.size());
+            CHECK(scan);
+            CHECK(range.size() == (start == 0 ? 1 : 0));
+            carry = read_carry ? carry : 0;
+            for (const auto value : coverage.samples.first(coverage.size_slots)) {
+                carry += value;
+                results.push_back(carry);
+            }
+        });
+    CHECK(results == std::vector<u64>{initial + 1, initial + 2, 1, 2});
+    CHECK(carry + 1 == 3);
 }
