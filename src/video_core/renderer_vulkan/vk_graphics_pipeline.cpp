@@ -2006,6 +2006,7 @@ void GraphicsPipeline::UpdatePointerWindows() {
         pointer_windows[0] = VideoCommon::PointerWindowRange{.gpu_addr = first_table, .size = 0};
     }
     pointer_window_words.fill(0);
+    rejected_pointer_windows = 0;
 }
 
 void GraphicsPipeline::BindStorageBuffers(size_t stage) {
@@ -2013,18 +2014,29 @@ void GraphicsPipeline::BindStorageBuffers(size_t stage) {
     for (const auto& desc : stage_infos[stage].storage_buffers_descriptors) {
         ASSERT(desc.count == 1);
         if (desc.is_pointer_window) {
-            // An unused window is bound to a valid range but searched with a zero size
-            const VideoCommon::PointerWindowRange& window{pointer_windows[desc.cbuf_offset]};
+            // A used window is bound exactly: grouping keeps it within one device-contiguous
+            // range. An unused one is bound to a valid range but searched with a zero size.
+            const u32 index{desc.cbuf_offset};
+            const VideoCommon::PointerWindowRange& window{pointer_windows[index]};
             const bool used{window.size != 0};
             const VideoCommon::PointerWindowRange& bound{used ? window : pointer_windows[0]};
             const auto [base, size] = buffer_cache.BindGraphicsStorageBufferRange(
                 stage, ssbo_index, bound.gpu_addr,
-                (std::max)(bound.size, static_cast<u32>(VideoCommon::POINTER_WINDOW_ACCESS_SIZE)),
-                desc.is_written && used);
-            u32* const words{&pointer_window_words[desc.cbuf_offset * NUM_POINTER_WINDOW_WORDS]};
-            words[0] = static_cast<u32>(base);
-            words[1] = static_cast<u32>(base >> 32);
-            words[2] = used ? size : 0;
+                (std::max)(bound.size, static_cast<u32>(sizeof(u64))), desc.is_written && used);
+            // Every stage reads the same words: a window one stage could not bind is searched
+            // by none of them
+            const u32 bit{1U << index};
+            if (size == 0) {
+                rejected_pointer_windows |= bit;
+            }
+            u32* const words{&pointer_window_words[index * NUM_POINTER_WINDOW_WORDS]};
+            if (used && (rejected_pointer_windows & bit) == 0) {
+                words[0] = static_cast<u32>(base);
+                words[1] = static_cast<u32>(base >> 32);
+                words[2] = size;
+            } else {
+                words[2] = 0;
+            }
         } else {
             buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
                                                    desc.cbuf_offset, desc.is_written,

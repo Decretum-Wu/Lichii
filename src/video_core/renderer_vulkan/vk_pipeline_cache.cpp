@@ -3312,18 +3312,48 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     }
     // Each stage stays within the limit on its own; together they share one descriptor set.
     if (const u32 set_limit = host_info.max_descriptor_set_storage_buffers; set_limit != 0) {
-        size_t storage_buffers{};
-        for (size_t index = uses_vertex_a && uses_vertex_b ? 1 : 0;
-             index < Maxwell::MaxShaderProgram; ++index) {
-            if (key.unique_hashes[index] != 0) {
-                storage_buffers +=
-                    Shader::NumDescriptors(programs[index].info.storage_buffers_descriptors);
+        const size_t first_program{uses_vertex_a && uses_vertex_b ? 1U : 0U};
+        const auto count_storage_buffers = [&] {
+            size_t count{};
+            for (size_t index = first_program; index < Maxwell::MaxShaderProgram; ++index) {
+                if (key.unique_hashes[index] != 0) {
+                    count += Shader::NumDescriptors(programs[index].info.storage_buffers_descriptors);
+                }
             }
-        }
+            return count;
+        };
+        size_t storage_buffers{count_storage_buffers()};
         // The fallback binds its output buffer (and, for task draws, payload,
         // offsets and indirect arguments) into the same descriptor set.
         const size_t auxiliary_buffers{
             mesh_emulation ? (mesh_emulation->has_task ? 4U : 1U) : 0U};
+        if (!FitsStorageBufferSetLimit(storage_buffers, auxiliary_buffers, set_limit)) {
+            // Pointer windows only add searches for accesses that are dropped without them: a
+            // pipeline whose stages together cannot hold them builds without them
+            bool dropped_windows{};
+            for (size_t index = first_program; index < Maxwell::MaxShaderProgram; ++index) {
+                Shader::Info& info{programs[index].info};
+                if (key.unique_hashes[index] == 0 || !info.uses_pointer_windows) {
+                    continue;
+                }
+                auto& descriptors{info.storage_buffers_descriptors};
+                descriptors.erase(std::remove_if(descriptors.begin(), descriptors.end(),
+                                                 [](const auto& desc) {
+                                                     return desc.is_pointer_window;
+                                                 }),
+                                  descriptors.end());
+                info.pointer_table_descriptors.clear();
+                info.uses_pointer_windows = false;
+                dropped_windows = true;
+            }
+            if (dropped_windows) {
+                LOG_WARNING(Render_Vulkan,
+                            "Pipeline {:016x}: pointer windows do not fit in a descriptor set "
+                            "limited to {} storage buffers, building it without them",
+                            key.Hash(), set_limit);
+                storage_buffers = count_storage_buffers();
+            }
+        }
         if (!FitsStorageBufferSetLimit(storage_buffers, auxiliary_buffers, set_limit)) {
             throw Shader::NotImplementedException(
                 "Binding {} storage buffers ({} for mesh fallback) to a descriptor set limited to {}",

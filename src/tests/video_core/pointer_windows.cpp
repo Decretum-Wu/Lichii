@@ -175,6 +175,18 @@ TEST_CASE("Pointers are grouped into device-contiguous windows", "[video_core][p
         CHECK(windows[1].size == access);
     }
 
+    SECTION("A window that meets a discontiguity ends at the page") {
+        const std::vector<GPUVAddr> pointers{0x10fff0, 0x110000};
+        const auto split = [](GPUVAddr begin, GPUVAddr end) {
+            return end <= 0x110000 || begin >= 0x110000;
+        };
+        REQUIRE(GroupPointerWindows(pointers, split, windows));
+        CHECK(windows[0].gpu_addr == 0x10fff0);
+        CHECK(windows[0].size == 0x10);
+        CHECK(windows[1].gpu_addr == 0x110000);
+        CHECK(windows[1].size == access);
+    }
+
     SECTION("Pointers further apart than the largest window do not fit") {
         std::vector<GPUVAddr> pointers;
         for (u64 index = 0; index <= Shader::NUM_POINTER_WINDOWS; ++index) {

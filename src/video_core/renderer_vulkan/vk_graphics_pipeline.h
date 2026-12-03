@@ -515,6 +515,8 @@ private:
     VideoCommon::PointerWindows pointer_windows{};
     std::array<u32, Shader::Backend::SPIRV::NUM_POINTER_WINDOW_WORDS * Shader::NUM_POINTER_WINDOWS>
         pointer_window_words{};
+    /// Windows a stage could not bind during the current draw
+    u32 rejected_pointer_windows{};
     std::vector<u64> pointer_table_scratch;
     std::vector<GPUVAddr> pointer_scratch;
 
