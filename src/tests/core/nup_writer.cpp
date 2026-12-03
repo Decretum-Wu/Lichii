@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -490,10 +491,14 @@ TEST_CASE("NUP rejects overwrite and a dump without NPDM", "[nup]") {
     Put(root / "exefs/main", "main");
     Put(root / "romfs/a", "rom");
     const auto archive = t.path / "out.nup";
+    const auto part = t.path / "out.nup.part";
     Put(archive, "existing");
+    Put(part, "existing partial");
     REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::IoError);
     REQUIRE(ReadAll(archive) == "existing");
+    REQUIRE(ReadAll(part) == "existing partial");
     fs::remove(archive);
+    fs::remove(part);
     REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::InvalidSource);
     REQUIRE_FALSE(fs::exists(archive.string() + ".part"));
 }
@@ -735,6 +740,27 @@ TEST_CASE("NUP extract removes output it created when it fails", "[nup]") {
                                      &error) == FileSys::Nup::ExtractResult::InvalidSource);
     REQUIRE(fs::exists(preexisting));
     REQUIRE(fs::is_empty(preexisting));
+}
+
+TEST_CASE("NUP extract cleans up after a progress callback fails", "[nup]") {
+    TempDir t;
+    const auto root = t.path / "Game";
+    MakeDump(root);
+    const auto archive = t.path / "Game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+
+    const auto out = t.path / "Output";
+    std::string error;
+    const auto progress = [](const FileSys::Nup::PackProgress& state) {
+        if (state.files_done != 0) {
+            throw std::runtime_error{"progress failed"};
+        }
+    };
+    CHECK(FileSys::Nup::ExtractNup(archive, out, progress, nullptr, &error) ==
+          FileSys::Nup::ExtractResult::IoError);
+    CHECK(error == "progress failed");
+    CHECK_FALSE(fs::exists(out));
+    CHECK(FileSys::Nup::ExtractNup(archive, out) == FileSys::Nup::ExtractResult::Success);
 }
 
 TEST_CASE("NUP edit propagates display version to the newest update", "[nup]") {

@@ -25,6 +25,7 @@
 #include "common/fs/fs_util.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
+#include "core/file_sys/extraction_boundary.h"
 #include "core/file_sys/nup_container.h"
 #include "core/file_sys/nup_writer.h"
 #include "core/file_sys/vfs/vfs_real.h"
@@ -293,7 +294,12 @@ bool Collect(const std::string& game_path, RealVfsFilesystem& vfs, Collected& co
     if (IsNupPath(game_path)) {
         return CollectNup(game_path, vfs, collected, error);
     }
-    const std::filesystem::path path{Common::FS::ToU8String(game_path)};
+    const auto source = TryPathFromUtf8(game_path);
+    if (!source) {
+        error = "invalid source path";
+        return false;
+    }
+    const auto& path = *source;
     const auto root = Nup::DumpRootFromMain(path);
     if (!root) {
         error = "not a NUP archive or a loose dump";
@@ -415,25 +421,21 @@ bool SafeOutputPath(const std::string& folder, const std::string& file_name) {
 
 // Walks a folder's components below the output root once and remembers the
 // folders proven clean; true only when a component turns out to be a symlink.
-bool FolderHasSymlink(const std::filesystem::path& out_dir, const std::string& folder,
-                      std::set<std::string>& clean_folders) {
-    if (clean_folders.count(folder) != 0) {
+bool FolderHasSymlink(const std::filesystem::path& out_dir,
+                      const std::filesystem::path& folder,
+                      std::set<std::filesystem::path>& clean_folders) {
+    if (clean_folders.contains(folder)) {
         return false;
     }
-    std::filesystem::path acc = out_dir;
-    std::size_t start = 0;
-    for (std::size_t i = 0; i <= folder.size(); ++i) {
-        if (i != folder.size() && folder[i] != '/') {
-            continue;
+    auto path = out_dir;
+    for (const auto& component : folder) {
+        path /= component;
+        std::error_code ec;
+        const auto status = std::filesystem::symlink_status(path, ec);
+        if (std::filesystem::is_symlink(status) ||
+            (ec && ec != std::errc::no_such_file_or_directory)) {
+            return true;
         }
-        if (i > start) {
-            acc /= Common::FS::ToU8String(std::string_view{folder}.substr(start, i - start));
-            std::error_code ec;
-            if (std::filesystem::is_symlink(std::filesystem::symlink_status(acc, ec)) && !ec) {
-                return true;
-            }
-        }
-        start = i + 1;
     }
     clean_folders.insert(folder);
     return false;
@@ -1478,38 +1480,30 @@ std::string_view KindName(Kind kind) {
 }
 
 bool ScanMusic(const std::string& game_path, SourceInfo& info) {
-    // The UI calls this on its own thread; no filesystem error may escape it.
-    try {
-        RealVfsFilesystem vfs;
-        Collected collected;
-        std::string error;
-        if (!Collect(game_path, vfs, collected, error)) {
-            LOG_WARNING(Loader, "Music scan of {} failed: {}", game_path, error);
-            return false;
-        }
-        info.game_title = collected.game_title;
-        info.stream_count = collected.entries.size();
-        info.cover = collected.icon;
-        // Replace, not accumulate: the caller may reuse one SourceInfo.
-        info.kind_counts.fill(0);
-        info.stream_bytes = 0;
-        for (const auto& entry : collected.entries) {
-            info.kind_counts[static_cast<std::size_t>(KindOf(entry.name))]++;
-            info.stream_bytes += entry.file != nullptr ? entry.file->GetSize() : 0;
-        }
-        return true;
-    } catch (const std::exception& ex) {
-        LOG_WARNING(Loader, "Music scan of {} failed: {}", game_path, ex.what());
+    RealVfsFilesystem vfs;
+    Collected collected;
+    std::string error;
+    if (!Collect(game_path, vfs, collected, error)) {
+        LOG_WARNING(Loader, "Music scan of {} failed: {}", game_path, error);
         return false;
     }
+    info.game_title = collected.game_title;
+    info.stream_count = collected.entries.size();
+    info.cover = collected.icon;
+    // Replace, not accumulate: the caller may reuse one SourceInfo.
+    info.kind_counts.fill(0);
+    info.stream_bytes = 0;
+    for (const auto& entry : collected.entries) {
+        info.kind_counts[static_cast<std::size_t>(KindOf(entry.name))]++;
+        info.stream_bytes += entry.file != nullptr ? entry.file->GetSize() : 0;
+    }
+    return true;
 }
 
-// The body behind the public entrypoint; static so it stays internal to this
-// translation unit.
-static Result ExtractMusicChecked(const std::string& game_path, const Options& options,
-                                   const std::function<void(const Progress&)>& progress,
-                                   const std::atomic_bool* cancel, Summary* summary_out,
-                                   std::string* error_out) {
+Result ExtractMusic(const std::string& game_path, const Options& options,
+                    const std::function<void(const Progress&)>& progress,
+                    const std::atomic_bool* cancel, Summary* summary_out,
+                    std::string* error_out) {
     RealVfsFilesystem vfs;
     Collected collected;
     std::string error;
@@ -1674,7 +1668,8 @@ static Result ExtractMusicChecked(const std::string& game_path, const Options& o
                     "loop_end_seconds,digest,duplicate_of,note\n";
     }
     std::map<std::tuple<u64, u32, u16>, std::string> seen_digests;
-    std::set<std::string> verified_folders;
+    std::set<std::filesystem::path> verified_folders;
+    std::string progress_error;
 
     for (std::size_t index = 0; index < collected.entries.size(); ++index) {
         const Entry& entry = collected.entries[index];
@@ -1683,8 +1678,11 @@ static Result ExtractMusicChecked(const std::string& game_path, const Options& o
             break;
         }
         state.current = entry.name;
-        if (progress) {
-            progress(state);
+        if (!NotifyExtractionProgress(progress, state, progress_error)) {
+            if (error_out) {
+                *error_out = std::move(progress_error);
+            }
+            return Result::IoError;
         }
 
         DecodedTrack track;
@@ -1714,17 +1712,18 @@ static Result ExtractMusicChecked(const std::string& game_path, const Options& o
         std::string duplicate_of;
         if (decoded) {
             ec.clear();
-            const auto sub = plan.folder.empty()
-                                 ? options.out_dir
-                                 : options.out_dir / Common::FS::ToU8String(plan.folder);
-            const auto output = sub / Common::FS::ToU8String(plan.file_name);
-            if (!plan.folder.empty() && FolderHasSymlink(options.out_dir, plan.folder,
-                                                         verified_folders)) {
-                // A link inside the output tree could send the writes somewhere
-                // else entirely; refuse instead of following it.
+            const auto folder = TryPathFromUtf8(plan.folder);
+            const auto filename = TryPathFromUtf8(plan.file_name);
+            if (!folder || !filename) {
                 decoded = false;
-                note = "the output folder passes through a symlink";
+                note = "the output name could not be converted to a path";
+            } else if (!folder->empty() &&
+                       FolderHasSymlink(options.out_dir, *folder, verified_folders)) {
+                decoded = false;
+                note = "the output folder passes through a symlink or cannot be checked";
             } else {
+                const auto sub = folder->empty() ? options.out_dir : options.out_dir / *folder;
+                const auto output = sub / *filename;
                 std::error_code link_ec;
                 if (!plan.folder.empty()) {
                     std::filesystem::create_directories(sub, ec);
@@ -1787,8 +1786,11 @@ static Result ExtractMusicChecked(const std::string& game_path, const Options& o
 
         state.files_done++;
         state.bytes_done += entry.file != nullptr ? entry.file->GetSize() : 0;
-        if (progress) {
-            progress(state);
+        if (!NotifyExtractionProgress(progress, state, progress_error)) {
+            if (error_out) {
+                *error_out = std::move(progress_error);
+            }
+            return Result::IoError;
         }
     }
 
@@ -1819,24 +1821,6 @@ static Result ExtractMusicChecked(const std::string& game_path, const Options& o
         return Result::IoError;
     }
     return Result::Success;
-}
-
-Result ExtractMusic(const std::string& game_path, const Options& options,
-                    const std::function<void(const Progress&)>& progress,
-                    const std::atomic_bool* cancel, Summary* summary_out,
-                    std::string* error_out) {
-    // The UI runs this inside a thread pool, where an uncaught exception
-    // terminates the app; the checked body may still see one from allocation
-    // or anything the error-code conversions above missed.
-    try {
-        return ExtractMusicChecked(game_path, options, progress, cancel, summary_out,
-                                   error_out);
-    } catch (const std::exception& ex) {
-        if (error_out != nullptr) {
-            *error_out = ex.what();
-        }
-        return Result::IoError;
-    }
 }
 
 } // namespace FileSys::Music

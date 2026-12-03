@@ -1227,6 +1227,7 @@ Service::Service(System& system, std::string title, u64 program_id, const Endpoi
         server = std::make_unique<Server>(endpoint, MakeHandlers(state));
     } catch (...) {
         VideoCore::Nx2Debug::EndSession();
+        Common::Log::SetRingCapacity(0);
         throw;
     }
     LOG_INFO(Debug, "Debug server listening on {}:{}, dump dir {}{}", endpoint.host, server->Port(),
@@ -1254,12 +1255,12 @@ std::unique_ptr<Service> MaybeStartService(System& system, std::string title, u6
         LOG_ERROR(Debug, "EDEN_NX2_DEBUG_SERVER={}: {}; the debug server is off", text, error);
         return nullptr;
     }
-    const char* const directory = std::getenv("EDEN_NX2_DEBUG_DIR");
-    std::filesystem::path dump_directory =
-        directory != nullptr && *directory != '\0'
-            ? std::filesystem::path{directory}
-            : Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) / "debug-server";
     try {
+        const char* const directory = std::getenv("EDEN_NX2_DEBUG_DIR");
+        auto dump_directory =
+            directory != nullptr && *directory != '\0'
+                ? std::filesystem::path{directory}
+                : Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) / "debug-server";
         return std::make_unique<Service>(system, std::move(title), program_id, *endpoint,
                                          std::move(dump_directory));
     } catch (const std::exception& failure) {

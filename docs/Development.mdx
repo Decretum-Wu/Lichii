@@ -43,6 +43,32 @@ To run a Catch2 test by tag directly:
 Choose tests that exercise the changed code, and manually verify behavior that automated tests do not cover. CI builds binaries for supported platforms; it does not replace testing the affected behavior.
 :::
 
+## Exception boundaries
+
+Use the error type of the subsystem that owns the failure. Return `VkResult` from Vulkan operations, preserve guest `Result` codes across service calls, and use typed errors for shader translation and archive operations. Preserve the information a caller needs to retry, fall back, or report a failure. Only update output values once the operation succeeds.
+
+Catch exceptions from dependencies inside a small adapter compiled with exception support, before returning to code compiled with `-fno-exceptions`. Use a dependency's status-returning API when it exists. During migration, compatibility adapters may translate a status back into an exception for callers still compiled with exceptions.
+
+Report success, failure, or cancellation through the same completion path for asynchronous work so waiters wake and resources are released. Use `noexcept` only when the function can uphold the contract or an interface requires it. Follow the project's assertion policy for broken internal invariants.
+
+Log unexpected failures where the code decides how to handle them. Include the operation, original status, and enough context to identify the work that failed.
+
+The NCZ loader rejects invalid extents and block tables at open time. A failed block read returns a short read through the VFS and logs the block index and source offset when decoding or reading the payload fails.
+
+Dynarmic's portable decode, IR, arithmetic, and selected host backend support compile without C++ exceptions. The x64 assembler still uses Xbyak's exception-enabled API. Block lookup catches Xbyak errors before returning to generated code, halts execution, and prevents reusing the partially modified code cache.
+
+Dynarmic catches initialization failures while creating its code cache and startup code. A guest process whose CPU interfaces cannot all initialize fails to load. The log records the architecture, affected core, and original error.
+
+The capture service skips screenshot filenames it cannot parse, and NvMap lookups return their usual missing-handle values directly. Firmware key copy failures return the frontend's copy error and log the filesystem error.
+
+On GCC and Clang, the core target defaults to `-fno-exceptions`. Its CMake source list records the exception-enabled adapters for debugger transport and RPC handlers, archive writing and journaling, release-note dependencies, JSON reports, and launch-cache serialization. The precompiled NX integration is deferred. Save-profile cleanup skips a profile when it cannot verify that the directory is empty.
+
+Music and NUP extraction use status codes for cancellation and file errors. The progress adapter turns a callback exception into an I/O failure. NUP extraction removes partial output on failure and preserves a pre-existing empty output directory. Failed NUP metadata edits remove their temporary archive and preserve the original.
+
+The GDB transport reports failed socket operations through status codes. The packet reader discards an unfinished packet if the client disconnects. The NX2 debug server returns an error response for invalid requests and leaves exceptions from tool handlers inside the RPC boundary.
+
+The shared frontend target defaults to `-fno-exceptions` and uses filesystem error codes for data directory operations.
+
 ## Formatting and spelling
 
 The Qt frontend formatting helper formats C++ files under `src/qt_common` and `src/yuzu` using `src/.clang-format`. Run it from the repository root:

@@ -4,9 +4,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "common/net/net.h"
-#include "common/scm_rev.h"
 #include "core/hle/service/bcat/news/builtin_news.h"
+#include "core/hle/service/bcat/news/builtin_news_boundary.h"
 #include "core/hle/service/bcat/news/msgpack.h"
 #include "core/hle/service/bcat/news/news_storage.h"
 #include "frontend_common/update_checker.h"
@@ -15,11 +14,7 @@
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 
-#include <boost/algorithm/string/replace.hpp>
-#include <boost/regex.hpp>
-#include <boost/regex/v5/regex_replace.hpp>
 #include <fmt/format.h>
-#include <nlohmann/json.hpp>
 
 #include <chrono>
 #include <cstring>
@@ -27,7 +22,6 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
-#include <thread>
 
 namespace Service::News {
 namespace {
@@ -61,8 +55,6 @@ u32 HashToNewsId(std::string_view key) {
 }
 
 std::vector<u8> TryLoadFromDisk(const std::filesystem::path& path) {
-    if (!std::filesystem::exists(path)) return {};
-
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) return {};
 
@@ -117,7 +109,8 @@ std::vector<u8> GetNewsImage(std::string_view news_id, bool large) {
 
 std::optional<std::string> ReadCachedJson() {
     const auto path = GetCachePath();
-    if (!std::filesystem::exists(path)) return std::nullopt;
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return std::nullopt;
 
     auto content = Common::FS::ReadStringFromFile(path, Common::FS::FileType::TextFile);
     return content.empty() ? std::nullopt : std::optional{std::move(content)};
@@ -128,61 +121,6 @@ void WriteCachedJson(std::string_view json) {
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
     (void)Common::FS::WriteStringToFile(path, Common::FS::FileType::TextFile, json);
-}
-
-// idk but News App does not render Markdown or HTML, so remove some formatting.
-std::string SanitizeMarkdown(std::string_view markdown) {
-    std::string result;
-    result.reserve(markdown.size());
-
-    // our current structure for markdown is after "# Packages" remove everything.
-    std::string text{markdown};
-    if (auto pos = text.find("# Packages"); pos != std::string::npos) {
-        text = text.substr(0, pos);
-    }
-
-    // Fix line endings
-    boost::replace_all(text, "\r", "");
-
-    // Remove backticks
-    boost::replace_all(text, "`", "");
-
-    // Remove excessive newlines
-    static const boost::regex newlines(R"(\n\n\n+)");
-    text = boost::regex_replace(text, newlines, "\n\n");
-
-    // Remove markdown headers
-    static const boost::regex headers(R"(^#+ )");
-    text = boost::regex_replace(text, headers, "");
-
-    // Convert bullet points to something nicer
-    static const boost::regex list1(R"(^- )");
-    text = boost::regex_replace(text, list1, "• ");
-
-    static const boost::regex list2(R"(^  \* )");
-    text = boost::regex_replace(text, list2, "  • ");
-
-    // what
-    static const boost::regex list2_dash(R"(^ - )");
-    text = boost::regex_replace(text, list2_dash, "  • ");
-
-    // Convert bold/italic text into normal text
-    static const boost::regex bold(R"(\*\*(.*?)\*\*)");
-    text = boost::regex_replace(text, bold, "$1");
-
-    static const boost::regex italic(R"(\*(.*?)\*)");
-    text = boost::regex_replace(text, italic, "$1");
-
-    // Remove links and convert to normal text
-    static const boost::regex link(R"(\[([^\]]+)\]\([^)]*\))");
-    text = boost::regex_replace(text, link, "$1");
-
-    // Trim trailing whitespace/newlines
-    while (!text.empty() && (text.back() == '\n' || text.back() == ' ')) {
-        text.pop_back();
-    }
-
-    return text;
 }
 
 std::string FormatBody(std::string body, const std::string_view &title) {
@@ -384,22 +322,22 @@ void EnsureBuiltinNewsLoaded() {
 
         if (const auto cached = ReadCachedJson()) {
             const std::string_view body = cached.value();
-            const auto releases = Common::Net::Release::ListFromJson(body, Common::g_build_auto_update_api, Common::g_build_auto_update_repo);
+            const auto releases = ParseNewsReleases(body);
             ImportReleases(releases);
 
             LOG_INFO(Service_BCAT, "news: {} entries loaded from cache", NewsStorage::Instance().ListAll().size());
         }
 
-        std::thread([] {
-            if (const auto fresh = Common::Net::GetReleasesBody()) {
+        StartNewsRefresh([] {
+            if (const auto fresh = FetchNewsReleases()) {
                 const std::string_view body = fresh.value();
                 WriteCachedJson(body);
-                const auto releases = Common::Net::Release::ListFromJson(body, Common::g_build_auto_update_api, Common::g_build_auto_update_repo);
+                const auto releases = ParseNewsReleases(body);
                 ImportReleases(releases);
 
                 LOG_INFO(Service_BCAT, "news: {} entries updated from GitHub", NewsStorage::Instance().ListAll().size());
             }
-        }).detach();
+        });
     });
 }
 

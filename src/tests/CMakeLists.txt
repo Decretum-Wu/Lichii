@@ -66,6 +66,9 @@ add_executable(tests
     core/ldn.cpp
     core/internal_network/socket_proxy.cpp
     core/nup_writer.cpp
+    core/ncz_decompressor.cpp
+    core/firmware_manager.cpp
+    core/capture_album.cpp
     core/music_extract.cpp
     core/nup_zstd_read.cpp
     core/nx2_debug_server.cpp

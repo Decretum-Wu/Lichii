@@ -13,6 +13,7 @@
 #include <boost/icl/interval_set.hpp>
 #include <fmt/format.h>
 #include "common/assert.h"
+#include "common/logging.h"
 #include <bit>
 #include "common/common_types.h"
 #include "dynarmic/common/llvm_disassemble.h"
@@ -63,7 +64,7 @@ static Optimization::PolyfillOptions GenPolyfillOptions(const BlockOfCode& code)
 }
 
 struct Jit::Impl {
-    Impl(Jit* jit, A32::UserConfig conf) noexcept
+    Impl(Jit* jit, A32::UserConfig conf)
         : block_of_code(GenRunCodeCallbacks(conf.callbacks, &GetCurrentBlockThunk, this, conf), JitStateInfo{jit_state}, conf.code_cache_size, GenRCP(conf))
         , emitter(block_of_code, conf, jit)
         , polyfill_options(GenPolyfillOptions(block_of_code))
@@ -73,7 +74,10 @@ struct Jit::Impl {
 
     ~Impl() = default;
 
-    HaltReason Run() {
+    HaltReason Run() try {
+        if (code_generation_failed) {
+            return HaltReason::CodeGenerationFailure;
+        }
         ASSERT(!jit_interface->is_executing);
         PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
         jit_interface->is_executing = true;
@@ -88,19 +92,34 @@ struct Jit::Impl {
             return GetCurrentBlock();
         }();
         const HaltReason hr = block_of_code.RunCode(&jit_state, current_codeptr);
-        PerformRequestedCacheInvalidation(hr);
+        if (!code_generation_failed) {
+            PerformRequestedCacheInvalidation(hr);
+        }
         jit_interface->is_executing = false;
         return hr;
+    } catch (const Xbyak::Error& error) {
+        jit_interface->is_executing = false;
+        MarkCodeGenerationFailure(error);
+        return HaltReason::CodeGenerationFailure;
     }
 
-    HaltReason Step() {
+    HaltReason Step() try {
+        if (code_generation_failed) {
+            return HaltReason::CodeGenerationFailure;
+        }
         ASSERT(!jit_interface->is_executing);
         PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
         jit_interface->is_executing = true;
         const HaltReason hr = block_of_code.StepCode(&jit_state, GetCurrentSingleStep());
-        PerformRequestedCacheInvalidation(hr);
+        if (!code_generation_failed) {
+            PerformRequestedCacheInvalidation(hr);
+        }
         jit_interface->is_executing = false;
         return hr;
+    } catch (const Xbyak::Error& error) {
+        jit_interface->is_executing = false;
+        MarkCodeGenerationFailure(error);
+        return HaltReason::CodeGenerationFailure;
     }
 
     void ClearCache() {
@@ -171,9 +190,25 @@ struct Jit::Impl {
     }
 
 private:
-    static CodePtr GetCurrentBlockThunk(void* this_voidptr) {
-        Jit::Impl& this_ = *static_cast<Jit::Impl*>(this_voidptr);
-        return this_.GetCurrentBlock();
+    static CodePtr GetCurrentBlockThunk(void* state) {
+        auto& self = *static_cast<Jit::Impl*>(state);
+        try {
+            return self.GetCurrentBlock();
+        } catch (const Xbyak::Error& error) {
+            // This callback returns to generated code, which has no C++ unwind information.
+            self.MarkCodeGenerationFailure(error);
+            self.HaltExecution(HaltReason::CodeGenerationFailure);
+            return self.block_of_code.GetForceReturnFromRunCodeAddress();
+        }
+    }
+
+    void MarkCodeGenerationFailure(const Xbyak::Error& error) {
+        // The generated return stub must be executable even if emission stopped mid-write.
+        block_of_code.DisableWriting();
+        // A failed emission can have partially patched the code cache.
+        code_generation_failed = true;
+        LOG_CRITICAL(Core_ARM, "Dynarmic A32 code generation failed at PC {:#x}: {}",
+                     jit_state.Reg[15], error.what());
     }
 
     IR::LocationDescriptor GetCurrentLocation() const {
@@ -240,6 +275,7 @@ private:
 
     // Requests made during execution to invalidate the cache are queued up here.
     bool invalidate_entire_cache = false;
+    bool code_generation_failed = false;
     boost::icl::interval_set<u32> invalid_cache_ranges;
     std::mutex invalidation_mutex;
 };

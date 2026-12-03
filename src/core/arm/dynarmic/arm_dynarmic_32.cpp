@@ -17,6 +17,7 @@
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_process.h"
+#include "dynarmic/interface/jit_creation.h"
 
 namespace Core {
 
@@ -153,7 +154,7 @@ void DynarmicCallbacks32::ReturnException(u32 pc, Dynarmic::HaltReason hr) {
     m_parent.m_jit->HaltExecution(hr);
 }
 
-void ArmDynarmic32::MakeJit(Common::PageTable* page_table) {
+bool ArmDynarmic32::MakeJit(Common::PageTable* page_table) {
     Dynarmic::A32::UserConfig config;
     config.callbacks = std::addressof(*m_cb);
     config.coprocessors[15] = m_cp15;
@@ -309,7 +310,7 @@ void ArmDynarmic32::MakeJit(Common::PageTable* page_table) {
         config.fastmem_pointer = std::nullopt;
         config.fastmem_exclusive_access = false;
     }
-    m_jit.emplace(config);
+    return Dynarmic::TryCreateJit(config, m_jit);
 }
 
 static std::pair<u32, u32> FpscrToFpsrFpcr(u32 fpscr) {
@@ -382,7 +383,9 @@ ArmDynarmic32::ArmDynarmic32(System& system, bool uses_wall_clock, Kernel::KProc
     , m_cp15(std::make_shared<DynarmicCP15>(*this)), m_core_index{core_index}
 {
     auto& page_table_impl = process->GetPageTable().GetBasePageTable().GetImpl();
-    MakeJit(&page_table_impl);
+    if (!MakeJit(&page_table_impl)) {
+        LOG_ERROR(Core_ARM, "Could not initialize A32 CPU core {}", m_core_index);
+    }
 }
 
 ArmDynarmic32::~ArmDynarmic32() = default;
