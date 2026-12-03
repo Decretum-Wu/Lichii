@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <random>
 #include <span>
 #include <string_view>
@@ -37,6 +38,7 @@
 #include "common/fs/file.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
+#include "common/scope_exit.h"
 #include "common/string_util.h"
 #include "common/swap.h"
 #include "core/file_sys/common_funcs.h"
@@ -333,9 +335,13 @@ struct NupDecompressCache {
             index.erase(lru.back().file_index);
             lru.pop_back();
         }
-        bytes += charge;
         lru.push_front({file_index, charge, std::make_shared<NupMember>()});
+        auto rollback = SCOPE_GUARD {
+            lru.pop_front();
+        };
         index.emplace(file_index, lru.begin());
+        rollback.Cancel();
+        bytes += charge;
         return lru.front().member;
     }
 
@@ -473,11 +479,15 @@ private:
             }
             member.decoding = true;
             lock.unlock();
-            const bool ok = DecodeStep(member);
-            lock.lock();
-            member.decoding = false;
+            const bool ok = [&] {
+                SCOPE_EXIT {
+                    lock.lock();
+                    member.decoding = false;
+                    member.progress.notify_all();
+                };
+                return DecodeStep(member);
+            }();
             member.failed = !ok;
-            member.progress.notify_all();
         }
         return true;
     }
@@ -495,26 +505,30 @@ private:
             }
         };
         const auto fail = [&](const char* reason) {
-            LOG_ERROR(Loader, "NUP zstd decompression of {} failed at byte {}: {}", name,
-                      member.produced, reason);
             finish();
+            try {
+                LOG_ERROR(Loader, "NUP zstd decompression of {} failed at byte {}: {}", name,
+                          member.produced, reason);
+            } catch (const std::bad_alloc&) {
+            }
             return false;
         };
         if (!member.dctx) {
             if (!member.started) {
-                member.started = true;
                 if (extent_size > backing->GetSize() ||
                     extent_offset > backing->GetSize() - extent_size) {
                     return fail("extent out of range");
                 }
                 if (spilled) {
-                    std::random_device random;
                     std::error_code ec;
-                    std::filesystem::create_directories(cache->spill_dir, ec);
-                    // The owner's process ID lets a later run remove files a crashed run left.
-                    member.path = cache->spill_dir / fmt::format("{}-{:08x}{:08x}-{}.tmp",
-                                                                 CurrentProcessId(), random(),
-                                                                 random(), cache_index);
+                    if (member.path.empty()) {
+                        std::random_device random;
+                        std::filesystem::create_directories(cache->spill_dir, ec);
+                        // The owner's process ID lets a later run remove files a crashed run left.
+                        member.path = cache->spill_dir / fmt::format("{}-{:08x}{:08x}-{}.tmp",
+                                                                     CurrentProcessId(), random(),
+                                                                     random(), cache_index);
+                    }
                     member.file.Open(member.path, Common::FS::FileAccessMode::Write);
                     member.file.Close();
                     member.file.Open(member.path, Common::FS::FileAccessMode::ReadWrite);
@@ -531,22 +545,24 @@ private:
                     member.data = std::make_unique_for_overwrite<u8[]>(
                         static_cast<std::size_t>(uncompressed_size));
                 }
+                member.started = true;
             }
             // A spilled member whose decoder was freed starts over; output already in its
             // temporary file is decoded again but not rewritten.
-            member.dctx.reset(ZSTD_createDCtx());
-            if (!member.dctx) {
+            decltype(member.dctx) dctx{ZSTD_createDCtx(), &ZSTD_freeDCtx};
+            if (!dctx) {
                 return fail("cannot create a decoder");
             }
-            member.consumed = 0;
-            member.produced = 0;
             if (spilled) {
                 cache->AddSpillDecoder(member);
             } else {
                 // Decoding straight into the member skips zstd's window buffer and its copy.
-                ZSTD_DCtx_setParameter(member.dctx.get(), ZSTD_d_stableOutBuffer, 1);
-                ZSTD_DCtx_setParameter(member.dctx.get(), ZSTD_d_windowLogMax, ZSTD_WINDOWLOG_MAX);
+                ZSTD_DCtx_setParameter(dctx.get(), ZSTD_d_stableOutBuffer, 1);
+                ZSTD_DCtx_setParameter(dctx.get(), ZSTD_d_windowLogMax, ZSTD_WINDOWLOG_MAX);
             }
+            member.dctx = std::move(dctx);
+            member.consumed = 0;
+            member.produced = 0;
         }
 
         thread_local std::vector<u8> input(DecodeInputChunk);
@@ -580,9 +596,14 @@ private:
             if (spilled && member.produced + produced > from) {
                 const auto count = static_cast<std::size_t>(member.produced + produced - from);
                 std::scoped_lock file_lock{member.file_mutex};
-                if (!member.file.Seek(static_cast<s64>(from)) ||
-                    member.file.WriteSpan(std::span<const u8>{
-                        output.data() + (from - member.produced), count}) != count) {
+                bool wrote{};
+                try {
+                    wrote = member.file.Seek(static_cast<s64>(from)) &&
+                            member.file.WriteSpan(std::span<const u8>{
+                                output.data() + (from - member.produced), count}) == count;
+                } catch (const std::bad_alloc&) {
+                }
+                if (!wrote) {
                     return fail("cannot write the temporary file");
                 }
             }
