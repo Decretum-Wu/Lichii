@@ -129,6 +129,14 @@ The two drafts are opt-in. The timings give priority to reuse that avoids work e
 
 The final OoT verification run logged over 680,000 binding hits with matching view and sampler IDs. Accurate Amberlith with sampled binding reuse enabled matched all 868 reference cases, with 854 passes and the same 14 failures. All 141 targeted unit tests passed, including descriptor-table invalidation and GPU split write tracking.
 
+## Mario Kart World GPU thread split
+
+With GPU accuracy **Low**, Mario Kart World uses the GPU thread split. It is worth about 29% in races: the same Mushroom Cup route measured **38.9 FPS** with the split against **30.2 FPS** on one thread (RTX 4060 Laptop, 1×, Low, Default fences). Crown City free roam measured about 20 FPS either way, so the split costs nothing there.
+
+The split could wedge while free-roam content streamed: the host GPU went idle and the timeline stopped being signalled, which reached the device-loss report. The scheduler's submit path was reachable from threads that do not own it (the fencing and present threads' `Wait` path, and `FlushDeferred` from query waits), so a flush could record its submit closure into a chunk the back had already ended. `Scheduler::Wait` and `FlushDeferred` now ask the owner to submit and wait on the timeline; `IsSubmitted` follows dispatched ticks rather than the allocated tick. A ten-chunk Crown City drive stayed at ~20 FPS with no lost device.
+
+The one-thread fallback tried earlier (`fix/mkw-one-thread`) is not needed: it cost the race gain and did not change warm free-roam throughput.
+
 ## Tier 3: NVN hot paths (mostly MKW)
 
 - [ ] **Raw-global draws re-check whole mirror pools on every draw.**
