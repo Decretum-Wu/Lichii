@@ -56,11 +56,11 @@ public:
      * Emit host machine code for a basic block with intermediate representation `block`.
      * @note block is modified.
      */
-    BlockDescriptor Emit(IR::Block& block);
+    [[nodiscard]] int Emit(IR::Block& block, CodePtr& output);
 
     void ClearCache() override;
 
-    void InvalidateCacheRanges(const boost::icl::interval_set<u32>& ranges);
+    [[nodiscard]] int InvalidateCacheRanges(const boost::icl::interval_set<u32>& ranges);
 
 //protected:
     void EmitCondPrelude(const A32EmitContext& ctx);

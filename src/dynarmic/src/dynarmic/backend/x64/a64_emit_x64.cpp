@@ -75,7 +75,7 @@ A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64::Jit* jit_in
 
 A64EmitX64::~A64EmitX64() = default;
 
-A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) {
+int A64EmitX64::Emit(IR::Block& block, CodePtr& output) try {
     if (conf.very_verbose_debugging_output) [[unlikely]] {
         std::puts(IR::DumpBlock(block).c_str());
     }
@@ -168,7 +168,11 @@ finish_this_inst:
     auto bdesc = RegisterBlock(descriptor, entrypoint, size);
     code.DisableWriting();
     shared_labels.clear();
-    return bdesc;
+    output = bdesc.entrypoint;
+    return 0;
+} catch (const Xbyak::Error& error) {
+    code.DisableWriting();
+    return static_cast<int>(error);
 }
 
 void A64EmitX64::ClearCache() {
@@ -178,8 +182,8 @@ void A64EmitX64::ClearCache() {
     fastmem_patch_info.clear();
 }
 
-void A64EmitX64::InvalidateCacheRanges(const boost::icl::interval_set<u64>& ranges) {
-    InvalidateBasicBlocks(block_ranges.InvalidateRanges(ranges));
+int A64EmitX64::InvalidateCacheRanges(const boost::icl::interval_set<u64>& ranges) {
+    return InvalidateBasicBlocks(block_ranges.InvalidateRanges(ranges));
 }
 
 void A64EmitX64::ClearFastDispatchTable() {

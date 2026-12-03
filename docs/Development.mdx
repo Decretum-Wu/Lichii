@@ -69,7 +69,7 @@ If the driver rejects the optional packed depth/stencil conversion shader, the t
 
 The NCZ loader rejects invalid extents and block tables at open time. A failed block read returns a short read through the VFS and logs the block index and source offset when decoding or reading the payload fails.
 
-Dynarmic's portable decode, IR, arithmetic, and selected host backend support compile without C++ exceptions. The x64 assembler still uses Xbyak's exception-enabled API. Block lookup catches Xbyak errors before returning to generated code, halts execution, and prevents reusing the partially modified code cache.
+Dynarmic's portable decode, IR, arithmetic, and selected host backend support compile without C++ exceptions. The x64 emitter catches Xbyak errors at block emission and cache invalidation and returns their status. The host x64 exclusive-monitor lock uses atomics without generating startup code. A failed block lookup halts execution and prevents reuse of the partially modified code cache. Xbyak remains exception-enabled because its status-mode byte emitter can continue after automatic buffer growth fails.
 
 Dynarmic catches initialization failures while creating its code cache and startup code. A guest process whose CPU interfaces cannot all initialize fails to load. The log records the architecture, affected core, and original error.
 

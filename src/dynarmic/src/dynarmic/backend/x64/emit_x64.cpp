@@ -426,7 +426,7 @@ void EmitX64::ClearCache() {
     PerfMapClear();
 }
 
-void EmitX64::InvalidateBasicBlocks(const ::Common::unordered_set<IR::LocationDescriptor>& locations) {
+int EmitX64::InvalidateBasicBlocks(const ::Common::unordered_set<IR::LocationDescriptor>& locations) try {
     code.EnableWriting();
     for (const auto& descriptor : locations) {
         if (auto const it = block_descriptors.find(descriptor); it != block_descriptors.end()) {
@@ -435,6 +435,10 @@ void EmitX64::InvalidateBasicBlocks(const ::Common::unordered_set<IR::LocationDe
         }
     }
     code.DisableWriting();
+    return 0;
+} catch (const Xbyak::Error& error) {
+    code.DisableWriting();
+    return static_cast<int>(error);
 }
 
 }  // namespace Dynarmic::Backend::X64

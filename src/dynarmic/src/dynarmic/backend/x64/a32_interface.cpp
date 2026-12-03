@@ -74,52 +74,30 @@ struct Jit::Impl {
 
     ~Impl() = default;
 
-    HaltReason Run() try {
-        if (code_generation_failed) {
+    HaltReason Run() {
+        if (!PrepareExecution()) {
             return HaltReason::CodeGenerationFailure;
         }
-        ASSERT(!jit_interface->is_executing);
-        PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
-        jit_interface->is_executing = true;
-        const CodePtr current_codeptr = [this] {
+        const CodePtr current_code_ptr = [this] {
             // RSB optimization
             const u32 new_rsb_ptr = (jit_state.rsb_ptr - 1) & A32JitState::RSB_PTR_MASK;
             if (jit_state.GetUniqueHash() == jit_state.rsb_location_descriptors[new_rsb_ptr]) {
                 jit_state.rsb_ptr = new_rsb_ptr;
                 return reinterpret_cast<CodePtr>(jit_state.rsb_codeptrs[new_rsb_ptr]);
             }
-
             return GetCurrentBlock();
         }();
-        const HaltReason hr = block_of_code.RunCode(&jit_state, current_codeptr);
-        if (!code_generation_failed) {
-            PerformRequestedCacheInvalidation(hr);
-        }
-        jit_interface->is_executing = false;
-        return hr;
-    } catch (const Xbyak::Error& error) {
-        jit_interface->is_executing = false;
-        MarkCodeGenerationFailure(error);
-        return HaltReason::CodeGenerationFailure;
+        return FinishExecution(current_code_ptr ? block_of_code.RunCode(&jit_state, current_code_ptr)
+                                                : HaltReason::CodeGenerationFailure);
     }
 
-    HaltReason Step() try {
-        if (code_generation_failed) {
+    HaltReason Step() {
+        if (!PrepareExecution()) {
             return HaltReason::CodeGenerationFailure;
         }
-        ASSERT(!jit_interface->is_executing);
-        PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
-        jit_interface->is_executing = true;
-        const HaltReason hr = block_of_code.StepCode(&jit_state, GetCurrentSingleStep());
-        if (!code_generation_failed) {
-            PerformRequestedCacheInvalidation(hr);
-        }
-        jit_interface->is_executing = false;
-        return hr;
-    } catch (const Xbyak::Error& error) {
-        jit_interface->is_executing = false;
-        MarkCodeGenerationFailure(error);
-        return HaltReason::CodeGenerationFailure;
+        const CodePtr current_code_ptr = GetCurrentSingleStep();
+        return FinishExecution(current_code_ptr ? block_of_code.StepCode(&jit_state, current_code_ptr)
+                                                : HaltReason::CodeGenerationFailure);
     }
 
     void ClearCache() {
@@ -190,25 +168,41 @@ struct Jit::Impl {
     }
 
 private:
-    static CodePtr GetCurrentBlockThunk(void* state) {
-        auto& self = *static_cast<Jit::Impl*>(state);
-        try {
-            return self.GetCurrentBlock();
-        } catch (const Xbyak::Error& error) {
-            // This callback returns to generated code, which has no C++ unwind information.
-            self.MarkCodeGenerationFailure(error);
-            self.HaltExecution(HaltReason::CodeGenerationFailure);
-            return self.block_of_code.GetForceReturnFromRunCodeAddress();
+    bool PrepareExecution() {
+        if (code_generation_failed) {
+            return false;
         }
+        ASSERT(!jit_interface->is_executing);
+        if (!PerformRequestedCacheInvalidation(
+                static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)))) {
+            return false;
+        }
+        jit_interface->is_executing = true;
+        return true;
     }
 
-    void MarkCodeGenerationFailure(const Xbyak::Error& error) {
-        // The generated return stub must be executable even if emission stopped mid-write.
-        block_of_code.DisableWriting();
+    HaltReason FinishExecution(HaltReason reason) {
+        if (!code_generation_failed && !PerformRequestedCacheInvalidation(reason)) {
+            reason |= HaltReason::CodeGenerationFailure;
+        }
+        jit_interface->is_executing = false;
+        return reason;
+    }
+
+    static CodePtr GetCurrentBlockThunk(void* state) {
+        auto& self = *static_cast<Jit::Impl*>(state);
+        if (const CodePtr entrypoint = self.GetCurrentBlock()) {
+            return entrypoint;
+        }
+        self.HaltExecution(HaltReason::CodeGenerationFailure);
+        return self.block_of_code.GetForceReturnFromRunCodeAddress();
+    }
+
+    void MarkCodeGenerationFailure(int error) {
         // A failed emission can have partially patched the code cache.
         code_generation_failed = true;
         LOG_CRITICAL(Core_ARM, "Dynarmic A32 code generation failed at PC {:#x}: {}",
-                     jit_state.Reg[15], error.what());
+                     jit_state.Reg[15], Xbyak::ConvertErrorToString(error));
     }
 
     IR::LocationDescriptor GetCurrentLocation() const {
@@ -216,52 +210,64 @@ private:
     }
 
     CodePtr GetCurrentBlock() {
-        return GetBasicBlock(GetCurrentLocation()).entrypoint;
+        return GetBlock(GetCurrentLocation());
     }
 
     CodePtr GetCurrentSingleStep() {
-        return GetBasicBlock(A32::LocationDescriptor{GetCurrentLocation()}.SetSingleStepping(true)).entrypoint;
+        return GetBlock(A32::LocationDescriptor{GetCurrentLocation()}.SetSingleStepping(true));
     }
 
-    A32EmitX64::BlockDescriptor GetBasicBlock(IR::LocationDescriptor descriptor) {
+    CodePtr GetBlock(IR::LocationDescriptor descriptor) {
         if (auto block = emitter.GetBasicBlock(descriptor))
-            return *block;
+            return block->entrypoint;
 
         constexpr size_t MINIMUM_REMAINING_CODESIZE = 1 * 1024 * 1024;
         if (block_of_code.SpaceRemaining() < MINIMUM_REMAINING_CODESIZE) {
             invalidate_entire_cache = true;
-            PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation);
+            if (!PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation)) {
+                return nullptr;
+            }
         }
-        block_of_code.EnsureMemoryCommitted(MINIMUM_REMAINING_CODESIZE);
+        if (!block_of_code.EnsureMemoryCommitted(MINIMUM_REMAINING_CODESIZE)) {
+            MarkCodeGenerationFailure(Xbyak::ERR_CANT_ALLOC);
+            return nullptr;
+        }
 
         // LocationDescriptor ctor() does important ops (like tflags) do not skip
         auto const arch_descriptor = A32::LocationDescriptor{descriptor};
         ir_block.Reset(arch_descriptor);
         A32::Translate(ir_block, arch_descriptor, conf.callbacks, {conf.arch_version, conf.define_unpredictable_behaviour, conf.hook_hint_instructions});
         Optimization::Optimize(ir_block, conf, polyfill_options);
-        return emitter.Emit(ir_block);
+        CodePtr entrypoint{};
+        if (const int error = emitter.Emit(ir_block, entrypoint)) {
+            MarkCodeGenerationFailure(error);
+            return nullptr;
+        }
+        return entrypoint;
     }
 
-    void PerformRequestedCacheInvalidation(HaltReason hr) {
+    bool PerformRequestedCacheInvalidation(HaltReason hr) {
         if (Has(hr, HaltReason::CacheInvalidation)) {
             std::unique_lock lock{invalidation_mutex};
 
             ClearHalt(HaltReason::CacheInvalidation);
 
             if (!invalidate_entire_cache && invalid_cache_ranges.empty()) {
-                return;
+                return true;
             }
 
             jit_state.ResetRSB();
             if (invalidate_entire_cache) {
                 block_of_code.ClearCache();
                 emitter.ClearCache();
-            } else {
-                emitter.InvalidateCacheRanges(invalid_cache_ranges);
+            } else if (const int error = emitter.InvalidateCacheRanges(invalid_cache_ranges)) {
+                MarkCodeGenerationFailure(error);
+                return false;
             }
             invalid_cache_ranges.clear();
             invalidate_entire_cache = false;
         }
+        return true;
     }
 
     IR::Block ir_block = {LocationDescriptor(0, PSR(0), FPSCR(0), false)};

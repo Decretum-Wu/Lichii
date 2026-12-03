@@ -186,7 +186,9 @@ BlockOfCode::BlockOfCode(RunCodeCallbacks cb, JitStateInfo jsi, size_t total_cod
     , cb(std::move(cb))
 {
     EnableWriting();
-    EnsureMemoryCommitted(PRELUDE_COMMIT_SIZE);
+    if (!EnsureMemoryCommitted(PRELUDE_COMMIT_SIZE)) {
+        throw Xbyak::Error(Xbyak::ERR_CANT_ALLOC);
+    }
     GenRunCode(rcp);
 }
 
@@ -223,7 +225,7 @@ void BlockOfCode::DisableWriting() {
 
 void BlockOfCode::ClearCache() {
     ASSERT(prelude_complete);
-    SetCodePtr(code_begin);
+    size_ = static_cast<const u8*>(code_begin) - getCode();
 }
 
 size_t BlockOfCode::SpaceRemaining() const {
@@ -234,7 +236,7 @@ size_t BlockOfCode::SpaceRemaining() const {
     return &top_[maxSize_] - current_ptr;
 }
 
-void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
+bool BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
 #ifdef _WIN32
     if (committed_size < size_ + codesize) {
         // The code space is only reserved (CodeAllocator), so everything up to the end of the next
@@ -247,11 +249,12 @@ void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
         constexpr DWORD protection = PAGE_EXECUTE_READWRITE;
 #    endif
         if (!VirtualAlloc(top_, new_size, MEM_COMMIT, protection)) {
-            throw Xbyak::Error(Xbyak::ERR_CANT_ALLOC);
+            return false;
         }
         committed_size = new_size;
     }
 #endif
+    return true;
 }
 
 HaltReason BlockOfCode::RunCode(void* jit_state, CodePtr code_ptr) const {
@@ -488,7 +491,9 @@ void* BlockOfCode::AllocateFromCodeSpace(size_t alloc_size) {
         XBYAK_THROW(Xbyak::ERR_CODE_IS_TOO_BIG);
     }
 
-    EnsureMemoryCommitted(alloc_size);
+    if (!EnsureMemoryCommitted(alloc_size)) {
+        throw Xbyak::Error(Xbyak::ERR_CANT_ALLOC);
+    }
 
     void* ret = getCurr<void*>();
     size_ += alloc_size;
