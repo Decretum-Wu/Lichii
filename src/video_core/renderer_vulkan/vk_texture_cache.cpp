@@ -1298,7 +1298,7 @@ StagingBufferRef TextureCacheRuntime::DownloadStagingBuffer(size_t size, bool de
 bool TextureCacheRuntime::CopyPackedDepthStencil(
     VkImage image, PixelFormat format, VkFormat host_format, std::span<const VkBuffer> packed_buffers,
     std::span<const size_t> offsets, std::span<const BufferImageCopy> copies, bool upload,
-    bool initialized) {
+    bool initialized, bool host_download) {
     const bool depth32 = format == PixelFormat::D32_FLOAT_S8_UINT;
     const bool depth_high = format == PixelFormat::S8_UINT_D24_UNORM ||
                             format == PixelFormat::X8_D24_UNORM;
@@ -1452,8 +1452,33 @@ bool TextureCacheRuntime::CopyPackedDepthStencil(
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                                0, barrier);
     });
-    for (size_t index = 0; index < packed_buffers.size(); ++index) {
-        convert(index);
+    const auto& first = transfers.front();
+    if (host_download && packed_buffers.size() == 1 && transfers.size() == 1 &&
+        first.parameters.row_texels == first.parameters.width &&
+        first.parameters.slice_texels == first.parameters.width * first.parameters.height) {
+        const auto local = staging_buffer_pool.Request(first.packed_size, MemoryUsage::DeviceLocal);
+        auto parameters = first.parameters;
+        parameters.packed_offset = 0;
+        depth_stencil_pack_pass->Dispatch(local.buffer, local.offset, first.packed_size,
+                                         scratch.buffer, scratch.offset + first.plane_offset,
+                                         first.plane_size, parameters);
+        const VkBufferCopy copy{local.offset, offsets[0] + copies[0].buffer_offset,
+                                first.packed_size};
+        scheduler.Record([src = local.buffer, dst = packed_buffers[0], copy](vk::CommandBuffer cmdbuf) {
+            cmdbuf.CopyBuffer(src, dst, copy);
+            const VkMemoryBarrier ready{
+                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_HOST_READ_BIT,
+            };
+            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                                   0, ready);
+        });
+    } else {
+        for (size_t index = 0; index < packed_buffers.size(); ++index) {
+            convert(index);
+        }
     }
     return true;
 }
@@ -3394,7 +3419,8 @@ void Image::DownloadMemory(VkBuffer buffer, size_t offset,
 }
 
 void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> offsets_span,
-                            std::span<const VideoCommon::BufferImageCopy> copies) {
+                            std::span<const VideoCommon::BufferImageCopy> copies,
+                            bool host_download) {
     if (!original_image) {
         LOG_CRITICAL(Render_Vulkan, "Missing image at download: gpu={:#x}, cpu={:#x}, type={}, format={}, flags={:#x}, size={}, dimensions={}x{}",
                      gpu_addr, cpu_addr, static_cast<u32>(info.type), static_cast<u32>(info.format),
@@ -3556,7 +3582,8 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
         return;
     } else if (!(aspect_mask & VK_IMAGE_ASPECT_DEPTH_BIT) ||
                !runtime->CopyPackedDepthStencil(*original_image, info.format, HostFormat(),
-                                                buffers_span, offsets_span, copies, false, true)) {
+                                                buffers_span, offsets_span, copies, false, true,
+                                                host_download)) {
         boost::container::small_vector<VkBuffer, 8> buffers_vector{};
         boost::container::small_vector<boost::container::small_vector<VkBufferImageCopy, 16>, 8>
             vk_copies;
@@ -3635,7 +3662,7 @@ void Image::DownloadMemory(const StagingBufferRef& map, std::span<const BufferIm
     std::array offsets{
         static_cast<size_t>(map.offset),
     };
-    DownloadMemory(buffers, offsets, copies);
+    DownloadMemory(buffers, offsets, copies, map.usage == MemoryUsage::Download);
 }
 
 VkImageView Image::StorageImageView(s32 level) noexcept {

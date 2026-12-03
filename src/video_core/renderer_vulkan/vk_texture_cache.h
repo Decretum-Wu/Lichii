@@ -177,7 +177,7 @@ public:
                                 std::span<const VkBuffer> packed_buffers,
                                 std::span<const size_t> offsets,
                                 std::span<const VideoCommon::BufferImageCopy> copies,
-                                bool upload, bool initialized);
+                                bool upload, bool initialized, bool host_download = false);
 
     void AccelerateImageUpload(Image&, const StagingBufferRef&,
                                std::span<const VideoCommon::SwizzleParameters>,
@@ -501,7 +501,8 @@ public:
                         std::span<const VideoCommon::BufferImageCopy> copies);
 
     void DownloadMemory(std::span<VkBuffer> buffers, std::span<size_t> offsets,
-                        std::span<const VideoCommon::BufferImageCopy> copies);
+                        std::span<const VideoCommon::BufferImageCopy> copies,
+                        bool host_download = false);
 
     void DownloadMemory(const StagingBufferRef& map,
                         std::span<const VideoCommon::BufferImageCopy> copies);
