@@ -186,20 +186,20 @@ private:
         wchar_t buffer[256]{};
         DWORD size = static_cast<DWORD>(sizeof(buffer));
         DWORD type = 0;
-        std::string name;
+        std::string result;
         if (RegQueryValueExW(key, L"ProcessorNameString", nullptr, &type,
                              reinterpret_cast<LPBYTE>(buffer), &size) == ERROR_SUCCESS &&
             type == REG_SZ) {
             const int utf8 = WideCharToMultiByte(CP_UTF8, 0, buffer, -1, nullptr, 0, nullptr,
                                                  nullptr);
             if (utf8 > 1) {
-                name.resize(static_cast<size_t>(utf8));
-                WideCharToMultiByte(CP_UTF8, 0, buffer, -1, name.data(), utf8, nullptr, nullptr);
-                name.resize(static_cast<size_t>(utf8 - 1));
+                result.resize(static_cast<size_t>(utf8));
+                WideCharToMultiByte(CP_UTF8, 0, buffer, -1, result.data(), utf8, nullptr, nullptr);
+                result.resize(static_cast<size_t>(utf8 - 1));
             }
         }
         RegCloseKey(key);
-        return name;
+        return result;
     }
 #else
     static std::string LinuxName() {
