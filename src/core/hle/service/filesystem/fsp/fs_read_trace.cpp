@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <mutex>
+#include <new>
 #include <vector>
 
 #include "common/logging.h"
@@ -38,7 +39,7 @@ double MiB(u64 bytes) {
 
 } // namespace
 
-void RecordRead(ReadTraceSource source, u64 bytes, Clock::duration elapsed) {
+void RecordRead(ReadTraceSource source, u64 bytes, Clock::duration elapsed) try {
     auto& s = stats[static_cast<std::size_t>(source)];
     std::scoped_lock lock{s.mutex};
     const auto now = Clock::now();
@@ -69,6 +70,8 @@ void RecordRead(ReadTraceSource source, u64 bytes, Clock::duration elapsed) {
              MiB(s.total_bytes), std::chrono::duration<double>(s.total_time).count());
     l.clear();
     s.window_bytes = 0;
+} catch (const std::bad_alloc&) {
+    // Timing diagnostics must not fail or terminate a file read.
 }
 
 } // namespace Service::FileSystem

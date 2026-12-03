@@ -14,8 +14,8 @@ IFile::IFile(Core::System& system_, FileSys::VirtualFile file_)
     : ServiceFramework{system_, "IFile"}, backend{std::make_unique<FileSys::Fsa::IFile>(file_)} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {0, D<&IFile::Read>, "Read"},
-        {1, D<&IFile::Write>, "Write"},
+        {0, D<&IFile::Read, FileSys::ResultAllocationMemoryFailedInFileSystemBuddyHeapA>, "Read"},
+        {1, D<&IFile::Write, FileSys::ResultAllocationMemoryFailedInFileSystemBuddyHeapA>, "Write"},
         {2, D<&IFile::Flush>, "Flush"},
         {3, D<&IFile::SetSize>, "SetSize"},
         {4, D<&IFile::GetSize>, "GetSize"},
