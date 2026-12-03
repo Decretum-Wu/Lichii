@@ -4,8 +4,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <new>
 #include <random>
 #include <string>
 #include <string_view>
@@ -140,6 +144,30 @@ FileSys::VirtualFile Backing(std::vector<u8> bytes) {
     return std::make_shared<FileSys::VectorVfsFile>(std::move(bytes));
 }
 
+class FailingNupBacking final : public FileSys::VectorVfsFile {
+public:
+    using VectorVfsFile::VectorVfsFile;
+
+    std::size_t GetSize() const override {
+        if (fail_open) {
+            fail_open = false;
+            throw std::bad_alloc{};
+        }
+        return VectorVfsFile::GetSize();
+    }
+
+    std::size_t Read(u8* data, std::size_t length, std::size_t offset) const override {
+        if (fail_read) {
+            fail_read = false;
+            throw std::bad_alloc{};
+        }
+        return VectorVfsFile::Read(data, length, offset);
+    }
+
+    mutable bool fail_open{};
+    mutable bool fail_read{};
+};
+
 bool ReadMatches(const FileSys::VirtualFile& file, const std::vector<u8>& content,
                  std::size_t offset, std::size_t length) {
     std::vector<u8> buffer(length);
@@ -181,6 +209,42 @@ std::size_t SpillBytes(const fs::path& dir) {
 #endif
 
 } // namespace
+
+TEST_CASE("NUP zstd retries after an allocation failure in its backing", "[nup][nup-read]") {
+    const auto content = Content(512 * 1024, 7);
+    TempDir temp;
+    for (const std::size_t cap : {std::size_t{128} << 10, std::size_t{2} << 20}) {
+        const auto backing = std::make_shared<FailingNupBacking>(BuildNup({ZstdMember(content)}));
+        NupContainer nup{backing, cap, temp.path};
+        REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+        const auto file = nup.OpenFile(0);
+        REQUIRE(file != nullptr);
+        std::packaged_task<bool()> retry{[&] {
+            const auto read_failed = [&] {
+                try {
+                    u8 byte{};
+                    file->Read(&byte, 1, 0);
+                    return false;
+                } catch (const std::bad_alloc&) {
+                    return true;
+                }
+            };
+            backing->fail_open = true;
+            if (!read_failed()) {
+                return false;
+            }
+            backing->fail_read = true;
+            return read_failed() && file->ReadAllBytes() == content;
+        }};
+        auto result = retry.get_future();
+        std::jthread worker{std::move(retry)};
+        if (result.wait_for(std::chrono::seconds{10}) != std::future_status::ready) {
+            std::fputs("NUP retry did not release its decoder after std::bad_alloc\n", stderr);
+            std::_Exit(1);
+        }
+        CHECK(result.get());
+    }
+}
 
 TEST_CASE("NUP zstd random reads match the source in memory and spilled", "[nup][nup-read]") {
     const std::vector<std::size_t> sizes{1, 100, 64 * 1024, 300 * 1024, 3 * 1024 * 1024};
