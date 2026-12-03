@@ -59,6 +59,10 @@ Vulkan compute and NVN pipeline builds use the SPIR-V emitter's result API. An e
 
 A rejected guest shader leaves its pipeline unavailable. Graphics and compute workers publish completion and wake callers even on rejection. Draws and dispatches skip the unavailable pipeline. Shader dumps are best-effort and validate the captured code range before reading it.
 
+The NVN renderer can skip draws while their shaders compile when their render targets have been used across frames. Draws with no render target or with a new target wait. Draws that write to guest memory also wait, and an eligible draw renders once its pipeline is available.
+
+ASTC decode displays malformed nonzero blocks as opaque magenta. Zero-filled blocks decode as transparent black. The NVN smart BC classifier keeps the color channels for malformed void-extent blocks, even when their encoded endpoints are grey.
+
 Render-pass creation uses attachment arrays sized for the color and depth/stencil targets and their resolves. A driver rejection returns its Vulkan status to the graphics worker, completes the failed pipeline build, and leaves no cache entry so a later lookup can retry. Graphics pipeline creation sizes vertex and blend state from the guest limits and accommodates all supported combinations of dynamic state.
 
 If the driver rejects the optional packed depth/stencil conversion shader, the texture cache logs the reason once and uses its direct copy path for the rest of the session.

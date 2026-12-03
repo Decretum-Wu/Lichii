@@ -1456,6 +1456,17 @@ TEST_CASE("NVN smart BC: classes of hand-built blocks, mixed textures, padding a
     REQUIRE(Classify(reserved) == Channels::Rgba);
     REQUIRE(Tegra::Texture::ASTC::IsOpaque(reserved)); // IsOpaque calls the error colour opaque
 
+    // A finite extent with high S and T equal to 1 is valid. Inverting the S interval
+    // makes both decoders show an error instead of the encoded grey.
+    auto bounded_grey = grey;
+    constexpr u64 finite_extent = 0xDFC | (u64{1} << 25) | (u64{1} << 51);
+    std::memcpy(bounded_grey.data(), &finite_extent, sizeof(finite_extent));
+    CHECK(Classify(bounded_grey) == Channels::Luminance);
+    auto invalid_extent = bounded_grey;
+    invalid_extent[1] |= 0x20; // low S becomes 2; high S is still 1
+    CHECK(Classify(invalid_extent) == Channels::Rgba);
+    CHECK(TexelChannels(DecodeAstcBlocks(invalid_extent, 4, 4)) == COLOUR);
+
     // One-partition blocks of each endpoint mode, on a mode the decoder accepts.
     for (const auto& [bw, bh] : {std::pair{4u, 4u}, std::pair{8u, 8u}, std::pair{12u, 12u}}) {
         const u32 mode = FindPlainMode(bw, bh);
@@ -1480,23 +1491,22 @@ TEST_CASE("NVN smart BC: classes of hand-built blocks, mixed textures, padding a
                 CHECK((TexelChannels(texels) & ~static_cast<u32>(channels)) == 0);
             }
         }
-        // A weight grid larger than the footprint decodes to the error colour: a 12x12 grid mode
-        // is RGBA at 4x4.
-        if (bw == 12) {
-            bool grid_found = false;
-            for (u32 m = 0; m < 2048 && !grid_found; ++m) {
-                const auto block = BlockWithMode(random, m, 0);
-                const std::vector<u8> big = DecodeAstcBlocks(block, 12, 12);
-                const std::vector<u8> small = DecodeAstcBlocks(block, 4, 4);
-                if (TexelChannels(big) == 0 && TexelChannels(small) == ALPHA &&
-                    std::all_of(small.begin(), small.end(), [](u8 v) { return v == 0; })) {
-                    grid_found = true;
-                    CHECK(Classify(block, 12, 12) == Channels::Luminance);
-                    CHECK(Classify(block, 4, 4) == Channels::Rgba);
-                }
-            }
-            CHECK(grid_found);
-        }
+    }
+
+    // Mode 4 is a 12x2 weight grid with one bit per weight. The zero endpoints give opaque
+    // black on a 12x12 footprint. The same nonzero block is invalid at 4x4 and gives magenta.
+    constexpr std::array<u8, 16> wide_grid{4};
+    CHECK(Classify(wide_grid, 12, 12) == Channels::Luminance);
+    CHECK(Classify(wide_grid, 4, 4) == Channels::Rgba);
+    const auto big = DecodeAstcBlocks(wide_grid, 12, 12);
+    const auto small = DecodeAstcBlocks(wide_grid, 4, 4);
+    constexpr std::array<u8, 4> BLACK{0, 0, 0, 255};
+    constexpr std::array<u8, 4> MAGENTA{255, 0, 255, 255};
+    for (size_t i = 0; i < big.size(); i += BLACK.size()) {
+        REQUIRE(std::equal(BLACK.begin(), BLACK.end(), big.begin() + i));
+    }
+    for (size_t i = 0; i < small.size(); i += MAGENTA.size()) {
+        REQUIRE(std::equal(MAGENTA.begin(), MAGENTA.end(), small.begin() + i));
     }
 
     // Mixed textures: the union of the blocks' channels.
@@ -1514,6 +1524,8 @@ TEST_CASE("NVN smart BC: classes of hand-built blocks, mixed textures, padding a
 
     // All-zero blocks (block-linear padding) are skipped; other error blocks are RGBA.
     const std::array<u8, 16> zero{};
+    const auto padding = DecodeAstcBlocks(zero, 4, 4);
+    CHECK(std::ranges::all_of(padding, [](u8 channel) { return channel == 0; }));
     bool empty = false;
     CHECK(Classify(join({zero, zero, zero}), 8, 8, &empty) == Channels::Luminance);
     CHECK(empty);
