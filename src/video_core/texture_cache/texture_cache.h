@@ -60,16 +60,10 @@ inline constexpr u64 DkbProgramId = 0x040074A01BF12000ULL;
     return program_id == 0x0400E95004038001ULL || program_id == 0x0400FF500E34A001ULL;
 }
 
-/// The titles whose extra 2D colour formats take the Maxwell GOB order: the two #2585 covers. X is
-/// deliberately absent until its own selector work (#2816) and tester evidence include them.
-[[nodiscard]] inline bool UsesXenobladeColourGobLayout(u64 program_id) {
-    return program_id == 0x0400E95004038001ULL || program_id == 0x0400FF500E34A001ULL;
-}
-
-/// The titles whose layout-sensitive bindings a GPU write may retire: the LUT titles and X, whose
-/// selector work extends the same writes to it.
+/// The three Monolith Switch 2 Editions that hint the Maxwell GOB order on their colour textures:
+/// DE and XC2 (the LUT titles) and X.
 [[nodiscard]] inline bool IsXenobladeSwitch2Title(u64 program_id) {
-    return UsesXenobladeColourGobLayout(program_id) || program_id == 0x0400453019AA8001ULL;
+    return UsesXenobladeLutLayout(program_id) || program_id == 0x0400453019AA8001ULL;
 }
 
 /// The hinted colour formats ``IsMaxwellGobUpload`` does not cover by itself: 2D colour textures
@@ -4268,34 +4262,24 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     if (native && !image_id && !info.maxwell_gob_layout && info.type != ImageType::e3D &&
         config.load_store_hint != 0 && config.IsBlockLinear() && info.num_samples == 1 &&
         IsXenobladeColourGobFormat(info.format) && XenobladeColourGobEnabled() &&
-        UsesXenobladeColourGobLayout(Settings::GetCurrentProgramID())) {
-        // The rest of these titles' hinted colour art is in the Maxwell order too, and they hint
-        // their render targets as well. A target the GPU drew is in the native layout, so sample
-        // that image when the cache already holds one the view can be built from; otherwise the
-        // hint's order is taken for the new image.
-        ImageInfo native_info = info;
-        native_info.maxwell_gob_layout = false;
-        if (const ImageId native_id = FindImage(native_info, image_gpu_addr, RelaxedOptions{});
-            native_id) {
-            const ImageBase& image = slot_images[native_id];
-            if (image.IsSafeGpuCopy() && image.gpu_addr == image_gpu_addr &&
-                image.info.format == info.format && image.info.size == info.size &&
-                False(image.flags & ImageFlagBits::GuestReplacedContents) &&
-                std::ranges::none_of(image.overlapping_images, [&](ImageId other_id) {
-                    const ImageBase& other = slot_images[other_id];
-                    return !other.info.native_tiling &&
-                           other.modification_tick > image.modification_tick &&
-                           True(other.flags & ImageFlagBits::GpuModified) &&
-                           False(other.flags & (ImageFlagBits::Remapped |
-                                                ImageFlagBits::GuestReplacedContents));
-                })) {
-                image_id = native_id;
-            }
+        IsXenobladeSwitch2Title(Settings::GetCurrentProgramID())) {
+        // The rest of these titles' hinted colour art is in the Maxwell order too. They hint their
+        // render targets as well, and a target the GPU drew is in the native layout, so keep the
+        // image native when a GPU-written one covers its whole range.
+        info.maxwell_gob_layout = true;
+        const size_t size = CalculateGuestSizeInBytes(info);
+        if (const std::optional<DAddr> cpu_addr = ImageCpuAddress(image_gpu_addr, size)) {
+            ForEachImageInRegion(*cpu_addr, size, [&](ImageId, ImageBase& other) {
+                info.maxwell_gob_layout &=
+                    !(other.info.native_tiling &&
+                      True(other.flags & ImageFlagBits::GpuModified) &&
+                      False(other.flags &
+                            (ImageFlagBits::Remapped | ImageFlagBits::GuestReplacedContents)) &&
+                      other.IsSafeGpuCopy() &&
+                      CoversGuestRange(other.cpu_addr, other.cpu_addr_end, *cpu_addr, size));
+            });
         }
-        if (!image_id) {
-            info.maxwell_gob_layout = true;
-        }
-        xenoblade_gob_copy = true;
+        xenoblade_gob_copy = info.maxwell_gob_layout;
     }
     if (!image_id) {
         image_id = FindOrInsertImage(info, image_gpu_addr, RelaxedOptions{}, &retry);
@@ -4317,10 +4301,11 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     ImageViewBase& image_view = slot_image_views[image_view_id];
     image_view.flags |= ImageViewFlagBits::Strong;
     image.flags |= ImageFlagBits::Strong;
-    // A layout-sensitive binding: a provisional GOB-order copy, or one of the widened formats that
-    // chose between the copy and the GPU-written image. A guest write or a newer cross-layout GPU
-    // write retires it, so the next lookup resolves the layout again.
-    image.xenoblade_gob_view |= xenoblade_gob || xenoblade_gob_copy;
+    // A GOB-order view of an image no GPU write covered yet: once one does (a render target the
+    // game sampled before drawing to it, as its title screen does on a fresh boot), drop the view
+    // so the next lookup takes the GPU-written image.
+    image.xenoblade_gob_view |=
+        xenoblade_gob || (xenoblade_gob_copy && False(image.flags & ImageFlagBits::GpuModified));
     return image_view_id;
 }
 
@@ -6204,7 +6189,7 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     image.storage_written_levels = 0;
     SetModificationTick(slot_images, image, ++modification_tick);
     if (image.overlapping_images.empty() ||
-        !IsXenobladeSwitch2Title(Settings::GetCurrentProgramID())) {
+        !UsesXenobladeLutLayout(Settings::GetCurrentProgramID())) {
         return;
     }
     for (ImageId other_id : image.overlapping_images) {
@@ -6212,19 +6197,12 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
         if (image.info.native_tiling == other.info.native_tiling) {
             continue;
         }
-        // A provisional copy of one of these titles' extra colour formats, in the GOB or the
-        // native order, is only dropped when this write's image is one its next lookup would take
-        // instead: it must cover the whole copy and be reusable for it. A partly overlapping one
-        // would be looked up into that order again and invalidated on every write, rebuilding the
-        // image tables each frame. A binding that took the native order keeps the any-overlap rule,
-        // so a partial write that replaces its bytes retires it. The R8, BCn and LUT bindings keep
-        // their rule as before.
-        if (other.info.type != ImageType::e3D && IsXenobladeColourGobFormat(other.info.format) &&
-            other.info.maxwell_gob_layout &&
-            !(CoversGuestRange(image.cpu_addr, image.cpu_addr_end, other.cpu_addr,
-                               other.cpu_addr_end - other.cpu_addr) &&
-              image.IsSafeGpuCopy() && image.gpu_addr == other.gpu_addr &&
-              image.info.format == other.info.format && image.info.size == other.info.size)) {
+        // A 2D GOB-order copy is only dropped when this write's image covers all of it: then its
+        // next lookup finds this image instead. A partly overlapping copy would be looked up into
+        // the GOB order again and invalidated on every write, rebuilding the image tables each
+        // frame.
+        if (other.info.type != ImageType::e3D &&
+            (other.cpu_addr < image.cpu_addr || other.cpu_addr_end > image.cpu_addr_end)) {
             continue;
         }
         InvalidateXenobladeGobViews(other);

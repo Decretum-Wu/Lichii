@@ -1067,11 +1067,8 @@ TEST_CASE("Xenoblade hints the rest of its colour formats in the Maxwell GOB ord
     CHECK_FALSE(IsXenobladeColourGobFormat(Format::D32_FLOAT));
     CHECK_FALSE(IsXenobladeColourGobFormat(Format::S8_UINT));
 
-    // The widened formats are DE's and XC2's; X keeps its own selector until #2816 lands.
-    CHECK(UsesXenobladeColourGobLayout(0x0400FF500E34A001ULL));
-    CHECK(UsesXenobladeColourGobLayout(0x0400E95004038001ULL));
-    CHECK_FALSE(UsesXenobladeColourGobLayout(0x0400453019AA8001ULL));
-    CHECK_FALSE(UsesXenobladeColourGobLayout(0x0400C3F00006E000ULL));
+    CHECK(IsXenobladeSwitch2Title(0x0400FF500E34A001ULL));
+    CHECK(IsXenobladeSwitch2Title(0x0400E95004038001ULL));
     CHECK(IsXenobladeSwitch2Title(0x0400453019AA8001ULL));
     CHECK_FALSE(IsXenobladeSwitch2Title(0x0400C3F00006E000ULL));
 
