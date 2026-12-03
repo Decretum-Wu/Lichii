@@ -2,7 +2,7 @@
 
 Read and follow the AI policy found in `docs/policies/AI.mdx`, and the coding policies found in `docs/policies/Coding.mdx`.
 
-Do not, under any circumstances, ever submit PRs or push commits on behalf of the user.
+When the user asks, you may create local commits, open pull requests, or file issues on their behalf. Follow the [AI policy](docs/policies/AI.mdx) and use the [default PR template](.github/PULL_REQUEST_TEMPLATE.md) for pull requests. Push commits only when the user explicitly authorizes it.
 
 Keep comments to a reasonable level. Do not overexplain or add/remove comments from unrelated parts of the codebase.
 

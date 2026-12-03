@@ -9,11 +9,11 @@ sidebar_label: Development
 1. Check open issues and pull requests before starting. Discuss larger features and refactors first.
 2. Fork the repository, create a focused branch from `nx2`, and follow the [coding guidelines](./policies/Coding).
 3. Build and test the affected behavior. For platform setup and dependencies, see [Building](./Build).
-4. Review your diff, then open a pull request to `Djihads80/Eglantine` with `nx2` as its base. Explain the problem, the change, and how you tested it; link related issues.
+4. Review your diff, then open a pull request to `Djihads80/Eglantine` with `nx2` as its base. Use the default PR template to explain the problem, the change, and how you tested it. Link related issues.
 5. Keep the branch up to date with `nx2` and respond to review feedback. Maintainers may modify submitted patches.
 
 :::warning[AI-assisted contributions]
-Follow the [AI policy](./policies/AI): disclose AI use in both the commit message and pull request description, review and test the changes yourself, and be prepared to explain and revise every line. Commit messages and pull request descriptions must be written by you. AI agents must not add sign-off or co-author trailers.
+Follow the [AI policy](./policies/AI). You may ask an agent to commit, open a pull request using the default template, or file an issue. Disclose AI use in the pull request description. Commit attribution follows your system settings. Review and test code changes yourself, be prepared to explain and revise every line, and add your own sign-off where required.
 :::
 
 ## Build and test
@@ -103,7 +103,7 @@ The repository has `.codespellrc` configuration, but current GitHub workflows do
 
 ## Commits and pull request review
 
-Use a concise, human-written commit subject that describes the intent. The legacy examples below show the project's optional namespace and type-prefix convention; keep namespaces focused and generally no deeper than two levels (with `hle` as the stated exception).
+Use a concise commit subject that describes the intent. The legacy examples below show the project's optional namespace and type-prefix convention; keep namespaces focused and generally no deeper than two levels (with `hle` as the stated exception).
 
 ```text
 [desktop] feat: implement firmware install from ZIP
@@ -111,7 +111,7 @@ Use a concise, human-written commit subject that describes the intent. The legac
 [cmake, core] Unbreak FreeBSD building process
 ```
 
-Commit messages inside a pull request are not required to use namespaces, but it is recommended. Maintainers may change namespaces. Follow the AI policy's commit-message disclosure requirements when applicable.
+Commit messages inside a pull request are not required to use namespaces, but it is recommended. Maintainers may change namespaces. Follow your system settings for commit attribution and disclose AI assistance in the pull request description.
 
 :::tip[Before requesting review]
 Review the complete diff, check for unrelated changes, and include concise reproduction or verification steps in the pull request. Test the changes yourself; reviewers may ask for revisions, and maintainers may update patches.
