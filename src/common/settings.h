@@ -744,7 +744,8 @@ struct Values {
 
     // Final Fantasy Resonance: clear the transition routine's moved-out pointer after it is freed, so
     // a later pass cannot walk or free it again (loader/ffr_transition_patch.h, #1222).
-    SwitchableSetting<bool> ffr_transition_fix{linkage, true, "ffr_transition_fix", Category::Core};
+    SwitchableSetting<bool> ffr_transition_fix{linkage, true, "ffr_transition_fix",
+                                               Category::RendererAdvanced};
 
     // Hyrule Warriors: Age of Imprisonment: 30 FPS at normal game speed while 60 can't be held,
     // or always (core/hle/service/nx2_frame_interval.h).
