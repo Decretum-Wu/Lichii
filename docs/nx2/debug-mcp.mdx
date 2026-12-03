@@ -28,6 +28,8 @@ The Qt app binary is `eglantine`; the CLI build is `eden-cli`. The server accept
 | `EDEN_NX2_FRAME_DUMP_AT=<seconds>\|<frame>f\|file` | Selects when the startup dump runs; defaults to 60 seconds. `file` waits for `<dir>/capture.now`, checked every 30 presented frames. |
 | `EDEN_NX2_FRAME_DUMP_SAMPLED=1` | Includes sampled textures, bound uniform/storage buffers, and compute dispatch group counts in the startup dump. |
 | `EDEN_NX2_REJECT_HASH=<key-or-hash>,...` | Rejects native shader programs at startup by native program key or shader hash. |
+| `EDEN_NX2_DMA_FALLBACK_TRACE=1` | Logs pitch-to-block-linear DMA fallback reads and texture readback batches taking at least 10 ms, including copy sizes, image formats and GPU wait times. Intended for diagnostic runs; logs can contain guest addresses and add overhead. |
+| `EDEN_NX2_READBACK_SPLIT_TRACE=1` | Adds a GPU wait immediately before each texture readback batch, reporting its duration separately from the copy wait and logging a few host call stacks on Linux. This changes submission timing and can slow the game; use only for diagnosis. |
 
 :::warning[Keep the server local]
 The debug endpoint can inspect and control a running game. It accepts loopback hosts only; do not expose it through a network proxy or port forward.

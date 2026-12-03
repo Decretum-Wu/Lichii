@@ -8,6 +8,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstdlib>
+#include <chrono>
 #include "common/algorithm.h"
 #include "common/assert.h"
 #include "common/logging.h"
@@ -334,8 +335,26 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     const GPUVAddr src_addr = reverse_rows ? src_operand.address - row_distance
                                           : src_operand.address;
     GPUVAddr dst_addr = regs.offset_out;
+    static const bool trace_fallback = std::getenv("EDEN_NX2_DMA_FALLBACK_TRACE") != nullptr;
+    const auto read_start = trace_fallback ? std::chrono::steady_clock::now()
+                                           : std::chrono::steady_clock::time_point{};
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, src_addr, src_size, &read_buffer);
+    if (trace_fallback) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - read_start).count();
+        if (elapsed >= 10000) {
+            LOG_INFO(HW_GPU, "nx2 DMA fallback: src={:#x} dst={:#x} source_bytes={} "
+                     "destination_bytes={} rows={} row_bytes={} pitch={} reverse={} layer={} "
+                     "dst_width={} dst_height={} dst_depth={} block_height={} block_depth={} "
+                     "remap={} read_us={} reason={}",
+                     src_addr, dst_addr, src_size, dst_size, regs.line_count, regs.line_length_in,
+                     regs.pitch_in, reverse_rows, dst_params.layer, dst_params.width, height, depth,
+                     block_height, block_depth, is_remapping, elapsed,
+                     reverse_rows ? "reverse rows" : dst_params.layer != 0 ? "destination layer" :
+                     "no eligible cached image");
+        }
+    }
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
         tmp_write_buffer(memory_manager, dst_addr, dst_size, &write_buffer);
 
