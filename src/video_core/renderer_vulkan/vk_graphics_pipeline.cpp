@@ -2022,7 +2022,8 @@ void GraphicsPipeline::BindStorageBuffers(size_t stage) {
             const VideoCommon::PointerWindowRange& bound{used ? window : pointer_windows[0]};
             const auto [base, size] = buffer_cache.BindGraphicsStorageBufferRange(
                 stage, ssbo_index, bound.gpu_addr,
-                (std::max)(bound.size, static_cast<u32>(sizeof(u64))), desc.is_written && used);
+                used ? bound.size : (std::max)(bound.size, static_cast<u32>(sizeof(u64))),
+                desc.is_written && used);
             // Every stage reads the same words: a window one stage could not bind is searched
             // by none of them
             const u32 bit{1U << index};
