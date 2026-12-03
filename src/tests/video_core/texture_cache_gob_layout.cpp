@@ -1050,3 +1050,36 @@ TEST_CASE("A clear refreshes a target bound at a slot it does not name and a 3D 
     regs.rt[1].address_low = 0;
     CHECK(clear(volume_bound, 0) == std::vector<GPUVAddr>{volume_addr});
 }
+
+TEST_CASE("Xenoblade hints the rest of its colour formats in the Maxwell GOB order",
+          "[video_core][texture_cache][gob_layout]") {
+    using namespace VideoCommon;
+    using Format = VideoCore::Surface::PixelFormat;
+
+    // DE's skin, terrain and shading-ramp textures are A8B8G8R8. The R8 and BCn upload rule
+    // misses them, so the cache takes the Maxwell order for any other 2D colour format.
+    CHECK(IsXenobladeColourGobFormat(Format::A8B8G8R8_UNORM));
+    CHECK(IsXenobladeColourGobFormat(Format::A2B10G10R10_UNORM));
+    CHECK(IsXenobladeColourGobFormat(Format::B8G8R8A8_UNORM));
+    CHECK_FALSE(IsXenobladeColourGobFormat(Format::R8_UNORM));
+    CHECK_FALSE(IsXenobladeColourGobFormat(Format::BC7_UNORM));
+    CHECK_FALSE(IsXenobladeColourGobFormat(Format::BC1_RGBA_UNORM));
+    CHECK_FALSE(IsXenobladeColourGobFormat(Format::D32_FLOAT));
+    CHECK_FALSE(IsXenobladeColourGobFormat(Format::S8_UINT));
+
+    // The widened formats are DE's and XC2's; X keeps its own selector until #2816 lands.
+    CHECK(UsesXenobladeColourGobLayout(0x0400FF500E34A001ULL));
+    CHECK(UsesXenobladeColourGobLayout(0x0400E95004038001ULL));
+    CHECK_FALSE(UsesXenobladeColourGobLayout(0x0400453019AA8001ULL));
+    CHECK_FALSE(UsesXenobladeColourGobLayout(0x0400C3F00006E000ULL));
+    CHECK(IsXenobladeSwitch2Title(0x0400453019AA8001ULL));
+    CHECK_FALSE(IsXenobladeSwitch2Title(0x0400C3F00006E000ULL));
+
+    // A render target the GPU drew stays native only for the whole range the descriptor asks for,
+    // so a partly covered range still takes the Maxwell order and a smaller target cannot force
+    // an uploaded atlas native.
+    CHECK(CoversGuestRange(0x1000, 0x2000, 0x1000, 0x1000));
+    CHECK(CoversGuestRange(0x1000, 0x2000, 0x1800, 0x800));
+    CHECK_FALSE(CoversGuestRange(0x1000, 0x2000, 0x1800, 0x900));
+    CHECK_FALSE(CoversGuestRange(0x1100, 0x2000, 0x1000, 0x100));
+}
