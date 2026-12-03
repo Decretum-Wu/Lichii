@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <deque>
@@ -46,6 +47,7 @@ struct ImagePool {
                   "the pool's entries and images must move without throwing");
 
     static constexpr auto MaxAge = std::chrono::seconds{5};
+    static constexpr u64 MaxPoolBytes = 1ULL << 30;
     /// Images that left the pool (expired, over the cap, trimmed) are destroyed a few at a time by
     /// the pool's later calls, outside its lock, instead of all at once where they left.
     static constexpr size_t DestroysPerCall = 2;
@@ -61,13 +63,15 @@ struct ImagePool {
     }
 
     explicit ImagePool(u64 fixed_cap_ = 0)
-        : fixed_cap{fixed_cap_}, cap{fixed_cap_ != 0 ? fixed_cap_ : 256ULL << 20} {}
+        : fixed_cap{(std::min)(fixed_cap_, MaxPoolBytes)},
+          cap{fixed_cap != 0 ? fixed_cap : 256ULL << 20} {}
 
     std::mutex mutex;
     Entries entries;
     Entries doomed;
     u64 bytes = 0;
     u64 doomed_bytes = 0;
+    u64 destroying_bytes = 0;
     /// EDEN_NX2_IMAGE_POOL_MIB fixes the cap; else the texture cache sets it (SetImagePoolCap).
     const u64 fixed_cap;
     u64 cap;
@@ -76,6 +80,25 @@ struct ImagePool {
     /// Puts not kept for their size (MaxImageBytes or more), their bytes, and all bytes put.
     u64 too_large = 0, too_large_bytes = 0, put_bytes = 0;
     Clock::time_point last_log = Clock::now();
+
+    [[nodiscard]] u64 RetainedBytes() const noexcept {
+        return bytes + doomed_bytes + destroying_bytes;
+    }
+
+    void SetCap(u64 next) noexcept {
+        next = (std::min)(next, MaxPoolBytes);
+        {
+            std::scoped_lock lock{mutex};
+            if (fixed_cap != 0 || cap == next) {
+                return;
+            }
+            cap = next;
+            if (RetainedBytes() <= cap) {
+                return;
+            }
+        }
+        Trim(next);
+    }
 
     /// `mutex` held: the oldest entry leaves for `doomed`, or is destroyed at once if that cannot
     /// allocate. The counters change only once it has moved.
@@ -103,24 +126,9 @@ struct ImagePool {
         }
     }
 
-    /// Destroys up to `count` doomed images, and more while the doomed ones hold more than the cap:
-    /// the pool's own bytes and those still to destroy stay within twice the cap however the
-    /// images that leave it are sized. One at a time: taken under the lock, destroyed after it.
+    /// Destroys up to `count` doomed images, and more if the aggregate is over the cap.
     void DestroyDoomed(size_t count) noexcept {
-        for (size_t taken = 0;; ++taken) {
-            Image image;
-            {
-                std::scoped_lock lock{mutex};
-                if (doomed.empty() || (taken >= count && doomed_bytes <= cap)) {
-                    return;
-                }
-                doomed_bytes -= doomed.front().bytes;
-                image = std::move(doomed.front().image);
-                doomed.pop_front();
-                ++destroyed;
-            }
-            // `image` is destroyed here.
-        }
+        Drain(std::nullopt, count);
     }
 
     /// `mutex` held.
@@ -171,7 +179,7 @@ struct ImagePool {
     void Put(const Key& key, Image&& image, u64 size, u64 guest_size = 0) noexcept {
         Entry entry{key, std::move(image), size, {}};
         {
-            std::scoped_lock lock{mutex};
+            std::unique_lock lock{mutex};
             put_bytes += size;
             if (size >= MaxImageBytes || !KeepsGuestSize(guest_size)) {
                 ++too_large;
@@ -182,6 +190,16 @@ struct ImagePool {
                 return;
             }
             const auto now = Clock::now();
+            DropOld(now);
+            if (RetainedBytes() > cap - size) {
+                const u64 target = cap - size;
+                lock.unlock();
+                Trim(target);
+                lock.lock();
+                if (size > cap || RetainedBytes() > cap - size) {
+                    return;
+                }
+            }
             entry.at = now;
             try {
                 // No effect if it throws: `entry` still holds the image.
@@ -192,7 +210,6 @@ struct ImagePool {
             }
             bytes += size;
             ++puts;
-            DropOld(now);
         }
         DestroyDoomed(DestroysPerCall);
     }
@@ -214,25 +231,32 @@ struct ImagePool {
     /// the oldest doomed ones until the total is within it. One at a time, with no container:
     /// taken under the lock, destroyed after it.
     void Trim(u64 target) noexcept {
-        for (;;) {
+        Drain(target, 0);
+    }
+
+private:
+    void Drain(std::optional<u64> target, size_t count) noexcept {
+        u64 freed = 0;
+        for (size_t taken = 0;; ++taken) {
             Image image;
             {
                 std::scoped_lock lock{mutex};
-                if (!doomed.empty() && bytes + doomed_bytes > target) {
-                    doomed_bytes -= doomed.front().bytes;
-                    image = std::move(doomed.front().image);
-                    doomed.pop_front();
-                } else if (!entries.empty() && bytes > target) {
-                    ++trimmed;
-                    bytes -= entries.front().bytes;
-                    image = std::move(entries.front().image);
-                    entries.pop_front();
-                } else {
+                destroying_bytes -= freed;
+                const bool over = RetainedBytes() > target.value_or(cap);
+                const bool from_doomed = !doomed.empty() && (over || taken < count);
+                if (!from_doomed && (!target || !over || entries.empty())) {
                     return;
                 }
+                auto& queue = from_doomed ? doomed : entries;
+                auto& queued_bytes = from_doomed ? doomed_bytes : bytes;
+                freed = queue.front().bytes;
+                image = std::move(queue.front().image);
+                queue.pop_front();
+                queued_bytes -= freed;
+                destroying_bytes += freed;
+                trimmed += !from_doomed;
                 ++destroyed;
             }
-            // `image` is destroyed here.
         }
     }
 };

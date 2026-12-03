@@ -583,8 +583,8 @@ constexpr u64 MaxFreeTranscodeBytes = u64{256} << 20;
 // render targets at shifting offsets of a transient heap: while the camera moves, about 80 a second
 // are made and collected again, with a handful of shapes. A taken image starts with an undefined
 // layout and its previous user's contents; where its first use defines none of it, the texture
-// cache gives it zeros (DefineRecycledContents). EDEN_NX2_IMAGE_POOL_MIB caps the bytes kept
-// (default 256).
+// cache gives it zeros (DefineRecycledContents). EDEN_NX2_IMAGE_POOL_MIB caps retained allocation
+// bytes including deferred frees (initially 256 MiB, maximum 1024 MiB).
 [[nodiscard]] bool ImagePoolEnabled() {
     static const bool enabled = [] {
         const char* value = std::getenv("EDEN_NX2_IMAGE_POOL");
@@ -604,7 +604,8 @@ using ImagePool = VideoCommon::ImagePool<vk::Image, ImagePoolKey>;
 [[nodiscard]] ImagePool* GetImagePool() noexcept {
     static ImagePool* const pool = []() noexcept {
         const char* value = std::getenv("EDEN_NX2_IMAGE_POOL_MIB");
-        const u64 fixed_cap = value != nullptr ? std::strtoull(value, nullptr, 10) << 20 : 0ULL;
+        const u64 mib = value != nullptr ? std::strtoull(value, nullptr, 10) : 0;
+        const u64 fixed_cap = (std::min)(mib, ImagePool::MaxPoolBytes >> 20) << 20;
         static std::optional<ImagePool> storage;
         return VideoCommon::TryMakePool(storage, fixed_cap);
     }();
@@ -3212,15 +3213,12 @@ u64 TextureCacheRuntime::PooledImageBytes() const {
         return 0;
     }
     std::scoped_lock lock{pool->mutex};
-    return pool->bytes + pool->doomed_bytes;
+    return pool->RetainedBytes();
 }
 
 void TextureCacheRuntime::SetImagePoolCap(u64 cap_bytes) {
     if (ImagePool* const pool = ImagePoolEnabled() ? GetImagePool() : nullptr) {
-        std::scoped_lock lock{pool->mutex};
-        if (pool->fixed_cap == 0) {
-            pool->cap = cap_bytes;
-        }
+        pool->SetCap(cap_bytes);
     }
 }
 

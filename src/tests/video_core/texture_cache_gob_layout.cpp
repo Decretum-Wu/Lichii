@@ -284,7 +284,9 @@ namespace VideoCommon {
 
 struct TextureCacheTestAccess {
     template <class C>
-    using RecycledCase = typename C::RecycledCase;
+    static constexpr auto FirstRecycledCase() {
+        return C::RecycledCase::StaleSkip;
+    }
     template <class C>
     static void LeaveWithoutContents(C& cache, ImageId id, bool recycled, bool may_allocate) {
         cache.LeaveWithoutContents(cache.slot_images[id], recycled, C::RecycledCase::StaleSkip,
@@ -1024,10 +1026,11 @@ TEST_CASE("A pooled image whose first use defines none of it is given zeros, any
 }
 
 namespace {
+using RecycledCase = decltype(Access::FirstRecycledCase<Cache>());
+
 // A pooled image refreshed for the first time through one of the exits that define none of it:
 // the runtime is asked for zeros exactly once, and the image is no longer marked as pooled.
-void CheckPooledExit(Fixture& f, VideoCommon::ImageId id, Access::RecycledCase<Cache> what,
-                     bool may_allocate) {
+void CheckPooledExit(Fixture& f, VideoCommon::ImageId id, RecycledCase what, bool may_allocate) {
     auto& image = Access::Image(*f.cache, id);
     CHECK_FALSE(image.recycled);
     CHECK(f.runtime.defined_calls == 1);
@@ -1053,14 +1056,14 @@ TEST_CASE("A pooled image's first refresh gives it zeros where nothing is upload
         Access::MarkStale(cache, image.cpu_addr, image.guest_size_bytes);
         image.recycled = true;
         Access::RefreshContents(cache, id);
-        CheckPooledExit(f, id, Access::RecycledCase<Cache>::StaleSkip, true);
+        CheckPooledExit(f, id, RecycledCase::StaleSkip, true);
     }
     SECTION("The host-memory backoff for a large image") {
         Access::BackOffUploads(cache);
         image.guest_size_bytes = 64ULL << 20;
         image.recycled = true;
         Access::RefreshContents(cache, id);
-        CheckPooledExit(f, id, Access::RecycledCase<Cache>::MemoryBackoff, false);
+        CheckPooledExit(f, id, RecycledCase::MemoryBackoff, false);
     }
     SECTION("A layered upload that cannot allocate") {
         // Its staging fails, before any guest memory is read.
@@ -1069,7 +1072,7 @@ TEST_CASE("A pooled image's first refresh gives it zeros where nothing is upload
         image.flags |= VideoCommon::ImageFlagBits::CompactLayers;
         image.recycled = true;
         Access::RefreshContents(cache, id);
-        CheckPooledExit(f, id, Access::RecycledCase<Cache>::LayersNoMemory, false);
+        CheckPooledExit(f, id, RecycledCase::LayersNoMemory, false);
     }
     SECTION("An upload that cannot allocate") {
         f.runtime.immediate_staging = true;
@@ -1079,7 +1082,7 @@ TEST_CASE("A pooled image's first refresh gives it zeros where nothing is upload
         };
         image.recycled = true;
         Access::RefreshContents(cache, id);
-        CheckPooledExit(f, id, Access::RecycledCase<Cache>::UploadNoMemory, false);
+        CheckPooledExit(f, id, RecycledCase::UploadNoMemory, false);
     }
     SECTION("A refresh that is not its first leaves it to the upload") {
         image.recycled = false;

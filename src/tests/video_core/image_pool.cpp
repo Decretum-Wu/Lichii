@@ -3,12 +3,14 @@
 
 #include <algorithm>
 #include <deque>
+#include <latch>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
 #include <random>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -95,6 +97,7 @@ void CheckConsistent(Pool& pool, int images_put) {
     }
     CHECK(pool.bytes == bytes);
     CHECK(pool.doomed_bytes == doomed_bytes);
+    CHECK(pool.RetainedBytes() == bytes + doomed_bytes);
     for (int id = 1; id <= images_put; ++id) {
         const int destroyed = g_destroyed.contains(id) ? g_destroyed[id] : 0;
         CHECK(held[id] + destroyed == 1);
@@ -159,7 +162,7 @@ long FailEachAllocation(int images, Setup setup, Run run) {
 
 TEST_CASE("Image pool: a put that cannot allocate destroys the image, counters intact",
           "[video_core][image_pool]") {
-    // 64 puts of 1 MiB into an 8 MiB cap: each put past the cap also dooms the oldest entry.
+    // 64 puts of 1 MiB into an 8 MiB cap: puts past the cap destroy the oldest entry.
     const long injected =
         FailEachAllocation(64, [](Pool&) {}, [](Pool& pool) { Fill(pool, 1, 64, MiB); });
     CHECK(injected > 0);
@@ -167,10 +170,16 @@ TEST_CASE("Image pool: a put that cannot allocate destroys the image, counters i
 
 TEST_CASE("Image pool: an entry that cannot be doomed is destroyed at once, counters intact",
           "[video_core][image_pool]") {
-    // The pool is full; then one put of the cap's size dooms all of it (each Doom may allocate).
+    // The old entries expire in one Put; each Doom can allocate.
     const long injected = FailEachAllocation(
-        33, [](Pool& pool) { Fill(pool, 1, 32, MiB / 4); },
-        [](Pool& pool) { pool.Put(7, FakeImage{33}, 8 * MiB); });
+        33,
+        [](Pool& pool) {
+            Fill(pool, 1, 32, MiB / 4);
+            for (auto& entry : pool.entries) {
+                entry.at -= 2 * Pool::MaxAge;
+            }
+        },
+        [](Pool& pool) { pool.Put(7, FakeImage{33}, MiB / 4); });
     CHECK(injected > 0);
 }
 
@@ -262,10 +271,75 @@ TEST_CASE("Image pool: DestroyDoomed goes past its count while the doomed exceed
         std::scoped_lock lock{pool.mutex};
         pool.DropOld(Pool::Clock::now());
     }
-    // 7 doomed, 7 MiB, over a 1 MiB cap: it goes until 1 MiB is left, not just two.
+    // The single reusable image already occupies the cap, so all seven doomed images go.
     pool.DestroyDoomed(Pool::DestroysPerCall);
-    CHECK(pool.doomed_bytes == MiB);
+    CHECK(pool.doomed_bytes == 0);
+    CHECK(pool.RetainedBytes() == MiB);
     CheckConsistent(pool, 8);
+}
+
+TEST_CASE("Image pool: replacement admissions count images waiting to be destroyed",
+          "[video_core][image_pool]") {
+    Reset();
+    Pool pool{4 * Pool::MaxPoolBytes};
+    REQUIRE(pool.fixed_cap == Pool::MaxPoolBytes);
+    Fill(pool, 1, 1024, MiB);
+    for (auto& entry : pool.entries) {
+        entry.at -= 2 * Pool::MaxAge;
+    }
+    pool.Put(-1, FakeImage{1025}, MiB);
+    REQUIRE(pool.doomed_bytes != 0);
+    for (int id = 1026; id <= 1064; ++id) {
+        pool.Put(id, FakeImage{id}, 24 * MiB);
+        CHECK(pool.RetainedBytes() <= Pool::MaxPoolBytes);
+    }
+    CHECK(pool.bytes == 937 * MiB);
+    CheckConsistent(pool, 1064);
+    pool.Trim(0);
+    CHECK(pool.RetainedBytes() == 0);
+    CheckConsistent(pool, 1064);
+}
+
+TEST_CASE("Image pool: a destructor still running occupies its allocation budget",
+          "[video_core][image_pool]") {
+    struct Gate {
+        std::latch entered{1};
+        std::latch leave{1};
+    } gate;
+    struct Image {
+        explicit Image(Gate* gate_ = nullptr) noexcept : gate{gate_} {}
+        Image(Image&& rhs) noexcept : gate{std::exchange(rhs.gate, nullptr)} {}
+        Image& operator=(Image&& rhs) noexcept {
+            std::swap(gate, rhs.gate);
+            return *this;
+        }
+        ~Image() {
+            if (gate != nullptr) {
+                gate->entered.count_down();
+                gate->leave.wait();
+            }
+        }
+        Gate* gate;
+    };
+    VideoCommon::ImagePool<Image, int> pool;
+    pool.SetCap(MiB);
+    pool.Put(1, Image{&gate}, MiB);
+    std::jthread trim([&pool] { pool.Trim(0); });
+    gate.entered.wait();
+    pool.Put(2, Image{}, MiB);
+    {
+        std::scoped_lock lock{pool.mutex};
+        CHECK(pool.entries.empty());
+        CHECK(pool.doomed.empty());
+        CHECK(pool.RetainedBytes() == MiB);
+    }
+    gate.leave.count_down();
+    trim.join();
+    CHECK(pool.RetainedBytes() == 0);
+    pool.Put(3, Image{}, MiB);
+    CHECK(pool.RetainedBytes() == MiB);
+    pool.SetCap(0);
+    CHECK(pool.RetainedBytes() == 0);
 }
 
 TEST_CASE("Image pool: Trim matches the move-to-doomed policy over seeded cases",
