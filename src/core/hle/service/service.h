@@ -211,14 +211,14 @@ protected:
     }
 
 protected:
-    template <bool Domain, auto F>
+    template <bool Domain, auto F, Result AllocationFailure = ResultSuccess>
     void CmifReplyWrap(HLERequestContext& ctx);
 
     /**
      * Wraps the template pointer-to-member function for use in a domain session.
      */
-    template <auto F>
-    static constexpr HandlerFnP<Self> D = &Self::template CmifReplyWrap<true, F>;
+    template <auto F, Result AllocationFailure = ResultSuccess>
+    static constexpr HandlerFnP<Self> D = &Self::template CmifReplyWrap<true, F, AllocationFailure>;
 
     /**
      * Wraps the template pointer-to-member function for use in a non-domain session.

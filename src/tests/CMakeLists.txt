@@ -118,6 +118,7 @@ add_executable(tests
     video_core/far_plane_position.cpp
     video_core/storage_buffer_shared_tracking.cpp
     core/nup_validation.cpp
+    core/fs_read_allocation_failure.cpp
     core/fs_read_throttle.cpp
     core/npdm_kac.cpp
     core/nx_archive.cpp
