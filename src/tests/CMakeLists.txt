@@ -230,6 +230,7 @@ add_executable(tests
     video_core/vulkan_pipeline_binaries.cpp
     video_core/vulkan_buffer_oom.cpp
     video_core/vk_staging_buffer_entries.cpp
+    video_core/vk_staging_buffer_pool.cpp
     video_core/pipeline_layout_cache.cpp
     video_core/shader_precache.cpp
     video_core/shader_object_pool.cpp
@@ -413,8 +414,9 @@ target_link_libraries(texture_conversion_oom_tests PRIVATE common stb Catch2::Ca
 add_test(NAME texture_conversion_oom_tests COMMAND texture_conversion_oom_tests)
 
 if (TARGET dynarmic::dynarmic)
-    target_sources(tests PRIVATE core/jit_codegen_options.cpp core/jit_ordered_loads.cpp
-        core/jit_round_int.cpp core/jit_vector_round_int16.cpp core/window_trace.cpp)
+    target_sources(tests PRIVATE core/jit_block_links.cpp core/jit_codegen_options.cpp
+        core/jit_ordered_loads.cpp core/jit_round_int.cpp core/jit_vector_round_int16.cpp
+        core/window_trace.cpp)
     target_link_libraries(tests PRIVATE dynarmic::dynarmic)
 endif()
 
