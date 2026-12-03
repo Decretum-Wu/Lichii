@@ -237,13 +237,13 @@ void PerfOverlayItemList::startDrag(Qt::DropActions supported_actions) {
 
     // Run the drag ourselves: the base class removes the dragged rows after a move, which
     // duplicates the removal dropEvent already does.
-    QMimeData* const data = model()->mimeData({model()->index(drag_source_row, 0)});
-    if (data == nullptr) {
+    QMimeData* const mime_data = model()->mimeData({model()->index(drag_source_row, 0)});
+    if (mime_data == nullptr) {
         drag_source_row = -1;
         return;
     }
     QDrag drag(this);
-    drag.setMimeData(data);
+    drag.setMimeData(mime_data);
     const QRect rect = visualItemRect(item(drag_source_row));
     if (rect.isValid()) {
         const QPixmap pixmap = viewport()->grab(rect);

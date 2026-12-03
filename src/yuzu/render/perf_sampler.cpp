@@ -783,8 +783,8 @@ struct PerfSampler::Impl {
             out.gpu_temp = temperature;
         }
 #ifndef _WIN32
-        else if (const auto temperature = amd.Temperature()) {
-            out.gpu_temp = temperature;
+        else if (const auto amd_temperature = amd.Temperature()) {
+            out.gpu_temp = amd_temperature;
         }
 #endif
     }
