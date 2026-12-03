@@ -674,6 +674,7 @@ using ImagePool = VideoCommon::ImagePool<vk::Image, ImagePoolKey>;
     }
     const bool poolable = pool_key != nullptr && ImagePoolEnabled() && !format_override &&
                           info.format != PixelFormat::Invalid &&
+                          (info.format != PixelFormat::S8_UINT || image_ci.format == VK_FORMAT_S8_UINT) &&
                           VideoCore::Surface::DefaultBlockWidth(info.format) == 1 &&
                           VideoCore::Surface::DefaultBlockHeight(info.format) == 1;
     ImagePool* const pool = poolable ? GetImagePool() : nullptr;
