@@ -75,7 +75,7 @@ Dynarmic catches initialization failures while creating its code cache and start
 
 The capture service skips screenshot filenames it cannot parse, and NvMap lookups return their usual missing-handle values directly. Firmware key copy failures return the frontend's copy error and log the filesystem error.
 
-On GCC and Clang, the core target defaults to `-fno-exceptions`. Its CMake source list records the exception-enabled adapters for debugger transport and RPC handlers, archive writing and journaling, release-note dependencies, JSON reports, and launch-cache serialization. The precompiled NX integration is deferred. Save-profile cleanup skips a profile when it cannot verify that the directory is empty.
+On GCC and Clang, the core target defaults to `-fno-exceptions`. Its CMake source list records the exception-enabled adapters for debugger transport and RPC handlers, archive writing and journaling, release-note dependencies, JSON reports, and launch-cache serialization. The NX loader still compiles with exceptions because the vendored header-only reader catches allocation and worker startup failures internally. The loader maps host path errors to NX I/O results, and a catalog source allocation failure yields no catalog. Save-profile cleanup skips a profile when it cannot verify that the directory is empty.
 
 Music and NUP extraction use status codes for cancellation and file errors. The progress adapter turns a callback exception into an I/O failure. NUP extraction removes partial output on failure and preserves a pre-existing empty output directory. Failed NUP metadata edits remove their temporary archive and preserve the original.
 

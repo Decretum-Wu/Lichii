@@ -352,6 +352,8 @@ nx::Result<std::shared_ptr<nx::Session>> OpenNxSession(VirtualFile file, std::st
         return nx::Session::open(std::move(codec), options);
     } catch (const std::bad_alloc&) {
         return SessionResult::failure(nx::ErrorCode::resource_limit, "NX source allocation failed");
+    } catch (const std::filesystem::filesystem_error& error) {
+        return SessionResult::failure(nx::ErrorCode::io, error.what());
     }
 }
 
@@ -361,7 +363,7 @@ struct NxCatalog {
     nx::Archive archive;
 };
 
-std::optional<NxCatalog> OpenNxCatalog(VirtualFile file) {
+std::optional<NxCatalog> OpenNxCatalog(VirtualFile file) try {
     if (file == nullptr) {
         return std::nullopt;
     }
@@ -372,6 +374,9 @@ std::optional<NxCatalog> OpenNxCatalog(VirtualFile file) {
     }
     catalog.archive = std::move(*opened.value);
     return catalog;
+} catch (const std::bad_alloc&) {
+    LOG_ERROR(Loader, "NX catalog source allocation failed");
+    return std::nullopt;
 }
 
 // Read-only view of one snapshot. Every file and directory keeps the session alive.
