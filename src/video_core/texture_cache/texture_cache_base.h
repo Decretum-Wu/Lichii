@@ -279,7 +279,8 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     bool UploadWrittenLayers(Image& image);
 
     /// Gives the written layers of a SparseLayers image memory and uploads them.
-    void RefreshSparseLayers(Image& image);
+    void RefreshSparseLayers(Image& image,
+                             std::optional<std::span<const u32>> already_bound = std::nullopt);
 
     /// Image::BindLayers, with the memory it binds counted in total_used_memory.
     std::vector<u32> BindSparseLayers(Image& image, std::span<const u32> layers);
@@ -531,7 +532,8 @@ public:
     void CreateChannel(Tegra::Control::ChannelState& channel) final override;
 
     /// Prepare an image to be used
-    void PrepareImage(ImageId image_id, bool is_modification, bool invalidate);
+    void PrepareImage(ImageId image_id, bool is_modification, bool invalidate,
+                      std::optional<SubresourceRange> write_range = std::nullopt);
 
     Common::SpinRecursiveMutex mutex;
 
@@ -688,7 +690,10 @@ private:
     void RetryFailedRenderTargets();
 
     /// Mark an image as modified from the GPU
-    void MarkModification(ImageBase& image) noexcept;
+    void MarkModification(Image& image,
+                          std::optional<SubresourceRange> write_range = std::nullopt) noexcept;
+    void DiscardSparseLayerUploads(Image& image, const SubresourceRange& range) noexcept;
+    void DiscardSparseLayerCopies(Image& image, std::span<const ImageCopy> copies) noexcept;
 
     /// Synchronize image aliases, copying data if needed
     void SynchronizeAliases(ImageId image_id);

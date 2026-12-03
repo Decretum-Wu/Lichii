@@ -1846,9 +1846,9 @@ void TextureCache<P>::MarkStorageWrite(ImageViewId id) noexcept {
     if (!view.image_id) {
         return;
     }
-    ImageBase& image = slot_images[view.image_id];
+    Image& image = slot_images[view.image_id];
     const u32 levels_before = image.storage_written_levels;
-    MarkModification(image);
+    MarkModification(image, view.range);
     NoteStorageWrite(image, levels_before, view.range);
 }
 
@@ -3603,6 +3603,10 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         RefreshSparseTiles(image);
         return;
     }
+    if (True(image.flags & ImageFlagBits::SparseLayers)) {
+        RefreshSparseLayers(image);
+        return;
+    }
 
     const u64 previous_load_tick = image.load_tick;
     const u32 previous_storage_written_levels = image.storage_written_levels;
@@ -3613,8 +3617,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     // Made where a dropped GPU-written image left stale bytes (MarkStale): nothing to upload.
     // Pages the buffer cache wrote on the GPU may hold data written back since: upload those.
     if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed) && image.dirty_layers.empty() &&
-        False(image.flags &
-              (ImageFlagBits::Sparse | ImageFlagBits::SparseLayers | ImageFlagBits::Unbacked)) &&
+        False(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::Unbacked)) &&
         stale_pages.IsAll(image.cpu_addr, image.guest_size_bytes)) {
         if (!Tegra::Nx2MayBeGpuWritten(image.cpu_addr, image.guest_size_bytes)) {
             const bool upload = WritebackSwitches::UploadStale();
@@ -3648,10 +3651,6 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         }
     }
 
-    if (True(image.flags & ImageFlagBits::SparseLayers)) {
-        RefreshSparseLayers(image);
-        return;
-    }
     if (True(image.flags & ImageFlagBits::CompactLayers)) {
         const auto try_upload = [&] {
             std::vector<u32> layers;
@@ -3971,7 +3970,8 @@ bool TextureCache<P>::UploadWrittenLayers(Image& image) {
 }
 
 template <class P>
-void TextureCache<P>::RefreshSparseLayers(Image& image) {
+void TextureCache<P>::RefreshSparseLayers(Image& image,
+                                          std::optional<std::span<const u32>> already_bound) {
     if constexpr (requires { &Image::BindLayers; }) {
         // The layers written since the last upload, or, for a new image, every layer any of whose
         // blocks has been written.
@@ -3987,15 +3987,38 @@ void TextureCache<P>::RefreshSparseLayers(Image& image) {
                 layers.push_back(layer);
             }
         }
-        image.dirty_layers.clear();
-        const std::vector<u32> bound =
-            layers.empty() ? std::vector<u32>{} : BindSparseLayers(image, layers);
+        std::vector<u32> bound;
+        if (already_bound) {
+            for (const u32 layer : layers) {
+                if (std::ranges::binary_search(*already_bound, layer)) {
+                    bound.push_back(layer);
+                }
+            }
+        } else if (!layers.empty()) {
+            bound = BindSparseLayers(image, layers);
+        }
         if (bound.empty()) {
             runtime.TransitionImageLayout(image);
-            return;
+        } else {
+            UploadLayers(image, bound);
+            runtime.InsertUploadMemoryBarrier();
         }
-        UploadLayers(image, bound);
-        runtime.InsertUploadMemoryBarrier();
+        std::erase_if(layers, [&](u32 layer) {
+            return std::ranges::binary_search(bound, layer) || !image.CanBindSparseLayer(layer);
+        });
+        if (layers.empty()) {
+            image.dirty_layers.clear();
+            image.flags &= ~ImageFlagBits::CpuModified;
+        } else {
+            image.dirty_layers.assign(Common::DivCeil(num_layers, 64U), 0);
+            for (const u32 layer : layers) {
+                image.dirty_layers[layer / 64] |= u64{1} << (layer % 64);
+            }
+        }
+        if (layers.empty() || !bound.empty()) {
+            image.load_tick = modification_tick;
+            image.storage_written_levels = 0;
+        }
     }
 }
 
@@ -5095,6 +5118,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             const u32 up_scale = can_rescale ? resolution.up_scale : 1;
             const u32 down_shift = can_rescale ? resolution.down_shift : 0;
             auto copies = MakeShrinkImageCopies(new_info, overlap.info, base, up_scale, down_shift);
+            DiscardSparseLayerCopies(new_image, copies);
             if (overlap.info.num_samples != new_image.info.num_samples) {
                 runtime.CopyImageMSAA(new_image, overlap, copies);
             } else {
@@ -6125,7 +6149,49 @@ void TextureCache<P>::RemoveFramebuffers(std::span<const ImageViewId> removed_vi
 }
 
 template <class P>
-void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
+void TextureCache<P>::DiscardSparseLayerUploads(Image& image,
+                                                const SubresourceRange& range) noexcept {
+    if constexpr (requires { &Image::SparseLayerMayHoldGpuWrites; }) {
+        if (False(image.flags & ImageFlagBits::SparseLayers) ||
+            False(image.flags & ImageFlagBits::CpuModified) || image.dirty_layers.empty()) {
+            return;
+        }
+        const s32 end =
+            (std::min)(image.info.resources.layers, range.base.layer + range.extent.layers);
+        const s32 end_level = range.base.level + range.extent.levels;
+        for (u32 layer = static_cast<u32>(range.base.layer); std::cmp_less(layer, end); ++layer) {
+            const u64 bit = u64{1} << (layer % 64);
+            u64& word = image.dirty_layers[layer / 64];
+            if ((word & bit) != 0 && image.SparseLayerMayHoldGpuWrites(layer, end_level)) {
+                word &= ~bit;
+            }
+        }
+        if (std::ranges::all_of(image.dirty_layers, [](u64 word) { return word == 0; })) {
+            image.dirty_layers.clear();
+            image.flags &= ~ImageFlagBits::CpuModified;
+        }
+    }
+}
+
+template <class P>
+void TextureCache<P>::DiscardSparseLayerCopies(Image& image,
+                                               std::span<const ImageCopy> copies) noexcept {
+    if (True(image.flags & ImageFlagBits::SparseLayers)) {
+        for (const auto& copy : copies) {
+            const auto& dst = copy.dst_subresource;
+            DiscardSparseLayerUploads(image,
+                                      {{dst.base_level, dst.base_layer}, {1, dst.num_layers}});
+        }
+    }
+}
+
+template <class P>
+void TextureCache<P>::MarkModification(Image& image,
+                                       std::optional<SubresourceRange> write_range) noexcept {
+    if (True(image.flags & ImageFlagBits::SparseLayers)) {
+        DiscardSparseLayerUploads(image,
+                                  write_range.value_or(SubresourceRange{{}, image.info.resources}));
+    }
     image.flags |= ImageFlagBits::GpuModified;
     image.storage_written_levels = 0;
     SetModificationTick(slot_images, image, ++modification_tick);
@@ -6207,7 +6273,8 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
 }
 
 template <class P>
-void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool invalidate) {
+void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool invalidate,
+                                   std::optional<SubresourceRange> write_range) {
     if (prepare_log != nullptr) {
         prepare_log->push_back(image_id);
         if (prepare_log_dry) {
@@ -6224,6 +6291,9 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
     }
     if (invalidate) {
         image.flags &= ~(ImageFlagBits::CpuModified | ImageFlagBits::GpuModified);
+        if (True(image.flags & ImageFlagBits::SparseLayers)) {
+            image.dirty_layers.clear();
+        }
         if (False(image.flags & ImageFlagBits::Tracked)) {
             TrackImage(image, image_id);
         }
@@ -6256,7 +6326,11 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
                 std::vector<u32> layers(static_cast<size_t>(image.info.resources.layers));
                 std::iota(layers.begin(), layers.end(), 0U);
                 // Layers over the image's memory cap stay unbacked (logged once).
-                BindSparseLayers(image, layers);
+                const auto bound = BindSparseLayers(image, layers);
+                if (True(image.flags & ImageFlagBits::CpuModified) &&
+                    (frame_tick >= host_oom_retry_frame || image.guest_size_bytes < 64_MiB)) {
+                    RefreshSparseLayers(image, std::span<const u32>{bound});
+                }
             }
         }
         if (True(image.flags & ImageFlagBits::UnwrittenSparse) &&
@@ -6268,7 +6342,7 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
             image.flags |= ImageFlagBits::CpuModified | ImageFlagBits::Remapped;
             VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
         }
-        MarkModification(image);
+        MarkModification(image, write_range);
         if (drawing_render_targets && image.first_written_frame == 0) {
             image.first_written_frame = frame_tick + 1;
         }
@@ -6282,7 +6356,8 @@ void TextureCache<P>::PrepareImageView(ImageViewId image_view_id, bool is_modifi
     if (!PreparesImage(slot_image_views, image_view_id)) {
         return;
     }
-    PrepareImage(slot_image_views[image_view_id].image_id, is_modification, invalidate);
+    const auto& view = slot_image_views[image_view_id];
+    PrepareImage(view.image_id, is_modification, invalidate, view.range);
 }
 
 template <class P>
@@ -6302,6 +6377,7 @@ void TextureCache<P>::CopyImage(ImageId dst_id, ImageId src_id, std::vector<Imag
         // same guest data, which is uploaded from guest memory instead.
         return;
     }
+    DiscardSparseLayerCopies(dst, copies);
     // As in BlitImage: land a parked deferred clear before the copy overwrites the image.
     runtime.FlushDeferredClear();
     const bool is_rescaled = True(src.flags & ImageFlagBits::Rescaled);

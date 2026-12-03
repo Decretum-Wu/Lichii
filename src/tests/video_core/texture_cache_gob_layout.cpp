@@ -33,6 +33,8 @@ struct TestAsyncBuffer {
     size_t offset{};
 };
 
+struct TestImage;
+
 struct TestRuntime {
     TestAsyncBuffer DownloadStagingBuffer(size_t size, bool deferred = false) {
         REQUIRE(deferred);
@@ -57,6 +59,11 @@ struct TestRuntime {
                                std::span<const VideoCommon::SwizzleParameters>, u32, u32) {
         ++unswizzle_uploads;
         uploaded.push_back(image.gpu_addr);
+    }
+    void AccelerateImageUploadLayers(TestImage&, const TestAsyncBuffer&,
+                                     std::span<const VideoCommon::SwizzleParameters>,
+                                     std::span<const u32>) {
+        FAIL("Unexpected accelerated layer upload");
     }
     void InsertUploadMemoryBarrier() {}
     bool CanReportMemoryUsage() const { return true; }
@@ -139,7 +146,46 @@ struct TestImage : VideoCommon::ImageBase {
                 }
             }
         }
+        if (True(flags & VideoCommon::ImageFlagBits::SparseLayers)) {
+            gpu_bytes.resize(info.resources.layers);
+            for (const auto& copy : copies) {
+                const u32 layer = copy.image_subresource.base_layer;
+                uploaded_layers.push_back(layer);
+                gpu_bytes.at(layer) = map.mapped_span[copy.buffer_offset];
+            }
+        }
         runtime->uploaded.push_back(gpu_addr);
+    }
+    std::vector<u32> BindLayers(std::span<const u32> layers) {
+        layer_bind_requests.emplace_back(layers.begin(), layers.end());
+        std::vector<u32> bound;
+        bool allocation_refused = false;
+        for (const u32 layer : layers) {
+            if (!CanBindSparseLayer(layer)) {
+                continue;
+            }
+            if (std::ranges::find(sparse_bound_layers, layer) == sparse_bound_layers.end()) {
+                if (allocation_refused) {
+                    continue;
+                }
+                if (refuse_layer == layer && layer_refusals != 0) {
+                    --layer_refusals;
+                    allocation_refused = true;
+                    continue;
+                }
+                sparse_bound_layers.push_back(layer);
+            }
+            bound.push_back(layer);
+        }
+        return bound;
+    }
+    bool CanBindSparseLayer(u32 layer) const {
+        return sparse_bound_layers.size() < sparse_layer_limit ||
+               SparseLayerMayHoldGpuWrites(layer, 0);
+    }
+    bool SparseLayerMayHoldGpuWrites(u32 layer, s32 end_level) const {
+        return (shared_sparse_layer_tail && end_level > 0) ||
+               std::ranges::find(sparse_bound_layers, layer) != sparse_bound_layers.end();
     }
     bool BindTiles(std::span<const VideoCommon::LevelRect>) {
         ++tile_bind_attempts;
@@ -178,6 +224,13 @@ struct TestImage : VideoCommon::ImageBase {
     u32 tile_bind_attempts{};
     bool refuse_next_tile_bind{};
     bool shares_zero_tile{};
+    u32 sparse_layer_limit{3};
+    std::optional<u32> refuse_layer;
+    u32 layer_refusals{};
+    bool shared_sparse_layer_tail{};
+    std::vector<u32> sparse_bound_layers;
+    std::vector<u32> uploaded_layers;
+    std::vector<std::vector<u32>> layer_bind_requests;
 };
 
 struct TestImageView : VideoCommon::ImageViewBase {
@@ -563,6 +616,106 @@ TEST_CASE("A successful sparse reload while preparing a GPU write consumes the p
     CHECK(image.tile_bind_attempts == 3);
     CHECK(f.runtime.uploaded == std::vector<GPUVAddr>{gpu_addr});
     CHECK(image.gpu_bytes.at(0) == 0x33);
+}
+
+TEST_CASE("Sparse layer refresh retries only layers omitted by a transient refusal",
+          "[video_core][texture_cache][sparse_layer_retry]") {
+    using VideoCommon::ImageFlagBits;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    constexpr u32 layer_stride = 512;
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.size = {16, 8, 1};
+    info.resources.layers = 3;
+    info.layer_stride = layer_stride;
+    info.maybe_unaligned_layer_stride = layer_stride;
+    f.runtime.allow_cpu_uploads = true;
+    const auto id = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    auto& image = Access::Image(cache, id);
+    image.flags |= ImageFlagBits::SparseLayers | ImageFlagBits::Unbacked;
+    bool discover = false;
+    bool capped = false;
+    bool writable = false;
+    SECTION("Explicit dirty layers") {}
+    SECTION("Empty mask discovers only written layers") {
+        discover = true;
+    }
+    SECTION("The image cap retires the excluded layer") {
+        capped = true;
+    }
+    SECTION("A successful writable rebind uploads before the GPU write") {
+        writable = true;
+    }
+    SECTION(
+        "A writable shared mip tail retires the deferred upload if the layer still cannot bind") {
+        writable = true;
+        image.shared_sparse_layer_tail = true;
+    }
+
+    const u64 previous_low = Tegra::g_nx2_sparse_low.load();
+    const u64 previous_high = Tegra::g_nx2_sparse_high.load();
+    if (discover) {
+        Tegra::Nx2AddSparseSpan(gpu_addr, image.guest_size_bytes);
+        Tegra::Nx2SparseRegionCreated(gpu_addr, image.guest_size_bytes, layer_stride);
+        Tegra::Nx2SparseBlockWritten(gpu_addr, 0);
+        Tegra::Nx2SparseBlockWritten(gpu_addr, 2);
+    } else {
+        image.flags &= ~ImageFlagBits::CpuModified;
+        cache.WriteMemory(cpu_addr, 1);
+        cache.WriteMemory(cpu_addr + 2 * layer_stride, 1);
+    }
+    SCOPE_EXIT {
+        if (discover) {
+            Tegra::Nx2SparseRegionDestroyed(gpu_addr);
+            Tegra::g_nx2_sparse_low.store(previous_low);
+            Tegra::g_nx2_sparse_high.store(previous_high);
+        }
+    };
+    f.bytes[0] = 0x11;
+    f.bytes[2 * layer_stride] = 0x22;
+    if (capped) {
+        image.sparse_layer_limit = 1;
+    } else {
+        image.refuse_layer = 2;
+        image.layer_refusals = image.shared_sparse_layer_tail ? 2 : 1;
+    }
+
+    const std::vector<u32> expected_uploads =
+        image.shared_sparse_layer_tail ? std::vector<u32>{0} : std::vector<u32>{0, 2};
+    if (writable) {
+        Access::PrepareWrite(cache, id);
+        CHECK(image.uploaded_layers == expected_uploads);
+        REQUIRE(image.gpu_bytes.size() == 3);
+        CHECK(image.gpu_bytes.at(2) == (image.shared_sparse_layer_tail ? 0 : 0x22));
+        image.gpu_bytes.at(2) = 0x33;
+    } else {
+        Access::PrepareRead(cache, id);
+        CHECK(image.uploaded_layers == std::vector<u32>{0});
+        REQUIRE(image.gpu_bytes.size() == 3);
+        CHECK(image.gpu_bytes.at(0) == 0x11);
+        CHECK(True(image.flags & ImageFlagBits::CpuModified) == !capped);
+        if (!capped) {
+            CHECK(image.dirty_layers == std::vector<u64>{u64{1} << 2});
+        }
+    }
+
+    Access::PrepareRead(cache, id);
+    CHECK_FALSE(True(image.flags & ImageFlagBits::CpuModified));
+    CHECK(image.dirty_layers.empty());
+    if (capped) {
+        CHECK(image.layer_bind_requests == std::vector<std::vector<u32>>{{0, 2}});
+        CHECK(image.uploaded_layers == std::vector<u32>{0});
+    } else if (writable) {
+        CHECK(image.layer_bind_requests == std::vector<std::vector<u32>>{{0, 2}, {0, 1, 2}});
+        CHECK(image.uploaded_layers == expected_uploads);
+        CHECK(image.gpu_bytes.at(2) == 0x33);
+    } else {
+        CHECK(image.layer_bind_requests == std::vector<std::vector<u32>>{{0, 2}, {2}});
+        CHECK(image.uploaded_layers == std::vector<u32>{0, 2});
+        CHECK(image.gpu_bytes.at(2) == 0x22);
+    }
 }
 
 TEST_CASE("Async texture allocation failure retires without uploading",
