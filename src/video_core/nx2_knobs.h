@@ -27,6 +27,7 @@ enum : u8 {
     NanSafeMinMax = 11, ///< EDEN_NX2_NAN_SAFE_MIN_MAX (on unless 0): see NanSafeMinMaxOn
     FreshBuffers = 12,  ///< Off by default: see FreshBuffersOn
     TerrainTrace = 13,  ///< Bounded emulated-GPU terrain resource history
+    SkipMkwMovieUpload = 14, ///< Skip publishing 640x360 NV12 movie frames on emulated Vulkan
 };
 
 /// `start_value` is what the environment chose; the knob inverts it.

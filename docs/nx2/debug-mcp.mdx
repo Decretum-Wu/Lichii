@@ -41,6 +41,13 @@ The adapter exposes tools including `status`, `screenshot`, `log_tail`, `log_fil
 
 `reject_shaders` adds or restores native programs at runtime by key or shader hash; cached pipelines are dropped at the next frame end. On VTX-HLE it has no effect; use `nvn_draw_skip` instead.
 
+To isolate the cost of publishing Mario Kart World's 640×360 NV12 movie frames, set bit 14
+with the Qt HTTP MCP tool `debug_knobs` (`{"set":[14]}`). Decoding and frame completion
+signals continue, but the emulated Vulkan renderer sees the previous contents of the
+movie buffers. Compare frame times in the same scene, then clear the bit
+(`{"clear":[14]}`) to restore movie updates. The setting is off by default and has no
+effect on VTX-HLE.
+
 | Runtime option | Limit or behavior |
 | --- | --- |
 | `read_memory`, `read_gpu_memory` | Read-only; up to 64 KiB per request. GPU memory is read at the next frame end. |
