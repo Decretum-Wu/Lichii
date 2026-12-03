@@ -45,6 +45,7 @@
 #include "core/internal_network/sockets.h"
 #include "core/memory.h"
 #include "network/network.h"
+#include "network/room_trace.h"
 #include <common/settings.h>
 
 #ifdef _WIN32
@@ -3360,6 +3361,9 @@ bool BSD_USA::OnProxyPacketReceived(const Network::ProxyPacket& packet) {
         }
     }
     if (num_sockets == 0) {
+        LOG_INFO(Network, "room-trace bsd no_socket compressed={:016x} src={} dst={}",
+                 Network::RoomTrace::Hash(packet.data.data(), packet.data.size()),
+                 packet.local_endpoint.portno, packet.remote_endpoint.portno);
         return false;
     }
 
@@ -3368,8 +3372,13 @@ bool BSD_USA::OnProxyPacketReceived(const Network::ProxyPacket& packet) {
     auto data = Common::Compression::TryDecompressDataZSTD(packet.data, MAX_ROOM_PACKET_SIZE);
     if (!data) {
         LOG_WARNING(Service, "Dropped a room packet with an invalid or oversized payload");
+        LOG_INFO(Network, "room-trace bsd decompress_failed compressed={:016x}",
+                 Network::RoomTrace::Hash(packet.data.data(), packet.data.size()));
         return false;
     }
+    LOG_INFO(Network, "room-trace bsd decompress compressed={:016x} raw={:016x} bytes={} sockets={}",
+             Network::RoomTrace::Hash(packet.data.data(), packet.data.size()),
+             Network::RoomTrace::Hash(data->data(), data->size()), data->size(), num_sockets);
     const Network::ProxyPacket decompressed{
         .local_endpoint = packet.local_endpoint,
         .remote_endpoint = packet.remote_endpoint,

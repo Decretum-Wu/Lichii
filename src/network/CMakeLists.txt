@@ -13,8 +13,10 @@ add_library(network STATIC
     room.cpp
     room.h
     room_enet.h
+    room_enet_trace.h
     room_member.cpp
     room_member.h
+    room_trace.h
     verify_user.cpp
     verify_user.h
 )

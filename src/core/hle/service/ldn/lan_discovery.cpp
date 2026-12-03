@@ -75,6 +75,10 @@ State LANDiscovery::GetState() const {
 }
 
 void LANDiscovery::SetState(State new_state) {
+    if (state != new_state) {
+        LOG_INFO(Service_LDN, "room-trace ldn state {} -> {} reason={}", state, new_state,
+                 disconnect_reason);
+    }
     state = new_state;
 }
 
@@ -334,6 +338,7 @@ Result LANDiscovery::Connect(const NetworkInfo& network_info_, const UserConfig&
         return state != State::StationOpened || !host_ip;
     });
     if (!replied) {
+        LOG_INFO(Service_LDN, "room-trace ldn connect_timeout state={}", state);
         SendPacket(Network::LDNPacketType::Disconnect, node_info, *host_ip);
         host_ip.reset();
         return ResultAuthenticationTimeout;
@@ -447,6 +452,8 @@ void LANDiscovery::UpdateNodes() {
 }
 
 void LANDiscovery::OnSyncNetwork(const NetworkInfo& info) {
+    LOG_INFO(Service_LDN, "room-trace ldn sync accepted nodes={} capacity={} state={}",
+             info.ldn.node_count, info.ldn.node_count_max, state);
     network_info = info;
     if (state == State::StationOpened) {
         SetState(State::StationConnected);
@@ -541,6 +548,8 @@ void LANDiscovery::SendPacket(const Network::LDNPacket& packet) {
     }
     if (auto room_member = Network::GetRoomMember().lock()) {
         if (room_member->IsConnected()) {
+            LOG_INFO(Service_LDN, "room-trace ldn out type={} state={} bytes={}", packet.type,
+                     state, packet.data.size());
             room_member->SendLdnPacket(packet);
         }
     }
@@ -548,6 +557,8 @@ void LANDiscovery::SendPacket(const Network::LDNPacket& packet) {
 
 void LANDiscovery::ReceivePacket(const Network::LDNPacket& packet) {
     std::scoped_lock lock{packet_mutex};
+    LOG_INFO(Service_LDN, "room-trace ldn in type={} state={} bytes={}", packet.type, state,
+             packet.data.size());
     switch (packet.type) {
     case Network::LDNPacketType::Scan: {
         LOG_INFO(Frontend, "Scan packet received!");
@@ -640,6 +651,8 @@ void LANDiscovery::ReceivePacket(const Network::LDNPacket& packet) {
             std::memcpy(&info, packet.data.data(), sizeof(NetworkInfo));
             if (info.network_id.session_id == network_info.network_id.session_id) {
                 OnSyncNetwork(info);
+            } else {
+                LOG_INFO(Service_LDN, "room-trace ldn sync ignored: session mismatch");
             }
         } else {
             LOG_INFO(Frontend, "SyncNetwork packet received but in wrong State!");

@@ -14,7 +14,9 @@
 #include "common/socket_types.h"
 #include "network/packet.h"
 #include "network/room_enet.h"
+#include "network/room_enet_trace.h"
 #include "network/room_member.h"
+#include "network/room_trace.h"
 
 namespace Network {
 
@@ -186,11 +188,19 @@ void RoomMember::RoomMemberImpl::StartLoop() {
         generation = enet_generation;
     }
     loop_thread.emplace([&, generation](std::stop_token stoken) {
+        enet_uint32 last_peer_sample{};
+        bool servicing_failed{};
         // Receive packets while the connection is open
         while (IsConnected()) {
             std::lock_guard lock(network_mutex);
             ENetEvent event;
-            if (enet_host_service(client, &event, 5) > 0) {
+            const int service_result = enet_host_service(client, &event, 5);
+            if (service_result < 0 && !servicing_failed) {
+                LOG_WARNING(Network, "room-trace enet client service_error={}", service_result);
+            }
+            servicing_failed = service_result < 0;
+            RoomTrace::SamplePeers("client", *client, last_peer_sample);
+            if (service_result > 0) {
                 switch (event.type) {
                 case ENET_EVENT_TYPE_RECEIVE:
                     switch (event.packet->data[0]) {
@@ -261,6 +271,7 @@ void RoomMember::RoomMemberImpl::StartLoop() {
                     enet_packet_destroy(event.packet);
                     break;
                 case ENET_EVENT_TYPE_DISCONNECT:
+                    LOG_INFO(Network, "room-trace enet client disconnect data={}", event.data);
                     if (state == State::Joined || state == State::Moderator) {
                         SetState(State::Idle);
                         SetError(Error::LostConnection);
@@ -281,15 +292,26 @@ void RoomMember::RoomMemberImpl::StartLoop() {
                 packets.swap(send_list);
             }
             for (auto const& queued : packets) {
+                const auto size = queued.bytes.GetDataSize();
+                const auto* data = static_cast<const u8*>(queued.bytes.GetData());
+                const bool proxy = size > 0 && data[0] == IdProxyPacket;
                 std::unique_lock identity_lock{enet_identity_mutex, std::defer_lock};
                 if (queued.generation) {
                     identity_lock.lock();
-                    if (!enet_ready || queued.generation != enet_generation)
+                    if (!enet_ready || queued.generation != enet_generation) {
+                        if (proxy) {
+                            LOG_INFO(Network, "room-trace client stale wire={:016x} bytes={}",
+                                     RoomTrace::Hash(data, size), size);
+                        }
                         continue;
+                    }
                 }
-                ENetPacket* enetPacket = enet_packet_create(
-                    queued.bytes.GetData(), queued.bytes.GetDataSize(), ENET_PACKET_FLAG_RELIABLE);
-                enet_peer_send(server, 0, enetPacket);
+                ENetPacket* enetPacket = enet_packet_create(data, size, ENET_PACKET_FLAG_RELIABLE);
+                const int result = enet_peer_send(server, 0, enetPacket);
+                if (proxy) {
+                    LOG_INFO(Network, "room-trace client enet_enqueue wire={:016x} bytes={} rc={}",
+                             RoomTrace::Hash(data, size), size, result);
+                }
             }
             enet_host_flush(client);
         }
@@ -420,6 +442,11 @@ void RoomMember::RoomMemberImpl::HandleProxyPackets(const ENetEvent* event) {
 
     packet.Read(proxy_packet.broadcast);
     packet.Read(proxy_packet.data);
+    LOG_INFO(Network, "room-trace client in wire={:016x} compressed={:016x} bytes={} src={} dst={}",
+             RoomTrace::Hash(event->packet->data, event->packet->dataLength),
+             RoomTrace::Hash(proxy_packet.data.data(), proxy_packet.data.size()),
+             event->packet->dataLength, proxy_packet.local_endpoint.portno,
+             proxy_packet.remote_endpoint.portno);
 
     Invoke<ProxyPacket>(proxy_packet);
 }
@@ -705,6 +732,11 @@ bool RoomMember::SendProxyPacket(const ProxyPacket& proxy_packet) {
     packet.Write(proxy_packet.broadcast);
     packet.Write(proxy_packet.data);
 
+    LOG_INFO(Network, "room-trace client queue wire={:016x} compressed={:016x} bytes={} src={} dst={}",
+             RoomTrace::Hash(packet.GetData(), packet.GetDataSize()),
+             RoomTrace::Hash(proxy_packet.data.data(), proxy_packet.data.size()),
+             packet.GetDataSize(), proxy_packet.local_endpoint.portno,
+             proxy_packet.remote_endpoint.portno);
     room_member_impl->Send(std::move(packet), proxy_packet.enet_generation);
     return true;
 }

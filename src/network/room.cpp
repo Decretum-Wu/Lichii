@@ -17,6 +17,8 @@
 #include "network/packet.h"
 #include "network/room.h"
 #include "network/room_enet.h"
+#include "network/room_enet_trace.h"
+#include "network/room_trace.h"
 #include "network/verify_user.h"
 
 namespace Network {
@@ -238,9 +240,17 @@ public:
 // RoomImpl
 void Room::RoomImpl::StartLoop() {
     room_thread.emplace([&](std::stop_token stoken) {
+        enet_uint32 last_peer_sample{};
+        bool servicing_failed{};
         while (state != State::Closed) {
             ENetEvent event;
-            if (enet_host_service(server, &event, 5) > 0) {
+            const int service_result = enet_host_service(server, &event, 5);
+            if (service_result < 0 && !servicing_failed) {
+                LOG_WARNING(Network, "room-trace enet server service_error={}", service_result);
+            }
+            servicing_failed = service_result < 0;
+            RoomTrace::SamplePeers("server", *server, last_peer_sample);
+            if (service_result > 0) {
                 switch (event.type) {
                 case ENET_EVENT_TYPE_RECEIVE:
                     switch (event.packet->data[0]) {
@@ -276,6 +286,8 @@ void Room::RoomImpl::StartLoop() {
                     enet_packet_destroy(event.packet);
                     break;
                 case ENET_EVENT_TYPE_DISCONNECT:
+                    LOG_INFO(Network, "room-trace enet server disconnect peer={} data={}",
+                             event.peer->incomingPeerID, event.data);
                     HandleClientDisconnection(event.peer);
                     break;
                 case ENET_EVENT_TYPE_CONNECT:
@@ -819,6 +831,9 @@ IPv4Address Room::RoomImpl::GenerateFakeIPAddress() {
 }
 
 void Room::RoomImpl::HandleProxyPacket(const ENetEvent* event) {
+    const u64 wire = RoomTrace::Hash(event->packet->data, event->packet->dataLength);
+    LOG_INFO(Network, "room-trace relay in wire={:016x} bytes={} peer={}", wire,
+             event->packet->dataLength, event->peer->incomingPeerID);
     Packet in_packet;
     in_packet.Append(event->packet->data, event->packet->dataLength);
     in_packet.IgnoreBytes(sizeof(u8)); // Message type
@@ -841,6 +856,11 @@ void Room::RoomImpl::HandleProxyPacket(const ENetEvent* event) {
     out_packet.Append(event->packet->data, event->packet->dataLength);
     ENetPacket* enet_packet = enet_packet_create(out_packet.GetData(), out_packet.GetDataSize(),
                                                  ENET_PACKET_FLAG_RELIABLE);
+    const auto forward = [&](ENetPeer* peer) {
+        const int result = enet_peer_send(peer, 0, enet_packet);
+        LOG_INFO(Network, "room-trace relay out wire={:016x} peer={} rc={}", wire,
+                 peer->incomingPeerID, result);
+    };
 
     const auto& destination_address = remote_ip;
     if (broadcast) { // Send the data to everyone except the sender
@@ -849,11 +869,12 @@ void Room::RoomImpl::HandleProxyPacket(const ENetEvent* event) {
         for (const auto& member : members) {
             if (member.peer != event->peer) {
                 sent_packet = true;
-                enet_peer_send(member.peer, 0, enet_packet);
+                forward(member.peer);
             }
         }
 
         if (!sent_packet) {
+            LOG_INFO(Network, "room-trace relay no_route wire={:016x}", wire);
             enet_packet_destroy(enet_packet);
         }
     } else { // Send the data only to the destination client
@@ -863,8 +884,9 @@ void Room::RoomImpl::HandleProxyPacket(const ENetEvent* event) {
                                        return member_entry.fake_ip == destination_address;
                                    });
         if (member != members.end()) {
-            enet_peer_send(member->peer, 0, enet_packet);
+            forward(member->peer);
         } else {
+            LOG_INFO(Network, "room-trace relay no_route wire={:016x}", wire);
             LOG_ERROR(Network,
                       "Attempting to send to unknown IP address: "
                       "{}.{}.{}.{}",

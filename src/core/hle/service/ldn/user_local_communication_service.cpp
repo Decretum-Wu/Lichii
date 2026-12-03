@@ -124,9 +124,8 @@ Result IUserLocalCommunicationService::GetIpv4Address(Out<Ipv4Address> out_curre
 
 Result IUserLocalCommunicationService::GetDisconnectReason(
     Out<DisconnectReason> out_disconnect_reason) {
-    LOG_INFO(Service_LDN, "called");
-
     *out_disconnect_reason = lan_discovery.GetDisconnectReason();
+    LOG_DEBUG(Service_LDN, "called, reason={}", *out_disconnect_reason);
     R_SUCCEED();
 }
 

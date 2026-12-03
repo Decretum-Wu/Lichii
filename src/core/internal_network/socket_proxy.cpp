@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 
@@ -14,6 +15,7 @@
 #include "core/internal_network/room_source.h"
 #include "core/internal_network/socket_proxy.h"
 #include "network/network.h"
+#include "network/room_trace.h"
 
 #ifdef __unix__
 #include <sys/socket.h>
@@ -22,6 +24,8 @@
 namespace Network {
 
 namespace {
+std::atomic<u64> next_trace_binding{1};
+
 struct RoomBinding {
     const ProxySocket* owner;
     Protocol protocol;
@@ -87,9 +91,14 @@ void ProxySocket::HandleProxyPacket(const ProxyPacket& packet) {
         // Check again: the socket may have changed since AcceptsProxyPacket.
         std::lock_guard guard(packets_mutex);
         if (!MatchesPacket(packet)) {
+            LOG_INFO(Network, "room-trace socket reject binding={} raw={:016x}", trace_binding,
+                     RoomTrace::Hash(packet.data.data(), packet.data.size()));
             return;
         }
         received_packets.push(packet);
+        LOG_INFO(Network, "room-trace socket enqueue binding={} raw={:016x} bytes={} depth={}",
+                 trace_binding, RoomTrace::Hash(packet.data.data(), packet.data.size()),
+                 packet.data.size(), received_packets.size());
     }
     // A MSG_PEEK reader leaves the packet queued, so every waiter must see it
     packets_cv.notify_all();
@@ -248,8 +257,11 @@ Errno ProxySocket::Bind(SockAddrIn addr) {
     local_endpoint = addr;
     room_local_bind = local_bind;
     is_bound = true;
+    trace_binding = next_trace_binding.fetch_add(1, std::memory_order_relaxed);
     LOG_INFO(Network, "Room socket bound requested_port={} assigned_port={} protocol={}",
              requested_port, addr.portno, binding_protocol);
+    LOG_INFO(Network, "room-trace socket bind binding={} port={} protocol={} room_local={}",
+             trace_binding, addr.portno, binding_protocol, local_bind);
     return Errno::SUCCESS;
 }
 
@@ -297,10 +309,19 @@ std::pair<s32, Errno> ProxySocket::Receive(int flags, std::span<u8> message, Soc
 
     std::unique_lock lock(packets_mutex);
     if (closed) {
+        LOG_INFO(Network, "room-trace socket read_closed binding={}", trace_binding);
         return {-1, Errno::BADF};
     }
     if (received_packets.empty()) {
         if (!blocking || (flags & FLAG_MSG_DONTWAIT) != 0) {
+            ++trace_empty_reads;
+            const auto now = std::chrono::steady_clock::now();
+            if (now - trace_empty_last >= std::chrono::milliseconds{250}) {
+                LOG_INFO(Network, "room-trace socket read_empty binding={} calls={}",
+                         trace_binding, trace_empty_reads);
+                trace_empty_last = now;
+                trace_empty_reads = 0;
+            }
             return {-1, Errno::AGAIN};
         }
         // TODO (flTobi): Verify the timeout behavior and break when connection is lost
@@ -310,6 +331,8 @@ std::pair<s32, Errno> ProxySocket::Receive(int flags, std::span<u8> message, Soc
         const u32 timeout = receive_timeout == 0 ? 5000 : receive_timeout;
         if (!packets_cv.wait_for(lock, std::chrono::milliseconds{timeout},
                                  [this] { return closed || !received_packets.empty(); })) {
+            LOG_INFO(Network, "room-trace socket read_timeout binding={} ms={}", trace_binding,
+                     timeout);
             return {-1, Errno::AGAIN};
         }
         if (closed) {
@@ -337,6 +360,11 @@ std::pair<s32, Errno> ProxySocket::ReceivePacket(int flags, std::span<u8> messag
     if (socket_type != Type::STREAM && read_bytes < unread.size()) {
         msg_flags |= FLAG_MSG_TRUNC;
     }
+    LOG_INFO(Network,
+             "room-trace socket read binding={} raw={:016x} bytes={} ret={} flags={:#x} "
+             "msg_flags={:#x} depth={}",
+             trace_binding, RoomTrace::Hash(packet.data.data(), packet.data.size()),
+             packet.data.size(), read_bytes, flags, msg_flags, received_packets.size());
 
     if ((flags & FLAG_MSG_PEEK) != 0) {
         return {static_cast<s32>(read_bytes), Errno::SUCCESS};
@@ -369,18 +397,25 @@ std::pair<s32, Errno> ProxySocket::Send(std::span<const u8> message, int flags) 
 std::pair<s32, Errno> ProxySocket::SendTo(u32 flags, std::span<const u8> message,
                                           const SockAddrIn* addr) {
     ASSERT((flags & ~FLAG_MSG_DONTWAIT) == 0);
+    u64 binding{};
+    const auto error = [&](Errno code) -> std::pair<s32, Errno> {
+        LOG_INFO(Network, "room-trace socket send_error binding={} bytes={} errno={}", binding,
+                 message.size(), code);
+        return {-1, code};
+    };
     if (!addr)
-        return {-1, Errno::INVAL};
+        return error(Errno::INVAL);
 
     ProxyPacket packet;
     bool bound, local_bind;
     {
         std::lock_guard guard(packets_mutex);
+        binding = trace_binding;
         if (closed) {
-            return {-1, Errno::BADF};
+            return error(Errno::BADF);
         }
         if (addr->family != Domain::INET) {
-            return {-1, Errno::AFNOSUPPORT};
+            return error(Errno::AFNOSUPPORT);
         }
         bound = is_bound;
         local_bind = room_local_bind;
@@ -396,29 +431,40 @@ std::pair<s32, Errno> ProxySocket::SendTo(u32 flags, std::span<const u8> message
 
     const auto room_member = Network::GetRoomMember().lock();
     if (room_member && !room_member->IsConnected()) {
-        return {-1, Errno::CONNRESET};
+        return error(Errno::CONNRESET);
     }
 
     packet.remote_endpoint = *addr;
 
     if (!local_bind || !room_member)
-        return {-1, Errno::NOTCONN};
+        return error(Errno::NOTCONN);
     const auto identity = room_member->GetENetIdentity();
     if (!identity)
-        return {-1, Errno::CONNRESET};
+        return error(Errno::CONNRESET);
     packet.local_endpoint.ip = identity->ip;
     packet.enet_generation = identity->generation;
 
     packet.data = Common::Compression::CompressDataZSTDDefault(message.data(), message.size());
     if (!room_member->SendProxyPacket(packet))
-        return {-1, Errno::CONNRESET};
+        return error(Errno::CONNRESET);
 
+    LOG_INFO(Network,
+             "room-trace socket send binding={} raw={:016x} compressed={:016x} ret={} zbytes={} "
+             "src={} dst={} broadcast={}",
+             binding, RoomTrace::Hash(message.data(), message.size()),
+             RoomTrace::Hash(packet.data.data(), packet.data.size()), message.size(),
+             packet.data.size(), packet.local_endpoint.portno, packet.remote_endpoint.portno,
+             packet.broadcast);
     return {static_cast<s32>(message.size()), Errno::SUCCESS};
 }
 
 Errno ProxySocket::Close() {
     {
         std::lock_guard guard(packets_mutex);
+        if (is_bound && !closed) {
+            LOG_INFO(Network, "room-trace socket close binding={} depth={} unread_empty_calls={}",
+                     trace_binding, received_packets.size(), trace_empty_reads);
+        }
         fd = INVALID_SOCKET;
         closed = true;
         if (is_bound)

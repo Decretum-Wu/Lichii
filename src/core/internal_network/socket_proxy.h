@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -123,6 +124,9 @@ private:
     SockAddrIn local_endpoint{};
     bool blocking = true;
     std::queue<ProxyPacket> received_packets;
+    u64 trace_binding{};
+    u64 trace_empty_reads{};
+    std::chrono::steady_clock::time_point trace_empty_last{};
     std::size_t front_read_offset = 0; ///< Bytes of the front TCP packet that were already read
     Protocol protocol{};
     Type socket_type{}; ///< Stream checks use the type, since protocol 0 means the default protocol
