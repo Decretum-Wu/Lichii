@@ -281,12 +281,13 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     /// Gives the written layers of a SparseLayers image memory and uploads them.
     void RefreshSparseLayers(Image& image,
                              std::optional<std::span<const u32>> already_bound = std::nullopt);
+    void MarkSparseLayersWritten(Image& image, DAddr cpu_addr, size_t size);
 
     /// Image::BindLayers, with the memory it binds counted in total_used_memory.
     std::vector<u32> BindSparseLayers(Image& image, std::span<const u32> layers);
 
     /// Uploads `layers` of the image from guest memory.
-    void UploadLayers(Image& image, std::span<const u32> layers);
+    void UploadLayers(Image& image, std::span<const u32> layers, u32 mip_mask = ~u32{});
 
     struct PendingUnswizzle {
         ImageId image_id;

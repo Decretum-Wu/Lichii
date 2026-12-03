@@ -626,7 +626,7 @@ public:
     std::vector<u32> BindLayers(std::span<const u32> layers);
 
     bool CanBindSparseLayer(u32 layer) const;
-    bool SparseLayerMayHoldGpuWrites(u32 layer, s32 end_level) const;
+    u32 SparseLayerBackedMips(u32 layer) const;
 
     /// SparseTiles images: gives the host sparse blocks under `rects` (and the mip tail, for
     /// levels in it) device memory where they have none yet. False if that failed.

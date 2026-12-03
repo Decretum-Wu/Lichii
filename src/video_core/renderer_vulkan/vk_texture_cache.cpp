@@ -4441,11 +4441,13 @@ bool Image::CanBindSparseLayer(u32 layer) const {
             s.bound_bytes + s.layer_bytes <= SparseLayersCap(runtime->device));
 }
 
-bool Image::SparseLayerMayHoldGpuWrites(u32 layer, s32 end_level) const {
+u32 Image::SparseLayerBackedMips(u32 layer) const {
     const auto& s = sparse_layers;
-    return s.layer_memory[layer] != VK_NULL_HANDLE ||
-           (s.tail_memory != VK_NULL_HANDLE &&
-            end_level > static_cast<s32>(host_level_offset + s.sparse.imageMipTailFirstLod));
+    const u32 first =
+        s.layer_memory[layer] != VK_NULL_HANDLE
+            ? 0
+            : (s.tail_memory != VK_NULL_HANDLE ? s.sparse.imageMipTailFirstLod : s.levels);
+    return ((1U << s.levels) - (1U << first)) << host_level_offset;
 }
 
 std::vector<u32> Image::BindLayers(std::span<const u32> layers) {

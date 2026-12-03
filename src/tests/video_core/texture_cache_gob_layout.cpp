@@ -62,9 +62,7 @@ struct TestRuntime {
     }
     void AccelerateImageUploadLayers(TestImage&, const TestAsyncBuffer&,
                                      std::span<const VideoCommon::SwizzleParameters>,
-                                     std::span<const u32>) {
-        FAIL("Unexpected accelerated layer upload");
-    }
+                                     std::span<const u32>);
     void InsertUploadMemoryBarrier() {}
     bool CanReportMemoryUsage() const { return true; }
     u64 GetDeviceMemoryUsage() const { return 0; }
@@ -148,10 +146,11 @@ struct TestImage : VideoCommon::ImageBase {
         }
         if (True(flags & VideoCommon::ImageFlagBits::SparseLayers)) {
             gpu_bytes.resize(info.resources.layers);
+            sparse_mip_bytes.resize(info.resources.layers);
             for (const auto& copy : copies) {
                 const u32 layer = copy.image_subresource.base_layer;
-                uploaded_layers.push_back(layer);
-                gpu_bytes.at(layer) = map.mapped_span[copy.buffer_offset];
+                StoreSparseMip(layer, copy.image_subresource.base_level,
+                               map.mapped_span[copy.buffer_offset]);
             }
         }
         runtime->uploaded.push_back(gpu_addr);
@@ -181,11 +180,19 @@ struct TestImage : VideoCommon::ImageBase {
     }
     bool CanBindSparseLayer(u32 layer) const {
         return sparse_bound_layers.size() < sparse_layer_limit ||
-               SparseLayerMayHoldGpuWrites(layer, 0);
-    }
-    bool SparseLayerMayHoldGpuWrites(u32 layer, s32 end_level) const {
-        return (shared_sparse_layer_tail && end_level > 0) ||
                std::ranges::find(sparse_bound_layers, layer) != sparse_bound_layers.end();
+    }
+    u32 SparseLayerBackedMips(u32 layer) const {
+        const bool bound =
+            std::ranges::find(sparse_bound_layers, layer) != sparse_bound_layers.end();
+        const s32 first =
+            bound ? 0 : (shared_sparse_layer_tail ? sparse_tail_level : info.resources.levels);
+        return (1U << info.resources.levels) - (1U << first);
+    }
+    void StoreSparseMip(u32 layer, s32 level, u8 value) {
+        uploaded_layers.push_back(layer);
+        gpu_bytes.at(layer) = value;
+        sparse_mip_bytes.at(layer).at(level) = value;
     }
     bool BindTiles(std::span<const VideoCommon::LevelRect>) {
         ++tile_bind_attempts;
@@ -228,10 +235,28 @@ struct TestImage : VideoCommon::ImageBase {
     std::optional<u32> refuse_layer;
     u32 layer_refusals{};
     bool shared_sparse_layer_tail{};
+    s32 sparse_tail_level{};
+    std::vector<std::array<u8, VideoCommon::MAX_MIP_LEVELS>> sparse_mip_bytes;
     std::vector<u32> sparse_bound_layers;
     std::vector<u32> uploaded_layers;
     std::vector<std::vector<u32>> layer_bind_requests;
 };
+
+void TestRuntime::AccelerateImageUploadLayers(
+    TestImage& image, const TestAsyncBuffer& staging,
+    std::span<const VideoCommon::SwizzleParameters> swizzles, std::span<const u32> layers) {
+    REQUIRE(allow_cpu_uploads);
+    REQUIRE(True(image.flags & VideoCommon::ImageFlagBits::SparseLayers));
+    image.gpu_bytes.resize(image.info.resources.layers);
+    image.sparse_mip_bytes.resize(image.info.resources.layers);
+    for (size_t i = 0; i < layers.size(); ++i) {
+        for (const auto& swizzle : swizzles) {
+            image.StoreSparseMip(
+                layers[i], swizzle.level,
+                staging.mapped_span[i * image.info.layer_stride + swizzle.buffer_offset]);
+        }
+    }
+}
 
 struct TestImageView : VideoCommon::ImageViewBase {
     TestImageView(TestRuntime&, const VideoCommon::ImageViewInfo& info, VideoCommon::ImageId id,
@@ -371,6 +396,13 @@ struct TextureCacheTestAccess {
     template <class C>
     static void PrepareWrite(C& cache, ImageId id) {
         cache.PrepareImage(id, true, false);
+    }
+    template <class C>
+    static void PrepareWrite(C& cache, ImageId id, const SubresourceRange& range) {
+        const auto& info = cache.slot_images[id].info;
+        const auto view =
+            cache.FindOrEmplaceImageView(id, ImageViewInfo{ImageViewType::e2D, info.format, range});
+        cache.PrepareImageView(view, true, false);
     }
     template <class C>
     static void ScheduleDecode(C& cache, ImageId id, size_t bytes) {
@@ -697,7 +729,7 @@ TEST_CASE("Sparse layer refresh retries only layers omitted by a transient refus
         CHECK(image.gpu_bytes.at(0) == 0x11);
         CHECK(True(image.flags & ImageFlagBits::CpuModified) == !capped);
         if (!capped) {
-            CHECK(image.dirty_layers == std::vector<u64>{u64{1} << 2});
+            CHECK(image.dirty_layers == std::vector<u64>{0, 0, 1});
         }
     }
 
@@ -716,6 +748,53 @@ TEST_CASE("Sparse layer refresh retries only layers omitted by a transient refus
         CHECK(image.uploaded_layers == std::vector<u32>{0, 2});
         CHECK(image.gpu_bytes.at(2) == 0x22);
     }
+}
+
+TEST_CASE("Sparse layer retry uploads ordinary mips without overwriting a written shared tail",
+          "[video_core][texture_cache][sparse_layer_retry]") {
+    using VideoCommon::ImageFlagBits;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.resources = {3, 2};
+    info.layer_stride = VideoCommon::CalculateLayerStride(info);
+    info.maybe_unaligned_layer_stride = VideoCommon::CalculateLayerSize(info);
+    f.runtime.allow_cpu_uploads = true;
+    const auto id = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    auto& image = Access::Image(cache, id);
+    image.flags |= ImageFlagBits::SparseLayers | ImageFlagBits::Unbacked;
+    image.flags &= ~ImageFlagBits::CpuModified;
+    SECTION("CPU unswizzle") {}
+    SECTION("Accelerated upload") {
+        image.flags |= ImageFlagBits::AcceleratedUpload;
+    }
+    image.shared_sparse_layer_tail = true;
+    image.sparse_tail_level = 2;
+    image.refuse_layer = 1;
+    image.layer_refusals = 2;
+    f.bytes[0] = 0x01;
+    for (size_t level = 0; level < 3; ++level) {
+        f.bytes[info.layer_stride + image.mip_level_offsets[level]] = static_cast<u8>(0x10 + level);
+    }
+    cache.WriteMemory(cpu_addr, 1);
+    cache.WriteMemory(cpu_addr + info.layer_stride, info.layer_stride);
+
+    Access::PrepareWrite(cache, id, {{2, 1}, {1, 1}});
+    REQUIRE(image.layer_bind_requests == std::vector<std::vector<u32>>{{0, 1}, {0, 1}});
+    REQUIRE(image.sparse_mip_bytes.size() == 2);
+    auto& layer = image.sparse_mip_bytes.at(1);
+    CHECK(layer[0] == 0);
+    CHECK(layer[1] == 0);
+    layer[2] = 0x82;
+
+    Access::PrepareRead(cache, id);
+    CHECK(image.layer_bind_requests == std::vector<std::vector<u32>>{{0, 1}, {0, 1}, {1}});
+    CHECK(layer[0] == 0x10);
+    CHECK(layer[1] == 0x11);
+    CHECK(layer[2] == 0x82);
+    CHECK_FALSE(True(image.flags & ImageFlagBits::CpuModified));
 }
 
 TEST_CASE("Async texture allocation failure retires without uploading",
