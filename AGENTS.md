@@ -12,13 +12,11 @@ Documentation is part of the change, not a follow-up. Whenever a change alters
 user-visible or developer-facing behavior, settings, defaults, commands, paths,
 environment variables, or workflows, update the matching page under `docs/` in
 the same commit. If no page exists, add one and link it from `docs/index.mdx`
-and the relevant user or developer index. Keep claims verified against the
-current source, and rebuild the docs site after changing docs:
-
-```sh
-pnpm --dir ../eglantine-docs sync-content
-pnpm --dir ../eglantine-docs build
-```
+and the relevant user or developer index. Verify claims against the current
+source and check links in the pages you change. All documentation content
+lives under `docs/`. The site rebuild runs through
+`.github/workflows/docs-dispatch.yml` when documentation changes reach
+`nx2` or `nx2-experimental`.
 
 ## Switch 2 (NX2) work
 
