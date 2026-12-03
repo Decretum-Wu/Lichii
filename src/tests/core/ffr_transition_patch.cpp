@@ -57,7 +57,7 @@ u64 StubTarget(const World& world, const Result& patch) {
     if ((pages & (s64{1} << 20)) != 0) {
         pages -= s64{1} << 21;
     }
-    const u64 page = (patch.stub + 4 & ~u64{0xFFF}) + static_cast<u64>(pages * 0x1000);
+    const u64 page = ((patch.stub + 4) & ~u64{0xFFF}) + static_cast<u64>(pages * 0x1000);
     return page + ((world.Word(patch.stub + 8) >> 10) & 0xFFF);
 }
 } // namespace
