@@ -55,7 +55,7 @@ Log unexpected failures where the code decides how to handle them. Include the o
 
 Vulkan timeline callers waiting on the same GPU tick share the result of the wait. Fence-backed waits wake on a fence failure and preserve the last completed tick for diagnosis.
 
-Vulkan graphics, compute, and NVN pipeline builds use the SPIR-V emitter's result API. Unsupported SPIR-V instructions stop emission before another instruction can read their result. The pipeline cache associates the error category and message with the shader.
+Vulkan graphics, compute, and NVN pipeline builds use the SPIR-V emitter's result API. Unsupported SPIR-V instructions stop emission before another instruction can read their result. The pipeline cache associates the error category and message with the shader. Shader module creation returns the driver's status to the Vulkan guest pipeline cache and NVN compute and standalone graphics builders.
 
 A rejected guest shader leaves its pipeline unavailable. Graphics and compute workers publish completion and wake callers even on rejection. Draws and dispatches skip the unavailable pipeline. Shader dumps are best-effort and validate the captured code range before reading it.
 

@@ -3520,7 +3520,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             stage_code[stage_index] = code;
         } else {
             PhaseTimer module_timer{BuildPhase::Module, build_in_parallel};
-            modules[stage_index] = BuildShader(device, code);
+            const VkResult status = BuildShader(device, code, modules[stage_index]);
+            if (status == VK_ERROR_INVALID_SHADER_NV) {
+                LOG_ERROR(Render_Vulkan, "Vulkan rejected graphics shader {:016x}: {}",
+                          key.unique_hashes[index], vk::Exception(status).what());
+                return nullptr;
+            }
+            vk::Check(status);
         }
 
         // Text log + .spv dump. Text log is gated by gpu_log_level != Off; .spv dump
@@ -3558,7 +3564,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     std::shared_ptr<const GraphicsShaderSet> shader_set;
     if (share_modules) {
         PhaseTimer module_timer{BuildPhase::Module, build_in_parallel};
-        shader_set = FindOrMakeShaderSet(stage_code);
+        const VkResult status = FindOrMakeShaderSet(stage_code, shader_set);
+        if (status == VK_ERROR_INVALID_SHADER_NV) {
+            LOG_ERROR(Render_Vulkan, "Vulkan rejected a shader for graphics pipeline {:016x}: {}",
+                      hash, vk::Exception(status).what());
+            return nullptr;
+        }
+        vk::Check(status);
     }
     Common::ThreadWorker* const thread_worker{build_in_parallel ? &workers : nullptr};
     PhaseTimer object_timer{BuildPhase::Object, build_in_parallel};
@@ -3667,8 +3679,9 @@ void PipelineCache::SavePipelineLayouts() {
     std::filesystem::rename(temporary, layouts_filename, error);
 }
 
-std::shared_ptr<const GraphicsShaderSet> PipelineCache::FindOrMakeShaderSet(
-    const std::array<std::vector<u32>, Maxwell::MaxShaderStage>& code) {
+VkResult PipelineCache::FindOrMakeShaderSet(
+    const std::array<std::vector<u32>, Maxwell::MaxShaderStage>& code,
+    std::shared_ptr<const GraphicsShaderSet>& output) {
     ShaderSetEntry entry;
     u64 key = 0;
     for (size_t stage = 0; stage < code.size(); ++stage) {
@@ -3687,7 +3700,8 @@ std::shared_ptr<const GraphicsShaderSet> PipelineCache::FindOrMakeShaderSet(
             it->second.sizes == entry.sizes) {
             if (auto set = it->second.set.lock()) {
                 set->pipelines.fetch_add(1, std::memory_order_relaxed);
-                return set;
+                output = std::move(set);
+                return VK_SUCCESS;
             }
         }
     }
@@ -3695,14 +3709,18 @@ std::shared_ptr<const GraphicsShaderSet> PipelineCache::FindOrMakeShaderSet(
     auto set = std::make_shared<GraphicsShaderSet>();
     for (size_t stage = 0; stage < code.size(); ++stage) {
         if (!code[stage].empty()) {
-            set->modules[stage] = BuildShader(device, code[stage]);
+            const VkResult status = BuildShader(device, code[stage], set->modules[stage]);
+            if (status != VK_SUCCESS) {
+                return status;
+            }
         }
     }
     set->pipelines.store(1, std::memory_order_relaxed);
     entry.set = set;
     std::scoped_lock lock{shader_sets_mutex};
     shader_sets.insert_or_assign(key, std::move(entry));
-    return set;
+    output = std::move(set);
+    return VK_SUCCESS;
 }
 
 namespace {
@@ -4236,7 +4254,15 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(ShaderPools& pool
         return {.failure = error->message};
     }
     device.SaveShader(code);
-    vk::ShaderModule spv_module{BuildShader(device, code)};
+    vk::ShaderModule spv_module;
+    const VkResult module_status = BuildShader(device, code, spv_module);
+    if (module_status == VK_ERROR_INVALID_SHADER_NV) {
+        const vk::Exception error{module_status};
+        LOG_ERROR(Render_Vulkan, "Vulkan rejected compute shader {:016x}: {}", key.unique_hash,
+                  error.what());
+        return {.failure = error.what()};
+    }
+    vk::Check(module_status);
 
     // Text log + .spv dump. Same split as the graphics path.
     const bool should_log = GPU::Logging::IsActive();

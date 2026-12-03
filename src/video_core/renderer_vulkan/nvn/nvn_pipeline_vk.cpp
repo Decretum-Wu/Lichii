@@ -15,6 +15,7 @@
 #include "video_core/nvn/shader/nvn_driver_layout.h"
 #include "video_core/renderer_vulkan/nvn/nvn_bindless.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_impl.h"
+#include "video_core/renderer_vulkan/vk_shader_util.h"
 
 namespace Vulkan::Nvn {
 
@@ -462,13 +463,13 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
                 // The set's modules: their handles are part of the library keys.
                 module = *gpl_set->modules[record.stage];
             } else {
-                modules.push_back(device.GetLogical().CreateShaderModule({
-                    .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-                    .pNext = nullptr,
-                    .flags = 0,
-                    .codeSize = record.spirv.size() * sizeof(u32),
-                    .pCode = record.spirv.data(),
-                }));
+                const VkResult status = BuildShader(device, record.spirv, modules.emplace_back());
+                if (status != VK_SUCCESS) {
+                    ++stat_failures;
+                    NoteIssue(fmt::format("pipeline: Vulkan rejected graphics shader {:016x}: {}",
+                                          record.program_hash, vk::Exception(status).what()));
+                    return nullptr;
+                }
                 module = *modules.back();
             }
             stage_infos.push_back({
@@ -620,13 +621,14 @@ std::shared_ptr<ComputePipeline> PipelineCache::Impl::AssembleCompute(
         const std::shared_ptr<const SharedPipelineLayout> layout =
             CreateLayoutObjects(pipeline->descriptors, true, VK_SHADER_STAGE_COMPUTE_BIT);
         const Disk::ShaderRecord& record = *stage.record;
-        vk::ShaderModule shader_module = device.GetLogical().CreateShaderModule({
-            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-            .pNext = nullptr,
-            .flags = 0,
-            .codeSize = record.spirv.size() * sizeof(u32),
-            .pCode = record.spirv.data(),
-        });
+        vk::ShaderModule shader_module;
+        const VkResult status = BuildShader(device, record.spirv, shader_module);
+        if (status != VK_SUCCESS) {
+            ++stat_failures;
+            NoteIssue(fmt::format("pipeline: Vulkan rejected compute shader {:016x}: {}",
+                                  record.program_hash, vk::Exception(status).what()));
+            return nullptr;
+        }
         // As vk_compute_pipeline.cpp: only programs that need whole warps ask for 32 threads per
         // subgroup (forcing it elsewhere makes Intel compile SIMD32).
         const VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT subgroup_size_ci{

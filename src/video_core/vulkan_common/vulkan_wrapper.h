@@ -1143,6 +1143,8 @@ public:
 
     [[nodiscard]] QueryPool CreateQueryPool(const VkQueryPoolCreateInfo& ci) const;
 
+    [[nodiscard]] VkResult CreateShaderModule(const VkShaderModuleCreateInfo& ci,
+                                               ShaderModule& module) const;
     [[nodiscard]] ShaderModule CreateShaderModule(const VkShaderModuleCreateInfo& ci) const;
 
     [[nodiscard]] Event CreateEvent() const;

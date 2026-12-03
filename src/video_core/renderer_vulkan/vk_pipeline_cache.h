@@ -260,8 +260,9 @@ private:
                                bool is_mesh);
 
     /// The shared modules of these stages' SPIR-V, built if no pipeline holds them.
-    std::shared_ptr<const GraphicsShaderSet> FindOrMakeShaderSet(
-        const std::array<std::vector<u32>, Maxwell::MaxShaderStage>& code);
+    [[nodiscard]] VkResult FindOrMakeShaderSet(
+        const std::array<std::vector<u32>, Maxwell::MaxShaderStage>& code,
+        std::shared_ptr<const GraphicsShaderSet>& output);
 
     std::unique_ptr<GraphicsPipeline> CreateGraphicsPipeline(
         ShaderPools& pools, const GraphicsPipelineCacheKey& key,

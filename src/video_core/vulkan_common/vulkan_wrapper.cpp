@@ -922,10 +922,20 @@ QueryPool Device::CreateQueryPool(const VkQueryPoolCreateInfo& ci) const {
     return QueryPool(object, handle, *dld);
 }
 
+VkResult Device::CreateShaderModule(const VkShaderModuleCreateInfo& ci,
+                                    ShaderModule& module) const {
+    VkShaderModule object{};
+    const VkResult result = dld->vkCreateShaderModule(handle, &ci, nullptr, &object);
+    if (result == VK_SUCCESS) {
+        module = ShaderModule(object, handle, *dld);
+    }
+    return result;
+}
+
 ShaderModule Device::CreateShaderModule(const VkShaderModuleCreateInfo& ci) const {
-    VkShaderModule object;
-    Check(dld->vkCreateShaderModule(handle, &ci, nullptr, &object));
-    return ShaderModule(object, handle, *dld);
+    ShaderModule module;
+    Check(CreateShaderModule(ci, module));
+    return module;
 }
 
 Event Device::CreateEvent() const {

@@ -76,6 +76,22 @@ TEST_CASE("Vulkan render pass creation reports driver rejection", "[vulkan_surfa
     REQUIRE_FALSE(static_cast<bool>(render_pass));
 }
 
+TEST_CASE("Vulkan shader module creation returns the driver rejection", "[vulkan_surface]") {
+    struct Probe {
+        static VKAPI_ATTR VkResult VKAPI_CALL Create(VkDevice, const VkShaderModuleCreateInfo*,
+                                                     const VkAllocationCallbacks*, VkShaderModule*) {
+            return VK_ERROR_INVALID_SHADER_NV;
+        }
+    };
+    Vulkan::vk::DeviceDispatch dispatch{};
+    dispatch.vkCreateShaderModule = Probe::Create;
+    const Vulkan::vk::Device device{VK_NULL_HANDLE, dispatch};
+    Vulkan::vk::ShaderModule module;
+
+    REQUIRE(device.CreateShaderModule({}, module) == VK_ERROR_INVALID_SHADER_NV);
+    REQUIRE_FALSE(static_cast<bool>(module));
+}
+
 #if defined(VK_USE_PLATFORM_XLIB_KHR) && !defined(__HAIKU__) && !defined(__ANDROID__)
 namespace {
 
