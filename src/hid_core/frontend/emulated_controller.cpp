@@ -1634,7 +1634,10 @@ void EmulatedController::SetSupportedNpadStyleTag(NpadStyleTag supported_styles)
         Connect();
         return;
     }
-    LOG_ERROR(Service_HID, "Controller type {} is not supported. Disconnecting controller", npad_type.load());
+    LOG_ERROR(Service_HID,
+              "Controller type {} (npad_id={}) is not supported by style_set={:#010x}. "
+              "Disconnecting controller",
+              npad_type.load(), npad_id_type, static_cast<u32>(supported_style_tag.raw));
 }
 
 bool EmulatedController::IsControllerFullkey(bool use_temporary_value) const {
@@ -1673,7 +1676,8 @@ bool EmulatedController::IsControllerSupported(bool use_temporary_value) const {
 void EmulatedController::Connect(bool use_temporary_value) {
     if (!IsControllerSupported(use_temporary_value)) {
         const auto type = is_configuring.load() && use_temporary_value ? tmp_npad_type.load() : npad_type.load();
-        LOG_ERROR(Service_HID, "Controller type {} is not supported", type);
+        LOG_ERROR(Service_HID, "Controller type {} (npad_id={}) is not supported by style_set={:#010x}",
+                  type, npad_id_type, static_cast<u32>(supported_style_tag.raw));
         return;
     }
 

@@ -59,8 +59,6 @@ Controller::~Controller() = default;
 void Controller::Initialize() {
     FrontendApplet::Initialize();
 
-    LOG_INFO(Service_HID, "Initializing Controller Applet.");
-
     LOG_DEBUG(Service_HID,
               "Initializing Applet with common_args: arg_version={}, lib_version={}, "
               "play_startup_sound={}, size={}, system_tick={}, theme_color={}",
@@ -77,6 +75,11 @@ void Controller::Initialize() {
     ASSERT(private_arg.size() == sizeof(ControllerSupportArgPrivate));
 
     std::memcpy(&controller_private_arg, private_arg.data(), private_arg.size());
+    LOG_INFO(Service_HID,
+             "Initializing Controller Applet: library_version={:#x}, mode={}, "
+             "private_style_set={:#010x}, user_arg_size={:#x}",
+             common_args.library_version, controller_private_arg.mode,
+             static_cast<u32>(controller_private_arg.style_set), controller_private_arg.arg_size);
     ASSERT_MSG(controller_private_arg.arg_private_size == sizeof(ControllerSupportArgPrivate),
                "Unknown ControllerSupportArgPrivate revision={} with size={}",
                controller_applet_version, controller_private_arg.arg_private_size);
@@ -124,6 +127,7 @@ void Controller::Initialize() {
         ASSERT(user_arg_storage != nullptr);
 
         const auto& user_arg = user_arg_storage->GetData();
+        LOG_INFO(Service_HID, "Controller Applet user storage: size={:#x}", user_arg.size());
         switch (controller_applet_version) {
         case ControllerAppletVersion::Version3:
         case ControllerAppletVersion::Version4:
@@ -213,6 +217,11 @@ void Controller::Execute() {
 
         is_single_mode = parameters.enable_single_mode;
 
+        LOG_INFO(Service_HID,
+                 "Controller Applet selector: min_players={}, max_players={}, single_mode={}, "
+                 "active_style_set={:#010x}",
+                 parameters.min_players, parameters.max_players, parameters.enable_single_mode,
+                 static_cast<u32>(system.HIDCore().GetSupportedStyleTag().raw));
         LOG_DEBUG(Service_HID,
                   "Controller Parameters: min_players={}, max_players={}, "
                   "keep_controllers_connected={}, enable_single_mode={}, enable_border_color={}, "
@@ -255,8 +264,8 @@ void Controller::ConfigurationComplete(bool is_success) {
     result_info.result =
         is_success ? ControllerSupportResult::Success : ControllerSupportResult::Cancel;
 
-    LOG_DEBUG(Service_HID, "Result Info: player_count={}, selected_id={}, result={}",
-              result_info.player_count, result_info.selected_id, result_info.result);
+    LOG_INFO(Service_HID, "Controller Applet result: player_count={}, selected_id={}, result={}",
+             result_info.player_count, result_info.selected_id, result_info.result);
 
     complete = true;
     out_data = std::vector<u8>(sizeof(ControllerSupportResultInfo));

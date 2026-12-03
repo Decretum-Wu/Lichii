@@ -3,6 +3,7 @@
 
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "common/logging.h"
 #include "core/hle/kernel/k_event.h"
 #include "core/hle/kernel/k_readable_event.h"
 #include "hid_core/hid_result.h"
@@ -460,7 +461,13 @@ bool NPadResource::IsControllerSupported(u64 aruid, Core::HID::NpadStyleIndex st
     if (aruid_index >= AruidIndexMax) {
         return false;
     }
-    return state[aruid_index].data.IsNpadStyleIndexSupported(style_index);
+    const auto& data = state[aruid_index].data;
+    const bool supported = data.IsNpadStyleIndexSupported(style_index);
+    if (!supported) {
+        LOG_INFO(Service_HID, "Npad style {} rejected by style_set={:#010x}, aruid={}", style_index,
+                 static_cast<u32>(data.GetSupportedNpadStyleSet()), aruid);
+    }
+    return supported;
 }
 
 Result NPadResource::SetLrAssignmentMode(u64 aruid, bool is_enabled) {

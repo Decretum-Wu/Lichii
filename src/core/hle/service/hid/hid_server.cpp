@@ -695,8 +695,8 @@ Result IHidServer::SetGestureOutputRanges(u32 param1, u32 param2, u32 param3, u3
 
 Result IHidServer::SetSupportedNpadStyleSet(Core::HID::NpadStyleSet supported_style_set,
                                             ClientAppletResourceUserId aruid) {
-    LOG_DEBUG(Service_HID, "called, supported_style_set={}, applet_resource_user_id={}",
-              supported_style_set, aruid.pid);
+    LOG_INFO(Service_HID, "SetSupportedNpadStyleSet: supported_style_set={:#010x}, aruid={}",
+             static_cast<u32>(supported_style_set), aruid.pid);
 
     R_TRY(GetResourceManager()->GetNpad()->SetSupportedNpadStyleSet(system.Kernel(), aruid.pid, supported_style_set));
 
@@ -721,7 +721,10 @@ Result IHidServer::GetSupportedNpadStyleSet(Out<Core::HID::NpadStyleSet> out_sup
 Result IHidServer::SetSupportedNpadIdType(
     ClientAppletResourceUserId aruid,
     InArray<Core::HID::NpadIdType, BufferAttr_HipcPointer> supported_npad_list) {
-    LOG_DEBUG(Service_HID, "called, applet_resource_user_id={}", aruid.pid);
+    const auto ids = supported_npad_list.first(
+        (std::min)(supported_npad_list.size(), MaxSupportedNpadIdTypes));
+    LOG_INFO(Service_HID, "SetSupportedNpadIdType: count={}, ids=[{}], aruid={}",
+             supported_npad_list.size(), fmt::join(ids, ", "), aruid.pid);
 
     R_RETURN(
         GetResourceManager()->GetNpad()->SetSupportedNpadIdType(system.Kernel(), aruid.pid, supported_npad_list));
