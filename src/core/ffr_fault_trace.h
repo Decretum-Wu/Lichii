@@ -160,6 +160,28 @@ inline std::string TextRange(Core::Memory::Memory& memory, u64 base, u64 offset,
     return text;
 }
 
+/// A guest code window at an absolute address, for code in a module whose base isn't main's.
+inline std::string CodeAt(Core::Memory::Memory& memory, u64 address, u64 size) {
+    std::string text;
+    const u64 end = address + size;
+    for (u64 start = address; start < end; start += 16 * sizeof(u32)) {
+        std::string words;
+        for (u64 at = start; at < std::min<u64>(start + 16 * sizeof(u32), end);
+             at += sizeof(u32)) {
+            const auto* ptr = memory.GetPointerSilent(at);
+            u32 instruction = 0;
+            if (ptr == nullptr) {
+                words += " ????????";
+                continue;
+            }
+            std::memcpy(&instruction, ptr, sizeof(instruction));
+            words += fmt::format(" {:08x}", instruction);
+        }
+        text += fmt::format("\nFFR free code: {:#x}:{}", start, words);
+    }
+    return text;
+}
+
 /// Keeps the last registers seen at each traced call site.
 inline void Capture(const Snapshot& snapshot) {
     std::scoped_lock lock{Get().mutex};
@@ -329,8 +351,8 @@ inline void Dump(const char* why, Core::Memory::Memory& memory, u64 lr, u64 sp,
     // word can be read where it happens.
     LOG_ERROR(Core_ARM, "{}", FreeTargetSummary());
     const u64 free_target = Get().free_target.load(std::memory_order_relaxed);
-    if (free_target >= base && free_target - base < 0x10000000) {
-        LOG_ERROR(Core_ARM, "{}", TextRange(memory, base, free_target - base, 0x300));
+    if (free_target != 0) {
+        LOG_ERROR(Core_ARM, "{}", CodeAt(memory, free_target, 0x300));
     }
     // The pointer slots the transition code read from, so a float matrix or a stale object shows.
     u64 dumped[4]{};
