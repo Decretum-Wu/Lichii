@@ -107,7 +107,10 @@ void DefineSoftwareMatrixFunctions(EmitContext& ctx, const IR::Program& program)
         for (const auto& inst : block->Instructions()) {
             if (inst.GetOpcode() != IR::Opcode::TensorMulAdd || inst.Flags<u32>() == 0) continue;
             const u32 depth = inst.Flags<u32>();
-            if (depth != 8 && depth != 16) throw LogicError("Invalid software HMMA depth");
+            if (depth != 8 && depth != 16) {
+                ctx.error.emplace(EmitError::Kind::Logic, "Invalid software HMMA depth");
+                return;
+            }
             if (depth == 16 && cooperative) {
                 if (!ctx.cooperative_hmma) {
                     ctx.cooperative_hmma =
@@ -122,9 +125,11 @@ void DefineSoftwareMatrixFunctions(EmitContext& ctx, const IR::Program& program)
         if (!needed[variant]) continue;
         ctx.AddCapability(spv::Capability::GroupNonUniform);
         ctx.AddCapability(spv::Capability::GroupNonUniformShuffle);
-        if (!ctx.SupportsSubgroups() ||
-            ctx.profile.has_broken_spirv_subgroup_shuffle)
-            throw NotImplementedException("Software HMMA requires subgroup shuffle support");
+        if (!ctx.SupportsSubgroups() || ctx.profile.has_broken_spirv_subgroup_shuffle) {
+            ctx.error.emplace(EmitError::Kind::NotImplemented,
+                              "Software HMMA requires subgroup shuffle support");
+            return;
+        }
         const Id u32ty = ctx.U32[1], f32ty = ctx.F32[1];
         const auto imm = [&](u32 v) { return ctx.Const(v); };
         const auto add = [&](Id a, Id b) { return ctx.OpIAdd(u32ty, a, b); };

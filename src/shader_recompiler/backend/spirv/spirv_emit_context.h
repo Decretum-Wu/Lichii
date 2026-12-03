@@ -18,6 +18,7 @@
 #include "common/container/unordered_set.h"
 
 #include "shader_recompiler/backend/bindings.h"
+#include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
@@ -274,6 +275,13 @@ public:
         return it->second;
     }
 
+    Id RejectUnsupportedInstruction() {
+        error.emplace(EmitError::Kind::NotImplemented, "SPIR-V Instruction is not implemented");
+        return {};
+    }
+
+    // Checked at the end of each opcode before its result can be consumed.
+    std::optional<EmitError> error;
     const Profile& profile;
     const RuntimeInfo& runtime_info;
     Stage stage{};

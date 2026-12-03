@@ -552,36 +552,36 @@ void EmitSetFragDepth(EmitContext& ctx, Id value) {
     ctx.OpStore(ctx.frag_depth, value);
 }
 
-void EmitGetZFlag(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitGetZFlag(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
-void EmitGetSFlag(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitGetSFlag(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
-void EmitGetCFlag(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitGetCFlag(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
-void EmitGetOFlag(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitGetOFlag(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
-void EmitSetZFlag(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitSetZFlag(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
-void EmitSetSFlag(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitSetSFlag(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
-void EmitSetCFlag(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitSetCFlag(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
-void EmitSetOFlag(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitSetOFlag(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
 Id EmitWorkgroupId(EmitContext& ctx) {

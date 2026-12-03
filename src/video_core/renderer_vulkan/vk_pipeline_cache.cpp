@@ -83,7 +83,6 @@
 namespace Vulkan {
 
 namespace {
-using Shader::Backend::SPIRV::EmitSPIRV;
 using Shader::Backend::SPIRV::TryEmitSPIRV;
 using Shader::Maxwell::ConvertLegacyToGeneric;
 using Shader::Maxwell::GenerateGeometryPassthrough;
@@ -2876,6 +2875,41 @@ struct PhaseTimer {
 };
 } // Anonymous namespace
 
+namespace {
+void DumpRejectedGraphicsShaders(ShaderPools& pools, const GraphicsPipelineCacheKey& key,
+                                 std::span<Shader::Environment* const> envs) {
+    const auto hash = key.Hash();
+    size_t env_index{0};
+    for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
+        if (key.unique_hashes[index] == 0) {
+            continue;
+        }
+        if (env_index >= envs.size()) {
+            break;
+        }
+        Shader::Environment* const env = envs[env_index];
+        ++env_index;
+        if (!env) {
+            continue;
+        }
+
+        const u32 cfg_offset{static_cast<u32>(env->StartAddress() + sizeof(Shader::ProgramHeader))};
+        try {
+            // Walks the program for the dump; the one that failed may fail here again, and an
+            // exception leaving this handler would end the process.
+            Shader::Maxwell::Flow::CFG cfg(*env, pools.flow_block, cfg_offset, index == 0);
+        } catch (const std::exception&) {
+        }
+        try {
+            env->Dump(hash, key.unique_hashes[index]);
+        } catch (const std::exception& dump_error) {
+            LOG_DEBUG(Render_Vulkan, "Could not dump rejected shader {:016x}: {}",
+                      key.unique_hashes[index], dump_error.what());
+        }
+    }
+}
+} // Anonymous namespace
+
 std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     ShaderPools& pools, const GraphicsPipelineCacheKey& key,
     std::span<Shader::Environment* const> envs, PipelineStatistics* statistics,
@@ -3437,7 +3471,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
                                            programs[static_cast<size_t>(Maxwell::ShaderType::Pixel)],
                                            key, device.IsNvGeometryShaderPassthroughSupported());
             }
-            code = EmitSPIRV(profile, runtime_info, program, binding);
+            if (const auto error = TryEmitSPIRV(profile, runtime_info, program, binding, code)) {
+                LOG_ERROR(Render_Vulkan,
+                          "SPIR-V emission failed for graphics shader {:016x} in pipeline {:016x}: {}",
+                          key.unique_hashes[index], hash, error->message);
+                DumpRejectedGraphicsShaders(pools, key, envs);
+                return nullptr;
+            }
             if (emitted) {
                 // The metadata too: it says where descriptors are read from at bind time.
                 if (code != emitted->spirv ||
@@ -3540,34 +3580,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     const auto hash = key.Hash();
     LOG_ERROR(Render_Vulkan, "Graphics shader translation for pipeline {:016x} failed: {}", hash,
               exception.what());
-    size_t env_index{0};
-    for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
-        if (key.unique_hashes[index] == 0) {
-            continue;
-        }
-        if (env_index >= envs.size()) {
-            break;
-        }
-        Shader::Environment* const env = envs[env_index];
-        ++env_index;
-        if (!env) {
-            continue;
-        }
-
-        const u32 cfg_offset{static_cast<u32>(env->StartAddress() + sizeof(Shader::ProgramHeader))};
-        try {
-            // Walks the program for the dump; the one that failed may fail here again, and an
-            // exception leaving this handler would end the process.
-            Shader::Maxwell::Flow::CFG cfg(*env, pools.flow_block, cfg_offset, index == 0);
-        } catch (const std::exception&) {
-        }
-        try {
-            env->Dump(hash, key.unique_hashes[index]);
-        } catch (const std::exception& dump_error) {
-            LOG_DEBUG(Render_Vulkan, "Could not dump rejected shader {:016x}: {}",
-                      key.unique_hashes[index], dump_error.what());
-        }
-    }
+    DumpRejectedGraphicsShaders(pools, key, envs);
     return nullptr;
 } catch (const vk::Exception& exception) {
     if (exception.GetResult() != VK_ERROR_INVALID_SHADER_NV) {

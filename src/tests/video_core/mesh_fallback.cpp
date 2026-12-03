@@ -199,6 +199,27 @@ TEST_CASE("SPIR-V emission reports rejection without changing its outputs", "[sp
     REQUIRE(bindings.unified == 19);
 }
 
+TEST_CASE("SPIR-V emission stops at an unsupported instruction", "[spirv]") {
+    ObjectPool<IR::Inst> pool;
+    IR::Block block{pool};
+    block.AppendNewInst(IR::Opcode::UndefU8, {});
+    IR::Program fragment{};
+    fragment.stage = Stage::Fragment;
+    fragment.blocks = {&block};
+    fragment.syntax_list = {{{.block = &block}, IR::AbstractSyntaxNode::Type::Block},
+                            {{}, IR::AbstractSyntaxNode::Type::Return}};
+    Backend::Bindings bindings{.unified = 19};
+    std::vector<u32> code{42};
+
+    const auto error = SPIRV::TryEmitSPIRV(MakeProfile(), RuntimeInfo{}, fragment, bindings, code);
+
+    REQUIRE(error);
+    CHECK(error->kind == SPIRV::EmitError::Kind::NotImplemented);
+    CHECK(error->message.find("UndefU8") != std::string::npos);
+    CHECK(code == std::vector<u32>{42});
+    CHECK(bindings.unified == 19);
+}
+
 TEST_CASE("Mesh fallback leaves native task and mesh programs as mesh shaders",
           "[video_core][spirv][mesh_fallback]") {
     const std::vector<u32> mesh{EmitProgram(Stage::Mesh, false, false)};
