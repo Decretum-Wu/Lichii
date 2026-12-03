@@ -17,6 +17,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "ampere_exec.h"
+#include "common/game_ids.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "shader_recompiler/frontend/ampere/instruction.h"
@@ -1099,7 +1100,7 @@ namespace {
 TEST_CASE("Amberlith SM86 HMMA.F32 matches its integer matrix reference",
           "[nvn][ampere_direct_exec][amberlith]") {
     const u64 prev_program_id = Settings::GetCurrentProgramID();
-    Settings::SetCurrentProgramID(VideoCommon::OcarinaOfTimeProgramId);
+    Settings::SetCurrentProgramID(Common::GameIds::OcarinaOfTimeProgramId);
     SCOPE_EXIT { Settings::SetCurrentProgramID(prev_program_id); };
     auto rig = CustomComputeRig::Create();
     if (!rig) {
@@ -1183,7 +1184,7 @@ TEST_CASE("Direct Ampere GPU execution: Batch B3 SHFL, MATCH.ALL, MOVM, LDSM, an
           "[nvn][ampere_direct_exec]") {
     // Enable native tensor lowering cleanly (compact for OoT program ID) and restore on exit.
     const u64 prev_program_id = Settings::GetCurrentProgramID();
-    Settings::SetCurrentProgramID(VideoCommon::OcarinaOfTimeProgramId);
+    Settings::SetCurrentProgramID(Common::GameIds::OcarinaOfTimeProgramId);
     SCOPE_EXIT { Settings::SetCurrentProgramID(prev_program_id); };
 
     auto rig = CustomComputeRig::Create();
