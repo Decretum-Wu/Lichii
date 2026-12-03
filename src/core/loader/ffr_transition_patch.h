@@ -40,7 +40,9 @@ inline constexpr u32 FreeOffset = 0xB70F8;    // the free trampoline the call re
 inline constexpr u32 NextOffset = 0x164D630;  // the loop's next item
 inline constexpr u32 ClearWord = 0xF81C03BF;  // stur xzr, [x29, #-64]
 inline constexpr u32 BranchWord = 0xD61F0200; // br   x16
-inline constexpr u32 StubSize = 4 * sizeof(u32);
+inline constexpr u32 LongStubSize = 4 * sizeof(u32);
+/// When the padding is only two words, the stub branches to the free directly.
+inline constexpr u32 ShortStubSize = 2 * sizeof(u32);
 
 /// The signed byte offset a b/bl reaches, relative to its own address.
 inline s64 BranchOffset(u32 instruction) {
@@ -69,6 +71,7 @@ struct Result {
     u64 cave{};
     bool words_match{};
     bool applied{};
+    bool long_stub{};
 };
 
 /// Clears the moved-out slot after the free. `image` starts at the module, `text_location` and
@@ -103,24 +106,41 @@ inline Result Apply(std::span<u8> image, u64 text_location, u64 text_size, u64 n
 
     // The padding between .text and the next segment is mapped with .text and is zero.
     const u64 stub = result.cave;
-    if (text_location > stub || next_segment < stub + StubSize || stub + StubSize > image.size()) {
+    if (text_location > stub || stub > next_segment || stub > image.size()) {
         return result;
     }
-    for (u64 at = stub; at < stub + StubSize; ++at) {
-        if (image[at] != 0) {
-            return result;
+    const u64 room = (std::min)(next_segment, image.size()) - stub;
+    const auto zero_from = [&image](u64 from, u64 size) {
+        for (u64 at = from; at < from + size; ++at) {
+            if (image[at] != 0) {
+                return false;
+            }
         }
-    }
-
-    // The only range that matters is the call site's: the stub reaches the free through adrp+br.
+        return true;
+    };
+    // The site's bl must reach the stub; the stub reaches the free through adrp+br, or by a direct
+    // branch when only two words of padding are free.
     const s64 call_delta = (static_cast<s64>(stub) - static_cast<s64>(site + 8)) / 4;
     if (call_delta < -(s64{1} << 25) || call_delta >= (s64{1} << 25)) {
         return result;
     }
-    write(stub, ClearWord);
-    write(stub + 4, AdrpPageWord(stub + 4, FreeOffset));
-    write(stub + 8, 0x91000210U | ((FreeOffset & 0xFFFU) << 10)); // add x16, x16, #offset
-    write(stub + 12, BranchWord);
+    const s64 free_delta = (static_cast<s64>(stub + 4) - static_cast<s64>(FreeOffset)) / 4;
+    const bool short_fits = room >= ShortStubSize && zero_from(stub, ShortStubSize) &&
+                            free_delta >= -(s64{1} << 25) && free_delta < (s64{1} << 25);
+    const bool long_fits = room >= LongStubSize && zero_from(stub, LongStubSize);
+    if (short_fits) {
+        write(stub, ClearWord);
+        write(stub + 4, 0x14000000U | (static_cast<u32>(free_delta) & 0x03FFFFFFU)); // b <free>
+        result.long_stub = false;
+    } else if (long_fits) {
+        write(stub, ClearWord);
+        write(stub + 4, AdrpPageWord(stub + 4, FreeOffset));
+        write(stub + 8, 0x91000210U | ((FreeOffset & 0xFFFU) << 10)); // add x16, x16, #offset
+        write(stub + 12, BranchWord);
+        result.long_stub = true;
+    } else {
+        return result;
+    }
     write(site + 8, 0x94000000U | (static_cast<u32>(call_delta) & 0x03FFFFFFU));
     result.site = site;
     result.stub = stub;

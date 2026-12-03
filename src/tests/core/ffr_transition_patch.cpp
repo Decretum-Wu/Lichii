@@ -61,6 +61,20 @@ TEST_CASE("FFR transition fix patches the analysed epilogue", "[core][loader]") 
     REQUIRE(world.Word(patch.stub + 12) == BranchWord);
 }
 
+TEST_CASE("FFR transition fix shortens its stub when the free is in reach", "[core][loader]") {
+    // A small .text leaves the free within a direct branch, so the stub needs only two words.
+    World world;
+    world.text_size = 0x1001000;
+    world.next_segment = world.text_size + 0x1000;
+    const Result patch = Apply(world.image, world.text_location, world.text_size, world.next_segment);
+    REQUIRE(patch.applied);
+    REQUIRE_FALSE(patch.long_stub);
+    REQUIRE(world.Word(patch.stub) == ClearWord);
+    const u32 branch = world.Word(patch.stub + 4);
+    REQUIRE((branch & 0xFC000000U) == 0x14000000U);
+    REQUIRE(BranchTarget(patch.stub + 4, branch) == static_cast<s64>(FreeOffset));
+}
+
 TEST_CASE("FFR transition fix leaves another build alone", "[core][loader]") {
     // A different free call means a different build, and the padding check covers a different layout.
     World other;
