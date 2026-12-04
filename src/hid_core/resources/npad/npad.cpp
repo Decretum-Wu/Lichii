@@ -539,8 +539,8 @@ void NPad::OnUpdate(Kernel::KernelCore& kernel, const Core::Timing::CoreTiming& 
                 }
             }
             if (jcms) {
-                if (const auto buttons =
-                        jcms->Update(aruid, core_timing.GetGlobalTimeNs().count(), pair_active)) {
+                const auto [width, height] = nmouse ? nmouse->GetRange(aruid) : std::pair<s32, s32>{};
+                if (const auto buttons = jcms->Update(aruid, pair_active, width, height)) {
                     guest_mouse_active = true;
                     mouse_buttons |= *buttons;
                 }
