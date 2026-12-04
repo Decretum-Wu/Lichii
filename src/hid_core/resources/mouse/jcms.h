@@ -47,10 +47,11 @@ using JcmsInputs = std::array<std::array<JcmsHandInput, JcmsHandCount>, JcmsNpad
 class DesktopJcms {
 public:
     JcmsInputs Sample(Core::HID::MousePosition position, bool connected, bool active,
-                      bool other_contact, JcmsHand hand);
+                      bool other_contact, JcmsHand hand, s32 width, s32 height);
 
 private:
-    std::optional<std::array<s32, 2>> last_position;
+    std::array<f64, 2> last_position{};
+    std::optional<JcmsHand> last_moving_hand;
 };
 
 struct JcmsState {
@@ -109,7 +110,7 @@ public:
     }
 
     template <typename Write>
-    bool Publish(const JcmsInputs& inputs, const Write& write) {
+    bool Publish(const JcmsInputs& inputs, u64 timestamp, const Write& write) {
         for (std::size_t index = 0; index < rings.size(); ++index) {
             auto& ring = rings[index];
             if (!ring.started) {
@@ -134,7 +135,9 @@ public:
             }
             std::atomic_thread_fence(std::memory_order_release);
             if (!write(entry + offsetof(JcmsEntry, state), state) ||
-                !write(entry, sequence) || !write(base + offsetof(JcmsLifo, buffer_tail), tail)) {
+                !write(entry, sequence) ||
+                !write(base + offsetof(JcmsLifo, timestamp), timestamp) ||
+                !write(base + offsetof(JcmsLifo, buffer_tail), tail)) {
                 return false;
             }
             ring.sampling_number = state.sampling_number;
@@ -147,6 +150,10 @@ public:
             }
         }
         return true;
+    }
+
+    u64 SamplingNumber(JcmsHand hand) const {
+        return rings[static_cast<std::size_t>(hand)].sampling_number;
     }
 
 private:
@@ -168,7 +175,7 @@ public:
     Result Initialize(u64 aruid, u64 size, Kernel::KTransferMemory* transfer_memory, JcmsHand hand);
     void Finalize(u64 aruid);
     Result SetStarted(u64 aruid, u32 handle, bool started);
-    std::optional<Core::HID::NpadButton> Update(u64 aruid, s64 now_ns, bool pair_active);
+    std::optional<Core::HID::NpadButton> Update(u64 aruid, bool pair_active, s32 width, s32 height);
 
 private:
     struct Session {
@@ -183,6 +190,8 @@ private:
         bool pair_active{};
         bool active{};
         bool other_contact{};
+        std::optional<s64> paired_contact_since_ns;
+        bool logged_paired_hold{};
         std::array<bool, JcmsHandCount> logged_sample{};
         std::array<bool, JcmsHandCount> logged_contact{};
     };

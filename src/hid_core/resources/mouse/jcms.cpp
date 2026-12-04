@@ -4,8 +4,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "common/logging.h"
+#include "core/core.h"
+#include "core/core_timing.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_transfer_memory.h"
 #include "core/hle/kernel/svc_results.h"
@@ -46,27 +49,36 @@ private:
 } // namespace
 
 JcmsInputs DesktopJcms::Sample(Core::HID::MousePosition position, bool connected, bool active,
-                              bool other_contact, JcmsHand hand) {
+                              bool other_contact, JcmsHand hand, s32 width, s32 height) {
     JcmsInputs inputs{};
     const auto selected = static_cast<std::size_t>(hand);
-    auto& moving = inputs[0][selected];
-    auto& resting = inputs[0][1 - selected];
-    moving.connected = resting.connected = connected;
+    inputs[0][selected].connected = inputs[0][1 - selected].connected = connected;
     if (!connected || !active || !std::isfinite(position.x) || !std::isfinite(position.y)) {
-        last_position.reset();
+        last_moving_hand.reset();
         return inputs;
     }
-    moving.on_surface = true;
-    resting.on_surface = other_contact;
-    const std::array point{
-        static_cast<s32>(std::lround(std::clamp(position.x, 0.0f, 1.0f) * 1280)),
-        static_cast<s32>(std::lround(std::clamp(position.y, 0.0f, 1.0f) * 720)),
-    };
-    if (last_position) {
-        moving.dx = point[0] - (*last_position)[0];
-        moving.dy = point[1] - (*last_position)[1];
+    inputs[0][selected].on_surface = true;
+    inputs[0][1 - selected].on_surface = other_contact;
+    const auto moving_hand = other_contact
+                                 ? (hand == JcmsHand::Left ? JcmsHand::Right : JcmsHand::Left)
+                                 : hand;
+    auto& moving = inputs[0][static_cast<std::size_t>(moving_hand)];
+    constexpr f64 counts_per_pointer_unit = 4;
+    const std::array point{std::clamp<f64>(position.x, 0, 1), std::clamp<f64>(position.y, 0, 1)};
+    if (last_moving_hand == moving_hand) {
+        const auto get_delta = [&](std::size_t axis, s32 extent) {
+            const f64 scale = extent * counts_per_pointer_unit;
+            const s64 counts =
+                std::llround(point[axis] * scale) - std::llround(last_position[axis] * scale);
+            return static_cast<s32>(std::clamp<s64>(counts,
+                                                    std::numeric_limits<s32>::min(),
+                                                    std::numeric_limits<s32>::max()));
+        };
+        moving.dx = get_delta(0, width);
+        moving.dy = get_delta(1, height);
     }
     last_position = point;
+    last_moving_hand = moving_hand;
     return inputs;
 }
 
@@ -133,7 +145,7 @@ Result Jcms::SetStarted(u64 aruid, u32 handle, bool started) {
     R_SUCCEED();
 }
 
-std::optional<Core::HID::NpadButton> Jcms::Update(u64 aruid, s64 now_ns, bool pair_active) {
+std::optional<Core::HID::NpadButton> Jcms::Update(u64 aruid, bool pair_active, s32 width, s32 height) {
     using Core::HID::NpadButton;
     std::scoped_lock lock{mutex};
     const auto it = sessions.find(aruid);
@@ -141,17 +153,20 @@ std::optional<Core::HID::NpadButton> Jcms::Update(u64 aruid, s64 now_ns, bool pa
         return std::nullopt;
     }
     auto& session = it->second;
+    const auto now_ns = hid_core.kernel.System().CoreTiming().GetGlobalTimeNs().count();
     const std::array p1_started{session.publisher.IsStarted(0), session.publisher.IsStarted(0x100)};
     const bool owns_pointer = pair_active && (p1_started[0] || p1_started[1]);
     const bool active = owns_pointer && hid_core.IsNmouseHostActive();
     const auto* devices = hid_core.GetEmulatedDevices();
     const auto buttons = devices->GetMouseButtons();
     const bool other_contact = active && buttons.middle != 0;
-    if (now_ns - session.last_sample_ns >= 8'000'000 || pair_active != session.pair_active ||
+    if (now_ns - session.last_sample_ns >= 5'000'000 || pair_active != session.pair_active ||
         active != session.active || other_contact != session.other_contact) {
         const auto inputs = session.desktop.Sample(devices->GetMousePosition(), pair_active, active,
-                                                   other_contact, session.hand);
-        if (!session.publisher.Publish(inputs, JcmsMemoryWriter{*session.transfer_memory})) {
+                                                   other_contact, session.hand,
+                                                   width > 0 ? width : 1920,
+                                                   height > 0 ? height : 1080);
+        if (!session.publisher.Publish(inputs, now_ns, JcmsMemoryWriter{*session.transfer_memory})) {
             LOG_WARNING(Service_HID, "JCMS session closed after sample write failed for aruid={}",
                         aruid);
             sessions.erase(it);
@@ -173,6 +188,21 @@ std::optional<Core::HID::NpadButton> Jcms::Update(u64 aruid, s64 now_ns, bool pa
                          hand);
                 session.logged_contact[hand] = true;
             }
+        }
+        if (p1_started[0] && p1_started[1] && inputs[0][0].on_surface && inputs[0][1].on_surface) {
+            if (!session.paired_contact_since_ns) {
+                session.paired_contact_since_ns = now_ns;
+            }
+            const auto held_ms = (now_ns - *session.paired_contact_since_ns) / 1'000'000;
+            if (held_ms >= 500 && !session.logged_paired_hold) {
+                LOG_INFO(Service_HID,
+                         "JCMS both hands on surface for {}ms: aruid={}, left_sample={}, right_sample={}",
+                         held_ms, aruid, session.publisher.SamplingNumber(JcmsHand::Left),
+                         session.publisher.SamplingNumber(JcmsHand::Right));
+                session.logged_paired_hold = true;
+            }
+        } else {
+            session.paired_contact_since_ns.reset();
         }
         session.last_sample_ns = now_ns;
         session.pair_active = pair_active;
