@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <span>
 
 #include "common/common_types.h"
@@ -88,6 +89,7 @@ public:
     void UpdateControllerAt(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadStyleIndex controller, Core::HID::NpadIdType npad_id, bool connected);
 
     Result DisconnectNpad(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdType npad_id);
+    std::optional<bool> DisconnectIncompleteJoyDualPairs(Kernel::KernelCore& kernel, u64 aruid);
 
     Result IsFirmwareUpdateAvailableForSixAxisSensor(
         u64 aruid, const Core::HID::SixAxisSensorHandle& sixaxis_handle,
@@ -167,9 +169,13 @@ private:
         bool is_dual_left_connected{true};
         bool is_dual_right_connected{true};
 
+        bool HasCompleteJoyDualPair() const {
+            return is_dual_left_connected && is_dual_right_connected;
+        }
+
         Core::HID::NpadStyleSet GetJoyDualStyleSet(Core::HID::NpadStyleSet supported_styles) const {
             using Core::HID::NpadStyleSet;
-            return is_dual_left_connected && is_dual_right_connected &&
+            return HasCompleteJoyDualPair() &&
                            Core::HID::NpadStyleTag{supported_styles}.RequestsJoyDual2()
                        ? NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2
                        : NpadStyleSet::JoyDual;

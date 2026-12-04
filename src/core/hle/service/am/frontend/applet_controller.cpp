@@ -15,9 +15,12 @@
 #include "core/hle/service/am/am.h"
 #include "core/hle/service/am/frontend/applet_controller.h"
 #include "core/hle/service/am/service/storage.h"
+#include "core/hle/service/hid/hid_server.h"
+#include "core/hle/service/sm/sm.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
 #include "hid_core/hid_types.h"
+#include "hid_core/resource_manager.h"
 #include "hid_core/resources/npad/npad.h"
 
 namespace Service::AM::Frontend {
@@ -231,8 +234,41 @@ void Controller::Execute() {
                   parameters.allow_left_joycon,
                   parameters.allow_right_joycon);
 
+        const bool require_complete_pair =
+            parameters.allow_joycon_2_pair && !parameters.allow_dual_joycons;
+        std::weak_ptr<HID::ResourceManager> caller_hid;
+        u64 caller_aruid{};
+        if (require_complete_pair) {
+            const auto controller_applet = applet.lock();
+            const auto caller = controller_applet ? controller_applet->caller_applet.lock() : nullptr;
+            const auto hid = system.ServiceManager().GetService<HID::IHidServer>("hid");
+            if (!caller || !hid) {
+                ConfigurationComplete(false);
+                break;
+            }
+            caller_aruid = caller->aruid.pid;
+            const auto resources = hid->GetResourceManager();
+            const auto disconnected =
+                resources->GetNpad()->DisconnectIncompleteJoyDualPairs(system.Kernel(), caller_aruid);
+            if (!disconnected.has_value()) {
+                ConfigurationComplete(false);
+                break;
+            }
+            caller_hid = resources;
+        }
+
         frontend.ReconfigureControllers(
-            [this](bool is_success) { ConfigurationComplete(is_success); }, parameters);
+            [this, require_complete_pair, caller_hid, caller_aruid](bool is_success) {
+                if (is_success && require_complete_pair) {
+                    const auto resources = caller_hid.lock();
+                    is_success = resources &&
+                                 !resources->GetNpad()
+                                      ->DisconnectIncompleteJoyDualPairs(system.Kernel(), caller_aruid)
+                                      .value_or(true);
+                }
+                ConfigurationComplete(is_success);
+            },
+            parameters);
         break;
     }
     case ControllerSupportMode::ShowControllerStrapGuide:

@@ -882,6 +882,29 @@ Result NPad::DisconnectNpad(Kernel::KernelCore& kernel, u64 aruid, Core::HID::Np
     return ResultSuccess;
 }
 
+std::optional<bool> NPad::DisconnectIncompleteJoyDualPairs(Kernel::KernelCore& kernel, u64 aruid) {
+    std::scoped_lock lock{mutex};
+    if (!applet_resource_holder.applet_resource) {
+        return std::nullopt;
+    }
+    std::scoped_lock shared_lock{*applet_resource_holder.shared_mutex};
+    const auto aruid_index = applet_resource_holder.applet_resource->GetIndexFromAruid(aruid);
+    if (aruid_index >= AruidIndexMax) {
+        return std::nullopt;
+    }
+
+    bool disconnected = false;
+    for (auto& controller : controller_data[aruid_index]) {
+        if (controller.is_connected && controller.device->IsConnected() &&
+            controller.device->GetNpadStyleIndex() == Core::HID::NpadStyleIndex::JoyconDual &&
+            !controller.HasCompleteJoyDualPair()) {
+            DisconnectNpad(kernel, aruid, controller.device->GetNpadIdType());
+            disconnected = true;
+        }
+    }
+    return disconnected;
+}
+
 Result NPad::IsFirmwareUpdateAvailableForSixAxisSensor(
     u64 aruid, const Core::HID::SixAxisSensorHandle& sixaxis_handle,
     bool& is_firmware_available) const {

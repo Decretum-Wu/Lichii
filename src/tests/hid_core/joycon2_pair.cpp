@@ -149,4 +149,38 @@ TEST_CASE("A Joy-Con 2 pair request keeps the JoyDual layout and two connected s
         CHECK(controller->GetNpadStyleIndex() == NpadStyleIndex::JoyconDual);
         CHECK(controller->IsConnected());
     }
+
+    SECTION("A one-sided pair is released before pair-only takeover") {
+        REQUIRE(npad.SetSupportedNpadStyleSet(
+                         kernel, aruid, NpadStyleSet::JoyLeft | NpadStyleSet::JoyDual2)
+                    .IsSuccess());
+        controller->EnableConfiguration();
+        controller->SetNpadStyleIndex(NpadStyleIndex::JoyconDual);
+        controller->DisableConfiguration();
+        controller->SetNpadStyleIndex(NpadStyleIndex::JoyconLeft);
+        controller->Connect();
+        auto new_id = player;
+        npad.SetNpadMode(kernel, aruid, new_id, player, NpadJoyDeviceType::Left,
+                         NpadJoyAssignmentMode::Dual);
+        REQUIRE(npad.SetSupportedNpadStyleSet(kernel, aruid, NpadStyleSet::JoyDual2).IsSuccess());
+        REQUIRE(controller->IsConnected());
+        REQUIRE(controller->GetNpadStyleIndex() == NpadStyleIndex::JoyconDual);
+        REQUIRE(state.style_tag.raw == NpadStyleSet::JoyDual);
+
+        REQUIRE(npad.DisconnectIncompleteJoyDualPairs(kernel, aruid) == true);
+        CHECK_FALSE(controller->IsConnected());
+        CHECK(state.style_tag.raw == NpadStyleSet::None);
+
+        const Core::Frontend::DefaultControllerApplet frontend{system.HIDCore()};
+        bool accepted{};
+        frontend.ReconfigureControllers([&](bool success) { accepted = success; },
+                                        {.min_players = 1,
+                                         .max_players = 1,
+                                         .keep_controllers_connected = true,
+                                         .allow_joycon_2_pair = true});
+        CHECK(accepted);
+        CHECK(controller->IsConnected());
+        CHECK(state.style_tag.raw == (NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2));
+        CHECK(npad.DisconnectIncompleteJoyDualPairs(kernel, aruid) == false);
+    }
 }
