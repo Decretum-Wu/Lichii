@@ -2117,12 +2117,16 @@ private:
         // Ocarina waited ~12 ms a frame on its previous frame's fence here (#161).
         constexpr u64 OcarinaOfTimeProgramId = 0x0400486024DEC000ULL;
         constexpr u64 SplatoonRaidersProgramId = 0x0400380020056000ULL;
+        // Kirby Air Riders' City Trial waited ~5 ms a frame per worker here for its own frame;
+        // a frame ahead it renders correctly and runs ~17% faster (42 -> 49 fps).
+        constexpr u64 KirbyAirRidersProgramId = 0x040077201BE50000ULL;
         int frames_ahead = frames_ahead_setting;
         const u64 app_program_id = system.GetApplicationProcessProgramID();
         if (frames_ahead == -1 &&
             (app_program_id == DonkeyKongBananzaProgramId || app_program_id == SplatoonRaidersProgramId)) {
             frames_ahead = 0;
-        } else if (frames_ahead == -1 && app_program_id == OcarinaOfTimeProgramId) {
+        } else if (frames_ahead == -1 && (app_program_id == OcarinaOfTimeProgramId ||
+                                          app_program_id == KirbyAirRidersProgramId)) {
             frames_ahead = 1;
         }
         constexpr u64 DuskbloodsNetworkTestProgramId = 0x0400D1D02399A000ULL;
