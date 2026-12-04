@@ -40,7 +40,10 @@ struct type_from_size {
     static constexpr bool is_specialized = false;
 };
 
-#if defined(__GNUC__) && defined(__x86_64__) && !defined(__STRICT_ANSI__)
+// 128-bit intermediates exist on every 64-bit GCC/Clang target (x86-64, AArch64,
+// ...), not just x86-64. Without this, 64-bit fixed points fall back to the
+// software divide below, which throws and cannot compile with -fno-exceptions.
+#if defined(__SIZEOF_INT128__) && !defined(_MSC_VER) && !defined(__STRICT_ANSI__)
 template <>
 struct type_from_size<128> {
     static constexpr bool is_specialized = true;
