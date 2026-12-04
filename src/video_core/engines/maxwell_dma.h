@@ -97,7 +97,8 @@ public:
 
     /// Whether a cached image at `address` is read in the Maxwell GOB order, so block-linear
     /// copies done in guest memory must use that order too.
-    virtual bool UsesMaxwellGobLayout([[maybe_unused]] GPUVAddr address) {
+    virtual bool UsesMaxwellGobLayout([[maybe_unused]] GPUVAddr address,
+                                      [[maybe_unused]] size_t size) {
         return false;
     }
 };
@@ -289,8 +290,9 @@ private:
 
     void CopyPitchToBlockLinear();
 
-    /// Whether block-linear data at `address` is in the native (Switch 2) GOB order.
-    bool NativeTilingAt(GPUVAddr address);
+    /// Whether block-linear data in [address, address + size) is in the native (Switch 2) GOB
+    /// order.
+    bool NativeTilingAt(GPUVAddr address, size_t size);
 
     void CopyBlockLinearToBlockLinear();
 

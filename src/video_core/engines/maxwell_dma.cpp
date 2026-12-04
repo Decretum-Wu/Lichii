@@ -320,7 +320,7 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     const size_t dst_size = dst_operand.pitch * regs.line_count;
 
     // Before the read below, which can flush a GPU-written image and clear what this checks.
-    const bool src_native = NativeTilingAt(src_operand.address);
+    const bool src_native = NativeTilingAt(src_operand.address, src_size);
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, src_operand.address, src_size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
@@ -331,12 +331,12 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
                      block_depth, dst_operand.pitch, src_native);
 }
 
-bool MaxwellDMA::NativeTilingAt(GPUVAddr address) {
+bool MaxwellDMA::NativeTilingAt(GPUVAddr address, size_t size) {
     // An image the texture cache reads in the Maxwell GOB order (TotK's movie textures, which
     // the game fills with pitch-to-block copies each frame) is written in that order too, and so
     // is memory no image covers yet in a title whose hinted textures all take that order.
     return memory_manager.UsesNativeTiling() &&
-           !rasterizer->AccessAccelerateDMA().UsesMaxwellGobLayout(address);
+           !rasterizer->AccessAccelerateDMA().UsesMaxwellGobLayout(address, size);
 }
 
 void MaxwellDMA::CopyPitchToBlockLinear() {
@@ -393,7 +393,7 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
 
     GPUVAddr src_addr = regs.offset_in;
     GPUVAddr dst_addr = regs.offset_out;
-    const bool dst_native = NativeTilingAt(dst_addr);
+    const bool dst_native = NativeTilingAt(dst_addr, dst_size);
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, src_addr, src_size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
@@ -449,8 +449,8 @@ void MaxwellDMA::CopyBlockLinearToBlockLinear() {
     intermediate_buffer.resize_destructive(mid_buffer_size);
 
     // Before the views below, which can flush GPU-written images and clear what this checks.
-    const bool src_native = NativeTilingAt(regs.offset_in);
-    const bool dst_native = NativeTilingAt(regs.offset_out);
+    const bool src_native = NativeTilingAt(regs.offset_in, src_size);
+    const bool dst_native = NativeTilingAt(regs.offset_out, dst_size);
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, regs.offset_in, src_size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>

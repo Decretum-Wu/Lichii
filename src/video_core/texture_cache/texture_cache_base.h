@@ -518,9 +518,10 @@ public:
     /// Return true when a CPU region is modified from the GPU
     [[nodiscard]] bool IsRegionGpuModified(DAddr addr, size_t size);
 
-    /// Return true when block-linear guest data at `gpu_addr` belongs to an image read in the
-    /// Maxwell GOB order, and no image the GPU wrote in the native order is there.
-    [[nodiscard]] bool UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr);
+    /// Return true when block-linear guest data in [gpu_addr, gpu_addr + size) belongs to an
+    /// image read in the Maxwell GOB order, and no image the GPU wrote in the native order is
+    /// there; a native GPU-written image anywhere in the range keeps the native order.
+    [[nodiscard]] bool UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size);
 
     [[nodiscard]] bool IsRescaling() const noexcept;
 
