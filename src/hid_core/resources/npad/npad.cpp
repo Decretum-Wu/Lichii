@@ -897,8 +897,7 @@ bool NPad::CompleteJoyDualPairsForTakeover(Kernel::KernelCore& kernel, u64 aruid
     using Core::HID::NpadStyleSet;
     NpadStyleSet supported_styles{};
     if (npad_resource.GetSupportedNpadStyleSet(supported_styles, aruid).IsError() ||
-        !Core::HID::NpadStyleTag{supported_styles}.RequestsJoyDual2() ||
-        !hid_core.GetSupportedStyleTag().SupportsJoyDual()) {
+        !Core::HID::NpadStyleTag{supported_styles}.RequestsJoyDual2()) {
         return false;
     }
 
@@ -906,10 +905,12 @@ bool NPad::CompleteJoyDualPairsForTakeover(Kernel::KernelCore& kernel, u64 aruid
         return controller.device->IsConnected() &&
                controller.device->GetNpadStyleIndex() == NpadStyleIndex::JoyconDual;
     };
+    const bool can_reconnect_dual = hid_core.GetSupportedStyleTag().SupportsJoyDual();
     auto& controllers = controller_data[aruid_index];
     if (std::ranges::any_of(controllers, [&](const auto& controller) {
             return connected_dual(controller) &&
-                   (!controller.is_active || !controller.shared_memory);
+                   (!controller.is_active || !controller.shared_memory ||
+                    (!controller.HasCompleteJoyDualPair() && !can_reconnect_dual));
         })) {
         return false;
     }
