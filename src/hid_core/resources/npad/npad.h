@@ -167,6 +167,14 @@ private:
         bool is_dual_left_connected{true};
         bool is_dual_right_connected{true};
 
+        Core::HID::NpadStyleSet GetJoyDualStyleSet(Core::HID::NpadStyleSet supported_styles) const {
+            using Core::HID::NpadStyleSet;
+            return is_dual_left_connected && is_dual_right_connected &&
+                           Core::HID::NpadStyleTag{supported_styles}.RequestsJoyDual2()
+                       ? NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2
+                       : NpadStyleSet::JoyDual;
+        }
+
         // Current pad state
         NPadGenericState npad_pad_state{};
         NPadGenericState npad_libnx_state{};

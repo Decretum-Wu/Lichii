@@ -26,9 +26,10 @@ namespace Service::AM::Frontend {
 [[maybe_unused]] constexpr Result ResultControllerSupportNotSupportedNpadStyle{ErrorModule::HID,
                                                                                3102};
 
-static Core::Frontend::ControllerParameters ConvertToFrontendParameters(
-    ControllerSupportArgPrivate private_arg, ControllerSupportArgHeader header, bool enable_text,
-    std::vector<IdentificationColor> identification_colors, std::vector<ExplainText> text) {
+Core::Frontend::ControllerParameters ConvertToFrontendParameters(
+    const ControllerSupportArgPrivate& private_arg, ControllerSupportArgHeader header,
+    bool enable_text, std::vector<IdentificationColor> identification_colors,
+    std::vector<ExplainText> text) {
     Core::HID::NpadStyleTag npad_style_set;
     npad_style_set.raw = private_arg.style_set;
 
@@ -44,6 +45,7 @@ static Core::Frontend::ControllerParameters ConvertToFrontendParameters(
         .allow_pro_controller = npad_style_set.fullkey == 1,
         .allow_handheld = npad_style_set.handheld == 1,
         .allow_dual_joycons = npad_style_set.joycon_dual == 1,
+        .allow_joycon_2_pair = npad_style_set.RequestsJoyDual2(),
         .allow_left_joycon = npad_style_set.joycon_left == 1,
         .allow_right_joycon = npad_style_set.joycon_right == 1,
     };
@@ -219,12 +221,14 @@ void Controller::Execute() {
                   "Controller Parameters: min_players={}, max_players={}, "
                   "keep_controllers_connected={}, enable_single_mode={}, enable_border_color={}, "
                   "enable_explain_text={}, allow_pro_controller={}, allow_handheld={}, "
-                  "allow_dual_joycons={}, allow_left_joycon={}, allow_right_joycon={}",
+                  "allow_dual_joycons={}, allow_joycon_2_pair={}, allow_left_joycon={}, "
+                  "allow_right_joycon={}",
                   parameters.min_players, parameters.max_players,
                   parameters.keep_controllers_connected, parameters.enable_single_mode,
                   parameters.enable_border_color, parameters.enable_explain_text,
                   parameters.allow_pro_controller, parameters.allow_handheld,
-                  parameters.allow_dual_joycons, parameters.allow_left_joycon,
+                  parameters.allow_dual_joycons, parameters.allow_joycon_2_pair,
+                  parameters.allow_left_joycon,
                   parameters.allow_right_joycon);
 
         frontend.ReconfigureControllers(
