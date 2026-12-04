@@ -696,7 +696,7 @@ Result IHidServer::SetGestureOutputRanges(u32 param1, u32 param2, u32 param3, u3
 }
 
 Result IHidServer::InitializeNmouse(u8 pointer_type, s32 width, s32 height,
-                                   ClientAppletResourceUserId aruid, u64 size,
+                                   CallerAppletResourceUserId aruid, u64 size,
                                    InCopyHandle<Kernel::KTransferMemory> memory) {
     R_UNLESS(memory, Kernel::ResultInvalidHandle);
     LOG_DEBUG(Service_HID, "aruid={}, pointer_type={}, range={}x{}, size={:#x}", aruid.pid,
@@ -706,23 +706,23 @@ Result IHidServer::InitializeNmouse(u8 pointer_type, s32 width, s32 height,
 }
 
 Result IHidServer::InitializeNmouse2(u8 pointer_type, s32 width, s32 height, u32 flags,
-                                    ClientAppletResourceUserId aruid, u64 size,
+                                    CallerAppletResourceUserId aruid, u64 size,
                                     InCopyHandle<Kernel::KTransferMemory> memory) {
     R_RETURN(InitializeNmouse(pointer_type, width, height, aruid, size, memory));
 }
 
-Result IHidServer::FinalizeNmouse(ClientAppletResourceUserId aruid) {
+Result IHidServer::FinalizeNmouse(CallerAppletResourceUserId aruid) {
     GetResourceManager()->GetNmouse()->Finalize(aruid.pid);
     R_SUCCEED();
 }
 
-Result IHidServer::SetNmousePointerRanges(s32 width, s32 height, ClientAppletResourceUserId aruid) {
+Result IHidServer::SetNmousePointerRanges(s32 width, s32 height, CallerAppletResourceUserId aruid) {
     GetResourceManager()->GetNmouse()->SetRange(aruid.pid, width, height);
     R_SUCCEED();
 }
 
 Result IHidServer::GetNmousePointerRanges(Out<s32> width, Out<s32> height,
-                                        ClientAppletResourceUserId aruid) {
+                                        CallerAppletResourceUserId aruid) {
     const auto [w, h] = GetResourceManager()->GetNmouse()->GetRange(aruid.pid);
     *width = w;
     *height = h;
