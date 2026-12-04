@@ -39,6 +39,8 @@ std::vector<std::string> GetDeviceListForSink(Settings::AudioEngine sink_id, boo
  * @return Pointer to the created sink.
  */
 std::unique_ptr<Sink> CreateSinkFromID(Settings::AudioEngine sink_id, std::string_view device_id);
+std::unique_ptr<Sink> CreateInputSinkFromID(Settings::AudioEngine sink_id,
+                                           std::string_view device_id);
 
 } // namespace Sink
 } // namespace AudioCore

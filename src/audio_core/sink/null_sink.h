@@ -10,9 +10,11 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "audio_core/common/common.h"
+#include "audio_core/sink/silent_input_stream.h"
 #include "audio_core/sink/sink.h"
 #include "audio_core/sink/sink_stream.h"
 #include "common/polyfill_thread.h"
@@ -78,7 +80,7 @@ private:
 };
 
 /**
- * A sink for when no audio out is wanted: output streams are played in real time into nothing.
+ * Plays output into nothing and supplies paced silence for input.
  */
 class NullSink final : public Sink {
 public:
@@ -87,11 +89,15 @@ public:
 
     SinkStream* AcquireSinkStream(Core::System& system, u32 system_channels_, const std::string&,
                                   StreamType type) override {
-        SinkStreamPtr& stream =
-            sink_streams.emplace_back(std::make_unique<NullSinkStreamImpl>(system, type));
-        stream->SetSystemChannels(system_channels_);
+        SinkStreamPtr stream;
+        if (type == StreamType::In) {
+            stream = std::make_unique<SilentInputStream>(system, system_channels_);
+        } else {
+            stream = std::make_unique<NullSinkStreamImpl>(system, type);
+            stream->SetSystemChannels(system_channels_);
+        }
         stream->SetDeviceVolume(device_volume);
-        return stream.get();
+        return sink_streams.emplace_back(std::move(stream)).get();
     }
 
     void CloseStream(SinkStream* stream) override {

@@ -23,6 +23,8 @@
 
 namespace Settings {
 
+inline constexpr char DisabledAudioInput[] = "none";
+
 const char* TranslateCategory(Settings::Category category);
 
 struct ResolutionScalingInfo {
@@ -185,8 +187,14 @@ struct Values {
                                            "output_engine", Category::Audio, Specialization::RuntimeList};
     SwitchableSetting<std::string> audio_output_device_id{
                                                           linkage, "auto", "output_device", Category::Audio, Specialization::RuntimeList};
-    SwitchableSetting<std::string> audio_input_device_id{
-                                                         linkage, "auto", "input_device", Category::Audio, Specialization::RuntimeList};
+    SwitchableSetting<std::string> audio_input_device_id{linkage,
+#ifdef __ANDROID__
+                                                         "auto",
+#else
+                                                         DisabledAudioInput,
+#endif
+                                                         "input_device", Category::Audio,
+                                                         Specialization::RuntimeList};
     SwitchableSetting<AudioMode, true> sound_index{
                                                    linkage,       AudioMode::Stereo,
                                                    "sound_index", Category::SystemAudio, Specialization::Default, true,
