@@ -2559,6 +2559,13 @@
                     </property>
                   </widget>
                 </item>
+                <item row="1" column="1" colspan="2">
+                  <widget class="QCheckBox" name="joycon2_mouse_left">
+                    <property name="text">
+                      <string>Use left Joy-Con 2 for mouse mode</string>
+                    </property>
+                  </widget>
+                </item>
                 <item row="2" column="0">
                   <widget class="QCheckBox" name="touchscreen_enabled">
                     <property name="text">

@@ -54,6 +54,7 @@
 #include "core/cpu_manager.h"
 #include "core/frontend/framebuffer_layout.h"
 #include "core/frontend/graphics_context.h"
+#include "hid_core/hid_core.h"
 #include "input_common/drivers/keyboard.h"
 #include "input_common/drivers/mouse.h"
 #include "input_common/drivers/tas_input.h"
@@ -487,6 +488,10 @@ void GRenderWindow::mousePressEvent(QMouseEvent* event) {
     const auto [touch_x, touch_y] = MapToTouchScreen(x, y);
     const auto button = QtButtonToMouseButton(event->button());
 
+    if (QtCommon::emu_thread && isActiveWindow()) {
+        input_subsystem->GetMouse()->MouseMove(touch_x, touch_y);
+        QtCommon::system->HIDCore().SetNmouseHostActive(true);
+    }
     input_subsystem->GetMouse()->PressMouseButton(button);
     input_subsystem->GetMouse()->PressButton(pos.x(), pos.y(), button);
     input_subsystem->GetMouse()->PressTouchButton(touch_x, touch_y, button);
@@ -508,6 +513,9 @@ void GRenderWindow::mouseMoveEvent(QMouseEvent* event) {
     const int center_y = height() / 2;
 
     input_subsystem->GetMouse()->MouseMove(touch_x, touch_y);
+    if (QtCommon::emu_thread && isActiveWindow()) {
+        QtCommon::system->HIDCore().SetNmouseHostActive(true);
+    }
     input_subsystem->GetMouse()->TouchMove(touch_x, touch_y);
     input_subsystem->GetMouse()->Move(pos.x(), pos.y(), center_x, center_y);
 
@@ -691,6 +699,10 @@ void GRenderWindow::OnCameraCapture(int requestId, const QImage& img) {
 }
 
 bool GRenderWindow::event(QEvent* event) {
+    if ((event->type() == QEvent::Leave || event->type() == QEvent::WindowDeactivate) &&
+        QtCommon::system) {
+        QtCommon::system->HIDCore().SetNmouseHostActive(false);
+    }
     if (event->type() == QEvent::TouchBegin) {
         TouchBeginEvent(static_cast<QTouchEvent*>(event));
         return true;
@@ -707,6 +719,9 @@ bool GRenderWindow::event(QEvent* event) {
 
 void GRenderWindow::focusOutEvent(QFocusEvent* event) {
     QWidget::focusOutEvent(event);
+    if (QtCommon::system) {
+        QtCommon::system->HIDCore().SetNmouseHostActive(false);
+    }
     input_subsystem->GetKeyboard()->ReleaseAllKeys();
     input_subsystem->GetTouchScreen()->ReleaseAllTouch();
     input_subsystem->GetMouse()->ReleaseAllButtons();

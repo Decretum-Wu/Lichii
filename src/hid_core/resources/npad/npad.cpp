@@ -21,6 +21,7 @@
 #include "hid_core/hid_result.h"
 #include "hid_core/hid_util.h"
 #include "hid_core/resources/applet_resource.h"
+#include "hid_core/resources/mouse/nmouse.h"
 #include "hid_core/resources/npad/npad.h"
 #include "hid_core/resources/npad/npad_vibration.h"
 #include "hid_core/resources/shared_memory_format.h"
@@ -519,6 +520,16 @@ void NPad::OnUpdate(Kernel::KernelCore& kernel, const Core::Timing::CoreTiming& 
             continue;
         }
 
+        using Core::HID::NpadButton;
+        NpadButton mouse_buttons = NpadButton::None;
+        if (nmouse) {
+            const auto& p1 = controller_data[aruid_index][0];
+            const auto& p1_state = data->shared_memory_format->npad.npad_entry[0].internal_state;
+            const bool pair_active =
+                data->flag.enable_pad_input && p1.is_active && p1.device->IsConnected() &&
+                True(p1_state.style_tag.raw & Core::HID::NpadStyleSet::JoyDual2);
+            mouse_buttons = nmouse->Update(aruid, pair_active);
+        }
         for (std::size_t i = 0; i < controller_data[aruid_index].size(); ++i) {
             auto& controller = controller_data[aruid_index][i];
             controller.shared_memory = &data->shared_memory_format->npad.npad_entry[i].internal_state;
@@ -547,6 +558,9 @@ void NPad::OnUpdate(Kernel::KernelCore& kernel, const Core::Timing::CoreTiming& 
             auto& pad_state = controller.npad_pad_state;
             auto& libnx_state = controller.npad_libnx_state;
             auto& trigger_state = controller.npad_trigger_state;
+            if (i == 0 && controller_type == Core::HID::NpadStyleIndex::JoyconDual) {
+                pad_state.npad_buttons.raw |= mouse_buttons;
+            }
 
             // LibNX exclusively uses this section, so we always update it since LibNX doesn't
             // activate any controllers.
@@ -1192,13 +1206,15 @@ void NPad::SetNpadExternals(std::shared_ptr<AppletResource> resource,
                             std::recursive_mutex* shared_mutex,
                             std::shared_ptr<HandheldConfig> handheld_config,
                             Kernel::KEvent* input_event, std::mutex* input_mutex,
-                            std::shared_ptr<Service::Set::ISystemSettingsServer> settings) {
+                            std::shared_ptr<Service::Set::ISystemSettingsServer> settings,
+                            std::shared_ptr<Nmouse> nmouse_) {
     applet_resource_holder.applet_resource = resource;
     applet_resource_holder.shared_mutex = shared_mutex;
     applet_resource_holder.shared_npad_resource = &npad_resource;
     applet_resource_holder.handheld_config = handheld_config;
     applet_resource_holder.input_event = input_event;
     applet_resource_holder.input_mutex = input_mutex;
+    nmouse = std::move(nmouse_);
 
     vibration_handler.SetSettingsService(settings);
 
