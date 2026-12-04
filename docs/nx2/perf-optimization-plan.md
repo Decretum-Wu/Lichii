@@ -147,6 +147,18 @@ The split could wedge while free-roam content streamed: the host GPU went idle a
 
 The one-thread fallback tried earlier (`fix/mkw-one-thread`) is not needed: it cost the race gain and did not change warm free-roam throughput.
 
+An explicit submit request wakes GPUBack even with an empty command ring.
+Deferred flushes record the tick to wait for before the scheduler advances to
+the next command buffer. Waits for ticks already dispatched to the Vulkan
+worker skip the wake request, allowing GPUBack to keep batching deferred work.
+
+On the Linux RTX 4060 Laptop GPU, a 780-frame Mario Bros. Circuit replay
+measured 19.3 guest presents/s with FIFO and 36.9 with Mailbox. Both runs started
+after the race HUD appeared and used docked mode, 1× resolution, Low accuracy,
+and the emulated GPU path. The sampled median frame time dropped from 50.6 ms
+to 26.1 ms. The Mario Kart World preset recommends Mailbox; surfaces without
+Mailbox support use FIFO.
+
 ## Tier 3: NVN hot paths (mostly MKW)
 
 - [ ] **Raw-global draws re-check whole mirror pools on every draw.**
@@ -183,6 +195,9 @@ The one-thread fallback tried earlier (`fix/mkw-one-thread`) is not needed: it c
 
 ## Tier 4: smaller wins
 
+- [x] **CPU block-linear subrect copies.**
+  - Software blits and DMA copies move aligned 16-byte runs in either direction
+    for pixel sizes that divide 16 bytes. Partial runs still copy per pixel.
 - [ ] **Rectangle normalization on every graphics Color2D sample.**
   - Where: `emit_spirv_image.cpp:502-518`, enabled by `runtime_rectangle_sampling = true` in `vk_pipeline_cache.cpp:659` and `:757`.
   - Problem: every sample pays for a size query, a divide and a select.
@@ -194,9 +209,11 @@ The one-thread fallback tried earlier (`fix/mkw-one-thread`) is not needed: it c
   - Fix: mask it when the vertex shader doesn't read InstanceId, or move it to a push constant.
   - Status: Reported.
 - [ ] **Unused key fields.**
-  - `sample_mask[0]` is set for single-sample targets; force it to `~0` there.
   - `default_tessellation_levels` holds raw floats (`fixed_pipeline_state.cpp:280`); use a push or specialization constant.
   - Status: Reported.
+- [x] **Unused sample masks split Vulkan graphics pipelines.**
+  - Runtime cache keys and keys read from disk ignore the sample mask when both
+    color and rasterization use one sample. Mixed-sample draws keep their masks.
 - [ ] **Indexed quads with primitive restart run `QuadIndexedPass::Assemble` and then discard its output** in favour of CPU-generated indices.
   - Where: `vk_rasterizer.cpp:1640-1711` and `:1884`.
   - Fix: skip the assembly, or handle restart in `vulkan_quad_indexed.comp`.

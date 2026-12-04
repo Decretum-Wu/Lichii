@@ -113,9 +113,7 @@ public:
         return back_running.load(std::memory_order_acquire);
     }
     /// Any thread: has the back call the idle hook soon, between entries or before it sleeps.
-    void RequestIdleHook() {
-        hook_requested.store(true, std::memory_order_seq_cst);
-    }
+    void RequestIdleHook();
     /// Any thread, a hint (relaxed loads): whether the front waits for the back now, for a ring
     /// position (WaitFor), a drain or a submission (hook_requested), or asleep in Backoff.
     [[nodiscard]] bool FrontWaitsForBack() const {
@@ -485,6 +483,7 @@ private:
     void SleepForBack(u64 target, bool wait_for_idle = false);
     /// The idle hook (deferred submits), timed as its own profiler zone.
     void RunIdleHook();
+    void NotifyBack();
     /// After the back stored `consumed`: wakes a front sleeping in Backoff.
     void NotifyFront() {
         if (front_waiting.load(std::memory_order_seq_cst)) {

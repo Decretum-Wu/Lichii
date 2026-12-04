@@ -75,7 +75,6 @@ u64 Scheduler::Flush(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore) {
     const u64 signal_value = SubmitExecution(signal_semaphore, wait_semaphore);
     AllocateNewContext();
     last_flush = std::chrono::steady_clock::now();
-    flush_pending = false;
     return signal_value;
 }
 
@@ -96,7 +95,7 @@ bool Scheduler::DeferFlush() {
         std::chrono::steady_clock::now() - last_flush >= std::chrono::microseconds{interval_us}) {
         return false;
     }
-    flush_pending = true;
+    deferred_flush_tick.store(CurrentTick(), std::memory_order_release);
     return true;
 }
 
@@ -109,20 +108,20 @@ bool Scheduler::DeferListCopyFlush() {
         std::chrono::steady_clock::now() - last_flush >= std::chrono::microseconds{100}) {
         return false;
     }
-    flush_pending = true;
+    deferred_flush_tick.store(CurrentTick(), std::memory_order_release);
     return true;
 }
 
 void Scheduler::FlushDeferred() {
-    if (!flush_pending) {
+    const u64 tick = deferred_flush_tick.load(std::memory_order_acquire);
+    if (tick == 0) {
         return;
     }
     // Outside the back, a flush would record its submit closure into a chunk the back owns.
-    // Ask the back to submit what it deferred instead.
+    // Wait for the recorded tick: CurrentTick() can advance while the back submits it.
     auto& split = VideoCommon::GpuSplit::Get();
-    if (!VideoCommon::GpuSplit::OwnsScheduler() && split.Active()) {
-        split.RequestIdleHook();
-        if (WaitSubmitted(master_semaphore->CurrentTick()) || split.BackRunning()) {
+    if (!VideoCommon::GpuSplit::OnBackThread() && split.BackRunning()) {
+        if (WaitSubmitted(tick) || split.BackRunning()) {
             return;
         }
     }
@@ -590,6 +589,7 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
     DispatchWork();
     // Handed to the worker: wakes threads in WaitSubmitted.
     submitted_ticks.AdvanceAtLeast(master_semaphore->CurrentTick());
+    deferred_flush_tick.store(0, std::memory_order_release);
     return signal_value;
 }
 

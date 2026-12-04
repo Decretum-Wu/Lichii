@@ -211,6 +211,16 @@ void SwizzleSubrectImpl(std::span<u8> output, std::span<const u8> input, u32 wid
 
     u32 unprocessed_lines = num_lines;
     u32 extent_y = (std::min)(num_lines, height - origin_y);
+    constexpr u32 chunk_bytes = 16;
+    constexpr bool can_chunk = BYTES_PER_PIXEL < chunk_bytes && chunk_bytes % BYTES_PER_PIXEL == 0;
+    u32 chunk_begin = 0;
+    u32 chunk_end = 0;
+    if constexpr (can_chunk) {
+        constexpr u32 chunk_columns = chunk_bytes / BYTES_PER_PIXEL;
+        const u32 misalignment = origin_x % chunk_columns;
+        chunk_begin = (std::min)(extent_x, (chunk_columns - misalignment) % chunk_columns);
+        chunk_end = extent_x - (extent_x - chunk_begin) % chunk_columns;
+    }
 
     for (u32 z = origin_z; z < depth; ++z) {
         const u32 offset_z = (z >> block_depth) * slice_size +
@@ -224,26 +234,31 @@ void SwizzleSubrectImpl(std::span<u8> output, std::span<const u8> input, u32 wid
 
             const u32 block_y = y >> GOB_SIZE_Y_SHIFT;
             const u32 offset_y = (block_y >> block_height) * block_size +
-                                 ((block_y & block_height_mask) << GOB_SIZE_SHIFT);
+                                  ((block_y & block_height_mask) << GOB_SIZE_SHIFT);
 
             u32 swizzled_x = pdep<SWIZZLE_X_BITS>(origin_x * BYTES_PER_PIXEL);
-            for (u32 column = 0; column < extent_x;
-                 ++column, incrpdep<SWIZZLE_X_BITS, BYTES_PER_PIXEL>(swizzled_x)) {
-                const u32 x = (column + origin_x) * BYTES_PER_PIXEL;
-                const u32 offset_x = (x >> GOB_SIZE_X_SHIFT) << x_shift;
+            u32 column = 0;
+            const auto copy_until = [&]<u32 copy_bytes>(u32 end) {
+                for (; column < end; column += copy_bytes / BYTES_PER_PIXEL,
+                                     incrpdep<SWIZZLE_X_BITS, copy_bytes>(swizzled_x)) {
+                    const u32 x = (column + origin_x) * BYTES_PER_PIXEL;
+                    const u32 offset_x = (x >> GOB_SIZE_X_SHIFT) << x_shift;
+                    const u32 swizzled_offset = NativeGobOffset(
+                        offset_z + offset_y + offset_x + (swizzled_x | swizzled_y), native_tiling);
+                    const u32 tiled_offset = swizzled_offset - base_offset;
+                    const size_t linear_offset =
+                        static_cast<size_t>(linear_row) * pitch + column * BYTES_PER_PIXEL;
 
-                const u32 base_swizzled_offset = offset_z + offset_y + offset_x;
-                const u32 swizzled_offset = NativeGobOffset(base_swizzled_offset + (swizzled_x | swizzled_y), native_tiling);
-
-                const u32 tiled_offset = swizzled_offset - base_offset;
-                const size_t unswizzled_offset =
-                    static_cast<size_t>(linear_row) * pitch + column * BYTES_PER_PIXEL;
-
-                u8* const dst = &output[TO_LINEAR ? tiled_offset : unswizzled_offset];
-                const u8* const src = &input[TO_LINEAR ? unswizzled_offset : tiled_offset];
-
-                std::memcpy(dst, src, BYTES_PER_PIXEL);
+                    u8* const dst = &output[TO_LINEAR ? tiled_offset : linear_offset];
+                    const u8* const src = &input[TO_LINEAR ? linear_offset : tiled_offset];
+                    std::memcpy(dst, src, copy_bytes);
+                }
+            };
+            if constexpr (can_chunk) {
+                copy_until.template operator()<BYTES_PER_PIXEL>(chunk_begin);
+                copy_until.template operator()<chunk_bytes>(chunk_end);
             }
+            copy_until.template operator()<BYTES_PER_PIXEL>(extent_x);
         }
         unprocessed_lines -= lines_in_y;
         if (unprocessed_lines == 0) {

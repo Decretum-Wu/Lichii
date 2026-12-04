@@ -45,7 +45,9 @@ void CheckPreset(const Settings::Values& settings, u64 program_id) {
     CHECK(settings.vram_usage_mode.GetValue() == Settings::VramUsageMode::Conservative);
     CHECK(settings.use_reactive_flushing.GetValue() ==
           (program_id == Settings::OcarinaOfTimeProgramId));
-    CHECK(settings.vsync_mode.GetValue() == Settings::VSyncMode::FifoRelaxed);
+    CHECK(settings.vsync_mode.GetValue() ==
+          (program_id == Settings::MarioKartWorldProgramId ? Settings::VSyncMode::Mailbox
+                                                          : Settings::VSyncMode::FifoRelaxed));
     CHECK(settings.use_docked_mode.GetValue() == Settings::ConsoleMode::Docked);
     CHECK(settings.scaling_filter.GetValue() == Settings::ScalingFilter::ScaleForce);
     CHECK(settings.anti_aliasing.GetValue() == Settings::AntiAliasing::Fxaa);

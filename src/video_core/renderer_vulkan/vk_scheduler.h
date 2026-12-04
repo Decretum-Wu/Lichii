@@ -10,6 +10,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -419,12 +420,11 @@ public:
 
     [[nodiscard]] VkResult TryWait(u64 tick, double target_fps = 0.0, bool may_flush = true) {
         auto& split = VideoCommon::GpuSplit::Get();
-        if (tick > 0 && !VideoCommon::GpuSplit::OwnsScheduler() && split.Active()) {
+        if (tick > 0 && !VideoCommon::GpuSplit::OnBackThread() && split.BackRunning()) {
             // Only the back records into the scheduler. Asking it to submit a deferred tick and
             // waiting on the timeline keeps this thread out of its open command chunk; a flush
             // from here can land the submit closure in a chunk the worker already ended (GPU
             // idle, timeline never signalled).
-            split.RequestIdleHook();
             if (!WaitSubmitted(tick) && !split.BackRunning() &&
                 tick >= master_semaphore->CurrentTick()) {
                 if (const VkResult result = FlushForWait(tick); result != VK_SUCCESS) {
@@ -483,7 +483,7 @@ private:
     [[nodiscard]] VkResult FlushForWait(u64 tick);
 
     std::chrono::steady_clock::time_point last_flush{};
-    bool flush_pending{};
+    std::atomic<u64> deferred_flush_tick{};
     bool commands_pending{};
     /// The master semaphore's current tick as of the last submission (WaitSubmitted waits on it).
     Common::ProgressCounter submitted_ticks;

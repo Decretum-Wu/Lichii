@@ -196,9 +196,10 @@ describes what should be visible in `start.png`; it is descriptive only.
 The starter cases are based on existing lab routes. Ocarina of Time expands
 into six load-menu entries, matching the number of local save directories.
 The existing lab route used the first entry; check the expanded entries'
-screenshots before comparing them. Mario Kart World
-uses the historically scripted Mushroom Cup menu with a short candidate steering
-sequence. Check timing and menu selections for the installed game version.
+screenshots before comparing them. Mario Kart World checks for the English Mushroom
+Cup start prompt with OCR, waits through the load transition and then runs a short steering
+sequence. Check that `start.png` shows Mario Bros. Circuit before comparing
+results; menu timing can vary with the installed game version and shader cache.
 Splatoon Raiders defaults to a stationary benchmark at the motion-aim tutorial,
 which needs no gyro setup. The separate `raiders-opening-island` walk, pan and
 shoot route requires a save that can reach the beach after that tutorial. It is

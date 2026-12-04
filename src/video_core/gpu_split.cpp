@@ -261,6 +261,15 @@ void GpuSplit::Publish() {
     published_local = write_position;
     publish_every = std::min<size_t>(publish_every * 2, PublishEvery);
     published.store(write_position, std::memory_order_seq_cst);
+    NotifyBack();
+}
+
+void GpuSplit::RequestIdleHook() {
+    hook_requested.store(true, std::memory_order_seq_cst);
+    NotifyBack();
+}
+
+void GpuSplit::NotifyBack() {
     if (back_waiting.load(std::memory_order_seq_cst)) {
         wake.fetch_add(1, std::memory_order_seq_cst);
         wake.notify_one();
@@ -871,10 +880,10 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 available = published.load(std::memory_order_acquire);
             }
             if (available == read_position) {
-                hook_requested.store(false, std::memory_order_seq_cst);
+                const bool requested = hook_requested.exchange(false, std::memory_order_seq_cst);
                 // The front may already see everything consumed: Drain() waits for back_quiet
                 // too, so the deferred submit can't overlap whatever the front does next.
-                if (!back_quiet.load(std::memory_order_relaxed)) {
+                if (requested || !back_quiet.load(std::memory_order_relaxed)) {
                     if (idle_hook != nullptr) {
                         RunIdleHook();
                     }
@@ -884,16 +893,18 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 available = published.load(std::memory_order_acquire);
             }
             if (available == read_position) {
-                // Publish bumps `wake` when it sees back_waiting: read it before the last look
-                // at `published`, so a publish in between ends the wait at once.
+                // Publish and RequestIdleHook bump `wake` when they see back_waiting.
+                // Read it before checking both work sources to avoid losing a notification.
                 back_waiting.store(true, std::memory_order_seq_cst);
-                while (available == read_position && !stop_token.stop_requested()) {
+                for (;;) {
                     const u32 seen = wake.load(std::memory_order_seq_cst);
                     available = published.load(std::memory_order_seq_cst);
-                    if (available == read_position && !stop_token.stop_requested()) {
-                        wake.wait(seen, std::memory_order_seq_cst);
-                        available = published.load(std::memory_order_acquire);
+                    if (available != read_position ||
+                        hook_requested.load(std::memory_order_seq_cst) ||
+                        stop_token.stop_requested()) {
+                        break;
                     }
+                    wake.wait(seen, std::memory_order_seq_cst);
                 }
                 back_waiting.store(false, std::memory_order_seq_cst);
                 back_idle.store(false, std::memory_order_relaxed);

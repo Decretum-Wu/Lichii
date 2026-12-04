@@ -1047,6 +1047,16 @@ bool PipelineCache::IsIndirectResetShader() const {
 }
 
 namespace {
+void NormalizeSampleMask(FixedPipelineState& state, const Device& device) {
+    constexpr auto single_sample = Tegra::Texture::MsaaMode::Msaa1x1;
+    constexpr std::array<u32, 2> default_mask{~0u, ~0u};
+    if (state.sample_mask != default_mask && state.msaa_mode == single_sample &&
+        MaxwellToVK::RasterSampleMode(device, single_sample, state.coverage_raster_mode,
+                                      state.depth_enabled) == single_sample) {
+        state.sample_mask = default_mask;
+    }
+}
+
 size_t GraphicsFastCacheSlot(const GraphicsPipelineCacheKey& key, size_t size) {
     const auto* const bytes = reinterpret_cast<const u8*>(&key);
     const size_t length = key.Size();
@@ -1105,6 +1115,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool is_indexed) {
     if (refresh_state) {
         graphics_key.state.Refresh(*maxwell3d, dynamic_features);
         graphics_key.state.use_array_instance_id.Assign(draw_state.use_array_instance_id);
+        NormalizeSampleMask(graphics_key.state, device);
     }
     const auto& fragment = shader_infos[static_cast<size_t>(Maxwell::ShaderType::Pixel)];
     graphics_key.state.RefreshFragmentDepthClampRange(
@@ -1573,6 +1584,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         }
 
         const u64 stored_hash = key.Hash();
+        NormalizeSampleMask(key.state, device);
         if (key.state.fragment_depth_clamp_range != std::array<u32, 2>{} &&
             std::ranges::none_of(envs, [](const FileEnvironment& env) {
                 return env.ShaderStage() == Shader::Stage::Fragment &&
@@ -1590,7 +1602,10 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
             if (const auto it = used_pipelines.find(stored_hash); it != used_pipelines.end()) {
                 const u8 age = it->second;
                 used_pipelines.erase(it);
-                used_pipelines.try_emplace(hash, age);
+                const auto [normalized, inserted] = used_pipelines.try_emplace(hash, age);
+                if (!inserted) {
+                    normalized->second = std::min(normalized->second, age);
+                }
                 driver_updated = true;
             }
         }
