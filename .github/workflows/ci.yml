@@ -232,9 +232,8 @@ jobs:
       nightly: ${{ needs.prepare.outputs.nightly == 'true' }}
       save_cache: ${{ inputs.save_cache || (needs.prepare.outputs.kind == 'daily') }}
 
-  # Nix will not gate a release and notifies
-  # about a failure when non-Nix Nix-supported targets succeed
-  # -> see nix-failure-notice
+  # Nix does not gate a release; its failures are covered by failure-notice,
+  # which marks a Nix-only failure as not release-blocking.
   nix:
     name: Nix
     needs: prepare
@@ -267,36 +266,118 @@ jobs:
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
-  nix-failure-notice:
-    name: Nix failure notice
-    needs: [linux, macos, nix]
-    # Only speak up when Nix is the sole failure: every OS job that actually
-    # ran must have passed, and at least one of them must have run (a
-    # Windows-only or Nix-only dispatch skips both and never reaches here).
-    if: >-
-      always() && needs.nix.result == 'failure' &&
-      needs.linux.result != 'failure' &&
-      needs.macos.result != 'failure' &&
-      (needs.linux.result == 'success' || needs.macos.result == 'success')
+  # Posts to the CI alerts channel whenever a job in this run fails. Nix is
+  # included; when it is the only failure the notice also says that it does
+  # not block release publication, matching Nix's non-gating role.
+  failure-notice:
+    name: CI failure notice
+    needs: [prepare, linux, windows, macos, android, nix, release]
+    if: always() && contains(needs.*.result, 'failure')
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     steps:
       - name: Announce the failure
         shell: bash
         env:
           WEBHOOK: ${{ secrets.DISCORD_DEV_WEBHOOK_URL }}
+          NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+          PING: "662640180494073887"
         run: |
           set -uo pipefail
           URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           SHA="${GITHUB_SHA::7}"
+          FAILED=$(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(",")' <<<"$NEEDS")
+          FAILED_NAMES=$(jq -r '
+            {prepare: "Prepare scheme", linux: "Linux", windows: "Windows",
+             macos: "macOS", android: "Android", nix: "Nix",
+             release: "Publish release"} as $names
+            | [to_entries[] | select(.value.result == "failure")]
+            | "**Failed jobs**\n" + (
+                if length == 0 then "- Unknown job"
+                else map("- **" + ($names[.key] // .key) + "**") | join("\n")
+                end)' <<<"$NEEDS")
+          NIX_ONLY=false
+          if [ "$FAILED" = "nix" ]; then NIX_ONLY=true; fi
+
           # The annotation is the part that works with no setup at all.
-          echo "::warning::Nix failed on ${GITHUB_REF_NAME} (${SHA}, ${GITHUB_EVENT_NAME}) on its own -- the other builds that ran passed, so this one is Nix's. Not release-blocking. ${URL}"
-          # Same idiom as the release notice in release.yml, minus the role ping
-          # and pointed at a dev channel's webhook instead of the public one.
+          if [ "$NIX_ONLY" = true ]; then
+            echo "::warning::Nix failed on ${GITHUB_REF_NAME} (${SHA}, ${GITHUB_EVENT_NAME}) and is the only failed job. Nix does not gate release publication. ${URL}"
+          else
+            echo "::error::CI failed on ${GITHUB_REF_NAME} (${SHA}, ${GITHUB_EVENT_NAME}). Failed jobs: ${FAILED}. ${URL}"
+          fi
+          # Same idiom as the release notice in release.yml, pointed at the CI
+          # alerts webhook instead of the public release channel.
           if [ -z "$WEBHOOK" ]; then echo "No DISCORD_DEV_WEBHOOK_URL secret, skipping."; exit 0; fi
-          MSG=$(printf '## Nix CI failed on `%s` (%s) -- the other builds that ran passed\n%s' "${GITHUB_REF_NAME}" "${SHA}" "${URL}")
-          jq -n --arg content "$MSG" '{content: $content}' |
+
+          # Pull the failure output for the embed. Logs can lag behind a run, so
+          # fall back to the annotations and then to a bare link.
+          LOG=$(mktemp)
+          gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --log-failed >"$LOG" 2>/dev/null || true
+          ERROR_TEXT=$(sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$LOG" |
+            cut -f3- |
+            grep -E '##\[error\]|(^|[[:space:]])(fatal error|error|Error|ERROR|Exception|FAILED|FAILURE)[: ]|CMake Error|npm ERR!' |
+            sed -E 's/^##\[error\]//' |
+            awk 'NF' | tail -n 12) || true
+          rm -f "$LOG"
+          if [ -z "$ERROR_TEXT" ]; then
+            JOBS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" --paginate \
+              --jq '.jobs[] | select(.conclusion == "failure") | .check_run_url' 2>/dev/null || true)
+            ERROR_TEXT=$(
+              while read -r check_url; do
+                [ -n "$check_url" ] || continue
+                gh api "${check_url#https://api.github.com}/annotations" --jq '.[].message' 2>/dev/null || true
+              done <<<"$JOBS" | awk 'NF' | tail -n 12
+            ) || true
+          fi
+          [ -n "$ERROR_TEXT" ] || ERROR_TEXT="No error lines found; open the run for the full logs."
+          if [ ${#ERROR_TEXT} -gt 900 ]; then ERROR_TEXT="${ERROR_TEXT:0:900}…"; fi
+
+          if [ "$NIX_ONLY" = true ]; then
+            IMPACT="Not release-blocking; Nix does not gate release publication."
+          else
+            IMPACT="Release publication is blocked."
+          fi
+          TITLE="CI failed on ${GITHUB_REF_NAME}"
+          if [ ${#TITLE} -gt 250 ]; then TITLE="${TITLE:0:250}…"; fi
+          CONTENT="<@${PING}> ${TITLE} (${SHA})"
+
+          jq -n \
+            --arg content "$CONTENT" \
+            --arg title "$TITLE" \
+            --arg url "$URL" \
+            --arg branch "$GITHUB_REF_NAME" \
+            --arg sha "$SHA" \
+            --arg event "$GITHUB_EVENT_NAME" \
+            --arg jobs "$FAILED_NAMES" \
+            --arg impact "$IMPACT" \
+            --arg error "$ERROR_TEXT" \
+            --arg ping "$PING" \
+            --argjson ts "$(date +%s)" '
+            {
+              content: $content,
+              allowed_mentions: {users: [$ping]},
+              embeds: [{
+                title: ("❌ " + $title),
+                url: $url,
+                color: 15548997,
+                description: $jobs,
+                fields: [
+                  {name: "Branch", value: ("`" + $branch + "`"), inline: true},
+                  {name: "Commit", value: ("`" + $sha + "`"), inline: true},
+                  {name: "Event", value: $event, inline: true},
+                  {name: "Release impact", value: $impact},
+                  {name: "Build error", value: ("```\n" + $error + "\n```")}
+                ],
+                timestamp: ($ts | todate),
+                footer: {text: "Eglantine CI"}
+              }]
+            }' |
             curl -fsS -H "Content-Type: application/json" -d @- "$WEBHOOK" ||
-            echo "::warning::Could not post the notice to Discord."
+            echo "::warning::Could not post the CI failure notice to Discord."
           exit 0
 
   # Publishes only when every OS that ran succeeded (skipped OSes don't count).

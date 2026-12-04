@@ -61,6 +61,12 @@ Linux AppImages require glibc 2.39 or newer. Linux tarballs use system Qt. Windo
 
 :::
 
+## Failure notifications
+
+When any job in a `ci` run fails, the `failure-notice` job posts an embed to the CI alerts channel through the `DISCORD_DEV_WEBHOOK_URL` secret and pings the maintainer user configured in `.github/workflows/ci.yml`. The embed lists the failed jobs, branch, commit, triggering event, whether the failure blocks release publication, and a trimmed excerpt of the build error from the failed logs. It links back to the workflow run.
+
+Nix failures are included. When Nix is the only failed job, the notice is marked as not release-blocking, because Nix does not gate release publication. If the webhook secret is not configured, the workflow still writes a failure annotation to the run summary.
+
 ## Versioned releases
 
 `VERSION` must contain one semantic version on one line: `X.Y.Z` or `X.Y.Z-rcN`, without leading zeroes in numeric components. `ci` uses it to form `vX.Y.Z` or `vX.Y.Z-rcN`. A stable release is marked latest; an RC is a pre-release. The release job reads the matching version section from `CHANGELOG.md`.
