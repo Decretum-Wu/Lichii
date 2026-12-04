@@ -11,6 +11,7 @@
 
 #include <cstddef> // for size_t
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <ostream>
 #include <type_traits>
@@ -140,7 +141,13 @@ constexpr FixedPoint<I, F> divide(
     constexpr int bits = FixedPoint<I, F>::total_bits;
 
     if (denominator == 0) {
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
         throw divide_by_zero();
+#else
+        // The software fallback is only reached for types without a wider integer,
+        // and throwing would not even parse in exception-free translation units.
+        std::abort();
+#endif
     } else {
 
         int sign = 0;

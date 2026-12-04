@@ -1351,6 +1351,20 @@ if (HAS_NCE)
         arm/nce/patcher.h
         arm/nce/visitor_base.h)
     target_link_libraries(core PRIVATE merry::oaknut)
+
+    if (CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+        # Oaknut allocates executable memory and throws std::bad_alloc when the allocation
+        # fails. The patcher header is included by these TUs, so keep exceptions on for them
+        # rather than for the whole target.
+        set_property(SOURCE
+            arm/nce/arm_nce.cpp
+            arm/nce/patcher.cpp
+            hle/service/ro/ro.cpp
+            loader/deconstructed_rom_directory.cpp
+            loader/nro.cpp
+            loader/nso.cpp
+            APPEND PROPERTY COMPILE_OPTIONS -fexceptions)
+    endif()
 endif()
 
 if (ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64 OR ARCHITECTURE_riscv64 OR ARCHITECTURE_loongarch64)
