@@ -1631,6 +1631,30 @@ void MainWindow::InitializeWidgets() {
             });
     statusBar()->insertPermanentWidget(0, dock_status_button);
 
+    // Setup Graphics Path button (Emulated GPU / NVN), takes effect at the next game start
+    graphics_path_button = new QPushButton();
+    graphics_path_button->setObjectName(QStringLiteral("TogglableStatusBarButton"));
+    graphics_path_button->setCheckable(true);
+    graphics_path_button->setFocusPolicy(Qt::NoFocus);
+    graphics_path_button->setToolTip(
+        tr("Graphics path for Switch 2 games. Takes effect at the next game start."));
+    connect(graphics_path_button, &QPushButton::clicked, this, &MainWindow::OnToggleGraphicsPath);
+    UpdateGraphicsPathButton();
+    graphics_path_button->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(graphics_path_button, &QPushButton::customContextMenuRequested,
+            [this](const QPoint& menu_location) {
+                QMenu context_menu;
+                for (auto const& pair : ConfigurationShared::graphics_path_texts_map) {
+                    context_menu.addAction(pair.second, [this, pair] {
+                        Settings::values.graphics_path.SetValue(pair.first);
+                        UpdateGraphicsPathButton();
+                    });
+                }
+                context_menu.exec(graphics_path_button->mapToGlobal(menu_location));
+                graphics_path_button->repaint();
+            });
+    statusBar()->insertPermanentWidget(0, graphics_path_button);
+
     // Setup GPU Accuracy button
     gpu_accuracy_button = new QPushButton();
     gpu_accuracy_button->setObjectName(QStringLiteral("GPUStatusBarButton"));
@@ -2706,6 +2730,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         game_list_placeholder->hide();
     }
     renderer_status_button->setDisabled(true);
+    graphics_path_button->setDisabled(true);
     refresh_button->setDisabled(true);
     SetFPSSuffix();
 
@@ -2931,6 +2956,7 @@ void MainWindow::OnEmulationStopped() {
     game_fps_label->setVisible(false);
     emu_frametime_label->setVisible(false);
     renderer_status_button->setEnabled(!UISettings::values.has_broken_vulkan);
+    graphics_path_button->setEnabled(true);
     refresh_button->setEnabled(true);
 
     if (!firmware_label->text().isEmpty()) {
@@ -4468,6 +4494,14 @@ void MainWindow::OnToggleGpuAccuracy() {
     UpdateGPUAccuracyButton();
 }
 
+void MainWindow::OnToggleGraphicsPath() {
+    const auto path = Settings::values.graphics_path.GetValue();
+    Settings::values.graphics_path.SetValue(path == Settings::GraphicsPath::Hle
+                                                ? Settings::GraphicsPath::Emulated
+                                                : Settings::GraphicsPath::Hle);
+    UpdateGraphicsPathButton();
+}
+
 void MainWindow::OnMute() {
     Settings::values.audio_muted = !Settings::values.audio_muted;
     UpdateVolumeUI();
@@ -5711,6 +5745,13 @@ void MainWindow::UpdateGPUAccuracyButton() {
     gpu_accuracy_button->setChecked(gpu_accuracy != Settings::GpuAccuracy::Low);
 }
 
+void MainWindow::UpdateGraphicsPathButton() {
+    const auto path = Settings::values.graphics_path.GetValue();
+    graphics_path_button->setText(
+        ConfigurationShared::graphics_path_texts_map.find(path)->second.toUpper());
+    graphics_path_button->setChecked(path == Settings::GraphicsPath::Hle);
+}
+
 void MainWindow::UpdateDockedButton() {
     const auto console_mode = Settings::values.use_docked_mode.GetValue();
     dock_status_button->setChecked(Settings::IsDockedMode());
@@ -5776,6 +5817,7 @@ void MainWindow::UpdateStatusButtons() {
                                        Settings::RendererBackend::Vulkan);
     UpdateAPIText();
     UpdateGPUAccuracyButton();
+    UpdateGraphicsPathButton();
     UpdateDockedButton();
     UpdateFilterText();
     UpdateAAText();

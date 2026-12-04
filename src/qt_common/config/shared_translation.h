@@ -76,6 +76,12 @@ static const std::map<Settings::GpuAccuracy, QString> gpu_accuracy_texts_map = {
     {Settings::GpuAccuracy::High, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "Accurate"))},
 };
 
+static const std::map<Settings::GraphicsPath, QString> graphics_path_texts_map = {
+    {Settings::GraphicsPath::Emulated,
+     QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "Emulated GPU"))},
+    {Settings::GraphicsPath::Hle, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "NVN"))},
+};
+
 static const std::map<Settings::RendererBackend, QString> renderer_backend_texts_map = {
     {Settings::RendererBackend::Vulkan, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "Vulkan"))},
     {Settings::RendererBackend::OpenGL_GLSL,

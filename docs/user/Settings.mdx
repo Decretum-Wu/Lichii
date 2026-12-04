@@ -35,6 +35,10 @@ The interface uses the system interface font. On Linux, GNOME and KDE font setti
 
 The desktop status bar shows `Run: HH:MM:SS` beside the FPS counter while a game is open. The timer counts through pauses and resets on each boot. It is enabled by default and is present in builds newer than `daily-20261130`; that build and older ones do not have it. To hide it, turn off **Show Session Timer in Status Bar** under **Emulation → Configure → General → UI**. You can change this setting during a session.
 
+## Graphics path button
+
+The desktop status bar has a button between the GPU accuracy (**FAST**/**ACCURATE**) and console mode (**DOCKED**/**HANDHELD**) buttons that switches the **Graphics path** setting between **EMULATED GPU** and **NVN** (VTX-HLE). Click it to toggle, or right-click to pick one. The change takes effect at the next game start, so the button is disabled while a game is running. Switch 1 games always use the emulated GPU.
+
 ## Performance overlay
 
 The **UI** page has a **Performance Overlay** section for the **EGL PERF** panel opened with **View → Show Performance Overlay** (default `Ctrl+V`). The **Items** list checks the blocks to draw and reorders them by dragging; optional blocks include CPU/GPU names, temperatures, host resources, and per-thread rows. **Position** selects the starting corner. See [Performance](./Performance.mdx#performance-overlay) for details.
