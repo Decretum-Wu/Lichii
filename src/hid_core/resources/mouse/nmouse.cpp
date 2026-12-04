@@ -114,17 +114,17 @@ std::pair<s32, s32> Nmouse::GetRange(u64 aruid) {
     return {};
 }
 
-Core::HID::NpadButton Nmouse::Update(u64 aruid, bool enabled) {
+std::optional<Core::HID::NpadButton> Nmouse::Update(u64 aruid, bool pair_active) {
     using Core::HID::NpadButton;
     using namespace NmouseWire;
     std::scoped_lock lock{mutex};
     const auto it = sessions.find(aruid);
     if (it == sessions.end()) {
-        return NpadButton::None;
+        return std::nullopt;
     }
     auto& session = *it->second;
     const auto now_ns = hid_core.kernel.System().CoreTiming().GetGlobalTimeNs().count();
-    enabled &= hid_core.IsNmouseHostActive();
+    const bool enabled = pair_active && hid_core.IsNmouseHostActive();
     const auto* devices = hid_core.GetEmulatedDevices();
     const auto buttons = devices->GetMouseButtons();
     const bool primary = buttons.left != 0;
@@ -146,25 +146,28 @@ Core::HID::NpadButton Nmouse::Update(u64 aruid, bool enabled) {
             const auto busy = entry.sampling_number | 1;
             if (!session.Write(entry_offset, &busy, sizeof(busy))) {
                 sessions.erase(it);
-                return NpadButton::None;
+                return std::nullopt;
             }
             std::atomic_thread_fence(std::memory_order_release);
             if (!session.Write(entry_offset + offsetof(AtomicStorage<DeviceState>, state),
                                &entry.state, sizeof(entry.state))) {
                 sessions.erase(it);
-                return NpadButton::None;
+                return std::nullopt;
             }
             std::atomic_thread_fence(std::memory_order_release);
             if (!session.Write(entry_offset, &entry.sampling_number, sizeof(entry.sampling_number))) {
                 sessions.erase(it);
-                return NpadButton::None;
+                return std::nullopt;
             }
             std::atomic_thread_fence(std::memory_order_release);
             if (!session.Write(offset, &lifo, offsetof(DeviceLifo, entries))) {
                 sessions.erase(it);
-                return NpadButton::None;
+                return std::nullopt;
             }
         }
+    }
+    if (!pair_active) {
+        return std::nullopt;
     }
     if (!enabled) {
         return NpadButton::None;
