@@ -513,19 +513,24 @@ void GRenderWindow::mouseMoveEvent(QMouseEvent* event) {
     const int center_y = height() / 2;
 
     input_subsystem->GetMouse()->MouseMove(touch_x, touch_y);
+    bool joycon2_mouse = false;
     if (QtCommon::emu_thread && isActiveWindow()) {
         QtCommon::system->HIDCore().SetNmouseHostActive(true);
+        joycon2_mouse = QtCommon::system->HIDCore().IsJoycon2GuestMouseActive();
     }
     input_subsystem->GetMouse()->TouchMove(touch_x, touch_y);
-    input_subsystem->GetMouse()->Move(pos.x(), pos.y(), center_x, center_y);
+    const bool mouse_panning = Settings::values.mouse_panning;
+    if (!joycon2_mouse || !mouse_panning) {
+        input_subsystem->GetMouse()->Move(pos.x(), pos.y(), center_x, center_y);
+    }
 
     // Center mouse for mouse panning
-    if (Settings::values.mouse_panning && !Settings::values.mouse_enabled) {
+    if (!joycon2_mouse && mouse_panning && !Settings::values.mouse_enabled) {
         QCursor::setPos(mapToGlobal(QPoint{center_x, center_y}));
     }
 
     // Constrain mouse for mouse emulation with mouse panning
-    if (Settings::values.mouse_panning && Settings::values.mouse_enabled) {
+    if (!joycon2_mouse && mouse_panning && Settings::values.mouse_enabled) {
         const auto [clamped_mouse_x, clamped_mouse_y] = ClipToTouchScreen(x, y);
         QCursor::setPos(mapToGlobal(QPoint{int(clamped_mouse_x), int(clamped_mouse_y)}));
     }
@@ -545,7 +550,8 @@ void GRenderWindow::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void GRenderWindow::ConstrainMouse() {
-    if (QtCommon::emu_thread == nullptr || Settings::values.mouse_panning || !this->isActiveWindow()) {
+    if (QtCommon::emu_thread == nullptr || Settings::values.mouse_panning || !isActiveWindow() ||
+        QtCommon::system->HIDCore().IsJoycon2GuestMouseActive()) {
         mouse_constrain_timer.stop();
         return;
     }

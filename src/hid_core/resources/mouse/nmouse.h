@@ -6,6 +6,7 @@
 #include <array>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -99,7 +100,7 @@ public:
     void Finalize(u64 aruid);
     void SetRange(u64 aruid, s32 width, s32 height);
     std::pair<s32, s32> GetRange(u64 aruid);
-    Core::HID::NpadButton Update(u64 aruid, bool enabled);
+    std::optional<Core::HID::NpadButton> Update(u64 aruid, bool pair_active);
 
 private:
     struct Session;
