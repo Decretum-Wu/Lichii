@@ -18,6 +18,8 @@ EDEN_NX2_DEBUG_SERVER=127.0.0.1:6545 ./bin/eglantine
 python3 -I tools/nx2/debug_mcp.py
 ```
 
+In the Qt app you can instead check **Tools → MCP Server → Start Debug Session Automatically**, or **Start Debug Session Automatically** under **Emulation → Configure → General → Debug → MCP**. The server then starts on `127.0.0.1` at each game start; the default port is `6545`, and the configuration page lets you change it. The setting (`mcp_debug_server`, `mcp_debug_server_port`) applies at the next game start. `EDEN_NX2_DEBUG_SERVER`, when set, takes precedence over it. MCP agents cannot read or change these settings.
+
 The Qt app binary is `eglantine`; the CLI build is `eden-cli`. The server accepts a port alone or a host and port, but only loopback addresses are permitted. The adapter defaults to `127.0.0.1:6545`; override it with `--server`.
 
 | Setting | Purpose |

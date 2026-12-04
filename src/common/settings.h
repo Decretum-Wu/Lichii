@@ -1086,6 +1086,11 @@ struct Values {
     Setting<u16> mcp_port{linkage, 6544, "mcp_port", Category::Debugging};
     Setting<bool> mcp_allow_writes{linkage, false, "mcp_allow_writes", Category::Debugging};
     Setting<std::string> mcp_token{linkage, std::string{}, "mcp_token", Category::Debugging};
+    // NX2 debug server (docs/nx2/debug-mcp.mdx) on 127.0.0.1:<port> at each game start, unless
+    // EDEN_NX2_DEBUG_SERVER is set. The mcp_ prefix keeps both hidden from MCP agents.
+    Setting<bool> mcp_debug_server{linkage, false, "mcp_debug_server", Category::Debugging};
+    Setting<u16> mcp_debug_server_port{linkage, 6545, "mcp_debug_server_port",
+                                       Category::Debugging};
     SwitchableSetting<std::string> program_args{linkage,
                                                 std::string(),
                                                 "program_args",

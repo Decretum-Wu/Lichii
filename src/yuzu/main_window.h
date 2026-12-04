@@ -638,6 +638,7 @@ private:
     QAction* mcp_status_action = nullptr;
     QAction* mcp_enable_action = nullptr;
     QAction* mcp_writes_action = nullptr;
+    QAction* mcp_debug_server_action = nullptr;
 #endif
     // The path to the game currently running
     QString current_game_path;

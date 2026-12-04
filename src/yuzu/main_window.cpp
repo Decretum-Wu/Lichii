@@ -754,6 +754,18 @@ void MainWindow::SetupMcpMenu() {
         UpdateMcpMenu();
     });
 
+    mcp_debug_server_action = mcp_menu->addAction(tr("Start Debug Session Automatically"));
+    mcp_debug_server_action->setCheckable(true);
+    mcp_debug_server_action->setToolTip(
+        tr("Starts the NX2 debug server with each game (applies at the next game start)."));
+    connect(mcp_debug_server_action, &QAction::toggled, this, [this](bool enabled) {
+        Settings::values.mcp_debug_server.SetValue(enabled);
+        if (emulation_running) {
+            statusBar()->showMessage(tr("The debug session setting applies at the next game start."),
+                                     5000);
+        }
+    });
+
     mcp_menu->addSeparator();
     mcp_routes_menu = mcp_menu->addMenu(tr("Routes"));
     connect(mcp_routes_menu, &QMenu::aboutToShow, this, &MainWindow::PopulateMcpRoutesMenu);
@@ -782,6 +794,8 @@ void MainWindow::UpdateMcpMenu() {
     }
     const QSignalBlocker block_enable{mcp_enable_action};
     const QSignalBlocker block_writes{mcp_writes_action};
+    const QSignalBlocker block_debug_server{mcp_debug_server_action};
+    mcp_debug_server_action->setChecked(Settings::values.mcp_debug_server.GetValue());
     mcp_enable_action->setChecked(mcp_server != nullptr);
     mcp_writes_action->setChecked(mcp_cli_allow_writes ||
                                   Settings::values.mcp_allow_writes.GetValue());

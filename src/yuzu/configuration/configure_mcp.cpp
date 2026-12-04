@@ -52,7 +52,28 @@ ConfigureMcp::ConfigureMcp(QWidget* parent) : QWidget(parent) {
     group_layout->addWidget(note);
 
     layout->addWidget(group);
+
+    auto* debug_group = new QGroupBox(tr("NX2 Debug Server"), this);
+    auto* debug_layout = new QVBoxLayout(debug_group);
+    auto* debug_intro = new QLabel(
+        tr("Starts the live debug server (screenshots, log tail, frame captures, shader rejects, "
+           "memory reads and input; adapter tools/nx2/debug_mcp.py) on 127.0.0.1 each time a "
+           "game starts. EDEN_NX2_DEBUG_SERVER, when set, takes precedence. Applies at the next "
+           "game start."),
+        debug_group);
+    debug_intro->setWordWrap(true);
+    debug_layout->addWidget(debug_intro);
+    debug_server = new QCheckBox(tr("Start Debug Session Automatically"), debug_group);
+    debug_layout->addWidget(debug_server);
+    auto* debug_form = new QFormLayout();
+    debug_server_port = new QSpinBox(debug_group);
+    debug_server_port->setRange(1, 65535);
+    debug_form->addRow(tr("Debug server port:"), debug_server_port);
+    debug_layout->addLayout(debug_form);
+    layout->addWidget(debug_group);
     layout->addStretch();
+
+    connect(debug_server, &QCheckBox::toggled, debug_server_port, &QWidget::setEnabled);
 
     connect(enable, &QCheckBox::toggled, this, [this] { UpdateEnabledState(); });
     SetConfiguration();
@@ -65,6 +86,9 @@ void ConfigureMcp::SetConfiguration() {
     port->setValue(Settings::values.mcp_port.GetValue());
     writes->setChecked(Settings::values.mcp_allow_writes.GetValue());
     token->setText(QString::fromStdString(Settings::values.mcp_token.GetValue()));
+    debug_server->setChecked(Settings::values.mcp_debug_server.GetValue());
+    debug_server_port->setValue(Settings::values.mcp_debug_server_port.GetValue());
+    debug_server_port->setEnabled(debug_server->isChecked());
     UpdateEnabledState();
 }
 
@@ -77,4 +101,6 @@ void ConfigureMcp::ApplyConfiguration() {
     Settings::values.mcp_port = static_cast<u16>(port->value());
     Settings::values.mcp_allow_writes = writes->isChecked();
     Settings::values.mcp_token = token->text().toStdString();
+    Settings::values.mcp_debug_server = debug_server->isChecked();
+    Settings::values.mcp_debug_server_port = static_cast<u16>(debug_server_port->value());
 }

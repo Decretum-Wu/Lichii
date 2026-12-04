@@ -13,7 +13,8 @@ class QLineEdit;
 class QSpinBox;
 class QWidget;
 
-/// The MCP tab of Configure > Debug: built-in MCP server on/off, port, Allow Writes and token.
+/// The MCP tab of Configure > Debug: built-in MCP server on/off, port, Allow Writes and token,
+/// and the NX2 debug server started with each game.
 /// The main window applies changes to a running server when the dialog closes.
 class ConfigureMcp : public QWidget {
     Q_OBJECT
@@ -36,4 +37,6 @@ private:
     QCheckBox* writes = nullptr;
     QLineEdit* token = nullptr;
     QWidget* details = nullptr;
+    QCheckBox* debug_server = nullptr;
+    QSpinBox* debug_server_port = nullptr;
 };
