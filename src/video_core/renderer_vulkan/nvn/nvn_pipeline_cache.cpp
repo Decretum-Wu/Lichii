@@ -268,6 +268,9 @@ u64 HashProfile(const Shader::Profile& profile, const Shader::HostTranslateInfo&
     buf.Add(profile.min_ssbo_alignment);
     buf.Add(profile.max_user_clip_distances);
     buf.Add(profile.support_raw_global_memory);
+    if (profile.mesh_global_load_output_parameters) {
+        buf.Add(profile.mesh_global_load_output_parameters);
+    }
     // The layout of the raw global table the translated shaders read (profile.h): a binary
     // search over a device table, address at c0 + RAW_GLOBAL_TABLE_ADDRESS_OFFSET.
     buf.Add(Shader::Profile::RAW_GLOBAL_TABLE_ADDRESS_OFFSET);

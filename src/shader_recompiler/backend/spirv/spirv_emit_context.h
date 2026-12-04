@@ -12,6 +12,7 @@
 #include <array>
 #include <bit>
 #include <optional>
+#include <vector>
 
 #include <sirit/sirit.h>
 #include "common/container/unordered_map.h"
@@ -414,6 +415,12 @@ public:
 
     Id write_storage_cas_loop_func{};
 
+    void DeclareGlobalLoadOutputs(const IR::Program& program);
+    [[nodiscard]] Id CallGlobalLoad(Id function, Id type, Id address);
+    bool global_load_output_parameters{};
+    std::vector<Id> global_load_outputs;
+    size_t next_global_load_output{};
+
     Id load_global_func_u32{};
     Id load_global_func_u32x2{};
     Id load_global_func_u32x4{};
@@ -539,6 +546,13 @@ private:
     void DefineAttributeMemAccess(const Info& info);
     void DefineWriteStorageCasLoopFunction(const Info& info);
     void DefineGlobalMemoryFunctions(const IR::Program& program);
+    struct GlobalLoadFunction {
+        Id function;
+        Id address;
+        Id output;
+    };
+    GlobalLoadFunction BeginGlobalLoad(Id type, spv::FunctionControlMask control);
+    void ReturnGlobalLoad(Id output, Id value);
     void DefineRawGlobalMemoryFunctions(const Info& info);
     void DefineRescalingInput(const Info& info);
     void DefineRescalingInputPushConstant();

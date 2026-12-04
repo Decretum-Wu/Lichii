@@ -87,7 +87,7 @@ Id LoadRawSubword(EmitContext& ctx, Id address, u32 bits, bool is_signed) {
         throw NotImplementedException("SPIR-V Instruction");
     }
     const Id word_address{ctx.OpBitwiseAnd(ctx.U64, address, ctx.Constant(ctx.U64, ~u64{3}))};
-    const Id word{ctx.OpFunctionCall(ctx.U32[1], ctx.load_global_func_u32, word_address)};
+    const Id word{ctx.CallGlobalLoad(ctx.load_global_func_u32, ctx.U32[1], word_address)};
     const Id byte_offset{ctx.OpBitwiseAnd(ctx.U32[1], ctx.OpUConvert(ctx.U32[1], address),
                                           ctx.Const(3u))};
     const Id bit_offset{ctx.OpShiftLeftLogical(ctx.U32[1], byte_offset, ctx.Const(3u))};
@@ -128,7 +128,7 @@ Id EmitLoadGlobalS16(EmitContext& ctx, Id address) {
 
 Id EmitLoadGlobal32(EmitContext& ctx, Id address) {
     if (ctx.profile.support_int64) {
-        return ctx.OpFunctionCall(ctx.U32[1], ctx.load_global_func_u32, address);
+        return ctx.CallGlobalLoad(ctx.load_global_func_u32, ctx.U32[1], address);
     }
     LOG_WARNING(Shader_SPIRV, "Int64 not supported, ignoring memory operation");
     return ctx.Const(0u);
@@ -136,7 +136,7 @@ Id EmitLoadGlobal32(EmitContext& ctx, Id address) {
 
 Id EmitLoadGlobal64(EmitContext& ctx, Id address) {
     if (ctx.profile.support_int64) {
-        return ctx.OpFunctionCall(ctx.U32[2], ctx.load_global_func_u32x2, address);
+        return ctx.CallGlobalLoad(ctx.load_global_func_u32x2, ctx.U32[2], address);
     }
     LOG_WARNING(Shader_SPIRV, "Int64 not supported, ignoring memory operation");
     return ctx.Const(0u, 0u);
@@ -144,7 +144,7 @@ Id EmitLoadGlobal64(EmitContext& ctx, Id address) {
 
 Id EmitLoadGlobal128(EmitContext& ctx, Id address) {
     if (ctx.profile.support_int64) {
-        return ctx.OpFunctionCall(ctx.U32[4], ctx.load_global_func_u32x4, address);
+        return ctx.CallGlobalLoad(ctx.load_global_func_u32x4, ctx.U32[4], address);
     }
     LOG_WARNING(Shader_SPIRV, "Int64 not supported, ignoring memory operation");
     return ctx.Const(0u, 0u, 0u, 0u);

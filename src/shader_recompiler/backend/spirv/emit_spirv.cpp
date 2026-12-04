@@ -8,6 +8,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdlib>
 #include <span>
 #include <tuple>
 #include <type_traits>
@@ -165,6 +166,7 @@ Id TypeId(const EmitContext& ctx, IR::Type type) {
 
 void Traverse(EmitContext& ctx, IR::Program& program) {
     IR::Block* current_block{};
+    bool declare_load_outputs{ctx.global_load_output_parameters};
     for (const IR::AbstractSyntaxNode& node : program.syntax_list) {
         switch (node.type) {
         case IR::AbstractSyntaxNode::Type::Block: {
@@ -174,6 +176,10 @@ void Traverse(EmitContext& ctx, IR::Program& program) {
             }
             current_block = node.data.block;
             ctx.AddLabel(label);
+            if (declare_load_outputs) {
+                ctx.DeclareGlobalLoadOutputs(program);
+                declare_load_outputs = false;
+            }
             for (IR::Inst& inst : node.data.block->Instructions()) {
                 EmitInst(ctx, &inst);
                 if (ctx.error) {
@@ -712,6 +718,11 @@ std::optional<EmitError> EmitSPIRVImpl(const Profile& profile, const RuntimeInfo
     return std::nullopt;
 }
 } // Anonymous namespace
+
+bool MeshGlobalLoadOutputParametersEnabled() {
+    static const char* const value = std::getenv("EDEN_NX2_GLOBAL_LOAD_OUT_PARAM");
+    return value && std::string_view{value} == "1";
+}
 
 std::optional<EmitError> TryEmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_info,
                                      IR::Program& program, Bindings& bindings,

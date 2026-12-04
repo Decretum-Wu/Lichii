@@ -203,10 +203,8 @@ public:
     void Dump(u64, u64) override {}
 };
 
-// A native program that reads two 16-byte records through a pointer it loads from global memory,
-// like the Water Temple ladder's mesh program reading its probe-grid header, and adds to the
-// first record. Returns the function control of every function returning a 4-word vector.
-std::vector<u32> GlobalVectorLoadControls(Stage stage) {
+std::vector<u32> EmitGlobalLoadPair(Stage stage, bool output_parameters = false,
+                                   bool raw = false, bool as_compute = false) {
     ObjectPool<IR::Inst> pool;
     IR::Block block{pool};
     IR::IREmitter ir{block};
@@ -231,18 +229,34 @@ std::vector<u32> GlobalVectorLoadControls(Stage stage) {
     HostTranslateInfo host{};
     host.min_ssbo_alignment = 16;
     StubEnvironment env{stage};
-    Optimization::GlobalMemoryToStorageBufferPass(env, program, host);
+    if (raw) {
+        program.info.nvn_raw_global_memory = true;
+    } else {
+        Optimization::GlobalMemoryToStorageBufferPass(env, program, host);
+        program.info.native_global_bounds = true;
+    }
     Optimization::CollectShaderInfoPass(env, program);
     program.info.is_mesh = stage == Stage::Mesh;
-    program.info.native_global_bounds = true;
 
     Profile profile{MakeProfile()};
     profile.support_int64 = true;
     profile.support_descriptor_aliasing = true;
     profile.unified_descriptor_binding = true;
     profile.min_ssbo_alignment = 16;
+    profile.support_raw_global_memory = raw;
+    profile.mesh_global_load_output_parameters = output_parameters && stage != Stage::Compute;
+    RuntimeInfo runtime;
+    runtime.compute_global_load_output_parameters = output_parameters && stage == Stage::Compute;
+    runtime.mesh_as_compute = as_compute;
+    if (as_compute) {
+        runtime.mesh_output_binding = OUTPUT_BINDING;
+    }
     Backend::Bindings bindings;
-    const std::vector<u32> code{SPIRV::EmitSPIRV(profile, RuntimeInfo{}, program, bindings)};
+    return SPIRV::EmitSPIRV(profile, runtime, program, bindings);
+}
+
+std::vector<u32> GlobalVectorLoadControls(Stage stage) {
+    const auto code = EmitGlobalLoadPair(stage);
     Dump(code, stage == Stage::Mesh ? "global-loads-mesh" : "global-loads-compute");
 
     const auto instructions{Instructions(code)};
@@ -513,7 +527,7 @@ TEST_CASE("Mesh fallback fragment shader omits PerPrimitiveEXT for emulated mesh
 
 TEST_CASE("Global memory helpers stay inlined in mesh programs", "[video_core][spirv][mesh_fallback]") {
     // As calls, NVIDIA mixes up the results of consecutive vector loads in mesh programs (the
-    // Water Temple ladder was lit black); other stages keep them as calls for compile time.
+    // Forest Temple ladder was lit black); other stages keep them as calls for compile time.
     constexpr u32 dont_inline{static_cast<u32>(spv::FunctionControlMask::DontInline)};
     const std::vector<u32> mesh{GlobalVectorLoadControls(Stage::Mesh)};
     REQUIRE_FALSE(mesh.empty());
@@ -524,5 +538,60 @@ TEST_CASE("Global memory helpers stay inlined in mesh programs", "[video_core][s
     REQUIRE_FALSE(compute.empty());
     for (const u32 control : compute) {
         CHECK((control & dont_inline) != 0);
+    }
+}
+
+
+TEST_CASE("Global loads use distinct caller-owned results",
+          "[video_core][spirv][mesh_fallback]") {
+    struct Configuration {
+        Stage stage;
+        bool raw;
+        bool as_compute;
+        std::string_view dump_name;
+    };
+    constexpr std::array configurations{
+        Configuration{Stage::Mesh, false, false, "descriptor-out-param-mesh"},
+        Configuration{Stage::Mesh, false, true, "descriptor-out-param-fallback"},
+        Configuration{Stage::Mesh, true, false, "raw-out-param-mesh"},
+        Configuration{Stage::Mesh, true, true, "raw-out-param-fallback"},
+        Configuration{Stage::Compute, false, false, "descriptor-out-param-compute"},
+    };
+    for (const auto& [stage, raw, as_compute, dump_name] : configurations) {
+        CAPTURE(stage, raw, as_compute);
+        const auto code = EmitGlobalLoadPair(stage, true, raw, as_compute);
+        Dump(code, dump_name);
+        const auto instructions = Instructions(code);
+        std::vector<u32> targets;
+        for (const auto& inst : instructions) {
+            if (inst.op == spv::Op::OpFunctionCall && inst.operands.size() == 5) {
+                targets.push_back(inst.operands[2]);
+            }
+        }
+        std::ranges::sort(targets);
+        const auto repeated = std::ranges::adjacent_find(targets);
+        REQUIRE(repeated != targets.end());
+        const u32 function = *repeated;
+        std::vector<u32> outputs;
+        for (const auto& inst : instructions) {
+            if (inst.op == spv::Op::OpFunctionCall && inst.operands[2] == function) {
+                REQUIRE(inst.operands.size() == 5);
+                outputs.push_back(inst.operands.back());
+            }
+        }
+        const auto definition = std::ranges::find_if(instructions, [function](const auto& inst) {
+            return inst.op == spv::Op::OpFunction && inst.operands[1] == function;
+        });
+        REQUIRE(definition != instructions.end());
+        CHECK(definition->operands[2] == static_cast<u32>(spv::FunctionControlMask::DontInline));
+        REQUIRE(outputs.size() >= 2);
+        std::ranges::sort(outputs);
+        CHECK(std::ranges::adjacent_find(outputs) == outputs.end());
+        for (const u32 output : outputs) {
+            CHECK(std::ranges::any_of(instructions, [output](const auto& inst) {
+                return inst.op == spv::Op::OpVariable && inst.operands[1] == output &&
+                       inst.operands[2] == static_cast<u32>(spv::StorageClass::Function);
+            }));
+        }
     }
 }

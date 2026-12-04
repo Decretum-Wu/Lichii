@@ -46,6 +46,8 @@ constexpr u32 RENDERAREA_LAYOUT_OFFSET = offsetof(RenderAreaLayout, render_area)
     return EmitSPIRV(profile, {}, program, binding);
 }
 
+[[nodiscard]] bool MeshGlobalLoadOutputParametersEnabled();
+
 struct EmitError {
     enum class Kind { NotImplemented, Logic, Runtime, Other };
     Kind kind;

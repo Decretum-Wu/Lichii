@@ -98,6 +98,7 @@ struct Profile {
     bool has_broken_fp32_denorm_flush{};
     /// Non-inlined task and mesh global-memory loads may return incorrect values.
     bool has_broken_mesh_global_memory_calls{};
+    bool mesh_global_load_output_parameters{};
     /// Dynamic vec4 indexing is broken on some OpenGL drivers
     bool has_gl_component_indexing_bug{};
     /// The precise type qualifier is broken in the fragment stage of some drivers

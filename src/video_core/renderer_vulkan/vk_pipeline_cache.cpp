@@ -99,7 +99,7 @@ using VideoCommon::GraphicsEnvironment;
 // translated again at boot and written back under the new one. Bump MIN_COMPATIBLE_CACHE_VERSION
 // too only when the record layout (environment or key serialization) changes, which deletes older
 // caches. 38 removes unused tensor flags from direct Ampere keys, which are stored in the records.
-constexpr u32 CACHE_VERSION = 43;
+constexpr u32 CACHE_VERSION = 44;
 static_assert(CACHE_VERSION == VideoCommon::ShaderWarm::WarmCacheVersion,
               "Shader precache files use the pipeline cache version");
 constexpr u32 MIN_COMPATIBLE_CACHE_VERSION = 43;
@@ -742,6 +742,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .has_broken_fp32_denorm_flush = driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY,
         .has_broken_mesh_global_memory_calls =
             device.IsNvidia() && device.GetNvidiaArch() <= NvidiaArchitecture::Arch_Pascal,
+        .mesh_global_load_output_parameters =
+            Shader::Backend::SPIRV::MeshGlobalLoadOutputParametersEnabled(),
         .ignore_nan_fp_comparisons = false,
         .has_broken_spirv_subgroup_mask_vector_extract_dynamic =
             driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY &&
@@ -4346,6 +4348,14 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(ShaderPools& pool
     }
     Shader::RuntimeInfo runtime_info;
     runtime_info.nan_safe_min_max = VideoCommon::Nx2Knob::NanSafeMinMaxOn();
+    if (driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
+        Settings::GetCurrentProgramID() == Common::GameIds::OcarinaOfTimeProgramId) {
+        if (const auto native = env.NativeAmpereProgram()) {
+            constexpr u64 forest_temple_foliage = 0x394cb954427f6336ULL;
+            runtime_info.compute_global_load_output_parameters =
+                Shader::Ampere::NativeProgramKey(native->code) == forest_temple_foliage;
+        }
+    }
     Shader::Backend::Bindings bindings;
     std::vector<u32> code;
     if (const auto error = TryEmitSPIRV(profile, runtime_info, program, bindings, code)) {
