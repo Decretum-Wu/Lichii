@@ -247,14 +247,7 @@ void Controller::Execute() {
                 break;
             }
             caller_aruid = caller->aruid.pid;
-            const auto resources = hid->GetResourceManager();
-            const auto disconnected =
-                resources->GetNpad()->DisconnectIncompleteJoyDualPairs(system.Kernel(), caller_aruid);
-            if (!disconnected.has_value()) {
-                ConfigurationComplete(false);
-                break;
-            }
-            caller_hid = resources;
+            caller_hid = hid->GetResourceManager();
         }
 
         frontend.ReconfigureControllers(
@@ -262,9 +255,8 @@ void Controller::Execute() {
                 if (is_success && require_complete_pair) {
                     const auto resources = caller_hid.lock();
                     is_success = resources &&
-                                 !resources->GetNpad()
-                                      ->DisconnectIncompleteJoyDualPairs(system.Kernel(), caller_aruid)
-                                      .value_or(true);
+                                 resources->GetNpad()->CompleteJoyDualPairsForTakeover(
+                                     system.Kernel(), caller_aruid);
                 }
                 ConfigurationComplete(is_success);
             },

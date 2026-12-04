@@ -150,7 +150,7 @@ TEST_CASE("A Joy-Con 2 pair request keeps the JoyDual layout and two connected s
         CHECK(controller->IsConnected());
     }
 
-    SECTION("A one-sided pair is released before pair-only takeover") {
+    SECTION("A one-sided pair is completed only when takeover is accepted") {
         REQUIRE(npad.SetSupportedNpadStyleSet(
                          kernel, aruid, NpadStyleSet::JoyLeft | NpadStyleSet::JoyDual2)
                     .IsSuccess());
@@ -167,13 +167,17 @@ TEST_CASE("A Joy-Con 2 pair request keeps the JoyDual layout and two connected s
         REQUIRE(controller->GetNpadStyleIndex() == NpadStyleIndex::JoyconDual);
         REQUIRE(state.style_tag.raw == NpadStyleSet::JoyDual);
 
-        REQUIRE(npad.DisconnectIncompleteJoyDualPairs(kernel, aruid) == true);
-        CHECK_FALSE(controller->IsConnected());
-        CHECK(state.style_tag.raw == NpadStyleSet::None);
-
         const Core::Frontend::DefaultControllerApplet frontend{system.HIDCore()};
-        bool accepted{};
-        frontend.ReconfigureControllers([&](bool success) { accepted = success; },
+        bool accepted = false;
+        const auto complete_takeover = [&](bool success) {
+            accepted = success && npad.CompleteJoyDualPairsForTakeover(kernel, aruid);
+        };
+        complete_takeover(false);
+        CHECK_FALSE(accepted);
+        CHECK(controller->IsConnected());
+        CHECK(state.style_tag.raw == NpadStyleSet::JoyDual);
+
+        frontend.ReconfigureControllers(complete_takeover,
                                         {.min_players = 1,
                                          .max_players = 1,
                                          .keep_controllers_connected = true,
@@ -181,6 +185,5 @@ TEST_CASE("A Joy-Con 2 pair request keeps the JoyDual layout and two connected s
         CHECK(accepted);
         CHECK(controller->IsConnected());
         CHECK(state.style_tag.raw == (NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2));
-        CHECK(npad.DisconnectIncompleteJoyDualPairs(kernel, aruid) == false);
     }
 }

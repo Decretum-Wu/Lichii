@@ -882,27 +882,40 @@ Result NPad::DisconnectNpad(Kernel::KernelCore& kernel, u64 aruid, Core::HID::Np
     return ResultSuccess;
 }
 
-std::optional<bool> NPad::DisconnectIncompleteJoyDualPairs(Kernel::KernelCore& kernel, u64 aruid) {
+bool NPad::CompleteJoyDualPairsForTakeover(Kernel::KernelCore& kernel, u64 aruid) {
     std::scoped_lock lock{mutex};
     if (!applet_resource_holder.applet_resource) {
-        return std::nullopt;
+        return false;
     }
     std::scoped_lock shared_lock{*applet_resource_holder.shared_mutex};
     const auto aruid_index = applet_resource_holder.applet_resource->GetIndexFromAruid(aruid);
     if (aruid_index >= AruidIndexMax) {
-        return std::nullopt;
+        return false;
     }
 
-    bool disconnected = false;
+    using Core::HID::NpadStyleIndex;
+    using Core::HID::NpadStyleSet;
     for (auto& controller : controller_data[aruid_index]) {
-        if (controller.is_connected && controller.device->IsConnected() &&
-            controller.device->GetNpadStyleIndex() == Core::HID::NpadStyleIndex::JoyconDual &&
-            !controller.HasCompleteJoyDualPair()) {
-            DisconnectNpad(kernel, aruid, controller.device->GetNpadIdType());
-            disconnected = true;
+        if (!controller.device->IsConnected() ||
+            controller.device->GetNpadStyleIndex() != NpadStyleIndex::JoyconDual) {
+            continue;
+        }
+        if (!controller.is_connected || !controller.shared_memory) {
+            return false;
+        }
+        if (!controller.HasCompleteJoyDualPair()) {
+            const auto npad_id = controller.device->GetNpadIdType();
+            if (DisconnectNpad(kernel, aruid, npad_id).IsError()) {
+                return false;
+            }
+            UpdateControllerAt(kernel, aruid, NpadStyleIndex::JoyconDual, npad_id, true);
+        }
+        if (!controller.device->IsConnected() ||
+            !True(controller.shared_memory->style_tag.raw & NpadStyleSet::JoyDual2)) {
+            return false;
         }
     }
-    return disconnected;
+    return true;
 }
 
 Result NPad::IsFirmwareUpdateAvailableForSixAxisSensor(

@@ -8,7 +8,6 @@
 #include <array>
 #include <atomic>
 #include <mutex>
-#include <optional>
 #include <span>
 
 #include "common/common_types.h"
@@ -89,7 +88,7 @@ public:
     void UpdateControllerAt(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadStyleIndex controller, Core::HID::NpadIdType npad_id, bool connected);
 
     Result DisconnectNpad(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdType npad_id);
-    std::optional<bool> DisconnectIncompleteJoyDualPairs(Kernel::KernelCore& kernel, u64 aruid);
+    bool CompleteJoyDualPairsForTakeover(Kernel::KernelCore& kernel, u64 aruid);
 
     Result IsFirmwareUpdateAvailableForSixAxisSensor(
         u64 aruid, const Core::HID::SixAxisSensorHandle& sixaxis_handle,
