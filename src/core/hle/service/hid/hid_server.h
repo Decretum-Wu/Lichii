@@ -108,6 +108,16 @@ private:
                                                    ClientAppletResourceUserId aruid);
     Result ActivateGesture(u32 basic_gesture_id, ClientAppletResourceUserId aruid);
     Result SetGestureOutputRanges(u32 param1, u32 param2, u32 param3, u32 param4);
+    Result InitializeNmouse(u8 pointer_type, s32 width, s32 height,
+                           ClientAppletResourceUserId aruid, u64 size,
+                           InCopyHandle<Kernel::KTransferMemory> memory);
+    Result InitializeNmouse2(u8 pointer_type, s32 width, s32 height, u32 flags,
+                            ClientAppletResourceUserId aruid, u64 size,
+                            InCopyHandle<Kernel::KTransferMemory> memory);
+    Result FinalizeNmouse(ClientAppletResourceUserId aruid);
+    Result SetNmousePointerRanges(s32 width, s32 height, ClientAppletResourceUserId aruid);
+    Result GetNmousePointerRanges(Out<s32> width, Out<s32> height,
+                                 ClientAppletResourceUserId aruid);
     Result SetSupportedNpadStyleSet(Core::HID::NpadStyleSet supported_style_set,
                                     ClientAppletResourceUserId aruid);
     Result GetSupportedNpadStyleSet(Out<Core::HID::NpadStyleSet> out_supported_style_set,

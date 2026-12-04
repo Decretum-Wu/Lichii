@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 
 #include "common/common_funcs.h"
@@ -44,6 +45,12 @@ public:
 
     void SetSupportedStyleTag(NpadStyleTag style_tag);
     NpadStyleTag GetSupportedStyleTag() const;
+    void SetNmouseHostActive(bool active) {
+        nmouse_host_active.store(active, std::memory_order_release);
+    }
+    bool IsNmouseHostActive() const {
+        return nmouse_host_active.load(std::memory_order_acquire);
+    }
 
     /// Counts the connected players from P1-P8
     s8 GetPlayerCount() const;
@@ -89,6 +96,7 @@ public:
     std::unique_ptr<EmulatedDevices> devices;
     Kernel::KernelCore& kernel;
     NpadStyleTag supported_style_tag{NpadStyleSet::All};
+    std::atomic<bool> nmouse_host_active{};
     NpadIdType last_active_controller{NpadIdType::Handheld};
 };
 
