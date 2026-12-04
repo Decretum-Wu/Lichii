@@ -17,6 +17,7 @@
 #include "audio_core/sink/silent_input_stream.h"
 #include "audio_core/sink/sink.h"
 #include "audio_core/sink/sink_stream.h"
+#include "common/logging.h"
 #include "common/polyfill_thread.h"
 #include "common/thread.h"
 
@@ -87,10 +88,13 @@ public:
     explicit NullSink(std::string_view) {}
     ~NullSink() override = default;
 
-    SinkStream* AcquireSinkStream(Core::System& system, u32 system_channels_, const std::string&,
+    SinkStream* AcquireSinkStream(Core::System& system, u32 system_channels_, const std::string& name,
                                   StreamType type) override {
         SinkStreamPtr stream;
         if (type == StreamType::In) {
+            LOG_INFO(Service_Audio, "Capture {} uses silence (no host recording device): "
+                                    "{} Hz, {} channels",
+                     name, TargetSampleRate, system_channels_);
             stream = std::make_unique<SilentInputStream>(system, system_channels_);
         } else {
             stream = std::make_unique<NullSinkStreamImpl>(system, type);

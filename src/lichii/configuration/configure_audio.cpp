@@ -8,6 +8,7 @@
 #include <vector>
 #include <QComboBox>
 #include <QPushButton>
+#include <QScopedValueRollback>
 
 #include "audio_core/sink/sink.h"
 #include "audio_core/sink/sink_details.h"
@@ -86,23 +87,29 @@ void ConfigureAudio::Setup(const ConfigurationShared::Builder& builder) {
             InitializeAudioSinkComboBox();
 
             if (Settings::IsConfiguringGlobal()) {
-                connect(sink_combo_box, qOverload<int>(&QComboBox::currentIndexChanged), this,
-                        &ConfigureAudio::UpdateAudioDevices);
+                connect(sink_combo_box, &QComboBox::currentIndexChanged, this, [this](int index) {
+                    if (!updating_devices) {
+                        UpdateAudioDevices(index);
+                    }
+                });
             } else {
                 restore_sink_button = ConfigurationShared::Widget::CreateRestoreGlobalButton(
                     Settings::values.sink_id.UsingGlobal(), widget);
                 widget->layout()->addWidget(restore_sink_button);
                 connect(restore_sink_button, &QAbstractButton::clicked, [this](bool) {
                     Settings::values.sink_id.SetGlobal(true);
-                    const int sink_index = static_cast<int>(Settings::values.sink_id.GetValue());
-                    sink_combo_box->setCurrentIndex(sink_index);
-                    ConfigureAudio::UpdateAudioDevices(sink_index);
                     Settings::values.audio_output_device_id.SetGlobal(true);
                     Settings::values.audio_input_device_id.SetGlobal(true);
+                    SetConfiguration();
                     restore_sink_button->setVisible(false);
+                    restore_output_device_button->setVisible(false);
+                    restore_input_device_button->setVisible(false);
                 });
                 connect(sink_combo_box, qOverload<int>(&QComboBox::currentIndexChanged),
                         [this, global_sink_match](const int slot) {
+                            if (updating_devices) {
+                                return;
+                            }
                             Settings::values.sink_id.SetGlobal(false);
                             Settings::values.audio_output_device_id.SetGlobal(false);
                             Settings::values.audio_input_device_id.SetGlobal(false);
@@ -189,7 +196,7 @@ void ConfigureAudio::SetConfiguration() {
 }
 
 void ConfigureAudio::SetOutputSinkFromSinkID() {
-    [[maybe_unused]] const QSignalBlocker blocker(sink_combo_box);
+    const QScopedValueRollback updating(updating_devices, true);
 
     const std::string new_sink_id = []() -> const std::string {
         const Settings::AudioEngine sink_id = Settings::values.sink_id.GetValue();
@@ -211,6 +218,7 @@ void ConfigureAudio::SetOutputSinkFromSinkID() {
 }
 
 void ConfigureAudio::SetOutputDevicesFromDeviceID() {
+    const QScopedValueRollback updating(updating_devices, true);
     int new_device_index = 0;
 
     const QString output_device_id =
@@ -230,7 +238,7 @@ void ConfigureAudio::SetInputDevicesFromDeviceID() {
     if (!input_device_combo_box) {
         return;
     }
-    const QSignalBlocker blocker(input_device_combo_box);
+    const QScopedValueRollback updating(updating_devices, true);
     const QString input_device_id =
         QString::fromStdString(Settings::values.audio_input_device_id.GetValue());
     int index = input_device_combo_box->findData(input_device_id);
@@ -262,10 +270,15 @@ void ConfigureAudio::ApplyConfiguration() {
         return u32(0);
     }();
 
-    Settings::values.sink_id.SetValue(Settings::AudioEngine(new_sink_id));
-    Settings::values.audio_output_device_id.SetValue(
-        output_device_combo_box->itemText(output_device_combo_box->currentIndex()).toStdString());
-    if (input_device_combo_box) {
+    const bool global = Settings::IsConfiguringGlobal();
+    if (global || !Settings::values.sink_id.UsingGlobal()) {
+        Settings::values.sink_id.SetValue(Settings::AudioEngine(new_sink_id));
+    }
+    if (global || !Settings::values.audio_output_device_id.UsingGlobal()) {
+        Settings::values.audio_output_device_id.SetValue(
+            output_device_combo_box->currentText().toStdString());
+    }
+    if (input_device_combo_box && (global || !Settings::values.audio_input_device_id.UsingGlobal())) {
         Settings::values.audio_input_device_id.SetValue(
             input_device_combo_box->currentData().toString().toStdString());
     }
@@ -281,7 +294,7 @@ void ConfigureAudio::changeEvent(QEvent* event) {
 
 /// Refresh available devices for a backend, updating input choices only when present here.
 void ConfigureAudio::UpdateAudioDevices(int sink_index) {
-    updating_devices = true;
+    const QScopedValueRollback updating(updating_devices, true);
     output_device_combo_box->clear();
     output_device_combo_box->addItem(QString::fromUtf8(AudioCore::Sink::auto_device_name));
 
@@ -304,7 +317,6 @@ void ConfigureAudio::UpdateAudioDevices(int sink_index) {
             }
         }
     }
-    updating_devices = false;
 }
 
 void ConfigureAudio::InitializeAudioSinkComboBox() {

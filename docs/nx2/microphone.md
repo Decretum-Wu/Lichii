@@ -47,6 +47,10 @@ depending on the OS and backend. To keep stereo playback, leave **No microphone*
 selected or choose a separate, non-Bluetooth microphone in Configure -> Controls ->
 Microphone. If the headset stays in hands-free mode, reconnect it and relaunch the game.
 
+The Info log records host stream opens and closes, plus WASAPI endpoint setup
+and SDL format changes. `Capture ... uses silence` means the game opened a
+capture stream without opening any host microphone.
+
 ## Verification
 
 - Select two different microphones and verify the meter responds to the selected
