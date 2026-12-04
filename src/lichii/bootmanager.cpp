@@ -489,13 +489,18 @@ void GRenderWindow::mousePressEvent(QMouseEvent* event) {
     const auto [touch_x, touch_y] = MapToTouchScreen(x, y);
     const auto button = QtButtonToMouseButton(event->button());
 
+    bool joycon2_mouse = false;
     if (QtCommon::emu_thread && isActiveWindow()) {
         input_subsystem->GetMouse()->MouseMove(touch_x, touch_y);
-        QtCommon::system->HIDCore().SetNmouseHostActive(true);
+        auto& hid_core = QtCommon::system->HIDCore();
+        hid_core.SetNmouseHostActive(true);
+        joycon2_mouse = hid_core.IsJoycon2GuestMouseActive();
     }
     input_subsystem->GetMouse()->PressMouseButton(button);
     input_subsystem->GetMouse()->PressButton(pos.x(), pos.y(), button);
-    input_subsystem->GetMouse()->PressTouchButton(touch_x, touch_y, button);
+    if (!joycon2_mouse) {
+        input_subsystem->GetMouse()->PressTouchButton(touch_x, touch_y, button);
+    }
 
     emit MouseActivity();
 }
