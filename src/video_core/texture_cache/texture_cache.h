@@ -1213,6 +1213,9 @@ void TextureCache<P>::ClearStale(DAddr addr, size_t size) {
     stale_pages.Clear(addr, size, [this](DAddr run_addr, u64 run_size) {
         device_memory.UpdatePagesCachedCount(run_addr, run_size, -1);
     });
+    native_order_pages.Clear(addr, size, [this](DAddr run_addr, u64 run_size) {
+        device_memory.UpdatePagesCachedCount(run_addr, run_size, -1);
+    });
 }
 
 template <class P>
@@ -1261,7 +1264,7 @@ bool TextureCache<P>::WriteBackImage(const ImageBase& image,
         return false;
     }
     SwizzleKeeping(*memory, image.gpu_addr, image.info, copies, data, keep);
-    if (stale_pages.Count() == 0) {
+    if (stale_pages.Count() == 0 && native_order_pages.Count() == 0) {
         return true;
     }
     if (False(image.flags & ImageFlagBits::Sparse)) {
@@ -1274,7 +1277,7 @@ bool TextureCache<P>::WriteBackImage(const ImageBase& image,
 
 template <class P>
 void TextureCache<P>::ClearStaleGpu(Tegra::MemoryManager& memory, GPUVAddr gpu_addr, size_t size) {
-    if (stale_pages.Count() == 0) {
+    if (stale_pages.Count() == 0 && native_order_pages.Count() == 0) {
         return;
     }
     // Each piece is contiguous in device memory (GetSubmappedRange splits where it is not).
@@ -3508,28 +3511,34 @@ bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
     if (!gpu_memory->UsesNativeTiling() || !UsesHintedMaxwellGob(Settings::GetCurrentProgramID())) {
         return false;
     }
-    const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
-    if (!cpu_addr) {
-        return false;
-    }
     bool maxwell = false;
     bool native = false;
     bool native_written = false;
-    ForEachImageInRegion(*cpu_addr, (std::max<size_t>)(size, 1), [&](ImageId, ImageBase& image) {
-        if (image.info.maxwell_gob_layout) {
-            maxwell = true;
-        } else {
-            native = true;
-            native_written |= image.gpu_written;
+    bool mapped = false;
+    // Each piece is contiguous in device memory; a GPU range can map to several.
+    for (const auto& [piece_addr, piece_size] :
+         gpu_memory->GetSubmappedDeviceRange(gpu_addr, (std::max<size_t>)(size, 1))) {
+        mapped = true;
+        native_written |= native_order_pages.Any(piece_addr, piece_size);
+        ForEachImageInRegion(piece_addr, piece_size, [&](ImageId, ImageBase& image) {
+            if (image.info.maxwell_gob_layout) {
+                maxwell = true;
+            } else {
+                native = true;
+                native_written |= image.gpu_written;
+            }
+            return native_written;
+        });
+        if (native_written) {
+            return false;
         }
-        return native_written;
-    });
-    if (!maxwell && !native) {
+    }
+    if (mapped && !maxwell && !native) {
         // TotK's hinted textures all take the Maxwell order, so memory no image covers yet is
         // written in the order its first hinted upload will read.
         return Settings::GetCurrentProgramID() == TotkNs2eProgramId;
     }
-    return maxwell && !native_written;
+    return maxwell;
 }
 
 template <class P>
@@ -4250,6 +4259,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
         // aliases it.
         const size_t size = CalculateGuestSizeInBytes(info);
         if (const std::optional<DAddr> cpu_addr = ImageCpuAddress(image_gpu_addr, size)) {
+            xenoblade_gob = !native_order_pages.Any(*cpu_addr, size);
             ForEachImageInRegion(*cpu_addr, size, [&](ImageId, ImageBase& existing) {
                 if (existing.info.native_tiling && existing.gpu_written) {
                     xenoblade_gob = false;
@@ -5915,6 +5925,14 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
         trace_delete_downloaded = false;
     }
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
+    if (image.gpu_written && image.info.native_tiling &&
+        False(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous)) &&
+        Settings::GetCurrentProgramID() == TotkNs2eProgramId) {
+        native_order_pages.Mark(image.cpu_addr, image.guest_size_bytes,
+                                [this](DAddr addr, u64 size) {
+                                    device_memory.UpdatePagesCachedCount(addr, size, 1);
+                                });
+    }
     // Drop every decode still queued for it, whatever IsDecoding says: an image re-decoded while
     // a decode was in flight has two, and the first to finish clears the flag. A decode left
     // behind was uploaded into the next image to take this slot (another texture's data: garbage
