@@ -186,4 +186,31 @@ TEST_CASE("A Joy-Con 2 pair request keeps the JoyDual layout and two connected s
         CHECK(controller->IsConnected());
         CHECK(state.style_tag.raw == (NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2));
     }
+
+    SECTION("Takeover publishes a connected pair for a caller not yet sampled") {
+        constexpr u64 next_aruid = 2;
+        REQUIRE(npad.SetSupportedNpadStyleSet(kernel, aruid, NpadStyleSet::JoyDual2).IsSuccess());
+        controller->EnableConfiguration();
+        controller->SetNpadStyleIndex(NpadStyleIndex::JoyconDual);
+        controller->Connect(true);
+        controller->DisableConfiguration();
+        REQUIRE(controller->IsConnected());
+
+        REQUIRE(applet_resource->RegisterAppletResourceUserId(next_aruid, false).IsSuccess());
+        REQUIRE(applet_resource->CreateAppletResource(next_aruid).IsSuccess());
+        REQUIRE(npad.RegisterAppletResourceUserId(next_aruid).IsSuccess());
+        REQUIRE(npad.ActivateNpadResource(next_aruid).IsSuccess());
+        REQUIRE(npad.Activate(next_aruid).IsSuccess());
+        REQUIRE(npad.SetSupportedNpadStyleSet(kernel, next_aruid, NpadStyleSet::JoyDual2)
+                    .IsSuccess());
+
+        SharedMemoryFormat* next_memory{};
+        REQUIRE(applet_resource->GetSharedMemoryFormat(&next_memory, next_aruid).IsSuccess());
+        REQUIRE(next_memory != nullptr);
+        const auto& next_state = next_memory->npad.npad_entry[NpadIdTypeToIndex(player)].internal_state;
+        REQUIRE(next_state.style_tag.raw == NpadStyleSet::None);
+        REQUIRE(npad.CompleteJoyDualPairsForTakeover(kernel, next_aruid));
+        CHECK(next_state.style_tag.raw == (NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2));
+        CHECK(controller->IsConnected());
+    }
 }

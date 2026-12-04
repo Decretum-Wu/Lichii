@@ -895,19 +895,36 @@ bool NPad::CompleteJoyDualPairsForTakeover(Kernel::KernelCore& kernel, u64 aruid
 
     using Core::HID::NpadStyleIndex;
     using Core::HID::NpadStyleSet;
-    for (auto& controller : controller_data[aruid_index]) {
-        if (!controller.device->IsConnected() ||
-            controller.device->GetNpadStyleIndex() != NpadStyleIndex::JoyconDual) {
+    NpadStyleSet supported_styles{};
+    if (npad_resource.GetSupportedNpadStyleSet(supported_styles, aruid).IsError() ||
+        !Core::HID::NpadStyleTag{supported_styles}.RequestsJoyDual2() ||
+        !hid_core.GetSupportedStyleTag().SupportsJoyDual()) {
+        return false;
+    }
+
+    const auto connected_dual = [](const NpadControllerData& controller) {
+        return controller.device->IsConnected() &&
+               controller.device->GetNpadStyleIndex() == NpadStyleIndex::JoyconDual;
+    };
+    auto& controllers = controller_data[aruid_index];
+    if (std::ranges::any_of(controllers, [&](const auto& controller) {
+            return connected_dual(controller) &&
+                   (!controller.is_active || !controller.shared_memory);
+        })) {
+        return false;
+    }
+
+    for (auto& controller : controllers) {
+        if (!connected_dual(controller)) {
             continue;
         }
-        if (!controller.is_connected || !controller.shared_memory) {
+        const auto npad_id = controller.device->GetNpadIdType();
+        if (!controller.HasCompleteJoyDualPair() &&
+            DisconnectNpad(kernel, aruid, npad_id).IsError()) {
             return false;
         }
-        if (!controller.HasCompleteJoyDualPair()) {
-            const auto npad_id = controller.device->GetNpadIdType();
-            if (DisconnectNpad(kernel, aruid, npad_id).IsError()) {
-                return false;
-            }
+        if (!controller.is_connected ||
+            !True(controller.shared_memory->style_tag.raw & NpadStyleSet::JoyDual2)) {
             UpdateControllerAt(kernel, aruid, NpadStyleIndex::JoyconDual, npad_id, true);
         }
         if (!controller.device->IsConnected() ||
