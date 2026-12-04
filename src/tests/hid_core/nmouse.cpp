@@ -90,3 +90,29 @@ TEST_CASE("Nmouse guest positioning reanchors desktop movement", "[hid][nmouse]"
     CHECK(refocused.x == inside.x);
     CHECK(refocused.y == inside.y);
 }
+
+TEST_CASE("Nmouse keeps both edges reachable after an off-center reanchor", "[hid][nmouse]") {
+    using namespace Service::HID::NmouseWire;
+    Pointer pointer{};
+    pointer.SetRange(1280, 720);
+    pointer.SetPosition(640, 360);
+    const auto first = pointer.Sample(0.9f, 0.1f, false, false, true);
+    CHECK(first.x == 640);
+    CHECK(first.y == 360);
+    const auto lower_right = pointer.Sample(1.0f, 1.0f, false, false, true);
+    CHECK(lower_right.x == 1280);
+    CHECK(lower_right.y == 720);
+    const auto upper_left = pointer.Sample(0.0f, 0.0f, false, false, true);
+    CHECK(upper_left.x == 0);
+    CHECK(upper_left.y == 0);
+}
+
+TEST_CASE("Nmouse uses the selected Joy-Con shoulder buttons", "[hid][nmouse]") {
+    using Core::HID::NpadButton;
+    using Service::HID::NmouseWire::GetNpadButtons;
+    CHECK(GetNpadButtons(true, false, false) == NpadButton::R);
+    CHECK(GetNpadButtons(false, true, false) == NpadButton::ZR);
+    CHECK(GetNpadButtons(true, false, true) == NpadButton::L);
+    CHECK(GetNpadButtons(false, true, true) == NpadButton::ZL);
+    CHECK(GetNpadButtons(false, false, false) == NpadButton::None);
+}
