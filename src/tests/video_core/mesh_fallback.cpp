@@ -16,7 +16,10 @@
 #include <spirv/unified1/spirv.hpp11>
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
+#include "shader_recompiler/host_translate_info.h"
+#include "shader_recompiler/ir_opt/passes.h"
 
 namespace {
 using namespace Shader;
@@ -172,6 +175,86 @@ std::vector<u32> EmitProgram(Stage stage, bool as_compute, bool with_task,
     }
     Backend::Bindings bindings;
     return SPIRV::EmitSPIRV(profile, runtime_info, program, bindings);
+}
+
+class StubEnvironment final : public Environment {
+public:
+    explicit StubEnvironment(Stage program_stage) {
+        stage = program_stage;
+    }
+    u64 ReadInstruction(u32) override { return 0; }
+    u32 ReadCbufValue(u32, u32) override { return 0; }
+    TextureType ReadTextureType(u32) override { return {}; }
+    TexturePixelFormat ReadTexturePixelFormat(u32) override { return {}; }
+    bool IsTexturePixelFormatInteger(u32) override { return false; }
+    u32 ReadViewportTransformState() override { return 0; }
+    u32 TextureBoundBuffer() const override { return 0; }
+    u32 LocalMemorySize() const override { return 0; }
+    u32 SharedMemorySize() const override { return 0; }
+    std::array<u32, 3> WorkgroupSize() const override { return {32, 1, 1}; }
+    bool HasHLEMacroState() const override { return false; }
+    std::optional<ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
+        return std::nullopt;
+    }
+    void Dump(u64, u64) override {}
+};
+
+// A native program that reads two 16-byte records through a pointer it loads from global memory,
+// like the Water Temple ladder's mesh program reading its probe-grid header, and adds to the
+// first record. Returns the function control of every function returning a 4-word vector.
+std::vector<u32> GlobalVectorLoadControls(Stage stage) {
+    ObjectPool<IR::Inst> pool;
+    IR::Block block{pool};
+    IR::IREmitter ir{block};
+    const IR::U64 table{ir.PackUint2x32(ir.CompositeConstruct(
+        ir.GetCbuf(ir.Imm32(0), ir.Imm32(0x110)), ir.GetCbuf(ir.Imm32(0), ir.Imm32(0x114))))};
+    const IR::Value pointer{ir.LoadGlobal64(table)};
+    const IR::U64 header{ir.PackUint2x32(ir.CompositeConstruct(
+        IR::U32{ir.CompositeExtract(pointer, 0)}, IR::U32{ir.CompositeExtract(pointer, 1)}))};
+    const IR::Value dims{ir.LoadGlobal128(ir.IAdd(header, ir.Imm64(u64{0x20})))};
+    const IR::Value origin{ir.LoadGlobal128(ir.IAdd(header, ir.Imm64(u64{0x10})))};
+    const IR::U32 cell{ir.IAdd(IR::U32{ir.CompositeExtract(dims, 2)}, ir.Imm32(~0U))};
+    ir.WriteGlobal32(table, ir.IAdd(cell, IR::U32{ir.CompositeExtract(origin, 2)}));
+
+    IR::Program program;
+    program.stage = stage;
+    program.workgroup_size = {32, 1, 1};
+    program.blocks = {&block};
+    program.post_order_blocks = {&block};
+    program.syntax_list = {{{.block = &block}, IR::AbstractSyntaxNode::Type::Block},
+                           {{}, IR::AbstractSyntaxNode::Type::Return}};
+    program.mesh = TriangleMesh();
+    HostTranslateInfo host{};
+    host.min_ssbo_alignment = 16;
+    StubEnvironment env{stage};
+    Optimization::GlobalMemoryToStorageBufferPass(env, program, host);
+    Optimization::CollectShaderInfoPass(env, program);
+    program.info.is_mesh = stage == Stage::Mesh;
+    program.info.native_global_bounds = true;
+
+    Profile profile{MakeProfile()};
+    profile.support_int64 = true;
+    profile.support_descriptor_aliasing = true;
+    profile.unified_descriptor_binding = true;
+    profile.min_ssbo_alignment = 16;
+    Backend::Bindings bindings;
+    const std::vector<u32> code{SPIRV::EmitSPIRV(profile, RuntimeInfo{}, program, bindings)};
+    Dump(code, stage == Stage::Mesh ? "global-loads-mesh" : "global-loads-compute");
+
+    const auto instructions{Instructions(code)};
+    std::vector<u32> u32x4_types;
+    for (const Instruction& inst : instructions) {
+        if (inst.op == spv::Op::OpTypeVector && inst.operands[2] == 4) {
+            u32x4_types.push_back(inst.operands[0]);
+        }
+    }
+    std::vector<u32> controls;
+    for (const Instruction& inst : instructions) {
+        if (inst.op == spv::Op::OpFunction && std::ranges::find(u32x4_types, inst.operands[0]) != u32x4_types.end()) {
+            controls.push_back(inst.operands[2]);
+        }
+    }
+    return controls;
 }
 
 void RequireNoMeshShading(const std::vector<u32>& code) {
@@ -401,4 +484,20 @@ TEST_CASE("Mesh fallback fragment shader omits PerPrimitiveEXT for emulated mesh
     REQUIRE(HasCapability(native, spv::Capability::MeshShadingEXT));
     REQUIRE(HasExtension(native, "SPV_EXT_mesh_shader"));
     REQUIRE(HasDecoration(native, spv::Decoration::PerPrimitiveEXT));
+}
+
+TEST_CASE("Global memory helpers stay inlined in mesh programs", "[video_core][spirv][mesh_fallback]") {
+    // As calls, NVIDIA mixes up the results of consecutive vector loads in mesh programs (the
+    // Water Temple ladder was lit black); other stages keep them as calls for compile time.
+    constexpr u32 dont_inline{static_cast<u32>(spv::FunctionControlMask::DontInline)};
+    const std::vector<u32> mesh{GlobalVectorLoadControls(Stage::Mesh)};
+    REQUIRE_FALSE(mesh.empty());
+    for (const u32 control : mesh) {
+        CHECK((control & dont_inline) == 0);
+    }
+    const std::vector<u32> compute{GlobalVectorLoadControls(Stage::Compute)};
+    REQUIRE_FALSE(compute.empty());
+    for (const u32 control : compute) {
+        CHECK((control & dont_inline) != 0);
+    }
 }

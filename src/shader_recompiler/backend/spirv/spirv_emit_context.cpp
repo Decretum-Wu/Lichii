@@ -654,19 +654,20 @@ Id DescType(EmitContext& ctx, Id sampled_type, Id pointer_type, u32 count) {
 // The global memory helpers are kept as calls (DontInline) and route with one switch. Inlined at
 // each of their calls, a program with ~30 candidate buffers took NVIDIA's compiler 2.4 s
 // (Ocarina's foliage compute programs; 0.6 s as calls), and Ocarina's market ran at ~45 instead
-// of ~58 FPS on an RTX 4070 SUPER. Task programs keep them inlined: as calls, the first of two
-// consecutive loads in Ocarina's tree task program returned 0 on NVIDIA (valid SPIR-V; also with a
-// single return), so every tree cell drew its 256-record cap (a wall of trees in Hyrule Field).
-// Mesh programs are fine as calls and carry the compile time: inlined, Ocarina's mesh pipelines
-// took 1-2.5 s each on NVIDIA and stalled draws that cannot be skipped (102 s for its 1,068
-// task/mesh pipelines, 42 s with calls). EDEN_NX2_LEAN_SSBO=0/1 forces inlined/calls for every
-// stage.
+// of ~58 FPS on an RTX 4070 SUPER. Task and mesh programs keep them inlined: NVIDIA mixes up the
+// results of consecutive calls there (valid SPIR-V; also with a single return). In Ocarina's tree
+// task program the first of two loads returned 0, so every tree cell drew its 256-record cap (a
+// wall of trees in Hyrule Field); in the Water Temple ladder's mesh program an add on the first of
+// two vector loads got the second load's component, the probe-grid cell went out of range and the
+// ladder was lit black. Inlined, the mesh pipelines compile slower (1-2.5 s each on NVIDIA, 102 s
+// against 42 s for Ocarina's 1,068 task/mesh pipelines). EDEN_NX2_LEAN_SSBO=0/1 forces
+// inlined/calls for every stage.
 bool LeanGlobalMemory(Stage stage) {
     static const char* const forced = std::getenv("EDEN_NX2_LEAN_SSBO");
     if (forced != nullptr) {
         return forced[0] != '0';
     }
-    return stage != Stage::Task;
+    return stage != Stage::Task && stage != Stage::Mesh;
 }
 } // Anonymous namespace
 
