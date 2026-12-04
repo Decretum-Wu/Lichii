@@ -259,6 +259,9 @@ struct Values {
     QVector<u64> favorited_ids;
     QMap<u64, QDir> ryujinx_link_paths;
 
+    Setting<bool> show_shader_status_overlay{linkage, false, "show_shader_status_overlay",
+                                             Category::UiGameList};
+
     // perf overlay
     Setting<bool> show_perf_overlay{linkage, false, "show_perf_overlay", Category::UiGameList};
     /// Item order and visibility for the overlay; a leading '-' hides an item. The default must

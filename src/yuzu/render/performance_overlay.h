@@ -63,6 +63,7 @@ public:
 
     void setVisible(bool visible) override;
     void resetPosition();
+    QRect VisibleGeometry() const;
     void updateStats(const Core::PerfStatsResults& results);
     /// Render the built-in panel without creating a visible Qt window.
     QImage RenderImage(const Core::PerfStatsResults& results);
@@ -77,6 +78,7 @@ public:
     void DragMove(const QPoint& local, const QPoint& global);
 
 protected:
+    bool event(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;

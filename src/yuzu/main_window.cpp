@@ -19,6 +19,7 @@
 #include "common/settings_enums.h"
 #include "frontend_common/settings_generator.h"
 #include "render/performance_overlay.h"
+#include "render/shader_status_overlay.h"
 #ifdef HAS_RESHADE
 #include "configuration/configure_post_processing.h"
 #include "video_core/post_processing/fx_preset.h"
@@ -1919,6 +1920,9 @@ void MainWindow::RestoreUIState() {
         UISettings::values.show_perf_overlay.GetValue());
     if (perf_overlay)
         perf_overlay->setVisible(ui->action_Show_Performance_Overlay->isChecked());
+    ui->action_Show_Shader_Status_Overlay->setChecked(
+        UISettings::values.show_shader_status_overlay.GetValue());
+    UpdateShaderStatusOverlay();
     Debugger::ToggleConsole();
 }
 
@@ -2065,6 +2069,7 @@ void MainWindow::ConnectMenuEvents() {
     connect(ui->action_Customize_Home_Screen, &QAction::triggered, this,
             [this] { game_list->ShowCustomizePanel(true); });
     connect_menu(ui->action_Show_Performance_Overlay, &MainWindow::OnTogglePerfOverlay);
+    connect_menu(ui->action_Show_Shader_Status_Overlay, &MainWindow::UpdateShaderStatusOverlay);
 #ifdef HAS_RESHADE
     connect_menu(ui->action_Post_Processing_Shaders, &MainWindow::OnPostProcessingShaders);
 #else
@@ -2838,6 +2843,12 @@ bool MainWindow::OnShutdownBegin() {
         perf_overlay->hide();
         perf_overlay->deleteLater();
         perf_overlay = nullptr;
+    }
+
+    if (shader_status_overlay) {
+        shader_status_overlay->SetStatus({});
+        shader_status_overlay->deleteLater();
+        shader_status_overlay = nullptr;
     }
 
     QtCommon::system->SetShuttingDown(true);
@@ -3860,6 +3871,7 @@ bool MainWindow::ConfirmShutdownGame() {
 void MainWindow::OnLoadComplete() {
     loading_screen->OnLoadComplete();
 
+    shader_status_overlay = new ShaderStatusOverlay(render_window);
     perf_overlay = new PerformanceOverlay(*QtCommon::system, this, render_window);
     perf_overlay->SetOptionsProvider([] {
         PerfOverlayOptions options;
@@ -4791,6 +4803,19 @@ void MainWindow::OnToggleStatusBar() {
 void MainWindow::OnTogglePerfOverlay() {
     if (perf_overlay)
         perf_overlay->setVisible(ui->action_Show_Performance_Overlay->isChecked());
+    UpdateShaderStatusOverlay();
+}
+
+void MainWindow::UpdateShaderStatusOverlay() {
+    if (!shader_status_overlay) {
+        return;
+    }
+    if (ui->action_Show_Shader_Status_Overlay->isChecked() && !shader_building_label->isHidden()) {
+        shader_status_overlay->SetStatus(shader_building_label->text(),
+                                        perf_overlay ? perf_overlay->VisibleGeometry() : QRect{});
+    } else {
+        shader_status_overlay->SetStatus({});
+    }
 }
 
 #ifdef HAS_RESHADE
@@ -5702,6 +5727,7 @@ void MainWindow::UpdateStatusBar() {
     } else {
         shader_building_label->setVisible(false);
     }
+    UpdateShaderStatusOverlay();
 
     const auto res_info = Settings::values.resolution_info;
     const auto res_scale = res_info.up_factor;
@@ -5850,6 +5876,8 @@ void MainWindow::UpdateUISettings() {
     UISettings::values.show_filter_bar = ui->action_Show_Filter_Bar->isChecked();
     UISettings::values.show_status_bar = ui->action_Show_Status_Bar->isChecked();
     UISettings::values.show_perf_overlay = ui->action_Show_Performance_Overlay->isChecked();
+    UISettings::values.show_shader_status_overlay =
+        ui->action_Show_Shader_Status_Overlay->isChecked();
 
     UISettings::values.first_start = false;
 

@@ -254,7 +254,9 @@ add_executable(yuzu
     configuration/system/profile_avatar_dialog.h configuration/system/profile_avatar_dialog.cpp
     configuration/addon/mod_select_dialog.h configuration/addon/mod_select_dialog.cpp configuration/addon/mod_select_dialog.ui
 
+    render/game_overlay_surface.h
     render/performance_overlay.h render/performance_overlay.cpp
+    render/shader_status_overlay.h render/shader_status_overlay.cpp
     render/perf_overlay_layout.h
     render/perf_sampler.h render/perf_sampler.cpp
     updater/download.h updater/download.cpp

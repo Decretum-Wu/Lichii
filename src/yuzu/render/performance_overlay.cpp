@@ -15,8 +15,6 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QWindow>
-#include <QRasterWindow>
-#include <QSurfaceFormat>
 #include <QTextLayout>
 
 #include "common/memory_detect.h"
@@ -24,6 +22,7 @@
 #include "core/perf_stats.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_base.h"
+#include "yuzu/render/game_overlay_surface.h"
 #include "yuzu/render/performance_overlay.h"
 
 namespace {
@@ -122,27 +121,15 @@ struct Span {
 
 } // namespace
 
-/// Wayland: a plain child window of the main window's top-level. It becomes a subsurface over
-/// the game without making any widget native: native widgets there make Qt rebuild the window
-/// tree, which destroys the surface the Vulkan swapchain presents to.
-class PerformanceOverlaySurface : public QRasterWindow {
+class PerformanceOverlaySurface : public GameOverlaySurface {
 public:
     PerformanceOverlaySurface(PerformanceOverlay* overlay_, QWindow* parent)
-        : QRasterWindow(parent), overlay{overlay_} {
-        QSurfaceFormat format = this->format();
-        format.setAlphaBufferSize(8);
-        setFormat(format);
-    }
+        : GameOverlaySurface(parent, [overlay_](QPainter& painter, const QSize& size) {
+              overlay_->Paint(painter, size);
+          }),
+          overlay{overlay_} {}
 
 protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setCompositionMode(QPainter::CompositionMode_Source);
-        p.fillRect(QRect(QPoint(), size()), Qt::transparent);
-        p.setCompositionMode(QPainter::CompositionMode_SourceOver);
-        overlay->Paint(p, size());
-    }
-
     void mousePressEvent(QMouseEvent* event) override {
         if (event->button() == Qt::LeftButton) {
             overlay->DragStart(event->position().toPoint());
@@ -245,10 +232,7 @@ bool PerformanceOverlay::RenderSurfaceShown() const {
     }
     // The game's surface only becomes a subsurface once the render widget is shown, which
     // can be after frames are already being presented.
-    const auto children = m_renderWindow->findChildren<QWidget*>(Qt::FindDirectChildrenOnly);
-    return std::any_of(children.begin(), children.end(), [this](const QWidget* child) {
-        return child != this && child->windowHandle() && child->windowHandle()->isExposed();
-    });
+    return GameOverlaySurface::IsGameSurfaceExposed(*m_renderWindow);
 }
 
 void PerformanceOverlay::PlaceSurface() {
@@ -528,8 +512,26 @@ int PerformanceOverlay::ThreadColumns(size_t rows) const {
     return rows > static_cast<size_t>(RowsPerColumn) ? 2 : 1;
 }
 
+QRect PerformanceOverlay::VisibleGeometry() const {
+    if (m_embedded) {
+        if (m_surface && m_surface->isVisible() && m_renderWindow && m_renderWindow->isVisible()) {
+            return {m_renderWindow->mapToGlobal(m_offset), m_surface->size()};
+        }
+        return {};
+    }
+    return isVisible() ? geometry() : QRect{};
+}
+
+bool PerformanceOverlay::event(QEvent* event) {
+    if (event->type() == QEvent::Enter || event->type() == QEvent::Leave) {
+        update();
+    }
+    return QWidget::event(event);
+}
+
 void PerformanceOverlay::paintEvent(QPaintEvent*) {
     QPainter p(this);
+    PrepareGameOverlayPaint(p, size(), underMouse());
     Paint(p, size());
 }
 

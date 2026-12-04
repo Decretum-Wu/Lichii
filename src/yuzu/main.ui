@@ -149,6 +149,7 @@
     <addaction name="action_Show_Status_Bar"/>
     <addaction name="action_Customize_Home_Screen"/>
     <addaction name="action_Show_Performance_Overlay"/>
+    <addaction name="action_Show_Shader_Status_Overlay"/>
     <addaction name="action_Post_Processing_Shaders"/>
     <addaction name="separator"/>
     <addaction name="menu_Reset_Window_Size"/>
@@ -630,6 +631,14 @@
    </property>
    <property name="text">
     <string>Show &amp;Performance Overlay</string>
+   </property>
+  </action>
+  <action name="action_Show_Shader_Status_Overlay">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>Show Shader Status Overlay</string>
    </property>
   </action>
   <action name="action_Post_Processing_Shaders">
