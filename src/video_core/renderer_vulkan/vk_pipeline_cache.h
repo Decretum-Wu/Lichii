@@ -178,6 +178,17 @@ typename Map::iterator PublishComputeRebuild(Map& cache, typename Map::iterator 
     return it;
 }
 
+/// Caches a boot-built compute entry only when the driver accepted its pipeline, leaving a
+/// rejected layout uncached so a live dispatch can translate from live state.
+template <typename Map>
+bool CacheBuiltComputePipeline(Map& cache, const ComputePipelineLookupKey& lookup,
+                               typename Map::mapped_type&& entry) {
+    if (!entry.pipeline || !entry.pipeline->IsBound()) {
+        return false;
+    }
+    return cache.emplace(lookup, std::move(entry)).second;
+}
+
 class ComputePipeline;
 class DescriptorPool;
 class Device;

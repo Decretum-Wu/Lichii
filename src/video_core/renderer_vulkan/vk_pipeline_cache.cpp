@@ -1860,8 +1860,10 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
                             const auto elapsed = std::chrono::steady_clock::now() - begin;
                             std::scoped_lock driver_lock{state.mutex};
                             state.driver_builds.Add(elapsed);
-                            state.compute_built += entry.pipeline->IsBound() ? 1 : 0;
-                            compute_cache.emplace(lookup, std::move(entry));
+                            if (CacheBuiltComputePipeline(compute_cache, lookup,
+                                                          std::move(entry))) {
+                                ++state.compute_built;
+                            }
                         }
                         std::scoped_lock driver_lock{state.mutex};
                         built_one();

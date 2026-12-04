@@ -367,6 +367,127 @@ TEST_CASE("Vulkan boot restores the recorded layouts that a compute shader needs
     CHECK(split_pipeline->second.pointers == std::vector<u64>{pointer_bank | 0x20, pointer_bank | 0x28});
 }
 
+TEST_CASE("Vulkan boot leaves failed compute builds uncached so live dispatch retries",
+          "[video_core][native_local_memory]") {
+    namespace V2 = VideoCommon::ShaderCacheV2;
+    constexpr u32 read_properties = 783;
+    const Vulkan::ComputePipelineCacheKey key{.unique_hash = 1, .shared_memory_size = 0,
+                                              .workgroup_size{1, 1, 1}};
+    const Vulkan::ComputePipelineLookupKey low_only{key, 48, 0};
+    const Vulkan::ComputePipelineLookupKey split{key, 48, 32};
+    const auto header = V2::EncodeFileHeader(1);
+    std::vector<u8> bytes(header.begin(), header.end());
+    const auto append = [&](u32 high) {
+        LocalEnvironment env{48 - high, high};
+        env.SetProgram(ImmediateLocalStore(12));
+        const std::array<const VideoCommon::GenericEnvironment*, 1> envs{&env};
+        const auto payload = VideoCommon::SerializePipelinePayload(
+            {reinterpret_cast<const char*>(&key), sizeof(key)}, envs, read_properties);
+        REQUIRE_FALSE(payload.empty());
+        V2::EncodeRecord(bytes, V2::RecordKind::Compute, Vulkan::ComputeRecordKey(payload), payload);
+    };
+    append(0);
+    append(32);
+
+    const auto log = V2::ParseLog(bytes);
+    REQUIRE(log.live.size() == 2);
+    std::vector<Vulkan::CachedComputeTranslation> candidates;
+    for (const auto& record : log.live) {
+        const size_t index = candidates.size();
+        candidates.push_back(Vulkan::ReadCachedComputeTranslation(
+            record.payload, {.begin = index, .end = index + 1, .hash = record.key}, key));
+    }
+
+    struct BootPipeline {
+        int id{};
+        bool bound{};
+        std::vector<u32> words;
+        bool IsBound() const noexcept { return bound; }
+    };
+    struct BootEntry {
+        std::unique_ptr<BootPipeline> pipeline;
+    };
+
+    std::vector<std::pair<Vulkan::ComputePipelineLookupKey, BootEntry>> entries;
+    int next_id = 1;
+    int boot_low_id = 0;
+    const auto load = Vulkan::RestoreCachedComputeLayouts(
+        key, std::move(candidates), read_properties,
+        [&](const Vulkan::ComputePipelineLookupKey& lookup, VideoCommon::FileEnvironment& env,
+            Vulkan::CachedComputeScope scope) {
+            auto translation = TranslateLocalProgram(env, lookup);
+            const bool layout_dependent = translation.key == lookup;
+            if (scope == Vulkan::CachedComputeScope::AnyLayoutOnly && layout_dependent) {
+                return Vulkan::CachedComputeResult::ExactLayout;
+            }
+            const auto stored_key =
+                scope == Vulkan::CachedComputeScope::ExactLayoutOnly ? lookup : translation.key;
+            const bool driver_accepts = stored_key == low_only;
+            const int id = next_id++;
+            if (stored_key == low_only) {
+                boot_low_id = id;
+            }
+            entries.emplace_back(
+                stored_key,
+                BootEntry{std::make_unique<BootPipeline>(
+                    BootPipeline{id, driver_accepts, std::move(translation.stored_words)})});
+            return layout_dependent ? Vulkan::CachedComputeResult::ExactLayout
+                                    : Vulkan::CachedComputeResult::AnyLayout;
+        });
+    REQUIRE(load.layouts == 2);
+    REQUIRE(entries.size() == 2);
+    REQUIRE(boot_low_id != 0);
+
+    std::unordered_map<Vulkan::ComputePipelineLookupKey, BootEntry> cache;
+    size_t built = 0;
+    for (auto& [lookup, entry] : entries) {
+        if (Vulkan::CacheBuiltComputePipeline(cache, lookup, std::move(entry))) {
+            ++built;
+        }
+    }
+    CHECK(built == 1);
+    REQUIRE(cache.size() == 1);
+
+    const auto boot_low = Vulkan::FindComputePipeline(cache, low_only);
+    REQUIRE(boot_low != cache.end());
+    CHECK(boot_low->first == low_only);
+    CHECK(boot_low->second.pipeline->id == boot_low_id);
+    CHECK(boot_low->second.pipeline->words == std::vector<u32>{3});
+    // The driver-rejected layout was left out so a live dispatch misses and retries.
+    CHECK(Vulkan::FindComputePipeline(cache, split) == cache.end());
+
+    // Live dispatch for the failed layout translates from live state without disturbing low_only.
+    LocalEnvironment live_env{16, 32};
+    live_env.SetProgram(ImmediateLocalStore(12));
+    auto live = TranslateLocalProgram(live_env, split);
+    REQUIRE(live.key == split);
+    const int live_split_id = next_id++;
+    REQUIRE(cache
+                .emplace(live.key, BootEntry{std::make_unique<BootPipeline>(BootPipeline{
+                                       live_split_id, true, std::move(live.stored_words)})})
+                .second);
+    CHECK(cache.size() == 2);
+    const auto after_low = Vulkan::FindComputePipeline(cache, low_only);
+    const auto after_split = Vulkan::FindComputePipeline(cache, split);
+    REQUIRE(after_low != cache.end());
+    REQUIRE(after_split != cache.end());
+    CHECK(after_low->second.pipeline->id == boot_low_id);
+    CHECK(after_low->second.pipeline->words == std::vector<u32>{3});
+    CHECK(after_split->second.pipeline->id == live_split_id);
+    CHECK(after_split->second.pipeline->words == std::vector<u32>{11});
+
+    // A rejected shared-layout or null boot entry is also left out of the cache.
+    std::unordered_map<Vulkan::ComputePipelineLookupKey, BootEntry> shared_cache;
+    CHECK_FALSE(Vulkan::CacheBuiltComputePipeline(
+        shared_cache, Vulkan::AnyLayoutKey(key),
+        BootEntry{std::make_unique<BootPipeline>(BootPipeline{next_id++, false, {}})}));
+    CHECK_FALSE(
+        Vulkan::CacheBuiltComputePipeline(shared_cache, Vulkan::AnyLayoutKey(key), BootEntry{}));
+    CHECK(shared_cache.empty());
+    CHECK(Vulkan::FindComputePipeline(shared_cache, low_only) == shared_cache.end());
+    CHECK(Vulkan::FindComputePipeline(shared_cache, split) == shared_cache.end());
+}
+
 TEST_CASE("One compute shader under two local layouts keeps two pipelines",
           "[video_core][native_local_memory]") {
     using Vulkan::ComputePipelineLookupKey;
