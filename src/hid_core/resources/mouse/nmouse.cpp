@@ -16,12 +16,30 @@
 #include "core/hle/kernel/k_transfer_memory.h"
 #include "core/hle/kernel/svc_results.h"
 #include "core/memory.h"
+#include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/frontend/emulated_devices.h"
 #include "hid_core/hid_core.h"
 #include "hid_core/hid_result.h"
 #include "hid_core/resources/mouse/nmouse.h"
 
 namespace Service::HID {
+
+namespace {
+
+s32 AdvanceAxis(s32 guest, s32 previous_host, s32 host, s32 extent) {
+    if (host == previous_host) {
+        return guest;
+    }
+    const bool forward = host > previous_host;
+    const s64 host_step = forward ? host - previous_host : previous_host - host;
+    const s64 host_remaining = forward ? extent - previous_host : previous_host;
+    const s64 guest_remaining = forward ? extent - guest : guest;
+    const s64 step = std::min(guest_remaining,
+                              std::max(host_step, (host_step * guest_remaining) / host_remaining));
+    return static_cast<s32>(forward ? guest + step : guest - step);
+}
+
+} // namespace
 
 std::vector<u8> NmouseWire::MakeLayout(bool use_left) {
     std::vector<u8> image(MinimumSize);
@@ -38,6 +56,12 @@ std::vector<u8> NmouseWire::MakeLayout(bool use_left) {
     }
     image[ShowCursorOffset] = 1;
     return image;
+}
+
+Core::HID::NpadButton NmouseWire::GetNpadButtons(bool primary, bool secondary, bool use_left) {
+    using Core::HID::NpadButton;
+    return (primary ? (use_left ? NpadButton::L : NpadButton::R) : NpadButton::None) |
+           (secondary ? (use_left ? NpadButton::ZL : NpadButton::ZR) : NpadButton::None);
 }
 
 void NmouseWire::Pointer::SetRange(s32 new_width, s32 new_height) {
@@ -67,12 +91,10 @@ NmouseWire::DeviceState NmouseWire::Pointer::Sample(f32 x, f32 y, bool primary, 
             static_cast<s32>(std::lround(std::clamp<f64>(y, 0, 1) * height)),
         };
         if (guest_position && host_position) {
-            (*guest_position)[0] = static_cast<s32>(
-                std::clamp<s64>(s64{(*guest_position)[0]} + position[0] - (*host_position)[0], 0,
-                                width));
-            (*guest_position)[1] = static_cast<s32>(
-                std::clamp<s64>(s64{(*guest_position)[1]} + position[1] - (*host_position)[1], 0,
-                                height));
+            (*guest_position)[0] =
+                AdvanceAxis((*guest_position)[0], (*host_position)[0], position[0], width);
+            (*guest_position)[1] =
+                AdvanceAxis((*guest_position)[1], (*host_position)[1], position[1], height);
         }
         host_position = position;
         state.x = guest_position ? (*guest_position)[0] : position[0];
@@ -208,10 +230,18 @@ std::optional<Core::HID::NpadButton> Nmouse::Update(u64 aruid, bool pair_active)
     const bool enabled = pair_active && host_active;
     const auto* devices = hid_core.GetEmulatedDevices();
     const auto buttons = devices->GetMouseButtons();
-    const bool primary = buttons.left != 0;
-    const bool secondary = buttons.right != 0;
+    const auto mouse_pad_buttons =
+        NmouseWire::GetNpadButtons(buttons.left != 0, buttons.right != 0, session.use_left);
+    const auto physical_buttons =
+        enabled ? hid_core.GetEmulatedControllerByIndex(0)->GetNpadButtons().raw : NpadButton::None;
+    const auto pad_buttons = mouse_pad_buttons | physical_buttons;
+    const bool primary = True(pad_buttons & NmouseWire::GetNpadButtons(true, false, session.use_left));
+    const bool secondary =
+        True(pad_buttons & NmouseWire::GetNpadButtons(false, true, session.use_left));
+    const auto pointer_buttons = (primary ? 1u : 0u) | (secondary ? 2u : 0u);
     if (now_ns - session.last_update_ns >= 8'000'000 ||
-        enabled != (session.pointer.last.attributes != 0)) {
+        enabled != (session.pointer.last.attributes != 0) ||
+        (enabled && pointer_buttons != session.pointer.last.buttons)) {
         const auto position = devices->GetMousePosition();
         const auto previous = session.pointer.last;
         const auto sample =
@@ -244,8 +274,10 @@ std::optional<Core::HID::NpadButton> Nmouse::Update(u64 aruid, bool pair_active)
             session.logged_movement = true;
         }
         if (sample.buttons != 0 && !session.logged_buttons) {
-            LOG_INFO(Service_HID, "Nmouse first button sample for aruid={}, buttons={:#x}", aruid,
-                     sample.buttons);
+            LOG_INFO(Service_HID,
+                     "Nmouse first button sample for aruid={}, buttons={:#x}, npad_mask={:#x}, mouse_npad_mask={:#x}",
+                     aruid, sample.buttons, static_cast<u64>(pad_buttons),
+                     static_cast<u64>(mouse_pad_buttons));
             session.logged_buttons = true;
         }
     }
@@ -255,8 +287,7 @@ std::optional<Core::HID::NpadButton> Nmouse::Update(u64 aruid, bool pair_active)
     if (!enabled) {
         return NpadButton::None;
     }
-    return (primary ? (session.use_left ? NpadButton::L : NpadButton::R) : NpadButton::None) |
-           (secondary ? (session.use_left ? NpadButton::ZL : NpadButton::ZR) : NpadButton::None);
+    return mouse_pad_buttons;
 }
 
 } // namespace Service::HID
