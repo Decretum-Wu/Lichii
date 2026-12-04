@@ -35,6 +35,8 @@ constexpr std::size_t LifoOffset = 0x220;
 constexpr std::size_t InfoOffset = 0x8c40;
 constexpr std::size_t ShowCursorOffset = 0x8e68;
 constexpr std::size_t MinimumSize = ShowCursorOffset + 1;
+constexpr u64 HandHandle = 0x4e4d0000;
+constexpr u64 MergedHandle = HandHandle + 1;
 
 struct HandleEntry {
     u64 handle{};
@@ -82,10 +84,15 @@ std::vector<u8> MakeLayout(bool use_left);
 struct Pointer {
     DeviceState Sample(f32 x, f32 y, bool primary, bool secondary, bool enabled);
     void SetRange(s32 width, s32 height);
+    void SetPosition(s32 x, s32 y);
 
     s32 width{1920};
     s32 height{1080};
     DeviceState last{};
+
+private:
+    std::optional<std::array<s32, 2>> host_position;
+    std::optional<std::array<s32, 2>> guest_position;
 };
 
 } // namespace NmouseWire
@@ -100,6 +107,7 @@ public:
     void Finalize(u64 aruid);
     void SetRange(u64 aruid, s32 width, s32 height);
     std::pair<s32, s32> GetRange(u64 aruid);
+    Result SetPosition(u64 aruid, u64 handle, s32 x, s32 y);
     std::optional<Core::HID::NpadButton> Update(u64 aruid, bool pair_active);
 
 private:

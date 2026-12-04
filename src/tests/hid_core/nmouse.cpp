@@ -60,3 +60,33 @@ TEST_CASE("Nmouse publishes positions and stationary clicks only while active", 
     CHECK(focused.y == 0);
     CHECK(focused.buttons == 2);
 }
+
+TEST_CASE("Nmouse guest positioning reanchors desktop movement", "[hid][nmouse]") {
+    using namespace Service::HID::NmouseWire;
+    Pointer pointer{};
+    pointer.SetRange(1280, 720);
+    pointer.SetPosition(640, 360);
+    const auto first = pointer.Sample(0.25f, 0.25f, false, false, true);
+    CHECK(first.x == 640);
+    CHECK(first.y == 360);
+    const auto moved = pointer.Sample(0.5f, 0.5f, true, false, true);
+    CHECK(moved.x == 960);
+    CHECK(moved.y == 540);
+    CHECK(moved.buttons == 1);
+
+    pointer.SetPosition(-50, 1000);
+    const auto clamped = pointer.Sample(0.5f, 0.5f, false, false, true);
+    CHECK(clamped.x == 0);
+    CHECK(clamped.y == 720);
+    const auto at_edge = pointer.Sample(0.0f, 1.0f, false, false, true);
+    CHECK(at_edge.x == 0);
+    CHECK(at_edge.y == 720);
+    const auto inside = pointer.Sample(0.25f, 0.75f, false, false, true);
+    CHECK(inside.x == 320);
+    CHECK(inside.y == 540);
+
+    pointer.Sample(0.5f, 0.5f, false, false, false);
+    const auto refocused = pointer.Sample(1.0f, 0.0f, false, false, true);
+    CHECK(refocused.x == inside.x);
+    CHECK(refocused.y == inside.y);
+}

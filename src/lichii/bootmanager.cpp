@@ -79,6 +79,7 @@ constexpr int default_mouse_update_timeout = 5;
 class RenderWidget : public QWidget {
 public:
     explicit RenderWidget(GRenderWindow* parent) : QWidget(parent) {
+        setMouseTracking(true);
         setAttribute(Qt::WA_NativeWindow);
         setAttribute(Qt::WA_PaintOnScreen);
         // Only this widget needs a native window: it holds the graphics surface. On Windows, native
@@ -504,6 +505,10 @@ void GRenderWindow::mouseMoveEvent(QMouseEvent* event) {
     if (event->source() == Qt::MouseEventSynthesizedBySystem) {
         return;
     }
+    UpdateMousePosition();
+}
+
+void GRenderWindow::UpdateMousePosition() {
     // Qt sometimes returns the parent coordinates. To avoid this we read the global mouse
     // coordinates and map them to the current render area
     const auto pos = mapFromGlobal(QCursor::pos());
@@ -974,8 +979,7 @@ void GRenderWindow::showEvent(QShowEvent* event) {
 bool GRenderWindow::eventFilter(QObject* object, QEvent* event) {
     if (event->type() == QEvent::HoverMove) {
         if (Settings::values.mouse_panning || Settings::values.mouse_enabled) {
-            auto* hover_event = static_cast<QMouseEvent*>(event);
-            mouseMoveEvent(hover_event);
+            UpdateMousePosition();
             return false;
         }
         emit MouseActivity();

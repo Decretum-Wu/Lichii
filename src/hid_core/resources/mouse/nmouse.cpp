@@ -8,6 +8,8 @@
 #include <cstring>
 #include <vector>
 
+#include "common/logging.h"
+#include "common/settings.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_process.h"
@@ -16,6 +18,7 @@
 #include "core/memory.h"
 #include "hid_core/frontend/emulated_devices.h"
 #include "hid_core/hid_core.h"
+#include "hid_core/hid_result.h"
 #include "hid_core/resources/mouse/nmouse.h"
 
 namespace Service::HID {
@@ -24,7 +27,7 @@ std::vector<u8> NmouseWire::MakeLayout(bool use_left) {
     std::vector<u8> image(MinimumSize);
     const DeviceLifo lifo{};
     for (std::size_t index = 0; index < 2; ++index) {
-        const HandleEntry handle{.handle = 0x4e4d0000 + index, .valid = 1};
+        const HandleEntry handle{.handle = index == 0 ? HandHandle : MergedHandle, .valid = 1};
         const Info info{.type_set = index == 0 ? (use_left ? 2u : 4u) : 1u,
                         .type_valid = 1,
                         .npad_id_valid = index == 0 ? u8{1} : u8{0},
@@ -41,6 +44,15 @@ void NmouseWire::Pointer::SetRange(s32 new_width, s32 new_height) {
     width = new_width > 0 ? new_width : 1920;
     height = new_height > 0 ? new_height : 1080;
     last.attributes = 0;
+    host_position.reset();
+    if (guest_position) {
+        SetPosition((*guest_position)[0], (*guest_position)[1]);
+    }
+}
+
+void NmouseWire::Pointer::SetPosition(s32 x, s32 y) {
+    guest_position = std::array{std::clamp(x, 0, width), std::clamp(y, 0, height)};
+    host_position.reset();
 }
 
 NmouseWire::DeviceState NmouseWire::Pointer::Sample(f32 x, f32 y, bool primary, bool secondary,
@@ -50,10 +62,25 @@ NmouseWire::DeviceState NmouseWire::Pointer::Sample(f32 x, f32 y, bool primary, 
     state.width = width;
     state.height = height;
     if (enabled && std::isfinite(x) && std::isfinite(y)) {
-        state.x = static_cast<s32>(std::lround(std::clamp<f64>(x, 0, 1) * width));
-        state.y = static_cast<s32>(std::lround(std::clamp<f64>(y, 0, 1) * height));
+        const std::array position{
+            static_cast<s32>(std::lround(std::clamp<f64>(x, 0, 1) * width)),
+            static_cast<s32>(std::lround(std::clamp<f64>(y, 0, 1) * height)),
+        };
+        if (guest_position && host_position) {
+            (*guest_position)[0] = static_cast<s32>(
+                std::clamp<s64>(s64{(*guest_position)[0]} + position[0] - (*host_position)[0], 0,
+                                width));
+            (*guest_position)[1] = static_cast<s32>(
+                std::clamp<s64>(s64{(*guest_position)[1]} + position[1] - (*host_position)[1], 0,
+                                height));
+        }
+        host_position = position;
+        state.x = guest_position ? (*guest_position)[0] : position[0];
+        state.y = guest_position ? (*guest_position)[1] : position[1];
         state.buttons = (primary ? 1u : 0u) | (secondary ? 2u : 0u);
         state.attributes = 3;
+    } else {
+        host_position.reset();
     }
     last = state;
     return state;
@@ -65,6 +92,10 @@ struct Nmouse::Session {
     std::array<NmouseWire::DeviceLifo, 2> lifos{};
     bool use_left;
     s64 last_update_ns{};
+    bool logged_position_request{};
+    bool logged_active{};
+    bool logged_movement{};
+    bool logged_buttons{};
 
     Session(Kernel::KernelCore& kernel, Kernel::KTransferMemory& memory, bool left)
         : transfer{kernel, &memory}, use_left{left} {}
@@ -73,10 +104,38 @@ struct Nmouse::Session {
         return transfer->GetOwner()->GetMemory().WriteBlock(transfer->GetSourceAddress() + offset,
                                                            data, size);
     }
+
+    bool Publish(std::size_t index, NmouseWire::DeviceLifo& lifo) {
+        using NmouseWire::DeviceLifo;
+        using NmouseWire::DeviceState;
+        const auto offset = NmouseWire::LifoOffset + index * sizeof(DeviceLifo);
+        const auto& entry = lifo.ReadCurrentEntry();
+        const auto entry_offset =
+            offset + offsetof(DeviceLifo, entries) + lifo.buffer_tail * sizeof(entry);
+        const auto busy = entry.sampling_number | 1;
+        if (!Write(entry_offset, &busy, sizeof(busy))) {
+            return false;
+        }
+        std::atomic_thread_fence(std::memory_order_release);
+        if (!Write(entry_offset + offsetof(AtomicStorage<DeviceState>, state),
+                   &entry.state, sizeof(entry.state))) {
+            return false;
+        }
+        std::atomic_thread_fence(std::memory_order_release);
+        if (!Write(entry_offset, &entry.sampling_number, sizeof(entry.sampling_number))) {
+            return false;
+        }
+        std::atomic_thread_fence(std::memory_order_release);
+        return Write(offset, &lifo, offsetof(DeviceLifo, entries));
+    }
 };
 
 Nmouse::Nmouse(Core::HID::HIDCore& hid_core_) : hid_core{hid_core_} {}
-Nmouse::~Nmouse() = default;
+Nmouse::~Nmouse() {
+    for (const auto& entry : sessions) {
+        LOG_INFO(Service_HID, "Nmouse session closed at service teardown for aruid={}", entry.first);
+    }
+}
 
 Result Nmouse::Initialize(u64 aruid, Kernel::KTransferMemory& memory, u64 size, s32 width, s32 height,
                           bool use_left) {
@@ -90,13 +149,19 @@ Result Nmouse::Initialize(u64 aruid, Kernel::KTransferMemory& memory, u64 size, 
     std::scoped_lock lock{mutex};
     const auto image = MakeLayout(use_left);
     R_UNLESS(session->Write(0, image.data(), image.size()), Kernel::ResultInvalidAddress);
+    LOG_INFO(Service_HID,
+             "Nmouse session opened for aruid={}, hand={}, range={}x{}, size={:#x}, legacy_mouse={}",
+             aruid, use_left ? "left" : "right", session->pointer.width, session->pointer.height,
+             size, Settings::values.mouse_enabled.GetValue());
     sessions.insert_or_assign(aruid, std::move(session));
     R_SUCCEED();
 }
 
 void Nmouse::Finalize(u64 aruid) {
     std::scoped_lock lock{mutex};
-    sessions.erase(aruid);
+    if (sessions.erase(aruid) != 0) {
+        LOG_INFO(Service_HID, "Nmouse session closed for aruid={}", aruid);
+    }
 }
 
 void Nmouse::SetRange(u64 aruid, s32 width, s32 height) {
@@ -114,9 +179,24 @@ std::pair<s32, s32> Nmouse::GetRange(u64 aruid) {
     return {};
 }
 
+Result Nmouse::SetPosition(u64 aruid, u64 handle, s32 x, s32 y) {
+    std::scoped_lock lock{mutex};
+    const auto it = sessions.find(aruid);
+    R_UNLESS(it != sessions.end(), ResultAppletResourceNotInitialized);
+    R_UNLESS(handle == NmouseWire::HandHandle || handle == NmouseWire::MergedHandle,
+             Kernel::ResultInvalidHandle);
+    auto& session = *it->second;
+    session.pointer.SetPosition(x, y);
+    if (!session.logged_position_request) {
+        LOG_INFO(Service_HID, "Nmouse first pointer position request for aruid={}, handle={:#x}, position=({}, {})",
+                 aruid, handle, x, y);
+        session.logged_position_request = true;
+    }
+    R_SUCCEED();
+}
+
 std::optional<Core::HID::NpadButton> Nmouse::Update(u64 aruid, bool pair_active) {
     using Core::HID::NpadButton;
-    using namespace NmouseWire;
     std::scoped_lock lock{mutex};
     const auto it = sessions.find(aruid);
     if (it == sessions.end()) {
@@ -124,7 +204,8 @@ std::optional<Core::HID::NpadButton> Nmouse::Update(u64 aruid, bool pair_active)
     }
     auto& session = *it->second;
     const auto now_ns = hid_core.kernel.System().CoreTiming().GetGlobalTimeNs().count();
-    const bool enabled = pair_active && hid_core.IsNmouseHostActive();
+    const bool host_active = hid_core.IsNmouseHostActive();
+    const bool enabled = pair_active && host_active;
     const auto* devices = hid_core.GetEmulatedDevices();
     const auto buttons = devices->GetMouseButtons();
     const bool primary = buttons.left != 0;
@@ -132,6 +213,7 @@ std::optional<Core::HID::NpadButton> Nmouse::Update(u64 aruid, bool pair_active)
     if (now_ns - session.last_update_ns >= 8'000'000 ||
         enabled != (session.pointer.last.attributes != 0)) {
         const auto position = devices->GetMousePosition();
+        const auto previous = session.pointer.last;
         const auto sample =
             session.pointer.Sample(position.x, position.y, primary, secondary, enabled);
         session.last_update_ns = now_ns;
@@ -139,31 +221,32 @@ std::optional<Core::HID::NpadButton> Nmouse::Update(u64 aruid, bool pair_active)
             auto& lifo = session.lifos[index];
             lifo.timestamp = now_ns;
             lifo.WriteNextEntry(sample);
-            const auto offset = LifoOffset + index * sizeof(DeviceLifo);
-            const auto& entry = lifo.ReadCurrentEntry();
-            const auto entry_offset =
-                offset + offsetof(DeviceLifo, entries) + lifo.buffer_tail * sizeof(entry);
-            const auto busy = entry.sampling_number | 1;
-            if (!session.Write(entry_offset, &busy, sizeof(busy))) {
+            if (!session.Publish(index, lifo)) {
+                LOG_WARNING(Service_HID, "Nmouse session closed after sample write failed for aruid={}",
+                            aruid);
                 sessions.erase(it);
                 return std::nullopt;
             }
-            std::atomic_thread_fence(std::memory_order_release);
-            if (!session.Write(entry_offset + offsetof(AtomicStorage<DeviceState>, state),
-                               &entry.state, sizeof(entry.state))) {
-                sessions.erase(it);
-                return std::nullopt;
-            }
-            std::atomic_thread_fence(std::memory_order_release);
-            if (!session.Write(entry_offset, &entry.sampling_number, sizeof(entry.sampling_number))) {
-                sessions.erase(it);
-                return std::nullopt;
-            }
-            std::atomic_thread_fence(std::memory_order_release);
-            if (!session.Write(offset, &lifo, offsetof(DeviceLifo, entries))) {
-                sessions.erase(it);
-                return std::nullopt;
-            }
+        }
+        if (sample.sampling_number == 1) {
+            LOG_INFO(Service_HID, "Nmouse first sample for aruid={}, pair_active={}, host_active={}, attributes={:#x}",
+                     aruid, pair_active, host_active, sample.attributes);
+        }
+        if (sample.attributes != 0 && !session.logged_active) {
+            LOG_INFO(Service_HID, "Nmouse first active sample for aruid={}, position=({}, {})",
+                     aruid, sample.x, sample.y);
+            session.logged_active = true;
+        }
+        if (sample.attributes != 0 && previous.attributes != 0 && !session.logged_movement &&
+            (sample.x != previous.x || sample.y != previous.y)) {
+            LOG_INFO(Service_HID, "Nmouse first position change for aruid={}, position=({}, {})",
+                     aruid, sample.x, sample.y);
+            session.logged_movement = true;
+        }
+        if (sample.buttons != 0 && !session.logged_buttons) {
+            LOG_INFO(Service_HID, "Nmouse first button sample for aruid={}, buttons={:#x}", aruid,
+                     sample.buttons);
+            session.logged_buttons = true;
         }
     }
     if (!pair_active) {
