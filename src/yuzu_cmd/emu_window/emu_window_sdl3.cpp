@@ -234,7 +234,10 @@ void EmuWindow_SDL3::SampleBenchmarkPerformance() {
     }
     next_benchmark_sample = now + std::chrono::milliseconds{250};
     if (!benchmark_trace_initialized) {
-        if (SDL_GetWindowFlags(render_window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) {
+        // A hidden window still presents through the NX2 path, so background benchmarks record
+        // samples without a window; a minimized one stops compositing, so its numbers are not
+        // comparable and it is skipped.
+        if (SDL_GetWindowFlags(render_window) & SDL_WINDOW_MINIMIZED) {
             return;
         }
         benchmark_trace_initialized = true;

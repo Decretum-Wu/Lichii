@@ -17,13 +17,15 @@ and skips invalid entries so later inputs can still run.
 
 ## Run a suite
 
-Use Linux with a working X11 or XWayland `DISPLAY`, a current `eden-cli` build
+Use Linux with a working `DISPLAY` (X11 or XWayland), a current `eden-cli` build
 configured with `ENABLE_QT=ON`, Python 3, GNU coreutils, and FFmpeg with
 `x11grab` window-ID support, `overlay`, `drawtext`, and `libx264`. Recording
 uses the Qt offscreen platform plugin to render the built-in performance panel.
 Checkpoints that read text also need Tesseract and the language data matching
 the game. Keep the emulator window visible, on-screen, and at its original
-size during recording. Close other emulator sessions before running.
+size during recording. Close other emulator sessions before running. These
+requirements apply to video recording; see [background runs](#background-runs)
+to measure a suite without a window.
 
 ### PySide6 launcher
 
@@ -75,6 +77,27 @@ python3 -I tools/nx2/benchmark.py tools/nx2/benchmarks/example.json \
   --games-dir "$HOME/Nextcloud/SwitchGames" --case oot-save-01 \
   --repeats 1 --output "$HOME/benchmarks/oot-first-pass"
 ```
+
+### Background runs
+
+Add `--background` to run every trial with a hidden window and no video. Boot
+checkpoints, waits and the route replay still run, and samples come from the SDL
+performance trace the emulator writes for `EDEN_NX2_BENCHMARK_DIR`, so
+`samples.csv`, `result.json` and `comparison.csv` are filled in as usual.
+
+```sh
+python3 -I tools/nx2/benchmark.py tools/nx2/benchmarks/example.json \
+  --games-dir "$HOME/Nextcloud/SwitchGames" --background \
+  --repeats 1 --output "$HOME/benchmarks/background"
+```
+
+A hidden window still presents through the NX2 display path, so a background
+trial keeps the game's present cost; it also avoids FFmpeg's capture load, so
+compare background trials with other background trials rather than with a
+recorded suite. There is no `run.mp4` and no EGL PERF panel, and FFmpeg, X11 and
+the Qt overlay are not needed. Minimizing the window instead of hiding it stops
+the renderer from compositing, so a minimized window is not a supported
+background mode.
 
 The output directory must be new. Remove `--case` to run every enabled case;
 the example defaults to two repeats and rotates variant order. `--binary`
@@ -206,7 +229,8 @@ Within a trial directory, `run.mp4` records the SDL game window with the
 case and variant name and the desktop **EGL PERF** panel. It uses the same
 renderer as the desktop performance overlay: frame-time graph, FPS, lows,
 hitches, host resource and thread load, and limiter estimate. The recorder
-composites the panel snapshots after the measured input ends.
+composites the panel snapshots after the measured input ends. Background
+trials have no `run.mp4`.
 `samples.csv` contains the quarter-second SDL readings; `result.json` includes
 the build, input result and route metrics, and `emulator.log` contains boot
 and failure details. A timed-out visual checkpoint saves its last screenshot

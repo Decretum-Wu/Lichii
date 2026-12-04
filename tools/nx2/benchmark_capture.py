@@ -83,7 +83,7 @@ def _read_trace(stream):
         }
 
 
-def _open_trace(path):
+def _open_trace(path, require_window=True):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         try:
@@ -96,7 +96,7 @@ def _open_trace(path):
             fields = stream.readline()
             if xid.endswith("\n") and fields.endswith("\n"):
                 window = int(xid)
-                if not 0 < window <= 0xFFFFFFFF:
+                if require_window and not 0 < window <= 0xFFFFFFFF:
                     raise RuntimeError("eden-cli did not create an X11 window for capture")
                 if tuple(fields.strip().split(",")) != _TRACE_FIELDS:
                     raise RuntimeError("unexpected eden-cli benchmark trace format")
@@ -121,6 +121,39 @@ def start_capture(pid, diag_dir, output, label, max_seconds, *, fps=30, corner="
     except BaseException:
         trace.close()
         raise
+
+
+def background_environment(diag_dir):
+    """Environment for a hidden trial: SDL trace samples, no window recording."""
+    return {
+        "EDEN_NX2_HIDE_WINDOW": "1",
+        "EDEN_NX2_BENCHMARK_DIR": str(Path(diag_dir).resolve()),
+    }
+
+
+def start_background_capture(diag_dir, pid):
+    """Tail a hidden trial's SDL benchmark trace. A background trial has no video."""
+    trace, _ = _open_trace(Path(diag_dir) / f"benchmark-perf.{pid}.csv", require_window=False)
+    return TraceCapture(trace)
+
+
+class TraceCapture:
+    def __init__(self, trace):
+        self._trace = trace
+        self._started = time.monotonic()
+
+    def stop(self):
+        """Return the trace samples written between start and now."""
+        stopped = time.monotonic()
+        samples = []
+        for sample in _read_trace(self._trace):
+            timestamp = sample["monotonic_seconds"]
+            if self._started <= timestamp <= stopped:
+                samples.append({**sample, "elapsed_seconds": timestamp - self._started})
+        return samples
+
+    def abort(self):
+        self._trace.close()
 
 
 class Capture:

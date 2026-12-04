@@ -433,8 +433,11 @@ def measure(capture_module, client, pid, out, case, name, variant, args, deadlin
     timeout = remaining(deadline, case.get("timeout_s", 120))
     gpu = "VTX-HLE" if variant["gpu"] == "hle" else "Emulated GPU"
     label = f"{status['title']} / {case['id']} / {name} ({gpu})"
-    capture = capture_module.start_capture(pid, out, out / "run.mp4", label, timeout + 3,
-                                           fps=args.video_fps, corner=args.overlay_corner)
+    if args.background:
+        capture = capture_module.start_background_capture(out, pid)
+    else:
+        capture = capture_module.start_capture(pid, out, out / "run.mp4", label, timeout + 3,
+                                               fps=args.video_fps, corner=args.overlay_corner)
     try:
         try:
             metadata["input"] = replay(client, case["measure"], remaining(deadline, timeout))
@@ -483,7 +486,9 @@ def run_trial(args, capture_module, seed, case, name, variant, out, metadata, sh
         command = ["timeout", "--kill-after=5s", f"{max_seconds}s", "/bin/sh", "-c",
                    'ulimit -c 0; printf "%s\\n" "$$" > "$1"; shift; exec "$@"',
                    "benchmark", pid_path, args.binary, "-c", config, "-g", case["game"]]
-        capture_env = capture_module.capture_environment(out, args.overlay_layout, args.overlay_corner)
+        capture_env = (capture_module.background_environment(out) if args.background
+                       else capture_module.capture_environment(
+                           out, args.overlay_layout, args.overlay_corner))
         cache = shared_cache if shared_cache is not None else scratch / "cache"
         cache.mkdir(parents=True, exist_ok=True)
         env = benchmark_environment(scratch, cache, variant, capture_env)
@@ -540,7 +545,8 @@ def run_suite(args, cases, variants, repeats, baseline):
     import benchmark_capture
 
     check_idle(args.binary)
-    benchmark_capture.preflight()
+    if not args.background:
+        benchmark_capture.preflight()
     if any("wait_text" in stage for case in cases.values() for stage in case.get("boot", [])):
         require(shutil.which("tesseract"), "wait_text boot stages need Tesseract OCR")
     plan = {
@@ -548,6 +554,7 @@ def run_suite(args, cases, variants, repeats, baseline):
         "video_fps": args.video_fps, "overlay_layout": args.overlay_layout,
         "overlay_corner": args.overlay_corner, "binary": str(args.binary),
         "config": str(args.config) if args.config else None, "data_dir": str(args.data_dir),
+        "background": args.background,
         "mods": str(args.load_dir) if args.load_dir else None,
         "cache": "cold per trial" if args.clear_shader_cache else "shared per game and variant within suite",
         "resolution": args.resolution,
@@ -637,6 +644,8 @@ def main():
     parser.add_argument("--overlay-layout", default=OVERLAY_DEFAULT,
                         help="ordered comma-separated EGL PERF sections; prefix hidden sections with '-'")
     parser.add_argument("--overlay-corner", choices=OVERLAY_CORNERS, default="top-left")
+    parser.add_argument("--background", action="store_true",
+                        help="run hidden without window recording; metrics only, no video")
     parser.add_argument("--dry-run", action="store_true", help="validate and show the trial plan")
     parser.add_argument("--progress", action="store_true", help="emit trial progress events for the launcher")
     args = parser.parse_args()
