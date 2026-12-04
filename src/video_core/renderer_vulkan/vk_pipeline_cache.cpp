@@ -2443,6 +2443,50 @@ void PipelineCache::EvictUnusedPipelines() {
              evicted, EvictAfterFrames, built - evicted, keep_limit);
 }
 
+void PipelineCache::EvictPipelinesUsing(std::span<const u64> unique_hashes) {
+    if (unique_hashes.empty()) {
+        return;
+    }
+    const u64 tick = scheduler.CurrentTick();
+    size_t evicted = 0;
+    for (auto it = graphics_cache.begin(); it != graphics_cache.end();) {
+        // Task and mesh slots hold the program hash XOR the mesh state hash.
+        const bool uses = std::ranges::any_of(it->first.unique_hashes, [&](u64 hash) {
+            if (hash == 0) {
+                return false;
+            }
+            return std::ranges::any_of(unique_hashes, [&](u64 dropped) {
+                return hash == dropped ||
+                       std::ranges::any_of(seen_mesh_states, [&](u64 state) {
+                           return hash == (dropped ^ state);
+                       });
+            });
+        });
+        if (!uses || !it->second || !it->second->IsBuilt()) {
+            ++it;
+            continue;
+        }
+        if (it->second.get() == current_pipeline) {
+            current_pipeline = nullptr;
+        }
+        used_this_session.erase(it->second.get());
+        evicted_pipelines.emplace_back(tick, std::move(it->second));
+        it = graphics_cache.erase(it);
+        ++evicted;
+    }
+    if (evicted == 0) {
+        return;
+    }
+    for (auto& [key, pipeline] : graphics_cache) {
+        if (pipeline) {
+            pipeline->ClearTransitions();
+        }
+    }
+    graphics_fast_cache.fill(nullptr);
+    graphics_key_current = false;
+    LOG_INFO(Render_Vulkan, "Debug server rejections: {} graphics pipelines dropped", evicted);
+}
+
 std::unique_ptr<GraphicsPipeline> PipelineCache::TakeBackgroundPipeline(
     const GraphicsPipelineCacheKey& key) {
     std::scoped_lock lock{background_mutex};

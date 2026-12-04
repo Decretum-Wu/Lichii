@@ -63,8 +63,9 @@ void ShaderCache::SyncGuestHost() {
     RemovePendingShaders();
 }
 
-void ShaderCache::RefreshDebugRejections(bool unrejected) {
+std::vector<u64> ShaderCache::RefreshDebugRejections(bool unrejected) {
     std::vector<std::pair<VAddr, VAddr>> ranges;
+    std::vector<u64> dropped;
     {
         std::scoped_lock lock{lookup_mutex};
         for (const auto& [addr, entry] : lookup_cache) {
@@ -73,6 +74,7 @@ void ShaderCache::RefreshDebugRejections(bool unrejected) {
                 (VideoCore::Nx2Debug::IsRejected(info->unique_hash) ||
                  VideoCore::Nx2Debug::IsRejected(info->lowered_native->native_program_key))) {
                 ranges.emplace_back(entry->addr_start, entry->addr_end);
+                dropped.push_back(info->unique_hash);
             }
         }
     }
@@ -93,6 +95,7 @@ void ShaderCache::RefreshDebugRejections(bool unrejected) {
     }
     LOG_INFO(HW_GPU, "Debug server rejections applied: {} cached programs dropped{}", ranges.size(),
              unrejected ? ", earlier rejections forgotten" : "");
+    return dropped;
 }
 
 std::array<u64, 6> ShaderCache::GraphicsNativeKeys(
@@ -219,7 +222,12 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
         unique_hashes[index] = shader_info->unique_hash;
         if (mesh && (program == Tegra::Engines::Maxwell3D::Regs::ShaderType::VertexB ||
                      program == Tegra::Engines::Maxwell3D::Regs::ShaderType::Tessellation)) {
-            unique_hashes[index] ^= MeshStateHash();
+            const u64 mesh_state{MeshStateHash()};
+            unique_hashes[index] ^= mesh_state;
+            if (seen_mesh_states.size() < 64 &&
+                std::ranges::find(seen_mesh_states, mesh_state) == seen_mesh_states.end()) {
+                seen_mesh_states.push_back(mesh_state);
+            }
         }
         if (VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::MacroReadWriterSet)) {
             const std::optional<DAddr> code{cpu_shader_addr ? cpu_shader_addr

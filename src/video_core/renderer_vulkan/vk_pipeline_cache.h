@@ -324,6 +324,13 @@ private:
 
     /// Destroys graphics pipelines unused for a while, once the GPU is done with them.
     void EvictUnusedPipelines();
+
+public:
+    /// Drops the graphics pipelines built from any of these shader hashes, so the next draw
+    /// translates them again (debug server rejections).
+    void EvictPipelinesUsing(std::span<const u64> unique_hashes);
+
+private:
     u64 frame_count{};
     std::atomic<std::thread::id> draw_thread{}; ///< Thread of the first draw that looked up a pipeline
     std::deque<std::pair<u64, std::unique_ptr<GraphicsPipeline>>> evicted_pipelines; ///< (tick, pipeline)
