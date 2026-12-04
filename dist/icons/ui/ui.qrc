@@ -1,0 +1,32 @@
+<!--
+SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
+<RCC>
+  <qresource prefix="/ui/icons">
+    <file>bad_folder.svg</file>
+    <file>checked.svg</file>
+    <file>chip.svg</file>
+    <file>close.svg</file>
+    <file>connected_notification.svg</file>
+    <file>connected.svg</file>
+    <file>customize.svg</file>
+    <file>disconnected.svg</file>
+    <file>download.svg</file>
+    <file>failed.svg</file>
+    <file>folder.svg</file>
+    <file>info.svg</file>
+    <file>languages.svg</file>
+    <file>list-add.svg</file>
+    <file>lock.svg</file>
+    <file>no_avatar.svg</file>
+    <file>paintbrush.svg</file>
+    <file>plus_folder.svg</file>
+    <file>sd_card.svg</file>
+    <file>star.svg</file>
+    <file>upload.svg</file>
+    <file>user-trash.svg</file>
+    <file>view-refresh.svg</file>
+  </qresource>
+</RCC>

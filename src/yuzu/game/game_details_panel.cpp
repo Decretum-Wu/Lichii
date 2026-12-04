@@ -22,6 +22,7 @@
 #include <QVBoxLayout>
 
 #include "qt_common/config/uisettings.h"
+#include "qt_common/icons.h"
 #include "qt_common/util/game_art.h"
 #include "yuzu/game/add_on_list.h"
 #include "yuzu/game/game_artwork.h"
@@ -403,14 +404,13 @@ void GameDetailsHeader::resizeEvent(QResizeEvent* event) {
 }
 
 void GameDetailsHeader::RefreshGlyphs() {
-    const qreal dpr = devicePixelRatioF();
     const QColor color = palette().color(QPalette::WindowText);
 
-    close_button->setIcon(HomeGlyphs::Close(color, dpr, 20));
+    close_button->setIcon(QtCommon::Icons::Get(QStringLiteral("close"), color));
     // The brush the home screen already uses to mean "change the artwork", so both panels ask
     // for it with the same symbol.
-    banner_edit->setIcon(HomeGlyphs::Brush(color, dpr, 20));
-    icon_edit->setIcon(HomeGlyphs::Brush(color, dpr, 20));
+    banner_edit->setIcon(QtCommon::Icons::Get(QStringLiteral("paintbrush"), color));
+    icon_edit->setIcon(QtCommon::Icons::Get(QStringLiteral("paintbrush"), color));
     // The glyphs are palette-derived: repaint the buttons that paint them.
     for (QToolButton* button : {close_button, banner_edit, icon_edit}) {
         button->update();

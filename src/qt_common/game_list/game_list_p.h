@@ -28,6 +28,7 @@
 #include "common/string_util.h"
 #include "frontend_common/play_time_manager.h"
 #include "qt_common/config/uisettings.h"
+#include "qt_common/icons.h"
 #include "qt_common/qt_common.h"
 #include "qt_common/util/game_art.h"
 
@@ -145,9 +146,7 @@ static QPixmap GetPlaceholderIcon(u32 size) {
 static QPixmap ThemeIcon(const char* name) {
     const int size = UISettings::values.folder_icon_size.GetValue();
 
-    return QIcon::fromTheme(QLatin1String(name))
-        .pixmap(size, size)
-        .scaled(size, size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    return QtCommon::Icons::Pixmap(QString::fromLatin1(name), size);
 }
 
 class GameListItem : public QStandardItem {
