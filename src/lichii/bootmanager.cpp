@@ -519,7 +519,7 @@ void GRenderWindow::mouseMoveEvent(QMouseEvent* event) {
         joycon2_mouse = QtCommon::system->HIDCore().IsJoycon2GuestMouseActive();
     }
     input_subsystem->GetMouse()->TouchMove(touch_x, touch_y);
-    const bool mouse_panning = Settings::values.mouse_panning;
+    const bool mouse_panning = Settings::values.mouse_panning.GetValue();
     if (!joycon2_mouse || !mouse_panning) {
         input_subsystem->GetMouse()->Move(pos.x(), pos.y(), center_x, center_y);
     }
