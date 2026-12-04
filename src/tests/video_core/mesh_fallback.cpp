@@ -16,7 +16,10 @@
 #include <spirv/unified1/spirv.hpp11>
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
+#include "shader_recompiler/host_translate_info.h"
+#include "shader_recompiler/ir_opt/passes.h"
 
 namespace {
 using namespace Shader;
@@ -133,7 +136,8 @@ Profile MakeProfile() {
 // A one-triangle mesh program (or the task program launching it), as the frontend lowers them.
 // With lane_id the mesh program writes its lane as the vertex's first attribute word.
 std::vector<u32> EmitProgram(Stage stage, bool as_compute, bool with_task,
-                             Profile profile = MakeProfile(), bool lane_id = false) {
+                             Profile profile = MakeProfile(), bool lane_id = false,
+                             bool ballot = false) {
     ObjectPool<IR::Inst> pool;
     IR::Block block{pool};
     IR::Program program;
@@ -151,8 +155,11 @@ std::vector<u32> EmitProgram(Stage stage, bool as_compute, bool with_task,
     IR::IREmitter ir{block};
     ir.Prologue();
     if (stage == Stage::Mesh) {
-        const IR::U32 index{lane_id ? ir.LaneId() : ir.IsbeRead(ir.Imm32(0))};
+        const IR::U32 index{ballot    ? ir.SubgroupBallot(ir.Imm1(true))
+                            : lane_id ? ir.LaneId()
+                                      : ir.IsbeRead(ir.Imm32(0))};
         program.info.uses_subgroup_invocation_id = lane_id;
+        program.info.uses_subgroup_vote = ballot;
         ir.IsbeWriteAttribute(ir.Imm32(0), index);
         ir.IsbeWriteMapU8(ir.Imm32(4), ir.Imm32(0));
         ir.IsbeWriteMapU32(ir.Imm32(3), ir.Imm32(1));
@@ -174,6 +181,86 @@ std::vector<u32> EmitProgram(Stage stage, bool as_compute, bool with_task,
     return SPIRV::EmitSPIRV(profile, runtime_info, program, bindings);
 }
 
+class StubEnvironment final : public Environment {
+public:
+    explicit StubEnvironment(Stage program_stage) {
+        stage = program_stage;
+    }
+    u64 ReadInstruction(u32) override { return 0; }
+    u32 ReadCbufValue(u32, u32) override { return 0; }
+    TextureType ReadTextureType(u32) override { return {}; }
+    TexturePixelFormat ReadTexturePixelFormat(u32) override { return {}; }
+    bool IsTexturePixelFormatInteger(u32) override { return false; }
+    u32 ReadViewportTransformState() override { return 0; }
+    u32 TextureBoundBuffer() const override { return 0; }
+    u32 LocalMemorySize() const override { return 0; }
+    u32 SharedMemorySize() const override { return 0; }
+    std::array<u32, 3> WorkgroupSize() const override { return {32, 1, 1}; }
+    bool HasHLEMacroState() const override { return false; }
+    std::optional<ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
+        return std::nullopt;
+    }
+    void Dump(u64, u64) override {}
+};
+
+// A native program that reads two 16-byte records through a pointer it loads from global memory,
+// like the Water Temple ladder's mesh program reading its probe-grid header, and adds to the
+// first record. Returns the function control of every function returning a 4-word vector.
+std::vector<u32> GlobalVectorLoadControls(Stage stage) {
+    ObjectPool<IR::Inst> pool;
+    IR::Block block{pool};
+    IR::IREmitter ir{block};
+    const IR::U64 table{ir.PackUint2x32(ir.CompositeConstruct(
+        ir.GetCbuf(ir.Imm32(0), ir.Imm32(0x110)), ir.GetCbuf(ir.Imm32(0), ir.Imm32(0x114))))};
+    const IR::Value pointer{ir.LoadGlobal64(table)};
+    const IR::U64 header{ir.PackUint2x32(ir.CompositeConstruct(
+        IR::U32{ir.CompositeExtract(pointer, 0)}, IR::U32{ir.CompositeExtract(pointer, 1)}))};
+    const IR::Value dims{ir.LoadGlobal128(ir.IAdd(header, ir.Imm64(u64{0x20})))};
+    const IR::Value origin{ir.LoadGlobal128(ir.IAdd(header, ir.Imm64(u64{0x10})))};
+    const IR::U32 cell{ir.IAdd(IR::U32{ir.CompositeExtract(dims, 2)}, ir.Imm32(~0U))};
+    ir.WriteGlobal32(table, ir.IAdd(cell, IR::U32{ir.CompositeExtract(origin, 2)}));
+
+    IR::Program program;
+    program.stage = stage;
+    program.workgroup_size = {32, 1, 1};
+    program.blocks = {&block};
+    program.post_order_blocks = {&block};
+    program.syntax_list = {{{.block = &block}, IR::AbstractSyntaxNode::Type::Block},
+                           {{}, IR::AbstractSyntaxNode::Type::Return}};
+    program.mesh = TriangleMesh();
+    HostTranslateInfo host{};
+    host.min_ssbo_alignment = 16;
+    StubEnvironment env{stage};
+    Optimization::GlobalMemoryToStorageBufferPass(env, program, host);
+    Optimization::CollectShaderInfoPass(env, program);
+    program.info.is_mesh = stage == Stage::Mesh;
+    program.info.native_global_bounds = true;
+
+    Profile profile{MakeProfile()};
+    profile.support_int64 = true;
+    profile.support_descriptor_aliasing = true;
+    profile.unified_descriptor_binding = true;
+    profile.min_ssbo_alignment = 16;
+    Backend::Bindings bindings;
+    const std::vector<u32> code{SPIRV::EmitSPIRV(profile, RuntimeInfo{}, program, bindings)};
+    Dump(code, stage == Stage::Mesh ? "global-loads-mesh" : "global-loads-compute");
+
+    const auto instructions{Instructions(code)};
+    std::vector<u32> u32x4_types;
+    for (const Instruction& inst : instructions) {
+        if (inst.op == spv::Op::OpTypeVector && inst.operands[2] == 4) {
+            u32x4_types.push_back(inst.operands[0]);
+        }
+    }
+    std::vector<u32> controls;
+    for (const Instruction& inst : instructions) {
+        if (inst.op == spv::Op::OpFunction && std::ranges::find(u32x4_types, inst.operands[0]) != u32x4_types.end()) {
+            controls.push_back(inst.operands[2]);
+        }
+    }
+    return controls;
+}
+
 void RequireNoMeshShading(const std::vector<u32>& code) {
     REQUIRE(Model(code) == spv::ExecutionModel::GLCompute);
     REQUIRE_FALSE(HasCapability(code, spv::Capability::MeshShadingEXT));
@@ -182,6 +269,43 @@ void RequireNoMeshShading(const std::vector<u32>& code) {
     REQUIRE_FALSE(HasVariable(code, spv::StorageClass::Output));
 }
 } // Anonymous namespace
+
+TEST_CASE("SPIR-V emission reports rejection without changing its outputs", "[spirv]") {
+    IR::Program fragment{};
+    fragment.stage = Stage::Fragment;
+    fragment.info.stores.Set(IR::Attribute::PointSize);
+    Backend::Bindings bindings{.unified = 19};
+    std::vector<u32> code{42};
+
+    const auto error = SPIRV::TryEmitSPIRV(Profile{}, RuntimeInfo{}, fragment, bindings, code);
+
+    REQUIRE(error);
+    REQUIRE(error->kind == SPIRV::EmitError::Kind::NotImplemented);
+    REQUIRE(error->message.find("PointSize") != std::string::npos);
+    REQUIRE(code == std::vector<u32>{42});
+    REQUIRE(bindings.unified == 19);
+}
+
+TEST_CASE("SPIR-V emission stops at an unsupported instruction", "[spirv]") {
+    ObjectPool<IR::Inst> pool;
+    IR::Block block{pool};
+    block.AppendNewInst(IR::Opcode::UndefU8, {});
+    IR::Program fragment{};
+    fragment.stage = Stage::Fragment;
+    fragment.blocks = {&block};
+    fragment.syntax_list = {{{.block = &block}, IR::AbstractSyntaxNode::Type::Block},
+                            {{}, IR::AbstractSyntaxNode::Type::Return}};
+    Backend::Bindings bindings{.unified = 19};
+    std::vector<u32> code{42};
+
+    const auto error = SPIRV::TryEmitSPIRV(MakeProfile(), RuntimeInfo{}, fragment, bindings, code);
+
+    REQUIRE(error);
+    CHECK(error->kind == SPIRV::EmitError::Kind::NotImplemented);
+    CHECK(error->message.find("UndefU8") != std::string::npos);
+    CHECK(code == std::vector<u32>{42});
+    CHECK(bindings.unified == 19);
+}
 
 TEST_CASE("Mesh fallback leaves native task and mesh programs as mesh shaders",
           "[video_core][spirv][mesh_fallback]") {
@@ -262,6 +386,27 @@ bool HasDecoration(const std::vector<u32>& code, spv::Decoration decoration) {
     });
 }
 } // Anonymous namespace
+
+TEST_CASE("Native mesh ballots use host subgroup lanes and export primitive culling",
+          "[video_core][spirv][mesh_fallback]") {
+    Profile profile{MakeProfile()};
+    profile.supported_subgroup_stages = 1U << static_cast<u32>(Stage::Mesh);
+    profile.support_vote = true;
+    profile.warp_size_potentially_larger_than_guest = true;
+    const std::vector<u32> code{EmitProgram(Stage::Mesh, false, false, profile, false, true)};
+    Dump(code, "native-mesh-ballot");
+    const auto instructions = Instructions(code);
+    const auto lane = std::ranges::find_if(instructions, [](const Instruction& inst) {
+        return inst.op == spv::Op::OpDecorate &&
+               inst.operands[1] == static_cast<u32>(spv::Decoration::BuiltIn) &&
+               inst.operands[2] == static_cast<u32>(spv::BuiltIn::SubgroupLocalInvocationId);
+    });
+    REQUIRE(lane != instructions.end());
+    CHECK(std::ranges::any_of(instructions, [&](const Instruction& inst) {
+        return inst.op == spv::Op::OpLoad && inst.operands[2] == lane->operands[0];
+    }));
+    CHECK(HasBuiltIn(code, spv::BuiltIn::CullPrimitiveEXT));
+}
 
 TEST_CASE("Mesh fallback blocks hold one index per point and two per line",
           "[video_core][spirv][mesh_fallback]") {
@@ -364,4 +509,20 @@ TEST_CASE("Mesh fallback fragment shader omits PerPrimitiveEXT for emulated mesh
     REQUIRE(HasCapability(native, spv::Capability::MeshShadingEXT));
     REQUIRE(HasExtension(native, "SPV_EXT_mesh_shader"));
     REQUIRE(HasDecoration(native, spv::Decoration::PerPrimitiveEXT));
+}
+
+TEST_CASE("Global memory helpers stay inlined in mesh programs", "[video_core][spirv][mesh_fallback]") {
+    // As calls, NVIDIA mixes up the results of consecutive vector loads in mesh programs (the
+    // Water Temple ladder was lit black); other stages keep them as calls for compile time.
+    constexpr u32 dont_inline{static_cast<u32>(spv::FunctionControlMask::DontInline)};
+    const std::vector<u32> mesh{GlobalVectorLoadControls(Stage::Mesh)};
+    REQUIRE_FALSE(mesh.empty());
+    for (const u32 control : mesh) {
+        CHECK((control & dont_inline) == 0);
+    }
+    const std::vector<u32> compute{GlobalVectorLoadControls(Stage::Compute)};
+    REQUIRE_FALSE(compute.empty());
+    for (const u32 control : compute) {
+        CHECK((control & dont_inline) != 0);
+    }
 }

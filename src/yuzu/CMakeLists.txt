@@ -554,6 +554,10 @@ if (NOT MSVC AND (APPLE OR NOT YUZU_STATIC_BUILD))
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-missing-field-initializers>)
 endif()
 
+if (CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" AND NOT MSVC)
+    set_property(SOURCE startup_checks.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-exceptions)
+endif()
+
 # Remember that the linker is incredibly stupid.
 target_link_libraries(yuzu PRIVATE OpenSSL::SSL OpenSSL::Crypto SDL3::SDL3)
 

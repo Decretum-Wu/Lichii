@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cstdlib>
 #include <limits>
 #include <map>
@@ -19,6 +20,10 @@
 #include <tuple>
 #include <vector>
 #include <boost/container/small_vector.hpp>
+#ifdef __linux__
+#include <dlfcn.h>
+#include <execinfo.h>
+#endif
 #include "common/container/unordered_map.h"
 
 #include "common/alignment.h"
@@ -1644,11 +1649,57 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
     };
     boost::container::small_vector<Pending, 16> pending;
     size_t pending_bytes = 0;
+    static const bool split_trace = std::getenv("EDEN_NX2_READBACK_SPLIT_TRACE") != nullptr;
+    s64 prior_wait_us = 0;
     const auto flush_pending = [&] {
         if (pending.empty()) {
             return;
         }
+        static const bool trace_fallback = std::getenv("EDEN_NX2_DMA_FALLBACK_TRACE") != nullptr || split_trace;
+        const auto started = trace_fallback ? std::chrono::steady_clock::now()
+                                            : std::chrono::steady_clock::time_point{};
         runtime.Finish();
+        s64 elapsed = 0;
+        if (trace_fallback) {
+            elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - started).count();
+            static u64 sampled_readbacks = 0;
+            const auto& first = slot_images[pending.front().image_id];
+            const bool sample = split_trace && size == 4096 && first.info.size.width >= 2000 &&
+                                first.info.size.height >= 1000 && sampled_readbacks++ % 60 == 0;
+            if (elapsed >= 10000 || prior_wait_us >= 10000 || sample) {
+                for (const Pending& entry : pending) {
+                    const Image& image = slot_images[entry.image_id];
+                    LOG_INFO(HW_GPU, "nx2 texture readback: request={:#x}+{} image={:#x} "
+                             "{}x{}x{} format={} guest_bytes={} host_bytes={} batch={} wait_us={} prior_wait_us={}",
+                             cpu_addr, size, image.gpu_addr, image.info.size.width,
+                             image.info.size.height, image.info.size.depth,
+                             static_cast<u32>(image.info.format), image.guest_size_bytes,
+                             image.unswizzled_size_bytes, pending.size(), elapsed, prior_wait_us);
+                }
+            }
+#ifdef __linux__
+        if (split_trace && size == 4096 && slot_images[pending.front().image_id].info.size.width >= 2000 &&
+            slot_images[pending.front().image_id].info.size.height >= 1000 &&
+            (elapsed >= 10000 || prior_wait_us >= 10000)) {
+            static unsigned stack_reports = 0;
+            if (stack_reports++ < 4) {
+                void* frames[32];
+                const int count = backtrace(frames, 32);
+                std::string stack;
+                for (int i = 0; i < count; ++i) {
+                    Dl_info info{};
+                    if (dladdr(frames[i], &info) && info.dli_fbase) {
+                        stack += fmt::format(" {}+{:#x}", info.dli_fname,
+                            reinterpret_cast<uintptr_t>(frames[i]) -
+                                reinterpret_cast<uintptr_t>(info.dli_fbase));
+                    }
+                }
+                LOG_INFO(HW_GPU, "nx2 texture readback stack:{}", stack);
+            }
+        }
+#endif
+        }
         for (Pending& entry : pending) {
             Image& image = slot_images[entry.image_id];
             SwizzleImage(*gpu_memory, image.gpu_addr, image.info, entry.copies,
@@ -1662,6 +1713,12 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
         Image& image = slot_images[image_id];
         if (!pending.empty() && pending_bytes + image.unswizzled_size_bytes > MaxBatchBytes) {
             flush_pending();
+        }
+        if (split_trace && pending.empty()) {
+            const auto start = std::chrono::steady_clock::now();
+            runtime.Finish();
+            prior_wait_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - start).count();
         }
         auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes);
         auto copies = FullDownloadCopies(image.info);

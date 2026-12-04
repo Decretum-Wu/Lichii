@@ -28,6 +28,8 @@ The Qt app binary is `eglantine`; the CLI build is `eden-cli`. The server accept
 | `EDEN_NX2_FRAME_DUMP_AT=<seconds>\|<frame>f\|file` | Selects when the startup dump runs; defaults to 60 seconds. `file` waits for `<dir>/capture.now`, checked every 30 presented frames. |
 | `EDEN_NX2_FRAME_DUMP_SAMPLED=1` | Includes sampled textures, bound uniform/storage buffers, and compute dispatch group counts in the startup dump. |
 | `EDEN_NX2_REJECT_HASH=<key-or-hash>,...` | Rejects native shader programs at startup by native program key or shader hash. |
+| `EDEN_NX2_DMA_FALLBACK_TRACE=1` | Logs pitch-to-block-linear DMA fallback reads and texture readback batches taking at least 10 ms, including copy sizes, image formats and GPU wait times. Intended for diagnostic runs; logs can contain guest addresses and add overhead. |
+| `EDEN_NX2_READBACK_SPLIT_TRACE=1` | Adds a GPU wait immediately before each texture readback batch, reporting its duration separately from the copy wait and logging a few host call stacks on Linux. This changes submission timing and can slow the game; use only for diagnosis. |
 
 :::warning[Keep the server local]
 The debug endpoint can inspect and control a running game. It accepts loopback hosts only; do not expose it through a network proxy or port forward.
@@ -39,7 +41,14 @@ The adapter exposes tools including `status`, `screenshot`, `log_tail`, `log_fil
 
 `capture_frame` captures the next frame and returns its directory, summary, entry counts, and manifest entries. Its `sampled` and `buffers` options control sampled texture and buffer recording separately; `sampled_max_mib` and `sampled_tics` can limit sampled texture readbacks. Set `index: true` to build `index.html` with `frame_dump_index.py`. `capture_image` returns a PNG from a capture made during the current adapter session.
 
-`reject_shaders` adds or restores native programs at runtime by key or shader hash; cached pipelines are dropped at the next frame end. On VTX-HLE it has no effect; use `nvn_draw_skip` instead.
+`reject_shaders` adds or restores native programs at runtime by key or shader hash; cached pipelines are dropped at the next frame end. The graphics pipelines built from a changed program, task and mesh pipelines included, are dropped as well, so a restored program is translated again with the current environment (see [shader probes](#shader-probes)). On VTX-HLE it has no effect; use `nvn_draw_skip` instead.
+
+To isolate the cost of publishing Mario Kart World's 640×360 NV12 movie frames, set bit 14
+with the Qt HTTP MCP tool `debug_knobs` (`{"set":[14]}`). Decoding and frame completion
+signals continue, but the emulated Vulkan renderer sees the previous contents of the
+movie buffers. Compare frame times in the same scene, then clear the bit
+(`{"clear":[14]}`) to restore movie updates. The setting is off by default and has no
+effect on VTX-HLE.
 
 | Runtime option | Limit or behavior |
 | --- | --- |
@@ -53,6 +62,23 @@ The adapter exposes tools including `status`, `screenshot`, `log_tail`, `log_fil
 :::danger[Use write access carefully]
 `write_memory` changes guest memory and is disabled unless explicitly enabled at startup. Use it only for controlled experiments, and restore the previous bytes when finished.
 :::
+
+## Shader probes
+
+Two environment variables change how one native program is translated, so its values show up in a frame dump. Both are for the emulated GPU path and change what the game draws; leave them unset for normal play.
+
+- `EDEN_NX2_FS_PROBE=<native key>[:<band px>]` makes that fragment program write `|generic N|.xyz` to render target 0 instead of its colour. Each horizontal band of `<band px>` rows (default 120, in render-target pixels) shows one generic input, in ascending order, and the last band repeats to the bottom. The log names the band order (`EDEN_NX2_FS_PROBE <key>: ... band0=generic2 ...`). Read the values from the pass's `.raw.zst` in a `capture_frame` dump, not from the screen: the screen is tone-mapped.
+- `EDEN_NX2_REG_TAP=<file>` sets guest registers while a program is translated. Each line is `<native key> <pc> R<dst>=<source>`, where `<pc>` is the hex byte offset of the instruction the tap runs before, and `<source>` is `R<n>` (copy a register), `uR<n>[*<scale>]` (a register converted from unsigned integer to float, optionally scaled), `0x<value>` or `f<float>`. `#` starts a comment. The file is read on every translation and the finished IR is written next to it as `<file>.<key>.ir`, so you can edit the file, then `reject_shaders` and restore the program to apply it without restarting.
+
+A typical session stashes a value in a register the program does not use (for example `R253`), copies it into a register the program writes to an output generic, and reads that generic with the fragment probe:
+
+```text
+# generic14.x = R6 after the instruction at 0x05d0
+f6dd5c97f27de789 05e0 R253=R6
+f6dd5c97f27de789 7e60 R13=uR253
+```
+
+Start with `EDEN_NX2_STAGE_CACHE=0` so the program is translated rather than loaded from the stage cache.
 
 ## Frame dump contents
 

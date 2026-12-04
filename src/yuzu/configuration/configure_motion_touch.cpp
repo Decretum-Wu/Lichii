@@ -53,6 +53,9 @@ CalibrationConfigurationDialog::CalibrationConfigurationDialog(QWidget* parent,
                 case CalibrationConfigurationJob::Status::Completed:
                     text = tr("Configuration completed!");
                     break;
+                case CalibrationConfigurationJob::Status::Failed:
+                    text = tr("Could not open the UDP input connection.");
+                    break;
                 default:
                     break;
                 }

@@ -537,12 +537,12 @@ Id EmitGlobalAtomicUMax64(EmitContext& ctx, Id address, Id value) {
     return RawGlobalAtomic(ctx, IR::Opcode::GlobalAtomicUMax64, ctx.U64, address, value);
 }
 
-Id EmitGlobalAtomicInc64(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitGlobalAtomicInc64(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitGlobalAtomicDec64(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitGlobalAtomicDec64(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
 Id EmitGlobalAtomicAnd64(EmitContext& ctx, Id address, Id value) {
@@ -581,12 +581,12 @@ Id EmitGlobalAtomicUMax32x2(EmitContext& ctx, Id address, Id value) {
     return RawGlobalAtomic(ctx, IR::Opcode::GlobalAtomicUMax32x2, ctx.U32[2], address, value);
 }
 
-Id EmitGlobalAtomicInc32x2(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitGlobalAtomicInc32x2(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitGlobalAtomicDec32x2(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitGlobalAtomicDec32x2(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
 Id EmitGlobalAtomicAnd32x2(EmitContext& ctx, Id address, Id value) {

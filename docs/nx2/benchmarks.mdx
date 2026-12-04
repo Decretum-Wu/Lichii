@@ -10,6 +10,11 @@ across a settings matrix. Its default variants are **Emulated GPU** and
 graphics path through the NX2 debug server. A fallback, failed checkpoint, or
 timed-out route is recorded as a failure and excluded from the comparison.
 
+For direct SDL input scripts, `EDEN_NX2_KEY_SCRIPT` accepts comma-separated
+entries in `seconds:scancode` or `f<frame>:scancode` form, or `@<file>` to read
+the list from a file. Use a negative scancode to release a key. The CLI logs
+and skips invalid entries so later inputs can still run.
+
 ## Run a suite
 
 Use Linux with a working X11 or XWayland `DISPLAY`, a current `eden-cli` build

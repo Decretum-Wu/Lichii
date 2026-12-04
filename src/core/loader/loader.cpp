@@ -401,11 +401,16 @@ constexpr std::array<const char*, 70> RESULT_MESSAGES{
 };
 
 std::string GetResultStatusString(ResultStatus status) {
-    return RESULT_MESSAGES.at(static_cast<std::size_t>(status));
+    const auto index = static_cast<std::size_t>(status);
+    if (index >= RESULT_MESSAGES.size()) {
+        return "Unknown loader result.";
+    }
+    return RESULT_MESSAGES[index];
 }
 
 std::ostream& operator<<(std::ostream& os, ResultStatus status) {
-    os << RESULT_MESSAGES.at(static_cast<std::size_t>(status));
+    const auto index = static_cast<std::size_t>(status);
+    os << (index < RESULT_MESSAGES.size() ? RESULT_MESSAGES[index] : "Unknown loader result.");
     return os;
 }
 

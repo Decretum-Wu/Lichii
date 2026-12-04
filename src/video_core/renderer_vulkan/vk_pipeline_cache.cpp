@@ -85,7 +85,7 @@
 namespace Vulkan {
 
 namespace {
-using Shader::Backend::SPIRV::EmitSPIRV;
+using Shader::Backend::SPIRV::TryEmitSPIRV;
 using Shader::Maxwell::ConvertLegacyToGeneric;
 using Shader::Maxwell::GenerateGeometryPassthrough;
 using Shader::Maxwell::MergeDualVertexPrograms;
@@ -2443,6 +2443,50 @@ void PipelineCache::EvictUnusedPipelines() {
              evicted, EvictAfterFrames, built - evicted, keep_limit);
 }
 
+void PipelineCache::EvictPipelinesUsing(std::span<const u64> unique_hashes) {
+    if (unique_hashes.empty()) {
+        return;
+    }
+    const u64 tick = scheduler.CurrentTick();
+    size_t evicted = 0;
+    for (auto it = graphics_cache.begin(); it != graphics_cache.end();) {
+        // Task and mesh slots hold the program hash XOR the mesh state hash.
+        const bool uses = std::ranges::any_of(it->first.unique_hashes, [&](u64 hash) {
+            if (hash == 0) {
+                return false;
+            }
+            return std::ranges::any_of(unique_hashes, [&](u64 dropped) {
+                return hash == dropped ||
+                       std::ranges::any_of(seen_mesh_states, [&](u64 state) {
+                           return hash == (dropped ^ state);
+                       });
+            });
+        });
+        if (!uses || !it->second || !it->second->IsBuilt()) {
+            ++it;
+            continue;
+        }
+        if (it->second.get() == current_pipeline) {
+            current_pipeline = nullptr;
+        }
+        used_this_session.erase(it->second.get());
+        evicted_pipelines.emplace_back(tick, std::move(it->second));
+        it = graphics_cache.erase(it);
+        ++evicted;
+    }
+    if (evicted == 0) {
+        return;
+    }
+    for (auto& [key, pipeline] : graphics_cache) {
+        if (pipeline) {
+            pipeline->ClearTransitions();
+        }
+    }
+    graphics_fast_cache.fill(nullptr);
+    graphics_key_current = false;
+    LOG_INFO(Render_Vulkan, "Debug server rejections: {} graphics pipelines dropped", evicted);
+}
+
 std::unique_ptr<GraphicsPipeline> PipelineCache::TakeBackgroundPipeline(
     const GraphicsPipelineCacheKey& key) {
     std::scoped_lock lock{background_mutex};
@@ -2736,6 +2780,10 @@ void PipelineCache::StopShaderPrecache() {
 
 GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline,
                                                bool is_indexed) noexcept {
+    if (pipeline->IsRejected()) {
+        graphics_miss = "creation-failed";
+        return nullptr;
+    }
     if (pipeline->IsBuilt()) {
         if (ShouldSkipDepthOnlyGeometry(is_indexed, *pipeline)) {
             graphics_miss = "geometry-consistency";
@@ -2895,6 +2943,41 @@ struct PhaseTimer {
         }
     }
 };
+} // Anonymous namespace
+
+namespace {
+void DumpRejectedGraphicsShaders(ShaderPools& pools, const GraphicsPipelineCacheKey& key,
+                                 std::span<Shader::Environment* const> envs) {
+    const auto hash = key.Hash();
+    size_t env_index{0};
+    for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
+        if (key.unique_hashes[index] == 0) {
+            continue;
+        }
+        if (env_index >= envs.size()) {
+            break;
+        }
+        Shader::Environment* const env = envs[env_index];
+        ++env_index;
+        if (!env) {
+            continue;
+        }
+
+        const u32 cfg_offset{static_cast<u32>(env->StartAddress() + sizeof(Shader::ProgramHeader))};
+        try {
+            // Walks the program for the dump; the one that failed may fail here again, and an
+            // exception leaving this handler would end the process.
+            Shader::Maxwell::Flow::CFG cfg(*env, pools.flow_block, cfg_offset, index == 0);
+        } catch (const std::exception&) {
+        }
+        try {
+            env->Dump(hash, key.unique_hashes[index]);
+        } catch (const std::exception& dump_error) {
+            LOG_DEBUG(Render_Vulkan, "Could not dump rejected shader {:016x}: {}",
+                      key.unique_hashes[index], dump_error.what());
+        }
+    }
+}
 } // Anonymous namespace
 
 std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
@@ -3458,7 +3541,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
                                            programs[static_cast<size_t>(Maxwell::ShaderType::Pixel)],
                                            key, device.IsNvGeometryShaderPassthroughSupported());
             }
-            code = EmitSPIRV(profile, runtime_info, program, binding);
+            if (const auto error = TryEmitSPIRV(profile, runtime_info, program, binding, code)) {
+                LOG_ERROR(Render_Vulkan,
+                          "SPIR-V emission failed for graphics shader {:016x} in pipeline {:016x}: {}",
+                          key.unique_hashes[index], hash, error->message);
+                DumpRejectedGraphicsShaders(pools, key, envs);
+                return nullptr;
+            }
             if (emitted) {
                 // The metadata too: it says where descriptors are read from at bind time.
                 if (code != emitted->spirv ||
@@ -3501,7 +3590,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             stage_code[stage_index] = code;
         } else {
             PhaseTimer module_timer{BuildPhase::Module, build_in_parallel};
-            modules[stage_index] = BuildShader(device, code);
+            const VkResult status = BuildShader(device, code, modules[stage_index]);
+            if (status == VK_ERROR_INVALID_SHADER_NV) {
+                LOG_ERROR(Render_Vulkan, "Vulkan rejected graphics shader {:016x}: {}",
+                          key.unique_hashes[index], vk::Exception(status).what());
+                return nullptr;
+            }
+            vk::Check(status);
         }
 
         // Text log + .spv dump. Text log is gated by gpu_log_level != Off; .spv dump
@@ -3539,7 +3634,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     std::shared_ptr<const GraphicsShaderSet> shader_set;
     if (share_modules) {
         PhaseTimer module_timer{BuildPhase::Module, build_in_parallel};
-        shader_set = FindOrMakeShaderSet(stage_code);
+        const VkResult status = FindOrMakeShaderSet(stage_code, shader_set);
+        if (status == VK_ERROR_INVALID_SHADER_NV) {
+            LOG_ERROR(Render_Vulkan, "Vulkan rejected a shader for graphics pipeline {:016x}: {}",
+                      hash, vk::Exception(status).what());
+            return nullptr;
+        }
+        vk::Check(status);
     }
     Common::ThreadWorker* const thread_worker{build_in_parallel ? &workers : nullptr};
     PhaseTimer object_timer{BuildPhase::Object, build_in_parallel};
@@ -3558,25 +3659,17 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     return pipeline;
 
 } catch (const Shader::Exception& exception) {
-    auto hash = key.Hash();
-    size_t env_index{0};
-    for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
-        if (key.unique_hashes[index] == 0) {
-            continue;
-        }
-        Shader::Environment& env{*envs[env_index]};
-        ++env_index;
-
-        const u32 cfg_offset{static_cast<u32>(env.StartAddress() + sizeof(Shader::ProgramHeader))};
-        try {
-            // Walks the program for the dump; the one that failed may fail here again, and an
-            // exception leaving this handler would end the process.
-            Shader::Maxwell::Flow::CFG cfg(env, pools.flow_block, cfg_offset, index == 0);
-        } catch (const Shader::Exception&) {
-        }
-        env.Dump(hash, key.unique_hashes[index]);
+    const auto hash = key.Hash();
+    LOG_ERROR(Render_Vulkan, "Graphics shader translation for pipeline {:016x} failed: {}", hash,
+              exception.what());
+    DumpRejectedGraphicsShaders(pools, key, envs);
+    return nullptr;
+} catch (const vk::Exception& exception) {
+    if (exception.GetResult() != VK_ERROR_INVALID_SHADER_NV) {
+        throw;
     }
-    LOG_ERROR(Render_Vulkan, "{}", exception.what());
+    LOG_ERROR(Render_Vulkan, "Vulkan rejected a shader for graphics pipeline {:016x}: {}",
+              key.Hash(), exception.what());
     return nullptr;
 }
 
@@ -3656,8 +3749,9 @@ void PipelineCache::SavePipelineLayouts() {
     std::filesystem::rename(temporary, layouts_filename, error);
 }
 
-std::shared_ptr<const GraphicsShaderSet> PipelineCache::FindOrMakeShaderSet(
-    const std::array<std::vector<u32>, Maxwell::MaxShaderStage>& code) {
+VkResult PipelineCache::FindOrMakeShaderSet(
+    const std::array<std::vector<u32>, Maxwell::MaxShaderStage>& code,
+    std::shared_ptr<const GraphicsShaderSet>& output) {
     ShaderSetEntry entry;
     u64 key = 0;
     for (size_t stage = 0; stage < code.size(); ++stage) {
@@ -3676,7 +3770,8 @@ std::shared_ptr<const GraphicsShaderSet> PipelineCache::FindOrMakeShaderSet(
             it->second.sizes == entry.sizes) {
             if (auto set = it->second.set.lock()) {
                 set->pipelines.fetch_add(1, std::memory_order_relaxed);
-                return set;
+                output = std::move(set);
+                return VK_SUCCESS;
             }
         }
     }
@@ -3684,14 +3779,18 @@ std::shared_ptr<const GraphicsShaderSet> PipelineCache::FindOrMakeShaderSet(
     auto set = std::make_shared<GraphicsShaderSet>();
     for (size_t stage = 0; stage < code.size(); ++stage) {
         if (!code[stage].empty()) {
-            set->modules[stage] = BuildShader(device, code[stage]);
+            const VkResult status = BuildShader(device, code[stage], set->modules[stage]);
+            if (status != VK_SUCCESS) {
+                return status;
+            }
         }
     }
     set->pipelines.store(1, std::memory_order_relaxed);
     entry.set = set;
     std::scoped_lock lock{shader_sets_mutex};
     shader_sets.insert_or_assign(key, std::move(entry));
-    return set;
+    output = std::move(set);
+    return VK_SUCCESS;
 }
 
 namespace {
@@ -4218,9 +4317,22 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(ShaderPools& pool
     Shader::RuntimeInfo runtime_info;
     runtime_info.nan_safe_min_max = VideoCommon::Nx2Knob::NanSafeMinMaxOn();
     Shader::Backend::Bindings bindings;
-    const std::vector<u32> code{EmitSPIRV(profile, runtime_info, program, bindings)};
+    std::vector<u32> code;
+    if (const auto error = TryEmitSPIRV(profile, runtime_info, program, bindings, code)) {
+        LOG_ERROR(Render_Vulkan, "SPIR-V emission failed for compute shader {:016x}: {}",
+                  key.unique_hash, error->message);
+        return {.failure = error->message};
+    }
     device.SaveShader(code);
-    vk::ShaderModule spv_module{BuildShader(device, code)};
+    vk::ShaderModule spv_module;
+    const VkResult module_status = BuildShader(device, code, spv_module);
+    if (module_status == VK_ERROR_INVALID_SHADER_NV) {
+        const vk::Exception error{module_status};
+        LOG_ERROR(Render_Vulkan, "Vulkan rejected compute shader {:016x}: {}", key.unique_hash,
+                  error.what());
+        return {.failure = error.what()};
+    }
+    vk::Check(module_status);
 
     // Text log + .spv dump. Same split as the graphics path.
     const bool should_log = GPU::Logging::IsActive();
@@ -4255,7 +4367,15 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(ShaderPools& pool
                 env.IsNativeProgram() ? env.MappedStoragePointerKeys() : std::vector<u64>{}};
 
 } catch (const Shader::Exception& exception) {
-    LOG_ERROR(Render_Vulkan, "{}", exception.what());
+    LOG_ERROR(Render_Vulkan, "Compute shader {:016x} translation failed: {}", key.unique_hash,
+              exception.what());
+    return {.failure = exception.what()};
+} catch (const vk::Exception& exception) {
+    if (exception.GetResult() != VK_ERROR_INVALID_SHADER_NV) {
+        throw;
+    }
+    LOG_ERROR(Render_Vulkan, "Vulkan rejected compute shader {:016x}: {}", key.unique_hash,
+              exception.what());
     return {.failure = exception.what()};
 }
 

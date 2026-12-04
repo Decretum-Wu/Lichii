@@ -120,6 +120,8 @@ TEST_CASE("Debug server requests map to handlers", "[core][nx2_debug_server]") {
     const json bad_params = json::parse(
         Core::Nx2Debug::HandleRequest(handlers, R"({"id":3,"method":"echo","params":[1]})"));
     REQUIRE(bad_params.contains("error"));
+    CHECK(json::parse(Core::Nx2Debug::HandleRequest(handlers, R"({"id":4,"method":3})")) ==
+          json{{"id", 4}, {"error", "method is not a string"}});
 }
 
 TEST_CASE("Debug server shader hashes need all 16 hex digits", "[core][nx2_debug_server]") {

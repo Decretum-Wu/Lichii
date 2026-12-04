@@ -8,6 +8,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <future>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -27,21 +28,31 @@ namespace {
 /// (a surface or swapchain being resized, for one): the driver then returns VK_INCOMPLETE, which
 /// is a success code, and the query has to be repeated.
 template <typename T, typename Query>
-std::vector<T> Enumerate(Query&& query) {
+VkResult Enumerate(std::vector<T>& values, Query&& query) {
     static constexpr int MAX_ATTEMPTS = 8;
     std::vector<T> out;
     VkResult result = VK_INCOMPLETE;
     for (int attempt = 0; attempt < MAX_ATTEMPTS && result == VK_INCOMPLETE; ++attempt) {
         u32 num{};
         result = query(&num, nullptr);
-        if (result == VK_SUCCESS || result == VK_INCOMPLETE) {
+        if (result != VK_SUCCESS) {
+            continue;
+        }
+        out.resize(num);
+        if (num == 0) {
+            break;
+        }
+        result = query(&num, out.data());
+        if (result == VK_SUCCESS && num <= out.size()) {
             out.resize(num);
-            result = query(&num, out.data());
-            out.resize(num);
+        } else if (result == VK_SUCCESS) {
+            result = VK_INCOMPLETE;
         }
     }
-    Check(result);
-    return out;
+    if (result == VK_SUCCESS) {
+        values = std::move(out);
+    }
+    return result;
 }
 
 template <typename Func>
@@ -375,6 +386,10 @@ const char* Exception::what() const noexcept {
     return string_VkResult(result);
 }
 
+[[noreturn]] void ThrowException(VkResult result) {
+    throw Exception(result);
+}
+
 void Destroy(VkInstance instance, const InstanceDispatch& dld) noexcept {
     dld.vkDestroyInstance(instance, nullptr);
 }
@@ -493,8 +508,8 @@ VkResult Free(VkDevice device, VkCommandPool handle, Span<VkCommandBuffer> buffe
     return VK_SUCCESS;
 }
 
-Instance Instance::Create(u32 version, Span<const char*> layers, Span<const char*> extensions,
-                          InstanceDispatch& dispatch) {
+VkResult Instance::Create(Span<const char*> layers, Span<const char*> extensions,
+                           InstanceDispatch& dispatch, Instance& output) try {
 #ifdef __APPLE__
     constexpr VkFlags ci_flags{VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR};
 #else
@@ -521,23 +536,38 @@ Instance Instance::Create(u32 version, Span<const char*> layers, Span<const char
         .enabledExtensionCount = extensions.size(),
         .ppEnabledExtensionNames = extensions.data(),
     };
-    VkInstance instance;
-    Check(dispatch.vkCreateInstance(&ci, nullptr, &instance));
-    if (!Proc(dispatch.vkDestroyInstance, dispatch, "vkDestroyInstance", instance)) {
-        // We successfully created an instance but the destroy function couldn't be loaded.
-        // This is a good moment to panic.
-        throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
-    }
-    return Instance(instance, dispatch);
+    return std::async([&] {
+        VkInstance instance{};
+        const VkResult result = dispatch.vkCreateInstance(&ci, nullptr, &instance);
+        if (result != VK_SUCCESS) {
+            return result;
+        }
+        if (!Proc(dispatch.vkDestroyInstance, dispatch, "vkDestroyInstance", instance)) {
+            LOG_ERROR(Render_Vulkan, "Vulkan loader did not provide vkDestroyInstance");
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        output = Instance(instance, dispatch);
+        return VK_SUCCESS;
+    }).get();
+} catch (const std::system_error& error) {
+    LOG_ERROR(Render_Vulkan, "Vulkan instance creation worker failed: {}", error.what());
+    return VK_ERROR_INITIALIZATION_FAILED;
 }
 
 std::vector<VkPhysicalDevice> Instance::EnumeratePhysicalDevices() const {
-    u32 num;
-    Check(dld->vkEnumeratePhysicalDevices(handle, &num, nullptr));
-    std::vector<VkPhysicalDevice> physical_devices(num);
-    Check(dld->vkEnumeratePhysicalDevices(handle, &num, physical_devices.data()));
-    SortPhysicalDevices(physical_devices, *dld);
-    return physical_devices;
+    std::vector<VkPhysicalDevice> devices;
+    Check(EnumeratePhysicalDevices(devices));
+    return devices;
+}
+
+VkResult Instance::EnumeratePhysicalDevices(std::vector<VkPhysicalDevice>& devices) const {
+    const VkResult result = Enumerate(devices, [&](u32* count, VkPhysicalDevice* values) {
+        return dld->vkEnumeratePhysicalDevices(handle, count, values);
+    });
+    if (result == VK_SUCCESS) {
+        SortPhysicalDevices(devices, *dld);
+    }
+    return result;
 }
 
 DebugUtilsMessenger Instance::CreateDebugUtilsMessenger(
@@ -692,8 +722,8 @@ void CommandPool::SetObjectNameEXT(const char* name) const {
     SetObjectName(dld, owner, handle, VK_OBJECT_TYPE_COMMAND_POOL, name);
 }
 
-std::vector<VkImage> SwapchainKHR::GetImages() const {
-    return Enumerate<VkImage>([this](u32* num, VkImage* images) {
+VkResult SwapchainKHR::GetImages(std::vector<VkImage>& values) const {
+    return Enumerate(values, [this](u32* num, VkImage* images) {
         return dld->vkGetSwapchainImagesKHR(owner, handle, num, images);
     });
 }
@@ -763,15 +793,33 @@ Semaphore Device::CreateSemaphore() const {
 }
 
 Semaphore Device::CreateSemaphore(const VkSemaphoreCreateInfo& ci) const {
-    VkSemaphore object;
-    Check(dld->vkCreateSemaphore(handle, &ci, nullptr, &object));
-    return Semaphore(object, handle, *dld);
+    Semaphore semaphore;
+    Check(CreateSemaphore(ci, semaphore));
+    return semaphore;
+}
+
+VkResult Device::CreateSemaphore(const VkSemaphoreCreateInfo& ci, Semaphore& semaphore) const {
+    VkSemaphore object{};
+    const VkResult result = dld->vkCreateSemaphore(handle, &ci, nullptr, &object);
+    if (result == VK_SUCCESS) {
+        semaphore = Semaphore(object, handle, *dld);
+    }
+    return result;
 }
 
 Fence Device::CreateFence(const VkFenceCreateInfo& ci) const {
-    VkFence object;
-    Check(dld->vkCreateFence(handle, &ci, nullptr, &object));
-    return Fence(object, handle, *dld);
+    Fence fence;
+    Check(CreateFence(ci, fence));
+    return fence;
+}
+
+VkResult Device::CreateFence(const VkFenceCreateInfo& ci, Fence& fence) const {
+    VkFence object{};
+    const VkResult result = dld->vkCreateFence(handle, &ci, nullptr, &object);
+    if (result == VK_SUCCESS) {
+        fence = Fence(object, handle, *dld);
+    }
+    return result;
 }
 
 DescriptorPool Device::CreateDescriptorPool(const VkDescriptorPoolCreateInfo& ci) const {
@@ -781,15 +829,28 @@ DescriptorPool Device::CreateDescriptorPool(const VkDescriptorPoolCreateInfo& ci
 }
 
 RenderPass Device::CreateRenderPass(const VkRenderPassCreateInfo& ci) const {
-    VkRenderPass object;
-    Check(dld->vkCreateRenderPass(handle, &ci, nullptr, &object));
-    return RenderPass(object, handle, *dld);
+    RenderPass render_pass;
+    Check(CreateRenderPass(ci, render_pass));
+    return render_pass;
 }
 
-RenderPass Device::CreateRenderPass2(const VkRenderPassCreateInfo2& ci) const {
-    VkRenderPass object;
-    Check(dld->vkCreateRenderPass2(handle, &ci, nullptr, &object));
-    return RenderPass(object, handle, *dld);
+VkResult Device::CreateRenderPass(const VkRenderPassCreateInfo& ci, RenderPass& render_pass) const {
+    VkRenderPass object{};
+    const VkResult result = dld->vkCreateRenderPass(handle, &ci, nullptr, &object);
+    if (result == VK_SUCCESS) {
+        render_pass = RenderPass(object, handle, *dld);
+    }
+    return result;
+}
+
+VkResult Device::CreateRenderPass2(const VkRenderPassCreateInfo2& ci,
+                                   RenderPass& render_pass) const {
+    VkRenderPass object{};
+    const VkResult result = dld->vkCreateRenderPass2(handle, &ci, nullptr, &object);
+    if (result == VK_SUCCESS) {
+        render_pass = RenderPass(object, handle, *dld);
+    }
+    return result;
 }
 
 DescriptorSetLayout Device::CreateDescriptorSetLayout(
@@ -861,10 +922,20 @@ QueryPool Device::CreateQueryPool(const VkQueryPoolCreateInfo& ci) const {
     return QueryPool(object, handle, *dld);
 }
 
+VkResult Device::CreateShaderModule(const VkShaderModuleCreateInfo& ci,
+                                    ShaderModule& module) const {
+    VkShaderModule object{};
+    const VkResult result = dld->vkCreateShaderModule(handle, &ci, nullptr, &object);
+    if (result == VK_SUCCESS) {
+        module = ShaderModule(object, handle, *dld);
+    }
+    return result;
+}
+
 ShaderModule Device::CreateShaderModule(const VkShaderModuleCreateInfo& ci) const {
-    VkShaderModule object;
-    Check(dld->vkCreateShaderModule(handle, &ci, nullptr, &object));
-    return ShaderModule(object, handle, *dld);
+    ShaderModule module;
+    Check(CreateShaderModule(ci, module));
+    return module;
 }
 
 Event Device::CreateEvent() const {
@@ -879,10 +950,14 @@ Event Device::CreateEvent() const {
     return Event(object, handle, *dld);
 }
 
-SwapchainKHR Device::CreateSwapchainKHR(const VkSwapchainCreateInfoKHR& ci) const {
-    VkSwapchainKHR object;
-    Check(dld->vkCreateSwapchainKHR(handle, &ci, nullptr, &object));
-    return SwapchainKHR(object, handle, *dld);
+VkResult Device::CreateSwapchainKHR(const VkSwapchainCreateInfoKHR& ci,
+                                     SwapchainKHR& swapchain) const {
+    VkSwapchainKHR object{};
+    const VkResult result = dld->vkCreateSwapchainKHR(handle, &ci, nullptr, &object);
+    if (result == VK_SUCCESS) {
+        swapchain = SwapchainKHR(object, handle, *dld);
+    }
+    return result;
 }
 
 DeviceMemory Device::TryAllocateMemory(const VkMemoryAllocateInfo& ai) const noexcept {
@@ -1018,11 +1093,16 @@ VkFormatProperties3 PhysicalDevice::GetFormatProperties3(VkFormat format) const 
 }
 
 std::vector<VkExtensionProperties> PhysicalDevice::EnumerateDeviceExtensionProperties() const {
-    u32 num;
-    dld->vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &num, nullptr);
-    std::vector<VkExtensionProperties> properties(num);
-    dld->vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &num, properties.data());
+    std::vector<VkExtensionProperties> properties;
+    Check(EnumerateDeviceExtensionProperties(properties));
     return properties;
+}
+
+VkResult PhysicalDevice::EnumerateDeviceExtensionProperties(
+    std::vector<VkExtensionProperties>& properties) const {
+    return Enumerate(properties, [&](u32* count, VkExtensionProperties* values) {
+        return dld->vkEnumerateDeviceExtensionProperties(physical_device, nullptr, count, values);
+    });
 }
 
 std::vector<VkQueueFamilyProperties> PhysicalDevice::GetQueueFamilyProperties() const {
@@ -1075,23 +1155,35 @@ bool PhysicalDevice::GetSurfaceSupportKHR(u32 queue_family_index, VkSurfaceKHR s
     return supported == VK_TRUE;
 }
 
-VkSurfaceCapabilitiesKHR PhysicalDevice::GetSurfaceCapabilitiesKHR(VkSurfaceKHR surface) const {
-    VkSurfaceCapabilitiesKHR capabilities;
-    Check(dld->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device, surface, &capabilities));
-    return capabilities;
+VkResult PhysicalDevice::GetSurfaceCapabilitiesKHR(
+    VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR& capabilities) const {
+    VkSurfaceCapabilitiesKHR queried{};
+    const VkResult result =
+        dld->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device, surface, &queried);
+    if (result == VK_SUCCESS) {
+        capabilities = queried;
+    }
+    return result;
 }
 
-std::vector<VkSurfaceFormatKHR> PhysicalDevice::GetSurfaceFormatsKHR(VkSurfaceKHR surface) const {
-    return Enumerate<VkSurfaceFormatKHR>([&](u32* num, VkSurfaceFormatKHR* formats) {
+VkResult PhysicalDevice::GetSurfaceFormatsKHR(VkSurfaceKHR surface,
+                                               std::vector<VkSurfaceFormatKHR>& values) const {
+    return Enumerate(values, [&](u32* num, VkSurfaceFormatKHR* formats) {
         return dld->vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device, surface, num, formats);
     });
 }
 
 std::vector<VkPresentModeKHR> PhysicalDevice::GetSurfacePresentModesKHR(
     VkSurfaceKHR surface) const {
-    return Enumerate<VkPresentModeKHR>([&](u32* num, VkPresentModeKHR* modes) {
-        return dld->vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device, surface, num,
-                                                              modes);
+    std::vector<VkPresentModeKHR> modes;
+    Check(GetSurfacePresentModesKHR(surface, modes));
+    return modes;
+}
+
+VkResult PhysicalDevice::GetSurfacePresentModesKHR(VkSurfaceKHR surface,
+                                                   std::vector<VkPresentModeKHR>& values) const {
+    return Enumerate(values, [&](u32* num, VkPresentModeKHR* modes) {
+        return dld->vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device, surface, num, modes);
     });
 }
 

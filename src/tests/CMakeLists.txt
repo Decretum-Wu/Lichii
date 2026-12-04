@@ -8,6 +8,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 add_executable(tests
+    audio_core/opus_mailbox.cpp
     core/nx2_frame_interval.cpp
     video_core/upload_batch.cpp
     video_core/end_renderpass_barriers.cpp
@@ -52,6 +53,7 @@ add_executable(tests
     common/page_table.cpp
     common/progress_counter.cpp
     common/param_package.cpp
+    common/log_ring.cpp
     common/range_map.cpp
     common/range_set_subtract.cpp
     common/ring_buffer.cpp
@@ -64,6 +66,9 @@ add_executable(tests
     core/ldn.cpp
     core/internal_network/socket_proxy.cpp
     core/nup_writer.cpp
+    core/ncz_decompressor.cpp
+    core/firmware_manager.cpp
+    core/capture_album.cpp
     core/music_extract.cpp
     core/nup_zstd_read.cpp
     core/nx2_debug_server.cpp
@@ -121,6 +126,9 @@ add_executable(tests
     video_core/pipeline_layout_cache.cpp
     video_core/nx2_backx.cpp
     video_core/descriptor_table.cpp
+    video_core/vp9_range_encoder.cpp
+    video_core/vulkan_surface.cpp
+    video_core/vk_timeline_waits.cpp
     video_core/global_address_tracking.cpp
     video_core/global_atomic_routing.cpp
     video_core/nvn_storage_descriptor.cpp
@@ -131,6 +139,7 @@ add_executable(tests
     video_core/indirect_reset.cpp
     video_core/ocarina_upscale.cpp
     input_common/calibration_configuration_job.cpp
+    input_common/input_engine.cpp
     common/vtx_hle_settings.cpp
     nvn/ampere_exec.cpp
     nvn/ampere_direct_exec.cpp

@@ -15,11 +15,13 @@
 #include <vector>
 #include <cstdlib>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <csignal>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -967,6 +969,30 @@ static void RunKeyScript(InputCommon::InputSubsystem& input_subsystem, Core::Sys
     };
     static const std::vector<KeyEvent> script = [] {
         std::vector<KeyEvent> events;
+        const auto parse_event = [](const std::string& when,
+                                    const std::string& key) -> std::optional<KeyEvent> {
+            long code{};
+            constexpr int max_code = (std::numeric_limits<int>::max)();
+            if (Common::ParseNumberPrefix(key.c_str(), code, std::strtol, 10) != std::errc{} ||
+                code < -max_code || code > max_code) {
+                return std::nullopt;
+            }
+
+            KeyEvent event{.seconds = 0.0, .frame = 0, .code = static_cast<int>(code)};
+            if (when.starts_with('f')) {
+                const auto digits = when.find_first_not_of(" \t\r\n\v\f", 1);
+                if (digits == std::string::npos || when[digits] == '-' ||
+                    Common::ParseNumberPrefix(when.c_str() + digits, event.frame, std::strtoull,
+                                              10) != std::errc{}) {
+                    return std::nullopt;
+                }
+            } else if (Common::ParseNumberPrefix(when.c_str(), event.seconds, std::strtod) !=
+                           std::errc{} ||
+                       !std::isfinite(event.seconds)) {
+                return std::nullopt;
+            }
+            return event;
+        };
         if (const char* text = std::getenv("EDEN_NX2_KEY_SCRIPT")) {
             // "@<file>" reads the list from a file: long scripts in the environment slow down
             // every getenv in the process.
@@ -979,14 +1005,14 @@ static void RunKeyScript(InputCommon::InputSubsystem& input_subsystem, Core::Sys
             while (start < list.size()) {
                 const size_t end = (std::min)(list.find(',', start), list.size());
                 const std::string item = list.substr(start, end - start);
-                if (const size_t colon = item.find(':'); colon != std::string::npos) {
-                    const std::string when = item.substr(0, colon);
-                    const int code = std::stoi(item.substr(colon + 1));
-                    if (!when.empty() && when[0] == 'f') {
-                        events.push_back({0.0, std::stoull(when.substr(1)), code});
-                    } else {
-                        events.push_back({std::stod(when), 0, code});
-                    }
+                const size_t colon = item.find(':');
+                const auto event = colon == std::string::npos
+                                       ? std::nullopt
+                                       : parse_event(item.substr(0, colon), item.substr(colon + 1));
+                if (event) {
+                    events.push_back(*event);
+                } else {
+                    LOG_WARNING(Frontend, "Ignoring invalid key script entry: {}", item);
                 }
                 start = end + 1;
             }

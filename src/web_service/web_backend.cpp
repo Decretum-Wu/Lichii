@@ -72,7 +72,7 @@ struct Client::Impl {
     WebResult GenericRequest(const std::string& method, const std::string& path,
                              const std::string& data, const std::string& accept,
                              const std::string& jwt_ = "", const std::string& username_ = "",
-                             const std::string& token_ = "") {
+                             const std::string& token_ = "") try {
         if (cli == nullptr) {
             cli = std::make_unique<httplib::Client>(host.c_str());
             cli->set_connection_timeout(TIMEOUT_SECONDS);
@@ -137,6 +137,9 @@ struct Client::Impl {
             return WebResult{WebResult::Code::WrongContent, "Wrong content", ""};
         }
         return WebResult{WebResult::Code::Success, "", response.body};
+    } catch (const std::exception&) {
+        LOG_ERROR(WebService, "HTTP client failed while preparing or sending a {} request", method);
+        return WebResult{WebResult::Code::LibError, "HTTP client failure", ""};
     }
 
     // Retrieve a new JWT from given username and token

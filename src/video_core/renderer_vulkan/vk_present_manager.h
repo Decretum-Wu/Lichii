@@ -119,11 +119,13 @@ private:
 
     void CopyToSwapchain(Frame* frame);
 
-    void CopyToSwapchainImpl(Frame* frame);
+    void SubmitToSwapchain(Frame* frame);
 
-    void RecreateSwapchain(Frame* frame);
+    [[nodiscard]] VkResult RecreateSwapchain(Frame* frame);
 
     void DiscardFrame(Frame* frame);
+
+    void CheckPresentationResult(VkResult result, const char* operation, const Frame& frame);
 
     void SetImageCount();
 
@@ -150,6 +152,8 @@ private:
     bool use_present_thread{};
     bool presenting_frame{};
     bool wake_present_hold{};
+    bool surface_needs_recreation{};
+    bool presentation_unavailable{};
     std::atomic<std::size_t> image_count{};
     std::atomic<std::size_t> swapchain_image_count{};
     std::atomic<VkFormat> swapchain_image_format{};

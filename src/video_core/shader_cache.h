@@ -85,9 +85,13 @@ public:
     /// @brief Flushes delayed removal operations
     void SyncGuestHost();
 
+    /// Mesh state hashes pipelines were keyed with (debug server pipeline eviction).
+    std::vector<u64> seen_mesh_states;
+
     /// Drops the cached native programs the debug server rejects (docs/nx2/debug-mcp.md); after
-    /// an un-reject also every remembered rejection. Rasterizer thread, between frames.
-    void RefreshDebugRejections(bool unrejected);
+    /// an un-reject also every remembered rejection. Rasterizer thread, between frames. Returns
+    /// the shader hashes of the dropped programs.
+    std::vector<u64> RefreshDebugRejections(bool unrejected);
 
     /// Native program keys of the graphics stages bound by the last RefreshStages (0 where a
     /// stage is off or not a native program), for the frame dump.

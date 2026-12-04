@@ -32,6 +32,7 @@
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 #include "common/logging.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 
 namespace Vulkan {
@@ -52,9 +53,6 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
       pipeline_cache(pipeline_cache_), guest_descriptor_queue{guest_descriptor_queue_},
       descriptor_buffer_ring{descriptor_buffer_ring_}, info{info_},
       shader_hash{shader_hash_}, spv_module(std::move(spv_module_)) {
-    if (shader_notify) {
-        shader_notify->MarkShaderBuilding();
-    }
     std::copy_n(info.constant_buffer_used_sizes.begin(), uniform_buffer_sizes.size(),
                 uniform_buffer_sizes.begin());
     num_descriptor_entries = NumDescriptorEntries(info);
@@ -99,6 +97,14 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
 
     const auto queued_at = std::chrono::steady_clock::now();
     auto func{[this, shader_notify, pipeline_statistics, queued_at] {
+        SCOPE_EXIT {
+            if (shader_notify) {
+                shader_notify->MarkShaderComplete();
+            }
+            std::scoped_lock lock{build_mutex};
+            is_built = true;
+            build_condvar.notify_all();
+        };
         const auto started_at = std::chrono::steady_clock::now();
         const VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT subgroup_size_ci{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT,
@@ -150,14 +156,13 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
             DriverBuildReport::Record(DriverBuildReport::Kind::Compute,
                                       std::chrono::steady_clock::now() - build_begin);
         } catch (const vk::Exception& exception) {
-            LOG_CRITICAL(Render_Vulkan, "Adreno rejected compute shader {:016X}: {}", shader_hash,
-                         exception.what());
-            std::scoped_lock lock{build_mutex};
-            is_built = true;
-            build_condvar.notify_one();
-            if (shader_notify) {
-                shader_notify->MarkShaderComplete();
-            }
+            LOG_ERROR(Render_Vulkan, "Compute pipeline {:016x} build failed: {}", shader_hash,
+                      exception.what());
+            return;
+        }
+        if (!pipeline) {
+            LOG_WARNING(Render_Vulkan, "Compute pipeline {:016x} has no host pipeline",
+                        shader_hash);
             return;
         }
 
@@ -169,20 +174,21 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
         }
 
         if (pipeline_statistics) {
-            pipeline_statistics->Collect(device, *pipeline);
+            try {
+                pipeline_statistics->Collect(device, *pipeline);
+            } catch (const vk::Exception& exception) {
+                LOG_DEBUG(Render_Vulkan, "Compute pipeline statistics failed: {}", exception.what());
+            }
         }
         // Nothing reads the module once the pipeline exists; the driver keeps its SPIR-V while it
         // lives.
         spv_module.reset();
         ReportPipelineBuild("Compute", shader_hash, queued_at, started_at);
-        std::scoped_lock lock{build_mutex};
-        is_built = true;
-        build_condvar.notify_one();
-        if (shader_notify) {
-            shader_notify->MarkShaderComplete();
-        }
     }};
     build_task = std::move(func);
+    if (shader_notify) {
+        shader_notify->MarkShaderBuilding();
+    }
     if (thread_worker) {
         build_task_done = false;
         thread_worker->QueueWork([this] {
@@ -208,6 +214,9 @@ void ComputePipeline::RunBuild() {
 bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
                                 Tegra::MemoryManager& gpu_memory, Scheduler& scheduler,
                                 BufferCache& buffer_cache, TextureCache& texture_cache) {
+    if (IsRejected()) {
+        return false;
+    }
     static const bool writer_deps = [] {
         const char* value = std::getenv("EDEN_NX2_WRITER_DEPS");
         return value != nullptr && value[0] == '1';
@@ -386,7 +395,7 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
         }
     }
 
-    if (!is_built.load(std::memory_order::relaxed)) {
+    if (!IsBuilt()) {
         // Wait for the pipeline to be built
         scheduler.Record([this](vk::CommandBuffer) {
             const auto begin = std::chrono::steady_clock::now();
@@ -459,7 +468,7 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
                 descriptor_buffer_ring.BindingInfo(descriptor_buffer_chunk)};
             cmdbuf.BindDescriptorBuffersEXT(binding_info);
         }
-        if (!pipeline) {
+        if (!IsBound()) {
             return;
         }
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);

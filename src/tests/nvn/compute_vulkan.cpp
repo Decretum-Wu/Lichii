@@ -3397,12 +3397,8 @@ TEST_CASE("Shader refresh retains queued compute pipelines until GPU completion"
     CHECK(context.Stats().ops_unsupported == 0);
 }
 
-TEST_CASE("NVN draw: with asynchronous shaders only the draws the emulated path may skip are "
-          "skipped while their pipeline compiles",
+TEST_CASE("NVN draw: asynchronous shaders skip only eligible draws on recurring targets",
           "[nvn][compute]") {
-    // vk_pipeline_cache.cpp CanSkipDraw / BuiltPipeline: a depth-less draw of <= 6 elements (a
-    // fullscreen texture-building pass such as OoT's sky_bake_inscatter slices) and a draw that
-    // stores to memory wait for their pipeline; a depth-less draw of 7 elements is skipped.
     auto vulkan = MakeHeadlessVulkan();
     if (!vulkan) {
         SKIP("no Vulkan device");
@@ -3418,10 +3414,16 @@ TEST_CASE("NVN draw: with asynchronous shaders only the draws the emulated path 
     FakeMemory memory;
     u8* data = memory.Add(POOL_VA, 64_KiB);
     std::memset(data, 0xCD, 64_KiB);
+    memory.Add(TEXTURE_POOL_VA, 1_MiB);
     Vulkan::Nvn::Context context(*vulkan->device, vulkan->submit_mutex, nullptr, {});
     context.SetGuestMemory(&memory);
     context.CreatePool({.serial = 1, .guest_address = POOL_VA, .size = 64_KiB,
                         .flags = POOL_CPU_CACHED});
+    context.CreatePool({.serial = 2, .guest_address = TEXTURE_POOL_VA, .size = 1_MiB,
+                        .flags = 1 /* CPU_NO_ACCESS */});
+    constexpr u64 TARGET = 10;
+    context.CreateTexture({.target = 1, .format = 0x25, .width = 64, .height = 64, .depth = 1,
+                           .levels = 1, .serial = TARGET, .pool_serial = 2});
     //   AST.128 a[0x70], R0 (position x, y, z, w)
     constexpr Inst AstPosition{{0xff007322, 0x00007000, 0x00000cff, 0x000fe200}};
     constexpr u32 ONE_64TH = 0x3c800000;
@@ -3434,6 +3436,7 @@ TEST_CASE("NVN draw: with asynchronous shaders only the draws the emulated path 
     };
     const auto small = point(0);
     const auto large = point(0x3e800000);
+    const auto cold = point(0x3f000000);
     context.CreateProgram(MakeVertexProgram(VERTEX_PROGRAM, small));
     context.CreateProgram(MakeVertexProgram(VERTEX_PROGRAM + 1, large));
     // Every vertex stores 0x1337 at word 0 of storage buffer 0; the header says so.
@@ -3441,6 +3444,7 @@ TEST_CASE("NVN draw: with asynchronous shaders only the draws the emulated path 
     VC::ProgramDesc storing = MakeVertexProgram(VERTEX_PROGRAM + 2, store);
     storing.code[0][2] |= 0x01; // SPH word 0 bit 16: DoesGlobalStore
     context.CreateProgram(storing);
+    context.CreateProgram(MakeVertexProgram(VERTEX_PROGRAM + 3, cold));
 
     const auto row = [&](std::string_view name) {
         std::vector<VC::SinkStat> rows;
@@ -3456,10 +3460,16 @@ TEST_CASE("NVN draw: with asynchronous shaders only the draws the emulated path 
     constexpr u64 STORAGE = 0x4000;
     u64 seq = 0;
     /// One submission: `count` points of `program` (its samples reported at REPORTS + 16 * seq).
-    const auto draw = [&](u64 program, u32 count, bool discard) {
+    const auto draw = [&](u64 program, u32 count, bool discard, bool has_target) {
         ++seq;
         std::vector<u64> list;
-        Push(list, VC::Op::SetRenderTargets, VC::SetRenderTargetsPayload{0, 0}, {});
+        const VC::RenderTargetRef color{.texture = {.serial = TARGET}};
+        if (has_target) {
+            Push(list, VC::Op::SetRenderTargets, VC::SetRenderTargetsPayload{1, 0},
+                 {reinterpret_cast<const u8*>(&color), sizeof(color)});
+        } else {
+            Push(list, VC::Op::SetRenderTargets, VC::SetRenderTargetsPayload{0, 0}, {});
+        }
         const VC::ViewportRect viewport{0.0f, 0.0f, 64.0f, 64.0f};
         Push(list, VC::Op::SetViewports, VC::SetViewportsPayload{.first = 0, .count = 1},
              {reinterpret_cast<const u8*>(&viewport), sizeof(viewport)});
@@ -3478,19 +3488,29 @@ TEST_CASE("NVN draw: with asynchronous shaders only the draws the emulated path 
              VC::ReportCounterPayload{.address = POOL_VA + REPORTS + 16 * seq,
                                       .counter_type = SAMPLES_PASSED});
         PushEnd(list);
-        context.Submit(MakeSubmission(seq, std::move(list), {program, 1}));
+        context.Submit(MakeSubmission(seq, std::move(list), {program, 1, 2, TARGET}));
         REQUIRE(context.Wait(seq, 60s));
         return WordAt(data, REPORTS + 16 * seq);
     };
 
-    // A 1-vertex depth-less draw waits for its pipeline: drawn on its first use.
-    CHECK(draw(VERTEX_PROGRAM, 1, false) == 1);
+    CHECK(draw(VERTEX_PROGRAM + 1, 7, false, false) == 7);
+    CHECK(draw(VERTEX_PROGRAM + 3, 7, false, true) == 7);
     CHECK(row("draw skipped awaiting async pipeline") == 0);
-    // A 7-vertex depth-less draw may pop in later: skipped on its first use.
-    CHECK(draw(VERTEX_PROGRAM + 1, 7, false) == 0);
+
+    // Record a pass in successive frames to make the uncleared color target recurring.
+    for (u32 frame = 0; frame < 8; ++frame) {
+        context.Present({.seq = ++seq, .queue = 0});
+        REQUIRE(draw(VERTEX_PROGRAM, 1, false, true) == 1);
+    }
+
+    CHECK(draw(VERTEX_PROGRAM + 1, 7, false, true) == 0);
     CHECK(row("draw skipped awaiting async pipeline") == 1);
+
+    // A one-vertex draw on the same pipeline must wait for the pending compile.
+    CHECK(draw(VERTEX_PROGRAM + 1, 1, false, true) == 1);
+    CHECK(draw(VERTEX_PROGRAM + 1, 7, false, true) == 7);
     // A draw that stores to memory waits whatever its size.
-    draw(VERTEX_PROGRAM + 2, 7, true);
+    draw(VERTEX_PROGRAM + 2, 7, true, true);
     CHECK(WordAt(data, STORAGE) == 0x1337);
     CHECK(row("draw skipped awaiting async pipeline") == 1);
     const Vulkan::Nvn::ContextStats stats = context.Stats();

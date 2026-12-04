@@ -3103,7 +3103,8 @@ void RasterizerVulkan::TickFrame() {
                            capture->id, capture->sampled_max_bytes, std::move(capture->sampled_tics));
         }
         if (const auto change = VideoCore::Nx2Debug::TakeRejectChange()) {
-            pipeline_cache.RefreshDebugRejections(change->unrejected);
+            pipeline_cache.EvictPipelinesUsing(
+                pipeline_cache.RefreshDebugRejections(change->unrejected));
             if (change->unrejected) {
                 VideoCore::Nx2Debug::NoteUnrejectApplied();
             }

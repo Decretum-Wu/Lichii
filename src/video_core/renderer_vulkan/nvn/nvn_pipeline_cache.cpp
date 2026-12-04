@@ -120,7 +120,8 @@ bool PipelineBase::QueriesMatch(const TextureOracle& oracle) const {
 
 namespace {
 
-using Shader::Backend::SPIRV::EmitSPIRV;
+using Shader::Backend::SPIRV::EmitError;
+using Shader::Backend::SPIRV::TryEmitSPIRV;
 using Shader::Maxwell::ConvertLegacyToGeneric;
 
 /// Components of the input interface the emitter declares for a geometry stage: the generic
@@ -586,10 +587,7 @@ PipelineCache::Impl::Impl(const Device& device_, PipelineCacheOptions options_)
         // Run-time compiles block draws that cannot be skipped by the preload, so they run at
         // normal priority on their own threads (the preload workers are a background queue).
         const s64 hw = static_cast<s64>(std::thread::hardware_concurrency());
-        size_t threads = static_cast<size_t>(std::clamp<s64>(hw / 3, 2, 4));
-        if (const u32 forced = Debug::Get().async_workers; forced != 0) {
-            threads = forced; // EDEN_NX2_NVN_ASYNC_WORKERS: worker-count experiments
-        }
+        const size_t threads = static_cast<size_t>(std::clamp<s64>(hw / 3, 2, 4));
         async_worker_count = threads;
         LOG_INFO(Render_Vulkan, "[nvn] pipeline compile workers: {} (hardware threads {})", threads,
                  hw);
@@ -656,6 +654,7 @@ PipelineCache::Impl::~Impl() {
         std::scoped_lock lock{gpl_mutex};
         deferred_optimizes.clear();
     }
+    // The final cache read is safe on Intel Windows now that all pipeline workers have joined.
     if (new_since_vk_write.load() != 0 && DiskEnabled() && !vk_cache_path.empty()) {
         writer.Post([this] { WriteVkCache(); });
     }
@@ -1060,7 +1059,6 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
                 }
             }
             program.info.raw_coverage_program = program.info.raw_coverage ? source.hash : 0;
-            spirv = EmitSPIRV(translation_profile, runtime_info, program, bindings);
         } catch (const Shader::NotImplementedException& e) {
             reject(source.hash, stage, "emit", std::string{"NotImplemented: "} + e.what());
             return false;
@@ -1072,6 +1070,25 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
             return false;
         } catch (const std::exception& e) {
             reject(source.hash, stage, "emit", std::string{"Exception: "} + e.what());
+            return false;
+        }
+        if (const auto error =
+                TryEmitSPIRV(translation_profile, runtime_info, program, bindings, spirv)) {
+            std::string_view kind = "Exception";
+            switch (error->kind) {
+            case EmitError::Kind::NotImplemented:
+                kind = "NotImplemented";
+                break;
+            case EmitError::Kind::Logic:
+                kind = "Logic";
+                break;
+            case EmitError::Kind::Runtime:
+                kind = "Runtime";
+                break;
+            case EmitError::Kind::Other:
+                break;
+            }
+            reject(source.hash, stage, "emit", fmt::format("{}: {}", kind, error->message));
             return false;
         }
         if (stage == STAGE_GEOMETRY) {
@@ -1157,8 +1174,8 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
         record.layout.uses_bindless_table = bindless_mask != 0;
         record.layout.bindless_types_mask = bindless_mask;
         record.layout.requires_guest_warp =
-            is_compute && tensor_lowering == VideoCommon::NativeTensorLowering::Compact &&
-            programs[stage].info.UsesWarpOps();
+            programs[stage].info.UsesWarpOps() &&
+            (!is_compute || tensor_lowering == VideoCommon::NativeTensorLowering::Compact);
         for (const VC::DescriptorBinding& binding : layout.bindings) {
             if (static_cast<u32>(binding.stage) != stage) {
                 continue;

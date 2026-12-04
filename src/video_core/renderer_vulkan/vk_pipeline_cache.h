@@ -261,8 +261,9 @@ private:
                                bool is_mesh);
 
     /// The shared modules of these stages' SPIR-V, built if no pipeline holds them.
-    std::shared_ptr<const GraphicsShaderSet> FindOrMakeShaderSet(
-        const std::array<std::vector<u32>, Maxwell::MaxShaderStage>& code);
+    [[nodiscard]] VkResult FindOrMakeShaderSet(
+        const std::array<std::vector<u32>, Maxwell::MaxShaderStage>& code,
+        std::shared_ptr<const GraphicsShaderSet>& output);
 
     std::unique_ptr<GraphicsPipeline> CreateGraphicsPipeline(
         ShaderPools& pools, const GraphicsPipelineCacheKey& key,
@@ -323,6 +324,13 @@ private:
 
     /// Destroys graphics pipelines unused for a while, once the GPU is done with them.
     void EvictUnusedPipelines();
+
+public:
+    /// Drops the graphics pipelines built from any of these shader hashes, so the next draw
+    /// translates them again (debug server rejections).
+    void EvictPipelinesUsing(std::span<const u64> unique_hashes);
+
+private:
     u64 frame_count{};
     std::atomic<std::thread::id> draw_thread{}; ///< Thread of the first draw that looked up a pipeline
     std::deque<std::pair<u64, std::unique_ptr<GraphicsPipeline>>> evicted_pipelines; ///< (tick, pipeline)

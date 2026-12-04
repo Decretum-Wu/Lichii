@@ -43,7 +43,10 @@ struct FuncTraits<ReturnType_ (*)(Args...)> {
 
 template <auto func, typename... Args>
 void SetDefinition(EmitContext& ctx, IR::Inst* inst, Args... args) {
-    inst->SetDefinition<Id>(func(ctx, std::forward<Args>(args)...));
+    const Id result = func(ctx, std::forward<Args>(args)...);
+    if (!ctx.error) {
+        inst->SetDefinition<Id>(result);
+    }
 }
 
 #ifdef _MSC_VER
@@ -110,7 +113,7 @@ void EmitInst(EmitContext& ctx, IR::Inst* inst) {
 #include "shader_recompiler/frontend/ir/opcodes.inc"
 #undef OPCODE
     }
-    throw LogicError("Invalid opcode {}", inst->GetOpcode());
+    ctx.error.emplace(EmitError::Kind::Logic, fmt::format("Invalid opcode {}", inst->GetOpcode()));
 }
 
 Id TypeId(const EmitContext& ctx, IR::Type type) {
@@ -173,6 +176,10 @@ void Traverse(EmitContext& ctx, IR::Program& program) {
             ctx.AddLabel(label);
             for (IR::Inst& inst : node.data.block->Instructions()) {
                 EmitInst(ctx, &inst);
+                if (ctx.error) {
+                    ctx.error->message += fmt::format(" (opcode {})", inst.GetOpcode());
+                    return;
+                }
             }
             break;
         }
@@ -245,7 +252,9 @@ Id DefineMain(EmitContext& ctx, IR::Program& program) {
         block->SetDefinition(ctx.OpLabel());
     }
     Traverse(ctx, program);
-    ctx.OpFunctionEnd();
+    if (!ctx.error) {
+        ctx.OpFunctionEnd();
+    }
     return main;
 }
 
@@ -627,11 +636,11 @@ void RewriteOpcodes(std::vector<u32>& code, std::span<const std::pair<u32, spv::
 // Replaces the OpStore markers of the mesh instructions Sirit cannot emit: OpStore(vertices,
 // primitives) becomes OpSetMeshOutputsEXT, and OpStore(x, y), OpStore(z, payload), OpReturn
 // becomes the OpEmitMeshTasksEXT terminator.
-void PatchMeshInstructions(std::vector<u32>& code, const EmitContext& ctx) {
+bool PatchMeshInstructions(std::vector<u32>& code, const EmitContext& ctx) {
     const bool set_outputs{Sirit::ValidId(ctx.mesh_outputs_marker[0])};
     const bool emit_tasks{Sirit::ValidId(ctx.mesh_tasks_marker[0])};
     if (!set_outputs && !emit_tasks) {
-        return;
+        return true;
     }
     const auto store_at = [&](size_t offset, Id pointer, Id object) {
         return offset + 2 < code.size() &&
@@ -664,16 +673,22 @@ void PatchMeshInstructions(std::vector<u32>& code, const EmitContext& ctx) {
         }
         offset += word_count;
     }
-    if (!patched) {
-        throw LogicError("Mesh instruction markers not found");
-    }
+    return patched;
 }
-} // Anonymous namespace
 
-std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_info, IR::Program& program, Bindings& bindings) {
-    EmitContext ctx{profile, runtime_info, program, bindings};
+std::optional<EmitError> EmitSPIRVImpl(const Profile& profile, const RuntimeInfo& runtime_info,
+                                     IR::Program& program, Bindings& bindings,
+                                     std::vector<u32>& code) {
+    Bindings next_bindings = bindings;
+    EmitContext ctx{profile, runtime_info, program, next_bindings};
     DefineSoftwareMatrixFunctions(ctx, program);
+    if (ctx.error) {
+        return std::move(ctx.error);
+    }
     const Id main{DefineMain(ctx, program)};
+    if (ctx.error) {
+        return std::move(ctx.error);
+    }
     DefineEntryPoint(program, ctx, main);
     if (profile.support_float_controls) {
         ctx.AddExtension("SPV_KHR_float_controls");
@@ -683,13 +698,50 @@ std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_in
     SetupCapabilities(profile, program.info, ctx);
     SetupTransformFeedbackCapabilities(ctx, main);
     PatchPhiNodes(program, ctx);
-    std::vector<u32> code{ctx.Assemble()};
-    RewriteOpcodes(code, ctx.opcode_rewrites);
-    PatchMeshInstructions(code, ctx);
+    std::vector<u32> next_code{ctx.Assemble()};
+    RewriteOpcodes(next_code, ctx.opcode_rewrites);
+    if (!PatchMeshInstructions(next_code, ctx)) {
+        return EmitError{EmitError::Kind::Logic, "Mesh instruction markers not found"};
+    }
     if (ctx.cooperative_hmma) {
-        PatchCooperativeHmma(code, *ctx.cooperative_hmma);
+        PatchCooperativeHmma(next_code, *ctx.cooperative_hmma);
     }
     program.info.uses_cooperative_matrix = ctx.cooperative_hmma.has_value();
+    code = std::move(next_code);
+    bindings = next_bindings;
+    return std::nullopt;
+}
+} // Anonymous namespace
+
+std::optional<EmitError> TryEmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_info,
+                                     IR::Program& program, Bindings& bindings,
+                                     std::vector<u32>& code) try {
+    return EmitSPIRVImpl(profile, runtime_info, program, bindings, code);
+} catch (const NotImplementedException& error) {
+    return EmitError{EmitError::Kind::NotImplemented, error.what()};
+} catch (const LogicError& error) {
+    return EmitError{EmitError::Kind::Logic, error.what()};
+} catch (const RuntimeError& error) {
+    return EmitError{EmitError::Kind::Runtime, error.what()};
+} catch (const std::exception& error) {
+    return EmitError{EmitError::Kind::Other, error.what()};
+}
+
+std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_info,
+                          IR::Program& program, Bindings& bindings) {
+    std::vector<u32> code;
+    if (auto error = EmitSPIRVImpl(profile, runtime_info, program, bindings, code)) {
+        switch (error->kind) {
+        case EmitError::Kind::NotImplemented:
+            throw NotImplementedException{std::move(error->message), NotImplementedException::FormattedMessage{}};
+        case EmitError::Kind::Logic:
+            throw LogicError("{}", error->message);
+        case EmitError::Kind::Runtime:
+            throw RuntimeError("{}", error->message);
+        case EmitError::Kind::Other:
+            throw Exception{std::move(error->message)};
+        }
+    }
     return code;
 }
 

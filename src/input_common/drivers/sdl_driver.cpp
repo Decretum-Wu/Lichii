@@ -838,10 +838,11 @@ std::vector<Common::ParamPackage> SDLDriver::GetInputDevices() const {
     for (const auto& [key, value] : joystick_map) {
         for (const auto& joystick : value) {
             if (joystick->IsJoyconRight()) {
-                if (!joycon_pairs.contains(joystick->GetPort())) {
+                const auto pair = joycon_pairs.find(joystick->GetPort());
+                if (pair == joycon_pairs.end()) {
                     continue;
                 }
-                const auto joystick2 = joycon_pairs.at(joystick->GetPort());
+                const auto& joystick2 = pair->second;
 
                 const std::string name =
                     fmt::format("{} {}", "Nintendo Dual Joy-Con", joystick->GetPort());

@@ -8,9 +8,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstddef>
-#include <future>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "common/common_types.h"
@@ -121,6 +121,7 @@ void RemoveUnavailableLayers(const vk::InstanceDispatch& dld, std::vector<const 
     if (!layer_properties) {
         LOG_ERROR(Render_Vulkan, "Failed to query layer properties, disabling layers");
         layers.clear();
+        return;
     }
     std::erase_if(layers, [&layer_properties](const char* layer) {
         const auto comp = [layer](const VkLayerProperties& layer_property) {
@@ -136,20 +137,20 @@ void RemoveUnavailableLayers(const vk::InstanceDispatch& dld, std::vector<const 
 }
 } // Anonymous namespace
 
-vk::Instance CreateInstance(const Common::DynamicLibrary& library, vk::InstanceDispatch& dld,
-                            u32 required_version, Core::Frontend::WindowSystemType window_type,
-                            bool enable_validation) {
+VkResult TryCreateInstance(const Common::DynamicLibrary& library, vk::InstanceDispatch& dld,
+                           u32 required_version, vk::Instance& output,
+                           Core::Frontend::WindowSystemType window_type, bool enable_validation) {
     if (!library.IsOpen()) {
         LOG_ERROR(Render_Vulkan, "Vulkan library not available");
-        throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+        return VK_ERROR_INITIALIZATION_FAILED;
     }
     if (!library.GetSymbol("vkGetInstanceProcAddr", &dld.vkGetInstanceProcAddr)) {
         LOG_ERROR(Render_Vulkan, "vkGetInstanceProcAddr not present in Vulkan");
-        throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+        return VK_ERROR_INITIALIZATION_FAILED;
     }
     if (!vk::Load(dld)) {
         LOG_ERROR(Render_Vulkan, "Failed to load Vulkan function pointers");
-        throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+        return VK_ERROR_INITIALIZATION_FAILED;
     }
     // Enumerate instance extensions exactly once. RequiredExtensions() used to enumerate a second
     // time internally; if the driver returned a different set between the two calls (a real TOCTOU
@@ -159,12 +160,13 @@ vk::Instance CreateInstance(const Common::DynamicLibrary& library, vk::InstanceD
     auto const properties = vk::EnumerateInstanceExtensionProperties(dld);
     if (!properties) {
         LOG_ERROR(Render_Vulkan, "Failed to query instance extension properties");
-        throw vk::Exception(VK_ERROR_EXTENSION_NOT_PRESENT);
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
     std::vector<const char*> const extensions =
         RequiredExtensions(dld, *properties, window_type, enable_validation);
-    if (!AreExtensionsSupported(dld, *properties, extensions))
-        throw vk::Exception(VK_ERROR_EXTENSION_NOT_PRESENT);
+    if (!AreExtensionsSupported(dld, *properties, extensions)) {
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
     std::vector<const char*> layers = Layers(enable_validation);
     RemoveUnavailableLayers(dld, layers);
 
@@ -173,17 +175,21 @@ vk::Instance CreateInstance(const Common::DynamicLibrary& library, vk::InstanceD
         LOG_ERROR(Render_Vulkan, "Vulkan {}.{} is not supported, {}.{} is required",
                   VK_VERSION_MAJOR(available_version), VK_VERSION_MINOR(available_version),
                   VK_VERSION_MAJOR(required_version), VK_VERSION_MINOR(required_version));
-        throw vk::Exception(VK_ERROR_INCOMPATIBLE_DRIVER);
+        return VK_ERROR_INCOMPATIBLE_DRIVER;
     }
-    vk::Instance instance =
-        std::async([&] {
-            return vk::Instance::Create(available_version, layers, extensions, dld);
-        }).get();
+    vk::Instance instance;
+    if (const VkResult result = vk::Instance::Create(layers, extensions, dld, instance);
+        result != VK_SUCCESS) {
+        return result;
+    }
+    const auto destroy = dld.vkDestroyInstance;
     if (!vk::Load(*instance, dld)) {
         LOG_ERROR(Render_Vulkan, "Failed to load Vulkan instance function pointers");
-        throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+        dld.vkDestroyInstance = destroy;
+        return VK_ERROR_INITIALIZATION_FAILED;
     }
-    return instance;
+    output = std::move(instance);
+    return VK_SUCCESS;
 }
 
 } // namespace Vulkan

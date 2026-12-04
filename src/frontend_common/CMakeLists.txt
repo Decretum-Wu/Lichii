@@ -20,6 +20,17 @@ add_library(frontend_common STATIC
     mod_manager.h mod_manager.cpp
     nx_archive.h nx_archive.cpp)
 
+if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    target_compile_options(frontend_common PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
+    set_property(SOURCE
+        mod_manager.cpp
+        nx_archive.cpp
+        tester_build.cpp
+        update_checker.cpp
+        APPEND PROPERTY COMPILE_OPTIONS -fexceptions
+    )
+endif()
+
 if (ENABLE_UPDATE_CHECKER)
     # Embed tools/tester-build/recipe.json for branches that predate the file. The tests target
     # compiles the same generated source.

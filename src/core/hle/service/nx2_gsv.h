@@ -64,6 +64,7 @@
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/k_transfer_memory.h"
 #include "core/hle/kernel/svc_results.h"
+#include "core/hle/nvn/hle_running.h"
 #include "core/hle/nvn/hle_runtime.h"
 #include "core/memory.h"
 #include "video_core/host1x/host1x.h"
@@ -3683,6 +3684,13 @@ private:
         decoder->Render(*frame.picture, layout.format, width, height, layout.pitch,
                         layout.chroma_offset, bytes);
         DumpFrame(bytes, layout, width, height);
+        if (Settings::GetDebugKnobAt(VideoCommon::Nx2Knob::SkipMkwMovieUpload) &&
+            width == 640 && height == 360 && layout.format == Tegra::Host1x::Nx2PictureFormat::Nv12 &&
+            system.GetApplicationProcessProgramID() == Settings::MarioKartWorldProgramId &&
+            Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan &&
+            !Core::NvnHle::HleRunning()) {
+            return {width, height};
+        }
         memory.WriteBlock(address, bytes.data(), layout.pitch * height);
         if (layout.format == Tegra::Host1x::Nx2PictureFormat::Nv12) {
             memory.WriteBlock(address + layout.chroma_offset, bytes.data() + layout.chroma_offset,

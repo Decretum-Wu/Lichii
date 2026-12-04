@@ -33,6 +33,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
+#include "video_core/vulkan_common/vk_enum_string_helper.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
@@ -156,6 +157,15 @@ bool Scheduler::WaitSubmitted(u64 tick) {
                     tick);
         split.RequestIdleHook();
     }
+}
+
+VkResult Scheduler::FlushForWait(u64 tick) try {
+    Flush();
+    return VK_SUCCESS;
+} catch (const vk::Exception& exception) {
+    LOG_CRITICAL(Render_Vulkan, "Flushing commands to wait for GPU tick {} failed: {}", tick,
+                 exception.what());
+    return exception.GetResult();
 }
 
 void Scheduler::Finish(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore) {
@@ -553,24 +563,27 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
             on_submit();
         }
 
-        std::scoped_lock lock{submit_mutex};
-        switch (const VkResult result = master_semaphore->SubmitQueue(
-                    cmdbuf, current_upload_cmdbuf, signal_semaphore, wait_semaphore, signal_value)) {
-        case VK_SUCCESS:
+        VkResult result;
+        {
+            std::scoped_lock lock{submit_mutex};
+            result = master_semaphore->SubmitQueue(cmdbuf, current_upload_cmdbuf, signal_semaphore,
+                                                   wait_semaphore, signal_value);
+        }
+        if (result == VK_SUCCESS) {
             // Log successful queue submission
             if (GPU::Logging::IsActive() &&
                 Settings::values.gpu_log_vulkan_calls.GetValue()) {
                 GPU::Logging::GPULogger::GetInstance().LogVulkanCall(
                     "vkQueueSubmit", "", VK_SUCCESS);
             }
-            break;
-        case VK_ERROR_DEVICE_LOST:
-            device.ReportLoss();
-            [[fallthrough]];
-        default:
-            vk::Check(result);
-            break;
+            return;
         }
+        LOG_CRITICAL(Render_Vulkan, "Submitting GPU tick {} failed: {}", signal_value,
+                     string_VkResult(result));
+        if (result == VK_ERROR_DEVICE_LOST) {
+            device.ReportLoss();
+        }
+        vk::Check(result);
     });
     commands_pending = false;
     chunk->MarkSubmit();

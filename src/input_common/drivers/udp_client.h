@@ -150,7 +150,7 @@ private:
     void OnVersion(Response::Version);
     void OnPortInfo(Response::PortInfo);
     void OnPadData(Response::PadData, std::size_t client);
-    void StartCommunication(std::size_t client, const std::string& host, u16 port);
+    bool StartCommunication(std::size_t client, const std::string& host, u16 port);
     PadIdentifier GetPadIdentifier(std::size_t pad_index) const;
     Common::UUID GetHostUUID(const std::string& host) const;
 
@@ -171,6 +171,7 @@ public:
         Ready,
         Stage1Completed,
         Completed,
+        Failed,
     };
     /**
      * Constructs and starts the job with the specified parameter.

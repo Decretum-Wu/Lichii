@@ -130,7 +130,7 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
 
         // Notify the debugger and go to sleep if a breakpoint was hit,
         // or if the thread is unable to continue for any reason.
-        if (breakpoint || prefetch_abort) {
+        if (breakpoint || prefetch_abort || True(hr & Core::HaltReason::CodeGenerationFailure)) {
             if (breakpoint) {
                 interface->RewindBreakpointInstruction();
                 // RewindBreakpointInstruction sets the JIT state to the

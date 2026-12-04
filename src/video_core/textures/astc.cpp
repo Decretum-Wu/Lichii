@@ -22,6 +22,7 @@
 
 #include "common/alignment.h"
 #include "common/common_types.h"
+#include "common/swap.h"
 #include <ranges>
 #include "video_core/textures/astc.h"
 #include "video_core/textures/workers.h"
@@ -1703,6 +1704,10 @@ static void FillError(std::span<const u8, 16> block, std::span<u32> outBuf,
     std::ranges::fill(outBuf.first(blockWidth * blockHeight), empty ? 0u : 0xffff00ffu);
 }
 
+static constexpr bool ValidVoidExtent(u32 low_s, u32 high_s, u32 low_t, u32 high_t) {
+    return (low_s & high_s & low_t & high_t) == 0x1fff || (low_s < high_s && low_t < high_t);
+}
+
 static void DecompressBlock(std::span<const u8, 16> inBuf, const u32 blockWidth,
                             const u32 blockHeight, std::span<u32, 12 * 12> outBuf, bool srgb) {
     InputBitStream strm(inBuf);
@@ -1719,7 +1724,7 @@ static void DecompressBlock(std::span<const u8, 16> inBuf, const u32 blockWidth,
         const u32 high_s = strm.ReadBits<13>();
         const u32 low_t = strm.ReadBits<13>();
         const u32 high_t = strm.ReadBits<13>();
-        if ((low_s & high_s & low_t & high_t) != 0x1fff && (low_s >= high_s || low_t >= high_t)) {
+        if (!ValidVoidExtent(low_s, high_s, low_t, high_t)) {
             FillError(inBuf, outBuf, blockWidth, blockHeight);
             return;
         }
@@ -2173,6 +2178,15 @@ Channels ClassifyChannels(std::span<const uint8_t> data, uint32_t block_width,
         any_block = true;
         if (info.void_extent) {
             if ((low & 0xC00) != 0xC00 || info.void_extent_hdr) {
+                return Channels::Rgba;
+            }
+            // Both decoders use magenta for invalid bounds, even if the stored endpoints are grey.
+            u64_le header;
+            std::memcpy(&header, block.data(), sizeof(header));
+            const u64 coordinates = static_cast<u64>(header) >> 12;
+            constexpr u64 mask = 0x1fff;
+            if (!ValidVoidExtent(coordinates & mask, (coordinates >> 13) & mask,
+                                 (coordinates >> 26) & mask, (coordinates >> 39) & mask)) {
                 return Channels::Rgba;
             }
             // One RGBA16 UNORM colour in bits 64-127.
