@@ -609,7 +609,9 @@ void TextureCache<P>::TickFrame() {
             for (const ImageViewId id : image.image_view_ids) {
                 slot_image_views.erase(id);
             }
-            total_used_memory -= (std::min)(total_used_memory, ImageMemoryBytes(image));
+            const u64 scaled_bytes = image.HasScaled() ? GetScaledImageSizeBytes(image) : 0;
+            total_used_memory -=
+                (std::min)(total_used_memory, ImageMemoryBytes(image) + scaled_bytes);
             slot_images.erase(entry.id);
             return true;
         });
@@ -852,7 +854,7 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
         }
     } while (has_deleted_images || (blacklist && has_blacklisted));
     if (!compute && replace_feedback) {
-        ReplaceColorFeedbackViews(views);
+        ReplaceAttachmentFeedbackViews(views);
     }
 }
 
@@ -971,27 +973,37 @@ void TextureCache<P>::RememberSampledBindings(SampledBindingMemo& memo, bool lin
 template <class P>
 void TextureCache<P>::FinishReusedSampledBindings(std::span<ImageViewInOut> views) {
     has_deleted_images = false;
-    ReplaceColorFeedbackViews(views);
+    ReplaceAttachmentFeedbackViews(views);
 }
 
 template <class P>
-void TextureCache<P>::ReplaceColorFeedbackViews(std::span<ImageViewInOut> views) {
+void TextureCache<P>::ReplaceAttachmentFeedbackViews(std::span<ImageViewInOut> views,
+                                                     DepthFeedback depth_feedback) {
     // A draw that samples its own colour target reads it while the host writes it, a feedback
     // loop: RADV reads compressed tiles back as garbage (DK Bananza's video panel came out in
     // tiles). Maxwell reads the texel before the draw's write lands, so sample a copy instead.
     const auto& regs = maxwell3d->regs;
-    if (views.empty() || regs.rt_control.count == 0) {
+    if (views.empty()) {
         return;
     }
     std::array<GPUVAddr, NUM_RT> rt_addrs{};
     u32 rt_count = 0;
-    for (u32 index = 0; index < regs.rt_control.count; ++index) {
-        const auto& rt = regs.rt[regs.rt_control.Map(index)];
-        if (rt.format != Tegra::RenderTargetFormat::NONE) {
-            rt_addrs[rt_count++] = rt.Address();
+    const bool depth_snapshot = depth_feedback != DepthFeedback::None;
+    if (depth_snapshot) {
+        if (!rt_depth_image_id || (depth_feedback == DepthFeedback::Reuse &&
+                                   depth_feedback_source != rt_depth_image_id)) {
+            EndDepthFeedback();
+            return;
+        }
+    } else {
+        for (u32 index = 0; index < regs.rt_control.count; ++index) {
+            const auto& rt = regs.rt[regs.rt_control.Map(index)];
+            if (rt.format != Tegra::RenderTargetFormat::NONE) {
+                rt_addrs[rt_count++] = rt.Address();
+            }
         }
     }
-    if (rt_count == 0) {
+    if (!depth_snapshot && rt_count == 0) {
         return;
     }
     boost::container::small_vector<ImageId, 4> used_shadows;
@@ -1006,53 +1018,77 @@ void TextureCache<P>::ReplaceColorFeedbackViews(std::span<ImageViewInOut> views)
             continue;
         }
         const ImageId image_id = image_view.image_id;
-        const GPUVAddr gpu_addr = slot_images[image_id].gpu_addr;
-        bool is_target = false;
+        const auto& source = slot_images[image_id];
+        const GPUVAddr gpu_addr = source.gpu_addr;
+        const bool rescaled = source.IsRescaled();
+        bool is_target = depth_snapshot && image_id == rt_depth_image_id;
         for (u32 index = 0; index < rt_count; ++index) {
             is_target |= rt_addrs[index] == gpu_addr;
         }
-        // ponytail: rescaled and multisampled targets keep the loop; copy them when a game needs
-        // it.
-        if (!is_target || True(slot_images[image_id].flags & ImageFlagBits::Rescaled) ||
-            slot_images[image_id].info.num_samples != 1) {
+        // Colour feedback still uses the original path for rescaled and multisampled targets.
+        if (!is_target || (!depth_snapshot && rescaled) || source.info.num_samples != 1 ||
+            (depth_snapshot && VideoCore::Surface::GetFormatType(source.info.format) !=
+                                   VideoCore::Surface::SurfaceType::Depth)) {
             last_non_target_view = view.id;
             continue;
         }
         const auto same_shape = [&](const FeedbackShadow& entry) {
-            if (std::ranges::find(used_shadows, entry.id) != used_shadows.end()) {
+            if (!depth_snapshot && std::ranges::find(used_shadows, entry.id) != used_shadows.end()) {
                 return false;
             }
-            const ImageInfo& a = slot_images[entry.id].info;
-            const ImageInfo& b = slot_images[image_id].info;
-            return a.type == b.type && a.format == b.format && a.size == b.size &&
+            const auto& shadow = slot_images[entry.id];
+            const ImageInfo& a = shadow.info;
+            const ImageInfo& b = source.info;
+            return shadow.IsRescaled() == rescaled && a.type == b.type &&
+                   a.format == b.format && a.size == b.size &&
                    a.resources.levels == b.resources.levels &&
                    a.resources.layers == b.resources.layers;
         };
         auto it = std::ranges::find_if(feedback_shadows, same_shape);
+        const bool same_depth_snapshot = depth_snapshot && it != feedback_shadows.end() &&
+                                         depth_feedback_source == image_id &&
+                                         it->source == image_id && it->last_frame == frame_tick;
+        if (depth_feedback == DepthFeedback::Reuse && !same_depth_snapshot) {
+            continue;
+        }
         if (it == feedback_shadows.end()) {
-            const ImageInfo info = slot_images[image_id].info;
-            const DAddr cpu_addr = slot_images[image_id].cpu_addr;
+            const ImageInfo info = source.info;
+            const DAddr cpu_addr = source.cpu_addr;
             const ImageId id = slot_images.insert(runtime, info, gpu_addr, cpu_addr);
             total_used_memory += ImageMemoryBytes(slot_images[id]);
             feedback_shadows.push_back({id, frame_tick});
-            LOG_INFO(HW_GPU, "Colour target {}x{} format {} sampled by its own draw: copying it",
-                     info.size.width, info.size.height, static_cast<u32>(info.format));
+            LOG_INFO(HW_GPU, "{} target {}x{} format {} sampled by its own draw: copying it",
+                     depth_snapshot ? "Depth" : "Colour", info.size.width, info.size.height,
+                     static_cast<u32>(info.format));
             it = std::prev(feedback_shadows.end());
         }
         const ImageId shadow_id = it->id;
         it->last_frame = frame_tick;
-        used_shadows.push_back(shadow_id);
+        if (depth_snapshot) {
+            depth_feedback_source = image_id;
+        } else {
+            used_shadows.push_back(shadow_id);
+        }
         Image& image = slot_images[image_id];
         Image& shadow = slot_images[shadow_id];
         const bool current = it->source == image_id && it->source_tick == image.modification_tick &&
                              False(image.flags & (ImageFlagBits::CpuModified | ImageFlagBits::Remapped));
-        if (current && it->dirty_region) {
-            runtime.CopyImage(shadow, image, std::span{&*it->dirty_region, 1});
-        } else {
-            const auto copies = MakeShrinkImageCopies(shadow.info, image.info, SubresourceBase{});
-            runtime.CopyImage(shadow, image, copies);
+        if (!same_depth_snapshot) {
+            if (!depth_snapshot && current && it->dirty_region) {
+                runtime.CopyImage(shadow, image, std::span{&*it->dirty_region, 1});
+            } else {
+                const auto& resolution = Settings::values.resolution_info;
+                const auto copies = MakeShrinkImageCopies(
+                    shadow.info, image.info, SubresourceBase{}, rescaled ? resolution.up_scale : 1,
+                    rescaled ? resolution.down_shift : 0);
+                const bool had_scaled = shadow.HasScaled();
+                runtime.CopyImage(shadow, image, copies, /*discard_destination=*/true);
+                if (!had_scaled && shadow.HasScaled()) {
+                    total_used_memory += GetScaledImageSizeBytes(shadow);
+                }
+            }
         }
-        it->source = feedback_draw_region ? image_id : ImageId{};
+        it->source = depth_snapshot || feedback_draw_region ? image_id : ImageId{};
         it->source_tick = image.modification_tick;
         it->dirty_region.reset();
         const auto view_it = std::ranges::find(image.image_view_ids, view.id);
@@ -1331,6 +1367,9 @@ bool TextureCache<P>::RescaleRenderTargets() {
 template <class P>
 void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
     using namespace VideoCommon::Dirty;
+    if (is_clear) {
+        EndDepthFeedback();
+    }
     struct ClearingScope {
         bool& flag;
         ~ClearingScope() {

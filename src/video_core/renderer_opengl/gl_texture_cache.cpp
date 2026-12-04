@@ -577,7 +577,8 @@ u64 TextureCacheRuntime::GetDeviceMemoryUsage() const {
 }
 
 void TextureCacheRuntime::CopyImage(Image& dst_image, Image& src_image,
-                                    std::span<const ImageCopy> copies) {
+                                    std::span<const ImageCopy> copies,
+                                    bool /*discard_destination*/) {
     const GLuint dst_name = dst_image.Handle();
     const GLuint src_name = src_image.Handle();
     const GLenum dst_target = ImageTarget(dst_image.info);

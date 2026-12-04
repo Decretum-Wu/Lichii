@@ -700,6 +700,11 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, bool use_generated_indices
     buffer_cache.SetUniformBuffersState(enabled_uniform_buffer_masks, &uniform_buffer_sizes);
 
     const auto& regs{maxwell3d->regs};
+    const bool uses_depth_feedback = depth_feedback != VideoCommon::DepthFeedback::None;
+    if (uses_depth_feedback) {
+        // Resolve the depth attachment and its scale before looking up its sampled views.
+        texture_cache.UpdateRenderTargets(false);
+    }
     const auto& scissor = regs.scissor_test[0];
     // This is the unscaled upper-left case of UpdateScissorsState. Other raster state
     // and shaders with writes outside the attachment use full feedback snapshots.
@@ -923,8 +928,13 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, bool use_generated_indices
                     sampled_bindings, via_header_index,
                     {sampled_inputs.data(), sampled_inputs.size()}, view_span, sampler_span);
             }
-            texture_cache.ReplaceColorFeedbackViews(view_span);
+            texture_cache.ReplaceAttachmentFeedbackViews(view_span);
         }
+    }
+    if (uses_depth_feedback) {
+        texture_cache.ReplaceAttachmentFeedbackViews({views.data(), views.size()}, depth_feedback);
+    } else {
+        texture_cache.EndDepthFeedback();
     }
     if (RecordingSampledTextures() || VideoCommon::ResourceTrace::Sampling()) {
         sampled_images.clear();
@@ -1114,7 +1124,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, bool use_generated_indices
     }
     {
         Profile::Scope scope{Profile::Zone::RenderTargets};
-        texture_cache.UpdateRenderTargets(false);
+        if (!uses_depth_feedback) {
+            texture_cache.UpdateRenderTargets(false);
+        }
         const std::span<const VideoCommon::ImageViewInOut> view_span{views.data(), views.size()};
         if (!view_span.empty()) {
             texture_cache.CheckFeedbackLoop(view_span);

@@ -312,6 +312,10 @@ public:
         stage_debug = std::move(stage_debug_);
     }
 
+    void SetDepthFeedback(VideoCommon::DepthFeedback feedback) {
+        depth_feedback = feedback;
+    }
+
     /// The stages as a JSON field (`,"stages":[...]`) for the frame dump.
     [[nodiscard]] std::string StageDebugJson() const;
 
@@ -389,6 +393,7 @@ private:
     std::shared_ptr<LibraryPartsTask> library_parts_task;
 
     std::array<Shader::Info, NUM_STAGES> stage_infos;
+    VideoCommon::DepthFeedback depth_feedback{};
     std::array<std::vector<VideoCommon::TextureHandleCache>, NUM_STAGES> handle_caches;
     VideoCommon::SampledBindingMemo sampled_bindings;
     bool direct_sampled_bindings{};
