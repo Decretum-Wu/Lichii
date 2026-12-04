@@ -239,7 +239,7 @@ TEST_CASE("JCMS publishes a stationary two-hand hold across ring wrap", "[hid][j
         CHECK(ring.ReadCurrentEntry().state.sampling_number == 101);
         for (u64 sample = 86; sample <= 101; ++sample) {
             const auto& entry = ring.entries[sample % 17];
-            CHECK(entry.sampling_number == sample * 2);
+            CHECK(static_cast<u64>(entry.sampling_number) == sample * 2);
             CHECK(entry.state.sampling_number == sample);
             CHECK(entry.state.attributes == 3);
             CHECK(entry.state.dx == 0);
