@@ -80,6 +80,7 @@ static_assert(sizeof(DeviceLifo) == 0x818);
 static_assert(LifoOffset + HandleCount * sizeof(DeviceLifo) <= InfoOffset);
 
 std::vector<u8> MakeLayout(bool use_left);
+Core::HID::NpadButton GetNpadButtons(bool primary, bool secondary, bool use_left);
 
 struct Pointer {
     DeviceState Sample(f32 x, f32 y, bool primary, bool secondary, bool enabled);
