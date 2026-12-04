@@ -118,6 +118,7 @@ private:
     Result SetNmousePointerRanges(s32 width, s32 height, CallerAppletResourceUserId aruid);
     Result GetNmousePointerRanges(Out<s32> width, Out<s32> height,
                                  CallerAppletResourceUserId aruid);
+    Result SetNmousePointerPosition(s32 x, s32 y, CallerAppletResourceUserId aruid, u64 handle);
     Result SetSupportedNpadStyleSet(Core::HID::NpadStyleSet supported_style_set,
                                     ClientAppletResourceUserId aruid);
     Result GetSupportedNpadStyleSet(Out<Core::HID::NpadStyleSet> out_supported_style_set,
