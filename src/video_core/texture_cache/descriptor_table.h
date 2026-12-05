@@ -64,8 +64,8 @@ public:
             GPUVAddr addr = current_gpu_addr + size_t{first} * sizeof(T);
             for (size_t left = size_t{count} * sizeof(T); left != 0;) {
                 const size_t bytes =
-                    (std::min)(left, Core::Memory::LICHII_PAGESIZE -
-                                         (addr & Core::Memory::LICHII_PAGEMASK));
+                    (std::min<size_t>)(left, Core::Memory::LICHII_PAGESIZE -
+                                                 (addr & Core::Memory::LICHII_PAGEMASK));
                 const u8* host = gpu_memory.GetPointer(addr);
                 if (!host || std::memcmp(host, expected, bytes) != 0) {
                     return false;
