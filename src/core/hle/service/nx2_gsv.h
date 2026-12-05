@@ -2188,9 +2188,8 @@ private:
              system.Host1x().GetSyncpointManager().IsReadyGuest(~w[22], w[24]));
         std::optional<Nx2PresentReleases::Release> release;
         std::chrono::steady_clock::time_point hold_until{};
-        std::chrono::steady_clock::time_point release_deadline{};
         if (queueable) {
-            release = QueueRelease(pacing, !release_paced, hold_until, release_deadline);
+            release = QueueRelease(pacing, !release_paced, hold_until);
         }
         if (!Composite(w[5], ~w[22], w[24], w[7], w[8],
                        release ? release->on_composited : std::function<void()>{}) &&
@@ -2207,10 +2206,10 @@ private:
         const auto paced = std::chrono::steady_clock::now();
         if (const u32 recorder = w[18] & 0xf; recorder != 0) {
             // A queued present is shown when its release is due, not when it returns.
-            const auto shown_in = release ? std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                release_deadline - paced)
+            auto& timing = system.CoreTiming();
+            const auto shown_in = release ? release->deadline - timing.GetGlobalTimeNs()
                                           : std::chrono::nanoseconds{0};
-            m_recorded_ticks[recorder - 1] = system.CoreTiming().GetClockTicksIn(shown_in);
+            m_recorded_ticks[recorder - 1] = timing.GetClockTicksIn(shown_in);
         }
         if (const auto* const process = system.ApplicationProcess(); process != nullptr) {
             UpdateFrameInterval(*process, entered);
@@ -2302,14 +2301,13 @@ private:
      * Queues this present's release fence in place of holding it until its deadline: the buffer is
      * released once the deadline has passed and the renderer composited it. With `hold`, a present
      * still holds until the previous release's deadline (`hold_until`), so a game cycling any number
-     * of buffer slots stays at most one frame ahead of the pacing. `release_deadline` is when
-     * this release is due. Returns nothing to keep the blocking path: under #2178's cap, which
-     * holds every present, or when no release can be queued.
+     * of buffer slots stays at most one frame ahead of the pacing. Returns nothing to keep the
+     * blocking path: under #2178's cap, which holds every present, or when no release can be
+     * queued.
      */
     std::optional<Nx2PresentReleases::Release> QueueRelease(
         const std::optional<PresentPacing>& pacing, bool hold,
-        std::chrono::steady_clock::time_point& hold_until,
-        std::chrono::steady_clock::time_point& release_deadline) {
+        std::chrono::steady_clock::time_point& hold_until) {
         if (pacing && pacing->capped) {
             return std::nullopt;
         }
@@ -2335,17 +2333,16 @@ private:
         // Deadlines keep the pacer's interval and catch-up; CoreTiming has another epoch, so the
         // queue gets the time left.
         Nx2PresentPacer pacer{m_present_pacer};
-        const auto now = std::chrono::steady_clock::now();
         std::chrono::nanoseconds wait{};
         bool reset = false;
         if (pacing) {
+            const auto now = std::chrono::steady_clock::now();
             const auto step = pacer.Advance(now, pacing->interval);
             wait = std::chrono::duration_cast<std::chrono::nanoseconds>(step.deadline - now);
             reset = step.reset;
         }
         auto release = m_releases->Queue(wait);
         if (release) {
-            release_deadline = now + wait;
             m_present_pacer = pacer;
             if (Common::DkbFrameTrace::Enabled()) {
                 m_frame_trace.deadline_reset = reset;
