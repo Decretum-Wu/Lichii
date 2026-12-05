@@ -1084,6 +1084,7 @@ ConfigureInputPlayer::ConfigureInputPlayer(QWidget* parent, std::size_t player_i
             ui->controllerFrame->SetController(emulated_controller);
         }
         emulated_controller->SetNpadStyleIndex(type);
+        UpdateInputDeviceCombobox();
     });
 
     connect(ui->comboDevices, qOverload<int>(&QComboBox::activated), this,
