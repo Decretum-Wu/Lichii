@@ -3767,6 +3767,7 @@ private:
             std::erase(m_free, image);
             m_registered.erase(image);
             m_release_fences.erase(image);
+            m_completed_free.erase(image);
         }
         TipcReplyWords(ctx, {});
     }
@@ -3919,11 +3920,14 @@ private:
         return m_registered.size() > ours ? m_registered.size() - ours : 0;
     }
 
-    // Advances the decoder's syncpoint to the last value handed out (m_mutex held).
+    // Advances the decoder's syncpoint to the last value handed out (m_mutex held). The free
+    // images keep their place but their fences are passed, so writing them later must not
+    // advance the syncpoint again.
     void CompleteHandedFences() {
         if (m_syncpoint == NoSyncpoint) {
             return;
         }
+        m_completed_free.insert(m_free.begin(), m_free.end());
         auto& syncpoints = system.Host1x().GetSyncpointManager();
         const u32 target = m_sync_base + m_handed;
         u32 current = static_cast<u32>(syncpoints.GetGuestSyncpointValue(m_syncpoint));
@@ -4024,7 +4028,9 @@ private:
                     m_end_queued = false;
                     m_ready->room.store(false, std::memory_order_relaxed);
                 }
-                system.Host1x().GetSyncpointManager().IncrementGuest(m_syncpoint);
+                if (m_completed_free.erase(image) == 0) {
+                    system.Host1x().GetSyncpointManager().IncrementGuest(m_syncpoint);
+                }
                 m_last_output = m_outputs.back();
                 if (frame.end && m_inputs.Empty() && m_decoded.empty() &&
                     system.GetApplicationProcessProgramID() == Settings::MarioKartWorldProgramId) {
@@ -4127,7 +4133,9 @@ private:
             m_free.pop_front();
             m_release_fences.erase(image);
             m_outputs.push_back({image, m_last_output.width, m_last_output.height, m_last_output.pts, true});
-            syncpoints.IncrementGuest(m_syncpoint);
+            if (m_completed_free.erase(image) == 0) {
+                syncpoints.IncrementGuest(m_syncpoint);
+            }
         }
         return static_cast<u32>(syncpoints.GetGuestSyncpointValue(m_syncpoint));
     }
@@ -4319,6 +4327,7 @@ private:
     std::deque<Decoded> m_decoded;     ///< Waiting for a free output image
     std::deque<u32> m_free;            ///< Output images, in the order the client acquires them
     std::map<u32, Fence> m_release_fences;
+    std::set<u32> m_completed_free;    ///< Free images whose fences CompleteHandedFences passed
     std::deque<Output> m_outputs;      ///< Finished, for 213
     std::optional<u32> m_acquired_image; ///< The output image the client acquired last
     std::set<u32> m_registered;        ///< Output images the client has registered
