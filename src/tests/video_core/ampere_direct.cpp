@@ -1217,6 +1217,38 @@ TEST_CASE("Direct Ampere tracks ULDC.64 + LDG/STG [UR + R] and IMAD.WIDE pointer
     CHECK(CountOpcode(direct, Shader::IR::Opcode::WriteGlobal32) == 0U);
 }
 
+TEST_CASE("Direct Ampere indexed constant loads sign-extend the immediate offset",
+          "[ampere_direct][video_core]") {
+    // Ocarina of Time's foliage culling (e49677fd8db2a7cb) reads LDC.U16 R49, c[0x4][R15-0x1e]
+    // after R15 = (R13 << 6) + 0x9e. A zero-extended offset reads 0x10000 bytes past the record.
+    const std::array<Instruction, 5> code{{
+        {{0x000f7919U, 0U, 0x00002100U, Sched}},                // S2R R15, SR_TID.X
+        {{0x0f317b82U, 0x013ff880U, 0x00000400U, Sched}},       // LDC.U16 R49, c[0x4][R15-0x1e]
+        {{0x00047ab9U, 0x100U << 6, 5U << 9, Sched}},           // ULDC.64 UR4, c[0x0][0x100]
+        {{0xff007986U, (0x18U << 8) | 49U, 0x0810a904U, Sched}}, // STG.E.32 [UR4+0x18], R49
+        EXIT,
+    }};
+    IrPools pools;
+    const auto program = TranslateDirect(pools, code);
+    size_t loads{};
+    for (const Shader::IR::Block* block : program.blocks) {
+        for (const Shader::IR::Inst& inst : block->Instructions()) {
+            if (inst.GetOpcode() != Shader::IR::Opcode::GetCbufU16) {
+                continue;
+            }
+            ++loads;
+            CHECK(inst.Arg(0).U32() == 4U);
+            const Shader::IR::Value offset = inst.Arg(1).Resolve();
+            REQUIRE_FALSE(offset.IsImmediate());
+            const Shader::IR::Inst* const add = offset.InstRecursive();
+            REQUIRE(add->GetOpcode() == Shader::IR::Opcode::IAdd32);
+            REQUIRE(add->Arg(1).IsImmediate());
+            CHECK(add->Arg(1).U32() == static_cast<u32>(-0x1e));
+        }
+    }
+    CHECK(loads == 1U);
+}
+
 TEST_CASE("AnalyzeProgram records generic_attributes_read from native ALD instructions",
           "[ampere_direct][video_core]") {
     const auto ald = [](u32 dest_reg, u32 address, u32 components) -> Instruction {
