@@ -26,14 +26,14 @@ uvec2 SubgroupPrefixBase(uvec2 lane_total) {
     uvec2 base = gl_SubgroupInvocationID == 0 ? uvec2(0) : previous_lane;
     if (accumulation_limit >= gl_SubgroupSize * LOCAL_RESULTS) {
         if (gl_SubgroupInvocationID == gl_SubgroupSize - 1) {
-            LANE_TOTAL(gl_SubgroupID) = subgroup_prefix;
+            StoreLaneTotal(gl_SubgroupID, subgroup_prefix);
         }
         barrier();
 
         uvec2 previous_subgroups = uvec2(0);
         if (gl_SubgroupInvocationID == 0) {
             for (uint i = 0; i < gl_SubgroupID; ++i) {
-                previous_subgroups = AddUint64(previous_subgroups, LANE_TOTAL(i));
+                previous_subgroups = AddUint64(previous_subgroups, LoadLaneTotal(i));
             }
         }
         base = AddUint64(base, subgroupShuffle(previous_subgroups, 0));

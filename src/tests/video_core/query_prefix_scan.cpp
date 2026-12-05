@@ -10,6 +10,7 @@
 #include <span>
 #include <vector>
 
+#include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -295,10 +296,20 @@ bool HasSubgroupScan(const Vulkan::Device& device) {
            device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT);
 }
 
+bool SupportsScanWorkgroup(const VkPhysicalDeviceLimits& limits, bool subgroups) {
+    const u32 lanes = subgroups ? 256 : 512;
+    return lanes <= limits.maxComputeWorkGroupInvocations &&
+           lanes <= limits.maxComputeWorkGroupSize[0];
+}
+
+enum class ScanVariant { Production, CheckedSubgroups, CheckedNoSubgroups };
+
 } // namespace
 
-TEST_CASE("Query prefix scans stay in the scanned slots and match a reference sum",
-          "[video_core][query_cache][vulkan]") {
+TEMPLATE_TEST_CASE_SIG("Query prefix scans stay in the scanned slots and match a reference sum",
+                       "[video_core][query_cache][vulkan]", ((ScanVariant Variant), Variant),
+                       ScanVariant::Production, ScanVariant::CheckedSubgroups,
+                       ScanVariant::CheckedNoSubgroups) {
     const size_t count =
         GENERATE(size_t{1}, size_t{257}, size_t{2048}, size_t{2049}, size_t{4096}, size_t{5000});
     const bool reset = GENERATE(false, true);
@@ -307,6 +318,7 @@ TEST_CASE("Query prefix scans stay in the scanned slots and match a reference su
     TestDevice test_device;
     Harness harness{*test_device.device};
     const std::vector<u64> samples = Samples(count + 1);
+    const auto limits = harness.device.GetPhysical().GetProperties().limits;
     ScanBuffers buffers{harness.allocator, samples};
     const auto check = [&](auto&& run) {
         if (reset_at > 0) {
@@ -320,19 +332,25 @@ TEST_CASE("Query prefix scans stay in the scanned slots and match a reference su
         buffers.Check(harness.scheduler, samples, count + 1, reset_at);
     };
 
-    SECTION("QueriesPrefixScanPass") {
+    if constexpr (Variant == ScanVariant::Production) {
+        const bool subgroups =
+            HasSubgroupScan(harness.device) &&
+            harness.device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_ARITHMETIC_BIT);
+        if (!SupportsScanWorkgroup(limits, subgroups)) {
+            SKIP("Unsupported query scan workgroup size");
+        }
         Vulkan::QueriesPrefixScanPass pass{harness.device, harness.scheduler,
                                            harness.descriptor_pool, harness.queue};
         check([&](size_t start, size_t length, bool read_carry) {
             pass.Run(*buffers.accumulation, *buffers.dst, *buffers.src, start, length, read_carry);
         });
-    }
-
-    SECTION("Bounds-checked shaders") {
-        const bool subgroups = GENERATE(false, true);
-        CAPTURE(subgroups);
+    } else {
+        constexpr bool subgroups = Variant == ScanVariant::CheckedSubgroups;
         if (subgroups && !HasSubgroupScan(harness.device)) {
             SKIP("No subgroup shuffles");
+        }
+        if (!SupportsScanWorkgroup(limits, subgroups)) {
+            SKIP("Unsupported query scan workgroup size");
         }
         const std::span<const u32> code =
             subgroups ? std::span<const u32>(QUERIES_PREFIX_SCAN_SUM_CHECKED_SPV)
