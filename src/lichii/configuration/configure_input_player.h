@@ -212,8 +212,6 @@ private:
     InputProfiles* profiles;
 
     std::unique_ptr<QTimer> timeout_timer;
-    /// The "Any" device came from mixed mappings, not from the player.
-    bool device_any_inferred = false;
     std::unique_ptr<QTimer> poll_timer;
     std::unique_ptr<QTimer> device_warning_timer;
 

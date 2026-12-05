@@ -19,7 +19,6 @@
 #include <QVBoxLayout>
 #include "common/assert.h"
 #include "common/param_package.h"
-#include "common/scope_exit.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
 #include "hid_core/hid_types.h"
@@ -1085,11 +1084,8 @@ ConfigureInputPlayer::ConfigureInputPlayer(QWidget* parent, std::size_t player_i
             ui->controllerFrame->SetController(emulated_controller);
         }
         emulated_controller->SetNpadStyleIndex(type);
-        UpdateInputDeviceCombobox();
     });
 
-    connect(ui->comboDevices, qOverload<int>(&QComboBox::activated), this,
-            [this] { device_any_inferred = false; });
     connect(ui->comboDevices, qOverload<int>(&QComboBox::activated), this,
             &ConfigureInputPlayer::UpdateMappingWithDefaults);
     ui->comboDevices->installEventFilter(this);
@@ -1236,38 +1232,13 @@ void ConfigureInputPlayer::ConnectPlayer(bool connected) {
 }
 
 void ConfigureInputPlayer::UpdateInputDeviceCombobox() {
-    // Skip input device persistence if the player chose "Any"; an inferred "Any" is re-inferred.
-    if (ui->comboDevices->currentIndex() == 0 && !device_any_inferred) {
+    // Skip input device persistence if "Input Devices" is set to "Any".
+    if (ui->comboDevices->currentIndex() == 0) {
         UpdateInputDevices();
         return;
     }
-    SCOPE_EXIT {
-        device_any_inferred = ui->comboDevices->currentIndex() == 0;
-    };
 
-    auto devices = emulated_controller->GetMappedDevices();
-    // Mouse buttons mapped next to a Joy-Con pair's controller do not make its device "Any", as
-    // long as the mouse maps no stick: IsInputAcceptable takes only mouse buttons there.
-    const auto mouse_stick = [this] {
-        for (std::size_t i = 0; i < Settings::NativeAnalog::NumAnalogs; ++i) {
-            if (emulated_controller->GetStickParam(i).Get("engine", "") == "mouse") {
-                return true;
-            }
-        }
-        return false;
-    };
-    const bool has_controller =
-        std::any_of(devices.begin(), devices.end(), [](const Common::ParamPackage& device) {
-            const auto engine = device.Get("engine", "");
-            return engine != "keyboard" && engine != "mouse";
-        });
-    if (has_controller &&
-        emulated_controller->GetNpadStyleIndex(true) == Core::HID::NpadStyleIndex::JoyconDual &&
-        !mouse_stick()) {
-        std::erase_if(devices, [](const Common::ParamPackage& device) {
-            return device.Get("engine", "") == "mouse";
-        });
-    }
+    const auto devices = emulated_controller->GetMappedDevices();
     UpdateInputDevices();
 
     if (devices.empty()) {
