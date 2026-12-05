@@ -995,6 +995,7 @@ struct Values {
     Setting<u8, true> mouse_panning_sensitivity{
                                                 linkage, 50, 1, 100, "mouse_panning_sensitivity", Category::Controls};
     Setting<bool> mouse_enabled{linkage, false, "mouse_enabled", Category::Controls};
+    Setting<bool> joycon2_mouse_left{linkage, false, "joycon2_mouse_left", Category::Controls};
 
     Setting<u8, true> mouse_panning_x_sensitivity{
                                                   linkage, 50, 1, 100, "mouse_panning_x_sensitivity", Category::Controls};
@@ -1204,6 +1205,12 @@ bool IsFastmemEnabled();
 void SetNceEnabled(bool enabled);
 bool IsNceEnabled();
 
+// A GDB stub port given on the command line: enables the stub for this run without changing
+// the saved use_gdbstub and gdbstub_port.
+void SetGdbStubLaunchPort(u16 port);
+bool IsGdbStubEnabled();
+u16 GdbStubPort();
+
 void SetCurrentProgramID(u64 program_id);
 u64 GetCurrentProgramID();
 
@@ -1228,11 +1235,18 @@ bool IsDockedMode();
 float Volume();
 
 // speed limit ops
+constexpr u32 OnlineFrameRate = 60;
+bool OnlineSpeedLocked();
+bool SpeedLimitEnabled();
 u16 SpeedLimit();
+void SetSpeedLimitEnabled(bool enabled);
 void SetSpeedMode(const SpeedMode &mode);
 void ToggleStandardMode();
 void ToggleTurboMode();
 void ToggleSlowMode();
+CpuClock GuestCpuClock();
+bool SyncCoreSpeedEnabled();
+FramePacingMode HostFramePacingMode();
 
 std::string GetTimeZoneString(TimeZone time_zone);
 
