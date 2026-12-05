@@ -467,6 +467,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     RestoreUIState();
 
     ConnectMenuEvents();
+    InitializeMenuIcons();
     ConnectWidgetEvents();
 
     QtCommon::SetupHID();
@@ -2030,6 +2031,82 @@ void MainWindow::ConnectWidgetEvents() {
             &MultiplayerState::UpdateThemedIcons);
 }
 
+void MainWindow::InitializeMenuIcons() {
+    // Checkable actions keep no icon: Fusion draws a checked action's icon in place of its
+    // check mark, which hides the state.
+    const std::initializer_list<std::pair<QAction*, const char*>> icons{
+        // File
+        {ui->action_Install_File_NAND, "hard-drive-download"},
+        {ui->action_Load_File, "file-input"},
+        {ui->action_Load_Folder, "folder-open"},
+        {ui->menu_recent_files->menuAction(), "history"},
+        {ui->action_Load_Amiibo, "nfc"},
+        {ui->menuOpen_Eden_Folders->menuAction(), "folders"},
+        {ui->action_Root_Data_Folder, "folder-root"},
+        {ui->action_NAND_Folder, "chip"},
+        {ui->action_SDMC_Folder, "sd_card"},
+        {ui->action_Mod_Folder, "folder-cog"},
+        {ui->action_Log_Folder, "scroll-text"},
+        {ui->action_Exit, "log-out"},
+        // Emulation
+        {ui->action_Pause, "pause"},
+        {ui->action_Stop, "square"},
+        {ui->action_Restart, "rotate-ccw"},
+        {ui->action_Configure, "settings"},
+        {ui->action_Configure_Current_Game, "sliders-vertical"},
+        // View
+        {ui->action_Customize_Home_Screen, "customize"},
+        {ui->action_Post_Processing_Shaders, "sparkles"},
+        {ui->menu_Reset_Window_Size->menuAction(), "scaling"},
+        {ui->menu_View_Debugging->menuAction(), "bug"},
+        {ui->menu_Game_List_Mode->menuAction(), "layout-list"},
+        {ui->menuGame_Icon_Size->menuAction(), "image"},
+        // Tools
+        {ui->action_Install_Keys, "key-round"},
+        {ui->menuInstall_Firmware->menuAction(), "microchip"},
+        {ui->action_Firmware_From_Folder, "folder"},
+        {ui->action_Firmware_From_ZIP, "file-archive"},
+        {ui->action_Verify_installed_contents, "shield-check"},
+        {ui->action_Data_Manager, "database"},
+        {ui->menu_cabinet_applet->menuAction(), "nfc"},
+        {ui->action_Launch_Cabinet_Nickname_Owner, "user-pen"},
+        {ui->action_Launch_Cabinet_Eraser, "user-trash"},
+        {ui->action_Launch_Cabinet_Restorer, "archive-restore"},
+        {ui->action_Launch_Cabinet_Formatter, "eraser"},
+        {ui->menu_Applets->menuAction(), "app-window"},
+        {ui->action_Launch_QLaunch, "house"},
+        {ui->action_Launch_MiiEdit, "smile"},
+        {ui->action_Launch_Controller, "gamepad-2"},
+        {ui->action_Launch_PhotoViewer, "images"},
+        {ui->menu_Create_Shortcuts->menuAction(), "link"},
+        {ui->action_Desktop, "monitor"},
+        {ui->action_Application_Menu, "layout-grid"},
+        {ui->action_Capture_Screenshot, "camera"},
+        {ui->menuTAS->menuAction(), "keyboard"},
+        {ui->action_TAS_Start, "play"},
+        {ui->action_TAS_Record, "circle-dot"},
+        {ui->action_TAS_Reset, "rotate-ccw"},
+        {ui->action_Configure_Tas, "settings"},
+        // Multiplayer
+        {ui->action_View_Lobby, "globe"},
+        {ui->action_Start_Room, "circle-plus"},
+        {ui->action_Connect_To_Room, "plug"},
+        {ui->action_Show_Room, "users"},
+        {ui->action_Leave_Room, "door-open"},
+        // Help
+        {ui->action_Open_Mods_Page, "puzzle"},
+        {ui->action_Open_UserHandbook, "book-open"},
+        {ui->action_Check_For_Updates, "circle-fading-arrow-up"},
+        {ui->action_Version_Manager, "layers"},
+        {ui->action_About, "info"},
+        {ui->action_Eden_Dependencies, "package"},
+        {ui->action_Restore_Previous_Version, "undo-2"},
+    };
+    for (const auto& [action, name] : icons) {
+        action->setIcon(QtCommon::Icons::Get(QString::fromLatin1(name)));
+    }
+}
+
 void MainWindow::ConnectMenuEvents() {
     const auto connect_menu = [&]<typename Fn>(QAction* action, const Fn& event_fn) {
         connect(action, &QAction::triggered, this, event_fn);
@@ -2277,8 +2354,10 @@ void MainWindow::UpdateMenuState() {
 
     if (emulation_running && is_paused) {
         ui->action_Pause->setText(tr("&Continue"));
+        ui->action_Pause->setIcon(QtCommon::Icons::Get(QStringLiteral("play")));
     } else {
         ui->action_Pause->setText(tr("&Pause"));
+        ui->action_Pause->setIcon(QtCommon::Icons::Get(QStringLiteral("pause")));
     }
 
     multiplayer_state->UpdateNotificationStatus();

@@ -285,6 +285,7 @@ private:
 
     void ConnectWidgetEvents();
     void ConnectMenuEvents();
+    void InitializeMenuIcons();
     void UpdateMenuState();
 
     void SetupPrepareForSleep();

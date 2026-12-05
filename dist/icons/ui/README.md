@@ -37,6 +37,59 @@ file name equal to the semantic name passed to `QtCommon::Icons::Get()`.
 | `customize` | `sliders-horizontal` | home screen customisation |
 | `paintbrush` | `paintbrush` | edit artwork |
 | `close` | `x` | panel and filter close buttons |
+| `chevron-right` | `chevron-right` | game list headers (collapsed) |
+| `chevron-down` | `chevron-down` | game list headers (expanded) |
+| `hard-drive-download` | `hard-drive-download` | File > Install Files to NAND |
+| `file-input` | `file-input` | File > Load File |
+| `folder-open` | `folder-open` | File > Load Folder |
+| `history` | `history` | File > Recent Files |
+| `nfc` | `nfc` | amiibo menus |
+| `folders` | `folders` | File > Open Eglantine Folders |
+| `folder-root` | `folder-root` | root data folder |
+| `folder-cog` | `folder-cog` | mod folder |
+| `scroll-text` | `scroll-text` | log folder |
+| `log-out` | `log-out` | File > Exit |
+| `pause` | `pause` | Emulation > Pause |
+| `play` | `play` | Emulation > Continue, TAS > Start |
+| `square` | `square` | Emulation > Stop |
+| `rotate-ccw` | `rotate-ccw` | restart and TAS reset |
+| `settings` | `settings` | Configure, Configure TAS |
+| `sliders-vertical` | `sliders-vertical` | Configure Current Game |
+| `sparkles` | `sparkles` | post-processing shaders |
+| `scaling` | `scaling` | View > Reset Window Size |
+| `bug` | `bug` | View > Debugging |
+| `layout-list` | `layout-list` | View > Game List Mode |
+| `image` | `image` | View > Game Icon Size |
+| `key-round` | `key-round` | Install Decryption Keys |
+| `microchip` | `microchip` | Install Firmware |
+| `file-archive` | `file-archive` | firmware from ZIP |
+| `shield-check` | `shield-check` | Verify Installed Contents |
+| `database` | `database` | Data Manager |
+| `user-pen` | `user-pen` | amiibo nickname and owner |
+| `archive-restore` | `archive-restore` | restore amiibo |
+| `eraser` | `eraser` | format amiibo |
+| `app-window` | `app-window` | Launch Applet |
+| `house` | `house` | Home Menu applet |
+| `smile` | `smile` | Mii Editor applet |
+| `gamepad-2` | `gamepad-2` | Controller applet |
+| `images` | `images` | Album applet |
+| `link` | `link` | Create Home Menu Shortcut |
+| `monitor` | `monitor` | desktop shortcut |
+| `layout-grid` | `layout-grid` | application menu shortcut |
+| `camera` | `camera` | Capture Screenshot |
+| `keyboard` | `keyboard` | TAS |
+| `circle-dot` | `circle-dot` | TAS > Record |
+| `globe` | `globe` | public game lobby |
+| `circle-plus` | `circle-plus` | create room |
+| `plug` | `plug` | direct connect |
+| `users` | `users` | show current room |
+| `door-open` | `door-open` | leave room |
+| `puzzle` | `puzzle` | mods page |
+| `book-open` | `book-open` | user handbook |
+| `circle-fading-arrow-up` | `circle-fading-arrow-up` | check for updates |
+| `layers` | `layers` | version manager |
+| `package` | `package` | dependencies |
+| `undo-2` | `undo-2` | restore previous version |
 
 ## Control glyphs
 
