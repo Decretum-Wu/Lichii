@@ -66,10 +66,6 @@ struct TestRuntime {
                                      std::span<const VideoCommon::SwizzleParameters>,
                                      std::span<const u32>);
     void InsertUploadMemoryBarrier() {}
-    // UploadLayers uploads only with this (the CompactLayers path).
-    void AccelerateImageUploadLayers(TestImage&, const TestAsyncBuffer&,
-                                     std::span<const VideoCommon::SwizzleParameters>,
-                                     std::span<const u32>) {}
     // A pooled image whose first use defines none of it (LeaveWithoutContents).
     template <class I>
     void TransitionImageLayout(I&) {
