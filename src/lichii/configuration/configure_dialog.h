@@ -14,6 +14,10 @@
 #include "qt_common/config/uisettings.h"
 #include "qt_common/util/vk.h"
 
+#ifdef Q_OS_WIN
+#include "lichii/spotlight/top_bar.h"
+#endif
+
 namespace Core {
 class System;
 }
@@ -42,6 +46,7 @@ class QCheckBox;
 class QColor;
 class QComboBox;
 class QLabel;
+class QSlider;
 class QtConfig;
 class QVBoxLayout;
 
@@ -93,16 +98,21 @@ private slots:
 
 signals:
     void LanguageChanged(const QString& locale);
-    void ExternalContentDirsChanged();
     void FullscreenOnStartChanged(bool enabled);
     void OpenGameFolderRequested(const QString& folder);
-    /// The Get Started wizard installed keys or firmware.
-    void ContentInstalled();
     void GraphicsPresetChanged();
+    /// The background brightness slider moved; Spotlight::BackgroundTone holds the preview.
+    void BackgroundTonePreviewed();
 
 private:
     void changeEvent(QEvent* event) override;
     void reject() override;
+#ifdef Q_OS_WIN
+    bool event(QEvent* event) override;
+    bool nativeEvent(const QByteArray& event_type, void* message, qintptr* result) override;
+
+    Spotlight::WindowsWindowFrame window_frame;
+#endif
     struct PresetSources {
         QComboBox* resolution = nullptr;
         QComboBox* filter = nullptr;
@@ -196,6 +206,7 @@ private:
 
     Spotlight::SettingsPage* settings_page = nullptr;
     Spotlight::ToggleSwitch* start_fullscreen = nullptr;
+    QSlider* background_tone = nullptr;
     QVector<UISettings::GameDir> game_dirs;
     QVBoxLayout* folders_layout = nullptr;
     QLabel* folder_summary = nullptr;
