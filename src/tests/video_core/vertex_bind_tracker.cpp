@@ -4,6 +4,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "video_core/engines/maxwell_3d.h"
 #include "video_core/renderer_vulkan/vertex_bind_tracker.h"
 
 namespace {

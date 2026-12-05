@@ -5,22 +5,21 @@
 #include <algorithm>
 #include <bit>
 #include <cstddef>
-#include <span>
+#include <iterator>
 
 #include "common/common_types.h"
-#include "video_core/engines/maxwell_3d.h"
 
 namespace Vulkan {
 
 /// The vertex buffers a draw's vertex input reads: the buffers of the generic attributes the
 /// vertex stage loads (`loads`, one bit per attribute) that aren't constant.
-[[nodiscard]] inline u32 VertexBuffersRead(
-    std::span<const Tegra::Engines::Maxwell3D::Regs::VertexAttribute> attributes, u32 loads,
-    u32 max_bindings) noexcept {
+template <typename Attributes>
+[[nodiscard]] u32 VertexBuffersRead(const Attributes& attributes, u32 loads,
+                                    u32 max_bindings) noexcept {
     u32 reads{};
     for (; loads != 0; loads &= loads - 1) {
-        const u32 index = static_cast<u32>(std::countr_zero(loads));
-        if (index >= attributes.size()) {
+        const auto index = static_cast<std::size_t>(std::countr_zero(loads));
+        if (index >= std::size(attributes)) {
             break;
         }
         const auto& attribute = attributes[index];
