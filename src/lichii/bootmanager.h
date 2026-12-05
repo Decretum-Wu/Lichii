@@ -186,6 +186,7 @@ private:
 #endif
 
     QTimer mouse_constrain_timer;
+    bool joycon2_cursor_centred = false;
     QTimer mouse_update_timer;
 
 protected:

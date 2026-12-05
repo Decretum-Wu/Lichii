@@ -528,13 +528,17 @@ void GRenderWindow::UpdateMousePosition() {
         auto& hid_core = QtCommon::system->HIDCore();
         hid_core.SetNmouseHostActive(true);
         joycon2_mouse = hid_core.IsJoycon2GuestMouseActive();
-        if (joycon2_mouse && hid_core.IsJoycon2RelativeMouse() &&
-            pos != QPoint{center_x, center_y}) {
-            const auto [center_fb_x, center_fb_y] = ScaleTouch(QPointF(center_x, center_y));
-            const auto [center_touch_x, center_touch_y] =
-                MapToTouchScreen(center_fb_x, center_fb_y);
-            hid_core.AddJoycon2Motion(touch_x - center_touch_x, touch_y - center_touch_y);
+        if (!joycon2_mouse || !hid_core.IsJoycon2RelativeMouse()) {
+            joycon2_cursor_centred = false;
+        } else if (pos != QPoint{center_x, center_y}) {
+            if (joycon2_cursor_centred) {
+                const auto [center_fb_x, center_fb_y] = ScaleTouch(QPointF(center_x, center_y));
+                const auto [center_touch_x, center_touch_y] =
+                    MapToTouchScreen(center_fb_x, center_fb_y);
+                hid_core.AddJoycon2Motion(touch_x - center_touch_x, touch_y - center_touch_y);
+            }
             QCursor::setPos(mapToGlobal(QPoint{center_x, center_y}));
+            joycon2_cursor_centred = true;
         }
     }
     input_subsystem->GetMouse()->TouchMove(touch_x, touch_y);
@@ -727,6 +731,7 @@ bool GRenderWindow::event(QEvent* event) {
     if ((event->type() == QEvent::Leave || event->type() == QEvent::WindowDeactivate) &&
         QtCommon::system) {
         QtCommon::system->HIDCore().SetNmouseHostActive(false);
+        joycon2_cursor_centred = false;
     }
     if (event->type() == QEvent::TouchBegin) {
         TouchBeginEvent(static_cast<QTouchEvent*>(event));
@@ -747,6 +752,7 @@ void GRenderWindow::focusOutEvent(QFocusEvent* event) {
     if (QtCommon::system) {
         QtCommon::system->HIDCore().SetNmouseHostActive(false);
     }
+    joycon2_cursor_centred = false;
     input_subsystem->GetKeyboard()->ReleaseAllKeys();
     input_subsystem->GetTouchScreen()->ReleaseAllTouch();
     input_subsystem->GetMouse()->ReleaseAllButtons();
