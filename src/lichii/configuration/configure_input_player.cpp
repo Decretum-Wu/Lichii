@@ -1238,7 +1238,18 @@ void ConfigureInputPlayer::UpdateInputDeviceCombobox() {
         return;
     }
 
-    const auto devices = emulated_controller->GetMappedDevices();
+    auto devices = emulated_controller->GetMappedDevices();
+    // Mouse buttons mapped next to a controller do not make the player's device "Any".
+    const bool has_controller =
+        std::any_of(devices.begin(), devices.end(), [](const Common::ParamPackage& device) {
+            const auto engine = device.Get("engine", "");
+            return engine != "keyboard" && engine != "mouse";
+        });
+    if (has_controller) {
+        std::erase_if(devices, [](const Common::ParamPackage& device) {
+            return device.Get("engine", "") == "mouse";
+        });
+    }
     UpdateInputDevices();
 
     if (devices.empty()) {
@@ -1907,6 +1918,14 @@ bool ConfigureInputPlayer::IsInputAcceptable(const Common::ParamPackage& params)
     }
 
     if (params.Has("motion")) {
+        return true;
+    }
+
+    // Joy-Con pairs take mouse buttons alongside a controller, so a Joy-Con 2 mouse can brake with
+    // ZL/ZR while the controller handles the rest.
+    if (params.Get("engine", "") == "mouse" && params.Has("button") &&
+        GetControllerTypeFromIndex(ui->comboControllerType->currentIndex()) ==
+            Core::HID::NpadStyleIndex::JoyconDual) {
         return true;
     }
 
