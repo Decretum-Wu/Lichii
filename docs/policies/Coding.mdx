@@ -17,6 +17,8 @@ The `audio_core`, `hid_core`, `input_common`, and `network` targets compile with
 Handle recoverable failures through return values or error codes. Use
 Boost.Asio error-code overloads for input socket operations. Boost's fatal
 error hooks log the diagnostic and abort if a failure still reaches them.
+The UDP input client uses a separate Boost.Asio namespace to avoid mixing its
+no-exceptions Asio types with exception-enabled code in the same executable.
 Settings and input parameter parsing fall back to their defaults when a
 numeric conversion fails. All sources in the `common` target use the flag.
 A failed VP9 header build returns an explicit error. Empty packets still

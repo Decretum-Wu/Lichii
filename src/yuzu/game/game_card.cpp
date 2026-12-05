@@ -187,10 +187,13 @@ void DrawTitle(QPainter* painter, const QRect& rect, const QString& text, const 
 
 void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
                      const QModelIndex& index) const {
-    if (!index.isValid())
+    if (suppress_paint || !index.isValid())
         return;
 
     painter->save();
+    if (appearance_opacity) {
+        painter->setOpacity(painter->opacity() * appearance_opacity(index));
+    }
     painter->setRenderHint(QPainter::Antialiasing);
 
     constexpr int cardCornerRadius = 18;
@@ -311,23 +314,14 @@ void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
 QRect GameCard::getCardRect(const QStyleOptionViewItem& option, const QModelIndex& index) const {
     const int cell_width = option.rect.width();
 
-    const int card_width = cell_width - m_padding;
+    const int card_width = cell_width - (m_columns >= 1 ? std::max(0, m_padding) : m_padding);
 
     int card_left, card_top, card_height;
 
     if (m_columns >= 1) {
         // grid mode
 
-        // center everything in-line, such that the leftmost and rightmost cards
-        // have ~ equal padding to the edge of the viewport
-        // spacing between each card is larger, but equal to each other
-        const int column = index.row() % m_columns;
-
-        const int row_width = m_columns * cell_width;
-        const int total_gap = row_width - cardMargin * 2 - m_columns * card_width;
-        const int gap = (m_columns > 1) ? (total_gap / (m_columns - 1)) : 0;
-        card_left =
-            option.rect.left() - column * cell_width + cardMargin + column * (card_width + gap) + 4;
+        card_left = option.rect.left() + (cell_width - card_width) / 2 + cardMargin / 2;
 
         // fill cell vertically
         card_top = option.rect.top() + cardMargin;

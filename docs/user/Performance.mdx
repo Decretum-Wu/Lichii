@@ -7,6 +7,10 @@ sidebar_label: Performance
 
 Performance depends on the game, graphics driver, CPU, GPU, and settings. Start with the current release and the defaults; experimental switches are not guaranteed improvements.
 
+On the home screen, clicking a game opens its details immediately; double-clicking starts it. Game details and customization panels slide over the game list while opening or closing. In wider windows, an open panel is docked beside the list. Grid cards recenter as the available width changes and animate when the number of columns changes.
+
+Refreshing the library rescans configured game directories and content. In grid view, games fade in as they are found, and cards move into their sorted positions after the scan. The carousel updates once the scan finishes and returns to the previously centered game when it is still present. Refresh time depends on the number of files and storage speed.
+
 ## First-run stutter and caches
 
 The emulator and graphics driver compile shaders and pipelines as a game uses them. The first time an effect appears, compilation can cause a pause or uneven frame time. Later visits may be smoother when the persistent shader and pipeline caches are enabled. A game update, emulator update, driver change, or cleared cache can make compilation happen again.

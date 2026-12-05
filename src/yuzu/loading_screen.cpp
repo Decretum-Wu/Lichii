@@ -68,6 +68,39 @@ QPixmap RoundedIcon(const QImage& image, int size, qreal dpr) {
     return out;
 }
 
+QPixmap TransparentStartupFrame(const QImage& source) {
+    if (source.isNull()) {
+        return {};
+    }
+    const auto black_corner = [&source](int x, int y) {
+        const QColor color = source.pixelColor(x, y);
+        return color.alpha() == 255 && color.red() <= 4 && color.green() <= 4 &&
+               color.blue() <= 4;
+    };
+    if (!black_corner(0, 0) || !black_corner(source.width() - 1, 0) ||
+        !black_corner(0, source.height() - 1) ||
+        !black_corner(source.width() - 1, source.height() - 1)) {
+        return QPixmap::fromImage(source);
+    }
+
+    QImage image = source.convertToFormat(QImage::Format_ARGB32);
+    for (int y = 0; y < image.height(); ++y) {
+        auto* pixels = reinterpret_cast<QRgb*>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            const QRgb pixel = pixels[x];
+            const int brightness = std::max({qRed(pixel), qGreen(pixel), qBlue(pixel)});
+            if (brightness == 0) {
+                pixels[x] = qRgba(0, 0, 0, 0);
+            } else {
+                const int alpha = qAlpha(pixel) * brightness / 255;
+                pixels[x] = qRgba(qRed(pixel) * 255 / brightness, qGreen(pixel) * 255 / brightness,
+                                  qBlue(pixel) * 255 / brightness, alpha);
+            }
+        }
+    }
+    return QPixmap::fromImage(image);
+}
+
 } // namespace
 
 /// Thin rounded bar in the palette's highlight colour, with a sliding segment when busy.
@@ -165,6 +198,7 @@ protected:
         if (cached.isNull() || cached.size() != size() * dpr) {
             cached = QPixmap(size() * dpr);
             cached.setDevicePixelRatio(dpr);
+            cached.fill(palette().color(QPalette::Window));
             QPainter p(&cached);
             p.setRenderHint(QPainter::SmoothPixmapTransform);
             HomeBackground::PaintCover(p, rect(), image);
@@ -173,12 +207,12 @@ protected:
             QColor scrim = window;
             scrim.setAlpha(150);
             p.fillRect(rect(), scrim);
-            QLinearGradient fade(0, 0, 0, height());
+            QLinearGradient fade(0, height() * 0.6, 0, height());
             QColor clear = window;
             clear.setAlpha(0);
             fade.setColorAt(0.0, clear);
             fade.setColorAt(1.0, window);
-            p.fillRect(rect(), fade);
+            p.fillRect(QRectF(0, height() * 0.6, width(), height() * 0.4), fade);
         }
         QPainter p(this);
         p.drawPixmap(0, 0, cached);
@@ -304,17 +338,19 @@ void LoadingScreen::Prepare(Loader::AppLoader& loader) {
 
     if (loader.ReadBanner(buffer) == Loader::ResultStatus::Success) {
 #ifdef YUZU_QT_MOVIE_MISSING
-        QPixmap map;
-        map.loadFromData(buffer.data(), buffer.size());
-        banner->setPixmap(map);
+        QImage image;
+        image.loadFromData(buffer.data(), buffer.size());
+        banner->setPixmap(TransparentStartupFrame(image));
 #else
         backing_mem = std::make_unique<QByteArray>(reinterpret_cast<char*>(buffer.data()),
                                                    static_cast<int>(buffer.size()));
         backing_buf = std::make_unique<QBuffer>(backing_mem.get());
         backing_buf->open(QIODevice::ReadOnly);
         animation = std::make_unique<QMovie>(backing_buf.get(), QByteArray());
+        connect(animation.get(), &QMovie::frameChanged, this, [this] {
+            banner->setPixmap(TransparentStartupFrame(animation->currentImage()));
+        });
         animation->start();
-        banner->setMovie(animation.get());
 #endif
         buffer.clear();
     }

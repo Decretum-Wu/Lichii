@@ -399,16 +399,19 @@ void GameListWorker::ProcessEvents(GameListModel* model) {
 
 template <typename F>
 void GameListWorker::RecordEvent(F&& func) {
+    bool notify;
     {
         // Lock queue to protect concurrent modification.
         std::scoped_lock lk(lock);
 
         // Add the function into the front of the queue.
+        notify = queued_events.empty();
         queued_events.emplace_front(std::move(func));
     }
 
-    // Data now available.
-    emit DataAvailable();
+    if (notify) {
+        emit DataAvailable();
+    }
 }
 
 void GameListWorker::AddTitlesToGameList(GameListDir* parent_dir, GameListItemType parent_type) {

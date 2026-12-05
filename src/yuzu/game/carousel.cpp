@@ -675,7 +675,13 @@ void GameCarousel::SetModel(GameListModel* model) {
     };
     connect(model, &QAbstractItemModel::rowsAboutToBeRemoved, this, remember_center);
     connect(model, &QAbstractItemModel::modelAboutToBeReset, this, remember_center);
-    connect(model, &GameListModel::PopulatingStarted, this, [this] { m_populating = true; });
+    connect(model, &GameListModel::PopulatingStarted, this, [this, remember_center] {
+        remember_center();
+        m_populating = true;
+        m_position_anim->stop();
+        m_visible.clear();
+        viewport()->update();
+    });
     connect(model, &GameListModel::PopulatingCompleted, this, [this] {
         m_populating = false;
         ScheduleRelayout();
@@ -817,7 +823,7 @@ void GameCarousel::Bounce(int direction) {
 }
 
 void GameCarousel::ScheduleRelayout() {
-    if (m_relayout_queued) {
+    if (m_relayout_queued || m_populating) {
         return;
     }
     m_relayout_queued = true;
@@ -825,6 +831,9 @@ void GameCarousel::ScheduleRelayout() {
         this,
         [this] {
             m_relayout_queued = false;
+            if (m_populating) {
+                return;
+            }
             m_pending_center = -1;
             if (auto* model = qobject_cast<GameListModel*>(this->model())) {
                 ApplyFilter(m_filter_text, model);

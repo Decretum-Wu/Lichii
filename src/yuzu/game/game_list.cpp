@@ -28,11 +28,13 @@
 #include <QPropertyAnimation>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QSet>
 #include <QScroller>
 #include <QScrollerProperties>
 #include <QThreadPool>
 #include <QTimer>
 #include <QStyle>
+#include <QStyleHints>
 #include <QToolButton>
 #include <QVariantAnimation>
 #include <qlayoutitem.h>
@@ -311,7 +313,6 @@ GameList::GameList(FileSys::VirtualFilesystem vfs_, FileSys::ManualContentProvid
          {static_cast<QAbstractItemView*>(tree_view), static_cast<QAbstractItemView*>(grid_view),
           static_cast<QAbstractItemView*>(carousel_view)}) {
         connect(view, &QAbstractItemView::doubleClicked, this, [this](const QModelIndex& index) {
-            click_timer->stop();
             ValidateEntry(index);
         });
         connect(view, &QAbstractItemView::clicked, this, &GameList::OnItemClicked);
@@ -352,7 +353,6 @@ GameList::GameList(FileSys::VirtualFilesystem vfs_, FileSys::ManualContentProvid
     connect(tree_view, &GameTree::FilterResultReady, search_field,
             [this](int visible, int total) { search_field->setFilterResult(visible, total); });
     connect(carousel_view, &GameCarousel::LaunchRequested, this, [this](const QModelIndex& index) {
-        click_timer->stop();
         ValidateEntry(index);
     });
     connect(carousel_view, &GameCarousel::BackgroundClicked, this, &GameList::HideGameDetails);
@@ -718,17 +718,37 @@ QPropertyAnimation* GameList::MakeSlideAnimation(QWidget* panel) {
     auto* animation = new QPropertyAnimation(panel, "maximumWidth", this);
     animation->setDuration(180);
     animation->setEasingCurve(QEasingCurve::OutCubic);
-    connect(animation, &QPropertyAnimation::valueChanged, this, [this] {
-        if (panels_overlay) {
+    connect(animation, &QPropertyAnimation::valueChanged, this, [this, panel, animation] {
+        if (animation->property("floating").toBool()) {
+            const int panel_width = panel->maximumWidth();
+            panel->setGeometry(width() - panel_width, 0, panel_width, height());
+            panel->raise();
+        } else if (panels_overlay) {
             UpdatePanelPlacement();
         }
     });
-    connect(animation, &QPropertyAnimation::finished, this, [this, panel] {
+    connect(animation, &QPropertyAnimation::finished, this, [this, panel, animation] {
         if (panel->maximumWidth() == 0) {
             const bool had_focus = panel->isAncestorOf(QApplication::focusWidget());
             panel->hide();
             if (had_focus) {
                 m_currentView->setFocus();
+            }
+        }
+        if (animation->property("floating").toBool()) {
+            animation->setProperty("floating", false);
+            auto*& space = panel == customize_panel ? customize_panel_space : details_panel_space;
+            if (space) {
+                outer_layout->removeItem(space);
+                delete space;
+                space = nullptr;
+            }
+            if (!panels_overlay) {
+                outer_layout->insertWidget(panel == customize_panel ? 1 : outer_layout->count(),
+                                           panel);
+                outer_layout->activate();
+            } else {
+                UpdatePanelPlacement();
             }
         }
     });
@@ -740,6 +760,19 @@ void GameList::SetupPanelResize(HomeSidePanel* panel, QPropertyAnimation* animat
     panel->SetPreferredWidth(static_cast<int>(setting.GetValue()));
     connect(panel, &HomeSidePanel::WidthDragged, this, [this, panel, animation](int width) {
         animation->stop();
+        auto*& space = panel == customize_panel ? customize_panel_space : details_panel_space;
+        if (space) {
+            outer_layout->removeItem(space);
+            delete space;
+            space = nullptr;
+        }
+        if (animation->property("floating").toBool()) {
+            animation->setProperty("floating", false);
+            if (!panels_overlay) {
+                outer_layout->insertWidget(panel == customize_panel ? 1 : outer_layout->count(),
+                                           panel);
+            }
+        }
         panel->setMaximumWidth(width);
         UpdatePanelPlacement();
     });
@@ -757,6 +790,16 @@ void GameList::UpdatePanelPlacement() {
         panels_overlay = overlay;
         for (QWidget* panel : {static_cast<QWidget*>(customize_panel),
                                static_cast<QWidget*>(details_panel)}) {
+            auto* animation = panel == customize_panel ? customize_animation : details_animation;
+            if (animation && animation->property("floating").toBool()) {
+                auto*& space = panel == customize_panel ? customize_panel_space : details_panel_space;
+                if (overlay && space) {
+                    outer_layout->removeItem(space);
+                    delete space;
+                    space = nullptr;
+                }
+                continue;
+            }
             if (overlay) {
                 outer_layout->removeWidget(panel);
             } else {
@@ -786,13 +829,37 @@ void GameList::resizeEvent(QResizeEvent* event) {
 }
 
 void GameList::SlidePanel(QWidget* panel, QPropertyAnimation* animation, int width) {
+    if (width > 0 && panel->isVisible() &&
+        ((animation->state() == QAbstractAnimation::Running &&
+          animation->endValue().toInt() == width) ||
+         (animation->state() == QAbstractAnimation::Stopped && panel->maximumWidth() == width))) {
+        return;
+    }
+    animation->stop();
+    if (width == 0 && panel->isHidden()) {
+        return;
+    }
+    auto*& space = panel == customize_panel ? customize_panel_space : details_panel_space;
+    if (space) {
+        outer_layout->removeItem(space);
+        delete space;
+        space = nullptr;
+    }
+    if (!panels_overlay && !animation->property("floating").toBool()) {
+        outer_layout->removeWidget(panel);
+        animation->setProperty("floating", true);
+    }
+    if (!panels_overlay && width > 0) {
+        space = new QSpacerItem(width, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+        outer_layout->insertSpacerItem(panel == customize_panel ? 1 : outer_layout->count(), space);
+    }
+    outer_layout->activate();
     if (width > 0) {
         panel->show();
         UpdatePanelPlacement();
     } else if (panel->isHidden()) {
         return;
     }
-    animation->stop();
     animation->setStartValue(panel->maximumWidth());
     animation->setEndValue(width);
     animation->start();
@@ -827,12 +894,11 @@ void GameList::SetupGameDetails() {
             ShowGameDetails(current);
         }
     });
-    click_timer = new QTimer(this);
-    click_timer->setSingleShot(true);
-    connect(click_timer, &QTimer::timeout, this, [this] {
-        if (clicked_index.isValid()) {
-            ShowGameDetails(clicked_index);
-        }
+    double_click_timer = new QTimer(this);
+    double_click_timer->setSingleShot(true);
+    connect(double_click_timer, &QTimer::timeout, this, [this] {
+        qApp->removeEventFilter(this);
+        clicked_index = QPersistentModelIndex{};
     });
     details_pool = new QThreadPool(this);
     details_pool->setMaxThreadCount(1);
@@ -1016,14 +1082,12 @@ void GameList::OnItemClicked(const QModelIndex& index) {
     if (type.value<GameListItemType>() != GameListItemType::Game) {
         return;
     }
-    // An open sidebar follows the click at once; a closed one waits so a double-click only
-    // starts the game.
-    if (details_panel->isVisible() && details_panel->maximumWidth() > 0) {
-        ShowGameDetails(index);
-        return;
+    if (m_currentView != carousel_view) {
+        clicked_index = index;
+        qApp->installEventFilter(this);
+        double_click_timer->start(QApplication::doubleClickInterval());
     }
-    clicked_index = index;
-    click_timer->start(QApplication::doubleClickInterval());
+    ShowGameDetails(index);
 }
 
 GameDetailsInfo GameList::MakeDetailsInfo(const QModelIndex& selected, bool with_icon) const {
@@ -1316,6 +1380,8 @@ void GameList::OnPopulatingCompleted(const QStringList& watch_list) {
     constexpr int SLICE_SIZE = 25;
 
     QStringList to_remove, to_add;
+    const QSet<QString> new_paths(watch_list.cbegin(), watch_list.cend());
+    const QSet<QString> old_paths(current_watch_list.cbegin(), current_watch_list.cend());
 
     const auto slice = [&](const QStringList& list,
                            std::function<void(const QStringList&)> callback) {
@@ -1330,7 +1396,7 @@ void GameList::OnPopulatingCompleted(const QStringList& watch_list) {
 
     // remove any paths not in the new watch list
     for (const auto& path : std::as_const(current_watch_list)) {
-        if (!watch_list.contains(path)) {
+        if (!new_paths.contains(path)) {
             to_remove.emplaceBack(path);
         }
     }
@@ -1339,7 +1405,7 @@ void GameList::OnPopulatingCompleted(const QStringList& watch_list) {
 
     // add any paths not in the old watch list
     for (const auto& path : std::as_const(watch_list)) {
-        if (!current_watch_list.contains(path)) {
+        if (!old_paths.contains(path)) {
             to_add.emplaceBack(path);
         }
     }
@@ -1888,6 +1954,26 @@ bool GameList::eventFilter(QObject* obj, QEvent* event) {
     if (!m_currentView) {
         return QWidget::eventFilter(obj, event);
     }
+    if (double_click_timer && double_click_timer->isActive() &&
+        (event->type() == QEvent::MouseButtonPress ||
+         event->type() == QEvent::MouseButtonDblClick)) {
+        const auto* mouse = static_cast<QMouseEvent*>(event);
+        const auto* widget = qobject_cast<QWidget*>(obj);
+        if (widget && mouse->button() == Qt::LeftButton) {
+            const bool same_click = widget->window() == window() &&
+                                    (mouse->globalPosition().toPoint() - clicked_global_pos)
+                                            .manhattanLength() <=
+                                        QApplication::styleHints()->mouseDoubleClickDistance();
+            const QPersistentModelIndex index = clicked_index;
+            double_click_timer->stop();
+            qApp->removeEventFilter(this);
+            clicked_index = QPersistentModelIndex{};
+            if (same_click && index.isValid()) {
+                ValidateEntry(index);
+                return true;
+            }
+        }
+    }
     if (obj == m_currentView && event->type() == QEvent::KeyPress) {
         const auto* key_event = static_cast<QKeyEvent*>(event);
         switch (key_event->key()) {
@@ -1985,7 +2071,9 @@ bool GameList::eventFilter(QObject* obj, QEvent* event) {
     // sidebar, and its centered card stays the selection.
     if (obj == m_currentView->viewport() && obj != carousel_view->viewport() &&
         event->type() == QEvent::MouseButtonPress) {
+        clicked_index = QPersistentModelIndex{};
         QMouseEvent* mouseEvent = static_cast<QMouseEvent*>(event);
+        clicked_global_pos = mouseEvent->globalPosition().toPoint();
 
         QModelIndex index = m_currentView->indexAt(mouseEvent->pos());
         if (!index.isValid()) {
@@ -1993,11 +2081,6 @@ bool GameList::eventFilter(QObject* obj, QEvent* event) {
             m_currentView->setCurrentIndex(QModelIndex());
             HideGameDetails();
         }
-    }
-
-    if (obj == grid_view->viewport() && event->type() == QEvent::Resize) {
-        grid_view->UpdateIconSize();
-        return true;
     }
 
     if (obj == carousel_view->viewport() && event->type() == QEvent::Resize) {

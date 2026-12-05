@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <functional>
 #include <QPixmap>
 #include <QRectF>
 #include <QSizeF>
@@ -43,6 +44,9 @@ public:
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option,
                const QModelIndex& index) const override;
+
+    bool suppress_paint = false;
+    std::function<qreal(const QModelIndex&)> appearance_opacity;
 
     QRect getCardRect(const QStyleOptionViewItem &option, const QModelIndex &index) const;
 
