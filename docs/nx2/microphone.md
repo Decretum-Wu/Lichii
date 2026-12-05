@@ -6,6 +6,9 @@ the same audio backend and gain conversion as capture, works while emulation is
 stopped or paused, and closes its recording stream when the tab is hidden, settings
 are applied, or the dialog closes. Input-device and gain changes require emulation to stop.
 The existing input-device setting is retained; per-game Audio overrides still apply.
+On desktop, the default is **No microphone**. Games still receive silent samples,
+but Lichii does not open a host recording device. Choose a microphone or **System
+default** to enable capture.
 
 Switch 2 clients can obtain `IAudioInManager` from `aud:u` command 0. This follows the
 [documented Switch 2 audio interface](https://switchbrew.org/wiki/Audio_services#(S2)_aud:u).
@@ -36,16 +39,17 @@ The user retested the revised build in Ocarina, confirmed the microphone test no
 longer crashes, and confirmed working voice input. Other games and sample rates
 have not been validated.
 
-## Bluetooth headsets on Linux
+## Bluetooth headsets
 
-With PipeWire, opening a Bluetooth headset's microphone switches the headset from
-A2DP to HFP/HSP: the sink becomes 16 kHz mono, and an output stream opened while
-the headset was still on A2DP can go silent even though PipeWire keeps it linked.
-If a game loses audio as soon as it starts capturing, select a non-Bluetooth input
-such as the built-in analog microphone in Configure -> Controls -> Microphone,
-switch the headset back to A2DP (or reconnect it), and relaunch the game. The
-Microphone tab has no "None" option, so this also applies when microphone features
-are not used.
+Opening a Bluetooth Classic headset's microphone can switch it from stereo
+playback (A2DP) to hands-free audio (HFP). Playback can become mono or go silent,
+depending on the OS and backend. To keep stereo playback, leave **No microphone**
+selected or choose a separate, non-Bluetooth microphone in Configure -> Controls ->
+Microphone. If the headset stays in hands-free mode, reconnect it and relaunch the game.
+
+The Info log records host stream opens and closes, plus WASAPI endpoint setup
+and SDL format changes. `Capture ... uses silence` means the game opened a
+capture stream without opening any host microphone.
 
 ## Verification
 

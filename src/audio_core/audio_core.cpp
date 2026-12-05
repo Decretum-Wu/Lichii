@@ -27,7 +27,7 @@ void AudioCore::CreateSinks() {
     const auto& audio_input_device_id{Settings::values.audio_input_device_id};
 
     output_sink = Sink::CreateSinkFromID(sink_id.GetValue(), audio_output_device_id.GetValue());
-    input_sink = Sink::CreateSinkFromID(sink_id.GetValue(), audio_input_device_id.GetValue());
+    input_sink = Sink::CreateInputSinkFromID(sink_id.GetValue(), audio_input_device_id.GetValue());
     input_sink->SetDeviceVolume(Settings::values.microphone_volume.GetValue() / 100.0f);
 }
 
