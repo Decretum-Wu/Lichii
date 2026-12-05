@@ -2836,10 +2836,11 @@ private:
                             std::chrono::steady_clock::now() - start > std::chrono::milliseconds{3}) {
                             return false;
                         }
-                    } else {
-                        extend_on_progress();
                     }
                     wake->cv.wait_for(lk, std::chrono::milliseconds{unless_gpu_waits ? 1 : 50});
+                    if (!unless_gpu_waits) {
+                        extend_on_progress();
+                    }
                 }
             }
         }
