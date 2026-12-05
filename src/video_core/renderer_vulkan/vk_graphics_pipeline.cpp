@@ -1501,6 +1501,8 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
             buffer_cache.any_buffer_uploaded = false;
         }
     }
+    // Before ConfigureDraw opens the render pass: creating the null buffer records outside it.
+    BindVertexReads();
     Profile::Scope scope{Profile::Zone::ConfigureDraw};
     return ConfigureDraw(rescaling, render_area, deferred);
 }
@@ -1721,6 +1723,8 @@ bool GraphicsPipeline::ConfigureDelta(bool is_indexed, std::optional<PreparedBin
             buffer_cache.any_buffer_uploaded = false;
         }
     }
+    // Before ConfigureDraw opens the render pass: creating the null buffer records outside it.
+    BindVertexReads();
     Profile::Scope scope{Profile::Zone::ConfigureDraw};
     return ConfigureDraw(rescaling, render_area, deferred);
 }
