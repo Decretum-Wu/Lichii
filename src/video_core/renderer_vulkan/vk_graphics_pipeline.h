@@ -81,6 +81,7 @@ class RenderPassCache;
 class RescalingPushConstant;
 class RenderAreaPushConstant;
 class Scheduler;
+struct SeparateArraySet;
 
 /// EDEN_NX2_DRAW_REUSE_PROBE=1: how many draws repeat the previous frame's slowly changing state,
 /// and what preparing them costs (RasterizerVulkan::NoteDrawReuse).
@@ -274,9 +275,17 @@ public:
         std::optional<f32> down_factor{};
         bool is_rescaling{};
         std::optional<bool> bind_pipeline{};
+        std::shared_ptr<SeparateArraySet> separate_set; ///< Set 1: the large texture arrays
     };
 
     void RecordPreparedBinding(const PreparedBinding& binding);
+
+private:
+    /// Sets current_separate_set to set 1 holding `refs` (none without set 1). False when no set
+    /// could be made: the draw is skipped.
+    bool BindSeparateSet(const SeparateArrayRefs& refs);
+
+public:
 
     /// EDEN_NX2_RENDER_UNLEND: the back's half of an unlent draw, by value.
     struct BackHalf {
@@ -463,8 +472,11 @@ private:
 
     void KeepImageDescriptors(size_t stage, size_t first_entry);
 
-    void CheckColorFeedbackLoop(std::span<const VideoCommon::ImageViewInOut> views,
-                                const std::array<bool, NUM_STAGES>& stages, size_t fragment_entry);
+    bool CheckColorFeedbackLoop(std::span<const VideoCommon::ImageViewInOut> views,
+                                const std::array<bool, NUM_STAGES>& stages, size_t fragment_entry,
+                                bool views_retired,
+                                std::span<const std::vector<VideoCommon::ImageViewInOut>* const>
+                                    fragment_arrays = {});
 
     bool ConfigureDraw(const RescalingPushConstant& rescaling,
                        const RenderAreaPushConstant& render_area,
@@ -508,6 +520,15 @@ private:
     std::array<u32, 5> enabled_uniform_buffer_masks{};
     VideoCommon::UniformBufferSizes uniform_buffer_sizes{};
     u32 num_descriptor_entries{};
+    /// Set 1 (Shader::IsSeparateTextureArray): its layout and bindings, which stages keep their
+    /// large texture arrays there, and the set the draw being configured binds (and the one the
+    /// delta draws keep).
+    VkDescriptorSetLayout separate_set_layout{};
+    DescriptorPool* separate_pool{};
+    std::vector<DescriptorLayoutBuilder::SeparateArray> separate_arrays;
+    std::array<bool, NUM_STAGES> stage_separates{};
+    std::shared_ptr<SeparateArraySet> current_separate_set;
+    std::weak_ptr<SeparateArraySet> delta_separate_set;
     size_t num_image_elements{};
     std::vector<SampledImage> sampled_images;
     u32 num_textures{};
