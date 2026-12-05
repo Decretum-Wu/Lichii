@@ -40,7 +40,6 @@
 #include "core/core.h"
 #include "core/arm/dynarmic/window_trace.h"
 #include "core/device_memory.h"
-#include "core/hardware_properties.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_base.h"
 #include "core/frontend/emu_window.h"
@@ -2189,9 +2188,9 @@ private:
              system.Host1x().GetSyncpointManager().IsReadyGuest(~w[22], w[24]));
         std::optional<Nx2PresentReleases::Release> release;
         std::chrono::steady_clock::time_point hold_until{};
-        std::chrono::nanoseconds display_wait{};
+        std::chrono::steady_clock::time_point release_deadline{};
         if (queueable) {
-            release = QueueRelease(pacing, !release_paced, hold_until, display_wait);
+            release = QueueRelease(pacing, !release_paced, hold_until, release_deadline);
         }
         if (!Composite(w[5], ~w[22], w[24], w[7], w[8],
                        release ? release->on_composited : std::function<void()>{}) &&
@@ -2208,12 +2207,10 @@ private:
         const auto paced = std::chrono::steady_clock::now();
         if (const u32 recorder = w[18] & 0xf; recorder != 0) {
             // A queued present is shown when its release is due, not when it returns.
-            const u64 shown_in = release ? static_cast<u64>((std::max)(
-                                               display_wait.count() - (paced - waited).count(),
-                                               std::chrono::nanoseconds::rep{0})) *
-                                               Core::Hardware::CNTFREQ / 1'000'000'000ULL
-                                         : 0;
-            m_recorded_ticks[recorder - 1] = system.CoreTiming().GetClockTicks() + shown_in;
+            const auto shown_in = release ? std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                release_deadline - paced)
+                                          : std::chrono::nanoseconds{0};
+            m_recorded_ticks[recorder - 1] = system.CoreTiming().GetClockTicksIn(shown_in);
         }
         if (const auto* const process = system.ApplicationProcess(); process != nullptr) {
             UpdateFrameInterval(*process, entered);
@@ -2305,13 +2302,14 @@ private:
      * Queues this present's release fence in place of holding it until its deadline: the buffer is
      * released once the deadline has passed and the renderer composited it. With `hold`, a present
      * still holds until the previous release's deadline (`hold_until`), so a game cycling any number
-     * of buffer slots stays at most one frame ahead of the pacing. `display_wait` is the time
-     * until this release's deadline. Returns nothing to keep the blocking
-     * path: under #2178's cap, which holds every present, or when no release can be queued.
+     * of buffer slots stays at most one frame ahead of the pacing. `release_deadline` is when
+     * this release is due. Returns nothing to keep the blocking path: under #2178's cap, which
+     * holds every present, or when no release can be queued.
      */
     std::optional<Nx2PresentReleases::Release> QueueRelease(
         const std::optional<PresentPacing>& pacing, bool hold,
-        std::chrono::steady_clock::time_point& hold_until, std::chrono::nanoseconds& display_wait) {
+        std::chrono::steady_clock::time_point& hold_until,
+        std::chrono::steady_clock::time_point& release_deadline) {
         if (pacing && pacing->capped) {
             return std::nullopt;
         }
@@ -2337,17 +2335,17 @@ private:
         // Deadlines keep the pacer's interval and catch-up; CoreTiming has another epoch, so the
         // queue gets the time left.
         Nx2PresentPacer pacer{m_present_pacer};
+        const auto now = std::chrono::steady_clock::now();
         std::chrono::nanoseconds wait{};
         bool reset = false;
         if (pacing) {
-            const auto now = std::chrono::steady_clock::now();
             const auto step = pacer.Advance(now, pacing->interval);
             wait = std::chrono::duration_cast<std::chrono::nanoseconds>(step.deadline - now);
             reset = step.reset;
         }
         auto release = m_releases->Queue(wait);
         if (release) {
-            display_wait = wait;
+            release_deadline = now + wait;
             m_present_pacer = pacer;
             if (Common::DkbFrameTrace::Enabled()) {
                 m_frame_trace.deadline_reset = reset;
