@@ -21,7 +21,7 @@ public:
     explicit TranslatorVisitor(Environment& env, IR::Block& block,
                                std::span<const Instruction> code, const LoweringOptions& options,
                                bool uses_async_copy, u32& required_texture_buffer,
-                               const std::vector<u8>* branch_targets);
+                               const std::vector<u8>* branch_targets, bool strict_fp_contraction);
 
     // Moves, constant loads, special registers, no-ops
     void MOV(const Instruction& insn);
@@ -199,6 +199,7 @@ private:
     bool uses_async_copy{};
     u32& required_texture_buffer;
     const std::vector<u8>* branch_targets{};
+    bool strict_fp_contraction{};
     std::optional<IR::U1> active_guard;
 };
 

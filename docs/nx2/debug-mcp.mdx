@@ -73,6 +73,14 @@ On NVIDIA's proprietary Vulkan driver, the emulated GPU path automatically uses
 caller-owned global-load results for the *Ocarina of Time* foliage compute program
 `394cb954427f6336`. This fixes the black Forest Temple fern on a normal launch.
 
+The native Ampere translator preserves separate floating-point operations in the
+Castle Town flower mesh programs `0d5d4510b22e8ab5` and `eb344e7e720c7782`.
+This keeps the petal color pass aligned with the depth prepass during its exact
+depth comparison and fixes the intermittent white petal flashes on a normal launch.
+
+With shader caching enabled, the next launch refreshes the shader precache and
+upgrades compatible pipeline cache records to version 46.
+
 Set `EDEN_NX2_GLOBAL_LOAD_OUT_PARAM=1` before launch to try non-inlined global-memory
 load helpers with caller-owned output variables in task and mesh shaders. The experiment
 covers Vulkan descriptor-backed loads and VTX-HLE raw-memory loads, including task and

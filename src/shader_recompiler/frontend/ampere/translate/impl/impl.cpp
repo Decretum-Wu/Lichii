@@ -15,9 +15,11 @@ TranslatorVisitor::TranslatorVisitor(Environment& env_, IR::Block& block,
                                      std::span<const Instruction> code_,
                                      const LoweringOptions& options_, bool uses_async_copy_,
                                      u32& required_texture_buffer_,
-                                     const std::vector<u8>* branch_targets_)
+                                     const std::vector<u8>* branch_targets_,
+                                     bool strict_fp_contraction_)
     : ir{block}, env{env_}, code{code_}, options{options_}, uses_async_copy{uses_async_copy_},
-      required_texture_buffer{required_texture_buffer_}, branch_targets{branch_targets_} {}
+      required_texture_buffer{required_texture_buffer_}, branch_targets{branch_targets_},
+      strict_fp_contraction{strict_fp_contraction_} {}
 
 IR::U32 TranslatorVisitor::R(u32 reg) {
     return reg == 255U ? ir.Imm32(0U) : ir.GetReg(Gpr(reg));

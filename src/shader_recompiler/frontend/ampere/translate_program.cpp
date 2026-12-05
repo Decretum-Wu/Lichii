@@ -175,13 +175,20 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
 
     Flow::CFG cfg{env, flow_block_pool, code, false};
     u32 required_texture_buffer{env.TextureBoundBuffer()};
+    const u64 native_key{NativeProgramKey(code)};
     const bool mkw_zero_depth_fallback =
-        code.size_bytes() == 0x3b0 && NativeProgramKey(code) == 0x5a4f3726590efb17ULL;
+        code.size_bytes() == 0x3b0 && native_key == 0x5a4f3726590efb17ULL;
+    constexpr u64 petal_depth_mesh = 0x0d5d4510b22e8ab5ULL;
+    constexpr u64 petal_color_mesh = 0xeb344e7e720c7782ULL;
+    const bool strict_fp_contraction =
+        env.ShaderStage() == Stage::Mesh &&
+        (native_key == petal_depth_mesh || native_key == petal_color_mesh);
     const Maxwell::BlockTranslator block_translator = [&](IR::Block* block, u32 begin, u32 end) {
         TranslateBlock(env, block, code, begin, end, options, uses_async_copy,
-                       required_texture_buffer, branch_targets, mkw_zero_depth_fallback);
+                       required_texture_buffer, branch_targets, mkw_zero_depth_fallback,
+                       strict_fp_contraction);
     };
-    const std::vector<RegisterTap> register_taps{ReadRegisterTaps(NativeProgramKey(code))};
+    const std::vector<RegisterTap> register_taps{ReadRegisterTaps(native_key)};
     SetRegisterTaps(register_taps.empty() ? nullptr : &register_taps);
     IR::AbstractSyntaxList syntax_list = [&] {
         try {
@@ -194,14 +201,14 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     }();
     SetRegisterTaps(nullptr);
     if (env.ShaderStage() == Stage::Fragment) {
-        ApplyFragmentProbe(syntax_list, NativeProgramKey(code));
+        ApplyFragmentProbe(syntax_list, native_key);
     }
     IR::Program program{
         Maxwell::FinalizeProgram(std::move(syntax_list), env, normalized_host_info)};
     if (!register_taps.empty()) {
         // The finalized IR next to the tap file, to compare with an offline translation.
         const std::string path{fmt::format("{}.{:016x}.ir", std::getenv("EDEN_NX2_REG_TAP"),
-                                           NativeProgramKey(code))};
+                                           native_key)};
         std::ofstream(path) << IR::DumpProgram(program);
     }
     return program;
