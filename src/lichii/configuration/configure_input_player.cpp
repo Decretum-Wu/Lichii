@@ -1239,13 +1239,24 @@ void ConfigureInputPlayer::UpdateInputDeviceCombobox() {
     }
 
     auto devices = emulated_controller->GetMappedDevices();
-    // Mouse buttons mapped next to a controller do not make the player's device "Any".
+    // Mouse buttons mapped next to a Joy-Con pair's controller do not make its device "Any", as
+    // long as the mouse maps no stick: IsInputAcceptable takes only mouse buttons there.
+    const auto mouse_stick = [this] {
+        for (std::size_t i = 0; i < Settings::NativeAnalog::NumAnalogs; ++i) {
+            if (emulated_controller->GetStickParam(i).Get("engine", "") == "mouse") {
+                return true;
+            }
+        }
+        return false;
+    };
     const bool has_controller =
         std::any_of(devices.begin(), devices.end(), [](const Common::ParamPackage& device) {
             const auto engine = device.Get("engine", "");
             return engine != "keyboard" && engine != "mouse";
         });
-    if (has_controller) {
+    if (has_controller &&
+        emulated_controller->GetNpadStyleIndex(true) == Core::HID::NpadStyleIndex::JoyconDual &&
+        !mouse_stick()) {
         std::erase_if(devices, [](const Common::ParamPackage& device) {
             return device.Get("engine", "") == "mouse";
         });
