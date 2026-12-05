@@ -1,0 +1,59 @@
+2026-12-05 01:37:37,433 - aqt.main - INFO - installer 140391717412992 aqtinstall(aqt) v3.3.0 on Python 3.12.3 [CPython GCC 13.3.0]
+2026-12-05 01:37:37,433 - aqt.helper - DEBUG - helper 140391717412992 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/Updates.xml.sha256
+2026-12-05 01:37:38,229 - aqt.helper - DEBUG - helper 140391717412992 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/linux_x64/extensions/qtwebengine/683/x86_64/Updates.xml.sha256
+2026-12-05 01:37:38,998 - aqt.archives - INFO - archives 140391717412992 Found extension qtwebengine
+2026-12-05 01:37:38,999 - aqt.helper - DEBUG - helper 140391717412992 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/linux_x64/extensions/qtpdf/683/x86_64/Updates.xml.sha256
+2026-12-05 01:37:39,775 - aqt.archives - INFO - archives 140391717412992 Found extension qtpdf
+2026-12-05 01:37:39,964 - aqt.helper - DEBUG - helper 140387032723584 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.addons.qtcharts.linux_gcc_64/6.8.3-0-202503201345qtcharts-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z.sha256
+2026-12-05 01:37:39,966 - aqt.helper - DEBUG - helper 139881481826432 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.addons.qtimageformats.linux_gcc_64/6.8.3-0-202503201345qtimageformats-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z.sha256
+2026-12-05 01:37:39,980 - aqt.helper - DEBUG - helper 140189146787968 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtbase-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z.sha256
+2026-12-05 01:37:39,990 - aqt.helper - DEBUG - helper 140393906716800 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtsvg-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z.sha256
+2026-12-05 01:37:40,352 - aqt.helper - INFO - helper 139881481826432 Downloading qtimageformats...
+2026-12-05 01:37:40,352 - aqt.helper - INFO - helper 140387032723584 Downloading qtcharts...
+2026-12-05 01:37:40,353 - aqt.installer - DEBUG - installer 140387032723584 Download URL: https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.addons.qtcharts.linux_gcc_64/6.8.3-0-202503201345qtcharts-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:40,353 - aqt.installer - DEBUG - installer 139881481826432 Download URL: https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.addons.qtimageformats.linux_gcc_64/6.8.3-0-202503201345qtimageformats-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:40,371 - aqt.helper - INFO - helper 140189146787968 Downloading qtbase...
+2026-12-05 01:37:40,371 - aqt.installer - DEBUG - installer 140189146787968 Download URL: https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtbase-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:40,380 - aqt.helper - INFO - helper 140393906716800 Downloading qtsvg...
+2026-12-05 01:37:40,380 - aqt.installer - DEBUG - installer 140393906716800 Download URL: https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtsvg-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:40,741 - aqt.helper - DEBUG - helper 140387032723584 Asked to redirect(302) to: https://qt.mirror.constant.com/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.addons.qtcharts.linux_gcc_64/6.8.3-0-202503201345qtcharts-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:40,741 - aqt.helper - INFO - helper 140387032723584 Redirected: qt.mirror.constant.com
+2026-12-05 01:37:40,741 - aqt.helper - DEBUG - helper 139881481826432 Asked to redirect(302) to: https://qt.mirror.constant.com/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.addons.qtimageformats.linux_gcc_64/6.8.3-0-202503201345qtimageformats-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:40,742 - aqt.helper - INFO - helper 139881481826432 Redirected: qt.mirror.constant.com
+2026-12-05 01:37:40,759 - aqt.helper - DEBUG - helper 140189146787968 Asked to redirect(302) to: https://qt.mirror.constant.com/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtbase-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:40,759 - aqt.helper - INFO - helper 140189146787968 Redirected: qt.mirror.constant.com
+2026-12-05 01:37:40,767 - aqt.helper - DEBUG - helper 140393906716800 Asked to redirect(302) to: https://qt.mirror.constant.com/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtsvg-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:40,767 - aqt.helper - INFO - helper 140393906716800 Redirected: qt.mirror.constant.com
+2026-12-05 01:37:40,869 - aqt.installer - INFO - installer 140393906716800 Finished installation of qtsvg-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z in 0.87943585
+2026-12-05 01:37:40,881 - aqt.helper - DEBUG - helper 140393906716800 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtdeclarative-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z.sha256
+2026-12-05 01:37:40,941 - aqt.installer - INFO - installer 139881481826432 Finished installation of qtimageformats-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z in 0.97574726
+2026-12-05 01:37:40,950 - aqt.helper - DEBUG - helper 139881481826432 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qttools-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z.sha256
+2026-12-05 01:37:40,990 - aqt.installer - INFO - installer 140387032723584 Finished installation of qtcharts-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z in 1.02714201
+2026-12-05 01:37:41,004 - aqt.helper - DEBUG - helper 140387032723584 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qttranslations-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z.sha256
+2026-12-05 01:37:41,271 - aqt.helper - INFO - helper 140393906716800 Downloading qtdeclarative...
+2026-12-05 01:37:41,271 - aqt.installer - DEBUG - installer 140393906716800 Download URL: https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtdeclarative-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:41,336 - aqt.helper - INFO - helper 139881481826432 Downloading qttools...
+2026-12-05 01:37:41,337 - aqt.installer - DEBUG - installer 139881481826432 Download URL: https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qttools-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:41,393 - aqt.helper - INFO - helper 140387032723584 Downloading qttranslations...
+2026-12-05 01:37:41,393 - aqt.installer - DEBUG - installer 140387032723584 Download URL: https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qttranslations-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:41,661 - aqt.helper - DEBUG - helper 140393906716800 Asked to redirect(302) to: https://qt.mirror.constant.com/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtdeclarative-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:41,662 - aqt.helper - INFO - helper 140393906716800 Redirected: qt.mirror.constant.com
+2026-12-05 01:37:41,729 - aqt.helper - DEBUG - helper 139881481826432 Asked to redirect(302) to: https://qt.mirror.constant.com/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qttools-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:41,729 - aqt.helper - INFO - helper 139881481826432 Redirected: qt.mirror.constant.com
+2026-12-05 01:37:41,778 - aqt.helper - DEBUG - helper 140387032723584 Asked to redirect(302) to: https://qt.mirror.constant.com/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qttranslations-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:41,778 - aqt.helper - INFO - helper 140387032723584 Redirected: qt.mirror.constant.com
+2026-12-05 01:37:41,979 - aqt.installer - INFO - installer 140387032723584 Finished installation of qttranslations-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z in 0.97679327
+2026-12-05 01:37:42,001 - aqt.helper - DEBUG - helper 140387032723584 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtwayland-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z.sha256
+2026-12-05 01:37:42,386 - aqt.helper - INFO - helper 140387032723584 Downloading qtwayland...
+2026-12-05 01:37:42,386 - aqt.installer - DEBUG - installer 140387032723584 Download URL: https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtwayland-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:42,772 - aqt.helper - DEBUG - helper 140387032723584 Asked to redirect(302) to: https://qt.mirror.constant.com/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345qtwayland-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z
+2026-12-05 01:37:42,773 - aqt.helper - INFO - helper 140387032723584 Redirected: qt.mirror.constant.com
+2026-12-05 01:37:42,925 - aqt.installer - INFO - installer 140387032723584 Finished installation of qtwayland-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z in 0.92560546
+2026-12-05 01:37:42,948 - aqt.helper - DEBUG - helper 140387032723584 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345icu-linux-Rhel8.6-x86_64.7z.sha256
+2026-12-05 01:37:43,336 - aqt.helper - INFO - helper 140387032723584 Downloading icu...
+2026-12-05 01:37:43,336 - aqt.installer - DEBUG - installer 140387032723584 Download URL: https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345icu-linux-Rhel8.6-x86_64.7z
+2026-12-05 01:37:43,408 - aqt.installer - INFO - installer 140189146787968 Finished installation of qtbase-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z in 3.42992993
+2026-12-05 01:37:43,723 - aqt.helper - DEBUG - helper 140387032723584 Asked to redirect(302) to: https://qt.mirror.constant.com/online/qtsdkrepository/linux_x64/desktop/qt6_683/qt6_683/qt.qt6.683.linux_gcc_64/6.8.3-0-202503201345icu-linux-Rhel8.6-x86_64.7z
+2026-12-05 01:37:43,723 - aqt.helper - INFO - helper 140387032723584 Redirected: qt.mirror.constant.com
+2026-12-05 01:37:44,245 - aqt.installer - INFO - installer 139881481826432 Finished installation of qttools-Linux-RHEL_8_10-GCC-Linux-RHEL_8_10-X86_64.7z in 3.29675580
+2026-12-05 01:37:44,299 - aqt.installer - INFO - installer 140387032723584 Finished installation of icu-linux-Rhel8.6-x86_64.7z in 1.35183958
