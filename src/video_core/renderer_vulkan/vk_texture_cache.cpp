@@ -4434,6 +4434,22 @@ bool Image::BindTiles(std::span<const VideoCommon::LevelRect> rects) {
     return true;
 }
 
+bool Image::CanBindSparseLayer(u32 layer) const {
+    const auto& s = sparse_layers;
+    return layer < s.layer_memory.size() &&
+           (s.layer_memory[layer] != VK_NULL_HANDLE ||
+            s.bound_bytes + s.layer_bytes <= SparseLayersCap(runtime->device));
+}
+
+u32 Image::SparseLayerBackedMips(u32 layer) const {
+    const auto& s = sparse_layers;
+    const u32 first =
+        s.layer_memory[layer] != VK_NULL_HANDLE
+            ? 0
+            : (s.tail_memory != VK_NULL_HANDLE ? s.sparse.imageMipTailFirstLod : s.levels);
+    return ((1U << s.levels) - (1U << first)) << host_level_offset;
+}
+
 std::vector<u32> Image::BindLayers(std::span<const u32> layers) {
     SparseLayerMemory& s = sparse_layers;
     std::vector<u32> bound;
@@ -4446,7 +4462,6 @@ std::vector<u32> Image::BindLayers(std::span<const u32> layers) {
     const bool has_tail = tail_lod < s.levels;
     const bool single_tail =
         (s.sparse.formatProperties.flags & VK_SPARSE_IMAGE_FORMAT_SINGLE_MIPTAIL_BIT) != 0;
-    const VkDeviceSize cap = SparseLayersCap(device);
     std::vector<VkSparseImageMemoryBind> image_binds;
     std::vector<VkSparseMemoryBind> opaque_binds;
     const bool tail_was_bound = s.tail_memory != VK_NULL_HANDLE;
@@ -4463,17 +4478,21 @@ std::vector<u32> Image::BindLayers(std::span<const u32> layers) {
             s.tail_memory = VK_NULL_HANDLE;
         }
     };
+    bool allocation_refused = false;
     for (const u32 layer : layers) {
         if (s.layer_memory[layer] != VK_NULL_HANDLE) {
             bound.push_back(layer);
             continue;
         }
-        if (s.bound_bytes + s.layer_bytes > cap) {
+        if (!CanBindSparseLayer(layer)) {
             if (!std::exchange(s.warned, true)) {
                 LOG_WARNING(Render_Vulkan, "Sparse layered image {:#x}: {} MiB bound, more layers "
                                            "stay without memory",
                             gpu_addr, s.bound_bytes >> 20);
             }
+            continue;
+        }
+        if (allocation_refused) {
             continue;
         }
         const VkMemoryRequirements requirements{
@@ -4486,7 +4505,8 @@ std::vector<u32> Image::BindLayers(std::span<const u32> layers) {
         const VmaAllocation allocation = s.allocator->AllocateSparseMemory(requirements, memory, offset);
         if (allocation == VK_NULL_HANDLE) {
             LOG_WARNING(Render_Vulkan, "Sparse layered image {:#x}: out of device memory", gpu_addr);
-            break;
+            allocation_refused = true;
+            continue;
         }
         s.layer_memory[layer] = allocation;
         s.bound_bytes += s.layer_bytes;
