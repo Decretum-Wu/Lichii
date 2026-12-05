@@ -76,7 +76,8 @@ JcmsInputs DesktopJcms::Sample(Core::HID::MousePosition position, bool connected
     const std::array point{std::clamp<f64>(position.x, 0, 1), std::clamp<f64>(position.y, 0, 1)};
     if (last_moving != moving) {
         motion_remainder = {};
-    } else {
+    }
+    if (last_moving == moving || (motion && last_moving)) {
         const auto get_delta = [&](std::size_t axis, s32 extent) -> s64 {
             const f64 scale = extent * counts_per_pointer_unit;
             if (motion) {
@@ -206,15 +207,25 @@ std::optional<Core::HID::NpadButton> Jcms::Update(u64 aruid, bool pair_active, s
     const bool other_contact = active && buttons.middle != 0;
     const bool relative = active && (width <= 0 || height <= 0);
     const bool relative_changed = relative != session.relative;
+    const auto motion_total = hid_core.GetJoycon2MotionTotal();
     if (relative_changed) {
-        hid_core.TakeJoycon2Motion();
+        session.motion_seen = motion_total;
         session.relative = relative;
         PublishHostState();
     }
     if (now_ns - session.last_sample_ns >= 5'000'000 || pair_active != session.pair_active ||
         active != session.active || other_contact != session.other_contact ||
         both_hands != session.both_hands || relative_changed) {
-        const auto motion = relative ? std::optional{hid_core.TakeJoycon2Motion()} : std::nullopt;
+        std::optional<std::array<f64, 2>> motion;
+        if (relative) {
+            motion = std::array{
+                static_cast<f64>(motion_total[0] - session.motion_seen[0]) /
+                    Core::HID::HIDCore::Joycon2MotionUnits,
+                static_cast<f64>(motion_total[1] - session.motion_seen[1]) /
+                    Core::HID::HIDCore::Joycon2MotionUnits,
+            };
+            session.motion_seen = motion_total;
+        }
         const auto inputs = session.desktop.Sample(
             devices->GetMousePosition(), pair_active, active, other_contact, session.hand,
             width > 0 ? width : 1920, height > 0 ? height : 1080, both_hands, motion);

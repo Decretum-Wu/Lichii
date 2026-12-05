@@ -234,6 +234,7 @@ private:
         bool other_contact{};
         bool both_hands{};
         bool relative{};
+        std::array<s64, 2> motion_seen{};
         std::optional<s64> paired_contact_since_ns;
         bool logged_paired_hold{};
         bool logged_both_hands{};
