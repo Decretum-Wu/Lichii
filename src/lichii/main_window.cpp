@@ -179,6 +179,31 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
     return dir->CreateFile(path);
 }
 
+// Moves a window's frame into the available area of its screen, shrinking it only where it is
+// larger than that area.
+static void KeepOnScreen(QWidget* window) {
+    const QScreen* screen = window->screen();
+    if (!screen || window->isMaximized() || window->isFullScreen()) {
+        return;
+    }
+    const QRect available = screen->availableGeometry();
+    const QSize frame_margins = window->frameGeometry().size() - window->size();
+    const QSize size = window->size()
+                           .boundedTo(available.size() - frame_margins)
+                           .expandedTo(window->minimumSize());
+    if (size != window->size()) {
+        window->resize(size);
+    }
+    const QRect frame = window->frameGeometry();
+    const int x = std::clamp(frame.x(), available.left(),
+                             std::max(available.left(), available.right() + 1 - frame.width()));
+    const int y = std::clamp(frame.y(), available.top(),
+                             std::max(available.top(), available.bottom() + 1 - frame.height()));
+    if (x != frame.x() || y != frame.y()) {
+        window->move(x, y);
+    }
+}
+
 // Frontend //
 #include "frontend_common/play_time_manager.h"
 #include "frontend_common/recommended_settings.h"
@@ -728,6 +753,9 @@ MainWindow::MainWindow(bool has_broken_vulkan)
         }
         launch =
             Core::ParseLaunchParams(*QtCommon::system, args_cstr.size(), args_cstr.data(), nullptr);
+        if (launch->override_gdb_port) {
+            Settings::SetGdbStubLaunchPort(*launch->override_gdb_port);
+        }
     }
     const bool launch_home = launch && launch->filepath.empty() && !launch->launch_setup &&
                              launch->launch_qlaunch;
@@ -1787,9 +1815,14 @@ void MainWindow::InitializeRecentFileMenuActions() {
 
 namespace {
 
+/// open_dialog, when given, points at the card while it is shown, so it can be answered from
+/// elsewhere (a SIGTERM accepts the close confirmation).
 bool ConfirmCard(QWidget* parent, const QString& title, const QString& text, const QString& action,
-                 const QString& icon) {
+                 const QString& icon, QPointer<QDialog>* open_dialog = nullptr) {
     Spotlight::ConfirmDialog dialog(parent, title, text, action, icon);
+    if (open_dialog != nullptr) {
+        *open_dialog = &dialog;
+    }
     auto* navigation = new ControllerNavigation(QtCommon::system->HIDCore(), &dialog);
     QObject::connect(navigation, &ControllerNavigation::TriggerKeyboardEvent, &dialog,
                      [&dialog](Qt::Key key) {
@@ -1797,6 +1830,9 @@ bool ConfirmCard(QWidget* parent, const QString& title, const QString& text, con
                              &dialog, new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier));
                      });
     const bool accepted = dialog.exec() == QDialog::Accepted;
+    if (open_dialog != nullptr) {
+        *open_dialog = nullptr;
+    }
     navigation->UnloadController();
     return accepted;
 }
@@ -1922,11 +1958,7 @@ void MainWindow::SetDefaultUIGeometry() {
 
 #ifdef Q_OS_WIN
 bool MainWindow::event(QEvent* event) {
-    if (event->type() == QEvent::WinIdChange && internalWinId() &&
-        !windowFlags().testFlag(Qt::FramelessWindowHint)) {
-        SetWindowPos(reinterpret_cast<HWND>(internalWinId()), nullptr, 0, 0, 0, 0,
-                     SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    }
+    Spotlight::WindowsWindowFrame::HandleEvent(*this, event);
     return QMainWindow::event(event);
 }
 
@@ -2448,6 +2480,20 @@ void MainWindow::OnSigInterruptNotifierActivated() {
 
     sig_interrupt_notifier->setEnabled(true);
 
+    // An external SIGTERM (Steam's "Exit game" in Game Mode, a session or bench ending) is a
+    // stop that was already confirmed: close without the "Close Lichii?" card (confirmStop), which
+    // nobody may be there to answer and which Steam's later SIGKILL would cut short. Closing from
+    // the UI still asks. When that card is already open, its close() is still running (a second
+    // close() would return at once), so accept the card and let that close go on.
+    if (close_confirmation) {
+        LOG_INFO(Frontend, "SIGTERM: accepting the open close confirmation");
+        close_confirmation->accept();
+        return;
+    }
+    if (!close_pending) {
+        LOG_INFO(Frontend, "SIGTERM: closing without confirmation");
+    }
+    close_pending = true;
     emit SigInterrupt();
 }
 #endif // __unix__
@@ -3182,6 +3228,8 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         } else {
             ResetWindowSize720();
         }
+    } else if (ui->action_Single_Window_Mode->isChecked()) {
+        KeepOnScreen(this);
     }
     CheckNextendoOnlineStatus();
     CheckNextendoGameVersion(title_id, title_version);
@@ -4970,8 +5018,10 @@ void MainWindow::ResetWindowSize(u32 width, u32 height) {
 
     if (!single_window) {
         render_window->resize(target_w, target_h);
+        KeepOnScreen(render_window);
     } else {
         resize(target_w, target_h + extra_height);
+        KeepOnScreen(this);
     }
 }
 
@@ -5765,7 +5815,7 @@ void MainWindow::LoadAmiibo(const QString& filename) {
         QMessageBox::warning(this, title, tr("The selected file is not a valid amiibo"));
         break;
     case InputCommon::VirtualAmiibo::Info::UnableToLoad:
-        QMessageBox::warning(this, title, tr("The selected file is already on use"));
+        QMessageBox::warning(this, title, tr("The selected file could not be opened"));
         break;
     case InputCommon::VirtualAmiibo::Info::WrongDeviceState:
         QMessageBox::warning(this, title, tr("The current game is not looking for amiibos"));
@@ -7694,11 +7744,13 @@ bool MainWindow::ConfirmClose() {
 
     return ConfirmCard(this, tr("Close Lichii?"),
                        tr("The game is still running. Any unsaved progress will be lost."),
-                       tr("Close"), QStringLiteral("x"));
+                       tr("Close"), QStringLiteral("x"), &close_confirmation);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
     if (!close_pending && !ConfirmClose()) {
+        // A declined close leaves nothing pending: later closes ask again.
+        close_pending = false;
         event->ignore();
         return;
     }
