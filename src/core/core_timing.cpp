@@ -362,7 +362,8 @@ u64 CoreTiming::GetClockTicks() const {
 u64 CoreTiming::GetClockTicksIn(std::chrono::nanoseconds ahead) const {
     u64 fres = is_multicore ? Common::g_wall_clock.GetCNTPCT() : Common::g_wall_clock.CPUTickToGuestCNTPCT(cpu_ticks);
     if (ahead.count() > 0) {
-        fres += static_cast<u64>(ahead.count()) * Hardware::CNTFREQ / 1'000'000'000ULL;
+        fres += static_cast<u64>(ahead.count()) * Common::g_wall_clock.GetGuestCNTFRQ() /
+                1'000'000'000ULL;
     }
     Settings::CpuClock clock;
     bool sync_core_speed;
