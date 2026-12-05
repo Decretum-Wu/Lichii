@@ -102,6 +102,11 @@ inline bool SamplesEnabled() {
     return enabled;
 }
 
+inline bool DrawIntakeEnabled() {
+    static const bool enabled = Env("EDEN_NX2_DIAG_DRAW_INTAKE") != nullptr;
+    return enabled;
+}
+
 inline constexpr u32 MaxProbeQueries = 8192;
 
 inline std::string Hex16(u64 value) {
@@ -469,7 +474,18 @@ public:
     }
 
     bool Capturing() const {
-        return capturing;
+        return capturing.load(std::memory_order_relaxed);
+    }
+
+    void DrawIntake(std::string row) {
+        std::scoped_lock lock{mutex};
+        if (capturing) {
+            if (intake_rows.size() == 8192) {
+                ++intake_dropped;
+                return;
+            }
+            intake_rows.push_back(fmt::format("{}\t{}", seq++, row));
+        }
     }
 
     // One tab separated row of the frame being captured (only call while Capturing()). `query` is the
@@ -520,7 +536,8 @@ public:
         }
         if (capturing) {
             capturing = false;
-            const auto path = dir / ("draw-list-" + std::to_string(next_capture++) + ".tsv");
+            const auto suffix = std::to_string(next_capture++) + ".tsv";
+            const auto path = dir / ("draw-list-" + suffix);
             if (std::ofstream out{path}) {
                 out << "seq\tkind\tvs\tps\toutcome\tvertices\tinstances\ttopology\trt0\twidth\theight\t"
                        "format\tzeta\tblend\tcolor_mask\textra\tvs_key\tps_key\tsamples\n";
@@ -547,6 +564,23 @@ public:
                 LOG_ERROR(HW_GPU, "diag: cannot write {}", path.string());
             }
             rows.clear();
+            if (DrawIntakeEnabled()) {
+                const auto intake_path = dir / ("draw-intake-" + suffix);
+                if (std::ofstream out{intake_path}) {
+                    out << "seq\tkind\tvs\tmesh\tps\tresult\trt0\tzeta\tdepth_write\t"
+                           "render_override\trender_mode\tpredicate\tindex_address\tvertex_address\t"
+                           "first\tcount\tbase_vertex\tbase_instance\tinstances\tindirect_address\t"
+                           "indirect_count_address\tmax_draws\n";
+                    for (const auto& entry : intake_rows) {
+                        out << entry << '\n';
+                    }
+                    out << "# dropped " << intake_dropped << '\n';
+                } else {
+                    LOG_ERROR(HW_GPU, "diag: cannot write {}", intake_path.string());
+                }
+                intake_rows.clear();
+                intake_dropped = 0;
+            }
             samples.clear();
             query_count = 0;
             generation.fetch_add(1, std::memory_order_relaxed);
@@ -941,9 +975,11 @@ private:
     std::filesystem::file_time_type ablate_stamp{};
     std::filesystem::file_time_type inspect_stamp{};
     std::vector<RowEntry> rows;
+    std::vector<std::string> intake_rows;
+    u32 intake_dropped{};
     std::vector<u64> samples;
     u32 query_count{};
-    bool capturing{};
+    std::atomic<bool> capturing{};
     u32 seq{};
     u32 next_capture{};
     std::optional<u32> screenshot_request;

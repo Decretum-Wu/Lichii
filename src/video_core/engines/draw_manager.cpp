@@ -12,9 +12,48 @@
 #include "common/settings.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/engines/maxwell_3d.h"
+#include "video_core/nx2_diag.h"
 #include "video_core/rasterizer_interface.h"
 
 namespace Tegra::Engines {
+namespace {
+
+void TraceDrawIntake(const Maxwell3D& maxwell, bool indexed, u32 instances, bool execute,
+                     const Maxwell3D::DrawManager::IndirectParams* indirect = nullptr) {
+    namespace Diag = VideoCommon::Nx2Diag;
+    if (!Diag::DrawIntakeEnabled()) {
+        return;
+    }
+    auto& diag = Diag::Diagnostics::Get();
+    if (!diag.Capturing()) {
+        return;
+    }
+    const auto& regs = maxwell.regs;
+    const auto& state = maxwell.draw_manager.draw_state;
+    const auto shader_address = [&regs](size_t stage) {
+        const auto& pipeline = regs.pipelines[stage];
+        return (u64{pipeline.reserved[0] & 0xff} << 32) | pipeline.reserved[1];
+    };
+    const auto first = indexed ? state.index_buffer.first : state.vertex_buffer.first;
+    const auto count = indexed ? state.index_buffer.count : state.vertex_buffer.count;
+    const char* result = !execute ? "render-disabled"
+                        : !indirect && (count == 0 || instances == 0) ? "empty"
+                                                                     : "rasterizer";
+    diag.DrawIntake(fmt::format(
+        "{}\t{:#x}\t{:#x}\t{:#x}\t{}\t{:#x}\t{:#x}\t{}\t{}\t{}\t{:#x}\t"
+        "{:#x}\t{:#x}\t{}\t{}\t{}\t{}\t{}\t{:#x}\t{:#x}\t{}",
+        indirect ? "indirect" : indexed ? "indexed" : "array", shader_address(1),
+        shader_address(3), shader_address(5), result, regs.rt[0].Address(),
+        regs.zeta_enable ? regs.zeta.Address() : 0, regs.depth_write_enabled,
+        static_cast<u32>(regs.render_enable_override), static_cast<u32>(regs.render_enable.mode),
+        regs.render_enable.Address(), indexed ? regs.index_buffer.StartAddress() : 0,
+        regs.vertex_streams[0].Address(), first, count, static_cast<s32>(state.base_index),
+        state.base_instance, instances, indirect ? indirect->indirect_start_address : 0,
+        indirect && indirect->include_count ? indirect->count_start_address : 0,
+        indirect ? indirect->max_draw_counts : 0));
+}
+
+} // namespace
 
 void Maxwell3D::DrawManager::ProcessMethodCall(Maxwell3D& maxwell3d, u32 method, u32 argument) {
     switch (method) {
@@ -328,6 +367,7 @@ void Maxwell3D::DrawManager::ProcessDraw(Maxwell3D& maxwell3d, bool draw_indexed
     // (no elements or no instances) or skipped by a render-enable condition (diagnostic).
     static const bool stats_enabled = std::getenv("EDEN_NX2_DRAW_STATS") != nullptr;
     const bool execute = maxwell3d.ShouldExecute();
+    TraceDrawIntake(maxwell3d, draw_indexed, instance_count, execute);
     if (stats_enabled) [[unlikely]] {
         static std::atomic<u64> total{0}, skipped{0}, empty{0}, executed{0};
         static std::atomic<u64> next_log{5000};
@@ -356,7 +396,9 @@ void Maxwell3D::DrawManager::ProcessDrawIndirect(Maxwell3D& maxwell3d) {
     draw_state.draw_element_count = 0;
     LOG_TRACE(HW_GPU, "called, topology={}, is_indexed={}, includes_count={}, buffer_size={}, max_draw_count={}", draw_state.topology, indirect_state.is_indexed, indirect_state.include_count, indirect_state.buffer_size, indirect_state.max_draw_counts);
     UpdateTopology(maxwell3d);
-    if (maxwell3d.ShouldExecute()) {
+    const bool execute = maxwell3d.ShouldExecute();
+    TraceDrawIntake(maxwell3d, indirect_state.is_indexed, 0, execute, &indirect_state);
+    if (execute) {
         maxwell3d.rasterizer->DrawIndirect();
     }
 }

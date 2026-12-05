@@ -98,6 +98,16 @@ python3 -I tools/nx2/frame_dump_index.py <dump-directory>
 
 Inspect the first pass whose output is wrong, then examine its shaders and related entries.
 
+For an Emulated GPU draw that may have been dropped before the Vulkan capture, launch with
+`EDEN_NX2_DIAG_DIR` set to a diagnostics directory and `EDEN_NX2_DIAG_DRAW_INTAKE=1`.
+Create an empty file named `draw-list` in that directory while the scene is presenting.
+The next capture writes `draw-intake-<n>.tsv` alongside `draw-list-<n>.tsv`. The two
+tables share sequence numbers so you can put Maxwell intake and Vulkan outcomes in order.
+The intake records shader addresses, render-enable state, and geometry arguments for direct
+and indirect draws. A `rasterizer` outcome means the draw passed the CPU render-enable check.
+Conditional rendering on the host can still suppress it. The intake file is capped at
+8,192 rows and ends with the number of records dropped.
+
 :::note[Backend and counters]
 Frame dumps and `read_gpu_memory` require Vulkan. `capture_frame`, `reject_shaders`, and GPU-memory reads are handled at the Vulkan frame drain point. `status` FPS and injected input progress count Switch 2 presented frames, not elapsed wall-clock frames.
 :::
