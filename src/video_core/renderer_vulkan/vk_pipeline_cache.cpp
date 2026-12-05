@@ -2687,6 +2687,12 @@ void PipelineCache::TickFrame() {
     constexpr u64 PrebuildCheckFrames = 60;
     if (prebuild_load_begin && scheduled_prebuild && frame_count % PrebuildCheckFrames == 0) {
         if (const auto outcome = scheduled_prebuild->Finished()) {
+            // Builds that ended after this tick's flush check read Built().
+            if (outcome->built > prebuilt_counted) {
+                pipelines_since_flush.fetch_add(outcome->built - prebuilt_counted,
+                                                std::memory_order_relaxed);
+                prebuilt_counted = outcome->built;
+            }
             LOG_INFO(Render_Vulkan,
                      "Background prebuild done {:.1f} s after the boot load began: {} built, {} "
                      "failed, {} taken by draws before they finished, {} built ones no draw has "
