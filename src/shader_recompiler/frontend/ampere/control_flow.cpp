@@ -853,7 +853,7 @@ struct AmpereBranchTableInfo {
             return std::nullopt;
         }
         const Instruction& ldc = code[*ldc_idx];
-        return TrackGprJumpTable(code, *ldc_idx, ldc_reg, CbufBank(ldc), ConstantOffset(ldc),
+        return TrackGprJumpTable(code, *ldc_idx, ldc_reg, CbufBank(ldc), IndexedConstantOffset(ldc),
                                  GprReg(brx.Bits(24, 8)));
     }
 
@@ -886,7 +886,7 @@ struct AmpereBranchTableInfo {
     }
     const Instruction& uldc = code[*uldc_idx];
     const u32 cbuf_index = CbufBank(uldc);
-    const u32 cbuf_offset = ConstantOffset(uldc);
+    const u32 cbuf_offset = IndexedConstantOffset(uldc);
 
     std::optional<u32> shl_idx;
     u32 shl_ur = ldc_ur;

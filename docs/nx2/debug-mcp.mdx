@@ -69,6 +69,9 @@ effect on VTX-HLE.
 
 ## Shader probes
 
+The emulated Vulkan renderer uses signed indexed constant-buffer offsets both
+when translating Ampere loads and when resolving indirect branch targets.
+
 On NVIDIA's proprietary Vulkan driver, the emulated GPU path automatically uses
 caller-owned global-load results for the *Ocarina of Time* foliage compute program
 `394cb954427f6336`. This fixes the black Forest Temple fern on a normal launch.
