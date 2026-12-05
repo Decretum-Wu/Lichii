@@ -99,7 +99,6 @@ signals:
     void GameIconSizeRequested(u32 size);
     void GameIconBordersRequested(bool show);
     void CartridgeKindRequested(u8 kind);
-    void CarouselCardSizeRequested(u8 index);
     void CarouselSideCountRequested(u8 count);
     void CarouselBannerBackgroundRequested(bool show);
 
@@ -145,10 +144,6 @@ private:
     QLabel* cartridge_label = nullptr;
     QButtonGroup* cartridge_group = nullptr;
     std::array<QToolButton*, 2> cartridge_buttons{};
-    QWidget* card_size_row = nullptr;
-    QLabel* card_size_label = nullptr;
-    QButtonGroup* card_size_group = nullptr;
-    std::array<QToolButton*, 5> card_size_buttons{};
     QWidget* side_count_row = nullptr;
     QLabel* side_count_label = nullptr;
     QButtonGroup* side_count_group = nullptr;

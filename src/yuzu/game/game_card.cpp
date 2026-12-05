@@ -212,7 +212,7 @@ void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
         painter->drawRoundedRect(cardRect, cardCornerRadius, cardCornerRadius);
     }
 
-    const u32 icon_size = UISettings::values.game_icon_size.GetValue();
+    const u32 icon_size = UISettings::GameIconSize(Settings::GameListMode::GridView);
     QPixmap icon_pixmap = index.data(Qt::DecorationRole).value<QPixmap>();
 
     QRect iconRect;

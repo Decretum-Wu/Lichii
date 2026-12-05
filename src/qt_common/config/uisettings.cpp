@@ -7,6 +7,7 @@
 // SPDX-FileCopyrightText: 2016 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <QSettings>
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
@@ -111,6 +112,28 @@ u32 CalculateWidth(u32 height, Settings::AspectRatio ratio) {
         break;
     }
     return height * 16 / 9;
+}
+
+Settings::Setting<u32, true>& GameIconSizeSetting(Settings::GameListMode mode) {
+    switch (mode) {
+    case Settings::GameListMode::GridView:
+        return values.grid_icon_size;
+    case Settings::GameListMode::CarouselView:
+        return values.carousel_icon_size;
+    default:
+        return values.game_icon_size;
+    }
+}
+
+u32 GameIconSize(Settings::GameListMode mode) {
+    const u32 size = std::clamp(GameIconSizeSetting(mode).GetValue(), MinGameIconSize,
+                                MaxGameIconSize);
+    return MinGameIconSize +
+           (size - MinGameIconSize + GameIconSizeStep / 2) / GameIconSizeStep * GameIconSizeStep;
+}
+
+u32 GameIconSize() {
+    return GameIconSize(values.game_list_mode.GetValue());
 }
 
 void SaveWindowState() {

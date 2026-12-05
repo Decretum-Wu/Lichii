@@ -213,7 +213,8 @@ public:
 
         setData(tooltip, Qt::ToolTipRole);
 
-        const u32 size = UISettings::values.game_icon_size.GetValue();
+        // Every view draws from this, so it is kept at the largest icon size and scaled down.
+        const u32 size = UISettings::MaxGameIconSize;
 
         // Without a picture, data() serves a palette-tinted placeholder instead.
         QPixmap picture;
@@ -284,7 +285,7 @@ public:
         if (role == Qt::DecorationRole) {
             QVariant picture = GameListItem::data(role);
             if (!picture.isValid()) {
-                return GetPlaceholderIcon(UISettings::values.game_icon_size.GetValue());
+                return GetPlaceholderIcon(UISettings::MaxGameIconSize);
             }
             return picture;
         }

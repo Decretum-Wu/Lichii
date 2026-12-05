@@ -515,15 +515,14 @@ QStatusBar QPushButton:enabled:hover {
 }
 
 HomeCustomizePanel QToolButton,
-QFrame#gameDetailsActions QToolButton, QToolButton#gameTechnicalDetails,
-QToolButton#homeCustomizeButton {
+QFrame#gameDetailsActions QToolButton, QToolButton#gameTechnicalDetails {
     background: palette(button);
     border: 1px solid transparent;
     border-radius: 9px;
     padding: 4px;
 }
 
-HomeCustomizePanel QToolButton:checked, QToolButton#homeCustomizeButton:checked {
+HomeCustomizePanel QToolButton:checked {
     background: palette(midlight);
     border-color: palette(highlight);
 }
@@ -533,8 +532,7 @@ HomeCustomizePanel QToolButton:focus,
 QFrame#gameDetailsActions QToolButton:enabled:hover,
 QFrame#gameDetailsActions QToolButton:focus,
 QToolButton#gameTechnicalDetails:enabled:hover,
-QToolButton#gameTechnicalDetails:focus,
-QToolButton#homeCustomizeButton:enabled:hover, QToolButton#homeCustomizeButton:focus {
+QToolButton#gameTechnicalDetails:focus {
     border-color: palette(highlight);
 }
 

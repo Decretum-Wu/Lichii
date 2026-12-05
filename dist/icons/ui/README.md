@@ -58,7 +58,7 @@ file name equal to the semantic name passed to `QtCommon::Icons::Get()`.
 | `sparkles` | `sparkles` | post-processing shaders |
 | `scaling` | `scaling` | View > Reset Window Size |
 | `bug` | `bug` | View > Debugging |
-| `layout-list` | `layout-list` | View > Game List Mode |
+| `layout-list` | `layout-list` | View > Game List Mode, tree view button |
 | `image` | `image` | View > Game Icon Size |
 | `key-round` | `key-round` | Install Decryption Keys |
 | `microchip` | `microchip` | Install Firmware |
@@ -75,7 +75,7 @@ file name equal to the semantic name passed to `QtCommon::Icons::Get()`.
 | `images` | `images` | Album applet |
 | `link` | `link` | Create Home Menu Shortcut |
 | `monitor` | `monitor` | desktop shortcut |
-| `layout-grid` | `layout-grid` | application menu shortcut |
+| `layout-grid` | `layout-grid` | application menu shortcut, grid view button |
 | `camera` | `camera` | Capture Screenshot |
 | `keyboard` | `keyboard` | TAS |
 | `circle-dot` | `circle-dot` | TAS > Record |
@@ -90,6 +90,10 @@ file name equal to the semantic name passed to `QtCommon::Icons::Get()`.
 | `layers` | `layers` | version manager |
 | `package` | `package` | dependencies |
 | `undo-2` | `undo-2` | restore previous version |
+| `gallery-horizontal-end` | `gallery-horizontal-end` | carousel view button |
+| `arrow-up-narrow-wide` | `arrow-up-narrow-wide` | ascending sort |
+| `arrow-down-wide-narrow` | `arrow-down-wide-narrow` | descending sort |
+| `search` | `search` | game list search |
 
 ## Control glyphs
 

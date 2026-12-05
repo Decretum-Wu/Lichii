@@ -188,7 +188,6 @@ class MainWindow : public QMainWindow {
     static const int max_recent_files_item = 10;
 
 public:
-    void filterBarSetChecked(bool state);
     void UpdateUITheme();
     explicit MainWindow(bool has_broken_vulkan);
     ~MainWindow() override;
@@ -448,7 +447,7 @@ private slots:
     void SetCarouselView();
 
     void SetGameIconSize(u32 size);
-    void CheckIconSize();
+    void SyncIconSizeActions();
     void ToggleShowGameName();
 
     void LaunchFirmwareApplet(u64 program_id, std::optional<Service::NFP::CabinetMode> mode);

@@ -396,9 +396,7 @@ const int MainWindow::max_recent_files_item;
 
 namespace {
 
-constexpr std::array<std::pair<u32, const char*>, 5> default_game_icon_sizes{
-    std::make_pair(0, QT_TRANSLATE_NOOP("MainWindow", "None")),
-    std::make_pair(32, QT_TRANSLATE_NOOP("MainWindow", "Small (32x32)")),
+constexpr std::array<std::pair<u32, const char*>, 3> default_game_icon_sizes{
     std::make_pair(64, QT_TRANSLATE_NOOP("MainWindow", "Standard (64x64)")),
     std::make_pair(128, QT_TRANSLATE_NOOP("MainWindow", "Large (128x128)")),
     std::make_pair(256, QT_TRANSLATE_NOOP("MainWindow", "Full Size (256x256)")),
@@ -2006,6 +2004,8 @@ void MainWindow::ConnectWidgetEvents() {
             [this] { multiplayer_state->UpdateGameList(game_list->GetModel()); });
     connect(game_list, &GameList::SaveConfig, this, &MainWindow::OnSaveConfig);
     connect(game_list, &GameList::GameListModeRequested, this, &MainWindow::SetGameListMode);
+    connect(game_list, &GameList::ShowGameNameToggleRequested, this,
+            &MainWindow::ToggleShowGameName);
     connect(game_list, &GameList::GameIconSizeRequested, this, &MainWindow::SetGameIconSize);
 
     connect(game_list, &GameList::OpenPerGameGeneralRequested, this,
@@ -2159,17 +2159,13 @@ void MainWindow::ConnectMenuEvents() {
     connect_menu(ui->action_Carousel_View, &MainWindow::SetCarouselView);
 
     game_size_actions = new QActionGroup(this);
-    game_size_actions->setExclusive(true);
+    // The bar's slider also reaches the sizes between these, which leave none checked.
+    game_size_actions->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
 
     for (size_t i = 0; i < default_game_icon_sizes.size(); i++) {
-        const auto current_size = UISettings::values.game_icon_size.GetValue();
         const auto size = default_game_icon_sizes[i].first;
         QAction* action = ui->menuGame_Icon_Size->addAction(GetTranslatedGameIconSize(i));
         action->setCheckable(true);
-
-        if (current_size == size)
-            action->setChecked(true);
-
         game_size_actions->addAction(action);
 
         connect(action, &QAction::triggered, this, [this, size](bool checked) {
@@ -2179,7 +2175,7 @@ void MainWindow::ConnectMenuEvents() {
         });
     }
 
-    CheckIconSize();
+    SyncIconSizeActions();
 
     ui->action_Show_Game_Name->setChecked(UISettings::values.show_game_name.GetValue());
     connect(ui->action_Show_Game_Name, &QAction::triggered, this, &MainWindow::ToggleShowGameName);
@@ -4257,7 +4253,7 @@ void MainWindow::SetGameListMode(Settings::GameListMode mode) {
     UISettings::values.game_list_mode = mode;
     ui->action_Show_Game_Name->setEnabled(mode != Settings::GameListMode::TreeView);
 
-    CheckIconSize();
+    SyncIconSizeActions();
     game_list->ResetViewMode();
 }
 
@@ -4274,41 +4270,18 @@ void MainWindow::SetCarouselView() {
 }
 
 void MainWindow::SetGameIconSize(u32 size) {
-    UISettings::values.game_icon_size.SetValue(size);
+    // Each game list mode keeps its own size; the model holds icons at the largest one, so
+    // nothing needs rescanning.
+    UISettings::GameIconSizeSetting(UISettings::values.game_list_mode.GetValue()).SetValue(size);
+    SyncIconSizeActions();
+    game_list->UpdateIconSizes();
+}
+
+void MainWindow::SyncIconSizeActions() {
+    const u32 size = UISettings::GameIconSize();
     const auto actions = game_size_actions->actions();
     for (size_t i = 0; i < default_game_icon_sizes.size(); i++) {
         actions.at(i)->setChecked(default_game_icon_sizes[i].first == size);
-    }
-    CheckIconSize();
-
-    game_list->UpdateIconSizes();
-    game_list->RefreshGameDirectory();
-}
-
-void MainWindow::CheckIconSize() {
-    // When in grid/carousel view mode, with text off
-    // there is no point in having icons turned off
-    auto actions = game_size_actions->actions();
-    if (UISettings::values.game_list_mode.GetValue() != Settings::GameListMode::TreeView &&
-        !UISettings::values.show_game_name.GetValue()) {
-        u32 newSize = UISettings::values.game_icon_size.GetValue();
-        if (newSize == 0) {
-            newSize = 64;
-            UISettings::values.game_icon_size.SetValue(newSize);
-        }
-
-        // Then disable the "none" action and update that menu.
-        for (size_t i = 0; i < default_game_icon_sizes.size(); i++) {
-            const auto current_size = newSize;
-            const auto size = default_game_icon_sizes[i].first;
-            if (current_size == size)
-                actions.at(i)->setChecked(true);
-        }
-
-        // Update this if you add anything before None.
-        actions.at(0)->setEnabled(false);
-    } else {
-        actions.at(0)->setEnabled(true);
     }
 }
 
@@ -4317,8 +4290,6 @@ void MainWindow::ToggleShowGameName() {
     const bool newValue = !setting.GetValue();
     ui->action_Show_Game_Name->setChecked(newValue);
     setting.SetValue(newValue);
-
-    CheckIconSize();
 
     game_list->UpdateIconSizes();
     game_list->RefreshGameDirectory();
@@ -6345,11 +6316,6 @@ void MainWindow::RequestGameExit() {
 
     QtCommon::system->SetExitRequested(true);
     QtCommon::system->GetAppletManager().RequestExit();
-}
-
-void MainWindow::filterBarSetChecked(bool state) {
-    ui->action_Show_Filter_Bar->setChecked(state);
-    emit(OnToggleFilterBar());
 }
 
 #ifdef Q_OS_LINUX

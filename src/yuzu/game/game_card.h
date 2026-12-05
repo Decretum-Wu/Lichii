@@ -56,8 +56,9 @@ public:
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     void setSize(const QSize& newSize, const QSize& contentSize, const int padding, const int columns);
 
-private:
     static constexpr int cardMargin = 8;
+
+private:
 
     QSize m_size;
     QSize m_contentSize;

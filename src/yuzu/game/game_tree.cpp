@@ -13,7 +13,6 @@
 #include <QToolTip>
 #include <QUrl>
 #include <QGuiApplication>
-#include <QMenu>
 #include <QHeaderView>
 #include <QMouseEvent>
 #include <QPainter>
@@ -190,7 +189,7 @@ QString FormatProgramId(u64 program_id) {
 
 /// Where the title and metadata lines start inside a card's name segment.
 int NameTextLeft(const QRect& content) {
-    const int icon_size = static_cast<int>(UISettings::values.game_icon_size.GetValue());
+    const int icon_size = static_cast<int>(UISettings::GameIconSize(Settings::GameListMode::TreeView));
     return icon_size > 0 ? content.left() + icon_size + IconTextGap : content.left();
 }
 
@@ -352,7 +351,7 @@ public:
             return {width + 2 * CardPadding, 0};
         }
 
-        const int icon = static_cast<int>(UISettings::values.game_icon_size.GetValue());
+        const int icon = static_cast<int>(UISettings::GameIconSize(Settings::GameListMode::TreeView));
         const int extra_lines = UISettings::values.show_path ? 3 : 2;
         // The path line sits in a pill, a few pixels taller than the text.
         const int text = bold_metrics.height() + extra_lines * (LineGap + metrics.height()) +
@@ -371,7 +370,7 @@ private:
             option.rect.adjusted(CardPadding, CardPadding, -CardPadding, -CardPadding);
         const QFontMetrics metrics(option.font);
 
-        const int icon_size = static_cast<int>(UISettings::values.game_icon_size.GetValue());
+        const int icon_size = static_cast<int>(UISettings::GameIconSize(Settings::GameListMode::TreeView));
         if (icon_size > 0) {
             const QRect icon_rect(content.left(), content.top() + (content.height() - icon_size) / 2,
                                   icon_size, icon_size);
@@ -382,6 +381,7 @@ private:
                 clip.addRoundedRect(QRectF(icon_rect), radius, radius);
                 painter->save();
                 painter->setClipPath(clip, Qt::IntersectClip);
+                painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
                 painter->drawPixmap(icon_rect, icon);
                 painter->restore();
             }
@@ -470,39 +470,8 @@ GameTree::GameTree(QWidget* parent) : QTreeView{parent} {
     connect(this, &QTreeView::collapsed, this, &GameTree::OnItemExpanded);
 
 
-    // File type and size live in the details segment without a header, so they sort from here.
-    header()->setContextMenuPolicy(Qt::CustomContextMenu);
-    header()->setToolTip(tr("Right-click to sort by file type or size"));
-    connect(header(), &QHeaderView::customContextMenuRequested, this, [this](const QPoint& pos) {
-        if (!model()) {
-            return;
-        }
-        const int current = header()->sortIndicatorSection();
-        const Qt::SortOrder order = header()->sortIndicatorOrder();
-        QMenu menu(this);
-        menu.addSection(tr("Sort By"));
-        for (const int column :
-             {int{GameListModel::COLUMN_NAME}, int{GameListModel::COLUMN_PLAY_TIME},
-              int{GameListModel::COLUMN_FILE_TYPE}, int{GameListModel::COLUMN_SIZE}}) {
-            QAction* action =
-                menu.addAction(model()->headerData(column, Qt::Horizontal).toString());
-            action->setCheckable(true);
-            action->setChecked(column == current);
-            connect(action, &QAction::triggered, this,
-                    [this, column, order] { sortByColumn(column, order); });
-        }
-        menu.addSeparator();
-        for (const auto& [label, sort_order] :
-             {std::pair{tr("Ascending"), Qt::AscendingOrder},
-              std::pair{tr("Descending"), Qt::DescendingOrder}}) {
-            QAction* action = menu.addAction(label);
-            action->setCheckable(true);
-            action->setChecked(order == sort_order);
-            connect(action, &QAction::triggered, this,
-                    [this, current, sort_order] { sortByColumn(current, sort_order); });
-        }
-        menu.exec(header()->mapToGlobal(pos));
-    });
+    // Sorting lives in the game list's bar, so the column header isn't shown.
+    setHeaderHidden(true);
 }
 
 bool GameTree::IsSectionRow(const QModelIndex& index) const {
@@ -878,6 +847,7 @@ int GameTree::FilterClosedResultCount(GameListModel* model) {
         auto* folder = model->item(i, 0);
         const QModelIndex folder_index = folder->index();
         const int children_count = folder->rowCount();
+        setRowHidden(i, model->invisibleRootItem()->index(), false);
         for (int j = 0; j < children_count; ++j) {
             ++children_total;
             setRowHidden(j, folder_index, false);
@@ -903,6 +873,7 @@ void GameTree::ApplyFilter(const QString& edit_filter_text, GameListModel* model
         auto* folder = model->item(i, 0);
         const QModelIndex folder_index = folder->index();
         const int children_count = folder->rowCount();
+        int folder_matches = 0;
 
         for (int j = 0; j < children_count; ++j) {
             ++children_total;
@@ -911,11 +882,14 @@ void GameTree::ApplyFilter(const QString& edit_filter_text, GameListModel* model
 
             if (Yuzu::FilterMatches(edit_filter_text, child)) {
                 setRowHidden(j, folder_index, false);
-                ++result_count;
+                ++folder_matches;
             } else {
                 setRowHidden(j, folder_index, true);
             }
         }
+        // A folder without a match would show as an empty section.
+        setRowHidden(i, model->invisibleRootItem()->index(), folder_matches == 0);
+        result_count += folder_matches;
     }
 
     emit FilterResultReady(result_count, children_total);

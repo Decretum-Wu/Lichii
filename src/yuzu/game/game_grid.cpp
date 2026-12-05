@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <cmath>
+
+#include <QFontMetrics>
 #include <QScroller>
 #include <QScrollerProperties>
 #include <QPainter>
@@ -20,13 +23,11 @@ namespace {
 constexpr int AppearanceDurationMs = 220;
 
 int MinimumCellWidth() {
-    const u32 icon_size = UISettings::values.game_icon_size.GetValue();
+    const u32 icon_size = UISettings::GameIconSize(Settings::GameListMode::GridView);
     const bool cartridge = UISettings::values.game_icon_borders.GetValue() &&
                            UISettings::values.game_cartridge_kind.GetValue() == 1;
     const int item_width = cartridge ? qRound(icon_size * GameCard::CartridgeAspect) : icon_size;
-    const int width_margin = UISettings::values.show_game_name.GetValue()
-                                 ? (icon_size == 0 ? 140 : 100)
-                                 : 40;
+    const int width_margin = UISettings::values.show_game_name.GetValue() ? 100 : 40;
     const int margin = cartridge ? std::max(40, width_margin - (int(icon_size) - item_width))
                                  : width_margin;
     return item_width + margin;
@@ -298,26 +299,19 @@ void GameGrid::ApplyFilter(const QString& edit_filter_text, GameListModel* model
 }
 
 void GameGrid::UpdateIconSize() {
-    const u32 icon_size = UISettings::values.game_icon_size.GetValue();
+    const u32 icon_size = UISettings::GameIconSize(Settings::GameListMode::GridView);
 
     int heightMargin = 0;
 
     if (UISettings::values.show_game_name) {
-        switch (icon_size) {
-        case 128:
-            heightMargin = 65;
-            break;
-        case 0:
-            heightMargin = 120;
-            break;
-        case 64:
-            heightMargin = 77;
-            break;
-        case 32:
-        case 256:
-            heightMargin = 81;
-            break;
-        }
+        // Room for the card's margins and two title lines, in the font GameCard draws them in.
+        QFont title_font = font();
+        title_font.setBold(true);
+        title_font.setPixelSize(
+            static_cast<int>(std::max(11.0, std::sqrt(static_cast<double>(icon_size)))));
+        const QFontMetrics title_metrics(title_font);
+        heightMargin = 4 * GameCard::cardMargin + title_metrics.lineSpacing() +
+                       title_metrics.height() + 4;
     } else {
         heightMargin = 24;
     }

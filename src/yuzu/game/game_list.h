@@ -158,14 +158,16 @@ signals:
     void SaveConfig();
     void GameListModeRequested(Settings::GameListMode mode);
     void GameIconSizeRequested(u32 size);
+    void ShowGameNameToggleRequested();
 
 private slots:
     void OnTextChanged(const QString& new_text);
-    void OnFilterCloseClicked();
     void OnPopulatingCompleted(const QStringList& watch_list);
 
 private:
     void SetupViews();
+    /// Brings the bar's view controls in line with the settings and the sort order.
+    void SyncBar();
     void SetupScrollAnimation();
     bool eventFilter(QObject* obj, QEvent* event) override;
     void changeEvent(QEvent*) override;
@@ -205,7 +207,6 @@ private:
     void UpdateControllerHints();
     /// Docks the sidebars beside the games, or lays them over the games on narrow windows.
     void UpdatePanelPlacement();
-    void RefreshCustomizeButtonIcon();
 
     friend class GameListSearchField;
 

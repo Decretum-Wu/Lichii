@@ -103,15 +103,6 @@ public:
 
     }
 
-    /// Whether the filter bar sits at the bottom and blends into the backdrop.
-    void SetFilterZoneVisible(bool visible) {
-        if (m_filter_zone_visible == visible) {
-            return;
-        }
-        m_filter_zone_visible = visible;
-        update();
-    }
-
     /// The game whose banner backs the home screen while the carousel is showing. A game
     /// without one, or an empty id, falls back to the normal background.
     void SetBannerGame(u64 program_id) {
@@ -165,17 +156,15 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         PaintBackdrop(p);
-        // A short fade into the panel surface so the filter bar blends into whatever backs it,
-        // the same wash the loading screen fades its artwork into.
-        if (m_filter_zone_visible) {
-            const QColor window = palette().color(QPalette::Window);
-            QColor clear = window;
-            clear.setAlpha(0);
-            QLinearGradient fade(0, height() - BarFadeHeight, 0, height());
-            fade.setColorAt(0.0, clear);
-            fade.setColorAt(1.0, window);
-            p.fillRect(QRect(0, height() - BarFadeHeight, width(), BarFadeHeight), fade);
-        }
+        // A short fade from the panel surface so the bar at the top blends into whatever backs
+        // it, the same wash the loading screen fades its artwork into.
+        const QColor window = palette().color(QPalette::Window);
+        QColor clear = window;
+        clear.setAlpha(0);
+        QLinearGradient fade(0, 0, 0, BarFadeHeight);
+        fade.setColorAt(0.0, window);
+        fade.setColorAt(1.0, clear);
+        p.fillRect(QRect(0, 0, width(), BarFadeHeight), fade);
     }
 
 private:
@@ -269,7 +258,6 @@ private:
     qreal m_banner_alpha = 1.0;
     u64 m_banner_id = 0;
     bool m_banner_load_queued = false;
-    bool m_filter_zone_visible = true;
 };
 
 GameList::GameList(FileSys::VirtualFilesystem vfs_, FileSys::ManualContentProvider* provider_,
@@ -297,8 +285,20 @@ GameList::GameList(FileSys::VirtualFilesystem vfs_, FileSys::ManualContentProvid
 
     SetupViews();
 
+    // The bar sits above the views, as Ryubing's does.
     search_field = new GameListSearchField(this);
-    layout->addWidget(search_field);
+    layout->insertWidget(0, search_field);
+    connect(search_field, &GameListSearchField::ModeRequested, this,
+            &GameList::GameListModeRequested);
+    connect(search_field, &GameListSearchField::IconSizeRequested, this,
+            &GameList::GameIconSizeRequested);
+    connect(search_field, &GameListSearchField::ShowNamesToggled, this,
+            &GameList::ShowGameNameToggleRequested);
+    connect(search_field, &GameListSearchField::SortRequested, this,
+            [this](int column, Qt::SortOrder order) {
+                tree_view->sortByColumn(column, order);
+                SyncBar();
+            });
 
     controller_navigation = new ControllerNavigation(system.HIDCore(), this);
 
@@ -402,7 +402,6 @@ void GameList::SetFilterFocus() {
 
 void GameList::SetFilterVisible(bool visibility) {
     search_field->setVisible(visibility);
-    surface->SetFilterZoneVisible(visibility);
 }
 
 bool GameList::IsEmpty() const {
@@ -443,6 +442,7 @@ void GameList::SaveInterfaceLayout() {
 
 void GameList::LoadInterfaceLayout() {
     tree_view->LoadInterfaceLayout();
+    SyncBar();
 }
 
 QStandardItemModel* GameList::GetModel() const {
@@ -494,7 +494,7 @@ void GameList::ResetViewMode() {
     // MainWindow switches the view right after starting the first populate; keep it disabled
     // until that finishes, as OnPopulate does for every other populate.
     m_currentView->setEnabled(!m_populating);
-    layout->insertWidget(0, m_currentView);
+    layout->insertWidget(layout->indexOf(search_field) + 1, m_currentView);
 
     auto view = m_currentView->viewport();
     view->installEventFilter(this);
@@ -531,6 +531,15 @@ void GameList::ResetViewMode() {
 
     if (customize_panel) {
         customize_panel->SyncFromSettings();
+    }
+    SyncBar();
+}
+
+void GameList::SyncBar() {
+    if (search_field) {
+        const auto* hdr = tree_view->header();
+        search_field->SyncState(game_list_mode, hdr->sortIndicatorSection(),
+                                hdr->sortIndicatorOrder());
     }
 }
 
@@ -617,8 +626,6 @@ void GameList::SetupCustomization() {
         UISettings::values.game_icon_borders = UISettings::values.game_icon_borders.GetDefault();
         UISettings::values.game_cartridge_kind =
             UISettings::values.game_cartridge_kind.GetDefault();
-        UISettings::values.carousel_card_size =
-            UISettings::values.carousel_card_size.GetDefault();
         UISettings::values.carousel_side_count =
             UISettings::values.carousel_side_count.GetDefault();
         UISettings::values.carousel_banner_background =
@@ -630,7 +637,11 @@ void GameList::SetupCustomization() {
         carousel_view->viewport()->update();
         surface->SetBannerGame(0);
         emit GameListModeRequested(UISettings::values.game_list_mode.GetDefault());
-        emit GameIconSizeRequested(UISettings::values.game_icon_size.GetDefault());
+        UISettings::values.game_icon_size = UISettings::values.game_icon_size.GetDefault();
+        UISettings::values.grid_icon_size = UISettings::values.grid_icon_size.GetDefault();
+        UISettings::values.carousel_icon_size =
+            UISettings::values.carousel_icon_size.GetDefault();
+        emit GameIconSizeRequested(UISettings::GameIconSize());
         customize_panel->SyncFromSettings();
         emit SaveConfig();
     });
@@ -648,12 +659,6 @@ void GameList::SetupCustomization() {
             [this](u8 kind) {
                 UISettings::values.game_cartridge_kind = kind;
                 grid_view->UpdateIconSize();
-                carousel_view->viewport()->update();
-                emit SaveConfig();
-            });
-    connect(customize_panel, &HomeCustomizePanel::CarouselCardSizeRequested, this,
-            [this](u8 index) {
-                UISettings::values.carousel_card_size = index;
                 carousel_view->viewport()->update();
                 emit SaveConfig();
             });
@@ -679,17 +684,10 @@ void GameList::SetupCustomization() {
     controller_hints->hide();
     search_field->AddTrailingWidget(controller_hints);
 
-    customize_button = new QToolButton(search_field);
-    customize_button->setObjectName(QStringLiteral("homeCustomizeButton"));
-    customize_button->setCheckable(true);
-    customize_button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    customize_button->setText(tr("Customize"));
-    customize_button->setToolTip(tr("Customize Home Screen"));
-    RefreshCustomizeButtonIcon();
+    customize_button = search_field->CustomizeButton();
     connect(customize_button, &QAbstractButton::clicked, this, [this] {
         ShowCustomizePanel(!(customize_panel->isVisible() && customize_panel->maximumWidth() > 0));
     });
-    search_field->AddTrailingWidget(customize_button);
 
     // Restore the saved background kind, and with it the saved picture when it is the kind.
     apply_background(
@@ -706,12 +704,6 @@ void GameList::UpdateControllerHints() {
           << tr("\u24CD Settings");
     controller_hints->setText(hints.join(QStringLiteral("   ")));
     controller_hints->show();
-}
-
-void GameList::RefreshCustomizeButtonIcon() {
-    customize_button->setIcon(
-        QtCommon::Icons::Get(QStringLiteral("customize"),
-                             palette().color(QPalette::ButtonText)));
 }
 
 QPropertyAnimation* GameList::MakeSlideAnimation(QWidget* panel) {
@@ -1221,7 +1213,7 @@ void GameList::HideGameDetails() {
 }
 
 void GameList::UpdateGameIcon(u64 program_id) {
-    const u32 size = UISettings::values.game_icon_size.GetValue();
+    const u32 size = UISettings::MaxGameIconSize;
     QPixmap custom;
     if (QtCommon::GameArt::HasIcon(program_id)) {
         custom.load(QtCommon::GameArt::IconPath(program_id));
@@ -1331,10 +1323,6 @@ void GameList::OnTextChanged(const QString& new_text) {
         grid_view->ApplyFilter(edit_filter_text, item_model);
         carousel_view->ApplyFilter(edit_filter_text, item_model);
     }
-}
-
-void GameList::OnFilterCloseClicked() {
-    main_window->filterBarSetChecked(false);
 }
 
 void GameList::OnPopulatingCompleted(const QStringList& watch_list) {
@@ -1451,6 +1439,7 @@ void GameList::UpdateIconSizes() {
     if (customize_panel) {
         customize_panel->SyncFromSettings();
     }
+    SyncBar();
 
     switch (game_list_mode) {
     case Settings::GameListMode::GridView:
@@ -1460,6 +1449,8 @@ void GameList::UpdateIconSizes() {
         carousel_view->UpdateIconSize();
         break;
     case Settings::GameListMode::TreeView:
+        // Row heights follow the icon size.
+        tree_view->doItemsLayout();
         break;
     }
 }
@@ -1913,9 +1904,6 @@ void GameList::changeEvent(QEvent* event) {
         RetranslateUI();
     } else if (event->type() == QEvent::PaletteChange && background) {
         UpdateViewTransparency();
-        if (customize_button) {
-            RefreshCustomizeButtonIcon();
-        }
     }
 
     QWidget::changeEvent(event);

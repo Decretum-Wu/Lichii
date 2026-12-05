@@ -217,7 +217,12 @@ struct Values {
 
     // Game List
     Setting<bool> show_add_ons{linkage, true, "show_add_ons", Category::UiGameList};
+    /// Icon sizes per game list mode; game_icon_size is the tree's. Read them through
+    /// GameIconSize(), which keeps old configs (None, Small) inside the current range.
     Setting<u32, true> game_icon_size{linkage, 64, 0, 512, "game_icon_size", Category::UiGameList};
+    Setting<u32, true> grid_icon_size{linkage, 128, 0, 512, "grid_icon_size", Category::UiGameList};
+    Setting<u32, true> carousel_icon_size{
+        linkage, 256, 0, 512, "carousel_icon_size", Category::UiGameList};
     Setting<u32, true> folder_icon_size{
         linkage, 48, 8, 512, "folder_icon_size", Category::UiGameList};
     Setting<u8> row_1_text_id{linkage, 3, "row_1_text_id", Category::UiGameList};
@@ -230,8 +235,6 @@ struct Values {
     /// The frame game cards wear when icon borders are on: 0 the console border, 1 the
     /// cartridge.
     Setting<u8> game_cartridge_kind{linkage, 0, "game_cartridge_kind", Category::UiGameList};
-    /// The carousel's centered card size: an index into GameCarousel::CardSizeFractions.
-    Setting<u8> carousel_card_size{linkage, 2, "carousel_card_size", Category::UiGameList};
     /// The carousel shows the centered game's banner, blurred, behind the cards when it has one.
     Setting<bool> carousel_banner_background{linkage, false, "carousel_banner_background",
                                              Category::UiGameList};
@@ -293,6 +296,17 @@ struct Values {
 extern Values values;
 
 u32 CalculateWidth(u32 height, Settings::AspectRatio ratio);
+
+/// Game icon sizes run from MinGameIconSize to MaxGameIconSize in GameIconSizeStep steps.
+constexpr u32 MinGameIconSize = 64;
+constexpr u32 MaxGameIconSize = 256;
+constexpr u32 GameIconSizeStep = 32;
+
+Settings::Setting<u32, true>& GameIconSizeSetting(Settings::GameListMode mode);
+/// The mode's icon size, snapped into the range above.
+u32 GameIconSize(Settings::GameListMode mode);
+/// The icon size of the current game list mode.
+u32 GameIconSize();
 
 void SaveWindowState();
 void RestoreWindowState(std::unique_ptr<QtConfig>& qtConfig);

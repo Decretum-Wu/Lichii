@@ -30,7 +30,6 @@
 
 namespace {
 
-constexpr std::array<u32, 4> IconSizeSteps{32, 64, 128, 256};
 constexpr QSize RecentThumbSize{88, 50};
 constexpr int CornerRadius = 8;
 
@@ -49,15 +48,12 @@ constexpr std::array<HomeBackground::Kind, 3> Kinds{
     HomeBackground::Kind::Gradient,
 };
 
+u32 IconSizeAt(int step) {
+    return UISettings::MinGameIconSize + static_cast<u32>(step) * UISettings::GameIconSizeStep;
+}
+
 int IconSizeToStep(u32 size) {
-    int best = 0;
-    for (int i = 0; i < static_cast<int>(IconSizeSteps.size()); ++i) {
-        if (std::abs(static_cast<int>(IconSizeSteps[i]) - static_cast<int>(size)) <
-            std::abs(static_cast<int>(IconSizeSteps[best]) - static_cast<int>(size))) {
-            best = i;
-        }
-    }
-    return best + 1;
+    return static_cast<int>((size - UISettings::MinGameIconSize) / UISettings::GameIconSizeStep);
 }
 
 QString LocalPathFromMime(const QMimeData* mime) {
@@ -560,32 +556,6 @@ HomeCustomizePanel::HomeCustomizePanel(HomeBackground* background_, QWidget* par
     cartridge_layout->addLayout(cartridge_buttons_row);
     layout->addWidget(cartridge_row);
 
-    // The centered card's share of the carousel view's height.
-    card_size_row = new QWidget(scroll_content);
-    auto* card_size_layout = new QVBoxLayout(card_size_row);
-    card_size_layout->setContentsMargins(0, 0, 0, 0);
-    card_size_layout->setSpacing(8);
-    card_size_label = MakeHeading(card_size_row);
-    card_size_layout->addWidget(card_size_label);
-    auto* card_size_buttons_row = new QHBoxLayout;
-    card_size_buttons_row->setSpacing(8);
-    card_size_group = new QButtonGroup(this);
-    card_size_group->setExclusive(true);
-    for (size_t i = 0; i < card_size_buttons.size(); ++i) {
-        auto* button = new QToolButton(card_size_row);
-        button->setCheckable(true);
-        button->setFixedHeight(28);
-        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        card_size_group->addButton(button, static_cast<int>(i));
-        card_size_buttons_row->addWidget(button);
-        card_size_buttons[i] = button;
-    }
-    connect(card_size_group, &QButtonGroup::idClicked, this, [this](int id) {
-        emit CarouselCardSizeRequested(static_cast<u8>(id));
-    });
-    card_size_layout->addLayout(card_size_buttons_row);
-    layout->addWidget(card_size_row);
-
     // How many cards the carousel stacks up on each side of the centered one.
     side_count_row = new QWidget(scroll_content);
     auto* side_count_layout = new QVBoxLayout(side_count_row);
@@ -634,19 +604,15 @@ HomeCustomizePanel::HomeCustomizePanel(HomeBackground* background_, QWidget* par
     layout->addLayout(size_row);
 
     icon_size_slider = new QSlider(Qt::Horizontal, scroll_content);
-    icon_size_slider->setRange(1, static_cast<int>(IconSizeSteps.size()));
+    icon_size_slider->setRange(0, IconSizeToStep(UISettings::MaxGameIconSize));
     icon_size_slider->setPageStep(1);
     icon_size_slider->setTickPosition(QSlider::TicksBelow);
     icon_size_slider->setTickInterval(1);
-    // Changing the icon size rebuilds the game list, so apply on release, not while dragging.
-    connect(icon_size_slider, &QSlider::valueChanged, this, [this](int) {
+    connect(icon_size_slider, &QSlider::valueChanged, this, [this](int step) {
         UpdateIconSizeLabel();
-        if (!syncing && !icon_size_slider->isSliderDown()) {
-            emit GameIconSizeRequested(IconSizeSteps[icon_size_slider->value() - 1]);
+        if (!syncing) {
+            emit GameIconSizeRequested(IconSizeAt(step));
         }
-    });
-    connect(icon_size_slider, &QSlider::sliderReleased, this, [this] {
-        emit GameIconSizeRequested(IconSizeSteps[icon_size_slider->value() - 1]);
     });
     layout->addWidget(icon_size_slider);
 
@@ -671,16 +637,6 @@ void HomeCustomizePanel::SyncFromSettings() {
     const auto mode = UISettings::values.game_list_mode.GetValue();
     for (size_t i = 0; i < Modes.size(); ++i) {
         mode_buttons[i]->setChecked(Modes[i] == mode);
-    }
-
-    // The card size choice only exists in the carousel.
-    card_size_row->setVisible(mode == Settings::GameListMode::CarouselView);
-    size_t size_index = UISettings::values.carousel_card_size.GetValue();
-    if (size_index >= card_size_buttons.size()) {
-        size_index = 0;
-    }
-    for (size_t i = 0; i < card_size_buttons.size(); ++i) {
-        card_size_buttons[i]->setChecked(i == size_index);
     }
 
     // The stack depth choice only exists in the carousel; a hand-edited config value checks
@@ -724,9 +680,9 @@ void HomeCustomizePanel::SyncFromSettings() {
     solid_row->setVisible(kind == HomeBackground::Kind::Solid);
     gradient_row->setVisible(kind == HomeBackground::Kind::Gradient);
 
-    const u32 icon_size = UISettings::values.game_icon_size.GetValue();
+    // The size of the current mode: each mode keeps its own.
     if (!icon_size_slider->isSliderDown()) {
-        icon_size_slider->setValue(IconSizeToStep(icon_size));
+        icon_size_slider->setValue(IconSizeToStep(UISettings::GameIconSize(mode)));
     }
     UpdateIconSizeLabel();
 
@@ -863,12 +819,13 @@ void HomeCustomizePanel::RefreshGlyphs() {
 }
 
 void HomeCustomizePanel::UpdateIconSizeLabel() {
-    static constexpr std::array<const char*, 4> names{
-        QT_TR_NOOP("Small"), QT_TR_NOOP("Standard"), QT_TR_NOOP("Large"), QT_TR_NOOP("Full Size")};
-    const int step = icon_size_slider->value();
-    icon_size_value->setText(QStringLiteral("%1 (%2px)")
-                                 .arg(tr(names[step - 1]))
-                                 .arg(IconSizeSteps[step - 1]));
+    const u32 size = IconSizeAt(icon_size_slider->value());
+    const char* name = size == 64    ? QT_TR_NOOP("Standard")
+                       : size == 128 ? QT_TR_NOOP("Large")
+                       : size == 256 ? QT_TR_NOOP("Full Size")
+                                     : nullptr;
+    icon_size_value->setText(name ? QStringLiteral("%1 (%2px)").arg(tr(name)).arg(size)
+                                  : QStringLiteral("%1px").arg(size));
 }
 
 void HomeCustomizePanel::RetranslateUI() {
@@ -899,13 +856,6 @@ void HomeCustomizePanel::RetranslateUI() {
     cartridge_label->setToolTip(tr("The frame game cards use when icon borders are on"));
     cartridge_buttons[0]->setText(tr("Border"));
     cartridge_buttons[1]->setText(tr("SVG"));
-    card_size_label->setText(tr("Card size"));
-    card_size_label->setToolTip(tr("Size of the centered game card in the carousel view"));
-    card_size_buttons[0]->setText(tr("Full"));
-    card_size_buttons[1]->setText(tr("3/4"));
-    card_size_buttons[2]->setText(tr("2/3"));
-    card_size_buttons[3]->setText(tr("1/2"));
-    card_size_buttons[4]->setText(tr("1/3"));
     side_count_label->setText(tr("Cards per side"));
     side_count_label->setToolTip(tr("How many game cards the carousel stacks up on each side "
                                     "of the centered one"));
