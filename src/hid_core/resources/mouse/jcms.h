@@ -206,9 +206,12 @@ private:
         bool other_contact{};
         std::optional<s64> paired_contact_since_ns;
         bool logged_paired_hold{};
+        u8 placed{};
         std::array<bool, JcmsHandCount> logged_sample{};
         std::array<bool, JcmsHandCount> logged_contact{};
     };
+
+    void PublishPlaced();
 
     Core::HID::HIDCore& hid_core;
     std::mutex mutex;
