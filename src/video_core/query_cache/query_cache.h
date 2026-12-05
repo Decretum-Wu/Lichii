@@ -25,6 +25,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/nx2.h"
 #include "video_core/query_cache/bank_base.h"
+#include "video_core/query_cache/conditional_stats.h"
 #include "video_core/query_cache/frame_trace.h"
 #include "video_core/query_cache/query_base.h"
 #include "video_core/query_cache/query_cache_base.h"
@@ -637,6 +638,15 @@ bool QueryCacheBase<Traits>::AccelerateHostConditionalRendering() {
     }
     const ComparisonMode mode = static_cast<ComparisonMode>(regs.render_enable.mode);
     const GPUVAddr address = regs.render_enable.Address();
+    if (ConditionalStats::Always() &&
+        (mode == ComparisonMode::Conditional || mode == ComparisonMode::IfEqual ||
+         mode == ComparisonMode::IfNotEqual)) {
+        impl->runtime.EndHostConditionalRendering();
+        if (ConditionalStats::Enabled()) {
+            ConditionalStats::NoteAlways();
+        }
+        return true;
+    }
     switch (mode) {
     case ComparisonMode::True:
         impl->runtime.EndHostConditionalRendering();

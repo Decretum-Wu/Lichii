@@ -19,6 +19,7 @@
 #include "common/logging.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
+#include "video_core/query_cache/conditional_stats.h"
 #include "video_core/query_cache/frame_trace.h"
 #include "video_core/query_cache/query_cache.h"
 #include "video_core/query_cache/samples_query_resolve.h"
@@ -1600,6 +1601,9 @@ void QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, boo
 
 void QueryCacheRuntime::TraceConditionalRendering(const char* path, bool handled, DAddr address,
                                                  DAddr address_2) {
+    if (VideoCommon::ConditionalStats::Enabled()) {
+        VideoCommon::ConditionalStats::NoteHost(path);
+    }
     if (const u64 trace =
             VideoCommon::QueryTrace::Sample(VideoCommon::QueryTrace::Event::VulkanCondition)) {
         const auto* engine = impl->maxwell3d;

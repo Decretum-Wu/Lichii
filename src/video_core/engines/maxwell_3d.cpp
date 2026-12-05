@@ -37,6 +37,7 @@
 #include "video_core/nx2_perf.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_render_view.h"
+#include "video_core/query_cache/conditional_stats.h"
 #include "video_core/query_cache/frame_trace.h"
 #include "video_core/query_dma.h"
 #include "video_core/rasterizer_interface.h"
@@ -1131,6 +1132,12 @@ void Maxwell3D::ProcessQueryCondition() {
         }
         break;
     }
+    }
+    if (VideoCommon::ConditionalStats::Enabled()) {
+        VideoCommon::ConditionalStats::NoteCpu(
+            regs.render_enable_override == Regs::RenderEnable::Override::UseRenderEnable,
+            static_cast<u32>(regs.render_enable.mode), execute_on, condition_address,
+            operands_read, reinterpret_cast<const u32*>(&cmp));
     }
     if (const u64 trace =
             VideoCommon::QueryTrace::Sample(VideoCommon::QueryTrace::Event::CpuCondition)) {
