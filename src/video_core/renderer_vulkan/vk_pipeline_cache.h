@@ -284,8 +284,8 @@ private:
 
     /// Writes the driver pipeline cache file on the serialization thread once at least
     /// `min_pipelines` were built since the last write and the flush interval has passed. From
-    /// TickFrame with 1, so builds after the last write, background prebuilds included, are saved
-    /// even when no more pipelines are created.
+    /// TickFrame with 1, after it counts the background prebuild's finished driver builds, so
+    /// builds after the last write are saved even when no more pipelines are created.
     void FlushVulkanPipelineCacheIfDue(size_t min_pipelines);
 
     /// Queues one write of the driver pipeline cache file on the serialization thread, with no
@@ -400,6 +400,10 @@ private:
     std::filesystem::path vulkan_pipeline_cache_filename;
     vk::PipelineCache vulkan_pipeline_cache;
     std::atomic<size_t> pipelines_since_flush{};
+    /// Background prebuild builds already in a written cache: those before the boot save, and
+    /// those TickFrame added to pipelines_since_flush (touched only there).
+    std::atomic<size_t> prebuilt_at_boot_save{};
+    size_t prebuilt_counted{};
     /// steady_clock time of the last driver cache write; 0 before the boot load's.
     std::atomic<std::chrono::steady_clock::rep> last_flush{};
     std::atomic<size_t> last_cache_size{};

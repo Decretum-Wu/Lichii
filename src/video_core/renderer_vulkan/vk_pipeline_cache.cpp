@@ -1958,9 +1958,6 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
                 try {
                     auto pipeline = TranslateCachedGraphics(record.payload, record.key, nullptr,
                                                             incomplete);
-                    if (pipeline) {
-                        pipelines_since_flush.fetch_add(1, std::memory_order_relaxed);
-                    }
                     if (incomplete) {
                         std::scoped_lock lock{incomplete_prebuilds_mutex};
                         incomplete_prebuilds.insert(record.key.Hash());
@@ -2087,8 +2084,11 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
     // The boot builds have all ended (boot.Wait), and where reading the driver cache during a
     // build crashes the prebuild has not started yet (see PrebuildStartsWithBootBuilds).
     if (use_vulkan_pipeline_cache) {
-        SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
-                                     CACHE_VERSION);
+        prebuilt_at_boot_save.store(scheduled_prebuild ? scheduled_prebuild->Built() : 0,
+                                    std::memory_order_relaxed);
+        const bool saved = SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename,
+                                                        vulkan_pipeline_cache, CACHE_VERSION);
+        pipelines_since_flush.store(saved ? 0 : 1, std::memory_order_relaxed);
         size_t size = 0;
         vulkan_pipeline_cache.Read(&size, nullptr);
         last_cache_size.store(size, std::memory_order_relaxed);
@@ -2399,8 +2399,10 @@ void PipelineCache::FlushVulkanPipelineCacheIfDue(size_t min_pipelines) {
     pipelines_since_flush.store(0, std::memory_order_relaxed);
     last_flush.store(now.time_since_epoch().count(), std::memory_order_relaxed);
     serialization_thread.QueueWork([this] {
-        SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
-                                     CACHE_VERSION);
+        if (!SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
+                                          CACHE_VERSION)) {
+            pipelines_since_flush.fetch_add(1, std::memory_order_relaxed);
+        }
         size_t size = 0;
         vulkan_pipeline_cache.Read(&size, nullptr);
         last_cache_size.store(size, std::memory_order_relaxed);
@@ -2662,6 +2664,16 @@ void PipelineCache::TickFrame() {
     constexpr u64 CacheFlushCheckFrames = 60;
     if (frame_count % CacheFlushCheckFrames == 0 &&
         last_flush.load(std::memory_order_relaxed) != 0) {
+        if (prebuild_load_begin && scheduled_prebuild) {
+            prebuilt_counted =
+                (std::max)(prebuilt_counted, prebuilt_at_boot_save.load(std::memory_order_relaxed));
+            const size_t built = scheduled_prebuild->Built();
+            if (built > prebuilt_counted) {
+                pipelines_since_flush.fetch_add(built - prebuilt_counted,
+                                                std::memory_order_relaxed);
+                prebuilt_counted = built;
+            }
+        }
         FlushVulkanPipelineCacheIfDue(1);
     }
     constexpr u64 PrebuildCheckFrames = 60;
