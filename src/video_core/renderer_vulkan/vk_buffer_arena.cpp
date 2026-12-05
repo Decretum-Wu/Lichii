@@ -82,8 +82,8 @@ BufferArena::~BufferArena() {
     }
     if (ChecksVertexReads()) {
         LOG_INFO(Render_Vulkan,
-                 "Vertex bind check: {} draws checked, {} read vertex buffers not bound in their "
-                 "command buffer, {} of them with no vertex buffer bound in it",
+                 "Vertex bind check: {} draws checked, {} draws read vertex buffers not bound in "
+                 "their command buffer, {} of those draws with no vertex buffer bound in it",
                  vertex_checks, vertex_misses, vertex_unbound);
     }
     if (!enabled) {

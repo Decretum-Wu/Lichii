@@ -1507,13 +1507,17 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
 
 void GraphicsPipeline::CheckVertexReads() const {
     const auto& regs{maxwell3d->regs};
-    const u32 reads =
-        key.state.dynamic_vertex_input
-            ? VertexBuffersRead(regs.vertex_attrib_format, vertex_generic_loads,
-                                static_cast<u32>((std::min)(
-                                    Maxwell::NumVertexArrays,
-                                    static_cast<size_t>(device.GetMaxVertexInputBindings()))))
-            : static_vertex_reads;
+    u32 reads{static_vertex_reads};
+    if (key.state.dynamic_vertex_input) {
+        const u32 max_attributes = device.GetMaxVertexInputAttributes();
+        const u32 loads = max_attributes >= Maxwell::NumVertexAttributes
+                              ? vertex_generic_loads
+                              : vertex_generic_loads & ((1U << max_attributes) - 1);
+        reads = VertexBuffersRead(regs.vertex_attrib_format, loads,
+                                  static_cast<u32>((std::min)(
+                                      Maxwell::NumVertexArrays,
+                                      static_cast<size_t>(device.GetMaxVertexInputBindings()))));
+    }
     if (reads == 0) {
         return;
     }
