@@ -147,6 +147,44 @@ void AddNVNStorageBuffers(IR::Program& program, const HostTranslateInfo& host_in
     }
 }
 
+void AppendPointerWindows(Info& info, bool is_written, size_t limit) {
+    auto& descs{info.storage_buffers_descriptors};
+    if (descs.size() + NUM_POINTER_WINDOWS > limit) {
+        LOG_WARNING(Shader, "No storage buffer bindings left for pointer windows");
+        info.uses_pointer_windows = false;
+        info.pointer_table_descriptors.clear();
+        return;
+    }
+    for (u32 window = 0; window < NUM_POINTER_WINDOWS; ++window) {
+        descs.push_back({
+            .cbuf_index = 0,
+            .cbuf_offset = window,
+            .count = 1,
+            .is_written = is_written,
+            .is_pointer_window = true,
+        });
+    }
+}
+
+/// Removes the pointer windows, the last storage buffers, and returns whether one was written
+bool RemovePointerWindows(Info& info) {
+    auto& descs{info.storage_buffers_descriptors};
+    const auto windows{std::ranges::find_if(descs, &StorageBufferDescriptor::is_pointer_window)};
+    const bool is_written{std::any_of(windows, descs.end(), [](const auto& desc) {
+        return desc.is_written;
+    })};
+    descs.erase(windows, descs.end());
+    return is_written;
+}
+
+void AddPointerWindowStorageBuffers(IR::Program& program, const HostTranslateInfo& host_info) {
+    if (!program.info.uses_pointer_windows) {
+        return;
+    }
+    AppendPointerWindows(program.info, program.info.stores_global_memory,
+                         Optimization::StorageBufferLimit(host_info));
+}
+
 using IR::IsLegacyAttribute; //rescoped to attribute.h to make it visible in load_store_attribute.cpp IPA
 
 std::map<IR::Attribute, IR::Attribute> GenerateLegacyToGenericMappings(
@@ -552,6 +590,7 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
 
     CollectInterpolationInfo(env, program);
     AddNVNStorageBuffers(program, normalized_host_info);
+    AddPointerWindowStorageBuffers(program, normalized_host_info);
     Optimization::LimitSampledTextureArrays(program, normalized_host_info);
     return program;
 }
@@ -582,8 +621,16 @@ IR::Program MergeDualVertexPrograms(IR::Program& vertex_a, IR::Program& vertex_b
     // Vertex B's descriptors and storage buffers join Vertex A's, which keep their indices; its
     // handle programs and the instructions of its blocks read them where they are here. The two
     // halves are one stage: their storage buffers share its limit.
-    const auto storage_bindings{Optimization::JoinStorageInfo(
-        result.info, vertex_b.info, Optimization::StorageBufferLimit(host_info))};
+    // The pointer windows join last, so they stay after every other storage buffer and dropping
+    // them later moves no binding. Without room they are dropped here.
+    const size_t storage_limit{Optimization::StorageBufferLimit(host_info)};
+    bool windows_written{RemovePointerWindows(result.info)};
+    windows_written |= RemovePointerWindows(vertex_b.info);
+    const auto storage_bindings{
+        Optimization::JoinStorageInfo(result.info, vertex_b.info, storage_limit)};
+    if (result.info.uses_pointer_windows) {
+        AppendPointerWindows(result.info, windows_written, storage_limit);
+    }
     const auto descriptors{
         Optimization::JoinTextureInfo(result.info, vertex_b.info, storage_bindings)};
     Optimization::RemapTextureDescriptors(vertex_b, descriptors);
