@@ -203,6 +203,12 @@ public:
         done();
     }
 
+    /// Pipelines whose driver builds succeeded so far
+    size_t Built() const {
+        std::scoped_lock lock{mutex};
+        return built;
+    }
+
     /// The outcome once every build has ended, else nothing
     std::optional<Outcome> Finished() const {
         if (!batch.Idle()) {

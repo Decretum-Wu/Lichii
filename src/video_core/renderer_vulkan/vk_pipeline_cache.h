@@ -379,10 +379,17 @@ private:
 
     void QueueVulkanPipelineCacheFlush();
 
+    /// Writes the driver pipeline cache file on the serialization thread once at least
+    /// `min_pipelines` were built since the last write and the flush interval has passed. From
+    /// TickFrame with 1, after it counts the background prebuild's finished driver builds, so
+    /// builds after the last write are saved even when no more pipelines are created.
+    void FlushVulkanPipelineCacheIfDue(size_t min_pipelines);
+
     /// Queues one write of the driver pipeline cache file on the serialization thread, with no
     /// throttle, or writes it now where reading the cache during a build crashes. For the end of
     /// a precache: its builds never reach the timed flush, which counts only pipelines built
-    /// during play. `after_save` runs once the file was written, never when the write failed.
+    /// during play and by the background prebuild. `after_save` runs once the file was written,
+    /// never when the write failed.
     void QueueVulkanPipelineCacheSave(std::function<void()> after_save = {});
 
     /// One build of the shader precache: a compute pipeline built and destroyed
@@ -489,8 +496,15 @@ private:
 
     std::filesystem::path vulkan_pipeline_cache_filename;
     vk::PipelineCache vulkan_pipeline_cache;
-    size_t pipelines_since_flush{};
-    std::chrono::steady_clock::time_point last_flush{};
+    std::atomic<size_t> pipelines_since_flush{};
+    /// The current background prebuild's builds the boot save holds; prebuilt_baseline_changed
+    /// tells TickFrame a (re)load replaced them. prebuilt_counted (TickFrame only) is how many
+    /// of its builds are saved or in pipelines_since_flush.
+    std::atomic<size_t> prebuilt_at_boot_save{};
+    std::atomic_bool prebuilt_baseline_changed{};
+    size_t prebuilt_counted{};
+    /// steady_clock time of the last driver cache write; 0 before the boot load's.
+    std::atomic<std::chrono::steady_clock::rep> last_flush{};
     std::atomic<size_t> last_cache_size{};
     std::atomic_bool flush_in_flight{};
 
