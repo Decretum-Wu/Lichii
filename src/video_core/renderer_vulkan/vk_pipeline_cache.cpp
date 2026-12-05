@@ -1958,6 +1958,9 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
                 try {
                     auto pipeline = TranslateCachedGraphics(record.payload, record.key, nullptr,
                                                             incomplete);
+                    if (pipeline) {
+                        pipelines_since_flush.fetch_add(1, std::memory_order_relaxed);
+                    }
                     if (incomplete) {
                         std::scoped_lock lock{incomplete_prebuilds_mutex};
                         incomplete_prebuilds.insert(record.key.Hash());
@@ -2089,7 +2092,8 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
         size_t size = 0;
         vulkan_pipeline_cache.Read(&size, nullptr);
         last_cache_size.store(size, std::memory_order_relaxed);
-        last_flush = std::chrono::steady_clock::now();
+        last_flush.store(std::chrono::steady_clock::now().time_since_epoch().count(),
+                         std::memory_order_relaxed);
     }
     if (state.statistics) {
         state.statistics->Report();
@@ -2368,25 +2372,32 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
 }
 
 void PipelineCache::QueueVulkanPipelineCacheFlush() {
+    pipelines_since_flush.fetch_add(1, std::memory_order_relaxed);
+    FlushVulkanPipelineCacheIfDue(VULKAN_CACHE_FLUSH_PIPELINES);
+}
+
+void PipelineCache::FlushVulkanPipelineCacheIfDue(size_t min_pipelines) {
     if (!use_vulkan_pipeline_cache || vulkan_pipeline_cache_filename.empty() ||
         !device.CanReadPipelineCacheDuringBuilds()) {
         return;
     }
-    if (++pipelines_since_flush < VULKAN_CACHE_FLUSH_PIPELINES) {
+    if (pipelines_since_flush.load(std::memory_order_relaxed) < min_pipelines) {
         return;
     }
     const auto now = std::chrono::steady_clock::now();
     const auto megabytes = last_cache_size.load(std::memory_order_relaxed) / (1024 * 1024);
     const std::chrono::seconds interval{
         std::max<size_t>(VULKAN_CACHE_FLUSH_MIN_SECONDS, megabytes)};
-    if (last_flush.time_since_epoch().count() != 0 && now - last_flush < interval) {
+    const auto flushed = last_flush.load(std::memory_order_relaxed);
+    if (flushed != 0 && now - std::chrono::steady_clock::time_point{
+                                  std::chrono::steady_clock::duration{flushed}} < interval) {
         return;
     }
     if (flush_in_flight.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    pipelines_since_flush = 0;
-    last_flush = now;
+    pipelines_since_flush.store(0, std::memory_order_relaxed);
+    last_flush.store(now.time_since_epoch().count(), std::memory_order_relaxed);
     serialization_thread.QueueWork([this] {
         SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
                                      CACHE_VERSION);
@@ -2647,6 +2658,11 @@ void PipelineCache::TickFrame() {
     constexpr u64 EvictCheckFrames = 600;
     if (frame_count % EvictCheckFrames == 0) {
         EvictUnusedPipelines();
+    }
+    constexpr u64 CacheFlushCheckFrames = 60;
+    if (frame_count % CacheFlushCheckFrames == 0 &&
+        last_flush.load(std::memory_order_relaxed) != 0) {
+        FlushVulkanPipelineCacheIfDue(1);
     }
     constexpr u64 PrebuildCheckFrames = 60;
     if (prebuild_load_begin && scheduled_prebuild && frame_count % PrebuildCheckFrames == 0) {
