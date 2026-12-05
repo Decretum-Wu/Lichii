@@ -155,8 +155,9 @@ public:
     static std::pair<u64, u64> TakeTextureMemoCounts() noexcept;
 
     bool HasDynamicVertexInput() const noexcept { return key.state.dynamic_vertex_input; }
-    /// EDEN_NX2_VERTEX_BIND_CHECK: has the arena check the vertex buffers this draw reads.
-    void CheckVertexReads() const;
+    /// Binds the null buffer for the vertex buffers this draw reads from streams without memory
+    /// (and with EDEN_NX2_VERTEX_BIND_CHECK checks every buffer it reads).
+    void BindVertexReads() const;
     u64 DynamicAttributeTypes() const noexcept { return key.state.attribute_types; }
     const std::array<u64, 6>& ShaderHashes() const noexcept {
         return key.unique_hashes;

@@ -1505,7 +1505,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
     return ConfigureDraw(rescaling, render_area, deferred);
 }
 
-void GraphicsPipeline::CheckVertexReads() const {
+void GraphicsPipeline::BindVertexReads() const {
     const auto& regs{maxwell3d->regs};
     u32 reads{static_vertex_reads};
     if (key.state.dynamic_vertex_input) {
@@ -1518,20 +1518,23 @@ void GraphicsPipeline::CheckVertexReads() const {
                                       Maxwell::NumVertexArrays,
                                       static_cast<size_t>(device.GetMaxVertexInputBindings()))));
     }
-    if (reads == 0) {
+    const u32 enabled = buffer_cache.EnabledVertexBuffersMask();
+    if (reads == 0 || ((reads & ~enabled) == 0 && !BufferArena::ChecksVertexReads())) {
         return;
     }
     u32 disabled{};
     for (size_t index = 0; index < Maxwell::NumVertexArrays; ++index) {
         disabled |= (regs.vertex_streams[index].enable == 0 ? 1U : 0U) << index;
     }
-    buffer_cache.runtime.Arena().CheckVertexReads({
+    buffer_cache.runtime.Arena().BindVertexReads({
         .pipeline = key.Hash(),
         .vertex = key.unique_hashes[1],
         .fragment = key.unique_hashes[5],
+        .null_buffer = buffer_cache.runtime.NullVertexBuffer(),
         .reads = reads,
-        .enabled = buffer_cache.EnabledVertexBuffersMask(),
+        .enabled = enabled,
         .disabled = disabled,
+        .extended = buffer_cache.runtime.BindsVertexStrides(),
     });
 }
 
