@@ -830,6 +830,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         buffer_cache.UpdateGraphicsBuffers(is_indexed);
         buffer_cache.BindHostGeometryBuffers(is_indexed);
     }
+    BindVertexReads();
     capture.BeginCapture(uses_descriptor_buffer);
     GuestDescriptorQueue* const queue = buffer_cache.runtime.SwapDescriptorQueue(&capture);
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
