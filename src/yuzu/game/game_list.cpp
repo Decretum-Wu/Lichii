@@ -1314,15 +1314,8 @@ void GameList::UpdateViewTransparency() {
         return;
     }
 
-    QColor alternate = palette().color(QPalette::AlternateBase);
-    alternate.setAlpha(110);
     tree_view->setStyleSheet(
-        QStringLiteral("QTreeView{ border: none; background: transparent; "
-                       "alternate-background-color: rgba(%1, %2, %3, %4); }")
-            .arg(alternate.red())
-            .arg(alternate.green())
-            .arg(alternate.blue())
-            .arg(alternate.alpha()));
+        QStringLiteral("QTreeView{ border: none; background: transparent; }"));
     const QString list_style =
         QStringLiteral("QListView{ border: none; background: transparent; }");
     grid_view->setStyleSheet(list_style);

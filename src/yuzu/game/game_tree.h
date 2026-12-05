@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <QPersistentModelIndex>
 #include <QTreeView>
 
 class GameListModel;
@@ -29,15 +30,26 @@ signals:
     void FilterResultReady(int visible, int total);
 
 protected:
-    void updateGeometries() override;
+    void drawRow(QPainter* painter, const QStyleOptionViewItem& option,
+                 const QModelIndex& index) const override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+    bool viewportEvent(QEvent* event) override;
 
 private slots:
     void OnItemExpanded(const QModelIndex& item);
 
 private:
-    void FitLastSection();
+    void DrawSectionRow(QPainter* painter, const QRect& rect, const QModelIndex& index) const;
+    bool IsSectionRow(const QModelIndex& index) const;
+    int LastVisibleColumn() const;
+    /// A cell's rect inside its card; the first and last visible cells reach the card's edges.
+    QRect CardCellRect(const QModelIndex& index) const;
+    /// The game whose path pill is under @p pos, if any.
+    QModelIndex PathAt(const QPoint& pos) const;
+    void SetHoveredPath(const QModelIndex& index);
 
-    bool fitting_last_section = false;
-    int last_section = -1;
-    int last_section_width = 0;
+    QPersistentModelIndex hovered_path;
 };
