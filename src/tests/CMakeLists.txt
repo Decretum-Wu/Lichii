@@ -443,6 +443,7 @@ foreach(QUERY_SCAN_SHADER IN ITEMS queries_prefix_scan_sum queries_prefix_scan_s
     set(QUERY_SCAN_HEADER ${QUERY_SCAN_SHADER_DIR}/${QUERY_SCAN_SHADER}_checked_spv.h)
     add_custom_command(
         OUTPUT ${QUERY_SCAN_HEADER}
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${QUERY_SCAN_SHADER_DIR}"
         COMMAND ${GLSLANGVALIDATOR} -V -DQUERY_SCAN_CHECK_BOUNDS
                 --variable-name ${QUERY_SCAN_VARIABLE} -o ${QUERY_SCAN_HEADER}
                 ${QUERY_SCAN_HOST_SHADERS}/${QUERY_SCAN_SHADER}.comp --target-env spirv1.3
