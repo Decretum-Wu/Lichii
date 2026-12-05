@@ -19,14 +19,13 @@
 #include <QVBoxLayout>
 #include "common/assert.h"
 #include "common/param_package.h"
+#include "common/scope_exit.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
 #include "hid_core/hid_types.h"
 #include "input_common/drivers/keyboard.h"
 #include "input_common/drivers/mouse.h"
 #include "input_common/main.h"
-#include "qt_common/config/qt_config.h"
-#include "ui_configure_input_player.h"
 #include "lichii/bootmanager.h"
 #include "lichii/configuration/configure_input_player.h"
 #include "lichii/configuration/configure_input_player_widget.h"
@@ -37,6 +36,8 @@
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/widgets.h"
 #include "lichii/util/limitable_input_dialog.h"
+#include "qt_common/config/qt_config.h"
+#include "ui_configure_input_player.h"
 
 const std::array<std::string, ConfigureInputPlayer::ANALOG_SUB_BUTTONS_NUM>
     ConfigureInputPlayer::analog_sub_buttons{{
@@ -1088,6 +1089,8 @@ ConfigureInputPlayer::ConfigureInputPlayer(QWidget* parent, std::size_t player_i
     });
 
     connect(ui->comboDevices, qOverload<int>(&QComboBox::activated), this,
+            [this] { device_any_inferred = false; });
+    connect(ui->comboDevices, qOverload<int>(&QComboBox::activated), this,
             &ConfigureInputPlayer::UpdateMappingWithDefaults);
     ui->comboDevices->installEventFilter(this);
 
@@ -1233,11 +1236,14 @@ void ConfigureInputPlayer::ConnectPlayer(bool connected) {
 }
 
 void ConfigureInputPlayer::UpdateInputDeviceCombobox() {
-    // Skip input device persistence if "Input Devices" is set to "Any".
-    if (ui->comboDevices->currentIndex() == 0) {
+    // Skip input device persistence if the player chose "Any"; an inferred "Any" is re-inferred.
+    if (ui->comboDevices->currentIndex() == 0 && !device_any_inferred) {
         UpdateInputDevices();
         return;
     }
+    SCOPE_EXIT {
+        device_any_inferred = ui->comboDevices->currentIndex() == 0;
+    };
 
     auto devices = emulated_controller->GetMappedDevices();
     // Mouse buttons mapped next to a Joy-Con pair's controller do not make its device "Any", as
