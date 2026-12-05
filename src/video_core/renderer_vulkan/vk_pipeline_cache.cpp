@@ -3338,12 +3338,14 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
                 if (key.unique_hashes[index] == 0 || !info.uses_pointer_windows) {
                     continue;
                 }
+                // The windows are the last storage buffers, so no other binding moves
                 auto& descriptors{info.storage_buffers_descriptors};
-                descriptors.erase(std::remove_if(descriptors.begin(), descriptors.end(),
-                                                 [](const auto& desc) {
-                                                     return desc.is_pointer_window;
-                                                 }),
-                                  descriptors.end());
+                const auto windows{std::ranges::find_if(
+                    descriptors, &Shader::StorageBufferDescriptor::is_pointer_window)};
+                ASSERT(std::all_of(windows, descriptors.end(), [](const auto& desc) {
+                    return desc.is_pointer_window;
+                }));
+                descriptors.erase(windows, descriptors.end());
                 info.pointer_table_descriptors.clear();
                 info.uses_pointer_windows = false;
                 dropped_windows = true;

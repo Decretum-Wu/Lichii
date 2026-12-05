@@ -36,10 +36,9 @@ struct RenderAreaLayout {
 constexpr u32 RESCALING_LAYOUT_WORDS_OFFSET = offsetof(RescalingLayout, rescaling_textures);
 constexpr u32 RESCALING_LAYOUT_DOWN_FACTOR_OFFSET = offsetof(RescalingLayout, down_factor);
 constexpr u32 POINTER_WINDOWS_LAYOUT_OFFSET = offsetof(RescalingLayout, pointer_windows);
-constexpr u32 RENDERAREA_LAYOUT_OFFSET = offsetof(RenderAreaLayout, render_area);
-constexpr u32 MESH_EMULATION_RENDER_AREA_OFFSET = sizeof(RescalingLayout);
-constexpr u32 MESH_EMULATION_BASE_OFFSET =
-    MESH_EMULATION_RENDER_AREA_OFFSET + sizeof(RenderAreaLayout);
+/// The render area follows the rescaling data, so a stage that reads both declares one block
+constexpr u32 RENDERAREA_LAYOUT_OFFSET = sizeof(RescalingLayout);
+constexpr u32 MESH_EMULATION_BASE_OFFSET = RENDERAREA_LAYOUT_OFFSET + sizeof(RenderAreaLayout);
 // The pipeline layouts' push constant range holds both layouts, or the mesh emulation's: within
 // the 128 bytes every Vulkan device supports
 static_assert(sizeof(RescalingLayout) + sizeof(RenderAreaLayout) <= 128);

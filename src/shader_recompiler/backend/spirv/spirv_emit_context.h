@@ -533,7 +533,7 @@ private:
     bool UsesMeshPushConstants() const noexcept {
         return runtime_info.mesh_as_compute || runtime_info.mesh_primitive_id_base;
     }
-    void DefineRescalingInputPushConstant(const Info& info, bool mesh_render_area = false);
+    void DefineRescalingInputPushConstant(const Info& info, bool render_area);
     void DefineRescalingInputUniformConstant();
     void DefineRenderArea(const Info& info);
 

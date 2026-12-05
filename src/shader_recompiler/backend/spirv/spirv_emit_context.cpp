@@ -1705,13 +1705,13 @@ void EmitContext::DefineRescalingInput(const Info& info) {
         return;
     }
     if (profile.unified_descriptor_binding) {
-        DefineRescalingInputPushConstant(info);
+        DefineRescalingInputPushConstant(info, info.uses_render_area);
     } else if (info.uses_rescaling_uniform) {
         DefineRescalingInputUniformConstant();
     }
 }
 
-void EmitContext::DefineRescalingInputPushConstant(const Info& info, bool mesh_render_area) {
+void EmitContext::DefineRescalingInputPushConstant(const Info& info, bool render_area) {
     boost::container::static_vector<Id, 6> members{};
     u32 member_index{0};
 
@@ -1737,7 +1737,7 @@ void EmitContext::DefineRescalingInputPushConstant(const Info& info, bool mesh_r
         members.push_back(windows_type);
         pointer_windows_member_index = member_index++;
     }
-    if (mesh_render_area) {
+    if (render_area) {
         members.push_back(F32[4]);
         render_are_member_index = member_index++;
     }
@@ -1768,9 +1768,9 @@ void EmitContext::DefineRescalingInputPushConstant(const Info& info, bool mesh_r
                        POINTER_WINDOWS_LAYOUT_OFFSET);
         MemberName(push_constant_struct, pointer_windows_member_index, "pointer_windows");
     }
-    if (mesh_render_area) {
+    if (render_area) {
         MemberDecorate(push_constant_struct, render_are_member_index, spv::Decoration::Offset,
-                       MESH_EMULATION_RENDER_AREA_OFFSET);
+                       RENDERAREA_LAYOUT_OFFSET);
         MemberName(push_constant_struct, render_are_member_index, "render_area");
     }
     if (UsesMeshPushConstants()) {
@@ -1781,7 +1781,7 @@ void EmitContext::DefineRescalingInputPushConstant(const Info& info, bool mesh_r
     const Id pointer_type{TypePointer(spv::StorageClass::PushConstant, push_constant_struct)};
     rescaling_push_constants = AddGlobalVariable(pointer_type, spv::StorageClass::PushConstant);
     Name(rescaling_push_constants, "rescaling_push_constants");
-    if (mesh_render_area) {
+    if (render_area) {
         render_area_push_constant = rescaling_push_constants;
     }
 
@@ -1802,7 +1802,7 @@ void EmitContext::DefineRescalingInputUniformConstant() {
 }
 
 void EmitContext::DefineRenderArea(const Info& info) {
-    if (!info.uses_render_area || UsesMeshPushConstants()) {
+    if (!info.uses_render_area || UsesMeshPushConstants() || render_area_push_constant.value != 0) {
         return;
     }
 
@@ -1817,7 +1817,8 @@ void EmitContext::DefineRenderArea(const Info& info) {
         Decorate(push_constant_struct, spv::Decoration::Block);
         Name(push_constant_struct, "RenderAreaInfo");
 
-        MemberDecorate(push_constant_struct, render_are_member_index, spv::Decoration::Offset, 0);
+        MemberDecorate(push_constant_struct, render_are_member_index, spv::Decoration::Offset,
+                       RENDERAREA_LAYOUT_OFFSET);
         MemberName(push_constant_struct, render_are_member_index, "render_area");
 
         const Id pointer_type{TypePointer(spv::StorageClass::PushConstant, push_constant_struct)};

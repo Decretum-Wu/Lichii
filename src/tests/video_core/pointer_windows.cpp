@@ -9,6 +9,7 @@
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
+#include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/frontend/ir/program.h"
@@ -52,10 +53,11 @@ struct Fixture {
     IR::Program program;
     IR::Inst* reset{};
 
-    explicit Fixture(bool support_pointer_windows) {
+    explicit Fixture(bool support_pointer_windows, u32 table_offset = 0x110) {
         IR::IREmitter ir{block};
         const auto word = [&](u32 offset) { return ir.GetCbuf(ir.Imm32(0), ir.Imm32(offset)); };
-        const auto table{ir.PackUint2x32(ir.CompositeConstruct(word(0x110), word(0x114)))};
+        const auto table{ir.PackUint2x32(
+            ir.CompositeConstruct(word(table_offset), word(table_offset + 4)))};
         const auto pointer{ir.LoadGlobal64(table)};
         const auto arguments{ir.PackUint2x32(ir.CompositeConstruct(
             ir.CompositeExtract(pointer, 0), ir.CompositeExtract(pointer, 1)))};
@@ -76,6 +78,51 @@ struct Fixture {
         Optimization::CollectShaderInfoPass(env, program);
     }
 };
+
+void AddWindows(Info& info) {
+    for (u32 window = 0; window < NUM_POINTER_WINDOWS; ++window) {
+        info.storage_buffers_descriptors.push_back({
+            .cbuf_index = 0,
+            .cbuf_offset = window,
+            .count = 1,
+            .is_written = true,
+            .is_pointer_window = true,
+        });
+    }
+}
+
+Profile WindowProfile() {
+    Profile profile{};
+    profile.supported_spirv = 0x00010300;
+    profile.support_int64 = true;
+    profile.support_descriptor_aliasing = true;
+    profile.unified_descriptor_binding = true;
+    profile.min_ssbo_alignment = 16;
+    return profile;
+}
+
+size_t CountPushConstantVariables(const std::vector<u32>& code) {
+    static constexpr u32 op_variable{59};
+    static constexpr u32 storage_class_push_constant{9};
+    size_t count{};
+    for (size_t i = 5; i < code.size(); i += code[i] >> 16) {
+        if ((code[i] & 0xffff) == op_variable && code[i + 3] == storage_class_push_constant) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+u32 StorageBinding(const IR::Program& program, IR::Opcode opcode) {
+    for (IR::Block* const block : program.post_order_blocks) {
+        for (const IR::Inst& inst : block->Instructions()) {
+            if (inst.GetOpcode() == opcode) {
+                return inst.Arg(0).U32();
+            }
+        }
+    }
+    return ~0U;
+}
 
 bool HasMemberOffset(const std::vector<u32>& code, u32 offset) {
     static constexpr u32 op_member_decorate{72};
@@ -116,24 +163,56 @@ TEST_CASE("Without host pointer windows the store records no pointer table",
 TEST_CASE("The global memory functions read the pointer windows from the push constants",
           "[shader][pointer_windows]") {
     Fixture fixture{true};
-    auto& info{fixture.program.info};
-    for (u32 window = 0; window < NUM_POINTER_WINDOWS; ++window) {
-        info.storage_buffers_descriptors.push_back({
-            .cbuf_index = 0,
-            .cbuf_offset = window,
-            .count = 1,
-            .is_written = true,
-            .is_pointer_window = true,
-        });
-    }
-    Profile profile{};
-    profile.supported_spirv = 0x00010300;
-    profile.support_int64 = true;
-    profile.support_descriptor_aliasing = true;
-    profile.unified_descriptor_binding = true;
-    profile.min_ssbo_alignment = 16;
-    const auto code{Backend::SPIRV::EmitSPIRV(profile, fixture.program)};
+    AddWindows(fixture.program.info);
+    const auto code{Backend::SPIRV::EmitSPIRV(WindowProfile(), fixture.program)};
     CHECK(HasMemberOffset(code, Backend::SPIRV::POINTER_WINDOWS_LAYOUT_OFFSET));
+}
+
+TEST_CASE("A vertex shader with pointer windows and the render area declares one push constant "
+          "block",
+          "[shader][pointer_windows]") {
+    Fixture fixture{true};
+    AddWindows(fixture.program.info);
+    fixture.program.info.uses_render_area = true;
+    const auto code{Backend::SPIRV::EmitSPIRV(WindowProfile(), fixture.program)};
+    CHECK(CountPushConstantVariables(code) == 1);
+    CHECK(HasMemberOffset(code, Backend::SPIRV::POINTER_WINDOWS_LAYOUT_OFFSET));
+    CHECK(HasMemberOffset(code, Backend::SPIRV::RENDERAREA_LAYOUT_OFFSET));
+}
+
+TEST_CASE("Joined vertex programs keep the pointer windows after their other storage buffers",
+          "[shader][pointer_windows]") {
+    Fixture vertex_a{true};
+    Fixture vertex_b{true, 0x120};
+    AddWindows(vertex_a.program.info);
+    REQUIRE(StorageBinding(vertex_b.program, IR::Opcode::LoadStorage64) == 0);
+    HostTranslateInfo host{};
+    VertexEnvironment env;
+
+    SECTION("With room the windows follow Vertex B's storage buffer") {
+        const IR::Program joined{
+            Maxwell::MergeDualVertexPrograms(vertex_a.program, vertex_b.program, env, host)};
+        const auto& descs{joined.info.storage_buffers_descriptors};
+        REQUIRE(descs.size() == 2 + NUM_POINTER_WINDOWS);
+        CHECK(descs[0].cbuf_offset == 0x110);
+        CHECK(descs[1].cbuf_offset == 0x120);
+        CHECK(std::all_of(descs.begin() + 2, descs.end(),
+                          [](const auto& desc) { return desc.is_pointer_window; }));
+        CHECK(joined.info.uses_pointer_windows);
+        CHECK(StorageBinding(vertex_b.program, IR::Opcode::LoadStorage64) == 1);
+    }
+
+    SECTION("Without room the windows are dropped instead of the program") {
+        host.max_per_stage_descriptor_storage_buffers = 1 + NUM_POINTER_WINDOWS;
+        const IR::Program joined{
+            Maxwell::MergeDualVertexPrograms(vertex_a.program, vertex_b.program, env, host)};
+        const auto& descs{joined.info.storage_buffers_descriptors};
+        REQUIRE(descs.size() == 2);
+        CHECK_FALSE(descs[1].is_pointer_window);
+        CHECK_FALSE(joined.info.uses_pointer_windows);
+        CHECK(joined.info.pointer_table_descriptors.empty());
+        CHECK(StorageBinding(vertex_b.program, IR::Opcode::LoadStorage64) == 1);
+    }
 }
 
 TEST_CASE("Pointers are grouped into device-contiguous windows", "[video_core][pointer_windows]") {

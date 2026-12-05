@@ -63,7 +63,6 @@ using Shader::Backend::SPIRV::NUM_POINTER_WINDOW_WORDS;
 using Shader::Backend::SPIRV::POINTER_WINDOWS_LAYOUT_OFFSET;
 using Shader::Backend::SPIRV::MESH_EMULATION_BASE_OFFSET;
 using Shader::Backend::SPIRV::MESH_EMULATION_DRAW_ARGS_OFFSET;
-using Shader::Backend::SPIRV::MESH_EMULATION_RENDER_AREA_OFFSET;
 using Shader::Backend::SPIRV::MeshEmulationDistributionConstants;
 using Shader::Backend::SPIRV::RENDERAREA_LAYOUT_OFFSET;
 using Shader::Backend::SPIRV::RESCALING_LAYOUT_DOWN_FACTOR_OFFSET;
@@ -1810,7 +1809,7 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                                      &down_factor);
                 if (uses_render_area) {
                     cmdbuf.PushConstants(pipeline_layout, push_stages,
-                                         MESH_EMULATION_RENDER_AREA_OFFSET,
+                                         RENDERAREA_LAYOUT_OFFSET,
                                          sizeof(render_area_data), &render_area_data);
                 }
                 cmdbuf.PushConstants(pipeline_layout, push_stages, MESH_EMULATION_BASE_OFFSET,
@@ -2158,10 +2157,7 @@ void GraphicsPipeline::RecordBinding(const PreparedBinding& binding,
                                  &scale_down_factor);
         }
         if (binding.render_area.uses_render_area) {
-            const u32 offset = mesh_emulation && mesh_emulation->primitive_id_base
-                                   ? MESH_EMULATION_RENDER_AREA_OFFSET
-                                   : RENDERAREA_LAYOUT_OFFSET;
-            cmdbuf.PushConstants(pipeline_layout, push_stages, offset,
+            cmdbuf.PushConstants(pipeline_layout, push_stages, RENDERAREA_LAYOUT_OFFSET,
                                  sizeof(binding.render_area.words), &binding.render_area.words);
         }
         if (binding.pointer_windows) {
