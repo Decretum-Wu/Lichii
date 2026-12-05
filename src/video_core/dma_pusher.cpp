@@ -584,8 +584,42 @@ bool DmaPusher::Step() {
                     ResolveSplitMethod(header.addr, park_split_methods || park_call);
                 }
             }
+            if (!g_nx2_ampere && dma_state.method_count != 0) {
+                static std::atomic<u64> splits{};
+                static std::atomic<u64> elsewhere{};
+                const bool contiguous = header.addr == split_method_end;
+                const u64 split_count = splits.fetch_add(1) + 1;
+                const u64 elsewhere_count = elsewhere.fetch_add(contiguous ? 0 : 1) + (contiguous ? 0 : 1);
+                if (!contiguous && elsewhere_count <= 32) {
+                    std::array<u32, 8> next_words{};
+                    std::array<u32, 4> prev_words{};
+                    memory_manager.ReadBlockUnsafe(header.addr, next_words.data(),
+                                                   std::min<size_t>(header.size, 8) * sizeof(u32));
+                    memory_manager.ReadBlockUnsafe(split_method_end - sizeof(prev_words),
+                                                   prev_words.data(), sizeof(prev_words));
+                    LOG_WARNING(HW_GPU,
+                                "FFR diag: split method {:#x} sub {} ({} left, non_inc {}) on ch {}: "
+                                "next entry {:#x}+{:#x} (#{} of {}), expected {:#x}; previous "
+                                "ends {:08x}; next starts {:08x}",
+                                dma_state.method, dma_state.subchannel, dma_state.method_count,
+                                dma_state.non_incrementing, channel_state.bind_id,
+                                u64{header.addr}, u64{header.size}, dma_pushbuffer_subindex,
+                                command_list.command_lists.size(), split_method_end,
+                                fmt::join(prev_words, " "), fmt::join(next_words, " "));
+                }
+                if ((split_count & (split_count - 1)) == 0) {
+                    LOG_INFO(HW_GPU, "FFR diag: {} split methods, {} continued elsewhere",
+                             split_count, elsewhere_count);
+                }
+            }
             if (dma_pushbuffer_subindex < command_list.submit_hashes.size()) {
-                CheckSubmitHash(header, command_list.submit_hashes[dma_pushbuffer_subindex]);
+                const u32* submit_words =
+                    dma_pushbuffer_subindex < command_list.diag_offsets.size()
+                        ? command_list.diag_words.data() +
+                              command_list.diag_offsets[dma_pushbuffer_subindex]
+                        : nullptr;
+                CheckSubmitHash(header, command_list.submit_hashes[dma_pushbuffer_subindex],
+                                submit_words);
             }
         }
         // A resumed entry is read again: the words after the acquire may be new by now.
@@ -801,6 +835,10 @@ bool DmaPusher::Step() {
 
 size_t DmaPusher::ProcessCommands(std::span<const CommandHeader> commands, size_t word_offset,
                                   std::string_view source, const CommandHeader* snapshot) {
+    if (record_parsed_entries && parsed_entry_count != 0 && word_offset == 0 &&
+        source != "prefetch") {
+        parsed_entries[(parsed_entry_count - 1) % parsed_entries.size()].source = source.data();
+    }
     if (VideoCommon::MmeCapture::active && g_nx2_ampere) {
         std::array<u32, 128> words;
         const auto shown = std::span{words}.first(std::min(commands.size(), words.size()));
@@ -1584,16 +1622,37 @@ void DmaPusher::ReportUnboundSubchannel() {
     }
 }
 
-void DmaPusher::CheckSubmitHash(const CommandListHeader& header, u64 submit_hash) {
+void DmaPusher::CheckSubmitHash(const CommandListHeader& header, u64 submit_hash,
+                                const u32* submit_words) {
+    if (submit_hash == 0) {
+        return;
+    }
     std::vector<u32> words(header.size);
     memory_manager.ReadBlockUnsafe(header.addr, words.data(), words.size() * sizeof(u32));
     static std::atomic<u64> checked{};
     static std::atomic<u64> changed{};
     ++checked;
     if (HashPushbufferWords(words) != submit_hash) {
-        if (changed.fetch_add(1) < 16) {
-            LOG_WARNING(HW_GPU, "pushbuffer entry {:#x}+{:#x} changed between submit and execution",
-                        header.addr.Value(), header.size.Value());
+        if (changed.fetch_add(1) < 64) {
+            size_t first = 0;
+            size_t differing = 0;
+            if (submit_words != nullptr) {
+                first = words.size();
+                for (size_t i = 0; i < words.size(); ++i) {
+                    if (words[i] != submit_words[i]) {
+                        first = std::min(first, i);
+                        ++differing;
+                    }
+                }
+            }
+            LOG_WARNING(HW_GPU,
+                        "pushbuffer entry {:#x}+{:#x} on ch {} changed between submit and "
+                        "execution: {} words differ, first at +{:#x} ({:#010x} -> {:#010x}), gpu "
+                        "written {}",
+                        header.addr.Value(), header.size.Value(), channel_state.bind_id, differing,
+                        first * 4, submit_words && first < words.size() ? submit_words[first] : 0,
+                        first < words.size() ? words[first] : 0,
+                        IsGpuWrittenCommands(header.addr, words.size() * sizeof(u32)));
         }
     }
     if ((checked % 20000) == 0) {
@@ -1611,7 +1670,11 @@ void DmaPusher::RecordParsedEntry(const CommandListHeader& header,
     for (const CommandHeader& command : commands) {
         hash = (hash ^ command.argument) * 0x100000001b3ULL;
     }
-    parsed_entries[parsed_entry_count++ % parsed_entries.size()] = {header.addr, static_cast<u32>(header.size), hash};
+    parsed_entries[parsed_entry_count++ % parsed_entries.size()] = {
+        header.addr,          static_cast<u32>(header.size),
+        hash,                 dma_state.method,
+        dma_state.method_count, dma_state.subchannel,
+        nullptr};
 }
 
 void DmaPusher::DumpCurrentEntry(const char* reason) {
@@ -1624,8 +1687,12 @@ void DmaPusher::DumpCurrentEntry(const char* reason) {
         for (const u32 word : words) {
             hash = (hash ^ word) * 0x100000001b3ULL;
         }
-        LOG_WARNING(HW_GPU, "  parsed -{}: {:#x}+{:#x} {}", i, entry.address, entry.size,
-                    hash == entry.hash ? "unchanged" : "CHANGED since parsed");
+        LOG_WARNING(HW_GPU, "  parsed -{}: {:#x}+{:#x} {} via {}, started in method {:#x} sub {} "
+                    "({} left)",
+                    i, entry.address, entry.size,
+                    hash == entry.hash ? "unchanged" : "CHANGED since parsed",
+                    entry.source ? entry.source : "?", entry.start_method, entry.start_sub,
+                    entry.start_count);
     }
     // EDEN_NX2_PB_DUMP=<file>: also write the whole command list (u64 address, u32 size and the
     // current words of every entry, then the current entry index) for offline replay.
@@ -1649,32 +1716,55 @@ void DmaPusher::DumpCurrentEntry(const char* reason) {
             std::fclose(file);
         }
     }
-    LOG_WARNING(HW_GPU, "pushbuffer dump ({}): method={:#x} sub={} count={} non_inc={} get={:#x}",
-                reason, dma_state.method, dma_state.subchannel, dma_state.method_count,
-                dma_state.non_incrementing, dma_state.dma_get);
+    LOG_WARNING(HW_GPU,
+                "pushbuffer dump ({}): ch={} method={:#x} sub={} count={} non_inc={} get={:#x} "
+                "word_offset={:#x} split_end={:#x} parked={} queued_lists={}",
+                reason, channel_state.bind_id, dma_state.method, dma_state.subchannel,
+                dma_state.method_count, dma_state.non_incrementing, dma_state.dma_get,
+                dma_state.dma_word_offset, split_method_end, parked_methods.size(),
+                dma_pushbuffer.size());
     if (dma_pushbuffer.empty()) {
         return;
     }
-    const auto& lists = dma_pushbuffer.front().command_lists;
-    const size_t first = dma_pushbuffer_subindex >= 2 ? dma_pushbuffer_subindex - 2 : 0;
-    for (size_t i = first; i <= dma_pushbuffer_subindex && i < lists.size(); ++i) {
+    const CommandList& list = dma_pushbuffer.front();
+    const auto& lists = list.command_lists;
+    const size_t first = dma_pushbuffer_subindex >= 6 ? dma_pushbuffer_subindex - 6 : 0;
+    for (size_t i = first; i <= dma_pushbuffer_subindex + 1 && i < lists.size(); ++i) {
         const CommandListHeader& header = lists[i];
-        LOG_WARNING(HW_GPU, "  entry {} of {}: addr={:#x} size={:#x}", i, lists.size(),
-                    header.addr.Value(), header.size.Value());
-        for (u64 word = 0; word < std::min<u64>(header.size, 0x80); word += 8) {
+        const u32* submit_words =
+            i < list.diag_offsets.size() ? list.diag_words.data() + list.diag_offsets[i] : nullptr;
+        LOG_WARNING(HW_GPU, "  entry {} of {}: addr={:#x} size={:#x} raw={:#018x} gpu_written={}{}",
+                    i, lists.size(), header.addr.Value(), header.size.Value(), header.raw,
+                    IsGpuWrittenCommands(header.addr, size_t{header.size} * sizeof(u32)),
+                    i == dma_pushbuffer_subindex ? " (current)" : "");
+        const u64 limit = i == dma_pushbuffer_subindex ? 0x400 : 0x80;
+        for (u64 word = 0; word < std::min<u64>(header.size, limit); word += 8) {
             std::string gpu_line;
-            std::string cpu_line;
+            std::string submit_line;
+            bool submit_differs = false;
             for (u64 j = word; j < std::min<u64>(header.size, word + 8); ++j) {
                 const GPUVAddr address = header.addr + j * sizeof(u32);
                 const u32 gpu_value = memory_manager.Read<u32>(address);
-                const u32 cpu_value = system.ApplicationMemory().Read32(address);
                 gpu_line += fmt::format(" {:08x}", gpu_value);
-                cpu_line += gpu_value == cpu_value ? std::string(" ........")
-                                                   : fmt::format(" {:08x}", cpu_value);
+                if (submit_words != nullptr) {
+                    submit_differs |= submit_words[j] != gpu_value;
+                    submit_line += submit_words[j] == gpu_value
+                                       ? std::string(" ........")
+                                       : fmt::format(" {:08x}", submit_words[j]);
+                }
             }
             LOG_WARNING(HW_GPU, "    +{:03x}:{}", word * 4, gpu_line);
-            LOG_WARNING(HW_GPU, "    cpu :{}", cpu_line);
+            if (submit_differs) {
+                LOG_WARNING(HW_GPU, "    sub :{}", submit_line);
+            }
         }
+    }
+}
+
+void DmaPusher::DiagDump(const char* reason) {
+    static std::atomic<u32> dumps{};
+    if (dumps.fetch_add(1) < 3) {
+        DumpCurrentEntry(reason);
     }
 }
 

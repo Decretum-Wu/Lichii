@@ -155,6 +155,9 @@ struct CommandList final {
     boost::container::small_vector<CommandHeader, 512> prefetch_command_list;
     /// EDEN_NX2_PB_CHECK: hash of each entry's words when it was submitted.
     std::vector<u64> submit_hashes;
+    /// FFR #1222/#2964 diagnostic (Switch 1): each entry's submit-time words, at diag_offsets[i].
+    std::vector<u32> diag_words;
+    std::vector<u32> diag_offsets;
     /// The entries' words when they were submitted (NX2), each entry's at submitted_offsets[i]:
     /// executed instead of the memory, which the game may already be refilling for a later frame.
     std::vector<CommandHeader, CommandWordsAllocator<CommandHeader>> submitted_words;
@@ -258,7 +261,10 @@ public:
     /// Logs the GPFIFO entry being processed (and the one before it), read through the GPU MMU
     /// and straight from guest memory, to find pushbuffer desyncs. Debug aid for Switch 2.
     void DumpCurrentEntry(const char* reason);
-    void CheckSubmitHash(const CommandListHeader& header, u64 submit_hash);
+    void CheckSubmitHash(const CommandListHeader& header, u64 submit_hash,
+                         const u32* submit_words);
+    /// FFR #1222/#2964 diagnostic: DumpCurrentEntry for the first few garbage markers.
+    void DiagDump(const char* reason);
     void RecordParsedEntry(const CommandListHeader& header, std::span<const CommandHeader> commands);
     /// Whether the entry lies on device pages the GPU has written (NX2).
     bool IsGpuWrittenCommands(GPUVAddr address, size_t size);
@@ -357,13 +363,18 @@ public:
         return value ? static_cast<u32>(std::strtoull(value, nullptr, 16)) : 0U;
     }();
     // EDEN_NX2_PB_CHECK also keeps the last parsed entries, for DumpCurrentEntry.
-    const bool record_parsed_entries = std::getenv("EDEN_NX2_PB_CHECK") != nullptr;
+    // FFR #1222/#2964 diagnostic build: always on.
+    const bool record_parsed_entries = true;
 
     // Debug aid: hashes of the words of the last entries as they were parsed.
     struct ParsedEntry {
         GPUVAddr address;
         u32 size;
         u64 hash;
+        u32 start_method;
+        u32 start_count;
+        u32 start_sub;
+        const char* source;
     };
     std::array<ParsedEntry, 64> parsed_entries{};
     size_t parsed_entry_count{};

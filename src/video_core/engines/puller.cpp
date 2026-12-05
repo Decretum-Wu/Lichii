@@ -403,6 +403,7 @@ void Puller::ProcessBindMethod(DmaPusher& dma_pusher, const MethodCall& method_c
         break;
     default:
         UNIMPLEMENTED_MSG("Unimplemented engine {:04X}", engine_id);
+        dma_pusher.DiagDump("unknown engine");
         break;
     }
 }
@@ -603,6 +604,12 @@ void Puller::ProcessSemaphoreAcquire(DmaPusher& dma_pusher) {
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Fence);
     u32 word = dma_pusher.memory_manager.Read<u32>(regs.semaphore_address.SemaphoreAddress());
     const auto value = regs.semaphore_acquire;
+    if (word != value &&
+        !dma_pusher.memory_manager.GpuToCpuAddress(regs.semaphore_address.SemaphoreAddress())) {
+        LOG_ERROR(HW_GPU, "FFR diag: semaphore acquire of {:#x} on unmapped address {:#x}",
+                  value, regs.semaphore_address.SemaphoreAddress());
+        dma_pusher.DiagDump("acquire on unmapped address");
+    }
     while (word != value) {
         regs.acquire_active = true;
         regs.acquire_value = value;
@@ -733,6 +740,8 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
         if (static bool dumped = false; g_nx2_ampere && !dumped) {
             dumped = true;
             dma_pusher.DumpCurrentEntry("unknown host method");
+        } else if (!g_nx2_ampere) {
+            dma_pusher.DiagDump("unknown host method");
         }
         break;
     }

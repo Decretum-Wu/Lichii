@@ -516,6 +516,53 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
         }
     }
 
+    // FFR #1222/#2964 diagnostic build (Switch 1): hash and keep each entry's words as submitted,
+    // so DmaPusher reports entries that changed before they were parsed and dumps them on garbage.
+    // EDEN_NX2_S1_SNAPSHOT=1 also executes the submitted words instead of memory.
+    if (!g_nx2_driver && channel_state->memory_manager && channel_state->payload) {
+        static const bool s1_snapshot = [] {
+            const char* value = std::getenv("EDEN_NX2_S1_SNAPSHOT");
+            const bool on = value != nullptr && value[0] == '1';
+            LOG_INFO(Service_NVDRV, "FFR pushbuffer diagnostic: on, Switch 1 submit snapshot {}",
+                     on ? "executed (EDEN_NX2_S1_SNAPSHOT=1)" : "compared only");
+            return on;
+        }();
+        size_t words = 0;
+        for (const auto& entry : entries.command_lists) {
+            words += entry.size;
+        }
+        entries.diag_words.resize(words);
+        entries.diag_offsets.reserve(entries.command_lists.size());
+        entries.submit_hashes.reserve(entries.command_lists.size());
+        size_t offset = 0;
+        for (const auto& entry : entries.command_lists) {
+            entries.diag_offsets.push_back(static_cast<u32>(offset));
+            const u64 bytes = static_cast<u64>(entry.size) * sizeof(u32);
+            if (entry.size == 0 || system.GPU().IsMapPending(entry.addr, bytes)) {
+                entries.submit_hashes.push_back(0);
+            } else {
+                channel_state->memory_manager->ReadBlockUnsafe(
+                    entry.addr, entries.diag_words.data() + offset, bytes);
+                entries.submit_hashes.push_back(Tegra::HashPushbufferWords(
+                    std::span<const u32>{entries.diag_words.data() + offset, entry.size.Value()}));
+            }
+            offset += entry.size;
+        }
+        if (s1_snapshot) {
+            entries.snapshot_suspensions =
+                channel_state->payload->dma_pusher.suspensions.load(std::memory_order_acquire);
+            entries.submitted_words.resize(words);
+            std::memcpy(entries.submitted_words.data(), entries.diag_words.data(),
+                        words * sizeof(u32));
+            entries.submitted_offsets = entries.diag_offsets;
+            for (u32 i = 0; i < entries.command_lists.size(); ++i) {
+                if (entries.submit_hashes[i] == 0 && entries.command_lists[i].size != 0) {
+                    entries.deferred_entries.push_back(i);
+                }
+            }
+        }
+    }
+
     auto& flags = params.flags;
 
     if (flags.fence_wait.Value()) {
