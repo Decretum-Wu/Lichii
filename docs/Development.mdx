@@ -45,6 +45,43 @@ To run a Catch2 test by tag directly:
 Choose tests that exercise the changed code, and manually verify behavior that automated tests do not cover. CI builds binaries for supported platforms; it does not replace testing the affected behavior.
 :::
 
+## Check shader arithmetic with UCAS
+
+[UCAS](https://github.com/scarletnx/ucas) is an optional standalone tool for proving equivalence between fixed-width expressions, finding counterexamples, and inspecting SPIR-V rewrites. Build it in a sibling checkout with a C compiler and BSD make (`bmake` on Linux). The examples below were verified against [UCAS revision `c79d9b5`](https://github.com/scarletnx/ucas/commit/c79d9b582a043869f4b707c2578b636e0ac050fb).
+
+```sh
+git clone https://github.com/scarletnx/ucas ../ucas
+cd ../ucas
+make BMAKEFLAGS=-j4
+./ucas --sat-selftest
+cd -
+```
+
+From the Eglantine root, check the multiply-and-shift UNORM16 rounding in `src/video_core/host_shaders/astc_decode.glsl`. UCAS checks all 65,536 inputs and also shows where taking the high byte differs from rounding to nearest.
+
+```sh
+../ucas/ucas /dev/stdin <<'UCAS'
+reference(c: u16) = (u32(c) * 255 + 32767) / 65535
+shader(c: u16) = (u32(c) * 255 + 32895) >> 16
+truncate(c: u16) = u32(c) >> 8
+equiv reference shader
+equiv reference truncate
+UCAS
+```
+
+Give each expression the operand widths, signedness, and input ranges used by the shader. For `equiv`, put the reference first so the proof covers its domain. Look for an exhaustive check or a proof by SAT or algebra. A sampled result covers only the tuples tested.
+
+To analyze a complete GLSL shader, install `glslangValidator` and SPIRV-Tools alongside UCAS. This example reports candidates for the Vulkan plain unswizzle shader and keeps generated files off disk.
+
+```sh
+jq -cRs '{cmd:"spirv_simplify",args:{code:.,lang:"glsl",exact:true}}' \
+    src/video_core/host_shaders/vulkan_plain_unswizzle.comp |
+    UCAS_SPIRV_CROSS=none ../ucas/ucas --json --files none |
+    jq -r 'if .ok then .text else error(.error.message) end'
+```
+
+Treat reported costs as estimates for the selected cost model. Use Eglantine's shader tests and GPU benchmarks to check a candidate in the emulator.
+
 ## Exception boundaries
 
 Use the error type of the subsystem that owns the failure. Return `VkResult` from Vulkan operations, preserve guest `Result` codes across service calls, and use typed errors for shader translation and archive operations. Preserve the information a caller needs to retry, fall back, or report a failure. Only update output values once the operation succeeds.
