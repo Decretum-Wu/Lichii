@@ -492,6 +492,17 @@ bool DmaPusher::Step() {
 
     if (prefetch_size > 0) {
         const std::span<const CommandHeader> commands{command_list.prefetch_command_list};
+        if (!g_nx2_ampere && command_resume_offset == 0 && dma_state.method_count != 0) {
+            static std::atomic<u32> reported{};
+            if (reported.fetch_add(1) < 32) {
+                LOG_WARNING(HW_GPU,
+                            "FFR diag: generated list of {} words on ch {} starts inside method "
+                            "{:#x} sub {} ({} left, non_inc {}); first word {:#010x}",
+                            prefetch_size, channel_state.bind_id, dma_state.method,
+                            dma_state.subchannel, dma_state.method_count,
+                            dma_state.non_incrementing, commands[0].argument);
+            }
+        }
         command_resume_offset +=
             ProcessCommands(commands.subspan(command_resume_offset), command_resume_offset,
                             "prefetch");
