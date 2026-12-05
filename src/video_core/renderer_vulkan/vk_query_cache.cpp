@@ -6,23 +6,22 @@
 #include <chrono>
 #include <cstddef>
 #include <limits>
-#include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <thread>
-#include <type_traits>
-#include "common/container/unordered_map.h"
 #include <utility>
 #include <vector>
-#include "video_core/renderer_vulkan/vk_texture_cache.h"
+
 #include "common/bit_util.h"
 #include "common/common_types.h"
+#include "common/container/unordered_map.h"
 #include "common/logging.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/query_cache/frame_trace.h"
 #include "video_core/query_cache/query_cache.h"
+#include "video_core/query_cache/query_resolve_layout.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
@@ -30,6 +29,7 @@
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
+#include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
@@ -308,22 +308,23 @@ public:
         sync_values_stash.emplace_back();
         std::vector<HostSyncValues>* sync_values = &sync_values_stash.back();
         sync_values->reserve(num_slots_used);
-        ::Common::unordered_map<size_t, std::pair<size_t, size_t>> offsets;
         resolve_buffers.clear();
         size_t resolve_buffer_index = ObtainBuffer<true>(num_slots_used);
         resolve_buffers.push_back(resolve_buffer_index);
-        size_t base_offset = 0;
         // AMD's drivers wait on each query of a WAIT_BIT copy separately (3.8 us per query, ~5 ms
         // a frame in Ocarina). Queries complete in order on the queue, so waiting for the newest
         // one is enough before copying the range without the wait.
         const bool wait_on_last =
             driver_id == VK_DRIVER_ID_AMD_PROPRIETARY || driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE;
 
-        ApplyBanksWideOp<true>(pending_sync, [&](SamplesQueryBank* bank, size_t start,
-                                                 size_t amount) {
-            size_t bank_id = bank->GetIndex();
+        const VideoCommon::QueryResolveLayout layout{
+            bank_pool, pending_sync, [this](size_t id) -> const auto& { return *GetQuery(id); }};
+        for (const auto& range : layout.Banks()) {
+            const size_t start = range.first_slot;
+            const size_t amount = range.Size();
+            const size_t base_offset = range.packed_offset * SamplesQueryBank::QUERY_SIZE;
             auto& resolve_buffer = buffers[resolve_buffer_index];
-            VkQueryPool query_pool = bank->GetInnerPool();
+            VkQueryPool query_pool = bank_pool.GetBank(range.bank_id).GetInnerPool();
             scheduler.RequestOutsideRenderPassOperationContext();
             scheduler.Record([start, amount, base_offset, query_pool, wait_on_last,
                               buffer = *resolve_buffer](vk::CommandBuffer cmdbuf) {
@@ -373,9 +374,7 @@ public:
                 cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
                                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, copy_query_pool_barrier);
             });
-            offsets[bank_id] = {start, base_offset};
-            base_offset += amount * SamplesQueryBank::QUERY_SIZE;
-        });
+        }
 
         // Convert queries
         bool has_multi_queries = false;
@@ -396,13 +395,10 @@ public:
                 sync_value_slot = 1;
             }
             query->flags |= VideoCommon::QueryFlagBits::IsHostSynced;
-            auto loc_data = offsets[query->start_bank_id];
             sync_values_stash[sync_value_slot].emplace_back(HostSyncValues{
                 .address = query->guest_address,
                 .size = SamplesQueryBank::QUERY_SIZE,
-                .offset =
-                    loc_data.second + (query->start_slot - loc_data.first + query->size_slots - 1) *
-                                          SamplesQueryBank::QUERY_SIZE,
+                .offset = layout.ResultSlot(*query) * SamplesQueryBank::QUERY_SIZE,
             });
         }
 
@@ -494,11 +490,10 @@ public:
             written_tick = pending_flush_ticks.front();
             pending_flush_ticks.pop_front();
         }
-        ApplyBanksWideOp<false>(
-            current_flush_queries, [written_tick](SamplesQueryBank* bank, size_t start,
-                                                  size_t amount) {
-                bank->Sync(start, amount, written_tick);
-            });
+        ApplyBanksWideOp(current_flush_queries,
+                         [written_tick](SamplesQueryBank* bank, size_t start, size_t amount) {
+                             bank->Sync(start, amount, written_tick);
+                         });
         for (auto q : current_flush_queries) {
             auto* query = GetQuery(q);
             u64 total = 0;
@@ -532,11 +527,9 @@ private:
         bank_pool.ForEachBankOf(*query, std::forward<Func>(func));
     }
     TextureCache& texture_cache;
-    template <bool is_ordered, typename Func>
+    template <typename Func>
     void ApplyBanksWideOp(std::vector<size_t>& queries, Func&& func) {
-        std::conditional_t<is_ordered, std::map<size_t, std::pair<size_t, size_t>>,
-                           ::Common::unordered_map<size_t, std::pair<size_t, size_t>>>
-            indexer;
+        ::Common::unordered_map<size_t, std::pair<size_t, size_t>> indexer;
         for (auto q : queries) {
             auto* query = GetQuery(q);
             ApplyBankOp(query, [&indexer](SamplesQueryBank* bank, size_t start, size_t amount) {
