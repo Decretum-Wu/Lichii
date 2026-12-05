@@ -25,6 +25,7 @@
 #include "video_core/renderer_vulkan/fast_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
+#include "video_core/renderer_vulkan/vertex_bind_tracker.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_frame_dump.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
@@ -447,6 +448,18 @@ GraphicsPipeline::GraphicsPipeline(
         add(info->image_descriptors);
     }
     fragment_has_color0_output = stage_infos[NUM_STAGES - 1].stores_frag_color[0];
+    if (!IsMeshPipeline() && !mesh_emulation) {
+        for (size_t index = 0; index < Maxwell::NumVertexAttributes; ++index) {
+            if (!stage_infos[0].loads.Generic(index)) {
+                continue;
+            }
+            vertex_generic_loads |= 1U << index;
+            const auto& attribute = key.state.attributes[index];
+            if (!key.state.dynamic_vertex_input && attribute.enabled) {
+                static_vertex_reads |= 1U << attribute.buffer;
+            }
+        }
+    }
     on_far_plane = infos[0] && infos[0]->position_on_far_plane && !infos[1] && !infos[2] &&
                    !infos[3] && key.state.extended_dynamic_state_2 != 0;
     // The guest leaves render target components the fragment shader doesn't output untouched,
@@ -1490,6 +1503,32 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
     }
     Profile::Scope scope{Profile::Zone::ConfigureDraw};
     return ConfigureDraw(rescaling, render_area, deferred);
+}
+
+void GraphicsPipeline::CheckVertexReads() const {
+    const auto& regs{maxwell3d->regs};
+    const u32 reads =
+        key.state.dynamic_vertex_input
+            ? VertexBuffersRead(regs.vertex_attrib_format, vertex_generic_loads,
+                                static_cast<u32>((std::min)(
+                                    Maxwell::NumVertexArrays,
+                                    static_cast<size_t>(device.GetMaxVertexInputBindings()))))
+            : static_vertex_reads;
+    if (reads == 0) {
+        return;
+    }
+    u32 disabled{};
+    for (size_t index = 0; index < Maxwell::NumVertexArrays; ++index) {
+        disabled |= (regs.vertex_streams[index].enable == 0 ? 1U : 0U) << index;
+    }
+    buffer_cache.runtime.Arena().CheckVertexReads({
+        .pipeline = key.Hash(),
+        .vertex = key.unique_hashes[1],
+        .fragment = key.unique_hashes[5],
+        .reads = reads,
+        .enabled = buffer_cache.EnabledVertexBuffersMask(),
+        .disabled = disabled,
+    });
 }
 
 bool GraphicsPipeline::DeltaImagesChange() const noexcept {

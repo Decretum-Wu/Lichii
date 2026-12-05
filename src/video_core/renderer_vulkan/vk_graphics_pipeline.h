@@ -155,6 +155,8 @@ public:
     static std::pair<u64, u64> TakeTextureMemoCounts() noexcept;
 
     bool HasDynamicVertexInput() const noexcept { return key.state.dynamic_vertex_input; }
+    /// EDEN_NX2_VERTEX_BIND_CHECK: has the arena check the vertex buffers this draw reads.
+    void CheckVertexReads() const;
     u64 DynamicAttributeTypes() const noexcept { return key.state.attribute_types; }
     const std::array<u64, 6>& ShaderHashes() const noexcept {
         return key.unique_hashes;
@@ -514,6 +516,10 @@ private:
     bool fragment_has_color0_output{};
     bool on_far_plane{};
     u32 color_output_mask{};
+    /// Generic attributes the vertex stage loads, and with static vertex input the vertex
+    /// buffers they read.
+    u32 vertex_generic_loads{};
+    u32 static_vertex_reads{};
     bool writes_storage{};
     /// Every texture is sampled with a handle read from a constant buffer: ConfigureImpl can
     /// resolve them from texture_memo.
