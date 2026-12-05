@@ -6,6 +6,12 @@
 #include <span>
 #include <vector>
 
+#ifdef _WIN32
+#include <array>
+#include <cstdarg>
+#include <cstdio>
+#endif
+
 #include "audio_core/common/common.h"
 #include "audio_core/sink/cubeb_sink.h"
 #include "audio_core/sink/sink_stream.h"
@@ -19,6 +25,42 @@
 #endif
 
 namespace AudioCore::Sink {
+
+#ifdef _WIN32
+static void LogCubeb(const char* format, ...) {
+    std::array<char, 1024> buffer{};
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer.data(), buffer.size(), format, args);
+    va_end(args);
+    std::string_view line{buffer.data()};
+    while (line.ends_with('\n') || line.ends_with('\r')) {
+        line.remove_suffix(1);
+    }
+    if (line.find("WASAPI endpoint opened") != std::string_view::npos ||
+        line.find("device invalidated") != std::string_view::npos ||
+        line.find("audioclient invalidated") != std::string_view::npos ||
+        line.ends_with("Output stopped.") || line.ends_with("Input stopped.") ||
+        line.ends_with("Stream closed.") ||
+        line.find("reconfigur") != std::string_view::npos) {
+        LOG_INFO(Audio_Sink, "cubeb: {}", line);
+    }
+}
+
+class CubebLogger {
+public:
+    CubebLogger() : enabled(cubeb_set_log_callback(CUBEB_LOG_NORMAL, LogCubeb) == CUBEB_OK) {}
+    ~CubebLogger() {
+        if (enabled) {
+            cubeb_set_log_callback(CUBEB_LOG_DISABLED, nullptr);
+        }
+    }
+
+private:
+    bool enabled;
+};
+#endif
+
 /**
  * Cubeb sink stream, responsible for sinking samples to hardware.
  */
@@ -39,8 +81,8 @@ public:
      */
     CubebSinkStream(cubeb* ctx_, u32 device_channels_, u32 system_channels_,
                     cubeb_devid output_device, cubeb_devid input_device, const std::string& name_,
-                    StreamType type_, Core::System& system_)
-        : SinkStream(system_, type_), ctx{ctx_} {
+                    std::string_view endpoint_, StreamType type_, Core::System& system_)
+        : SinkStream(system_, type_), ctx{ctx_}, endpoint{endpoint_} {
 #ifdef _WIN32
         com_init_result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 #endif
@@ -78,11 +120,6 @@ public:
 
         minimum_latency = (std::max)(minimum_latency, TargetSampleCount * 2);
 
-        LOG_INFO(Service_Audio,
-                 "Opening cubeb stream {} type {} with: rate {} channels {} (system channels {}) "
-                 "latency {}",
-                 name, type, params.rate, params.channels, system_channels, minimum_latency);
-
         auto init_error{0};
         if (type == StreamType::In) {
             init_error = cubeb_stream_init(ctx, &stream_backend, name.c_str(), input_device,
@@ -97,9 +134,15 @@ public:
         }
 
         if (init_error != CUBEB_OK) {
-            LOG_CRITICAL(Audio_Sink, "Error initializing cubeb stream, error: {}", init_error);
+            LOG_CRITICAL(Audio_Sink, "Error opening cubeb stream {} type {} device '{}': {}",
+                         name, type, endpoint, init_error);
             return;
         }
+        LOG_INFO(Service_Audio,
+                 "Opened cubeb stream {} ({}) type {} device '{}': {} Hz, {} channels S16LE "
+                 "(system channels {}, latency {})",
+                 name, static_cast<void*>(stream_backend), type, endpoint, params.rate,
+                 params.channels, system_channels, minimum_latency);
     }
 
     /**
@@ -127,6 +170,10 @@ public:
             return;
         }
         Stop();
+        LOG_INFO(Service_Audio, "Closing cubeb stream {} ({}) type {} device '{}': "
+                                "{} Hz, {} channels S16LE",
+                 name, static_cast<void*>(stream_backend), type, endpoint, TargetSampleRate,
+                 device_channels);
         cubeb_stream_destroy(stream_backend);
         stream_backend = nullptr;
     }
@@ -221,6 +268,7 @@ private:
     cubeb* ctx{};
     /// Cubeb stream backend
     cubeb_stream* stream_backend{};
+    std::string endpoint;
 #ifdef _WIN32
     /// Result of this stream's COM initialization, balanced only when it succeeded
     HRESULT com_init_result{};
@@ -228,10 +276,11 @@ private:
 };
 
 /// Resolve enabled input and output devices independently, using defaults when unspecified.
-CubebSink::CubebSink(std::string_view target_device_name) {
+CubebSink::CubebSink(std::string_view target_device_name) : configured_device{target_device_name} {
     // Cubeb requires COM to be initialized on the thread calling cubeb_init on Windows
 #ifdef _WIN32
     com_init_result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    [[maybe_unused]] static const CubebLogger logger;
 #endif
 
     if (cubeb_init(&ctx, "Eden", nullptr) != CUBEB_OK) {
@@ -289,10 +338,13 @@ CubebSink::~CubebSink() {
 SinkStream* CubebSink::AcquireSinkStream(Core::System& system, u32 system_channels_,
                                          const std::string& name, StreamType type) {
     system_channels = system_channels_;
+    const bool capture = type == StreamType::In;
+    const auto endpoint = (capture ? input_device : output_device)
+                              ? std::string_view{configured_device}
+                              : std::string_view{"System default"};
     SinkStreamPtr& stream = sink_streams.emplace_back(std::make_unique<CubebSinkStream>(
-        ctx, type == StreamType::In ? 2U : device_channels, system_channels,
-        type == StreamType::In ? nullptr : output_device,
-        type == StreamType::In ? input_device : nullptr, name, type, system));
+        ctx, capture ? 2U : device_channels, system_channels, capture ? nullptr : output_device,
+        capture ? input_device : nullptr, name, endpoint, type, system));
     stream->SetDeviceVolume(device_volume);
 
     return stream.get();
