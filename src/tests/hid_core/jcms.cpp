@@ -311,6 +311,40 @@ TEST_CASE("JCMS both-hands mode follows the chosen mouse button", "[hid][jcms]")
     CHECK_FALSE(IsJcmsBothHandsHeld(buttons, JcmsBothHandsButton::MouseBack));
 }
 
+TEST_CASE("Desktop JCMS relative motion keeps driving past the window edge", "[hid][jcms]") {
+    DesktopJcms desktop;
+    const Core::HID::MousePosition centre{0.5f, 0.5f};
+    const auto motion = [](f64 x, f64 y) { return std::optional{std::array<f64, 2>{x, y}}; };
+    desktop.Sample(centre, true, true, false, JcmsHand::Right, 1000, 1000, true, motion(0, 0));
+
+    s64 left = 0;
+    s64 right = 0;
+    for (int step = 0; step < 10; ++step) {
+        const auto inputs = desktop.Sample(centre, true, true, false, JcmsHand::Right, 1000, 1000,
+                                           true, motion(0, -0.1));
+        left += inputs[0][0].dy;
+        right += inputs[0][1].dy;
+    }
+    CHECK(left == -4000);
+    CHECK(right == -4000);
+
+    s64 small = 0;
+    for (int step = 0; step < 8; ++step) {
+        small += desktop
+                     .Sample(centre, true, true, false, JcmsHand::Right, 1000, 1000, false,
+                             motion(0.0001, 0))[0][1]
+                     .dx;
+    }
+    CHECK(small == 3);
+    for (int step = 0; step < 8; ++step) {
+        small += desktop
+                     .Sample(centre, true, true, false, JcmsHand::Right, 1000, 1000, false,
+                             motion(0.0001, 0))[0][1]
+                     .dx;
+    }
+    CHECK(small == 6);
+}
+
 TEST_CASE("Native mouse side buttons map to the host's side buttons", "[hid][jcms]") {
     using Settings::NativeMouseButton::Values;
     CHECK(Core::HID::GetHostMouseButton(Values::Left) ==

@@ -5,7 +5,9 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <cmath>
 #include <memory>
 
 #include "common/common_funcs.h"
@@ -64,6 +66,25 @@ public:
     u8 GetJoycon2SensorsPlaced() const {
         return joycon2_sensors_placed.load(std::memory_order_relaxed);
     }
+    /// While set, the frontend recenters the cursor and reports mouse motion through
+    /// AddJoycon2Motion instead of leaving the Joy-Con 2 sensors to the absolute pointer.
+    void SetJoycon2RelativeMouse(bool relative) {
+        joycon2_relative_mouse.store(relative, std::memory_order_relaxed);
+    }
+    bool IsJoycon2RelativeMouse() const {
+        return joycon2_relative_mouse.load(std::memory_order_relaxed);
+    }
+    /// Motion in touch screen units (1 = the whole width or height).
+    void AddJoycon2Motion(f64 dx, f64 dy) {
+        joycon2_motion_x.fetch_add(std::llround(dx * MotionUnits), std::memory_order_relaxed);
+        joycon2_motion_y.fetch_add(std::llround(dy * MotionUnits), std::memory_order_relaxed);
+    }
+    std::array<f64, 2> TakeJoycon2Motion() {
+        return {static_cast<f64>(joycon2_motion_x.exchange(0, std::memory_order_relaxed)) /
+                    MotionUnits,
+                static_cast<f64>(joycon2_motion_y.exchange(0, std::memory_order_relaxed)) /
+                    MotionUnits};
+    }
 
     /// Counts the connected players from P1-P8
     s8 GetPlayerCount() const;
@@ -112,6 +133,10 @@ public:
     std::atomic<bool> nmouse_host_active{};
     std::atomic<bool> joycon2_guest_mouse_active{};
     std::atomic<u8> joycon2_sensors_placed{};
+    static constexpr f64 MotionUnits = 1'000'000.0;
+    std::atomic<bool> joycon2_relative_mouse{};
+    std::atomic<s64> joycon2_motion_x{};
+    std::atomic<s64> joycon2_motion_y{};
     NpadIdType last_active_controller{NpadIdType::Handheld};
 };
 

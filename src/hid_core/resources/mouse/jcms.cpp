@@ -58,12 +58,13 @@ JcmsBothHandsButton GetJcmsBothHandsButton() {
 
 JcmsInputs DesktopJcms::Sample(Core::HID::MousePosition position, bool connected, bool active,
                                bool other_contact, JcmsHand hand, s32 width, s32 height,
-                               bool both_hands) {
+                               bool both_hands, std::optional<std::array<f64, 2>> motion) {
     JcmsInputs inputs{};
     const auto selected = static_cast<std::size_t>(hand);
     inputs[0][selected].connected = inputs[0][1 - selected].connected = connected;
     if (!connected || !active || !std::isfinite(position.x) || !std::isfinite(position.y)) {
         last_moving.reset();
+        motion_remainder = {};
         return inputs;
     }
     inputs[0][selected].on_surface = true;
@@ -73,9 +74,17 @@ JcmsInputs DesktopJcms::Sample(Core::HID::MousePosition position, bool connected
                                         : static_cast<Moving>(selected);
     constexpr f64 counts_per_pointer_unit = 4;
     const std::array point{std::clamp<f64>(position.x, 0, 1), std::clamp<f64>(position.y, 0, 1)};
-    if (last_moving == moving) {
+    if (last_moving != moving) {
+        motion_remainder = {};
+    } else {
         const auto get_delta = [&](std::size_t axis, s32 extent) -> s64 {
             const f64 scale = extent * counts_per_pointer_unit;
+            if (motion) {
+                const f64 counts = (*motion)[axis] * scale + motion_remainder[axis];
+                const s64 whole = std::llround(counts);
+                motion_remainder[axis] = counts - static_cast<f64>(whole);
+                return whole;
+            }
             return std::llround(point[axis] * scale) - std::llround(last_position[axis] * scale);
         };
         const auto saturate = [](s64 counts) {
@@ -142,19 +151,22 @@ void Jcms::Finalize(u64 aruid) {
     {
         std::scoped_lock lock{mutex};
         session = sessions.extract(aruid);
-        PublishPlaced();
+        PublishHostState();
     }
     if (session) {
         LOG_INFO(Service_HID, "JCMS session closed for aruid={}", aruid);
     }
 }
 
-void Jcms::PublishPlaced() {
+void Jcms::PublishHostState() {
     u8 placed = 0;
+    bool relative = false;
     for (const auto& [aruid, session] : sessions) {
         placed |= session.placed;
+        relative |= session.relative;
     }
     hid_core.SetJoycon2SensorsPlaced(placed);
+    hid_core.SetJoycon2RelativeMouse(relative);
 }
 
 Result Jcms::SetStarted(u64 aruid, u32 handle, bool started) {
@@ -170,7 +182,7 @@ Result Jcms::SetStarted(u64 aruid, u32 handle, bool started) {
     }
     if (!started && (handle & 0xff) == 0) {
         session.placed &= static_cast<u8>(~(1u << (handle >> 8)));
-        PublishPlaced();
+        PublishHostState();
     }
     R_SUCCEED();
 }
@@ -192,17 +204,25 @@ std::optional<Core::HID::NpadButton> Jcms::Update(u64 aruid, bool pair_active, s
     const auto both_hands_button = GetJcmsBothHandsButton();
     const bool both_hands = active && IsJcmsBothHandsHeld(buttons, both_hands_button);
     const bool other_contact = active && buttons.middle != 0;
+    const bool relative = active && (width <= 0 || height <= 0);
+    const bool relative_changed = relative != session.relative;
+    if (relative_changed) {
+        hid_core.TakeJoycon2Motion();
+        session.relative = relative;
+        PublishHostState();
+    }
     if (now_ns - session.last_sample_ns >= 5'000'000 || pair_active != session.pair_active ||
         active != session.active || other_contact != session.other_contact ||
-        both_hands != session.both_hands) {
+        both_hands != session.both_hands || relative_changed) {
+        const auto motion = relative ? std::optional{hid_core.TakeJoycon2Motion()} : std::nullopt;
         const auto inputs = session.desktop.Sample(
             devices->GetMousePosition(), pair_active, active, other_contact, session.hand,
-            width > 0 ? width : 1920, height > 0 ? height : 1080, both_hands);
+            width > 0 ? width : 1920, height > 0 ? height : 1080, both_hands, motion);
         if (!session.publisher.Publish(inputs, now_ns, JcmsMemoryWriter{*session.transfer_memory})) {
             LOG_WARNING(Service_HID, "JCMS session closed after sample write failed for aruid={}",
                         aruid);
             sessions.erase(it);
-            PublishPlaced();
+            PublishHostState();
             return std::nullopt;
         }
         session.placed = 0;
@@ -211,7 +231,7 @@ std::optional<Core::HID::NpadButton> Jcms::Update(u64 aruid, bool pair_active, s
                 session.placed |= static_cast<u8>(1u << hand);
             }
         }
-        PublishPlaced();
+        PublishHostState();
         for (std::size_t hand = 0; hand < JcmsHandCount; ++hand) {
             if (!p1_started[hand]) {
                 continue;

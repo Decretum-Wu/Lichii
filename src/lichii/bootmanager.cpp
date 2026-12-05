@@ -525,8 +525,17 @@ void GRenderWindow::UpdateMousePosition() {
     input_subsystem->GetMouse()->MouseMove(touch_x, touch_y);
     bool joycon2_mouse = false;
     if (QtCommon::emu_thread && isActiveWindow()) {
-        QtCommon::system->HIDCore().SetNmouseHostActive(true);
-        joycon2_mouse = QtCommon::system->HIDCore().IsJoycon2GuestMouseActive();
+        auto& hid_core = QtCommon::system->HIDCore();
+        hid_core.SetNmouseHostActive(true);
+        joycon2_mouse = hid_core.IsJoycon2GuestMouseActive();
+        if (joycon2_mouse && hid_core.IsJoycon2RelativeMouse() &&
+            pos != QPoint{center_x, center_y}) {
+            const auto [center_fb_x, center_fb_y] = ScaleTouch(QPointF(center_x, center_y));
+            const auto [center_touch_x, center_touch_y] =
+                MapToTouchScreen(center_fb_x, center_fb_y);
+            hid_core.AddJoycon2Motion(touch_x - center_touch_x, touch_y - center_touch_y);
+            QCursor::setPos(mapToGlobal(QPoint{center_x, center_y}));
+        }
     }
     input_subsystem->GetMouse()->TouchMove(touch_x, touch_y);
     const bool mouse_panning = Settings::values.mouse_panning.GetValue();
