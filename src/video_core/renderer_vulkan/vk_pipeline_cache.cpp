@@ -3671,18 +3671,22 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
                                                                                   : nullptr,
         new_pipeline && library_cache);
     pipeline->SetStageDebug(std::move(stage_debug));
-    const auto* fragment_env = stage_envs[static_cast<size_t>(Maxwell::ShaderType::Pixel)];
-    if (fragment_env && Settings::GetCurrentProgramID() == Common::GameIds::SplatoonRaidersProgramId) {
-        if (const auto native = fragment_env->NativeAmpereProgram()) {
-            const u64 native_key = Shader::Ampere::NativeProgramKey(native->code);
+    const auto* vertex_env = stage_envs[vertex_index];
+    if (vertex_env && Settings::GetCurrentProgramID() == Common::GameIds::SplatoonRaidersProgramId) {
+        if (const auto native = vertex_env->NativeAmpereProgram()) {
             // Both the depth-writing water surface and the following refraction draws use the
             // opaque scene depth. Sampling the live attachment can read the water's own depth.
-            constexpr u64 water_surface = 0x39faacf9d415f528ULL;
-            constexpr u64 water_refraction = 0x45387b4dfc2d3120ULL;
-            if (native_key == water_surface) {
+            constexpr u64 water_surface_vertex = 0x813a71b3c0726ab0ULL;
+            constexpr u64 water_refraction_vertex = 0x41f3bd9ce4820e3eULL;
+            constexpr u64 alternate_water_refraction_vertex = 0x4d0918cd46cffdc9ULL;
+            switch (Shader::Ampere::NativeProgramKey(native->code)) {
+            case water_surface_vertex:
                 pipeline->SetDepthFeedback(VideoCommon::DepthFeedback::Capture);
-            } else if (native_key == water_refraction) {
+                break;
+            case water_refraction_vertex:
+            case alternate_water_refraction_vertex:
                 pipeline->SetDepthFeedback(VideoCommon::DepthFeedback::Reuse);
+                break;
             }
         }
     }
