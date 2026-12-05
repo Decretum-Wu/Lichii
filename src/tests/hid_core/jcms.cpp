@@ -9,6 +9,7 @@
 
 #include "hid_core/frontend/emulated_devices.h"
 #include "hid_core/resources/mouse/jcms.h"
+#include "input_common/drivers/mouse.h"
 
 namespace {
 
@@ -308,6 +309,20 @@ TEST_CASE("JCMS both-hands mode follows the chosen mouse button", "[hid][jcms]")
     buttons.raw = 0;
     buttons.middle.Assign(1);
     CHECK_FALSE(IsJcmsBothHandsHeld(buttons, JcmsBothHandsButton::MouseBack));
+}
+
+TEST_CASE("Native mouse side buttons map to the host's side buttons", "[hid][jcms]") {
+    using Settings::NativeMouseButton::Values;
+    CHECK(Core::HID::GetHostMouseButton(Values::Left) ==
+          static_cast<int>(InputCommon::MouseButton::Left));
+    CHECK(Core::HID::GetHostMouseButton(Values::Right) ==
+          static_cast<int>(InputCommon::MouseButton::Right));
+    CHECK(Core::HID::GetHostMouseButton(Values::Middle) ==
+          static_cast<int>(InputCommon::MouseButton::Wheel));
+    CHECK(Core::HID::GetHostMouseButton(Values::Forward) ==
+          static_cast<int>(InputCommon::MouseButton::Forward));
+    CHECK(Core::HID::GetHostMouseButton(Values::Back) ==
+          static_cast<int>(InputCommon::MouseButton::Backward));
 }
 
 } // namespace
