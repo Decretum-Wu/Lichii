@@ -3921,13 +3921,14 @@ private:
     }
 
     // Advances the decoder's syncpoint to the last value handed out (m_mutex held). The free
-    // images keep their place but their fences are passed, so writing them later must not
-    // advance the syncpoint again.
+    // images keep their place, and the image being written finishes, but their fences are
+    // passed, so writing them must not advance the syncpoint again.
     void CompleteHandedFences() {
         if (m_syncpoint == NoSyncpoint) {
             return;
         }
         m_completed_free.insert(m_free.begin(), m_free.end());
+        m_writing_completed |= m_writing;
         auto& syncpoints = system.Host1x().GetSyncpointManager();
         const u32 target = m_sync_base + m_handed;
         u32 current = static_cast<u32>(syncpoints.GetGuestSyncpointValue(m_syncpoint));
@@ -4010,6 +4011,9 @@ private:
                 m_decoded.pop_front();
                 const u32 image = m_free.front();
                 m_free.pop_front();
+                bool fence_passed = m_completed_free.erase(image) != 0;
+                m_writing = true;
+                m_writing_completed = false;
                 std::optional<Fence> fence;
                 if (const auto it = m_release_fences.find(image); it != m_release_fences.end()) {
                     fence = it->second;
@@ -4028,7 +4032,9 @@ private:
                     m_end_queued = false;
                     m_ready->room.store(false, std::memory_order_relaxed);
                 }
-                if (m_completed_free.erase(image) == 0) {
+                m_writing = false;
+                fence_passed |= m_writing_completed;
+                if (!fence_passed) {
                     system.Host1x().GetSyncpointManager().IncrementGuest(m_syncpoint);
                 }
                 m_last_output = m_outputs.back();
@@ -4328,6 +4334,8 @@ private:
     std::deque<u32> m_free;            ///< Output images, in the order the client acquires them
     std::map<u32, Fence> m_release_fences;
     std::set<u32> m_completed_free;    ///< Free images whose fences CompleteHandedFences passed
+    bool m_writing{};                  ///< DecodeLoop is writing an image it took from m_free
+    bool m_writing_completed{};        ///< CompleteHandedFences passed that image's fence
     std::deque<Output> m_outputs;      ///< Finished, for 213
     std::optional<u32> m_acquired_image; ///< The output image the client acquired last
     std::set<u32> m_registered;        ///< Output images the client has registered
