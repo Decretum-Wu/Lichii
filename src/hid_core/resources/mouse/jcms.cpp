@@ -127,6 +127,7 @@ void Jcms::Finalize(u64 aruid) {
         session = sessions.extract(aruid);
     }
     if (session) {
+        hid_core.SetJoycon2SensorsPlaced(0);
         LOG_INFO(Service_HID, "JCMS session closed for aruid={}", aruid);
     }
 }
@@ -170,8 +171,16 @@ std::optional<Core::HID::NpadButton> Jcms::Update(u64 aruid, bool pair_active, s
             LOG_WARNING(Service_HID, "JCMS session closed after sample write failed for aruid={}",
                         aruid);
             sessions.erase(it);
+            hid_core.SetJoycon2SensorsPlaced(0);
             return std::nullopt;
         }
+        u8 placed = 0;
+        for (std::size_t hand = 0; hand < JcmsHandCount; ++hand) {
+            if (p1_started[hand] && inputs[0][hand].on_surface) {
+                placed |= static_cast<u8>(1u << hand);
+            }
+        }
+        hid_core.SetJoycon2SensorsPlaced(placed);
         for (std::size_t hand = 0; hand < JcmsHandCount; ++hand) {
             if (!p1_started[hand]) {
                 continue;

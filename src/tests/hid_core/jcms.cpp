@@ -248,4 +248,21 @@ TEST_CASE("JCMS publishes a stationary two-hand hold across ring wrap", "[hid][j
     }
 }
 
+TEST_CASE("Placed JCMS pose puts each Joy-Con on its rail", "[hid][jcms]") {
+    for (const auto hand : {JcmsHand::Left, JcmsHand::Right}) {
+        Core::HID::SixAxisSensorState state{};
+        ApplyJcmsPlacedPose(state, hand);
+        const auto& [x, y, z] = state.orientation;
+        CHECK(state.accel[0] == (hand == JcmsHand::Left ? 1.0f : -1.0f));
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            CHECK(state.accel[axis] == -state.orientation[axis][2]);
+        }
+        CHECK(z[0] == x[1] * y[2] - x[2] * y[1]);
+        CHECK(z[1] == x[2] * y[0] - x[0] * y[2]);
+        CHECK(z[2] == x[0] * y[1] - x[1] * y[0]);
+        CHECK(state.gyro.Length() == 0.0f);
+        CHECK(state.attribute.is_connected);
+    }
+}
+
 } // namespace

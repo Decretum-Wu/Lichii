@@ -44,6 +44,20 @@ struct JcmsHandInput {
 
 using JcmsInputs = std::array<std::array<JcmsHandInput, JcmsHandCount>, JcmsNpadCount>;
 
+// A Joy-Con 2 in mouse mode lies on its rail: gravity points out of the rail side, which is +X on
+// the left Joy-Con and -X on the right one.
+inline void ApplyJcmsPlacedPose(Core::HID::SixAxisSensorState& state, JcmsHand hand) {
+    const f32 rail = hand == JcmsHand::Left ? 1.0f : -1.0f;
+    state.accel = {rail, 0.0f, 0.0f};
+    state.gyro = {};
+    state.orientation = {
+        Common::Vec<f32, 3>{0.0f, 0.0f, -rail},
+        Common::Vec<f32, 3>{0.0f, 1.0f, 0.0f},
+        Common::Vec<f32, 3>{rail, 0.0f, 0.0f},
+    };
+    state.attribute.is_connected.Assign(1);
+}
+
 class DesktopJcms {
 public:
     JcmsInputs Sample(Core::HID::MousePosition position, bool connected, bool active,
