@@ -7,58 +7,10 @@
 #include <QMouseEvent>
 #include <QLabel>
 #include <QPainter>
-#include <QPainterPath>
 #include <QScrollArea>
 #include <QVBoxLayout>
 
 #include "yuzu/game/home_side_panel.h"
-
-namespace HomeGlyphs {
-
-namespace {
-QPixmap MakeCanvas(qreal dpr, int size) {
-    QPixmap pixmap(QSize(size, size) * dpr);
-    pixmap.setDevicePixelRatio(dpr);
-    pixmap.fill(Qt::transparent);
-    return pixmap;
-}
-} // namespace
-
-QIcon Close(const QColor& color, qreal dpr, int size) {
-    QPixmap pixmap = MakeCanvas(dpr, size);
-    QPainter p(&pixmap);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.scale(size / 20.0, size / 20.0);
-    p.setPen(QPen(color, 1.8, Qt::SolidLine, Qt::RoundCap));
-    p.drawLine(QPointF(5.5, 5.5), QPointF(14.5, 14.5));
-    p.drawLine(QPointF(14.5, 5.5), QPointF(5.5, 14.5));
-    return QIcon(pixmap);
-}
-
-QIcon Brush(const QColor& color, qreal dpr, int size) {
-    QPixmap pixmap = MakeCanvas(dpr, size);
-    QPainter p(&pixmap);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.scale(size / 20.0, size / 20.0);
-    p.setPen(Qt::NoPen);
-    p.setBrush(color);
-
-    // Drawn upright around the origin, then tilted so the handle points to the top right.
-    p.translate(10.5, 9.5);
-    p.rotate(45);
-    p.drawRoundedRect(QRectF(-1.5, -10.5, 3.0, 8.0), 1.5, 1.5);
-    p.drawRoundedRect(QRectF(-2.6, -2.0, 5.2, 3.2), 0.8, 0.8);
-
-    QPainterPath bristles;
-    bristles.moveTo(-2.8, 1.9);
-    bristles.lineTo(2.8, 1.9);
-    bristles.cubicTo(3.2, 5.0, 1.6, 7.6, -0.6, 9.4);
-    bristles.cubicTo(-0.2, 7.2, -3.4, 5.6, -2.8, 1.9);
-    p.drawPath(bristles);
-    return QIcon(pixmap);
-}
-
-} // namespace HomeGlyphs
 
 /// The strip along the panel's left edge that resizes it.
 class HomeSidePanelGrip : public QWidget {

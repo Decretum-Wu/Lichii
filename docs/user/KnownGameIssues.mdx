@@ -93,7 +93,7 @@ Representative reports: [filesystem interface failure from base executable (#414
 
 **First-entry bake:** A raid entered for the first time after clearing the shader cache could load with a blown-out, tinted scene and ink that would not stick until the level was left and re-entered. The emulator now waits for the level's one-time bake pipelines on the first entry, so that entry can take longer; later entries use the shader cache.
 
-**Blocky water near the hub dock:** On NVIDIA, the water could show pale blocks where refraction read the water's own depth. The emulated Vulkan renderer now saves the scene depth before the affected water draws and uses that copy for refraction.
+**Blocky water:** On NVIDIA, the water could show pale blocks where refraction read the water's own depth. The emulated Vulkan renderer preserves scene depth for the shared water rendering passes, including when raids use different water materials from the hub.
 
 **Recommended settings:** Start with Vulkan and defaults. Keep resolution, GPU mode, and other performance options unchanged for a baseline; test host fence wait only for a reproducible freeze, then retest without it.
 

@@ -4,6 +4,7 @@
 #include "game/game_list.h"
 #include "game/home_side_panel.h"
 #include "game/search_field.h"
+#include "qt_common/icons.h"
 
 #include <QApplication>
 #include <QKeyEvent>
@@ -227,7 +228,7 @@ void GameListSearchField::RefreshStyles() {
     edit_filter->setStyleSheet(LineEditStyle(pal));
     // The close glyph is palette-derived, so it is re-derived along with the styles.
     button_filter_close->setIcon(
-        HomeGlyphs::Close(pal.color(QPalette::WindowText), devicePixelRatioF(), CloseIconSize));
+        QtCommon::Icons::Get(QStringLiteral("close"), pal.color(QPalette::WindowText)));
     button_filter_close->update();
 }
 

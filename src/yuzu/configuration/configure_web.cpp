@@ -17,6 +17,7 @@
 #include <QtConcurrentRun>
 #include "common/settings.h"
 #include "qt_common/config/uisettings.h"
+#include "qt_common/icons.h"
 #include "ui_configure_web.h"
 
 ConfigureWeb::ConfigureWeb(QWidget* parent)
@@ -103,8 +104,8 @@ void ConfigureWeb::ApplyConfiguration() {
 }
 
 void ConfigureWeb::VerifyLogin() {
-    const QPixmap checked = QIcon::fromTheme(QStringLiteral("checked")).pixmap(16);
-    const QPixmap failed = QIcon::fromTheme(QStringLiteral("failed")).pixmap(16);
+    const QPixmap checked = QtCommon::Icons::Pixmap(QStringLiteral("checked"), 16);
+    const QPixmap failed = QtCommon::Icons::Pixmap(QStringLiteral("failed"), 16);
 
     const bool username_good = ui->edit_username->hasAcceptableInput();
     const bool token_good = ui->edit_token->hasAcceptableInput();

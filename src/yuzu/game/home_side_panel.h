@@ -4,15 +4,9 @@
 #pragma once
 
 #include <QFrame>
-#include <QIcon>
 
 class QLabel;
 class QScrollArea;
-
-namespace HomeGlyphs {
-QIcon Close(const QColor& color, qreal dpr, int size = 20);
-QIcon Brush(const QColor& color, qreal dpr, int size = 20);
-} // namespace HomeGlyphs
 
 /// Base for the sidebars that slide in beside the home screen. GameList animates the maximum
 /// width between 0 and PreferredWidth(), which the user sets by dragging the left edge.
