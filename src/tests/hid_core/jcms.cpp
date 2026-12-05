@@ -265,4 +265,49 @@ TEST_CASE("Placed JCMS pose puts each Joy-Con on its rail", "[hid][jcms]") {
     }
 }
 
+TEST_CASE("Desktop JCMS both-hands mode drives forward together and turns sideways",
+          "[hid][jcms]") {
+    for (const auto hand : {JcmsHand::Left, JcmsHand::Right}) {
+        DesktopJcms desktop;
+        const auto start = desktop.Sample({0.5f, 0.5f}, true, true, false, hand, 1000, 1000, true);
+        CHECK(start[0][0].on_surface);
+        CHECK(start[0][1].on_surface);
+        CHECK(start[0][0].dy == 0);
+        CHECK(start[0][1].dy == 0);
+
+        const auto forward =
+            desktop.Sample({0.5f, 0.4f}, true, true, false, hand, 1000, 1000, true);
+        CHECK(forward[0][0].dy == -400);
+        CHECK(forward[0][1].dy == -400);
+        CHECK(forward[0][0].dx == 0);
+        CHECK(forward[0][1].dx == 0);
+
+        const auto right = desktop.Sample({0.55f, 0.4f}, true, true, false, hand, 1000, 1000, true);
+        CHECK(right[0][0].dy == -200);
+        CHECK(right[0][1].dy == 200);
+
+        const auto single = desktop.Sample({0.6f, 0.4f}, true, true, false, hand, 1000, 1000);
+        const auto selected = static_cast<std::size_t>(hand);
+        CHECK(single[0][selected].on_surface);
+        CHECK_FALSE(single[0][1 - selected].on_surface);
+        CHECK(single[0][selected].dx == 0);
+        CHECK(single[0][selected].dy == 0);
+    }
+}
+
+TEST_CASE("JCMS both-hands mode follows the chosen mouse button", "[hid][jcms]") {
+    Core::HID::MouseButton buttons{};
+    buttons.back.Assign(1);
+    CHECK(IsJcmsBothHandsHeld(buttons, JcmsBothHandsButton::MouseBack));
+    CHECK_FALSE(IsJcmsBothHandsHeld(buttons, JcmsBothHandsButton::MouseForward));
+    CHECK_FALSE(IsJcmsBothHandsHeld(buttons, JcmsBothHandsButton::MouseRight));
+    buttons.raw = 0;
+    buttons.right.Assign(1);
+    CHECK(IsJcmsBothHandsHeld(buttons, JcmsBothHandsButton::MouseRight));
+    CHECK_FALSE(IsJcmsBothHandsHeld(buttons, JcmsBothHandsButton::MouseBack));
+    buttons.raw = 0;
+    buttons.middle.Assign(1);
+    CHECK_FALSE(IsJcmsBothHandsHeld(buttons, JcmsBothHandsButton::MouseBack));
+}
+
 } // namespace

@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "common/logging.h"
+#include "common/settings.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_process.h"
@@ -48,37 +49,53 @@ private:
 
 } // namespace
 
+JcmsBothHandsButton GetJcmsBothHandsButton() {
+    const auto value = Settings::values.joycon2_mouse_both_hands_button.GetValue();
+    return value <= static_cast<u8>(JcmsBothHandsButton::MouseRight)
+               ? static_cast<JcmsBothHandsButton>(value)
+               : JcmsBothHandsButton::MouseBack;
+}
+
 JcmsInputs DesktopJcms::Sample(Core::HID::MousePosition position, bool connected, bool active,
-                              bool other_contact, JcmsHand hand, s32 width, s32 height) {
+                               bool other_contact, JcmsHand hand, s32 width, s32 height,
+                               bool both_hands) {
     JcmsInputs inputs{};
     const auto selected = static_cast<std::size_t>(hand);
     inputs[0][selected].connected = inputs[0][1 - selected].connected = connected;
     if (!connected || !active || !std::isfinite(position.x) || !std::isfinite(position.y)) {
-        last_moving_hand.reset();
+        last_moving.reset();
         return inputs;
     }
     inputs[0][selected].on_surface = true;
-    inputs[0][1 - selected].on_surface = other_contact;
-    const auto moving_hand = other_contact
-                                 ? (hand == JcmsHand::Left ? JcmsHand::Right : JcmsHand::Left)
-                                 : hand;
-    auto& moving = inputs[0][static_cast<std::size_t>(moving_hand)];
+    inputs[0][1 - selected].on_surface = other_contact || both_hands;
+    const auto moving = both_hands      ? Moving::Both
+                        : other_contact ? static_cast<Moving>(1 - selected)
+                                        : static_cast<Moving>(selected);
     constexpr f64 counts_per_pointer_unit = 4;
     const std::array point{std::clamp<f64>(position.x, 0, 1), std::clamp<f64>(position.y, 0, 1)};
-    if (last_moving_hand == moving_hand) {
-        const auto get_delta = [&](std::size_t axis, s32 extent) {
+    if (last_moving == moving) {
+        const auto get_delta = [&](std::size_t axis, s32 extent) -> s64 {
             const f64 scale = extent * counts_per_pointer_unit;
-            const s64 counts =
-                std::llround(point[axis] * scale) - std::llround(last_position[axis] * scale);
-            return static_cast<s32>(std::clamp<s64>(counts,
-                                                    std::numeric_limits<s32>::min(),
+            return std::llround(point[axis] * scale) - std::llround(last_position[axis] * scale);
+        };
+        const auto saturate = [](s64 counts) {
+            return static_cast<s32>(std::clamp<s64>(counts, std::numeric_limits<s32>::min(),
                                                     std::numeric_limits<s32>::max()));
         };
-        moving.dx = get_delta(0, width);
-        moving.dy = get_delta(1, height);
+        const s64 dx = get_delta(0, width);
+        const s64 dy = get_delta(1, height);
+        if (moving == Moving::Both) {
+            // Forward and back drive both hands; sideways moves one hand further to turn.
+            inputs[0][0].dy = saturate(dy - dx);
+            inputs[0][1].dy = saturate(dy + dx);
+        } else {
+            auto& input = inputs[0][static_cast<std::size_t>(moving)];
+            input.dx = saturate(dx);
+            input.dy = saturate(dy);
+        }
     }
     last_position = point;
-    last_moving_hand = moving_hand;
+    last_moving = moving;
     return inputs;
 }
 
@@ -172,13 +189,15 @@ std::optional<Core::HID::NpadButton> Jcms::Update(u64 aruid, bool pair_active, s
     const bool active = owns_pointer && hid_core.IsNmouseHostActive();
     const auto* devices = hid_core.GetEmulatedDevices();
     const auto buttons = devices->GetMouseButtons();
+    const auto both_hands_button = GetJcmsBothHandsButton();
+    const bool both_hands = active && IsJcmsBothHandsHeld(buttons, both_hands_button);
     const bool other_contact = active && buttons.middle != 0;
     if (now_ns - session.last_sample_ns >= 5'000'000 || pair_active != session.pair_active ||
-        active != session.active || other_contact != session.other_contact) {
-        const auto inputs = session.desktop.Sample(devices->GetMousePosition(), pair_active, active,
-                                                   other_contact, session.hand,
-                                                   width > 0 ? width : 1920,
-                                                   height > 0 ? height : 1080);
+        active != session.active || other_contact != session.other_contact ||
+        both_hands != session.both_hands) {
+        const auto inputs = session.desktop.Sample(
+            devices->GetMousePosition(), pair_active, active, other_contact, session.hand,
+            width > 0 ? width : 1920, height > 0 ? height : 1080, both_hands);
         if (!session.publisher.Publish(inputs, now_ns, JcmsMemoryWriter{*session.transfer_memory})) {
             LOG_WARNING(Service_HID, "JCMS session closed after sample write failed for aruid={}",
                         aruid);
@@ -229,6 +248,12 @@ std::optional<Core::HID::NpadButton> Jcms::Update(u64 aruid, bool pair_active, s
         session.pair_active = pair_active;
         session.active = active;
         session.other_contact = other_contact;
+        if (both_hands && !session.logged_both_hands) {
+            LOG_INFO(Service_HID, "JCMS first both-hands drive for aruid={}, button={}", aruid,
+                     static_cast<u8>(both_hands_button));
+            session.logged_both_hands = true;
+        }
+        session.both_hands = both_hands;
     }
     if (!owns_pointer) {
         return std::nullopt;
@@ -238,7 +263,9 @@ std::optional<Core::HID::NpadButton> Jcms::Update(u64 aruid, bool pair_active, s
     }
     const bool left = session.hand == JcmsHand::Left;
     return (buttons.left ? (left ? NpadButton::L : NpadButton::R) : NpadButton::None) |
-           (buttons.right ? (left ? NpadButton::ZL : NpadButton::ZR) : NpadButton::None);
+           (buttons.right && both_hands_button != JcmsBothHandsButton::MouseRight
+                ? (left ? NpadButton::ZL : NpadButton::ZR)
+                : NpadButton::None);
 }
 
 } // namespace Service::HID
