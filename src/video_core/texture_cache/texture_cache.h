@@ -264,17 +264,29 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
         WriteBackCopies copies;
         DownloadMap map;
         const char* trace_reason; ///< DeleteReason when it was queued
+        bool reserved = true;     ///< map not yet given back (FreeDeferredStagingBuffer)
     };
     boost::container::small_vector<PendingWriteBack, 16> pending_write_backs;
     size_t pending_write_back_bytes = 0;
+    // When something throws before the batch is written back (no staging memory, a failed copy),
+    // its reserved staging buffers go back to the pool here. The pool retires them at the current
+    // tick, so it hands one out again only once the GPU is past the copies recorded into it.
+    SCOPE_EXIT {
+        for (PendingWriteBack& entry : pending_write_backs) {
+            if (entry.reserved) {
+                runtime.FreeDeferredStagingBuffer(entry.map);
+            }
+        }
+    };
     const auto IsPending = [&](ImageId image_id) {
         return std::ranges::any_of(pending_write_backs, [image_id](const PendingWriteBack& entry) {
             return entry.image_id == image_id;
         });
     };
-    // The device range a write-back lands in. A sparse image's isn't one range: everything.
+    // The device range a write-back lands in. A sparse or otherwise non-contiguous image's guest
+    // range maps to device memory in pieces, not to [cpu_addr, cpu_addr_end): everything.
     const auto LandingFor = [](const Image& image) {
-        return True(image.flags & ImageFlagBits::Sparse)
+        return True(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous))
                    ? std::pair<DAddr, DAddr>{0, ~DAddr{0}}
                    : std::pair<DAddr, DAddr>{image.cpu_addr, image.cpu_addr_end};
     };
@@ -345,9 +357,9 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
                 const auto [landing_begin, landing_end] = LandingFor(image);
                 const VideoCore::DownloadLanding landing{
                     landing_begin, landing_end, VideoCore::DownloadLanding::Source::TextureCache};
-                kept = IsWrittenByCpu(landing_begin, landing_end);
-                if (!kept) {
-                    try {
+                try {
+                    kept = IsWrittenByCpu(landing_begin, landing_end);
+                    if (!kept) {
                         // Newer data that landed over it stays; write-backs this pass queued land
                         // after it.
                         boost::container::small_vector<WritebackRanges::TickedRange, 8> queued;
@@ -358,14 +370,15 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
                         KeepRanges newer;
                         KeepNewerLanded(image, image.modification_tick, newer, queued);
                         written = WriteBackImage(image, entry.copies, entry.map.mapped_span, newer);
-                    } catch (const std::bad_alloc&) {
-                        // As the per-image write-back did: the image stays for a later pass.
-                        NoteHostOutOfMemory("write back", image);
-                        kept = true;
                     }
+                } catch (const std::bad_alloc&) {
+                    // As the per-image write-back did: the image stays for a later pass.
+                    NoteHostOutOfMemory("write back", image);
+                    kept = true;
                 }
             }
             runtime.FreeDeferredStagingBuffer(entry.map);
+            entry.reserved = false;
             if (kept) {
                 continue;
             }
@@ -395,14 +408,30 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
         if (pending_write_back_bytes + image.unswizzled_size_bytes > MaxWriteBackBatchBytes) {
             FlushWriteBacks();
         }
-        auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes, true);
         auto copies = FullDownloadCopies(image.info);
-        image.DownloadMemory(map, copies);
+        // Room first: once the buffer is reserved, nothing but the copy may throw before the
+        // entry that gives it back is queued.
+        pending_write_backs.reserve(pending_write_backs.size() + 1);
+        auto map = [&] {
+            try {
+                return runtime.DownloadStagingBuffer(image.unswizzled_size_bytes, true);
+            } catch (...) {
+                // No staging memory while the batch holds its own: write the batch back, which
+                // gives its buffers back, and try once more with this image alone.
+                if (pending_write_backs.empty()) {
+                    throw;
+                }
+            }
+            FlushWriteBacks();
+            return runtime.DownloadStagingBuffer(image.unswizzled_size_bytes, true);
+        }();
+        PendingWriteBack& queued = pending_write_backs.emplace_back(
+            PendingWriteBack{image_id, std::move(copies), std::move(map), DeleteReason()});
+        // Queued first, so the guard above gives the buffer back if the copy throws.
+        image.DownloadMemory(queued.map, queued.copies);
         pending_write_back_bytes += image.unswizzled_size_bytes;
         pending_freed_bytes += (image.HasScaled() ? GetScaledImageSizeBytes(image) : 0) +
                                ImageMemoryBytes(image);
-        pending_write_backs.push_back(
-            {image_id, std::move(copies), std::move(map), DeleteReason()});
     };
     const auto Cleanup = [this, &num_iterations, &high_priority_mode, &aggressive_mode, &CanEvict,
                           &keep, &keep_ticks, out_of_memory, &overlap_downloads, download_overlaps,
@@ -416,15 +445,20 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
         if (IsPending(image_id) || !CanEvict(image_id, &must_download)) {
             return false;
         }
+        // What this one marks (stale pages, a lost or queued write-back) goes over what queued
+        // write-backs under it write, as when they were written back at once. Deleting those can
+        // also clear its BadOverlap (one was its last bad overlap): it then holds GPU-written
+        // bytes of its own and must be written back, or kept, as when the overlap had gone first.
+        if (!must_download && OverlapsPending(slot_images[image_id])) {
+            FlushWriteBacks();
+            if (!CanEvict(image_id, &must_download)) {
+                return false;
+            }
+        }
         --num_iterations;
         if (must_download) {
             QueueWriteBack(slot_images[image_id], image_id);
         } else {
-            // What this one marks (stale pages, a lost or queued write-back) goes over what
-            // queued write-backs under it write, as when they were written back at once.
-            if (OverlapsPending(slot_images[image_id])) {
-                FlushWriteBacks();
-            }
             auto& image = slot_images[image_id];
             bool download_queued = false;
             // A GPU-written overlap the collector may write back, and whether newer write-backs
@@ -584,9 +618,13 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
         evict_old_costly = false;
     }
     Collect();
-    // A spill collect takes the aggressive pass only while the passes above freed nothing.
-    if (out_of_memory || UsedMemory() >= critical_memory ||
-        (at_critical && UsedMemory() >= usage_at_start)) {
+    // A spill collect takes the aggressive pass only while the passes above freed nothing. What
+    // they freed is known once their write-backs ran: one under a pending CPU write stays cached.
+    if (!out_of_memory) {
+        FlushWriteBacks();
+    }
+    if (out_of_memory || total_used_memory >= critical_memory ||
+        (at_critical && total_used_memory >= usage_at_start)) {
         Configure(true);
         Collect();
     }
