@@ -536,11 +536,13 @@ void GRenderWindow::UpdateMousePosition() {
                 const auto [last_touch_x, last_touch_y] = MapToTouchScreen(last_fb_x, last_fb_y);
                 hid_core.AddJoycon2Motion(touch_x - last_touch_x, touch_y - last_touch_y);
             }
-            if (pos != QPoint{center_x, center_y}) {
+            if (pos == QPoint{center_x, center_y}) {
+                joycon2_last_cursor = pos;
+            } else {
                 QCursor::setPos(mapToGlobal(QPoint{center_x, center_y}));
+                // Where the cursor ended up: platforms that cannot warp it (Wayland) leave it.
+                joycon2_last_cursor = mapFromGlobal(QCursor::pos());
             }
-            // Where the cursor ended up: platforms that cannot warp it (Wayland) leave it at pos.
-            joycon2_last_cursor = mapFromGlobal(QCursor::pos());
         }
     }
     input_subsystem->GetMouse()->TouchMove(touch_x, touch_y);
