@@ -226,7 +226,11 @@ TEST_CASE("Recorded local layouts round trip and old incomplete layouts request 
     REQUIRE_FALSE(recorded.LacksRecordedValue(783));
 
     auto incomplete = Read(WithoutHighKey(Record(16, 656)));
+    REQUIRE_FALSE(recorded.LacksLocalMemoryLayout());
+    REQUIRE_FALSE(incomplete.LacksLocalMemoryLayout());
     REQUIRE_THROWS_AS(incomplete.LocalMemoryHighSize(), Shader::LogicError);
+    REQUIRE_THROWS_AS(incomplete.LocalMemoryHighSize(), VideoCommon::MissingLocalMemoryLayout);
+    REQUIRE(incomplete.LacksLocalMemoryLayout());
     REQUIRE(incomplete.LacksRecordedValue(783));
     REQUIRE(incomplete.LacksRecordedValue(0));
 }

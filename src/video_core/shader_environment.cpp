@@ -1488,7 +1488,7 @@ u32 FileEnvironment::LocalMemoryHighSize() {
     if (!local_memory_high_size) {
         // Older captures kept only low + high, which cannot identify either address range.
         lacks_local_memory_layout = true;
-        throw Shader::LogicError("Uncached native local memory layout");
+        throw MissingLocalMemoryLayout{};
     }
     return *local_memory_high_size;
 }

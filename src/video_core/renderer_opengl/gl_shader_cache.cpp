@@ -642,6 +642,12 @@ std::unique_ptr<ComputePipeline> ShaderCache::CreateComputePipeline(
         UNREACHABLE();
     }
     return std::make_unique<ComputePipeline>(device, texture_cache, buffer_cache, program_manager, program.info, code, code_spirv, force_context_flush);
+} catch (const VideoCommon::MissingLocalMemoryLayout&) {
+    LOG_INFO(Render_OpenGL,
+             "Compute pipeline record {:016x} has no native local memory layout; the program is "
+             "translated when the game dispatches it",
+             key.Hash());
+    return nullptr;
 } catch (Shader::Exception& exception) {
     LOG_ERROR(Render_OpenGL, "{}", exception.what());
     return nullptr;

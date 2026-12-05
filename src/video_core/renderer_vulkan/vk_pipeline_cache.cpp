@@ -2167,6 +2167,7 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
                                     const VideoCore::DiskResourceLoadCallback& callback) {
     namespace ShaderWarm = VideoCommon::ShaderWarm;
     std::vector<PrecacheJob> jobs;
+    std::atomic<size_t> no_layout{};
     const std::filesystem::path warm_file = ShaderWarm::ComputeWarmPath(title_id);
     const std::string path = Common::FS::PathToUTF8String(warm_file);
     // The pipelines built here outlive the run only in the driver's own cache or in the Vulkan
@@ -2251,7 +2252,7 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
                 job_keys.push_back(progress_key);
                 const u64 cpu_bytes = TranslationBytes(env.MemorySize());
                 jobs.push_back({
-                    .translate = [this, lookup,
+                    .translate = [this, lookup, &no_layout,
                                   env = std::move(env)]() mutable -> Common::UniqueFunction<bool> {
                         static const GuessMissing guess{};
                         env.SetGuessMissing(&guess);
@@ -2259,6 +2260,7 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
                         auto pipeline =
                             CreateComputePipeline(pools, lookup, env, nullptr, false).pipeline;
                         if (!pipeline) {
+                            no_layout += env.LacksLocalMemoryLayout() ? 1 : 0;
                             return {};
                         }
                         return [pipeline = std::move(pipeline)] {
@@ -2347,6 +2349,8 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
     }
     const size_t total_built = static_cast<size_t>(std::count(built.begin(), built.end(), u8{1}));
     if (compute_pending && !skipped) {
+        // Programs without a local memory layout count as done: the file records none, so no
+        // later precache translates them either.
         if (const auto stamp_done = stamp(file_entries)) {
             ShaderWarm::WriteWarmMarker(warm_file, *stamp_done);
         }
@@ -2376,10 +2380,12 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
     }
     const double seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-    LOG_INFO(Render_Vulkan, "Shader precache: {}, {} built, {} failed, {} not reached, {:.1f} s",
+    LOG_INFO(Render_Vulkan,
+             "Shader precache: {}, {} built, {} failed ({} without a local memory layout, left "
+             "for their first dispatch), {} not reached, {:.1f} s",
              stop_loading.stop_requested() ? "stopped" : (skipped ? "skipped" : "finished"),
-             total_built, done - total_built, jobs.size() - std::min(jobs.size(), done.load()),
-             seconds);
+             total_built, done - total_built, no_layout.load(),
+             jobs.size() - std::min(jobs.size(), done.load()), seconds);
     VideoCommon::StutterTrace::BootMarker(
         "precache_end", fmt::format("built={} seconds={:.3f}", total_built, seconds));
 }
@@ -3977,6 +3983,12 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(
                 env.IsNativeProgram() ? env.MappedStoragePointerKeys() : std::vector<u64>{},
             .depends_on_local_memory_layout = depends_on_local_memory_layout};
 
+} catch (const VideoCommon::MissingLocalMemoryLayout& exception) {
+    LOG_INFO(Render_Vulkan,
+             "Compute pipeline record shader={:#016x} pipeline={:#016x} has no native local memory "
+             "layout; the program is translated when the game dispatches it",
+             lookup.key.unique_hash, lookup.key.Hash());
+    return {.failure = exception.what()};
 } catch (const Shader::Exception& exception) {
     LOG_ERROR(Render_Vulkan, "Compute pipeline compilation failed shader={:#016x} pipeline={:#016x}: {}",
               lookup.key.unique_hash, lookup.key.Hash(), exception.what());

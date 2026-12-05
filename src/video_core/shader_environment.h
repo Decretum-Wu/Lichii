@@ -21,6 +21,7 @@
 #include "common/polyfill_thread.h"
 #include "common/unique_function.h"
 #include "shader_recompiler/environment.h"
+#include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/ampere/instruction.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/native_lowering.h"
@@ -231,6 +232,14 @@ private:
 std::optional<u32> ReadNativeGuardConstant(Tegra::Engines::KeplerCompute& compute,
                                          Tegra::MemoryManager& memory, u32 bank, u32 offset);
 
+/// A cache record lacks the native compute local memory layout its translation reads: made before
+/// the layout was recorded, or a precache file entry, which records no reads. The game's dispatch
+/// translates the program from live state.
+class MissingLocalMemoryLayout final : public Shader::LogicError {
+public:
+    MissingLocalMemoryLayout() : Shader::LogicError{"Uncached native local memory layout"} {}
+};
+
 /// Answers for reads a FileEnvironment has no record of (shader precache: programs from the game
 /// files, never run, converted only to fill the driver's cache). Without it a missing read is an
 /// error.
@@ -313,6 +322,11 @@ public:
     bool HasNativeInstructions() const override;
 
     void Dump(u64 pipeline_hash, u64 shader_hash) override;
+
+    /// Whether a native compute translation asked for the local memory layout the record lacks
+    [[nodiscard]] bool LacksLocalMemoryLayout() const noexcept {
+        return lacks_local_memory_layout;
+    }
 
     /// Whether the translator asked for a constant buffer value, texture or pointer classification
     /// the record lacks, while the record was made where translation reads the same values (with
