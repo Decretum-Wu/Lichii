@@ -151,6 +151,10 @@ Result Jcms::SetStarted(u64 aruid, u32 handle, bool started) {
         LOG_INFO(Service_HID, "JCMS sensor {} for aruid={}, handle={:#x}",
                  started ? "started" : "stopped", aruid, handle);
     }
+    if (!started && (handle & 0xff) == 0) {
+        session.placed &= static_cast<u8>(~(1u << (handle >> 8)));
+        PublishPlaced();
+    }
     R_SUCCEED();
 }
 
