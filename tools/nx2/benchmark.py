@@ -61,6 +61,10 @@ def seconds(value):
     return type(value) is int and 1 <= value <= 900
 
 
+def normalized_label(text):
+    return "".join(char for char in text.casefold() if char.isalnum())
+
+
 def source_path(base, value):
     require(isinstance(value, str) and value, "expected a nonempty path string")
     expanded = os.path.expandvars(value)
@@ -122,7 +126,7 @@ def validate_case(case):
         require(isinstance(stage, dict), "boot stage must be an object")
         action = stage.keys() - {"timeout_s"}
         require(action in ({"wait_s"}, {"steps"}, {"min_luma"}, {"max_luma"},
-                           {"wait_text"}, {"wait_text", "steps"}),
+                           {"wait_text"}, {"wait_text", "steps"}, {"wait_manual"}, {"wait_race_timer"}),
                 f"invalid boot stage: {stage!r}")
         require(seconds(stage.get("timeout_s", 60)), "invalid boot timeout_s")
         if "steps" in stage:
@@ -135,6 +139,13 @@ def validate_case(case):
         elif "wait_text" in stage:
             require(isinstance(stage["wait_text"], str) and stage["wait_text"].strip(),
                     "wait_text must be a nonempty string")
+        elif "wait_manual" in stage:
+            labels = stage["wait_manual"]
+            require(isinstance(labels, list) and labels
+                    and all(isinstance(label, str) and normalized_label(label) for label in labels),
+                    "wait_manual must be a nonempty list of screen labels")
+        elif "wait_race_timer" in stage:
+            require(stage["wait_race_timer"] is True, "wait_race_timer must be true")
     if "save" in case:
         save = case["save"]
         require(isinstance(save, dict) and save.keys() == {"source", "target"},
@@ -196,9 +207,13 @@ def load_suite(manifest, selected_cases, selected_variants, *, include_disabled=
     suite = json.loads(manifest.read_text())
     require(isinstance(suite, dict), "manifest must be an object")
     require(isinstance(suite.get("cases"), list), "cases must be an array")
+    defaults = suite.get("case_defaults", {})
+    require(isinstance(defaults, dict) and defaults.keys() <= {"title", "game", "program_id", "measure"},
+            "case_defaults supports title, game, program_id and measure")
     cases = {}
     for template in suite["cases"]:
-        for case in expand_slots(template):
+        require(isinstance(template, dict), "case must be an object")
+        for case in expand_slots({**defaults, **template}):
             name = case["id"]
             require(ID.fullmatch(name) and name not in cases, f"invalid or duplicate case ID: {name}")
             validate_case(case)
@@ -375,20 +390,50 @@ def screenshot(client, height=360, timeout=2):
     return base64.b64decode(result["png_base64"])
 
 
+def race_timer_running(png):
+    crop = subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "image2pipe", "-i", "-", "-vf",
+         "crop=iw*0.19:ih*0.075:iw*0.81:ih*0.011,scale=iw*3:ih*3",
+         "-frames:v", "1", "-threads", "1", "-c:v", "png", "-f", "image2pipe", "-"],
+        input=png, capture_output=True, check=True, timeout=5,
+    )
+    ocr = subprocess.run(
+        ["tesseract", "stdin", "stdout", "--psm", "7", "-c", "tessedit_char_whitelist=0123456789:."],
+        input=crop.stdout, capture_output=True, check=True, timeout=5,
+    )
+    timer = ocr.stdout.strip().strip(b".")
+    return bool(re.fullmatch(rb"\d{1,2}:[0-5]\d\.\d{3}", timer) and timer.strip(b"0:."))
+
+
 def wait_for_scene(client, stage, deadline, out):
     text = stage.get("wait_text")
     expected = " ".join(text.casefold().split()) if text else None
+    labels = stage.get("wait_manual")
+    race_timer = stage.get("wait_race_timer")
+    if labels:
+        print(f"  In the game window, select: {' → '.join(labels)}. Leave the last option highlighted.",
+              flush=True)
+        expected_labels = {normalized_label(label) for label in labels}
     png = None
     while time.monotonic() < deadline:
         try:
-            png = screenshot(client, 540 if text else 360)
+            png = screenshot(client, 720 if labels or race_timer else (540 if text else 360))
         except EmulatorError:
             time.sleep(0.25)
             continue
-        if expected:
-            result = subprocess.run(["tesseract", "stdin", "stdout"],
+        if expected or labels:
+            command = ["tesseract", "stdin", "stdout"]
+            if labels:
+                command.extend(["--psm", "11"])
+            result = subprocess.run(command,
                                     input=png, capture_output=True, check=True, timeout=5)
-            if expected in " ".join(result.stdout.decode(errors="replace").casefold().split()):
+            recognized = result.stdout.decode(errors="replace")
+            if labels and expected_labels <= {normalized_label(line) for line in recognized.splitlines()}:
+                return
+            if expected and expected in " ".join(recognized.casefold().split()):
+                return
+        elif race_timer:
+            if race_timer_running(png):
                 return
         else:
             result = subprocess.run(
@@ -547,8 +592,9 @@ def run_suite(args, cases, variants, repeats, baseline):
     check_idle(args.binary)
     if not args.background:
         benchmark_capture.preflight()
-    if any("wait_text" in stage for case in cases.values() for stage in case.get("boot", [])):
-        require(shutil.which("tesseract"), "wait_text boot stages need Tesseract OCR")
+    if any({"wait_text", "wait_manual", "wait_race_timer"} & stage.keys()
+           for case in cases.values() for stage in case.get("boot", [])):
+        require(shutil.which("tesseract"), "text checkpoints need Tesseract OCR")
     plan = {
         "cases": list(cases.values()), "variants": variants, "repeats": repeats, "baseline": baseline,
         "video_fps": args.video_fps, "overlay_layout": args.overlay_layout,
@@ -652,6 +698,10 @@ def main():
     try:
         manifest = args.manifest.resolve()
         suite, cases, variants = load_suite(manifest, args.case, args.variant)
+        if args.background:
+            require(not any("wait_manual" in stage
+                            for case in cases.values() for stage in case.get("boot", [])),
+                    "manual checkpoints need a visible game window; omit --background")
         repeats = args.repeats if args.repeats is not None else suite.get("repeats", 1)
         require(type(repeats) is int and 1 <= repeats <= 100, "repeats must be in 1..100")
         require(1 <= args.video_fps <= 60, "video-fps must be in 1..60")

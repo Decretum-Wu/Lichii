@@ -36,6 +36,7 @@ CASE_ROLE = ROLE + 1
 CHECKED = Qt.CheckState.Checked
 UNCHECKED = Qt.CheckState.Unchecked
 EXAMPLE = Path(__file__).resolve().parent / "benchmarks/example.json"
+MARIO_KART_COURSES = EXAMPLE.with_name("mario-kart-world.json")
 
 
 class BenchmarkWindow(QMainWindow):
@@ -97,6 +98,14 @@ class BenchmarkWindow(QMainWindow):
         self.manifest = self.path_picker(form, "Benchmark suite", "manifest", EXAMPLE, files=True)
         if self.manifest_override:
             self.manifest.setText(str(self.manifest_override))
+        mario_kart = QPushButton("Mario Kart courses")
+        self.manifest.parentWidget().layout().addWidget(mario_kart)
+
+        def open_mario_kart():
+            self.manifest.setText(str(MARIO_KART_COURSES))
+            self.manifest.editingFinished.emit()
+
+        mario_kart.clicked.connect(open_mario_kart)
         bank = QWidget()
         bank_layout = QHBoxLayout(bank)
         bank_layout.setContentsMargins(0, 0, 0, 0)

@@ -67,6 +67,25 @@ it in an external player, or open its log and the suite's comparison CSV.
 The results directory can point to a single existing run or to a parent
 containing multiple runs, including runs made from the command line.
 
+### Mario Kart World courses
+
+Select **Mario Kart courses** next to **Benchmark suite** in local mode, or open
+`tools/nx2/benchmarks/mario-kart-world.json` directly. The suite includes all
+40 standalone Time Trial courses in v1.8.0, plus eight separately selectable
+v1.9 remixes. It looks for `MKW/MKW1.8.0.nup` and, for the opt-in remixes,
+`MKW/MKW1.9.0.nup` under **Games directory**. If your filenames differ, adjust
+the suite's game paths. Rainbow Road requires a profile with Special Cup
+unlocked. The English course names are for the North American locale.
+
+Select the courses and variants you want to compare. For each trial, use the
+game window to open **Single Player → Time Trials**, pick the same character
+and kart, and select the requested course on the map. Leave **Solo Race**
+highlighted without confirming it. The runner checks the course name, confirms
+the race, waits for the race timer, then holds accelerate for 360 presents.
+Course selection requires a visible window, so this suite cannot run in
+background mode. These presets measure the opening of each standalone race;
+they do not replay full laps, connecting routes, rallies, or battle arenas.
+
 ### Command line
 
 ```sh
@@ -170,6 +189,12 @@ menu order. Set the count to the number of populated entries for your profile.
 `{"wait_text": "Camera"}` to wait for text in a screenshot. The last three
 support `timeout_s`. A text checkpoint may also include `steps` to replay
 between unsuccessful checks, for example to advance tutorial dialogue.
+Use `{"wait_manual": ["Rainbow Road", "Solo Race"]}` to prompt the user and
+wait for those exact text lines on the same screen. `{"wait_race_timer": true}`
+waits for a nonzero Mario Kart World Time Trial timer in the top-right HUD.
+Both accept `timeout_s`. A local suite can share `title`, `game`, `program_id`,
+and `measure` across its cases with `case_defaults`; a case's own fields
+override those defaults.
 For dark scenes, tune `min_luma` per case using the saved
 `checkpoint-failed.png`. The Ocarina of Time Adult Link export uses `0.20`
 after the loading fade because its first slot opens in a dark area.
