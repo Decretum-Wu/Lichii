@@ -530,14 +530,17 @@ void GRenderWindow::UpdateMousePosition() {
         joycon2_mouse = hid_core.IsJoycon2GuestMouseActive();
         if (!joycon2_mouse || !hid_core.IsJoycon2RelativeMouse()) {
             joycon2_cursor_centred = false;
-        } else if (pos != QPoint{center_x, center_y}) {
-            if (joycon2_cursor_centred) {
-                const auto [center_fb_x, center_fb_y] = ScaleTouch(QPointF(center_x, center_y));
-                const auto [center_touch_x, center_touch_y] =
-                    MapToTouchScreen(center_fb_x, center_fb_y);
-                hid_core.AddJoycon2Motion(touch_x - center_touch_x, touch_y - center_touch_y);
+        } else {
+            if (pos != QPoint{center_x, center_y}) {
+                if (joycon2_cursor_centred) {
+                    const auto [center_fb_x, center_fb_y] =
+                        ScaleTouch(QPointF(center_x, center_y));
+                    const auto [center_touch_x, center_touch_y] =
+                        MapToTouchScreen(center_fb_x, center_fb_y);
+                    hid_core.AddJoycon2Motion(touch_x - center_touch_x, touch_y - center_touch_y);
+                }
+                QCursor::setPos(mapToGlobal(QPoint{center_x, center_y}));
             }
-            QCursor::setPos(mapToGlobal(QPoint{center_x, center_y}));
             joycon2_cursor_centred = true;
         }
     }
