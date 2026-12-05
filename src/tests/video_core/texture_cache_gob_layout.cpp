@@ -904,6 +904,8 @@ TEST_CASE("Sparse layer retry uploads ordinary mips without overwriting a writte
     CHECK(layer[1] == 0x11);
     CHECK(layer[2] == 0x82);
     CHECK_FALSE(True(image.flags & ImageFlagBits::CpuModified));
+}
+
 TEST_CASE("Unmapping a tile of a zero-block sparse image resets it in place on its next use",
           "[video_core][texture_cache][sparse_tile_unmap]") {
     using VideoCommon::ImageFlagBits;
