@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <new>
+
 #include "common/div_ceil.h"
 
 #include "core/hle/service/cmif_types.h"
@@ -446,7 +448,7 @@ void WriteOutArgument(bool is_domain, CallArguments& args, u8* raw_data, HLERequ
     }
 }
 
-template <bool Domain, typename T, typename... A>
+template <bool Domain, Result AllocationFailure, typename T, typename... A>
 void CmifReplyWrapImpl(HLERequestContext& ctx, T& t, Result (T::*f)(A...)) {
     const auto mgr = ctx.GetManager().get();
     // Verify domain state.
@@ -469,15 +471,26 @@ void CmifReplyWrapImpl(HLERequestContext& ctx, T& t, Result (T::*f)(A...)) {
     OutTemporaryBuffers buffers{};
     auto call_arguments = std::tuple<typename UnwrapArg<A>::Type...>();
 
-    // Read inputs.
-    const size_t offset_plus_command_id = ctx.GetDataPayloadOffset() + 2;
-    ReadInArgument<MethodArguments>(is_domain, call_arguments, reinterpret_cast<u8*>(ctx.CommandBuffer() + offset_plus_command_id), ctx, buffers);
-
-    // Call.
-    const auto Callable = [&]<typename... CallArgs>(CallArgs&... args) {
-        return (t.*f)(args...);
+    const auto invoke = [&] {
+        const size_t offset = ctx.GetDataPayloadOffset() + 2;
+        ReadInArgument<MethodArguments>(is_domain, call_arguments,
+                                        reinterpret_cast<u8*>(ctx.CommandBuffer() + offset),
+                                        ctx, buffers);
+        return std::apply([&](auto&... args) { return (t.*f)(args...); }, call_arguments);
     };
-    const Result res = std::apply(Callable, call_arguments);
+
+    Result res;
+    if constexpr (AllocationFailure.IsFailure()) {
+        try {
+            res = invoke();
+        } catch (const std::bad_alloc&) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(AllocationFailure);
+            return;
+        }
+    } else {
+        res = invoke();
+    }
 
     // Write result.
     const RequestLayout layout = GetReplyOutLayout<MethodArguments>(is_domain);
@@ -490,9 +503,9 @@ void CmifReplyWrapImpl(HLERequestContext& ctx, T& t, Result (T::*f)(A...)) {
 // clang-format on
 
 template <typename Self>
-template <bool Domain, auto F>
+template <bool Domain, auto F, Result AllocationFailure>
 inline void ServiceFramework<Self>::CmifReplyWrap(HLERequestContext& ctx) {
-    return CmifReplyWrapImpl<Domain>(ctx, *static_cast<Self*>(this), F);
+    return CmifReplyWrapImpl<Domain, AllocationFailure>(ctx, *static_cast<Self*>(this), F);
 }
 
 } // namespace Service
