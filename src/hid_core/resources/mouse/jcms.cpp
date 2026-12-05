@@ -228,11 +228,15 @@ std::optional<Core::HID::NpadButton> Jcms::Update(u64 aruid, bool pair_active, s
     const bool relative_changed = relative != session.relative;
     const auto motion_total = hid_core.GetJoycon2MotionTotal();
     const auto controller_motion = hid_core.GetEmulatedControllerByIndex(0)->GetMotions();
+    const bool motion_enabled = Settings::values.motion_enabled.GetValue();
     std::array<bool, JcmsHandCount> lifted{};
     for (std::size_t hand = 0; hand < JcmsHandCount; ++hand) {
-        lifted[hand] =
-            session.lift_detectors[hand].Update(controller_motion[hand].gyro.Length(), now_ns) &&
-            active;
+        auto& detector = session.lift_detectors[hand];
+        if (!motion_enabled) {
+            detector = {};
+            continue;
+        }
+        lifted[hand] = detector.Update(controller_motion[hand].gyro.Length(), now_ns) && active;
     }
     const bool lift_changed = lifted != session.lifted;
     if (relative_changed) {
