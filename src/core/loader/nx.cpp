@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -224,6 +226,17 @@ public:
             done += result.bytes;
             if (!result) {
                 break;
+            }
+        }
+        static const char* const trace_match = std::getenv("EDEN_NX_FS_TRACE_MATCH");
+        if (trace_match && *trace_match && length != 0 && name.find(trace_match) != std::string::npos) {
+            static std::atomic<u32> reads{};
+            const u32 sequence = reads.fetch_add(1, std::memory_order_relaxed);
+            if (sequence < 512) {
+                LOG_INFO(Loader, "NX file read: {} offset={:#x} requested={} returned={} size={}",
+                         name, offset, length, done, info.size);
+            } else if (sequence == 512) {
+                LOG_INFO(Loader, "NX file read trace reached its 512-read limit");
             }
         }
         return done;

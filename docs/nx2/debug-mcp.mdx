@@ -29,6 +29,8 @@ The Qt app binary is `eglantine`; the CLI build is `eden-cli`. The server accept
 | `EDEN_NX2_FRAME_DUMP=<dir>` | Arms a Vulkan frame dump at startup. |
 | `EDEN_NX2_FRAME_DUMP_AT=<seconds>\|<frame>f\|file` | Selects when the startup dump runs; defaults to 60 seconds. `file` waits for `<dir>/capture.now`, checked every 30 presented frames. |
 | `EDEN_NX2_FRAME_DUMP_SAMPLED=1` | Includes sampled textures, bound uniform/storage buffers, and compute dispatch group counts in the startup dump. |
+| `EDEN_NX_FS_TRACE_MATCH=<substring>` | Logs up to 512 reads of files in an `.nx` archive whose filenames contain the substring. Each entry gives the file size, offset, requested bytes after end-of-file clamping, and returned bytes. |
+| `EDEN_FS_TRACE_READ_SIZE=<bytes>` | Logs up to 128 `IStorage` reads of this request size and up to 64 short reads of any size. Matching entries include a SHA-256 of the bytes returned by the storage backend before the IPC reply. Works with both NX and NUP. |
 | `EDEN_NX2_REJECT_HASH=<key-or-hash>,...` | Rejects native shader programs at startup by native program key or shader hash. |
 | `EDEN_NX2_DMA_FALLBACK_TRACE=1` | Logs pitch-to-block-linear DMA fallback reads and texture readback batches taking at least 10 ms, including copy sizes, image formats and GPU wait times. Intended for diagnostic runs; logs can contain guest addresses and add overhead. |
 | `EDEN_NX2_READBACK_SPLIT_TRACE=1` | Adds a GPU wait immediately before each texture readback batch, reporting its duration separately from the copy wait and logging a few host call stacks on Linux. This changes submission timing and can slow the game; use only for diagnosis. |

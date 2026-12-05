@@ -8,10 +8,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <thread>
 
+#include <openssl/evp.h>
+
+#include "common/hex_util.h"
 #include "core/core.h"
 #include "core/file_sys/errors.h"
 #include "core/hle/kernel/k_process.h"
@@ -69,7 +74,35 @@ Result IStorage::Read(
     }
 
     // Read the data from the Storage backend
-    backend->Read(out_bytes.data(), length, offset);
+    const auto returned = backend->Read(out_bytes.data(), length, offset);
+    static const s64 trace_size = [] {
+        const char* value = std::getenv("EDEN_FS_TRACE_READ_SIZE");
+        return value != nullptr ? std::strtoll(value, nullptr, 10) : s64{0};
+    }();
+    if (trace_size > 0) {
+        if (returned != static_cast<u64>(length)) {
+            static std::atomic<u32> short_reads{};
+            if (short_reads.fetch_add(1, std::memory_order_relaxed) < 64) {
+                LOG_INFO(Service_FS,
+                         "IStorage short read: offset={:#x} requested={} returned={} buffer={} storage={}",
+                         offset, length, returned, out_bytes.size(), backend->GetSize());
+            }
+        }
+        if (length == trace_size) {
+            static std::atomic<u32> matching_reads{};
+            if (matching_reads.fetch_add(1, std::memory_order_relaxed) < 128) {
+                std::array<u8, 32> digest{};
+                unsigned int digest_size = 0;
+                const auto bytes = std::min(returned, out_bytes.size());
+                const bool hashed = EVP_Digest(out_bytes.data(), bytes, digest.data(), &digest_size,
+                                               EVP_sha256(), nullptr) == 1;
+                LOG_INFO(Service_FS,
+                         "IStorage read trace: offset={:#x} requested={} returned={} buffer={} storage={} sha256={}",
+                         offset, length, returned, out_bytes.size(), backend->GetSize(),
+                         hashed ? Common::HexToString(digest, false) : "unavailable");
+            }
+        }
+    }
 
     R_SUCCEED();
 }
