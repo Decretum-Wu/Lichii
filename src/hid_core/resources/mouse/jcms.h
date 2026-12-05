@@ -44,6 +44,27 @@ struct JcmsHandInput {
 
 using JcmsInputs = std::array<std::array<JcmsHandInput, JcmsHandCount>, JcmsNpadCount>;
 
+// The mouse button held for both-hands mode, as stored in joycon2_mouse_both_hands_button.
+enum class JcmsBothHandsButton : u8 {
+    MouseBack,
+    MouseForward,
+    MouseRight,
+};
+
+JcmsBothHandsButton GetJcmsBothHandsButton();
+
+inline bool IsJcmsBothHandsHeld(Core::HID::MouseButton buttons, JcmsBothHandsButton button) {
+    switch (button) {
+    case JcmsBothHandsButton::MouseBack:
+        return buttons.back != 0;
+    case JcmsBothHandsButton::MouseForward:
+        return buttons.forward != 0;
+    case JcmsBothHandsButton::MouseRight:
+        return buttons.right != 0;
+    }
+    return false;
+}
+
 // A Joy-Con 2 in mouse mode lies on its rail: gravity points out of the rail side, which is +X on
 // the left Joy-Con and -X on the right one.
 inline void ApplyJcmsPlacedPose(Core::HID::SixAxisSensorState& state, JcmsHand hand) {
@@ -60,12 +81,19 @@ inline void ApplyJcmsPlacedPose(Core::HID::SixAxisSensorState& state, JcmsHand h
 
 class DesktopJcms {
 public:
+    /// With motion, the deltas come from it (touch screen units) instead of from the change in
+    /// the absolute position.
     JcmsInputs Sample(Core::HID::MousePosition position, bool connected, bool active,
-                      bool other_contact, JcmsHand hand, s32 width, s32 height);
+                      bool other_contact, JcmsHand hand, s32 width, s32 height,
+                      bool both_hands = false,
+                      std::optional<std::array<f64, 2>> motion = std::nullopt);
 
 private:
+    enum class Moving : u8 { Left, Right, Both };
+
     std::array<f64, 2> last_position{};
-    std::optional<JcmsHand> last_moving_hand;
+    std::array<f64, 2> motion_remainder{};
+    std::optional<Moving> last_moving;
 };
 
 struct JcmsState {
@@ -204,14 +232,18 @@ private:
         bool pair_active{};
         bool active{};
         bool other_contact{};
+        bool both_hands{};
+        bool relative{};
+        std::array<s64, 2> motion_seen{};
         std::optional<s64> paired_contact_since_ns;
         bool logged_paired_hold{};
+        bool logged_both_hands{};
         u8 placed{};
         std::array<bool, JcmsHandCount> logged_sample{};
         std::array<bool, JcmsHandCount> logged_contact{};
     };
 
-    void PublishPlaced();
+    void PublishHostState();
 
     Core::HID::HIDCore& hid_core;
     std::mutex mutex;
