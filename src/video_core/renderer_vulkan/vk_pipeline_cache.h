@@ -400,9 +400,11 @@ private:
     std::filesystem::path vulkan_pipeline_cache_filename;
     vk::PipelineCache vulkan_pipeline_cache;
     std::atomic<size_t> pipelines_since_flush{};
-    /// Background prebuild builds already in a written cache: those before the boot save, and
-    /// those TickFrame added to pipelines_since_flush (touched only there).
+    /// The current background prebuild's builds the boot save holds; prebuilt_baseline_changed
+    /// tells TickFrame a (re)load replaced them. prebuilt_counted (TickFrame only) is how many
+    /// of its builds are saved or in pipelines_since_flush.
     std::atomic<size_t> prebuilt_at_boot_save{};
+    std::atomic_bool prebuilt_baseline_changed{};
     size_t prebuilt_counted{};
     /// steady_clock time of the last driver cache write; 0 before the boot load's.
     std::atomic<std::chrono::steady_clock::rep> last_flush{};

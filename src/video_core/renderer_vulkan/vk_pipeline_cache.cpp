@@ -2084,11 +2084,18 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
     // The boot builds have all ended (boot.Wait), and where reading the driver cache during a
     // build crashes the prebuild has not started yet (see PrebuildStartsWithBootBuilds).
     if (use_vulkan_pipeline_cache) {
+        // A reload in the same session can have a timed flush queued: never write the file twice
+        // at once.
+        while (flush_in_flight.exchange(true, std::memory_order_acq_rel)) {
+            serialization_thread.WaitForRequests();
+        }
         prebuilt_at_boot_save.store(scheduled_prebuild ? scheduled_prebuild->Built() : 0,
                                     std::memory_order_relaxed);
+        prebuilt_baseline_changed.store(true, std::memory_order_release);
         const bool saved = SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename,
                                                         vulkan_pipeline_cache, CACHE_VERSION);
         pipelines_since_flush.store(saved ? 0 : 1, std::memory_order_relaxed);
+        flush_in_flight.store(false, std::memory_order_release);
         size_t size = 0;
         vulkan_pipeline_cache.Read(&size, nullptr);
         last_cache_size.store(size, std::memory_order_relaxed);
@@ -2665,8 +2672,9 @@ void PipelineCache::TickFrame() {
     if (frame_count % CacheFlushCheckFrames == 0 &&
         last_flush.load(std::memory_order_relaxed) != 0) {
         if (prebuild_load_begin && scheduled_prebuild) {
-            prebuilt_counted =
-                (std::max)(prebuilt_counted, prebuilt_at_boot_save.load(std::memory_order_relaxed));
+            if (prebuilt_baseline_changed.exchange(false, std::memory_order_acquire)) {
+                prebuilt_counted = prebuilt_at_boot_save.load(std::memory_order_relaxed);
+            }
             const size_t built = scheduled_prebuild->Built();
             if (built > prebuilt_counted) {
                 pipelines_since_flush.fetch_add(built - prebuilt_counted,
