@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <optional>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 #include "common/core_pinning.h"
@@ -18,7 +19,6 @@
 #include <functional>
 #include <mutex>
 #include <new>
-#include <optional>
 #include <random>
 #include <span>
 #include <string>
@@ -41,11 +41,12 @@ using Common::LogicalProcessor;
 constexpr u32 FirstCpuSetId = 256;
 
 void AddCores(std::vector<LogicalProcessor>& processors, u32 cores, u32 threads_per_core,
-              u8 efficiency_class) {
+              u8 efficiency_class, std::optional<u32> cache_domain = std::nullopt) {
     for (u32 core = 0; core < cores; ++core) {
         const u32 first = static_cast<u32>(processors.size());
         for (u32 thread = 0; thread < threads_per_core; ++thread) {
-            processors.push_back({FirstCpuSetId + first + thread, first, efficiency_class});
+            processors.push_back(
+                {FirstCpuSetId + first + thread, first, efficiency_class, cache_domain});
         }
     }
 }
@@ -1883,3 +1884,129 @@ TEST_CASE("Core pinning: a restore retry whose re-read fails keeps the debt, and
 }
 
 #endif
+
+TEST_CASE("Core pinning: two cache domains of 8 cores keep the plan to the first",
+          "[common][core_pinning]") {
+    std::vector<LogicalProcessor> processors;
+    AddCores(processors, 8, 2, 0, 0);
+    AddCores(processors, 8, 2, 0, 1);
+    const auto plan = Common::PlanGpuThreadPinning(processors);
+    CHECK(plan.performance_cores == 8);
+    CHECK(plan.front == Ids(2, 2));
+    CHECK(plan.back == Ids(4, 2));
+    CHECK(plan.guest == Concat(Ids(0, 2), Ids(6, 10)));
+    CheckCoresAreDedicated(processors, plan);
+}
+
+TEST_CASE("Core pinning: a 16-core, two-CCD Ryzen as Linux numbers it", "[common][core_pinning]") {
+    // CPUs 16-31 are the SMT siblings of 0-15, and LinuxProcessors names a cache domain after the
+    // lowest CPU behind the cache.
+    std::vector<LogicalProcessor> processors;
+    for (u32 cpu = 0; cpu < 32; ++cpu) {
+        const u32 core = cpu % 16;
+        processors.push_back({cpu, core, 128, core < 8 ? 0U : 8U});
+    }
+    const auto plan = Common::PlanGpuThreadPinning(processors);
+    CHECK(plan.performance_cores == 8);
+    CHECK(plan.front == std::vector<u32>{1, 17});
+    CHECK(plan.back == std::vector<u32>{2, 18});
+    CHECK(plan.guest == std::vector<u32>{0, 3, 4, 5, 6, 7, 16, 19, 20, 21, 22, 23});
+    CheckCoresAreDedicated(processors, plan);
+}
+
+TEST_CASE("Core pinning: incomplete cache topology keeps the existing masks",
+          "[common][core_pinning]") {
+    std::vector<LogicalProcessor> processors;
+    AddCores(processors, 8, 2, 0, 0);
+    AddCores(processors, 8, 2, 0, 8);
+    SECTION("An unknown core does not share CPU 0's known cache") {
+        processors[14].cache_domain.reset();
+        processors[15].cache_domain.reset();
+    }
+    SECTION("An unknown core in another domain disables filtering") {
+        processors[30].cache_domain.reset();
+        processors[31].cache_domain.reset();
+    }
+    SECTION("SMT siblings that disagree disable filtering") {
+        processors[15].cache_domain = 8;
+    }
+    const auto plan = Common::PlanGpuThreadPinning(processors);
+    CHECK(plan.performance_cores == 16);
+    CHECK(plan.front == Ids(2, 2));
+    CHECK(plan.back == Ids(4, 2));
+    CHECK(plan.guest == Concat(Ids(0, 2), Ids(6, 26)));
+    CheckCoresAreDedicated(processors, plan);
+}
+
+TEST_CASE("Core pinning: two cache domains of 6 cores share the guest cores",
+          "[common][core_pinning]") {
+    std::vector<LogicalProcessor> processors;
+    AddCores(processors, 6, 2, 0, 0);
+    AddCores(processors, 6, 2, 0, 1);
+    const auto plan = Common::PlanGpuThreadPinning(processors);
+    CHECK(plan.performance_cores == 12);
+    CHECK(plan.front == Ids(2, 2));
+    CHECK(plan.back == Ids(4, 2));
+    CHECK(plan.guest == Concat(Ids(0, 2), Ids(6, 18)));
+    CheckCoresAreDedicated(processors, plan);
+}
+
+TEST_CASE("Core pinning: a first cache domain too small for the pinned threads is not kept to",
+          "[common][core_pinning]") {
+    std::vector<LogicalProcessor> processors;
+    AddCores(processors, 4, 2, 0, 0);
+    AddCores(processors, 8, 2, 0, 1);
+    const auto plan = Common::PlanGpuThreadPinning(processors);
+    CHECK(plan.performance_cores == 12);
+    CHECK(plan.front == Ids(2, 2));
+    CHECK(plan.back == Ids(4, 2));
+    CHECK(plan.guest == Concat(Ids(0, 2), Ids(6, 18)));
+    CheckCoresAreDedicated(processors, plan);
+}
+
+TEST_CASE("Core pinning: efficiency cores behind the cache don't count towards keeping to it",
+          "[common][core_pinning]") {
+    // Six P-cores and eight E-cores behind one cache, six more P-cores behind another.
+    std::vector<LogicalProcessor> processors;
+    AddCores(processors, 6, 2, 1, 0);
+    AddCores(processors, 8, 1, 0, 0);
+    AddCores(processors, 6, 2, 1, 1);
+    const auto plan = Common::PlanGpuThreadPinning(processors);
+    CHECK(plan.performance_cores == 12);
+    CHECK(plan.front == Ids(2, 2));
+    CHECK(plan.back == Ids(4, 2));
+    CHECK(plan.guest == Concat(Concat(Ids(0, 2), Ids(6, 6)), Ids(20, 12)));
+    CheckCoresAreDedicated(processors, plan);
+}
+
+TEST_CASE("Core pinning: a cache domain's name and the enumeration order don't change the plan",
+          "[common][core_pinning]") {
+    std::vector<LogicalProcessor> processors;
+    AddCores(processors, 8, 2, 0, 8);
+    AddCores(processors, 8, 2, 0, 0);
+    const auto expected = Common::PlanGpuThreadPinning(processors);
+    CHECK(expected.performance_cores == 8);
+    CHECK(expected.front == Ids(2, 2));
+    CHECK(expected.back == Ids(4, 2));
+    CHECK(expected.guest == Concat(Ids(0, 2), Ids(6, 10)));
+    std::ranges::reverse(processors);
+    const auto plan = Common::PlanGpuThreadPinning(processors);
+    CHECK(plan.performance_cores == 8);
+    CHECK(Sorted(plan.front) == expected.front);
+    CHECK(Sorted(plan.back) == expected.back);
+    CHECK(Sorted(plan.guest) == expected.guest);
+}
+
+TEST_CASE("Core pinning: hybrid P-cores behind two caches keep to the first",
+          "[common][core_pinning]") {
+    std::vector<LogicalProcessor> processors;
+    AddCores(processors, 8, 2, 1, 0);
+    AddCores(processors, 8, 2, 1, 1);
+    AddCores(processors, 8, 1, 0, 0);
+    const auto plan = Common::PlanGpuThreadPinning(processors);
+    CHECK(plan.performance_cores == 8);
+    CHECK(plan.front == Ids(2, 2));
+    CHECK(plan.back == Ids(4, 2));
+    CHECK(plan.guest == Concat(Ids(0, 2), Ids(6, 10)));
+    CheckCoresAreDedicated(processors, plan);
+}
