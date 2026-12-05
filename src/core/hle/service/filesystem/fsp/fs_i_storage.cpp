@@ -22,7 +22,7 @@ IStorage::IStorage(Core::System& system_, FileSys::VirtualFile backend_)
     throttle = ReadThrottle::For(Settings::CurrentProgramIsSwitch2(),
                                  FileSys::GetBaseTitleID(system.GetApplicationProcessProgramID()));
     static const FunctionInfo functions[] = {
-        {0, D<&IStorage::Read>, "Read"},
+        {0, D<&IStorage::Read, FileSys::ResultAllocationMemoryFailedInFileSystemBuddyHeapA>, "Read"},
         {1, nullptr, "Write"},
         {2, nullptr, "Flush"},
         {3, nullptr, "SetSize"},
