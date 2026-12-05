@@ -1169,7 +1169,8 @@ void ConfigureDialog::BuildSettings() {
                  QStringLiteral("enable_renderdoc_hotkey|%1").arg(tr("RenderDoc hotkey")),
                  QStringLiteral("toggle_gdbstub|%1|%2")
                      .arg(tr("GDB stub"), tr("Lets a debugger attach to the game")),
-                 QStringLiteral(">gdbport_spinbox|%1").arg(tr("Port")),
+                 QStringLiteral(">gdbport_spinbox|%1|%2")
+                     .arg(tr("GDB stub port"), tr("Where the debugger connects")),
                  QStringLiteral("perform_vulkan_check|%1").arg(tr("Check Vulkan at startup"))}},
         },
         {QStringLiteral("select_user_on_boot"),
