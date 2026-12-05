@@ -102,6 +102,12 @@ struct Function {
     boost::intrusive::set<Block> blocks;
 };
 
+/// The farthest a program's code may reach from its start, in bytes. It is the size the shader
+/// cache searches for a program's end in (GenericEnvironment::TryFindSize), so a program longer
+/// than this is never found whole there either. Analysis that reaches past it, or before the
+/// start, is of no program and throws.
+inline constexpr u32 MAX_PROGRAM_SIZE{0x100000};
+
 class CFG {
     enum class AnalysisState {
         Branch,

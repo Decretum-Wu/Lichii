@@ -273,6 +273,13 @@ bool CFG::InspectVisitedBlocks(FunctionId function_id, const Label& label) {
 }
 
 CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Location pc) {
+    // A program with no reachable exit would otherwise be analyzed on through memory without
+    // bound. The subtraction wraps for an address before the start, which is rejected too.
+    if (pc.Offset() - program_start.Offset() >= MAX_PROGRAM_SIZE) {
+        throw RuntimeError("Program analysis reached {:#x}, outside {:#x} bytes from its start "
+                           "{:#x}",
+                           pc.Offset(), MAX_PROGRAM_SIZE, program_start.Offset());
+    }
     const Instruction inst{env.ReadInstruction(pc.Offset())};
     const Opcode opcode{Decode(inst.raw)};
     switch (opcode) {
