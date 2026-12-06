@@ -191,6 +191,13 @@ function ArtRun([long]$h) {
     $missing = @($script:fixtureGames | Where-Object { $t = $_.title; -not ($tiles | Where-Object { $_.title -eq $t }) } | ForEach-Object { $_.title })
     if ($missing.Count) { Note "fixture games without a tile: $($missing -join ', ')" }
 
+    $withIcons = @($script:fixtureGames | Where-Object { $_.icon })
+    $iconBanners = @($withIcons | ForEach-Object { Join-Path $hero "$($_.id).jpg" })
+    $w = WaitArt $iconBanners $iconBanners.Count ([Math]::Max(0, 15 - $script:launch.Elapsed.TotalSeconds))
+    $missingBanners = @($withIcons | Where-Object { -not (Test-Path (Join-Path $hero "$($_.id).jpg")) })
+    Note "automatic banners before selection: $($w.have) of $($withIcons.Count) games with icons at $($script:launch.ElapsedMilliseconds) ms from launch"
+    if ($missingBanners.Count) { throw "Missing automatic banners: $($missingBanners.title -join ', ')" }
+
     $square = @($script:fixtureGames | Where-Object { -not $_.icon } | ForEach-Object { Join-Path $art "$($_.id).png" })
     $w = WaitArt $square $square.Count 60
     Note "square art: $($w.have) of $($square.Count) icon-less games after $($w.ms) ms"
@@ -248,10 +255,16 @@ if ($Mode -eq 'art') {
     New-Item -ItemType Directory -Force (Join-Path $user 'config') | Out-Null
     $ini = '[UI]', 'Paths\gamedirs\size=1', "Paths\gamedirs\1\path=$($fixture -replace '\\', '/')", 'Paths\gamedirs\1\deep_scan=false', 'Paths\gamedirs\1\expanded=true'
     Set-Content -Encoding ASCII (Join-Path $user 'config\qt-config.ini') $ini
+    $cachedMiss = $script:fixtureGames | Where-Object { $_.icon -and $_.title -eq 'Hollow Knight' }
+    if (-not $cachedMiss) { throw 'Expected the Hollow Knight fixture to have an icon' }
+    $hero = Join-Path $user 'artwork\hero'
+    New-Item -ItemType Directory -Force $hero | Out-Null
+    [IO.File]::WriteAllText((Join-Path $hero "$($cachedMiss.id).none"), 'steamgriddb')
     Note "fixture $fixture with $($script:fixtureGames.Count) games added as the only game folder"
 }
 [void](Shot 'desktop-before-launch')
 
+$script:launch = [Diagnostics.Stopwatch]::StartNew()
 if ($env:HARNESS_QTLOG -eq '1') {
     $env:QT_LOGGING_RULES = 'qt.qpa.window.debug=true;qt.qpa.events.debug=false'
     $env:QT_FORCE_STDERR_LOGGING = '1'
