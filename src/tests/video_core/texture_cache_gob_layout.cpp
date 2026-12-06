@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <latch>
 #include <limits>
 #include <memory>
 #include <new>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
@@ -304,6 +306,22 @@ struct Policy {
     static constexpr bool HAS_MSAA_DOWNLOADS = false;
 };
 
+template <bool Enabled>
+struct LayerUploadPolicy : Policy {
+    struct Runtime : TestRuntime {
+        void AccelerateImageUploadLayers();
+    };
+};
+
+// TestRuntime has the layer path (lichii#1955's CompactLayers tests); this one hides it, like a
+// runtime without it.
+struct NoLayerUploadPolicy : Policy {
+    struct Runtime : TestRuntime {
+    private:
+        using TestRuntime::AccelerateImageUploadLayers;
+    };
+};
+
 using Cache = VideoCommon::TextureCache<Policy>;
 
 VideoCommon::ImageInfo MakeInfo() {
@@ -354,6 +372,10 @@ struct TextureCacheTestAccess {
     template <class C>
     static void BackOffUploads(C& cache) {
         cache.host_oom_retry_frame = cache.frame_tick + 100;
+    }
+    template <class P>
+    static bool UploadsByLayer(const ImageBase& image) {
+        return TextureCache<P>::UploadsByLayer(image);
     }
     template <class C, class F>
     static void ForEachSparseSegment(C& cache, ImageBase& image, F&& func) {
@@ -712,6 +734,67 @@ TEST_CASE("Async texture allocation failure retires without uploading",
     CHECK_FALSE(True(Access::Image(cache, id).flags & ImageFlagBits::IsDecoding));
     const bool retry = target != id && Access::Image(cache, id).gpu_addr == 0x100000;
     CHECK(True(Access::Image(cache, id).flags & ImageFlagBits::CpuModified) == retry);
+}
+
+TEST_CASE("A plain texture array uploads only the layers that are dirty",
+          "[video_core][texture_cache][layer_upload]") {
+    using namespace VideoCommon;
+    using Flags = ImageFlagBits;
+    auto info = MakeInfo();
+    info.format = VideoCore::Surface::PixelFormat::BC7_UNORM;
+    info.size = {512, 512, 1};
+    info.resources = {1, 128};
+    info.layer_stride = CalculateLayerStride(info);
+    ImageBase image{NullImageParams{}};
+    image.info = info;
+    // 512x512 BC7 is 256 KiB a layer, so 128 layers is 32 MiB: the smallest array that takes it.
+    image.guest_size_bytes = CalculateGuestSizeInBytes(info);
+    REQUIRE(image.guest_size_bytes == 32 * 1024 * 1024);
+    const auto uploads_by_layer = Access::UploadsByLayer<LayerUploadPolicy<true>>;
+    CHECK(uploads_by_layer(image));
+    // A runtime without the layer path never takes it.
+    CHECK_FALSE(Access::UploadsByLayer<NoLayerUploadPolicy>(image));
+
+    image.guest_size_bytes = 32 * 1024 * 1024 - 1;
+    CHECK_FALSE(uploads_by_layer(image));
+    image.guest_size_bytes = CalculateGuestSizeInBytes(info);
+
+    for (Flags excluded : {Flags::Converted, Flags::TrimmedLevels, Flags::NonContiguous,
+                           Flags::Rescaled, Flags::Remapped, Flags::Sparse, Flags::Unbacked}) {
+        image.flags = excluded;
+        INFO(static_cast<u32>(excluded));
+        CHECK_FALSE(uploads_by_layer(image));
+    }
+    image.flags = {};
+
+    auto shape = info;
+    shape.num_samples = 2;
+    image.info = shape;
+    CHECK_FALSE(uploads_by_layer(image));
+    shape = info;
+    shape.size.depth = 2;
+    image.info = shape;
+    CHECK_FALSE(uploads_by_layer(image));
+    shape = info;
+    shape.type = ImageType::e1D;
+    image.info = shape;
+    CHECK_FALSE(uploads_by_layer(image));
+    shape = info;
+    shape.resources.layers = 1;
+    image.info = shape;
+    CHECK_FALSE(uploads_by_layer(image));
+    shape = info;
+    shape.layer_stride += 256;
+    image.info = shape;
+    CHECK_FALSE(uploads_by_layer(image));
+    image.info = info;
+
+    // The accelerated path keeps its own 64 MiB floor.
+    image.flags = Flags::AcceleratedUpload;
+    image.guest_size_bytes = 64 * 1024 * 1024 - 1;
+    CHECK_FALSE(uploads_by_layer(image));
+    image.guest_size_bytes = 64 * 1024 * 1024;
+    CHECK(uploads_by_layer(image));
 }
 
 TEST_CASE("Async image downloads and the delete tick both hold the image alive",
