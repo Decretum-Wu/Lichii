@@ -66,14 +66,6 @@ QString SortColumnName(int column) {
     }
 }
 
-QString Rgba(QColor color) {
-    return QStringLiteral("rgba(%1, %2, %3, %4)")
-        .arg(color.red())
-        .arg(color.green())
-        .arg(color.blue())
-        .arg(color.alpha());
-}
-
 QColor WithAlpha(QColor color, int alpha) {
     color.setAlpha(alpha);
     return color;
