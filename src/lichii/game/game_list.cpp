@@ -711,11 +711,17 @@ void GameList::StartArtworkLookups() {
                 artwork_forced.remove(lookup.program_id);
             }
             // An automatic lookup only fills a game without artwork: artwork the user set while
-            // it ran stays, and nothing is saved once automatic artwork was turned off.
+            // it ran stays. Once automatic artwork was turned off it saves nothing, and the game
+            // is looked up again when it is turned back on.
+            const bool auto_off =
+                !lookup.forced && !UISettings::values.steamgriddb_auto_art.GetValue();
+            if (auto_off && newest) {
+                artwork_attempted.remove(lookup.program_id);
+            }
             std::error_code ec;
             const bool artwork_added =
                 !lookup.forced &&
-                (!UISettings::values.steamgriddb_auto_art.GetValue() ||
+                (auto_off ||
                  std::filesystem::exists(QtCommon::Game::CustomArtworkPath(lookup.program_id), ec));
             // A lookup whose key was cleared or replaced while it ran saves nothing.
             const bool key_current =
