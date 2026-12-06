@@ -313,10 +313,10 @@ ArtworkDialog::ArtworkDialog(QWidget* parent, const QString& game_title, const Q
         image->setAccessibleName(captions[i]);
         image->setFixedSize(PreviewSize);
         image->setFont(Spotlight::Font(12, 500));
-        image->setStyleSheet(QStringLiteral("#%1 { background-color: %2; border-radius: 12px; "
-                                            "color: rgba(255, 255, 255, 140); }")
-                                 .arg(image->objectName(),
-                                      Spotlight::CssColor(Spotlight::Color::Window())));
+        image->setStyleSheet(
+            QStringLiteral("#%1 { background-color: %2; border-radius: 12px; color: %3; }")
+                .arg(image->objectName(), Spotlight::CssColor(Spotlight::Color::Window()),
+                     Spotlight::CssColor(Spotlight::Color::TextMuted())));
         column->addWidget(image);
         panels->addLayout(column);
     }
