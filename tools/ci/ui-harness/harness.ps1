@@ -25,7 +25,7 @@ function Windows() { [Win]::TopLevel($script:proc.Id, $true) | ForEach-Object { 
 function Step([string]$name, [string]$note = '') {
     $wins = @(Windows)
     $file = Shot $name
-    $rec = [ordered]@{ step = $name; ms = $script:t0.ElapsedMilliseconds; shot = $file; foreground = ('0x{0:X}' -f [Win]::GetForegroundWindow().ToInt64()); note = $note; windows = $wins }
+    $rec = [ordered]@{ step = $name; ms = $script:t0.ElapsedMilliseconds; shot = $file; foreground = [Win]::Foreground(); note = $note; windows = $wins }
     [void]$summary.steps.Add($rec)
     $brief = ($wins | ForEach-Object { "$($_.hwnd) '$($_.title)' win=$($_.window -join ',') client=$($_.client -join ',') zoomed=$($_.zoomed) ex=$($_.exstyle) rgn=$($_.rgnType) $($_.rgnBox -join ',')" }) -join ' | '
     Write-Host "STEP $name -> $file :: $brief"
@@ -68,7 +68,7 @@ function Click([int]$x, [int]$y) {
     [void][Win]::LeftUp()
 }
 
-function FindMaxButton([long]$h) {
+function FindMaxButton([long]$h, [switch]$Fallback) {
     $d = [Win]::Describe($h); $r = $d.window
     $seen = @{}
     for ($y = $r[1] + 4; $y -le $r[1] + 50; $y += 2) {
@@ -81,20 +81,26 @@ function FindMaxButton([long]$h) {
         }
     }
     Note ("no HTMAXBUTTON on {0}; hit codes seen: {1}" -f $d.hwnd, (($seen.GetEnumerator() | ForEach-Object { "$($_.Key)x$($_.Value)" }) -join ' '))
+    $row = for ($x = $r[2] - 120; $x -le $r[2] - 1; $x += 4) { "$($x - $r[2]):$([Win]::HitTest($h, $x, $r[1] + 32))" }
+    Note ("hit codes along y=top+32 (x relative to right edge): {0}" -f ($row -join ' '))
+    if ($Fallback) {
+        Note "falling back to the drawn maximize button at right-59, top+32"
+        return @(($r[2] - 59), ($r[1] + 32))
+    }
     return $null
 }
 
 function MaximizeTest([long]$h, [string]$prefix) {
     Focus $h
     Step "$prefix-before-max"
-    $p = FindMaxButton $h
+    $p = FindMaxButton $h -Fallback
     if (-not $p) { return }
     Note "$prefix maximize button at $($p -join ',')"
     Click $p[0] $p[1]
     Burst "$prefix-max" 6 150
     Start-Sleep -Milliseconds 700
     Step "$prefix-maximized"
-    $p = FindMaxButton $h
+    $p = FindMaxButton $h -Fallback
     if (-not $p) { return }
     Note "$prefix restore button at $($p -join ',')"
     Click $p[0] $p[1]
@@ -125,8 +131,10 @@ function Drag([long]$h, [string]$name, [int]$dir) {
     Start-Sleep -Milliseconds 400
     Step "$name-drag-held"
     [void][Win]::LeftUp()
-    Start-Sleep -Milliseconds 1200
+    Start-Sleep -Milliseconds 300
     Step "$name-released"
+    Start-Sleep -Milliseconds 1500
+    Step "$name-settled"
 }
 
 function ResizeTest([long]$h, [string]$prefix) {
@@ -152,6 +160,7 @@ foreach ($mode in @(@(1920, 1080), @(1600, 900), @(1280, 1024))) {
 }
 $summary.screen = "$([Win]::GetSystemMetrics(0))x$([Win]::GetSystemMetrics(1))"
 Note "screen $before -> $($summary.screen)"
+Note "SPI_GETDRAGFULLWINDOWS before: $([Win]::DragFullWindows()); set on: $([Win]::SetDragFullWindows($true)); now: $([Win]::DragFullWindows())"
 $comp = $false; [void][Win]::DwmIsCompositionEnabled([ref]$comp); Note "DWM composition: $comp"
 
 # App

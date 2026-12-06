@@ -63,6 +63,15 @@ public static class Win {
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT r, int size);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int v, int size);
     [DllImport("dwmapi.dll")] public static extern int DwmIsCompositionEnabled(out bool enabled);
+    [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint uiParam, ref int pvParam, uint winIni);
+    [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint uiParam, IntPtr pvParam, uint winIni);
+
+    public static int DragFullWindows() { int v = 0; SystemParametersInfo(0x26, 0, ref v, 0); return v; }
+    public static bool SetDragFullWindows(bool on) { return SystemParametersInfo(0x25, on ? 1u : 0u, IntPtr.Zero, 3); }
+    public static string Foreground() {
+        var h = GetForegroundWindow(); uint pid; GetWindowThreadProcessId(h, out pid);
+        return "0x" + h.ToInt64().ToString("X") + " pid " + pid + " " + Class(h) + " '" + Text(h) + "'";
+    }
 
     public static List<long> TopLevel(int pid, bool visibleOnly) {
         var list = new List<long>();
