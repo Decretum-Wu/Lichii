@@ -320,6 +320,10 @@ public:
     /// Return a reference to the given image view id
     [[nodiscard]] ImageView& GetImageView(ImageViewId id) noexcept;
 
+    [[nodiscard]] ImageView* TryGetImageView(ImageViewId id) noexcept {
+        return slot_image_views.contains(id) ? &slot_image_views[id] : nullptr;
+    }
+
     [[nodiscard]] u32 ImageViewGeneration(ImageViewId id) const noexcept {
         return slot_image_views.Generation(id);
     }
@@ -390,6 +394,43 @@ public:
 
     /// Get the sampler id from the graphics/compute descriptor table in the specified index
     SamplerId GetSamplerId(u32 index, bool compute);
+
+    /// The graphics sampler table GetSamplerId(index, false) reads, and its binding generation.
+    [[nodiscard]] const void* GraphicsSamplerTableKey() const noexcept {
+        return &channel_state->graphics_sampler_table;
+    }
+    [[nodiscard]] u64 GraphicsSamplerTableChanges() const noexcept {
+        return channel_state->graphics_sampler_table.changes;
+    }
+    using SamplerSnapshot = typename DescriptorTable<Tegra::Texture::TSCEntry, SamplerId>::Snapshot;
+
+    void CaptureGraphicsSamplers(std::span<u32> indices, std::span<const SamplerId> ids,
+                                 SamplerSnapshot& snapshot) const {
+        const auto& table = channel_state->graphics_sampler_table;
+        for (size_t i = 0; i < indices.size(); ++i) {
+            if (table.ContainsIndex(indices[i]) && table.bound_ids[indices[i]] != ids[i]) {
+                snapshot.valid = false;
+                return;
+            }
+        }
+        table.CaptureSnapshot(indices, snapshot);
+    }
+
+    [[nodiscard]] bool GraphicsSamplersMatch(const SamplerSnapshot& snapshot) const noexcept {
+        return channel_state->graphics_sampler_table.MatchesSnapshot(*gpu_memory, snapshot);
+    }
+    /// Large ranges of graphics texture views (a 1,024-element texture array, say) repeat from
+    /// draw to draw. ReuseImageViewRange fills the ids FillImageViews resolved for the same header
+    /// indices earlier in this frame, while no view was removed, no header re-read and none of the
+    /// images needs preparing; KeepImageViewRange keeps a range FillImageViews just resolved.
+    /// `key`: nonzero names the range's indices (the caller knows they are the same whenever
+    /// the key is), else the indices are hashed and compared. Both return the range's distinct
+    /// views (nullptr when nothing was reused), good until the next frame.
+    /// `fill_serial`: set to a number that is the same exactly when the range's ids are.
+    [[nodiscard]] const std::vector<ImageViewInOut>* ReuseImageViewRange(
+        std::span<ImageViewInOut> views, u64 key = 0, u64* fill_serial = nullptr);
+    const std::vector<ImageViewInOut>* KeepImageViewRange(std::span<const ImageViewInOut> views,
+                                                          u64 key = 0, u64* fill_serial = nullptr);
 
     /// Return a constant reference to the given sampler id
     [[nodiscard]] const Sampler& GetSampler(SamplerId id) const noexcept;
@@ -1025,6 +1066,26 @@ private:
 
     u64 modification_tick = 0;
     u64 frame_tick = 0;
+
+    struct KeptViewRange {
+        std::vector<u32> indices;
+        std::vector<ImageViewId> ids;
+        std::vector<ImageViewInOut> distinct;
+        typename DescriptorTable<Tegra::Texture::TICEntry, ImageViewId>::Snapshot headers;
+        u64 frame{};
+        std::optional<u64> sampling_serial; ///< Set only when `distinct` needs no preparing
+        u64 fill_serial{};     ///< New whenever `ids` are
+        u64 removal_serial{};
+        u64 image_changes{};
+        u64 epoch{};
+        const void* image_table{};
+        const void* memory{};
+    };
+    std::unordered_map<u64, KeptViewRange> kept_view_ranges;
+    u64 ViewRangeKey(std::span<const ImageViewInOut> views, u64 key);
+    std::vector<u32> view_range_scratch;
+    std::vector<u32> view_header_scratch;
+    u64 next_fill_serial{};
 
     Common::ThreadWorker texture_decode_worker{1, "TextureDecoder", {},
                                                Common::ThreadPlacement::Efficiency};
