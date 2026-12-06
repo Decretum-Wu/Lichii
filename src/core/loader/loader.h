@@ -65,6 +65,9 @@ FileType IdentifyFile(FileSys::VirtualFile file);
  */
 bool IsContainerType(FileType type);
 
+/// Returns whether a program in a file of this type boots its enabled installed update's ExeFS.
+bool BootsInstalledUpdate(FileType type);
+
 /**
  * Returns whether a container file is bootable as a game (has Application/Program content).
  *
