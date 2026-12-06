@@ -477,6 +477,10 @@ if (SOLARIS)
 endif()
 add_test(NAME room_enet_tests COMMAND room_enet_tests)
 
+add_executable(network_tests network/packet.cpp ../network/packet.cpp)
+target_link_libraries(network_tests PRIVATE Catch2::Catch2WithMain ${PLATFORM_LIBRARIES})
+add_test(NAME network_tests COMMAND network_tests)
+
 add_executable(ncz_tests
     core/ncz_cache.cpp
     core/ncz_decompressor.cpp

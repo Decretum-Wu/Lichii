@@ -121,6 +121,16 @@ Packet& Packet::Read(std::vector<T>& out_data) {
     // First extract the size
     u32 size = 0;
     Read(size);
+
+    // The packet must hold that many elements. A larger count is the sender's word against our
+    // memory: read_pos can sit past the end after IgnoreBytes on a short packet, so measure the
+    // remainder instead of trusting CheckSize here.
+    const std::size_t remaining = read_pos < data.size() ? data.size() - read_pos : 0;
+    if (size > remaining / sizeof(T)) {
+        is_valid = false;
+        out_data.clear();
+        return *this;
+    }
     out_data.resize(size);
 
     // Then extract the data
