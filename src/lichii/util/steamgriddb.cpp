@@ -256,6 +256,10 @@ Reply Fetch(const Host& host, const std::string& path, const std::string& api_ke
     }
     try {
         httplib::Client client(host.origin);
+        if (!client.is_valid()) {
+            reply.error = "invalid endpoint";
+            return reply;
+        }
         client.set_connection_timeout(std::min(budget, ConnectTimeout));
         client.set_read_timeout(std::min(budget, ReadTimeout));
         client.set_write_timeout(std::min(budget, ConnectTimeout));

@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+
 #include <QTemporaryDir>
 #include <QTest>
 
 #include "common/fs/path_util.h"
 #include "lichii/util/steamgriddb.h"
+#include "tests/common/test_log.h"
 
 class SteamGridDbTest : public QObject {
     Q_OBJECT
@@ -19,8 +22,11 @@ void SteamGridDbTest::unreachableProxySkipsLaterUncachedLookups() {
     using SteamGridDb::Status;
     const QTemporaryDir temp;
     QVERIFY(temp.isValid());
-    Common::FS::SetEdenPath(Common::FS::EdenPath::EdenDir, temp.path().toStdU16String());
+    Common::FS::SetEdenPath(Common::FS::EdenPath::EdenDir,
+                           std::filesystem::path{temp.path().toStdU16String()});
     QVERIFY(qputenv("LICHII_SGDB_PROXY", "https://127.0.0.1:0"));
+    Tests::InitializeTestLog();
+    Common::Log::SetRingCapacity(16);
     const std::atomic_bool cancel{false};
     const auto deadline = std::chrono::steady_clock::now() + 10s;
 
@@ -31,6 +37,11 @@ void SteamGridDbTest::unreachableProxySkipsLaterUncachedLookups() {
              Status::ProxyUnavailable);
     QCOMPARE(SteamGridDb::Get("/search/autocomplete/second", "test-key", expired, cancel).status,
              Status::Timeout);
+    const auto log = Common::Log::ReadRing(0);
+    QCOMPARE(std::ranges::count_if(log, [](const auto& line) {
+                 return line.text.find("SteamGridDB proxy failed") != std::string::npos;
+             }),
+             1);
 }
 
 QTEST_GUILESS_MAIN(SteamGridDbTest)
