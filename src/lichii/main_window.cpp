@@ -127,9 +127,12 @@
 #include <QHBoxLayout>
 #include <QImage>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMimeData>
 #include <QPalette>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QProgressDialog>
 #include <QScreen>
@@ -137,7 +140,9 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QSpinBox>
 #include <QStatusBar>
+#include <QTextEdit>
 #include <QToolTip>
 #include <QVBoxLayout>
 #include <QWidgetAction>
@@ -472,6 +477,36 @@ const int MainWindow::max_recent_files_item;
 
 namespace {
 
+// Copy, cut and paste go to a focused text widget, read-only ones included, before any hotkey bound
+// to the same keys (Direct Connect to Room on Ctrl+C, the performance overlay on Ctrl+V).
+class TextEditKeyFilter final : public QObject {
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (event->type() != QEvent::ShortcutOverride) {
+            return false;
+        }
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if (!key->matches(QKeySequence::Copy) && !key->matches(QKeySequence::Cut) &&
+            !key->matches(QKeySequence::Paste)) {
+            return false;
+        }
+        const auto* label = qobject_cast<QLabel*>(watched);
+        const bool text = qobject_cast<QLineEdit*>(watched) ||
+                          qobject_cast<QTextEdit*>(watched) ||
+                          qobject_cast<QPlainTextEdit*>(watched) ||
+                          qobject_cast<QAbstractSpinBox*>(watched) ||
+                          (label && label->hasSelectedText());
+        if (!text) {
+            return false;
+        }
+        event->accept();
+        return true;
+    }
+};
+
 constexpr std::array<std::pair<u32, const char*>, 9> default_game_icon_sizes{
     std::make_pair(0, QT_TRANSLATE_NOOP("MainWindow", "None")),
     std::make_pair(UISettings::AutomaticGameIconSize, QT_TRANSLATE_NOOP("MainWindow", "Automatic")),
@@ -568,6 +603,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 
     setAcceptDrops(true);
     ui->setupUi(this);
+    qApp->installEventFilter(new TextEditKeyFilter(this));
     statusBar()->hide();
 
     // fallback can only be set once, colorful theme icons are okay on both light/dark
