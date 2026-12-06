@@ -1366,6 +1366,12 @@ void ManualContentProvider::ReplaceApplicationPaths(GameListApplicationPaths pat
     application_paths = std::move(paths);
 }
 
+void ManualContentProvider::AddApplicationPaths(const GameListApplicationPaths& paths) {
+    for (const auto& [program_id, path] : paths) {
+        application_paths.try_emplace(program_id, path);
+    }
+}
+
 std::optional<std::string> ManualContentProvider::GetApplicationPath(u64 program_id) const {
     const auto it = application_paths.find(program_id);
     return it != application_paths.end() ? std::optional{it->second} : std::nullopt;

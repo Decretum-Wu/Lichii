@@ -284,6 +284,8 @@ public:
 
     /// Publish the paths from the last completed game-list scan, independently of NCA entries.
     void ReplaceApplicationPaths(GameListApplicationPaths paths);
+    /// Adds the paths of programs that have none yet.
+    void AddApplicationPaths(const GameListApplicationPaths& paths);
     std::optional<std::string> GetApplicationPath(u64 program_id) const;
     std::vector<u8> ReadApplicationIcon(u64 program_id) const;
     std::vector<u64> ListApplicationFiles() const;
