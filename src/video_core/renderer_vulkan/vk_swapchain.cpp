@@ -124,8 +124,9 @@ static VkPresentModeKHR ChooseSwapPresentMode(bool has_imm, bool has_mailbox,
         if (Settings::values.frame_gen.GetValue()) {
             return mode == Settings::VSyncMode::FifoRelaxed ? mode : Settings::VSyncMode::Fifo;
         }
-        if (Settings::values.use_speed_limit.GetValue() &&
-            Settings::values.current_speed_mode.GetValue() != Settings::SpeedMode::Turbo) {
+        if (Settings::OnlineSpeedLocked() ||
+            (Settings::SpeedLimitEnabled() &&
+             Settings::values.current_speed_mode.GetValue() != Settings::SpeedMode::Turbo)) {
             return mode;
         }
         switch (mode) {
@@ -321,7 +322,7 @@ bool Swapchain::AcquireNextImage(bool may_flush, u32 game_frame_presents) {
     const WaitScope waiting{*this, "scheduler wait for the image's last use", image_index,
                             resource_ticks[image_index]};
     const auto wait_with_frame_pacing = [this, may_flush, game_frame_presents] {
-    switch (Settings::values.frame_pacing_mode.GetValue()) {
+    switch (Settings::HostFramePacingMode()) {
     case Settings::FramePacingMode::Target_Auto:
         scheduler.Wait(resource_ticks[image_index], 0.0, may_flush);
         break;
@@ -391,23 +392,30 @@ bool Swapchain::Present(VkSemaphore render_semaphore, u64 present_id) {
     std::scoped_lock lock{scheduler.submit_mutex};
     bool accepted = false;
     const auto began = std::chrono::steady_clock::now();
-    switch (const VkResult result = present_queue.Present(present_info)) {
-    case VK_SUCCESS:
+    const VkResult result = present_queue.Present(present_info);
+    const PresentResult outcome = ClassifyPresent(result);
+    is_outdated |= RecreateAfterPresent(outcome);
+    switch (outcome) {
+    case PresentResult::Shown:
+        if (result == VK_SUBOPTIMAL_KHR) {
+            LOG_DEBUG(Render_Vulkan, "Suboptimal swapchain");
+        }
         accepted = true;
         break;
-    case VK_SUBOPTIMAL_KHR:
-        LOG_DEBUG(Render_Vulkan, "Suboptimal swapchain");
-        accepted = true;
-        break;
-    case VK_ERROR_OUT_OF_DATE_KHR:
-        is_outdated = true;
+    case PresentResult::OutOfDate:
+    case PresentResult::NotQueued:
         ReportRecovery(result, "vkQueuePresentKHR", std::chrono::steady_clock::now() - began);
         break;
-    case VK_ERROR_SURFACE_LOST_KHR:
+    case PresentResult::SurfaceLost:
+        // The frame's copy is already submitted, so it is not presented again: the next frame
+        // recreates the surface and the swapchain.
+        surface_lost = true;
         ReportRecovery(result, "vkQueuePresentKHR", std::chrono::steady_clock::now() - began);
-        vk::Check(result);
         break;
-    default:
+    case PresentResult::Failed:
+        if (result == VK_ERROR_DEVICE_LOST) {
+            device.ReportLoss();
+        }
         LOG_CRITICAL(Render_Vulkan, "Failed to present with error {}", string_VkResult(result));
         break;
     }
