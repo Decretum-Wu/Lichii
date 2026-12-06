@@ -280,6 +280,7 @@ function BannerRun([long]$h) {
     BannerDrag $h 'banner-minimum' -400
     try { GridWalk $h 'banner-minimum' } catch { Note "minimum grid walk failed: $_" }
     BannerDrag $h 'banner-maximum' 600
+    try { GridWalk $h 'banner-maximum' } catch { Note "maximum grid walk failed: $_" }
     $g = BannerGrip $h
     if ($g) {
         [void][Win]::MoveTo($g[0], $g[1]); Start-Sleep -Milliseconds 300
@@ -317,7 +318,7 @@ New-Item -ItemType Directory -Force $user | Out-Null
 Note "exe $($exe.FullName); portable user dir $user"
 if ($Mode -in 'art', 'banner') {
     $fixture = Join-Path $(if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }) 'lichii-fixture'
-    $script:fixtureGames = @(& python (Join-Path $PSScriptRoot 'make_fixture.py') $fixture $(if ($Mode -eq 'banner') { 17 } else { 0 }) | ForEach-Object {
+    $script:fixtureGames = @(& python (Join-Path $PSScriptRoot 'make_fixture.py') $fixture $(if ($Mode -eq 'banner') { 41 } else { 0 }) | ForEach-Object {
         $f = $_ -split "\t"
         [pscustomobject]@{ file = [IO.Path]::GetFileNameWithoutExtension($f[0]); id = $f[1]; icon = $f[2] -eq 'icon'; title = $f[3] } })
     if ($LASTEXITCODE -ne 0 -or -not $script:fixtureGames.Count) { throw 'make_fixture.py failed' }

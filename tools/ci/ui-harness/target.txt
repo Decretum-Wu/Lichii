@@ -1,5 +1,5 @@
-run_id=47653351371
-artifact=lichii-windows-x86_64-12ad52e502e386e32bb7094cb6cbb8c6e78f5c6d
+run_id=47603127674
+artifact=lichii-windows-x86_64-17bdc83c44bfdda009b670e4ae30b4ae9bb308a9
 lavapipe=0
 qtlog=0
 mode=banner
