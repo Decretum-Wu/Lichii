@@ -20,6 +20,11 @@ struct Path {
         return path;
     }
 
+    // The guest fills the whole array, so its last byte may not be a terminator.
+    static constexpr bool IsTerminated(const Path& path) {
+        return path.str[sizeof(path.str) - 1] == '\x00';
+    }
+
     static constexpr size_t GetPathLength(const Path& path) {
         size_t len = 0;
         for (size_t i = 0; i < sizeof(path) - 1 && path.str[i] != '\x00'; i++) {
