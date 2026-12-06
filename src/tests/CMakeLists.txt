@@ -614,6 +614,7 @@ add_executable(shader_translation_tests
     video_core/sparse_gather_operands.cpp
     video_core/stage_translation.cpp
     ../video_core/shader_jobs.cpp
+    video_core/texture_handle_program_depth.cpp
     video_core/storage_atomic_exchange64.cpp
     ../video_core/shader_stage_translation.cpp)
 target_link_libraries(shader_translation_tests PRIVATE common shader_recompiler
