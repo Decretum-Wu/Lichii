@@ -624,15 +624,19 @@ QString GameList::GameTitle(u64 program_id) const {
 
 void GameList::QueueArtworkLookups() {
     if (!UISettings::values.steamgriddb_auto_art.GetValue()) {
-        // Waiting automatic lookups are dropped; lookups the user asked for still run.
-        artwork_queue.removeIf([this](const ArtworkLookup& queued) {
-            if (queued.forced) {
-                return false;
+        // Automatic lookups are dropped, and running ones save nothing; lookups the user asked
+        // for still run. Turning it back on looks the dropped games up again.
+        artwork_queue.removeIf([](const ArtworkLookup& queued) { return !queued.forced; });
+        QSet<u64> forced_ids = artwork_forced;
+        for (const auto& queued : artwork_queue) {
+            forced_ids.insert(queued.program_id);
+        }
+        for (const u64 program_id : artwork_newest.keys()) {
+            if (!forced_ids.contains(program_id)) {
+                artwork_newest.remove(program_id);
+                artwork_attempted.remove(program_id);
             }
-            artwork_newest.remove(queued.program_id);
-            artwork_attempted.remove(queued.program_id);
-            return true;
-        });
+        }
         return;
     }
     const std::function<void(const QStandardItem*)> visit = [&](const QStandardItem* parent) {
@@ -850,11 +854,15 @@ void GameList::SetGameTitle(u64 program_id, const QString& title) {
     const bool forced = artwork_forced.contains(program_id);
     artwork_newest.remove(program_id);
     artwork_forced.remove(program_id);
-    // An automatic lookup only fills a game that still has no artwork.
+    // An automatic lookup only fills a game that still has no artwork. One dropped because
+    // automatic artwork is off runs again when it is turned back on.
+    if (!forced && !UISettings::values.steamgriddb_auto_art.GetValue()) {
+        artwork_attempted.remove(program_id);
+        return;
+    }
     std::error_code ec;
     if (search_title.isEmpty() ||
-        (!forced && (!UISettings::values.steamgriddb_auto_art.GetValue() ||
-                     std::filesystem::exists(QtCommon::Game::CustomArtworkPath(program_id), ec)))) {
+        (!forced && std::filesystem::exists(QtCommon::Game::CustomArtworkPath(program_id), ec))) {
         return;
     }
     const u64 serial = ++artwork_serial;

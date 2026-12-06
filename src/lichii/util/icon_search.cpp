@@ -797,7 +797,7 @@ bool IconSearch::AskForApiKey() {
     auto* key_edit = new QLineEdit(
         QString::fromStdString(UISettings::values.steamgriddb_api_key.GetValue()), &dialog);
     key_edit->setEchoMode(QLineEdit::Password);
-    key_edit->setPlaceholderText(tr("API key"));
+    key_edit->setPlaceholderText(tr("Empty: search without a key"));
     key_edit->setFixedHeight(40);
     QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     mono.setPixelSize(14);
@@ -807,16 +807,12 @@ bool IconSearch::AskForApiKey() {
     field->addWidget(key_edit);
     layout->addLayout(field);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    auto* ok = buttons->button(QDialogButtonBox::Ok);
-    const auto update_ok = [ok, key_edit] { ok->setEnabled(!key_edit->text().trimmed().isEmpty()); };
-    connect(key_edit, &QLineEdit::textChanged, &dialog, update_ok);
-    update_ok();
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addSpacing(6);
     layout->addWidget(buttons);
     dialog.setFixedWidth(518);
-    if (dialog.exec() != QDialog::Accepted || key_edit->text().trimmed().isEmpty()) {
+    if (dialog.exec() != QDialog::Accepted) {
         return false;
     }
     UISettings::values.steamgriddb_api_key.SetValue(key_edit->text().trimmed().toStdString());

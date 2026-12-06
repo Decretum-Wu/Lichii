@@ -1534,7 +1534,8 @@ void ConfigurePerGame::UpdateBannerPreview() {
     if (custom) {
         source = tr("Your image.");
     } else if (!image.isNull()) {
-        source = chosen ? tr("From SteamGridDB, the game you chose.") : tr("From SteamGridDB.");
+        source = chosen ? tr("Downloaded automatically, for the SteamGridDB game you chose.")
+                        : tr("Downloaded automatically.");
     } else if (!UISettings::values.steamgriddb_auto_art.GetValue()) {
         source = tr("Automatic artwork is off: turn it on in Settings, Library, Advanced.");
     } else if (art.IsPending(title_id)) {

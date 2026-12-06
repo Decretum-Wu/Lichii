@@ -64,6 +64,7 @@ public:
     static QColor Tint(const QPixmap& icon);
 
 signals:
+    // A game's art loaded or changed, or its lookup ended without art.
     void Ready(u64 program_id);
 
 private:

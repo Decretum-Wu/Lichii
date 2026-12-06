@@ -48,16 +48,24 @@ bool WriteFile(const QString& path, const auto& write) {
     return file.open(QIODevice::WriteOnly) && write(file) && file.commit();
 }
 
-QImage Store(u64 program_id, QImage image, std::string_view extension = "jpg") {
+QImage Prepare(QImage image) {
     if (image.isNull()) {
         return {};
     }
     if (image.width() > MaxSide || image.height() > MaxSide) {
         image = image.scaled(MaxSide, MaxSide, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     }
-    image = image.convertToFormat(QImage::Format_RGB32);
-    if (!WriteFile(ArtPath(program_id, extension),
-                   [&image](QSaveFile& file) { return image.save(&file, "JPG", 90); })) {
+    return image.convertToFormat(QImage::Format_RGB32);
+}
+
+bool Save(u64 program_id, const QImage& image, std::string_view extension) {
+    return WriteFile(ArtPath(program_id, extension),
+                     [&image](QSaveFile& file) { return image.save(&file, "JPG", 90); });
+}
+
+QImage Store(u64 program_id, QImage image) {
+    image = Prepare(std::move(image));
+    if (!image.isNull() && !Save(program_id, image, "jpg")) {
         LOG_WARNING(Frontend, "Cannot save the hero art of {:016X}", program_id);
     }
     return image;
@@ -204,8 +212,8 @@ bool HeroArt::HasCustom(u64 program_id) const {
 }
 
 bool HeroArt::SetCustom(u64 program_id, const QString& title, const QImage& image) {
-    if (program_id == 0 || Store(program_id, image, "custom.jpg").isNull() ||
-        !HasCustom(program_id)) {
+    const QImage prepared = Prepare(image);
+    if (program_id == 0 || prepared.isNull() || !Save(program_id, prepared, "custom.jpg")) {
         return false;
     }
     LookUpAgain(program_id, title);
@@ -251,6 +259,12 @@ void HeroArt::StartNext() {
         // leaves it to ask keeps the game open for that.
         if (result.image.isNull() && result.ask_iidb && !lookup.prefetch && !*cancel &&
             !redo.contains(lookup.program_id)) {
+            if (!UISettings::values.steamgriddb_auto_art.GetValue()) {
+                // Turned off during the lookup: iiDB is asked once it is on again.
+                Finish(lookup, {}, result.searched_now ? result.searched : QStringList{}, true,
+                       true);
+                return;
+            }
             SearchIiDB(lookup, result.searched, result.failed);
             return;
         }
@@ -375,6 +389,8 @@ void HeroArt::Finish(const Lookup& lookup, const QImage& image, const QStringLis
         requested.remove(id);
         without_art.insert(id);
     }
+    // Views waiting on the lookup learn that it ended without art.
+    emit Ready(id);
     StartNext();
 }
 

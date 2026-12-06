@@ -326,11 +326,12 @@ Response Request(const std::string& path, const std::string& api_key,
         }
         const bool unreachable = reply.status == 0 || reply.status == 500 ||
                                  reply.status == 502 || reply.status == 504;
-        if (unreachable && !own_key && !override_host && !fallback &&
-            !use_fallback.exchange(true)) {
-            LOG_WARNING(Frontend,
-                        "SteamGridDB proxy failed ({}): using the fallback host for this session",
-                        reply.status == 0 ? reply.error : fmt::format("HTTP {}", reply.status));
+        if (unreachable && !own_key && !override_host && !fallback) {
+            if (!use_fallback.exchange(true)) {
+                LOG_WARNING(Frontend,
+                            "SteamGridDB proxy failed ({}): using the fallback host for this session",
+                            reply.status == 0 ? reply.error : fmt::format("HTTP {}", reply.status));
+            }
             continue;
         }
         return {steady_clock::now() >= deadline ? Status::Timeout : Status::NetworkError, {},
@@ -389,32 +390,37 @@ std::filesystem::path ProgramFile(std::string_view kind, u64 program_id) {
 
 Response Get(const std::string& path, const std::string& api_key,
              std::chrono::steady_clock::time_point deadline, const std::atomic_bool& cancel) {
-    if (auto cached = CachedAnswer(path)) {
-        return std::move(*cached);
-    }
-    const std::string key = (api_key.empty() ? "proxy:" : "key:") + path;
+    // Requests with different keys never share an answer, since a rejected key is no answer for
+    // another one.
+    const std::string key = fmt::format("{}:{}{}", api_key.size(), api_key, path);
     std::shared_ptr<Flight> flight;
-    bool owner = false;
-    {
+    while (true) {
+        if (auto cached = CachedAnswer(path)) {
+            return std::move(*cached);
+        }
         std::unique_lock lock{flights_mutex};
         auto& slot = flights[key];
         if (!slot) {
             slot = std::make_shared<Flight>();
-            owner = true;
+            flight = slot;
+            break;
         }
-        flight = slot;
-        if (!owner) {
-            // The request belongs to another caller, whose deadline may be later than this one.
-            while (!flight->done) {
-                if (cancel) {
-                    return {Status::Cancelled, {}, {}};
-                }
-                if (steady_clock::now() >= deadline) {
-                    return {Status::Timeout, {}, "timed out"};
-                }
-                flights_cv.wait_until(lock, std::min(deadline, steady_clock::now() + Poll));
+        const auto shared = slot;
+        // The request belongs to another caller, whose deadline may be later than this one.
+        while (!shared->done) {
+            if (cancel) {
+                return {Status::Cancelled, {}, {}};
             }
-            return flight->response;
+            if (steady_clock::now() >= deadline) {
+                return {Status::Timeout, {}, "timed out"};
+            }
+            flights_cv.wait_until(lock, std::min(deadline, steady_clock::now() + Poll));
+        }
+        // The other caller's cancellation or deadline is not this one's: ask again.
+        const Status status = shared->response.status;
+        if (status != Status::Cancelled && status != Status::Timeout &&
+            status != Status::RateLimited) {
+            return shared->response;
         }
     }
     Response response = Request(path, api_key, deadline, cancel);
