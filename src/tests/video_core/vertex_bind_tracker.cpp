@@ -66,3 +66,21 @@ TEST_CASE("Bindings past the last vertex buffer are dropped", "[video_core][vert
     tracker.Note(7, 32, 1);
     REQUIRE(tracker.Bound(7) == ((1U << 30) | (1U << 31)));
 }
+
+TEST_CASE("Reads from streams without memory get the null buffer once per command buffer",
+          "[video_core][vertex_bind_tracker]") {
+    VertexBindTracker tracker;
+    const u32 null_reads = (1U << 2) | (1U << 9);
+    REQUIRE(tracker.NullsNeeded(1, null_reads) == null_reads);
+    tracker.NoteNull(1, null_reads);
+    REQUIRE(tracker.NullsNeeded(1, null_reads) == 0);
+    REQUIRE(tracker.Missing(1, null_reads) == 0);
+
+    // A real buffer bound over one of them: it reads from a stream again only after a null bind.
+    tracker.Note(1, 9, 1);
+    REQUIRE(tracker.NullsNeeded(1, null_reads) == (1U << 9));
+
+    // The next command buffer starts with neither.
+    REQUIRE(tracker.NullsNeeded(2, null_reads) == null_reads);
+    REQUIRE(tracker.Missing(2, null_reads) == null_reads);
+}
