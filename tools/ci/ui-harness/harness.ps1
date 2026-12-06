@@ -339,7 +339,10 @@ try {
         Note 'Settings window did not appear after Ctrl+,'
         Step 'settings-missing'
     }
-} catch { Note "harness error: $_" }
+} catch {
+    Note "harness error: $_"
+    if ($Mode -eq 'art') { throw }
+}
 finally {
     if (-not $script:proc.HasExited) {
         if ($mainH) { [void][Win]::PostMessage([IntPtr]$mainH, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
