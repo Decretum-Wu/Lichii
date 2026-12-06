@@ -49,6 +49,7 @@ add_executable(tests
     core/window_system.cpp
     core/applet_system_data.cpp
     core/native_home_bootstrap.cpp
+    core/guest_memory_commit.cpp
     core/kernel_finish_termination.cpp
     core/ldn_ssid.cpp
     core/nx2_thread_stats.cpp
@@ -103,6 +104,7 @@ add_executable(tests
     core/builtin_font_glyphs.cpp
     core/error_applet_code.cpp
     core/system_test_context.cpp
+    core/kernel_start_commits.h
     core/system_test_context.h
     video_core/ampere_branch_modifiers.cpp
     video_core/ampere_capture_end.cpp
@@ -196,6 +198,7 @@ add_executable(tests
     video_core/multi_range_refresh.cpp
     video_core/command_fetch_order.cpp
     video_core/gpu_trace.cpp
+    video_core/gpu_trace_replay.cpp
     video_core/nx2_render_follower.cpp
     video_core/buffer_arena.cpp
     video_core/nx2_render_view.cpp
@@ -286,6 +289,7 @@ add_executable(tests
     common/game_presets.cpp
     common/host_memory.cpp
     common/host_memory_failure.cpp
+    common/committed_guest_memory.h
     common/host_memory_test_access.h
     core/host_memory_failure.cpp
     common/input_device_callback.cpp
