@@ -4729,7 +4729,14 @@ void MainWindow::OnExit() {
     if (shutdown_dialog) {
         return;
     }
+    const QString error = QString::fromStdString(QtCommon::system->TakeExitError());
     ShutdownGame();
+    if (!error.isEmpty()) {
+        QMessageBox::warning(this, tr("The game stopped"),
+                             tr("The game reported a fatal error and stopped, as it would on a "
+                                "console.\n\n%1\n\nThe log has the details.")
+                                 .arg(error));
+    }
 }
 
 void MainWindow::OnSaveConfig() {

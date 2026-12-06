@@ -480,6 +480,12 @@ public:
     /// Instructs the frontend to exit the application.
     void Exit();
 
+    /// Exits like Exit, keeping why the application ended for the frontend (TakeExitError).
+    void ExitWithError(std::string error);
+
+    /// The error of the last ExitWithError, or empty; clears it.
+    [[nodiscard]] std::string TakeExitError();
+
     using ApplicationChangedCallback = std::function<void(u64 program_id)>;
     void RegisterApplicationChangedCallback(ApplicationChangedCallback&& callback);
     void NotifyApplicationChanged(u64 program_id);
