@@ -5152,7 +5152,7 @@ auto CaptureGameListPresentation() {
     return std::tuple{ui.show_add_ons.GetValue(), ui.show_types.GetValue(), ui.show_size.GetValue(),
                       ui.show_play_time.GetValue(), ui.folder_icon_size.GetValue(),
                       ui.row_1_text_id.GetValue(), ui.row_2_text_id.GetValue(),
-                      ui.steamgriddb_api_key.GetValue()};
+                      ui.steamgriddb_api_key.GetValue(), ui.steamgriddb_auto_art.GetValue()};
 }
 } // namespace
 

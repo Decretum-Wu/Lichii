@@ -1120,7 +1120,7 @@ void ConfigureDialog::BuildSettings() {
     using Spotlight::AdvancedSection;
     for (const auto& [category, text] : std::initializer_list<std::pair<int, QString>>{
              {general, tr("Advanced: diagnostics for bug reports, screenshots and resets.")},
-             {library, tr("Advanced: artwork sources, the list view and the metadata cache.")},
+             {library, tr("Advanced: artwork, the list view and the metadata cache.")},
              {graphics, tr("Advanced: for troubleshooting a game or tuning performance. Each "
                            "section says when to touch it.")},
              {audio, tr("Set the host audio backend and the sound mode games see.")},
@@ -1245,12 +1245,16 @@ void ConfigureDialog::BuildSettings() {
     settings_page->SetAdvancedSections(
         library,
         {
-            AdvancedSection{tr("Artwork"),
-                            tr("Optional sources for missing icons and art"),
-                            0,
-                            {QStringLiteral("|%1|%2").arg(tr("SteamGridDB API key"),
-                                                          tr("Empty disables lookup")),
-                             QStringLiteral("iidb_api_key|%1").arg(tr("iiDB artwork API key"))}},
+            AdvancedSection{
+                tr("Artwork"),
+                tr("Where banners and missing icons come from"),
+                0,
+                {QStringLiteral("steamgriddb_auto_art|%1|%2")
+                     .arg(tr("Download artwork automatically"),
+                          tr("Banners and missing icons from SteamGridDB")),
+                 QStringLiteral("steamgriddb_api_key|%1|%2")
+                     .arg(tr("SteamGridDB API key"), tr("Optional: not needed for artwork")),
+                 QStringLiteral("iidb_api_key|%1").arg(tr("iiDB artwork API key"))}},
             AdvancedSection{
                 tr("Maintenance"),
                 tr("If the library shows stale names or icons"),

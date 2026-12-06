@@ -43,6 +43,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -84,15 +85,18 @@
 #include "lichii/configuration/configure_system.h"
 #include "lichii/configuration/iidb_artwork_dialog.h"
 #include "lichii/configuration/iidb_key_dialog.h"
+#include "lichii/configuration/steamgriddb_match_dialog.h"
 #include "lichii/game/artwork_image.h"
 #include "lichii/mod_store/mod_store_install.h"
 #include "lichii/nup_dialogs.h"
 #include "lichii/spotlight/dialog.h"
+#include "lichii/spotlight/hero_art.h"
 #include "lichii/spotlight/menu.h"
 #include "lichii/spotlight/settings_page.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/top_bar.h"
 #include "lichii/spotlight/widgets.h"
+#include "lichii/util/steamgriddb.h"
 #include "lichii/util/util.h"
 #include "qt_common/abstract/frontend.h"
 #include "qt_common/config/uisettings.h"
@@ -1415,9 +1419,131 @@ void ConfigurePerGame::BuildArtworkPage(int category) {
     artwork_problem->hide();
     layout->addWidget(artwork_problem);
     layout->addWidget(NoteStrip(icon_destination, NoteKind::Info));
+    if (title_id != 0) {
+        AddBannerBlock(layout);
+    }
     layout->addStretch(1);
     settings_page->AddBlock(category, page, tr("Artwork"), true);
     UpdateIconPreview(shown_icon);
+}
+
+QString ConfigurePerGame::ArtworkTitle() const {
+    const QString name = ui->display_name->text().simplified();
+    return name.isEmpty() ? QString::fromStdString(original_title) : name;
+}
+
+void ConfigurePerGame::AddBannerBlock(QVBoxLayout* layout) {
+    using Spotlight::SettingsPage;
+    namespace Color = Spotlight::Color;
+    auto* block = new QVBoxLayout;
+    block->setSpacing(8);
+    block->addWidget(SettingsPage::Text(tr("Banner"), 13, 600, true));
+    banner_image = new QLabel;
+    banner_image->setFixedSize(BannerPreviewSize);
+    block->addWidget(banner_image);
+    banner_source = SettingsPage::Text({}, 12, 400);
+    Spotlight::SetTextColor(banner_source, Color::TextMuted());
+    banner_source->setWordWrap(true);
+    block->addWidget(banner_source);
+
+    const QColor fill = Color::Fill();
+    auto* choose = new ActionPill(tr("Choose image"), QStringLiteral("image"), fill, Color::Text());
+    auto* match =
+        new ActionPill(tr("Change match"), QStringLiteral("magnifying-glass"), fill, Color::Text());
+    banner_reset = new ActionPill(tr("Use automatic"), QStringLiteral("arrow-counter-clockwise"),
+                                  fill, Color::Text());
+    auto* actions = new QHBoxLayout;
+    actions->setSpacing(8);
+    actions->addWidget(choose);
+    actions->addWidget(match);
+    actions->addWidget(banner_reset);
+    actions->addStretch();
+    block->addLayout(actions);
+    layout->addLayout(block);
+
+    auto& art = Spotlight::HeroArt::Instance();
+    connect(choose, &QAbstractButton::clicked, this, [this] {
+        const QString selected = QtCommon::Frontend::GetOpenFileName(
+            tr("Select Banner"), QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+            tr("Images (*.png *.jpg *.jpeg *.bmp *.webp);;All Files (*)"));
+        if (selected.isEmpty()) {
+            return;
+        }
+        const QImage image = ReadIconFile(selected);
+        if (image.isNull() ||
+            !Spotlight::HeroArt::Instance().SetCustom(title_id, ArtworkTitle(), image)) {
+            QMessageBox::warning(this, tr("Invalid Image"),
+                                 tr("Select a PNG, JPEG, BMP or WebP image up to 8 MiB, "
+                                    "8192 pixels per side and 16 megapixels."));
+            return;
+        }
+        UpdateBannerPreview();
+    });
+    connect(match, &QAbstractButton::clicked, this, [this] {
+        const int game_id =
+            SteamGridDb::ChooseGame(this, ArtworkTitle(), SteamGridDb::ChosenGame(title_id));
+        if (game_id >= 0) {
+            Spotlight::HeroArt::Instance().SetChosenGame(title_id, ArtworkTitle(), game_id);
+            UpdateBannerPreview();
+        }
+    });
+    connect(banner_reset, &QAbstractButton::clicked, this, [this] {
+        Spotlight::HeroArt::Instance().Reset(title_id, ArtworkTitle());
+        UpdateBannerPreview();
+    });
+    connect(&art, &Spotlight::HeroArt::Ready, this, [this](u64 program_id) {
+        if (program_id == title_id) {
+            UpdateBannerPreview();
+        }
+    });
+    art.Request(title_id, ArtworkTitle());
+    UpdateBannerPreview();
+}
+
+void ConfigurePerGame::UpdateBannerPreview() {
+    if (banner_image == nullptr) {
+        return;
+    }
+    namespace Color = Spotlight::Color;
+    auto& art = Spotlight::HeroArt::Instance();
+    const QImage image = art.Image(title_id);
+    const qreal dpr = banner_image->devicePixelRatioF();
+    QPixmap pixmap(BannerPreviewSize * dpr);
+    pixmap.setDevicePixelRatio(dpr);
+    pixmap.fill(Qt::transparent);
+    {
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QRectF bounds(QPointF(0, 0), QSizeF(BannerPreviewSize));
+        QPainterPath clip;
+        clip.addRoundedRect(bounds, 12, 12);
+        painter.setClipPath(clip);
+        painter.fillRect(bounds, Color::Field());
+        if (image.isNull()) {
+            painter.setPen(Color::TextMuted());
+            painter.setFont(Spotlight::Font(12, 500));
+            painter.drawText(bounds, Qt::AlignCenter, tr("No banner"));
+        } else {
+            Spotlight::HeroArt::Paint(painter, bounds, image, Color::Field());
+        }
+    }
+    banner_image->setPixmap(pixmap);
+    const bool custom = art.HasCustom(title_id);
+    const bool chosen = SteamGridDb::ChosenGame(title_id) > 0;
+    QString source;
+    if (custom) {
+        source = tr("Your image.");
+    } else if (!image.isNull()) {
+        source = chosen ? tr("From SteamGridDB, the game you chose.") : tr("From SteamGridDB.");
+    } else if (!UISettings::values.steamgriddb_auto_art.GetValue()) {
+        source = tr("Automatic artwork is off: turn it on in Settings, Library, Advanced.");
+    } else if (art.IsPending(title_id)) {
+        source = tr("Looking for a banner…");
+    } else {
+        source = tr("No banner found. Choose another match or an image of your own.");
+    }
+    banner_source->setText(source);
+    banner_reset->setEnabled(custom || chosen);
 }
 
 void ConfigurePerGame::ShowArtworkProblem(const QString& text, bool error) {
