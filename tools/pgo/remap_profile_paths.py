@@ -112,7 +112,7 @@ def main():
     if len(targets) != len(table) or clashes:
         sys.exit("remapping would merge %d functions into others" % (len(table) - len(targets) + len(clashes)))
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(args.output))) as tmp:
         mapping = os.path.join(tmp, "remap.txt")
         with open(mapping, "w", encoding="utf-8", newline="\n") as f:
             for old, new in table.items():
