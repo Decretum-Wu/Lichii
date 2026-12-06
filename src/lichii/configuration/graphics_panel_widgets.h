@@ -333,7 +333,8 @@ public:
                 const QString& icon) {
         auto* outer = new QVBoxLayout(panel);
         outer->setContentsMargins(0, 0, 0, 0);
-        auto* card = Surface(QStringLiteral("#15161e"), QStringLiteral("rgba(255,255,255,20)"),
+        auto* card = Surface(Spotlight::CssColor(Spotlight::Color::DialogSolid()),
+                             Spotlight::CssColor(Spotlight::Color::StrokeSubtle()),
                              Spotlight::Radius::Card + 2);
         outer->addWidget(card);
         auto* root = new QVBoxLayout(card);
