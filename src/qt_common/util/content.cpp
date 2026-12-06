@@ -17,27 +17,82 @@
 #include "qt_common/abstract/progress.h"
 #include "qt_common/qt_common.h"
 
+#include <algorithm>
+#include <atomic>
+#include <memory>
+#include <utility>
+
 #include <JlCompress.h>
-#include <QFuture>
+#include <QClipboard>
+#include <QCoreApplication>
 #include <QFutureWatcher>
+#include <QGuiApplication>
+#include <QTimer>
 #include <QtConcurrentRun>
 
 namespace QtCommon::Content {
 
-bool CheckGameFirmware(u64 program_id) {
-    if (FirmwareManager::GameRequiresFirmware(program_id) &&
-        !FirmwareManager::CheckFirmwarePresence(*system)) {
-        auto result = QtCommon::Frontend::Warning(
-            tr("Game Requires Firmware"),
-            tr("This game may require firmware to function properly, and you don't have any installed. "
-                "Please install firmware before launching, or press \"OK\" to launch anyways."),
-            QtCommon::Frontend::Ok | QtCommon::Frontend::Cancel);
-
-        return result == QtCommon::Frontend::Ok;
-    }
-
-    return true;
+namespace {
+// lupdate and the language files have this file's tr() calls under "QtCommon::Content":
+// translate them there.
+QString tr(const char* text) {
+    return QCoreApplication::translate("QtCommon::Content", text);
 }
+} // namespace
+
+namespace {
+
+QString MissingFilesText(std::size_t count, const QString& names) {
+    return count == 1 ? tr("1 file is corrupt or missing: %1").arg(names)
+                      : tr("%1 files are corrupt or missing: %2").arg(qsizetype(count)).arg(names);
+}
+
+struct DataTransferProgress {
+    std::atomic<int> percent{0};
+    std::atomic<bool> cancelled{false};
+};
+
+void RunDataTransfer(Frontend::QtProgressDialog* progress,
+                     std::function<bool(const QtProgressCallback&)> transfer,
+                     std::function<void(bool, bool)> completed) {
+    auto state = std::make_shared<DataTransferProgress>();
+    auto* watcher = new QFutureWatcher<bool>(rootObject);
+    auto* progress_timer = new QTimer(watcher);
+
+    QObject::connect(progress, &Frontend::QtProgressDialog::canceled, watcher,
+                     [state] { state->cancelled.store(true, std::memory_order_relaxed); });
+    QObject::connect(progress_timer, &QTimer::timeout, progress, [progress, state] {
+        if (!state->cancelled.load(std::memory_order_relaxed)) {
+            progress->setValue(state->percent.load(std::memory_order_relaxed));
+        }
+    });
+    QObject::connect(watcher, &QFutureWatcher<bool>::finished, progress,
+                     [=, completed = std::move(completed)] {
+                         progress_timer->stop();
+                         const bool succeeded = watcher->result();
+                         const bool cancelled = state->cancelled.load(std::memory_order_relaxed);
+                         progress->close();
+                         progress->deleteLater();
+                         watcher->deleteLater();
+                         completed(succeeded, cancelled);
+                     });
+
+    progress->show();
+    progress_timer->start(50);
+    watcher->setFuture(QtConcurrent::run([state, transfer = std::move(transfer)] {
+        return transfer([state](std::size_t total, std::size_t processed) {
+            if (state->cancelled.load(std::memory_order_relaxed)) {
+                return false;
+            }
+            const int percent =
+                total == 0 ? 0 : static_cast<int>(100.0 * std::min(processed, total) / total);
+            state->percent.store(percent, std::memory_order_relaxed);
+            return true;
+        });
+    }));
+}
+
+} // namespace
 
 void InstallFirmware(const QString& location, bool recursive) {
     // Initialize a progress dialog.
@@ -160,11 +215,15 @@ void InstallFirmware(const QString& location, bool recursive) {
 
     if (results.size() > 0) {
         const auto failed_names =
-            QString::fromStdString(fmt::format("{}", fmt::join(results, "\n")));
+            QString::fromStdString(fmt::format("{}", fmt::join(results, ", ")));
         progress->close();
-        QtCommon::Frontend::Critical(
-            tr("Firmware integrity verification failed!"),
-            tr("Verification failed for the following files:\n\n%1").arg(failed_names));
+        if (QtCommon::Frontend::ShowChoice(
+                QtCommon::Frontend::Icon::Critical, tr("Firmware verification failed"),
+                MissingFilesText(results.size(), failed_names), tr("Copy list"), tr("Close"),
+                QtCommon::Frontend::ChoiceKind::Outlined)) {
+            QGuiApplication::clipboard()->setText(
+                QString::fromStdString(fmt::format("{}", fmt::join(results, "\n"))));
+        }
         return;
     }
 
@@ -173,11 +232,11 @@ void InstallFirmware(const QString& location, bool recursive) {
 
     const auto pair = FirmwareManager::GetFirmwareVersion(*system);
     const auto firmware_data = pair.first;
-    const std::string display_version(firmware_data.display_version.data());
+    const std::string display_version = firmware_data.DisplayVersion();
 
     result = FirmwareInstallResult::Success;
-    QtCommon::Frontend::Information(successTitle, GetFirmwareInstallResultString(result).arg(
-                                                      QString::fromStdString(display_version)));
+    QtCommon::Frontend::Success(successTitle, GetFirmwareInstallResultString(result).arg(
+                                                  QString::fromStdString(display_version)));
 }
 
 QString UnzipFirmwareToTmp(const QString& location) {
@@ -220,11 +279,11 @@ void VerifyGameContents(const std::string& game_path) {
 
     switch (result) {
     case ContentManager::GameVerificationResult::Success:
-        QtCommon::Frontend::Information(rootObject, tr("Integrity verification succeeded!"),
-                                        tr("The operation completed successfully."));
+        QtCommon::Frontend::Success(rootObject, tr("Integrity verification succeeded!"),
+                                    tr("The operation completed successfully."));
         break;
     case ContentManager::GameVerificationResult::Failed:
-        QtCommon::Frontend::Critical(rootObject, tr("Integrity verification failed!"),
+        QtCommon::Frontend::Critical(rootObject, tr("Verification failed"),
                                      tr("File contents may be corrupt or missing."));
         break;
     case ContentManager::GameVerificationResult::NotImplemented:
@@ -250,7 +309,7 @@ void InstallKeys() {
     const QString resMsg = GetKeyInstallResultString(result);
     switch (result) {
     case FirmwareManager::KeyInstallResult::Success:
-        QtCommon::Frontend::Information(tr("Decryption Keys install succeeded"), resMsg);
+        QtCommon::Frontend::Success(tr("Decryption Keys install succeeded"), resMsg);
         break;
     default:
         QtCommon::Frontend::Critical(tr("Decryption Keys install failed"), resMsg);
@@ -279,14 +338,18 @@ void VerifyInstalledContents() {
     progress->close();
 
     if (result.empty()) {
-        QtCommon::Frontend::Information(tr("Integrity verification succeeded!"),
-                                        tr("The operation completed successfully."));
+        QtCommon::Frontend::Success(tr("Integrity verification succeeded!"),
+                                    tr("The operation completed successfully."));
     } else {
         const auto failed_names =
-            QString::fromStdString(fmt::format("{}", fmt::join(result, "\n")));
-        QtCommon::Frontend::Critical(
-            tr("Integrity verification failed!"),
-            tr("Verification failed for the following files:\n\n%1").arg(failed_names));
+            QString::fromStdString(fmt::format("{}", fmt::join(result, ", ")));
+        if (QtCommon::Frontend::ShowChoice(
+                QtCommon::Frontend::Icon::Critical, tr("Verification failed"),
+                MissingFilesText(result.size(), failed_names), tr("Copy list"), tr("Close"),
+                QtCommon::Frontend::ChoiceKind::Outlined)) {
+            QGuiApplication::clipboard()->setText(
+                QString::fromStdString(fmt::format("{}", fmt::join(result, "\n"))));
+        }
     }
 }
 
@@ -345,15 +408,42 @@ void FixProfiles() {
 
 void ClearDataDir(FrontendCommon::DataManager::DataDir dir, const std::string& user_id) {
     using namespace QtCommon::Frontend;
-    auto result = Warning(tr("Really clear data?"), tr("Important data may be lost!"), Yes | No);
-
-    if (result != Yes)
+    using FrontendCommon::DataManager::DataDir;
+    QString title = tr("Clear this data?");
+    QString clear = tr("Clear");
+    switch (dir) {
+    case DataDir::Saves:
+        title = tr("Clear saves?");
+        clear = tr("Clear saves");
+        break;
+    case DataDir::UserNand:
+        title = tr("Clear installed games, updates and DLC?");
+        break;
+    case DataDir::SysNand:
+        title = tr("Clear firmware and system data?");
+        break;
+    case DataDir::Mods:
+        title = tr("Clear mods?");
+        clear = tr("Clear mods");
+        break;
+    case DataDir::Shaders:
+        title = tr("Clear shaders?");
+        clear = tr("Clear shaders");
+        break;
+    }
+    const QString text =
+        dir == DataDir::Saves
+            ? tr("The selected profile's saves are deleted. This cannot be undone, and Lichii "
+                 "asks once more.")
+            : tr("These files are deleted. This cannot be undone, and Lichii asks once more.");
+    if (!ShowChoice(Icon::Critical, title, text, clear, tr("Cancel"), ChoiceKind::Danger)) {
         return;
+    }
 
-    result = Warning(tr("Are you REALLY sure?"),
-                     tr("Once deleted, your data will NOT come back!\n"
-                        "Only do this if you're 100% sure you want to delete this data."),
-                     Yes | No);
+    auto result = Warning(tr("Are you REALLY sure?"),
+                          tr("Once deleted, your data will NOT come back!\n"
+                             "Only do this if you're 100% sure you want to delete this data."),
+                          Yes | No);
 
     if (result != Yes)
         return;
@@ -383,42 +473,26 @@ void ExportDataDir(FrontendCommon::DataManager::DataDir data_dir, const std::str
         tr("Exporting data. This may take a while..."), tr("Cancel"), 0, 100);
 
     progress->setTitle(tr("Exporting"));
-    progress->show();
 
-    auto progress_callback = [=](size_t total_size, size_t processed_size) {
-        QMetaObject::invokeMethod(
-            progress, "setValue", Qt::DirectConnection,
-            Q_ARG(int, static_cast<int>((processed_size * 100) / total_size)));
-        return !progress->wasCanceled();
-    };
-
-    QFuture<bool> future = QtConcurrent::run([=]() {
-        return QtCommon::Compress::compressDir(zip_dump_location, QString::fromStdString(dir),
-                                               QtCommon::Compress::Options(), progress_callback);
-    });
-
-    QFutureWatcher<bool>* watcher = new QFutureWatcher<bool>(rootObject);
-
-    QObject::connect(watcher, &QFutureWatcher<bool>::finished, rootObject, [=]() {
-        progress->close();
-
-        if (watcher->result()) {
-            Information(tr("Exported Successfully"), tr("Data was exported successfully."));
-        } else if (progress->wasCanceled()) {
-            Information(tr("Export Cancelled"), tr("Export was cancelled by the user."));
-        } else {
-            Critical(
-                tr("Export Failed"),
-                tr("Ensure you have write permissions on the targeted directory and try again."));
-        }
-
-        progress->deleteLater();
-        watcher->deleteLater();
-        if (callback)
-            callback();
-    });
-
-    watcher->setFuture(future);
+    RunDataTransfer(
+        progress,
+        [zip_dump_location, dir](const QtProgressCallback& report_progress) {
+            return Compress::compressDir(zip_dump_location, QString::fromStdString(dir),
+                                         Compress::Options(), report_progress);
+        },
+        [callback = std::move(callback)](bool succeeded, bool cancelled) {
+            if (succeeded) {
+                Success(tr("Exported Successfully"), tr("Data was exported successfully."));
+            } else if (cancelled) {
+                Information(tr("Export Cancelled"), tr("Export was cancelled by the user."));
+            } else {
+                Critical(tr("Export Failed"),
+                         tr("Ensure you have write permissions on the targeted directory and try "
+                            "again."));
+            }
+            if (callback)
+                callback();
+        });
 }
 
 void ImportDataDir(FrontendCommon::DataManager::DataDir data_dir, const std::string& user_id,
@@ -442,59 +516,36 @@ void ImportDataDir(FrontendCommon::DataManager::DataDir data_dir, const std::str
     if (button != QtCommon::Frontend::Yes)
         return;
 
-    QtProgressDialog* progress =
+    auto* progress =
         newProgressDialogPtr(tr("Importing data. This may take a while..."), tr("Cancel"), 0, 100);
 
     progress->setTitle(tr("Importing"));
-    progress->show();
 
-    // to prevent GUI mangling we have to run this in a thread as well
-    QFuture<bool> delete_future = QtConcurrent::run([=]() {
-        FrontendCommon::DataManager::ClearDir(data_dir, user_id);
-        return !progress->wasCanceled();
-    });
-
-    QFutureWatcher<bool>* delete_watcher = new QFutureWatcher<bool>(rootObject);
-    delete_watcher->setFuture(delete_future);
-
-    QObject::connect(delete_watcher, &QFutureWatcher<bool>::finished, rootObject, [=]() {
-        auto progress_callback = [=](size_t total_size, size_t processed_size) {
-            QMetaObject::invokeMethod(
-                progress, "setValue", Qt::DirectConnection,
-                Q_ARG(int, static_cast<int>((processed_size * 100) / total_size)));
-            return !progress->wasCanceled();
-        };
-
-        QFuture<bool> future = QtConcurrent::run([=]() {
-            return !QtCommon::Compress::extractDir(zip_dump_location, QString::fromStdString(dir),
-                                                   progress_callback)
+    RunDataTransfer(
+        progress,
+        [data_dir, user_id, zip_dump_location, dir](const QtProgressCallback& report_progress) {
+            if (!report_progress(0, 0)) {
+                return false;
+            }
+            FrontendCommon::DataManager::ClearDir(data_dir, user_id);
+            return report_progress(0, 0) &&
+                   !Compress::extractDir(zip_dump_location, QString::fromStdString(dir),
+                                         report_progress)
                         .empty();
-        });
-
-        QFutureWatcher<bool>* watcher = new QFutureWatcher<bool>(rootObject);
-
-        QObject::connect(watcher, &QFutureWatcher<bool>::finished, rootObject, [=]() {
-            progress->close();
-
-            // this sucks
-            if (watcher->result()) {
-                Information(tr("Imported Successfully"), tr("Data was imported successfully."));
-            } else if (progress->wasCanceled()) {
+        },
+        [callback = std::move(callback)](bool succeeded, bool cancelled) {
+            if (succeeded) {
+                Success(tr("Imported Successfully"), tr("Data was imported successfully."));
+            } else if (cancelled) {
                 Information(tr("Import Cancelled"), tr("Import was cancelled by the user."));
             } else {
                 Critical(tr("Import Failed"),
                          tr("Ensure you have read permissions on the targeted directory and try "
                             "again."));
             }
-
-            progress->deleteLater();
-            watcher->deleteLater();
             if (callback)
                 callback();
         });
-
-        watcher->setFuture(future);
-    });
 }
 
 bool CheckKeys() {

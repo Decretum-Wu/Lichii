@@ -123,7 +123,7 @@ set(SHADER_FILES
 
 if (HAIKUOS)
     # glslangValidator WILL crash, glslang will not
-    set(GLSLANGVALIDATOR "glslang")
+    set(GLSLANGVALIDATOR "glslang" CACHE STRING "Shader compiler")
 else()
     # Normal sane platform who doesn't have a CRASHING glslangValidator
     find_program(GLSLANGVALIDATOR "glslangValidator")
@@ -191,6 +191,8 @@ foreach(SOURCE_FILE IN ITEMS ${SHADER_FILES})
         set(SPIRV_DEPENDENCIES)
         if (FILENAME MATCHES "^smaa_")
             list(APPEND SPIRV_DEPENDENCIES ${CMAKE_CURRENT_SOURCE_DIR}/opengl_smaa.glsl)
+        elseif (FILENAME MATCHES "^queries_prefix_scan_sum")
+            list(APPEND SPIRV_DEPENDENCIES ${CMAKE_CURRENT_SOURCE_DIR}/queries_prefix_scan_common.glsl)
         elseif (FILENAME STREQUAL "convert_abgr8_to_x8d24.frag" OR
             FILENAME STREQUAL "convert_x8d24_to_abgr8.frag")
             list(APPEND SPIRV_DEPENDENCIES ${CMAKE_CURRENT_SOURCE_DIR}/x8d24_conversion.glsl)
@@ -292,7 +294,7 @@ set(FSR3_VARIANTS
     "rcas|rcas|none"
 )
 
-foreach(FSR3_PROFILE IN ITEMS hdr ldr)
+foreach(FSR3_PROFILE IN ITEMS hdr ldr std)
 foreach(VARIANT IN ITEMS ${FSR3_VARIANTS})
     string(REPLACE "|" ";" VARIANT_PARTS "${VARIANT}")
     list(GET VARIANT_PARTS 0 FSR3_NAME)
@@ -309,6 +311,11 @@ foreach(VARIANT IN ITEMS ${FSR3_VARIANTS})
         set(FSR3_PROFILE_FLAGS -DFFX_FSR3UPSCALER_OPTION_HDR_COLOR_INPUT=0
                                -DFFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH=0)
         string(APPEND FSR3_NAME "_ldr")
+    elseif (FSR3_PROFILE STREQUAL "std")
+        # HDR colour with standard (not reversed) depth: Fast Fusion.
+        set(FSR3_PROFILE_FLAGS -DFFX_FSR3UPSCALER_OPTION_HDR_COLOR_INPUT=1
+                               -DFFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH=0)
+        string(APPEND FSR3_NAME "_std")
     else()
         set(FSR3_PROFILE_FLAGS -DFFX_FSR3UPSCALER_OPTION_HDR_COLOR_INPUT=1
                                -DFFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH=1)

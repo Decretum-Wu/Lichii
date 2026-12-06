@@ -12,6 +12,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include <boost/container/small_vector.hpp>
 #include <boost/container/static_vector.hpp>
 
 #include "common/common_types.h"
@@ -225,6 +226,7 @@ private:
     /// Remembers render target 0 of a draw that can hold Ocarina of Time's tonemapped image.
     void TrackOotTonemappedImage();
     bool TryNx2IndirectReset(bool is_indexed, u32 instance_count);
+    bool MayRunNx2IndirectReset(bool is_indexed, u32 instance_count, bool on_back);
 
     /// EDEN_NX2_RENDER_UNLEND, on the back: resolves the pipeline and the buffer half of a warm
     /// direct draw and posts the rest to GPURender. False when the draw has to be lent instead.
@@ -302,6 +304,7 @@ private:
     }
     /// What a draw leaves for Ocarina of Time's upscalers once recorded.
     void NoteOcarinaDraw(const GraphicsPipeline& pipeline);
+    void MarkOcarinaEffectsIfAlive();
 
     void FlushWork(bool ends_pass = false);
 
@@ -370,6 +373,11 @@ private:
                           u32 max_bindings, VertexInputState& state);
     /// Dynamic vertex input states built before, by the registers they were built from.
     VideoCommon::VertexInputCache<VertexInputState> vertex_input_cache;
+    /// The vertex stream strides the vertex input was last recorded with, and the streams its
+    /// attributes read: without extended dynamic state only the vertex input gives the host the
+    /// strides (UpdateVertexInput).
+    std::array<u32, VideoCommon::VertexInputKey::MaxEntries> input_strides{};
+    u32 input_stride_streams{};
 
     /// Clears a 3D color target whose slices the framebuffer can't reach. Returns true when handled.
     bool ClearVolumeSlices(const Tegra::Engines::Maxwell3D::Regs& regs,
@@ -459,6 +467,9 @@ private:
     bool oot_live_failed{};
     const char* oot_fallback_reason{};
     u32 oot_fallback_repeats{};
+    /// The frame the upscaler may be asked again after a reason it keeps declining, 0 when it is
+    /// not parked. Parked frames keep the network bypassed, which costs no upscaler attempt.
+    u64 oot_fallback_retry_frame{};
     std::optional<u64> oot_dlss_frame;
     std::array<f32, 2> oot_jitter_applied{}; ///< in the viewport state now (render pixels)
     std::array<f32, 2> oot_jitter_offset{};  ///< what oot_jitter_frame's scene draws used
@@ -468,7 +479,9 @@ private:
     VkImage oot_4k_guest_present{};
     std::optional<u64> oot_effects_frame;
     GPUVAddr oot_effects_address{};
-    VkImageView oot_effects_scene{};
+    VideoCommon::ImageViewId oot_effects_view{};
+    u32 oot_effects_generation{};
+    u32 oot_effects_stale_warnings{};
     struct OcarinaActorPose {
         u64 frame{};
         const Tegra::MemoryManager* channel{};
@@ -508,9 +521,10 @@ private:
     bool mesh_draw{}; ///< the draw being prepared uses a task/mesh pipeline
     /// Fragment output components the dynamic color write mask was last recorded with
     u32 last_color_output_mask{};
+    u32 last_integer_targets{};
+    /// The render targets' formats the integer mask above was taken from
+    u64 last_target_formats{};
     VideoCommon::OotNetwork::BypassState oot_network_bypass;
-    u32 mesh_emulation_groups{};             ///< mesh workgroups of the emulated draw
-    u32 mesh_emulation_vertices_per_group{}; ///< 0 unless the draw is an emulated mesh draw
     /// Mesh emulation diagnostics with a task program: one draw's distribution arguments.
     struct {
         std::span<const u8> args;
@@ -519,11 +533,6 @@ private:
         u32 capacity{};
         bool pending{};
     } mesh_task_probe;
-    /// With a task program: the vkCmdDrawIndirect arguments the distribution pass writes.
-    struct {
-        VkBuffer buffer{};
-        VkDeviceSize offset{};
-    } mesh_emulation_indirect;
     /// Mesh emulation diagnostics: one draw's output, read back once the GPU has written it.
     struct MeshEmulationProbe {
         std::span<const u8> data;
@@ -556,8 +565,10 @@ private:
     /// Mesh emulation: the draw's staging buffers, held until its commands are recorded.
     /// Configure can submit (an ASTC decode, a full descriptor buffer ring), so the tick when
     /// they were requested may be older than the submission that writes them.
-    boost::container::static_vector<StagingBufferRef, 4> mesh_draw_buffers;
+    boost::container::small_vector<StagingBufferRef, 4> mesh_draw_buffers;
     bool mesh_arena_used{};
+    bool mesh_chunking_logged{};
+    bool PrepareMeshEmulation(GraphicsPipeline& pipeline, bool is_indexed);
     void ReleaseMeshEmulationBuffers();
 
     /// Fast draw (nx2_fast_draw.h): what the last recorded draw left bound.

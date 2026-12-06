@@ -286,6 +286,8 @@ public:
         return ResultStatus::ErrorNotImplemented;
     }
 
+    virtual std::optional<u64> ReadSwitch2ProgramId(u64 program_id) const;
+
     /**
      * Get the RomFS of the application
      * Since the RomFS can be huge, we return a file reference instead of copying to a buffer
@@ -318,6 +320,11 @@ public:
      */
     virtual bool IsRomFSUpdatable() const {
         return true;
+    }
+
+    /// Whether the program boots its title's enabled installed update's ExeFS.
+    virtual bool BootsInstalledUpdate() const {
+        return false;
     }
 
     /**
