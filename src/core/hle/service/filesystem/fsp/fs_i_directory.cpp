@@ -3,6 +3,7 @@
 
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "core/file_sys/errors.h"
 #include "core/file_sys/fs_filesystem.h"
 #include "core/file_sys/savedata_factory.h"
 #include "core/hle/service/cmif_serialization.h"
@@ -15,7 +16,8 @@ IDirectory::IDirectory(Core::System& system_, FileSys::VirtualDir directory_,
     : ServiceFramework{system_, "IDirectory"},
       backend(std::make_unique<FileSys::Fsa::IDirectory>(directory_, mode)) {
     static const FunctionInfo functions[] = {
-        {0, D<&IDirectory::Read>, "Read"},
+        {0, D<&IDirectory::Read, FileSys::ResultAllocationMemoryFailedInFileSystemBuddyHeapA>,
+         "Read"},
         {1, D<&IDirectory::GetEntryCount>, "GetEntryCount"},
     };
     RegisterHandlers(functions);
