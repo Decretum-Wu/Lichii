@@ -447,7 +447,14 @@ public:
             new_query->flags |= VideoCommon::QueryFlagBits::HasTimestamp;
         }
         if (!current_query) {
-            new_query->flags |= VideoCommon::QueryFlagBits::IsFinalValueSynced;
+            if (!has_gpu_carry || !reset_boundaries.empty()) {
+                new_query->flags |= VideoCommon::QueryFlagBits::IsFinalValueSynced;
+                return index;
+            }
+            // No sample since the last presync, which carried the count: the report is that
+            // carry, known once the fence lands and its operation adds the amend value. Final now
+            // at zero, an early read (a macro's DMA read of an occlusion result) would get 0.
+            pending_flush_queries.push_back(index);
             return index;
         }
         new_query->start_bank_id = current_query->start_bank_id;
