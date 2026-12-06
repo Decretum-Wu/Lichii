@@ -131,6 +131,29 @@ def run_tone(exe, user, fixture, tone, preview):
                 screen_shot(f"{tag}-06-settings-combo-open")
                 sh.keys(0x1B)
                 time.sleep(0.5)
+            reset = named(settings, "Reset all settings") or named(settings, "Reset", exact=True)
+            if reset is None:
+                # The reset row sits further down the General page.
+                for _ in range(6):
+                    x, y = sh.center({"rect": list(sh.window_rect(settings))})
+                    user32.SetCursorPos(x + 100, y)
+                    user32.mouse_event(0x0800, 0, 0, sh.ctypes.c_uint32(-120 * 6 & 0xFFFFFFFF).value, 0)
+                    time.sleep(0.5)
+                    reset = named(settings, "Reset all settings") or named(settings, "Reset", exact=True)
+                    if reset:
+                        break
+            if reset:
+                b = sh.top_windows(proc.pid)
+                click_element(reset)
+                time.sleep(1.2)
+                screen_shot(f"{tag}-08-dialog-reset")
+                sh.keys(0x1B)
+                time.sleep(0.8)
+                for w in sh.top_windows(proc.pid):
+                    if w not in b and w != settings:
+                        user32.PostMessageW(w, 0x10, 0, 0)
+            else:
+                sh.note(f"{tag}: no reset button found")
             if preview:
                 chip = named(settings, "UI", exact=True)
                 if chip:
@@ -155,29 +178,6 @@ def run_tone(exe, user, fixture, tone, preview):
                 if general:
                     click_element(general)
                     time.sleep(0.8)
-            reset = named(settings, "Reset all settings") or named(settings, "Reset", exact=True)
-            if reset is None:
-                # The reset row sits further down the General page.
-                for _ in range(6):
-                    x, y = sh.center({"rect": list(sh.window_rect(settings))})
-                    user32.SetCursorPos(x + 100, y)
-                    user32.mouse_event(0x0800, 0, 0, sh.ctypes.c_uint32(-120 * 6 & 0xFFFFFFFF).value, 0)
-                    time.sleep(0.5)
-                    reset = named(settings, "Reset all settings") or named(settings, "Reset", exact=True)
-                    if reset:
-                        break
-            if reset:
-                b = sh.top_windows(proc.pid)
-                click_element(reset)
-                time.sleep(1.2)
-                screen_shot(f"{tag}-08-dialog-reset")
-                sh.keys(0x1B)
-                time.sleep(0.8)
-                for w in sh.top_windows(proc.pid):
-                    if w not in b and w != settings:
-                        user32.PostMessageW(w, 0x10, 0, 0)
-            else:
-                sh.note(f"{tag}: no reset button found")
             sh.close(settings)
         else:
             sh.note("Settings did not open on Ctrl+,")

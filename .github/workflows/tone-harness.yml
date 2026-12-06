@@ -73,7 +73,7 @@ jobs:
 
       - name: Screenshot tones
         shell: pwsh
-        run: python tools/ci/ui-harness/tone_harness.py app out 0
+        run: python tools/ci/ui-harness/tone_harness.py app out -25 0 100
 
       - uses: actions/upload-artifact@v4
         if: always()
