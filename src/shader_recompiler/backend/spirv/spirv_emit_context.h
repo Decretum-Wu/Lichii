@@ -344,6 +344,7 @@ public:
     u32 rescaling_textures_member_index{};
     u32 rescaling_images_member_index{};
     u32 rescaling_downfactor_member_index{};
+    u32 pointer_windows_member_index{};
     u32 mesh_base_member_index{};
     u32 texture_rescaling_index{};
     u32 image_rescaling_index{};
@@ -532,7 +533,7 @@ private:
     bool UsesMeshPushConstants() const noexcept {
         return runtime_info.mesh_as_compute || runtime_info.mesh_primitive_id_base;
     }
-    void DefineRescalingInputPushConstant(bool mesh_render_area = false);
+    void DefineRescalingInputPushConstant(const Info& info, bool render_area);
     void DefineRescalingInputUniformConstant();
     void DefineRenderArea(const Info& info);
 
