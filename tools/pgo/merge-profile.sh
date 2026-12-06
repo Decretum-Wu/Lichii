@@ -35,15 +35,19 @@ if (( ${#inputs[@]} == 0 )); then
     exit 1
 fi
 
-"$profdata" merge --instr -o "$out" "${inputs[@]}"
-"$profdata" show --instr "$out" | grep -E '^(Total functions|Maximum function count|Total count):'
+# Merged beside the output and moved over it only once checked, so a failure keeps the old profile.
+tmp=$(mktemp "$out.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+"$profdata" merge --instr -o "$tmp" "${inputs[@]}"
+"$profdata" show --instr "$tmp" | grep -E '^(Total functions|Maximum function count|Total count):'
 
 # A file-local function is named "<path>;<symbol>". An absolute path means the instrumented build
 # lacked the release job's strip and prefix map, and those functions would never match.
-absolute=$("$profdata" show --instr --all-functions "$out" |
+absolute=$("$profdata" show --instr --all-functions "$tmp" |
     grep -E '^  [^ ].*;' | grep -cE '^  (/|[A-Za-z]:)' || true)
 if (( absolute > 0 )); then
     echo "$absolute file-local functions are keyed by an absolute path: build the instrumented binary with release-binaries' pgo_train" >&2
     exit 1
 fi
+mv -f "$tmp" "$out"
 echo "Wrote $out from ${#inputs[@]} .profraw files"
