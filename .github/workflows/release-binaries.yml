@@ -49,21 +49,17 @@ permissions:
 # eglantine.profdata (LLVM 23); bump it when a refreshed profile needs a newer LLVM.
 env:
   PGO_LLVM_VERSION: "23"
-  # The Linux PGO summary warns when the build gives more missing-profile warnings than
+  # Both PGO summaries warn when the build gives more missing-profile warnings than
   # PGO_MISSING_MAX (one per function and translation unit the profile has no entry for), and
   # when more functions than PGO_MISMATCH_MAX lost profile data that had counts (hash
-  # mismatches, template and inline functions included). Empty, it only counts. Both are limits
-  # for a profile trained on this tree: one trained in one checkout and built in another gave
-  # 1,282 missing-profile warnings and one function with counts lost (lichii-cmd's main, which
-  # shares the name of lichii's), for which 3000 and 10 leave room for later code and still flag
-  # a profile that no longer fits. eglantine.profdata was trained on Eglantine's tree, with its
-  # author's paths and a newer libstdc++: upstream's nightly of 30 November (unpinned, without
-  # the template-mismatch flag below) logged 848 hash mismatches with counts with it (847 distinct
-  # names), and no run has reported its missing-profile count yet. Limits fitted to a profile trained
-  # here would warn on every run with it, so they are left unset until one is committed
-  # (docs/CI.md).
-  PGO_MISSING_MAX: ""
-  PGO_MISMATCH_MAX: ""
+  # mismatches, template and inline functions included). They warn only; empty, they only count.
+  # A profile trained in one checkout and built in another gave 1,282 missing-profile warnings and
+  # one function with counts lost, and the Windows profile had lost 336 functions with counts and
+  # about half its gain a week after training (#2526): 3000 and 100 flag a profile well before
+  # that. Both committed profiles are past them, so every run warns until they are retrained
+  # (docs/CI.md, "Training a PGO profile").
+  PGO_MISSING_MAX: "3000"
+  PGO_MISMATCH_MAX: "100"
   # The GCC whose C++ standard library headers the Linux PGO build compiles against, and the clang
   # build that trained the profile. A profile hashes each function's control flow with the std::
   # code inlined into it, so training and the job must use the same headers. The runner image
@@ -272,6 +268,7 @@ jobs:
             "clang-$PGO_LLVM_VERSION" "lld-$PGO_LLVM_VERSION" "g++-$PGO_GCC_MAJOR" "${runtime[@]}"
           "clang-$PGO_LLVM_VERSION" --version
           installed=$(dpkg-query -W -f '${Version}' "clang-$PGO_LLVM_VERSION" | sed 's/^[0-9]*://')
+          echo "clang-$PGO_LLVM_VERSION package build: $installed"
           if [ -n "${PGO_CLANG_BUILD:-}" ] && [ "$installed" != "$PGO_CLANG_BUILD" ]; then
             echo "::warning::clang-$PGO_LLVM_VERSION is $installed, not the $PGO_CLANG_BUILD that trained ${{ matrix.profile }}; a different build can change function hashes (see the mismatch summary and docs/CI.md)"
           fi
@@ -483,10 +480,11 @@ jobs:
       # A profile older than the source only warns: functions changed since training lose their
       # profile data and are optimized as in the ThinLTO build. clang-cl 22 reads LLVM's indexed
       # profile format 13, so the profile must come from the LLVM that tools/windows installs.
-      # File-local function names are made independent of the checkout as on Linux: the strip
-      # option for the profile's file prefix, and the macro prefix map for the source path that
-      # clang-cl hashes into anonymous namespace names (?A0x<hash>@). The warning flags are
-      # Linux's, so the summary counts the same things (docs/CI.md, Windows PGO profile).
+      # File-local function names drop the checkout as on Linux: the strip option for the
+      # profile's file prefix, and the macro prefix map for the source path that clang-cl hashes
+      # into anonymous namespace names (?A0x<hash>@). clang-cl 22 still hashes the unmapped path,
+      # D:\a\Lichii\Lichii on every runner and pgo_train build; LLVM 23 hashes the mapped one.
+      # The warning flags are Linux's, so the summary counts the same things (docs/CI.md).
       - name: Configure Windows
         if: startsWith(matrix.platform, 'windows')
         shell: bash

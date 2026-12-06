@@ -7,15 +7,18 @@ A profile names a file-local (static or anonymous-namespace) function "<source p
 The release jobs strip those paths down to the source root (docs/CI.md), so a profile trained
 without that mapping keys its local functions by the training checkout and they never match.
 This rewrites each mapped path prefix and, for MSVC symbols, the ?A0x<hash>@ anonymous namespace
-tag that clang-cl derives from the same path (xxh3 of it, truncated to 32 bits), then writes the
+tag that clang-cl derives from the source path (xxh3 of it, truncated to 32 bits), then writes the
 profile again with llvm-profdata. Use the llvm-profdata of the LLVM the job compiles with: an
 older reader refuses a newer writer's format.
+
+clang-cl 22 hashes the path as the build passed it, which -fmacro-prefix-map does not change
+(LLVM 23 hashes the mapped path), so --anon-prefix gives the checkout the job builds in.
 
 Example (Windows profile trained in C:\lx\src-PGO with its build in C:\lx\build-instr-PGO):
 
     python3 -I tools/pgo/remap_profile_paths.py --llvm-profdata llvm-profdata-22 \
         --map 'C:\lx\build-instr-PGO\=build\release\' --map 'C:\lx\src-PGO\=' \
-        lichii-windows.profdata lichii-windows.profdata
+        --anon-prefix 'D:\a\Lichii\Lichii\' lichii-windows.profdata lichii-windows.profdata
 """
 
 import argparse
@@ -52,7 +55,7 @@ def totals(listing):
     return [line for line in listing.splitlines() if line.startswith(TOTALS)]
 
 
-def remap(name, maps, stats):
+def remap(name, maps, anon_prefix, stats):
     path, sep, symbol = name.partition(";")
     if not sep:
         return None
@@ -68,7 +71,7 @@ def remap(name, maps, stats):
         if tags != {anon_hash(path)}:
             stats["foreign anonymous namespace tag"] += 1
             return None
-        symbol = symbol.replace("?A0x%s@" % tags.pop(), "?A0x%s@" % anon_hash(new_path))
+        symbol = symbol.replace("?A0x%s@" % tags.pop(), "?A0x%s@" % anon_hash(anon_prefix + new_path))
         stats["anonymous namespace"] += 1
     stats["remapped"] += 1
     return new_path + ";" + symbol
@@ -79,6 +82,9 @@ def main():
     parser.add_argument("--llvm-profdata", required=True)
     parser.add_argument("--map", action="append", required=True, metavar="OLD=NEW",
                         help="path prefix to replace; the longest matching OLD wins")
+    parser.add_argument("--anon-prefix", default="", metavar="ROOT",
+                        help="prefix of the rewritten path that the compiler hashes into MSVC "
+                             "anonymous namespace names (the checkout, for clang-cl 22)")
     parser.add_argument("input")
     parser.add_argument("output")
     args = parser.parse_args()
@@ -94,7 +100,7 @@ def main():
              "foreign anonymous namespace tag": 0, "name with a space": 0}
     table = {}
     for name in names:
-        new_name = remap(name, maps, stats)
+        new_name = remap(name, maps, args.anon_prefix, stats)
         if new_name is None or new_name == name:
             continue
         if " " in name or " " in new_name:
