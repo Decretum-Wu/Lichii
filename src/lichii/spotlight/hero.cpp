@@ -27,6 +27,7 @@ public:
     explicit BannerGrip(Hero* hero_) : QWidget(hero_), hero(hero_) {
         setCursor(Qt::SizeVerCursor);
         setAttribute(Qt::WA_Hover);
+        setStyleSheet(QStringLiteral("background: transparent;"));
     }
 
 protected:
@@ -99,6 +100,8 @@ Hero::Hero(QWidget* parent)
     column->setContentsMargins(40, 8, 40, 0);
     column->setSpacing(12);
 
+    details->setObjectName(QStringLiteral("spotlightHeroDetails"));
+    details->setStyleSheet(QStringLiteral("#spotlightHeroDetails { background: transparent; }"));
     auto* metadata = new QHBoxLayout(details);
     metadata->setContentsMargins(0, 0, 0, 0);
     metadata->setSpacing(12);
