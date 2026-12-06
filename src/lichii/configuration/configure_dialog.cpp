@@ -812,7 +812,6 @@ void ConfigureDialog::BuildSettings() {
     const int controls = settings_page->AddCategory(
         tr("Controls"), tr("One controller per player; hotkeys work with keyboard and pad"),
         QStringLiteral("game-controller"), Tints::Lavender());
-    general_category = general;
 
     for (QWidget* page :
          std::initializer_list<QWidget*>{general_tab.get(), ui_tab.get(), web_tab.get()}) {
@@ -899,152 +898,268 @@ void ConfigureDialog::BuildSettings() {
 }
 
 void ConfigureDialog::SetupGraphics(int graphics) {
-    graphics_tab->hide();
-    settings_page->SetBuilder(graphics, [this, graphics] { BuildGraphics(graphics); });
-    for (const auto& [make, name] :
-         std::initializer_list<std::pair<std::function<QWidget*()>, QString>>{
-             {[this] { return graphics_tab.get(); }, tr("Graphics")},
-             {[this] { return graphics_advanced_tab.get(); }, tr("Advanced graphics")},
-             {[this] { return graphics_extensions_tab.get(); }, tr("Extras")},
-         }) {
-        settings_page->AddPage(graphics, make, name);
-    }
-    settings_page->SetAdvancedSubtitle(
-        graphics, tr("Advanced: for troubleshooting a game or tuning performance. Each "
-                     "section says when to touch it."));
     using Spotlight::AdvancedSection;
+    const QString main = tr("Graphics");
+    const QString advanced = tr("Advanced");
+    const QString extras = tr("Extras");
     settings_page->SetAdvancedSections(
         graphics,
         {
-            AdvancedSection{tr("Accuracy"),
-                            tr("Higher is closer to the console, lower is faster"),
-                            0,
-                            {QStringLiteral("gpu_accuracy|%1|%2")
-                                 .arg(tr("GPU mode"), tr("Choose Fast or Accurate")),
-                             QStringLiteral("dma_accuracy|%1").arg(tr("DMA accuracy")),
-                             QStringLiteral("gpu_fence_behavior|%1").arg(tr("GPU fence behaviour")),
-                             QStringLiteral("native_compute_write_mark|%1|%2")
-                                 .arg(tr("Switch 2 compute write mark"),
-                                      tr("Correctness knob for Switch 2 compute"))}},
+            AdvancedSection{tr("Preset"), {}, 0, {QStringLiteral("graphics_preset")}, main},
             AdvancedSection{
-                tr("Shaders"),
-                tr("When games stutter while new effects appear"),
+                tr("API settings"),
+                {},
                 0,
-                {QStringLiteral("use_disk_shader_cache|%1")
-                     .arg(tr("Keep a pipeline cache on disk")),
-                 QStringLiteral("use_vulkan_driver_pipeline_cache|%1")
-                     .arg(tr("Use the driver pipeline cache")),
-                 QStringLiteral("precache_shaders|%1")
-                     .arg(tr("Precache shaders before a game starts")),
-                 QStringLiteral("build_all_cached_shaders|%1|%2")
-                     .arg(tr("Build all cached shaders first"), tr("Longer start, fewer hitches")),
-                 QStringLiteral("use_asynchronous_shaders|%1|%2")
-                     .arg(tr("Don't wait for shaders still compiling"),
-                          tr("Draws skip effects that are not ready")),
-                 QStringLiteral(">native_async_draws|%1")
-                     .arg(tr("Switch 2 draws with unbuilt shaders")),
-                 QStringLiteral(">native_pipeline_wait_ms|%1").arg(tr("Wait per frame")),
-                 QStringLiteral(">skip_unbuilt_mesh_draws|%1")
-                     .arg(tr("Skip Switch 2 mesh draws with unbuilt shaders"))}},
-            AdvancedSection{
-                tr("Compatibility"),
-                tr("Change only when a game shows broken graphics"),
-                0,
-                {QStringLiteral("nvdec_emulation|%1").arg(tr("Video decoding (NVDEC)")),
-                 QStringLiteral("accelerate_astc|%1").arg(tr("ASTC decoding")),
-                 QStringLiteral("skip_cpu_inner_invalidation|%1")
-                     .arg(tr("Skip CPU inner invalidation")),
-                 QStringLiteral("sync_memory_operations|%1").arg(tr("Sync memory operations")),
-                 QStringLiteral("enable_compute_pipelines|%1|%2")
-                     .arg(tr("Compute pipelines"), tr("Intel Vulkan driver only")),
-                 QStringLiteral("use_reactive_flushing|%1").arg(tr("Reactive flushing")),
-                 QStringLiteral("barrier_feedback_loops|%1").arg(tr("Barrier feedback loops")),
-                 QStringLiteral("enable_buffer_history|%1").arg(tr("Buffer history")),
-                 QStringLiteral("fix_bloom_effects|%1|%2")
-                     .arg(tr("Fix bloom effects"), tr("For games with incorrect bloom")),
-                 QStringLiteral("dyna_state|%1|%2")
-                     .arg(tr("Extended dynamic state"), tr("Unavailable on macOS")),
-                 QStringLiteral("vertex_input_dynamic_state|%1")
-                     .arg(tr("Vertex input dynamic state")),
-                 QStringLiteral("mesh_shaders|%1").arg(tr("Mesh shaders")),
-                 QStringLiteral("sample_shading_fraction|%1").arg(tr("Sample shading"))}},
-            AdvancedSection{tr("Memory"),
-                            tr("For GPUs with little video memory"),
+                {QStringLiteral("backend|%1|%2")
+                     .arg(tr("Graphics API"), tr("Vulkan. OpenGL only for Switch 1 games on broken "
+                                                 "drivers.")),
+                 QStringLiteral("vulkan_device|%1").arg(tr("GPU"))},
+                main},
+            AdvancedSection{tr("Picture"),
+                            {},
                             0,
-                            {QStringLiteral("astc_recompression|%1").arg(tr("ASTC recompression")),
-                             QStringLiteral("vram_usage_mode|%1").arg(tr("VRAM use"))}},
-            AdvancedSection{tr("Device"),
-                            tr("Only for PCs with more than one GPU"),
-                            0,
-                            {QStringLiteral("backend|%1").arg(tr("Graphics API")),
-                             QStringLiteral("vulkan_device|%1").arg(tr("GPU"))}},
+                            {QStringLiteral("resolution_setup"),
+                             QStringLiteral("scaling_filter|%1").arg(tr("Scaling filter")),
+                             QStringLiteral(">fsr_sharpening_slider|%1").arg(tr("RCAS sharpness")),
+                             QStringLiteral("anti_aliasing"),
+                             QStringLiteral("aspect_ratio|%1").arg(tr("Aspect ratio")),
+                             QStringLiteral("fullscreen_mode|%1").arg(tr("Fullscreen mode")),
+                             QStringLiteral("fullscreen_on_start")},
+                            main},
             AdvancedSection{
                 tr("Frame rate"),
-                tr("Pacing and caps beyond the Everyday frame rate"),
+                {},
+                0,
+                {QStringLiteral("fps_limit|%1|%2").arg(tr("Max FPS"), tr("Auto follows the game")),
+                 QStringLiteral("nx2_frame_rate_limit|%1|%2")
+                     .arg(tr("Display refresh rate"),
+                          tr("The refresh rate games are told the screen runs at "
+                             "(Switch 2)")),
+                 QStringLiteral("use_vsync|%1").arg(tr("VSync"))},
+                main},
+            AdvancedSection{
+                tr("Upscaling"),
+                {},
                 1,
-                {QStringLiteral("nx2_frame_rate_limit|%1|%2")
-                     .arg(tr("Switch 2 refresh limit"),
-                          tr("Sets the guest display refresh, not the FPS cap")),
-                 QStringLiteral("frame_pacing_mode|%1").arg(tr("Frame pacing (Vulkan)")),
-                 QStringLiteral("async_presentation|%1").arg(tr("Asynchronous presentation")),
-                 QStringLiteral("use_video_framerate|%1")
-                     .arg(tr("Match video playback frame rate"))}},
+                {QStringLiteral("game_upscaling"),
+                 QStringLiteral("nvidia_dlss_quality|%1").arg(tr("NVIDIA DLSS quality")),
+                 QStringLiteral("nvidia_dlss_preset|%1").arg(tr("NVIDIA DLSS model preset")),
+                 QString{}},
+                main},
             AdvancedSection{
                 tr("Frame generation"),
-                tr("Fine-tuning for the FlyHigh and FSR methods"),
+                {},
                 1,
-                {QStringLiteral("frame_gen_target_rate|%1|%2")
+                {QStringLiteral("frame_gen"),
+                 QStringLiteral("frame_gen_target_rate|%1|%2")
                      .arg(tr("Target frame rate"), tr("Off uses the multiplier")),
                  QStringLiteral("frame_gen_flow_scale_auto|%1|%2")
                      .arg(tr("Flow scale"), tr("With Auto off, set the scale manually")),
                  QStringLiteral(">frame_gen_flow_scale"),
                  QStringLiteral("frame_gen_queue_target|%1").arg(tr("Queue target")),
                  QStringLiteral("frame_gen_flyhigh_protect_hud|%1|%2")
-                     .arg(tr("Keep the HUD still"), tr("FlyHigh only"))}},
-            AdvancedSection{tr("Display and HDR"),
-                            tr("How the picture reaches your screen"),
-                            1,
-                            {QStringLiteral("fullscreen_mode|%1").arg(tr("Fullscreen mode")),
-                             QStringLiteral("aspect_ratio|%1").arg(tr("Aspect ratio")),
-                             QStringLiteral("max_anisotropy|%1").arg(tr("Anisotropic filtering")),
-                             QStringLiteral(">hdr_swapchain|%1").arg(tr("HDR format")),
-                             QStringLiteral(">hdr_reference_white|%1").arg(tr("Reference white")),
-                             QStringLiteral(">hdr_peak_luminance|%1").arg(tr("Peak brightness"))}},
-            AdvancedSection{tr("Upscaling details"),
-                            tr("Quality of the Game upscaling choice"),
-                            1,
-                            {QString{}}},
+                     .arg(tr("Keep the HUD still"), tr("FlyHigh only"))},
+                main},
+            AdvancedSection{
+                tr("HDR"),
+                {},
+                1,
+                {QStringLiteral("hdr_mode|%1|%2")
+                     .arg(tr("HDR output"), tr("Needs an HDR-capable display and Vulkan")),
+                 QStringLiteral("hdr_swapchain|%1").arg(tr("HDR format")),
+                 QStringLiteral("hdr_reference_white|%1").arg(tr("Reference white")),
+                 QStringLiteral("hdr_peak_luminance|%1").arg(tr("Peak brightness"))},
+                main},
             AdvancedSection{
                 tr("Post-processing"),
-                tr("Filters drawn over the game"),
+                {},
                 1,
-                {QStringLiteral("post_shader_enabled|%1").arg(tr("Post-processing effects"))}},
+                {QStringLiteral("post_shader_enabled|%1").arg(tr("Post-processing effects"))},
+                main},
             AdvancedSection{
-                tr("Performance"),
-                tr("Trade power or stability for speed"),
+                tr("Accuracy"),
+                {},
+                0,
+                {QStringLiteral("gpu_accuracy|%1|%2")
+                     .arg(tr("GPU mode"), tr("The first thing to try for missing effects")),
+                 QStringLiteral("dma_accuracy|%1").arg(tr("DMA accuracy")),
+                 QStringLiteral("gpu_fence_behavior|%1").arg(tr("GPU fence behaviour"))},
+                advanced},
+            AdvancedSection{
+                tr("Shaders"),
+                {},
+                0,
+                {QStringLiteral("precache_shaders|%1")
+                     .arg(tr("Precache shaders before a game starts")),
+                 QStringLiteral("build_all_cached_shaders|%1|%2")
+                     .arg(tr("Build all cached shaders first"), tr("Longer start, fewer hitches")),
+                 QStringLiteral("native_async_draws|%1")
+                     .arg(tr("Switch 2 draws with unbuilt shaders"))},
+                advanced},
+            AdvancedSection{tr("Textures and memory"),
+                            {},
+                            0,
+                            {QStringLiteral("accelerate_astc|%1").arg(tr("ASTC decoding")),
+                             QStringLiteral("astc_recompression|%1").arg(tr("ASTC recompression")),
+                             QStringLiteral("vram_usage_mode|%1").arg(tr("VRAM use")),
+                             QStringLiteral("max_anisotropy|%1").arg(tr("Anisotropic filtering"))},
+                            advanced},
+            AdvancedSection{tr("Video"),
+                            {},
+                            1,
+                            {QStringLiteral("nvdec_emulation|%1").arg(tr("Video decoding (NVDEC)")),
+                             QStringLiteral("use_video_framerate|%1")
+                                 .arg(tr("Match video playback frame rate"))},
+                            advanced},
+            AdvancedSection{
+                tr("Sync and pacing"),
+                {},
                 1,
-                {QStringLiteral("force_max_clock|%1|%2")
-                     .arg(tr("Force maximum GPU clocks"), tr("Uses more power")),
+                {QStringLiteral("sync_memory_operations|%1").arg(tr("Sync memory operations")),
+                 QStringLiteral("use_reactive_flushing|%1").arg(tr("Reactive flushing")),
+                 QStringLiteral("enable_buffer_history|%1").arg(tr("Buffer history")),
+                 QStringLiteral("enable_compute_pipelines|%1|%2")
+                     .arg(tr("Compute pipelines"), tr("Intel Vulkan driver only"))},
+                advanced},
+            AdvancedSection{tr("Performance"),
+                            {},
+                            1,
+                            {QStringLiteral("force_max_clock|%1|%2")
+                                 .arg(tr("Force maximum GPU clocks"), tr("Uses more power")),
+                             QStringLiteral("render_thread|%1|%2")
+                                 .arg(tr("Render thread"), tr("Experimental"))},
+                            advanced},
+            AdvancedSection{
+                tr("Hacks"),
+                tr("Changing these from their default may cause issues"),
+                0,
+                {QStringLiteral("use_asynchronous_shaders|%1|%2")
+                     .arg(tr("Don't wait for shaders still compiling"),
+                          tr("Less stutter, brief missing objects")),
+                 QStringLiteral("skip_cpu_inner_invalidation|%1")
+                     .arg(tr("Skip CPU inner invalidation")),
+                 QStringLiteral("fix_bloom_effects|%1|%2")
+                     .arg(tr("Fix bloom effects"), tr("For games with incorrect bloom")),
                  QStringLiteral("gpu_unswizzle_enabled|%1").arg(tr("GPU unswizzle")),
-                 QStringLiteral(">gpu_unswizzle_texture_size|%1").arg(tr("Max texture size")),
-                 QStringLiteral(">gpu_unswizzle_stream_size|%1").arg(tr("Stream size")),
-                 QStringLiteral(">gpu_unswizzle_chunk_size|%1").arg(tr("Chunk size")),
-                 QStringLiteral("pin_gpu_threads|%1").arg(tr("Pin GPU threads to their own cores")),
-                 QStringLiteral("render_thread|%1|%2")
-                     .arg(tr("Render thread"), tr("Experimental"))}},
+                 QStringLiteral("pin_gpu_threads|%1")
+                     .arg(tr("Pin GPU threads to their own cores"))},
+                extras},
+            AdvancedSection{
+                tr("Vulkan extensions"),
+                {},
+                1,
+                {QStringLiteral("dyna_state|%1|%2")
+                     .arg(tr("Extended dynamic state"), tr("Unavailable on macOS")),
+                 QStringLiteral("mesh_shaders|%1").arg(tr("Mesh shaders")),
+                 QStringLiteral("sample_shading_fraction|%1").arg(tr("Sample shading"))},
+                extras},
         },
-        {QStringLiteral("game_dlss_network"), QStringLiteral("amd_fsr4"),
-         QStringLiteral("anti_aliasing"), QStringLiteral("ocarina_fsr"),
-         QStringLiteral("oot_anti_aliasing"), QStringLiteral("mkw_30fps"),
-         QStringLiteral("mkw_60fps"), QStringLiteral("mkw_60fps_fallback"),
-         QStringLiteral("mkw_dynamic_fps"), QStringLiteral("hyrule_dynamic_fps"),
-         QStringLiteral("hyrule_30fps"), QStringLiteral("frame_gen_dump_flow"),
-         QStringLiteral("use_asynchronous_gpu_emulation"), QStringLiteral("bg_button")});
+        {QStringLiteral("game_dlss_network"),
+         QStringLiteral("nvidia_dlss"),
+         QStringLiteral("amd_fsr4"),
+         QStringLiteral("anti_aliasing"),
+         QStringLiteral("ocarina_fsr"),
+         QStringLiteral("oot_anti_aliasing"),
+         QStringLiteral("mkw_30fps"),
+         QStringLiteral("mkw_60fps"),
+         QStringLiteral("mkw_60fps_fallback"),
+         QStringLiteral("mkw_dynamic_fps"),
+         QStringLiteral("hyrule_dynamic_fps"),
+         QStringLiteral("hyrule_30fps"),
+         QStringLiteral("frame_gen_dump_flow"),
+         QStringLiteral("use_asynchronous_gpu_emulation"),
+         QStringLiteral("bg_button"),
+         QStringLiteral("use_disk_shader_cache"),
+         QStringLiteral("use_vulkan_driver_pipeline_cache"),
+         QStringLiteral("barrier_feedback_loops"),
+         QStringLiteral("vertex_input_dynamic_state"),
+         QStringLiteral("async_presentation"),
+         QStringLiteral("native_compute_write_mark"),
+         QStringLiteral("native_pipeline_wait_ms"),
+         QStringLiteral("skip_unbuilt_mesh_draws"),
+         QStringLiteral("gpu_unswizzle_texture_size"),
+         QStringLiteral("gpu_unswizzle_stream_size"),
+         QStringLiteral("gpu_unswizzle_chunk_size"),
+         QStringLiteral("frame_pacing_mode")});
+    settings_page->SetBuilder(graphics, [this, graphics] { BuildGraphics(graphics); });
+    settings_page->AddPage(graphics, graphics_tab.get(), main);
+    settings_page->AddPage(graphics, [this] { return graphics_advanced_tab.get(); }, advanced);
+    settings_page->AddPage(graphics, [this] { return graphics_extensions_tab.get(); }, extras);
 }
 
 void ConfigureDialog::SetupControls(int controls) {
-    settings_page->SetBuilder(controls,
-                              [this, controls] { BuildControls(controls, general_category); });
+    using Spotlight::AdvancedSection;
+    QList<AdvancedSection> sections;
+    for (int i = 0; i < 8; ++i) {
+        const QString chip = tr("Player %1").arg(i + 1);
+        const auto key = [i](const char* name) {
+            return QStringLiteral("player%1_%2").arg(i + 1).arg(QLatin1String(name));
+        };
+        sections.append({chip,
+                         {},
+                         0,
+                         {key("connected"), key("type"), key("device"), key("profile"), key("map")},
+                         chip});
+        sections.append({tr("Vibration"),
+                         {},
+                         0,
+                         {key("vibration"), key("vibration_strength"), key("vibration_options")},
+                         chip});
+        sections.append({tr("Console mode"), {}, 1, {key("console_mode")}, chip});
+        sections.append({tr("Motion"), {}, 1, {key("motion"), key("motion_touch")}, chip});
+    }
+    const QString advanced = tr("Advanced");
+    QStringList colours;
+    for (int i = 0; i < 8; ++i) {
+        colours.append(QStringLiteral("joycon_colours_%1").arg(i + 1));
+    }
+    sections.append({tr("Joy-Con colours"),
+                     tr("Left body, left buttons, right body, right buttons"), 0, colours,
+                     advanced});
+    sections.append(
+        {tr("Emulated devices"),
+         {},
+         0,
+         {QStringLiteral("keyboard_enabled|%1").arg(tr("Keyboard")),
+          QStringLiteral("mouse_enabled|%1").arg(tr("Mouse")),
+          QStringLiteral("joycon2_mouse_left|%1|%2")
+              .arg(tr("Use left Joy-Con 2 for mouse mode"), tr("Restart the game after changing")),
+          QStringLiteral("joycon2_mouse_both_hands_button|%1").arg(tr("Both hands")),
+          QStringLiteral("touchscreen_advanced"),
+          QStringLiteral("enable_ring_controller|%1").arg(tr("Ring Controller")),
+          QStringLiteral("debug_enabled|%1").arg(tr("Debug controller")),
+          QStringLiteral("enable_ir_sensor|%1").arg(tr("Infrared Camera"))},
+         advanced});
+    sections.append({tr("Other"),
+                     {},
+                     1,
+                     {QStringLiteral("emulate_analog_keyboard|%1")
+                          .arg(tr("Emulate analog with keyboard input")),
+                      QStringLiteral("enable_raw_input|%1|%2")
+                          .arg(tr("XInput 8 player support"),
+                               tr("Disables the web applet. Requires restarting Lichii.")),
+                      QStringLiteral("enable_udp_controller|%1|%2")
+                          .arg(tr("UDP controllers"), tr("Not needed for motion")),
+                      QStringLiteral("controller_navigation|%1").arg(tr("Controller navigation")),
+                      QStringLiteral("enable_joycon_driver|%1|%2")
+                          .arg(tr("Direct Joy-Con driver"), tr("Requires restarting Lichii")),
+                      QStringLiteral("enable_procon_driver|%1|%2")
+                          .arg(tr("Direct Pro Controller driver"),
+                               tr("Experimental. Requires restarting Lichii.")),
+                      QStringLiteral("random_amiibo_id|%1").arg(tr("Random amiibo ID")),
+                      QStringLiteral("disable_wgi_xinput|%1|%2")
+                          .arg(tr("Disable SDL WGI/XInput"), tr("Requires restarting Lichii")),
+                      QStringLiteral("enable_all_controllers")},
+                     advanced});
+    const QString microphone = tr("Microphone");
+    sections.append({microphone,
+                     {},
+                     0,
+                     {QStringLiteral("microphone_device"), QStringLiteral("microphone_volume"),
+                      QStringLiteral("microphone_level")},
+                     microphone});
+    settings_page->SetAdvancedSections(controls, sections, {QStringLiteral("buttonMotionTouch")});
+    settings_page->SetBuilder(controls, [this, controls] { BuildControls(controls); });
 }
 
 void ConfigureDialog::BuildSystem(int system_page) {
@@ -2137,15 +2252,14 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
 void ConfigureDialog::BuildGraphics(int graphics) {
     auto& values = Settings::values;
     auto* gfx = graphics_tab.get();
-    auto* quick = settings_page->AddSection(graphics);
     const auto sources = FindPresetSources();
     if (sources.resolution != nullptr) {
         auto* presets_control = new Spotlight::SegmentedControl(
             {tr("Auto"), tr("Low"), tr("Mid"), tr("High")},
             Spotlight::SegmentedControl::Kind::Accent, 38);
         auto* preset_summary =
-            SettingsPage::AddRow(quick, tr("Preset"), {}, QStringLiteral("sliders-horizontal"),
-                                 Color::Accent(), presets_control);
+            settings_page->AddAdvancedRow(graphics, QStringLiteral("graphics_preset"),
+                                          tr("Graphics preset"), {}, presets_control);
         connect(presets_control, &Spotlight::SegmentedControl::CurrentChanged, this,
                 [this, sources](int selection) { ApplyPreset(sources, selection); });
         const auto sync = [this, sources, presets_control, preset_summary] {
@@ -2175,17 +2289,11 @@ void ConfigureDialog::BuildGraphics(int graphics) {
         connect(this, &ConfigureDialog::GraphicsPresetChanged, presets_control, sync);
         sync();
     }
-    AddSettingRow(quick, gfx, values.fps_limit, tr("FPS limit"),
-                  tr("Auto follows the game. The cap does not change a game's native frame rate."),
-                  QStringLiteral("lightning"), Tints::Green());
-    AddSettingRow(quick, gfx, values.vsync_mode, tr("VSync mode"), {}, QStringLiteral("clock"),
-                  Tints::Blue());
 
-    auto* picture = settings_page->AddSection(graphics, tr("Picture"));
     if (auto* resolution = SettingsPage::Editor(gfx, values.resolution_setup)) {
-        auto* detail =
-            SettingsPage::AddRow(picture, tr("Resolution"), {}, QStringLiteral("monitor"),
-                                 Tints::Gold(), SettingsPage::BindSetting(resolution));
+        auto* detail = settings_page->AddAdvancedRow(graphics, QStringLiteral("resolution_setup"),
+                                                     tr("Resolution"), {},
+                                                     SettingsPage::BindSetting(resolution));
         const auto describe = [detail, combo = resolution->combobox] {
             Settings::ResolutionScalingInfo info{};
             Settings::TranslateResolutionInfo(
@@ -2198,25 +2306,6 @@ void ConfigureDialog::BuildGraphics(int graphics) {
         };
         describe();
         connect(resolution->combobox, &QComboBox::currentIndexChanged, detail, describe);
-    }
-    if (auto* filter = SettingsPage::Editor(gfx, values.scaling_filter)) {
-        auto* control = SettingsPage::BindSetting(filter);
-        if (auto* sharpness = SettingsPage::Editor(gfx, values.fsr_sharpening_slider)) {
-            auto* line = new QWidget(control);
-            line->setObjectName(QStringLiteral("detailLine"));
-            line->setProperty("spotlightTransparent", true);
-            auto* line_layout = new QHBoxLayout(line);
-            line_layout->setContentsMargins(0, 4, 0, 0);
-            line_layout->setSpacing(14);
-            line_layout->addWidget(SettingsPage::Text(tr("RCAS sharpness"), 12, 500, true));
-            auto* slider = SettingsPage::BindSetting(sharpness);
-            slider->setFixedWidth(240);
-            line_layout->addWidget(slider);
-            line_layout->addStretch();
-            new VisibilityFollower(sharpness, line);
-        }
-        SettingsPage::AddRow(picture, tr("Scaling filter"), tr("How the image fits the window"),
-                             QStringLiteral("stack"), Tints::Blue(), control);
     }
     if (auto* aa = SettingsPage::Editor(gfx, values.anti_aliasing); aa && aa->combobox) {
         QStringList names;
@@ -2234,9 +2323,15 @@ void ConfigureDialog::BuildGraphics(int graphics) {
         connect(aa->combobox, &QComboBox::currentIndexChanged, segments, sync);
         connect(segments, &Spotlight::SegmentedControl::CurrentChanged, aa->combobox,
                 [combo = aa->combobox](int index) { SettingsPage::SetComboIndex(combo, index); });
-        SettingsPage::AddRow(picture, tr("Anti-aliasing"), {}, QStringLiteral("paint-brush"),
-                             Tints::Lavender(), segments);
+        settings_page->AddAdvancedRow(graphics, QStringLiteral("anti_aliasing"),
+                                      tr("Anti-aliasing"), {}, segments);
     }
+    start_fullscreen = new Spotlight::ToggleSwitch;
+    start_fullscreen->setChecked(UISettings::values.fullscreen.GetValue());
+    start_fullscreen->setEnabled(!system.IsPoweredOn());
+    settings_page->AddAdvancedRow(graphics, QStringLiteral("fullscreen_on_start"),
+                                  tr("Fullscreen when a game starts"), {}, start_fullscreen);
+
     QList<std::pair<QString, QCheckBox*>> upscalers;
     for (const auto& [setting, name] : {std::pair<const Settings::BasicSetting*, QString>{
                                             &values.game_dlss_network, tr("Game DLSS")},
@@ -2248,14 +2343,12 @@ void ConfigureDialog::BuildGraphics(int graphics) {
         }
     }
     if (!upscalers.isEmpty()) {
-        SettingsPage::AddRow(picture, tr("Game upscaling"),
-                             tr("Replaces the upscaler a game ships with. Only what this PC "
-                                "supports."),
-                             QStringLiteral("magic-wand"), Color::Accent(),
-                             new ToggleSegments(upscalers));
+        settings_page->AddAdvancedRow(
+            graphics, QStringLiteral("game_upscaling"), tr("Game upscaling"),
+            tr("Replaces the upscaler a game ships with. Only what this PC supports."),
+            new ToggleSegments(upscalers));
     }
 
-    auto* smooth = settings_page->AddSection(graphics, tr("Smoothness and display"));
     if (auto* frame = SettingsPage::Editor(gfx, values.frame_gen); frame && frame->checkbox) {
         auto* control = new QWidget;
         auto* layout = new QHBoxLayout(control);
@@ -2279,17 +2372,9 @@ void ConfigureDialog::BuildGraphics(int graphics) {
             layout->addWidget(column, 0, Qt::AlignBottom);
         }
         layout->addWidget(SettingsPage::BindSetting(frame), 0, Qt::AlignBottom);
-        SettingsPage::AddRow(smooth, tr("Frame generation"), {}, QStringLiteral("film-strip"),
-                             Tints::Lavender(), control);
+        settings_page->AddAdvancedRow(graphics, QStringLiteral("frame_gen"), tr("Frame generation"),
+                                      {}, control);
     }
-    AddSettingRow(smooth, gfx, values.hdr_mode, tr("HDR output"),
-                  tr("Unavailable without an HDR-capable display and Vulkan."),
-                  QStringLiteral("sun"), Tints::Gold());
-    start_fullscreen = new Spotlight::ToggleSwitch;
-    start_fullscreen->setChecked(UISettings::values.fullscreen.GetValue());
-    start_fullscreen->setEnabled(!system.IsPoweredOn());
-    SettingsPage::AddRow(smooth, tr("Fullscreen when a game starts"), {},
-                         QStringLiteral("arrows-out"), Color::Accent(), start_fullscreen);
 }
 
 void ConfigureDialog::EnsureInput() {
@@ -2300,16 +2385,13 @@ void ConfigureDialog::EnsureInput() {
     input_tab->Initialize(input_subsystem);
 }
 
-void ConfigureDialog::BuildControls(int category, int shortcuts) {
+void ConfigureDialog::BuildControls(int category) {
     EnsureInput();
     const auto pages = input_tab->GetSubTabs();
     auto* input_tabs = input_tab->PlayerTabs();
     const int mapping = settings_page->AddSubPage(
         category, tr("Map buttons"), tr("Click a binding, then press the button on your controller"));
     mapping_page = mapping;
-    auto* player_pages = new QStackedWidget;
-    QStringList player_names;
-    QList<QCheckBox*> connected;
     const auto& players = Settings::values.players.GetValue();
     vibration_strength.clear();
     vibration_touched.clear();
@@ -2319,119 +2401,50 @@ void ConfigureDialog::BuildControls(int category, int shortcuts) {
     const auto vibration_text = [](int value) {
         return value == 0 ? tr("Off") : tr("%1%").arg(value);
     };
-    QList<QSlider*> vibration_sliders;
-    const auto configure_pair = [](QGroupBox* group, QPushButton* configure) {
+    const auto configure = [](QGroupBox* group, QPushButton* source) {
         auto* manage = SettingsPage::Manage(tr("Configure"));
         manage->setEnabled(group->isChecked());
         connect(group, &QGroupBox::toggled, manage, &QWidget::setEnabled);
-        connect(manage, &QAbstractButton::clicked, configure, &QPushButton::click);
-        auto* pair = new QWidget;
-        pair->setProperty("spotlightTransparent", true);
-        auto* layout = new QHBoxLayout(pair);
-        layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(12);
-        layout->addWidget(manage);
-        layout->addWidget(SettingsPage::BindToggle(group));
-        return pair;
+        connect(manage, &QAbstractButton::clicked, source, &QPushButton::click);
+        return manage;
     };
+    auto* vibration_group = input_tab->findChild<QGroupBox*>(QStringLiteral("vibrationGroup"));
+    auto* vibration_button = input_tab->findChild<QPushButton*>(QStringLiteral("vibrationButton"));
     auto* motion_group = input_tab->findChild<QGroupBox*>(QStringLiteral("motionGroup"));
     auto* motion_button = input_tab->findChild<QPushButton*>(QStringLiteral("motionButton"));
+    auto* docked = input_tab->findChild<QRadioButton*>(QStringLiteral("radioDocked"));
+    auto* handheld = input_tab->findChild<QRadioButton*>(QStringLiteral("radioUndocked"));
+    QList<QSlider*> vibration_sliders;
     for (int i = 0; i < 8; ++i) {
-        player_names.append(tr("P%1").arg(i + 1));
-        auto* state = input_tab->PlayerConnected(i);
-        connected.append(state);
+        const auto key = [i](const char* name) {
+            return QStringLiteral("player%1_%2").arg(i + 1).arg(QLatin1String(name));
+        };
         vibration_strength.append(player_vibration(players[i]));
         vibration_touched.append(false);
         auto* type = pages[i]->findChild<QComboBox*>(QStringLiteral("comboControllerType"));
         auto* profile = pages[i]->findChild<QComboBox*>(QStringLiteral("comboProfiles"));
         auto* device = pages[i]->findChild<QComboBox*>(QStringLiteral("comboDevices"));
-        auto* card = SettingsPage::Card();
-        auto* card_layout = new QVBoxLayout(card);
-        card_layout->setContentsMargins(1, 1, 1, 1);
-        card_layout->setSpacing(0);
-        auto* header = new QWidget;
-        header->setProperty("spotlightTransparent", true);
-        auto* header_layout = new QHBoxLayout(header);
-        header_layout->setContentsMargins(18, 18, 18, 18);
-        header_layout->setSpacing(20);
-        auto* picture = new QLabel;
-        picture->setFixedSize(150, 110);
-        picture->setAlignment(Qt::AlignCenter);
-        picture->setPixmap(Spotlight::IconPixmap(QStringLiteral("game-controller"), 72,
-                                                 Color::Text(), devicePixelRatioF()));
-        picture->setStyleSheet(QStringLiteral("QLabel { background: %1; border-radius: 24px; }")
-                                   .arg(Spotlight::CssColor(Color::Fill())));
-        header_layout->addWidget(picture, 0, Qt::AlignVCenter);
-        auto* detail = new QVBoxLayout;
-        detail->setSpacing(4);
-        detail->addWidget(SettingsPage::Text(tr("Player %1").arg(i + 1), 13, 600, true));
-        auto* controller = SettingsPage::Text(type->currentText(), 24, 600);
-        controller->setFont(Spotlight::DisplayFont(24));
-        connect(type, &QComboBox::currentTextChanged, controller, &QLabel::setText);
-        detail->addWidget(controller);
-        auto* status_row = new QHBoxLayout;
-        status_row->setSpacing(7);
-        auto* dot = new QLabel;
-        dot->setFixedSize(8, 8);
-        auto* connected_text = SettingsPage::Text({}, 13, 500, true);
-        const auto sync_state = [connected_text, dot, state] {
-            connected_text->setText(state->isChecked() ? tr("Connected") : tr("Disconnected"));
-            const QString dot_color = state->isChecked() ? QStringLiteral("#3FD18B")
-                                                         : Spotlight::CssColor(Color::Ink(70));
-            dot->setStyleSheet(
-                QStringLiteral("QLabel { background: %1; border-radius: 4px; }").arg(dot_color));
-        };
-        sync_state();
-        connect(state, &QAbstractButton::toggled, connected_text, sync_state);
-        status_row->addWidget(dot, 0, Qt::AlignVCenter);
-        status_row->addWidget(connected_text);
-        status_row->addStretch();
-        detail->addLayout(status_row);
-        auto* actions = new QHBoxLayout;
-        actions->setContentsMargins(0, 8, 0, 0);
-        actions->setSpacing(8);
-        auto* map_buttons = new Spotlight::PillButton(
-            tr("Map buttons"), QStringLiteral("keyboard"), Spotlight::PillButton::Kind::Accent, 38);
+
+        settings_page->AddAdvancedRow(category, key("connected"), tr("Connected"), {},
+                                      SettingsPage::BindToggle(input_tab->PlayerConnected(i)));
+        settings_page->AddAdvancedRow(category, key("type"), tr("Controller type"),
+                                      tr("What the game sees"), SettingsPage::BindCombo(type));
+        settings_page->AddAdvancedRow(
+            category, key("device"), tr("Input device"), {},
+            SettingsPage::BindCombo(device, {}, {}, [player = input_tab->Player(i)] {
+                emit player->RefreshInputDevices();
+            }));
+        settings_page->AddAdvancedRow(category, key("profile"), tr("Profile"), {},
+                                      SettingsPage::BindCombo(profile, tr("None")));
+        auto* map_buttons = SettingsPage::Manage();
         connect(map_buttons, &QAbstractButton::clicked, this, [this, i, mapping, input_tabs] {
             input_tabs->setCurrentIndex(i);
             settings_page->SetCategory(mapping);
         });
-        actions->addWidget(map_buttons);
-        auto* profiles = SettingsPage::BindCombo(
-            profile, tr("Profile: none"), [](const QComboBox& combo, int index) {
-                return tr("Profile: %1").arg(combo.itemText(index));
-            });
-        profiles->setAccessibleName(tr("Controller profile"));
-        actions->addWidget(profiles);
-        actions->addStretch();
-        detail->addLayout(actions);
-        header_layout->addLayout(detail, 1);
-        card_layout->addWidget(header);
+        settings_page->AddAdvancedRow(category, key("map"), tr("Map buttons"), {}, map_buttons);
 
-        auto* divider = new QWidget;
-        divider->setFixedHeight(1);
-        divider->setStyleSheet(QStringLiteral("QWidget { background: %1; }")
-                                   .arg(Spotlight::CssColor(Color::Divider())));
-        auto* divider_row = new QHBoxLayout;
-        divider_row->setContentsMargins(18, 0, 18, 0);
-        divider_row->addWidget(divider);
-        card_layout->addLayout(divider_row);
-        auto* rows = new QVBoxLayout;
-        rows->setSpacing(0);
-        card_layout->addLayout(rows);
-        SettingsPage::AddRow(rows, tr("Controller type"), tr("What the game sees"),
-                             QStringLiteral("game-controller"), Tints::Green(),
-                             SettingsPage::BindCombo(type));
-        auto* device_selector =
-            SettingsPage::BindCombo(device, {}, {}, [player = input_tab->Player(i)] {
-                emit player->RefreshInputDevices();
-            });
-        device_selector->setAccessibleName(tr("Input device"));
-        SettingsPage::AddRow(rows, tr("Input device"), tr("Choose a connected controller"),
-                             QStringLiteral("link"), Tints::Blue(), device_selector);
-        SettingsPage::AddRow(rows, tr("Motion"), tr("Gyro and touch from your controllers"),
-                             QStringLiteral("arrows-out-cardinal"), Tints::Gold(),
-                             configure_pair(motion_group, motion_button));
+        settings_page->AddAdvancedRow(category, key("vibration"), tr("Vibration"),
+                                      tr("All players"), SettingsPage::BindToggle(vibration_group));
         auto* vibration = new QWidget;
         vibration->setProperty("spotlightTransparent", true);
         auto* vibration_layout = new QHBoxLayout(vibration);
@@ -2453,54 +2466,36 @@ void ConfigureDialog::BuildControls(int category, int shortcuts) {
                 });
         vibration_layout->addWidget(SettingsPage::BindSlider(slider));
         vibration_layout->addWidget(strength);
-        SettingsPage::AddRow(rows, tr("Vibration"), tr("Rumble strength for this player"),
-                             QStringLiteral("vibrate"), Tints::Gold(), vibration);
-        player_pages->addWidget(card);
-    }
+        settings_page->AddAdvancedRow(category, key("vibration_strength"), tr("Strength"),
+                                      tr("Rumble strength for this player"), vibration);
+        settings_page->AddAdvancedRow(category, key("vibration_options"), tr("Vibration options"),
+                                      tr("Per-controller strength and tests"),
+                                      configure(vibration_group, vibration_button));
 
-    auto* picker = new QWidget;
-    auto* picker_layout = new QHBoxLayout(picker);
-    picker_layout->setContentsMargins(0, 0, 0, 0);
-    auto* player_picker = new Spotlight::SegmentedControl(
-        player_names, Spotlight::SegmentedControl::Kind::Accent, 38);
-    player_picker->setAccessibleName(tr("Player"));
-    picker_layout->addWidget(player_picker, 0, Qt::AlignLeft);
-    picker_layout->addStretch();
-    auto* count = SettingsPage::Text({}, 13, 500, true);
-    picker_layout->addWidget(count);
-    const auto sync_count = [connected, count] {
-        const int active = std::count_if(connected.cbegin(), connected.cend(),
-                                         [](const auto* player) { return player->isChecked(); });
-        count->setText(active == 1 ? tr("1 controller connected")
-                                   : tr("%1 controllers connected").arg(active));
-    };
-    sync_count();
-    for (auto* state : connected) {
-        connect(state, &QAbstractButton::toggled, count, sync_count);
-    }
-    connect(player_picker, &Spotlight::SegmentedControl::CurrentChanged, player_pages,
-            &QStackedWidget::setCurrentIndex);
-    settings_page->AddBlock(category, picker, tr("Players"));
-    settings_page->AddBlock(category, player_pages, tr("Controller and profile"));
+        auto* mode = new Spotlight::SegmentedControl({tr("Docked"), tr("Handheld")},
+                                                     Spotlight::SegmentedControl::Kind::Accent, 38);
+        const auto sync_mode = [mode, docked] {
+            const QSignalBlocker blocker(mode);
+            mode->SetCurrentIndex(docked->isChecked() ? 0 : 1);
+        };
+        sync_mode();
+        connect(docked, &QAbstractButton::toggled, mode, sync_mode);
+        connect(mode, &Spotlight::SegmentedControl::CurrentChanged, this,
+                [docked, handheld, sync_mode](int index) {
+                    auto* source = index == 0 ? docked : handheld;
+                    if (source->isEnabled()) {
+                        source->click();
+                    }
+                    sync_mode();
+                });
+        settings_page->AddAdvancedRow(category, key("console_mode"), tr("Console mode"), {}, mode);
 
-    auto* hotkeys = settings_page->AddSection(category);
-    auto* controllers = settings_page->AddSection(category, tr("All players"), true);
-    auto* connected_toggles = new QStackedWidget;
-    connected_toggles->setProperty("spotlightTransparent", true);
-    for (auto* state : connected) {
-        connected_toggles->addWidget(SettingsPage::BindToggle(state));
+        settings_page->AddAdvancedRow(category, key("motion"), tr("Motion"), tr("All players"),
+                                      SettingsPage::BindToggle(motion_group));
+        settings_page->AddAdvancedRow(category, key("motion_touch"), tr("Motion and touch"),
+                                      tr("UDP servers, touch from button"),
+                                      configure(motion_group, motion_button));
     }
-    connect(player_picker, &Spotlight::SegmentedControl::CurrentChanged, connected_toggles,
-            &QStackedWidget::setCurrentIndex);
-    SettingsPage::AddRow(controllers, tr("Connected"),
-                         tr("The player picked above; players connect in order"),
-                         QStringLiteral("power"), Tints::Blue(), connected_toggles);
-    auto* vibration_button = input_tab->findChild<QPushButton*>(QStringLiteral("vibrationButton"));
-    SettingsPage::AddRow(
-        controllers, tr("Vibration"), tr("Rumble on or off, and per-controller tests"),
-        QStringLiteral("vibrate"), Tints::Lavender(),
-        configure_pair(input_tab->findChild<QGroupBox*>(QStringLiteral("vibrationGroup")),
-                       vibration_button));
     auto loaded_vibration = vibration_strength;
     connect(vibration_button, &QPushButton::clicked, this,
             [vibration_sliders, loaded_vibration, player_vibration]() mutable {
@@ -2514,53 +2509,20 @@ void ConfigureDialog::BuildControls(int category, int shortcuts) {
                 }
             });
 
-    auto* docked = input_tab->findChild<QRadioButton*>(QStringLiteral("radioDocked"));
-    auto* handheld = input_tab->findChild<QRadioButton*>(QStringLiteral("radioUndocked"));
-    auto* mode = new Spotlight::SegmentedControl({tr("Docked"), tr("Handheld")},
-                                                 Spotlight::SegmentedControl::Kind::Accent, 38);
-    const auto sync_mode = [mode, docked] {
-        const QSignalBlocker blocker(mode);
-        mode->SetCurrentIndex(docked->isChecked() ? 0 : 1);
-    };
-    sync_mode();
-    connect(docked, &QAbstractButton::toggled, mode, sync_mode);
-    connect(mode, &Spotlight::SegmentedControl::CurrentChanged, this,
-            [docked, handheld, sync_mode](int index) {
-                auto* source = index == 0 ? docked : handheld;
-                if (source->isEnabled()) {
-                    source->click();
-                }
-                sync_mode();
-            });
-    SettingsPage::AddRow(controllers, tr("Console mode"), tr("Choose docked or handheld mode"),
-                         QStringLiteral("monitor"), Tints::Blue(), mode);
-    QStringList hotkey_names;
-    for (const auto& [action, name] : {std::pair{"Continue/Pause Emulation", tr("Pause")},
-                                       std::pair{"Stop Emulation", tr("Stop")},
-                                       std::pair{"Fullscreen", tr("Fullscreen")},
-                                       std::pair{"Toggle Performance Overlay", tr("Overlay")}}) {
-        const auto sequence = registry.GetKeySequence("Main Window", action);
-        if (!sequence.isEmpty()) {
-            hotkey_names.append(
-                QStringLiteral("%1 %2").arg(name, sequence.toString(QKeySequence::NativeText)));
-        }
-    }
-    auto* edit_hotkeys = SettingsPage::Manage();
-    connect(edit_hotkeys, &QAbstractButton::clicked, settings_page,
-            [this, shortcuts] { settings_page->SetCategory(shortcuts); });
-    SettingsPage::AddRow(hotkeys, tr("Hotkeys"),
-                         hotkey_names.isEmpty() ? tr("Edit keyboard and controller shortcuts")
-                                                : hotkey_names.join(QStringLiteral(", ")),
-                         QStringLiteral("keyboard"), Tints::Gold(), edit_hotkeys);
-
     settings_page->SetBuilder(mapping, [this, mapping] {
         settings_page->AddBlock(mapping, input_tab->MappingPage(), tr("Map buttons"));
     });
-    connect(input_tab.get(), &ConfigureInput::AdvancedRequested, this,
-            [this, category, advanced_page = pages[8]] {
-                settings_page->ShowAdvancedPage(category, advanced_page);
-            });
-    auto* colours = settings_page->AddSection(category, tr("Controller colours"), true);
+    connect(input_tab.get(), &ConfigureInput::AdvancedRequested, this, [this, category] {
+        settings_page->SetCategory(category);
+        for (auto* chip : settings_page->findChildren<QAbstractButton*>()) {
+            if (chip->isCheckable() && chip->isVisible() && chip->text() == tr("Advanced")) {
+                chip->click();
+                break;
+            }
+        }
+    });
+
+    auto* advanced = pages[8];
     for (int i = 0; i < 8; ++i) {
         auto* swatches = new QWidget;
         auto* swatch_layout = new QHBoxLayout(swatches);
@@ -2572,18 +2534,34 @@ void ConfigureDialog::BuildControls(int category, int shortcuts) {
                  std::pair{"right_body", tr("Right body")},
                  std::pair{"right_buttons", tr("Right buttons")},
              }) {
-            auto* source = pages[8]->findChild<QPushButton*>(
+            auto* source = advanced->findChild<QPushButton*>(
                 QStringLiteral("player%1_%2_button").arg(i + 1).arg(QLatin1String(part)));
             if (source != nullptr) {
                 source->setProperty("spotlightBound", true);
                 swatch_layout->addWidget(new ColourSwatch(source, name));
             }
         }
-        SettingsPage::AddRow(colours, tr("Player %1").arg(i + 1),
-                             tr("Left body, left buttons, right body, right buttons"),
-                             QStringLiteral("palette"), Tints::Lavender(), swatches);
+        settings_page->AddAdvancedRow(category, QStringLiteral("joycon_colours_%1").arg(i + 1),
+                                      tr("Player %1").arg(i + 1), {}, swatches);
     }
-    settings_page->AddPage(category, pages[8], tr("Input devices"));
+    if (auto* touchscreen =
+            advanced->findChild<QCheckBox*>(QStringLiteral("touchscreen_enabled"))) {
+        touchscreen->setProperty("spotlightBound", true);
+    }
+    if (auto* touchscreen =
+            advanced->findChild<QPushButton*>(QStringLiteral("touchscreen_advanced"))) {
+        settings_page->AddAdvancedRow(category, QStringLiteral("touchscreen_advanced"),
+                                      tr("Touchscreen"), {},
+                                      SettingsPage::BindButton(touchscreen, tr("Advanced")));
+    }
+    if (auto* retro =
+            debug_tab_tab->findChild<QCheckBox*>(QStringLiteral("enable_all_controllers"))) {
+        settings_page->AddAdvancedRow(
+            category, QStringLiteral("enable_all_controllers"), tr("Retro controller types"),
+            tr("NES, SNES, N64, Genesis and Poké Ball Plus. Listed after reopening Settings."),
+            SettingsPage::BindToggle(retro));
+    }
+    settings_page->AddPage(category, advanced, tr("Advanced"));
     BuildMicrophone(category, static_cast<ConfigureMicrophone*>(pages[9]));
 }
 
@@ -2594,7 +2572,6 @@ void ConfigureDialog::BuildMicrophone(int category, ConfigureMicrophone* microph
     auto* level = microphone->findChild<QProgressBar*>(QStringLiteral("microphone_level"));
     auto* test = microphone->findChild<QPushButton*>(QStringLiteral("microphone_test"));
     auto* status = microphone->findChild<QLabel*>(QStringLiteral("microphone_status"));
-    auto* rows = settings_page->AddSection(category, tr("Microphone"), true);
 
     auto* device_control = new QWidget;
     auto* device_layout = new QHBoxLayout(device_control);
@@ -2607,8 +2584,8 @@ void ConfigureDialog::BuildMicrophone(int category, ConfigureMicrophone* microph
     refresh_button->setEnabled(refresh->isEnabled());
     connect(refresh_button, &QAbstractButton::clicked, refresh, &QAbstractButton::click);
     device_layout->addWidget(refresh_button);
-    SettingsPage::AddRow(rows, tr("Input device"), tr("The microphone games hear"),
-                         QStringLiteral("record"), Tints::Blue(), device_control);
+    settings_page->AddAdvancedRow(category, QStringLiteral("microphone_device"), tr("Input device"),
+                                  tr("The microphone games hear"), device_control);
 
     auto* volume_control = new QWidget;
     auto* volume_layout = new QHBoxLayout(volume_control);
@@ -2621,8 +2598,9 @@ void ConfigureDialog::BuildMicrophone(int category, ConfigureMicrophone* microph
     connect(volume, &QSlider::valueChanged, volume_value,
             [volume_value](int value) { volume_value->setText(tr("%1%").arg(value)); });
     volume_layout->addWidget(volume_value);
-    SettingsPage::AddRow(rows, tr("Microphone volume"), tr("Gain applied to the input"),
-                         QStringLiteral("speaker-high"), Tints::Blue(), volume_control);
+    settings_page->AddAdvancedRow(category, QStringLiteral("microphone_volume"),
+                                  tr("Microphone volume"), tr("Gain applied to the input"),
+                                  volume_control);
 
     auto* level_control = new QWidget;
     auto* level_layout = new QHBoxLayout(level_control);
@@ -2633,9 +2611,8 @@ void ConfigureDialog::BuildMicrophone(int category, ConfigureMicrophone* microph
     connect(test_button, &QAbstractButton::clicked, test, &QAbstractButton::click);
     level_layout->addWidget(test_button);
     const QString idle_detail = tr("Start a test and speak to check the input level");
-    auto* detail = SettingsPage::AddRow(rows, tr("Input level"), idle_detail,
-                                        QStringLiteral("sliders-horizontal"), Tints::Blue(),
-                                        level_control);
+    auto* detail = settings_page->AddAdvancedRow(category, QStringLiteral("microphone_level"),
+                                                 tr("Input level"), idle_detail, level_control);
     const auto sync = [test, status, test_button, detail, idle_detail] {
         test_button->setText(test->text());
         test_button->updateGeometry();

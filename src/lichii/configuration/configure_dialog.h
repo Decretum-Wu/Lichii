@@ -128,7 +128,7 @@ private:
     void SetupControls(int controls);
     void BuildGeneral(int general, int controls);
     void BuildGraphics(int graphics);
-    void BuildControls(int category, int shortcuts);
+    void BuildControls(int category);
     void BuildShortcuts(int general);
     void BuildSystem(int system_page);
     void RebuildProfiles();
@@ -211,7 +211,6 @@ private:
     Spotlight::ToggleSwitch* start_fullscreen = nullptr;
     QSlider* background_tone = nullptr;
     QVector<UISettings::GameDir> game_dirs;
-    int general_category = -1;
     Spotlight::ToggleSwitch* scan_game_folders = nullptr;
     QVBoxLayout* folders_layout = nullptr;
     QLabel* folder_summary = nullptr;
