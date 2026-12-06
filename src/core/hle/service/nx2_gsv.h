@@ -2754,9 +2754,19 @@ private:
         }
         auto& syncpoints = system.Host1x().GetSyncpointManager();
         const auto start = std::chrono::steady_clock::now();
-        // Long enough to cover shader/pipeline compile stalls: a game that gets more than a few
-        // command buffers ahead misses the equal-value gates its other channels acquire.
-        const auto deadline = start + std::chrono::milliseconds{4000};
+        // Long enough to cover shader/pipeline compile and large upload stalls on scene load: a game
+        // that gets more than a few command buffers ahead misses the equal-value gates its other
+        // channels acquire. Fixed waits get 15 s, extended to 4 s past each syncpoint move.
+        auto deadline = start + std::chrono::milliseconds{unless_gpu_waits ? 4000 : 15000};
+        u32 last_syncpoint = syncpoints.GetGuestSyncpointValue(fence_id);
+        const auto extend_on_progress = [&] {
+            const u32 current = syncpoints.GetGuestSyncpointValue(fence_id);
+            if (current != last_syncpoint) {
+                last_syncpoint = current;
+                deadline = (std::max)(deadline, std::chrono::steady_clock::now() +
+                                                    std::chrono::milliseconds{4000});
+            }
+        };
         if (!syncpoints.IsReadyGuest(fence_id, fence_value)) {
             // Fixed waits suspend the guest service thread so its core can run other work.
             // Adaptive waits retain their semaphore escape path below.
@@ -2771,13 +2781,14 @@ private:
                 while (!syncpoints.IsReadyGuest(fence_id, fence_value) && system.IsPoweredOn() &&
                        std::chrono::steady_clock::now() < deadline) {
                     s32 index = -1;
-                    // Retain bounded shutdown checks and the existing four-second deadline.
+                    // Retain bounded shutdown checks and the deadline.
                     const auto timeout = kernel.HardwareTimer().GetTick() + 50'000'000;
                     const Result result =
                         Kernel::KSynchronizationObject::Wait(kernel, &index, &event, 1, timeout);
                     if (result == Kernel::ResultTerminationRequested) {
                         break;
                     }
+                    extend_on_progress();
                 }
                 // Join any in-progress signal before the next request clears the event.
                 m_frame_wait_action.reset();
@@ -2812,15 +2823,28 @@ private:
                         }
                     }
                     wake->cv.wait_for(lk, std::chrono::milliseconds{unless_gpu_waits ? 1 : 50});
+                    if (!unless_gpu_waits) {
+                        extend_on_progress();
+                    }
                 }
             }
         }
         if (unless_gpu_waits && !syncpoints.IsReadyGuest(fence_id, fence_value)) {
             return false;
         }
-        if (!syncpoints.IsReadyGuest(fence_id, fence_value) && m_wait_timeouts++ < 64) {
-            LOG_WARNING(Service, "nx2:vi2 present #{} fence ({}, {}) not reached in 4 s (now {})",
-                        m_presents, fence_id, fence_value, syncpoints.GetGuestSyncpointValue(fence_id));
+        const auto waited_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - start)
+                                   .count();
+        if (!syncpoints.IsReadyGuest(fence_id, fence_value)) {
+            if (m_wait_timeouts++ < 64) {
+                LOG_WARNING(Service,
+                            "nx2:vi2 present #{} fence ({}, {}) not reached in {} ms (now {})",
+                            m_presents, fence_id, fence_value, waited_ms,
+                            syncpoints.GetGuestSyncpointValue(fence_id));
+            }
+        } else if (waited_ms > 4000) {
+            LOG_WARNING(Service, "nx2:vi2 present #{} fence ({}, {}) reached after {} ms", m_presents,
+                        fence_id, fence_value, waited_ms);
         }
         if (m_presents <= 8 || (m_presents % 600) == 0) {
             LOG_INFO(Service, "nx2:vi2 present #{} fence ({}, {}) now {}, waited {} us",
