@@ -173,6 +173,7 @@ private:
         T* get() {
             if (!tab) {
                 tab = std::exchange(make, {})();
+                tab->hide();
             }
             return tab.get();
         }
