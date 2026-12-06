@@ -227,8 +227,6 @@ protected:
     const bool global;
 
 private:
-    /// Configs saved while "Eden" was the default keep it as the player's own value.
-    void KeepEdenDefault(Settings::Setting<std::string>& setting);
     void WritePreparedSetting(const std::string& key, const std::string& adjusted_value,
                               const std::optional<std::string>& adjusted_default_value,
                               const std::optional<bool>& use_global);
