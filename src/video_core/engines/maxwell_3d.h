@@ -3276,6 +3276,30 @@ public:
         return 0;
     }
 
+    /// Whether count macro parameters from index on are adjacent words in guest memory, so the GPU
+    /// can read them as one indirect argument range
+    bool IsMacroRangeContiguous(size_t index, size_t count) const {
+        const size_t end = index + count;
+        size_t base = 0;
+        GPUVAddr next = 0;
+        for (const auto& [addr, segment_count] : macro_segments) {
+            const size_t segment_end = base + segment_count;
+            if (segment_count != 0 && segment_end > index && base < end) {
+                // Words from a segment without a source address were not read from memory
+                if (addr == 0) {
+                    return false;
+                }
+                const GPUVAddr start = addr + ((std::max)(base, index) - base) * sizeof(u32);
+                if (next != 0 && start != next) {
+                    return false;
+                }
+                next = addr + ((std::min)(segment_end, end) - base) * sizeof(u32);
+            }
+            base = segment_end;
+        }
+        return next != 0 && base >= end;
+    }
+
     void RefreshParameters() {
         if (!current_macro_dirty) {
             return;
