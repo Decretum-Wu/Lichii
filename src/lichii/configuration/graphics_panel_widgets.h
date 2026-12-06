@@ -11,6 +11,7 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QUrl>
@@ -332,15 +333,33 @@ inline void ShowResult(QWidget* parent, const QString& title, const QString& tex
     dialog.exec();
 }
 
+/// The runtime card, painted with the dialog surface at paint time so it follows the background
+/// brightness while it is shown.
+class CardSurface final : public QFrame {
+public:
+    CardSurface() {
+        setObjectName(QStringLiteral("graphicsPanelCard"));
+        setStyleSheet(QStringLiteral("QFrame#graphicsPanelCard { background: transparent; }"));
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(Spotlight::Color::StrokeSubtle(), 1));
+        painter.setBrush(Spotlight::Color::DialogSolid());
+        const int radius = Spotlight::Radius::Card + 2;
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+    }
+};
+
 class RuntimeCard {
 public:
     RuntimeCard(QWidget* panel, const QString& title, const QString& subtitle,
                 const QString& icon) {
         auto* outer = new QVBoxLayout(panel);
         outer->setContentsMargins(0, 0, 0, 0);
-        auto* card = Surface(CssColor(Spotlight::Color::DialogSolid()),
-                             CssColor(Spotlight::Color::StrokeSubtle()),
-                             Spotlight::Radius::Card + 2);
+        auto* card = new CardSurface;
         outer->addWidget(card);
         auto* root = new QVBoxLayout(card);
         root->setContentsMargins(24, 24, 24, 24);
