@@ -120,8 +120,7 @@ DiskResult LoadOrLookUp(u64 program_id, const QString& title, bool prefetch,
             out.failed = true;
         }
     }
-    // iiDB is asked only for the game on screen: its key is the user's own.
-    out.ask_iidb = !prefetch && settings.iidb_key && !out.searched.contains(IiDbSource);
+    out.ask_iidb = settings.iidb_key && !out.searched.contains(IiDbSource);
     return out;
 }
 
@@ -248,13 +247,16 @@ void HeroArt::StartNext() {
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, lookup] {
         watcher->deleteLater();
         const DiskResult result = watcher->result();
-        if (result.image.isNull() && result.ask_iidb && !*cancel &&
+        // iiDB is asked only for the game on screen: its key is the user's own. A prefetch that
+        // leaves it to ask keeps the game open for that.
+        if (result.image.isNull() && result.ask_iidb && !lookup.prefetch && !*cancel &&
             !redo.contains(lookup.program_id)) {
             SearchIiDB(lookup, result.searched, result.failed);
             return;
         }
         Finish(lookup, result.image, result.searched_now ? result.searched : QStringList{},
-               result.failed || result.skipped, result.on_disk || result.skipped);
+               result.failed || result.skipped,
+               result.on_disk || result.skipped || (result.image.isNull() && result.ask_iidb));
     });
     watcher->setFuture(QtConcurrent::run(
         &pool, [lookup,
@@ -353,21 +355,25 @@ void HeroArt::Finish(const Lookup& lookup, const QImage& image, const QStringLis
         requested.remove(id);
         images.insert(id, new QImage(image), std::max<qsizetype>(1, image.sizeInBytes() / 1024));
         emit Ready(id);
-    } else if (keep_asking) {
-        // Art a prefetch left on disk loads once the game is shown, and a game skipped while
-        // automatic lookups were off is looked up when it is shown with them on.
+        StartNext();
+        return;
+    }
+    if (!failed && !searched.isEmpty() && !*cancel &&
+        !WriteFile(ArtPath(id, "none"), [&searched](QSaveFile& file) {
+            return file.write(searched.join(u',').toUtf8()) >= 0;
+        })) {
+        LOG_WARNING(Frontend, "Cannot save the hero art marker of {:016X}", id);
+    }
+    if (keep_asking) {
+        // Art a prefetch left on disk loads once the game is shown, a source a prefetch skips is
+        // asked then, and a game skipped while automatic lookups were off is looked up when it is
+        // shown with them on.
         if (requested.contains(id) && !failed) {
             Request(id, lookup.title);
         }
     } else {
         requested.remove(id);
         without_art.insert(id);
-        if (!failed && !searched.isEmpty() && !*cancel &&
-            !WriteFile(ArtPath(id, "none"), [&searched](QSaveFile& file) {
-                return file.write(searched.join(u',').toUtf8()) >= 0;
-            })) {
-            LOG_WARNING(Frontend, "Cannot save the hero art marker of {:016X}", id);
-        }
     }
     StartNext();
 }

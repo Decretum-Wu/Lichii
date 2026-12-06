@@ -404,11 +404,15 @@ Response Get(const std::string& path, const std::string& api_key,
         }
         flight = slot;
         if (!owner) {
+            // The request belongs to another caller, whose deadline may be later than this one.
             while (!flight->done) {
                 if (cancel) {
                     return {Status::Cancelled, {}, {}};
                 }
-                flights_cv.wait_for(lock, Poll);
+                if (steady_clock::now() >= deadline) {
+                    return {Status::Timeout, {}, "timed out"};
+                }
+                flights_cv.wait_until(lock, std::min(deadline, steady_clock::now() + Poll));
             }
             return flight->response;
         }

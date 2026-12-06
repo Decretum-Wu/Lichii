@@ -624,6 +624,15 @@ QString GameList::GameTitle(u64 program_id) const {
 
 void GameList::QueueArtworkLookups() {
     if (!UISettings::values.steamgriddb_auto_art.GetValue()) {
+        // Waiting automatic lookups are dropped; lookups the user asked for still run.
+        artwork_queue.removeIf([this](const ArtworkLookup& queued) {
+            if (queued.forced) {
+                return false;
+            }
+            artwork_newest.remove(queued.program_id);
+            artwork_attempted.remove(queued.program_id);
+            return true;
+        });
         return;
     }
     const std::function<void(const QStandardItem*)> visit = [&](const QStandardItem* parent) {
@@ -702,11 +711,12 @@ void GameList::StartArtworkLookups() {
                 artwork_forced.remove(lookup.program_id);
             }
             // An automatic lookup only fills a game without artwork: artwork the user set while
-            // it ran stays.
+            // it ran stays, and nothing is saved once automatic artwork was turned off.
             std::error_code ec;
             const bool artwork_added =
                 !lookup.forced &&
-                std::filesystem::exists(QtCommon::Game::CustomArtworkPath(lookup.program_id), ec);
+                (!UISettings::values.steamgriddb_auto_art.GetValue() ||
+                 std::filesystem::exists(QtCommon::Game::CustomArtworkPath(lookup.program_id), ec));
             // A lookup whose key was cleared or replaced while it ran saves nothing.
             const bool key_current =
                 lookup.key == UISettings::values.steamgriddb_api_key.GetValue();
