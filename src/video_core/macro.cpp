@@ -1456,6 +1456,10 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
                     const bool back_call =
                         split_writes != nullptr && VideoCommon::Nx2Profile::Enabled();
                     const u64 write_out_start = back_call ? VideoCore::AsyncReadback::Now() : 0;
+                    const bool check_reports =
+                        owns_caches && VideoCommon::QueryDma::CheckEnabled() &&
+                        VideoCommon::QueryDma::HoldsReports(memory, maxwell3d.Rasterizer(), source,
+                                                            read_bytes);
                     if (owns_caches) {
                         VideoCommon::QueryDma::FlushPending(memory, maxwell3d.Rasterizer(), source,
                                                             read_bytes);
@@ -1468,6 +1472,10 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
                         if (++flushes % 2000 == 1) {
                             LOG_INFO(HW_GPU, "Native MME DMA read flushed GPU-written memory ({} times)", flushes);
                         }
+                    }
+                    if (check_reports) {
+                        VideoCommon::QueryDma::Check(memory, maxwell3d.Rasterizer(), method, source,
+                                                     read_bytes);
                     }
                     if (back_call) {
                         VideoCore::AsyncReadback::CountBackDmaRead(

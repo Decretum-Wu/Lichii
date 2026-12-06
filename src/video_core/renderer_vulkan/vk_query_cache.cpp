@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -447,7 +448,13 @@ public:
             new_query->flags |= VideoCommon::QueryFlagBits::HasTimestamp;
         }
         if (!current_query) {
-            if (!has_gpu_carry || !reset_boundaries.empty()) {
+            static const bool carry_report = [] {
+                const char* value = std::getenv("EDEN_NX2_QUERY_CARRY_REPORT");
+                const bool on = value == nullptr || value[0] != '0';
+                LOG_INFO(Render_Vulkan, "Query carry report: {}", on ? "on" : "off");
+                return on;
+            }();
+            if (!carry_report || !has_gpu_carry || !reset_boundaries.empty()) {
                 new_query->flags |= VideoCommon::QueryFlagBits::IsFinalValueSynced;
                 return index;
             }
