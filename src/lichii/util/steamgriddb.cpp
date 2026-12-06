@@ -246,14 +246,8 @@ struct Reply {
 };
 
 Reply Fetch(const Host& host, const std::string& path, const std::string& api_key,
-            steady_clock::time_point deadline, const std::atomic_bool& cancel) {
+            milliseconds budget, const std::atomic_bool& cancel) {
     Reply reply;
-    const auto remaining = duration_cast<milliseconds>(deadline - steady_clock::now());
-    const auto budget = std::min(remaining, RequestTimeout);
-    if (budget.count() <= 0) {
-        reply.error = "timed out";
-        return reply;
-    }
     try {
         httplib::Client client(host.origin);
         if (!client.is_valid()) {
@@ -312,7 +306,13 @@ Response Request(const std::string& path, const std::string& api_key,
             gate.Leave();
             return {cancel ? Status::Cancelled : Status::ProxyUnavailable, {}, {}};
         }
-        Reply reply = Fetch(host, path, api_key, deadline, cancel);
+        const auto remaining = duration_cast<milliseconds>(deadline - steady_clock::now());
+        const auto budget = std::min(remaining, RequestTimeout);
+        if (budget.count() <= 0) {
+            gate.Leave();
+            return {cancel ? Status::Cancelled : Status::Timeout, {}, "timed out"};
+        }
+        Reply reply = Fetch(host, path, api_key, budget, cancel);
         const bool unreachable = (reply.status == 0 && steady_clock::now() < deadline) ||
                                  reply.status == 500 || reply.status == 502 || reply.status == 504;
         const bool disable_proxy = unreachable && !own_key && !cancel;

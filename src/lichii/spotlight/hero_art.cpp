@@ -246,7 +246,8 @@ void HeroArt::StartNext() {
         const DiskResult result = watcher->result();
         // iiDB is asked only for the game on screen: its key is the user's own. A prefetch that
         // leaves it to ask keeps the game open for that.
-        if (result.image.isNull() && result.ask_iidb && !lookup.prefetch && !*cancel &&
+        if (result.image.isNull() && result.ask_iidb &&
+            (!lookup.prefetch || requested.contains(lookup.program_id)) && !*cancel &&
             !redo.contains(lookup.program_id)) {
             if (!UISettings::values.steamgriddb_auto_art.GetValue()) {
                 // Turned off during the lookup: iiDB is asked once it is on again.
