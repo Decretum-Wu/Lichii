@@ -191,8 +191,8 @@ bool BufferArena::ChecksVertexReads() noexcept {
     return checks;
 }
 
-void BufferArena::CheckVertexReads(const VertexReads& reads) {
-    Submit(Op::CheckVertexReads, reads);
+void BufferArena::BindVertexReads(const VertexReads& reads) {
+    Submit(Op::BindVertexReads, reads);
 }
 
 void BufferArena::BindTransformFeedback(u32 first, std::span<const VkBuffer> buffers,
@@ -290,7 +290,7 @@ void BufferArena::PlayRecords(const VideoCommon::CommandArena& commands) {
             Exec(Arena::Body<BindFeedbackBody>(record),
                  Arena::Array<BindFeedbackBody, VertexBinding>(record));
             break;
-        case Op::CheckVertexReads:
+        case Op::BindVertexReads:
             Exec(Arena::Body<VertexReads>(record), {});
             break;
         }
@@ -507,14 +507,32 @@ void BufferArena::Exec(const BindFeedbackBody& body, std::span<const VertexBindi
 }
 
 void BufferArena::NoteVerticesBound(u32 first, size_t count) {
-    if (ChecksVertexReads()) {
-        vertex_binds.Note(scheduler.CurrentTick(), first, count);
-    }
+    vertex_binds.Note(scheduler.CurrentTick(), first, count);
 }
 
 void BufferArena::Exec(const VertexReads& body, std::span<const u8>) {
-    ++vertex_checks;
     const u64 tick = scheduler.CurrentTick();
+    if (ChecksVertexReads()) {
+        LogVertexReads(body, tick);
+    }
+    u32 nulls = vertex_binds.NullsNeeded(tick, body.reads & ~body.enabled);
+    if (nulls == 0) {
+        return;
+    }
+    vertex_binds.NoteNull(tick, nulls);
+    while (nulls != 0) {
+        const u32 first = static_cast<u32>(std::countr_zero(nulls));
+        const u32 count = static_cast<u32>(std::countr_one(nulls >> first));
+        nulls &= count == 32 ? 0U : ~(((1U << count) - 1) << first);
+        RecordVertices(scheduler, first, body.extended, HandleArray(count, body.null_buffer),
+                       VertexArray(count, 0),
+                       body.extended ? VertexArray(count, VK_WHOLE_SIZE) : VertexArray{},
+                       body.extended ? VertexArray(count, 0) : VertexArray{});
+    }
+}
+
+void BufferArena::LogVertexReads(const VertexReads& body, u64 tick) {
+    ++vertex_checks;
     const u32 bound = vertex_binds.Bound(tick);
     const u32 missing = vertex_binds.Missing(tick, body.reads);
     if (missing == 0) {
@@ -525,8 +543,6 @@ void BufferArena::Exec(const VertexReads& body, std::span<const u8>) {
     if (vertex_misses > 32 && !std::has_single_bit(vertex_misses)) {
         return;
     }
-    // AMD PAL reads a command buffer's unset vertex buffer table through its unbound descriptor
-    // SRD, which faults at 0xbeefdeadb000.
     LOG_WARNING(Render_Vulkan,
                 "Vertex bind check: pipeline {:016x} (vs {:016x}, fs {:016x}) reads vertex "
                 "buffers {:#x}, {:#x} not bound in the command buffer of tick {} ({}): {:#x} "

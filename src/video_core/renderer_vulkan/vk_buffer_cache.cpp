@@ -937,6 +937,18 @@ void BufferCacheRuntime::BindVertexBuffers(VideoCommon::HostBindings<Buffer>& bi
                        device.IsExtExtendedDynamicStateSupported());
 }
 
+VkBuffer BufferCacheRuntime::NullVertexBuffer() {
+    if (device.HasNullDescriptor()) {
+        return VK_NULL_HANDLE;
+    }
+    ReserveNullBuffer();
+    return *null_buffer;
+}
+
+bool BufferCacheRuntime::BindsVertexStrides() const {
+    return device.IsExtExtendedDynamicStateSupported();
+}
+
 void BufferCacheRuntime::BindTransformFeedbackBuffer(u32 index, VkBuffer buffer, u32 offset,
                                                      u32 size) {
     if (!device.IsExtTransformFeedbackSupported()) {
