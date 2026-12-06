@@ -2,7 +2,7 @@ name: UI harness
 
 on:
   push:
-    branches: [capy/egla528-ui-harness]
+    branches: [capy/egla528-ui-harness, capy/egla534-art-harness]
     paths:
       - .github/workflows/ui-harness.yml
       - tools/ci/ui-harness/**
@@ -57,7 +57,7 @@ jobs:
         shell: powershell
         env:
           HARNESS_QTLOG: ${{ steps.target.outputs.qtlog }}
-        run: ./tools/ci/ui-harness/harness.ps1 -AppDir app -OutDir out -Label ${{ matrix.os }}
+        run: ./tools/ci/ui-harness/harness.ps1 -AppDir app -OutDir out -Label ${{ matrix.os }} -Mode ${{ steps.target.outputs.mode || 'window' }}
 
       - uses: actions/upload-artifact@v4
         if: always()

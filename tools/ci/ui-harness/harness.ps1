@@ -1,4 +1,5 @@
-param([Parameter(Mandatory)][string]$AppDir, [Parameter(Mandatory)][string]$OutDir, [string]$Label = 'local')
+param([Parameter(Mandatory)][string]$AppDir, [Parameter(Mandatory)][string]$OutDir, [string]$Label = 'local',
+      [ValidateSet('window', 'art')][string]$Mode = 'window')
 $ErrorActionPreference = 'Stop'
 Add-Type -Path (Join-Path $PSScriptRoot 'Win.cs') -ReferencedAssemblies System.Drawing
 [void][Win]::SetProcessDpiAwarenessContext((New-Object IntPtr -ArgumentList -4))
@@ -149,6 +150,69 @@ function ResizeTest([long]$h, [string]$prefix) {
     Drag $h "$prefix-resize2" (-$dir)
 }
 
+function LibraryTiles([long]$h) {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$h)
+    $all = $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+    $tiles = @()
+    foreach ($e in $all) {
+        $c = $e.Current
+        if ([string]::IsNullOrEmpty($c.Name)) { continue }
+        foreach ($g in $script:fixtureGames) {
+            if ($c.Name -like "*$($g.title)*" -or $c.Name -like "*$($g.file)*") {
+                $r = $c.BoundingRectangle
+                $tiles += [pscustomobject]@{ title = $g.title; id = $g.id; name = $c.Name; type = $c.ControlType.ProgrammaticName
+                    offscreen = $c.IsOffscreen; x = [int]$r.X; y = [int]$r.Y; w = [int]$r.Width; h = [int]$r.Height }
+            }
+        }
+    }
+    return $tiles
+}
+
+function WaitArt([string[]]$paths, [int]$count, [int]$seconds) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $have = @($paths | Where-Object { Test-Path $_ }).Count
+        if ($have -ge $count) { break }
+        Start-Sleep -Milliseconds 500
+    } while ($sw.Elapsed.TotalSeconds -lt $seconds)
+    return @{ have = $have; ms = $sw.ElapsedMilliseconds }
+}
+
+function ArtRun([long]$h) {
+    $art = Join-Path $user 'artwork'
+    $hero = Join-Path $art 'hero'
+    Focus $h
+    Start-Sleep -Seconds 3
+    Step 'library'
+    $tiles = @(LibraryTiles $h)
+    $summary.tiles = $tiles
+    Note "library tiles found through UI Automation: $(($tiles | ForEach-Object { "'$($_.title)' $($_.type) $($_.x),$($_.y) $($_.w)x$($_.h)$(if ($_.offscreen) {' offscreen'})" }) -join '; ')"
+    $missing = @($script:fixtureGames | Where-Object { $t = $_.title; -not ($tiles | Where-Object { $_.title -eq $t }) } | ForEach-Object { $_.title })
+    if ($missing.Count) { Note "fixture games without a tile: $($missing -join ', ')" }
+
+    $square = @($script:fixtureGames | Where-Object { -not $_.icon } | ForEach-Object { Join-Path $art "$($_.id).png" })
+    $w = WaitArt $square $square.Count 60
+    Note "square art: $($w.have) of $($square.Count) icon-less games after $($w.ms) ms"
+    Step 'library-art'
+
+    foreach ($title in 'Super Mario Odyssey', 'Hollow Knight', 'Donkey Kong Bananza') {
+        $g = $script:fixtureGames | Where-Object { $_.title -eq $title }
+        $t = @(LibraryTiles $h | Where-Object { $_.title -eq $title -and -not $_.offscreen -and $_.w -gt 0 -and $_.h -gt 0 }) | Select-Object -First 1
+        $slug = $g.file
+        if (-not $t) { Note "no visible tile for '$title'"; continue }
+        # Top left of the tile: the play button sits at its bottom right.
+        Focus $h
+        Click ([int]($t.x + $t.w * 0.3)) ([int]($t.y + $t.h * 0.3))
+        $w = WaitArt @(Join-Path $hero "$($g.id).jpg") 1 20
+        Start-Sleep -Milliseconds 1500
+        Note "selected '$title' ($($g.id)): hero art $(if ($w.have) { "arrived after $($w.ms) ms" } else { 'missing after 20 s' })"
+        Step "selected-$slug"
+    }
+    Start-Sleep -Seconds 2
+    Step 'library-end'
+}
+
 # Environment
 $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $summary.os = "$($cv.ProductName) build $($cv.CurrentBuild).$($cv.UBR)"
@@ -171,6 +235,18 @@ if (-not $exe) { throw "lichii.exe not found under $AppDir" }
 $user = Join-Path $exe.DirectoryName 'user'
 New-Item -ItemType Directory -Force $user | Out-Null
 Note "exe $($exe.FullName); portable user dir $user"
+if ($Mode -eq 'art') {
+    $fixture = Join-Path $(if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }) 'lichii-fixture'
+    $script:fixtureGames = @(& python (Join-Path $PSScriptRoot 'make_fixture.py') $fixture | ForEach-Object {
+        $f = $_ -split "\t"
+        [pscustomobject]@{ file = [IO.Path]::GetFileNameWithoutExtension($f[0]); id = $f[1]; icon = $f[2] -eq 'icon'; title = $f[3] } })
+    if ($LASTEXITCODE -ne 0 -or -not $script:fixtureGames.Count) { throw 'make_fixture.py failed' }
+    $summary.fixture = $script:fixtureGames
+    New-Item -ItemType Directory -Force (Join-Path $user 'config') | Out-Null
+    $ini = '[UI]', 'Paths\gamedirs\size=1', "Paths\gamedirs\1\path=$($fixture -replace '\\', '/')", 'Paths\gamedirs\1\deep_scan=false', 'Paths\gamedirs\1\expanded=true'
+    Set-Content -Encoding ASCII (Join-Path $user 'config\qt-config.ini') $ini
+    Note "fixture $fixture with $($script:fixtureGames.Count) games added as the only game folder"
+}
 [void](Shot 'desktop-before-launch')
 
 if ($env:HARNESS_QTLOG -eq '1') {
@@ -183,7 +259,7 @@ if ($env:HARNESS_QTLOG -eq '1') {
     $script:proc = Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
 }
 [void][Win]::AllowSetForegroundWindow($script:proc.Id)
-Burst 'launch' 30 100
+if ($Mode -ne 'art') { Burst 'launch' 30 100 }
 
 $main = $null
 for ($i = 0; $i -lt 120 -and -not $main; $i++) {
@@ -200,6 +276,7 @@ try {
     $mainH = [Convert]::ToInt64($main.hwnd.Substring(2), 16)
     Note "main window $($main.hwnd) '$($main.title)'"
     $summary.main = $main.hwnd
+    if ($Mode -eq 'art') { ArtRun $mainH; return }
 
     try { MaximizeTest $mainH 'main' } catch { Note "main maximize test failed: $_" }
     try { ResizeTest $mainH 'main' } catch { Note "main resize test failed: $_" }
@@ -253,9 +330,16 @@ finally {
         if (-not $script:proc.WaitForExit(30000)) { Note 'lichii did not exit after WM_CLOSE; killing'; Step 'close-timeout'; $script:proc.Kill() }
     }
     Note "lichii exit code $($script:proc.ExitCode)"
-    foreach ($sub in 'log', 'config') {
+    foreach ($sub in 'log', 'config', 'artwork') {
         $src = Join-Path $user $sub
         if (Test-Path $src) { Copy-Item -Recurse -Force $src (Join-Path $OutDir "user-$sub") }
+    }
+    if ($Mode -eq 'art') {
+        $art = Join-Path $user 'artwork'
+        $listing = if (Test-Path $art) { Get-ChildItem -Recurse -File $art | ForEach-Object { '{0,10} {1}' -f $_.Length, $_.FullName.Substring($art.Length + 1) } } else { '(no artwork folder)' }
+        Set-Content -Encoding UTF8 (Join-Path $OutDir 'artwork-listing.txt') $listing
+        $log = Join-Path $user 'log\eden_log.txt'
+        if (Test-Path $log) { Select-String -Path $log -Pattern 'SteamGridDB' | ForEach-Object { $_.Line } | Set-Content -Encoding UTF8 (Join-Path $OutDir 'steamgriddb-log.txt') }
     }
     $summary | ConvertTo-Json -Depth 12 | Set-Content -Encoding UTF8 (Join-Path $OutDir 'summary.json')
 }
