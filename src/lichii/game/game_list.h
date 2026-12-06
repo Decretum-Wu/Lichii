@@ -222,6 +222,7 @@ private:
 
     bool m_isTreeMode = true;
     bool m_populating = false;
+    bool library_update_pending = false;
     bool refocus_view = false;
     QString selected_path;
     bool nup_conversion_running{};

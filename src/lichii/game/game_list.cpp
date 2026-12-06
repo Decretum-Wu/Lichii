@@ -27,6 +27,7 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
+#include <QTimer>
 #include <QVariantAnimation>
 #include <QtConcurrent/QtConcurrentRun>
 #include <qlayoutitem.h>
@@ -203,6 +204,14 @@ GameList::GameList(FileSys::VirtualFilesystem vfs_, FileSys::ManualContentProvid
             });
 
     connect(item_model, &GameListModel::RowsReady, this, &GameList::OnRowsReady);
+    connect(item_model, &GameListModel::RowsAdded, this, [this] {
+        if (!std::exchange(library_update_pending, true)) {
+            QTimer::singleShot(250, this, [this] {
+                library_update_pending = false;
+                UpdateLibrary();
+            });
+        }
+    });
     connect(item_model, &GameListModel::PopulatingCompleted, this,
             &GameList::PopulatingCompleted);
 
@@ -403,7 +412,7 @@ bool GameList::IsPopulating() const {
 }
 
 bool GameList::IsVerifyingVisibleRows() const {
-    return !m_populating && item_model->IsVerifying();
+    return !m_populating && item_model->IsVerifying() && !item_model->IsContentReady();
 }
 
 void GameList::OnPopulate() {
