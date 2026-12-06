@@ -2768,6 +2768,7 @@ bool MainWindow::ConfirmLowRamBoot(const QString& filename,
     if (!UISettings::values.show_low_ram_warning.GetValue() ||
         !Common::IsBelowSwitch2RamMinimum(ram) ||
         !Core::FindSwitch2Program(
+            *QtCommon::system,
             Core::GetGameFileFromPath(QtCommon::vfs, filename.toUtf8().constData()),
             params.program_id, params.program_index)) {
         return true;
@@ -2883,6 +2884,8 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         StoreRecentFile(filename); // Put the filename on top of the list
     }
 
+    // The low-RAM check reads the platform from the updates this container brings.
+    QtCommon::Content::configureFilesystemProvider(filename.toStdString());
     if (params.launch_type == Service::AM::LaunchType::FrontendInitiated &&
         !ConfirmLowRamBoot(filename, params)) {
         return;
@@ -2897,7 +2900,6 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
     last_filename_booted = filename;
 
-    QtCommon::Content::configureFilesystemProvider(filename.toStdString());
     const auto v_file = Core::GetGameFileFromPath(QtCommon::vfs, filename.toUtf8().constData());
     const auto loader =
         Loader::GetLoader(*QtCommon::system, v_file, params.program_id, params.program_index);
@@ -6670,13 +6672,14 @@ void MainWindow::WriteNupMetadata(const std::string& game_path, FileSys::Nup::Me
         QtCommon::provider->ClearAllEntries();
     }
     StartNupJob(game_path, tr("Saving into the NUP"), title, icon,
-                [this, archive, edit, on_success = std::move(on_success)](
+                [this, archive, edit, readers = QtCommon::vfs, on_success = std::move(on_success)](
                     const NupJobProgress& report,
                     const std::atomic_bool* cancel) -> std::function<void()> {
                     std::string error;
                     const auto result = FileSys::Nup::EditNupMetadata(
                         archive, edit, &error, cancel,
-                        [&](const FileSys::Nup::PackProgress& p) { report({}, p); });
+                        [&](const FileSys::Nup::PackProgress& p) { report({}, p); },
+                        readers.get());
                     return [this, result, error, on_success, archive] {
                         SCOPE_EXIT {
                             if (!close_pending) {
