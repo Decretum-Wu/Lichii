@@ -78,6 +78,11 @@ void MixContext::UpdateDistancesFromFinalMix() {
                 break;
             }
 
+            if (mix_id < 0 || mix_id >= count) {
+                distance_to_final_mix = InvalidDistanceFromFinalMix;
+                break;
+            }
+
             auto distance_from_final_mix{mix_infos[mix_id].distance_from_final_mix};
             if (distance_from_final_mix != InvalidDistanceFromFinalMix) {
                 distance_to_final_mix = distance_from_final_mix + 1;
