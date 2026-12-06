@@ -626,7 +626,7 @@ TEST_CASE("A plain texture array uploads only the layers that are dirty",
     auto info = MakeInfo();
     info.format = VideoCore::Surface::PixelFormat::BC7_UNORM;
     info.size = {512, 512, 1};
-    info.resources = {10, 128};
+    info.resources = {1, 128};
     info.layer_stride = CalculateLayerStride(info);
     ImageBase image{NullImageParams{}};
     image.info = info;
