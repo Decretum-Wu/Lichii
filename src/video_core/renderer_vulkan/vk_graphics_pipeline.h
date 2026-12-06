@@ -480,9 +480,19 @@ private:
                                 std::span<const std::vector<VideoCommon::ImageViewInOut>* const>
                                     fragment_arrays = {});
 
+    /// `mesh_reads_target`: the draw samples one of its own render targets, so its emulated mesh
+    /// dispatch must stay in its place (only asked where HoistsMeshDispatches).
     bool ConfigureDraw(const RescalingPushConstant& rescaling,
                        const RenderAreaPushConstant& render_area,
-                       std::optional<PreparedBinding>* deferred);
+                       std::optional<PreparedBinding>* deferred, bool mesh_reads_target);
+
+    /// Whether this pipeline's emulated mesh dispatches may run before the render pass they feed
+    /// (Scheduler::OpenHoistSlot). On MoltenVK, whose GPUs are tile based and pay for every
+    /// reopened pass (Apple M6: 35.2 to 36.0 fps in Ocarina of Time); a desktop GPU reopens a pass
+    /// for free and gains nothing (RADV), so the dispatches stay in place there.
+    [[nodiscard]] bool HoistsMeshDispatches() const noexcept {
+        return mesh_emulation.has_value() && device.IsMoltenVK();
+    }
 
     void RecordBinding(const PreparedBinding& binding, const DescriptorUpdateEntry* descriptor_data);
 
@@ -614,7 +624,13 @@ private:
         u32 vertices;
         u32 primitive_base;
     };
-    boost::container::small_vector<MeshEmulationDraw, 1> mesh_draws;
+    using MeshEmulationDraws = boost::container::small_vector<MeshEmulationDraw, 1>;
+    /// The draws a dispatch commits for its draw command where dispatches are not hoisted
+    /// (ConfigureDraw).
+    MeshEmulationDraws mesh_draws;
+    /// Where they are hoisted, the cell ConfigureDraw made for this draw's dispatch, which
+    /// RecordMeshEmulationDraw takes (recording thread only).
+    std::shared_ptr<MeshEmulationDraws> pending_mesh_draws;
     vk::Pipeline task_compute_pipeline;
     vk::ShaderModule distribution_module;
     vk::DescriptorSetLayout distribution_set_layout;

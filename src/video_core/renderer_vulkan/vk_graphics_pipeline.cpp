@@ -1214,10 +1214,13 @@ bool GraphicsPipeline::ConfigureRender(const BackHalf& half,
     if (!BindSeparateSet(render_separate_refs)) {
         return false;
     }
+    bool mesh_reads_target{};
     {
         Profile::Scope scope{Profile::Zone::RenderTargets};
         texture_cache.UpdateRenderTargets(false);
         const std::span<const VideoCommon::ImageViewInOut> view_span{views.data(), views.size()};
+        mesh_reads_target = HoistsMeshDispatches() && scheduler.HasHoistSlot() &&
+                            texture_cache.SamplesRenderTarget(view_span);
         texture_cache.CheckFeedbackLoop(view_span, bound_view_serial);
         const bool views_retired = bound_view_serial != texture_cache.ImageViewRemovalSerial();
         if (!CheckColorFeedbackLoop(view_span, stages_present, fragment_entry, views_retired)) {
@@ -1233,7 +1236,7 @@ bool GraphicsPipeline::ConfigureRender(const BackHalf& half,
         return false;
     }
     Profile::Scope scope{Profile::Zone::ConfigureDraw};
-    return ConfigureDraw(rescaling, render_area, nullptr);
+    return ConfigureDraw(rescaling, render_area, nullptr, mesh_reads_target);
 }
 
 bool GraphicsPipeline::BindSeparateSet(const SeparateArrayRefs& refs) {
@@ -1999,6 +2002,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
         buffer_cache.runtime.PostCopyBarrier();
         buffer_cache.any_buffer_uploaded = false;
     }
+    bool mesh_reads_target{};
     {
         Profile::Scope scope{Profile::Zone::RenderTargets};
         texture_cache.UpdateRenderTargets(false);
@@ -2021,6 +2025,8 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
             sampled_views.insert(sampled_views.end(), view_span.begin() + cursor, view_span.end());
             sampled_span = {sampled_views.data(), sampled_views.size()};
         }
+        mesh_reads_target = HoistsMeshDispatches() && scheduler.HasHoistSlot() &&
+                            texture_cache.SamplesRenderTarget(sampled_span);
         texture_cache.CheckFeedbackLoop(sampled_span, bound_view_serial);
         const bool views_retired = bound_view_serial != texture_cache.ImageViewRemovalSerial();
         const auto fragment_arrays = std::span(range_distinct.data(), range_distinct.size())
@@ -2048,7 +2054,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
         }
     }
     Profile::Scope scope{Profile::Zone::ConfigureDraw};
-    return ConfigureDraw(rescaling, render_area, deferred);
+    return ConfigureDraw(rescaling, render_area, deferred, mesh_reads_target);
 }
 
 void GraphicsPipeline::CheckVertexReads() const {
@@ -2262,10 +2268,13 @@ bool GraphicsPipeline::ConfigureDelta(bool is_indexed, std::optional<PreparedBin
         buffer_cache.runtime.PostCopyBarrier();
         buffer_cache.any_buffer_uploaded = false;
     }
+    bool mesh_reads_target{};
     {
         Profile::Scope scope{Profile::Zone::RenderTargets};
         texture_cache.UpdateRenderTargets(false);
         const std::span<const VideoCommon::ImageViewInOut> view_span{delta_views};
+        mesh_reads_target = HoistsMeshDispatches() && scheduler.HasHoistSlot() &&
+                            texture_cache.SamplesRenderTarget(view_span);
         texture_cache.CheckFeedbackLoop(view_span, bound_view_serial);
         const bool views_retired = bound_view_serial != texture_cache.ImageViewRemovalSerial();
         if (!CheckColorFeedbackLoop(view_span, configured_stages, fragment_entry, views_retired)) {
@@ -2289,7 +2298,7 @@ bool GraphicsPipeline::ConfigureDelta(bool is_indexed, std::optional<PreparedBin
         }
     }
     Profile::Scope scope{Profile::Zone::ConfigureDraw};
-    return ConfigureDraw(rescaling, render_area, deferred);
+    return ConfigureDraw(rescaling, render_area, deferred, mesh_reads_target);
 }
 
 void GraphicsPipeline::KeepImageDescriptors(size_t stage, size_t first_entry) {
@@ -2423,7 +2432,8 @@ bool GraphicsPipeline::CheckColorFeedbackLoop(
 /// match the pipeline or no descriptor memory can be reserved.
 bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                                      const RenderAreaPushConstant& render_area,
-                                     std::optional<PreparedBinding>* deferred) {
+                                     std::optional<PreparedBinding>* deferred,
+                                     bool mesh_reads_target) {
     if (guest_descriptor_queue.HasRejectedTexelBuffer()) {
         return false;
     }
@@ -2468,22 +2478,24 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         }
     }
 
+    // The draws the emulation's dispatch commits (a descriptor set and arguments per chunk), for
+    // the draw command it feeds. Where dispatches are hoisted, a later one of this pipeline can
+    // run before an earlier draw reads them, so each pair has a cell of its own; elsewhere the
+    // pipeline's member does.
+    std::shared_ptr<MeshEmulationDraws> draws_cell;
     if (mesh_emulation) {
         // The mesh program runs as a compute dispatch outside the render pass and writes the
-        // triangles the draw then reads; both use the descriptor set committed here.
-        scheduler.RequestOutsideRenderPassOperationContext();
-        if (!IsBuilt()) {
-            scheduler.Record([this](vk::CommandBuffer) {
-                const VideoCommon::Nx2Profile::Scope scope{
-                    VideoCommon::Nx2Profile::Zone::PipelineWait};
-                build->Wait(!worker_only_build);
-            });
+        // triangles the draw then reads; both use the descriptor sets committed here.
+        if (HoistsMeshDispatches()) {
+            draws_cell = std::make_shared<MeshEmulationDraws>();
         }
-        scheduler.Record([this, descriptor_data, chunks = std::move(mesh_chunks),
-                          rescaling_data = rescaling.Data(), is_rescaling = texture_cache.IsRescaling(),
-                          uses_render_area = render_area.uses_render_area,
-                          render_area_data = render_area.words](vk::CommandBuffer cmdbuf) {
-            mesh_draws.clear();
+        auto dispatch = [this, draws_cell, descriptor_data, chunks = std::move(mesh_chunks),
+                         rescaling_data = rescaling.Data(),
+                         is_rescaling = texture_cache.IsRescaling(),
+                         uses_render_area = render_area.uses_render_area,
+                         render_area_data = render_area.words](vk::CommandBuffer cmdbuf) {
+            MeshEmulationDraws& draws{draws_cell ? *draws_cell : mesh_draws};
+            draws.clear();
             const bool has_task{mesh_emulation->has_task};
             if (!pipeline || !mesh_compute_pipeline || build->Failed() || chunks.empty() ||
                 (has_task && (!task_compute_pipeline || !distribution_pipeline))) {
@@ -2548,7 +2560,7 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                 bind_program_state(set, chunk.first_group);
                 cmdbuf.Dispatch(chunk.groups, 1, 1);
                 if (!has_task || chunk.first_group == 0) {
-                    mesh_draws.push_back({
+                    draws.push_back({
                         .descriptor_set = set,
                         .args = chunk.task_buffers[2],
                         .vertices = chunk.groups * MeshEmulationVerticesPerGroup(),
@@ -2619,7 +2631,33 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                            VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT);
-        });
+        };
+        // Ending the render pass for every dispatch reopens it for every draw, which a tile
+        // based GPU pays for with a load and a store of the targets. While the pass the previous
+        // emulated mesh draw began is still the active one and this draw continues it, nothing
+        // but draws of that pass was recorded since, and the dispatch reads none of what they
+        // render, so it runs at the slot left before that pass and the pass stays open
+        // (Scheduler::OpenHoistSlot). A program that writes buffers or images stays in its
+        // place: an earlier draw of the pass could read them.
+        const bool hoists{HoistsMeshDispatches() && !writes_storage};
+        if (hoists && IsBuilt() && !mesh_reads_target &&
+            scheduler.CanHoist(texture_cache.GetFramebuffer())) {
+            scheduler.Hoist(std::move(dispatch));
+        } else {
+            scheduler.RequestOutsideRenderPassOperationContext();
+            if (!IsBuilt()) {
+                scheduler.Record([this](vk::CommandBuffer) {
+                    const VideoCommon::Nx2Profile::Scope scope{
+                        VideoCommon::Nx2Profile::Zone::PipelineWait};
+                    build->Wait(!worker_only_build);
+                });
+            }
+            scheduler.Record(std::move(dispatch));
+            if (hoists) {
+                scheduler.OpenHoistSlot();
+            }
+        }
+        pending_mesh_draws = std::move(draws_cell);
     }
     const u64 render_pass = deferred != nullptr ? scheduler.RenderPassSerial() : 0;
     scheduler.RequestRenderpass(texture_cache.GetFramebuffer());
@@ -2657,11 +2695,13 @@ void GraphicsPipeline::RecordPreparedBinding(const PreparedBinding& binding) {
 }
 
 void GraphicsPipeline::RecordMeshEmulationDraw() {
-    scheduler.Record([this](vk::CommandBuffer cmdbuf) {
+    // The cell of the dispatch ConfigureDraw recorded for this draw, if dispatches are hoisted.
+    scheduler.Record([this, draws_cell = std::move(pending_mesh_draws)](vk::CommandBuffer cmdbuf) {
         if (scheduler.GraphicsPipelineMissing()) {
             return;
         }
-        for (const auto& draw : mesh_draws) {
+        const MeshEmulationDraws& draws{draws_cell ? *draws_cell : mesh_draws};
+        for (const auto& draw : draws) {
             cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 0,
                                       draw.descriptor_set, nullptr);
             if (draw.args.buffer) {
