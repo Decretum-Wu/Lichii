@@ -2884,6 +2884,8 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         StoreRecentFile(filename); // Put the filename on top of the list
     }
 
+    // The low-RAM check reads the platform from the updates this container brings.
+    QtCommon::Content::configureFilesystemProvider(filename.toStdString());
     if (params.launch_type == Service::AM::LaunchType::FrontendInitiated &&
         !ConfirmLowRamBoot(filename, params)) {
         return;
@@ -2898,7 +2900,6 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
     last_filename_booted = filename;
 
-    QtCommon::Content::configureFilesystemProvider(filename.toStdString());
     const auto v_file = Core::GetGameFileFromPath(QtCommon::vfs, filename.toUtf8().constData());
     const auto loader =
         Loader::GetLoader(*QtCommon::system, v_file, params.program_id, params.program_index);
