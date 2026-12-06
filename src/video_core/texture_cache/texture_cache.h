@@ -3851,24 +3851,12 @@ bool TextureCache<P>::UploadsByLayer(const ImageBase& image) noexcept {
         if (True(image.flags & ImageFlagBits::AcceleratedUpload)) {
             return image.guest_size_bytes >= LayerUploadMinSize;
         }
-        static const u64 plain_min_bytes = []() -> u64 {
-            const char* const value = std::getenv("EDEN_NX2_LAYER_UPLOAD_MIB");
-            if (value == nullptr) {
-                return 0;
-            }
-            const std::string_view text{value};
-            u64 mib{};
-            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), mib);
-            if (error != std::errc{} || end != text.data() + text.size() ||
-                mib > std::numeric_limits<u64>::max() / 1_MiB) {
-                return 0;
-            }
-            return mib * 1_MiB;
-        }();
+        // A plain array whose layers are separate guest ranges: a few dirty layers need only their
+        // own upload instead of the whole array's (Star Fox's portrait atlas and cutscene arrays).
         constexpr ImageFlagBits excluded = ImageFlagBits::Converted | ImageFlagBits::TrimmedLevels |
                                            ImageFlagBits::AsynchronousDecode |
                                            ImageFlagBits::NonContiguous | ImageFlagBits::Rescaled;
-        return plain_min_bytes != 0 && image.guest_size_bytes >= plain_min_bytes &&
+        return image.guest_size_bytes >= PlainArrayUploadMinSize &&
                False(image.flags & excluded) && !image.info.is_sparse &&
                image.info.num_samples == 1 && image.info.size.depth == 1 &&
                GetFormatType(image.info.format) == SurfaceType::ColorTexture &&

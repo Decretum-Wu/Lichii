@@ -619,22 +619,10 @@ TEST_CASE("Async texture allocation failure retires without uploading",
     CHECK(True(Access::Image(cache, id).flags & ImageFlagBits::CpuModified) == retry);
 }
 
-TEST_CASE("Plain texture array layer uploads are opt-in",
+TEST_CASE("A plain texture array uploads only the layers that are dirty",
           "[video_core][texture_cache][layer_upload]") {
     using namespace VideoCommon;
     using Flags = ImageFlagBits;
-    const auto set_threshold = [](const char* value) {
-#ifdef _WIN32
-        return _putenv_s("EDEN_NX2_LAYER_UPLOAD_MIB", value ? value : "");
-#else
-        return value ? setenv("EDEN_NX2_LAYER_UPLOAD_MIB", value, 1)
-                     : unsetenv("EDEN_NX2_LAYER_UPLOAD_MIB");
-#endif
-    };
-    const char* previous = std::getenv("EDEN_NX2_LAYER_UPLOAD_MIB");
-    const auto saved = previous ? std::optional<std::string>{previous} : std::nullopt;
-    SCOPE_EXIT { set_threshold(saved ? saved->c_str() : nullptr); };
-
     auto info = MakeInfo();
     info.format = VideoCore::Surface::PixelFormat::BC7_UNORM;
     info.size = {512, 512, 1};
@@ -642,24 +630,54 @@ TEST_CASE("Plain texture array layer uploads are opt-in",
     info.layer_stride = CalculateLayerStride(info);
     ImageBase image{NullImageParams{}};
     image.info = info;
+    // 512x512 BC7 is 256 KiB a layer, so 128 layers is 32 MiB: the smallest array that takes it.
     image.guest_size_bytes = CalculateGuestSizeInBytes(info);
-    REQUIRE(set_threshold(nullptr) == 0);
-    CHECK_FALSE(Access::UploadsByLayer<LayerUploadPolicy<false>>(image));
-
-    REQUIRE(set_threshold("32") == 0);
+    REQUIRE(image.guest_size_bytes == 32 * 1024 * 1024);
     const auto uploads_by_layer = Access::UploadsByLayer<LayerUploadPolicy<true>>;
     CHECK(uploads_by_layer(image));
+    // A runtime without the layer path never takes it.
     CHECK_FALSE(Access::UploadsByLayer<Policy>(image));
+
+    image.guest_size_bytes = 32 * 1024 * 1024 - 1;
+    CHECK_FALSE(uploads_by_layer(image));
+    image.guest_size_bytes = CalculateGuestSizeInBytes(info);
+
     for (Flags excluded : {Flags::Converted, Flags::TrimmedLevels, Flags::NonContiguous,
-                           Flags::Rescaled, Flags::Remapped}) {
+                           Flags::Rescaled, Flags::Remapped, Flags::Sparse, Flags::Unbacked}) {
         image.flags = excluded;
+        INFO(static_cast<u32>(excluded));
         CHECK_FALSE(uploads_by_layer(image));
     }
-    image.flags = Flags::AcceleratedUpload | Flags::Converted;
+    image.flags = {};
+
+    auto shape = info;
+    shape.num_samples = 2;
+    image.info = shape;
+    CHECK_FALSE(uploads_by_layer(image));
+    shape = info;
+    shape.size.depth = 2;
+    image.info = shape;
+    CHECK_FALSE(uploads_by_layer(image));
+    shape = info;
+    shape.type = ImageType::e1D;
+    image.info = shape;
+    CHECK_FALSE(uploads_by_layer(image));
+    shape = info;
+    shape.resources.layers = 1;
+    image.info = shape;
+    CHECK_FALSE(uploads_by_layer(image));
+    shape = info;
+    shape.layer_stride += 256;
+    image.info = shape;
+    CHECK_FALSE(uploads_by_layer(image));
+    image.info = info;
+
+    // The accelerated path keeps its own 64 MiB floor.
+    image.flags = Flags::AcceleratedUpload;
+    image.guest_size_bytes = 64 * 1024 * 1024 - 1;
     CHECK_FALSE(uploads_by_layer(image));
     image.guest_size_bytes = 64 * 1024 * 1024;
     CHECK(uploads_by_layer(image));
-    CHECK(Access::UploadsByLayer<LayerUploadPolicy<false>>(image));
 }
 
 TEST_CASE("Async image downloads and the delete tick both hold the image alive",
