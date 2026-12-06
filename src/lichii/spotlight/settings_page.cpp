@@ -2367,10 +2367,20 @@ bool SettingsPage::RefreshCategory(int index) {
             visible = !block.widget->property("advancedSection").toBool() &&
                       (label_match || MatchesWidget(block.widget, query));
         } else {
+            const auto container_match = [&](const QWidget* row) {
+                for (const QWidget* parent = row->parentWidget();
+                     parent != nullptr && parent != block.widget; parent = parent->parentWidget()) {
+                    if (Matches(parent->property("searchText").toString(), query)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
             for (auto* row : rows) {
                 const bool shown =
                     source_visible(row) &&
-                    (label_match || Matches(row->property("searchText").toString(), query));
+                    (label_match || Matches(row->property("searchText").toString(), query) ||
+                     container_match(row));
                 row->setVisible(shown);
                 visible |= shown;
                 ShowSearchContext(row,

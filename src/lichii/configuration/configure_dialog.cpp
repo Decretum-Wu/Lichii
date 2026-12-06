@@ -1325,6 +1325,7 @@ void ConfigureDialog::BuildSystem(int system_page) {
     };
     sync_mode();
     connect(docked, &QAbstractButton::toggled, mode, sync_mode);
+    connect(input_tab.get(), &ConfigureInput::DockedStateChanged, mode, sync_mode);
     connect(mode, &Spotlight::SegmentedControl::CurrentChanged, this,
             [docked, handheld, sync_mode](int index) {
                 auto* source = index == 0 ? docked : handheld;
@@ -1443,6 +1444,9 @@ void ConfigureDialog::BuildSystem(int system_page) {
 }
 
 void ConfigureDialog::RebuildProfiles() {
+    if (auto* network = network_tab.Built()) {
+        network->RefreshNextendoProfiles();
+    }
     while (auto* item = profile_rows->takeAt(0)) {
         item->widget()->hide();
         item->widget()->deleteLater();
@@ -2478,12 +2482,14 @@ void ConfigureDialog::BuildControls(int category) {
 
         auto* mode = new Spotlight::SegmentedControl({tr("Docked"), tr("Handheld")},
                                                      Spotlight::SegmentedControl::Kind::Accent, 38);
-        const auto sync_mode = [mode, docked] {
+        const auto sync_mode = [mode, docked, handheld] {
             const QSignalBlocker blocker(mode);
             mode->SetCurrentIndex(docked->isChecked() ? 0 : 1);
+            mode->setEnabled(docked->isEnabled() || handheld->isEnabled());
         };
         sync_mode();
         connect(docked, &QAbstractButton::toggled, mode, sync_mode);
+        connect(input_tab.get(), &ConfigureInput::DockedStateChanged, mode, sync_mode);
         connect(mode, &Spotlight::SegmentedControl::CurrentChanged, this,
                 [docked, handheld, sync_mode](int index) {
                     auto* source = index == 0 ? docked : handheld;

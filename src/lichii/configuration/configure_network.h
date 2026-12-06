@@ -44,6 +44,8 @@ public:
     // The outcome of the last friends request, empty when it needs no message.
     QString NextendoFriendsMessage() const;
     void RefreshNextendoFriends();
+    /// Rereads the profile list after profiles were added or removed.
+    void RefreshNextendoProfiles();
     void AddNextendoFriend(const QString& code);
     // Asks before a removal, over the ask widget.
     void AnswerNextendoFriend(u64 pid, Common::Nextendo::FriendAction action, QWidget* ask);

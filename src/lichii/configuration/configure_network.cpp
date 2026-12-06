@@ -156,12 +156,16 @@ void ConfigureNetwork::ApplyConfiguration() {
 }
 
 void ConfigureNetwork::showEvent(QShowEvent* event) {
+    RefreshNextendoProfiles();
+    QWidget::showEvent(event);
+}
+
+void ConfigureNetwork::RefreshNextendoProfiles() {
     const Common::UUID shown = NextendoProfile();
     ShowNextendoProfiles();
     if (NextendoProfile() != shown) {
         SwitchNextendoProfile();
     }
-    QWidget::showEvent(event);
 }
 
 void ConfigureNetwork::changeEvent(QEvent* event) {
@@ -418,7 +422,6 @@ void ConfigureNetwork::UpdateNextendoStatus(const QString& error, bool signed_in
                account->social_unavailable || !Common::Nextendo::HasSocialScopes(*account)) {
         tone = NextendoTone::Warning;
     }
-    SetNextendoStatus(status, tone);
     ui->nextendo_sync_profile->setEnabled(account && ui->nextendo_enabled->isChecked());
     const bool friends =
         account && Common::Nextendo::HasSocialScopes(*account) && ui->nextendo_enabled->isChecked();
@@ -426,6 +429,7 @@ void ConfigureNetwork::UpdateNextendoStatus(const QString& error, bool signed_in
     if (friends) {
         ShowNextendoFriends();
     }
+    SetNextendoStatus(status, tone);
 }
 
 void ConfigureNetwork::ShowNextendoFriends() {
