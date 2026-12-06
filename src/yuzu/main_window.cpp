@@ -6590,8 +6590,10 @@ void MainWindow::UpdateUITheme() {
     }
 
 #ifdef _WIN32
+    const bool titlebar_dark =
+        qGray(window.rgb()) < qGray(palette.color(QPalette::WindowText).rgb());
     RemoveTitlebarFilter();
-    ApplyGlobalDarkTitlebar(dark);
+    ApplyGlobalDarkTitlebar(titlebar_dark);
 #endif
 }
 
