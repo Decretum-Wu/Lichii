@@ -753,6 +753,7 @@ void GameList::StartArtworkLookups() {
                 }
             } else if (newest && result.status != ArtworkLookupStatus::Found &&
                        result.status != ArtworkLookupStatus::Cancelled &&
+                       result.status != ArtworkLookupStatus::ProxyUnavailable &&
                        !artwork_failure_logged) {
                 // A found picture that was dropped is no failure, and neither is the result of a
                 // lookup replaced by a newer one, so the one log stays free.

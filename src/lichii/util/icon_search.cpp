@@ -567,9 +567,20 @@ ArtworkLookupResult LookUpSteamGridDbArtwork(const std::string& title, const std
     // API answers wait out a rate limit hold; only the image downloads have a deadline.
     const auto no_deadline = std::chrono::steady_clock::time_point::max();
     const auto failed = [&out](SteamGridDb::Status status, std::string detail) {
-        out.status = status == SteamGridDb::Status::BadApiKey   ? ArtworkLookupStatus::BadApiKey
-                     : status == SteamGridDb::Status::Cancelled ? ArtworkLookupStatus::Cancelled
-                                                                : ArtworkLookupStatus::NetworkError;
+        switch (status) {
+        case SteamGridDb::Status::BadApiKey:
+            out.status = ArtworkLookupStatus::BadApiKey;
+            break;
+        case SteamGridDb::Status::Cancelled:
+            out.status = ArtworkLookupStatus::Cancelled;
+            break;
+        case SteamGridDb::Status::ProxyUnavailable:
+            out.status = ArtworkLookupStatus::ProxyUnavailable;
+            break;
+        default:
+            out.status = ArtworkLookupStatus::NetworkError;
+            break;
+        }
         out.detail = std::move(detail);
         return out;
     };

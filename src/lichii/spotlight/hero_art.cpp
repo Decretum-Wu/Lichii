@@ -31,7 +31,6 @@ namespace {
 
 constexpr int MaxSide = 3840;
 constexpr qsizetype MaxCacheKiB = 64 * 1024;
-const QString SteamGridDbSource = QStringLiteral("steamgriddb");
 const QString IiDbSource = QStringLiteral("iidb");
 
 QString ArtPath(u64 program_id, std::string_view extension) {
@@ -80,8 +79,6 @@ struct DiskResult {
     bool on_disk = false;
     // Automatic lookups are off, so nothing was searched.
     bool skipped = false;
-    // A source was searched, so the marker changes.
-    bool searched_now = false;
 };
 
 struct LookupSettings {
@@ -111,23 +108,15 @@ DiskResult LoadOrLookUp(u64 program_id, const QString& title, bool prefetch,
         out.skipped = true;
         return out;
     }
-    if (!out.searched.contains(SteamGridDbSource)) {
-        // Switch 2 titles are often remakes that share the name of an older game.
-        auto result = LookUpSteamGridDbArtwork(title.toStdString(), settings.steamgriddb_key,
-                                               cancel, (program_id >> 56) == 0x04,
-                                               SteamGridDbArt::Hero,
-                                               SteamGridDb::ChosenGame(program_id));
-        if (result.status == ArtworkLookupStatus::Found) {
-            out.image = Store(program_id, std::move(result.image));
-            return out;
-        }
-        if (result.status == ArtworkLookupStatus::NotFound) {
-            out.searched.append(SteamGridDbSource);
-            out.searched_now = true;
-        } else {
-            out.failed = true;
-        }
+    // Switch 2 titles are often remakes that share the name of an older game.
+    auto result = LookUpSteamGridDbArtwork(title.toStdString(), settings.steamgriddb_key, cancel,
+                                           (program_id >> 56) == 0x04, SteamGridDbArt::Hero,
+                                           SteamGridDb::ChosenGame(program_id));
+    if (result.status == ArtworkLookupStatus::Found) {
+        out.image = Store(program_id, std::move(result.image));
+        return out;
     }
+    out.failed = result.status != ArtworkLookupStatus::NotFound;
     out.ask_iidb = settings.iidb_key && !out.searched.contains(IiDbSource);
     return out;
 }
@@ -261,15 +250,13 @@ void HeroArt::StartNext() {
             !redo.contains(lookup.program_id)) {
             if (!UISettings::values.steamgriddb_auto_art.GetValue()) {
                 // Turned off during the lookup: iiDB is asked once it is on again.
-                Finish(lookup, {}, result.searched_now ? result.searched : QStringList{}, true,
-                       true);
+                Finish(lookup, {}, {}, true, true);
                 return;
             }
             SearchIiDB(lookup, result.searched, result.failed);
             return;
         }
-        Finish(lookup, result.image, result.searched_now ? result.searched : QStringList{},
-               result.failed || result.skipped,
+        Finish(lookup, result.image, {}, result.failed || result.skipped,
                result.on_disk || result.skipped || (result.image.isNull() && result.ask_iidb));
     });
     watcher->setFuture(QtConcurrent::run(

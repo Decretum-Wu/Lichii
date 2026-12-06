@@ -36,7 +36,14 @@ struct IconSearchResult {
     std::string error;
 };
 
-enum class ArtworkLookupStatus { Found, NotFound, BadApiKey, NetworkError, Cancelled };
+enum class ArtworkLookupStatus {
+    Found,
+    NotFound,
+    BadApiKey,
+    NetworkError,
+    ProxyUnavailable,
+    Cancelled,
+};
 
 struct ArtworkLookupResult {
     ArtworkLookupStatus status{ArtworkLookupStatus::NotFound};

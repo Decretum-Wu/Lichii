@@ -42,8 +42,6 @@ struct Host {
 
 const Host ApiHost{"https://www.steamgriddb.com", "/api/v2"};
 const Host ProxyHost{"https://xsemu-sgdb-zortos.unkey.app", "/api/v2"};
-// The proxy's previous home, which XSEmu keeps running; used when the proxy cannot be reached.
-const Host FallbackHost{"https://xsemu-sgdb.zortosgames293.workers.dev", "/api/v2"};
 
 constexpr int CacheVersion = 1;
 // The proxy's TTLs, so a cached answer is never older than the proxy's own.
@@ -190,7 +188,7 @@ private:
 };
 
 Gate gate;
-std::atomic_bool use_fallback{false};
+std::atomic_bool proxy_unavailable{false};
 
 struct Flight {
     bool done = false;
@@ -298,19 +296,32 @@ Response Request(const std::string& path, const std::string& api_key,
                  steady_clock::time_point deadline, const std::atomic_bool& cancel) {
     const bool own_key = !api_key.empty();
     const auto override_host = ProxyOverride();
+    const Host& host = own_key ? ApiHost : override_host ? *override_host : ProxyHost;
     for (int attempt = 0; attempt < MaxAttempts; ++attempt) {
+        if (!own_key && proxy_unavailable) {
+            return {cancel ? Status::Cancelled : Status::ProxyUnavailable, {}, {}};
+        }
         if (const Status entered = gate.Enter(deadline, cancel); entered != Status::Ok) {
             return {entered, {}, entered == Status::RateLimited ? "rate limited" : ""};
         }
-        const bool fallback = !own_key && !override_host && use_fallback;
-        const Host& host = own_key         ? ApiHost
-                           : override_host ? *override_host
-                           : fallback      ? FallbackHost
-                                           : ProxyHost;
+        if (!own_key && proxy_unavailable) {
+            gate.Leave();
+            return {cancel ? Status::Cancelled : Status::ProxyUnavailable, {}, {}};
+        }
         Reply reply = Fetch(host, path, api_key, deadline, cancel);
+        const bool unreachable = (reply.status == 0 && steady_clock::now() < deadline) ||
+                                 reply.status == 500 || reply.status == 502 || reply.status == 504;
+        const bool disable_proxy = unreachable && !own_key && !cancel;
+        if (disable_proxy && !proxy_unavailable.exchange(true)) {
+            LOG_WARNING(Frontend, "SteamGridDB proxy failed ({}): disabled until restart",
+                        reply.status == 0 ? reply.error : fmt::format("HTTP {}", reply.status));
+        }
         gate.Leave();
         if (cancel) {
             return {Status::Cancelled, {}, {}};
+        }
+        if (disable_proxy) {
+            return {Status::ProxyUnavailable, {}, {}};
         }
         if (reply.status == 429 || reply.status == 503) {
             gate.Hold(reply.status, reply.retry_after);
@@ -323,16 +334,6 @@ Response Request(const std::string& path, const std::string& api_key,
         }
         if (own_key && (reply.status == 401 || reply.status == 403)) {
             return {Status::BadApiKey, {}, fmt::format("HTTP {}", reply.status)};
-        }
-        const bool unreachable = reply.status == 0 || reply.status == 500 ||
-                                 reply.status == 502 || reply.status == 504;
-        if (unreachable && !own_key && !override_host && !fallback) {
-            if (!use_fallback.exchange(true)) {
-                LOG_WARNING(Frontend,
-                            "SteamGridDB proxy failed ({}): using the fallback host for this session",
-                            reply.status == 0 ? reply.error : fmt::format("HTTP {}", reply.status));
-            }
-            continue;
         }
         return {steady_clock::now() >= deadline ? Status::Timeout : Status::NetworkError, {},
                 reply.status == 0 ? reply.error : fmt::format("HTTP {}", reply.status)};

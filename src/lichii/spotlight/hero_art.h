@@ -29,8 +29,8 @@ namespace Spotlight {
 // Wide art for the launcher hero and the loading screen: the user's own banner, else a SteamGridDB
 // hero (with the user's key or through the proxy), else the widest iiDB box art with an iiDB key,
 // cached under <user>/artwork/hero. Each game is looked up at most once, in the background, and
-// only while automatic artwork is on. A game no source has art for gets a marker naming the
-// sources searched, so it is asked again only when a key for another source is added.
+// only while automatic artwork is on. SteamGridDB misses use its expiring API cache; iiDB misses
+// are recorded in a marker.
 class HeroArt final : public QObject {
     Q_OBJECT
 

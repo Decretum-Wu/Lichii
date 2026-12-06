@@ -17,7 +17,16 @@
 
 namespace SteamGridDb {
 
-enum class Status { Ok, NotFound, BadApiKey, RateLimited, NetworkError, Timeout, Cancelled };
+enum class Status {
+    Ok,
+    NotFound,
+    BadApiKey,
+    RateLimited,
+    NetworkError,
+    ProxyUnavailable,
+    Timeout,
+    Cancelled,
+};
 
 struct Response {
     Status status{Status::NetworkError};
@@ -29,7 +38,7 @@ struct Response {
 // the proxy when it is empty. Answers are kept on disk for the proxy's own TTLs, so a cached answer
 // costs no request. Requests for the same path at the same time share one, at most two run at once,
 // and a 429 or 503 holds every request for its Retry-After. Blocking; it gives up at the deadline
-// or as soon as cancel is set.
+// or as soon as cancel is set. An unreachable proxy disables further proxy requests until restart.
 Response Get(const std::string& path, const std::string& api_key,
              std::chrono::steady_clock::time_point deadline, const std::atomic_bool& cancel);
 
