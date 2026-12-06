@@ -166,8 +166,8 @@ BaseProgram ReadBaseProgram(const FileSys::VirtualFile& file, u64 program_id,
                         : std::nullopt};
     }
     const auto type = file != nullptr ? Loader::IdentifyFile(file) : Loader::FileType::Unknown;
-    const auto updatable = [type, program_index](u64 title_id) {
-        return program_index == 0 && Loader::BootsInstalledUpdate(type) ? title_id : 0;
+    const auto updatable = [program_index](u64 title_id) {
+        return program_index == 0 ? title_id : 0;
     };
     if (type == Loader::FileType::NX) {
         const auto found = Loader::AppLoader_NX::ReadProgramPlatform(file, program_id);
@@ -175,15 +175,19 @@ BaseProgram ReadBaseProgram(const FileSys::VirtualFile& file, u64 program_id,
     }
     if (type == Loader::FileType::XCI || type == Loader::FileType::XCZ) {
         const FileSys::XCI xci{file, program_id, program_index};
-        return {FileSys::ProgramMetadata::ReadSwitch2ProgramId(xci.GetProgramExeFS()),
-                xci.GetStatus() == Loader::ResultStatus::Success
-                    ? updatable(xci.GetProgramTitleID())
-                    : 0};
+        if (xci.GetStatus() == Loader::ResultStatus::Success || type == Loader::FileType::XCI) {
+            return {FileSys::ProgramMetadata::ReadSwitch2ProgramId(xci.GetProgramExeFS()),
+                    xci.GetStatus() == Loader::ResultStatus::Success
+                        ? updatable(xci.GetProgramTitleID())
+                        : 0};
+        }
     }
-    if (type == Loader::FileType::NSP || type == Loader::FileType::NSZ) {
+    // A PFS0-shaped .xcz is an NSP.
+    if (type == Loader::FileType::NSP || type == Loader::FileType::NSZ ||
+        type == Loader::FileType::XCZ) {
         const FileSys::NSP nsp{file, program_id, program_index};
         return {FileSys::ProgramMetadata::ReadSwitch2ProgramId(nsp.GetProgramExeFS()),
-                updatable(nsp.GetProgramTitleID())};
+                nsp.IsExtractedType() ? 0 : updatable(nsp.GetProgramTitleID())};
     }
     if (type == Loader::FileType::NCA) {
         const FileSys::NCA nca{file};

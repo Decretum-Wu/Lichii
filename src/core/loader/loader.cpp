@@ -159,11 +159,6 @@ bool IsContainerType(FileType type) {
            type == FileType::XCZ || type == FileType::NUP;
 }
 
-bool BootsInstalledUpdate(FileType type) {
-    return type == FileType::NSP || type == FileType::NSZ || type == FileType::XCI ||
-           type == FileType::XCZ || type == FileType::NCA;
-}
-
 bool IsBootableGameContainer(FileSys::VirtualFile file, FileType type, u64 program_id,
                              std::size_t program_index) {
     if (!file) {

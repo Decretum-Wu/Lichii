@@ -223,7 +223,7 @@ Scan::Row MakeRow(const QString& path, const std::string& name, u64 size,
         });
 
     auto switch2 = loader.ReadSwitch2ProgramId(program_id);
-    if (Loader::BootsInstalledUpdate(file_type)) {
+    if (loader.BootsInstalledUpdate()) {
         switch2 = patch.GetSwitch2ProgramId(switch2);
     }
 

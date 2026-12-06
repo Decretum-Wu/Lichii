@@ -78,10 +78,8 @@ std::vector<u8> MakeNpdm(bool switch2, u64 program_id = 0) {
     return bytes;
 }
 
-// A decrypted program NCA whose ExeFS holds main and the NPDM. An update also gets a patch RomFS
-// section, which makes it unreadable without a base.
-FileSys::VirtualFile MakeProgramNca(u64 title_id, bool switch2, bool update, u64 program_id = 0) {
-    using namespace FileSys;
+// An ExeFS partition holding main and the NPDM.
+std::vector<u8> MakeExeFS(bool switch2, u64 program_id) {
     const std::vector<std::pair<std::string, std::vector<u8>>> files{
         {"main", std::vector<u8>(0x10)}, {"main.npdm", MakeNpdm(switch2, program_id)}};
     std::vector<u8> exefs;
@@ -103,6 +101,14 @@ FileSys::VirtualFile MakeProgramNca(u64 title_id, bool switch2, bool update, u64
     for (const auto& file : files) {
         exefs.insert(exefs.end(), file.second.begin(), file.second.end());
     }
+    return exefs;
+}
+
+// A decrypted program NCA whose ExeFS holds main and the NPDM. An update also gets a patch RomFS
+// section, which makes it unreadable without a base.
+FileSys::VirtualFile MakeProgramNca(u64 title_id, bool switch2, bool update, u64 program_id = 0) {
+    using namespace FileSys;
+    const auto exefs = MakeExeFS(switch2, program_id);
 
     NcaHeader header{};
     header.magic = NcaHeader::MagicDecrypted;
@@ -247,6 +253,10 @@ TEST_CASE("A Switch 2 Edition update boots and lists its Switch 1 base as Switch
     CHECK(patch.GetSwitch2ProgramId(std::nullopt) == expected);
     CHECK_FALSE(Core::FindSwitch2Program(base, Base, 0));
     CHECK(Service::AM::IsSwitch2Application(system, Base) == switch2_update);
+    // An extracted NSP boots its own ExeFS, not the update's.
+    const auto extracted =
+        std::make_shared<FileSys::VectorVfsFile>(MakeExeFS(false, Base), "extracted.nsp");
+    CHECK_FALSE(Core::FindSwitch2Program(system, extracted, Base, 0));
 
     Settings::values.disabled_addons[Base] = {"Update"};
     SCOPE_EXIT {
