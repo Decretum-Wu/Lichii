@@ -4,10 +4,12 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <latch>
 #include <limits>
 #include <memory>
 #include <new>
+#include <stdexcept>
 #include <optional>
 #include <string>
 #include <utility>
@@ -80,11 +82,24 @@ struct TestImage;
 struct TestRuntime {
     TestAsyncBuffer DownloadStagingBuffer(size_t size, bool deferred = false) {
         REQUIRE(deferred);
-        staging.resize(size);
         ++downloads;
+        if (separate_downloads) {
+            // Several held at once (the collector's write-back batch): one buffer each, as many
+            // as max_reserved allows, as a staging pool out of memory would.
+            if (reserved_downloads >= max_reserved) {
+                throw std::runtime_error("no memory for a staging buffer");
+            }
+            ++reserved_downloads;
+            return {download_buffers.emplace_back(size)};
+        }
+        staging.resize(size);
         return {staging};
     }
     void FreeDeferredStagingBuffer(TestAsyncBuffer&) {
+        if (separate_downloads) {
+            REQUIRE(reserved_downloads > 0);
+            --reserved_downloads;
+        }
         staging.clear();
         freed_staging_tick = CurrentTick();
     }
@@ -138,7 +153,12 @@ struct TestRuntime {
     u64 CurrentTick() const { return current_tick; }
     bool IsFree(u64 tick) const { return completed_tick >= tick; }
     void FlushDeferredClear() {}
-    void Finish() { FAIL("A texture lookup must not wait for the GPU"); }
+    void Finish() {
+        if (!allow_finish) {
+            FAIL("A texture lookup must not wait for the GPU");
+        }
+        ++finishes;
+    }
 
     bool HasBrokenTextureViewFormats() const {
         return false;
@@ -173,6 +193,14 @@ struct TestRuntime {
     /// allow_cpu_uploads is set.
     std::vector<GPUVAddr> uploaded;
     bool allow_cpu_uploads{};
+    /// The collector's tests: it may wait for the GPU (counted), and its downloads get their own
+    /// buffers.
+    bool allow_finish{};
+    u32 finishes{};
+    bool separate_downloads{};
+    std::deque<std::vector<u8>> download_buffers;
+    size_t reserved_downloads{};
+    size_t max_reserved{std::numeric_limits<size_t>::max()};
 };
 
 // Makes TestImage::UploadMemory throw bad_alloc (the upload's out-of-memory catches).
@@ -398,6 +426,22 @@ struct TextureCacheTestAccess {
         image.gpu_bytes = std::move(bytes);
         image.flags &= ~ImageFlagBits::CpuModified;
         cache.MarkModification(image);
+    }
+    /// The images registered over [addr, addr + size).
+    template <class C>
+    static size_t ImagesIn(C& cache, DAddr addr, size_t size) {
+        size_t count = 0;
+        cache.ForEachImageInRegion(addr, size, [&count](ImageId, ImageBase&) {
+            ++count;
+            return false;
+        });
+        return count;
+    }
+    /// One collector run as if device memory had run out, past the eviction age of every image.
+    template <class C>
+    static void CollectOutOfMemory(C& cache) {
+        cache.frame_tick += 1000;
+        cache.RunGarbageCollector(true, false);
     }
     template <class C>
     static void PollWritebacks(C& cache) {
@@ -1387,4 +1431,75 @@ TEST_CASE("The Xenoblade GOB selector covers XC2, DE and X",
     CHECK(VideoCommon::UsesXenobladeLutLayout(0x0400453019AA8001ULL));
     CHECK(VideoCommon::UsesXenobladeLutLayout(0x0100453019AA8000ULL));
     CHECK_FALSE(VideoCommon::UsesXenobladeLutLayout(0x0400C3F00006E000ULL));
+}
+
+TEST_CASE("The collector writes its victims back after one GPU wait",
+          "[video_core][texture_cache][collector_writeback]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    f.runtime.allow_finish = true;
+    f.runtime.separate_downloads = true;
+    const auto info = MakeInfo();
+    // Three GPU-written 64x64 RGBA8 images, 16 KiB of guest memory each, side by side.
+    constexpr size_t GuestSize = 0x4000;
+    constexpr std::array<u8, 3> fills{0xA1, 0xB2, 0xC3};
+    std::array<VideoCommon::ImageId, 3> ids{};
+    for (size_t i = 0; i < ids.size(); ++i) {
+        ids[i] = Access::Insert(cache, info, 0x100000 + i * GuestSize, 0x10000 + i * GuestSize);
+        const auto size = Access::Image(cache, ids[i]).unswizzled_size_bytes;
+        Access::WriteGpu(cache, ids[i], std::vector<u8>(size, fills[i]));
+    }
+    const auto guest_filled = [&](size_t i, u8 value) {
+        const u8* guest = f.bytes + i * GuestSize;
+        return std::all_of(guest, guest + GuestSize, [value](u8 byte) { return byte == value; });
+    };
+
+    SECTION("Every victim lands") {
+        Access::CollectOutOfMemory(cache);
+        // One wait for the batch (it was one per image).
+        CHECK(f.runtime.downloads == 3);
+        CHECK(f.runtime.finishes == 1);
+        for (size_t i = 0; i < ids.size(); ++i) {
+            CAPTURE(i);
+            CHECK(guest_filled(i, fills[i]));
+            CHECK(Access::ImagesIn(cache, 0x10000 + i * GuestSize, GuestSize) == 0);
+        }
+    }
+    SECTION("A victim under a collected guest write stays cached") {
+        // A guest write into the second image's memory, collected but not applied yet.
+        cache.SetPendingCpuWrites([](const std::function<void(DAddr, size_t)>& callback) {
+            callback(0x10000 + GuestSize + 0x100, 0x10);
+        });
+        Access::CollectOutOfMemory(cache);
+        CHECK(f.runtime.finishes == 1);
+        CHECK(guest_filled(0, fills[0]));
+        CHECK(guest_filled(1, 0));
+        CHECK(guest_filled(2, fills[2]));
+        CHECK(Access::ImagesIn(cache, 0x10000, GuestSize) == 0);
+        CHECK(Access::ImagesIn(cache, 0x10000 + GuestSize, GuestSize) == 1);
+        CHECK(Access::ImagesIn(cache, 0x10000 + 2 * GuestSize, GuestSize) == 0);
+    }
+    SECTION("Out of staging memory, the batch is written back to make room") {
+        f.runtime.max_reserved = 1;
+        Access::CollectOutOfMemory(cache);
+        // The second and third requests failed while the batch held a buffer: each wrote the
+        // batch back and was tried again alone.
+        CHECK(f.runtime.downloads == 5);
+        CHECK(f.runtime.finishes == 3);
+        CHECK(f.runtime.reserved_downloads == 0);
+        for (size_t i = 0; i < ids.size(); ++i) {
+            CAPTURE(i);
+            CHECK(guest_filled(i, fills[i]));
+            CHECK(Access::ImagesIn(cache, 0x10000 + i * GuestSize, GuestSize) == 0);
+        }
+    }
+    SECTION("A staging failure with an empty batch leaves nothing reserved") {
+        f.runtime.max_reserved = 0;
+        CHECK_THROWS(Access::CollectOutOfMemory(cache));
+        CHECK(f.runtime.reserved_downloads == 0);
+        CHECK(f.runtime.finishes == 0);
+        for (size_t i = 0; i < ids.size(); ++i) {
+            CHECK(Access::ImagesIn(cache, 0x10000 + i * GuestSize, GuestSize) == 1);
+        }
+    }
 }
