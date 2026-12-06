@@ -1610,6 +1610,7 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
         QStringLiteral("select_user_on_boot"),
         QStringLiteral("gui_hide_backend_warning"),
         QStringLiteral("theme_combobox"),
+        QStringLiteral("folder_icon_size_combobox"),
         QStringLiteral("toggle_discordrpc"),
         QStringLiteral("enable_nsight_aftermath"),
         QStringLiteral("enable_shader_feedback"),
@@ -1736,21 +1737,19 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
                                  .arg(tr("Ask where to save"), tr("Windows")),
                              QStringLiteral("screenshot_height|%1").arg(tr("Height"))},
                             ui_tab_name},
-            AdvancedSection{
-                tr("Game list"),
-                {},
-                1,
-                {QStringLiteral("folder_icon_size_combobox|%1").arg(tr("Folder icon size")),
-                 QStringLiteral("row_1_text_combobox|%1").arg(tr("First line")),
-                 QStringLiteral("row_2_text_combobox|%1").arg(tr("Second line")),
-                 QStringLiteral("show_add_ons|%1").arg(tr("Add-ons column")),
-                 QStringLiteral("show_size|%1").arg(tr("Size column")),
-                 QStringLiteral("show_types|%1").arg(tr("Format column")),
-                 QStringLiteral("show_play_time|%1").arg(tr("Play time column")),
-                 QStringLiteral("steamgriddb_api_key|%1|%2")
-                     .arg(tr("SteamGridDB API key"), tr("Empty disables lookup")),
-                 QStringLiteral("iidb_api_key")},
-                ui_tab_name},
+            AdvancedSection{tr("Game list"),
+                            {},
+                            1,
+                            {QStringLiteral("row_1_text_combobox|%1").arg(tr("First line")),
+                             QStringLiteral("row_2_text_combobox|%1").arg(tr("Second line")),
+                             QStringLiteral("show_add_ons|%1").arg(tr("Add-ons column")),
+                             QStringLiteral("show_size|%1").arg(tr("Size column")),
+                             QStringLiteral("show_types|%1").arg(tr("Format column")),
+                             QStringLiteral("show_play_time|%1").arg(tr("Play time column")),
+                             QStringLiteral("steamgriddb_api_key|%1|%2")
+                                 .arg(tr("SteamGridDB API key"), tr("Empty disables lookup")),
+                             QStringLiteral("iidb_api_key")},
+                            ui_tab_name},
 
             AdvancedSection{
                 tr("Lichii Web Service"),
@@ -2097,7 +2096,8 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
              {&values.gpu_unswizzle_texture_size, tr("GPU unswizzle texture size"), {}},
              {&values.gpu_unswizzle_stream_size, tr("GPU unswizzle stream size"), {}},
              {&values.gpu_unswizzle_chunk_size, tr("GPU unswizzle chunk size"), {}},
-             {&values.frame_pacing_mode, tr("Frame pacing"), tr("Vulkan")},
+             {&values.frame_pacing_mode, tr("Frame pacing override"),
+              tr("Overrides Max FPS on the host presenter; Auto follows Max FPS")},
          }) {
         if (auto* editor = graphics_editor(*setting)) {
             if (auto* control = SettingsPage::BindSetting(editor)) {
