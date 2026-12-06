@@ -83,16 +83,6 @@ inline constexpr u64 DkbProgramId = 0x040074A01BF12000ULL;
     return image_addr <= range_addr && image_end >= range_addr + range_size;
 }
 
-/// EDEN_NX2_XENO_GOB=bc removes this title family's extra colour formats for an A/B: only R8 and
-/// BCn keep the Maxwell order then.
-[[nodiscard]] inline bool XenobladeColourGobEnabled() {
-    static const bool enabled = [] {
-        const char* const value = std::getenv("EDEN_NX2_XENO_GOB");
-        return value == nullptr || std::string_view{value} != "bc";
-    }();
-    return enabled;
-}
-
 /// EDEN_NATIVE_DRAW_DIAGNOSTICS is read once: getenv scans the whole environment block on Windows.
 [[nodiscard]] inline bool NativeDrawDiagnostics() {
     static const bool enabled = std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr;
@@ -4262,7 +4252,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     bool xenoblade_gob_copy = false;
     if (native && !image_id && !info.maxwell_gob_layout && info.type != ImageType::e3D &&
         config.load_store_hint != 0 && config.IsBlockLinear() && info.num_samples == 1 &&
-        IsXenobladeColourGobFormat(info.format) && XenobladeColourGobEnabled() &&
+        IsXenobladeColourGobFormat(info.format) &&
         IsXenobladeSwitch2Title(Settings::GetCurrentProgramID())) {
         // The rest of these titles' hinted colour art is in the Maxwell order too. They hint their
         // render targets as well, and a target the GPU drew is in the native layout, so keep the
