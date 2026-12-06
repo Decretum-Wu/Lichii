@@ -15,6 +15,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QContextMenuEvent>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
 #include <QFontMetrics>
@@ -353,6 +354,8 @@ private:
 };
 
 class ProfileCard final : public QAbstractButton {
+    Q_DECLARE_TR_FUNCTIONS(ProfileCard)
+
 public:
     ProfileCard(const QString& name, const QPixmap& avatar_, bool current_, QColor tint_)
         : avatar{avatar_}, tint{tint_}, current{current_} {
@@ -538,6 +541,8 @@ QPixmap AvatarDot(const QColor& tint, qreal ratio) {
 }
 
 class FriendsDialog final : public Spotlight::Dialog {
+    Q_DECLARE_TR_FUNCTIONS(FriendsDialog)
+
 public:
     FriendsDialog(ConfigureNetwork* network_, QWidget* parent)
         : Spotlight::Dialog(parent), network{network_} {
@@ -803,8 +808,6 @@ ConfigureDialog::ConfigureDialog(QWidget* parent, HotkeyRegistry& registry_,
     game_dirs = UISettings::values.game_dirs;
     general_tab->SetResetCallback([this] { done(QDialog::Rejected); });
     connect(ui_tab.get(), &ConfigureUi::LanguageChanged, this, &ConfigureDialog::OnLanguageChanged);
-    connect(general_tab.get(), &ConfigureGeneral::ExternalContentDirsChanged, this,
-            &ConfigureDialog::ExternalContentDirsChanged);
 
     ui->footer->setVisible(system.IsPoweredOn());
     const auto sources = FindPresetSources();
@@ -890,7 +893,6 @@ void ConfigureDialog::ApplyConfiguration() {
     }
     if (game_dirs_changed) {
         UISettings::values.game_dirs = game_dirs;
-        UISettings::values.is_game_list_reload_pending = true;
         game_dirs_changed = false;
     }
     system.ApplySettings();
@@ -910,20 +912,34 @@ void ConfigureDialog::changeEvent(QEvent* event) {
     QDialog::changeEvent(event);
 }
 
+#ifdef Q_OS_WIN
+bool ConfigureDialog::event(QEvent* event) {
+    Spotlight::WindowsWindowFrame::HandleEvent(*this, event);
+    return QDialog::event(event);
+}
+
+bool ConfigureDialog::nativeEvent(const QByteArray& event_type, void* message, qintptr* result) {
+    if (event_type == QByteArrayLiteral("windows_generic_MSG") && Spotlight::ClientFrame() &&
+        window_frame.HandleMessage(*this, message, result)) {
+        return true;
+    }
+    return QDialog::nativeEvent(event_type, message, result);
+}
+#endif
+
 void ConfigureDialog::reject() {
     accept();
 }
 
 void ConfigureDialog::OnLanguageChanged(const QString& locale) {
     emit LanguageChanged(locale);
-    UISettings::values.is_game_list_reload_pending = true;
     ApplyConfiguration();
     reopen_requested = true;
     accept();
 }
 
 void ConfigureDialog::BuildSettings() {
-    setWindowFlag(Qt::FramelessWindowHint, Spotlight::ClientFrame());
+    Spotlight::UseClientFrame(this);
     settings_page = new SettingsPage(this, false);
     for (const char* name :
          {"label_external_desc", "external_content_list", "add_external_dir_button",
@@ -1004,7 +1020,7 @@ void ConfigureDialog::BuildSettings() {
                  {"airplane_mode", tr("Airplane mode"), tr("Games see no network at all"),
                   QStringLiteral("airplane"), Tints::Blue()},
                  {"nextendo_enabled", tr("Play online through Nextendo"),
-                  tr("Uses normal game speed. Stop the game to change this setting."),
+                  tr("Locks game speed during online play. Stop the game to change this setting."),
                   QStringLiteral("globe"),
                   Color::Accent()},
              }) {
@@ -1151,12 +1167,14 @@ void ConfigureDialog::BuildSettings() {
                  QStringLiteral("enable_graphics_debugging|%1|%2")
                      .arg(tr("Vulkan validation"), tr("For driver bug reports")),
                  QStringLiteral("enable_renderdoc_hotkey|%1").arg(tr("RenderDoc hotkey")),
+                 QStringLiteral("toggle_gdbstub|%1|%2")
+                     .arg(tr("GDB stub"), tr("Lets a debugger attach to the game")),
+                 QStringLiteral(">gdbport_spinbox|%1|%2")
+                     .arg(tr("GDB stub port"), tr("Where the debugger connects")),
                  QStringLiteral("perform_vulkan_check|%1").arg(tr("Check Vulkan at startup"))}},
         },
         {QStringLiteral("select_user_on_boot"),
          QStringLiteral("system_title_bar"),
-         QStringLiteral("toggle_gdbstub"),
-         QStringLiteral("gdbport_spinbox"),
          QStringLiteral("gpu_log_level"),
          QStringLiteral("homebrew_args_edit"),
          QStringLiteral("enable_shader_feedback"),
@@ -2034,9 +2052,8 @@ void ConfigureDialog::BuildGeneral(int general, int library, int controls) {
             if (locale.isEmpty()) {
                 return tr("System");
             }
-            const QLocale parsed(locale);
-            return parsed.language() == QLocale::C ? combo.itemText(index)
-                                                   : QLocale::languageToString(parsed.language());
+            // The list's own labels: each language by its own name (ConfigureUi's LanguageName).
+            return combo.itemText(index);
         });
     language_combo->setMinimumWidth(170);
     SettingsPage::AddRow(look_rows, tr("Launcher language"),
@@ -2781,8 +2798,6 @@ void ConfigureDialog::OpenGetStarted(int controls, const QList<PresetCard*>& pre
                                          input_tab->PlayerConnected(0)->isChecked(),
                                      .presets = presets,
                                  });
-    connect(&wizard, &Spotlight::GetStarted::ContentInstalled, this,
-            &ConfigureDialog::ContentInstalled);
     wizard.exec();
     if (wizard.MapButtonsRequested()) {
         settings_page->SetCategory(controls);

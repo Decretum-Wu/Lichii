@@ -41,6 +41,7 @@
 #include "common/settings.h"
 #include "lichii/configuration/configuration_shared.h"
 #include "lichii/configuration/shared_widget.h"
+#include "lichii/spotlight/dither.h"
 #include "lichii/spotlight/settings_page.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/top_bar.h"
@@ -80,12 +81,28 @@ public:
         source = source_;
     }
 
+    /// Draws the accent ring along the surface's radius while `field` has focus. A style sheet
+    /// border on the field itself clips at the corners of a radius this large.
+    void RingOnFocus(QWidget* field) {
+        focus_field = field;
+        field->installEventFilter(this);
+    }
+
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == focus_field &&
+            (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut)) {
+            update();
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setBrush(source ? source() : fill);
-        painter.setPen(border.alpha() == 0 ? QPen(Qt::NoPen) : QPen(border));
+        const QColor pen = focus_field && focus_field->hasFocus() ? Color::Accent() : border;
+        painter.setPen(pen.alpha() == 0 ? QPen(Qt::NoPen) : QPen(pen));
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
     }
 
@@ -94,17 +111,25 @@ private:
     Color::Source source = nullptr;
     QColor border;
     int radius;
+    QWidget* focus_field = nullptr;
 };
 
 class SettingsBackdrop final : public QWidget {
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
-        QLinearGradient fill(0, 0, width() * 0.3, height());
-        fill.setColorAt(0, Color::SettingsTop());
-        fill.setColorAt(1, Color::SettingsBottom());
-        painter.fillRect(rect(), fill);
+        const QColor top = Color::SettingsTop();
+        const QColor bottom = Color::SettingsBottom();
+        backdrop.Draw(painter, {top, bottom}, [&](QPainter& image) {
+            QLinearGradient fill(0, 0, width() * 0.3, height());
+            fill.setColorAt(0, top);
+            fill.setColorAt(1, bottom);
+            image.fillRect(rect(), fill);
+        });
     }
+
+private:
+    DitheredBackdrop backdrop{this};
 };
 
 class IconTile final : public QWidget {
@@ -387,7 +412,13 @@ QWidget* NumberField(QAbstractSpinBox* editor) {
     editor->setAlignment(Qt::AlignCenter);
     editor->setFrame(false);
     editor->setFont(Font(13, 600));
-    editor->setStyleSheet(FieldStyle(QString::fromLatin1(editor->metaObject()->className())));
+    // With a style sheet and NoButtons, Qt leaves the line edit 1 px wide unless the buttons
+    // are given a size, so the value was never drawn.
+    const QString type = QString::fromLatin1(editor->metaObject()->className());
+    editor->setStyleSheet(FieldStyle(type) +
+                          QStringLiteral("%1::up-button, %1::down-button { subcontrol-origin: "
+                                         "border; width: 0px; }")
+                              .arg(type));
     editor->setMinimumWidth(56);
     QObject::connect(minus, &QAbstractButton::clicked, editor, &QAbstractSpinBox::stepDown);
     QObject::connect(plus, &QAbstractButton::clicked, editor, &QAbstractSpinBox::stepUp);
@@ -1317,7 +1348,7 @@ SettingsPage::SettingsPage(QWidget* parent, bool per_game) : QWidget(parent) {
     back_row->setSpacing(8);
     auto* back = new CircleButton(QStringLiteral("caret-left"), 32);
     back->setAccessibleName(tr("Library"));
-    back->setToolTip(tr("Return to the library without applying changes"));
+    back->setToolTip(tr("Apply the changes and return to the library"));
     back_row->addWidget(back);
     back_row->addWidget(Text(tr("Library"), 13, 500, true), 1);
     sidebar->addLayout(back_row);
@@ -1355,12 +1386,12 @@ SettingsPage::SettingsPage(QWidget* parent, bool per_game) : QWidget(parent) {
     search->addAction(Icon(QStringLiteral("magnifying-glass"), Color::TextSecondary(), 16),
                       QLineEdit::LeadingPosition);
     search->setStyleSheet(
-        QStringLiteral("QLineEdit { background: transparent; color: %1; border-radius: 19px; "
-                       "border: 1px solid transparent; padding-left: 5px; } "
-                       "QLineEdit:focus { border-color: %2; }")
-            .arg(CssColor(Color::Text()), CssColor(Color::Accent())));
+        QStringLiteral("QLineEdit { background: transparent; color: %1; "
+                       "border: 1px solid transparent; padding-left: 5px; }")
+            .arg(CssColor(Color::Text())));
     auto* search_pill = new Surface(Color::Fill(), 19);
     search_pill->setFixedHeight(38);
+    search_pill->RingOnFocus(search);
     auto* search_layout = new QVBoxLayout(search_pill);
     search_layout->setContentsMargins(0, 0, 0, 0);
     search_layout->addWidget(search);
@@ -1775,7 +1806,7 @@ QLabel* SettingsPage::PlaceRow(int category, const Slot& slot, const QString& ti
     auto* detail =
         AddRow(rows, slot.title.isEmpty() ? title : slot.title,
                slot.title.isEmpty() ? description : slot.description, {}, {}, control, tooltip);
-    auto* row = detail->parentWidget();
+    auto* row = RowOf(detail);
     row->setProperty("slotOrder", slot.order);
     rows->removeWidget(row);
     int position = 0;
@@ -1950,9 +1981,8 @@ void SettingsPage::BuildPage(int category, Page& page) {
                 control->deleteLater();
                 return;
             }
-            auto* row = PlaceRow(category, *slot, title.isEmpty() ? page.name : title,
-                                 Summary(tooltip), PlainText(tooltip), control)
-                            ->parentWidget();
+            auto* row = RowOf(PlaceRow(category, *slot, title.isEmpty() ? page.name : title,
+                                       Summary(tooltip), PlainText(tooltip), control));
             row->setProperty("sourceVisible", true);
             new VisibilityMirror(sources, source, row, changed);
             return;
@@ -2648,8 +2678,12 @@ QWidget* SettingsPage::Card(const QString& icon, int image_size) {
     return new Surface(Color::FillFaint(), Radius::Card, Color::StrokeSubtle());
 }
 
+QWidget* SettingsPage::RowOf(QLabel* detail) {
+    return qobject_cast<QWidget*>(detail->property("rowWidget").value<QObject*>());
+}
+
 void SettingsPage::NestRow(QLabel* detail) {
-    auto* layout = static_cast<QHBoxLayout*>(detail->parentWidget()->layout());
+    auto* layout = static_cast<QHBoxLayout*>(RowOf(detail)->layout());
     const auto margins = layout->contentsMargins();
     layout->setContentsMargins(46, margins.top(), margins.right(), margins.bottom());
     layout->insertWidget(0, new Elbow, 0, Qt::AlignVCenter);
@@ -2780,8 +2814,14 @@ QLabel* SettingsPage::AddRow(QVBoxLayout* group, const QString& title, const QSt
     detail->setMaximumWidth(420);
     copy->addLayout(title_line);
     copy->addWidget(detail);
-    layout->addLayout(copy, 1);
-    layout->setAlignment(copy, Qt::AlignVCenter);
+    // A widget, not an aligned sub-layout: an aligned layout gets the height its labels need at
+    // their preferred width, which clipped wrapped titles next to wide controls.
+    auto* copy_box = new QWidget;
+    copy_box->setProperty("spotlightTransparent", true);
+    copy_box->setLayout(copy);
+    copy->setContentsMargins(0, 0, 0, 0);
+    layout->addWidget(copy_box, 1, Qt::AlignVCenter);
+    detail->setProperty("rowWidget", QVariant::fromValue<QObject*>(row));
     if (control != nullptr) {
         if (control->metaObject() == &QWidget::staticMetaObject) {
             control->setProperty("spotlightTransparent", true);

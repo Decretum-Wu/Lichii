@@ -42,6 +42,9 @@ class WindowButton;
 class WindowsWindowFrame {
 public:
     bool HandleMessage(QWidget& window, void* message, qintptr* result);
+    /// Call from the window's event(): a new native window has its frame computed again, now
+    /// that HandleMessage sees its messages.
+    static void HandleEvent(QWidget& window, QEvent* event);
 
 private:
     void SetHoveredMaximize(WindowButton* button);
@@ -54,6 +57,12 @@ private:
 inline constexpr bool NativeMainWindowFrame = false;
 #endif
 
+/// Gives a top-level window other than the main window the client frame when ClientFrame() is on.
+/// On Windows it keeps the native frame with minimize and maximize, as the main window does, and
+/// must forward its native messages to a WindowsWindowFrame; elsewhere it is a Qt frameless window.
+/// Call it before the window is created.
+void UseClientFrame(QWidget* window);
+
 /// Whether the main window is a Qt frameless window with FrameEdges for resizing. On Windows it
 /// keeps its native frame, and WindowsWindowFrame removes the caption.
 inline bool QtFramelessMainWindow() {
@@ -61,7 +70,8 @@ inline bool QtFramelessMainWindow() {
 }
 
 /// Resize handles along the edges of a frameless window, masked to leave the inside clickable.
-/// They also draw the window's 1 px outline, which Windows 11 draws itself.
+/// They also draw the window's 1 px outline, which Windows 11 draws itself. On Windows they only
+/// draw it: the native frame handles resizing.
 class FrameEdges final : public QWidget {
 public:
     explicit FrameEdges(QWidget* parent);

@@ -97,7 +97,7 @@ struct Values {
 
     Setting<bool> single_window_mode{linkage, true, "singleWindowMode", Category::Ui};
     Setting<bool> fullscreen{linkage, false, "fullscreen", Category::Ui};
-    Setting<bool> preserve_window_size{linkage, false, "preserveWindowSize", Category::Ui};
+    Setting<bool> preserve_window_size{linkage, true, "preserveWindowSize", Category::Ui};
     Setting<bool> show_filter_bar{linkage, true, "showFilterBar", Category::Ui};
     Setting<bool> show_status_bar{linkage, true, "showStatusBar", Category::Ui};
     Setting<bool> show_menu_bar{linkage, false, "showMenuBar", Category::Ui};
@@ -233,6 +233,7 @@ struct Values {
     Setting<bool> show_game_name{linkage, false, "show_game_name", Category::UiGameList};
 
     std::atomic_bool is_game_list_reload_pending{false};
+    bool reset_game_list_cache_pending = false;
     Setting<bool> cache_game_list{linkage, true, "cache_game_list", Category::UiGameList};
     Setting<bool> favorites_expanded{linkage, true, "favorites_expanded", Category::UiGameList};
     QVector<u64> favorited_ids;

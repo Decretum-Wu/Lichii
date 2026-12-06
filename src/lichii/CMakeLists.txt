@@ -29,6 +29,12 @@ if(LICHII_TESTS)
     endif()
 endif()
 
+if(LICHII_TESTS)
+    add_test(NAME lichii_launch_info
+             COMMAND ${CMAKE_COMMAND} -DLICHII=$<TARGET_FILE:lichii>
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/../tests/qt_launch_info/check.cmake)
+endif()
+
 add_executable(lichii
     Info.plist
     about_dialog.cpp
@@ -267,6 +273,7 @@ add_executable(lichii
 
     spotlight/theme.cpp spotlight/theme.h
     spotlight/hero.cpp spotlight/hero.h
+    spotlight/dither.cpp spotlight/dither.h
     spotlight/hero_art.cpp spotlight/hero_art.h
     spotlight/launcher.cpp spotlight/launcher.h
     spotlight/library_header.cpp spotlight/library_header.h
