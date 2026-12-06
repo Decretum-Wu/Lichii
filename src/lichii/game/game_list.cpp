@@ -630,7 +630,9 @@ void GameList::QueueArtworkLookups() {
             if (queued.forced) {
                 return false;
             }
-            if (artwork_newest.value(queued.program_id) == queued.serial) {
+            // A running forced lookup keeps the newest entry, which a rename looks for.
+            if (artwork_newest.value(queued.program_id) == queued.serial &&
+                !artwork_forced.contains(queued.program_id)) {
                 artwork_newest.remove(queued.program_id);
             }
             artwork_attempted.remove(queued.program_id);
