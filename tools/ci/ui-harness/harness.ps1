@@ -84,8 +84,9 @@ function FindMaxButton([long]$h, [switch]$Fallback) {
     $row = for ($x = $r[2] - 120; $x -le $r[2] - 1; $x += 4) { "$($x - $r[2]):$([Win]::HitTest($h, $x, $r[1] + 32))" }
     Note ("hit codes along y=top+32 (x relative to right edge): {0}" -f ($row -join ' '))
     if ($Fallback) {
-        Note "falling back to the drawn maximize button at right-59, top+32"
-        return @(($r[2] - 59), ($r[1] + 32))
+        $cx = $d.clientOrigin[0] + $d.client[2] - 59; $cy = $d.clientOrigin[1] + 32
+        Note "falling back to the drawn maximize button at client right-59, top+32 = $cx,$cy (hit $([Win]::HitTest($h, $cx, $cy)))"
+        return @($cx, $cy)
     }
     return $null
 }
