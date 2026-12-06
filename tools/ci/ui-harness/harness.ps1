@@ -54,9 +54,7 @@ function Burst([string]$name, [int]$count, [int]$intervalMs) {
 }
 
 function Focus([long]$h) {
-    [void][Win]::AltTap()
-    [void][Win]::SetForegroundWindow([IntPtr]$h)
-    [void][Win]::BringWindowToTop([IntPtr]$h)
+    [void][Win]::Activate($h)
     Start-Sleep -Milliseconds 400
     $fg = [Win]::GetForegroundWindow().ToInt64()
     if ($fg -ne $h) { Note ('focus: foreground is 0x{0:X}, wanted 0x{1:X}' -f $fg, $h) }
@@ -71,7 +69,7 @@ function Click([int]$x, [int]$y) {
 function FindMaxButton([long]$h, [switch]$Fallback) {
     $d = [Win]::Describe($h); $r = $d.window
     $seen = @{}
-    for ($y = $r[1] + 4; $y -le $r[1] + 50; $y += 2) {
+    for ($y = $r[1] + 4; $y -le $r[1] + 80; $y += 2) {
         for ($x = $r[2] - 2; $x -ge [Math]::Max($r[0], $r[2] - 400); $x -= 2) {
             $hit = [Win]::HitTest($h, $x, $y); $seen[$hit] = 1 + [int]$seen[$hit]
             if ($hit -eq 9) {

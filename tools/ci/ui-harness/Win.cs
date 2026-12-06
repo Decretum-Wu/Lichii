@@ -155,7 +155,21 @@ public static class Win {
         for (int i = vks.Length - 1; i >= 0; --i) list.Add(Key(vks[i], true));
         return Send(list.ToArray());
     }
-    public static uint AltTap() { return Send(Key(0x12, false), Key(0x12, true)); }
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    public static bool Activate(long handle) {
+        var h = new IntPtr(handle);
+        if (GetForegroundWindow() == h) return true;
+        uint pid;
+        uint fg = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+        uint me = GetCurrentThreadId();
+        bool attached = fg != 0 && fg != me && AttachThreadInput(me, fg, true);
+        Send(Key(0x87, false), Key(0x87, true));
+        BringWindowToTop(h);
+        bool ok = SetForegroundWindow(h);
+        if (attached) AttachThreadInput(me, fg, false);
+        return ok;
+    }
 
     public static Bitmap Grab() {
         int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
