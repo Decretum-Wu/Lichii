@@ -126,8 +126,10 @@ private:
     void BuildSettings();
     void BuildGeneral(int general, int library, int controls);
     void BuildLibrary(int library);
+    void SetupGraphics(int graphics);
     void BuildGraphics(int graphics);
-    void BuildControls(int category, int shortcuts);
+    void SetupControls(int controls);
+    void BuildControls(int category);
     void BuildShortcuts(int shortcuts);
     void BuildSystem(int system_page);
     void BuildProfiles(int profiles);
