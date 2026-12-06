@@ -303,18 +303,9 @@ jobs:
           NIX_ONLY=false
           if [ "$FAILED" = "nix" ]; then NIX_ONLY=true; fi
 
-          # The annotation is the part that works with no setup at all.
-          if [ "$NIX_ONLY" = true ]; then
-            echo "::warning::Nix failed on ${GITHUB_REF_NAME} (${SHA}, ${GITHUB_EVENT_NAME}) and is the only failed job. Nix does not gate release publication. ${URL}"
-          else
-            echo "::error::CI failed on ${GITHUB_REF_NAME} (${SHA}, ${GITHUB_EVENT_NAME}). Failed jobs: ${FAILED}. ${URL}"
-          fi
-          # Same idiom as the release notice in release.yml, pointed at the CI
-          # alerts webhook instead of the public release channel.
-          if [ -z "$WEBHOOK" ]; then echo "No DISCORD_DEV_WEBHOOK_URL secret, skipping."; exit 0; fi
-
-          # Pull the failure output for the embed. Logs can lag behind a run, so
-          # fall back to the annotations and then to a bare link.
+          # Pull the failure output first. The annotation and the step summary should name the
+          # real diagnostic instead of only the step's "Process completed with exit code N" line.
+          # Logs can lag behind a run, so fall back to the job annotations and then to a bare link.
           LOG=$(mktemp)
           gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --log-failed >"$LOG" 2>/dev/null || true
           ERROR_TEXT=$(sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$LOG" |
@@ -335,6 +326,39 @@ jobs:
           fi
           [ -n "$ERROR_TEXT" ] || ERROR_TEXT="No error lines found; open the run for the full logs."
           if [ ${#ERROR_TEXT} -gt 900 ]; then ERROR_TEXT="${ERROR_TEXT:0:900}…"; fi
+          FIRST_ERROR=${ERROR_TEXT%%$'\n'*}
+          if [ ${#FIRST_ERROR} -gt 300 ]; then FIRST_ERROR="${FIRST_ERROR:0:300}…"; fi
+
+          # The annotations are the part that works with no setup at all.
+          if [ "$NIX_ONLY" = true ]; then
+            echo "::warning::Nix failed on ${GITHUB_REF_NAME} (${SHA}, ${GITHUB_EVENT_NAME}) and is the only failed job. Nix does not gate release publication. ${URL}"
+          else
+            echo "::error::CI failed on ${GITHUB_REF_NAME} (${SHA}, ${GITHUB_EVENT_NAME}). Failed jobs: ${FAILED}. ${URL}"
+          fi
+          if [ -n "$FIRST_ERROR" ]; then
+            FIRST_ERROR=${FIRST_ERROR//'%'/'%25'}
+            FIRST_ERROR=${FIRST_ERROR//$'\r'/}
+            if [ "$NIX_ONLY" = true ]; then
+              echo "::warning::${FIRST_ERROR}"
+            else
+              echo "::error::${FIRST_ERROR}"
+            fi
+          fi
+          {
+            echo "### CI failure"
+            echo
+            echo "$FAILED_NAMES"
+            echo
+            echo "${URL}"
+            echo
+            echo '```text'
+            echo "$ERROR_TEXT"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          # Same idiom as the release notice in release.yml, pointed at the CI
+          # alerts webhook instead of the public release channel.
+          if [ -z "$WEBHOOK" ]; then echo "No DISCORD_DEV_WEBHOOK_URL secret, skipping."; exit 0; fi
 
           if [ "$NIX_ONLY" = true ]; then
             IMPACT="Not release-blocking; Nix does not gate release publication."

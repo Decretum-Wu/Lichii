@@ -128,9 +128,19 @@ jobs:
       - name: Build
         shell: bash
         run: |
+          set -o pipefail
           ccache --zero-stats
-          cmake --build build/release --target yuzu yuzu-cmd --parallel
-          ccache --show-stats
+          status=0
+          rm -f build.log
+          cmake --build build/release --target yuzu yuzu-cmd --parallel 2>&1 | tee build.log || status=$?
+          ccache --show-stats || true
+          if [ "$status" -eq 0 ]; then rm -f build.log; fi
+          exit "$status"
+
+      - name: Report build errors
+        if: failure()
+        shell: bash
+        run: bash tools/ci/annotate-build-errors.sh build.log
 
       # A self-contained app bundle: macdeployqt copies Qt and every other Homebrew library both
       # programs load into the bundle, then the leftover Homebrew search paths are removed so a
