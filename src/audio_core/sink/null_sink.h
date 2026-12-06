@@ -10,11 +10,14 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "audio_core/common/common.h"
+#include "audio_core/sink/silent_input_stream.h"
 #include "audio_core/sink/sink.h"
 #include "audio_core/sink/sink_stream.h"
+#include "common/logging.h"
 #include "common/polyfill_thread.h"
 #include "common/thread.h"
 
@@ -78,20 +81,27 @@ private:
 };
 
 /**
- * A sink for when no audio out is wanted: output streams are played in real time into nothing.
+ * Plays output into nothing and supplies paced silence for input.
  */
 class NullSink final : public Sink {
 public:
     explicit NullSink(std::string_view) {}
     ~NullSink() override = default;
 
-    SinkStream* AcquireSinkStream(Core::System& system, u32 system_channels_, const std::string&,
+    SinkStream* AcquireSinkStream(Core::System& system, u32 system_channels_, const std::string& name,
                                   StreamType type) override {
-        SinkStreamPtr& stream =
-            sink_streams.emplace_back(std::make_unique<NullSinkStreamImpl>(system, type));
-        stream->SetSystemChannels(system_channels_);
+        SinkStreamPtr stream;
+        if (type == StreamType::In) {
+            LOG_INFO(Service_Audio, "Capture {} uses silence (no host recording device): "
+                                    "{} Hz, {} channels",
+                     name, TargetSampleRate, system_channels_);
+            stream = std::make_unique<SilentInputStream>(system, system_channels_);
+        } else {
+            stream = std::make_unique<NullSinkStreamImpl>(system, type);
+            stream->SetSystemChannels(system_channels_);
+        }
         stream->SetDeviceVolume(device_volume);
-        return stream.get();
+        return sink_streams.emplace_back(std::move(stream)).get();
     }
 
     void CloseStream(SinkStream* stream) override {
