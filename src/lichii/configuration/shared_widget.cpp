@@ -196,7 +196,12 @@ QWidget* Widget::CreateCombobox(std::function<std::string()>& serializer,
     };
 
     const u32 setting_value = std::strtoul(setting.ToString().c_str(), nullptr, 0);
-    combobox->setCurrentIndex(find_index(setting_value));
+    int index = find_index(setting_value);
+    if (index == -1) {
+        // A value no longer offered (CPU accuracy Debugging, the Null renderer) shows the default.
+        index = find_index(std::strtoul(setting.DefaultToString().c_str(), nullptr, 0));
+    }
+    combobox->setCurrentIndex(index);
 
     serializer = [this]() {
         return std::to_string(combobox->currentData().toUInt());

@@ -5470,12 +5470,6 @@ void MainWindow::OnToggleGraphicsAPI() {
         api = Settings::RendererBackend::OpenGL_SPIRV;
         break;
     case Settings::RendererBackend::OpenGL_SPIRV:
-        api = Settings::RendererBackend::Null;
-        break;
-#else
-    case Settings::RendererBackend::Vulkan:
-        api = Settings::RendererBackend::Null;
-        break;
 #endif
     case Settings::RendererBackend::Null:
         api = Settings::RendererBackend::Vulkan;
