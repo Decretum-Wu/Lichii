@@ -20,6 +20,7 @@
 #include <QImage>
 #include <QPixmap>
 #include <QSet>
+#include <QSize>
 #include "configuration/shared_widget.h"
 #include "core/file_sys/vfs/vfs_types.h"
 #include "frontend_common/config.h"
@@ -50,6 +51,7 @@ class ConfigureInputPerGame;
 class ConfigureSystem;
 class ConfigureApplets;
 
+class QAbstractButton;
 class QLabel;
 class QStandardItem;
 class QStandardItemModel;
@@ -134,6 +136,9 @@ private:
     /// Shown on the Artwork page: a warning when detection finds nothing, an error when saving
     /// fails.
     void ShowArtworkProblem(const QString& text, bool error);
+    QString ArtworkTitle() const;
+    void AddBannerBlock(QVBoxLayout* layout);
+    void UpdateBannerPreview();
     void UpdateSpotlightIdentity();
 
     void LoadConfiguration();
@@ -182,6 +187,10 @@ private:
     QLabel* game_banner_version = nullptr;
     int artwork_category = -1;
     QLabel* artwork_image = nullptr;
+    static constexpr QSize BannerPreviewSize{372, 120};
+    QLabel* banner_image = nullptr;
+    QLabel* banner_source = nullptr;
+    QAbstractButton* banner_reset = nullptr;
     QLabel* info_image = nullptr;
     QWidget* artwork_detecting = nullptr;
     QWidget* artwork_problem = nullptr;

@@ -185,6 +185,7 @@ struct Values {
 
     // Optional key that enables the SteamGridDB icon fallback
     Setting<std::string> steamgriddb_api_key{linkage, {}, "steamgriddb_api_key", Category::Ui};
+    Setting<bool> steamgriddb_auto_art{linkage, true, "steamgriddb_auto_art", Category::Ui};
 
     std::string theme;
 
@@ -230,6 +231,8 @@ struct Values {
     Setting<Settings::GameListMode> game_list_mode{linkage, Settings::GameListMode::GridView,
                                                    "game_list_mode", Category::UiGameList};
     Setting<bool> show_game_name{linkage, false, "show_game_name", Category::UiGameList};
+    // The new design's banner height in pixels; 0 sizes it with the window.
+    Setting<u16, true> banner_height{linkage, 0, 0, 1024, "banner_height", Category::UiGameList};
 
     std::atomic_bool is_game_list_reload_pending{false};
     bool reset_game_list_cache_pending = false;

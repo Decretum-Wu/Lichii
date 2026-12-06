@@ -173,6 +173,7 @@ add_executable(lichii
     configuration/configure_ui.h
     configuration/configure_ui.ui
     configuration/iidb_artwork_dialog.cpp configuration/iidb_artwork_dialog.h
+    configuration/steamgriddb_match_dialog.cpp configuration/steamgriddb_match_dialog.h
     configuration/iidb_key_dialog.cpp configuration/iidb_key_dialog.h
     configuration/configure_vibration.cpp
     configuration/configure_vibration.h
@@ -255,6 +256,8 @@ add_executable(lichii
     util/util.h
     util/icon_search.cpp
     util/icon_search.h
+    util/steamgriddb.cpp
+    util/steamgriddb.h
 
     user_data_migration.h user_data_migration.cpp
 

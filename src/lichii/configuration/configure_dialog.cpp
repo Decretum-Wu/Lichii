@@ -1861,8 +1861,12 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
                              QStringLiteral("show_size|%1").arg(tr("Size column")),
                              QStringLiteral("show_types|%1").arg(tr("Format column")),
                              QStringLiteral("show_play_time|%1").arg(tr("Play time column")),
+                             QStringLiteral("steamgriddb_auto_art|%1|%2")
+                                 .arg(tr("Download artwork automatically"),
+                                      tr("Banners and missing icons from SteamGridDB")),
                              QStringLiteral("steamgriddb_api_key|%1|%2")
-                                 .arg(tr("SteamGridDB API key"), tr("Empty disables lookup")),
+                                 .arg(tr("SteamGridDB API key"),
+                                      tr("Optional: not needed for artwork")),
                              QStringLiteral("iidb_api_key")},
                             ui_tab_name},
 
