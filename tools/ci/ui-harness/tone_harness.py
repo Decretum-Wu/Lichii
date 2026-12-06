@@ -45,7 +45,8 @@ def find(h, predicate):
 
 
 def named(h, text, exact=False):
-    return find(h, lambda e: (e["name"].strip() == text) if exact else (text.lower() in e["name"].lower()))
+    match = (lambda e: e["name"].strip() == text) if exact else (lambda e: text.lower() in e["name"].lower())
+    return find(h, lambda e: match(e) and e["type"] in sh.BUTTON_TYPES) or find(h, match)
 
 
 def click_element(e):
@@ -131,6 +132,11 @@ def run_tone(exe, user, fixture, tone, preview):
                 sh.keys(0x1B)
                 time.sleep(0.5)
             if preview:
+                chip = named(settings, "UI", exact=True)
+                if chip:
+                    click_element(chip)
+                    time.sleep(1.0)
+                    shot(f"{tag}-07-settings-ui", settings)
                 slider = find_slider(settings)
                 if slider is None:
                     sh.note("brightness slider not found")
@@ -146,6 +152,9 @@ def run_tone(exe, user, fixture, tone, preview):
                         screen_shot(f"{tag}-07-screen-preview-{name}")
                     pattern.SetValue(0)
                     time.sleep(1.0)
+                if general:
+                    click_element(general)
+                    time.sleep(0.8)
             reset = named(settings, "Reset all settings") or named(settings, "Reset", exact=True)
             if reset is None:
                 # The reset row sits further down the General page.
