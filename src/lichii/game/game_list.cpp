@@ -626,7 +626,16 @@ void GameList::QueueArtworkLookups() {
     if (!UISettings::values.steamgriddb_auto_art.GetValue()) {
         // Automatic lookups are dropped, and running ones save nothing; lookups the user asked
         // for still run. Turning it back on looks the dropped games up again.
-        artwork_queue.removeIf([](const ArtworkLookup& queued) { return !queued.forced; });
+        artwork_queue.removeIf([this](const ArtworkLookup& queued) {
+            if (queued.forced) {
+                return false;
+            }
+            if (artwork_newest.value(queued.program_id) == queued.serial) {
+                artwork_newest.remove(queued.program_id);
+            }
+            artwork_attempted.remove(queued.program_id);
+            return true;
+        });
         QSet<u64> forced_ids = artwork_forced;
         for (const auto& queued : artwork_queue) {
             forced_ids.insert(queued.program_id);
