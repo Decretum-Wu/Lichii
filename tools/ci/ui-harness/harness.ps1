@@ -218,11 +218,11 @@ $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $summary.os = "$($cv.ProductName) build $($cv.CurrentBuild).$($cv.UBR)"
 Note "OS: $($summary.os); session $([Diagnostics.Process]::GetCurrentProcess().SessionId); VK_ICD_FILENAMES=$env:VK_ICD_FILENAMES"
 $before = "$([Win]::GetSystemMetrics(0))x$([Win]::GetSystemMetrics(1))"
-foreach ($mode in @(@(1920, 1080), @(1600, 900), @(1280, 1024))) {
-    try { Set-DisplayResolution -Width $mode[0] -Height $mode[1] -Force -ErrorAction Stop; Note "Set-DisplayResolution $($mode -join 'x') ok" }
-    catch { Note "Set-DisplayResolution $($mode -join 'x'): $($_.Exception.Message)"; Note "ChangeDisplaySettings $($mode -join 'x'): $([Win]::SetResolution($mode[0], $mode[1]))" }
+foreach ($res in @(@(1920, 1080), @(1600, 900), @(1280, 1024))) {
+    try { Set-DisplayResolution -Width $res[0] -Height $res[1] -Force -ErrorAction Stop; Note "Set-DisplayResolution $($res -join 'x') ok" }
+    catch { Note "Set-DisplayResolution $($res -join 'x'): $($_.Exception.Message)"; Note "ChangeDisplaySettings $($res -join 'x'): $([Win]::SetResolution($res[0], $res[1]))" }
     Start-Sleep -Seconds 2
-    if ([Win]::GetSystemMetrics(0) -eq $mode[0]) { break }
+    if ([Win]::GetSystemMetrics(0) -eq $res[0]) { break }
 }
 $summary.screen = "$([Win]::GetSystemMetrics(0))x$([Win]::GetSystemMetrics(1))"
 Note "screen $before -> $($summary.screen)"
