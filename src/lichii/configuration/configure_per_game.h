@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,7 +18,6 @@
 #include <QDialog>
 #include <QFutureWatcher>
 #include <QImage>
-#include <QList>
 #include <QPixmap>
 #include <QSet>
 #include "configuration/shared_widget.h"
@@ -48,7 +48,6 @@ class ConfigureGraphicsAdvanced;
 class ConfigureGraphicsExtensions;
 class ConfigureInputPerGame;
 class ConfigureSystem;
-class ConfigureNetwork;
 class ConfigureApplets;
 
 class QLabel;
@@ -127,16 +126,14 @@ private:
     void RetranslateUI();
 
     void BuildSettings();
-    void BuildAddons(int mods, int updates);
+    void BuildAddons(int category);
     void RebuildAddons();
-    void AddPresetRow(QVBoxLayout* section);
-    void BuildNativeModes(int category);
+    void AddPresetRow(int category);
     void BuildInfoPage(int category);
     void BuildArtworkPage(int category);
     /// Shown on the Artwork page: a warning when detection finds nothing, an error when saving
     /// fails.
     void ShowArtworkProblem(const QString& text, bool error);
-    void UpdateModsSummary();
     void UpdateSpotlightIdentity();
 
     void LoadConfiguration();
@@ -190,10 +187,7 @@ private:
     QWidget* artwork_problem = nullptr;
     QLabel* artwork_problem_text = nullptr;
     QLabel* update_summary = nullptr;
-    QList<QLabel*> mods_summaries;
     QVBoxLayout* store_rows = nullptr;
-    QLabel* store_header = nullptr;
-    QLabel* own_header = nullptr;
     QVBoxLayout* own_rows = nullptr;
     QVBoxLayout* content_rows = nullptr;
     bool addons_queued = false;
@@ -207,6 +201,7 @@ private:
     const std::vector<VkDeviceInfo::Record>& devices;
     std::unique_ptr<ConfigurationShared::Builder> builder;
     std::shared_ptr<std::vector<ConfigurationShared::Tab*>> tab_group;
+    std::vector<std::function<void(bool)>> apply_funcs;
 
     std::unique_ptr<ConfigurePerGameAddons> addons_tab;
     std::unique_ptr<ConfigureAudio> audio_tab;
@@ -216,6 +211,5 @@ private:
     std::unique_ptr<ConfigureGraphics> graphics_tab;
     std::unique_ptr<ConfigureInputPerGame> input_tab;
     std::unique_ptr<ConfigureSystem> system_tab;
-    std::unique_ptr<ConfigureNetwork> network_tab;
     std::unique_ptr<ConfigureApplets> applets_tab;
 };

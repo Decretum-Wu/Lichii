@@ -545,6 +545,7 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
     // Debugging Graphics
 
     // Network
+    INSERT(Settings, airplane_mode, tr("Airplane mode"), tr("Games see no network at all"));
 
     // Web Service
 
