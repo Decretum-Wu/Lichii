@@ -40,7 +40,8 @@ PROPS = (P_RECT, P_TYPE, P_NAME, P_ENABLED, P_CLASS, P_OFFSCREEN, P_TOGGLE_AVAIL
 RANGE_VALUE_PATTERN = 10003
 BUTTON_TYPES = {50000: "Button", 50002: "CheckBox", 50013: "RadioButton", 50007: "ListItem", 50019: "TabItem"}
 SCROLLBAR = 50014
-WINDOW_CONTROLS = {"minimize", "maximize", "restore", "close", "restore down"}
+WINDOW_CONTROLS = {"minimize", "maximize", "restore", "close", "restore down", "minimize window",
+                   "maximize or restore window", "close window"}
 MAX_SCROLL_SHOTS = 8
 
 cache = iuia.CreateCacheRequest()
@@ -48,6 +49,7 @@ for prop in PROPS:
     cache.AddProperty(prop)
 
 out_dir = Path()
+pid = 0
 summary = {"notes": [], "pages": []}
 shot_index = 0
 
@@ -232,7 +234,7 @@ def find_modes(elements, dialog):
     if not everyday:
         return []
     row = everyday[0]["rect"]
-    segments = [e for e in buttons(elements, dialog) if abs(e["rect"][1] - row[1]) <= 6
+    segments = [e for e in buttons(elements, dialog) if e["toggle"] and abs(e["rect"][1] - row[1]) <= 6
                 and abs(height(e) - (row[3] - row[1])) <= 4 and abs(e["rect"][0] - row[0]) < 400]
     return sorted(segments, key=lambda e: e["rect"][0])
 
@@ -242,9 +244,7 @@ def find_chips(elements, dialog, sidebar_right, scale, exclude):
     candidates = [e for e in buttons(elements, dialog) if e["rect"][0] >= sidebar_right
                   and 27 * scale <= height(e) <= 31.5 * scale and 30 * scale <= width(e) <= 360 * scale
                   and e["name"].strip() not in exclude]
-    checkable = [e for e in candidates if e["toggle"]]
-    if checkable:
-        candidates = checkable
+    candidates = [e for e in candidates if e["toggle"]]
     if len(candidates) < 2:
         return []
     candidates.sort(key=lambda e: (e["rect"][1], e["rect"][0]))
@@ -343,9 +343,27 @@ def press(h, name, near=None):
     if near is not None:
         matches.sort(key=lambda e: abs(center(e)[0] - near[0]) + abs(center(e)[1] - near[1]))
     x, y = center(matches[0])
+    before = top_windows(pid)
     click(x, y)
     time.sleep(0.9)
+    dismiss_popups(h, before, name)
     return True
+
+
+def dismiss_popups(h, before, cause):
+    """Closes any window a click opened (a binding prompt, a file dialog) so the walk can go on."""
+    for _ in range(3):
+        popups = [w for w in top_windows(pid) if w not in before and w != h and area(w) > 0]
+        if not popups:
+            return
+        note(f"'{cause}' opened '{title(popups[0])}' {window_rect(popups[0])}; closing it")
+        save(grab(popups[0]), f"popup-{slug(cause)}")
+        activate(popups[0])
+        keys(0x1B)
+        time.sleep(0.8)
+        if user32.IsWindowVisible(wt.HWND(popups[0])):
+            user32.PostMessageW(wt.HWND(popups[0]), 0x10, 0, 0)
+            time.sleep(0.8)
 
 
 def walk(h, prefix):
@@ -360,8 +378,11 @@ def walk(h, prefix):
     modes = find_modes(elements, dialog)
     mode_names = [e["name"].strip() for e in modes]
     note(f"{prefix}: dpi scale {scale}, {len(elements)} UIA elements, header modes {mode_names or 'none'}")
+    first = find_sidebar(elements, dialog, scale)
     for mode in mode_names or [None]:
         if mode is not None:
+            if first:
+                press(h, first[0]["name"].strip(), center(first[0]))
             mode_at = center([e for e in modes if e["name"].strip() == mode][0])
             if not press(h, mode, mode_at):
                 note(f"{prefix}: mode '{mode}' not found")
@@ -405,12 +426,21 @@ def walk(h, prefix):
 
 
 def close(h):
-    activate(h)
-    keys(0x1B)
-    time.sleep(1.5)
-    if user32.IsWindowVisible(wt.HWND(h)):
-        user32.PostMessageW(wt.HWND(h), 0x10, 0, 0)
+    for attempt in range(4):
+        if not user32.IsWindowVisible(wt.HWND(h)):
+            return
+        for w in top_windows(pid):
+            if w != h and user32.GetWindow(wt.HWND(w), 4) == h:
+                note(f"closing '{title(w)}' over the window")
+                user32.PostMessageW(wt.HWND(w), 0x10, 0, 0)
+                time.sleep(0.8)
+        activate(h)
+        if attempt < 2:
+            keys(0x1B)
+        else:
+            user32.PostMessageW(wt.HWND(h), 0x10, 0, 0)
         time.sleep(1.5)
+    note(f"'{title(h)}' still open after Escape and WM_CLOSE")
 
 
 # Run
@@ -425,7 +455,7 @@ def library_tile(h, titles):
 
 
 def main():
-    global out_dir
+    global out_dir, pid
     app_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
     out_dir.mkdir(parents=True, exist_ok=True)
     exe = next(app_dir.rglob("lichii.exe"))
@@ -443,6 +473,7 @@ def main():
     note(f"screen {user32.GetSystemMetrics(0)}x{user32.GetSystemMetrics(1)}")
 
     proc = subprocess.Popen([str(exe)], cwd=str(exe.parent))
+    pid = proc.pid
     user32.AllowSetForegroundWindow(proc.pid)
     main_window = None
     try:
