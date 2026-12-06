@@ -128,6 +128,10 @@ public static class Win {
         return d;
     }
 
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    public static long RootAt(int x, int y) { var p = new POINT(); p.X = x; p.Y = y; return GetAncestor(WindowFromPoint(p), 2).ToInt64(); }
+
     public static int HitTest(long h, int x, int y) {
         var lp = new IntPtr((y << 16) | (x & 0xFFFF));
         return SendMessage(new IntPtr(h), 0x84, IntPtr.Zero, lp).ToInt32();

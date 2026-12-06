@@ -109,11 +109,14 @@ function MaximizeTest([long]$h, [string]$prefix) {
 
 function FindCorner([long]$h) {
     $r = ([Win]::Describe($h)).window
+    $trace = @()
     for ($i = 1; $i -le 16; $i++) {
-        $hit = [Win]::HitTest($h, $r[2] - $i, $r[3] - $i)
-        if ($hit -eq 17) { return @(($r[2] - $i), ($r[3] - $i), $i) }
+        $x = $r[2] - $i; $y = $r[3] - $i
+        $hit = [Win]::HitTest($h, $x, $y); $root = [Win]::RootAt($x, $y)
+        $trace += ('{0}:{1}/{2}' -f $i, $hit, $(if ($root -eq $h) { 'own' } else { 'other' }))
+        if ($hit -eq 17 -and $root -eq $h) { Note "corner probe (inset:hit/window under cursor): $($trace -join ' ')"; return @($x, $y, $i) }
     }
-    Note "no HTBOTTOMRIGHT near $($r[2]),$($r[3]); hit at -2: $([Win]::HitTest($h, $r[2] - 2, $r[3] - 2))"
+    Note "bottom-right resize grip unreachable on 0x$('{0:X}' -f $h): probe (inset:hit/window under cursor) $($trace -join ' ')"
     return $null
 }
 
@@ -209,6 +212,7 @@ try {
         Note "settings window 0x$('{0:X}' -f $settingsH)"
         $summary.settings = '0x{0:X}' -f $settingsH
         Step 'settings-open'
+        try { ResizeTest $settingsH 'settings-fresh' } catch { Note "settings fresh resize test failed: $_" }
         try { MaximizeTest $settingsH 'settings' } catch { Note "settings maximize test failed: $_" }
         try { ResizeTest $settingsH 'settings' } catch { Note "settings resize test failed: $_" }
         Focus $settingsH
