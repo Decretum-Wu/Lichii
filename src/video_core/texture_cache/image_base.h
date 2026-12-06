@@ -132,8 +132,8 @@ struct ImageBase {
     u32 converted_size_bytes = 0;
     u32 scale_rating = 0;
     u32 host_level_offset = 0; ///< Guest mip level held by host mip 0 (see TrimmedLevels).
-    /// Large layered images uploaded by layer: one bit per layer written since the last upload
-    /// while CpuModified. Empty while CpuModified means the whole image.
+    /// Layered images: one bit per dirty layer, or one guest mip mask per SparseLayers layer.
+    /// Empty while CpuModified means a full refresh or sparse discovery.
     std::vector<u64> dirty_layers;
     /// SparseTiles images: the guest byte ranges (offset, size) written since the last upload while
     /// CpuModified. Empty while CpuModified means all of it that can hold data.
