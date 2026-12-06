@@ -2393,7 +2393,7 @@ bool SettingsPage::RefreshCategory(int index) {
         auto* chips = static_cast<ChipBar*>(entry.chips);
         QSet<QString> shown_groups;
         for (auto* section : entry.section_widgets) {
-            if (section->isVisibleTo(entry.columns)) {
+            if (!section->isHidden()) {
                 sections = true;
                 shown_groups.insert(section->property("chipGroup").toString());
             }
