@@ -557,6 +557,7 @@ void SelectCurrentThreadCpuSets(const std::vector<ULONG>& ids) {
 #endif
 
 #if defined(__linux__) && !defined(__ANDROID__)
+#include <filesystem>
 #include <fstream>
 #include <optional>
 
@@ -578,8 +579,53 @@ cpu_set_t ReadCpuList(const char* path) {
     return set;
 }
 
-// The logical processors this process may run on, with their physical core (package and core id)
-// and, on hybrid CPUs, their relative capacity as the efficiency class.
+// The lowest CPU behind this CPU's last-level data or unified cache.
+std::optional<u32> LastLevelCacheDomain(int cpu) {
+    const std::string caches = "/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/cache/index";
+    u32 last_level = 0;
+    std::optional<u32> domain;
+    for (u32 index = 0;; ++index) {
+        const std::string cache = caches + std::to_string(index);
+        std::ifstream level_file{cache + "/level"};
+        u32 level{};
+        if (!(level_file >> level)) {
+            std::error_code error;
+            if (std::filesystem::exists(cache, error) || error) {
+                return std::nullopt;
+            }
+            break;
+        }
+        if (level <= last_level) {
+            continue;
+        }
+        std::ifstream type_file{cache + "/type"};
+        std::string type;
+        if (!(type_file >> type)) {
+            return std::nullopt;
+        }
+        if (type == "Instruction") {
+            continue;
+        }
+        if (type != "Data" && type != "Unified") {
+            return std::nullopt;
+        }
+        last_level = level;
+        domain.reset();
+        std::ifstream shared_file{cache + "/shared_cpu_list"};
+        std::string shared;
+        if (!(shared_file >> shared)) {
+            continue;
+        }
+        const std::vector<u32> cpus = Common::ParseCpuList(shared);
+        if (std::ranges::find(cpus, static_cast<u32>(cpu)) != cpus.end()) {
+            domain = std::ranges::min(cpus);
+        }
+    }
+    return domain;
+}
+
+// The logical processors this process may run on, with their physical core (package and core id),
+// on hybrid CPUs their relative capacity as the efficiency class, and their cache domain.
 std::vector<Common::LogicalProcessor> LinuxProcessors() {
     std::vector<Common::LogicalProcessor> processors;
     cpu_set_t allowed;
@@ -613,7 +659,8 @@ std::vector<Common::LogicalProcessor> LinuxProcessors() {
         const u32 capacity =
             read(cpu, "cpu_capacity").value_or(CPU_ISSET(cpu, &efficiency) ? 512U : 1024U);
         processors.push_back({static_cast<u32>(cpu), (*package << 16) | *core,
-                              static_cast<u8>((std::min)(capacity, 1024U) >> 3)});
+                              static_cast<u8>((std::min)(capacity, 1024U) >> 3),
+                              LastLevelCacheDomain(cpu)});
     }
     return processors;
 }
