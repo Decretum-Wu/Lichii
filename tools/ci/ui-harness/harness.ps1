@@ -157,7 +157,7 @@ function LibraryTiles([long]$h) {
     $tiles = @()
     foreach ($e in $all) {
         $c = $e.Current
-        if ([string]::IsNullOrEmpty($c.Name)) { continue }
+        if ([string]::IsNullOrEmpty($c.Name) -or $c.ControlType -ne [Windows.Automation.ControlType]::ListItem) { continue }
         foreach ($g in $script:fixtureGames) {
             if ($c.Name -like "*$($g.title)*" -or $c.Name -like "*$($g.file)*") {
                 $r = $c.BoundingRectangle
@@ -204,6 +204,9 @@ function ArtRun([long]$h) {
         # Top left of the tile: the play button sits at its bottom right.
         Focus $h
         Click ([int]($t.x + $t.w * 0.3)) ([int]($t.y + $t.h * 0.3))
+        Start-Sleep -Milliseconds 300
+        # Off the window, so the hovered tile's name and play button do not cover its art.
+        [void][Win]::MoveTo([Win]::GetSystemMetrics(0) - 5, [Win]::GetSystemMetrics(1) / 2)
         $w = WaitArt @(Join-Path $hero "$($g.id).jpg") 1 20
         Start-Sleep -Milliseconds 1500
         Note "selected '$title' ($($g.id)): hero art $(if ($w.have) { "arrived after $($w.ms) ms" } else { 'missing after 20 s' })"
