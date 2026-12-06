@@ -455,7 +455,7 @@ std::string SearchTerm(std::string_view title) {
     return out;
 }
 
-std::string SearchPath(std::string_view term) {
+std::string AutocompletePath(std::string_view term) {
     std::string value{term};
     std::ranges::replace(value, '/', ' ');
     std::ranges::replace(value, '\\', ' ');

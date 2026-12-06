@@ -498,7 +498,7 @@ IconSearchResult RunIconSearch(const std::string& raw_query, u64 tid, const std:
                 return IconSearchStatus::NetworkError;
             }
         };
-        const auto search = sgdb_get(SteamGridDb::SearchPath(SteamGridDb::SearchTerm(search_name)));
+        const auto search = sgdb_get(SteamGridDb::AutocompletePath(SteamGridDb::SearchTerm(search_name)));
         if (search.status != SteamGridDb::Status::Ok) {
             out.status = sgdb_status(search);
             out.error = search.detail;
@@ -576,7 +576,7 @@ ArtworkLookupResult LookUpSteamGridDbArtwork(const std::string& title, const std
     try {
         if (game_id <= 0) {
             const auto search =
-                SteamGridDb::Get(SteamGridDb::SearchPath(search_term), api_key, no_deadline, cancel);
+                SteamGridDb::Get(SteamGridDb::AutocompletePath(search_term), api_key, no_deadline, cancel);
             if (search.status == SteamGridDb::Status::NotFound) {
                 out.status = ArtworkLookupStatus::NotFound;
                 return out;

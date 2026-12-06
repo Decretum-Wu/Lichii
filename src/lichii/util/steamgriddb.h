@@ -41,7 +41,7 @@ struct Match {
     bool verified{};
 };
 
-std::string SearchPath(std::string_view term);
+std::string AutocompletePath(std::string_view term);
 std::vector<Match> ParseSearch(const std::string& body);
 
 // The entry to use for a title, or -1: an entry of the year a trailing "(2026)" names, else an

@@ -101,7 +101,7 @@ int ChooseGame(QWidget* parent, const QString& title, int chosen_id) {
         watcher.setFuture(QtConcurrent::run(
             [text, key = UISettings::values.steamgriddb_api_key.GetValue(), cancel] {
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{15};
-                const auto response = Get(SearchPath(text), key, deadline, *cancel);
+                const auto response = Get(AutocompletePath(text), key, deadline, *cancel);
                 SearchResult out{response.status, {}};
                 if (response.status == Status::Ok) {
                     out.matches = ParseSearch(response.body);
