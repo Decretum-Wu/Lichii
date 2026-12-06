@@ -1,0 +1,231 @@
+param([Parameter(Mandatory)][string]$AppDir, [Parameter(Mandatory)][string]$OutDir, [string]$Label = 'local')
+$ErrorActionPreference = 'Stop'
+Add-Type -Path (Join-Path $PSScriptRoot 'Win.cs') -ReferencedAssemblies System.Drawing
+[void][Win]::SetProcessDpiAwarenessContext((New-Object IntPtr -ArgumentList -4))
+Add-Type -AssemblyName System.Drawing
+
+New-Item -ItemType Directory -Force $OutDir | Out-Null
+$OutDir = (Resolve-Path $OutDir).Path
+$summary = [ordered]@{ label = $Label; notes = New-Object System.Collections.ArrayList; steps = New-Object System.Collections.ArrayList }
+$script:shotIndex = 0
+$script:t0 = [Diagnostics.Stopwatch]::StartNew()
+
+function Note([string]$text) { Write-Host "NOTE: $text"; [void]$summary.notes.Add($text) }
+
+function Shot([string]$name) {
+    $script:shotIndex++
+    $file = '{0:D3}-{1}.png' -f $script:shotIndex, $name
+    $bmp = [Win]::Grab()
+    try { $bmp.Save((Join-Path $OutDir $file), [Drawing.Imaging.ImageFormat]::Png) } finally { $bmp.Dispose() }
+    return $file
+}
+
+function Windows() { [Win]::TopLevel($script:proc.Id, $true) | ForEach-Object { [Win]::Describe($_) } }
+
+function Step([string]$name, [string]$note = '') {
+    $wins = @(Windows)
+    $file = Shot $name
+    $rec = [ordered]@{ step = $name; ms = $script:t0.ElapsedMilliseconds; shot = $file; foreground = ('0x{0:X}' -f [Win]::GetForegroundWindow().ToInt64()); note = $note; windows = $wins }
+    [void]$summary.steps.Add($rec)
+    $brief = ($wins | ForEach-Object { "$($_.hwnd) '$($_.title)' win=$($_.window -join ',') client=$($_.client -join ',') zoomed=$($_.zoomed) ex=$($_.exstyle) rgn=$($_.rgnType) $($_.rgnBox -join ',')" }) -join ' | '
+    Write-Host "STEP $name -> $file :: $brief"
+}
+
+function Burst([string]$name, [int]$count, [int]$intervalMs) {
+    $frames = New-Object System.Collections.ArrayList
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    for ($i = 0; $i -lt $count; $i++) {
+        $target = $i * $intervalMs
+        while ($sw.ElapsedMilliseconds -lt $target) { Start-Sleep -Milliseconds 5 }
+        $hw = @()
+        if ($script:proc -and -not $script:proc.HasExited) {
+            $hw = @([Win]::TopLevel($script:proc.Id, $true) | ForEach-Object {
+                $d = [Win]::Describe($_); "$($d.hwnd) '$($d.title)' $($d.window -join ',') ex=$($d.exstyle) rgn=$($d.rgnType)" })
+        }
+        [void]$frames.Add(@{ ms = $sw.ElapsedMilliseconds; bmp = [Win]::Grab(); windows = $hw })
+    }
+    $out = New-Object System.Collections.ArrayList
+    foreach ($f in $frames) {
+        $file = '{0}-burst-{1:D4}ms.png' -f $name, $f.ms
+        $f.bmp.Save((Join-Path $OutDir $file), [Drawing.Imaging.ImageFormat]::Png); $f.bmp.Dispose()
+        [void]$out.Add([ordered]@{ ms = $f.ms; shot = $file; windows = $f.windows })
+    }
+    [void]$summary.steps.Add([ordered]@{ step = "$name-burst"; frames = $out })
+}
+
+function Focus([long]$h) {
+    [void][Win]::AltTap()
+    [void][Win]::SetForegroundWindow([IntPtr]$h)
+    [void][Win]::BringWindowToTop([IntPtr]$h)
+    Start-Sleep -Milliseconds 400
+    $fg = [Win]::GetForegroundWindow().ToInt64()
+    if ($fg -ne $h) { Note ('focus: foreground is 0x{0:X}, wanted 0x{1:X}' -f $fg, $h) }
+}
+
+function Click([int]$x, [int]$y) {
+    [void][Win]::MoveTo($x, $y); Start-Sleep -Milliseconds 250
+    [void][Win]::LeftDown(); Start-Sleep -Milliseconds 80
+    [void][Win]::LeftUp()
+}
+
+function FindMaxButton([long]$h) {
+    $d = [Win]::Describe($h); $r = $d.window
+    $seen = @{}
+    for ($y = $r[1] + 4; $y -le $r[1] + 50; $y += 2) {
+        for ($x = $r[2] - 2; $x -ge [Math]::Max($r[0], $r[2] - 400); $x -= 2) {
+            $hit = [Win]::HitTest($h, $x, $y); $seen[$hit] = 1 + [int]$seen[$hit]
+            if ($hit -eq 9) {
+                if ([Win]::HitTest($h, $x - 8, $y + 8) -eq 9) { return @(($x - 8), ($y + 8)) }
+                return @($x, $y)
+            }
+        }
+    }
+    Note ("no HTMAXBUTTON on {0}; hit codes seen: {1}" -f $d.hwnd, (($seen.GetEnumerator() | ForEach-Object { "$($_.Key)x$($_.Value)" }) -join ' '))
+    return $null
+}
+
+function MaximizeTest([long]$h, [string]$prefix) {
+    Focus $h
+    Step "$prefix-before-max"
+    $p = FindMaxButton $h
+    if (-not $p) { return }
+    Note "$prefix maximize button at $($p -join ',')"
+    Click $p[0] $p[1]
+    Burst "$prefix-max" 6 150
+    Start-Sleep -Milliseconds 700
+    Step "$prefix-maximized"
+    $p = FindMaxButton $h
+    if (-not $p) { return }
+    Note "$prefix restore button at $($p -join ',')"
+    Click $p[0] $p[1]
+    Start-Sleep -Milliseconds 1500
+    Step "$prefix-restored"
+}
+
+function FindCorner([long]$h) {
+    $r = ([Win]::Describe($h)).window
+    for ($i = 1; $i -le 16; $i++) {
+        $hit = [Win]::HitTest($h, $r[2] - $i, $r[3] - $i)
+        if ($hit -eq 17) { return @(($r[2] - $i), ($r[3] - $i), $i) }
+    }
+    Note "no HTBOTTOMRIGHT near $($r[2]),$($r[3]); hit at -2: $([Win]::HitTest($h, $r[2] - 2, $r[3] - 2))"
+    return $null
+}
+
+function Drag([long]$h, [string]$name, [int]$dir) {
+    $c = FindCorner $h
+    if (-not $c) { return }
+    Note "$name corner at $($c[0]),$($c[1]) (inset $($c[2])), step $dir px"
+    [void][Win]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 250
+    [void][Win]::LeftDown(); Start-Sleep -Milliseconds 200
+    for ($i = 1; $i -le 10; $i++) {
+        [void][Win]::MoveTo($c[0] + $dir * $i, $c[1] + $dir * $i); Start-Sleep -Milliseconds 100
+        if ($i -eq 5) { Step "$name-mid-drag" }
+    }
+    Start-Sleep -Milliseconds 400
+    Step "$name-drag-held"
+    [void][Win]::LeftUp()
+    Start-Sleep -Milliseconds 1200
+    Step "$name-released"
+}
+
+function ResizeTest([long]$h, [string]$prefix) {
+    Focus $h
+    $d = [Win]::Describe($h)
+    $roomX = $d.work[2] - $d.window[2]; $roomY = $d.work[3] - $d.window[3]
+    $dir = if ($roomX -ge 200 -and $roomY -ge 200) { 20 } else { -20 }
+    Note "$prefix resize: room $roomX x $roomY, first drag $(if ($dir -gt 0) {'grows'} else {'shrinks'})"
+    Drag $h "$prefix-resize1" $dir
+    Drag $h "$prefix-resize2" (-$dir)
+}
+
+# Environment
+$cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+$summary.os = "$($cv.ProductName) build $($cv.CurrentBuild).$($cv.UBR)"
+Note "OS: $($summary.os); session $([Diagnostics.Process]::GetCurrentProcess().SessionId); VK_ICD_FILENAMES=$env:VK_ICD_FILENAMES"
+$before = "$([Win]::GetSystemMetrics(0))x$([Win]::GetSystemMetrics(1))"
+foreach ($mode in @(@(1920, 1080), @(1600, 900), @(1280, 1024))) {
+    try { Set-DisplayResolution -Width $mode[0] -Height $mode[1] -Force -ErrorAction Stop; Note "Set-DisplayResolution $($mode -join 'x') ok" }
+    catch { Note "Set-DisplayResolution $($mode -join 'x'): $($_.Exception.Message)"; Note "ChangeDisplaySettings $($mode -join 'x'): $([Win]::SetResolution($mode[0], $mode[1]))" }
+    Start-Sleep -Seconds 2
+    if ([Win]::GetSystemMetrics(0) -eq $mode[0]) { break }
+}
+$summary.screen = "$([Win]::GetSystemMetrics(0))x$([Win]::GetSystemMetrics(1))"
+Note "screen $before -> $($summary.screen)"
+$comp = $false; [void][Win]::DwmIsCompositionEnabled([ref]$comp); Note "DWM composition: $comp"
+
+# App
+$exe = Get-ChildItem -Recurse -Filter lichii.exe $AppDir | Select-Object -First 1
+if (-not $exe) { throw "lichii.exe not found under $AppDir" }
+$user = Join-Path $exe.DirectoryName 'user'
+New-Item -ItemType Directory -Force $user | Out-Null
+Note "exe $($exe.FullName); portable user dir $user"
+[void](Shot 'desktop-before-launch')
+
+$script:proc = Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+[void][Win]::AllowSetForegroundWindow($script:proc.Id)
+Burst 'launch' 30 100
+
+$main = $null
+for ($i = 0; $i -lt 120 -and -not $main; $i++) {
+    if ($script:proc.HasExited) { Note "lichii exited during startup with code $($script:proc.ExitCode)"; break }
+    $cands = @([Win]::TopLevel($script:proc.Id, $true) | ForEach-Object { [Win]::Describe($_) } | Where-Object { $_.thickframe -and $_.owner -eq '0x0' })
+    if ($cands.Count) { $main = ($cands | Sort-Object { ($_.window[2] - $_.window[0]) * ($_.window[3] - $_.window[1]) } -Descending | Select-Object -First 1) }
+    else { Start-Sleep -Milliseconds 500 }
+}
+Start-Sleep -Seconds 3
+Step 'launch-steady'
+
+try {
+    if (-not $main) { throw 'no main window' }
+    $mainH = [Convert]::ToInt64($main.hwnd.Substring(2), 16)
+    Note "main window $($main.hwnd) '$($main.title)'"
+    $summary.main = $main.hwnd
+
+    try { MaximizeTest $mainH 'main' } catch { Note "main maximize test failed: $_" }
+    try { ResizeTest $mainH 'main' } catch { Note "main resize test failed: $_" }
+
+    $existing = @([Win]::TopLevel($script:proc.Id, $true))
+    Focus $mainH
+    [void][Win]::Keys([uint16[]]@(0x11, 0xBC))
+    $settingsH = $null
+    for ($i = 0; $i -lt 40 -and -not $settingsH; $i++) {
+        Start-Sleep -Milliseconds 250
+        $new = @([Win]::TopLevel($script:proc.Id, $true) | Where-Object { $existing -notcontains $_ } | ForEach-Object { [Win]::Describe($_) } |
+            Sort-Object { ($_.window[2] - $_.window[0]) * ($_.window[3] - $_.window[1]) } -Descending)
+        if ($new.Count -and (($new[0].window[2] - $new[0].window[0]) -gt 300)) { $settingsH = [Convert]::ToInt64($new[0].hwnd.Substring(2), 16) }
+    }
+    if ($settingsH) {
+        Burst 'settings-open' 10 100
+        Start-Sleep -Seconds 2
+        Note "settings window 0x$('{0:X}' -f $settingsH)"
+        $summary.settings = '0x{0:X}' -f $settingsH
+        Step 'settings-open'
+        try { MaximizeTest $settingsH 'settings' } catch { Note "settings maximize test failed: $_" }
+        try { ResizeTest $settingsH 'settings' } catch { Note "settings resize test failed: $_" }
+        Focus $settingsH
+        [void][Win]::Keys([uint16[]]@(0x1B))
+        Start-Sleep -Milliseconds 1500
+        if ([Win]::IsWindowVisible([IntPtr]$settingsH)) {
+            Note 'settings still visible after Escape; sending WM_CLOSE'
+            [void][Win]::PostMessage([IntPtr]$settingsH, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 1500
+        }
+        Step 'settings-closed'
+    } else {
+        Note 'Settings window did not appear after Ctrl+,'
+        Step 'settings-missing'
+    }
+} catch { Note "harness error: $_" }
+finally {
+    if (-not $script:proc.HasExited) {
+        if ($mainH) { [void][Win]::PostMessage([IntPtr]$mainH, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
+        if (-not $script:proc.WaitForExit(30000)) { Note 'lichii did not exit after WM_CLOSE; killing'; Step 'close-timeout'; $script:proc.Kill() }
+    }
+    Note "lichii exit code $($script:proc.ExitCode)"
+    foreach ($sub in 'log', 'config') {
+        $src = Join-Path $user $sub
+        if (Test-Path $src) { Copy-Item -Recurse -Force $src (Join-Path $OutDir "user-$sub") }
+    }
+    $summary | ConvertTo-Json -Depth 12 | Set-Content -Encoding UTF8 (Join-Path $OutDir 'summary.json')
+}

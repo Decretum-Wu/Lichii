@@ -1,0 +1,65 @@
+name: UI harness
+
+on:
+  push:
+    branches: [capy/egla528-ui-harness]
+    paths:
+      - .github/workflows/ui-harness.yml
+      - tools/ci/ui-harness/**
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  ui:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/ci/ui-harness
+
+      - name: Read target
+        id: target
+        shell: pwsh
+        run: |
+          foreach ($line in Get-Content tools/ci/ui-harness/target.txt) {
+            if ($line -match '^\s*([a-z_]+)\s*=\s*(.+?)\s*$') { "$($Matches[1])=$($Matches[2])" >> $env:GITHUB_OUTPUT }
+          }
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.target.outputs.artifact }}
+          run-id: ${{ steps.target.outputs.run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: app
+
+      - name: Software Vulkan (lavapipe)
+        if: steps.target.outputs.lavapipe == '1'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $asset = gh api repos/pal1000/mesa-dist-win/releases/latest --jq '.assets[] | select(.name | endswith("release-msvc.7z")) | .browser_download_url'
+          Invoke-WebRequest -OutFile "$env:RUNNER_TEMP\mesa.7z" $asset
+          7z x -y "-o$env:RUNNER_TEMP\mesa" "$env:RUNNER_TEMP\mesa.7z" | Out-Null
+          $json = Get-ChildItem "$env:RUNNER_TEMP\mesa\x64" -Filter 'lvp_icd*.json' | Select-Object -First 1
+          "Using $asset -> $($json.FullName)"
+          "VK_ICD_FILENAMES=$($json.FullName)" >> $env:GITHUB_ENV
+
+      - name: Run harness
+        shell: powershell
+        run: ./tools/ci/ui-harness/harness.ps1 -AppDir app -OutDir out -Label ${{ matrix.os }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-harness-${{ matrix.os }}
+          path: out/
+          if-no-files-found: warn
