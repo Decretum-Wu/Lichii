@@ -71,25 +71,18 @@ const std::array<Shortcut, 36> default_hotkeys{{
 // clang-format on
 
 const Themes themes{{
-    {"Default", "default"},
-    {"Default Colorful", "colorful"},
-    {"Dark", "qdarkstyle"},
-    {"Dark Colorful", "colorful_dark"},
-    {"Midnight Blue", "qdarkstyle_midnight_blue"},
-    {"Midnight Blue Colorful", "colorful_midnight_blue"},
-    {"Lichii Dark", "lichii"},
-    {"Lichii Light", "lichii_light"},
+    {"Dark", "lichii"},
+    {"Light", "lichii_light"},
 }};
 
-bool IsLichiiTheme() {
-    return values.theme == "lichii" || values.theme == "lichii_light";
+std::string ThemeFromConfig(const std::string& theme) {
+    const bool light = theme == themes[size_t(Theme::Light)].second || theme == "default" ||
+                       theme == "colorful";
+    return themes[size_t(light ? Theme::Light : Theme::Dark)].second;
 }
 
 bool IsDarkTheme() {
-    const auto& theme = UISettings::values.theme;
-    return theme == std::string("qdarkstyle") || theme == std::string("qdarkstyle_midnight_blue") ||
-           theme == std::string("colorful_dark") ||
-           theme == std::string("colorful_midnight_blue") || theme == std::string("lichii");
+    return values.theme != themes[size_t(Theme::Light)].second;
 }
 
 Values values = {};

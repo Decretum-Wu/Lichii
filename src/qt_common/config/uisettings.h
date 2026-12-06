@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <string>
 #include <vector>
 #include <QByteArray>
 #include <QMetaType>
@@ -42,7 +43,6 @@ namespace UISettings {
 inline constexpr u32 AutomaticGameIconSize = 513;
 
 bool IsDarkTheme();
-bool IsLichiiTheme();
 
 struct ContextualShortcut {
     std::string keyseq;
@@ -58,19 +58,18 @@ struct Shortcut {
 };
 
 enum class Theme {
-    Default,
-    DefaultColorful,
     Dark,
-    DarkColorful,
-    MidnightBlue,
-    MidnightBlueColorful,
-    LichiiDark,
+    Light,
 };
 
-static constexpr Theme default_theme{Theme::LichiiDark};
+static constexpr Theme default_theme{Theme::Dark};
 
-using Themes = std::array<std::pair<const char*, const char*>, 8>;
+using Themes = std::array<std::pair<const char*, const char*>, 2>;
 extern const Themes themes;
+
+/// The new design's theme for a configured one: the classic Qt themes map to Dark, except the
+/// light "default" and "colorful" ones, which map to Light.
+std::string ThemeFromConfig(const std::string& theme);
 
 struct GameDir {
     std::string path;
