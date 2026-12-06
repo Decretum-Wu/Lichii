@@ -4250,27 +4250,39 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
         info.maxwell_gob_layout = !image_id;
     }
     bool xenoblade_gob_copy = false;
+    bool xenoblade_widened = false;
     if (native && !image_id && !info.maxwell_gob_layout && info.type != ImageType::e3D &&
         config.load_store_hint != 0 && config.IsBlockLinear() && info.num_samples == 1 &&
         IsXenobladeColourGobFormat(info.format) &&
         IsXenobladeSwitch2Title(Settings::GetCurrentProgramID())) {
         // The rest of these titles' hinted colour art is in the Maxwell order too. They hint their
         // render targets as well, and a target the GPU drew is in the native layout, so keep the
-        // image native when a GPU-written one covers its whole range.
+        // image native when a GPU-written one covers its whole range and is not older than a
+        // cross-layout image that was written after it.
         info.maxwell_gob_layout = true;
         const size_t size = CalculateGuestSizeInBytes(info);
         if (const std::optional<DAddr> cpu_addr = ImageCpuAddress(image_gpu_addr, size)) {
             ForEachImageInRegion(*cpu_addr, size, [&](ImageId, ImageBase& other) {
-                info.maxwell_gob_layout &=
-                    !(other.info.native_tiling &&
-                      True(other.flags & ImageFlagBits::GpuModified) &&
-                      False(other.flags &
-                            (ImageFlagBits::Remapped | ImageFlagBits::GuestReplacedContents)) &&
-                      other.IsSafeGpuCopy() &&
-                      CoversGuestRange(other.cpu_addr, other.cpu_addr_end, *cpu_addr, size));
+                if (!other.info.native_tiling || !other.IsSafeGpuCopy() ||
+                    True(other.flags &
+                         (ImageFlagBits::Remapped | ImageFlagBits::GuestReplacedContents)) ||
+                    !CoversGuestRange(other.cpu_addr, other.cpu_addr_end, *cpu_addr, size)) {
+                    return;
+                }
+                const bool superseded = std::ranges::any_of(
+                    other.overlapping_images, [&](ImageId other_id) {
+                        const ImageBase& newer = slot_images[other_id];
+                        return !newer.info.native_tiling &&
+                               newer.modification_tick > other.modification_tick &&
+                               True(newer.flags & ImageFlagBits::GpuModified) &&
+                               False(newer.flags & (ImageFlagBits::Remapped |
+                                                    ImageFlagBits::GuestReplacedContents));
+                    });
+                info.maxwell_gob_layout = superseded;
             });
         }
         xenoblade_gob_copy = info.maxwell_gob_layout;
+        xenoblade_widened = true;
     }
     if (!image_id) {
         image_id = FindOrInsertImage(info, image_gpu_addr, RelaxedOptions{}, &retry);
@@ -4294,9 +4306,11 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     image.flags |= ImageFlagBits::Strong;
     // A GOB-order view of an image no GPU write covered yet: once one does (a render target the
     // game sampled before drawing to it, as its title screen does on a fresh boot), drop the view
-    // so the next lookup takes the GPU-written image.
+    // so the next lookup takes the GPU-written image. The widened selector's binding is tracked
+    // whichever order it took, so a guest replacement retires it as well.
     image.xenoblade_gob_view |=
-        xenoblade_gob || (xenoblade_gob_copy && False(image.flags & ImageFlagBits::GpuModified));
+        xenoblade_gob || xenoblade_widened ||
+        (xenoblade_gob_copy && False(image.flags & ImageFlagBits::GpuModified));
     return image_view_id;
 }
 
