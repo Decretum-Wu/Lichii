@@ -1,10 +1,10 @@
-name: UI harness
+name: Tone screenshots
 
 on:
   push:
-    branches: [capy/egla528-ui-harness, capy/egla534-art-harness]
+    branches: [capy/egla540-tone-harness]
     paths:
-      - .github/workflows/ui-harness.yml
+      - .github/workflows/tone-harness.yml
       - tools/ci/ui-harness/**
 
 permissions:
@@ -12,13 +12,13 @@ permissions:
   actions: read
 
 jobs:
-  ui:
+  settings:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
+        os: [windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,15 +53,31 @@ jobs:
           "Using $asset -> $($json.FullName)"
           "VK_ICD_FILENAMES=$($json.FullName)" >> $env:GITHUB_ENV
 
-      - name: Run harness
+      - name: Screen resolution
         shell: powershell
-        env:
-          HARNESS_QTLOG: ${{ steps.target.outputs.qtlog }}
-        run: ./tools/ci/ui-harness/harness.ps1 -AppDir app -OutDir out -Label ${{ matrix.os }} -Mode ${{ steps.target.outputs.mode || 'window' }}
+        run: |
+          Add-Type -Path tools/ci/ui-harness/Win.cs -ReferencedAssemblies System.Drawing
+          [void][Win]::SetProcessDpiAwarenessContext((New-Object IntPtr -ArgumentList -4))
+          foreach ($res in @(@(1920, 1200), @(1920, 1080))) {
+            try { Set-DisplayResolution -Width $res[0] -Height $res[1] -Force -ErrorAction Stop }
+            catch { "ChangeDisplaySettings $($res -join 'x'): $([Win]::SetResolution($res[0], $res[1]))" }
+            Start-Sleep -Seconds 2
+            if ([Win]::GetSystemMetrics(1) -eq $res[1]) { break }
+          }
+          "screen $([Win]::GetSystemMetrics(0))x$([Win]::GetSystemMetrics(1))"
+          [void][Win]::SetDragFullWindows($true)
+
+      - name: Python packages
+        shell: pwsh
+        run: python -m pip install --disable-pip-version-check -q comtypes pillow
+
+      - name: Screenshot tones
+        shell: pwsh
+        run: python tools/ci/ui-harness/tone_harness.py app out -25 0 100
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ui-harness-${{ matrix.os }}
+          name: tone-shots-${{ matrix.os }}
           path: out/
           if-no-files-found: warn
