@@ -1617,8 +1617,25 @@ void TextureCache<P>::TickFrame() {
                             : (std::numeric_limits<u64>::max)();
                     critical_memory = (std::min)(critical_memory, host_critical);
                     retention_budget = RetentionBudget(retention_budget, budget);
-                    const u64 room_margin =
-                        (std::min)(fit_margin + slack_margin, retention_budget / 2);
+                    // Room for a scene change. With the retention limit only the block slack
+                    // under the budget, the old scene's images (all used in the last 150 frames)
+                    // filled the card, and the new scene's render targets went to host memory:
+                    // Splatoon Raiders at 1.5x on a 12 GB RTX 4070 SUPER (10.3 GB budget) spilled
+                    // 0.7 GB in 3 s and ~3 GB over 20 s, at 3-5 fps. Keep a fixed reserve on cards
+                    // whose budget can afford it, so the collector starts on the old scene before
+                    // the new one runs out of room. The spill margin is an answer to the same
+                    // thing after the fact, so the larger of the two applies.
+                    // EDEN_NX2_TC_BURST_RESERVE_MIB=<MiB> sets it (0 turns it off).
+                    static const u64 burst_override = [] {
+                        const char* value = std::getenv("EDEN_NX2_TC_BURST_RESERVE_MIB");
+                        return value != nullptr ? (std::strtoull(value, nullptr, 10) << 20) + 1
+                                                : u64{0};
+                    }();
+                    const u64 burst_reserve = burst_override != 0 ? burst_override - 1
+                                              : retention_budget >= 8_GiB ? u64{1_GiB}
+                                                                          : u64{0};
+                    const u64 room_margin = (std::min)(
+                        (std::max)(fit_margin, burst_reserve) + slack_margin, retention_budget / 2);
                     retention_limit = (std::min)(retention_budget - room_margin, host_critical);
                     expected_memory = critical_memory - (std::min)(margin, critical_memory / 2);
                     ApplyThresholdOverrides(false);
@@ -1688,11 +1705,12 @@ void TextureCache<P>::TickFrame() {
                         LogThresholds();
                         LOG_INFO(HW_GPU,
                                  "Memory margins: base {} MiB, out of memory {} MiB, host spill {} "
-                                 "MiB, block slack {} MiB, not textures {} MiB; budget {} MiB, "
-                                 "retention limit {} MiB (lowest budget lately {} MiB)",
+                                 "MiB, block slack {} MiB, burst reserve {} MiB, not textures {} "
+                                 "MiB; budget {} MiB, retention limit {} MiB (lowest budget "
+                                 "lately {} MiB)",
                                  margin >> 20, pressure_margin >> 20, spill_margin >> 20,
-                                 slack_margin >> 20, other_memory >> 20, budget >> 20,
-                                 retention_limit >> 20, retention_budget >> 20);
+                                 slack_margin >> 20, burst_reserve >> 20, other_memory >> 20,
+                                 budget >> 20, retention_limit >> 20, retention_budget >> 20);
                         if (commit_room) {
                             LOG_INFO(HW_GPU,
                                      "Host memory: {} MiB of commit left for this process, {}",
