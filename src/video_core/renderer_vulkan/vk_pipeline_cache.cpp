@@ -598,8 +598,13 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
       descriptor_buffer_ring{descriptor_buffer_ring_}, render_pass_cache{render_pass_cache_},
       buffer_cache{buffer_cache_}, texture_cache{texture_cache_}, shader_notify{shader_notify_},
       use_asynchronous_shaders{Settings::values.use_asynchronous_shaders.GetValue()},
+      // NVIDIA's disk cache writes its index only when the process exits cleanly, so a crash, a
+      // hang or a kill drops every pipeline built in the session and the next boot compiles them
+      // all again (Kirby Air Riders: ~2,700 boot pipelines, 5+ minutes). Keep the Vulkan cache
+      // there too: its timed flushes survive any exit.
       use_vulkan_pipeline_cache{Settings::values.use_vulkan_driver_pipeline_cache.GetValue() &&
-                                !device_.DriverCachesPipelines()},
+                                (!device_.DriverCachesPipelines() ||
+                                 device_.GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY)},
       serialization_thread(1, "VkPipelineSerialization", {}, Common::ThreadPlacement::Background) {
     // A sixty-fourth of the RAM (16 GB: 256 MB), about 25 KB per evicted pipeline
     const u64 ram = Common::GetMemInfo().TotalPhysicalMemory;
@@ -2100,12 +2105,23 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
     // The boot builds have all ended (boot.Wait), and where reading the driver cache during a
     // build crashes the prebuild has not started yet (see PrebuildStartsWithBootBuilds).
     if (use_vulkan_pipeline_cache) {
-        SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
-                                     CACHE_VERSION);
+        // A reload in the same session can have a timed flush queued: never write the file twice
+        // at once.
+        while (flush_in_flight.exchange(true, std::memory_order_acq_rel)) {
+            serialization_thread.WaitForRequests();
+        }
+        prebuilt_at_boot_save.store(scheduled_prebuild ? scheduled_prebuild->Built() : 0,
+                                    std::memory_order_relaxed);
+        prebuilt_baseline_changed.store(true, std::memory_order_release);
+        const bool saved = SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename,
+                                                        vulkan_pipeline_cache, CACHE_VERSION);
+        pipelines_since_flush.store(saved ? 0 : 1, std::memory_order_relaxed);
+        flush_in_flight.store(false, std::memory_order_release);
         size_t size = 0;
         vulkan_pipeline_cache.Read(&size, nullptr);
         last_cache_size.store(size, std::memory_order_relaxed);
-        last_flush = std::chrono::steady_clock::now();
+        last_flush.store(std::chrono::steady_clock::now().time_since_epoch().count(),
+                         std::memory_order_relaxed);
     }
     if (state.statistics) {
         state.statistics->Report();
@@ -2393,28 +2409,37 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
 }
 
 void PipelineCache::QueueVulkanPipelineCacheFlush() {
+    pipelines_since_flush.fetch_add(1, std::memory_order_relaxed);
+    FlushVulkanPipelineCacheIfDue(VULKAN_CACHE_FLUSH_PIPELINES);
+}
+
+void PipelineCache::FlushVulkanPipelineCacheIfDue(size_t min_pipelines) {
     if (!use_vulkan_pipeline_cache || vulkan_pipeline_cache_filename.empty() ||
         !device.CanReadPipelineCacheDuringBuilds()) {
         return;
     }
-    if (++pipelines_since_flush < VULKAN_CACHE_FLUSH_PIPELINES) {
+    if (pipelines_since_flush.load(std::memory_order_relaxed) < min_pipelines) {
         return;
     }
     const auto now = std::chrono::steady_clock::now();
     const auto megabytes = last_cache_size.load(std::memory_order_relaxed) / (1024 * 1024);
     const std::chrono::seconds interval{
         std::max<size_t>(VULKAN_CACHE_FLUSH_MIN_SECONDS, megabytes)};
-    if (last_flush.time_since_epoch().count() != 0 && now - last_flush < interval) {
+    const auto flushed = last_flush.load(std::memory_order_relaxed);
+    if (flushed != 0 && now - std::chrono::steady_clock::time_point{
+                                  std::chrono::steady_clock::duration{flushed}} < interval) {
         return;
     }
     if (flush_in_flight.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    pipelines_since_flush = 0;
-    last_flush = now;
+    pipelines_since_flush.store(0, std::memory_order_relaxed);
+    last_flush.store(now.time_since_epoch().count(), std::memory_order_relaxed);
     serialization_thread.QueueWork([this] {
-        SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
-                                     CACHE_VERSION);
+        if (!SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
+                                          CACHE_VERSION)) {
+            pipelines_since_flush.fetch_add(1, std::memory_order_relaxed);
+        }
         size_t size = 0;
         vulkan_pipeline_cache.Read(&size, nullptr);
         last_cache_size.store(size, std::memory_order_relaxed);
@@ -2675,9 +2700,31 @@ void PipelineCache::TickFrame() {
     if (frame_count % EvictCheckFrames == 0) {
         EvictUnusedPipelines();
     }
+    constexpr u64 CacheFlushCheckFrames = 60;
+    if (frame_count % CacheFlushCheckFrames == 0 &&
+        last_flush.load(std::memory_order_relaxed) != 0) {
+        if (prebuild_load_begin && scheduled_prebuild) {
+            if (prebuilt_baseline_changed.exchange(false, std::memory_order_acquire)) {
+                prebuilt_counted = prebuilt_at_boot_save.load(std::memory_order_relaxed);
+            }
+            const size_t built = scheduled_prebuild->Built();
+            if (built > prebuilt_counted) {
+                pipelines_since_flush.fetch_add(built - prebuilt_counted,
+                                                std::memory_order_relaxed);
+                prebuilt_counted = built;
+            }
+        }
+        FlushVulkanPipelineCacheIfDue(1);
+    }
     constexpr u64 PrebuildCheckFrames = 60;
     if (prebuild_load_begin && scheduled_prebuild && frame_count % PrebuildCheckFrames == 0) {
         if (const auto outcome = scheduled_prebuild->Finished()) {
+            // Builds that ended after this tick's flush check read Built().
+            if (outcome->built > prebuilt_counted) {
+                pipelines_since_flush.fetch_add(outcome->built - prebuilt_counted,
+                                                std::memory_order_relaxed);
+                prebuilt_counted = outcome->built;
+            }
             LOG_INFO(Render_Vulkan,
                      "Background prebuild done {:.1f} s after the boot load began: {} built, {} "
                      "failed, {} taken by draws before they finished, {} built ones no draw has "
