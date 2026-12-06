@@ -23,6 +23,9 @@ inline constexpr u64 OcarinaOfTime = 0x0400486024DEC000ULL;
 inline constexpr u64 FireEmblemFortunesWeave = 0x04007EF01F8AE000ULL;
 // Its GPU channels wait on semaphores the game releases only after the present returns.
 inline constexpr u64 DuskbloodsNetworkTest = 0x0400D1D02399A000ULL;
+// City Trial waited ~5 ms a frame per worker for its own frame; a frame ahead it renders
+// correctly and runs ~17% faster (42 -> 49 fps).
+inline constexpr u64 KirbyAirRiders = 0x040077201BE50000ULL;
 } // namespace Nx2FramesAheadTitles
 
 /// Which fence a present waits for: this frame's (0), the previous frame's, so the game prepares
@@ -38,7 +41,7 @@ inline constexpr u64 DuskbloodsNetworkTest = 0x0400D1D02399A000ULL;
         return 0;
     }
     if (program_id == OcarinaOfTime || program_id == FireEmblemFortunesWeave ||
-        program_id == DuskbloodsNetworkTest) {
+        program_id == DuskbloodsNetworkTest || program_id == KirbyAirRiders) {
         return 1;
     }
     return -1;
