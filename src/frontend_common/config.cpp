@@ -590,6 +590,7 @@ void Config::ReadSystemValues() {
 
     ReadCategory(Settings::Category::System);
     ReadCategory(Settings::Category::SystemAudio);
+    KeepEdenDefault(Settings::values.device_name);
 
     EndGroup();
 }
@@ -598,6 +599,7 @@ void Config::ReadWebServiceValues() {
     BeginGroup(Settings::TranslateCategory(Settings::Category::WebService));
 
     ReadCategory(Settings::Category::WebService);
+    KeepEdenDefault(Settings::values.eden_username);
 
     EndGroup();
 }
@@ -1129,6 +1131,12 @@ void Config::ReadSettingGeneric(Settings::BasicSetting* const setting) {
             // Empty string resets the Setting to default
             setting->LoadString("");
         }
+    }
+}
+
+void Config::KeepEdenDefault(Settings::Setting<std::string>& setting) {
+    if (global && ReadStringSetting(AdjustKey(setting.GetLabel()), std::nullopt) == "Eden") {
+        setting.SetValue("Eden");
     }
 }
 

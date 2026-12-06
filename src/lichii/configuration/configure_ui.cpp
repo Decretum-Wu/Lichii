@@ -156,6 +156,7 @@ ConfigureUi::ConfigureUi(Core::System& system_, QWidget* parent)
         auto* const key_layout = new QHBoxLayout;
         auto* const key_label = new QLabel(tr("SteamGridDB API key:"), this);
         steamgriddb_key_edit = new QLineEdit(this);
+        steamgriddb_key_edit->setObjectName(QStringLiteral("steamgriddb_api_key"));
         steamgriddb_key_edit->setEchoMode(QLineEdit::Password);
         steamgriddb_key_edit->setPlaceholderText(tr("Empty: no online lookup"));
         steamgriddb_key_edit->setClearButtonEnabled(true);
