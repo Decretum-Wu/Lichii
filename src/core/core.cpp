@@ -450,6 +450,10 @@ struct System::Impl {
         is_powered_on = true;
         exit_locked = false;
         exit_requested = false;
+        {
+            std::scoped_lock lk{exit_error_mutex};
+            exit_error.clear();
+        }
 
         if (Settings::values.enable_renderdoc_hotkey) {
             renderdoc_api.emplace();

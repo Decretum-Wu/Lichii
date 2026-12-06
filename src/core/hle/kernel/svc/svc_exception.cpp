@@ -114,7 +114,8 @@ void Break(Core::System& system, BreakReason reason, u64 info1, u64 info2) {
         auto* thread = system.Kernel().GetCurrentEmuThread();
         system.GetDebugger().NotifyThreadStopped(thread);
         thread->RequestSuspend(system.Kernel(), Kernel::SuspendType::Debug);
-    } else if (should_break && GetCurrentProcess(system.Kernel()).IsApplication()) {
+    } else if (should_break && system.IsPoweredOn() &&
+               GetCurrentProcess(system.Kernel()).IsApplication()) {
         // With no debugger the console ends the process here. The SDK's abort loops on itself
         // after the break, so returning to it left a core spinning and the game frozen.
         LOG_CRITICAL(Debug_Emulated, "Stopping emulation: the application broke execution");
