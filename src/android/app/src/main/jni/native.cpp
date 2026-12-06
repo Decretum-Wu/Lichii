@@ -338,13 +338,11 @@ Core::SystemResultStatus EmulationSession::InitializeEmulation(const std::string
     // Complete initialization.
     m_system.GPU().Start();
     m_system.GetCpuManager().OnGpuReady();
+    // Runs on a guest core (svcExitProcess, svcBreak): taking m_mutex here would deadlock with a
+    // pause that holds it while waiting for this core. The run loop polls m_is_running.
     m_system.RegisterExitCallback([&] {
-        if (m_system.GPU().HasSyncRequestFailed()) {
-            m_is_running = false;
-            m_cv.notify_one();
-            return;
-        }
-        HaltEmulation();
+        m_is_running = false;
+        m_cv.notify_one();
     });
 
     m_system.RegisterApplicationChangedCallback(
