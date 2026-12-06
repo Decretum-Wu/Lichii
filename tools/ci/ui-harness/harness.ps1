@@ -173,7 +173,15 @@ New-Item -ItemType Directory -Force $user | Out-Null
 Note "exe $($exe.FullName); portable user dir $user"
 [void](Shot 'desktop-before-launch')
 
-$script:proc = Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+if ($env:HARNESS_QTLOG -eq '1') {
+    $env:QT_LOGGING_RULES = 'qt.qpa.window.debug=true;qt.qpa.events.debug=false'
+    $env:QT_FORCE_STDERR_LOGGING = '1'
+    $env:QT_MESSAGE_PATTERN = '%{time process} %{category}: %{message}'
+    Note "Qt window logging on; harness t0 offset at launch $($script:t0.ElapsedMilliseconds) ms"
+    $script:proc = Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru -RedirectStandardError (Join-Path $OutDir 'qt-stderr.txt') -RedirectStandardOutput (Join-Path $OutDir 'qt-stdout.txt')
+} else {
+    $script:proc = Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+}
 [void][Win]::AllowSetForegroundWindow($script:proc.Id)
 Burst 'launch' 30 100
 

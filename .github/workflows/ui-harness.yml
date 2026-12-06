@@ -55,6 +55,8 @@ jobs:
 
       - name: Run harness
         shell: powershell
+        env:
+          HARNESS_QTLOG: ${{ steps.target.outputs.qtlog }}
         run: ./tools/ci/ui-harness/harness.ps1 -AppDir app -OutDir out -Label ${{ matrix.os }}
 
       - uses: actions/upload-artifact@v4
