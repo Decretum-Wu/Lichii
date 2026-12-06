@@ -1,5 +1,5 @@
 param([Parameter(Mandatory)][string]$AppDir, [Parameter(Mandatory)][string]$OutDir, [string]$Label = 'local',
-      [ValidateSet('window', 'art')][string]$Mode = 'window')
+      [ValidateSet('window', 'art', 'banner')][string]$Mode = 'window')
 $ErrorActionPreference = 'Stop'
 Add-Type -Path (Join-Path $PSScriptRoot 'Win.cs') -ReferencedAssemblies System.Drawing
 [void][Win]::SetProcessDpiAwarenessContext((New-Object IntPtr -ArgumentList -4))
@@ -216,6 +216,83 @@ function ArtRun([long]$h) {
     Step 'library-end'
 }
 
+function FindNamed([long]$h, [string]$name) {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$h)
+    $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $name)
+    $e = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $cond)
+    if (-not $e) { return $null }
+    $r = $e.Current.BoundingRectangle
+    return [pscustomobject]@{ x = [int]$r.X; y = [int]$r.Y; w = [int]$r.Width; h = [int]$r.Height; type = $e.Current.ControlType.ProgrammaticName }
+}
+
+# The banner's resize grip: a 10 px strip on its bottom edge, named for accessibility.
+function BannerGrip([long]$h) {
+    $g = FindNamed $h 'Resize banner'
+    if ($g -and $g.w -gt 0) { return @(($g.x + [int]($g.w / 2)), ($g.y + [int]($g.h / 2)), 'uia') }
+    # Fallback: the library header starts right under the banner; its Artwork size button sits 7 px down.
+    $a = FindNamed $h 'Artwork size'
+    if ($a) { return @(($a.x - 200), ($a.y - 7 - 5), 'artwork-size') }
+    return $null
+}
+
+function BannerDrag([long]$h, [string]$name, [int]$dy) {
+    $g = BannerGrip $h
+    if (-not $g) { Note "${name}: banner grip not found"; return }
+    Note "${name}: grip at $($g[0]),$($g[1]) (found by $($g[2])), dragging $dy px"
+    [void][Win]::MoveTo($g[0], $g[1]); Start-Sleep -Milliseconds 300
+    [void][Win]::LeftDown(); Start-Sleep -Milliseconds 150
+    $steps = 12
+    for ($i = 1; $i -le $steps; $i++) { [void][Win]::MoveTo($g[0], $g[1] + [int]($dy * $i / $steps)); Start-Sleep -Milliseconds 60 }
+    Start-Sleep -Milliseconds 300
+    [void][Win]::LeftUp(); Start-Sleep -Milliseconds 300
+    [void][Win]::MoveTo([Win]::GetSystemMetrics(0) - 5, [Win]::GetSystemMetrics(1) / 2)
+    Start-Sleep -Milliseconds 1200
+    $after = BannerGrip $h
+    if ($after) { Note "${name}: grip now at y=$($after[1])" }
+    Step $name
+}
+
+function GridWalk([long]$h, [string]$prefix) {
+    $t = @(LibraryTiles $h | Where-Object { -not $_.offscreen -and $_.w -gt 0 -and $_.h -gt 0 } | Sort-Object y, x) | Select-Object -First 1
+    if (-not $t) { Note "${prefix}: no visible tile"; return }
+    Focus $h
+    Click ([int]($t.x + $t.w * 0.3)) ([int]($t.y + $t.h * 0.3))
+    [void][Win]::MoveTo([Win]::GetSystemMetrics(0) - 5, [Win]::GetSystemMetrics(1) / 2)
+    for ($i = 1; $i -le 3; $i++) {
+        [void][Win]::Keys([uint16[]]@(0x28)); Start-Sleep -Milliseconds 900
+    }
+    Step "$prefix-down3"
+    for ($i = 1; $i -le 3; $i++) {
+        [void][Win]::Keys([uint16[]]@(0x26)); Start-Sleep -Milliseconds 900
+    }
+    Step "$prefix-up3"
+}
+
+function BannerRun([long]$h) {
+    Focus $h
+    $p = FindMaxButton $h -Fallback
+    if ($p) { Click $p[0] $p[1]; Start-Sleep -Seconds 2 }
+    [void][Win]::MoveTo([Win]::GetSystemMetrics(0) - 5, [Win]::GetSystemMetrics(1) / 2)
+    Start-Sleep -Seconds 3
+    Step 'banner-default'
+    try { GridWalk $h 'banner-default' } catch { Note "default grid walk failed: $_" }
+    BannerDrag $h 'banner-minimum' -400
+    try { GridWalk $h 'banner-minimum' } catch { Note "minimum grid walk failed: $_" }
+    BannerDrag $h 'banner-maximum' 600
+    $g = BannerGrip $h
+    if ($g) {
+        [void][Win]::MoveTo($g[0], $g[1]); Start-Sleep -Milliseconds 300
+        [void][Win]::LeftDown(); Start-Sleep -Milliseconds 40; [void][Win]::LeftUp(); Start-Sleep -Milliseconds 60
+        [void][Win]::LeftDown(); Start-Sleep -Milliseconds 40; [void][Win]::LeftUp()
+        [void][Win]::MoveTo([Win]::GetSystemMetrics(0) - 5, [Win]::GetSystemMetrics(1) / 2)
+        Start-Sleep -Milliseconds 1200
+        Note "double-click reset: grip now at y=$((BannerGrip $h)[1])"
+        Step 'banner-reset'
+    }
+    BannerDrag $h 'banner-saved' -100
+}
+
 # Environment
 $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $summary.os = "$($cv.ProductName) build $($cv.CurrentBuild).$($cv.UBR)"
@@ -238,9 +315,9 @@ if (-not $exe) { throw "lichii.exe not found under $AppDir" }
 $user = Join-Path $exe.DirectoryName 'user'
 New-Item -ItemType Directory -Force $user | Out-Null
 Note "exe $($exe.FullName); portable user dir $user"
-if ($Mode -eq 'art') {
+if ($Mode -in 'art', 'banner') {
     $fixture = Join-Path $(if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }) 'lichii-fixture'
-    $script:fixtureGames = @(& python (Join-Path $PSScriptRoot 'make_fixture.py') $fixture | ForEach-Object {
+    $script:fixtureGames = @(& python (Join-Path $PSScriptRoot 'make_fixture.py') $fixture $(if ($Mode -eq 'banner') { 17 } else { 0 }) | ForEach-Object {
         $f = $_ -split "\t"
         [pscustomobject]@{ file = [IO.Path]::GetFileNameWithoutExtension($f[0]); id = $f[1]; icon = $f[2] -eq 'icon'; title = $f[3] } })
     if ($LASTEXITCODE -ne 0 -or -not $script:fixtureGames.Count) { throw 'make_fixture.py failed' }
@@ -262,7 +339,7 @@ if ($env:HARNESS_QTLOG -eq '1') {
     $script:proc = Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
 }
 [void][Win]::AllowSetForegroundWindow($script:proc.Id)
-if ($Mode -ne 'art') { Burst 'launch' 30 100 }
+if ($Mode -eq 'window') { Burst 'launch' 30 100 }
 
 $main = $null
 for ($i = 0; $i -lt 120 -and -not $main; $i++) {
@@ -280,6 +357,7 @@ try {
     Note "main window $($main.hwnd) '$($main.title)'"
     $summary.main = $main.hwnd
     if ($Mode -eq 'art') { ArtRun $mainH; return }
+    if ($Mode -eq 'banner') { BannerRun $mainH; return }
 
     try { MaximizeTest $mainH 'main' } catch { Note "main maximize test failed: $_" }
     try { ResizeTest $mainH 'main' } catch { Note "main resize test failed: $_" }
@@ -333,6 +411,10 @@ finally {
         if (-not $script:proc.WaitForExit(30000)) { Note 'lichii did not exit after WM_CLOSE; killing'; Step 'close-timeout'; $script:proc.Kill() }
     }
     Note "lichii exit code $($script:proc.ExitCode)"
+    if ($Mode -eq 'banner') {
+        $saved = Select-String -Path (Join-Path $user 'config\qt-config.ini') -Pattern 'banner_height' -ErrorAction SilentlyContinue
+        Note "saved banner height: $(if ($saved) { ($saved | ForEach-Object { $_.Line }) -join '; ' } else { 'none' })"
+    }
     foreach ($sub in 'log', 'config', 'artwork') {
         $src = Join-Path $user $sub
         if (Test-Path $src) { Copy-Item -Recurse -Force $src (Join-Path $OutDir "user-$sub") }

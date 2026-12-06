@@ -2,7 +2,7 @@ name: UI harness
 
 on:
   push:
-    branches: [capy/egla528-ui-harness, capy/egla534-art-harness]
+    branches: [capy/egla528-ui-harness, capy/egla534-art-harness, capy/zor855-banner-harness]
     paths:
       - .github/workflows/ui-harness.yml
       - tools/ci/ui-harness/**

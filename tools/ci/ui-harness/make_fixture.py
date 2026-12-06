@@ -5,7 +5,7 @@ Each NRO is a header with an empty text segment followed by an ASET section hold
 for some, a generated PNG icon. Lichii lists an NRO by the NACP's application name and uses its
 save_data_owner_id as the program id. The files hold no game code or data.
 
-Usage: make_fixture.py <out dir>
+Usage: make_fixture.py <out dir> [extra placeholder games]
 """
 import struct
 import sys
@@ -85,11 +85,16 @@ def nro(title, publisher, program_id, icon_rgb):
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    for file_name, title, publisher, program_id, icon in GAMES:
+    games = list(GAMES)
+    for i in range(int(sys.argv[2]) if len(sys.argv) == 3 else 0):
+        colour = ((37 * i + 90) % 200 + 30, (71 * i + 40) % 200 + 30, (113 * i + 150) % 200 + 30)
+        games.append((f"placeholder-{i + 1:02}", f"Placeholder Game {i + 1:02}", "Lichii UI harness",
+                      0x01FF000000000000 + (i + 1) * 0x1000, colour))
+    for file_name, title, publisher, program_id, icon in games:
         path = out / (file_name + ".nro")
         path.write_bytes(nro(title, publisher, program_id, icon))
         print(f"{path.name}\t{program_id:016X}\t{'icon' if icon else 'no icon'}\t{title}")
