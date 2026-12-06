@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// A cold scan adds each game's row as soon as it is read, and says the content provider is
-// complete before the last row, so a game can start while the rest are read.
+// A cold scan adds each game's row, and its path for HOME, as soon as it is read, and says the
+// content provider is complete before the last row, so a game can start while the rest are read.
 
 #include <array>
 #include <cstring>
@@ -211,13 +211,15 @@ int main(int argc, char** argv) {
 
     struct Batch {
         int games;
+        std::size_t application_paths;
         bool content_ready;
         bool scanning;
     };
     std::vector<Batch> batches;
     bool rows_ready_while_scanning = false;
     QObject::connect(&model, &GameListModel::RowsAdded, [&] {
-        batches.push_back({CountGames(model.invisibleRootItem()), model.IsContentReady(),
+        batches.push_back({CountGames(model.invisibleRootItem()),
+                           provider.ListApplicationFiles().size(), model.IsContentReady(),
                            model.IsVerifying()});
     });
     QObject::connect(&model, &GameListModel::RowsReady, [&] {
@@ -235,6 +237,8 @@ int main(int argc, char** argv) {
     Check(batches.size() == GameCount);
     for (std::size_t i = 0; i < batches.size(); ++i) {
         Check(batches[i].games == static_cast<int>(i) + 1);
+        // A game started now stops the scan, so the rows shown already have their paths.
+        Check(batches[i].application_paths == i + 1);
         Check(batches[i].content_ready);
         Check(batches[i].scanning);
     }

@@ -1045,7 +1045,8 @@ void GameListWorker::PublishRows(const Scan::Cache& cache, bool reset) {
 }
 
 void GameListWorker::run() {
-    const Core::Crypto::SolidDecodeLimit decode_limit{stop_requested, ScanDecodeLimit};
+    // Registering content needs whatever it reads, so only a stop ends its reads early.
+    const Core::Crypto::SolidDecodeLimit stop_reads{stop_requested, ~u64{}};
     const auto started = std::chrono::steady_clock::now();
     const auto elapsed_ms = [&] {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1245,9 +1246,7 @@ void GameListWorker::run() {
             }
             if (!unchanged || !RestoreManualContent(path, file)) {
                 ++manual_parsed;
-                const auto refused = decode_limit.Refused();
                 ScanManualContent(path, file);
-                LogRefusedReads(path, refused);
             }
             source.files.insert(path, std::move(file));
         }
@@ -1275,24 +1274,32 @@ void GameListWorker::run() {
                 }
                 model->AddDirEntry(folder.release());
             }
+            provider->ReplaceApplicationPaths({});
             model->ShowRowsWhileScanning();
         });
     }
+    // A game started now stops the scan before its end, so its rows' paths go with them.
     const auto publish = [&](qsizetype source_index, const QList<Scan::Row>& rows) {
         if (!incremental || rows.isEmpty() || stopped()) {
             return;
         }
         auto staged = std::make_shared<std::vector<std::unique_ptr<PendingRow>>>();
+        FileSys::GameListApplicationPaths paths;
         for (const auto& row : rows) {
             staged->push_back(std::make_unique<PendingRow>(MakeGameListEntry(row, play_time_manager)));
+            if (row.can_forward && row.program_id != 0) {
+                paths.try_emplace(row.program_id, row.path.toStdString());
+            }
         }
-        RecordEvent([this, staged, parent = folders[source_index]](GameListModel* model) {
+        RecordEvent([this, staged, paths = std::move(paths),
+                     parent = folders[source_index]](GameListModel* model) {
             for (auto& row : *staged) {
                 if (model->current_worker.get() != this) {
                     return;
                 }
                 model->AddEntry(row->Release(), parent);
             }
+            provider->AddApplicationPaths(paths);
             model->ScanRowsAdded();
         });
     };
@@ -1315,6 +1322,7 @@ void GameListWorker::run() {
     };
     FileSys::GameListApplicationPaths application_paths;
     std::set<QString> loose_dumps;
+    const Core::Crypto::SolidDecodeLimit decode_limit{stop_requested, ScanDecodeLimit};
     for (qsizetype i = 0; i < current.sources.size() && !stopped(); ++i) {
         auto& source = current.sources[i];
         const auto* old = previous_sources[i];
