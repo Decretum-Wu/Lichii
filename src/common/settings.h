@@ -1250,6 +1250,9 @@ void ToggleSlowMode();
 CpuClock GuestCpuClock();
 bool SyncCoreSpeedEnabled();
 FramePacingMode HostFramePacingMode();
+// Frames per second the Vulkan presenter holds, 0 for none: frame_pacing_mode when it isn't Auto,
+// else fps_limit for a Switch 1 game (a Switch 2 game's present is held to it in nx2:vi2).
+u32 HostFrameRateCap(bool switch_2);
 
 std::string GetTimeZoneString(TimeZone time_zone);
 
