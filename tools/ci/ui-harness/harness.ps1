@@ -120,13 +120,13 @@ function FindCorner([long]$h) {
     return $null
 }
 
-function Drag([long]$h, [string]$name, [int]$dir) {
+function Drag([long]$h, [string]$name, [int]$dir, [int]$steps = 10) {
     $c = FindCorner $h
     if (-not $c) { return }
     Note "$name corner at $($c[0]),$($c[1]) (inset $($c[2])), step $dir px"
     [void][Win]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 250
     [void][Win]::LeftDown(); Start-Sleep -Milliseconds 200
-    for ($i = 1; $i -le 10; $i++) {
+    for ($i = 1; $i -le $steps; $i++) {
         [void][Win]::MoveTo($c[0] + $dir * $i, $c[1] + $dir * $i); Start-Sleep -Milliseconds 100
         if ($i -eq 5) { Step "$name-mid-drag" }
     }
@@ -213,6 +213,16 @@ try {
         $summary.settings = '0x{0:X}' -f $settingsH
         Step 'settings-open'
         try { ResizeTest $settingsH 'settings-fresh' } catch { Note "settings fresh resize test failed: $_" }
+        try {
+            Focus $settingsH
+            $d = [Win]::Describe($settingsH)
+            $n = [Math]::Floor(([Math]::Min($d.work[2] - $d.window[2], $d.work[3] - $d.window[3]) - 10) / 20)
+            if ($n -ge 2) {
+                Note "settings grow test: $n steps of 20 px past the opening size"
+                Drag $settingsH 'settings-grow' 20 ([Math]::Min($n, 6))
+                Drag $settingsH 'settings-ungrow' -20 ([Math]::Min($n, 6))
+            } else { Note 'settings grow test skipped: no room' }
+        } catch { Note "settings grow test failed: $_" }
         try { MaximizeTest $settingsH 'settings' } catch { Note "settings maximize test failed: $_" }
         try { ResizeTest $settingsH 'settings' } catch { Note "settings resize test failed: $_" }
         Focus $settingsH
