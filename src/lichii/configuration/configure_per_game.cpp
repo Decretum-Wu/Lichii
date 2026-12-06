@@ -643,19 +643,20 @@ void ConfigurePerGame::BuildSettings() {
                                  title_id, 0)
             .has_value();
     const QString global_subtitle = tr("Only what you change here differs from global.");
-    const int info = settings_page->AddCategory(
-        tr("Info"), tr("What Lichii knows about this game and its file"), QStringLiteral("info"),
-        Tints::Lavender(), tr("Info and file"));
+    const int info =
+        settings_page->AddCategory(tr("Info"), tr("What Lichii knows about this game and its file"),
+                                   QStringLiteral("info"), Tints::Lavender(), tr("Info and file"));
     artwork_category = settings_page->AddCategory(
         tr("Artwork"),
         archive_icon_file ? tr("How this game looks in your library. Icons go into the game file.")
                           : tr("How this game looks in your library. Stays on this PC."),
         QStringLiteral("image"), Tints::Gold());
     const int addons = settings_page->AddCategory(
-        tr("Add-ons"), tr("Turn mods, cheats, updates and DLC on per game. Changes apply next launch."),
+        tr("Add-ons"),
+        tr("Turn mods, cheats, updates and DLC on per game. Changes apply next launch."),
         QStringLiteral("puzzle-piece"), Tints::Lavender());
-    const int system_category = settings_page->AddCategory(
-        tr("System"), global_subtitle, QStringLiteral("cpu"), Color::Accent());
+    const int system_category = settings_page->AddCategory(tr("System"), global_subtitle,
+                                                           QStringLiteral("cpu"), Color::Accent());
     const int cpu = settings_page->AddCategory(
         tr("CPU"),
         tr("CPU choices apply to this game only. Available backends depend on the host and build."),
@@ -671,8 +672,8 @@ void ConfigurePerGame::BuildSettings() {
         QStringLiteral("game-controller"), Tints::Blue());
     const int network = settings_page->AddCategory(tr("Network"), global_subtitle,
                                                    QStringLiteral("globe"), Tints::Green());
-    const int applets = settings_page->AddCategory(tr("Applets"), global_subtitle,
-                                                   QStringLiteral("squares-four"), Tints::Lavender());
+    const int applets = settings_page->AddCategory(
+        tr("Applets"), global_subtitle, QStringLiteral("squares-four"), Tints::Lavender());
 
     auto* banner = new QWidget;
     auto* banner_layout = new QHBoxLayout(banner);
@@ -740,8 +741,8 @@ void ConfigurePerGame::BuildSettings() {
     auto* mod_actions_layout = new QHBoxLayout(mod_actions);
     mod_actions_layout->setContentsMargins(0, 0, 0, 0);
     mod_actions_layout->setSpacing(8);
-    auto* add_folder =
-        new ActionPill(tr("Add folder"), QStringLiteral("folder-open"), Color::Fill(), Color::Text());
+    auto* add_folder = new ActionPill(tr("Add folder"), QStringLiteral("folder-open"),
+                                      Color::Fill(), Color::Text());
     connect(add_folder, &QAbstractButton::clicked, addons_tab.get(),
             &ConfigurePerGameAddons::InstallModFolder);
     mod_actions_layout->addWidget(add_folder);
@@ -947,8 +948,8 @@ void ConfigurePerGame::BuildSettings() {
          {row("game_dlss_network", tr("Use the game's own DLSS")),
           row("nvidia_dlss", tr("NVIDIA DLSS")),
           row(">nvidia_dlss_quality", tr("NVIDIA DLSS quality")),
-          row(">nvidia_dlss_preset", tr("NVIDIA DLSS model preset")),
-          row("amd_fsr4", tr("FSR 4")), QStringLiteral(">")},
+          row(">nvidia_dlss_preset", tr("NVIDIA DLSS model preset")), row("amd_fsr4", tr("FSR 4")),
+          QStringLiteral(">")},
          graphics_chip},
         {tr("Frame generation"),
          {},
@@ -976,8 +977,9 @@ void ConfigurePerGame::BuildSettings() {
     };
     for (const auto& title_section : title_sections) {
         if (title_section.program_id == title_id) {
-            graphics_sections.push_back(AdvancedSection{title_section.name, tr("Only for this game"),
-                                                        1, title_section.items, graphics_chip});
+            graphics_sections.push_back(AdvancedSection{title_section.name,
+                                                        tr("Only for this game"), 1,
+                                                        title_section.items, graphics_chip});
             continue;
         }
         for (const QString& item : title_section.items) {
@@ -1055,11 +1057,11 @@ void ConfigurePerGame::BuildSettings() {
         }
         auto* source = SettingsPage::Editor(graphics_tab.get(), Settings::values.resolution_setup);
         auto* control = source != nullptr ? SettingsPage::BindSetting(source) : nullptr;
-        auto* detail = control != nullptr
-                           ? settings_page->AddAdvancedRow(graphics,
-                                                           QStringLiteral("resolution_setup"),
-                                                           tr("Resolution"), {}, control)
-                           : nullptr;
+        auto* detail =
+            control != nullptr
+                ? settings_page->AddAdvancedRow(graphics, QStringLiteral("resolution_setup"),
+                                                tr("Resolution"), {}, control)
+                : nullptr;
         if (detail == nullptr) {
             return;
         }
@@ -1085,7 +1087,8 @@ void ConfigurePerGame::BuildSettings() {
              {row("use_docked_mode", tr("Console mode")), row("language_index", tr("Language")),
               row("region_index", tr("Region")), row("time_zone_index", tr("Time zone")),
               row("custom_rtc", tr("Custom RTC date")), row("rng_seed", tr("RNG seed")),
-              row("fast_cpu_time", tr("CPU clocks")), row("fast_gpu_time", tr("GPU clocks"))}},
+              row("fast_cpu_time", tr("CPU clocks")), row("fast_gpu_time", tr("GPU clocks"))},
+             tr("System")},
             {tr("Core"),
              {},
              1,
@@ -1094,13 +1097,13 @@ void ConfigurePerGame::BuildSettings() {
               row(">speed_limit", tr("Limit speed percent")),
               row("slow_speed_limit", tr("Slow speed")),
               row("turbo_speed_limit", tr("Turbo speed")),
-              row("sync_core_speed", tr("Synchronize core speed"))}},
+              row("sync_core_speed", tr("Synchronize core speed"))},
+             tr("System")},
         });
     if (auto* accuracy = SettingsPage::Editor(cpu_tab.get(), Settings::values.cpu_accuracy);
         accuracy != nullptr && accuracy->combobox != nullptr) {
         auto* combo = accuracy->combobox;
-        const int debugging =
-            combo->findData(static_cast<u32>(Settings::CpuAccuracy::Debugging));
+        const int debugging = combo->findData(static_cast<u32>(Settings::CpuAccuracy::Debugging));
         if (debugging != -1 && debugging != combo->currentIndex()) {
             combo->removeItem(debugging);
         }
