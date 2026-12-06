@@ -976,6 +976,10 @@ class DescriptorPool : public Handle<VkDescriptorPool, VkDevice, DeviceDispatch>
 public:
     DescriptorSets Allocate(const VkDescriptorSetAllocateInfo& ai) const;
 
+    void Free(VkDescriptorSet set) const {
+        Check(vk::Free(owner, handle, set, *dld));
+    }
+
     /// Set object name.
     void SetObjectNameEXT(const char* name) const;
 };
