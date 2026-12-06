@@ -106,6 +106,8 @@ void CheckFreshProfile() {
     CHECK(values.nvdec_emulation.GetValue() == Settings::NvdecEmulation::Gpu);
     CHECK(values.async_presentation.GetValue());
     CHECK(values.use_asynchronous_shaders.GetValue());
+    CHECK(values.device_name.GetValue() == "Lichii");
+    CHECK(values.eden_username.GetValue() == "Lichii");
 }
 
 void CheckLegacyProfile() {
@@ -116,6 +118,8 @@ void CheckLegacyProfile() {
     CHECK_FALSE(values.async_presentation.GetValue());
     // Not waiting for shaders became every config's default, not only a seeded one.
     CHECK(values.use_asynchronous_shaders.GetValue());
+    CHECK(values.device_name.GetValue() == "Eden");
+    CHECK(values.eden_username.GetValue() == "Eden");
 }
 
 void CheckUnchangedProfile() {
@@ -262,7 +266,9 @@ TEST_CASE("Existing default markers and missing keys keep their historical value
                         "gpu_accuracy={}\ngpu_accuracy\\default=true\n"
                         "nvdec_emulation={}\nnvdec_emulation\\default=true\n"
                         "async_presentation=true\nasync_presentation\\default=true\n"
-                        "use_asynchronous_shaders=true\nuse_asynchronous_shaders\\default=true\n",
+                        "use_asynchronous_shaders=true\nuse_asynchronous_shaders\\default=true\n"
+                        "[System]\ndevice_name=Lichii\ndevice_name\\default=true\n"
+                        "[WebService]\neden_username=Lichii\neden_username\\default=true\n",
                         u32(Settings::ScalingFilter::Fsr3), u32(Settings::GpuAccuracy::Low),
                         u32(Settings::NvdecEmulation::Gpu));
     }
@@ -283,6 +289,8 @@ TEST_CASE("Resetting a seeded setting does not reapply the first-run profile", "
         Settings::values.nvdec_emulation.LoadString("");
         Settings::values.async_presentation.LoadString("");
         Settings::values.use_asynchronous_shaders.LoadString("");
+        Settings::values.device_name.LoadString("");
+        Settings::values.eden_username.LoadString("");
         config.SaveValues();
         config.Reload();
         CheckLegacyProfile();
