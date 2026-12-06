@@ -296,14 +296,6 @@ std::vector<IconCandidate> ParseSearchResults(const std::string& html) {
     return out;
 }
 
-std::string UrlEncodePathSegment(std::string value) {
-    std::ranges::replace(value, '/', ' ');
-    std::ranges::replace(value, '\\', ' ');
-    auto encoded = UrlEncode(value);
-    boost::replace_all(encoded, "+", "%20");
-    return encoded;
-}
-
 std::vector<std::string> ParseSgdbIconUrls(const std::string& body, bool prefer_resolution = false) {
     std::vector<std::string> urls;
     const auto json = nlohmann::json::parse(body, nullptr, false);
