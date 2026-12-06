@@ -999,6 +999,15 @@ public:
         Arrange();
     }
 
+    /// Shows the second column only while a section in it is shown, so a tab without one
+    /// spans the whole width.
+    void UpdateColumns() {
+        columns[1]->parentWidget()->setVisible(
+            two && std::any_of(sections.cbegin(), sections.cend(), [](const auto& entry) {
+                return entry.second == 1 && !entry.first->isHidden();
+            }));
+    }
+
 protected:
     void resizeEvent(QResizeEvent* event) override {
         QWidget::resizeEvent(event);
@@ -1023,9 +1032,7 @@ private:
         for (const auto& [section, column] : sections) {
             Place(section, two ? column : 0);
         }
-        columns[1]->parentWidget()->setVisible(
-            two && std::any_of(sections.cbegin(), sections.cend(),
-                               [](const auto& entry) { return entry.second == 1; }));
+        UpdateColumns();
     }
 
     std::array<QVBoxLayout*, 2> columns{};
@@ -2415,6 +2422,7 @@ bool SettingsPage::RefreshCategory(int index) {
         chips->setVisible(!filtering && shown_groups.size() > 1);
         chips->Relayout();
         static_cast<SectionColumns*>(entry.columns)->SetSingle(filtering);
+        static_cast<SectionColumns*>(entry.columns)->UpdateColumns();
         entry.columns->parentWidget()->setVisible(sections);
     }
     return any;
