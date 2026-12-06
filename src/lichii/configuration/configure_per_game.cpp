@@ -1429,8 +1429,13 @@ void ConfigurePerGame::BuildArtworkPage(int category) {
 }
 
 QString ConfigurePerGame::ArtworkTitle() const {
-    const QString name = ui->display_name->text().simplified();
-    return name.isEmpty() ? QString::fromStdString(original_title) : name;
+    if (const QString name = ui->display_name->text().simplified(); !name.isEmpty()) {
+        return name;
+    }
+    if (!original_title.empty()) {
+        return QString::fromStdString(original_title);
+    }
+    return QString::fromStdString(Common::FS::PathToUTF8String(file_path.stem()));
 }
 
 void ConfigurePerGame::AddBannerBlock(QVBoxLayout* layout) {
