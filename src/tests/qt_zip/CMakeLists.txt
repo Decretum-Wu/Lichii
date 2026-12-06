@@ -6,7 +6,8 @@ add_executable(zip_extract_tests
 )
 target_include_directories(zip_extract_tests PRIVATE ../..)
 target_link_libraries(zip_extract_tests PRIVATE
-    common core qt_common QuaZip::QuaZip ZLIB::ZLIB Qt6::Core Qt6::Test
+    common core qt_common QuaZip::QuaZip ZLIB::ZLIB
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Concurrent Qt6::Test
     ${PLATFORM_LIBRARIES}
 )
 add_test(NAME zip_extract COMMAND zip_extract_tests)
