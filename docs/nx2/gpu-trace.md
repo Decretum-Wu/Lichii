@@ -25,7 +25,7 @@ The window is a `VK_EXT_headless_surface` surface (`WindowSystemType::Headless`)
 
 `eden-cli --gpu-trace-sample-draws <trace>` writes one that exercises the 3D draw path: four frames of 300 overlapping quads each (a third of them indexed) drawn by a minimal Switch 2 vertex and pixel program pair, with a constant buffer update before every draw, scissor, blend, color mask and viewport changes, and clears between them.
 
-`eden-cli --gpu-trace-sample-uploads <trace>` writes the same draws with new vertex and index data written before every eighth of a frame, so the buffer cache uploads between draws.
+`eden-cli --gpu-trace-sample-uploads <trace>` writes new vertex and index data before every eighth of a frame. It also enables and disables a second vertex stream, changes its stride while enabled, and varies index first, count and format. To check unlent geometry restoration with frequent submits, replay it with `EDEN_NX2_RENDER_FOLLOWER=1 EDEN_NX2_FLUSH_DRAWS=32 EDEN_NX2_RENDER_GEOMETRY_VERIFY=1 EDEN_NX2_VERTEX_BIND_CHECK=1`. The `Unlent geometry` lines count binding keeps, restores and differences; the differences and vertex bind misses must be zero. `EDEN_NX2_RENDER_GEOMETRY_KEEP=0` selects the full-bind path for comparison.
 
 ## Recording
 

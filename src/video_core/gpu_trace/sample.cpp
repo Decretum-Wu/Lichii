@@ -6,6 +6,7 @@
 #include <bit>
 #include <cstring>
 #include <initializer_list>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -227,6 +228,34 @@ constexpr std::array<f32, 20> Vertices{0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1,
                                        0, 0, 1, 0, 0, 1, 1, 1};
 constexpr std::array<u16, 12> Indices{6, 7, 8, 8, 7, 9, 9, 8, 7, 7, 8, 6};
 
+u32 UploadSampleVertexWords(u32 part) {
+    return part < 6 ? 2 : 4;
+}
+
+void UploadSampleGeometry(Commands& commands, u32 part) {
+    using Maxwell = Maxwell3D::Regs;
+    const bool second_stream = part % 4 != 0;
+    const u32 stride = UploadSampleVertexWords(part) * sizeof(f32);
+    const u64 vertices = GpuBase + VertexOffset + sizeof(Vertices);
+    const u32 stream1 = MAXWELL3D_REG_INDEX(vertex_streams) + sizeof(Maxwell::VertexStream) / 4;
+    commands.Method(0x600 / sizeof(u32) + 2, {0, 2 * sizeof(Vertices)});
+    commands.Method(stream1, {(second_stream ? 1u << 12 : 0) | stride,
+                              static_cast<u32>(vertices >> 32), static_cast<u32>(vertices)});
+    Maxwell::VertexAttribute attribute{};
+    attribute.size.Assign(Maxwell::VertexAttribute::Size::Size_R32_G32);
+    attribute.type.Assign(Maxwell::VertexAttribute::Type::Float);
+    attribute.buffer.Assign(second_stream ? 1U : 0U);
+    commands.Method(MAXWELL3D_REG_INDEX(vertex_attrib_format), {attribute.hex});
+
+    const bool wide_indices = part >= 4;
+    const u64 past_indices = GpuBase + IndexOffset + Indices.size() * (wide_indices ? 4 : 2);
+    const auto format =
+        wide_indices ? Maxwell::IndexFormat::UnsignedInt : Maxwell::IndexFormat::UnsignedShort;
+    commands.Method(MAXWELL3D_REG_INDEX(index_buffer.limit_addr_high),
+                    {static_cast<u32>(past_indices >> 32), static_cast<u32>(past_indices),
+                     static_cast<u32>(format)});
+}
+
 void Viewport(Commands& commands, f32 x, f32 y, f32 width, f32 height) {
     commands.Method(MAXWELL3D_REG_INDEX(viewport_transform),
                     {std::bit_cast<u32>(width / 2), std::bit_cast<u32>(height / 2),
@@ -288,7 +317,7 @@ Commands DrawSetup() {
 /// Draws a quad at pixel rectangle (x, y, width, height) in `color`, written to the constant
 /// buffer just before the draw.
 void Quad(Commands& commands, u32 x, u32 y, u32 width, u32 height, std::array<f32, 4> color,
-          bool indexed, u32 first) {
+          bool indexed, u32 first, u32 count = 6) {
     const f32 scale_x = 2.0f * static_cast<f32>(width) / FloatWidth;
     const f32 scale_y = 2.0f * static_cast<f32>(height) / FloatHeight;
     const f32 offset_x = 2.0f * static_cast<f32>(x) / FloatWidth - 1.0f;
@@ -300,7 +329,7 @@ void Quad(Commands& commands, u32 x, u32 y, u32 width, u32 height, std::array<f3
                      std::bit_cast<u32>(color[0]), std::bit_cast<u32>(color[1]),
                      std::bit_cast<u32>(color[2]), std::bit_cast<u32>(color[3])});
     if (indexed) {
-        commands.Method(MAXWELL3D_REG_INDEX(index_buffer.first), {first, 6});
+        commands.Method(MAXWELL3D_REG_INDEX(index_buffer.first), {first, count});
     } else {
         commands.Method(MAXWELL3D_REG_INDEX(vertex_buffer.first), {first, 6});
     }
@@ -311,11 +340,15 @@ void Quad(Commands& commands, u32 x, u32 y, u32 width, u32 height, std::array<f3
 
 /// Draws [first, last) of one frame's overlapping quads with state changes and clears between
 /// them. The seed carries the frame's quads from one part to the next.
-Commands DrawFrame(u32 frame, u32 first, u32 last, u32& seed) {
+Commands DrawFrame(u32 frame, u32 first, u32 last, u32& seed,
+                   std::optional<u32> geometry_part = std::nullopt) {
     Commands commands = frame == 0 && first == 0 ? DrawSetup() : Commands{};
     if (first == 0) {
         commands.Method(MAXWELL3D_REG_INDEX(depth_test_enable), {0});
         commands.Clear({0.1f * static_cast<f32>(frame), 0.1f, 0.2f, 1.0f}, nullptr);
+    }
+    if (geometry_part) {
+        UploadSampleGeometry(commands, *geometry_part);
     }
     const auto next = [&seed] {
         seed ^= seed << 13;
@@ -363,7 +396,9 @@ Commands DrawFrame(u32 frame, u32 first, u32 last, u32& seed) {
             static_cast<f32>(rgb & 0xff) / 255.0f, static_cast<f32>((rgb >> 8) & 0xff) / 255.0f,
             static_cast<f32>((rgb >> 16) & 0xff) / 255.0f, draw >= 150 && draw < 200 ? 0.5f : 1.0f};
         const bool indexed = draw % 3 == 0;
-        Quad(commands, x, y, width, height, color, indexed, indexed ? (draw % 2) * 6 : 0);
+        const u32 index_first = ((geometry_part ? draw / 48 : draw) % 2) * 6;
+        const u32 index_count = geometry_part && draw % 30 == 0 ? 3 : 6;
+        Quad(commands, x, y, width, height, color, indexed, indexed ? index_first : 0, index_count);
     }
     return commands;
 }
@@ -440,18 +475,27 @@ bool WriteUploadSampleTrace(const std::filesystem::path& path) {
         for (u32 part = 0; part < Parts; ++part) {
             // New vertex and index data before every part: uploads between the draws.
             const u32 step = frame * Parts + part;
-            std::array<f32, Vertices.size()> vertices = Vertices;
-            for (f32& coordinate : vertices) {
-                coordinate *= 1.0f - 0.03f * static_cast<f32>(step % 9);
+            std::array<f32, Vertices.size() * 3> vertices{};
+            const u32 stride = UploadSampleVertexWords(part);
+            const f32 scale = 1.0f - 0.03f * static_cast<f32>(step % 9);
+            for (size_t i = 0; i < Vertices.size(); ++i) {
+                vertices[i] = Vertices[i] * scale;
+                vertices[Vertices.size() + i / 2 * stride + i % 2] = Vertices[i] * scale * 0.95f;
             }
             std::array<u16, Indices.size()> indices = Indices;
             std::rotate(indices.begin(), indices.begin() + 3 * (step % 4), indices.end());
             writer.WriteMemory(PhysicalBase + VertexOffset, AsBytes(vertices));
-            writer.WriteMemory(PhysicalBase + IndexOffset, AsBytes(indices));
+            if (part < 4) {
+                writer.WriteMemory(PhysicalBase + IndexOffset, AsBytes(indices));
+            } else {
+                std::array<u32, Indices.size()> wide_indices{};
+                std::ranges::copy(indices, wide_indices.begin());
+                writer.WriteMemory(PhysicalBase + IndexOffset, AsBytes(wide_indices));
+            }
             const u32 first = DrawsPerFrame * part / Parts;
             const u32 last = DrawsPerFrame * (part + 1) / Parts;
             Submit(writer, PushOffset + frame * FramePushSize + part * PartPushSize,
-                   DrawFrame(frame, first, last, seed));
+                   DrawFrame(frame, first, last, seed, part));
         }
         Present(writer, TargetOffset, Frame * (frame + 1));
     }
