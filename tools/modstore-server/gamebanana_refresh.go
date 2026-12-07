@@ -216,16 +216,38 @@ func plainText(s string, limit int) string {
 		if i == len(s) {
 			break
 		}
-		tag := s[i+1 : i+end]
-		s = s[i+end+1:]
+		s = s[i:]
+		if strings.HasPrefix(s, "<!--") {
+			end = strings.Index(s[4:], "-->")
+			if end < 0 {
+				break
+			}
+			s = s[4+end+3:]
+			continue
+		}
+		end = strings.IndexByte(s, '>')
+		tag := s[1:end]
+		s = s[end+1:]
+		if tag[0] == '!' || tag[0] == '?' {
+			continue
+		}
 		closing := strings.HasPrefix(tag, "/")
+		selfClosing := strings.HasSuffix(tag, "/")
 		name := strings.ToLower(strings.TrimPrefix(tag, "/"))
 		if j := strings.IndexFunc(name, func(r rune) bool { return r == '/' || unicode.IsSpace(r) }); j >= 0 {
 			name = name[:j]
 		}
 		switch {
 		case !closing && plainHidden[name]:
+			if selfClosing {
+				break
+			}
 			hidden = append(hidden, name)
+			if name == "script" || name == "style" {
+				if s = rawTextEnd(s, name); s == "" {
+					break
+				}
+			}
 		case len(hidden) > 0:
 			if closing && name == hidden[len(hidden)-1] {
 				hidden = hidden[:len(hidden)-1]
@@ -249,8 +271,22 @@ func plainText(s string, limit int) string {
 	return truncateRunes(strings.Join(lines, "\n"), limit)
 }
 
+func rawTextEnd(s, name string) string {
+	for i := 0; ; {
+		j := strings.Index(s[i:], "</")
+		if j < 0 {
+			return ""
+		}
+		i += j
+		if len(s) >= i+2+len(name) && strings.EqualFold(s[i+2:i+2+len(name)], name) {
+			return s[i:]
+		}
+		i += 2
+	}
+}
+
 func isTagStart(c byte) bool {
-	return c == '/' || c == '!' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+	return c == '/' || c == '!' || c == '?' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 func truncateRunes(s string, limit int) string {

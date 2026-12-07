@@ -202,6 +202,9 @@ func TestPlainText(t *testing.T) {
 		{"a < b<br/>c\u200b d", "a < b\nc d"},
 		{"<style>p{}</style><svg><svg></svg>x</svg>visible", "visible"},
 		{"<div>  one  </div><div></div>two", "one\ntwo"},
+		{"<svg/>Switch 1", "Switch 1"},
+		{"<script>var x=a<b;</SCRIPT>Switch 1", "Switch 1"},
+		{"<!-- a > Switch 2 -->Switch 1<!DOCTYPE html><?x?>", "Switch 1"},
 	} {
 		if got := plainText(c.in, 700); got != c.want {
 			t.Errorf("plainText(%q) = %q, want %q", c.in, got, c.want)
