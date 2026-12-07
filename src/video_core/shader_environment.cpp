@@ -1888,6 +1888,32 @@ void CheckGraphicsRecord(std::span<const u64> unique_hashes, size_t num_envs) {
     }
 }
 
+void CheckComputeHandleBanks(const Shader::Info& info) {
+    constexpr u32 banks{static_cast<u32>(Tegra::Engines::KeplerCompute::NumConstBuffers)};
+    const auto check{[](const auto& descriptors) {
+        for (const auto& desc : descriptors) {
+            // A handle program reads its words through the bounded constant buffer addresses.
+            if (desc.handle_program != ~0U) {
+                continue;
+            }
+            u32 bank{desc.cbuf_index};
+            if constexpr (requires { desc.has_secondary; }) {
+                if (desc.has_secondary) {
+                    bank = (std::max)(bank, desc.secondary_cbuf_index);
+                }
+            }
+            if (bank >= banks) {
+                throw Shader::RuntimeError("Compute program reads a handle from constant buffer {}",
+                                           bank);
+            }
+        }
+    }};
+    check(info.texture_buffer_descriptors);
+    check(info.image_buffer_descriptors);
+    check(info.texture_descriptors);
+    check(info.image_descriptors);
+}
+
 void CheckComputeRecord(const FileEnvironment& env, u32 shared_memory_size,
                         const std::array<u32, 3>& workgroup_size) {
     if (env.SharedMemorySize() != shared_memory_size || env.WorkgroupSize() != workgroup_size) {

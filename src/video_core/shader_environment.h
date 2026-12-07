@@ -460,6 +460,11 @@ void CheckGraphicsRecord(std::span<const u64> unique_hashes, size_t num_envs);
 void CheckComputeRecord(const FileEnvironment& env, u32 shared_memory_size,
                         const std::array<u32, 3>& workgroup_size);
 
+/// Throws Shader::RuntimeError when a compute program's texture or image descriptor reads its
+/// handle from a constant buffer past the eight compute has (KeplerCompute::NumConstBuffers): the
+/// pipeline reads the handle from that bank of the launch's eight at dispatch time.
+void CheckComputeHandleBanks(const Shader::Info& info);
+
 /// Rewrites a cache file without these records (complete records LoadPipelines read from it when
 /// it was `loaded_size` bytes long), keeping every other byte, records appended since included. The
 /// new file is written beside the cache and renamed over it, so the cache is never left partly
