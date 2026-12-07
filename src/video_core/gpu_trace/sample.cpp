@@ -42,13 +42,17 @@ struct Rect {
 class Commands {
 public:
     void Method(u32 method, std::initializer_list<u32> arguments) {
+        MethodWords(method, arguments);
+    }
+
+    void MethodWords(u32 method, std::span<const u32> arguments) {
         Tegra::CommandHeader header{};
         header.method.Assign(method);
         header.subchannel.Assign(0);
         header.arg_count.Assign(static_cast<u32>(arguments.size()));
         header.mode.Assign(Tegra::SubmissionMode::Increasing);
         words.push_back(header.argument);
-        words.insert(words.end(), arguments);
+        words.insert(words.end(), arguments.begin(), arguments.end());
     }
 
     void Clear(std::array<f32, 4> color, const Rect* scissor) {
@@ -274,11 +278,6 @@ Commands DrawSetup() {
                     {Width << 16, Height << 16, std::bit_cast<u32>(0.0f),
                      std::bit_cast<u32>(1.0f)});
 
-    const u64 uniforms = GpuBase + UniformOffset;
-    commands.Method(MAXWELL3D_REG_INDEX(const_buffer),
-                    {UniformSize, static_cast<u32>(uniforms >> 32), static_cast<u32>(uniforms)});
-    commands.Method(MAXWELL3D_REG_INDEX(bind_groups[0].raw_config), {1 | (UniformBank << 4)});
-    commands.Method(MAXWELL3D_REG_INDEX(bind_groups[4].raw_config), {1 | (UniformBank << 4)});
     commands.Method(MAXWELL3D_REG_INDEX(blend.color_source),
                     {static_cast<u32>(Maxwell3D::Regs::Blend::Factor::SourceAlpha_D3D),
                      static_cast<u32>(Maxwell3D::Regs::Blend::Factor::OneMinusSourceAlpha_D3D)});
@@ -293,12 +292,21 @@ void Quad(Commands& commands, u32 x, u32 y, u32 width, u32 height, std::array<f3
     const f32 scale_y = 2.0f * static_cast<f32>(height) / FloatHeight;
     const f32 offset_x = 2.0f * static_cast<f32>(x) / FloatWidth - 1.0f;
     const f32 offset_y = 2.0f * static_cast<f32>(y) / FloatHeight - 1.0f;
-    commands.Method(MAXWELL3D_REG_INDEX(const_buffer.offset), {0});
-    commands.Method(MAXWELL3D_REG_INDEX(const_buffer.buffer),
-                    {std::bit_cast<u32>(scale_x), std::bit_cast<u32>(scale_y),
-                     std::bit_cast<u32>(offset_x), std::bit_cast<u32>(offset_y),
-                     std::bit_cast<u32>(color[0]), std::bit_cast<u32>(color[1]),
-                     std::bit_cast<u32>(color[2]), std::bit_cast<u32>(color[3])});
+    const u64 uniforms = GpuBase + UniformOffset;
+    commands.Method(MAXWELL3D_REG_INDEX(const_buffer),
+                    {UniformSize, static_cast<u32>(uniforms >> 32), static_cast<u32>(uniforms), 0});
+    commands.Method(MAXWELL3D_REG_INDEX(bind_groups[0].raw_config), {1 | (UniformBank << 4)});
+    const std::array values{std::bit_cast<u32>(scale_x), std::bit_cast<u32>(scale_y),
+                            std::bit_cast<u32>(offset_x), std::bit_cast<u32>(offset_y),
+                            std::bit_cast<u32>(color[0]), std::bit_cast<u32>(color[1]),
+                            std::bit_cast<u32>(color[2]), std::bit_cast<u32>(color[3])};
+    const std::span<const u32> words{values};
+    if (indexed) {
+        commands.MethodWords(MAXWELL3D_REG_INDEX(const_buffer.buffer), words.first(7));
+    }
+    commands.Method(MAXWELL3D_REG_INDEX(bind_groups[4].raw_config), {1 | (UniformBank << 4)});
+    commands.MethodWords(MAXWELL3D_REG_INDEX(const_buffer.buffer) + (indexed ? 7u : 0u),
+                         indexed ? words.last(1) : words);
     if (indexed) {
         commands.Method(MAXWELL3D_REG_INDEX(index_buffer.first), {first, 6});
     } else {
