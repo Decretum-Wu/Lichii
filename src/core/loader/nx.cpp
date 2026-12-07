@@ -1071,7 +1071,13 @@ ResultStatus AppLoader_NX::ReadBaseDisplayVersion(std::string& version) {
 ResultStatus AppLoader_NX::ReadBootFileVersion(std::string& version, BootVersionFormat format) {
     if (format == BootVersionFormat::DisplayOnly && impl->status == ResultStatus::Success) {
         version = impl->Archive().snapshot_display_version(impl->selected);
-        return version.empty() ? ResultStatus::ErrorNoControl : ResultStatus::Success;
+        if (!version.empty()) {
+            return ResultStatus::Success;
+        }
+        if (impl->Archive().snapshots()[impl->selected].type == Base) {
+            return AppLoader::ReadDisplayVersion(version);
+        }
+        return ResultStatus::ErrorNoControl;
     }
     return ReadDisplayVersion(version);
 }

@@ -812,6 +812,7 @@ private:
     QString current_game_path;
     QString current_game_title;
     QString current_game_version;
+    u64 booted_program_id{};
     // Whether a user was set on the command line (skips UserSelector if it's forced to show up)
     bool user_flag_cmd_line = false;
 

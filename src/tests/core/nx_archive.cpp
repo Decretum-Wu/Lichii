@@ -261,7 +261,8 @@ TEST_CASE("NX: the program index selects a secondary program", "[core][nx]") {
     }
 }
 
-TEST_CASE("NX: a standalone update shows its version and can be disabled", "[core][nx]") {
+TEST_CASE("NX: a standalone update shows its version and can be disabled",
+          "[core][nx][boot-version]") {
     ScopedSystemTestContext environment;
     Core::System system;
     const auto display_version = [&] {
@@ -272,6 +273,9 @@ TEST_CASE("NX: a standalone update shows its version and can be disabled", "[cor
     };
     // Added from a bare update folder: no display version, no base dependency.
     CHECK(display_version() == "v131072");
+    Loader::AppLoader_NX loader{system, OpenFixture("standalone_update.nx")};
+    CHECK(loader.ReadBootVersion(system, Loader::AppLoader::BootVersionFormat::DisplayOnly)
+              .empty());
     Settings::values.disabled_addons[ApplicationId] = {"Update@131072"};
     const auto without = display_version();
     Settings::values.disabled_addons.erase(ApplicationId);

@@ -3164,6 +3164,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     LOG_INFO(Frontend, "Core load completed: elapsed_ms={}", load_timer.elapsed());
 
     const auto report_program_id = QtCommon::system->GetApplicationProcessProgramID();
+    booted_program_id = report_program_id != 0 ? report_program_id : title_id;
     if (Settings::CurrentProgramIsSwitch2() && report_program_id != 0) {
         auto& session = report_session.emplace();
         session.program_id = report_program_id;
@@ -3637,6 +3638,7 @@ void MainWindow::OnEmulationStopped() {
 
     emulation_running = false;
     current_game_version.clear();
+    booted_program_id = 0;
     game_paused = false;
     if (game_suspended) {
         // Settings may be open over the game, showing the player's Mute in the setting already.
@@ -6927,7 +6929,10 @@ bool MainWindow::OpenModStore(QWidget* parent, u64 initial_title_id, const std::
             build && build->find_first_not_of('0') != std::string::npos) {
             result.build_id = QString::fromStdString(*build);
         }
-        result.display_version = QString::fromStdString(loader->ReadBootVersion(system)).trimmed();
+        result.display_version =
+            QString::fromStdString(loader->ReadBootVersion(
+                                       system, Loader::AppLoader::BootVersionFormat::DisplayOnly))
+                .trimmed();
         return result;
     };
 
@@ -8410,20 +8415,24 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
         game_list->SetReportableProgramId(0);
     }
 
+    const bool is_booted_program = program_id == booted_program_id;
     std::string title_name;
-
-    // The loader's name stays when the game has no control metadata (a NUP without an installed
-    // control record), as on boot.
-    if (QtCommon::system->GetGameName(title_name) != Loader::ResultStatus::Success) {
-        title_name.clear();
+    std::string title_version;
+    if (is_booted_program) {
+        if (QtCommon::system->GetGameName(title_name) != Loader::ResultStatus::Success) {
+            title_name.clear();
+        }
+        title_version = QtCommon::system->GetAppLoader().ReadBootVersion(*QtCommon::system);
     }
 
     const FileSys::PatchManager pm(program_id, QtCommon::system->GetFileSystemController(),
                                    QtCommon::system->GetContentProvider());
-    const auto title_version = QtCommon::system->GetAppLoader().ReadBootVersion(*QtCommon::system);
     if (const auto metadata = pm.GetControlMetadata(); metadata.first != nullptr) {
         if (auto metadata_name = metadata.first->GetApplicationName(); !metadata_name.empty()) {
             title_name = std::move(metadata_name);
+        }
+        if (!is_booted_program) {
+            title_version = metadata.first->GetVersionString();
         }
     }
     if (auto custom_title = QtCommon::Game::ReadCustomTitle(program_id); !custom_title.empty()) {
@@ -8446,7 +8455,11 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
 
     UpdateWindowTitle(title_name, title_version,
                       QtCommon::system->GPU().Renderer().GetDeviceVendor());
-    CheckNextendoGameVersion(program_id);
+    if (is_booted_program) {
+        CheckNextendoGameVersion(program_id);
+    } else {
+        nextendo_version_check.reset();
+    }
 
     // Switch to record playtime for the running program
     if (play_time_manager)
