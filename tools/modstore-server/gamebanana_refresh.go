@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -147,10 +150,10 @@ func (m gameBananaRemoteMod) tagText() string {
 }
 
 func fileFilter(titleID string, remote gameBananaRemoteMod) func(gameBananaRemoteFile) bool {
-	labels := strings.Join([]string{remote.Name, remote.Tagline, remote.Category.Name,
+	labels := strings.Join([]string{remote.Name, plainText(remote.Tagline, 240), remote.Category.Name,
 		remote.SuperCategory.Name, remote.tagText()}, " ")
 	originalListing := (titleID == kirbyOriginal || titleID == kirbyEdition) &&
-		kirbySwitch1.MatchString(labels+" "+remote.Text)
+		kirbySwitch1.MatchString(labels+" "+plainText(remote.Text, 700))
 	var wrong []*regexp.Regexp
 	if strings.HasPrefix(titleID, "0100") {
 		wrong = append(wrong, switch2)
@@ -164,9 +167,10 @@ func fileFilter(titleID string, remote gameBananaRemoteMod) func(gameBananaRemot
 				return false
 			}
 		}
-		text := f.Name + " " + f.Description
+		description := plainText(f.Description, 240)
+		text := f.Name + " " + description
 		switch {
-		case strings.HasPrefix(titleID, "0100") && switch2Only.MatchString(f.Description):
+		case strings.HasPrefix(titleID, "0100") && switch2Only.MatchString(description):
 			return false
 		case titleID == kirbyEdition && kirbySwitch1.MatchString(text):
 			return false
@@ -176,6 +180,84 @@ func fileFilter(titleID string, remote gameBananaRemoteMod) func(gameBananaRemot
 		}
 		return true
 	}
+}
+
+var (
+	plainHidden = map[string]bool{"script": true, "style": true, "iframe": true, "template": true,
+		"object": true, "svg": true}
+	plainBreaks = map[string]bool{"br": true, "div": true, "p": true, "li": true, "ul": true, "ol": true,
+		"blockquote": true, "pre": true, "hr": true, "h1": true, "h2": true, "h3": true, "h4": true,
+		"h5": true, "h6": true, "td": true, "tr": true}
+)
+
+func plainText(s string, limit int) string {
+	var out strings.Builder
+	var hidden []string
+	for s != "" {
+		i := strings.IndexByte(s, '<')
+		for i >= 0 && i+1 < len(s) && !isTagStart(s[i+1]) {
+			next := strings.IndexByte(s[i+1:], '<')
+			if next < 0 {
+				i = -1
+			} else {
+				i += next + 1
+			}
+		}
+		end := -1
+		if i >= 0 {
+			end = strings.IndexByte(s[i:], '>')
+		}
+		if i < 0 || end < 0 {
+			i = len(s)
+		}
+		if len(hidden) == 0 {
+			out.WriteString(html.UnescapeString(s[:i]))
+		}
+		if i == len(s) {
+			break
+		}
+		tag := s[i+1 : i+end]
+		s = s[i+end+1:]
+		closing := strings.HasPrefix(tag, "/")
+		name := strings.ToLower(strings.TrimPrefix(tag, "/"))
+		if j := strings.IndexFunc(name, func(r rune) bool { return r == '/' || unicode.IsSpace(r) }); j >= 0 {
+			name = name[:j]
+		}
+		switch {
+		case !closing && plainHidden[name]:
+			hidden = append(hidden, name)
+		case len(hidden) > 0:
+			if closing && name == hidden[len(hidden)-1] {
+				hidden = hidden[:len(hidden)-1]
+			}
+		case plainBreaks[name]:
+			out.WriteByte('\n')
+		}
+	}
+	var lines []string
+	for line := range strings.SplitSeq(out.String(), "\n") {
+		line = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) && !unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
+				return -1
+			}
+			return r
+		}, line)), " ")
+		if line = truncateRunes(line, limit); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return truncateRunes(strings.Join(lines, "\n"), limit)
+}
+
+func isTagStart(c byte) bool {
+	return c == '/' || c == '!' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+func truncateRunes(s string, limit int) string {
+	if utf8.RuneCountInString(s) > limit {
+		s = string([]rune(s)[:limit])
+	}
+	return strings.TrimRightFunc(s, unicode.IsSpace)
 }
 
 func currentGameBananaFiles(titleID string, previous []gameBananaFile, remote gameBananaRemoteMod) []gameBananaFile {

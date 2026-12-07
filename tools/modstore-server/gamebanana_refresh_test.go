@@ -127,6 +127,15 @@ func TestGameBananaRefreshEditionRules(t *testing.T) {
 		t.Fatalf("Kirby Switch 1 listing kept %v", got)
 	}
 	remote.Tagline = ""
+	remote.Text = "<p>For Switch&nbsp;<b>1</b></p><script>Switch 2</script>"
+	if got := ids(currentGameBananaFiles(kirbyOriginal, nil, remote)); !slices.Equal(got, []int64{1, 5, 4}) {
+		t.Fatalf("Kirby listing with an HTML description kept %v", got)
+	}
+	remote.Text = ""
+	remote.Files[2].Description = "<i>Requires</i> <b>Switch 2</b>"
+	if got := ids(currentGameBananaFiles("0100000000010000", nil, remote)); !slices.Equal(got, []int64{1, 5, 4}) {
+		t.Fatalf("Switch 1 title with an HTML file description kept %v", got)
+	}
 	remote.Tags = []byte(`["Mods",{"_sName":"Switch 1"}]`)
 	if got := ids(currentGameBananaFiles(kirbyOriginal, nil, remote)); !slices.Equal(got, []int64{1, 5, 4}) {
 		t.Fatalf("Kirby listing tagged Switch 1 kept %v", got)
@@ -184,5 +193,21 @@ func TestGameBananaRefreshFetchesKirbyTags(t *testing.T) {
 	if remote, err := fetchGameBananaMod(context.Background(), upstream.Client(), 10, kirbyEdition); err != nil ||
 		len(remote.Files) != 0 || profiles.Load() != 3 {
 		t.Fatalf("Kirby listing whose profile is gone = %+v, %v", remote, err)
+	}
+}
+
+func TestPlainText(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"<p>For Switch&nbsp;<b>1</b></p>", "For Switch 1"},
+		{"a < b<br/>c\u200b d", "a < b\nc d"},
+		{"<style>p{}</style><svg><svg></svg>x</svg>visible", "visible"},
+		{"<div>  one  </div><div></div>two", "one\ntwo"},
+	} {
+		if got := plainText(c.in, 700); got != c.want {
+			t.Errorf("plainText(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	if got := plainText("abcdef", 3); got != "abc" {
+		t.Errorf("limit gave %q", got)
 	}
 }
