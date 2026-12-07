@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <string_view>
@@ -233,10 +234,12 @@ Swapchain::Swapchain(
 }
 
 Swapchain::~Swapchain() {
-    const VkResult result = WaitForPresentFences();
+    const VkResult result = WaitForPendingPresentFences(present_fences);
     if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
-        LOG_ERROR(Render_Vulkan, "Failed to wait for present fences at shutdown: {}",
-                  string_VkResult(result));
+        LOG_CRITICAL(Render_Vulkan, "Closing Lichii: unable to retire swapchain at shutdown ({})",
+                     string_VkResult(result));
+        Common::Log::Flush();
+        std::_Exit(EXIT_FAILURE);
     }
     Common::DisplayHdrMonitor::Instance().SetPresentingHdr(false);
 }
@@ -281,7 +284,7 @@ bool Swapchain::Create(
         if (!present_fences.empty()) {
             const WaitScope waiting{*this, "present fences before recreating the swapchain", 0,
                                     scheduler.CurrentTick()};
-            const VkResult result = WaitForPresentFences();
+            const VkResult result = WaitForPendingPresentFences(present_fences);
             if (result == VK_ERROR_DEVICE_LOST) {
                 device.ReportLoss();
             }
@@ -727,17 +730,6 @@ void Swapchain::CreateSyncObjects() {
             });
         }
     }
-}
-
-VkResult Swapchain::WaitForPresentFences() const {
-    for (const auto& fence : present_fences) {
-        if (fence.pending) {
-            if (const VkResult result = fence.fence.Wait(); result != VK_SUCCESS) {
-                return result;
-            }
-        }
-    }
-    return VK_SUCCESS;
 }
 
 void Swapchain::Destroy() {

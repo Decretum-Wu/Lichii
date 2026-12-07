@@ -239,7 +239,6 @@ private:
     void CreateImageViews();
 
     void Destroy();
-    VkResult WaitForPresentFences() const;
 
     bool NeedsPresentModeUpdate() const;
 

@@ -73,6 +73,23 @@ constexpr bool PresentNeedsReleaseWait(PresentResult result) {
            result == PresentResult::SurfaceLost;
 }
 
+template <typename Fences>
+VkResult WaitForPendingPresentFences(const Fences& fences) {
+    for (const auto& fence : fences) {
+        if (!fence.pending) {
+            continue;
+        }
+        VkResult result = fence.fence.Wait();
+        if (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+            result = fence.fence.Wait();
+        }
+        if (result != VK_SUCCESS) {
+            return result;
+        }
+    }
+    return VK_SUCCESS;
+}
+
 /// Errors the present loop recovers from by recreating the swapchain (or discarding the frame
 /// once its attempts run out). Out of memory is one: recreating after an out of memory present
 /// can run out again, and the frame is then discarded instead of the error ending the present
