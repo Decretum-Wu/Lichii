@@ -119,6 +119,8 @@ struct Binding {
     BufferId buffer_id;
     u32 segment_first{};
     u32 segment_count{};
+
+    bool operator==(const Binding&) const = default;
 };
 
 struct MultiRangeSegment {
@@ -268,7 +270,7 @@ public:
                                std::span<const MultiRangeSegment> pool,
                                u64 write_mark_limit = ~u64{0});
 
-    void ResolveMultiRangeStorage(Binding& binding, bool is_written,
+    bool ResolveMultiRangeStorage(Binding& binding, bool is_written,
                                   std::vector<MultiRangeSegment>& pool);
 
     void RefreshMultiRangeSegments(std::vector<MultiRangeSegment>& pool);
@@ -385,7 +387,7 @@ public:
 
     void DisableGraphicsUniformBuffer(size_t stage, u32 index);
 
-    void UpdateGraphicsBuffers(bool is_indexed);
+    void UpdateGraphicsBuffers(bool is_indexed, bool keep_storage = false);
 
     void UpdateComputeBuffers();
 
@@ -403,7 +405,8 @@ public:
     void UnbindGraphicsStorageBuffers(size_t stage);
 
     bool BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                   bool is_written, u32 indirect_offset = ~0U);
+                                   bool is_written, u32 indirect_offset = ~0U,
+                                   bool keep_storage = false);
 
     void UnbindGraphicsTextureBuffers(size_t stage);
 
@@ -685,7 +688,7 @@ private:
 
     void BindHostComputeTextureBuffers();
 
-    void DoUpdateGraphicsBuffers(bool is_indexed);
+    void DoUpdateGraphicsBuffers(bool is_indexed, bool keep_storage);
 
     void DoUpdateComputeBuffers();
 
@@ -699,7 +702,7 @@ private:
 
     void UpdateUniformBuffers(size_t stage);
 
-    void UpdateStorageBuffers(size_t stage);
+    void UpdateStorageBuffers(size_t stage, bool keep_storage);
 
     void UpdateTextureBuffers(size_t stage);
 
@@ -894,10 +897,29 @@ private:
 
     void DeleteBuffer(BufferId buffer_id, bool do_not_mark = false);
 
+    struct StorageKeep {
+        struct Key {
+            GPUVAddr descriptor{};
+            GPUVAddr address{};
+            u64 size_word{};
+            u64 map_epoch{};
+            size_t address_space{};
+            u32 flags{};
+            bool operator==(const Key&) const = default;
+        };
+        Key key;
+        Binding resolved{};
+        u64 deletions{};
+        bool eligible{};
+        bool matched{};
+    };
+
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index, bool is_written,
                                                bool native_pointer = false,
                                                bool table_pointer = false,
-                                               bool compute = false, bool sized = false) const;
+                                               bool compute = false, bool sized = false,
+                                               StorageKeep* keep = nullptr) const;
+    [[nodiscard]] static bool VerifyStorageKeeps();
 
     void TraceTablePointer(bool compute, size_t stage, size_t ssbo_index, u32 cbuf_index,
                            u32 cbuf_offset, u32 indirect_offset, GPUVAddr holder,
@@ -984,6 +1006,10 @@ private:
     std::array<SingleRangeMemo, 64> single_ranges{};
     /// Counts DeleteBuffer calls: a buffer id older than this count may have been freed or reused.
     u64 buffer_deletions = 0;
+    std::array<std::array<StorageKeep, NUM_STORAGE_BUFFERS>, NUM_STAGES> storage_keeps{};
+    u64 storage_kept{};
+    u64 storage_resolved{};
+    u64 storage_differences{};
     /// EDEN_NX2_BUFFER_TRACE: buffers created (with the buffers they joined) and collected, logged
     /// every 10 s, and each creation of 64 MiB or more with the line that asked for it.
     struct CreateTrace {

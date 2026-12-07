@@ -1037,6 +1037,7 @@ GraphicsPipeline::GraphicsPipeline(
 void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                                      GuestDescriptorQueue& capture) {
     namespace Profile = VideoCommon::Nx2Profile;
+    const bool keep_storage = !Settings::IsGPUFenceBehaviorAccurate() && !VideoCommon::Nx2Perf::Verify();
     buffer_cache.SetUniformBuffersState(enabled_uniform_buffer_masks, &uniform_buffer_sizes);
     {
         Profile::Scope scope{Profile::Zone::ReadHandles};
@@ -1051,7 +1052,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                 ASSERT(desc.count == 1);
                 buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
                                                        desc.cbuf_offset, desc.is_written,
-                                                       desc.indirect_offset);
+                                                       desc.indirect_offset, keep_storage);
                 ++ssbo_index;
             }
             const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
@@ -1108,7 +1109,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     {
         Profile::Scope scope{Profile::Zone::UpdateBuffers};
         const BufferArena::SideScope side;
-        buffer_cache.UpdateGraphicsBuffers(is_indexed);
+        buffer_cache.UpdateGraphicsBuffers(is_indexed, keep_storage);
         buffer_cache.BindHostGeometryBuffers(is_indexed);
     }
     capture.BeginCapture(uses_descriptor_buffer);

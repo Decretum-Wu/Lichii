@@ -198,6 +198,12 @@ public:
         return map_serial.load(std::memory_order_acquire);
     }
 
+    /// A nonzero epoch identifies an interval with no GMMU writers.
+    [[nodiscard]] u64 StableMapEpoch() const {
+        const u64 activity = map_activity.load(std::memory_order_acquire);
+        return static_cast<u32>(activity) == 0 ? activity : 0;
+    }
+
     /// Changes whenever this address space or the device memory behind it is mapped or unmapped:
     /// a host pointer GetPointer returned is only good while it stays the same.
     [[nodiscard]] u64 HostPointerSerial() const {
@@ -336,6 +342,8 @@ private:
     mutable std::mutex guard;
     /// Bumped after each page table change; readers keep their MappingSnapshot until then.
     std::atomic<u64> map_serial{};
+    static constexpr u64 MapEpochStep = u64{1} << 32;
+    std::atomic<u64> map_activity{MapEpochStep};
 
     struct ContinuousRun {
         GPUVAddr end;

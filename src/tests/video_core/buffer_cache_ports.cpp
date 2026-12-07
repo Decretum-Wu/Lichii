@@ -548,6 +548,27 @@ struct BufferCacheTestAccess {
         cache.ResolveMultiRangeStorage(binding, false, cache.graphics_segments);
         return binding;
     }
+
+    static Binding DrawStorage(MultiRangeCache& cache, Tegra::MemoryManager& memory,
+                               BufferCacheChannelInfo& channel) {
+        cache.gpu_memory = &memory;
+        cache.channel_state = &channel;
+        auto& keep = cache.storage_keeps[4][0];
+        keep.eligible = keep.matched = false;
+        auto& binding = channel.storage_buffers[4][0];
+        binding = cache.StorageBufferBinding(0x100000, 0, false, false, false, false, false, &keep);
+        channel.enabled_storage_buffers[4] = 1;
+        cache.UpdateStorageBuffers(4, true);
+        return binding;
+    }
+
+    static u64 StorageKept(const MultiRangeCache& cache) {
+        return cache.storage_kept;
+    }
+
+    static void DeleteStorage(MultiRangeCache& cache, BufferId id) {
+        cache.DeleteBuffer(id);
+    }
 };
 
 } // namespace VideoCommon
@@ -815,6 +836,36 @@ TEST_CASE("Storage binding cache tracks map changes and descriptor dependencies"
     REQUIRE(f.Bind(true).device_addr == 0x40000);
     f.Descriptor(0, 0x123);
     REQUIRE(f.Bind().size == 0);
+}
+
+TEST_CASE("Unlent storage keeps only a resolved binding with live descriptor and map inputs",
+          "[buffer_ports][unlent_storage]") {
+    BasicFixture<MultiRangeRuntime, MultiRangeCache> f;
+    VideoCommon::BufferCacheChannelInfo channel{};
+    constexpr GPUVAddr base = 0x200000;
+    f.memory->Map(base, 0x20000, 0x2000, Tegra::PTEKind::PITCH, false);
+    f.Descriptor(base, 0x800);
+    const auto draw = [&] { return Access::DrawStorage(*f.cache, *f.memory, channel); };
+    const auto first = draw();
+    REQUIRE(first.buffer_id);
+    CHECK(draw() == first);
+    CHECK(Access::StorageKept(*f.cache) == 1);
+    f.Descriptor(base, 0x1800);
+    CHECK(draw().size == 0x2000);
+    CHECK(Access::StorageKept(*f.cache) == 1);
+    f.Descriptor(base + 0x1000, 0x800);
+    CHECK(draw().device_addr == 0x21000);
+    CHECK(Access::StorageKept(*f.cache) == 1);
+    f.memory->Map(base + 0x1000, 0x30000, 0x1000, Tegra::PTEKind::PITCH, false);
+    const auto remapped = draw();
+    CHECK(remapped.device_addr == 0x30000);
+    CHECK(Access::StorageKept(*f.cache) == 1);
+    Access::DeleteStorage(*f.cache, remapped.buffer_id);
+    const auto recreated = draw();
+    CHECK(recreated.device_addr == 0x30000);
+    CHECK(Access::StorageKept(*f.cache) == 1);
+    CHECK(draw() == recreated);
+    CHECK(Access::StorageKept(*f.cache) == 2);
 }
 
 TEST_CASE("Storage binding cache preserves native and table size policies", "[buffer_ports]") {

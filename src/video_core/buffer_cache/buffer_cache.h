@@ -72,6 +72,12 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
 
 template <class P>
 BufferCache<P>::~BufferCache() {
+    if (storage_kept != 0 || storage_resolved != 0) {
+        LOG_INFO(HW_GPU,
+                 "Unlent graphics storage: {} bindings kept, {} resolved; must be 0: {} "
+                 "kept bindings differed",
+                 storage_kept, storage_resolved, storage_differences);
+    }
     VideoCore::g_read_downloads.fetch_sub(static_cast<u32>(read_downloads.size()),
                                           std::memory_order_relaxed);
 }
@@ -1791,11 +1797,11 @@ void BufferCache<P>::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
 }
 
 template <class P>
-void BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed) {
+void BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed, bool keep_storage) {
     VideoCommon::GpuSplit::BackOwned("BufferCache::UpdateGraphicsBuffers");
     do {
         channel_state->has_deleted_buffers = false;
-        DoUpdateGraphicsBuffers(is_indexed);
+        DoUpdateGraphicsBuffers(is_indexed, keep_storage);
     } while (channel_state->has_deleted_buffers);
 }
 
@@ -2003,7 +2009,7 @@ void BufferCache<P>::UnbindGraphicsStorageBuffers(size_t stage) {
 template <class P>
 bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index,
                                                u32 cbuf_offset, bool is_written,
-                                               u32 indirect_offset) {
+                                               u32 indirect_offset, bool keep_storage) {
     if (stage >= NUM_STAGES || ssbo_index >= NUM_STORAGE_BUFFERS) {
         LOG_ERROR(HW_GPU, "Invalid graphics storage buffer binding: stage {}, index {}",
                   stage, ssbo_index);
@@ -2032,6 +2038,15 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
 
     const auto& cbuf = maxwell3d->state.shader_stages[stage].const_buffers[cbuf_index];
     GPUVAddr ssbo_addr = cbuf.address + cbuf_offset;
+    StorageKeep* keep = nullptr;
+    if (keep_storage) {
+        auto& slot = storage_keeps[stage][ssbo_index];
+        slot.eligible = false;
+        slot.matched = false;
+        if (!is_written && indirect_offset == ~0U) {
+            keep = &slot;
+        }
+    }
     GPUVAddr holder{};
     if (indirect_offset != ~0U) {
         // The pointer is an entry of a table the constant buffer points to.
@@ -2063,7 +2078,7 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
                        cbuf.size >= cbuf_offset + 2 * sizeof(u64);
     channel_state->storage_buffers[stage][ssbo_index] =
         StorageBufferBinding(ssbo_addr, cbuf_index, is_written, native || indirect, indirect,
-                             false, sized);
+                             false, sized, keep);
     if (indirect_offset != ~0U) {
         TraceTablePointer(false, stage, ssbo_index, cbuf_index, cbuf_offset, indirect_offset, holder,
                           channel_state->storage_buffers[stage][ssbo_index]);
@@ -2955,16 +2970,16 @@ void BufferCache<P>::RefreshMultiRangeSegments(std::vector<MultiRangeSegment>& p
 }
 
 template <class P>
-void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
+bool BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
                                               std::vector<MultiRangeSegment>& pool) {
     binding.segment_first = 0;
     binding.segment_count = 0;
     if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
         if (binding.gpu_addr == 0 || binding.size == 0) {
-            return;
+            return false;
         }
         if (is_written && !runtime.PrefersSparseSources()) {
-            return;
+            return false;
         }
         // Ranges found in one segment, until a map changes: the query is a hash lookup, for
         // every storage binding of every draw.
@@ -2973,7 +2988,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
         const bool memo_hit = memo.memory == gpu_memory && memo.map_serial == map_serial &&
                               memo.gpu_addr == binding.gpu_addr && binding.size <= memo.size;
         if (memo_hit && !Nx2Perf::Verify()) {
-            return;
+            return true;
         }
         const VirtualSegments* found =
             virtual_ranges.Query(*gpu_memory, binding.gpu_addr, binding.size);
@@ -2982,7 +2997,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
             if (found && found->size() == 1) {
                 memo = {gpu_memory, map_serial, binding.gpu_addr, binding.size};
             }
-            return;
+            return found && found->size() == 1;
         }
         if (memo_hit) {
             LOG_ERROR(HW_GPU, "Nx2Perf storage range: {:#x}+{:#x} remembered in one segment, has {}",
@@ -2996,7 +3011,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
                 FindBuffer(segment.device_addr, segment.size, prefer_sparse);
             if (!buffer_id) {
                 pool.resize(first);
-                return;
+                return false;
             }
             pool.push_back(MultiRangeSegment{
                 .buffer_id = buffer_id,
@@ -3007,6 +3022,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
         binding.segment_first = first;
         binding.segment_count = static_cast<u32>(segments.size());
     }
+    return false;
 }
 
 template <class P>
@@ -3274,7 +3290,7 @@ void BufferCache<P>::BindHostComputeTextureBuffers() {
 }
 
 template <class P>
-void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed) {
+void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed, bool keep_storage) {
     graphics_segments.clear();
     BufferOperations([&]() {
         if (is_indexed) {
@@ -3284,7 +3300,7 @@ void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed) {
         UpdateTransformFeedbackBuffers();
         for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
             UpdateUniformBuffers(stage);
-            UpdateStorageBuffers(stage);
+            UpdateStorageBuffers(stage, keep_storage);
             UpdateTextureBuffers(stage);
         }
         if (current_draw_indirect) {
@@ -3451,17 +3467,45 @@ void BufferCache<P>::UpdateUniformBuffers(size_t stage) {
 }
 
 template <class P>
-void BufferCache<P>::UpdateStorageBuffers(size_t stage) {
+void BufferCache<P>::UpdateStorageBuffers(size_t stage, bool keep_storage) {
     if (channel_state->enabled_storage_buffers[stage] == 0) [[likely]] {
         return;
     }
     ForEachEnabledBit(channel_state->enabled_storage_buffers[stage], [&](u32 index) {
-        // Resolve buffer
         Binding& binding = channel_state->storage_buffers[stage][index];
+        StorageKeep* const keep = keep_storage ? &storage_keeps[stage][index] : nullptr;
+        const bool match = keep && keep->eligible && keep->matched &&
+                           keep->deletions == buffer_deletions &&
+                           keep->key.map_epoch == gpu_memory->StableMapEpoch();
+        const u64 deletions = buffer_deletions;
+        if (match) {
+            ++storage_kept;
+            if (!VerifyStorageKeeps()) {
+                return;
+            }
+        }
         const BufferId buffer_id = FindBuffer(binding.device_addr, binding.size, false);
         binding.buffer_id = buffer_id;
         const bool is_written = ((channel_state->written_storage_buffers[stage] >> index) & 1) != 0;
-        ResolveMultiRangeStorage(binding, is_written, graphics_segments);
+        const bool single = ResolveMultiRangeStorage(binding, is_written, graphics_segments);
+        if (!keep || !keep->eligible) {
+            return;
+        }
+        ++storage_resolved;
+        if (keep->key.map_epoch != gpu_memory->StableMapEpoch()) {
+            keep->resolved = {};
+            keep->matched = false;
+            return;
+        }
+        if (match && deletions == buffer_deletions && binding != keep->resolved) {
+            if (storage_differences++ < 16) {
+                LOG_ERROR(HW_GPU, "Unlent graphics storage binding differed at stage {} slot {}",
+                          stage, index);
+            }
+        }
+        keep->resolved = single ? binding : Binding{};
+        keep->deletions = buffer_deletions;
+        keep->matched = false;
     });
 }
 
@@ -4674,9 +4718,19 @@ void BufferCache<P>::TraceTablePointer(bool compute, size_t stage, size_t ssbo_i
 }
 
 template <class P>
+bool BufferCache<P>::VerifyStorageKeeps() {
+    static const bool verify = [] {
+        const char* value = std::getenv("EDEN_NX2_RENDER_STORAGE_VERIFY");
+        return value != nullptr && value[0] == '1';
+    }();
+    return verify;
+}
+
+template <class P>
 Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index, bool is_written,
                                              bool native_pointer, bool table_pointer,
-                                             bool compute, bool sized) const {
+                                             bool compute, bool sized, StorageKeep* keep) const {
+    const u64 map_epoch = keep ? gpu_memory->StableMapEpoch() : 0;
     const GPUVAddr gpu_addr = gpu_memory->Read<u64>(ssbo_addr);
 
     if (gpu_addr == 0) {
@@ -4702,6 +4756,19 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
         (is_written ? 1U : 0U) | (native_pointer ? 2U : 0U) | (table_pointer ? 4U : 0U) |
         (compute ? 8U : 0U) | (sized ? 16U : 0U);
     const size_t owner = gpu_memory->GetID() + 1;
+    if (keep && map_epoch != 0 && map_epoch == gpu_memory->StableMapEpoch()) {
+        const typename StorageKeep::Key key{ssbo_addr, gpu_addr, next_qword, map_epoch, owner, flags};
+        keep->eligible = true;
+        keep->matched = keep->resolved.buffer_id && keep->key == key &&
+                        keep->deletions == buffer_deletions;
+        if (keep->matched && !VerifyStorageKeeps()) {
+            return keep->resolved;
+        }
+        keep->key = key;
+        if (!keep->matched) {
+            keep->resolved = {};
+        }
+    }
     const u64 serial = gpu_memory->MapSerial();
     auto& set = binding_cache[((gpu_addr ^ next_qword ^ flags) * 0x9E3779B97F4A7C15ULL) >> 55];
     for (size_t way = 0; way < ways; ++way) {
