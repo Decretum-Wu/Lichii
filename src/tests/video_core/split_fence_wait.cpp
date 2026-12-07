@@ -197,6 +197,8 @@ TEST_CASE("Immediate fence waits still submit outstanding work", "[video_core][s
 
 TEST_CASE("A forced fence wait under Immediate fences waits for the fences before it",
           "[video_core][split_fence_wait]") {
+    const bool wait_for_semaphore = GENERATE(false, true);
+    CAPTURE(wait_for_semaphore);
     ScopedSystemTestContext context;
     Core::System system;
     Tegra::GPU gpu{system, false, false};
@@ -210,7 +212,8 @@ TEST_CASE("A forced fence wait under Immediate fences waits for the fences befor
         Settings::SetCurrentProgramID(previous_program);
     };
     Settings::values.gpu_fence_behavior.SetValue(Settings::GpuFenceBehavior::Immediate);
-    Settings::SetCurrentProgramID(VideoCommon::FireEmblemUpscale::ProgramId);
+    Settings::SetCurrentProgramID(wait_for_semaphore ? 0x0400486024DEC000ULL
+                                                     : VideoCommon::FireEmblemUpscale::ProgramId);
 
     // The host GPU "runs behind": the fencing thread's first wait holds until the gate opens.
     std::mutex gate_mutex;
@@ -238,7 +241,8 @@ TEST_CASE("A forced fence wait under Immediate fences waits for the fences befor
         };
         manager.SignalFence([] {});
 
-        waiter = std::async(std::launch::async, [&] { manager.WaitPendingFences(true); });
+        waiter = std::async(std::launch::async,
+                            [&] { manager.WaitPendingFences(true, wait_for_semaphore); });
         // Before the fix the forced wait's own callback ran inside SignalFence, so it returned at
         // once while the earlier fence's GPU work was still running.
         REQUIRE(waiter.wait_for(std::chrono::milliseconds{200}) == std::future_status::timeout);

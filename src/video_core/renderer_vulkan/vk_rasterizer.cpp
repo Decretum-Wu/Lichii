@@ -4920,6 +4920,18 @@ void RasterizerVulkan::ReleaseFences(bool force) {
     fence_manager.WaitPendingFences(force);
 }
 
+void RasterizerVulkan::ReleaseFencesForSemaphore(DAddr addr) {
+    if (!query_cache.page_filter.Any(addr, sizeof(u32))) {
+        ReleaseFences();
+        return;
+    }
+    if (VideoCommon::GpuSplit::LendsToRender()) {
+        NoteSyncLent();
+    }
+    RENDER_LEND(ReleaseFencesForSemaphore(addr))
+    fence_manager.WaitPendingFences(true, query_cache.HoldsQueries(addr, sizeof(u32)));
+}
+
 void RasterizerVulkan::FlushQueryResults(DAddr addr, u64 size) {
     using VideoCommon::GpuSplit;
     // EDEN_NX2_RENDER_POST_QUERY: SemiFlushRegion does nothing on pages no report was registered

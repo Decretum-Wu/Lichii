@@ -629,12 +629,21 @@ void Puller::ProcessSemaphoreExecute(DmaPusher& dma_pusher, u32 argument) {
         NoteRelease(dma_pusher, address, payload, false, VideoCommon::GpuSplit::Landing::Fenced);
         return;
     }
-    // Acquires: check once after flushing pending fences; never block the GPU thread on them.
+    // Acquires: check once, after any pending release to this word has landed.
     DrainBack();
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Fence);
-    ReleaseFences(dma_pusher);
+    const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address);
+    if (device) {
+        VideoCommon::GpuSplit::Get().Run(
+            [rasterizer = dma_pusher.rasterizer, device = *device] {
+                rasterizer->ReleaseFencesForSemaphore(device);
+            },
+            VideoCommon::DrainSite::FenceRelease);
+    } else {
+        ReleaseFences(dma_pusher);
+    }
     u32 word = dma_pusher.memory_manager.Read<u32>(address);
-    if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address)) {
+    if (device) {
         word = Nx2MirrorShadow::Get().Read(*device, word).value_or(word);
     }
     const bool ready = operation == 0   ? word == payload

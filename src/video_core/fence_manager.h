@@ -95,8 +95,8 @@ public:
     }
 
 private:
-    /// `force_delay` keeps Fortune's Weave's forced waits from reading unfinished GPU results
-    /// under Immediate fences. Other titles use the normal fence delay policy.
+    /// `force_delay` orders the callback after pending fence operations even under Immediate
+    /// fences, for Fortune's Weave and reads of pending semaphore releases.
     void SignalFenceImpl(std::function<void()>&& func, bool force_delay) {
         Nx2Profile::Scope profile_scope{Nx2Profile::Zone::Fence};
         // A fence that writes a fence-flagged query report is never skipped as empty: a skipped
@@ -191,7 +191,8 @@ public:
         fence_thread_sleep_hook = std::move(hook);
     }
 
-    void WaitPendingFences([[maybe_unused]] bool force) {
+    void WaitPendingFences([[maybe_unused]] bool force,
+                           [[maybe_unused]] bool wait_for_semaphore = false) {
         if constexpr (!can_async_check) {
             TryReleasePendingFences<true>();
         } else {
@@ -206,7 +207,8 @@ public:
                 wait_finished.store(true, std::memory_order_relaxed);
                 wait_cv.notify_all();
             });
-            const bool force_delay = Settings::GetCurrentProgramID() == FireEmblemUpscale::ProgramId;
+            const bool force_delay =
+                wait_for_semaphore || Settings::GetCurrentProgramID() == FireEmblemUpscale::ProgramId;
             SignalFenceImpl(std::move(func), force_delay);
             // The fence's commands can be held back by a deferred flush that only this thread
             // submits. The fencing thread waits for that submission before releasing the fence,
