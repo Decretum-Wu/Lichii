@@ -3168,9 +3168,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         auto& session = report_session.emplace();
         session.program_id = report_program_id;
         auto& report_loader = QtCommon::system->GetAppLoader();
-        u64 source_id{};
-        report_loader.ReadProgramId(source_id);
-        const FileSys::PatchManager pm(source_id != 0 ? source_id : report_program_id,
+        const FileSys::PatchManager pm(report_program_id,
                                        QtCommon::system->GetFileSystemController(),
                                        QtCommon::system->GetContentProvider());
         if (const auto metadata = pm.GetControlMetadata(); metadata.first) {
@@ -3188,7 +3186,12 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         report_loader.ReadUpdateRaw(update_raw);
         QList<CompatibilityReporting::Addon> mods;
         QList<CompatibilityReporting::Addon> updates;
-        for (const auto& patch : pm.GetPatches(update_raw)) {
+        u64 source_id{};
+        report_loader.ReadProgramId(source_id);
+        const FileSys::PatchManager source_patches(source_id != 0 ? source_id : report_program_id,
+                                                   QtCommon::system->GetFileSystemController(),
+                                                   QtCommon::system->GetContentProvider());
+        for (const auto& patch : source_patches.GetPatches(update_raw)) {
             if (patch.type == FileSys::PatchType::Update && !report_loader.BootsInstalledUpdate()) {
                 continue;
             }
