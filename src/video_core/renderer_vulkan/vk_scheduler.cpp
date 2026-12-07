@@ -238,7 +238,7 @@ void Scheduler::CountSkippedFlush() {
     }
 }
 
-bool Scheduler::DeferFlush() {
+bool Scheduler::DeferFlush(bool posted_list_copy) {
     JoinRecorders();
     // Fences come one per compute release: ~11,500 a second in Hyrule Warriors: Age of
     // Imprisonment fights, each a queue submission (~22,000 a second with the others), which
@@ -252,7 +252,7 @@ bool Scheduler::DeferFlush() {
         }
         return s64{500};
     }();
-    if (interval_us <= 0 || !VideoCommon::GpuSplit::OnBackThread() ||
+    if (interval_us <= 0 || (!posted_list_copy && !VideoCommon::GpuSplit::OnBackThread()) ||
         std::chrono::steady_clock::now() - last_flush >= std::chrono::microseconds{interval_us}) {
         return false;
     }

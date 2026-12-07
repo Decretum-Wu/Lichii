@@ -257,7 +257,7 @@ void GpuSplit::MaybeStart(Core::System& system_) {
                           "EDEN_NX2_RENDER_POST_CONDITIONAL", "EDEN_NX2_RENDER_POST_QUERY",
                           "EDEN_NX2_RENDER_POST_QUERY",       "EDEN_NX2_RENDER_POST_SIGNAL_FENCE",
                           "EDEN_NX2_RENDER_POST_WFI",         "EDEN_NX2_RENDER_POST_FENCE_REPORT",
-                          "EDEN_NX2_RENDER_LIST_WORDS_E"};
+                          "EDEN_NX2_RENDER_LIST_WORDS_E",    "EDEN_NX2_RENDER_POST_DISPATCH_LIST_COPIES"};
         for (size_t op = 0; op < posts.size(); ++op) {
             const bool post_wanted = RenderSwitch(post_switches[op]);
             posts[op] = post_wanted && render_unlend;
@@ -1243,7 +1243,7 @@ size_t GpuSplit::Execute(const u64* entry, size_t words) {
 }
 
 bool GpuSplit::LendRenderCall(const std::source_location& site, void (*call)(void*),
-                              void* argument) {
+                             void* argument) {
     CheckRenderLocks();
     const Nx2Profile::Scope scope{Nx2Profile::Zone::SplitWait};
     const bool parked = render_follower->Lend(back_entry_start, call, argument);

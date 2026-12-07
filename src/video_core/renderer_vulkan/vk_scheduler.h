@@ -85,7 +85,7 @@ public:
     /// submission is older than a window (EDEN_NX2_FENCE_FLUSH_US, default 500 us, 0 submits at
     /// once); otherwise it goes with the next one. The back submits deferred work before it
     /// sleeps and when another thread asks (WaitSubmitted). True when the flush was deferred.
-    bool DeferFlush();
+    bool DeferFlush(bool posted_list_copy = false);
     /// Submits deferred work (the split's back, from its idle hook).
     void FlushDeferred();
     /// Whether the last submit is old enough, the GPU has completed it, and work is waiting

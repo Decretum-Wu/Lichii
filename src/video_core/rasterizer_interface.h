@@ -139,8 +139,8 @@ public:
         /// Draws write the page: ask again with `past_sync` once the split's back ran the work
         /// before the last host-level wait (GpuSplit::WaitForSync)
         NeedsSync,
-        /// Only with `pending_tick`: the copy is not done yet, `*pending_tick` is the host GPU
-        /// tick that completes it. Ask again once IsGpuTickDone(*pending_tick).
+        /// Only with `pending_tick`: the copy is not done yet. Ask again once
+        /// IsGpuTickDone(*pending_tick), which accepts an opaque completion token.
         Pending,
     };
     /// With `pending_tick`, a copy the GPU is still making returns Pending instead of waiting.
@@ -151,8 +151,8 @@ public:
         return GpuWrittenList::Unknown;
     }
 
-    /// Whether the host GPU passed `tick`, without waiting. Asks for deferred work to be
-    /// submitted when the tick is not submitted yet, so it completes.
+    /// Whether the copy represented by `tick` has completed, without waiting. Asks for deferred
+    /// work to be submitted when the host GPU tick is not submitted yet.
     virtual bool IsGpuTickDone([[maybe_unused]] u64 tick) {
         return true;
     }

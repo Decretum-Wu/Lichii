@@ -3287,6 +3287,7 @@ struct RasterizerVulkan::UnlentDispatch {
 bool RasterizerVulkan::TryUnlendDispatch() {
     using Lent = VideoCommon::GpuSplit::DispatchLent;
     using Tail = VideoCommon::GpuSplit::DispatchTail;
+    using Posted = VideoCommon::GpuSplit::PostedOp;
     namespace Profile = VideoCommon::Nx2Profile;
     auto& split = VideoCommon::GpuSplit::Get();
     const auto lend = [&split](Lent reason) {
@@ -3399,24 +3400,53 @@ bool RasterizerVulkan::TryUnlendDispatch() {
             dispatch.indirect_offset = offset;
         }
     }
-    // Early downloads and list copies are recorded behind the dispatch: lent after it.
     const bool early_downloads = buffer_cache.HasEarlyDownloads();
     const bool list_copies = buffer_cache.Nx2HasListCopyRequests();
     if (!early_downloads) {
         Profile::Scope scope{Profile::Zone::ComputeDownloads};
         buffer_cache.NoteWorkRecorded(true);
     }
-    if (!list_copies) {
+    auto& arena = buffer_cache_runtime.Arena();
+    dispatch.half.stamp = arena.CloseCollected();
+    const bool post_list =
+        list_copies && !early_downloads && split.Posts(Posted::DispatchListCopies);
+    std::optional<BufferCache::Nx2ListCopyPlan> plan;
+    u64 list_stamp{};
+    if (post_list) {
+        plan = buffer_cache.Nx2TakeListCopySources(true);
+        if (plan->token != 0) {
+            list_stamp = arena.CloseCollected();
+        }
+    }
+    if (!list_copies || post_list) {
         buffer_cache.Nx2CollectListCopies(false);
     }
     lock.unlock();
-    dispatch.half.stamp = buffer_cache_runtime.Arena().CloseCollected();
     const auto& pools = dispatch.pools;
     split.NotePools(pools.tic, (u64{pools.tic_limit} + 1) * 32, pools.tsc,
                     (u64{pools.tsc_limit} + 1) * 32);
     split.PostUnlent(std::move(dispatch), VideoCommon::GpuSplit::UnlentKind::Dispatch);
     split.NoteUnlentDispatch(indirect_address.has_value(), list_slot.has_value());
-    if (early_downloads || list_copies) {
+    if (plan) {
+        if (plan->token != 0) {
+            PostRenderOp(Posted::DispatchListCopies,
+                         [this, plan = std::move(*plan), list_stamp] {
+                             Profile::Scope scope{Profile::Zone::ComputeDownloads};
+                             const u64 tick = scheduler.CurrentTick();
+                             VideoCommon::CommandArena commands;
+                             {
+                                 const BufferArena::Collect collect{commands};
+                                 buffer_cache.Nx2CopyListPages(tick, false, plan.sources);
+                             }
+                             buffer_cache_runtime.Arena().PlayCollected(commands, list_stamp);
+                             if (!scheduler.DeferFlush(true)) {
+                                 scheduler.Flush();
+                             }
+                             buffer_cache.Nx2ListCopies().Complete(plan.token, tick);
+                         });
+            split.NoteDispatchTail(Tail::ListCopies, true, false);
+        }
+    } else if (early_downloads || list_copies) {
         const bool parked = split.LendRender([this, early_downloads] {
             std::scoped_lock tail_lock{buffer_cache.mutex};
             Profile::Scope scope{Profile::Zone::ComputeDownloads};
@@ -4023,6 +4053,13 @@ VideoCore::RasterizerInterface::GpuWrittenList RasterizerVulkan::ReadGpuWrittenC
 }
 
 bool RasterizerVulkan::IsGpuTickDone(u64 tick) {
+    if (VideoCommon::Nx2ListCopySequence::IsToken(tick)) {
+        const auto recorded = buffer_cache.Nx2ListCopies().TickOf(tick);
+        if (!recorded) {
+            return false;
+        }
+        tick = *recorded;
+    }
     if (scheduler.IsFree(tick)) {
         return true;
     }

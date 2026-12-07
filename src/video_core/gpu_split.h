@@ -297,6 +297,7 @@ public:
         WaitForIdle,    ///< EDEN_NX2_RENDER_POST_WFI: a wait for idle with no query sync owed
         FenceReport,    ///< EDEN_NX2_RENDER_POST_FENCE_REPORT: a fence-flagged payload report
         ListWords,      ///< EDEN_NX2_RENDER_LIST_WORDS_E: a list word snapshot or owed word copy
+        DispatchListCopies,
         Count,
     };
     /// Why a fence the back could post was lent (EDEN_NX2_RENDER_POST_FENCE).

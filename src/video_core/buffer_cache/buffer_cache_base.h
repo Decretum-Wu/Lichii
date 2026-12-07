@@ -18,6 +18,7 @@
 #include <optional>
 #include <source_location>
 #include <span>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -37,6 +38,7 @@
 #include "common/slot_vector.h"
 #include "shader_recompiler/shader_info.h"
 #include "video_core/buffer_cache/buffer_base.h"
+#include "video_core/buffer_cache/nx2_list_copy.h"
 #include "video_core/buffer_cache/read_trap_tracker.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
@@ -490,14 +492,33 @@ public:
     }
     /// True when it recorded copies, which the GPU completes at `tick` (the caller submits).
     bool Nx2CopyListPages(u64 tick, bool batch_compute = false);
+    using Nx2Staging = decltype(std::declval<Runtime&>().DownloadStagingBuffer(size_t{}, true));
+    static constexpr bool Nx2ListCopyUsesHandle = requires(Buffer& buffer) { buffer.Handle(); };
+    using Nx2ListCopyHandle =
+        std::conditional_t<Nx2ListCopyUsesHandle, decltype(std::declval<Nx2Staging>().buffer), Buffer*>;
+    struct Nx2ListCopySource {
+        Nx2ListCopyHandle handle;
+        DAddr page;
+        u64 offset;
+        Nx2ListCopyRange range;
+    };
+    struct Nx2ListCopyPlan {
+        boost::container::small_vector<Nx2ListCopySource, 4> sources;
+        u64 token{};
+    };
+    Nx2ListCopyPlan Nx2TakeListCopySources(bool post = false);
+    bool Nx2CopyListPages(u64 tick, bool batch_compute, std::span<const Nx2ListCopySource> sources);
+    Nx2ListCopySequence& Nx2ListCopies() {
+        return nx2_list_copy_sequence;
+    }
     enum class Nx2ListRead { Unknown, Copied, Synced, NeedsSync, Pending };
     /// Front thread: Synced when guest memory holds the page `device_addr` lies in (flushed and
     /// written by no GPU work since), else Copied with `out` filled from the copy of its last
     /// write once the GPU is done with it. Unknown otherwise: the caller drains and flushes.
     /// Pages draws write are only Synced or Unknown, and NeedsSync until `past_sync`: the
     /// split's back ran the work before the last host-level wait (GpuSplit::WaitForSync).
-    /// With `pending_tick`, a copy the GPU has not finished returns Pending and sets the tick
-    /// instead of waiting for it.
+    /// With `pending_tick`, a pending copy returns its posted token or GPU tick instead of
+    /// waiting for it.
     Nx2ListRead Nx2ReadListCopy(DAddr device_addr, std::span<u8> out, bool past_sync,
                                 u64* pending_tick = nullptr);
     /// Front thread, the split drained: the command list page was flushed to guest memory.
@@ -1359,15 +1380,12 @@ private:
     Common::ScratchBuffer<u8> tmp_buffer;
 
     /// A command list page (Nx2CopyListPages): the GPU writes noted to it and the last copy.
-    using Nx2Staging = decltype(std::declval<Runtime&>().DownloadStagingBuffer(size_t{}, true));
     struct Nx2ListPage {
         u64 writes{};      ///< GPU writes noted to the page
-        u64 copy_writes{}; ///< `writes` when the copy was made: the copy is current while equal
-        u64 copy_tick{};   ///< GPU tick that completes the copy
+        Nx2ListCopyRange copy_range;
+        Nx2ListCopyRange pending_range;
         /// `writes` when the front last flushed the page: guest memory holds it while equal
         u64 synced_writes{~u64{0}};
-        u32 copy_begin{};  ///< Bytes of the page the copy holds (a buffer can end inside it)
-        u32 copy_end{};
         /// Written outside a compute dispatch or a DMA copy (a draw's storage writes) at least
         /// once: the front can't tell from what it sent which draws write the page. A draw's
         /// writes reach a pushbuffer fetch only after a host-level wait, so the page's lists are
@@ -1380,6 +1398,7 @@ private:
     };
     std::mutex nx2_list_mutex; ///< nx2_list_pages: the split's front reads the copies
     std::unordered_map<DAddr, Nx2ListPage> nx2_list_pages;
+    Nx2ListCopySequence nx2_list_copy_sequence;
     /// Copies replaced while the GPU may still write them: freed once it is past their tick.
     std::vector<std::pair<u64, Nx2Staging>> nx2_retired_list_copies;
     boost::container::small_vector<std::pair<BufferId, DAddr>, 8> nx2_list_copy_requests;
