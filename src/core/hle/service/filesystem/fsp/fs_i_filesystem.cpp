@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/string_util.h"
+#include "core/file_sys/errors.h"
 #include "core/file_sys/fssrv/fssrv_sf_path.h"
 #include "core/hle/service/cmif_serialization.h"
 #include "core/hle/service/filesystem/fsp/fs_i_directory.h"
@@ -26,8 +27,10 @@ IFileSystem::IFileSystem(Core::System& system_, FileSys::VirtualDir dir_, SizeGe
         {5, D<&IFileSystem::RenameFile>, "RenameFile"},
         {6, D<&IFileSystem::RenameDirectory>, "RenameDirectory"},
         {7, D<&IFileSystem::GetEntryType>, "GetEntryType"},
-        {8, D<&IFileSystem::OpenFile>, "OpenFile"},
-        {9, D<&IFileSystem::OpenDirectory>, "OpenDirectory"},
+        {8, D<&IFileSystem::OpenFile, FileSys::ResultAllocationMemoryFailedInFileSystemBuddyHeapA>,
+         "OpenFile"},
+        {9, D<&IFileSystem::OpenDirectory, FileSys::ResultAllocationMemoryFailedInFileSystemBuddyHeapA>,
+         "OpenDirectory"},
         {10, D<&IFileSystem::Commit>, "Commit"},
         {11, D<&IFileSystem::GetFreeSpaceSize>, "GetFreeSpaceSize"},
         {12, D<&IFileSystem::GetTotalSpaceSize>, "GetTotalSpaceSize"},
