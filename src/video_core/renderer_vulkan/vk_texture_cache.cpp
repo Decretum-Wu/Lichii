@@ -2957,12 +2957,23 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
             return;
         }
 #endif
-        auto oneCopy = VideoCommon::ImageCopy{
+        // Copy the whole image, clamped to the texels the source can provide. ReinterpretImage
+        // rescales the source width by the format ratio, so an unclamped destination-sized copy
+        // would read past the source image and fill destination rows out of order.
+        const u32 bpp_src = BytesPerBlock(src.info.format) / DefaultBlockWidth(src.info.format);
+        const u32 bpp_dst = BytesPerBlock(dst.info.format) / DefaultBlockWidth(dst.info.format);
+        const VideoCommon::ImageCopy one_copy{
             .src_offset = VideoCommon::Offset3D(0, 0, 0),
             .dst_offset = VideoCommon::Offset3D(0, 0, 0),
-            .extent = dst.info.size
+            .extent =
+                {
+                    .width = (std::min)(dst.info.size.width,
+                                        src.info.size.width * bpp_src / bpp_dst),
+                    .height = (std::min)(dst.info.size.height, src.info.size.height),
+                    .depth = (std::min)(dst.info.size.depth, src.info.size.depth),
+                },
         };
-        return ReinterpretImage(dst, src, std::span{&oneCopy, 1});
+        return ReinterpretImage(dst, src, std::span{&one_copy, 1});
     }
     boost::container::small_vector<VkImageCopy, 16> vk_copies(copies.size());
     const VkImageAspectFlags aspect_mask = dst.AspectMask();

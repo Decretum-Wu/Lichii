@@ -2076,6 +2076,7 @@ typename P::ImageView& TextureCache<P>::GetImageView(u32 index) noexcept {
 template <class P>
 void TextureCache<P>::MarkModification(ImageId id) noexcept {
     MarkModification(slot_images[id]);
+    QueuePreemptiveDownload(id);
 }
 
 template <class P>
@@ -2088,6 +2089,7 @@ void TextureCache<P>::MarkStorageWrite(ImageViewId id) noexcept {
     const u32 levels_before = image.storage_written_levels;
     MarkModification(image);
     NoteStorageWrite(image, levels_before, view.range);
+    QueuePreemptiveDownload(view.image_id);
 }
 
 template <class P>
@@ -6792,6 +6794,7 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
             VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
         }
         MarkModification(image);
+        QueuePreemptiveDownload(image_id);
         if (drawing_render_targets && image.first_written_frame == 0) {
             image.first_written_frame = frame_tick + 1;
         }
@@ -6909,6 +6912,27 @@ void TextureCache<P>::CopyImage(ImageId dst_id, ImageId src_id, std::vector<Imag
         UNIMPLEMENTED_IF(copy.extent != scaled_extent);
 
         runtime.ConvertImage(dst_framebuffer, dst_view, src_view);
+    }
+}
+
+template <class P>
+void TextureCache<P>::QueuePreemptiveDownload(ImageId image_id) {
+    // Images the CPU has read back (forced_flushed) are downloaded preemptively: GetFlushArea
+    // reports their later reads as preemptive, so those reads skip the synchronous flush. Render
+    // targets queue this when they are bound; images written in any other way (blits, copies,
+    // storage writes) queue it here or the CPU keeps reading the contents of its first readback.
+    if constexpr (IMPLEMENTS_ASYNC_DOWNLOADS) {
+        const ImageBase& image = slot_images[image_id];
+        if (!image.info.forced_flushed || !IsDownloadable(image)) {
+            return;
+        }
+        const bool is_queued =
+            std::ranges::any_of(uncommitted_downloads, [image_id](const PendingDownload& download) {
+                return download.is_swizzle && download.object_id == image_id;
+            });
+        if (!is_queued) {
+            uncommitted_downloads.emplace_back(PendingDownload{true, 0, image_id});
+        }
     }
 }
 
