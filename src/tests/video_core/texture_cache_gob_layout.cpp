@@ -678,6 +678,33 @@ TEST_CASE("Joining a render target from inside a layered image preserves the lay
     CHECK(fixture.runtime.uploaded.empty());
 }
 
+TEST_CASE("An interior mip cannot supply missing pitch to a larger render target",
+          "[video_core][texture_cache][join_layer_pitch]") {
+    using namespace VideoCommon;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    ImageInfo existing = MakeInfo();
+    existing.size = {32, 32, 1};
+    existing.format = VideoCore::Surface::PixelFormat::R16G16B16A16_FLOAT;
+    existing.resources = {2, 4};
+    existing.layer_stride = CalculateLayerStride(existing);
+    existing.maybe_unaligned_layer_stride = CalculateLayerSize(existing);
+    const ImageBase image{existing, gpu_addr, cpu_addr};
+    const u32 offset = existing.layer_stride + CalculateMipLevelOffsets(existing)[1];
+    REQUIRE(image.TryFindBase(gpu_addr + offset) == SubresourceBase{1, 1});
+
+    ImageInfo target = existing;
+    target.size = {64, 64, 1};
+    target.resources = {1, 1};
+    target.layer_stride = target.maybe_unaligned_layer_stride = 0;
+    CHECK_FALSE(ResolveOverlap(target, gpu_addr + offset, cpu_addr + offset, image, true, false,
+                               false).has_value());
+
+    target.layer_stride = existing.layer_stride;
+    CHECK(ResolveOverlap(target, gpu_addr + offset, cpu_addr + offset, image, true, false,
+                         false).has_value());
+}
+
 TEST_CASE("A refused sparse tile bind leaves the upload pending for read-only preparation",
           "[video_core][texture_cache][sparse_tile_retry]") {
     using VideoCommon::ImageFlagBits;
