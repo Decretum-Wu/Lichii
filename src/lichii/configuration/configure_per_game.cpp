@@ -776,8 +776,7 @@ void ConfigurePerGame::BuildSettings() {
                     {tr("From the Mod Store"), {}, 0, {QStringLiteral("addon_store")}, mods_chip},
                     {tr("Game version"), {}, 0, {QStringLiteral("addon_version")}, content_chip},
                     {tr("Installed"),
-                     tr("Use Install update or DLC… in the game's menu, or File → Install "
-                        "files to NAND…"),
+                     tr("Use Install update or DLC… in the game's menu"),
                      0,
                      {QStringLiteral("addon_content")},
                      content_chip},
@@ -1962,8 +1961,7 @@ void ConfigurePerGame::RebuildAddons() {
     }
     if (content_rows->isEmpty()) {
         add_empty(content_rows, tr("No updates or DLC"),
-                  tr("Use Install update or DLC… in the game's menu, or File → Install files "
-                     "to NAND…"));
+                  tr("Use Install update or DLC… in the game's menu."));
     }
 }
 
