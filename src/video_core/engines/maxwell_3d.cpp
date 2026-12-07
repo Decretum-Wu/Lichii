@@ -317,7 +317,18 @@ size_t Maxwell3D::EstimateIndexBufferSize() {
     GPUVAddr end_address = regs.index_buffer.EndAddress();
     auto const byte_size = regs.index_buffer.FormatSizeInBytes();
     auto const max_size = 1ull << (byte_size * CHAR_BIT);
-    auto const upper_cap = GetMaxCurrentVertices() * 4 * byte_size;
+    const u32 max_vertices = GetMaxCurrentVertices();
+    if (max_vertices == 0 && !GetNativeMacroEngine().native_turing &&
+        std::ranges::none_of(regs.vertex_streams, [](const auto& stream) {
+            return stream.enable != 0;
+        })) {
+        if (end_address <= start_address) {
+            return 0;
+        }
+        const size_t range = end_address - start_address;
+        return std::min(range, memory_manager.GetMemoryLayoutSize(start_address, range)) / byte_size;
+    }
+    auto const upper_cap = max_vertices * 4 * byte_size;
     auto const lower_cap = std::min<size_t>(size_t(end_address - start_address), upper_cap);
     return std::min<size_t>(memory_manager.GetMemoryLayoutSize(start_address, byte_size * max_size) / byte_size, lower_cap);
 }
