@@ -203,11 +203,7 @@ func plainText(s string, limit int) string {
 				i += next + 1
 			}
 		}
-		end := -1
-		if i >= 0 {
-			end = strings.IndexByte(s[i:], '>')
-		}
-		if i < 0 || end < 0 {
+		if i < 0 || i+1 == len(s) {
 			i = len(s)
 		}
 		if len(hidden) == 0 {
@@ -223,10 +219,8 @@ func plainText(s string, limit int) string {
 			}
 			continue
 		}
-		if end = tagEnd(s); end < 0 {
-			if len(hidden) == 0 {
-				out.WriteString(html.UnescapeString(s))
-			}
+		end := tagEnd(s)
+		if end < 0 {
 			break
 		}
 		tag := s[1:end]
