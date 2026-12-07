@@ -23,8 +23,10 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #elif defined(__APPLE__)
+#include <fcntl.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "frontend_common/save_recovery.h"
@@ -106,7 +108,7 @@ void CreateDirectory(const fs::path& path) {
 void RenameNoReplace(const fs::path& from, const fs::path& to) {
     std::error_code error;
 #if defined(_WIN32)
-    if (MoveFileExW(from.c_str(), to.c_str(), 0)) {
+    if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) {
         return;
     }
     error = {static_cast<int>(GetLastError()), std::system_category()};
@@ -251,6 +253,45 @@ void CopyTree(const fs::path& from, const fs::path& to, const Tree& tree) {
         }
     }
     VerifyCopy(from, to, tree);
+}
+
+void SyncBackupPath(const fs::path& path, bool directory) {
+#ifdef _WIN32
+    if (directory) {
+        return;
+    }
+    const auto handle = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                    OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        const auto error = static_cast<int>(GetLastError());
+        throw fs::filesystem_error("Open verified backup for flushing", path,
+                                   std::error_code(error, std::system_category()));
+    }
+    const bool synced = FlushFileBuffers(handle) != 0;
+    const auto error = synced ? 0 : static_cast<int>(GetLastError());
+    CloseHandle(handle);
+    if (error != 0) {
+        throw fs::filesystem_error("Flush verified backup", path,
+                                   std::error_code(error, std::system_category()));
+    }
+#elif defined(__linux__) || defined(__APPLE__)
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW |
+                                          (directory ? O_DIRECTORY : 0));
+    if (fd < 0) {
+        throw fs::filesystem_error("Open verified backup for syncing", path,
+                                   std::error_code(errno, std::generic_category()));
+    }
+    int result;
+    do {
+        result = fsync(fd);
+    } while (result != 0 && errno == EINTR);
+    const auto error = result == 0 ? 0 : errno;
+    close(fd);
+    if (error != 0) {
+        throw fs::filesystem_error("Sync verified backup", path,
+                                   std::error_code(error, std::generic_category()));
+    }
+#endif
 }
 
 void CheckSource(const fs::path& source) {
@@ -544,7 +585,13 @@ Result Execute(const Plan& preview, const fs::path& eden_dir, Action action) {
     CheckSource(source);
     CheckPreview(MakePlan(source, ReadTree(source), target), preview, merge);
     VerifyCopy(source, pending, tree);
+    for (auto it = tree.rbegin(); it != tree.rend(); ++it) {
+        SyncBackupPath(At(pending, it->first), it->second.type == Type::directory);
+    }
     RenameNoReplace(pending, result.backup_directory);
+    for (const auto& directory : {backup.path, backup_root, eden}) {
+        SyncBackupPath(directory, true);
+    }
 
     std::size_t published = 0;
     try {
