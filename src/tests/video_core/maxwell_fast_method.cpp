@@ -8,6 +8,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <span>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "common/page_table.h"
 #include "common/scope_exit.h"
@@ -44,6 +46,7 @@
 #include "video_core/nx2_list_indirect.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_null/null_rasterizer.h"
+#include "video_core/textures/decoders.h"
 
 namespace VideoCommon {
 
@@ -389,10 +392,15 @@ public:
     Tegra::Engines::AccelerateDMAInterface& AccessAccelerateDMA() override {
         std::terminate();
     }
-    void AccelerateInlineToMemory(GPUVAddr, size_t, std::span<const u8>) override {}
+    void AccelerateInlineToMemory(GPUVAddr addr, size_t size, std::span<const u8> bytes) override {
+        upload_ranges.emplace_back(addr, size);
+        upload_bytes.insert(upload_bytes.end(), bytes.begin(), bytes.end());
+    }
 
     Ranges inner;
     Ranges constant_data;
+    Ranges upload_ranges;
+    std::vector<u8> upload_bytes;
 };
 
 /// A Turing MME instruction that sends the next macro parameter to `method` (as in
@@ -402,6 +410,115 @@ std::array<u32, 3> FifoInstruction(u32 method, bool end) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("Maxwell inline uploads skip word padding between source rows",
+          "[video_core][legacy_maxwell_upload]") {
+    Fixture f;
+    InvalidationRecorder rasterizer;
+    Tegra::Engines::Upload::Registers regs{};
+    Tegra::Engines::Upload::State upload{f.memory, regs};
+    upload.BindRasterizer(&rasterizer);
+    regs.line_length_in = 14;
+    regs.line_count = 2;
+    regs.dest.address_low = 0x100000;
+    regs.dest.pitch = 24;
+    regs.dest.width = 16;
+    regs.dest.height = 8;
+    regs.dest.depth = 1;
+
+    std::array<u8, 32> source{};
+    std::iota(source.begin(), source.end(), u8{1});
+    std::array<u32, 8> words{};
+    std::memcpy(words.data(), source.data(), source.size());
+    std::vector<u8> expected(source.begin(), source.begin() + 14);
+    expected.insert(expected.end(), source.begin() + 16, source.begin() + 30);
+
+    SECTION("pitch destination with individual words or a bulk payload") {
+        const bool bulk = GENERATE(false, true);
+        upload.ProcessExec(true);
+        CHECK(upload.GetUploadSize() == source.size());
+        if (bulk) {
+            upload.ProcessData(words.data(), words.size());
+        } else {
+            for (size_t i = 0; i < words.size(); ++i) {
+                upload.ProcessData(words[i], i + 1 == words.size());
+            }
+        }
+        CHECK(rasterizer.upload_bytes == expected);
+        REQUIRE(rasterizer.upload_ranges.size() == 2);
+        CHECK(rasterizer.upload_ranges[0] == std::pair<DAddr, size_t>{0x100000, 14});
+        CHECK(rasterizer.upload_ranges[1] == std::pair<DAddr, size_t>{0x100018, 14});
+    }
+
+    SECTION("block-linear destination") {
+        f.system.Initialize();
+        Kernel::KProcess process{f.system.Kernel()};
+        SCOPE_EXIT { f.system.Kernel().UnregisterKernelObject(&process); };
+        auto& table = process.GetPageTable().GetImpl();
+        table.Resize(20, 12);
+        auto* backing = f.physical.GetPointerFromRaw<u8>(0x10000);
+        table.entries.GetAndFault(4).Store(false, Common::PageType::Memory, 1,
+                                         reinterpret_cast<uintptr_t>(backing) - 0x4000);
+        process.GetMemory().SetCurrentPageTable(process);
+        const auto asid = f.device_memory.RegisterProcess(&process.GetMemory());
+        f.device_memory.BindInterface(&rasterizer);
+        f.device_memory.Map(0x10000, 0x4000, 0x1000, asid);
+        SCOPE_EXIT {
+            f.device_memory.Unmap(0x10000, 0x1000);
+            f.device_memory.UnregisterProcess(asid);
+        };
+        f.memory.BindRasterizer(&rasterizer);
+        f.memory.Map(0x100000, 0x10000, 0x1000, Tegra::PTEKind::PITCH, false);
+        std::fill_n(backing, 512, 0);
+        upload.ProcessExec(false);
+        upload.ProcessData(words.data(), words.size());
+        std::array<u8, 28> actual{};
+        Tegra::Texture::UnswizzleSubrect(actual, {backing, 512}, 1, 16, 8, 1, 0, 0, 14, 2, 0,
+                                        0, 14, false);
+        CHECK(std::ranges::equal(actual, expected));
+    }
+
+    SECTION("native and legacy single-row pitch semantics are unchanged") {
+        if (GENERATE(false, true)) {
+            f.memory.EnableNativeTiling();
+        } else {
+            regs.line_count = 1;
+        }
+        upload.ProcessExec(true);
+        CHECK(upload.GetUploadSize() == regs.line_count * regs.line_length_in);
+        upload.ProcessData(words.data(), words.size());
+        CHECK(std::ranges::equal(rasterizer.upload_bytes,
+                                 std::span{source}.first(upload.GetUploadSize())));
+    }
+}
+
+TEST_CASE("Legacy vertex pulling sizes indirect indices from the mapped index range",
+          "[video_core][legacy_maxwell_indices]") {
+    Fixture f;
+    f.memory.BindRasterizer(&f.rasterizer);
+    f.memory.Map(0x100000, 0x10000, 0x1000, Tegra::PTEKind::PITCH, false);
+    auto& regs = f.fast.regs;
+    auto& indices = regs.index_buffer;
+    indices.start_addr_low = 0x100000;
+    indices.limit_addr_low = 0x100018;
+    indices.format = Maxwell3D::Regs::IndexFormat::UnsignedShort;
+    CHECK(f.fast.EstimateIndexBufferSize() == 12);
+    indices.limit_addr_low = 0x102000;
+    CHECK(f.fast.EstimateIndexBufferSize() == 0x800);
+    indices.limit_addr_low = 0xfffff;
+    CHECK(f.fast.EstimateIndexBufferSize() == 0);
+    indices.start_addr_low = 0x200000;
+    indices.limit_addr_low = 0x200018;
+    CHECK(f.fast.EstimateIndexBufferSize() == 0);
+    indices.start_addr_low = 0x100000;
+    indices.limit_addr_low = 0x100018;
+    regs.vertex_streams[0].enable.Assign(1);
+    regs.vertex_attrib_format[0].constant.Assign(1);
+    CHECK(f.fast.EstimateIndexBufferSize() == 8);
+    regs.vertex_streams[0].enable.Assign(0);
+    f.fast.SetNativeTuringMacroMode(true);
+    CHECK(f.fast.EstimateIndexBufferSize() == 0);
+}
 
 TEST_CASE("Maxwell3D fast method dispatch matches CallMethod on random method streams",
           "[video_core][maxwell_fast_method]") {
