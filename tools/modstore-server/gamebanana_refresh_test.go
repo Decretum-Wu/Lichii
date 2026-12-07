@@ -126,8 +126,40 @@ func TestGameBananaRefreshEditionRules(t *testing.T) {
 	if got := ids(currentGameBananaFiles(kirbyOriginal, nil, remote)); !slices.Equal(got, []int64{1, 5, 4}) {
 		t.Fatalf("Kirby Switch 1 listing kept %v", got)
 	}
+	remote.Tagline = ""
+	remote.Tags = []byte(`["Mods",{"_sName":"Switch 1"}]`)
+	if got := ids(currentGameBananaFiles(kirbyOriginal, nil, remote)); !slices.Equal(got, []int64{1, 5, 4}) {
+		t.Fatalf("Kirby listing tagged Switch 1 kept %v", got)
+	}
 	botw := gameBananaRemoteMod{Files: []gameBananaRemoteFile{file(6, "mod_cemu.zip", "", after), file(7, "mod.zip", "", after)}}
 	if got := ids(currentGameBananaFiles(breathOfWild, nil, botw)); !slices.Equal(got, []int64{7}) {
 		t.Fatalf("Breath of the Wild kept %v", got)
+	}
+}
+
+func TestGameBananaRefreshFetchesKirbyTags(t *testing.T) {
+	var profiles atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/7":
+			w.Write([]byte(`{"_sName":"Mod","_aFiles":[]}`))
+		case "/7/ProfilePage":
+			profiles.Add(1)
+			w.Write([]byte(`{"_aTags":[{"_sName":"Switch 1"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	previous := gameBananaAPI
+	gameBananaAPI = upstream.URL + "/"
+	defer func() { gameBananaAPI = previous }()
+	remote, err := fetchGameBananaMod(context.Background(), upstream.Client(), 7, kirbyOriginal)
+	if err != nil || remote.tagText() != "Switch 1" {
+		t.Fatalf("Kirby fetch = %q, %v", remote.tagText(), err)
+	}
+	if _, err := fetchGameBananaMod(context.Background(), upstream.Client(), 7, "0100000000010000"); err != nil ||
+		profiles.Load() != 1 {
+		t.Fatalf("other titles fetched the profile page: %d, %v", profiles.Load(), err)
 	}
 }

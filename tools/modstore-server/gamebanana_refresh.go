@@ -61,49 +61,85 @@ type gameBananaRemoteMod struct {
 	Text          string                 `json:"_sText"`
 	Category      gameBananaRemoteName   `json:"_aCategory"`
 	SuperCategory gameBananaRemoteName   `json:"_aSuperCategory"`
+	Tags          json.RawMessage        `json:"-"`
 	Withheld      bool                   `json:"_bIsWithheld"`
 	Trashed       bool                   `json:"_bIsTrashed"`
 	Private       bool                   `json:"_bIsPrivate"`
 	Files         []gameBananaRemoteFile `json:"_aFiles"`
 }
 
-func fetchGameBananaMod(ctx context.Context, client *http.Client, id int64) (gameBananaRemoteMod, error) {
-	var remote gameBananaRemoteMod
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, gameBananaAPI+strconv.FormatInt(id, 10)+
-		"?_csvProperties=_aFiles,_bIsWithheld,_bIsTrashed,_bIsPrivate,_sName,_sDescription,_sText,"+
-		"_aCategory,_aSuperCategory", nil)
+func getGameBanana(ctx context.Context, client *http.Client, url string, out any) error {
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return remote, err
+		return err
 	}
 	r.Header.Set("Accept", "application/json")
 	r.Header.Set("User-Agent", "Lichii-ModStore/1 (+https://github.com/zortos293/lichii)")
 	res, err := client.Do(r)
 	if err != nil {
-		return remote, err
+		return err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return remote, fmt.Errorf("HTTP %d", res.StatusCode)
+		return fmt.Errorf("HTTP %d", res.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, gameBananaMaxResponse+1))
 	if err != nil {
-		return remote, err
+		return err
 	}
 	if len(body) > gameBananaMaxResponse {
-		return remote, errors.New("response too large")
+		return errors.New("response too large")
 	}
-	if err := json.Unmarshal(body, &remote); err != nil {
+	return json.Unmarshal(body, out)
+}
+
+func fetchGameBananaMod(ctx context.Context, client *http.Client, id int64, titleID string) (gameBananaRemoteMod, error) {
+	var remote gameBananaRemoteMod
+	base := gameBananaAPI + strconv.FormatInt(id, 10)
+	if err := getGameBanana(ctx, client, base+"?_csvProperties=_aFiles,_bIsWithheld,_bIsTrashed,_bIsPrivate,"+
+		"_sName,_sDescription,_sText,_aCategory,_aSuperCategory", &remote); err != nil {
 		return remote, err
 	}
 	if remote.ErrorCode != "" {
 		return remote, fmt.Errorf("GameBanana error %s", remote.ErrorCode)
 	}
+	if titleID == kirbyOriginal || titleID == kirbyEdition {
+		var profile struct {
+			ErrorCode string          `json:"_sErrorCode"`
+			Tags      json.RawMessage `json:"_aTags"`
+		}
+		if err := getGameBanana(ctx, client, base+"/ProfilePage", &profile); err != nil {
+			return remote, err
+		}
+		if profile.ErrorCode != "" {
+			return remote, fmt.Errorf("GameBanana error %s", profile.ErrorCode)
+		}
+		remote.Tags = profile.Tags
+	}
 	return remote, nil
+}
+
+func (m gameBananaRemoteMod) tagText() string {
+	var tags []json.RawMessage
+	if json.Unmarshal(m.Tags, &tags) != nil {
+		return ""
+	}
+	names := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		var name string
+		var row gameBananaRemoteName
+		if json.Unmarshal(tag, &name) == nil {
+			names = append(names, name)
+		} else if json.Unmarshal(tag, &row) == nil {
+			names = append(names, row.Name)
+		}
+	}
+	return strings.Join(names, " ")
 }
 
 func fileFilter(titleID string, remote gameBananaRemoteMod) func(gameBananaRemoteFile) bool {
 	labels := strings.Join([]string{remote.Name, remote.Tagline, remote.Category.Name,
-		remote.SuperCategory.Name}, " ")
+		remote.SuperCategory.Name, remote.tagText()}, " ")
 	originalListing := (titleID == kirbyOriginal || titleID == kirbyEdition) &&
 		kirbySwitch1.MatchString(labels+" "+remote.Text)
 	var wrong []*regexp.Regexp
@@ -204,7 +240,7 @@ func (s *store) refreshGameBanana(ctx context.Context, client *http.Client, paus
 		if err := json.Unmarshal([]byte(l.raw), &metadata); err != nil {
 			return checked, changed, err
 		}
-		remote, err := fetchGameBananaMod(ctx, client, metadata.ID)
+		remote, err := fetchGameBananaMod(ctx, client, metadata.ID, l.title)
 		if err != nil {
 			if ctx.Err() != nil {
 				return checked, changed, ctx.Err()
