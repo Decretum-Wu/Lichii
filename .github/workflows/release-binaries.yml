@@ -6,7 +6,7 @@ on:
       publish_release:
         description: Publish the binaries as a GitHub release
         type: boolean
-        default: true
+        default: false
       include_whats_new:
         description: Include the staged What's New notes for this release
         type: boolean
@@ -148,20 +148,9 @@ jobs:
       # A pgo_train run builds only the PGO entries. The runner is looked up from the platform
       # above, because an include entry for a platform the list leaves out would add it back.
       matrix:
-        platform: ${{ fromJSON(inputs.pgo_train && '["linux-x86_64-pgo","windows-x86_64-pgo"]' || '["linux-x86_64","linux-x86_64-pgo","windows-x86_64","windows-x86_64-pgo","linux-aarch64","macos-arm64"]') }}
-        include:
-          # Linux x86-64 PGO builds the same programs with clang against eglantine.profdata (see
-          # docs/CI.md). Eden's profile (Eden-CI/PGO) comes from Switch 1 games: with it Mario
-          # Kart World ran at about half the speed of the normal build, with eglantine.profdata at
-          # about the same speed. Both Windows builds are clang-cl with ThinLTO; windows-x86_64-pgo
-          # adds lichii-windows.profdata, an MSVC-ABI profile trained on Ocarina of Time (see
-          # docs/CI.md). MSVC still builds for development.
-          - platform: linux-x86_64-pgo
-            pgo: true
-            profile: eglantine.profdata
-          - platform: windows-x86_64-pgo
-            pgo: true
-            profile: lichii-windows.profdata
+        platform: [macos-arm64]
+        pgo: [false]
+        profile: ['']
 
     steps:
       - name: Check out source
