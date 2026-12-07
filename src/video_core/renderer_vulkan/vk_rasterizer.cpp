@@ -70,6 +70,7 @@
 #include "video_core/renderer_vulkan/submission_policy.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
+#include "video_core/renderer_vulkan/vk_depth_stencil_download.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
@@ -6221,7 +6222,36 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
     if (image_id == VideoCommon::NULL_IMAGE_ID) {
         return false;
     }
-    const u32 buffer_size = static_cast<u32>(buffer_operand.pitch * buffer_operand.height);
+    const u64 size = u64{buffer_operand.pitch} * buffer_operand.height;
+    if (size == 0 || size > (std::numeric_limits<u32>::max)()) {
+        return false;
+    }
+    const u32 buffer_size = static_cast<u32>(size);
+    const auto prepare_image = [&] {
+        return texture_cache.DmaBufferImageCopy(copy_info, buffer_operand, image_operand,
+                                                image_id, IS_IMAGE_UPLOAD);
+    };
+    std::pair<Image*, VideoCommon::BufferImageCopy> download;
+    if constexpr (!IS_IMAGE_UPLOAD) {
+        download = prepare_image();
+        const auto& [image, copy] = download;
+        if (image->CanPackDepthStencil()) {
+            const u64 bpp = image_operand.bytes_per_pixel;
+            const auto level = static_cast<u32>(copy.image_subresource.base_level);
+            if (!IsD24S8DmaLayout(bpp * copy_info.length_x, bpp * buffer_operand.pitch,
+                                  bpp * image_operand.params.origin.x.Value()) ||
+                buffer_operand.address % 4 != 0 || image->OutOfMemory() ||
+                level >= image->HostMipLevels() ||
+                copy.image_extent.height > copy.buffer_image_height ||
+                u64{copy.buffer_row_length} * copy.image_extent.height * 4 > size ||
+                u64{static_cast<u32>(copy.image_offset.x)} + copy.image_extent.width >
+                    (std::max)(image->info.size.width >> level, 1U) ||
+                u64{static_cast<u32>(copy.image_offset.y)} + copy.image_extent.height >
+                    (std::max)(image->info.size.height >> level, 1U)) {
+                return false;
+            }
+        }
+    }
     static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
     const auto post_op = IS_IMAGE_UPLOAD ? VideoCommon::ObtainBufferOperation::DoNothing
                                          : VideoCommon::ObtainBufferOperation::MarkAsWritten;
@@ -6232,8 +6262,7 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
         return false;
     }
 
-    const auto [image, copy] = texture_cache.DmaBufferImageCopy(
-        copy_info, buffer_operand, image_operand, image_id, IS_IMAGE_UPLOAD);
+    const auto [image, copy] = IS_IMAGE_UPLOAD ? prepare_image() : download;
     const std::span copy_span{&copy, 1};
 
     if constexpr (IS_IMAGE_UPLOAD) {
