@@ -44,6 +44,7 @@ enum class InstallResult {
     ErrorCopyFailed,
     ErrorMetaFailed,
     ErrorBaseInstall,
+    ErrorPartial, ///< Some titles of a container installed before a later one failed.
 };
 
 struct ContentProviderEntry {

@@ -859,6 +859,13 @@ InstallResult RegisteredCache::InstallEntry(const NSP& nsp, bool overwrite_if_ex
             base_skipped = true;
             break;
         default:
+            if (installed) {
+                LOG_ERROR(Loader,
+                          "A title of the container failed to install ({}) after others "
+                          "installed",
+                          static_cast<int>(result));
+                return InstallResult::ErrorPartial;
+            }
             return result;
         }
     }

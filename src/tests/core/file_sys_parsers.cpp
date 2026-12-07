@@ -2107,6 +2107,22 @@ TEST_CASE("NAND install takes the update and DLC a container carries, not its ba
     CHECK_FALSE(nand.cache.HasEntry(Base, ContentRecordType::Meta));
 }
 
+TEST_CASE("NAND install reports a container whose later title fails after others installed",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 Base = 0x0100ABCD00010000ULL;
+    constexpr u64 Update = Base | 0x800;
+    constexpr u64 Dlc = Base + 0x1001;
+    auto files = MakeInstallTitle(Update, TitleType::Update, 0x10000, 'b', '2');
+    // The DLC's CNMT lists a data NCA the container doesn't hold.
+    files.push_back(MakeInstallTitle(Dlc, TitleType::AOC, 0, 'c', '3').front());
+
+    InstallCache nand;
+    const auto file = std::make_shared<VectorVfsFile>(MakePfs0WithFiles(files), "game.nsp");
+    CHECK(ContentManager::InstallContainer(nand.cache, file, &VfsRawCopy) ==
+          ContentManager::InstallResult::PartialFailure);
+    CHECK(nand.cache.HasEntry(Update, ContentRecordType::Program));
+}
+
 TEST_CASE("NAND install of a card image with only its base game reports the base install",
           "[core][file_sys][nand_install]") {
     constexpr u64 Base = 0x0100ABCD00010000ULL;

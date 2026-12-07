@@ -4606,6 +4606,7 @@ void MainWindow::OnMenuInstallToNAND() {
     QStringList new_files{};         // Newly installed files that do not yet exist in the NAND
     QStringList overwritten_files{}; // Files that overwrote those existing in the NAND
     QStringList failed_files{};      // Files that failed to install due to errors
+    QStringList partial_files{};     // Files whose titles installed only in part
     bool detected_base_install{};    // Whether a base game was attempted to be installed
 
     ui->action_Install_File_NAND->setEnabled(false);
@@ -4667,6 +4668,9 @@ void MainWindow::OnMenuInstallToNAND() {
             failed_files.append(QFileInfo(file).fileName());
             detected_base_install = true;
             break;
+        case ContentManager::InstallResult::PartialFailure:
+            partial_files.append(QFileInfo(file).fileName());
+            break;
         }
 
         --remaining;
@@ -4682,21 +4686,25 @@ void MainWindow::OnMenuInstallToNAND() {
     }
 
     const auto installed_count = static_cast<int>(new_files.size() + overwritten_files.size());
-    QMessageBox results(
-        failed_files.isEmpty() ? QMessageBox::Information : QMessageBox::Warning,
-        installed_count == 0 ? tr("Nothing was installed")
-                             : tr("Installed %n file(s)", "", installed_count),
-        QStringList{tr("%n new", "", static_cast<int>(new_files.size())),
-                    tr("%n replaced", "", static_cast<int>(overwritten_files.size())),
-                    tr("%n failed", "", static_cast<int>(failed_files.size()))}
-            .join(QStringLiteral(" \u00b7 ")),
-        QMessageBox::NoButton, this);
+    const bool all_installed = failed_files.isEmpty() && partial_files.isEmpty();
+    QStringList summary{tr("%n new", "", static_cast<int>(new_files.size())),
+                        tr("%n replaced", "", static_cast<int>(overwritten_files.size()))};
+    if (!partial_files.isEmpty()) {
+        summary.append(tr("%n partly installed", "", static_cast<int>(partial_files.size())));
+    }
+    summary.append(tr("%n failed", "", static_cast<int>(failed_files.size())));
+    QMessageBox results(all_installed ? QMessageBox::Information : QMessageBox::Warning,
+                        installed_count != 0      ? tr("Installed %n file(s)", "", installed_count)
+                        : partial_files.isEmpty() ? tr("Nothing was installed")
+                                                  : tr("Installed part of %n file(s)", "",
+                                                       static_cast<int>(partial_files.size())),
+                        summary.join(QStringLiteral(" \u00b7 ")), QMessageBox::NoButton, this);
     results.addButton(tr("Done"), QMessageBox::AcceptRole);
-    if (failed_files.isEmpty()) {
+    if (all_installed) {
         Spotlight::MarkSuccess(&results);
     }
     results.exec();
-    if (!new_files.isEmpty() || !overwritten_files.isEmpty()) {
+    if (!new_files.isEmpty() || !overwritten_files.isEmpty() || !partial_files.isEmpty()) {
         game_list->PopulateAsync(UISettings::values.game_dirs);
     }
     ui->action_Install_File_NAND->setEnabled(true);

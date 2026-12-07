@@ -28,6 +28,7 @@ enum class InstallResult {
     Overwrite,
     Failure,
     BaseInstallAttempted,
+    PartialFailure, ///< Some titles of a container installed before a later one failed.
 };
 
 enum class GameVerificationResult {
@@ -148,6 +149,8 @@ inline InstallResult InstallContainer(FileSys::RegisteredCache& cache,
         return InstallResult::Overwrite;
     case FileSys::InstallResult::ErrorBaseInstall:
         return InstallResult::BaseInstallAttempted;
+    case FileSys::InstallResult::ErrorPartial:
+        return InstallResult::PartialFailure;
     default:
         return InstallResult::Failure;
     }
