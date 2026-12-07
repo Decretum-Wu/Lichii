@@ -148,8 +148,8 @@ static const HostFeature features = []() {
             f |= HostFeature::FastBMI2;
         }
     }
-    return f;
 #endif
+    return f;
 }();
 HostFeature GetHostFeatures() {
     return features;
