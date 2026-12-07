@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <bit>
 #include <limits>
 
 #include <catch2/catch_test_macros.hpp>
@@ -16,4 +17,19 @@ TEST_CASE("Page table block ids do not wrap", "[common]") {
     REQUIRE(Entry::BlockIdForMapping(65536) == Entry::INVALID_BLOCK_ID);
     REQUIRE(Entry::BlockIdForMapping((std::numeric_limits<u64>::max)()) ==
             Entry::INVALID_BLOCK_ID);
+}
+
+TEST_CASE("Page table sign bit matches the JIT pointer decode", "[common]") {
+    using PageTable = Common::PageTable;
+    PageTable::PageEntryData entry;
+    const u64 pointer = 0xFFFF'FF80'1234'5000ULL;
+    entry.Store(false, Common::PageType::Memory, 7, static_cast<uintptr_t>(pointer));
+
+    const u64 raw = std::bit_cast<u64>(entry.Raw());
+    const u64 shift = 63 - PageTable::SIGN_BIT;
+    const u64 jit_pointer =
+        static_cast<u64>(static_cast<s64>((raw & PageTable::ATTRIBUTE_MASK) << shift) >> shift);
+
+    REQUIRE(entry.Pointer() == pointer);
+    REQUIRE(jit_pointer == pointer);
 }
