@@ -1800,6 +1800,97 @@ void BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed) {
 }
 
 template <class P>
+void BufferCache<P>::DirtyAllVertexBuffers() {
+    auto& flags = maxwell3d->dirty.flags;
+    flags[Dirty::VertexBuffers] = true;
+    for (u32 i = 0; i < NUM_VERTEX_BUFFERS; ++i) {
+        flags[Dirty::VertexBuffer0 + i] = true;
+    }
+}
+
+template <class P>
+bool BufferCache<P>::UpdateUnlentGraphicsBuffers(bool is_indexed) {
+    const auto& index = maxwell3d->draw_manager.draw_state.index_buffer;
+    const u64 deletions = buffer_deletions;
+    const auto refresh = unlent_geometry.Next(
+        {gpu_memory->GetID(), channel_state, gpu_memory->StableMapSerial(), deletions,
+         maxwell3d->GetNativeMacroEngine().native_turing},
+        is_indexed ? std::optional{UnlentGeometry::Index{
+                         index.StartAddress(), index.EndAddress(), index.first, index.count,
+                         static_cast<u32>(index.format)}}
+                   : std::nullopt);
+    if (refresh.vertices) {
+        DirtyAllVertexBuffers();
+    }
+    auto& flags = maxwell3d->dirty.flags;
+    if (is_indexed) {
+        flags[Dirty::IndexBuffer] = refresh.index;
+    }
+    ++unlent_geometry_stats.draws;
+    unlent_geometry_stats.vertices_kept += !flags[Dirty::VertexBuffers] ? 1 : 0;
+    unlent_geometry_stats.indexed_draws += is_indexed ? 1 : 0;
+    unlent_geometry_stats.index_resolves_kept += is_indexed && !refresh.index ? 1 : 0;
+    const auto previous_index = channel_state->index_buffer;
+    UpdateGraphicsBuffers(is_indexed);
+    const auto& updated_index = channel_state->index_buffer;
+    const bool keep_index = refresh.same_index_type && deletions == buffer_deletions &&
+                            previous_index.buffer_id == updated_index.buffer_id &&
+                            previous_index.device_addr == updated_index.device_addr;
+    unlent_geometry_stats.index_kept += keep_index ? 1 : 0;
+    return keep_index;
+}
+
+template <class P>
+bool BufferCache<P>::VerifyUnlentGeometry(bool is_indexed) {
+    auto& flags = maxwell3d->dirty.flags;
+    const auto old_flags = flags;
+    const auto vertices = channel_state->vertex_buffers;
+    const auto index = channel_state->index_buffer;
+    do {
+        channel_state->has_deleted_buffers = false;
+        if (is_indexed) {
+            flags[Dirty::IndexBuffer] = true;
+            UpdateIndexBuffer();
+        }
+        DirtyAllVertexBuffers();
+        UpdateVertexBuffers();
+    } while (channel_state->has_deleted_buffers);
+    flags = old_flags;
+    ++unlent_geometry_stats.verified;
+    if (vertices == channel_state->vertex_buffers &&
+        (!is_indexed || index == channel_state->index_buffer)) {
+        return true;
+    }
+    if (++unlent_geometry_stats.differences <= 16) {
+        LOG_ERROR(HW_GPU, "Unlent geometry keep differs from a full resolve (address space {})",
+                  gpu_memory->GetID());
+    }
+    DirtyAllVertexBuffers();
+    unlent_geometry.Invalidate();
+    return false;
+}
+
+template <class P>
+void BufferCache<P>::LeaveUnlentGeometry() {
+    if (unlent_geometry.Invalidate()) {
+        DirtyAllVertexBuffers();
+        maxwell3d->dirty.flags[Dirty::IndexBuffer] = true;
+    }
+}
+
+template <class P>
+void BufferCache<P>::ReportUnlentGeometry() const {
+    const auto& stats = unlent_geometry_stats;
+    if (stats.draws != 0) {
+        LOG_INFO(HW_GPU,
+                 "Unlent geometry keep: vertex resolves {}/{}, index resolves {}/{}, index "
+                 "binds {}/{}, full resolves checked {}, differences {}",
+                 stats.vertices_kept, stats.draws, stats.index_resolves_kept, stats.indexed_draws,
+                 stats.index_kept, stats.indexed_draws, stats.verified, stats.differences);
+    }
+}
+
+template <class P>
 void BufferCache<P>::UpdateComputeBuffers() {
     VideoCommon::GpuSplit::BackOwned("BufferCache::UpdateComputeBuffers");
     do {
@@ -1842,9 +1933,9 @@ u64 BufferCache<P>::KeptGraphicsBindingsHash(bool vertex, bool storage, bool tex
 }
 
 template <class P>
-void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed) {
+void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed, bool keep_geometry, bool keep_index) {
     if (is_indexed) {
-        BindHostIndexBuffer();
+        BindHostIndexBuffer(keep_index);
     } else if constexpr (!HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT) {
         const auto& draw_state = maxwell3d->draw_manager.draw_state;
         if (draw_state.topology == Maxwell::PrimitiveTopology::Quads ||
@@ -1853,11 +1944,23 @@ void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed) {
                                         draw_state.vertex_buffer.count);
         }
     }
-    BindHostVertexBuffers();
+    BindHostVertexBuffers(keep_geometry);
     BindHostTransformFeedbackBuffers();
     if (current_draw_indirect) {
         BindHostDrawIndirectBuffers();
     }
+}
+
+template <class P>
+void BufferCache<P>::BindFullUnlentGeometry(bool is_indexed) {
+    auto& flags = maxwell3d->dirty.flags;
+    const auto old_flags = flags;
+    DirtyAllVertexBuffers();
+    if (is_indexed) {
+        BindHostIndexBuffer();
+    }
+    BindHostVertexBuffers();
+    flags = old_flags;
 }
 
 template <class P>
@@ -2512,7 +2615,7 @@ bool BufferCache<P>::IsRegionCpuModified(DAddr addr, size_t size) {
 }
 
 template <class P>
-void BufferCache<P>::BindHostIndexBuffer() {
+void BufferCache<P>::BindHostIndexBuffer(bool keep_index) {
     Buffer& buffer = slot_buffers[channel_state->index_buffer.buffer_id];
     TouchBuffer(buffer, channel_state->index_buffer.buffer_id);
     const u32 offset = buffer.Offset(channel_state->index_buffer.device_addr);
@@ -2561,7 +2664,9 @@ void BufferCache<P>::BindHostIndexBuffer() {
         runtime.BindIndexBuffer(buffer, new_offset, size);
     } else {
         buffer.MarkUsage(offset, size);
-        runtime.BindIndexBuffer(draw_state.topology, draw_state.index_buffer.format, draw_state.index_buffer.first, draw_state.index_buffer.count, buffer, offset, size);
+        if (!keep_index) {
+            runtime.BindIndexBuffer(draw_state.topology, draw_state.index_buffer.format, draw_state.index_buffer.first, draw_state.index_buffer.count, buffer, offset, size);
+        }
     }
 }
 
@@ -2633,7 +2738,7 @@ void BufferCache<P>::RefreshRepackedVertexBuffers() {
 }
 
 template <class P>
-void BufferCache<P>::BindHostVertexBuffers() {
+void BufferCache<P>::BindHostVertexBuffers(bool keep_geometry) {
     RefreshRepackedVertexBuffers();
 
 #ifdef __ANDROID__
@@ -2663,13 +2768,16 @@ void BufferCache<P>::BindHostVertexBuffers() {
             Buffer& buffer = slot_buffers[binding.buffer_id];
             TouchBufferOnce(vertex_touches[index], buffer, binding.buffer_id);
             SynchronizeGeometryBuffer(index, binding.buffer_id, binding.device_addr, binding.size);
+            const u32 offset = buffer.Offset(binding.device_addr);
             if (!flags[Dirty::VertexBuffer0 + index]) {
+                if (keep_geometry) {
+                    buffer.MarkUsage(offset, binding.size);
+                }
                 flush_bindings();
                 continue;
             }
             flags[Dirty::VertexBuffer0 + index] = false;
             const u32 stride = maxwell3d->regs.vertex_streams[index].stride;
-            const u32 offset = buffer.Offset(binding.device_addr);
             buffer.MarkUsage(offset, binding.size);
             if (!bindings.buffers.empty() && index != last_index + 1) {
                 flush_bindings();

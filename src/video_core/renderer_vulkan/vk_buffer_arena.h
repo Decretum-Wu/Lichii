@@ -12,6 +12,7 @@
 #include "video_core/buffer_cache/command_arena.h"
 #include "video_core/gpu_split.h"
 #include "video_core/renderer_vulkan/vertex_bind_tracker.h"
+#include "video_core/renderer_vulkan/remembered_geometry.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 namespace Vulkan {
@@ -65,7 +66,7 @@ public:
         u32 disabled;
     };
     [[nodiscard]] static bool ChecksVertexReads() noexcept;
-    void CheckVertexReads(const VertexReads& reads);
+    void CheckVertexReads(const VertexReads& reads, bool immediate = false);
 
     /// The stamp of what is recorded now (buffer usage, the buffer staging pool).
     [[nodiscard]] u64 Now() const noexcept;
@@ -102,7 +103,11 @@ public:
         return stamp;
     }
     /// GPURender: plays what the back collected for a draw, stamped `stamp`.
-    void PlayCollected(const VideoCommon::CommandArena& commands, u64 stamp);
+    void PlayCollected(const VideoCommon::CommandArena& commands, u64 stamp,
+                       bool remember_geometry = false);
+    void FinishCollectedDraw(u64 stamp);
+    void EnsureGeometry(u32 vertex_mask, bool indexed);
+    void VerifyGeometry(const VideoCommon::CommandArena& expected);
     /// Once a frame: frees the stamp of commands that ran without the arena.
     void TickFrame();
 
@@ -200,6 +205,8 @@ private:
         VkDeviceSize offset;
         VkIndexType type;
         bool tracked;
+
+        bool operator==(const BindIndexBody&) const = default;
     };
     struct BindVertexBody {
         VkBuffer buffer;
@@ -208,6 +215,8 @@ private:
         VkDeviceSize stride;
         u32 index;
         bool extended;
+
+        bool operator==(const BindVertexBody&) const = default;
     };
     struct VertexBinding {
         VkBuffer buffer;
@@ -263,6 +272,13 @@ private:
     VkIndexType bound_index_type = VK_INDEX_TYPE_UINT32;
     u64 bound_index_epoch = 0;
     bool bound_index_valid = false;
+
+    RememberedGeometry<BindVertexBody, BindIndexBody> geometry;
+    bool capture_geometry{};
+    u64 restored_vertices{};
+    u64 restored_indices{};
+    u64 geometry_checks{};
+    u64 geometry_differences{};
 
     /// EDEN_NX2_VERTEX_BIND_CHECK: the vertex buffers bound in the current command buffer, and
     /// what the check found.

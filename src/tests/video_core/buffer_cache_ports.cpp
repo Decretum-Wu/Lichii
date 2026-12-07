@@ -625,6 +625,60 @@ struct BasicFixture {
 
 using Fixture = BasicFixture<Runtime, Cache>;
 
+TEST_CASE("Unlent geometry resolves a remapped or deleted stream without a register write",
+          "[buffer_ports][unlent_geometry]") {
+    Fixture f;
+    Tegra::Control::ChannelState state{0};
+    state.memory_manager = &*f.memory;
+    state.payload.emplace(f.system, *f.memory, state);
+    f.cache->CreateChannel(state);
+    f.cache->BindToChannel(0);
+    auto& channel = Access::Channel(*f.cache, 0);
+    auto& engine = channel.maxwell3d;
+    auto& vertex = engine.regs.vertex_streams[0];
+    vertex.address_high = 0;
+    vertex.address_low = 0x100000;
+    vertex.stride.Assign(8);
+    vertex.enable.Assign(1);
+    engine.regs.vertex_stream_limits[0] = {0, 0x100fff};
+    auto& index = engine.draw_manager.draw_state.index_buffer;
+    index = {};
+    index.start_addr_low = 0x100100;
+    index.limit_addr_low = 0x100200;
+    index.format = Tegra::Engines::Maxwell3D::Regs::IndexFormat::UnsignedShort;
+    index.count = 6;
+
+    CHECK_FALSE(f.cache->UpdateUnlentGraphicsBuffers(true));
+    REQUIRE(channel.vertex_buffers[0].device_addr == 0x10000);
+    REQUIRE(channel.index_buffer.device_addr == 0x10100);
+    REQUIRE_FALSE(engine.dirty.flags[VideoCommon::Dirty::VertexBuffers]);
+    CHECK(f.cache->UpdateUnlentGraphicsBuffers(true));
+    f.memory->Map(0x100000, 0x30000, 0x10000, Tegra::PTEKind::PITCH, true);
+    CHECK_FALSE(f.cache->UpdateUnlentGraphicsBuffers(true));
+    REQUIRE(channel.vertex_buffers[0].device_addr == 0x30000);
+    REQUIRE(channel.index_buffer.device_addr == 0x30100);
+    REQUIRE(f.cache->EnabledVertexBuffersMask() == 1);
+
+    Access::Delete(*f.cache, channel.vertex_buffers[0].buffer_id);
+    REQUIRE(f.cache->EnabledVertexBuffersMask() == 0);
+    (void)f.cache->UpdateUnlentGraphicsBuffers(false);
+    const auto& rebuilt = channel.vertex_buffers[0];
+    CHECK(rebuilt.buffer_id != VideoCommon::NULL_BUFFER_ID);
+    CHECK(rebuilt.device_addr == 0x30000);
+    CHECK(rebuilt.size == 0x1000);
+    CHECK(f.cache->EnabledVertexBuffersMask() == 1);
+    CHECK_FALSE(f.cache->UpdateUnlentGraphicsBuffers(true));
+    index.first = 3;
+    CHECK(f.cache->UpdateUnlentGraphicsBuffers(true));
+    CHECK(channel.index_buffer.size == 18);
+    index.count = 3;
+    CHECK(f.cache->UpdateUnlentGraphicsBuffers(true));
+    CHECK(channel.index_buffer.size == 12);
+    index.format = Tegra::Engines::Maxwell3D::Regs::IndexFormat::UnsignedInt;
+    CHECK_FALSE(f.cache->UpdateUnlentGraphicsBuffers(true));
+    CHECK(channel.index_buffer.size == 24);
+}
+
 void SetEnv(const char* name, const char* value) {
 #ifdef _WIN32
     _putenv_s(name, value ? value : "");

@@ -158,6 +158,8 @@ public:
     bool HasDynamicVertexInput() const noexcept { return key.state.dynamic_vertex_input; }
     /// EDEN_NX2_VERTEX_BIND_CHECK: has the arena check the vertex buffers this draw reads.
     void CheckVertexReads() const;
+    void CheckVertexReads(const Tegra::Engines::Maxwell3D& engine, u32 enabled,
+                          bool immediate) const;
     u64 DynamicAttributeTypes() const noexcept { return key.state.attribute_types; }
     const std::array<u64, 6>& ShaderHashes() const noexcept {
         return key.unique_hashes;
@@ -302,6 +304,8 @@ public:
         /// The buffer commands, played on GPURender as the draw's stamp.
         VideoCommon::CommandArena commands;
         u64 stamp{};
+        u32 vertex_bindings{};
+        bool keep_geometry{};
     };
     /// Per stage, the constant buffers the back reads handles and storage buffer descriptors
     /// from (all of them where a handle is computed at draw time).
@@ -314,7 +318,8 @@ public:
         return !unlend_texel_buffers && IsBuilt() && !Failed();
     }
     /// The back: the buffer bindings and the handle values, from the engine set by SetEngine.
-    void ConfigureBack(bool is_indexed, BackHalf& half, GuestDescriptorQueue& capture);
+    void ConfigureBack(bool is_indexed, BackHalf& half, GuestDescriptorQueue& capture,
+                       bool verify_geometry);
     /// GPURender: the images, the descriptors and the binding, from `view`.
     bool ConfigureRender(const BackHalf& half, const Tegra::Engines::Maxwell3D& view);
 

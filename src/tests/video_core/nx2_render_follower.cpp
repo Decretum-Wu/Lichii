@@ -11,7 +11,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "video_core/buffer_cache/unlent_geometry.h"
 #include "video_core/nx2_render_follower.h"
+#include "video_core/renderer_vulkan/remembered_geometry.h"
 
 namespace {
 
@@ -108,6 +110,106 @@ TEST_CASE("Render follower wakes a parked peer on both sides", "[nx2_render_foll
 
     CHECK(parked);
     CHECK(played == 1025);
+}
+
+TEST_CASE("Unlent geometry keeps resolutions only within a stable address space and buffer set",
+          "[nx2_render_follower][unlent_geometry]") {
+    VideoCommon::UnlentGeometry keep;
+    const int channel_a = 0, channel_b = 1;
+    VideoCommon::UnlentGeometry::Source source{1, &channel_a, 1, 0, true};
+    VideoCommon::UnlentGeometry::Index index{0x1000, 0x2000, 0, 6, 1};
+    const auto refreshes_both = [&] {
+        const auto refresh = keep.Next(source, index);
+        CHECK(refresh.vertices);
+        CHECK(refresh.index);
+    };
+    const auto keeps_both = [&] {
+        const auto refresh = keep.Next(source, index);
+        CHECK_FALSE(refresh.vertices);
+        CHECK_FALSE(refresh.index);
+    };
+
+    refreshes_both();
+    keeps_both();
+    source.mapping = 2;
+    refreshes_both();
+    keeps_both();
+    ++source.deletions;
+    refreshes_both();
+    keeps_both();
+    source.mapping.reset();
+    refreshes_both();
+    refreshes_both();
+    source.mapping = 3;
+    refreshes_both();
+    source.channel = &channel_b;
+    refreshes_both();
+    ++source.address_space;
+    refreshes_both();
+    source.native = false;
+    refreshes_both();
+
+    CHECK(keep.Invalidate());
+    const auto after_lend = keep.Next(source, std::nullopt);
+    CHECK(after_lend.vertices);
+    CHECK_FALSE(after_lend.index);
+    CHECK(keep.Next(source, index).index);
+    CHECK_FALSE(keep.Next(source, std::nullopt).index);
+    keeps_both();
+
+    ++index.first;
+    const auto first_changed = keep.Next(source, index);
+    CHECK(first_changed.index);
+    CHECK(first_changed.same_index_type);
+    --index.count;
+    CHECK(keep.Next(source, index).index);
+    ++index.format;
+    const auto format_changed = keep.Next(source, index);
+    CHECK(format_changed.index);
+    CHECK_FALSE(format_changed.same_index_type);
+    keeps_both();
+}
+
+TEST_CASE("Unlent geometry playback restores only active bindings in a new command buffer",
+          "[nx2_render_follower][unlent_geometry]") {
+    using Vertex = std::array<u32, 3>; // slot, host buffer, stride
+    using Index = std::array<u32, 3>;  // host buffer, offset, format
+    Vulkan::RememberedGeometry<Vertex, Index> geometry;
+    std::vector<Vertex> vertices;
+    std::vector<Index> indices;
+    const auto bind_vertex = [&](const Vertex& binding) { vertices.push_back(binding); };
+    const auto bind_index = [&](const Index& binding) { indices.push_back(binding); };
+    const Vertex first{0, 15, 8};
+    const Vertex second{1, 16, 4};
+    const Index first_index{17, 2, 1};
+    geometry.NoteVertex(0, first, 10);
+    geometry.NoteVertex(1, second, 10);
+    geometry.NoteIndex(first_index, 10);
+    CHECK(geometry.EnsureVertices(10, bind_vertex) == 0);
+    CHECK_FALSE(geometry.EnsureIndex(10, bind_index));
+    CHECK(geometry.EnsureVertices(11, bind_vertex) == 2);
+    CHECK(vertices == std::vector<Vertex>{first, second});
+    CHECK(geometry.EnsureVertices(11, bind_vertex) == 0);
+    CHECK(geometry.EnsureIndex(11, bind_index));
+    CHECK(indices == std::vector<Index>{first_index});
+    CHECK_FALSE(geometry.EnsureIndex(11, bind_index));
+
+    geometry.RetainVertices(1);
+    CHECK_FALSE(geometry.MatchesVertex(1, second));
+    const Vertex new_stride{0, 15, 16};
+    geometry.NoteVertex(0, new_stride, 11);
+    CHECK_FALSE(geometry.MatchesVertex(0, first));
+    CHECK(geometry.EnsureVertices(12, bind_vertex) == 1);
+    CHECK(vertices.back() == new_stride);
+
+    const Vertex recreated{1, 19, 4};
+    const Index after_lend{20, 4, 2};
+    geometry.NoteVertex(1, recreated, 12);
+    geometry.NoteIndex(after_lend, 12);
+    CHECK(geometry.EnsureVertices(13, bind_vertex) == 2);
+    CHECK(vertices.back() == recreated);
+    CHECK(geometry.EnsureIndex(13, bind_index));
+    CHECK(indices.back() == after_lend);
 }
 
 TEST_CASE("Render follower ring keeps 10k mixed packets in order across wraps",

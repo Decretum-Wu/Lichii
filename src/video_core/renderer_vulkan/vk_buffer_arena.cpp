@@ -86,6 +86,12 @@ BufferArena::~BufferArena() {
                  "their command buffer, {} of those draws with no vertex buffer bound in it",
                  vertex_checks, vertex_misses, vertex_unbound);
     }
+    if (restored_vertices || restored_indices || geometry_checks) {
+        LOG_INFO(Render_Vulkan,
+                 "Unlent geometry playback: {} vertex and {} index restores, {} full binds "
+                 "checked, {} differences",
+                 restored_vertices, restored_indices, geometry_checks, geometry_differences);
+    }
     if (!enabled) {
         return;
     }
@@ -191,8 +197,12 @@ bool BufferArena::ChecksVertexReads() noexcept {
     return checks;
 }
 
-void BufferArena::CheckVertexReads(const VertexReads& reads) {
-    Submit(Op::CheckVertexReads, reads);
+void BufferArena::CheckVertexReads(const VertexReads& reads, bool immediate) {
+    if (immediate) {
+        Exec(reads, {});
+    } else {
+        Submit(Op::CheckVertexReads, reads);
+    }
 }
 
 void BufferArena::BindTransformFeedback(u32 first, std::span<const VkBuffer> buffers,
@@ -244,11 +254,71 @@ void BufferArena::Play() {
     play.Clear();
 }
 
-void BufferArena::PlayCollected(const VideoCommon::CommandArena& commands, u64 stamp) {
-    clock.Map(stamp, scheduler.CurrentTick());
-    if (!commands.Empty()) {
-        PlayRecords(commands);
+void BufferArena::PlayCollected(const VideoCommon::CommandArena& commands, u64 stamp,
+                                bool remember_geometry) {
+    if (!remember_geometry) {
+        clock.Map(stamp, scheduler.CurrentTick());
     }
+    if (!commands.Empty()) {
+        capture_geometry = remember_geometry;
+        PlayRecords(commands);
+        capture_geometry = false;
+    }
+}
+
+void BufferArena::FinishCollectedDraw(u64 stamp) {
+    clock.Map(stamp, scheduler.CurrentTick());
+}
+
+void BufferArena::EnsureGeometry(u32 vertex_mask, bool indexed) {
+    const u64 epoch = scheduler.RecordingEpoch();
+    geometry.RetainVertices(vertex_mask);
+    restored_vertices += geometry.EnsureVertices(epoch, [this](const BindVertexBody& binding) {
+        Exec(binding, {});
+    });
+    if (indexed) {
+        restored_indices += geometry.EnsureIndex(epoch, [this](const BindIndexBody& binding) {
+            Exec(binding, {});
+        }) ? 1 : 0;
+    }
+}
+
+void BufferArena::VerifyGeometry(const VideoCommon::CommandArena& expected) {
+    using Arena = VideoCommon::CommandArena;
+    const auto check = [this](bool matches, const char* kind, u32 slot) {
+        ++geometry_checks;
+        if (!matches && ++geometry_differences <= 16) {
+            LOG_ERROR(Render_Vulkan, "Unlent geometry {} slot {} differs from a full bind", kind,
+                      slot);
+        }
+    };
+    expected.ForEach([&](u16 kind, const u8* record) {
+        switch (static_cast<Op>(kind)) {
+        case Op::BindIndex:
+            check(geometry.MatchesIndex(Arena::Body<BindIndexBody>(record)), "index", 0);
+            break;
+        case Op::BindVertex: {
+            const auto& binding = Arena::Body<BindVertexBody>(record);
+            check(geometry.MatchesVertex(binding.index, binding), "vertex", binding.index);
+            break;
+        }
+        case Op::BindVertices: {
+            const auto& body = Arena::Body<BindVerticesBody>(record);
+            const auto bindings = Arena::Array<BindVerticesBody, VertexBinding>(record);
+            for (u32 i = 0; i < bindings.size(); ++i) {
+                const auto& b = bindings[i];
+                const u32 slot = body.first + i;
+                check(geometry.MatchesVertex(
+                          slot, {b.buffer, b.offset, b.size, b.stride, slot, body.extended}),
+                      "vertex", slot);
+            }
+            break;
+        }
+        default:
+            check(false, "non-geometry command", kind);
+            break;
+        }
+    });
 }
 
 void BufferArena::PlayRecords(const VideoCommon::CommandArena& commands) {
@@ -442,6 +512,9 @@ void BufferArena::Exec(const IndexTableBody& body, std::span<const u8>) {
 }
 
 void BufferArena::Exec(const BindIndexBody& body, std::span<const u8>) {
+    if (capture_geometry) {
+        geometry.NoteIndex(body, scheduler.RecordingEpoch());
+    }
     if (!body.tracked) {
         bound_index_valid = false;
     } else if (!VideoCommon::Nx2Perf::Verify()) {
@@ -465,6 +538,9 @@ void BufferArena::Exec(const BindIndexBody& body, std::span<const u8>) {
 }
 
 void BufferArena::Exec(const BindVertexBody& body, std::span<const u8>) {
+    if (capture_geometry) {
+        geometry.NoteVertex(body.index, body, scheduler.RecordingEpoch());
+    }
     NoteVerticesBound(body.index, 1);
     if (body.extended) {
         scheduler.Record([index = body.index, buffer = body.buffer, offset = body.offset,
@@ -482,6 +558,15 @@ void BufferArena::Exec(const BindVertexBody& body, std::span<const u8>) {
 }
 
 void BufferArena::Exec(const BindVerticesBody& body, std::span<const VertexBinding> bindings) {
+    if (capture_geometry) {
+        const u64 epoch = scheduler.RecordingEpoch();
+        for (u32 i = 0; i < bindings.size(); ++i) {
+            const auto& b = bindings[i];
+            const u32 slot = body.first + i;
+            geometry.NoteVertex(slot, {b.buffer, b.offset, b.size, b.stride, slot, body.extended},
+                                epoch);
+        }
+    }
     NoteVerticesBound(body.first, bindings.size());
     HandleArray buffers;
     VertexArray offsets, sizes, strides;

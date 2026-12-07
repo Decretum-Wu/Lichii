@@ -38,6 +38,7 @@
 #include "shader_recompiler/shader_info.h"
 #include "video_core/buffer_cache/buffer_base.h"
 #include "video_core/buffer_cache/read_trap_tracker.h"
+#include "video_core/buffer_cache/unlent_geometry.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/delayed_destruction_ring.h"
@@ -119,6 +120,8 @@ struct Binding {
     BufferId buffer_id;
     u32 segment_first{};
     u32 segment_count{};
+
+    bool operator==(const Binding&) const = default;
 };
 
 struct MultiRangeSegment {
@@ -387,9 +390,16 @@ public:
 
     void UpdateGraphicsBuffers(bool is_indexed);
 
+    [[nodiscard]] bool UpdateUnlentGraphicsBuffers(bool is_indexed);
+    [[nodiscard]] bool VerifyUnlentGeometry(bool is_indexed);
+    void LeaveUnlentGeometry();
+    void ReportUnlentGeometry() const;
+
     void UpdateComputeBuffers();
 
-    void BindHostGeometryBuffers(bool is_indexed);
+    void BindHostGeometryBuffers(bool is_indexed, bool keep_geometry = false,
+                                 bool keep_index = false);
+    void BindFullUnlentGeometry(bool is_indexed);
 
     void BindHostStageBuffers(size_t stage);
 
@@ -661,9 +671,10 @@ private:
     /// Unless aggressive_gc, buffers holding GPU-written data stay.
     void RunGarbageCollector(bool aggressive_gc, u64 idle_frames = 0);
 
-    void BindHostIndexBuffer();
+    void BindHostIndexBuffer(bool keep_index = false);
 
-    void BindHostVertexBuffers();
+    void BindHostVertexBuffers(bool keep_geometry = false);
+    void DirtyAllVertexBuffers();
 
     void BindHostDrawIndirectBuffers();
 
@@ -955,6 +966,16 @@ private:
         u64 deletions{};
     };
     std::array<GeometrySync, NUM_VERTEX_BUFFERS + 1> geometry_syncs{};
+    UnlentGeometry unlent_geometry;
+    struct UnlentGeometryStats {
+        u64 draws{};
+        u64 vertices_kept{};
+        u64 indexed_draws{};
+        u64 index_resolves_kept{};
+        u64 index_kept{};
+        u64 verified{};
+        u64 differences{};
+    } unlent_geometry_stats;
     /// The buffer a binding slot last touched in the LRU, and in which frame (TouchBufferOnce).
     struct TouchMemo {
         u64 frame{~u64{0}};

@@ -1035,7 +1035,7 @@ GraphicsPipeline::GraphicsPipeline(
 }
 
 void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
-                                     GuestDescriptorQueue& capture) {
+                                     GuestDescriptorQueue& capture, bool verify_geometry) {
     namespace Profile = VideoCommon::Nx2Profile;
     buffer_cache.SetUniformBuffersState(enabled_uniform_buffer_masks, &uniform_buffer_sizes);
     {
@@ -1108,8 +1108,17 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     {
         Profile::Scope scope{Profile::Zone::UpdateBuffers};
         const BufferArena::SideScope side;
-        buffer_cache.UpdateGraphicsBuffers(is_indexed);
-        buffer_cache.BindHostGeometryBuffers(is_indexed);
+        bool keep_index = false;
+        if (half.keep_geometry) {
+            keep_index = buffer_cache.UpdateUnlentGraphicsBuffers(is_indexed);
+            if (verify_geometry && !buffer_cache.VerifyUnlentGeometry(is_indexed)) {
+                keep_index = false;
+            }
+        } else {
+            buffer_cache.UpdateGraphicsBuffers(is_indexed);
+        }
+        buffer_cache.BindHostGeometryBuffers(is_indexed, half.keep_geometry, keep_index);
+        half.vertex_bindings = buffer_cache.EnabledVertexBuffersMask();
     }
     capture.BeginCapture(uses_descriptor_buffer);
     GuestDescriptorQueue* const queue = buffer_cache.runtime.SwapDescriptorQueue(&capture);
@@ -1210,7 +1219,7 @@ bool GraphicsPipeline::ConfigureRender(const BackHalf& half,
                 static_cast<float>(clip_set ? clip_height : u32{regs.rt[0].height})};
         }
     }
-    buffer_cache.runtime.Arena().PlayCollected(half.commands, half.stamp);
+    buffer_cache.runtime.Arena().PlayCollected(half.commands, half.stamp, half.keep_geometry);
     if (!BindSeparateSet(render_separate_refs)) {
         return false;
     }
@@ -2058,7 +2067,12 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
 }
 
 void GraphicsPipeline::CheckVertexReads() const {
-    const auto& regs{maxwell3d->regs};
+    CheckVertexReads(*maxwell3d, buffer_cache.EnabledVertexBuffersMask(), false);
+}
+
+void GraphicsPipeline::CheckVertexReads(const Tegra::Engines::Maxwell3D& engine, u32 enabled,
+                                       bool immediate) const {
+    const auto& regs{engine.regs};
     u32 reads{static_vertex_reads};
     if (key.state.dynamic_vertex_input) {
         const u32 max_attributes = device.GetMaxVertexInputAttributes();
@@ -2082,9 +2096,9 @@ void GraphicsPipeline::CheckVertexReads() const {
         .vertex = key.unique_hashes[1],
         .fragment = key.unique_hashes[5],
         .reads = reads,
-        .enabled = buffer_cache.EnabledVertexBuffersMask(),
+        .enabled = enabled,
         .disabled = disabled,
-    });
+    }, immediate);
 }
 
 bool GraphicsPipeline::DeltaImagesChange() const noexcept {

@@ -204,6 +204,14 @@ public:
         return MapSerial() + memory.TranslationGeneration();
     }
 
+    [[nodiscard]] std::optional<u64> StableMapSerial() const {
+        const u64 serial = MapSerial();
+        if (map_writers.load(std::memory_order_acquire) != 0 || serial != MapSerial()) {
+            return std::nullopt;
+        }
+        return serial;
+    }
+
     /// MaxContinuousRange by walking the page tables (the answer with Nx2Perf off).
     size_t MaxContinuousRangeUncached(GPUVAddr gpu_addr, size_t size) const;
 
@@ -336,6 +344,7 @@ private:
     mutable std::mutex guard;
     /// Bumped after each page table change; readers keep their MappingSnapshot until then.
     std::atomic<u64> map_serial{};
+    std::atomic<u32> map_writers{};
 
     struct ContinuousRun {
         GPUVAddr end;

@@ -770,6 +770,7 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
 
 RasterizerVulkan::~RasterizerVulkan() {
     VideoCommon::GpuSplit::Get().ConfigureRenderFollower(false, false, false);
+    buffer_cache.ReportUnlentGeometry();
     VideoCommon::GpuSplit::Get().WatchRenderLocks({});
     VideoCommon::GpuSplit::Get().SetIdleHook(nullptr, nullptr);
     // The channels are gone by now, and submitting invalidates the state tracker's flags.
@@ -1764,6 +1765,26 @@ static u64 RenderVerifyEvery() {
     return every;
 }
 
+static bool KeepUnlentGeometry() {
+    static const bool keep = [] {
+        const char* const value = std::getenv("EDEN_NX2_RENDER_GEOMETRY_KEEP");
+        return value == nullptr || value[0] != '0';
+    }();
+#ifdef __ANDROID__
+    return keep && Settings::values.use_optimized_vertex_buffers.GetValue();
+#else
+    return keep;
+#endif
+}
+
+static bool VerifyUnlentGeometry() {
+    static const bool verify = [] {
+        const char* const value = std::getenv("EDEN_NX2_RENDER_GEOMETRY_VERIFY");
+        return value != nullptr && value[0] != '\0' && value[0] != '0';
+    }();
+    return verify;
+}
+
 template <typename Op>
 bool RasterizerVulkan::PostRenderOp(VideoCommon::GpuSplit::PostedOp kind, Op&& op) {
     auto& split = VideoCommon::GpuSplit::Get();
@@ -1932,6 +1953,7 @@ struct RasterizerVulkan::UnlentDraw {
     bool fast_delta{};
     u64 position{};
     std::unique_ptr<OcarinaDrawFacts> ocarina;
+    std::unique_ptr<VideoCommon::CommandArena> geometry_verify;
 
     void operator()() {
         rasterizer->PlayUnlentDraw(*this);
@@ -2116,10 +2138,13 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
         lock.unlock();
         return lend(Reason::Repack);
     }
-    // GPURender can submit before it plays the draw, and a new command buffer has no vertex
-    // buffers: bind every enabled one (the bindings stay resolved while VertexBuffers is clear).
-    for (u32 binding = 0; binding < Maxwell::NumVertexArrays; ++binding) {
-        maxwell3d->dirty.flags[VideoCommon::Dirty::VertexBuffer0 + binding] = true;
+    const bool keep_geometry = KeepUnlentGeometry();
+    const bool verify_geometry = keep_geometry && VerifyUnlentGeometry();
+    if (!keep_geometry) {
+        buffer_cache.LeaveUnlentGeometry();
+        for (u32 binding = 0; binding < Maxwell::NumVertexArrays; ++binding) {
+            maxwell3d->dirty.flags[VideoCommon::Dirty::VertexBuffer0 + binding] = true;
+        }
     }
     if (!maxwell3d->render_view_writes) {
         maxwell3d->render_view_writes = std::make_unique<View::Writes>(*maxwell3d);
@@ -2133,6 +2158,7 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
         .params = params,
         .fast_delta = fast_delta,
     };
+    draw.half.keep_geometry = keep_geometry;
     if (fast_delta) {
         maxwell3d->render_view_writes->KeyWordsSeen();
         unlent_lookup = {maxwell3d, pipeline_cache.GraphicsLookups(), draw_state.topology};
@@ -2142,7 +2168,12 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
     {
         Profile::Scope scope{Profile::Zone::Configure};
         const BufferArena::Collect collect{draw.half.commands};
-        pipeline->ConfigureBack(is_indexed, draw.half, UnlendCapture());
+        pipeline->ConfigureBack(is_indexed, draw.half, UnlendCapture(), verify_geometry);
+    }
+    if (verify_geometry) {
+        draw.geometry_verify = std::make_unique<VideoCommon::CommandArena>();
+        const BufferArena::Collect collect{*draw.geometry_verify};
+        buffer_cache.BindFullUnlentGeometry(is_indexed);
     }
     draw.ocarina = CaptureOcarinaFacts(pipeline->ShaderHashes()[1], is_indexed, false);
     buffer_cache.NoteWorkRecorded(false);
@@ -2162,6 +2193,12 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
 
 void RasterizerVulkan::PlayUnlentDraw(UnlentDraw& draw) {
     namespace Profile = VideoCommon::Nx2Profile;
+    auto& arena = buffer_cache_runtime.Arena();
+    SCOPE_EXIT {
+        if (draw.half.keep_geometry) {
+            arena.FinishCollectedDraw(draw.half.stamp);
+        }
+    };
     Tegra::Engines::Maxwell3D& view = draw.engine->render_view_writes->View();
     VideoCommon::Nx2RenderView::Apply(view, draw.view);
     VideoCommon::GpuSplit::SetPlayingPosition(draw.position);
@@ -2224,6 +2261,15 @@ void RasterizerVulkan::PlayUnlentDraw(UnlentDraw& draw) {
     query_cache.NotifySegment(true);
     query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64,
                               view.regs.zpass_pixel_count_enable);
+    if (draw.half.keep_geometry) {
+        arena.EnsureGeometry(draw.half.vertex_bindings, draw.params.is_indexed);
+        if (draw.geometry_verify) {
+            arena.VerifyGeometry(*draw.geometry_verify);
+        }
+    }
+    if (BufferArena::ChecksVertexReads() && !pipeline.IsMeshPipeline()) {
+        pipeline.CheckVertexReads(view, draw.half.vertex_bindings, true);
+    }
     {
         Profile::Scope scope{Profile::Zone::DrawRecord};
         const auto& hashes = pipeline.ShaderHashes();
@@ -2294,6 +2340,7 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         if (VideoCommon::GpuSplit::Unlends() && TryUnlendDraw(is_indexed, instance_count)) {
             return;
         }
+        buffer_cache.LeaveUnlentGeometry();
         VideoCommon::GpuSplit::Get().LendRender([&] { Draw(is_indexed, instance_count); });
         return;
     }
@@ -2499,6 +2546,7 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
 void RasterizerVulkan::DrawIndirect() {
     if (VideoCommon::GpuSplit::Unlends()) {
         VideoCommon::GpuSplit::Get().NoteLent(VideoCommon::GpuSplit::UnlendReason::Indirect);
+        buffer_cache.LeaveUnlentGeometry();
     }
     RENDER_LEND(DrawIndirect())
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
@@ -2788,6 +2836,7 @@ void RasterizerVulkan::CollectIndirectTrace() {
 void RasterizerVulkan::DrawTexture() {
     if (VideoCommon::GpuSplit::Unlends()) {
         VideoCommon::GpuSplit::Get().NoteLent(VideoCommon::GpuSplit::UnlendReason::Texture);
+        buffer_cache.LeaveUnlentGeometry();
     }
     RENDER_LEND(DrawTexture())
 
@@ -7302,6 +7351,7 @@ void RasterizerVulkan::BindChannel(Tegra::Control::ChannelState& channel) {
         std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
         texture_cache.BindToChannel(channel_id);
         buffer_cache.BindToChannel(channel_id);
+        buffer_cache.LeaveUnlentGeometry();
     }
     pipeline_cache.BindToChannel(channel_id);
     query_cache.BindToChannel(channel_id);
@@ -7314,6 +7364,7 @@ void RasterizerVulkan::ReleaseChannel(s32 channel_id) {
     RENDER_LEND(ReleaseChannel(channel_id))
     if (channel_id == bound_channel_id) {
         state_tracker.ClearChannel();
+        buffer_cache.LeaveUnlentGeometry();
     }
     EraseChannel(channel_id);
     {
