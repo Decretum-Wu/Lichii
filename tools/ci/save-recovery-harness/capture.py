@@ -157,14 +157,14 @@ def main():
             capture(dialog, out / "01-recover-save-data.png")
             click_button(dialog, "Merge into a profile")
             picker = wait_for_window(proc, "Choose a profile")
-            names = accessible_text(picker)
-            summary["windows"]["Choose a profile"] = names
-            if not any(PROFILE_NAME in name for name in names):
-                raise RuntimeError("The profile picker did not show the fixture profile")
+            summary["windows"]["Choose a profile"] = accessible_text(picker)
             click_button(picker, "OK")
             conflicts = wait_for_window(proc, "Review save conflicts")
             capture(conflicts, out / "02-review-save-conflicts.png")
-            summary["windows"]["Review save conflicts"] = accessible_text(conflicts)
+            texts = accessible_text(conflicts)
+            summary["windows"]["Review save conflicts"] = texts
+            if not any(text.startswith(f"Destination: {PROFILE_NAME} (") for text in texts):
+                raise RuntimeError("The conflict preview did not show the fixture profile")
     except Exception:
         summary["failure_windows"] = list(windows(proc.pid).values())
         ImageGrab.grab(all_screens=True).save(out / "error-desktop.png")
