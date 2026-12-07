@@ -461,6 +461,9 @@ TEST_CASE("Boot version follows the enabled update source and version", "[boot-v
         CHECK(loader.ReadBootVersion(system) == "v655360");
         CHECK(loader.ReadBootVersion(system, Loader::AppLoader::BootVersionFormat::DisplayOnly)
                   .empty());
+        const FileSys::PatchManager pm{id, system.GetFileSystemController(),
+                                       system.GetContentProvider()};
+        CHECK(pm.GetEnabledUpdateDisplayVersion(false) == std::optional{std::string{}});
         Settings::values.disabled_addons[id] = {"Update@655360"};
         CHECK(loader.ReadBootVersion(system) == "1.9.0");
         Settings::values.disabled_addons[id].push_back("Update@589824");
@@ -469,6 +472,10 @@ TEST_CASE("Boot version follows the enabled update source and version", "[boot-v
         CHECK(loader.ReadBootVersion(system) == "1.2");
         Settings::values.disabled_addons[id].push_back("Update (NAND)");
         CHECK(loader.ReadBootVersion(system).empty());
+        CHECK_FALSE(pm.GetEnabledUpdateDisplayVersion(false).has_value());
+        nand.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Control, id,
+                      control_file);
+        CHECK(pm.GetBaseDisplayVersion() == "1.2");
 
         Loader::AppLoader_NX tree{system, OpenFixture("lichii_synthetic.nx")};
         REQUIRE(tree.ReadContainerUpdateVersion() == "1.2.0");

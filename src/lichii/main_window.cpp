@@ -8432,12 +8432,16 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
 
     const FileSys::PatchManager pm(program_id, QtCommon::system->GetFileSystemController(),
                                    QtCommon::system->GetContentProvider());
+    if (!is_booted_program) {
+        if (auto update_version = pm.GetEnabledUpdateDisplayVersion(false)) {
+            title_version = std::move(*update_version);
+        } else {
+            title_version = pm.GetBaseDisplayVersion();
+        }
+    }
     if (const auto metadata = pm.GetControlMetadata(); metadata.first != nullptr) {
         if (auto metadata_name = metadata.first->GetApplicationName(); !metadata_name.empty()) {
             title_name = std::move(metadata_name);
-        }
-        if (!is_booted_program) {
-            title_version = metadata.first->GetVersionString();
         }
     }
     if (auto custom_title = QtCommon::Game::ReadCustomTitle(program_id); !custom_title.empty()) {
