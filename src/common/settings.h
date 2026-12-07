@@ -1227,6 +1227,11 @@ struct NvnHleChoice {
 // GPU is created) and until it ends.
 [[nodiscard]] NvnHleChoice ResolveNvnHle();
 [[nodiscard]] const char* NvnHleReasonText(NvnHleReason reason);
+// Emulated GPU path, Switch 2 programs: depth-compare samples whose texture handle a shader reads
+// at run time (from a light record) look the texture up in a table of the guest's texture and
+// sampler pools (renderer_vulkan/vk_bindless_table.h). On unless EDEN_NX2_BINDLESS_TABLE=0.
+// Valid at the same times as ResolveNvnHle().
+[[nodiscard]] bool EmulatedBindlessTable();
 
 // The ASTC recompression in effect: astc_recompression, unless the renderer picked another one
 // for the running program (the configuration is left as is). The core clears it on load.

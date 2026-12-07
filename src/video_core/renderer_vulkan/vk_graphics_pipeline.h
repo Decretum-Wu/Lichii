@@ -41,6 +41,8 @@ class ShaderNotify;
 
 namespace Vulkan {
 
+class EmulatedBindlessTable;
+
 struct GraphicsPipelineCacheKey {
     std::array<u64, 6> unique_hashes;
     FixedPipelineState state;
@@ -135,7 +137,8 @@ public:
         std::shared_ptr<const GraphicsShaderSet> shader_set = {},
         GraphicsPipelineLibraryCache* library_cache = nullptr,
         Common::ThreadWorker* library_part_workers = nullptr,
-        PipelineLayoutCache* layout_cache = nullptr, bool fill_library_parts = false);
+        PipelineLayoutCache* layout_cache = nullptr, bool fill_library_parts = false,
+        EmulatedBindlessTable* bindless_table = nullptr);
     ~GraphicsPipeline();
 
     bool HasDynamicVertexInput() const noexcept { return key.state.dynamic_vertex_input; }
@@ -375,6 +378,8 @@ private:
     std::array<VkShaderModule, NUM_STAGES> modules{};
     std::shared_ptr<const GraphicsShaderSet> shader_set;
     GraphicsPipelineLibraryCache* library_cache{};
+    /// The emulated bindless table, when a stage samples through it (set Shader::BINDLESS_SET).
+    EmulatedBindlessTable* bindless_table{};
     Common::ThreadWorker* library_part_workers{};
     /// The pipeline cache's build workers (null for builds on the calling thread).
     Common::ThreadWorker* build_workers{};

@@ -65,6 +65,7 @@
 #include "video_core/renderer_vulkan/vk_cooperative_hmma_test.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_driver_build_report.h"
+#include "video_core/renderer_vulkan/vk_bindless_table.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -586,7 +587,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
                              GuestDescriptorQueue& guest_descriptor_queue_,
                              DescriptorBufferRing& descriptor_buffer_ring_,
                              RenderPassCache& render_pass_cache_, BufferCache& buffer_cache_,
-                             TextureCache& texture_cache_, VideoCore::ShaderNotify& shader_notify_)
+                             TextureCache& texture_cache_, VideoCore::ShaderNotify& shader_notify_,
+                             MemoryAllocator& memory_allocator)
     : VideoCommon::ShaderCache{device_memory_}, device{device_}, scheduler{scheduler_},
       descriptor_pool{descriptor_pool_}, guest_descriptor_queue{guest_descriptor_queue_},
       descriptor_buffer_ring{descriptor_buffer_ring_}, render_pass_cache{render_pass_cache_},
@@ -790,6 +792,18 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .single_lane_geometry_subgroups = !profile.SupportsSubgroupStage(Shader::Stage::Geometry),
     };
     host_info.ApplyDescriptorLimitPolicy();
+    host_info.emulated_bindless_table =
+        Settings::EmulatedBindlessTable() && device.IsBindlessTableSupported();
+    if (host_info.emulated_bindless_table) {
+        bindless_table =
+            std::make_unique<EmulatedBindlessTable>(device, memory_allocator, scheduler);
+        if (!bindless_table->IsValid()) {
+            bindless_table.reset();
+            host_info.emulated_bindless_table = false;
+        }
+    }
+    LOG_INFO(Render_Vulkan, "Emulated bindless texture table: {}",
+             host_info.emulated_bindless_table ? "on (depth-compare samples)" : "off");
 
     if (device.GetMaxVertexInputAttributes() < Maxwell::NumVertexAttributes) {
         LOG_WARNING(Render_Vulkan, "maxVertexInputAttributes is too low: {} < {}",
@@ -3671,7 +3685,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         library_part_workers.get(),
         VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::SharedPipelineLayouts) ? &layout_cache
                                                                                   : nullptr,
-        new_pipeline && library_cache);
+        new_pipeline && library_cache, bindless_table.get());
     pipeline->SetStageDebug(std::move(stage_debug));
     const auto* vertex_env = stage_envs[vertex_index];
     if (vertex_env && Settings::GetCurrentProgramID() == Common::GameIds::SplatoonRaidersProgramId) {

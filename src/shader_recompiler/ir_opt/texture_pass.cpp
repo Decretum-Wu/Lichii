@@ -898,6 +898,31 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
 thread_local std::vector<std::vector<u32>>* g_handle_programs{};
 // The program being made may look run-time handles up in the host's bindless table.
 thread_local bool g_bindless_allowed{};
+// The table is the emulated path's (HostTranslateInfo::emulated_bindless_table): only the
+// depth-compare samples it holds go to it, with the guest's handle as it is.
+thread_local bool g_bindless_emulated{};
+
+/// What the emulated table holds: depth-compare samples of a 2D, 2D array, cube or cube array
+/// texture.
+bool EmulatedTableSamples(const IR::Inst& inst) {
+    switch (inst.GetOpcode()) {
+    case IR::Opcode::BindlessImageSampleDrefImplicitLod:
+    case IR::Opcode::BindlessImageSampleDrefExplicitLod:
+    case IR::Opcode::BindlessImageGatherDref:
+        break;
+    default:
+        return false;
+    }
+    switch (inst.Flags<IR::TextureInstInfo>().type.Value()) {
+    case TextureType::Color2D:
+    case TextureType::ColorArray2D:
+    case TextureType::ColorCube:
+    case TextureType::ColorArrayCube:
+        return true;
+    default:
+        return false;
+    }
+}
 
 std::optional<u32> TryGetConstant(IR::Value& value, Environment& env) {
     const IR::Inst* inst = value.InstRecursive();
@@ -1075,7 +1100,8 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
             int budget = 4096;
             g_handle_failure = IR::Opcode::Void;
             if (!g_handle_programs || !BuildHandleProgram(inst.Arg(0), code, budget, block)) {
-                if (g_bindless_allowed && !IsStorageImageOpcode(IndexedInstruction(inst))) {
+                if (g_bindless_allowed && !IsStorageImageOpcode(IndexedInstruction(inst)) &&
+                    (!g_bindless_emulated || EmulatedTableSamples(inst))) {
                     // The handle depends on more than one draw can name (a light or material
                     // record read per pixel): the host's bindless table is indexed with it.
                     return TextureInst{
@@ -1333,7 +1359,10 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     env.track_cache.clear();
     TextureInstVector to_replace;
     g_handle_programs = &program.info.handle_programs;
-    g_bindless_allowed = host_info.nvn_bindless_table && program.stage != Stage::Compute;
+    g_bindless_emulated = !host_info.nvn_bindless_table && host_info.emulated_bindless_table &&
+                          program.stage == Stage::Fragment;
+    g_bindless_allowed = (host_info.nvn_bindless_table && program.stage != Stage::Compute) ||
+                         g_bindless_emulated;
     for (IR::Block* const block : program.post_order_blocks) {
         env.track_cache.clear();
         for (IR::Inst& inst : block->Instructions()) {
@@ -1553,7 +1582,10 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
         flags.descriptor_index.Assign(index);
         inst->SetFlags(flags);
 
-        if (cbuf.bindless) {
+        if (cbuf.bindless && g_bindless_emulated) {
+            // The emulated table is indexed with the guest's pool ids: the handle as it is.
+            inst->SetArg(0, cbuf.handle);
+        } else if (cbuf.bindless) {
             // The table's index: the game's handle moved into the replay's global id space with
             // the bases of the bound pools (an id of 0 stays 0, as RebaseHandleWord).
             const auto insert_point{IR::Block::InstructionList::s_iterator_to(*inst)};

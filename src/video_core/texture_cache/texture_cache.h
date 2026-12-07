@@ -39,6 +39,7 @@
 #include "video_core/nx2.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_resource_trace.h"
+#include "video_core/texture_cache/format_lookup_table.h"
 #include "video_core/texture_cache/image_view_base.h"
 #include "video_core/texture_cache/memory_budget.h"
 #include "video_core/texture_cache/samples_helper.h"
@@ -1505,6 +1506,143 @@ bool TextureCache<P>::ColorTargetWrittenBeforeThisFrame() noexcept {
     return ColorTargetWrittenBefore(false);
 }
 
+
+template <class P>
+void TextureCache<P>::FindBindlessDepthTextures(u32 max_id, std::vector<u32>& ids,
+                                                 std::vector<u64>& keys) {
+    ids.clear();
+    keys.clear();
+    if (!channel_state) {
+        return;
+    }
+    const auto& table = channel_state->graphics_image_table;
+    const u32 count = std::min(table.current_limit, max_id) + 1;
+    if (table.current_gpu_addr == 0 || count <= 1) {
+        return;
+    }
+    // Whether an entry is a sampled depth texture depends on its bytes only: entries equal to
+    // the previous scan's keep their result (most of the pool, every frame).
+    auto& scan = bindless_depth_scan;
+    std::swap(scan.entries, scan.previous);
+    scan.entries.resize(count);
+    scan.is_depth.resize(count);
+    gpu_memory->ReadBlockUnsafe(table.current_gpu_addr, scan.entries.data(),
+                                scan.entries.size() * sizeof(TICEntry));
+    const size_t known = std::min(scan.previous.size(), scan.entries.size());
+    const auto classify = [](const TICEntry& entry) {
+        switch (entry.texture_type) {
+        case Tegra::Texture::TextureType::Texture2D:
+        case Tegra::Texture::TextureType::Texture2DNoMipmap:
+        case Tegra::Texture::TextureType::Texture2DArray:
+        case Tegra::Texture::TextureType::TextureCubemap:
+        case Tegra::Texture::TextureType::TextureCubeArray:
+            break;
+        default:
+            return false;
+        }
+        const PixelFormat format =
+            PixelFormatFromTextureInfo(entry.format, entry.r_type, entry.g_type, entry.b_type,
+                                       entry.a_type, entry.srgb_conversion);
+        const SurfaceType type = VideoCore::Surface::GetFormatType(format);
+        if (type != SurfaceType::Depth && type != SurfaceType::DepthStencil) {
+            return false;
+        }
+        if (type == SurfaceType::DepthStencil) {
+            // The view samples depth when a component reads R (G for S8Z24), as
+            // ImageViewAspectMask picks it; a stencil view has no depth comparison.
+            const auto reads = [&entry](Tegra::Texture::SwizzleSource source) {
+                return entry.x_source == source || entry.y_source == source ||
+                       entry.z_source == source || entry.w_source == source;
+            };
+            const bool reads_r = reads(Tegra::Texture::SwizzleSource::R);
+            if (format == PixelFormat::S8_UINT_D24_UNORM ? reads_r : !reads_r) {
+                return false;
+            }
+        }
+        return true;
+    };
+    for (u32 id = 1; id < count; ++id) {
+        const TICEntry& entry = scan.entries[id];
+        if (id >= known || entry.raw != scan.previous[id].raw) {
+            scan.is_depth[id] = classify(entry);
+        }
+        if (scan.is_depth[id]) {
+            ids.push_back(id);
+            keys.push_back(entry.raw[0] ^ std::rotl(entry.raw[1], 17) ^
+                           std::rotl(entry.raw[2], 31) ^ std::rotl(entry.raw[3], 47));
+        }
+    }
+}
+
+template <class P>
+void TextureCache<P>::FindBindlessCompareSamplers(u32 max_id, std::vector<u32>& ids) {
+    ids.clear();
+    if (!channel_state || GraphicsSamplersLinked()) {
+        return;
+    }
+    const auto& table = channel_state->graphics_sampler_table;
+    const u32 count = std::min(table.current_limit, max_id) + 1;
+    if (table.current_gpu_addr == 0) {
+        return;
+    }
+    thread_local std::vector<TSCEntry> entries;
+    entries.resize(count);
+    gpu_memory->ReadBlockUnsafe(table.current_gpu_addr, entries.data(),
+                                entries.size() * sizeof(TSCEntry));
+    for (u32 id = 0; id < count; ++id) {
+        if (entries[id].depth_compare_enabled != 0) {
+            ids.push_back(id);
+        }
+    }
+}
+
+template <class P>
+ImageViewId TextureCache<P>::BindlessTextureView(u32 id) {
+    if (!channel_state || id > channel_state->graphics_image_table.current_limit) {
+        return NULL_IMAGE_VIEW_ID;
+    }
+    // Only for an image the cache holds (a shadow map is rendered before it is sampled): most
+    // depth headers of the pool are stale, and making their images from whatever memory they
+    // name would keep them alive.
+    TICEntry entry;
+    gpu_memory->ReadBlockUnsafe(channel_state->graphics_image_table.current_gpu_addr +
+                                    u64{id} * sizeof(TICEntry),
+                                &entry, sizeof(entry));
+    const TICEntry config = TextureViewHeader(entry, gpu_memory->UsesNativeTiling());
+    const ImageInfo info(config);
+    if (info.format == PixelFormat::Invalid || info.type == ImageType::Buffer) {
+        return NULL_IMAGE_VIEW_ID;
+    }
+    const GPUVAddr image_gpu_addr = config.Address() - config.BaseLayer() * info.layer_stride;
+    if (!FindImage(info, image_gpu_addr, RelaxedOptions{})) {
+        return NULL_IMAGE_VIEW_ID;
+    }
+    return VisitImageView(id, false);
+}
+
+template <class P>
+SamplerId TextureCache<P>::BindlessSampler(u32 id) {
+    if (!channel_state) {
+        return NULL_SAMPLER_ID;
+    }
+    return GetSamplerId(id, false);
+}
+
+template <class P>
+bool TextureCache<P>::GraphicsSamplersLinked() const noexcept {
+    return maxwell3d != nullptr &&
+           maxwell3d->regs.sampler_binding ==
+               Tegra::Engines::Maxwell3D::Regs::SamplerBinding::ViaHeaderBinding;
+}
+
+template <class P>
+u64 TextureCache<P>::GraphicsBindingGeneration() const noexcept {
+    if (!channel_state) {
+        return 0;
+    }
+    return channel_state->graphics_image_table.binding_generation * 0x9E3779B97F4A7C15ULL ^
+           channel_state->graphics_sampler_table.binding_generation;
+}
 
 template <class P>
 ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {

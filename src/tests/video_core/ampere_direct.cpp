@@ -1424,3 +1424,40 @@ TEST_CASE("SPIR-V backend deduplicates bindless texture lookups per basic block"
     CHECK(count_spv_op(spirv, spv::Op::OpImageSampleExplicitLod) == 3U);
     CHECK(count_spv_op(spirv, spv::Op::OpSampledImage) == 2U);
 }
+
+TEST_CASE("Emulated bindless table takes run-time depth-compare samples only",
+          "[ampere_direct][video_core]") {
+    // A fragment shader sampling 2D through a per-pixel handle R6 (from IPA): with the depth
+    // comparison (bit 78, reference in R7) it goes to the emulated table. Without it (or without
+    // the table) it takes the constant buffer fallback as before, which finds no load here.
+    const auto translate = [](bool depth_compare, bool table) {
+        const u32 dc = depth_compare ? 0x4000U : 0U;
+        const std::array<Instruction, 3> code{{
+            {{0x00067326U, 0x000000ffU,
+              (7U << 17) | static_cast<u32>(Shader::IR::Attribute::Generic0X), Sched}},
+            {{0x04127361U, 0x28000006U, 0x008e01ffU | dc, Sched}}, // TEX.B.LZ[.DC] R18, R4..5, R6
+            EXIT,
+        }};
+        const auto analysis = AnalyzeProgram(code, {});
+        INFO(analysis.error);
+        REQUIRE(static_cast<bool>(analysis));
+        TestEnv env{{},
+                    analysis.required_texture_buffer != ~0U ? analysis.required_texture_buffer
+                                                            : 2U,
+                    Shader::Stage::Fragment};
+        auto host = MakeHostInfo();
+        host.emulated_bindless_table = table;
+        IrPools pools;
+        Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_pool;
+        auto program = TranslateProgram(pools.inst, pools.block, flow_pool, env, code, {},
+                                        analysis.uses_async_copy, &analysis.branch_targets, host);
+        Shader::Optimization::VerificationPass(program);
+        REQUIRE(program.info.texture_descriptors.size() == 1U);
+        const auto& desc = program.info.texture_descriptors[0];
+        CHECK(desc.is_depth == depth_compare);
+        return desc.bindless;
+    };
+    CHECK(translate(true, true));
+    CHECK_THROWS_AS(translate(false, true), Shader::NotImplementedException);
+    CHECK_THROWS_AS(translate(true, false), Shader::NotImplementedException);
+}

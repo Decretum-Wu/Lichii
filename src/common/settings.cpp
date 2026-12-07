@@ -235,6 +235,12 @@ NvnHleChoice ResolveNvnHle() {
                         current_program_is_switch2);
 }
 
+bool EmulatedBindlessTable() {
+    const char* const environment = std::getenv("EDEN_NX2_BINDLESS_TABLE");
+    const bool enabled = environment == nullptr || environment[0] != '0';
+    return enabled && current_program_is_switch2 && !ResolveNvnHle().hle;
+}
+
 const char* NvnHleReasonText(NvnHleReason reason) {
     switch (reason) {
     case NvnHleReason::EnvironmentOn:

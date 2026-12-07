@@ -155,6 +155,12 @@ public:
         return Iterator(this, SlotId{});
     }
 
+    /// Whether `id` names a stored value.
+    [[nodiscard]] bool Contains(SlotId id) const noexcept {
+        return id && id.Value() / 64 < stored_bitset.size() &&
+               ((stored_bitset[id.Value() / 64] >> (id.Value() % 64)) & 1) != 0;
+    }
+
     [[nodiscard]] size_t size() const noexcept {
         return values_capacity - free_list.size();
     }

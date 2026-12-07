@@ -101,6 +101,8 @@ namespace Vulkan {
 class ComputePipeline;
 class DescriptorPool;
 class Device;
+class EmulatedBindlessTable;
+class MemoryAllocator;
 class PipelineStatistics;
 class RenderPassCache;
 class Scheduler;
@@ -149,7 +151,8 @@ public:
                            GuestDescriptorQueue& guest_descriptor_queue,
                            DescriptorBufferRing& descriptor_buffer_ring,
                            RenderPassCache& render_pass_cache, BufferCache& buffer_cache,
-                           TextureCache& texture_cache, VideoCore::ShaderNotify& shader_notify_);
+                           TextureCache& texture_cache, VideoCore::ShaderNotify& shader_notify_,
+                           MemoryAllocator& memory_allocator);
     ~PipelineCache();
 
     [[nodiscard]] GraphicsPipeline* CurrentGraphicsPipeline(bool is_indexed = false);
@@ -365,6 +368,8 @@ private:
     /// Pipeline library parts (VK_EXT_graphics_pipeline_library, EDEN_NX2_GPL=1), and the
     /// shader module sets they are keyed by: pipelines whose stages are the same SPIR-V share one.
     std::unique_ptr<GraphicsPipelineLibraryCache> library_cache;
+    /// The emulated bindless table (Settings::EmulatedBindlessTable), when on.
+    std::unique_ptr<EmulatedBindlessTable> bindless_table;
     /// Layouts shared by graphics pipelines with the same descriptor layout (each pipeline holds
     /// its own by shared pointer, so they outlive this map).
     PipelineLayoutCache layout_cache;

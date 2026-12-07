@@ -752,9 +752,11 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         descriptor_indexing.shaderStorageBufferArrayNonUniformIndexing = false;
         descriptor_indexing.shaderInputAttachmentArrayNonUniformIndexing = false;
         descriptor_indexing.descriptorBindingUniformBufferUpdateAfterBind = false;
-        // VTX-HLE's bindless texture table is updated while earlier frames may still be in
-        // flight (bindless_table.h); nothing else uses the update-after-bind bits.
-        const bool bindless_table = Settings::ResolveNvnHle().hle;
+        // The bindless texture tables (VTX-HLE's and the emulated path's) are updated while
+        // earlier frames may still be in flight (bindless_table.h); nothing else uses the
+        // update-after-bind bits.
+        const bool bindless_table =
+            Settings::ResolveNvnHle().hle || Settings::EmulatedBindlessTable();
         descriptor_indexing.descriptorBindingSampledImageUpdateAfterBind =
             bindless_table && descriptor_indexing.descriptorBindingSampledImageUpdateAfterBind;
         descriptor_indexing.descriptorBindingStorageImageUpdateAfterBind = false;
@@ -2250,7 +2252,8 @@ bool Device::IsBindlessTableSupported() const {
     // after bind limits count the whole set and each stage.
     constexpr u32 images = Shader::BINDLESS_TEXTURE_CAPACITY * Shader::BINDLESS_CLASS_COUNT *
                            Shader::BINDLESS_TYPE_COUNT;
-    return Settings::ResolveNvnHle().hle && indexing.shaderSampledImageArrayNonUniformIndexing &&
+    return (Settings::ResolveNvnHle().hle || Settings::EmulatedBindlessTable()) &&
+           indexing.shaderSampledImageArrayNonUniformIndexing &&
            indexing.descriptorBindingPartiallyBound &&
            indexing.descriptorBindingSampledImageUpdateAfterBind &&
            indexing.descriptorBindingUpdateUnusedWhilePending &&

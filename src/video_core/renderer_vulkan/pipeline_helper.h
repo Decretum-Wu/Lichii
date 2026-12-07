@@ -10,6 +10,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -22,6 +23,7 @@
 
 #include <boost/container/small_vector.hpp>
 
+#include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -250,6 +252,8 @@ inline void WriteDescriptorBuffer(const Device& device, const DescriptorBufferLa
 /// descriptor layout share one (PipelineLayoutCache).
 struct PipelineLayouts {
     vk::DescriptorSetLayout set_layout;
+    /// With the emulated bindless table and no descriptors of its own: an empty set 0.
+    vk::DescriptorSetLayout empty_set_layout;
     DescriptorBufferLayout buffer_layout;
     vk::PipelineLayout pipeline_layout;
     vk::DescriptorUpdateTemplate update_template;
@@ -383,7 +387,8 @@ public:
         std::vector<u32> key;
         key.reserve(1 + bindings.size() * 4);
         key.push_back(u32{use_push_descriptor} | u32{use_descriptor_buffer} << 1 |
-                      u32{is_compute} << 2 | u32{uses_mesh} << 3 | u32{mesh_emulation} << 4);
+                      u32{is_compute} << 2 | u32{uses_mesh} << 3 | u32{mesh_emulation} << 4 |
+                      u32{uses_bindless_table} << 5);
         for (const VkDescriptorSetLayoutBinding& entry : bindings) {
             key.push_back(entry.binding);
             key.push_back(static_cast<u32>(entry.descriptorType));
@@ -397,6 +402,16 @@ public:
     /// layout and the update template (without).
     [[nodiscard]] std::shared_ptr<PipelineLayouts> CreateLayouts(bool use_push_descriptor,
                                                                  bool use_descriptor_buffer) const;
+
+    /// A program samples through the emulated bindless table (Shader::BINDLESS_SET): the
+    /// pipeline layout gets `layout` as set 1. Set before creating layouts.
+    void UseBindlessTable(VkDescriptorSetLayout layout) noexcept {
+        bindless_set_layout = layout;
+    }
+
+    [[nodiscard]] bool UsesBindlessTable() const noexcept {
+        return uses_bindless_table;
+    }
 
     vk::PipelineLayout CreatePipelineLayout(VkDescriptorSetLayout descriptor_set_layout) const {
         using Shader::Backend::SPIRV::RenderAreaLayout;
@@ -414,6 +429,20 @@ public:
             .size = static_cast<u32>(sizeof(RescalingLayout)) - size_offset +
                     static_cast<u32>(sizeof(RenderAreaLayout)),
         };
+        if (uses_bindless_table) {
+            ASSERT(descriptor_set_layout != VK_NULL_HANDLE && bindless_set_layout != VK_NULL_HANDLE);
+            const std::array<VkDescriptorSetLayout, 2> set_layouts{descriptor_set_layout,
+                                                                   bindless_set_layout};
+            return device->GetLogical().CreatePipelineLayout({
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                .pNext = nullptr,
+                .flags = 0,
+                .setLayoutCount = static_cast<u32>(set_layouts.size()),
+                .pSetLayouts = set_layouts.data(),
+                .pushConstantRangeCount = 1,
+                .pPushConstantRanges = &range,
+            });
+        }
         return device->GetLogical().CreatePipelineLayout({
             .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
             .pNext = nullptr,
@@ -464,6 +493,8 @@ public:
         Add(VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, stage, info.image_buffer_descriptors);
         Add(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, stage, info.texture_descriptors);
         Add(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, stage, info.image_descriptors);
+        uses_bindless_table |= std::ranges::any_of(
+            info.texture_descriptors, [](const auto& desc) { return desc.bindless; });
     }
 
 private:
@@ -471,6 +502,12 @@ private:
     void Add(VkDescriptorType type, VkShaderStageFlags stage, const Descriptors& descriptors) {
         const size_t num{descriptors.size()};
         for (size_t i = 0; i < num; ++i) {
+            if constexpr (requires { descriptors[i].bindless; }) {
+                // In the bindless table's set: the program does not number it.
+                if (descriptors[i].bindless) {
+                    continue;
+                }
+            }
             bindings.push_back({
                 .binding = binding,
                 .descriptorType = type,
@@ -496,6 +533,8 @@ private:
     bool is_compute{};
     bool uses_mesh{};
     bool mesh_emulation{};
+    bool uses_bindless_table{};
+    VkDescriptorSetLayout bindless_set_layout{};
     boost::container::small_vector<VkDescriptorSetLayoutBinding, 32> bindings;
     boost::container::small_vector<VkDescriptorUpdateTemplateEntry, 32> entries;
     u32 binding{};
@@ -519,6 +558,7 @@ inline std::optional<DescriptorLayoutBuilder::FromKeyResult> DescriptorLayoutBui
     DescriptorLayoutBuilder& builder = result.builder;
     builder.is_compute = (flags & 4) != 0;
     builder.uses_mesh = (flags & 8) != 0;
+    // Layouts with the bindless table (bit 5) are made by their pipelines, which own the table.
     if ((flags & 16) != 0 || (flags & ~31U) != 0 || builder.is_compute ||
         (builder.uses_mesh && !device.IsExtMeshShaderSupported())) {
         return std::nullopt;
@@ -558,7 +598,18 @@ inline std::shared_ptr<PipelineLayouts> DescriptorLayoutBuilder::CreateLayouts(
     if (use_descriptor_buffer) {
         layouts->buffer_layout = MakeDescriptorBufferLayout(*layouts->set_layout);
     }
-    layouts->pipeline_layout = CreatePipelineLayout(*layouts->set_layout);
+    VkDescriptorSetLayout set_layout = *layouts->set_layout;
+    if (uses_bindless_table && set_layout == VK_NULL_HANDLE) {
+        layouts->empty_set_layout = device->GetLogical().CreateDescriptorSetLayout({
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .bindingCount = 0,
+            .pBindings = nullptr,
+        });
+        set_layout = *layouts->empty_set_layout;
+    }
+    layouts->pipeline_layout = CreatePipelineLayout(set_layout);
     if (!use_descriptor_buffer) {
         layouts->update_template =
             CreateTemplate(*layouts->set_layout, *layouts->pipeline_layout, use_push_descriptor);
@@ -684,7 +735,8 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
     const bool rescaling_active{Settings::values.resolution_info.active};
     for (const auto& desc : info.texture_descriptors) {
         bool is_rescaled{};
-        bool is_rectangle = true;
+        // A table-sampled descriptor (no elements) is not a rectangle.
+        bool is_rectangle = desc.count != 0;
         // Dynamically indexed bindless tables are sized to the most a constant buffer could hold
         // (1024 entries; Welcome Tour binds two or three per pipeline) and are mostly zero
         // handles, which resolve to the same view and sampler over and over. An entry equal to

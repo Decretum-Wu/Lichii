@@ -48,6 +48,11 @@ struct HostTranslateInfo {
     /// VTX-HLE graphics stages: a bindless texture handle that no per-draw handle program can
     /// compute is looked up in the replay's bindless table at run time (bindless_table.h).
     bool nvn_bindless_table{};
+    /// Emulated GPU path, fragment stages: a depth-compare sample of a 2D, 2D array, cube or cube
+    /// array texture whose handle no per-draw handle program can compute is looked up in the
+    /// emulated bindless table, indexed with the guest's handle as it is (texture header id in
+    /// bits 0..19, sampler id from bit 20; renderer_vulkan/vk_bindless_table.h).
+    bool emulated_bindless_table{};
     /// VTX-HLE only: a global memory access whose address comes out of a memory load is never
     /// tied to a storage buffer (the search stops at loads); such accesses stay raw global memory
     /// (Profile::support_raw_global_memory).
