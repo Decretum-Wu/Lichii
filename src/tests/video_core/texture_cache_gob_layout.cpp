@@ -496,10 +496,14 @@ struct TextureCacheTestAccess {
         cache.slot_images[right].overlapping_images.push_back(left);
     }
     template <class C>
-    static void Delete(C& cache, ImageId id) {
+    static void RegisterAllocation(C& cache, ImageId id) {
         const auto alloc = cache.slot_image_allocs.insert();
         cache.image_allocs_table.emplace(cache.slot_images[id].gpu_addr, alloc);
         cache.slot_image_allocs[alloc].images.push_back(id);
+    }
+    template <class C>
+    static void Delete(C& cache, ImageId id) {
+        RegisterAllocation(cache, id);
         cache.UnregisterImage(id);
         cache.DeleteImage(id);
     }
@@ -662,6 +666,7 @@ TEST_CASE("Joining a render target from inside a layered image preserves the lay
     existing.layer_stride = CalculateLayerStride(existing);
     existing.maybe_unaligned_layer_stride = CalculateLayerSize(existing);
     const ImageId array = Access::Insert(*fixture.cache, existing, gpu_addr, cpu_addr);
+    Access::RegisterAllocation(*fixture.cache, array);
     Access::WriteGpu(*fixture.cache, array, {});
 
     Tegra::Engines::Maxwell3D::Regs::RenderTargetConfig rt{};
