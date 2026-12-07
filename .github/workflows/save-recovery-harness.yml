@@ -1,0 +1,50 @@
+name: Save recovery screenshots
+
+on:
+  push:
+    branches: [capy/egla545-save-recovery-harness]
+    paths:
+      - .github/workflows/save-recovery-harness.yml
+      - tools/ci/save-recovery-harness/**
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  screenshots:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/ci/save-recovery-harness
+
+      - name: Read artifact target
+        id: target
+        shell: pwsh
+        run: |
+          $target = Get-Content tools/ci/save-recovery-harness/target.json -Raw | ConvertFrom-Json
+          "run_id=$($target.run_id)" >> $env:GITHUB_OUTPUT
+          "artifact=$($target.artifact)" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.target.outputs.artifact }}
+          run-id: ${{ steps.target.outputs.run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/save-recovery-app
+
+      - name: Install screenshot dependencies
+        run: python -m pip install --disable-pip-version-check pillow comtypes
+
+      - name: Capture startup and conflict windows
+        run: python -I tools/ci/save-recovery-harness/capture.py out
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: save-recovery-screenshots
+          path: out/
+          if-no-files-found: error
