@@ -4228,7 +4228,7 @@ void RasterizerVulkan::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType 
             texture_cache.DownloadMemory(addr, size);
         }
         if (True(which & VideoCommon::CacheType::QueryCache)) {
-            query_cache.FlushRegion(addr, size);
+            FlushQueryResults(addr, size);
         }
         return;
     }
@@ -4255,7 +4255,7 @@ void RasterizerVulkan::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType 
         buffer_cache.DownloadMemory(addr, size);
     }
     if ((True(which & VideoCommon::CacheType::QueryCache))) {
-        query_cache.FlushRegion(addr, size);
+        FlushQueryResults(addr, size);
     }
 }
 
@@ -4279,7 +4279,7 @@ void RasterizerVulkan::FlushRegionForRead(DAddr addr, u64 size) {
         std::scoped_lock lock{buffer_cache.mutex};
         buffer_cache.DownloadMemoryForRead(addr, size);
     }
-    query_cache.FlushRegion(addr, size);
+    FlushQueryResults(addr, size);
 }
 
 void RasterizerVulkan::FinishRead(DAddr addr, u64 size) {
@@ -4916,6 +4916,18 @@ void RasterizerVulkan::ReleaseFences(bool force) {
     }
     RENDER_LEND(ReleaseFences(force))
     fence_manager.WaitPendingFences(force);
+}
+
+void RasterizerVulkan::ReleaseFencesForSemaphore(DAddr addr) {
+    if (!query_cache.page_filter.Any(addr, sizeof(u32))) {
+        ReleaseFences();
+        return;
+    }
+    if (VideoCommon::GpuSplit::LendsToRender()) {
+        NoteSyncLent();
+    }
+    RENDER_LEND(ReleaseFencesForSemaphore(addr))
+    fence_manager.WaitPendingFences(true, query_cache.HoldsQueries(addr, sizeof(u32)));
 }
 
 void RasterizerVulkan::FlushQueryResults(DAddr addr, u64 size) {
