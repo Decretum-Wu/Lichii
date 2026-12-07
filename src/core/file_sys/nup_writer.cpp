@@ -138,17 +138,22 @@ fs::path FindDirectory(const fs::path& parent, std::string_view name) {
     return folded_match;
 }
 
+std::optional<u64> ReadNpdmProgramId(const VirtualFile& file, bool native_only = false) {
+    ProgramMetadata metadata;
+    if (!file || metadata.Load(file) != Loader::ResultStatus::Success ||
+        (native_only && !metadata.IsSwitch2())) {
+        return std::nullopt;
+    }
+    return metadata.GetTitleID();
+}
+
 u64 ReadLooseProgramId(const fs::path& exefs, bool native_only = false) {
     if (exefs.empty()) {
         return 0;
     }
     RealVfsFilesystem vfs;
-    const auto file = vfs.OpenFile(ToUtf8(exefs / "main.npdm"), OpenMode::Read);
-    ProgramMetadata metadata;
-    return file && metadata.Load(file) == Loader::ResultStatus::Success &&
-                   (!native_only || metadata.IsSwitch2())
-               ? metadata.GetTitleID()
-               : 0;
+    return ReadNpdmProgramId(vfs.OpenFile(ToUtf8(exefs / "main.npdm"), OpenMode::Read), native_only)
+        .value_or(0);
 }
 
 fs::path FindEditionProgram(const fs::path& update, u64 base_id) {
@@ -281,8 +286,8 @@ std::vector<u8> ReadWholeFile(const fs::path& path) {
     return data;
 }
 
-// Same as pack.py: the program ID at ACI0 + 0x10, whatever the NPDM header revision.
-std::optional<u64> NpdmProgramId(std::span<const u8> npdm) {
+// Legacy pack.py fallback when the full NPDM cannot be parsed.
+std::optional<u64> FindRawNpdmProgramId(std::span<const u8> npdm) {
     static constexpr std::array<u8, 4> aci0{'A', 'C', 'I', '0'};
     const auto it = std::search(npdm.begin(), npdm.end(), aci0.begin(), aci0.end());
     const auto offset = static_cast<size_t>(it - npdm.begin());
@@ -726,8 +731,14 @@ private:
         }
         if (IsFile(npdm_path)) {
             auto npdm = ReadWholeFile(npdm_path);
-            if (const auto id = NpdmProgramId(npdm); kind != KindAddon && id && *id != 0) {
-                package.title_id = *id;
+            if (kind != KindAddon) {
+                auto id = ReadNpdmProgramId(vfs.OpenFile(ToUtf8(npdm_path), OpenMode::Read));
+                if (!id) {
+                    id = FindRawNpdmProgramId(npdm);
+                }
+                if (id && *id != 0) {
+                    package.title_id = *id;
+                }
             }
             tlvs.emplace_back(TlvNpdm, std::move(npdm));
         }

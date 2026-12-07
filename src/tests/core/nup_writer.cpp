@@ -1930,6 +1930,7 @@ TEST_CASE("NUP packs and boots an update with only the indexed Edition program",
     const auto root = t.path / "Game";
     auto update = root / "updates/65536/program1";
     bool include_base = false;
+    auto legacy_npdm = BootNpdm(LegacyId, false);
     SECTION("standalone") {}
     SECTION("beside a legacy exefs and romfs at the root") {
         include_base = true;
@@ -1947,9 +1948,14 @@ TEST_CASE("NUP packs and boots an update with only the indexed Edition program",
         Put(foreign / "main", "foreign main");
         Put(foreign / "main.npdm", BootNpdm(EditionId + 0x2000, true));
     }
+    SECTION("a signature's ACI0-like bytes cannot claim the base package ID") {
+        include_base = true;
+        legacy_npdm.replace(0x120, 4, "ACI0");
+        SetLe(legacy_npdm, 0x130, LegacyId + 0x2000, 8);
+    }
     if (include_base) {
         Put(root / "exefs/main", "legacy main");
-        Put(root / "exefs/main.npdm", BootNpdm(LegacyId, false));
+        Put(root / "exefs/main.npdm", legacy_npdm);
         Put(root / "romfs/base.bin", "base data");
     }
     Put(update / "ExeFS/main", "edition main");
@@ -1964,7 +1970,11 @@ TEST_CASE("NUP packs and boots an update with only the indexed Edition program",
     const auto file = vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
     NupContainer nup{file};
     REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
-    CHECK(nup.FindBasePackage().has_value() == include_base);
+    const auto base = nup.FindBasePackage();
+    REQUIRE(base.has_value() == include_base);
+    if (base) {
+        CHECK(nup.GetPackages()[*base].title_id == LegacyId);
+    }
     const auto index = nup.FindBestUpdatePackage();
     REQUIRE(index);
     CHECK(nup.GetPackages()[*index].standalone_update == !include_base);
