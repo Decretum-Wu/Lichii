@@ -132,7 +132,7 @@ inline constexpr std::array<u64, NumRegs / 64> WatchMask = [] {
 }();
 
 /// The watched words a pipeline key can read: all but those that only parameterize a draw (its
-/// range, base vertex and instance, index buffer) or the next constant buffer bind. The draw
+/// range, base vertex and instance, index buffer) or bind a constant buffer. The draw
 /// method's words carry the topology, which the lookup's caller compares itself.
 inline constexpr std::array<u64, NumRegs / 64> KeyMask = [] {
     std::array<u64, NumRegs / 64> mask = WatchMask;
@@ -148,6 +148,11 @@ inline constexpr std::array<u64, NumRegs / 64> KeyMask = [] {
     unset(MAXWELL3D_REG_INDEX(global_base_vertex_index), 1);
     unset(MAXWELL3D_REG_INDEX(global_base_instance_index), 1);
     unset(MAXWELL3D_REG_INDEX(const_buffer.size), 3);
+    for (u32 stage = 0; stage < Maxwell3D::Regs::MaxShaderStage; ++stage) {
+        unset(MAXWELL3D_REG_INDEX(bind_groups[0].raw_config) +
+                  stage * sizeof(Maxwell3D::Regs::BindGroup) / sizeof(u32),
+              1);
+    }
     return mask;
 }();
 
