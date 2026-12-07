@@ -2096,13 +2096,13 @@ typename P::ImageView& TextureCache<P>::GetImageView(u32 index) noexcept {
 }
 
 template <class P>
-void TextureCache<P>::MarkModification(ImageId id) noexcept {
+void TextureCache<P>::MarkModification(ImageId id) {
     MarkModification(slot_images[id]);
     QueuePreemptiveDownload(id);
 }
 
 template <class P>
-void TextureCache<P>::MarkStorageWrite(ImageViewId id) noexcept {
+void TextureCache<P>::MarkStorageWrite(ImageViewId id) {
     const ImageViewBase& view = slot_image_views[id];
     if (!view.image_id) {
         return;

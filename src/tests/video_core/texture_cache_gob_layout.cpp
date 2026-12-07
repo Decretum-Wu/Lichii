@@ -1446,6 +1446,10 @@ TEST_CASE("Async image downloads and the delete tick both hold the image alive",
     }
 }
 
+// Both queue a preemptive download, which allocates: a failed allocation reaches the caller.
+static_assert(!noexcept(std::declval<Cache&>().MarkModification(VideoCommon::ImageId{})));
+static_assert(!noexcept(std::declval<Cache&>().MarkStorageWrite(VideoCommon::ImageViewId{})));
+
 TEST_CASE("A read-back image's later GPU writes reach guest memory without a flush",
           "[video_core][texture_cache][preemptive_download]") {
     Fixture f;
