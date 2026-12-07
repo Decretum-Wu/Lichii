@@ -730,7 +730,8 @@ MainWindow::MainWindow(bool has_broken_vulkan)
             &QFutureWatcher<std::optional<Common::Nextendo::GameCatalog>>::finished, this, [this] {
                 const auto catalog = nextendo_catalog_watcher.result();
                 const auto check = std::exchange(nextendo_version_check, std::nullopt);
-                if (!check) {
+                if (!check || !emulation_running ||
+                    check->first != QtCommon::system->GetApplicationProcessProgramID()) {
                     return;
                 }
                 // Switch 2 titles are checked without the catalogue, which doesn't list them.
@@ -3402,7 +3403,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         KeepOnScreen(this);
     }
     CheckNextendoOnlineStatus();
-    CheckNextendoGameVersion(title_id);
+    CheckNextendoGameVersion(booted_program_id, std::nullopt);
     nextendo_social_timer.start(Common::Nextendo::FriendsRefreshInterval);
     UpdateNextendoSocial();
     OnStartGame();
@@ -8301,13 +8302,17 @@ void MainWindow::CheckNextendoOnlineStatus() {
         }));
 }
 
-void MainWindow::CheckNextendoGameVersion(u64 title_id) {
-    if (!Common::Nextendo::OnlinePlayActive()) {
+void MainWindow::CheckNextendoGameVersion(u64 title_id,
+                                         std::optional<std::string> foreground_version) {
+    if (title_id == 0 || !Common::Nextendo::OnlinePlayActive()) {
+        nextendo_version_check.reset();
         return;
     }
-    nextendo_version_check.emplace(title_id, QtCommon::system->GetAppLoader().ReadBootVersion(
-                                                 *QtCommon::system,
-                                                 Loader::AppLoader::BootVersionFormat::DisplayOnly));
+    if (!foreground_version) {
+        foreground_version = QtCommon::system->GetAppLoader().ReadBootVersion(
+            *QtCommon::system, Loader::AppLoader::BootVersionFormat::DisplayOnly);
+    }
+    nextendo_version_check.emplace(title_id, std::move(*foreground_version));
     if (nextendo_catalog_watcher.isRunning()) {
         return;
     }
@@ -8455,11 +8460,8 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
 
     UpdateWindowTitle(title_name, title_version,
                       QtCommon::system->GPU().Renderer().GetDeviceVendor());
-    if (is_booted_program) {
-        CheckNextendoGameVersion(program_id);
-    } else {
-        nextendo_version_check.reset();
-    }
+    CheckNextendoGameVersion(
+        program_id, is_booted_program ? std::nullopt : std::optional{std::move(title_version)});
 
     // Switch to record playtime for the running program
     if (play_time_manager)
