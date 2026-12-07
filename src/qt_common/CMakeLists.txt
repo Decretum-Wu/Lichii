@@ -22,6 +22,7 @@ add_library(qt_common STATIC
     util/custom_game_metadata.cpp
     util/meta.h util/meta.cpp
     util/content.h util/content.cpp
+    util/save_recovery_dialog.cpp
     util/rom.h util/rom.cpp
     util/applet.h util/applet.cpp
     util/compress.h util/compress.cpp
