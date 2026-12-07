@@ -4230,7 +4230,7 @@ void RasterizerVulkan::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType 
             texture_cache.DownloadMemory(addr, size);
         }
         if (True(which & VideoCommon::CacheType::QueryCache)) {
-            query_cache.FlushRegion(addr, size);
+            FlushQueryResults(addr, size);
         }
         return;
     }
@@ -4257,7 +4257,7 @@ void RasterizerVulkan::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType 
         buffer_cache.DownloadMemory(addr, size);
     }
     if ((True(which & VideoCommon::CacheType::QueryCache))) {
-        query_cache.FlushRegion(addr, size);
+        FlushQueryResults(addr, size);
     }
 }
 
@@ -4281,7 +4281,7 @@ void RasterizerVulkan::FlushRegionForRead(DAddr addr, u64 size) {
         std::scoped_lock lock{buffer_cache.mutex};
         buffer_cache.DownloadMemoryForRead(addr, size);
     }
-    query_cache.FlushRegion(addr, size);
+    FlushQueryResults(addr, size);
 }
 
 void RasterizerVulkan::FinishRead(DAddr addr, u64 size) {
