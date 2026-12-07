@@ -3205,28 +3205,30 @@ TEST_CASE("A posted list copy waits for playback and its GPU tick", "[buffer_por
     using VideoCommon::Nx2RenderFollower;
     using ListRead = KeepCache::Nx2ListRead;
     constexpr DAddr page = ListPageFixture::Page;
-    constexpr u32 size = 0x20;
+    static constexpr u32 size = 0x20;
     ListPageFixture f;
     Nx2RenderFollower follower{Nx2RenderFollower::DefaultSpin, true};
     std::array<u8, size> out{};
     u64 pending{};
     const auto read = [&] { return f.cache->Nx2ReadListCopy(page, out, true, &pending); };
     const auto post_dispatch = [&](u64 position, u8 value) {
-        auto& buffer = Access::Get(*f.cache, f.id);
+        auto* const cache = f.cache.get();
+        auto* const runtime = &f.runtime;
+        auto* const buffer = &Access::Get(*cache, f.id);
         f.cache->Nx2CollectListCopies(true);
         Access::GpuWrite(*f.cache, f.id, page, size);
         auto plan = f.cache->Nx2TakeListCopySources(true);
         f.cache->Nx2CollectListCopies(false);
         const u64 token = plan.token;
-        follower.Post(position, [&, value] {
-            f.runtime.pending.push_back([&, value] {
-                std::fill_n(buffer.bytes.begin() + 0x8000, size, value);
+        follower.Post(position, [runtime, buffer, value] {
+            runtime->pending.push_back([buffer, value] {
+                std::fill_n(buffer->bytes.begin() + 0x8000, size, value);
             });
         });
-        follower.Post(position, [&, plan = std::move(plan)] {
-            const u64 tick = f.runtime.CurrentTick();
-            CHECK(f.cache->Nx2CopyListPages(tick, false, plan.sources));
-            f.cache->Nx2ListCopies().Complete(plan.token, tick);
+        follower.Post(position, [runtime, cache, plan = std::move(plan)] {
+            const u64 tick = runtime->CurrentTick();
+            CHECK(cache->Nx2CopyListPages(tick, false, plan.sources));
+            cache->Nx2ListCopies().Complete(plan.token, tick);
         });
         return token;
     };
@@ -3243,6 +3245,7 @@ TEST_CASE("A posted list copy waits for playback and its GPU tick", "[buffer_por
     follower.PlayNext();
     follower.PlayNext();
     const u64 first_tick = f.runtime.SubmitForHostRead();
+    f.runtime.tick = first_tick + 1;
     f.runtime.Complete(first_tick);
     CHECK(f.cache->Nx2ListCopies().TickOf(first) == first_tick);
     CHECK(read() == ListRead::Pending);
