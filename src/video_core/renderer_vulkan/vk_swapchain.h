@@ -235,10 +235,11 @@ public:
 
 private:
     void CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities);
-    void CreateSemaphores();
+    void CreateSyncObjects();
     void CreateImageViews();
 
     void Destroy();
+    VkResult WaitForPresentFences() const;
 
     bool NeedsPresentModeUpdate() const;
 
@@ -265,6 +266,11 @@ private:
     std::vector<u64> resource_ticks;
     std::vector<vk::Semaphore> present_semaphores;
     std::vector<vk::Semaphore> render_semaphores;
+    struct PresentFence {
+        vk::Fence fence;
+        bool pending{};
+    };
+    std::vector<PresentFence> present_fences;
 
     u32 width;
     u32 height;

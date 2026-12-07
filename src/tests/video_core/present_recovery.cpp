@@ -157,6 +157,21 @@ TEST_CASE("Present results map to the recovery each needs", "[video_core][presen
     REQUIRE_FALSE(Vulkan::RecreateAfterPresent(PresentResult::Failed));
 }
 
+TEST_CASE("Retirement waits for queued presents, including rejected ones",
+          "[video_core][present_recovery]") {
+    for (const auto result : {VK_SUCCESS, VK_SUBOPTIMAL_KHR, VK_ERROR_OUT_OF_DATE_KHR,
+                              VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT,
+                              VK_ERROR_SURFACE_LOST_KHR}) {
+        CAPTURE(result);
+        REQUIRE(Vulkan::PresentNeedsReleaseWait(Vulkan::ClassifyPresent(result)));
+    }
+    for (const auto result : {VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                              VK_ERROR_DEVICE_LOST}) {
+        CAPTURE(result);
+        REQUIRE_FALSE(Vulkan::PresentNeedsReleaseWait(Vulkan::ClassifyPresent(result)));
+    }
+}
+
 TEST_CASE("A present refused after the copy was submitted leaves no wait pending",
           "[video_core][present_recovery]") {
     for (const VkResult present : {VK_ERROR_SURFACE_LOST_KHR, VK_ERROR_OUT_OF_DATE_KHR}) {

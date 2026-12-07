@@ -1785,6 +1785,34 @@ bool Device::GetSuitability(bool requires_swapchain) {
                            VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME);
     }
 
+    if (requires_swapchain && loaded_extensions.contains(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+        const char* maintenance_extension = nullptr;
+#ifdef VK_KHR_swapchain_maintenance1
+        if (dld.khr_surface_maintenance1 &&
+            supported_extensions.contains(VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)) {
+            maintenance_extension = VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+        }
+#endif
+        if (!maintenance_extension && dld.ext_surface_maintenance1 &&
+            supported_extensions.contains(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)) {
+            maintenance_extension = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+        }
+        if (maintenance_extension) {
+            swapchain_maintenance_features.sType =
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT;
+            VkPhysicalDeviceFeatures2 probe{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                .pNext = &swapchain_maintenance_features,
+                .features = {},
+            };
+            physical.GetFeatures2(probe);
+            if (swapchain_maintenance_features.swapchainMaintenance1) {
+                loaded_extensions.insert(maintenance_extension);
+                SetNext(next, swapchain_maintenance_features);
+            }
+        }
+    }
+
     // The features the driver reports are enabled through the same chain at device creation.
     if (loaded_extensions.contains(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)) {
         portability_subset_features.sType = PORTABILITY_SUBSET_FEATURES_STYPE;

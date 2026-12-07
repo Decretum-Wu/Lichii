@@ -197,6 +197,9 @@ struct InstanceDispatch {
     PFN_vkGetPhysicalDeviceSurfaceSupportKHR vkGetPhysicalDeviceSurfaceSupportKHR{};
     PFN_vkGetSwapchainImagesKHR vkGetSwapchainImagesKHR{};
     PFN_vkQueuePresentKHR vkQueuePresentKHR{};
+
+    bool ext_surface_maintenance1{};
+    bool khr_surface_maintenance1{};
 };
 
 /// Table holding Vulkan device function pointers.
