@@ -346,6 +346,7 @@ add_executable(tests
     core/nifm_request.cpp
     core/prepo_async_context.cpp
     core/acc_licence_kind_async.cpp
+    core/npns_listen_ipc.cpp
     core/cmif_out_buffer.cpp
     core/time_zone_fallback.cpp
     video_core/memory_tracker.cpp
@@ -664,3 +665,19 @@ if (NOT MSVC)
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unused-parameter>
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-missing-field-initializers>)
 endif()
+
+# Pure rules of the Channel home screen (no Qt, no core), kept quick to build.
+add_executable(channel_tests
+    channel/game_state.cpp
+    channel/grid_math.cpp
+    channel/launcher_style.cpp
+    channel/order.cpp
+    channel/path_case.cpp
+    channel/players.cpp
+    channel/pointer_math.cpp
+    channel/restart_args.cpp
+)
+target_include_directories(channel_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(channel_tests PRIVATE Catch2::Catch2WithMain)
+target_compile_features(channel_tests PRIVATE cxx_std_20)
+add_test(NAME channel_tests COMMAND channel_tests)
