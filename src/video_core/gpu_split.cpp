@@ -328,7 +328,8 @@ void GpuSplit::MaybeStart(Core::System& system_) {
         }
         const bool dispatch_wanted = RenderSwitch("EDEN_NX2_RENDER_UNLEND_DISPATCH");
         unlend_dispatch = dispatch_wanted && render_unlend;
-        dispatches.unlent = dispatches.indirect = dispatches.list_slots = dispatches.tails = 0;
+        dispatches.unlent = dispatches.indirect = dispatches.list_slots = 0;
+        dispatches.tails = {};
         dispatches.lent = {};
         dispatches.failed.store(0, std::memory_order_relaxed);
         dispatches.slots_unheld.store(0, std::memory_order_relaxed);
@@ -1241,7 +1242,7 @@ size_t GpuSplit::Execute(const u64* entry, size_t words) {
     return 1;
 }
 
-void GpuSplit::LendRenderCall(const std::source_location& site, void (*call)(void*),
+bool GpuSplit::LendRenderCall(const std::source_location& site, void (*call)(void*),
                               void* argument) {
     CheckRenderLocks();
     const Nx2Profile::Scope scope{Nx2Profile::Zone::SplitWait};
@@ -1253,6 +1254,7 @@ void GpuSplit::LendRenderCall(const std::source_location& site, void (*call)(voi
     if (two_positions) {
         RaisePlayed();
     }
+    return parked;
 }
 
 void GpuSplit::RaisePlayed() {
@@ -1524,19 +1526,26 @@ void GpuSplit::RenderLoop() {
         const auto lent = [this](DispatchLent reason) {
             return dispatches.lent[static_cast<size_t>(reason)];
         };
+        const auto& [list, early, both, sync] = dispatches.tails;
         LOG_INFO(HW_GPU,
                  "GPU render unlent dispatches: {} unlent ({} indirect, {} list slot), {} lent "
                  "tails (list copies, early downloads); lent: {} diagnostics, {} lookup not a "
                  "plain hit, {} not built or unsupported bindings, {} Ocarina hooks, {} grid over "
                  "the limit, {} list slot not held, {} list owes, {} gathers, {} no 3D engine; "
                  "must be 0: {} GPURender could not configure, {} list slots not held at play",
-                 dispatches.unlent, dispatches.indirect, dispatches.list_slots, dispatches.tails,
+                 dispatches.unlent, dispatches.indirect, dispatches.list_slots,
+                 list.lent + early.lent + both.lent,
                  lent(DispatchLent::Diagnostics), lent(DispatchLent::Lookup),
                  lent(DispatchLent::NotBuilt), lent(DispatchLent::Hook), lent(DispatchLent::Grid),
                  lent(DispatchLent::SlotUnheld), lent(DispatchLent::ListOwed),
                  lent(DispatchLent::Gather), lent(DispatchLent::NoView),
                  dispatches.failed.load(std::memory_order_relaxed),
                  dispatches.slots_unheld.load(std::memory_order_relaxed));
+        LOG_INFO(HW_GPU,
+                 "GPU render dispatch tails (posted/lent/parked): list copies {}/{}/{}, "
+                 "early downloads {}/{}/{}, both {}/{}/{}, TickWork {}/{}/{}",
+                 list.posted, list.lent, list.parked, early.posted, early.lent, early.parked,
+                 both.posted, both.lent, both.parked, sync.posted, sync.lent, sync.parked);
     }
     if (query_flush_e) {
         LOG_INFO(HW_GPU,

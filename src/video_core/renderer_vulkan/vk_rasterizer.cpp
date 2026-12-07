@@ -3286,6 +3286,7 @@ struct RasterizerVulkan::UnlentDispatch {
 
 bool RasterizerVulkan::TryUnlendDispatch() {
     using Lent = VideoCommon::GpuSplit::DispatchLent;
+    using Tail = VideoCommon::GpuSplit::DispatchTail;
     namespace Profile = VideoCommon::Nx2Profile;
     auto& split = VideoCommon::GpuSplit::Get();
     const auto lend = [&split](Lent reason) {
@@ -3416,8 +3417,7 @@ bool RasterizerVulkan::TryUnlendDispatch() {
     split.PostUnlent(std::move(dispatch), VideoCommon::GpuSplit::UnlentKind::Dispatch);
     split.NoteUnlentDispatch(indirect_address.has_value(), list_slot.has_value());
     if (early_downloads || list_copies) {
-        split.NoteDispatchTail();
-        split.LendRender([this, early_downloads] {
+        const bool parked = split.LendRender([this, early_downloads] {
             std::scoped_lock tail_lock{buffer_cache.mutex};
             Profile::Scope scope{Profile::Zone::ComputeDownloads};
             if (early_downloads) {
@@ -3426,9 +3426,14 @@ bool RasterizerVulkan::TryUnlendDispatch() {
             SubmitNx2ListCopies();
             buffer_cache.Nx2CollectListCopies(false);
         });
+        const Tail reason = !early_downloads ? Tail::ListCopies
+                             : list_copies  ? Tail::Both
+                                            : Tail::EarlyDownloads;
+        split.NoteDispatchTail(reason, false, parked);
     }
     if (gpu.HasSyncRequests()) {
-        split.LendRender([this] { gpu.TickWork(); });
+        const bool parked = split.LendRender([this] { gpu.TickWork(); });
+        split.NoteDispatchTail(Tail::TickWork, false, parked);
     }
     return true;
 }
