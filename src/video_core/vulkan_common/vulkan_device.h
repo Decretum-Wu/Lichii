@@ -735,6 +735,15 @@ FN_MAX_LIMIT_LIST
         return extensions.swapchain_mutable_format;
     }
 
+    bool HasSwapchainPresentFences() const {
+#ifdef EGLANTINE_STREAMLINE
+        if (streamline_attached) {
+            return false;
+        }
+#endif
+        return swapchain_maintenance_features.swapchainMaintenance1;
+    }
+
     /// Returns true if presents can carry an id and be waited for, through either version of
     /// the extensions. A swapchain may still have neither (Swapchain::HasPresentIds).
     bool IsPresentWaitEnabled() const {
@@ -1535,6 +1544,7 @@ private:
     VkPhysicalDevicePresentWaitFeaturesKHR present_wait_features{};
     VkPhysicalDevicePresentId2FeaturesKHR present_id2_features{};
     VkPhysicalDevicePresentWait2FeaturesKHR present_wait2_features{};
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT swapchain_maintenance_features{};
     /// Enabled as the driver reports them (VK_KHR_portability_subset devices only).
     VkPhysicalDevicePortabilitySubsetFeaturesKHR portability_subset_features{};
     VkPhysicalDeviceProperties2 properties2{};
