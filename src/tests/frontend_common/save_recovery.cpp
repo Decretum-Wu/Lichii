@@ -89,6 +89,9 @@ struct BlockRead {
 
 TEST_CASE("Save recovery merges a title and backs up the complete verified source",
           "[save_recovery]") {
+    if (!SupportsMoves()) {
+        SKIP("This host does not support no-replace directory moves");
+    }
     const Fixture f;
     const auto title = f.source / "0400ab1234567800";
     const auto bytes = std::string(140'000, 'a') + '\0' + "progress";
@@ -110,11 +113,12 @@ TEST_CASE("Save recovery merges a title and backs up the complete verified sourc
     CHECK(plan.titles[0].conflicts.empty());
     const auto result = Execute(plan, f.eden, Action::Merge);
     CHECK(result.merged_titles == std::vector<std::string>{"0400AB1234567800"});
-    CHECK(result.retired_source.empty());
+    CHECK_FALSE(result.original_differs);
     CHECK_FALSE(fs::exists(f.source));
     const auto merged = f.target.legacy / "0400AB1234567800";
     const auto backup = result.backup_directory / title.filename();
-    for (const auto& path : {merged, backup}) {
+    CHECK(result.retained_original.parent_path() == f.source.parent_path());
+    for (const auto& path : {merged, backup, result.retained_original / title.filename()}) {
         CHECK(Read(path / "data.bin") == bytes);
         CHECK(fs::is_empty(path / "empty/also-empty"));
         CHECK(fs::last_write_time(path / "data.bin") == old);
@@ -127,6 +131,9 @@ TEST_CASE("Save recovery merges a title and backs up the complete verified sourc
 
 TEST_CASE("Save recovery keeps conflicts in both save layouts and merges only the free title",
           "[save_recovery]") {
+    if (!SupportsMoves()) {
+        SKIP("This host does not support no-replace directory moves");
+    }
     const Fixture f;
     const auto overlap = f.source / "0100DEADBEEF0000/legacy.bin";
     const auto alternate =
@@ -164,6 +171,9 @@ TEST_CASE("Save recovery keeps conflicts in both save layouts and merges only th
 
 TEST_CASE("Save recovery leaves the source intact if copying fails after a file",
           "[save_recovery]") {
+    if (!SupportsMoves()) {
+        SKIP("This host does not support no-replace directory moves");
+    }
 #ifndef _WIN32
     if (geteuid() == 0) {
         SKIP("Root can read files even when their mode forbids access");
@@ -193,6 +203,9 @@ TEST_CASE("Save recovery leaves the source intact if copying fails after a file"
 
 TEST_CASE("Full recovery backups preserve non-title entries in unique dated folders",
           "[save_recovery]") {
+    if (!SupportsMoves()) {
+        SKIP("This host does not support no-replace directory moves");
+    }
     const Fixture f;
     Write(f.source / "notes.txt", "first backup");
     fs::create_directories(f.source / "other/empty");
@@ -213,6 +226,8 @@ TEST_CASE("Full recovery backups preserve non-title entries in unique dated fold
     CHECK(second.backup_directory != first.backup_directory);
     CHECK(Read(first.backup_directory / "notes.txt") == "first backup");
     CHECK(Read(second.backup_directory / "notes.txt") == "second backup");
+    CHECK(Read(first.retained_original / "notes.txt") == "first backup");
+    CHECK(Read(second.retained_original / "notes.txt") == "second backup");
 }
 
 TEST_CASE("Save recovery rechecks newly occupied destinations against the preview",

@@ -17,5 +17,7 @@ the same user folder.
 - **Not now** leaves the folders where they are. Lichii can ask again on its next launch.
 
 Both merge and backup keep a verified copy of the entire original folder under `save-recovery`
-in Lichii's user directory. The dialog shows the exact backup path when it finishes. If an
-operation fails, the original save folder stays in place.
+in Lichii's user directory. They move the original folder aside without discarding it, in case
+another program writes to it during recovery. The dialog shows both locations. If an operation
+fails, the original save folder stays in place. On platforms that can't move save folders without
+risking replacement, Lichii offers only **Restore as a user** and **Not now**.

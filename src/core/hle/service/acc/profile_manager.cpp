@@ -622,7 +622,7 @@ std::vector<std::string> ProfileManager::FindOrphanedProfiles()
     namespace fs = std::filesystem;
 
     // TODO: fetch save_id programmatically
-    const auto path = Common::FS::GetEdenPath(Common::FS::EdenPath::NANDDir)
+    const auto path = Common::FS::GetEdenPath(Common::FS::EdenPath::SaveDir)
                       / "user/save/0000000000000000";
 
     std::vector<std::string> orphaned_profiles;
@@ -631,6 +631,9 @@ std::vector<std::string> ProfileManager::FindOrphanedProfiles()
         path,
         [&good_uuids, &orphaned_profiles](const std::filesystem::directory_entry& entry) -> bool {
             const std::string uuid = entry.path().filename().string();
+            if (uuid.starts_with(".lichii-recovery-")) {
+                return true;
+            }
 
             // Only a user ID names a profile folder here. Anything else, such as a title folder
             // copied in by hand, is neither reported nor removed.

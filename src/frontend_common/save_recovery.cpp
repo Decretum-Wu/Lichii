@@ -18,7 +18,6 @@
 #elif defined(__linux__)
 #include <fcntl.h>
 #include <linux/fs.h>
-#include <linux/stat.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -476,47 +475,15 @@ void CheckPreview(const Plan& current, const Plan& preview, bool merge) {
     }
 }
 
-#ifndef _WIN32
-std::optional<std::uintmax_t> MountId(const fs::path& path) {
-#if defined(__linux__) && defined(SYS_statx) && defined(STATX_MNT_ID)
-    struct statx info {};
-    if (syscall(SYS_statx, AT_FDCWD, path.c_str(), AT_SYMLINK_NOFOLLOW, STATX_MNT_ID, &info) == 0 &&
-        (info.stx_mask & STATX_MNT_ID)) {
-        return info.stx_mnt_id;
-    }
-#elif defined(__APPLE__)
-    struct stat info {};
-    if (lstat(path.c_str(), &info) == 0) {
-        return static_cast<std::uintmax_t>(info.st_dev);
-    }
-#else
-    static_cast<void>(path);
-#endif
-    return std::nullopt;
-}
-#endif
-
-void CleanRetired(Result& result, const Tree& expected) noexcept {
-    try {
-        VerifyCopy(result.retired_source, result.backup_directory, expected);
-#ifndef _WIN32
-        const auto mount = MountId(result.retired_source);
-        if (!mount || std::ranges::any_of(expected, [&](const auto& item) {
-                return item.second.type == Type::directory &&
-                       MountId(At(result.retired_source, item.first)) != mount;
-            })) {
-            return;
-        }
-#endif
-        for (auto it = expected.rbegin(); it != expected.rend(); ++it) {
-            fs::remove(At(result.retired_source, it->first));
-        }
-        result.retired_source.clear();
-    } catch (...) {
-    }
-}
-
 } // namespace
+
+bool SupportsMoves() {
+#if defined(_WIN32) || (defined(__linux__) && defined(SYS_renameat2)) || defined(__APPLE__)
+    return true;
+#else
+    return false;
+#endif
+}
 
 Plan Inspect(const fs::path& source, std::optional<Target> target) {
     const auto path = AbsolutePath(source);
@@ -530,6 +497,10 @@ Plan Inspect(const fs::path& source, std::optional<Target> target) {
 
 Result Execute(const Plan& preview, const fs::path& eden_dir, Action action) {
     const auto& source = preview.source;
+    if (!SupportsMoves()) {
+        Fail("Safe save moves are not supported on this platform", source,
+             std::errc::operation_not_supported);
+    }
     const bool merge = action == Action::Merge;
     CheckSource(source);
     if (merge && !preview.target) {
@@ -560,8 +531,9 @@ Result Execute(const Plan& preview, const fs::path& eden_dir, Action action) {
     const auto pending = backup.path / ".pending";
     CopyTree(source, pending, tree);
 
-    Result result{
-        .backup_directory = backup.path / source_id, .retired_source = {}, .merged_titles = {}};
+    Result result{.backup_directory = backup.path / source_id,
+                  .retained_original = {},
+                  .merged_titles = {}};
     std::optional<Reservation> stage;
     std::vector<const Title*> publish;
     if (target) {
@@ -619,9 +591,9 @@ Result Execute(const Plan& preview, const fs::path& eden_dir, Action action) {
         }
         CheckSource(source);
         VerifyCopy(source, result.backup_directory, tree);
-        result.retired_source =
-            source.parent_path() / (".lichii-recovery-retired-" + backup.path.filename().string());
-        RenameNoReplace(source, result.retired_source);
+        result.retained_original =
+            source.parent_path() / (".lichii-recovery-original-" + backup.path.filename().string());
+        RenameNoReplace(source, result.retained_original);
     } catch (const std::exception& e) {
         if (published != 0) {
             backup.keep = true;
@@ -636,7 +608,11 @@ Result Execute(const Plan& preview, const fs::path& eden_dir, Action action) {
         throw;
     }
     backup.keep = true;
-    CleanRetired(result, tree);
+    try {
+        VerifyCopy(result.retained_original, result.backup_directory, tree);
+    } catch (...) {
+        result.original_differs = true;
+    }
     return result;
 }
 
