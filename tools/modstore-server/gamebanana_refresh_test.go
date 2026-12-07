@@ -148,6 +148,11 @@ func TestGameBananaRefreshFetchesKirbyTags(t *testing.T) {
 		case "/9/ProfilePage":
 			profiles.Add(1)
 			w.Write([]byte(`<html>profile</html>`))
+		case "/10":
+			w.Write([]byte(`{"_sName":"Mod","_aFiles":[{"_idRow":1}]}`))
+		case "/10/ProfilePage":
+			profiles.Add(1)
+			http.Error(w, "gone", http.StatusGone)
 		case "/8":
 			w.Write([]byte(`{"_bIsWithheld":true,"_aFiles":[]}`))
 		case "/7/ProfilePage":
@@ -173,8 +178,11 @@ func TestGameBananaRefreshFetchesKirbyTags(t *testing.T) {
 		!remote.Withheld || profiles.Load() != 1 {
 		t.Fatalf("withheld Kirby listing = %+v, %v, %d profile requests", remote, err, profiles.Load())
 	}
-	if remote, err := fetchGameBananaMod(context.Background(), upstream.Client(), 9, kirbyEdition); err != nil ||
-		remote.tagText() != "" || profiles.Load() != 2 {
-		t.Fatalf("Kirby listing with an HTML profile = %+v, %v", remote, err)
+	if _, err := fetchGameBananaMod(context.Background(), upstream.Client(), 9, kirbyEdition); err == nil {
+		t.Fatal("an HTML profile page was accepted")
+	}
+	if remote, err := fetchGameBananaMod(context.Background(), upstream.Client(), 10, kirbyEdition); err != nil ||
+		len(remote.Files) != 0 || profiles.Load() != 3 {
+		t.Fatalf("Kirby listing whose profile is gone = %+v, %v", remote, err)
 	}
 }

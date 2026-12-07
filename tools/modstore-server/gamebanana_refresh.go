@@ -96,9 +96,6 @@ func getGameBanana(ctx context.Context, client *http.Client, url string, out any
 	if len(body) > gameBananaMaxResponse {
 		return errors.New("response too large")
 	}
-	if len(bytes.TrimSpace(body)) == 0 || !json.Valid(body) {
-		return errGameBananaMissing
-	}
 	return json.Unmarshal(body, out)
 }
 
@@ -118,6 +115,7 @@ func fetchGameBananaMod(ctx context.Context, client *http.Client, id int64, titl
 			Tags      json.RawMessage `json:"_aTags"`
 		}
 		if err := getGameBanana(ctx, client, base+"/ProfilePage", &profile); errors.Is(err, errGameBananaMissing) {
+			remote.Files = nil
 			return remote, nil
 		} else if err != nil {
 			return remote, err
