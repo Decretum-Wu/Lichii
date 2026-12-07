@@ -24,10 +24,6 @@ class System;
 }
 
 namespace FileSys {
-class PatchManager;
-}
-
-namespace FileSys {
 class NACP;
 } // namespace FileSys
 
@@ -364,7 +360,7 @@ public:
      */
     virtual ResultStatus ReadDisplayVersion(std::string& version);
 
-    [[nodiscard]] std::string ReadBootVersion(const FileSys::PatchManager& patches);
+    [[nodiscard]] std::string ReadBootVersion(Core::System& system);
     [[nodiscard]] virtual std::optional<std::string> ReadContainerUpdateVersion() const {
         return std::nullopt;
     }

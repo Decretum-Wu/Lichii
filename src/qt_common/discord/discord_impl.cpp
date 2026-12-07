@@ -19,7 +19,6 @@
 #include "common/string_util.h"
 #include "core/core.h"
 #include "core/file_sys/control_metadata.h"
-#include "core/file_sys/patch_manager.h"
 #include "core/loader/loader.h"
 
 #include "discord_impl.h"
@@ -124,10 +123,7 @@ void DiscordImpl::Update() {
         game_title.clear();
         system.GetAppLoader().ReadTitle(game_title);
 
-        const FileSys::PatchManager pm(system.GetApplicationProcessProgramID(),
-                                       system.GetFileSystemController(),
-                                       system.GetContentProvider());
-        game_version = system.GetAppLoader().ReadBootVersion(pm);
+        game_version = system.GetAppLoader().ReadBootVersion(system);
 
         const auto title_id = fmt::format("{:016X}", system.GetApplicationProcessProgramID());
         if (const auto name = FetchFromCovers(title_id + ".txt", true)) {

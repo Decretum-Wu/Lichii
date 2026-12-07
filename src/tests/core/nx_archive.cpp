@@ -410,7 +410,7 @@ TEST_CASE("Boot version follows the enabled update source and version", "[boot-v
     REQUIRE(update_file);
     REQUIRE(control_file);
 
-    for (const u64 id : {0x0100ABCD00010000ULL, 0x0400C3F00006E000ULL}) {
+    for (const u64 id : std::array<u64, 2>{ApplicationId, 0x0400C3F00006E000ULL}) {
         CAPTURE(id);
         Core::System system;
         FileSys::ManualContentProvider nand;
@@ -429,10 +429,8 @@ TEST_CASE("Boot version follows the enabled update source and version", "[boot-v
                       update_file);
         nand.AddEntry(FileSys::TitleType::Update, FileSys::ContentRecordType::Control, update_id,
                       control_file);
-        const FileSys::PatchManager pm{id, system.GetFileSystemController(),
-                                       system.GetContentProvider()};
-        Loader::AppLoader_NCA loader{update_file};
-        CHECK(loader.ReadBootVersion(pm) == "1.2");
+        Loader::AppLoader_NCA loader{update_file, id};
+        CHECK(loader.ReadBootVersion(system) == "1.2");
 
         manual.AddEntryWithVersion(FileSys::TitleType::Update, FileSys::ContentRecordType::Program,
                                    update_id, 0x80000, "1.8.0", update_file);
@@ -440,20 +438,20 @@ TEST_CASE("Boot version follows the enabled update source and version", "[boot-v
                                    update_id, 0x90000, "1.9.0", update_file);
         manual.AddEntryWithVersion(FileSys::TitleType::Update, FileSys::ContentRecordType::Program,
                                    update_id, 0xA0000, "", update_file);
-        CHECK(loader.ReadBootVersion(pm) == "v655360");
+        CHECK(loader.ReadBootVersion(system) == "v655360");
         Settings::values.disabled_addons[id] = {"Update@655360"};
-        CHECK(loader.ReadBootVersion(pm) == "1.9.0");
+        CHECK(loader.ReadBootVersion(system) == "1.9.0");
         Settings::values.disabled_addons[id].push_back("Update@589824");
-        CHECK(loader.ReadBootVersion(pm) == "1.8.0");
+        CHECK(loader.ReadBootVersion(system) == "1.8.0");
         Settings::values.disabled_addons[id].push_back("Update@524288");
-        CHECK(loader.ReadBootVersion(pm) == "1.2");
+        CHECK(loader.ReadBootVersion(system) == "1.2");
         Settings::values.disabled_addons[id].push_back("Update (NAND)");
-        CHECK(loader.ReadBootVersion(pm).empty());
+        CHECK(loader.ReadBootVersion(system).empty());
 
         Loader::AppLoader_NX tree{system, OpenFixture("lichii_synthetic.nx")};
         REQUIRE(tree.ReadContainerUpdateVersion() == "1.2.0");
         Settings::values.disabled_addons[id].clear();
-        CHECK(tree.ReadBootVersion(pm) == "1.2.0");
+        CHECK(tree.ReadBootVersion(system) == "1.2.0");
     }
 }
 

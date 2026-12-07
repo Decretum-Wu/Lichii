@@ -26,7 +26,6 @@
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/nup_container.h"
 #include "core/file_sys/nup_writer.h"
-#include "core/file_sys/patch_manager.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs.h"
 #include "core/file_sys/romfs_factory.h"
@@ -1966,9 +1965,7 @@ TEST_CASE("Boot version reads a loose RomFS tag without a control NCA", "[boot-v
     const auto file = vfs.OpenFile((t.path / "exefs/main").string(), FileSys::OpenMode::Read);
     REQUIRE(file);
     Loader::AppLoader_DeconstructedRomDirectory loader{file};
-    const FileSys::PatchManager pm{TitleId, system.GetFileSystemController(),
-                                   system.GetContentProvider()};
-    CHECK(loader.ReadBootVersion(pm) == "1.9.0");
+    CHECK(loader.ReadBootVersion(system) == "1.9.0");
 }
 
 TEST_CASE("Loose Edition folders read program, matching update and base data", "[boot-inputs]") {

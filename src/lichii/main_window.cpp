@@ -3167,7 +3167,10 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     if (Settings::CurrentProgramIsSwitch2() && report_program_id != 0) {
         auto& session = report_session.emplace();
         session.program_id = report_program_id;
-        const FileSys::PatchManager pm(report_program_id,
+        auto& report_loader = QtCommon::system->GetAppLoader();
+        u64 source_id{};
+        report_loader.ReadProgramId(source_id);
+        const FileSys::PatchManager pm(source_id != 0 ? source_id : report_program_id,
                                        QtCommon::system->GetFileSystemController(),
                                        QtCommon::system->GetContentProvider());
         if (const auto metadata = pm.GetControlMetadata(); metadata.first) {
@@ -3180,12 +3183,15 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
             }
         }
         FileSys::VirtualFile update_raw;
-        auto& report_loader = QtCommon::system->GetAppLoader();
-        session.game_version = QString::fromStdString(report_loader.ReadBootVersion(pm));
+        session.game_version =
+            QString::fromStdString(report_loader.ReadBootVersion(*QtCommon::system));
         report_loader.ReadUpdateRaw(update_raw);
         QList<CompatibilityReporting::Addon> mods;
         QList<CompatibilityReporting::Addon> updates;
         for (const auto& patch : pm.GetPatches(update_raw)) {
+            if (patch.type == FileSys::PatchType::Update && !report_loader.BootsInstalledUpdate()) {
+                continue;
+            }
             auto* entries = patch.type == FileSys::PatchType::Mod      ? &mods
                             : patch.type == FileSys::PatchType::Update ? &updates
                                                                        : nullptr;
@@ -3329,10 +3335,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     std::string title_name;
     const auto res = QtCommon::system->GetGameName(title_name);
 
-    const FileSys::PatchManager pm(report_program_id != 0 ? report_program_id : title_id,
-                                   QtCommon::system->GetFileSystemController(),
+    const FileSys::PatchManager pm(title_id, QtCommon::system->GetFileSystemController(),
                                    QtCommon::system->GetContentProvider());
-    const auto title_version = QtCommon::system->GetAppLoader().ReadBootVersion(pm);
+    const auto title_version = QtCommon::system->GetAppLoader().ReadBootVersion(*QtCommon::system);
     const auto metadata = pm.GetControlMetadata();
     if (metadata.first != nullptr) {
         title_name = metadata.first->GetApplicationName();
@@ -3354,9 +3359,8 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                      .toStdString();
     LOG_INFO(Frontend, "Booting game: {:016X} | {} | {}", title_id, title_name, title_version);
     const auto gpu_vendor = QtCommon::system->GPU().Renderer().GetDeviceVendor();
-    UpdateWindowTitle(title_name, title_version, gpu_vendor);
-    running_title_bar->SetGameTitle(display_title);
     current_game_title = display_title;
+    UpdateWindowTitle(title_name, title_version, gpu_vendor);
 
     loading_screen->Prepare(QtCommon::system->GetAppLoader(), display_title,
                             QString::fromStdString(title_version));
@@ -6919,9 +6923,7 @@ bool MainWindow::OpenModStore(QWidget* parent, u64 initial_title_id, const std::
             build && build->find_first_not_of('0') != std::string::npos) {
             result.build_id = QString::fromStdString(*build);
         }
-        const FileSys::PatchManager patch{id, system.GetFileSystemController(),
-                                         system.GetContentProvider()};
-        result.display_version = QString::fromStdString(loader->ReadBootVersion(patch)).trimmed();
+        result.display_version = QString::fromStdString(loader->ReadBootVersion(system)).trimmed();
         return result;
     };
 
@@ -8412,7 +8414,7 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
 
     const FileSys::PatchManager pm(program_id, QtCommon::system->GetFileSystemController(),
                                    QtCommon::system->GetContentProvider());
-    auto title_version = QtCommon::system->GetAppLoader().ReadBootVersion(pm);
+    auto title_version = QtCommon::system->GetAppLoader().ReadBootVersion(*QtCommon::system);
     if (const auto metadata = pm.GetControlMetadata(); metadata.first != nullptr) {
         if (auto metadata_name = metadata.first->GetApplicationName(); !metadata_name.empty()) {
             title_name = std::move(metadata_name);
@@ -8424,6 +8426,7 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
     if (title_name.empty()) {
         title_name = fmt::format("{:016X}", program_id);
     }
+    current_game_title = QString::fromStdString(title_name);
 
     if (const auto* process = QtCommon::system->Kernel().ApplicationProcess(); process != nullptr) {
         const auto instruction_set_suffix = process->Is64Bit() ? tr("(64-bit)") : tr("(32-bit)");
@@ -8460,10 +8463,10 @@ void MainWindow::UpdateWindowTitle(std::string_view title_name, std::string_view
         setWindowTitle(QString::fromStdString(window_title));
     } else {
         current_game_version = QString::fromUtf8(title_version.data(), title_version.size());
-        const auto game_title = QString::fromUtf8(title_name.data(), title_name.size());
         running_title_bar->SetGameTitle(current_game_version.isEmpty()
-                                           ? game_title
-                                           : tr("%1 · %2").arg(game_title, current_game_version));
+                                           ? current_game_title
+                                           : tr("%1 · %2")
+                                                 .arg(current_game_title, current_game_version));
         const auto run_title = [window_title, title_name, title_version, gpu_vendor]() {
             if (title_version.empty()) {
                 return fmt::format("{} | {} | {}", window_title, title_name, gpu_vendor);

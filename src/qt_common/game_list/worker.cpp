@@ -229,7 +229,8 @@ QString FormatPatchNameVersions(const FileSys::PatchManager& patch_manager,
 
 Scan::Row MakeRow(const QString& path, const std::string& name, u64 size,
                   const std::vector<u8>& icon, Loader::AppLoader& loader, u64 program_id,
-                  const FileSys::PatchManager& patch, GameListPatchCache& patch_cache) {
+                  Core::System& system, const FileSys::PatchManager& patch,
+                  GameListPatchCache& patch_cache) {
     const auto file_type = loader.GetFileType();
     QString patch_versions = patch_cache.Get(
         patch.GetTitleID(),
@@ -255,7 +256,7 @@ Scan::Row MakeRow(const QString& path, const std::string& name, u64 size,
         .name = QString::fromStdString(name),
         .file_type = QString::fromStdString(Loader::GetFileTypeString(file_type)),
         .patches = std::move(patch_versions),
-        .version = QString::fromStdString(loader.ReadBootVersion(patch)),
+        .version = QString::fromStdString(loader.ReadBootVersion(system)),
         .icon = QByteArray{reinterpret_cast<const char*>(icon.data()), qsizetype(icon.size())},
         .program_id = program_id,
         .size = size,
@@ -699,7 +700,7 @@ QList<Scan::Row> GameListWorker::ScanInstalledTitles(GameListItemType type) {
             }
         }
         auto row = MakeRow(QString::fromStdString(file->GetFullPath()), name, file->GetSize(),
-                           icon, *loader, id, patch, patch_cache);
+                           icon, *loader, id, system, patch, patch_cache);
         row.configuration = TitleConfiguration(id);
         rows.append(std::move(row));
     }
@@ -908,8 +909,8 @@ std::optional<QList<Scan::Row>> GameListWorker::ScanFile(const QString& path) {
                                           system.GetContentProvider()};
         auto* const limit = Core::Crypto::SolidDecodeLimit::Current();
         const auto refused = limit != nullptr ? limit->Refused() : 0;
-        auto row = MakeRow(path, name, loose ? 0 : file->GetSize(), icon, app_loader, id, patch,
-                           patch_cache);
+        auto row = MakeRow(path, name, loose ? 0 : file->GetSize(), icon, app_loader, id, system,
+                           patch, patch_cache);
         // Without the NPDM, a Switch 2 title ID still names the platform.
         if (limit != nullptr && limit->Refused() != refused && !row.switch2) {
             row.switch2 = FileSys::GetSwitch1ApplicationID(id) != id;
