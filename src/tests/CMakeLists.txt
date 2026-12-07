@@ -515,6 +515,14 @@ add_executable(profile_migration_tests
 target_link_libraries(profile_migration_tests PRIVATE common Catch2::Catch2WithMain)
 add_test(NAME profile_migration_tests COMMAND profile_migration_tests)
 
+if (WIN32 OR APPLE OR LINUX)
+    add_executable(save_recovery_tests
+        frontend_common/save_recovery.cpp
+        ../frontend_common/save_recovery.cpp)
+    target_link_libraries(save_recovery_tests PRIVATE Catch2::Catch2WithMain)
+    add_test(NAME save_recovery_tests COMMAND save_recovery_tests)
+endif()
+
 add_executable(ryujinx_save_link_tests common/ryujinx_save_link.cpp)
 target_link_libraries(ryujinx_save_link_tests PRIVATE common Catch2::Catch2WithMain)
 add_test(NAME ryujinx_save_link_tests COMMAND ryujinx_save_link_tests)
