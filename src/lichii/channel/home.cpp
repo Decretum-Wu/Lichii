@@ -116,9 +116,15 @@ void CollectGames(const QStandardItem* parent, QList<Tile>& out, QSet<QString>& 
                 continue;
             }
             seen.insert(path);
-            out.append({path, item->data(GameListItemPath::ProgramIdRole).toULongLong(),
-                        item->data(GameListItemPath::TitleRole).toString(), DecorationOf(item),
-                        item->data(GameListItemPath::HasIconRole).toBool()});
+            Tile tile{
+                .path = path,
+                .program_id = item->data(GameListItemPath::ProgramIdRole).toULongLong(),
+                .title = item->data(GameListItemPath::TitleRole).toString(),
+                .icon = DecorationOf(item),
+                .has_icon = item->data(GameListItemPath::HasIconRole).toBool(),
+                .version = item->data(GameListItemPath::VersionRole).toString(),
+            };
+            out.append(std::move(tile));
         } else if (item->hasChildren()) {
             CollectGames(item, out, seen);
         }
@@ -760,6 +766,9 @@ void Home::Rebuild() {
     // Banners are looked up behind the games shown (the library does so too, and a suspended
     // game's own tile isn't in it); an open banner asks for its own (OpenBanner).
     for (const auto& tile : tiles) {
+        if (banner) {
+            banner->RefreshVersion(tile);
+        }
         if (tile.program_id != 0) {
             Spotlight::HeroArt::Instance().Prefetch(tile.program_id, tile.title);
         }
@@ -1342,8 +1351,11 @@ bool Home::IsSuspendedTile(const Tile& tile) const {
 
 void Home::OpenBanner(int index) {
     CloseBanner();
-    const Tile& tile = tiles[index];
+    Tile tile = tiles[index];
     const bool suspended = IsSuspendedTile(tile);
+    if (suspended) {
+        tile.version = suspended_game.version;
+    }
     // The library's requests may have pushed this game's art out of the cache: asked for again,
     // it is read back from disk (or looked up) and the banner repaints when it is ready.
     if (tile.program_id != 0) {
@@ -3188,10 +3200,33 @@ void Banner::Announce() {
     if (accessibleName() != name) {
         setAccessibleName(name);
     }
-    const QString description = suspended ? tr("Suspended. %1").arg(playtime_text) : playtime_text;
+    const QString description = GameDetails();
     if (accessibleDescription() != description) {
         setAccessibleDescription(description);
     }
+}
+
+void Banner::RefreshVersion(const Tile& current) {
+    if (!suspended && current.path == tile.path && current.program_id == tile.program_id &&
+        current.version != tile.version) {
+        tile.version = current.version;
+        Announce();
+        update();
+    }
+}
+
+QString Banner::GameDetails() const {
+    QStringList details;
+    if (suspended) {
+        details << tr("Suspended");
+    }
+    if (!tile.version.isEmpty()) {
+        details << tr("Version %1").arg(tile.version);
+    }
+    if (!playtime_text.isEmpty()) {
+        details << playtime_text;
+    }
+    return details.join(QStringLiteral(" · "));
 }
 
 QRectF Banner::ScreenRect() const {
@@ -3453,10 +3488,7 @@ void Banner::paintEvent(QPaintEvent*) {
     const QRectF title(margin, target.bottom() + bezel + 14, Canvas::Width(this) - 2 * margin, 46);
     p.drawText(title, Qt::AlignHCenter | Qt::AlignVCenter,
                p.fontMetrics().elidedText(tile.title, Qt::ElideRight, static_cast<int>(title.width())));
-    QString detail = playtime_text;
-    if (suspended) {
-        detail = detail.isEmpty() ? tr("Suspended") : tr("Suspended · %1").arg(detail);
-    }
+    const QString detail = GameDetails();
     if (!detail.isEmpty()) {
         p.setPen(Theme::InkSoft());
         p.setFont(Theme::Font(16, 600));

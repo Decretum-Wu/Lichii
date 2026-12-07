@@ -245,12 +245,20 @@ bool ForEachContainerEntry(const std::shared_ptr<NSP>& nsp, bool only_content,
             std::string version_string;
 
             if (title_type == TitleType::Update) {
-                if (const auto version_it = versions.find(title_id); version_it != versions.end()) {
+                const auto shared_id = GetUpdateTitleID(GetBaseTitleID(title_id));
+                auto version_it = versions.find(title_id);
+                if (version_it == versions.end()) {
+                    version_it = versions.find(shared_id);
+                }
+                if (version_it != versions.end()) {
                     version = version_it->second;
                 }
 
-                if (const auto version_str_it = version_strings.find(title_id);
-                    version_str_it != version_strings.end()) {
+                auto version_str_it = version_strings.find(title_id);
+                if (version_str_it == version_strings.end()) {
+                    version_str_it = version_strings.find(shared_id);
+                }
+                if (version_str_it != version_strings.end()) {
                     version_string = version_str_it->second;
                 }
             }

@@ -1841,12 +1841,13 @@ void ConfigurePerGame::RebuildAddons() {
 
         if (type != FileSys::PatchType::Mod) {
             const bool embedded = !item->isCheckable() && type == FileSys::PatchType::Update;
-            const QString title = embedded ? tr("Embedded Update (NUP)") : item->text();
+            const QString title = item->text();
             const QString detail =
-                embedded ? tr("An update inside the game file cannot be disabled.")
+                embedded ? (version.isEmpty() ? item->toolTip()
+                                               : tr("%1 · %2").arg(version, item->toolTip()))
                 : type == FileSys::PatchType::DLC
                     ? tr("Installed")
-                    : (version.isEmpty() ? item->toolTip() : tr("v%1").arg(version));
+                    : (version.isEmpty() ? item->toolTip() : version);
             QWidget* control = toggle;
             if (embedded) {
                 control = SmallBadge(tr("Embedded"), Color::Control(), Color::Text());
@@ -1932,7 +1933,7 @@ void ConfigurePerGame::RebuildAddons() {
             ++store_count;
             QStringList facts{tr("Mod Store")};
             if (!found->version.isEmpty()) {
-                facts << tr("v%1").arg(found->version);
+                facts << found->version;
             }
             if (!found->author.isEmpty()) {
                 facts << tr("by %1").arg(found->author);
@@ -1976,12 +1977,11 @@ void ConfigurePerGame::UpdateSpotlightIdentity() {
     settings_page->SetGame(title, shown_icon);
     const QString version = ui->display_version->text();
     const QString id = title_id == 0 ? QString{} : ui->display_title_id->text();
-    const QString shown_version = version.isEmpty() ? QString{} : tr("v%1").arg(version);
-    game_banner_version->setText(id.isEmpty() || shown_version.isEmpty()
-                                     ? shown_version + id
-                                     : tr("%1 · %2").arg(shown_version, id));
+    game_banner_version->setText(id.isEmpty() || version.isEmpty()
+                                     ? version + id
+                                     : tr("%1 · %2").arg(version, id));
     if (update_summary != nullptr) {
-        update_summary->setText(version.isEmpty() ? tr("Unknown") : tr("v%1").arg(version));
+        update_summary->setText(version.isEmpty() ? tr("Unknown") : version);
     }
 }
 
@@ -2110,8 +2110,9 @@ void ConfigurePerGame::LoadConfiguration() {
         title_id != 0 ? tr("Name shown in the library. Clear it to use the game's own name.")
                       : QString{});
 
+    ui->display_version->setText(loader ? QString::fromStdString(loader->ReadBootVersion(system))
+                                        : QString{});
     if (!is_nup_file && control.first != nullptr) {
-        ui->display_version->setText(QString::fromStdString(control.first->GetVersionString()));
         ui->display_name->setText(QString::fromStdString(control.first->GetApplicationName()));
         ui->display_developer->setText(QString::fromStdString(control.first->GetDeveloperName()));
     } else if (loader != nullptr) {
@@ -2126,13 +2127,6 @@ void ConfigurePerGame::LoadConfiguration() {
         std::string developer;
         if (loader->ReadDeveloper(developer) == Loader::ResultStatus::Success) {
             ui->display_developer->setText(QString::fromStdString(developer));
-        }
-        std::string version;
-        if (loader->ReadDisplayVersion(version) == Loader::ResultStatus::Success &&
-            !version.empty()) {
-            ui->display_version->setText(QString::fromStdString(version));
-        } else {
-            ui->display_version->setText(QStringLiteral("1.0.0"));
         }
     }
     original_title = ui->display_name->text().simplified().toStdString();
