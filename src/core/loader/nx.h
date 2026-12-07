@@ -51,6 +51,7 @@ public:
     ResultStatus ReadRomFS(FileSys::VirtualFile& out_file) override;
     ResultStatus ReadUpdateRaw(FileSys::VirtualFile& out_file) override;
     bool IsRomFSUpdatable() const override;
+    bool BootsInstalledUpdate() const override;
     ResultStatus ReadProgramId(u64& out_program_id) override;
     ResultStatus ReadProgramIds(std::vector<u64>& out_program_ids) override;
     ResultStatus ReadIcon(std::vector<u8>& buffer) override;
@@ -59,6 +60,7 @@ public:
     ResultStatus ReadPublisher(std::string& publisher) const;
     ResultStatus ReadControlData(FileSys::NACP& control) override;
     ResultStatus ReadDisplayVersion(std::string& version) override;
+    std::optional<std::string> ReadContainerUpdateVersion() const override;
     ResultStatus ReadNSOModules(Modules& modules) override;
     ResultStatus ReadMainBuildId(Core::System& system, std::array<u8, 0x20>& build_id) override;
 
@@ -71,6 +73,7 @@ public:
     bool RegisterContent(FileSys::ManualContentProvider& provider) const;
 
 private:
+    ResultStatus ReadBaseDisplayVersion(std::string& version) override;
     void RegisterFrontendContent(Core::System& system) const;
 
     struct Impl;

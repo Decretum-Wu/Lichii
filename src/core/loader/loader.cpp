@@ -15,6 +15,7 @@
 #include "common/logging.h"
 #include "common/string_util.h"
 #include "core/core.h"
+#include "core/file_sys/patch_manager.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/common_funcs.h"
@@ -395,6 +396,20 @@ ResultStatus AppLoader::ReadDisplayVersion(std::string& version) {
     }
     version = control.GetVersionString();
     return ResultStatus::Success;
+}
+
+std::string AppLoader::ReadBootVersion(const FileSys::PatchManager& patches) {
+    const bool installed_update = BootsInstalledUpdate();
+    if (installed_update) {
+        if (auto version = patches.GetEnabledUpdateDisplayVersion()) {
+            return std::move(*version);
+        }
+    }
+    std::string version;
+    if (ReadBaseDisplayVersion(version) == ResultStatus::Success && !version.empty()) {
+        return version;
+    }
+    return installed_update ? patches.GetBaseDisplayVersion() : std::string{};
 }
 
 std::optional<std::string> AppLoader::ReadMainBuildIdHex(Core::System& system) {

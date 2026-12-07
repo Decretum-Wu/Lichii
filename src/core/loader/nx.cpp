@@ -950,6 +950,10 @@ bool AppLoader_NX::IsRomFSUpdatable() const {
     return !impl->tree;
 }
 
+bool AppLoader_NX::BootsInstalledUpdate() const {
+    return impl->native && impl->native->BootsInstalledUpdate();
+}
+
 ResultStatus AppLoader_NX::ReadProgramId(u64& out_program_id) {
     if (impl->status != ResultStatus::Success) {
         return impl->status;
@@ -1044,6 +1048,28 @@ ResultStatus AppLoader_NX::ReadDisplayVersion(std::string& version) {
     }
     version = impl->DisplayVersion(impl->selected);
     return version.empty() ? AppLoader::ReadDisplayVersion(version) : ResultStatus::Success;
+}
+
+ResultStatus AppLoader_NX::ReadBaseDisplayVersion(std::string& version) {
+    if (!BootsInstalledUpdate()) {
+        return ReadDisplayVersion(version);
+    }
+    const auto base = impl->BaseOf(impl->selected);
+    if (base != Absent) {
+        version = impl->DisplayVersion(base);
+        if (!version.empty()) {
+            return ResultStatus::Success;
+        }
+    }
+    return impl->native->ReadDisplayVersion(version);
+}
+
+std::optional<std::string> AppLoader_NX::ReadContainerUpdateVersion() const {
+    if (impl->status == ResultStatus::Success && impl->tree &&
+        IsUpdate(impl->Archive().snapshots()[impl->selected].type)) {
+        return impl->DisplayVersion(impl->selected);
+    }
+    return std::nullopt;
 }
 
 ResultStatus AppLoader_NX::ReadNSOModules(Modules& modules) {

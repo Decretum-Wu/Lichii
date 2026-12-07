@@ -124,16 +124,10 @@ void DiscordImpl::Update() {
         game_title.clear();
         system.GetAppLoader().ReadTitle(game_title);
 
-        // Read the version from the patched metadata so installed updates are reflected
         const FileSys::PatchManager pm(system.GetApplicationProcessProgramID(),
                                        system.GetFileSystemController(),
                                        system.GetContentProvider());
-        const auto metadata = pm.GetControlMetadata();
-        game_version = metadata.first != nullptr ? metadata.first->GetVersionString() : "";
-        if (game_version.empty()) {
-            // Loose dumps without control data can still report a version from their RomFS
-            system.GetAppLoader().ReadDisplayVersion(game_version);
-        }
+        game_version = system.GetAppLoader().ReadBootVersion(pm);
 
         const auto title_id = fmt::format("{:016X}", system.GetApplicationProcessProgramID());
         if (const auto name = FetchFromCovers(title_id + ".txt", true)) {

@@ -26,6 +26,7 @@
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/nup_container.h"
 #include "core/file_sys/nup_writer.h"
+#include "core/file_sys/patch_manager.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs.h"
 #include "core/file_sys/romfs_factory.h"
@@ -1950,6 +1951,24 @@ TEST_CASE("The own-index fallback does not mount mods without a RomFS", "[boot-i
     constexpr auto type = FileSys::ContentRecordType::Program;
     REQUIRE(factory.OpenCurrentProcess(program_id) != nullptr);
     CHECK_FALSE(factory.OpenPatchedRomFSWithProgramIndex(program_id, 1, type));
+}
+
+TEST_CASE("Boot version reads a loose RomFS tag without a control NCA", "[boot-version]") {
+    ScopedSystemTestContext context;
+    TempDir t;
+    Put(t.path / "exefs/main", "synthetic main");
+    Put(t.path / "exefs/main.npdm", BootNpdm(TitleId, true));
+    Put(t.path / "romfs/System/Resource/ResourceSizeTable.Product.180.zs", "");
+    Put(t.path / "romfs/System/Resource/ResourceSizeTable.Product.190.zs", "");
+
+    Core::System system{Service::Account::ProfileStorage::Scratch};
+    FileSys::RealVfsFilesystem vfs;
+    const auto file = vfs.OpenFile((t.path / "exefs/main").string(), FileSys::OpenMode::Read);
+    REQUIRE(file);
+    Loader::AppLoader_DeconstructedRomDirectory loader{file};
+    const FileSys::PatchManager pm{TitleId, system.GetFileSystemController(),
+                                   system.GetContentProvider()};
+    CHECK(loader.ReadBootVersion(pm) == "1.9.0");
 }
 
 TEST_CASE("Loose Edition folders read program, matching update and base data", "[boot-inputs]") {

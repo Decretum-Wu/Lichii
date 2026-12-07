@@ -24,6 +24,10 @@ class System;
 }
 
 namespace FileSys {
+class PatchManager;
+}
+
+namespace FileSys {
 class NACP;
 } // namespace FileSys
 
@@ -360,6 +364,11 @@ public:
      */
     virtual ResultStatus ReadDisplayVersion(std::string& version);
 
+    [[nodiscard]] std::string ReadBootVersion(const FileSys::PatchManager& patches);
+    [[nodiscard]] virtual std::optional<std::string> ReadContainerUpdateVersion() const {
+        return std::nullopt;
+    }
+
     /**
      * Get the RomFS of the manual of the application
      *
@@ -386,6 +395,9 @@ public:
     }
 
 protected:
+    virtual ResultStatus ReadBaseDisplayVersion(std::string& version) {
+        return ReadDisplayVersion(version);
+    }
     FileSys::VirtualFile file;
     bool is_loaded = false;
 };

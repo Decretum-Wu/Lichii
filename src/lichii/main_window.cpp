@@ -3172,7 +3172,6 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                                        QtCommon::system->GetContentProvider());
         if (const auto metadata = pm.GetControlMetadata(); metadata.first) {
             session.title = QString::fromStdString(metadata.first->GetApplicationName());
-            session.game_version = QString::fromStdString(metadata.first->GetVersionString());
         }
         if (session.title.trimmed().isEmpty()) {
             std::string title;
@@ -3182,6 +3181,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         }
         FileSys::VirtualFile update_raw;
         auto& report_loader = QtCommon::system->GetAppLoader();
+        session.game_version = QString::fromStdString(report_loader.ReadBootVersion(pm));
         report_loader.ReadUpdateRaw(update_raw);
         QList<CompatibilityReporting::Addon> mods;
         QList<CompatibilityReporting::Addon> updates;
@@ -3194,14 +3194,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                                     QString::fromStdString(patch.version), patch.enabled});
             }
         }
-        if (report_loader.GetFileType() == Loader::FileType::NUP) {
-            std::string version;
-            if (report_loader.ReadDisplayVersion(version) == Loader::ResultStatus::Success &&
-                !version.empty()) {
-                session.game_version = QString::fromStdString(version);
-                updates.push_back(
-                    {QStringLiteral("Loaded NUP package"), session.game_version, true});
-            }
+        if (const auto version = report_loader.ReadContainerUpdateVersion()) {
+            updates.push_back({QStringLiteral("Embedded update"), QString::fromStdString(*version),
+                               true});
         }
         session.mods = CompatibilityReporting::SummarizeEnabledAddons(mods);
         session.updates = CompatibilityReporting::SummarizeEnabledAddons(updates);
@@ -3288,7 +3283,8 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     connect(
         QtCommon::emu_thread.get(), &EmuThread::ShaderCacheReloadStarted, this,
         [this] {
-            loading_screen->Prepare(QtCommon::system->GetAppLoader());
+            loading_screen->Prepare(QtCommon::system->GetAppLoader(), current_game_title,
+                                    current_game_version);
             loading_screen->show();
             render_window->hide();
             OnToggleStatusBar();
@@ -3331,19 +3327,15 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     render_window->InitializeCamera();
 
     std::string title_name;
-    std::string title_version;
     const auto res = QtCommon::system->GetGameName(title_name);
 
-    const auto metadata = [title_id] {
-        const FileSys::PatchManager pm(title_id, QtCommon::system->GetFileSystemController(),
-                                       QtCommon::system->GetContentProvider());
-        return pm.GetControlMetadata();
-    }();
+    const FileSys::PatchManager pm(report_program_id != 0 ? report_program_id : title_id,
+                                   QtCommon::system->GetFileSystemController(),
+                                   QtCommon::system->GetContentProvider());
+    const auto title_version = QtCommon::system->GetAppLoader().ReadBootVersion(pm);
+    const auto metadata = pm.GetControlMetadata();
     if (metadata.first != nullptr) {
-        title_version = metadata.first->GetVersionString();
         title_name = metadata.first->GetApplicationName();
-    } else {
-        QtCommon::system->GetAppLoader().ReadDisplayVersion(title_version);
     }
     if (res != Loader::ResultStatus::Success || title_name.empty()) {
         title_name = Common::FS::PathToUTF8String(
@@ -6073,6 +6065,7 @@ void MainWindow::SuspendToHome() {
     game.path = current_game_path;
     game.program_id = QtCommon::system->GetApplicationProcessProgramID();
     game.title = current_game_title;
+    game.version = current_game_version;
     if (auto image = QtCommon::Game::ReadCustomArtwork(game.program_id); !image.empty()) {
         game.icon.loadFromData(image.data(), static_cast<uint>(image.size()));
     }
@@ -6926,19 +6919,9 @@ bool MainWindow::OpenModStore(QWidget* parent, u64 initial_title_id, const std::
             build && build->find_first_not_of('0') != std::string::npos) {
             result.build_id = QString::fromStdString(*build);
         }
-        const bool updatable = loader->IsRomFSUpdatable();
-        const bool native_nx = updatable && loader->GetFileType() == Loader::FileType::NX;
-        std::string version;
-        if (!native_nx && loader->ReadDisplayVersion(version) == Loader::ResultStatus::Success) {
-            result.display_version = QString::fromStdString(version).trimmed();
-        }
-        if (result.display_version.isEmpty() && updatable) {
-            const FileSys::PatchManager patch{id, system.GetFileSystemController(),
-                                             system.GetContentProvider()};
-            if (const auto control = patch.GetControlMetadata().first) {
-                result.display_version = QString::fromStdString(control->GetVersionString()).trimmed();
-            }
-        }
+        const FileSys::PatchManager patch{id, system.GetFileSystemController(),
+                                         system.GetContentProvider()};
+        result.display_version = QString::fromStdString(loader->ReadBootVersion(patch)).trimmed();
         return result;
     };
 
@@ -8420,7 +8403,6 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
     }
 
     std::string title_name;
-    std::string title_version;
 
     // The loader's name stays when the game has no control metadata (a NUP without an installed
     // control record), as on boot.
@@ -8430,8 +8412,8 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
 
     const FileSys::PatchManager pm(program_id, QtCommon::system->GetFileSystemController(),
                                    QtCommon::system->GetContentProvider());
+    auto title_version = QtCommon::system->GetAppLoader().ReadBootVersion(pm);
     if (const auto metadata = pm.GetControlMetadata(); metadata.first != nullptr) {
-        title_version = metadata.first->GetVersionString();
         if (auto metadata_name = metadata.first->GetApplicationName(); !metadata_name.empty()) {
             title_name = std::move(metadata_name);
         }
@@ -8474,9 +8456,14 @@ void MainWindow::UpdateWindowTitle(std::string_view title_name, std::string_view
     const auto window_title = override_title.empty() ? lichii_title : override_title;
 
     if (title_name.empty()) {
+        current_game_version.clear();
         setWindowTitle(QString::fromStdString(window_title));
     } else {
-        running_title_bar->SetGameTitle(QString::fromUtf8(title_name.data(), title_name.size()));
+        current_game_version = QString::fromUtf8(title_version.data(), title_version.size());
+        const auto game_title = QString::fromUtf8(title_name.data(), title_name.size());
+        running_title_bar->SetGameTitle(current_game_version.isEmpty()
+                                           ? game_title
+                                           : tr("%1 · %2").arg(game_title, current_game_version));
         const auto run_title = [window_title, title_name, title_version, gpu_vendor]() {
             if (title_version.empty()) {
                 return fmt::format("{} | {} | {}", window_title, title_name, gpu_vendor);
