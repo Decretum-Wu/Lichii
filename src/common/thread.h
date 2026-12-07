@@ -144,6 +144,7 @@ enum class PinnedRole : u32 { GpuFront, GpuBack, GuestCore };
 
 /// The experimental pin_gpu_threads setting (Windows and Linux): the split GPU thread's front and
 /// back each get a physical performance core of their own and the guest cores keep off those two.
+/// On Linux they all keep to one last-level cache where it has a core for each of them.
 /// On a CPU that gets the four-core plan (CoresForGpuBackCorePinning cores with SMT; Linux only)
 /// only the back is pinned, after ReserveGpuBackCore; the front and the guest cores are left as
 /// they are. Skipped, with one log line, on other CPUs with fewer than MinCoresForGpuThreadPinning
