@@ -1110,6 +1110,10 @@ void GameList::SetReportableProgramId(u64 program_id) {
     reportable_program_id = program_id;
 }
 
+void GameList::SetInstallAction(QAction* action) {
+    install_action = action;
+}
+
 void GameList::AddGamePopup(Spotlight::Menu& context_menu, u64 program_id, const std::string& path) {
     const auto group = [](Spotlight::Menu& parent, const QString& label, QStringView icon,
                           const QColor& color = Spotlight::Color::MenuInk()) {
@@ -1140,10 +1144,22 @@ void GameList::AddGamePopup(Spotlight::Menu& context_menu, u64 program_id, const
     updates->addSeparator();
     QAction* remove_update = updates->addAction(tr("Remove installed update"));
     QAction* remove_dlc = updates->addAction(tr("Remove all installed DLC"));
-    if (program_id != 0) {
+    // While an install writes the NAND, its contents can't be read or removed here.
+    const bool installing = install_action != nullptr && !install_action->isEnabled();
+    if (install_action != nullptr) {
+        install_content->setEnabled(install_action->isEnabled());
+        connect(install_action, &QAction::changed, install_content,
+                [install_content, source = install_action] {
+                    install_content->setEnabled(source->isEnabled());
+                });
+    }
+    if (program_id != 0 && !installing) {
         remove_update->setEnabled(
             ContentManager::HasInstalledUpdate(system.GetFileSystemController(), program_id));
         remove_dlc->setEnabled(ContentManager::HasInstalledDLC(system, program_id));
+    } else {
+        remove_update->setEnabled(false);
+        remove_dlc->setEnabled(false);
     }
     // NUP and NX archives: conversion, and the title and icon stored in the file.
     const bool is_loose_dump =

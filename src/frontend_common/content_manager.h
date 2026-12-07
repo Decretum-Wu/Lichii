@@ -59,13 +59,14 @@ inline std::vector<u64> GetAddOnContent(Core::System& system, const u64 program_
  * \brief Checks whether a title is installed in the NAND or on the SD card, where it can be removed
  * \param fs_controller [FileSystemController] reference from the Core::System instance
  * \param title_id Title ID to look for
+ * \param type Content record the title must have
  * \return 'true' if installed
  */
 inline bool IsInstalled(const Service::FileSystem::FileSystemController& fs_controller,
-                        const u64 title_id) {
-    const auto has = [title_id](const FileSys::RegisteredCache* contents) {
-        return contents != nullptr &&
-               contents->HasEntry(title_id, FileSys::ContentRecordType::Meta);
+                        const u64 title_id,
+                        const FileSys::ContentRecordType type = FileSys::ContentRecordType::Meta) {
+    const auto has = [title_id, type](const FileSys::RegisteredCache* contents) {
+        return contents != nullptr && contents->HasEntry(title_id, type);
     };
     return has(fs_controller.GetUserNANDContents()) || has(fs_controller.GetSDMCContents());
 }
@@ -78,7 +79,11 @@ inline bool IsInstalled(const Service::FileSystem::FileSystemController& fs_cont
  */
 inline bool HasInstalledUpdate(const Service::FileSystem::FileSystemController& fs_controller,
                                const u64 program_id) {
-    return IsInstalled(fs_controller, program_id | 0x800);
+    const u64 update_id = program_id | 0x800;
+    // An update NCA installed on its own has only a made-up CNMT with a Program record, which
+    // RemoveExistingEntry removes too.
+    return IsInstalled(fs_controller, update_id) ||
+           IsInstalled(fs_controller, update_id, FileSys::ContentRecordType::Program);
 }
 
 /**
