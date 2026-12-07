@@ -62,8 +62,13 @@ QString PathText(const fs::path& path) {
 }
 
 QString DateText(fs::file_time_type time) {
+#ifdef _MSC_VER
+    const auto system_time = std::chrono::clock_cast<std::chrono::system_clock>(time);
+#else
+    const auto system_time = fs::file_time_type::clock::to_sys(time);
+#endif
     const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
-        fs::file_time_type::clock::to_sys(time).time_since_epoch());
+        system_time.time_since_epoch());
     return QLocale().toString(QDateTime::fromMSecsSinceEpoch(milliseconds.count()),
                               QLocale::ShortFormat);
 }
