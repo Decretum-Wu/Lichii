@@ -180,8 +180,8 @@ TEST_CASE("The draw sample GPU trace writes its programs and data, then draws",
         }
         CHECK(reader.Error().empty());
         CHECK(end);
-        // Two programs, the vertices and the indices, then each frame's commands.
-        CHECK(writes == 4 + 4);
+        // Two programs, vertices, indices and shared resources, then each frame's commands.
+        CHECK(writes == 5 + 4);
         CHECK(submits == 4);
         CHECK(presents == 4);
     }

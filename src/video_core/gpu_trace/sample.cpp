@@ -19,6 +19,7 @@
 #include "video_core/gpu_trace/trace_file.h"
 #include "video_core/pte_kind.h"
 #include "video_core/textures/decoders.h"
+#include "video_core/textures/texture.h"
 
 namespace VideoCommon::GpuTrace {
 namespace {
@@ -162,6 +163,17 @@ constexpr u64 PixelProgramOffset = ProgramOffset + 0x1000;
 constexpr u64 VertexOffset = 0x110000;
 constexpr u64 IndexOffset = 0x111000;
 constexpr u64 UniformOffset = 0x120000;
+constexpr u64 ResourcesOffset = 0x130000;
+constexpr u64 TextureTableOffset = ResourcesOffset;
+constexpr u64 SamplerTableOffset = ResourcesOffset + 0x100;
+constexpr u64 TextureHandlesOffset = ResourcesOffset + 0x200;
+constexpr u64 SharedUniformsOffset = ResourcesOffset + 0x300;
+constexpr u64 StorageBindingOffset = ResourcesOffset + 0x400;
+constexpr u64 StorageOffset = ResourcesOffset + 0xa00;
+constexpr u64 ExtraVerticesOffset = ResourcesOffset + 0xb00;
+constexpr u64 SmallTexturesOffset = ResourcesOffset + 0xc00;
+constexpr u32 NumTextures = 4;
+constexpr u32 PixelStorageSlot = 0x510;
 constexpr u64 FramePushSize = 0x10000;
 constexpr u32 UniformSize = 0x100;
 constexpr u32 UniformBank = 3;
@@ -174,9 +186,8 @@ constexpr size_t NativeHeaderSize = 128;
 
 using Instruction = std::array<u32, 4>;
 
-/// c[3][offset] as an Ampere constant buffer operand.
-constexpr u32 Uniform(u32 offset) {
-    return (offset << 6) | (UniformBank << 22);
+constexpr u32 Uniform(u32 offset, u32 bank = UniformBank) {
+    return (offset << 6) | (bank << 22);
 }
 
 constexpr Instruction Exit{0x0000794d, 0, 0x03800000, 0};
@@ -203,7 +214,38 @@ constexpr std::array PixelProgram{
     Exit,
 };
 
-std::vector<u8> Program(std::span<const Instruction> code, bool pixel) {
+std::vector<Instruction> ResourceProgram(std::span<const Instruction> code, bool pixel) {
+    const auto add_reg = [](u32 out, u32 in) -> Instruction {
+        return {0x00007221 | (out << 16) | (out << 24), in, 0, 0};
+    };
+    const auto add_uniform = [](u32 out, u32 bank) -> Instruction {
+        return {0x00007a21 | (out << 16) | (out << 24), Uniform(0, bank), 0, 0};
+    };
+    std::vector<Instruction> program(code.begin(), code.end() - (pixel ? 1 : 2));
+    for (u32 bank = 4; bank <= 6; ++bank) {
+        program.push_back(add_uniform((bank - 4) % (pixel ? 3 : 2), bank));
+    }
+    if (pixel) {
+        program.push_back({0x00087802, 0, 0x00000f00, 0}); // MOV R8, 0
+        for (u32 i = 0; i < NumTextures; ++i) {
+            program.push_back({0x08047b60, 0x30800008 | (i << 8), 0x000e01ff, 0});
+            program.push_back(add_reg(i % 3, 4));
+        }
+        program.push_back({0x00087a02, Uniform(PixelStorageSlot, 0), 0x00000f00, 0});
+        program.push_back({0x00097a02, Uniform(PixelStorageSlot + 4, 0), 0x00000f00, 0});
+        program.push_back({0x08047381, 0, 0x001e8900, 0}); // LDG.E R4, [R8.64]
+        program.push_back(add_reg(0, 4));
+    } else {
+        for (u32 i = 1; i <= 2; ++i) {
+            program.push_back({0xff047321, 0x000080ff | (i << 12), 0, 0});
+            program.push_back(add_reg(i - 1, 4));
+        }
+    }
+    program.insert(program.end(), code.end() - (pixel ? 1 : 2), code.end());
+    return program;
+}
+
+std::vector<u8> Program(std::span<const Instruction> code, bool pixel, bool resources = false) {
     Shader::ProgramHeader sph;
     std::memset(&sph, 0, sizeof(sph));
     sph.common0.sph_type.Assign(pixel ? 2 : 1);
@@ -214,7 +256,15 @@ std::vector<u8> Program(std::span<const Instruction> code, bool pixel) {
         sph.ps.omap.target = 0xf;
     } else {
         sph.vtg.imap_generic_vector[0] = 0x3;
+        if (resources) {
+            sph.vtg.imap_generic_vector[1] = sph.vtg.imap_generic_vector[2] = 0x1;
+        }
         sph.vtg.omap_systemb.raw = 0xf0;
+    }
+    const auto resource_program =
+        resources ? ResourceProgram(code, pixel) : std::vector<Instruction>{};
+    if (resources) {
+        code = resource_program;
     }
     std::vector<u8> bytes(NativeHeaderSize + code.size_bytes());
     std::memcpy(bytes.data(), &sph, sizeof(sph));
@@ -227,6 +277,52 @@ constexpr std::array<f32, 20> Vertices{0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1,
                                        0, 0, 1, 0, 0, 1, 1, 1};
 constexpr std::array<u16, 12> Indices{6, 7, 8, 8, 7, 9, 9, 8, 7, 7, 8, 6};
 
+void WriteDrawResources(Writer& writer) {
+    using namespace Tegra::Texture;
+    std::array<u8, 0x1400> data{};
+    const auto put = [&](u64 offset, const auto& value) {
+        std::memcpy(data.data() + (offset - ResourcesOffset), &value, sizeof(value));
+    };
+    TSCEntry sampler{};
+    sampler.mag_filter.Assign(TextureFilter::Nearest);
+    sampler.min_filter.Assign(TextureFilter::Nearest);
+    sampler.mipmap_filter.Assign(TextureMipmapFilter::None);
+    for (u32 i = 0; i < NumTextures; ++i) {
+        const u64 offset = SmallTexturesOffset + i * 0x200;
+        const u64 address = GpuBase + offset;
+        TICEntry header{};
+        header.format.Assign(TextureFormat::A8B8G8R8);
+        header.r_type.Assign(ComponentType::UNORM);
+        header.g_type.Assign(ComponentType::UNORM);
+        header.b_type.Assign(ComponentType::UNORM);
+        header.a_type.Assign(ComponentType::UNORM);
+        header.x_source.Assign(SwizzleSource::R);
+        header.y_source.Assign(SwizzleSource::G);
+        header.z_source.Assign(SwizzleSource::B);
+        header.w_source.Assign(SwizzleSource::A);
+        header.address_low = static_cast<u32>(address);
+        header.address_high.Assign(static_cast<u32>(address >> 32));
+        header.header_version.Assign(TICHeaderVersion::BlockLinear);
+        header.texture_type.Assign(TextureType::Texture2D);
+        header.normalized_coords.Assign(1);
+        put(TextureTableOffset + (i + 1) * sizeof(header), header);
+        put(SamplerTableOffset + (i + 1) * sizeof(sampler), sampler);
+        put(TextureHandlesOffset + i * sizeof(u32), i + 1);
+        put(offset, 0xff000001U + i);
+    }
+    for (u32 i = 0; i < 3; ++i) {
+        put(SharedUniformsOffset + i * 0x40, 0.001f * static_cast<f32>(i + 1));
+    }
+    put(StorageBindingOffset + PixelStorageSlot, GpuBase + StorageOffset);
+    put(StorageBindingOffset + PixelStorageSlot + 8, u64{0x100});
+    put(StorageOffset, 0.01f);
+    for (u32 i = 0; i < 10; ++i) {
+        put(ExtraVerticesOffset + i * sizeof(f32), 0.001f * static_cast<f32>(i));
+        put(ExtraVerticesOffset + 0x40 + i * sizeof(f32), 0.001f * static_cast<f32>(10 - i));
+    }
+    writer.WriteMemory(PhysicalBase + ResourcesOffset, AsBytes(data));
+}
+
 void Viewport(Commands& commands, f32 x, f32 y, f32 width, f32 height) {
     commands.Method(MAXWELL3D_REG_INDEX(viewport_transform),
                     {std::bit_cast<u32>(width / 2), std::bit_cast<u32>(height / 2),
@@ -234,7 +330,7 @@ void Viewport(Commands& commands, f32 x, f32 y, f32 width, f32 height) {
                      std::bit_cast<u32>(y + height / 2), std::bit_cast<u32>(0.5f)});
 }
 
-Commands DrawSetup() {
+Commands DrawSetup(bool resources) {
     Commands commands = BindTarget();
     using Pipeline = Maxwell3D::Regs::Pipeline;
     using ShaderType = Maxwell3D::Regs::ShaderType;
@@ -251,16 +347,21 @@ Commands DrawSetup() {
     bind_program(ShaderType::VertexB, VertexProgramOffset);
     bind_program(ShaderType::Pixel, PixelProgramOffset);
 
-    Maxwell3D::Regs::VertexAttribute attribute{};
-    attribute.size.Assign(Maxwell3D::Regs::VertexAttribute::Size::Size_R32_G32);
-    attribute.type.Assign(Maxwell3D::Regs::VertexAttribute::Type::Float);
-    commands.Method(MAXWELL3D_REG_INDEX(vertex_attrib_format), {attribute.hex});
-    const u64 vertices = GpuBase + VertexOffset;
-    // SET_VERTEX_STREAM_SIZE_A/B of stream 0 (NativeVertexStreamSize).
-    commands.Method(0x600 / sizeof(u32), {0, static_cast<u32>(sizeof(Vertices))});
-    commands.Method(MAXWELL3D_REG_INDEX(vertex_streams),
-                    {(1u << 12) | (2 * sizeof(f32)), static_cast<u32>(vertices >> 32),
-                     static_cast<u32>(vertices)});
+    for (u32 stream = 0; stream < (resources ? 3U : 1U); ++stream) {
+        Maxwell3D::Regs::VertexAttribute attribute{};
+        using Size = Maxwell3D::Regs::VertexAttribute::Size;
+        attribute.size.Assign(stream == 0 ? Size::Size_R32_G32 : Size::Size_R32);
+        attribute.type.Assign(Maxwell3D::Regs::VertexAttribute::Type::Float);
+        attribute.buffer.Assign(stream);
+        commands.Method(MAXWELL3D_REG_INDEX(vertex_attrib_format) + stream, {attribute.hex});
+        const u64 vertices =
+            GpuBase + (stream == 0 ? VertexOffset : ExtraVerticesOffset + (stream - 1) * 0x40);
+        const u32 stride = (stream == 0 ? 2 : 1) * sizeof(f32);
+        commands.Method(0x600 / sizeof(u32) + 2 * stream, {0, 10 * stride});
+        commands.Method(MAXWELL3D_REG_INDEX(vertex_streams) + 4 * stream,
+                        {(1u << 12) | stride, static_cast<u32>(vertices >> 32),
+                         static_cast<u32>(vertices)});
+    }
     const u64 indices = GpuBase + IndexOffset;
     const u64 indices_end = indices + sizeof(Indices);
     commands.Method(MAXWELL3D_REG_INDEX(index_buffer),
@@ -274,11 +375,32 @@ Commands DrawSetup() {
                     {Width << 16, Height << 16, std::bit_cast<u32>(0.0f),
                      std::bit_cast<u32>(1.0f)});
 
-    const u64 uniforms = GpuBase + UniformOffset;
-    commands.Method(MAXWELL3D_REG_INDEX(const_buffer),
-                    {UniformSize, static_cast<u32>(uniforms >> 32), static_cast<u32>(uniforms)});
-    commands.Method(MAXWELL3D_REG_INDEX(bind_groups[0].raw_config), {1 | (UniformBank << 4)});
-    commands.Method(MAXWELL3D_REG_INDEX(bind_groups[4].raw_config), {1 | (UniformBank << 4)});
+    const auto bind_uniform = [&](u32 bank, u64 offset, u32 size, bool vertex) {
+        const u64 uniforms = GpuBase + offset;
+        commands.Method(MAXWELL3D_REG_INDEX(const_buffer),
+                        {size, static_cast<u32>(uniforms >> 32), static_cast<u32>(uniforms)});
+        if (vertex) {
+            commands.Method(MAXWELL3D_REG_INDEX(bind_groups[0].raw_config), {1 | (bank << 4)});
+        }
+        commands.Method(MAXWELL3D_REG_INDEX(bind_groups[4].raw_config), {1 | (bank << 4)});
+    };
+    if (resources) {
+        const auto pool = [&](u32 method, u64 offset) {
+            const u64 address = GpuBase + offset;
+            commands.Method(method, {static_cast<u32>(address >> 32), static_cast<u32>(address),
+                                     NumTextures});
+        };
+        pool(MAXWELL3D_REG_INDEX(tex_header), TextureTableOffset);
+        pool(MAXWELL3D_REG_INDEX(tex_sampler), SamplerTableOffset);
+        commands.Method(MAXWELL3D_REG_INDEX(sampler_binding),
+                        {static_cast<u32>(Maxwell3D::Regs::SamplerBinding::ViaHeaderBinding)});
+        bind_uniform(0, StorageBindingOffset, 0x600, false);
+        bind_uniform(2, TextureHandlesOffset, 0x100, false);
+        for (u32 i = 0; i < 3; ++i) {
+            bind_uniform(4 + i, SharedUniformsOffset + i * 0x40, 0x40, true);
+        }
+    }
+    bind_uniform(UniformBank, UniformOffset, UniformSize, true);
     commands.Method(MAXWELL3D_REG_INDEX(blend.color_source),
                     {static_cast<u32>(Maxwell3D::Regs::Blend::Factor::SourceAlpha_D3D),
                      static_cast<u32>(Maxwell3D::Regs::Blend::Factor::OneMinusSourceAlpha_D3D)});
@@ -288,11 +410,18 @@ Commands DrawSetup() {
 /// Draws a quad at pixel rectangle (x, y, width, height) in `color`, written to the constant
 /// buffer just before the draw.
 void Quad(Commands& commands, u32 x, u32 y, u32 width, u32 height, std::array<f32, 4> color,
-          bool indexed, u32 first) {
+          bool indexed, u32 first, u32 uniform_memory) {
     const f32 scale_x = 2.0f * static_cast<f32>(width) / FloatWidth;
     const f32 scale_y = 2.0f * static_cast<f32>(height) / FloatHeight;
     const f32 offset_x = 2.0f * static_cast<f32>(x) / FloatWidth - 1.0f;
     const f32 offset_y = 2.0f * static_cast<f32>(y) / FloatHeight - 1.0f;
+    if (uniform_memory != 0) {
+        const u64 uniforms = GpuBase + UniformOffset + uniform_memory * 0x1000;
+        commands.Method(MAXWELL3D_REG_INDEX(const_buffer),
+                        {UniformSize, static_cast<u32>(uniforms >> 32), static_cast<u32>(uniforms)});
+        commands.Method(MAXWELL3D_REG_INDEX(bind_groups[0].raw_config), {1 | (UniformBank << 4)});
+        commands.Method(MAXWELL3D_REG_INDEX(bind_groups[4].raw_config), {1 | (UniformBank << 4)});
+    }
     commands.Method(MAXWELL3D_REG_INDEX(const_buffer.offset), {0});
     commands.Method(MAXWELL3D_REG_INDEX(const_buffer.buffer),
                     {std::bit_cast<u32>(scale_x), std::bit_cast<u32>(scale_y),
@@ -311,8 +440,8 @@ void Quad(Commands& commands, u32 x, u32 y, u32 width, u32 height, std::array<f3
 
 /// Draws [first, last) of one frame's overlapping quads with state changes and clears between
 /// them. The seed carries the frame's quads from one part to the next.
-Commands DrawFrame(u32 frame, u32 first, u32 last, u32& seed) {
-    Commands commands = frame == 0 && first == 0 ? DrawSetup() : Commands{};
+Commands DrawFrame(u32 frame, u32 first, u32 last, u32& seed, bool resources = false) {
+    Commands commands = frame == 0 && first == 0 ? DrawSetup(resources) : Commands{};
     if (first == 0) {
         commands.Method(MAXWELL3D_REG_INDEX(depth_test_enable), {0});
         commands.Clear({0.1f * static_cast<f32>(frame), 0.1f, 0.2f, 1.0f}, nullptr);
@@ -363,14 +492,15 @@ Commands DrawFrame(u32 frame, u32 first, u32 last, u32& seed) {
             static_cast<f32>(rgb & 0xff) / 255.0f, static_cast<f32>((rgb >> 8) & 0xff) / 255.0f,
             static_cast<f32>((rgb >> 16) & 0xff) / 255.0f, draw >= 150 && draw < 200 ? 0.5f : 1.0f};
         const bool indexed = draw % 3 == 0;
-        Quad(commands, x, y, width, height, color, indexed, indexed ? (draw % 2) * 6 : 0);
+        Quad(commands, x, y, width, height, color, indexed, indexed ? (draw % 2) * 6 : 0,
+             resources ? 1 + draw % 3 : 0);
     }
     return commands;
 }
 
 Commands DrawFrame(u32 frame) {
     u32 seed = 0x9e3779b9u * (frame + 1);
-    return DrawFrame(frame, 0, DrawsPerFrame, seed);
+    return DrawFrame(frame, 0, DrawsPerFrame, seed, true);
 }
 } // Anonymous namespace
 
@@ -412,10 +542,11 @@ bool WriteDrawSampleTrace(const std::filesystem::path& path) {
         return false;
     }
     WriteSampleSnapshot(writer);
-    writer.WriteMemory(PhysicalBase + VertexProgramOffset, Program(VertexProgram, false));
-    writer.WriteMemory(PhysicalBase + PixelProgramOffset, Program(PixelProgram, true));
+    writer.WriteMemory(PhysicalBase + VertexProgramOffset, Program(VertexProgram, false, true));
+    writer.WriteMemory(PhysicalBase + PixelProgramOffset, Program(PixelProgram, true, true));
     writer.WriteMemory(PhysicalBase + VertexOffset, AsBytes(Vertices));
     writer.WriteMemory(PhysicalBase + IndexOffset, AsBytes(Indices));
+    WriteDrawResources(writer);
     constexpr u64 Frame = 16'666'667;
     for (u32 frame = 0; frame < DrawFrames; ++frame) {
         Submit(writer, PushOffset + frame * FramePushSize, DrawFrame(frame));
