@@ -1,0 +1,202 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+)
+
+var gameBananaAPI = "https://gamebanana.com/apiv11/Mod/"
+
+const (
+	gameBananaRefreshPause = time.Second
+	gameBananaMaxResponse  = 1 << 20
+	gameBananaMaxFiles     = 8
+)
+
+type gameBananaRemoteFile struct {
+	ID          int64  `json:"_idRow"`
+	Name        string `json:"_sFile"`
+	SizeBytes   int64  `json:"_nFilesize"`
+	Added       int64  `json:"_tsDateAdded"`
+	DownloadURL string `json:"_sDownloadUrl"`
+	Archived    bool   `json:"_bIsArchived"`
+	Analysis    string `json:"_sAnalysisResult"`
+	Antivirus   string `json:"_sAvResult"`
+}
+
+type gameBananaRemoteMod struct {
+	ErrorCode string                 `json:"_sErrorCode"`
+	Withheld  bool                   `json:"_bIsWithheld"`
+	Trashed   bool                   `json:"_bIsTrashed"`
+	Private   bool                   `json:"_bIsPrivate"`
+	Files     []gameBananaRemoteFile `json:"_aFiles"`
+}
+
+func fetchGameBananaMod(ctx context.Context, client *http.Client, id int64) (gameBananaRemoteMod, error) {
+	var remote gameBananaRemoteMod
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, gameBananaAPI+strconv.FormatInt(id, 10)+
+		"?_csvProperties=_aFiles,_bIsWithheld,_bIsTrashed,_bIsPrivate", nil)
+	if err != nil {
+		return remote, err
+	}
+	r.Header.Set("Accept", "application/json")
+	r.Header.Set("User-Agent", "Lichii-ModStore/1 (+https://github.com/zortos293/lichii)")
+	res, err := client.Do(r)
+	if err != nil {
+		return remote, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return remote, fmt.Errorf("HTTP %d", res.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, gameBananaMaxResponse+1))
+	if err != nil {
+		return remote, err
+	}
+	if len(body) > gameBananaMaxResponse {
+		return remote, errors.New("response too large")
+	}
+	if err := json.Unmarshal(body, &remote); err != nil {
+		return remote, err
+	}
+	if remote.ErrorCode != "" {
+		return remote, fmt.Errorf("GameBanana error %s", remote.ErrorCode)
+	}
+	return remote, nil
+}
+
+func currentGameBananaFiles(previous []gameBananaFile, remote gameBananaRemoteMod) []gameBananaFile {
+	files := []gameBananaFile{}
+	if remote.Withheld || remote.Trashed || remote.Private {
+		return files
+	}
+	known := make(map[int64]gameBananaFile, len(previous))
+	for _, file := range previous {
+		known[file.ID] = file
+	}
+	for _, f := range remote.Files {
+		if f.Archived || f.Analysis != "ok" || f.Antivirus != "clean" || f.ID <= 0 || f.SizeBytes <= 0 ||
+			f.Added <= 0 || !validText(f.Name, 240, false) ||
+			f.DownloadURL != gameBananaOrigin+"/dl/"+strconv.FormatInt(f.ID, 10) {
+			continue
+		}
+		file := gameBananaFile{ID: f.ID, Name: f.Name, SizeBytes: f.SizeBytes,
+			UploadedAt: time.Unix(f.Added, 0).UTC(), DownloadURL: f.DownloadURL, BuildIDs: []string{}}
+		if old, ok := known[f.ID]; ok {
+			file.AmbiguousLayout = old.AmbiguousLayout
+			file.UnsupportedLayout = old.UnsupportedLayout
+			if old.SizeBytes == f.SizeBytes && old.Name == f.Name {
+				file.SHA256, file.BuildIDs = old.SHA256, old.BuildIDs
+			}
+		}
+		files = append(files, file)
+	}
+	slices.SortStableFunc(files, func(a, b gameBananaFile) int { return b.UploadedAt.Compare(a.UploadedAt) })
+	return files[:min(len(files), gameBananaMaxFiles)]
+}
+
+func (s *store) refreshGameBanana(ctx context.Context, client *http.Client, pause time.Duration) (checked, changed int, err error) {
+	type listing struct {
+		id  string
+		raw string
+	}
+	var listings []listing
+	rows, err := s.db.QueryContext(ctx, "SELECT mod_id, metadata FROM gamebanana ORDER BY mod_id")
+	if err != nil {
+		return 0, 0, err
+	}
+	for rows.Next() {
+		var l listing
+		if err := rows.Scan(&l.id, &l.raw); err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		listings = append(listings, l)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	defer func() {
+		if changed != 0 {
+			s.invalidateCatalog()
+		}
+	}()
+	for i, l := range listings {
+		if i != 0 {
+			select {
+			case <-ctx.Done():
+				return checked, changed, ctx.Err()
+			case <-time.After(pause):
+			}
+		}
+		var metadata gameBananaMetadata
+		if err := json.Unmarshal([]byte(l.raw), &metadata); err != nil {
+			return checked, changed, err
+		}
+		remote, err := fetchGameBananaMod(ctx, client, metadata.ID)
+		if err != nil {
+			if ctx.Err() != nil {
+				return checked, changed, ctx.Err()
+			}
+			log.Printf("GameBanana refresh: %s: %v", l.id, err)
+			continue
+		}
+		checked++
+		files := currentGameBananaFiles(metadata.Files, remote)
+		before, err := json.Marshal(metadata.Files)
+		if err != nil {
+			return checked, changed, err
+		}
+		after, err := json.Marshal(files)
+		if err != nil {
+			return checked, changed, err
+		}
+		if bytes.Equal(before, after) {
+			continue
+		}
+		metadata.Files = files
+		updated, err := json.Marshal(metadata)
+		if err != nil {
+			return checked, changed, err
+		}
+		result, err := s.db.ExecContext(ctx, "UPDATE gamebanana SET metadata=? WHERE mod_id=? AND metadata=?",
+			string(updated), l.id, l.raw)
+		if err != nil {
+			return checked, changed, err
+		}
+		if n, err := result.RowsAffected(); err == nil && n == 1 {
+			changed++
+		}
+	}
+	return checked, changed, nil
+}
+
+func (s *store) refreshGameBananaEvery(ctx context.Context, interval time.Duration) {
+	client := &http.Client{Timeout: 20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	wait := time.Minute
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = interval
+		checked, changed, err := s.refreshGameBanana(ctx, client, gameBananaRefreshPause)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("GameBanana refresh failed after %d listings: %v", checked, err)
+			continue
+		}
+		log.Printf("GameBanana refresh: checked %d listings, updated %d", checked, changed)
+	}
+}
