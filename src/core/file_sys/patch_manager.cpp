@@ -1798,10 +1798,7 @@ VirtualFile PatchManager::PatchRomFS(const NCA* base_nca, VirtualFile base_romfs
             romfs = patched.GetRomFS();
         }
     } else if (!update && packed_update_raw && base_nca &&
-               std::ranges::none_of(disabled, [](std::string_view name) {
-                   return name == "Update" || name == "Update (NAND)" || name == "Update (SDMC)" ||
-                          name.starts_with("Update@");
-               })) {
+               std::ranges::find(disabled, "Update") == disabled.end()) {
         const NCA packed{packed_update_raw, base_nca};
         if (packed.GetStatus() == Loader::ResultStatus::Success && packed.GetRomFS()) {
             LOG_INFO(Loader, "    RomFS: Update (PACKED) applied successfully");
@@ -1823,7 +1820,7 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw) const {
     }
 
     std::vector<Patch> out;
-    const auto disabled = GetDisabledAddons();
+    const auto& disabled = Settings::values.disabled_addons[title_id];
 
     // Game Updates
     const auto update_tid = GetUpdateTitleID(title_id);
@@ -2227,11 +2224,22 @@ std::optional<u32> PatchManager::GetGameVersion() const {
     return version || !parent_title_id ? version : content_provider.GetEntryVersion(*parent_title_id);
 }
 
-std::optional<std::string> PatchManager::GetEnabledUpdateDisplayVersion() const {
+std::optional<std::string> PatchManager::GetEnabledUpdateDisplayVersion(
+    bool include_revision) const {
     const auto update = SelectUpdate(GetDisabledAddons());
     const auto program = update ? update->Read(ContentRecordType::Program) : nullptr;
-    if (!program || !NCA{program}.GetExeFS()) {
+    if (!program) {
         return std::nullopt;
+    }
+    const NCA nca{program};
+    if (!nca.GetExeFS() && !nca.GetRomFS()) {
+        if (nca.GetStatus() != Loader::ResultStatus::ErrorMissingBKTRBaseRomFS) {
+            return std::nullopt;
+        }
+        const auto base = content_provider.GetEntry(title_id, ContentRecordType::Program);
+        if (!base || !NCA{program, base.get()}.GetRomFS()) {
+            return std::nullopt;
+        }
     }
     if (update->entry && !update->entry->version_string.empty()) {
         return update->entry->version_string;
@@ -2245,8 +2253,8 @@ std::optional<std::string> PatchManager::GetEnabledUpdateDisplayVersion() const 
             }
         }
     }
-    const auto version = update->NumericVersion();
-    return FormatTitleVersion(version.value_or(0));
+    return include_revision ? FormatTitleVersion(update->NumericVersion().value_or(0))
+                            : std::string{};
 }
 
 std::string PatchManager::GetBaseDisplayVersion() const {

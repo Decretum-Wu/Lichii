@@ -340,6 +340,7 @@ public:
     Banner(const Tile& tile, bool suspended, const QImage& frame, const QString& playtime,
            const QRectF& from, QWidget* parent);
 
+    void RefreshVersion(const Tile& current);
     int ButtonAt(QPoint position) const;
 
 signals:

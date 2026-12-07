@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <iterator>
 #include <memory>
 #include <utility>
 
@@ -124,9 +125,18 @@ void ConfigurePerGameAddons::ApplyConfiguration() {
 
     disabled_addons = FileSys::StoredDisabledAddons(title_id, std::move(disabled_addons));
 
-    std::sort(disabled_addons.begin(), disabled_addons.end());
     auto& stored = Settings::values.disabled_addons;
     const auto previous = stored.find(title_id);
+    if (!show_installed_updates && previous != stored.end()) {
+        std::ranges::copy_if(previous->second, std::back_inserter(disabled_addons),
+                             [](std::string_view key) {
+                                 return key == "Update" || key == "Update (NAND)" ||
+                                        key == "Update (SDMC)" || key.starts_with("Update@");
+                             });
+    }
+    std::ranges::sort(disabled_addons);
+    disabled_addons.erase(std::unique(disabled_addons.begin(), disabled_addons.end()),
+                          disabled_addons.end());
     if (previous == stored.end() ? !disabled_addons.empty()
                                  : previous->second != disabled_addons) {
         if (disabled_addons.empty()) {
@@ -351,6 +361,7 @@ void ConfigurePerGameAddons::LoadConfiguration() {
     if (!loader) {
         return;
     }
+    show_installed_updates = loader->BootsInstalledUpdate();
 
     FileSys::VirtualFile update_raw;
     loader->ReadUpdateRaw(update_raw);
@@ -372,7 +383,7 @@ void ConfigurePerGameAddons::LoadConfiguration() {
     }
 
     for (const auto& patch : patches) {
-        if (patch.type == FileSys::PatchType::Update && !loader->BootsInstalledUpdate()) {
+        if (patch.type == FileSys::PatchType::Update && !show_installed_updates) {
             continue;
         }
         const auto name = QString::fromStdString(patch.name);

@@ -954,6 +954,10 @@ bool AppLoader_NX::BootsInstalledUpdate() const {
     return impl->native && impl->native->BootsInstalledUpdate();
 }
 
+ResultStatus AppLoader_NX::ReadBootSourceProgramId(u64& program_id) {
+    return impl->native ? impl->native->ReadProgramId(program_id) : ReadProgramId(program_id);
+}
+
 ResultStatus AppLoader_NX::ReadProgramId(u64& out_program_id) {
     if (impl->status != ResultStatus::Success) {
         return impl->status;
@@ -1062,6 +1066,14 @@ ResultStatus AppLoader_NX::ReadBaseDisplayVersion(std::string& version) {
         }
     }
     return impl->native->ReadDisplayVersion(version);
+}
+
+ResultStatus AppLoader_NX::ReadBootFileVersion(std::string& version, BootVersionFormat format) {
+    if (format == BootVersionFormat::DisplayOnly && impl->status == ResultStatus::Success) {
+        version = impl->Archive().snapshot_display_version(impl->selected);
+        return version.empty() ? ResultStatus::ErrorNoControl : ResultStatus::Success;
+    }
+    return ReadDisplayVersion(version);
 }
 
 std::optional<std::string> AppLoader_NX::ReadContainerUpdateVersion() const {

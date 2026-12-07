@@ -360,7 +360,12 @@ public:
      */
     virtual ResultStatus ReadDisplayVersion(std::string& version);
 
-    [[nodiscard]] std::string ReadBootVersion(Core::System& system);
+    enum class BootVersionFormat { DisplayOrRevision, DisplayOnly };
+    [[nodiscard]] std::string ReadBootVersion(
+        Core::System& system, BootVersionFormat format = BootVersionFormat::DisplayOrRevision);
+    virtual ResultStatus ReadBootSourceProgramId(u64& program_id) {
+        return ReadProgramId(program_id);
+    }
     [[nodiscard]] virtual std::optional<std::string> ReadContainerUpdateVersion() const {
         return std::nullopt;
     }
@@ -391,6 +396,9 @@ public:
     }
 
 protected:
+    virtual ResultStatus ReadBootFileVersion(std::string& version, BootVersionFormat) {
+        return ReadDisplayVersion(version);
+    }
     virtual ResultStatus ReadBaseDisplayVersion(std::string& version) {
         return ReadDisplayVersion(version);
     }

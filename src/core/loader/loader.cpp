@@ -398,14 +398,15 @@ ResultStatus AppLoader::ReadDisplayVersion(std::string& version) {
     return ResultStatus::Success;
 }
 
-std::string AppLoader::ReadBootVersion(Core::System& system) {
+std::string AppLoader::ReadBootVersion(Core::System& system, BootVersionFormat format) {
     std::string version;
     u64 source_id{};
-    if (BootsInstalledUpdate() && ReadProgramId(source_id) == ResultStatus::Success &&
+    if (BootsInstalledUpdate() && ReadBootSourceProgramId(source_id) == ResultStatus::Success &&
         source_id != 0) {
         const FileSys::PatchManager patches{source_id, system.GetFileSystemController(),
                                             system.GetContentProvider()};
-        if (auto update_version = patches.GetEnabledUpdateDisplayVersion()) {
+        const bool include_revision = format == BootVersionFormat::DisplayOrRevision;
+        if (auto update_version = patches.GetEnabledUpdateDisplayVersion(include_revision)) {
             return std::move(*update_version);
         }
         if (ReadBaseDisplayVersion(version) == ResultStatus::Success && !version.empty()) {
@@ -413,7 +414,7 @@ std::string AppLoader::ReadBootVersion(Core::System& system) {
         }
         return patches.GetBaseDisplayVersion();
     }
-    return ReadDisplayVersion(version) == ResultStatus::Success ? version : std::string{};
+    return ReadBootFileVersion(version, format) == ResultStatus::Success ? version : std::string{};
 }
 
 std::optional<std::string> AppLoader::ReadMainBuildIdHex(Core::System& system) {

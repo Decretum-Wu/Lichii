@@ -3187,7 +3187,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         QList<CompatibilityReporting::Addon> mods;
         QList<CompatibilityReporting::Addon> updates;
         u64 source_id{};
-        report_loader.ReadProgramId(source_id);
+        report_loader.ReadBootSourceProgramId(source_id);
         const FileSys::PatchManager source_patches(source_id != 0 ? source_id : report_program_id,
                                                    QtCommon::system->GetFileSystemController(),
                                                    QtCommon::system->GetContentProvider());
@@ -3401,7 +3401,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         KeepOnScreen(this);
     }
     CheckNextendoOnlineStatus();
-    CheckNextendoGameVersion(title_id, title_version);
+    CheckNextendoGameVersion(title_id);
     nextendo_social_timer.start(Common::Nextendo::FriendsRefreshInterval);
     UpdateNextendoSocial();
     OnStartGame();
@@ -3636,6 +3636,7 @@ void MainWindow::OnEmulationStopped() {
     }
 
     emulation_running = false;
+    current_game_version.clear();
     game_paused = false;
     if (game_suspended) {
         // Settings may be open over the game, showing the player's Mute in the setting already.
@@ -8295,11 +8296,13 @@ void MainWindow::CheckNextendoOnlineStatus() {
         }));
 }
 
-void MainWindow::CheckNextendoGameVersion(u64 title_id, std::string version) {
+void MainWindow::CheckNextendoGameVersion(u64 title_id) {
     if (!Common::Nextendo::OnlinePlayActive()) {
         return;
     }
-    nextendo_version_check.emplace(title_id, std::move(version));
+    nextendo_version_check.emplace(title_id, QtCommon::system->GetAppLoader().ReadBootVersion(
+                                                 *QtCommon::system,
+                                                 Loader::AppLoader::BootVersionFormat::DisplayOnly));
     if (nextendo_catalog_watcher.isRunning()) {
         return;
     }
@@ -8417,7 +8420,7 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
 
     const FileSys::PatchManager pm(program_id, QtCommon::system->GetFileSystemController(),
                                    QtCommon::system->GetContentProvider());
-    auto title_version = QtCommon::system->GetAppLoader().ReadBootVersion(*QtCommon::system);
+    const auto title_version = QtCommon::system->GetAppLoader().ReadBootVersion(*QtCommon::system);
     if (const auto metadata = pm.GetControlMetadata(); metadata.first != nullptr) {
         if (auto metadata_name = metadata.first->GetApplicationName(); !metadata_name.empty()) {
             title_name = std::move(metadata_name);
@@ -8443,7 +8446,7 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
 
     UpdateWindowTitle(title_name, title_version,
                       QtCommon::system->GPU().Renderer().GetDeviceVendor());
-    CheckNextendoGameVersion(program_id, std::move(title_version));
+    CheckNextendoGameVersion(program_id);
 
     // Switch to record playtime for the running program
     if (play_time_manager)
@@ -8462,7 +8465,6 @@ void MainWindow::UpdateWindowTitle(std::string_view title_name, std::string_view
     const auto window_title = override_title.empty() ? lichii_title : override_title;
 
     if (title_name.empty()) {
-        current_game_version.clear();
         setWindowTitle(QString::fromStdString(window_title));
     } else {
         current_game_version = QString::fromUtf8(title_version.data(), title_version.size());
@@ -9467,7 +9469,9 @@ void MainWindow::OnLanguageChanged(const QString& locale) {
 
     ui->retranslateUi(this);
     multiplayer_state->retranslateUi();
-    UpdateWindowTitle();
+    if (!emulation_running) {
+        UpdateWindowTitle();
+    }
     // The status bar's buttons are named in code, so retranslateUi leaves them as they were.
     UpdateStatusButtons();
 #ifdef HAS_RESHADE

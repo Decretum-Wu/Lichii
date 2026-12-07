@@ -395,6 +395,22 @@ TEST_CASE("NX: a native base supports external updates and version disabling",
                       4096, std::string_view(archive) == "native_external_base.nx" ? 0x11 : 0x22));
             CHECK(build_byte(true) ==
                   (std::string_view(archive) == "native_external_base.nx" ? 0x11 : 0x22));
+
+            const auto packed = provider.GetEntryForVersion(
+                FileSys::GetUpdateTitleID(ApplicationId), FileSys::ContentRecordType::Program, 2);
+            REQUIRE(packed);
+            provider.ClearAllEntries();
+            Settings::values.disabled_addons[ApplicationId] = {"Update@131072"};
+            const auto patched = patches.PatchRomFS(base.get(), base->GetRomFS(),
+                                                     FileSys::ContentRecordType::Program, packed);
+            const auto tree = FileSys::ExtractRomFS(patched);
+            REQUIRE(tree);
+            REQUIRE(tree->GetFile("data.bin"));
+            CHECK(tree->GetFile("data.bin")->ReadAllBytes() == std::vector<u8>(4096, 0x33));
+            Settings::values.disabled_addons[ApplicationId] = {"Update"};
+            CHECK(patches.PatchRomFS(base.get(), base->GetRomFS(),
+                                     FileSys::ContentRecordType::Program, packed) ==
+                  base->GetRomFS());
         }
     }
 }
@@ -439,6 +455,8 @@ TEST_CASE("Boot version follows the enabled update source and version", "[boot-v
         manual.AddEntryWithVersion(FileSys::TitleType::Update, FileSys::ContentRecordType::Program,
                                    update_id, 0xA0000, "", update_file);
         CHECK(loader.ReadBootVersion(system) == "v655360");
+        CHECK(loader.ReadBootVersion(system, Loader::AppLoader::BootVersionFormat::DisplayOnly)
+                  .empty());
         Settings::values.disabled_addons[id] = {"Update@655360"};
         CHECK(loader.ReadBootVersion(system) == "1.9.0");
         Settings::values.disabled_addons[id].push_back("Update@589824");

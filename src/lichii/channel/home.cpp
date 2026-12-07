@@ -766,6 +766,9 @@ void Home::Rebuild() {
     // Banners are looked up behind the games shown (the library does so too, and a suspended
     // game's own tile isn't in it); an open banner asks for its own (OpenBanner).
     for (const auto& tile : tiles) {
+        if (banner) {
+            banner->RefreshVersion(tile);
+        }
         if (tile.program_id != 0) {
             Spotlight::HeroArt::Instance().Prefetch(tile.program_id, tile.title);
         }
@@ -1348,8 +1351,11 @@ bool Home::IsSuspendedTile(const Tile& tile) const {
 
 void Home::OpenBanner(int index) {
     CloseBanner();
-    const Tile& tile = tiles[index];
+    Tile tile = tiles[index];
     const bool suspended = IsSuspendedTile(tile);
+    if (suspended) {
+        tile.version = suspended_game.version;
+    }
     // The library's requests may have pushed this game's art out of the cache: asked for again,
     // it is read back from disk (or looked up) and the banner repaints when it is ready.
     if (tile.program_id != 0) {
@@ -3197,6 +3203,15 @@ void Banner::Announce() {
     const QString description = GameDetails();
     if (accessibleDescription() != description) {
         setAccessibleDescription(description);
+    }
+}
+
+void Banner::RefreshVersion(const Tile& current) {
+    if (!suspended && current.path == tile.path && current.program_id == tile.program_id &&
+        current.version != tile.version) {
+        tile.version = current.version;
+        Announce();
+        update();
     }
 }
 

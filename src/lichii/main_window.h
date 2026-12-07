@@ -547,7 +547,7 @@ private:
     void CheckNextendoOnlineStatus();
     // When a game boots with online play on: says when the signed game catalogue doesn't accept
     // its version.
-    void CheckNextendoGameVersion(u64 title_id, std::string version);
+    void CheckNextendoGameVersion(u64 title_id);
     // While a game runs: refreshes the friend list the friend service reads and sends presence.
     void UpdateNextendoSocial();
     // Pulls the Nextendo nickname and picture into the current user. Not while a game runs, as

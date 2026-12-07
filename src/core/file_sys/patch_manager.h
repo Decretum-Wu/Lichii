@@ -109,7 +109,8 @@ public:
     // Edition installed as the update of a Switch 1 base runs as Switch 2.
     [[nodiscard]] std::optional<u64> GetSwitch2ProgramId(std::optional<u64> base) const;
 
-    [[nodiscard]] std::optional<std::string> GetEnabledUpdateDisplayVersion() const;
+    [[nodiscard]] std::optional<std::string> GetEnabledUpdateDisplayVersion(
+        bool include_revision) const;
     [[nodiscard]] std::string GetBaseDisplayVersion() const;
 
     // Currently tracked NSO patches:
