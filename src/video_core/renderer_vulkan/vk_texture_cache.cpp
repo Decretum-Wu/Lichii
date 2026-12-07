@@ -2973,6 +2973,11 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
                     .depth = (std::min)(dst.info.size.depth, src.info.size.depth),
                 },
         };
+        // A source narrower than one destination texel leaves nothing to copy.
+        if (one_copy.extent.width == 0 || one_copy.extent.height == 0 ||
+            one_copy.extent.depth == 0) {
+            return;
+        }
         return ReinterpretImage(dst, src, std::span{&one_copy, 1});
     }
     boost::container::small_vector<VkImageCopy, 16> vk_copies(copies.size());
