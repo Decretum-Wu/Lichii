@@ -17,7 +17,7 @@
 #endif
 #include "audio_core/sink/null_sink.h"
 #include "common/logging.h"
-#include "common/settings_enums.h"
+#include "common/settings.h"
 
 namespace AudioCore::Sink {
 namespace {
@@ -139,6 +139,14 @@ std::vector<std::string> GetDeviceListForSink(Settings::AudioEngine sink_id, boo
 
 std::unique_ptr<Sink> CreateSinkFromID(Settings::AudioEngine sink_id, std::string_view device_id) {
     return GetOutputSinkDetails(sink_id).factory(device_id);
+}
+
+std::unique_ptr<Sink> CreateInputSinkFromID(Settings::AudioEngine sink_id,
+                                           std::string_view device_id) {
+    if (device_id.empty() || device_id == Settings::DisabledAudioInput) {
+        return std::make_unique<NullSink>(device_id);
+    }
+    return CreateSinkFromID(sink_id, device_id);
 }
 
 } // namespace AudioCore::Sink

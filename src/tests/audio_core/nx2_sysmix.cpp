@@ -8,6 +8,7 @@
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 #include "audio_core/sink/null_sink.h"
+#include "audio_core/sink/sink_details.h"
 #include "common/atomic_ops.h"
 #include "common/scope_exit.h"
 #include "core/core_timing.h"
@@ -108,6 +109,30 @@ TEST_CASE("sysmix input captures silence when the host microphone cannot open", 
     advance();
     REQUIRE(context.Memory().Read32Acquire(Context::Base + 0x1004, write));
     REQUIRE(write == stopped);
+}
+
+TEST_CASE("sysmix input captures paced silence without a selected host microphone",
+          "[sysmix][input]") {
+    Context context;
+    auto sink = AudioCore::Sink::CreateInputSinkFromID(Settings::AudioEngine::Auto,
+                                                      Settings::DisabledAudioInput);
+    SysmixOutput stream{
+        context.system, *context.process, *sink, 2, Context::Base, Context::Size, 2, true};
+    REQUIRE(stream.Open(2, 1, 48000, 1024, 0, 0).IsSuccess());
+    std::array<s16, 240> pcm;
+    pcm.fill(123);
+    REQUIRE(context.Memory().WriteBlock(Context::Base + 0x1040, pcm.data(), sizeof(pcm)));
+    REQUIRE(stream.SetEngaged(true).IsSuccess());
+    for (int block = 0; block < 2; ++block) {
+        context.system.CoreTiming().cpu_ticks += Common::WallClock::CPUTickFreq / 200;
+        context.system.CoreTiming().Advance();
+        stream.Pump();
+    }
+    u32 write{};
+    REQUIRE(context.Memory().Read32Acquire(Context::Base + 0x1004, write));
+    REQUIRE(write >= pcm.size());
+    REQUIRE(context.Memory().ReadBlock(Context::Base + 0x1040, pcm.data(), sizeof(pcm)));
+    REQUIRE(std::ranges::all_of(pcm, [](s16 sample) { return sample == 0; }));
 }
 
 TEST_CASE("sysmix input captures silence when the host microphone cannot start",
