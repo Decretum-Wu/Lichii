@@ -218,11 +218,9 @@ func plainText(s string, limit int) string {
 		}
 		s = s[i:]
 		if strings.HasPrefix(s, "<!--") {
-			end = strings.Index(s[4:], "-->")
-			if end < 0 {
+			if s = commentEnd(s[4:]); s == "" {
 				break
 			}
-			s = s[4+end+3:]
 			continue
 		}
 		end = strings.IndexByte(s, '>')
@@ -269,6 +267,22 @@ func plainText(s string, limit int) string {
 		}
 	}
 	return truncateRunes(strings.Join(lines, "\n"), limit)
+}
+
+func commentEnd(s string) string {
+	for _, abrupt := range []string{">", "->"} {
+		if strings.HasPrefix(s, abrupt) {
+			return s[len(abrupt):]
+		}
+	}
+	end, close := strings.Index(s, "-->"), "-->"
+	if bang := strings.Index(s, "--!>"); bang >= 0 && (end < 0 || bang < end) {
+		end, close = bang, "--!>"
+	}
+	if end < 0 {
+		return ""
+	}
+	return s[end+len(close):]
 }
 
 func rawTextEnd(s, name string) string {
