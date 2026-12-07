@@ -38,6 +38,7 @@ public:
     static constexpr std::array<u8, 4> HeaderMagic{'N', 'U', 'P', 0x01};
     static constexpr std::array<std::string_view, 3> EditionProgramPaths{"program1", "program/1",
                                                                          "program/program1"};
+    static std::optional<u64> GetEditionProgramId(u64 title_id);
     /// Memory budget for decoded zstd members.
     static constexpr std::size_t DefaultCacheCap = 512 * 1024 * 1024;
 

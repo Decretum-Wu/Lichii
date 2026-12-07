@@ -615,15 +615,20 @@ FileSys::VirtualFile LoaderMetadataFixture(const fs::path& path,
     return file;
 }
 
-// Applies `patch` to a valid archive, fixes up the TOC hash and opens the result.
+// Applies `patch` to a valid archive and fixes up the TOC hash.
 template <typename Patch>
-Loader::ResultStatus StatusAfterPatch(std::string nup, Patch&& patch) {
+FileSys::VirtualFile PatchArchive(std::string nup, Patch&& patch) {
     const u64 toc = Le(nup, 0x08, 8);
     patch(nup, toc);
     const auto hash = Sha256(std::string_view{nup}.substr(toc, Le(nup, 0x10, 8)));
     std::copy(hash.begin(), hash.end(), nup.begin() + 0x18);
     const auto data = std::vector<u8>(nup.begin(), nup.end());
-    return NupContainer{std::make_shared<FileSys::VectorVfsFile>(data, "bad.nup")}.GetStatus();
+    return std::make_shared<FileSys::VectorVfsFile>(data, "fixture.nup");
+}
+
+template <typename Patch>
+Loader::ResultStatus StatusAfterPatch(std::string nup, Patch&& patch) {
+    return NupContainer{PatchArchive(std::move(nup), std::forward<Patch>(patch))}.GetStatus();
 }
 
 } // namespace
@@ -1727,6 +1732,7 @@ TEST_CASE("NUP boot and platform probe use the same program's ExeFS", "[nup][boo
     bool embedded_switch2 = true;
     bool have_embedded_romfs = true;
     bool have_marked_pack = false;
+    bool have_case_collision = false;
     char expected_build = 'B';
 
     SECTION("legacy update program 0 does not replace native program 1") {}
@@ -1772,6 +1778,12 @@ TEST_CASE("NUP boot and platform probe use the same program's ExeFS", "[nup][boo
         have_base = false;
         embedded_id = edition_program;
         expected_build = 'E';
+    }
+    SECTION("an exact indexed path wins over another path differing only by case") {
+        have_base = false;
+        embedded_id = edition_program;
+        expected_build = 'E';
+        have_case_collision = true;
     }
     SECTION("a legacy base with a matching native sibling boots the Edition") {
         base_switch2 = false;
@@ -1832,6 +1844,9 @@ TEST_CASE("NUP boot and platform probe use the same program's ExeFS", "[nup][boo
             Put(root / "updates/65536/program1/romfs/update.bin", "edition");
         }
     }
+    if (have_case_collision) {
+        write_exefs(root / "updates/65536/program0/exefs", edition_program + 0x2000, true, 'F');
+    }
     Put(root / "updates/65536/romfs/update.bin", "update");
     Put(root / "updates/65536/romfs/shared.bin", "shared");
     if (have_marked_pack) {
@@ -1844,7 +1859,15 @@ TEST_CASE("NUP boot and platform probe use the same program's ExeFS", "[nup][boo
     REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
 
     FileSys::RealVfsFilesystem vfs;
-    const auto file = vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
+    const auto file = have_case_collision
+                          ? PatchArchive(ReadAll(archive),
+                                         [](std::string& bytes, u64 toc) {
+                                             const auto pool = toc + Le(bytes, toc + 0x18, 8);
+                                             const auto name = bytes.find("program0", pool);
+                                             REQUIRE(name != std::string::npos);
+                                             bytes.replace(name, 8, "Program1");
+                                         })
+                          : vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
     const auto switch2_id = Core::FindSwitch2Program(file, 0, 0);
     Loader::AppLoader_NUP loader{file};
     u64 program_id{};
@@ -1910,15 +1933,24 @@ TEST_CASE("NUP packs and boots an update with only the indexed Edition program",
     SECTION("standalone") {}
     SECTION("beside a legacy exefs and romfs at the root") {
         include_base = true;
-        Put(root / "exefs/main", "legacy main");
-        Put(root / "exefs/main.npdm", BootNpdm(LegacyId, false));
-        Put(root / "romfs/base.bin", "base data");
     }
     SECTION("wrapped program index") {
         update = root / "updates/65536/Program/1";
     }
     SECTION("wrapped program name") {
         update = root / "updates/65536/program/program1";
+    }
+    SECTION("a foreign alias cannot claim the native update's package ID") {
+        include_base = true;
+        update = root / "updates/65536/program/1";
+        const auto foreign = root / "updates/65536/program1/exefs";
+        Put(foreign / "main", "foreign main");
+        Put(foreign / "main.npdm", BootNpdm(EditionId + 0x2000, true));
+    }
+    if (include_base) {
+        Put(root / "exefs/main", "legacy main");
+        Put(root / "exefs/main.npdm", BootNpdm(LegacyId, false));
+        Put(root / "romfs/base.bin", "base data");
     }
     Put(update / "ExeFS/main", "edition main");
     Put(update / "ExeFS/main.npdm", BootNpdm(EditionId, true));
@@ -1936,6 +1968,7 @@ TEST_CASE("NUP packs and boots an update with only the indexed Edition program",
     const auto index = nup.FindBestUpdatePackage();
     REQUIRE(index);
     CHECK(nup.GetPackages()[*index].standalone_update == !include_base);
+    CHECK(nup.GetPackages()[*index].title_id == EditionId);
     CHECK(Core::FindSwitch2Program(file, 0, 0) == EditionId);
     Loader::AppLoader_NUP loader{file};
     u64 id{};
