@@ -4570,7 +4570,9 @@ static std::vector<u64> InstallableTitleIds(const QString& filename) {
     }
     if (filename.endsWith(QStringLiteral("nca"), Qt::CaseInsensitive)) {
         const FileSys::NCA nca(file);
-        if (nca.GetStatus() != Loader::ResultStatus::Success) {
+        // A patch NCA opened without its base still has its title ID.
+        if (nca.GetStatus() != Loader::ResultStatus::Success &&
+            nca.GetStatus() != Loader::ResultStatus::ErrorMissingBKTRBaseRomFS) {
             return {};
         }
         return {nca.GetTitleId()};
@@ -4616,13 +4618,24 @@ void MainWindow::InstallFilesToNAND(u64 program_id) {
         return;
     }
 
+    InstallDialog installDialog(this, filenames);
+    if (installDialog.exec() == QDialog::Rejected) {
+        return;
+    }
+
+    const QStringList files = installDialog.GetFiles();
+
+    if (files.isEmpty()) {
+        return;
+    }
+
     if (program_id != 0) {
         // A Switch 2 Edition and its Switch 1 game share updates and DLC.
         const auto game_of = [](u64 title_id) {
             return FileSys::GetSwitch1ApplicationID(FileSys::GetBaseTitleID(title_id));
         };
         QStringList other_games;
-        for (const QString& file : filenames) {
+        for (const QString& file : files) {
             const auto title_ids = InstallableTitleIds(file);
             if (std::ranges::any_of(title_ids, [&](u64 title_id) {
                     return game_of(title_id) != game_of(program_id);
@@ -4638,17 +4651,6 @@ void MainWindow::InstallFilesToNAND(u64 program_id) {
                       QMessageBox::Yes | QMessageBox::No, QMessageBox::No)) {
             return;
         }
-    }
-
-    InstallDialog installDialog(this, filenames);
-    if (installDialog.exec() == QDialog::Rejected) {
-        return;
-    }
-
-    const QStringList files = installDialog.GetFiles();
-
-    if (files.isEmpty()) {
-        return;
     }
 
     // Save folder location of the first selected file
