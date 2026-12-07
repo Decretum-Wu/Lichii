@@ -41,6 +41,7 @@ struct StateAccess;
 
 namespace Tegra {
 class MemoryManager;
+union CommandHeader;
 }
 
 namespace VideoCommon {
@@ -3236,6 +3237,8 @@ public:
     /// registers and sends the register writes to the back thread.
     void FrontCallMethod(Core::System& system, VideoCommon::GpuSplit& split, u32 method,
                          u32 argument, bool is_last_call);
+    void FrontCallIncreasingMethods(Core::System& system, VideoCommon::GpuSplit& split, u32 method,
+                                    std::span<const CommandHeader> words);
     void FrontCallMultiMethod(Core::System& system, VideoCommon::GpuSplit& split, u32 method,
                               const u32* base_start, u32 amount, u32 methods_pending);
 

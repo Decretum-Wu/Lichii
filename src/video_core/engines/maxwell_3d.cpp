@@ -21,6 +21,7 @@
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "video_core/dirty_flags.h"
+#include "video_core/dma_pusher.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
@@ -1852,6 +1853,14 @@ void Maxwell3D::FrontCallMethod(Core::System& system, VideoCommon::GpuSplit& spl
         return;
     }
     FrontWrite(split, fs, method, argument, is_last_call, false);
+}
+
+void Maxwell3D::FrontCallIncreasingMethods(Core::System& system, VideoCommon::GpuSplit& split,
+                                          u32 method, std::span<const CommandHeader> words) {
+    auto& fs = Front(system, split);
+    for (u32 i = 0; i < words.size(); ++i) {
+        FrontWrite(split, fs, method + i, words[i].argument, i + 1 == words.size(), false);
+    }
 }
 
 void Maxwell3D::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuSplit& split,

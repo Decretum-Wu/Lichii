@@ -819,9 +819,7 @@ LICHII_NO_INLINE bool DmaPusher::RunIncreasing3D(std::span<const CommandHeader> 
         return false;
     }
     auto& split = VideoCommon::GpuSplit::Get();
-    for (u32 i = 0; i < count; ++i) {
-        maxwell3d->FrontCallMethod(system, split, method + i, words[i].argument, i + 1 == count);
-    }
+    maxwell3d->FrontCallIncreasingMethods(system, split, method, words.first(count));
     dma_state.dma_word_offset = u64((word_offset + count - 1) * sizeof(u32));
     dma_state.is_last_call = true;
     dma_state.method = method + count;
