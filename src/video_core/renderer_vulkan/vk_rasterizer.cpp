@@ -2137,7 +2137,7 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
         maxwell3d->render_view_writes->KeyWordsSeen();
         unlent_lookup = {maxwell3d, pipeline_cache.GraphicsLookups(), draw_state.topology};
     }
-    buffer_cache.BeginGraphicsUniforms(nullptr);
+    buffer_cache.BeginGraphicsUniforms(nullptr, true);
     uniform_writes_lost = taken_delta_unconsumed = false;
     {
         Profile::Scope scope{Profile::Zone::Configure};
@@ -2293,6 +2293,9 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
     if (VideoCommon::GpuSplit::LendsToRender()) [[unlikely]] {
         if (VideoCommon::GpuSplit::Unlends() && TryUnlendDraw(is_indexed, instance_count)) {
             return;
+        }
+        if (buffer_cache.VerifiesUnlentUniforms()) [[unlikely]] {
+            buffer_cache.EndUnlentUniformChain();
         }
         VideoCommon::GpuSplit::Get().LendRender([&] { Draw(is_indexed, instance_count); });
         return;
@@ -3529,6 +3532,9 @@ void RasterizerVulkan::DispatchCompute() {
         if (VideoCommon::GpuSplit::UnlendsDispatch() && TryUnlendDispatch()) {
             return;
         }
+        if (buffer_cache.VerifiesUnlentUniforms()) [[unlikely]] {
+            buffer_cache.EndUnlentUniformChain();
+        }
         VideoCommon::GpuSplit::Get().LendRender([&] { DispatchCompute(); });
         return;
     }
@@ -3888,6 +3894,9 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
     using VideoCommon::GpuSplit;
     const bool is_fence = True(flags & VideoCommon::QueryPropertiesFlags::IsAFence);
     const bool lends = GpuSplit::LendsToRender();
+    if (lends && buffer_cache.VerifiesUnlentUniforms()) [[unlikely]] {
+        buffer_cache.EndUnlentUniformChain();
+    }
     if (lends && !gpu_memory->GpuToCpuAddress(gpu_addr)) {
         static const bool trace =
             std::getenv("EDEN_NX2_QUERY_TRACE") || std::getenv("EDEN_NX2_SEM_WATCH");
@@ -4639,6 +4648,12 @@ void RasterizerVulkan::InvalidateCachedWrites(
         }
     }
     if (Settings::SkipCpuInnerInvalidation()) {
+        if (buffer_cache.VerifiesUnlentUniforms()) [[unlikely]] {
+            std::scoped_lock lock{buffer_cache.mutex};
+            for (const auto& [addr, size] : sequences) {
+                buffer_cache.NoteUnlentUniformWrite(addr, size);
+            }
+        }
         return;
     }
     // Constant buffer data only streamed uniform buffers read needs no buffer cache work: those
@@ -4648,12 +4663,15 @@ void RasterizerVulkan::InvalidateCachedWrites(
         return !constant_buffer_data ||
                buffer_cache.ConstantDataReachesBuffers(range.first, range.second);
     };
-    if (std::ranges::any_of(sequences, reaches_buffers)) {
+    if (std::ranges::any_of(sequences, reaches_buffers) ||
+        (constant_buffer_data && buffer_cache.VerifiesUnlentUniforms())) {
         std::scoped_lock lock{buffer_cache.mutex};
         boost::container::small_vector<std::pair<DAddr, std::size_t>, 16> applied;
         for (const auto& range : sequences) {
             if (reaches_buffers(range)) {
                 applied.push_back(range);
+            } else {
+                buffer_cache.NoteUnlentUniformWrite(range.first, range.second);
             }
         }
         // As OnCacheInvalidations: out of the GPU-written ranges first.
@@ -7301,6 +7319,9 @@ void RasterizerVulkan::BindChannel(Tegra::Control::ChannelState& channel) {
     {
         std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
         texture_cache.BindToChannel(channel_id);
+        if (buffer_cache.VerifiesUnlentUniforms()) [[unlikely]] {
+            buffer_cache.EndUnlentUniformChain();
+        }
         buffer_cache.BindToChannel(channel_id);
     }
     pipeline_cache.BindToChannel(channel_id);

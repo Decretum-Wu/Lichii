@@ -72,6 +72,9 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
 
 template <class P>
 BufferCache<P>::~BufferCache() {
+    if (unlent_uniform_verify) {
+        ReportUnlentUniformVerify(true);
+    }
     VideoCore::g_read_downloads.fetch_sub(static_cast<u32>(read_downloads.size()),
                                           std::memory_order_relaxed);
 }
@@ -124,6 +127,9 @@ void BufferCache<P>::TickFrame() {
         return;
     }
     runtime.TickFrame(slot_buffers);
+    if (unlent_uniform_verify) [[unlikely]] {
+        ReportUnlentUniformVerify(false);
+    }
     frame_created_buffers.clear();
     native_indirect_uniforms_this_frame.clear();
     static const bool mem_trace = std::getenv("EDEN_NX2_MEM_TRACE") != nullptr;
@@ -1905,10 +1911,13 @@ void BufferCache<P>::SetUniformBuffersState(const std::array<u32, NUM_STAGES>& m
 }
 
 template <class P>
-void BufferCache<P>::BeginGraphicsUniforms(const Nx2FastDraw::Delta* delta) {
+void BufferCache<P>::BeginGraphicsUniforms(const Nx2FastDraw::Delta* delta, bool unlent) {
     UniformKeep& keep = uniform_keep;
     const u64 sync_serial = Nx2FastDraw::SyncSerial();
     const u64 host_serial = gpu_memory != nullptr ? gpu_memory->HostPointerSerial() : 0;
+    if (unlent_uniform_verify) {
+        BeginUnlentUniformVerify(unlent, sync_serial, host_serial);
+    }
     const bool known = delta != nullptr && !delta->no_uniform_keeps && !keep.memory_writes_lost &&
                        keep.draw_deletions == buffer_deletions &&
                        keep.sync_serial == sync_serial && keep.host_serial == host_serial &&
@@ -1947,11 +1956,172 @@ void BufferCache<P>::BeginGraphicsUniforms(const Nx2FastDraw::Delta* delta) {
 }
 
 template <class P>
+void BufferCache<P>::BeginUnlentUniformVerify(bool unlent, u64 sync, u64 host) {
+    auto& state = unlent_uniform;
+    const auto& keep = uniform_keep;
+    const bool previous = std::exchange(state.active, unlent);
+    if (!unlent) {
+        return;
+    }
+    if (state.last_report == std::chrono::steady_clock::time_point{}) [[unlikely]] {
+        state.last_report = std::chrono::steady_clock::now();
+    }
+    state.draw_miss = !previous || state.channel != channel_state ? UniformMiss::PreviousDraw
+                    : sync != keep.sync_serial ? UniformMiss::Sync
+                    : host != keep.host_serial || gpu_memory != keep.gpu_memory ? UniformMiss::Map
+                    : buffer_deletions != keep.draw_deletions ? UniformMiss::Deletion
+                    : !Nx2FastDraw::HandleMemoryUnchanged() ? UniformMiss::CpuWrite
+                    : keep.memory_writes_lost ? UniformMiss::Writer
+                    : UniformMiss::Count;
+    Nx2FastDraw::NoteHandlesRead();
+    state.channel = channel_state;
+    state.previous = state.tracked;
+    state.tracked = {};
+    state.written = {};
+    if (state.draw_miss != UniformMiss::Count || keep.memory_writes.empty()) {
+        return;
+    }
+    for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+        for (u32 bits = state.previous[stage]; bits != 0; bits &= bits - 1) {
+            const u32 index = static_cast<u32>(std::countr_zero(bits));
+            const auto [addr, size] = keep.ranges[stage][index];
+            if (std::ranges::any_of(keep.memory_writes, [addr, size](const auto& write) {
+                    return write.first < addr + size && addr < write.second;
+                })) {
+                state.written[stage] |= 1u << index;
+            }
+        }
+    }
+}
+
+template <class P>
+void BufferCache<P>::ReportUnlentUniformVerify(bool total) {
+    auto& state = unlent_uniform;
+    if (state.last_report == std::chrono::steady_clock::time_point{}) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (!total && now - state.last_report < std::chrono::seconds{10}) {
+        return;
+    }
+    const auto& stats = state.counts;
+    const UnlentUniformCounts baseline = total ? UnlentUniformCounts{} : state.reported;
+    auto misses = stats.misses;
+    for (size_t i = 0; i < misses.size(); ++i) {
+        misses[i] -= baseline.misses[i];
+    }
+    const u64 retainable = stats.retainable - baseline.retainable;
+    const u64 binds = std::accumulate(misses.begin(), misses.end(), retainable);
+    LOG_INFO(HW_GPU,
+             "Unlent uniform keep verify ({}): {} binds, {} byte-proven, {} arena-retainable, "
+             "{} same Vulkan tick, {} mismatches (must be 0); misses: previous draw {}, "
+             "sync {}, map {}, deletion {}, CPU write {}, writer {}, binding {}, untracked {}, "
+             "not streamed {}, allocation {}",
+             total ? "session" : "window", binds, stats.byte_proven - baseline.byte_proven,
+             retainable, stats.same_tick - baseline.same_tick, stats.mismatches - baseline.mismatches,
+             misses[0], misses[1], misses[2], misses[3], misses[4], misses[5], misses[6], misses[7],
+             misses[8], misses[9]);
+    if (!total) {
+        state.reported = stats;
+        state.last_report = now;
+    }
+}
+
+template <class P>
+bool BufferCache<P>::UniformRangeTracked(DAddr addr, u32 size) {
+    if (!gpu_memory->IsDeviceRangeCached(addr, size) || Tegra::Nx2MayBeGpuWritten(addr, size) ||
+        !read_run_page_allowed || !read_run_page_allowed(addr, size)) {
+        return false;
+    }
+    Common::ScratchBuffer<u32> aliases;
+    for (DAddr page = Common::AlignDown(addr, DEVICE_PAGESIZE); page < addr + size;
+         page += DEVICE_PAGESIZE) {
+        bool unique = true;
+        const auto physical = device_memory.GetPhysicalRawAddressFromDAddr(page);
+        device_memory.ApplyOpOnPAddr(physical, aliases, [&](DAddr alias) {
+            unique &= alias == page;
+        });
+        if (!unique) {
+            return false;
+        }
+    }
+    return true;
+}
+
+template <class P>
+void BufferCache<P>::VerifyUnlentUniform(size_t stage, u32 index, DAddr addr, u32 size,
+                                        std::pair<u32, u32> sizes, bool can_stream) {
+    if constexpr (!IS_OPENGL && VideoCommon::StreamUniformReusable<Runtime>) {
+        auto& state = unlent_uniform;
+        auto& keep = uniform_keep;
+        const u32 bit = 1u << index;
+        const bool tracked = can_stream && UniformRangeTracked(addr, size);
+        UniformMiss miss = state.draw_miss;
+        if (!can_stream) {
+            miss = UniformMiss::NotStreamed;
+        } else if (miss == UniformMiss::Count) {
+            if (!tracked || (state.previous[stage] & bit) == 0) {
+                miss = UniformMiss::Untracked;
+            } else if (buffer_deletions != keep.draw_deletions) {
+                miss = UniformMiss::Deletion;
+            } else if (!Nx2FastDraw::HandleMemoryUnchanged()) {
+                miss = UniformMiss::CpuWrite;
+            } else if (keep.ranges[stage][index] != std::pair{addr, size} ||
+                       state.sizes[stage][index] != sizes) {
+                miss = UniformMiss::Binding;
+            } else if (state.written[stage] & bit) {
+                miss = UniformMiss::Writer;
+            }
+        }
+        if (tracked) {
+            state.tracked[stage] |= bit;
+            state.sizes[stage][index] = sizes;
+        }
+        auto& stats = state.counts;
+        if (miss != UniformMiss::Count) {
+            ++stats.misses[static_cast<size_t>(miss)];
+            return;
+        }
+        using Ref = typename Runtime::StreamUniformRef;
+        const auto& slot = UniformStreamReuseState<Ref>().slots[stage][index];
+        const bool retainable = [&] {
+            if (slot.size != size || slot.device_addr != addr) {
+                return false;
+            }
+            if constexpr (requires { runtime.CanRetainUnlentUniform(slot.ref); }) {
+                return runtime.CanRetainUnlentUniform(slot.ref);
+            }
+            return true;
+        }();
+        ++stats.byte_proven;
+        if (retainable) {
+            ++stats.retainable;
+            stats.same_tick += slot.tick == runtime.CurrentTick();
+        } else {
+            ++stats.misses[static_cast<size_t>(UniformMiss::Allocation)];
+        }
+        if (!VideoCommon::KeptUniformHolds<Runtime>(device_memory, stage, index, addr, size)) {
+            if (stats.mismatches++ < 16) {
+                LOG_ERROR(HW_GPU, "Unlent uniform keep verify: stage {} slot {} at {:#x}+{:#x} changed",
+                          stage, index, addr, size);
+            }
+        }
+    }
+}
+
+template <class P>
 bool BufferCache<P>::UniformRangeKept(size_t stage, u32 index, DAddr device_addr,
                                       u32 size) const noexcept {
     const UniformKeep& keep = uniform_keep;
     return ((keep.clean[stage] >> index) & 1) != 0 &&
            keep.ranges[stage][index] == std::pair<DAddr, u32>{device_addr, size};
+}
+
+template <class P>
+void BufferCache<P>::NoteUnlentUniformWrite(DAddr addr, u64 size) {
+    if (unlent_uniform_verify) [[unlikely]] {
+        NoteUniformWrite(addr, size);
+    }
 }
 
 template <class P>
@@ -2382,6 +2552,7 @@ Common::RangeSet<DAddr> BufferCache<P>::PendingCpuWriteRanges() {
 template <class P>
 void BufferCache<P>::WriteDownloadedMemory(const Common::RangeSet<DAddr>& cpu_written,
                                            DAddr device_addr, const u8* data, u64 size) {
+    NoteUnlentUniformWrite(device_addr, size);
     // EDEN_NX2_READ_CHECK: newer GPU bytes than an early download brought before.
     if (!early_landed.empty()) {
         ForgetEarlyLanded(device_addr, size);
@@ -2761,6 +2932,9 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     // which such games do not bind: stream the tables' current words, one after another, as that
     // buffer.
     if (index == 17 && maxwell3d->root_tables.loaded && channel_state->uniform_buffers[stage][index].size == 0) {
+        if (unlent_uniform.active) [[unlikely]] {
+            ++unlent_uniform.counts.misses[static_cast<size_t>(UniformMiss::NotStreamed)];
+        }
         const auto& words = maxwell3d->root_tables.tables;
         static_assert(sizeof(words) == 8 * 256);
         const u32 size = (*channel_state->uniform_buffer_sizes)[stage][index];
@@ -2781,14 +2955,15 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     }
     const Binding& binding = channel_state->uniform_buffers[stage][index];
     const DAddr device_addr = binding.device_addr;
-    const u32 size = (std::min)(binding.size, (*channel_state->uniform_buffer_sizes)[stage][index]);
+    const u32 declared_size = (*channel_state->uniform_buffer_sizes)[stage][index];
+    const u32 size = (std::min)(binding.size, declared_size);
     Buffer& buffer = slot_buffers[binding.buffer_id];
     const bool has_host_buffer = binding.buffer_id != NULL_BUFFER_ID;
     // Native programs keep tables next to their code in a 64 KiB bank read with indirect offsets
     // (Splatoon Raiders: the dialogue box corners in c1). Writes to that memory can go unnoticed by
     // the memory tracker, leaving stale host contents, so upload such a bank again once per frame.
     const bool native_bank = has_host_buffer &&
-                             (*channel_state->uniform_buffer_sizes)[stage][index] == 0x10000 &&
+                             declared_size == 0x10000 &&
                              size != 0 && gpu_memory != nullptr && gpu_memory->UsesNativeTiling();
     bool verify_kept = false;
     if constexpr (!IS_OPENGL && VideoCommon::StreamUniformReusable<Runtime>) {
@@ -2859,6 +3034,17 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     const bool use_fast_buffer = needs_alignment_stream
         || (has_host_buffer && size <= channel_state->uniform_buffer_skip_cache_size
             && !memory_tracker.IsRegionGpuModified(device_addr, size));
+    if constexpr (!IS_OPENGL && VideoCommon::StreamUniformReusable<Runtime>) {
+        if (unlent_uniform.active) [[unlikely]] {
+            using Reuse = VideoCommon::UniformStreamReuse<typename Runtime::StreamUniformRef>;
+            const bool can_stream = use_fast_buffer && !native_bank && size > 0 &&
+                                    size <= Reuse::MaxBytes && gpu_memory != nullptr &&
+                                    VideoCommon::UniformStreamReuseEnabled() &&
+                                    !Nx2Owes(device_addr, size);
+            VerifyUnlentUniform(stage, index, device_addr, size, {binding.size, declared_size},
+                                can_stream);
+        }
+    }
     if (use_fast_buffer) {
         if constexpr (IS_OPENGL) {
             if (runtime.HasFastBufferSubData()) {
@@ -2888,7 +3074,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
             if (VideoCommon::UniformStreamReuseEnabled() && !Nx2Owes(device_addr, size)) {
                 streamed = VideoCommon::BindSmallUniformReusing(
                     runtime, device_memory, stage, index, binding_index, device_addr, size,
-                    ubo_keep_verify);
+                    ubo_keep_verify || unlent_uniform.active);
                 if (streamed) {
                     uniform_keep.clean[stage] |= 1u << index;
                     uniform_keep.ranges[stage][index] = {device_addr, size};

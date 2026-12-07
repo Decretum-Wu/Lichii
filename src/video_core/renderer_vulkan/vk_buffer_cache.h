@@ -251,6 +251,7 @@ public:
         VkBuffer buffer;
         VkDeviceAddress device_address; // base of `buffer`, 0 without buffer device address
         u32 offset;
+        u64 stream_lap;
     };
 
     std::span<u8> BindMappedUniformBuffer([[maybe_unused]] size_t stage,
@@ -261,6 +262,7 @@ public:
             .buffer = ref.buffer,
             .device_address = ref.device_address,
             .offset = static_cast<u32>(ref.offset),
+            .stream_lap = upload_pool ? upload_pool->StreamLap() : 0,
         };
         RebindStreamUniform(last_stream_uniform, size);
         return ref.mapped_span;
@@ -269,6 +271,11 @@ public:
     /// The allocation of the latest BindMappedUniformBuffer call.
     [[nodiscard]] StreamUniformRef LastStreamUniformRef() const noexcept {
         return last_stream_uniform;
+    }
+
+    [[nodiscard]] bool CanRetainUnlentUniform(const StreamUniformRef& ref) const noexcept {
+        return upload_pool && ref.buffer == upload_pool->StreamBuf() &&
+               ref.stream_lap == upload_pool->StreamLap();
     }
 
     /// GPU-written list words the host GPU took over (Nx2ListIndirect), owed in [device_addr,

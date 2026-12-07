@@ -50,6 +50,10 @@ public:
         return *stream_buffer;
     }
 
+    [[nodiscard]] u64 StreamLap() const noexcept {
+        return stream_ring.Lap();
+    }
+
     void TickFrame();
 
     /// Out of device memory: waits for the submitted work without submitting, then frees every

@@ -143,6 +143,7 @@ TEST_CASE("The stream ring hands out no range twice while the GPU lags behind",
 TEST_CASE("The stream ring wraps to its start once the GPU is past it",
           "[video_core][stream_ring]") {
     Model model;
+    const u64 first_lap = model.ring.Lap();
     // A lap of whole regions but the last in tick 1, which the GPU has not finished.
     for (size_t i = 0; i < Regions - 1; ++i) {
         REQUIRE(model.Request(RegionBytes) == i * RegionBytes);
@@ -153,10 +154,12 @@ TEST_CASE("The stream ring wraps to its start once the GPU is past it",
     REQUIRE(model.Request(1024) == (Regions - 1) * RegionBytes);
     // One ending exactly at the ring's end wraps too, and falls back the same way.
     REQUIRE_FALSE(model.Request(RegionBytes - 1024).has_value());
+    REQUIRE(model.ring.Lap() == first_lap);
     // Once the GPU is past tick 1 the ring wraps to its start.
     model.tick = 2;
     model.known = 1;
     REQUIRE(model.Request(RegionBytes) == 0U);
+    REQUIRE(model.ring.Lap() == first_lap + 1);
     REQUIRE(model.Request(4096) == RegionBytes);
 }
 

@@ -611,7 +611,15 @@ public:
     /// Called before each graphics draw binds its buffers (uniform keeps). `delta`: the constant
     /// buffer binds and data since the previous call, or nullptr when they aren't known (then
     /// nothing is kept).
-    void BeginGraphicsUniforms(const Nx2FastDraw::Delta* delta);
+    void BeginGraphicsUniforms(const Nx2FastDraw::Delta* delta, bool unlent = false);
+
+    [[nodiscard]] bool VerifiesUnlentUniforms() const noexcept {
+        return unlent_uniform_verify;
+    }
+    void NoteUnlentUniformWrite(DAddr addr, u64 size);
+    void EndUnlentUniformChain() noexcept {
+        unlent_uniform.active = false;
+    }
 
     /// The vertex streams that resolved to memory, the ones BindHostVertexBuffers binds.
     [[nodiscard]] u32 EnabledVertexBuffersMask() const noexcept {
@@ -1044,6 +1052,49 @@ private:
         u64 verified{};
         u64 mismatches{};
     } uniform_keep;
+
+    const bool unlent_uniform_verify = [] {
+        const char* const value = std::getenv("EDEN_NX2_RENDER_UNLEND_UBO_VERIFY");
+        return value != nullptr && value[0] == '1';
+    }();
+    enum class UniformMiss : u8 {
+        PreviousDraw,
+        Sync,
+        Map,
+        Deletion,
+        CpuWrite,
+        Writer,
+        Binding,
+        Untracked,
+        NotStreamed,
+        Allocation,
+        Count,
+    };
+    struct UnlentUniformCounts {
+        std::array<u64, static_cast<size_t>(UniformMiss::Count)> misses{};
+        u64 byte_proven{};
+        u64 retainable{};
+        u64 same_tick{};
+        u64 mismatches{};
+    };
+    struct UnlentUniformVerify {
+        std::array<u32, NUM_STAGES> tracked{};
+        std::array<u32, NUM_STAGES> previous{};
+        std::array<u32, NUM_STAGES> written{};
+        std::array<std::array<std::pair<u32, u32>, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES>
+            sizes{};
+        UnlentUniformCounts counts;
+        UnlentUniformCounts reported;
+        std::chrono::steady_clock::time_point last_report{};
+        const ChannelInfo* channel{};
+        UniformMiss draw_miss{UniformMiss::PreviousDraw};
+        bool active{};
+    } unlent_uniform;
+    void BeginUnlentUniformVerify(bool unlent, u64 sync, u64 host);
+    void ReportUnlentUniformVerify(bool total);
+    [[nodiscard]] bool UniformRangeTracked(DAddr addr, u32 size);
+    void VerifyUnlentUniform(size_t stage, u32 index, DAddr addr, u32 size,
+                             std::pair<u32, u32> sizes, bool can_stream);
 
     boost::container::small_vector<BufferCopy, 4> upload_copies;
 

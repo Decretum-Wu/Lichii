@@ -23,9 +23,11 @@ The window is a `VK_EXT_headless_surface` surface (`WindowSystemType::Headless`)
 
 `eden-cli --gpu-trace-sample <trace>` writes a synthetic trace that needs no game: one Switch 2 channel whose four frames are two CPU-written images and two sets of 3D engine clears (whole and scissored). The unit tests read it back (`[gpu_trace]`).
 
-`eden-cli --gpu-trace-sample-draws <trace>` writes one that exercises the 3D draw path: four frames of 300 overlapping quads each (a third of them indexed) drawn by a minimal Switch 2 vertex and pixel program pair, with a constant buffer update before every draw, scissor, blend, color mask and viewport changes, and clears between them.
+`eden-cli --gpu-trace-sample-draws <trace>` writes one that exercises the 3D draw path: four frames of 300 overlapping quads each (a third of them indexed) drawn by a minimal Switch 2 vertex and pixel program pair. One constant buffer changes before every draw; another stays shared. The trace also exercises scissor, blend, color mask and viewport changes, and clears.
 
 `eden-cli --gpu-trace-sample-uploads <trace>` writes the same draws with new vertex and index data written before every eighth of a frame, so the buffer cache uploads between draws.
+
+With `EDEN_NX2_RENDER_FOLLOWER=1`, `EDEN_NX2_RENDER_UNLEND_UBO_VERIFY=1` checks which streamed uniform bindings could be kept from the previous unlent draw. It retains the original bind and compares the bytes on each candidate. The `Unlent uniform keep verify` lines show 10-second windows and a session total: unchanged byte ranges, the subset whose stream regions could be retained for the new packet, and the subset also on the same Vulkan tick. Mismatches must be zero.
 
 ## Recording
 
