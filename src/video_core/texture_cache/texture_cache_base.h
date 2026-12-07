@@ -358,10 +358,10 @@ public:
     bool PublishComputeCollisionImage(u32 index);
 
     /// Mark an image as modified from the GPU
-    void MarkModification(ImageId id) noexcept;
+    void MarkModification(ImageId id);
 
     /// Mark the image behind a view a shader writes through as a storage image
-    void MarkStorageWrite(ImageViewId id) noexcept;
+    void MarkStorageWrite(ImageViewId id);
 
     /// Whether a view's image is absent or holds a shader's storage writes over every level it
     /// covers, with nothing newer (no clear, render pass, copy or CPU write since).
