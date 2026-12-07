@@ -243,6 +243,38 @@ TEST_CASE("Render view keeps the pipeline key while only draw parameters change"
     CHECK(writes.KeyWordsWritten(f.maxwell3d));
 }
 
+TEST_CASE("Render view forwards constant-buffer rebinds without changing the pipeline key",
+          "[nx2_render_view]") {
+    ViewFixture f;
+    f.maxwell3d.render_view_writes = std::make_unique<View::Writes>(f.maxwell3d);
+    auto& writes = *f.maxwell3d.render_view_writes;
+    auto& view = writes.View();
+    View::Apply(view, writes.Pack(f.maxwell3d, true));
+    writes.KeyWordsSeen();
+
+    constexpr u32 Slot = 3;
+    constexpr u32 Size = 256;
+    constexpr u32 Address = 0x4000;
+    f.Write(MAXWELL3D_REG_INDEX(const_buffer.size), Size);
+    f.Write(MAXWELL3D_REG_INDEX(const_buffer.address_low), Address);
+    for (u32 stage = 0; stage < Maxwell3D::Regs::MaxShaderStage; ++stage) {
+        f.Write(MAXWELL3D_REG_INDEX(bind_groups[0].raw_config) +
+                    stage * sizeof(Maxwell3D::Regs::BindGroup) / sizeof(u32),
+                1U | (Slot << 4));
+    }
+    CHECK(!writes.KeyWordsWritten(f.maxwell3d));
+    const auto packet = writes.Pack(f.maxwell3d, true);
+    CHECK(!writes.KeyWordsWritten(f.maxwell3d));
+    REQUIRE(packet.binds.size() == Maxwell3D::Regs::MaxShaderStage);
+    View::Apply(view, packet);
+    for (u32 stage = 0; stage < Maxwell3D::Regs::MaxShaderStage; ++stage) {
+        const auto& cbuf = view.state.shader_stages[stage].const_buffers[Slot];
+        CHECK(cbuf.enabled);
+        CHECK(cbuf.size == Size);
+        CHECK(cbuf.address == Address);
+    }
+}
+
 TEST_CASE("Render view packets carry each noted word once, at its final value",
           "[nx2_render_view]") {
     ViewFixture f;
