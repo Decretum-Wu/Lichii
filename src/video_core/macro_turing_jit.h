@@ -111,7 +111,6 @@ public:
         state.regs.fill(0);
         state.carry = state.method = state.increment = 0;
         state.loop_count = state.loop_start = state.loop_end = 0;
-        state.consumed = 0;
         state.fail_pc = 0;
         state.last_pc = ~0U;
         state.end_next = state.stopped = state.cancel_end = 0;
@@ -177,7 +176,7 @@ private:
 #else
         const Xbyak::Reg64 arg0 = rdi, arg1 = rsi, arg2 = rdx;
 #endif
-        // rbx: State*; r12d/r13d: the instruction's FIFO loads; r14d/r15d: its ALU results.
+        // rbx: State*; rbp: FIFO cursor; r12d/r13d: FIFO loads; r14d/r15d: ALU results.
         const Xbyak::Reg64 st = rbx;
 
         static constexpr std::size_t RegOffset(Word reg) {
@@ -196,6 +195,7 @@ private:
             push(rbx); push(rbp); push(r12); push(r13); push(r14); push(r15);
             sub(rsp, 40);
             mov(st, arg0);
+            xor_(ebp, ebp);
             mov(eax, dword[st + offsetof(State, start)]);
             cmp(eax, count);
             jae(fail_outside, T_NEAR);
@@ -223,6 +223,7 @@ private:
             L(success);
             xor_(eax, eax);
             L(leave);
+            mov(dword[st + offsetof(State, consumed)], ebp);
             add(rsp, 40);
             pop(r15); pop(r14); pop(r13); pop(r12); pop(rbp); pop(rbx);
             ret();
@@ -328,17 +329,12 @@ private:
             // FIFO loads, in lane order.
             for (Word i = 0; i < 2; ++i) {
                 const Xbyak::Reg32 load = i == 0 ? r12d : r13d;
-                if (!d.load[i]) {
-                    xor_(load, load);
-                    continue;
-                }
-                mov(eax, dword[st + offsetof(State, consumed)]);
-                cmp(eax, dword[st + offsetof(State, params_size)]);
+                if (!d.load[i]) continue;
+                cmp(ebp, dword[st + offsetof(State, params_size)]);
                 jae(fail_underflow, T_NEAR);
                 mov(rcx, qword[st + offsetof(State, params)]);
-                mov(load, dword[rcx + rax * 4]);
-                inc(eax);
-                mov(dword[st + offsetof(State, consumed)], eax);
+                mov(load, dword[rcx + rbp * 4]);
+                inc(ebp);
             }
             if (!d.pred_mode) {
                 Body(pc, count, d, 15);

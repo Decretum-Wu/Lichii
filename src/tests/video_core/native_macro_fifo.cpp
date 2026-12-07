@@ -8,7 +8,8 @@
 #include "video_core/macro_turing_jit.h"
 
 namespace {
-std::array<u32, 3> Instruction(u32 immediate, bool end, bool fifo = false, u32 operation = 0) {
+std::array<u32, 3> Instruction(u32 immediate, bool end, bool fifo = false, u32 operation = 0,
+                               u32 paired_method = 0) {
     std::array<u32, 3> bits{};
     const auto field = [&](u32 offset, u32 count, u32 value) {
         for (u32 bit = 0; bit < count; ++bit) {
@@ -27,9 +28,69 @@ std::array<u32, 3> Instruction(u32 immediate, bool end, bool fifo = false, u32 o
         field(82, 3, 5);
         field(85, 4, 3);
     }
+    if (paired_method != 0) {
+        field(66, 16, paired_method);
+        field(89, 3, 6);
+        field(92, 4, 4);
+    }
     return {bits[2], bits[1], bits[0]};
 }
 } // namespace
+
+TEST_CASE("Native macro FIFO cursor preserves paired loads and partial underflow",
+          "[video_core][native_macro]") {
+    using Emit = Tegra::TuringMacroJit::EmitResult;
+    std::vector<u32> code;
+    for (const auto instruction : {Instruction(0x158, false, true),
+                                   Instruction(0x200, true, true, 0, 0x201),
+                                   Instruction(0, false)}) {
+        code.insert(code.end(), instruction.begin(), instruction.end());
+    }
+    Tegra::TuringMacroJit jit;
+    jit.Prepare(code, 1);
+    jit.Prepare(code, 1, true);
+    std::array<u32, 0xc00> ram{};
+
+    for (const bool trace_pc : {false, true}) {
+        for (u32 appended : {2, 0, 1, 2}) {
+            CAPTURE(trace_pc, appended);
+            std::vector<u32> parameters{appended};
+            parameters.shrink_to_fit();
+            std::vector<std::pair<u32, u32>> writes;
+            u32 last_pc{};
+            const auto result = jit.Execute(
+                0, parameters, ram, [](u32) { return 0U; },
+                [&](u32 method, u32 value) {
+                    writes.emplace_back(method, value);
+                    if (method != 0x158) {
+                        return Emit::Accepted;
+                    }
+                    for (u32 i = 0; i < value; ++i) {
+                        parameters.push_back(0x1234 + i);
+                    }
+                    return Emit::FifoChanged;
+                },
+                trace_pc ? &last_pc : nullptr);
+            REQUIRE_FALSE(writes.empty());
+            REQUIRE(writes[0] == std::pair<u32, u32>{0x158, appended});
+            CHECK(result.consumed == 1 + appended);
+            if (appended == 2) {
+                REQUIRE(result.success);
+                REQUIRE(writes.size() == 3);
+                CHECK(writes[1] == std::pair<u32, u32>{0x200, 0x1234});
+                CHECK(writes[2] == std::pair<u32, u32>{0x201, 0x1235});
+            } else {
+                CHECK_FALSE(result.success);
+                CHECK(result.error == "parameter FIFO underflow");
+                CHECK(writes.size() == 1);
+                if (trace_pc) {
+                    CHECK(result.pc == 1);
+                    CHECK(last_pc == 1);
+                }
+            }
+        }
+    }
+}
 
 TEST_CASE("Owned native macro FIFOs preserve loads across DMA appends and repeated calls",
           "[video_core][native_macro]") {
