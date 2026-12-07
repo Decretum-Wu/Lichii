@@ -2702,7 +2702,7 @@ void BufferCache<P>::UpdateVertexBufferSlot(u32 index, const Binding& binding) {
         ++vertex_buffers_serial;
     }
     slot = binding;
-    if (binding.buffer_id != NULL_BUFFER_ID && binding.size != 0) {
+    if (binding.buffer_id && binding.buffer_id != NULL_BUFFER_ID && binding.size != 0) {
         enabled_vertex_buffers_mask |= (1u << index);
     } else {
         enabled_vertex_buffers_mask &= ~(1u << index);
