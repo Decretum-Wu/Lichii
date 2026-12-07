@@ -3,6 +3,8 @@
 
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+
 #include "audio_core/opus/decoder.h"
 #include "audio_core/opus/hardware_opus.h"
 #include "audio_core/opus/parameters.h"
@@ -20,6 +22,11 @@ OpusPacketHeader ReverseHeader(OpusPacketHeader header) {
     out.final_range = Common::swap32(header.final_range);
     return out;
 }
+
+bool IsValidSampleRate(u32 sample_rate) {
+    return sample_rate == 8'000 || sample_rate == 12'000 || sample_rate == 16'000 ||
+           sample_rate == 24'000 || sample_rate == 48'000;
+}
 } // namespace
 
 OpusDecoder::OpusDecoder(Core::System& system_, HardwareOpus& hardware_opus_)
@@ -33,6 +40,10 @@ OpusDecoder::~OpusDecoder() {
 }
 
 Result OpusDecoder::Initialize(const OpusParametersEx& params, Kernel::KTransferMemory* transfer_memory, u64 transfer_memory_size) {
+    R_UNLESS(params.channel_count == 1 || params.channel_count == 2,
+             ResultInvalidOpusChannelCount);
+    R_UNLESS(IsValidSampleRate(params.sample_rate), ResultInvalidOpusSampleRate);
+
     R_TRY(hardware_opus.RegisterDecoder(this));
     SCOPE_EXIT {
         if (!decode_object_initialized) {
@@ -40,15 +51,18 @@ Result OpusDecoder::Initialize(const OpusParametersEx& params, Kernel::KTransfer
         }
     };
 
-    auto frame_size{params.use_large_frame_size ? 5760 : 1920};
-    shared_buffer.resize(transfer_memory_size);
+    constexpr u64 in_data_size = 0x600;
+    const auto frame_size = params.use_large_frame_size ? 5760 : 1920;
+    const auto frame_bytes = (frame_size * params.channel_count) / (48'000 / params.sample_rate);
+    buffer_size = Common::AlignUp(frame_bytes, 16);
+    R_UNLESS(transfer_memory_size >= buffer_size + in_data_size, ResultBufferTooSmall);
+
+    const u64 required_size = hardware_opus.GetWorkBufferSize(params.channel_count) +
+                              Common::AlignUp(frame_bytes, 64) + in_data_size;
+    shared_buffer.resize((std::max)(transfer_memory_size, required_size));
     shared_memory_mapped = true;
 
-    buffer_size =
-        Common::AlignUp((frame_size * params.channel_count) / (48'000 / params.sample_rate), 16);
-
     out_data = {shared_buffer.data() + shared_buffer.size() - buffer_size, buffer_size};
-    size_t in_data_size{0x600u};
     in_data = {out_data.data() - in_data_size, in_data_size};
 
     ON_RESULT_FAILURE {
