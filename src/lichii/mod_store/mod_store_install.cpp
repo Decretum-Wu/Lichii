@@ -382,7 +382,10 @@ QList<ArchiveEntry> ReadEntries(QuaZip& zip, int count, quint64 archive_bytes, b
             return {};
         }
 
-        const bool directory = info.name.endsWith(u'/');
+        const QString name = external && info.versionCreated >> 8 == 0
+                                 ? QString(info.name).replace(u'\\', u'/')
+                                 : info.name;
+        const bool directory = name.endsWith(u'/');
         const quint32 mode_type = info.externalAttr >> 16 & 0170000;
         if ((mode_type != 0 && mode_type != (directory ? 0040000U : 0100000U)) ||
             (info.externalAttr & 0x0408) != 0 ||
@@ -390,7 +393,7 @@ QList<ArchiveEntry> ReadEntries(QuaZip& zip, int count, quint64 archive_bytes, b
             (directory && info.uncompressedSize != 0)) {
             return {};
         }
-        auto parts = paths.Add(info.name, directory);
+        auto parts = paths.Add(name, directory);
         if (!parts) {
             return {};
         }

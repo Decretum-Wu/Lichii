@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 #include <QCryptographicHash>
@@ -36,9 +37,13 @@ QByteArray Digest(const QString& path) {
     return QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256);
 }
 
-QString WriteZip(const QDir& dir, const QString& name, const QList<Member>& members) {
+QString WriteZip(const QDir& dir, const QString& name, const QList<Member>& members,
+                 std::optional<uint> os_code = {}) {
     const QString path = dir.filePath(name);
     QuaZip zip(path);
+    if (os_code) {
+        zip.setOsCode(*os_code);
+    }
     if (!zip.open(QuaZip::mdCreate)) {
         return {};
     }
@@ -150,6 +155,16 @@ private slots:
         const auto short_name =
             WriteZip(temp.path(), u"short.zip"_s, {{u"Mod/romfs/PROGRA~1/a.txt"_s, "a"}});
         QVERIFY(!Install(short_name, u"gb-9"_s).error.isEmpty());
+    }
+
+    void acceptsWindowsSeparators() {
+        const auto zip = WriteZip(
+            temp.path(), u"windows.zip"_s,
+            {{u"Mod\\romfs\\Model\\a.bfres"_s, "model"}, {u"Mod\\README.md"_s, "readme"}}, 0);
+        const auto result = Install(zip, u"gb-11"_s);
+        QCOMPARE(result.error, QString{});
+        QCOMPARE(Installed(u"gb-11"_s, u"romfs/Model/a.bfres"_s), u"model"_s);
+        QCOMPARE(Installed(u"gb-11"_s, u"README.md"_s), u"readme"_s);
     }
 
     void offersAndInstallsChosenComponents() {
