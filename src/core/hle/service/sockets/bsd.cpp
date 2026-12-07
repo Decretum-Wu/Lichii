@@ -8,13 +8,16 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -80,6 +83,56 @@ std::string SockAddrString(std::span<const u8> addr) {
                            (addr[2] << 8) | addr[3]);
     }
     return fmt::format("family {} ({} bytes)", addr.size() >= 2 ? addr[1] : 0, addr.size());
+}
+
+bool JoinTraceEnabled() {
+    static const bool enabled = [] {
+        const char* const value = std::getenv("EDEN_NX2_BSD_JOIN_TRACE");
+        return value && std::string_view{value} == "1";
+    }();
+    return enabled;
+}
+
+std::string JoinTraceEndpoint(std::span<const u8> addr) {
+    if (addr.size() < 2) {
+        return "none";
+    }
+    const auto family = static_cast<Domain>(addr[1]);
+    std::span<const u8> ip;
+    std::span<const u8> scope;
+    if (family == Domain::INET && addr.size() >= 8) {
+        ip = addr.subspan(4, 4);
+    } else if (family == Domain::INET6 && addr.size() >= sizeof(SockAddrIn6)) {
+        ip = addr.subspan(8, 16);
+        scope = addr.subspan(24, 4);
+    } else {
+        return "unavailable";
+    }
+
+    std::array<u8, 23> key{};
+    key[0] = addr[1];
+    std::ranges::copy(addr.subspan(2, 2), key.begin() + 1);
+    std::ranges::copy(ip, key.begin() + 3);
+    std::ranges::copy(scope, key.begin() + 19);
+
+    static std::mutex mutex;
+    static std::map<decltype(key), size_t> labels;
+    std::scoped_lock lock{mutex};
+    const auto found = labels.find(key);
+    constexpr size_t max_labels = 256;
+    if (found == labels.end() && labels.size() >= max_labels) {
+        return "overflow";
+    }
+    const size_t id =
+        found != labels.end() ? found->second : labels.emplace(key, labels.size() + 1).first->second;
+    const bool wildcard = std::ranges::all_of(ip, [](u8 byte) { return byte == 0; });
+    return fmt::format("{}{}#{}", wildcard ? "any" : "v", family == Domain::INET ? 4 : 6, id);
+}
+
+void TraceJoinDatagram(std::string_view call, s32 fd, u32 flags, std::span<const u8> addr,
+                       size_t size, s32 ret, Errno error) {
+    LOG_INFO(Service, "BsdJoinTrace {} fd {} endpoint {} flags {:#x} buffer_bytes {} -> {} errno {}",
+             call, fd, JoinTraceEndpoint(addr), flags, size, ret, static_cast<u32>(error));
 }
 
 bool IsConnectionBased(Type type) {
@@ -1131,6 +1184,40 @@ void BSD_USA::Poll(HLERequestContext& ctx) {
     rb.PushEnum(bsd_errno);
 }
 
+void BSD_USA::Sysctl(HLERequestContext& ctx) {
+    if (!JoinTraceEnabled() || GetServiceName() != "bsd:u") {
+        return StubReplyZeroed(ctx);
+    }
+
+    const auto name = ctx.CanReadBuffer(0) ? ctx.ReadBuffer(0) : std::span<const u8>{};
+    const size_t capacity = ctx.CanWriteBuffer(0) ? ctx.GetWriteBufferSize(0) : 0;
+    std::array<s32, 24> mib{};
+    const size_t word_count = name.size() / sizeof(s32_le);
+    const bool valid_size =
+        word_count > 0 && word_count <= mib.size() && name.size() % sizeof(s32_le) == 0;
+    if (valid_size) {
+        for (size_t i = 0; i < word_count; ++i) {
+            mib[i] = GetValue<s32_le>(name.subspan(i * sizeof(s32_le), sizeof(s32_le)));
+        }
+    }
+    const std::string words =
+        valid_size ? fmt::format("{}", fmt::join(std::span{mib}.first(word_count), ","))
+                   : "unavailable";
+
+    StubReplyZeroed(ctx);
+    const auto* reply = ctx.CommandBuffer() + ctx.GetDataPayloadOffset();
+    if (ctx.GetDataPayloadOffset() >= 2 && reply[-2] == Common::MakeMagic('S', 'F', 'C', 'O')) {
+        LOG_INFO(Service,
+                 "BsdJoinTrace bsd:u Sysctl mib [{}] input {} capacity {} -> len {} ret {} "
+                 "errno {} result {:#010x}",
+                 words, name.size(), capacity, reply[4], static_cast<s32>(reply[2]), reply[3],
+                 reply[0]);
+    } else {
+        LOG_INFO(Service, "BsdJoinTrace bsd:u Sysctl mib [{}] input {} capacity {} -> no reply",
+                 words, name.size(), capacity);
+    }
+}
+
 void BSD_USA::Accept(HLERequestContext& ctx) {
     IPC::RequestParser rp{ctx};
     const s32 fd = rp.Pop<s32>();
@@ -1862,6 +1949,7 @@ std::pair<s32, Errno> BSD_USA::SocketImpl(Domain domain, Type type, Protocol pro
     file_descriptors[fd] = FileDescriptor{
         .socket = std::move(socket),
         .is_connection_based = IsConnectionBased(type),
+        .is_udp = type == Type::DGRAM && (protocol == Protocol::IP || protocol == Protocol::UDP),
         .domain = domain,
     };
 
@@ -1912,6 +2000,18 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
         }
     }
     std::vector<PollFD> fds = request->pollfds;
+    const bool trace_join = JoinTraceEnabled();
+    std::vector<size_t> join_entries;
+    const auto complete = [&](s32 ret, Errno error) {
+        for (const size_t index : join_entries) {
+            const auto& pollfd = fds[index];
+            LOG_INFO(Service,
+                     "BsdJoinTrace Poll fd {} events {:#x} revents {:#x} timeout {} -> {} errno {}",
+                     pollfd.fd, static_cast<u16>(pollfd.events), static_cast<u16>(pollfd.revents),
+                     timeout, ret, static_cast<u32>(error));
+        }
+        return Outcome{ret, error};
+    };
 
     SelectWait wait;
     // Whether a host socket is left out of the wait, to be looked at again a while later.
@@ -1920,6 +2020,7 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
     std::vector<Network::PollFD> host_pollfds;
     std::vector<size_t> host_entries;
     std::vector<size_t> host_wait_entries;
+    std::optional<Errno> poll_error;
     {
         // No descriptor can close while the table is locked, so neither can a host socket under
         // the poll, which does not wait.
@@ -1937,6 +2038,9 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
                 LOG_TRACE(Service, "File descriptor handle={} is not open", pollfd.fd);
                 pollfd.revents = PollEvents::Nval;
                 continue;
+            }
+            if (trace_join && descriptor->is_udp) {
+                join_entries.push_back(i);
             }
             const Network::PollEvents events = Translate(pollfd.events);
             SelectWait::Entry entry{
@@ -1982,10 +2086,13 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
         if (!host_pollfds.empty()) {
             const auto [polled, poll_errno] = Network::Poll(host_pollfds, 0);
             if (polled < 0) {
-                return Outcome{-1, Network::SocketOperationsCancelled() ? Errno::INTR
-                                                                         : Translate(poll_errno)};
+                poll_error =
+                    Network::SocketOperationsCancelled() ? Errno::INTR : Translate(poll_errno);
             }
         }
+    }
+    if (poll_error) {
+        return complete(-1, *poll_error);
     }
     for (size_t i = 0; i < host_pollfds.size(); ++i) {
         PollFD& pollfd = fds[host_entries[i]];
@@ -2008,7 +2115,7 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
     if (count == 0 && now < request->deadline) {
         // A cancellation of socket operations, as on emulation shutdown, ends the wait.
         if (Network::SocketOperationsCancelled()) {
-            return Outcome{-1, Errno::INTR};
+            return complete(-1, Errno::INTR);
         }
         // Waiting here would hold one of the few threads of the service, which the request
         // that ends the wait may need. The poll is deferred instead.
@@ -2017,7 +2124,7 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
         }
         if (!select_notifier->Defer(ctx, *request, wait)) {
             // Requests can no longer wait, as emulation stops.
-            return Outcome{-1, Errno::INTR};
+            return complete(-1, Errno::INTR);
         }
         ctx.SetIsDeferred();
         return std::nullopt;
@@ -2025,7 +2132,7 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
 
     write_buffer.resize(fds.size() * sizeof(PollFD));
     std::memcpy(write_buffer.data(), fds.data(), write_buffer.size());
-    return Outcome{count, Errno::SUCCESS};
+    return complete(count, Errno::SUCCESS);
 }
 
 std::optional<std::pair<s32, Errno>> BSD_USA::SelectImpl(const SelectRequest& request,
@@ -2216,11 +2323,18 @@ Errno BSD_USA::BindImpl(s32 fd, std::span<const u8> addr) {
     if (!descriptor) {
         return Errno::BADF;
     }
+    const auto complete = [&](Errno error) {
+        if (descriptor->is_udp && JoinTraceEnabled()) {
+            LOG_INFO(Service, "BsdJoinTrace Bind fd {} endpoint {} addr_len {} -> errno {}", fd,
+                     JoinTraceEndpoint(addr), addr.size(), static_cast<u32>(error));
+        }
+        return error;
+    };
     ASSERT(addr.size() >= 16);
 
     auto addr_in = GetValue<SockAddrIn>(addr);
     if (!AddressFits(addr_in, addr.size())) {
-        return Errno::INVAL;
+        return complete(Errno::INVAL);
     }
     auto host_addr = Translate(addr_in);
     if (LoopbackOnly(descriptor->is_connection_based) &&
@@ -2238,7 +2352,7 @@ Errno BSD_USA::BindImpl(s32 fd, std::span<const u8> addr) {
         }
     }
 
-    return Translate(descriptor->socket->Bind(host_addr));
+    return complete(Translate(descriptor->socket->Bind(host_addr)));
 }
 
 Errno BSD_USA::ConnectImpl(s32 fd, std::span<const u8> addr) {
@@ -2633,6 +2747,9 @@ std::pair<s32, Errno> BSD_USA::RecvFromImpl(s32 fd, u32 flags, std::vector<u8>& 
         }
     }
 
+    if (descriptor->is_udp && JoinTraceEnabled()) {
+        TraceJoinDatagram("RecvFrom", fd, flags, addr, message.size(), ret, bsd_errno);
+    }
     return {ret, bsd_errno};
 }
 
@@ -2650,6 +2767,12 @@ std::pair<s32, Errno> BSD_USA::SendToImpl(s32 fd, u32 flags, std::span<const u8>
     if (!descriptor) {
         return {-1, Errno::BADF};
     }
+    const auto complete = [&](s32 ret, Errno error) {
+        if (descriptor->is_udp && JoinTraceEnabled()) {
+            TraceJoinDatagram("SendTo", fd, flags, addr, message.size(), ret, error);
+        }
+        return std::pair{ret, error};
+    };
 
     Network::SockAddrIn addr_in;
     Network::SockAddrIn* p_addr_in = nullptr;
@@ -2657,13 +2780,14 @@ std::pair<s32, Errno> BSD_USA::SendToImpl(s32 fd, u32 flags, std::span<const u8>
         ASSERT(addr.size() >= 16);
         auto guest_addr_in = GetValue<SockAddrIn>(addr);
         if (!AddressFits(guest_addr_in, addr.size())) {
-            return {-1, Errno::INVAL};
+            return complete(-1, Errno::INVAL);
         }
         addr_in = Translate(guest_addr_in);
         p_addr_in = &addr_in;
     }
 
-    return Translate(descriptor->socket->SendTo(flags, message, p_addr_in));
+    const auto [ret, error] = Translate(descriptor->socket->SendTo(flags, message, p_addr_in));
+    return complete(ret, error);
 }
 
 std::optional<std::pair<s32, Errno>> BSD_USA::RecvMMsgImpl(HLERequestContext& ctx, s32 fd, u32 vlen,
@@ -3397,7 +3521,7 @@ BSD_USA::BSD_USA(Core::System& system_, const char* name, bool is_user_,
         {4, &BSD_USA::StubReplyZeroed, "Open"},
         {5, &BSD_USA::Select, "Select"},
         {6, &BSD_USA::Poll, "Poll"},
-        {7, &BSD_USA::StubReplyZeroed, "Sysctl"},
+        {7, &BSD_USA::Sysctl, "Sysctl"},
         {8, &BSD_USA::Recv, "Recv"},
         {9, &BSD_USA::RecvFrom, "RecvFrom"},
         {10, &BSD_USA::Send, "Send"},

@@ -99,6 +99,7 @@ private:
         /// File status flags of a socket. An eventfd keeps its own, shared by its duplicates.
         s32 flags = 0;
         bool is_connection_based = false;
+        bool is_udp = false;
         /// The socket's domain, which decides whether IPPROTO_IPV6 options reach the host.
         Domain domain = Domain::INET;
         /// Set once a duplicate sharing the socket was closed, which closed the socket.
@@ -187,6 +188,7 @@ private:
     void SocketExempt(HLERequestContext& ctx);
     void Select(HLERequestContext& ctx);
     void Poll(HLERequestContext& ctx);
+    void Sysctl(HLERequestContext& ctx);
     void Accept(HLERequestContext& ctx);
     void Bind(HLERequestContext& ctx);
     void Connect(HLERequestContext& ctx);
