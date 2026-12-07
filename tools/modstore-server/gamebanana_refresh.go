@@ -61,7 +61,6 @@ type gameBananaRemoteMod struct {
 	Text          string                 `json:"_sText"`
 	Category      gameBananaRemoteName   `json:"_aCategory"`
 	SuperCategory gameBananaRemoteName   `json:"_aSuperCategory"`
-	Tags          json.RawMessage        `json:"_aTags"`
 	Withheld      bool                   `json:"_bIsWithheld"`
 	Trashed       bool                   `json:"_bIsTrashed"`
 	Private       bool                   `json:"_bIsPrivate"`
@@ -72,7 +71,7 @@ func fetchGameBananaMod(ctx context.Context, client *http.Client, id int64) (gam
 	var remote gameBananaRemoteMod
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, gameBananaAPI+strconv.FormatInt(id, 10)+
 		"?_csvProperties=_aFiles,_bIsWithheld,_bIsTrashed,_bIsPrivate,_sName,_sDescription,_sText,"+
-		"_aCategory,_aSuperCategory,_aTags", nil)
+		"_aCategory,_aSuperCategory", nil)
 	if err != nil {
 		return remote, err
 	}
@@ -102,27 +101,9 @@ func fetchGameBananaMod(ctx context.Context, client *http.Client, id int64) (gam
 	return remote, nil
 }
 
-func (m gameBananaRemoteMod) tagText() string {
-	var tags []json.RawMessage
-	if json.Unmarshal(m.Tags, &tags) != nil {
-		return ""
-	}
-	names := make([]string, 0, len(tags))
-	for _, tag := range tags {
-		var name string
-		var row gameBananaRemoteName
-		if json.Unmarshal(tag, &name) == nil {
-			names = append(names, name)
-		} else if json.Unmarshal(tag, &row) == nil {
-			names = append(names, row.Name)
-		}
-	}
-	return strings.Join(names, " ")
-}
-
 func fileFilter(titleID string, remote gameBananaRemoteMod) func(gameBananaRemoteFile) bool {
 	labels := strings.Join([]string{remote.Name, remote.Tagline, remote.Category.Name,
-		remote.SuperCategory.Name, remote.tagText()}, " ")
+		remote.SuperCategory.Name}, " ")
 	originalListing := (titleID == kirbyOriginal || titleID == kirbyEdition) &&
 		kirbySwitch1.MatchString(labels+" "+remote.Text)
 	var wrong []*regexp.Regexp

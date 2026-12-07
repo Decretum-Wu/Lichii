@@ -30,7 +30,8 @@ func TestGameBananaRefresh(t *testing.T) {
 	var status atomic.Int32
 	status.Store(200)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/123" || r.URL.Query().Get("_csvProperties") == "" {
+		if r.URL.Path != "/123" || r.URL.Query().Get("_csvProperties") !=
+			"_aFiles,_bIsWithheld,_bIsTrashed,_bIsPrivate,_sName,_sDescription,_sText,_aCategory,_aSuperCategory" {
 			http.NotFound(w, r)
 			return
 		}
