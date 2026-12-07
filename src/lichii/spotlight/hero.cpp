@@ -114,10 +114,6 @@ Hero::Hero(QWidget* parent)
     playtime->setFont(Font(14));
     playtime->setProperty("spotlightInk", QStringLiteral("soft"));
     metadata->addWidget(playtime);
-    version->setFont(Font(14));
-    version->setTextFormat(Qt::PlainText);
-    version->setProperty("spotlightInk", QStringLiteral("soft"));
-    metadata->addWidget(version);
     metadata->addStretch();
     column->addWidget(details);
 
@@ -135,6 +131,10 @@ Hero::Hero(QWidget* parent)
     buttons->addWidget(play);
     buttons->addWidget(menu);
     buttons->addWidget(add);
+    version->setFont(Font(14));
+    version->setTextFormat(Qt::PlainText);
+    version->setProperty("spotlightInk", QStringLiteral("soft"));
+    buttons->addWidget(version);
     buttons->addStretch();
     column->addLayout(buttons);
     column->addStretch();
