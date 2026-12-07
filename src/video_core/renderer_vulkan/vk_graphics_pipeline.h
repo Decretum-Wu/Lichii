@@ -322,13 +322,36 @@ public:
         return configure_func(this, is_indexed, deferred);
     }
 
+    [[nodiscard]] static u64 QuickKeyHash(const GraphicsPipelineCacheKey& k) noexcept {
+        u64 s0{};
+        u64 cf{};
+        std::memcpy(&s0, &k.state, sizeof(s0));
+        std::memcpy(&cf, k.state.color_formats.data(), sizeof(cf));
+        u64 h = k.unique_hashes[1] ^ (k.unique_hashes[5] * 0x9e3779b97f4a7c15ULL);
+        h ^= (k.unique_hashes[0] ^ k.unique_hashes[2] ^ k.unique_hashes[3] ^ k.unique_hashes[4]) *
+             0xbf58476d1ce4e5b9ULL;
+        h ^= (s0 ^ (cf * 0x517cc1b727220a95ULL) ^ k.state.raw2) * 0x94d049bb133111ebULL;
+        return h;
+    }
+
     [[nodiscard]] GraphicsPipeline* Next(const GraphicsPipelineCacheKey& current_key) noexcept {
         if (key == current_key) {
             return this;
         }
-        const auto it{std::find(transition_keys.begin(), transition_keys.end(), current_key)};
-        return it != transition_keys.end() ? transitions[std::distance(transition_keys.begin(), it)]
-                                           : nullptr;
+        const u64 h = QuickKeyHash(current_key);
+        const size_t n = transition_hashes.size();
+        for (size_t i = 0; i < n; ++i) {
+            if (transition_hashes[i] == h && transition_keys[i] == current_key) {
+                GraphicsPipeline* const found = transitions[i];
+                if (i != 0) {
+                    std::swap(transition_hashes[0], transition_hashes[i]);
+                    std::swap(transition_keys[0], transition_keys[i]);
+                    std::swap(transitions[0], transitions[i]);
+                }
+                return found;
+            }
+        }
+        return nullptr;
     }
 
     /// The frame the pipeline cache last handed this pipeline out (evicts long unused ones).
@@ -362,6 +385,7 @@ public:
 
     /// Forgets the transitions, which may point to pipelines the cache evicted.
     void ClearTransitions() noexcept {
+        transition_hashes.clear();
         transition_keys.clear();
         transitions.clear();
     }
@@ -376,7 +400,14 @@ public:
     }
 
     [[nodiscard]] bool IsBuilt() const noexcept {
-        return build->IsBuilt();
+        if (built_cached) {
+            return true;
+        }
+        if (build->IsBuilt()) {
+            built_cached = true;
+            return true;
+        }
+        return false;
     }
 
     /// Builds it on this thread, for a pipeline made with PipelineBuildQueue::owner_builds
@@ -517,6 +548,7 @@ private:
     bool unlend_texel_buffers{};
     bool unlend_images{};
 
+    std::vector<u64> transition_hashes;
     std::vector<GraphicsPipelineCacheKey> transition_keys;
     std::vector<GraphicsPipeline*> transitions;
     VideoCommon::EvictedPointerSlots::Slots mapped_pointers;
@@ -637,6 +669,12 @@ private:
     vk::PipelineLayout distribution_layout;
     vk::Pipeline distribution_pipeline;
     DescriptorAllocator distribution_allocator;
+    /// Precomputed HandleIsStoragePointer per texture descriptor element (built once in ctor).
+    boost::container::small_vector<u8, 32> texture_is_storage_ptr;
+    std::array<u32, NUM_STAGES> stage_texture_ptr_base{};
+    bool any_texture_is_storage_ptr{false};
+    mutable bool built_cached{false};
+
     std::optional<PipelineBuild> build;
 };
 

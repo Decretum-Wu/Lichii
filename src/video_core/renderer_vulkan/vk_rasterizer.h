@@ -160,6 +160,7 @@ public:
     void SignalSyncPoint(u32 value) override;
     void SignalReference() override;
     void ReleaseFences(bool force = true) override;
+    void KickPendingFences() override;
     void FlushQueryResults(DAddr addr, u64 size) override;
     void FlushAndInvalidateRegion(
         DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
@@ -349,8 +350,10 @@ private:
     void UpdateDepthBiasEnable(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateLogicOpEnable(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateDepthClampEnable(Tegra::Engines::Maxwell3D::Regs& regs);
-    void UpdateAlphaToCoverageEnable(Tegra::Engines::Maxwell3D::Regs& regs);
-    void UpdateAlphaToOneEnable(Tegra::Engines::Maxwell3D::Regs& regs);
+    void UpdateAlphaToCoverageEnable(Tegra::Engines::Maxwell3D::Regs& regs,
+                                     const GraphicsPipeline* pipeline = nullptr);
+    void UpdateAlphaToOneEnable(Tegra::Engines::Maxwell3D::Regs& regs,
+                                const GraphicsPipeline* pipeline = nullptr);
     void UpdateFrontFace(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateStencilOp(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateStencilTestEnable(Tegra::Engines::Maxwell3D::Regs& regs);
@@ -432,6 +435,7 @@ private:
     boost::container::static_vector<VkSampler, MAX_TEXTURES> sampler_handles;
 
     u32 draw_counter = 0;
+    u64 draw_counter_tick = 0;
     std::optional<u64> oot_camera_sample_frame;
     /// Why this frame's largest scene-target draw with a camera buffer gave no camera.
     struct OcarinaCameraRefusal {
@@ -501,8 +505,12 @@ private:
     struct OcarinaDrawFacts {
         Tegra::MemoryManager* channel{};
         std::optional<OcarinaCameraFacts> camera;
-        std::optional<OcarinaActorPose> actor;
+        std::unique_ptr<OcarinaActorPose> actor;
     };
+    [[nodiscard]] bool OcarinaTemporalMayRun() const;
+    mutable std::atomic<s8> oot_temporal_state{-1};
+    u64 oot_back_camera_area{};
+    bool oot_back_actor_captured{};
     void TrackOcarinaDraw(u64 shader_hash, bool is_indexed, bool is_indirect);
     [[nodiscard]] const ImageView* OcarinaCameraTarget() const;
     [[nodiscard]] std::optional<OcarinaCameraFacts> CaptureOcarinaCamera();
@@ -524,6 +532,11 @@ private:
     u32 last_integer_targets{};
     /// The render targets' formats the integer mask above was taken from
     u64 last_target_formats{};
+    bool any_draw_debug_active{};
+    bool indirect_reset_enabled{true};
+    bool last_repack_dynamic_input{};
+    const Tegra::Engines::Maxwell3D* last_repack_engine{};
+    bool RunDrawDebugHooks(bool is_indexed);
     VideoCommon::OotNetwork::BypassState oot_network_bypass;
     /// Mesh emulation diagnostics with a task program: one draw's distribution arguments.
     struct {

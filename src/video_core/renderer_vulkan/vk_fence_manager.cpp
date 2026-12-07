@@ -78,7 +78,7 @@ void FenceManager::WaitFence(Fence& fence) {
 }
 
 void FenceManager::SubmitDeferredWork() {
-    if (VideoCommon::GpuSplit::OnBackThread()) {
+    if (VideoCommon::GpuSplit::OnBackThread() || VideoCommon::GpuSplit::PlayingUnlent()) {
         scheduler.FlushDeferred();
     }
 }

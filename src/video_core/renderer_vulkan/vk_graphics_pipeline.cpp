@@ -812,6 +812,14 @@ GraphicsPipeline::GraphicsPipeline(
         for (const auto& desc : info.texture_descriptors) {
             add(desc);
         }
+        stage_texture_ptr_base[stage] = static_cast<u32>(texture_is_storage_ptr.size());
+        for (const auto& desc : info.texture_descriptors) {
+            for (u32 index = 0; index < desc.count; ++index) {
+                const bool is_ptr = VideoCommon::HandleIsStoragePointer(info, desc, index);
+                texture_is_storage_ptr.push_back(is_ptr ? u8{1} : u8{0});
+                any_texture_is_storage_ptr |= is_ptr;
+            }
+        }
         for (const auto& desc : info.image_descriptors) {
             add(desc);
         }
@@ -1150,6 +1158,8 @@ bool GraphicsPipeline::ConfigureRender(const BackHalf& half,
             continue;
         }
         const Shader::Info& info{stage_infos[stage]};
+        u32 last_tsc = ~0U;
+        VideoCommon::SamplerId last_sampler{};
         for (const auto& desc : info.texture_descriptors) {
             const bool table = desc.count > 1 && desc.handle_program != ~0U;
             for (u32 index = 0; index < desc.count; ++index, ++handle) {
@@ -1157,7 +1167,11 @@ bool GraphicsPipeline::ConfigureRender(const BackHalf& half,
                                     ? VideoCommon::NULL_TEXTURE_HANDLE
                                     : TexturePair(*handle, via_header_index)};
                 views.push_back({pair.first});
-                samplers.push_back(texture_cache.GetSamplerId(pair.second, false));
+                if (pair.second != last_tsc) {
+                    last_tsc = pair.second;
+                    last_sampler = texture_cache.GetSamplerId(pair.second, false);
+                }
+                samplers.push_back(last_sampler);
             }
         }
         for (const auto& desc : info.image_descriptors) {
@@ -1278,6 +1292,7 @@ KeptGraphicsStages GraphicsPipeline::TakeKeptStages() {
 }
 
 void GraphicsPipeline::AddTransition(GraphicsPipeline* transition) {
+    transition_hashes.push_back(QuickKeyHash(transition->key));
     transition_keys.push_back(transition->key);
     transitions.push_back(transition);
 }
@@ -1289,10 +1304,14 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
     // the same exactly when their texture header indices are (TextureCache::ReuseImageViewRange).
     boost::container::small_vector<std::pair<u32, u64>, 8> array_keys;
     boost::container::small_vector<VideoCommon::SamplerId, 96> samplers;
-    boost::container::small_vector<ComputedHandle, 16> computed_handles;
-    boost::container::small_vector<u32, 64> computed_values;
     views.reserve(num_image_elements);
     samplers.reserve(num_textures);
+    const bool captured_delta =
+        std::exchange(capture_delta, false) && delta_blocker == DeltaBlocker::None;
+    if (captured_delta) {
+        delta_computed_handles.clear();
+        delta_computed_values.clear();
+    }
 
     namespace Profile = VideoCommon::Nx2Profile;
     {
@@ -1383,6 +1402,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
         // Records each handle computed at draw time (ComputedHandlesChanged evaluates them again):
         // one entry per descriptor, and its elements' values in order.
         const auto note_computed{[&](const auto& desc, u32 element, u32 value) {
+            if (!captured_delta) {
+                return;
+            }
             using Desc = std::remove_cvref_t<decltype(desc)>;
             const auto [kind, first] = [&]() -> std::pair<ComputedHandleKind, const Desc*> {
                 if constexpr (std::is_same_v<Desc, Shader::TextureBufferDescriptor>) {
@@ -1396,12 +1418,30 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
                 }
             }();
             if (element == 0) {
-                computed_handles.push_back({static_cast<u8>(stage), kind,
-                                            static_cast<u16>(&desc - first), 0,
-                                            static_cast<u32>(computed_values.size())});
+                delta_computed_handles.push_back({static_cast<u8>(stage), kind,
+                                                  static_cast<u16>(&desc - first), 0,
+                                                  static_cast<u32>(delta_computed_values.size())});
             }
-            ++computed_handles.back().count;
-            computed_values.push_back(value);
+            ++delta_computed_handles.back().count;
+            delta_computed_values.push_back(value);
+        }};
+        u64 last_handle_page{~u64{0}};
+        const u8* last_handle_page_ptr{};
+        const auto read_u32{[&](GPUVAddr addr) -> u32 {
+            const u32 off = static_cast<u32>(addr & 0xFFFu);
+            if (off <= 0xFFCu) {
+                const u64 page = addr >> 12;
+                if (page != last_handle_page) {
+                    last_handle_page = page;
+                    last_handle_page_ptr = gpu_memory->GetPointer(page << 12);
+                }
+                if (last_handle_page_ptr != nullptr) {
+                    u32 val{};
+                    std::memcpy(&val, last_handle_page_ptr + off, sizeof(val));
+                    return val;
+                }
+            }
+            return gpu_memory->Read<u32>(addr);
         }};
         const auto read_handle{[&](const auto& desc, u32 index) {
             if (desc.handle_program != ~0U) {
@@ -1423,14 +1463,13 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
                     const u32 second_offset{desc.secondary_cbuf_offset};
                     const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +
                                                  second_offset};
-                    const u32 lhs_raw{gpu_memory->Read<u32>(addr) << desc.shift_left};
-                    const u32 rhs_raw{gpu_memory->Read<u32>(separate_addr)
-                                      << desc.secondary_shift_left};
+                    const u32 lhs_raw{read_u32(addr) << desc.shift_left};
+                    const u32 rhs_raw{read_u32(separate_addr) << desc.secondary_shift_left};
                     const u32 raw{lhs_raw | rhs_raw};
                     return TexturePair(raw, via_header_index);
                 }
             }
-            return TexturePair(gpu_memory->Read<u32>(addr), via_header_index);
+            return TexturePair(read_u32(addr), via_header_index);
         }};
         // A large array of handles read from a constant buffer: resolved from the per-thread
         // cache while its bytes, sampler word and sampler table are unchanged (HandleArrayEntry).
@@ -1550,14 +1589,15 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
         }
         if (resolve_in_full) {
             u32 texture{};
+            u32 ptr_elem{stage_texture_ptr_base[stage]};
+            u32 last_sampler_index{~0U};
+            VideoCommon::SamplerId last_sampler{};
             for (const auto& desc : info.texture_descriptors) {
                 if (desc.count > 1 && desc.handle_program != ~0U) {
                     // A table of handles the shader indexes (one shadow map per light, say), read
                     // in one go; elements repeating a sampler share its lookup. A pipeline with
                     // handle programs never takes the texture memo (texture_memo_eligible).
                     const size_t first{views.size()};
-                    u32 last_sampler_index{~0U};
-                    VideoCommon::SamplerId sampler{};
                     VideoCommon::EvaluateTextureHandles(
                         info, desc.handle_program, *gpu_memory, cbuf_address,
                         device.GetStorageBufferAlignment(), desc.count, [&](u32 element, u32 raw) {
@@ -1565,11 +1605,12 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
                             const auto handle{TexturePair(raw, via_header_index)};
                             views.push_back({handle.first});
                             if (handle.second != last_sampler_index) {
-                                sampler = texture_cache.GetSamplerId(handle.second, false);
+                                last_sampler = texture_cache.GetSamplerId(handle.second, false);
                                 last_sampler_index = handle.second;
                             }
-                            samplers.push_back(sampler);
+                            samplers.push_back(last_sampler);
                         });
+                    ptr_elem += desc.count;
                     if (VideoCommon::HandleTableNotes::Wanted()) {
                         std::vector<u32> tics(desc.count);
                         for (u32 index = 0; index < desc.count; ++index) {
@@ -1582,17 +1623,22 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
                     continue;
                 }
                 if (!use_memo && cached_handle_array(desc)) {
+                    ptr_elem += desc.count;
                     ++texture;
                     continue;
                 }
-                for (u32 index = 0; index < desc.count; ++index) {
-                    const auto handle{VideoCommon::HandleIsStoragePointer(info, desc, index)
-                                          ? VideoCommon::NULL_TEXTURE_HANDLE
-                                          : read_handle(desc, index)};
+                for (u32 index = 0; index < desc.count; ++index, ++ptr_elem) {
+                    const auto handle{
+                        (any_texture_is_storage_ptr && texture_is_storage_ptr[ptr_elem] != 0)
+                            ? VideoCommon::NULL_TEXTURE_HANDLE
+                            : read_handle(desc, index)};
                     views.push_back({handle.first});
 
-                    VideoCommon::SamplerId sampler{texture_cache.GetSamplerId(handle.second, false)};
-                    samplers.push_back(sampler);
+                    if (handle.second != last_sampler_index) {
+                        last_sampler = texture_cache.GetSamplerId(handle.second, false);
+                        last_sampler_index = handle.second;
+                    }
+                    samplers.push_back(last_sampler);
                     if (use_memo) {
                         handle_reads.push_back(
                             {handle_addresses[handle_reads.size()],
@@ -1811,8 +1857,6 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
             }
         }
     }
-    const bool captured_delta =
-        std::exchange(capture_delta, false) && delta_blocker == DeltaBlocker::None;
     if (captured_delta) {
         const auto same_view = [](const VideoCommon::ImageViewInOut& lhs,
                                   const VideoCommon::ImageViewInOut& rhs) {
@@ -1825,13 +1869,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
         }
         delta_views.assign(views.begin(), views.end());
         delta_samplers.assign(samplers.begin(), samplers.end());
-        delta_computed_handles.assign(computed_handles.begin(), computed_handles.end());
-        delta_computed_values.assign(computed_values.begin(), computed_values.end());
         configured_stages = Spec::enabled_stages;
         delta_views_valid = true;
         kept_images_valid = false;
-    }
-    if (captured_delta) {
         kept_image_entries.clear();
     }
 
@@ -2314,7 +2354,7 @@ bool GraphicsPipeline::CheckColorFeedbackLoop(
     std::span<const VideoCommon::ImageViewInOut> views,
     const std::array<bool, NUM_STAGES>& stages, size_t fragment_entry, bool views_retired,
     std::span<const std::vector<VideoCommon::ImageViewInOut>* const> fragment_arrays) {
-    if (!stages[4] || mesh_emulation || writes_images) {
+    if (!stages[4] || mesh_emulation || writes_images || !texture_cache.HasA2B10G10R10ColorRT()) {
         return true;
     }
     constexpr auto format = VideoCore::Surface::PixelFormat::A2B10G10R10_UNORM;
@@ -2764,11 +2804,23 @@ void GraphicsPipeline::RecordBinding(const PreparedBinding& binding,
             last_descriptor_payload.assign(entries, entries + num_descriptor_entries);
         }
     }
+    const VkShaderStageFlags push_stages =
+        mesh_emulation ? VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT
+        : IsMeshPipeline()
+            ? VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_TASK_BIT_EXT |
+                  VK_SHADER_STAGE_MESH_BIT_EXT
+            : VK_SHADER_STAGE_ALL_GRAPHICS;
+    static_assert(Shader::Backend::SPIRV::NUM_TEXTURE_AND_IMAGE_SCALING_WORDS == 6);
+    const bool update_rescaling_words = scheduler.UpdateRescalingWords(
+        push_stages, std::span<const u32, 6>{binding.rescaling},
+        binding.render_area.uses_render_area || static_cast<bool>(mesh_emulation) || !IsBuilt() ||
+            build->Failed());
     if (binding.separate_set) {
         binding.separate_set->Use(scheduler.CurrentTick());
     }
     scheduler.Record([this, descriptor_data, bind_pipeline, update_descriptors, binding,
-                      bind_descriptor_buffer, update_rescaling](vk::CommandBuffer cmdbuf) {
+                      bind_descriptor_buffer, update_rescaling, update_rescaling_words,
+                      push_stages](vk::CommandBuffer cmdbuf) {
         if (bind_descriptor_buffer) {
             const VkDescriptorBufferBindingInfoEXT binding_info{
                 descriptor_buffer_ring.BindingInfo(binding.descriptor_buffer_chunk)};
@@ -2781,14 +2833,10 @@ void GraphicsPipeline::RecordBinding(const PreparedBinding& binding,
             }
             cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *pipeline);
         }
-        const VkShaderStageFlags push_stages =
-            mesh_emulation ? VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT
-            : IsMeshPipeline()
-                ? VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_TASK_BIT_EXT |
-                      VK_SHADER_STAGE_MESH_BIT_EXT
-                : VK_SHADER_STAGE_ALL_GRAPHICS;
-        cmdbuf.PushConstants(pipeline_layout, push_stages, RESCALING_LAYOUT_WORDS_OFFSET,
-                             sizeof(binding.rescaling), binding.rescaling.data());
+        if (update_rescaling_words) {
+            cmdbuf.PushConstants(pipeline_layout, push_stages, RESCALING_LAYOUT_WORDS_OFFSET,
+                                 sizeof(binding.rescaling), binding.rescaling.data());
+        }
         if (update_rescaling || mesh_emulation) {
             const f32 config_down_factor = binding.down_factor
                                                ? *binding.down_factor
