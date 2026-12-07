@@ -2057,6 +2057,7 @@ void ConfigureDialog::BuildSystem(int system_page) {
                              QStringLiteral("rng_seed|%1").arg(tr("RNG seed")),
                              QStringLiteral("device_name|%1").arg(tr("Device name")),
                              QStringLiteral("fast_cpu_time|%1").arg(tr("CPU clocks")),
+                             QStringLiteral("nextendo_cpu_clock_note"),
                              QStringLiteral("fast_gpu_time|%1").arg(tr("GPU clocks"))},
                             system_tab_name},
             AdvancedSection{
@@ -2068,6 +2069,7 @@ void ConfigureDialog::BuildSystem(int system_page) {
                  QStringLiteral("turbo_speed_limit|%1").arg(tr("Turbo speed")),
                  QStringLiteral("slow_speed_limit|%1").arg(tr("Slow speed")),
                  QStringLiteral("sync_core_speed|%1").arg(tr("Synchronise core speed")),
+                 QStringLiteral("nextendo_sync_core_note"),
                  QStringLiteral("use_multi_core|%1|%2")
                      .arg(tr("Multicore CPU emulation"), tr("Off is for diagnosing crashes")),
                  QStringLiteral("memory_layout_mode|%1|%2")
@@ -2118,6 +2120,7 @@ void ConfigureDialog::BuildSystem(int system_page) {
                      .arg(tr("Play online through Nextendo"),
                           tr("Locks game speed during online play. Stop the game to change "
                              "this setting.")),
+                 QStringLiteral("nextendo_clock_note"),
                  QStringLiteral("nextendo_profile"), QStringLiteral("nextendo_account"),
                  QStringLiteral("nextendo_sync_profile|%1|%2")
                      .arg(tr("Use my Nextendo name and picture"), tr("For the current user"))},
@@ -2242,6 +2245,16 @@ void ConfigureDialog::BuildSystem(int system_page) {
         settings_page->AddAdvancedRow(
             system_page, QStringLiteral("select_user_on_boot"), tr("Ask for a profile"),
             tr("Pick who plays each time a game starts"), SettingsPage::BindSetting(ask));
+    }
+
+    if (const auto* toggle =
+            network_tab->findChild<QCheckBox*>(QStringLiteral("nextendo_enabled"))) {
+        const auto note = ConfigureNetwork::ClockOverrideNote();
+        for (const auto& key : {QStringLiteral("nextendo_cpu_clock_note"),
+                                QStringLiteral("nextendo_sync_core_note"),
+                                QStringLiteral("nextendo_clock_note")}) {
+            settings_page->AddAdvancedNote(system_page, key, note, toggle);
+        }
     }
 
     if (auto* adapter = network_tab->findChild<QComboBox*>(QStringLiteral("network_interface"))) {
