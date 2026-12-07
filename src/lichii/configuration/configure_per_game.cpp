@@ -60,6 +60,7 @@
 
 #include "common/fs/fs_util.h"
 #include "common/fs/path_util.h"
+#include "common/nextendo.h"
 #include "common/settings_enums.h"
 #include "common/settings_input.h"
 #include "common/string_util.h"
@@ -79,6 +80,7 @@
 #include "lichii/configuration/configure_graphics_advanced.h"
 #include "lichii/configuration/configure_graphics_extensions.h"
 #include "lichii/configuration/configure_input_per_game.h"
+#include "lichii/configuration/configure_network.h"
 #include "lichii/configuration/configure_per_game.h"
 #include "lichii/configuration/configure_per_game_addons.h"
 #include "lichii/configuration/configure_system.h"
@@ -1093,7 +1095,8 @@ void ConfigurePerGame::BuildSettings() {
              {row("use_docked_mode", tr("Console mode")), row("language_index", tr("Language")),
               row("region_index", tr("Region")), row("time_zone_index", tr("Time zone")),
               row("custom_rtc", tr("Custom RTC date")), row("rng_seed", tr("RNG seed")),
-              row("fast_cpu_time", tr("CPU clocks")), row("fast_gpu_time", tr("GPU clocks"))},
+              row("fast_cpu_time", tr("CPU clocks")), QStringLiteral("nextendo_cpu_clock_note"),
+              row("fast_gpu_time", tr("GPU clocks"))},
              tr("System")},
             {tr("Core"),
              {},
@@ -1103,9 +1106,17 @@ void ConfigurePerGame::BuildSettings() {
               row(">speed_limit", tr("Limit speed percent")),
               row("slow_speed_limit", tr("Slow speed")),
               row("turbo_speed_limit", tr("Turbo speed")),
-              row("sync_core_speed", tr("Synchronize core speed"))},
+              row("sync_core_speed", tr("Synchronize core speed")),
+              QStringLiteral("nextendo_sync_core_note")},
              tr("System")},
         });
+    if (Common::Nextendo::OnlinePlayActive()) {
+        const auto note = ConfigureNetwork::ClockOverrideNote();
+        settings_page->AddAdvancedNote(system_category, QStringLiteral("nextendo_cpu_clock_note"),
+                                       note);
+        settings_page->AddAdvancedNote(system_category, QStringLiteral("nextendo_sync_core_note"),
+                                       note);
+    }
     if (auto* accuracy = SettingsPage::Editor(cpu_tab.get(), Settings::values.cpu_accuracy);
         accuracy != nullptr && accuracy->combobox != nullptr) {
         auto* combo = accuracy->combobox;
