@@ -3840,9 +3840,20 @@ void TextureCache<P>::PopAsyncFlushes() {
                 const BufferDownload& buffer_info = slot_buffer_downloads[download_info.object_id];
                 std::span<u8> download_span =
                     download_buffer.mapped_span.subspan(download_buffer.offset);
-                gpu_memory->WriteBlockUnsafe(buffer_info.address, download_span.data(),
-                                             buffer_info.size);
-                ClearStaleGpu(*gpu_memory, buffer_info.address, buffer_info.size);
+                if (buffer_info.row_pitch != 0) {
+                    for (u32 row = 0; row < buffer_info.rows; ++row) {
+                        const size_t offset = row * buffer_info.row_pitch;
+                        gpu_memory->WriteBlockUnsafe(buffer_info.address + offset,
+                                                     download_span.data() + offset,
+                                                     buffer_info.row_bytes);
+                        ClearStaleGpu(*gpu_memory, buffer_info.address + offset,
+                                      buffer_info.row_bytes);
+                    }
+                } else {
+                    gpu_memory->WriteBlockUnsafe(buffer_info.address, download_span.data(),
+                                                 buffer_info.size);
+                    ClearStaleGpu(*gpu_memory, buffer_info.address, buffer_info.size);
+                }
                 slot_buffer_downloads.erase(download_info.object_id);
             }
         }
@@ -4000,7 +4011,21 @@ void TextureCache<P>::DownloadImageIntoBuffer(typename TextureCache<P>::Image* i
                                               std::span<const VideoCommon::BufferImageCopy> copies,
                                               GPUVAddr address, size_t size) {
     if constexpr (IMPLEMENTS_ASYNC_DOWNLOADS) {
-        const BufferDownload new_buffer_download{address, size};
+        BufferDownload new_buffer_download{address, size};
+        if constexpr (requires { image->CanPackDepthStencil(); }) {
+            if (image->CanPackDepthStencil()) {
+                const auto& copy = copies.front();
+                const size_t width = size_t{copy.image_extent.width} * sizeof(u32);
+                const size_t pitch = size_t{copy.buffer_row_length} * sizeof(u32);
+                if (width == pitch) {
+                    new_buffer_download.size = width * copy.image_extent.height;
+                } else {
+                    new_buffer_download.row_bytes = width;
+                    new_buffer_download.row_pitch = pitch;
+                    new_buffer_download.rows = copy.image_extent.height;
+                }
+            }
+        }
         auto slot = slot_buffer_downloads.insert(new_buffer_download);
         const PendingDownload new_download{false, uncommitted_async_buffers.size(), slot};
         uncommitted_downloads.emplace_back(new_download);
