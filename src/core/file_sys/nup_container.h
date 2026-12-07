@@ -36,6 +36,8 @@ struct NupDecompressCache;
 class NupContainer {
 public:
     static constexpr std::array<u8, 4> HeaderMagic{'N', 'U', 'P', 0x01};
+    static constexpr std::array<std::string_view, 3> EditionProgramPaths{"program1", "program/1",
+                                                                         "program/program1"};
     /// Memory budget for decoded zstd members.
     static constexpr std::size_t DefaultCacheCap = 512 * 1024 * 1024;
 
@@ -72,7 +74,7 @@ public:
         std::size_t package_index;
         VirtualDir exefs;
         u64 program_id;
-        std::optional<u64> embedded_program_id;
+        std::string_view embedded_program_path{};
     };
 
     /// Quick magic check without a full parse.

@@ -128,6 +128,21 @@ fs::path FindDirectory(const fs::path& parent, std::string_view name) {
     return {};
 }
 
+fs::path FindEditionProgram(const fs::path& update) {
+    for (const auto path : NupContainer::EditionProgramPaths) {
+        const auto separator = path.find('/');
+        auto program = FindDirectory(update, path.substr(0, separator));
+        if (separator != std::string_view::npos) {
+            program = FindDirectory(program, path.substr(separator + 1));
+        }
+        const auto exefs = FindDirectory(program, "exefs");
+        if (!exefs.empty() && IsFile(exefs / "main") && IsFile(exefs / "main.npdm")) {
+            return program;
+        }
+    }
+    return {};
+}
+
 std::optional<u64> ParseDecimal(const std::string& name) {
     u64 value{};
     const auto* end = name.data() + name.size();
@@ -145,15 +160,23 @@ bool HasBootableExeFS(const fs::path& root) {
         return !exefs.empty() && IsFile(exefs / "main") && IsFile(exefs / "main.npdm");
     };
     fs::path exefs;
+    fs::path update_dir;
     std::optional<u64> best_version;
     if (const auto updates = FindDirectory(root, "updates"); !updates.empty()) {
         std::error_code ec;
         for (const auto& entry : fs::directory_iterator(updates, ec)) {
             const auto version = ParseDecimal(ToUtf8(entry.path().filename()));
-            const auto candidate = FindDirectory(entry.path(), "exefs");
-            if (version && bootable(candidate) && (!best_version || *version > *best_version)) {
+            if (!version) {
+                continue;
+            }
+            auto candidate = FindDirectory(entry.path(), "exefs");
+            if (!bootable(candidate)) {
+                candidate = FindDirectory(FindEditionProgram(entry.path()), "exefs");
+            }
+            if (bootable(candidate) && (!best_version || *version > *best_version)) {
                 best_version = version;
                 exefs = candidate;
+                update_dir = entry.path();
             }
         }
     }
@@ -168,7 +191,8 @@ bool HasBootableExeFS(const fs::path& root) {
         return false;
     }
     return !FindDirectory(exefs.parent_path(), "romfs").empty() ||
-           !FindDirectory(base, "romfs").empty();
+           !FindDirectory(update_dir, "romfs").empty() || !FindDirectory(base, "romfs").empty() ||
+           (base.empty() && !FindDirectory(root, "romfs").empty());
 }
 
 std::optional<u64> ParseTitleId(const std::string& name) {
@@ -565,7 +589,7 @@ public:
         std::optional<u64> base_title_id;
         if (!base.empty() && HasContent(base)) {
             base_title_id = AddPackage(KindBase, base, 0, {});
-        } else if (updates.empty() && HasContent(dump_root)) {
+        } else if (HasContent(dump_root)) {
             base_title_id = AddPackage(KindBase, dump_root, 0, {"base", "updates", "dlc"});
         }
 
@@ -574,7 +598,8 @@ public:
         if (!updates.empty()) {
             for (const auto& entry : fs::directory_iterator(updates, ec)) {
                 const auto version = ParseDecimal(ToUtf8(entry.path().filename()));
-                if (version && entry.is_directory(ec) && HasContent(entry.path())) {
+                if (version && entry.is_directory(ec) &&
+                    (HasContent(entry.path()) || !FindEditionProgram(entry.path()).empty())) {
                     if (*version > std::numeric_limits<u32>::max()) {
                         throw PackError(PackResult::InvalidSource,
                                         "update version out of range: " + ToUtf8(entry.path()));
@@ -652,6 +677,13 @@ private:
         if (!IsFile(npdm_path)) {
             npdm_path = dir / "main.npdm";
         }
+        fs::path probe_dir = dir;
+        if (kind == KindUpdate && !IsFile(npdm_path)) {
+            if (const auto edition = FindEditionProgram(dir); !edition.empty()) {
+                npdm_path = FindDirectory(edition, "exefs") / "main.npdm";
+                probe_dir = edition;
+            }
+        }
         if (IsFile(npdm_path)) {
             auto npdm = ReadWholeFile(npdm_path);
             if (const auto id = NpdmProgramId(npdm); kind != KindAddon && id && *id != 0) {
@@ -679,7 +711,7 @@ private:
         }
 
         if (kind != KindAddon) {
-            if (auto loader = OpenLoader(vfs, dir)) {
+            if (auto loader = OpenLoader(vfs, probe_dir)) {
                 std::string display_version;
                 if (loader->ReadDisplayVersion(display_version) == Loader::ResultStatus::Success &&
                     !display_version.empty()) {
@@ -1517,8 +1549,21 @@ std::optional<fs::path> DumpRootFromMain(const fs::path& main) {
     const auto name = Lower(ToUtf8(root.filename()));
     if (name == "base") {
         root = root.parent_path();
-    } else if (ParseDecimal(name) && Lower(ToUtf8(root.parent_path().filename())) == "updates") {
-        root = root.parent_path().parent_path();
+    } else {
+        auto version = root;
+        if (name == "program1" || name == "1") {
+            const auto parent = root.parent_path();
+            if (Lower(ToUtf8(parent.filename())) == "program") {
+                version = parent.parent_path();
+            } else if (name == "program1") {
+                version = parent;
+            }
+        }
+        const auto storage = version.parent_path();
+        if (ParseDecimal(ToUtf8(version.filename())) &&
+            Lower(ToUtf8(storage.filename())) == "updates") {
+            root = storage.parent_path();
+        }
     }
     if (!IsLooseDump(root)) {
         return std::nullopt;
@@ -1543,11 +1588,16 @@ Metadata ProbeMetadata(const fs::path& dump_root) {
         }
     }
     std::ranges::sort(update_dirs, std::greater<>{});
-    const fs::path base_dir = !base.empty() ? base : (updates.empty() ? dump_root : fs::path{});
+    const fs::path base_dir = !base.empty() ? base : dump_root;
 
     Metadata result;
     const auto probe = [&](const fs::path& dir, const std::string& label, bool names) {
-        const auto loader = OpenLoader(vfs, dir);
+        auto loader = OpenLoader(vfs, dir);
+        if (!loader) {
+            if (const auto edition = FindEditionProgram(dir); !edition.empty()) {
+                loader = OpenLoader(vfs, edition);
+            }
+        }
         if (!loader) {
             return;
         }
