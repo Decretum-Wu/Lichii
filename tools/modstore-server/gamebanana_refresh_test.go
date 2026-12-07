@@ -203,6 +203,8 @@ func TestPlainText(t *testing.T) {
 		{"<style>p{}</style><svg><svg></svg>x</svg>visible", "visible"},
 		{"<div>  one  </div><div></div>two", "one\ntwo"},
 		{"<svg/>Switch 1", "Switch 1"},
+		{"<script>x=\"</scripture><svg>\";</script>Requires Switch 2", "Requires Switch 2"},
+		{"<span title=\"x > Requires Switch&nbsp;2\" a = 'b>'>General fix</span>", "General fix"},
 		{"<!-->Switch 1<!--->Switch<!-- x --!> 1", "Switch 1Switch 1"},
 		{"<script>var x=a<b;</SCRIPT>Switch 1", "Switch 1"},
 		{"<!-- a > Switch 2 -->Switch 1<!DOCTYPE html><?x?>", "Switch 1"},

@@ -223,7 +223,12 @@ func plainText(s string, limit int) string {
 			}
 			continue
 		}
-		end = strings.IndexByte(s, '>')
+		if end = tagEnd(s); end < 0 {
+			if len(hidden) == 0 {
+				out.WriteString(html.UnescapeString(s))
+			}
+			break
+		}
 		tag := s[1:end]
 		s = s[end+1:]
 		if tag[0] == '!' || tag[0] == '?' {
@@ -285,6 +290,28 @@ func commentEnd(s string) string {
 	return s[end+len(close):]
 }
 
+func tagEnd(s string) int {
+	var quote byte
+	last := byte(0)
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '>':
+			return i
+		case (c == '"' || c == '\'') && last == '=':
+			quote = c
+		}
+		if quote == 0 && !unicode.IsSpace(rune(c)) {
+			last = c
+		}
+	}
+	return -1
+}
+
 func rawTextEnd(s, name string) string {
 	for i := 0; ; {
 		j := strings.Index(s[i:], "</")
@@ -292,7 +319,8 @@ func rawTextEnd(s, name string) string {
 			return ""
 		}
 		i += j
-		if len(s) >= i+2+len(name) && strings.EqualFold(s[i+2:i+2+len(name)], name) {
+		if after := i + 2 + len(name); len(s) > after && strings.EqualFold(s[i+2:after], name) &&
+			strings.IndexByte("\t\n\f\r />", s[after]) >= 0 {
 			return s[i:]
 		}
 		i += 2
