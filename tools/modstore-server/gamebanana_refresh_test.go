@@ -143,6 +143,8 @@ func TestGameBananaRefreshFetchesKirbyTags(t *testing.T) {
 		switch r.URL.Path {
 		case "/7":
 			w.Write([]byte(`{"_sName":"Mod","_aFiles":[]}`))
+		case "/8":
+			w.Write([]byte(`{"_bIsWithheld":true,"_aFiles":[]}`))
 		case "/7/ProfilePage":
 			profiles.Add(1)
 			w.Write([]byte(`{"_aTags":[{"_sName":"Switch 1"}]}`))
@@ -161,5 +163,9 @@ func TestGameBananaRefreshFetchesKirbyTags(t *testing.T) {
 	if _, err := fetchGameBananaMod(context.Background(), upstream.Client(), 7, "0100000000010000"); err != nil ||
 		profiles.Load() != 1 {
 		t.Fatalf("other titles fetched the profile page: %d, %v", profiles.Load(), err)
+	}
+	if remote, err := fetchGameBananaMod(context.Background(), upstream.Client(), 8, kirbyOriginal); err != nil ||
+		!remote.Withheld || profiles.Load() != 1 {
+		t.Fatalf("withheld Kirby listing = %+v, %v, %d profile requests", remote, err, profiles.Load())
 	}
 }

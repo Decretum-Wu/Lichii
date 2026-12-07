@@ -103,7 +103,7 @@ func fetchGameBananaMod(ctx context.Context, client *http.Client, id int64, titl
 	if remote.ErrorCode != "" {
 		return remote, fmt.Errorf("GameBanana error %s", remote.ErrorCode)
 	}
-	if titleID == kirbyOriginal || titleID == kirbyEdition {
+	if (titleID == kirbyOriginal || titleID == kirbyEdition) && !remote.Withheld && !remote.Trashed && !remote.Private {
 		var profile struct {
 			ErrorCode string          `json:"_sErrorCode"`
 			Tags      json.RawMessage `json:"_aTags"`
