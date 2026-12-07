@@ -62,6 +62,7 @@
 #include "core/hle/service/acc/profile_manager.h"
 #include "core/loader/loader.h"
 #include "core/loader/nsp.h"
+#include "core/loader/xci.h"
 #include "frontend_common/content_manager.h"
 #include "tests/common/test_log.h"
 
@@ -763,6 +764,46 @@ TEST_CASE("Packed NSP update input uses the CNMT update type", "[core][file_sys]
     REQUIRE(loader.ReadUpdateRaw(packed) == Loader::ResultStatus::Success);
     REQUIRE(packed);
     CHECK(packed->ReadAllBytes() == update);
+}
+
+TEST_CASE("A secondary update program keeps its package's CNMT version", "[boot-version]") {
+    constexpr u64 Update = GetUpdateTitleID(0x0400ABCD00010000ULL);
+    CNMTHeader header{};
+    header.title_id = Update;
+    header.title_version = 0x90000;
+    header.type = TitleType::Update;
+    header.table_offset = sizeof(OptionalHeader);
+    header.number_content_entries = 2;
+    ContentRecord first{};
+    first.type = ContentRecordType::Program;
+    first.nca_id.fill(0x11);
+    ContentRecord second = first;
+    second.id_offset = 1;
+    second.nca_id.fill(0x22);
+    const CNMT cnmt{header, {}, {first, second}, {}};
+    const auto section = MakePfs0WithFiles({{"main", {0}}});
+    const auto nsp =
+        MakeFile(MakePfs0WithFiles({
+            {"update.cnmt.nca", MakeDiscoveryNca(Update, NcaHeader::ContentType::Meta,
+                                               MakePfs0WithFiles({{"title.cnmt", cnmt.Serialize()}}))},
+            {"11111111111111111111111111111111.nca",
+             MakeDiscoveryNca(Update, NcaHeader::ContentType::Program, section)},
+            {"22222222222222222222222222222222.nca",
+             MakeDiscoveryNca(Update + 1, NcaHeader::ContentType::Program, section)},
+        }));
+    ManualContentProvider provider;
+    REQUIRE(provider.AddEntriesFromContainer(nsp));
+    const auto versions = provider.ListUpdateVersions(Update + 1);
+    REQUIRE(versions.size() == 1);
+    CHECK(versions.front().version == 0x90000);
+}
+
+TEST_CASE("Boot version tolerates an XCI with no secure partition", "[boot-version]") {
+    Core::System system{Service::Account::ProfileStorage::Scratch};
+    const auto file = std::make_shared<VectorVfsFile>(std::vector<u8>(0x200), "broken.xci");
+    Loader::AppLoader_XCI loader{file, system.GetFileSystemController(), system.GetContentProvider(),
+                                 0, 0};
+    CHECK(loader.ReadBootVersion(system).empty());
 }
 
 TEST_CASE("NSP discovery skips unreadable NCA metadata", "[core][file_sys][nca_discovery]") {

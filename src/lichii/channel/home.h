@@ -58,6 +58,7 @@ struct Tile {
     bool has_icon = false;
     // The suspended game's own tile, for a game the library doesn't list (opened from a file).
     bool outside_library = false;
+    QString version;
 };
 
 // A short TV-style effect on one tile. Every 22 seconds one tile on the page, picked at random,
@@ -339,6 +340,7 @@ public:
     Banner(const Tile& tile, bool suspended, const QImage& frame, const QString& playtime,
            const QRectF& from, QWidget* parent);
 
+    void RefreshVersion(const Tile& current);
     int ButtonAt(QPoint position) const;
 
 signals:
@@ -368,6 +370,7 @@ private:
     void Press(int index);
     // Names the game and the selected button for screen readers.
     void Announce();
+    QString GameDetails() const;
 
     Tile tile;
     bool suspended;

@@ -75,9 +75,15 @@ bool operator<(const ContentProviderEntry& lhs, const ContentProviderEntry& rhs)
 bool operator==(const ContentProviderEntry& lhs, const ContentProviderEntry& rhs);
 bool operator!=(const ContentProviderEntry& lhs, const ContentProviderEntry& rhs);
 
+class ContentProviderUnion;
+
 class ContentProvider {
 public:
     virtual ~ContentProvider();
+
+    virtual const ContentProviderUnion* AsUnion() const {
+        return nullptr;
+    }
 
     virtual void Refresh() = 0;
 
@@ -237,6 +243,10 @@ enum class ContentProviderUnionSlot {
 class ContentProviderUnion : public ContentProvider {
 public:
     ~ContentProviderUnion() override;
+
+    const ContentProviderUnion* AsUnion() const override {
+        return this;
+    }
 
     void SetSlot(ContentProviderUnionSlot slot, ContentProvider* provider);
     void Refresh() override;
