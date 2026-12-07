@@ -1716,6 +1716,42 @@ void Maxwell3D::FrontCaptureMmeWrite(const FrontState& fs, u32 method, u32 value
 
 void Maxwell3D::FrontWrite(VideoCommon::GpuSplit& split, FrontState& fs, u32 method,
                            u32 argument, bool is_last_call, bool from_macro) {
+    const auto flags = fs.method_flags[method];
+    if (fs.state_blocks && !(flags.executable | flags.back_owned) &&
+        !VideoCommon::MmeCapture::active && !VideoCommon::Nx2Profile::Enabled()) {
+        const auto control = fs.control;
+        if (control == Regs::ShadowRamControl::Track ||
+            control == Regs::ShadowRamControl::TrackWithFilter) {
+            if (fs.regs[method] == argument && fs.shadow[method] == argument) {
+                return;
+            }
+            fs.shadow[method] = argument;
+        } else if (control == Regs::ShadowRamControl::Replay) {
+            if (fs.regs[method] == fs.shadow[method]) {
+                return;
+            }
+            FrontWriteSlow(split, fs, method, argument, is_last_call, from_macro);
+            return;
+        } else if (fs.regs[method] == argument) {
+            return;
+        }
+        FrontWriteStateBlock(split, fs, method, argument);
+        return;
+    }
+    FrontWriteSlow(split, fs, method, argument, is_last_call, from_macro);
+}
+
+LICHII_NO_INLINE void Maxwell3D::FrontWriteStateBlock(VideoCommon::GpuSplit& split, FrontState& fs,
+                                                      u32 method, u32 value) {
+    fs.regs[method] = value;
+    split.StateWrite(this, method, value, {dirty.tables[0][method], dirty.tables[1][method]},
+                     !IsFastDrawParameter(method), fs.draw_pending);
+    fs.sink_pending = false;
+}
+
+LICHII_NO_INLINE void Maxwell3D::FrontWriteSlow(VideoCommon::GpuSplit& split, FrontState& fs,
+                                                u32 method, u32 argument, bool is_last_call,
+                                                bool from_macro) {
     namespace Profile = VideoCommon::Nx2Profile;
     // As ProcessShadowRam does on the back. A register a macro the back ran may have written is
     // the front's again, and its write is sent even if the front's copies hold the value.
@@ -1754,15 +1790,13 @@ void Maxwell3D::FrontWrite(VideoCommon::GpuSplit& split, FrontState& fs, u32 met
             }
             return;
         }
-        fs.regs[method] = value;
         // Sent with the state writes around it. A register a macro the back ran may have
         // written, and replays, which store the shadow RAM's entry, keep their own entries.
         if (fs.state_blocks && !flags.back_owned && fs.control != Regs::ShadowRamControl::Replay) {
-            split.StateWrite(this, method, value, {dirty.tables[0][method], dirty.tables[1][method]},
-                             !IsFastDrawParameter(method), fs.draw_pending);
-            fs.sink_pending = false;
+            FrontWriteStateBlock(split, fs, method, value);
             return;
         }
+        fs.regs[method] = value;
     } else {
         fs.regs[method] = value;
         constexpr u32 cb_data = MAXWELL3D_REG_INDEX(const_buffer.buffer);
