@@ -1826,17 +1826,20 @@ bool BufferCache<P>::UpdateUnlentGraphicsBuffers(bool is_indexed) {
     if (is_indexed) {
         flags[Dirty::IndexBuffer] = refresh.index;
     }
-    ++unlent_geometry_stats.draws;
-    unlent_geometry_stats.vertices_kept += !flags[Dirty::VertexBuffers] ? 1 : 0;
-    unlent_geometry_stats.indexed_draws += is_indexed ? 1 : 0;
-    unlent_geometry_stats.index_resolves_kept += is_indexed && !refresh.index ? 1 : 0;
+    const bool kept_vertices = !flags[Dirty::VertexBuffers];
     const auto previous_index = channel_state->index_buffer;
     UpdateGraphicsBuffers(is_indexed);
+    const bool same_buffers = deletions == buffer_deletions;
     const auto& updated_index = channel_state->index_buffer;
-    const bool keep_index = refresh.same_index_type && deletions == buffer_deletions &&
+    const bool keep_index = refresh.same_index_type && same_buffers &&
                             previous_index.buffer_id == updated_index.buffer_id &&
                             previous_index.device_addr == updated_index.device_addr;
-    unlent_geometry_stats.index_kept += keep_index ? 1 : 0;
+    auto& stats = unlent_geometry_stats;
+    ++stats.draws;
+    stats.vertices_kept += kept_vertices && same_buffers ? 1 : 0;
+    stats.indexed_draws += is_indexed ? 1 : 0;
+    stats.index_resolves_kept += is_indexed && !refresh.index && same_buffers ? 1 : 0;
+    stats.index_kept += keep_index ? 1 : 0;
     return keep_index;
 }
 

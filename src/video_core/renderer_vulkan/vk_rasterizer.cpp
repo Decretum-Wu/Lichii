@@ -2172,7 +2172,7 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
     }
     if (verify_geometry) {
         draw.geometry_verify = std::make_unique<VideoCommon::CommandArena>();
-        const BufferArena::Collect collect{*draw.geometry_verify};
+        const BufferArena::Collect collect{*draw.geometry_verify, true};
         buffer_cache.BindFullUnlentGeometry(is_indexed);
     }
     draw.ocarina = CaptureOcarinaFacts(pipeline->ShaderHashes()[1], is_indexed, false);

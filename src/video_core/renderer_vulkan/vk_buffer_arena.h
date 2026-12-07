@@ -84,13 +84,20 @@ public:
     /// EDEN_NX2_RENDER_UNLEND: while one lives, the back's commands go to `into` by value, the
     /// buffer half of a draw GPURender records.
     struct Collect {
-        explicit Collect(VideoCommon::CommandArena& into) noexcept {
+        explicit Collect(VideoCommon::CommandArena& into, bool verify = false) noexcept
+            : saved_stamp{verify ? std::optional{collect_stamp} : std::nullopt} {
             collecting = &into;
             collect_stamp = 0;
         }
         ~Collect() {
             collecting = nullptr;
+            if (saved_stamp) {
+                collect_stamp = *saved_stamp;
+            }
         }
+
+    private:
+        std::optional<u64> saved_stamp;
     };
     [[nodiscard]] static bool Collecting() noexcept {
         return collecting != nullptr;
