@@ -6928,7 +6928,8 @@ void TextureCache<P>::QueuePreemptiveDownload(ImageId image_id) {
         }
         const bool is_queued =
             std::ranges::any_of(uncommitted_downloads, [image_id](const PendingDownload& download) {
-                return download.is_swizzle && download.object_id == image_id;
+                return download.is_swizzle && !download.retired_image &&
+                       download.object_id == image_id;
             });
         if (!is_queued) {
             uncommitted_downloads.emplace_back(PendingDownload{true, 0, image_id});

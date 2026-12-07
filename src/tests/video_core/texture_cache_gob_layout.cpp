@@ -926,6 +926,28 @@ TEST_CASE("A read-back image's later GPU writes reach guest memory without a flu
     CHECK(f.bytes[size - 1] == 0x5A);
 }
 
+TEST_CASE("A deleted image's queued download does not stand in for its slot's next image",
+          "[video_core][texture_cache][preemptive_download]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    const auto id = Access::Insert(cache, MakeInfo(), 0x100000, 0x10000);
+    const size_t size = Access::Image(cache, id).unswizzled_size_bytes;
+    Access::WriteGpu(cache, id, std::vector<u8>(size, 0xA5));
+    Access::QueueDownload(cache, id);
+    Access::Delete(cache, id);
+    REQUIRE(Access::Insert(cache, MakeInfo(), 0x104000, 0x14000) == id);
+
+    Access::Image(cache, id).info.forced_flushed = true;
+    Access::WriteGpu(cache, id, std::vector<u8>(size, 0x5A));
+    cache.MarkStorageWrite(Access::View(cache, id));
+
+    cache.CommitAsyncFlushes();
+    f.runtime.completed_tick = f.runtime.current_tick;
+    cache.PopAsyncFlushes();
+    CHECK(f.bytes[0] == 0xA5);
+    CHECK(f.bytes[0x4000] == 0x5A);
+}
+
 TEST_CASE("Deleting an image cancels only its queued unswizzle",
           "[video_core][texture_cache][image_lifetime]") {
     Fixture f;
