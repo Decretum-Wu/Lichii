@@ -2505,10 +2505,10 @@ void Home::CheckPlayerOne() {
     bool assigned = false;
     if (empty || keyboard_only) {
         if (free_pad != nullptr) {
-            const Settings::PlayerInput keys = one;
+            const Settings::PlayerInput keyboard_mapping = one;
             assigned = ControllersPage::MapPad(0, free_pad->Serialize(), input_subsystem);
             if (assigned && keyboard_only) {
-                keys_before_pad = keys;
+                keys_before_pad = keyboard_mapping;
             }
         } else if (empty && keys_before_pad) {
             // The pad that stood in for a keyboard player 1's keys is gone: their keys come back.
