@@ -54,18 +54,23 @@ public:
     void BindTransformFeedback(u32 first, std::span<const VkBuffer> buffers,
                                std::span<const u64> offsets, std::span<const u64> sizes);
 
-    /// EDEN_NX2_VERTEX_BIND_CHECK: the vertex buffers a draw's vertex input reads. When it plays,
-    /// those not bound in the current command buffer are logged with the draw's pipeline.
+    /// The vertex buffers a draw's vertex input reads. When it plays, the ones read from streams
+    /// without memory (disabled, unmapped or empty) get the null buffer unless it is already bound
+    /// there in the current command buffer: AMD PAL reads a vertex buffer table a command buffer
+    /// never set through its unbound descriptor SRD, which faults at 0xbeefdeadb000. With
+    /// EDEN_NX2_VERTEX_BIND_CHECK, those not bound in the command buffer are logged first.
     struct VertexReads {
         u64 pipeline;
         u64 vertex;
         u64 fragment;
+        VkBuffer null_buffer;
         u32 reads;
         u32 enabled;
         u32 disabled;
+        bool extended;
     };
     [[nodiscard]] static bool ChecksVertexReads() noexcept;
-    void CheckVertexReads(const VertexReads& reads);
+    void BindVertexReads(const VertexReads& reads);
 
     /// The stamp of what is recorded now (buffer usage, the buffer staging pool).
     [[nodiscard]] u64 Now() const noexcept;
@@ -163,7 +168,7 @@ private:
         BindVertex,
         BindVertices,
         BindTransformFeedback,
-        CheckVertexReads,
+        BindVertexReads,
     };
     struct OutsideBody {
         std::source_location location;
@@ -237,6 +242,7 @@ private:
     void Exec(const BindVerticesBody& body, std::span<const VertexBinding> bindings);
     void Exec(const BindFeedbackBody& body, std::span<const VertexBinding> bindings);
     void Exec(const VertexReads& body, std::span<const u8>);
+    void LogVertexReads(const VertexReads& body, u64 tick);
     void NoteVerticesBound(u32 first, size_t count);
 
     void PlayRecords(const VideoCommon::CommandArena& commands);
@@ -264,8 +270,8 @@ private:
     u64 bound_index_epoch = 0;
     bool bound_index_valid = false;
 
-    /// EDEN_NX2_VERTEX_BIND_CHECK: the vertex buffers bound in the current command buffer, and
-    /// what the check found.
+    /// The vertex buffers bound in the current command buffer, and what
+    /// EDEN_NX2_VERTEX_BIND_CHECK found.
     VertexBindTracker vertex_binds;
     u64 vertex_checks{};
     u64 vertex_misses{};

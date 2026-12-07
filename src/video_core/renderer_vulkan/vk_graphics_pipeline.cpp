@@ -1106,6 +1106,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         buffer_cache.UpdateGraphicsBuffers(is_indexed);
         buffer_cache.BindHostGeometryBuffers(is_indexed);
     }
+    BindVertexReads();
     capture.BeginCapture(uses_descriptor_buffer);
     GuestDescriptorQueue* const queue = buffer_cache.runtime.SwapDescriptorQueue(&capture);
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
@@ -2044,11 +2045,13 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
             buffer_cache.any_buffer_uploaded = false;
         }
     }
+    // Before ConfigureDraw opens the render pass: creating the null buffer records outside it.
+    BindVertexReads();
     Profile::Scope scope{Profile::Zone::ConfigureDraw};
     return ConfigureDraw(rescaling, render_area, deferred, mesh_reads_target);
 }
 
-void GraphicsPipeline::CheckVertexReads() const {
+void GraphicsPipeline::BindVertexReads() const {
     const auto& regs{maxwell3d->regs};
     u32 reads{static_vertex_reads};
     if (key.state.dynamic_vertex_input) {
@@ -2061,20 +2064,23 @@ void GraphicsPipeline::CheckVertexReads() const {
                                       Maxwell::NumVertexArrays,
                                       static_cast<size_t>(device.GetMaxVertexInputBindings()))));
     }
-    if (reads == 0) {
+    const u32 enabled = buffer_cache.EnabledVertexBuffersMask();
+    if (reads == 0 || ((reads & ~enabled) == 0 && !BufferArena::ChecksVertexReads())) {
         return;
     }
     u32 disabled{};
     for (size_t index = 0; index < Maxwell::NumVertexArrays; ++index) {
         disabled |= (regs.vertex_streams[index].enable == 0 ? 1U : 0U) << index;
     }
-    buffer_cache.runtime.Arena().CheckVertexReads({
+    buffer_cache.runtime.Arena().BindVertexReads({
         .pipeline = key.Hash(),
         .vertex = key.unique_hashes[1],
         .fragment = key.unique_hashes[5],
+        .null_buffer = buffer_cache.runtime.NullVertexBuffer(),
         .reads = reads,
-        .enabled = buffer_cache.EnabledVertexBuffersMask(),
+        .enabled = enabled,
         .disabled = disabled,
+        .extended = buffer_cache.runtime.BindsVertexStrides(),
     });
 }
 
@@ -2284,6 +2290,8 @@ bool GraphicsPipeline::ConfigureDelta(bool is_indexed, std::optional<PreparedBin
             buffer_cache.any_buffer_uploaded = false;
         }
     }
+    // Before ConfigureDraw opens the render pass: creating the null buffer records outside it.
+    BindVertexReads();
     Profile::Scope scope{Profile::Zone::ConfigureDraw};
     return ConfigureDraw(rescaling, render_area, deferred, mesh_reads_target);
 }

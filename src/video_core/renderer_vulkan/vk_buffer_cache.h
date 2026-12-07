@@ -241,6 +241,11 @@ public:
 
     void BindVertexBuffers(VideoCommon::HostBindings<Buffer>& bindings);
 
+    /// What a vertex binding without memory binds: VK_NULL_HANDLE with null descriptors.
+    VkBuffer NullVertexBuffer();
+
+    [[nodiscard]] bool BindsVertexStrides() const;
+
     void BindTransformFeedbackBuffer(u32 index, VkBuffer buffer, u32 offset, u32 size);
 
     void BindTransformFeedbackBuffers(VideoCommon::HostBindings<Buffer>& bindings);
