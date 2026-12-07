@@ -46,6 +46,7 @@
 #endif
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/registered_cache.h"
+#include "frontend_common/content_manager.h"
 #include "lichii/game/carousel.h"
 #include "lichii/game/game_grid.h"
 #include "lichii/game/game_list.h"
@@ -1135,8 +1136,15 @@ void GameList::AddGamePopup(Spotlight::Menu& context_menu, u64 program_id, const
         open_folder->addAction(tr("Transferable pipeline cache"));
     QMenu* updates = group(context_menu, tr("Updates and DLC"), u"cloud-arrow-down");
     updates->menuAction()->setVisible(program_id != 0);
+    QAction* install_content = updates->addAction(tr("Install update or DLC…"));
+    updates->addSeparator();
     QAction* remove_update = updates->addAction(tr("Remove installed update"));
     QAction* remove_dlc = updates->addAction(tr("Remove all installed DLC"));
+    if (program_id != 0) {
+        remove_update->setEnabled(
+            ContentManager::HasInstalledUpdate(system.GetFileSystemController(), program_id));
+        remove_dlc->setEnabled(ContentManager::HasInstalledDLC(system, program_id));
+    }
     // NUP and NX archives: conversion, and the title and icon stored in the file.
     const bool is_loose_dump =
         FileSys::Nup::DumpRootFromMain(std::filesystem::path{Common::FS::ToU8String(path)})
@@ -1295,6 +1303,8 @@ void GameList::AddGamePopup(Spotlight::Menu& context_menu, u64 program_id, const
     connect(remove_all_content, &QAction::triggered, this, [this, program_id]() {
         emit RemoveInstalledEntryRequested(program_id, QtCommon::Game::InstalledEntryType::Game);
     });
+    connect(install_content, &QAction::triggered, this,
+            [this, program_id]() { emit InstallContentRequested(program_id); });
     connect(remove_update, &QAction::triggered, this, [this, program_id]() {
         emit RemoveInstalledEntryRequested(program_id, QtCommon::Game::InstalledEntryType::Update);
     });

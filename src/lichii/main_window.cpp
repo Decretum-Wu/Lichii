@@ -262,6 +262,7 @@ static void KeepOnScreen(QWidget* window) {
 
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/common_funcs.h"
+#include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/nup_convert.h"
 #include "core/file_sys/nup_writer.h"
@@ -2191,6 +2192,7 @@ void MainWindow::ConnectWidgetEvents() {
             [this](u64 program_id) { QtCommon::Path::OpenShaderCache(program_id, this); });
     connect(game_list, &GameList::RemoveInstalledEntryRequested, this,
             &MainWindow::OnGameListRemoveInstalledEntry);
+    connect(game_list, &GameList::InstallContentRequested, this, &MainWindow::InstallFilesToNAND);
     connect(game_list, &GameList::RemoveFileRequested, this, &MainWindow::OnGameListRemoveFile);
     connect(game_list, &GameList::RemovePlayTimeRequested, this,
             &MainWindow::OnGameListRemovePlayTimeData);
@@ -4560,18 +4562,82 @@ void MainWindow::IncrementInstallProgress() {
     install_progress->setValue(install_progress->value() + 1);
 }
 
+// Title IDs of the content in an installable file, empty when it can't be read.
+static std::vector<u64> InstallableTitleIds(const QString& filename) {
+    const auto file = QtCommon::vfs->OpenFile(filename.toStdString(), FileSys::OpenMode::Read);
+    if (file == nullptr) {
+        return {};
+    }
+    if (filename.endsWith(QStringLiteral("nca"), Qt::CaseInsensitive)) {
+        const FileSys::NCA nca(file);
+        if (nca.GetStatus() != Loader::ResultStatus::Success) {
+            return {};
+        }
+        return {nca.GetTitleId()};
+    }
+    std::shared_ptr<FileSys::NSP> nsp;
+    if (filename.endsWith(QStringLiteral("xci"), Qt::CaseInsensitive)) {
+        const FileSys::XCI xci(file);
+        if (xci.GetStatus() == Loader::ResultStatus::Success) {
+            nsp = xci.GetSecurePartitionNSP();
+        }
+    } else {
+        nsp = std::make_shared<FileSys::NSP>(file);
+    }
+    if (nsp == nullptr || nsp->GetStatus() != Loader::ResultStatus::Success) {
+        return {};
+    }
+    std::vector<u64> title_ids;
+    for (const auto& [title_id, ncas] : nsp->GetNCAs()) {
+        title_ids.push_back(title_id);
+    }
+    return title_ids;
+}
+
 void MainWindow::OnMenuInstallToNAND() {
+    InstallFilesToNAND(0);
+}
+
+void MainWindow::InstallFilesToNAND(u64 program_id) {
+    if (!ui->action_Install_File_NAND->isEnabled()) {
+        return;
+    }
+
     const QString file_filter =
         tr("Installable Switch File (*.nca *.nsp *.nsz *.xci *.xcz);;Nintendo Content Archive "
            "(*.nca);;Nintendo Submission Package (*.nsp *.nsz);;NX Cartridge "
            "Image (*.xci *.xcz)");
 
     QStringList filenames = QFileDialog::getOpenFileNames(
-        this, tr("Install Files"), QString::fromStdString(UISettings::values.roms_path),
-        file_filter);
+        this, program_id == 0 ? tr("Install Files") : tr("Install Update or DLC"),
+        QString::fromStdString(UISettings::values.roms_path), file_filter);
 
     if (filenames.isEmpty()) {
         return;
+    }
+
+    if (program_id != 0) {
+        // A Switch 2 Edition and its Switch 1 game share updates and DLC.
+        const auto game_of = [](u64 title_id) {
+            return FileSys::GetSwitch1ApplicationID(FileSys::GetBaseTitleID(title_id));
+        };
+        QStringList other_games;
+        for (const QString& file : filenames) {
+            const auto title_ids = InstallableTitleIds(file);
+            if (std::ranges::any_of(title_ids, [&](u64 title_id) {
+                    return game_of(title_id) != game_of(program_id);
+                })) {
+                other_games.append(QFileInfo(file).fileName());
+            }
+        }
+        if (!other_games.isEmpty() &&
+            !question(this, tr("Different Game"),
+                      tr("These files belong to a different game and install for that game:\n\n%1"
+                         "\n\nInstall them anyway?")
+                          .arg(other_games.join(QLatin1Char('\n'))),
+                      QMessageBox::Yes | QMessageBox::No, QMessageBox::No)) {
+            return;
+        }
     }
 
     InstallDialog installDialog(this, filenames);
