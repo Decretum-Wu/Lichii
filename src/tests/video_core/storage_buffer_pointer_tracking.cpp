@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -653,4 +654,57 @@ TEST_CASE("Iterator analysis handles deep loop-carried shader graphs",
     IR::IREmitter entry{fixture.entry};
     entry.WriteGlobal32(Address(entry, Word(entry, 0x310), Word(entry, 0x314)), entry.Imm32(1));
     CHECK(fixture.TrackedOffsets() == std::vector<u32>{0x310});
+}
+
+TEST_CASE("An address offset that doesn't fit 32 bits keeps the access global",
+          "[shader][storage_buffer]") {
+    const bool native = GENERATE(false, true);
+    CAPTURE(native);
+    const auto read = [native](u64 imm) {
+        KernelProgram fixture;
+        fixture.env.native = native;
+        IR::IREmitter ir{fixture.entry};
+        const IR::U64 address{
+            ir.IAdd(Address(ir, Word(ir, 0x310), Word(ir, 0x314)), ir.Imm64(imm))};
+        static_cast<void>(ir.LoadGlobal32(address));
+        const std::vector<u32> offsets{fixture.TrackedOffsets()};
+        const bool global{std::ranges::any_of(fixture.entry.Instructions(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::LoadGlobal32;
+        })};
+        return std::pair{offsets, global};
+    };
+    // Offsets an s32 holds, positive and negative, are taken as before.
+    CHECK(read(0x10) == std::pair{std::vector<u32>{0x310}, false});
+    CHECK(read(~u64{0xf}) == std::pair{std::vector<u32>{0x310}, false});
+    // 2 GiB is not -2 GiB, and 4 GiB + 0x10 is not 0x10.
+    CHECK(read(0x8000'0000ULL) == std::pair{std::vector<u32>{}, true});
+    CHECK(read(0x1'0000'0010ULL) == std::pair{std::vector<u32>{}, true});
+}
+
+TEST_CASE("A table holder offset that doesn't fit 32 bits binds no table entry",
+          "[shader][storage_buffer]") {
+    // Records through the table entry at *(c0[0x38] + imm). An imm cut to 8 bound entry 8.
+    const auto table_entries = [](u64 imm) {
+        KernelProgram fixture;
+        fixture.env.native = true;
+        IR::IREmitter ir{fixture.entry};
+        const IR::U64 holder{ir.IAdd(
+            ir.PackUint2x32(ir.GetCbuf(ir.Imm32(0), ir.Imm32(0x38), 64, false)), ir.Imm64(imm))};
+        const IR::Value table{ir.LoadGlobal64(holder)};
+        const IR::U32 record{ir.IAdd(IR::U32{ir.CompositeExtract(table, 0)},
+                                     ir.ShiftLeftLogical(ir.LocalInvocationIdX(), ir.Imm32(4)))};
+        static_cast<void>(
+            ir.LoadGlobal128(Address(ir, record, IR::U32{ir.CompositeExtract(table, 1)})));
+        static_cast<void>(fixture.TrackedOffsets());
+        std::vector<u32> entries;
+        for (const auto& descriptor : fixture.program.info.storage_buffers_descriptors) {
+            if (descriptor.indirect_offset != ~0U) {
+                entries.push_back(descriptor.indirect_offset);
+            }
+        }
+        return entries;
+    };
+    CHECK(table_entries(8) == std::vector<u32>{8});
+    CHECK(table_entries(0x8000'0008ULL).empty());
+    CHECK(table_entries(0x1'0000'0008ULL).empty());
 }
