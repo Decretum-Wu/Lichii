@@ -2094,6 +2094,16 @@ public:
         reports.clear();
     }
 
+    bool WaitForSemaphoreRelease(DAddr address) override {
+        if (std::ranges::any_of(reports, [&](const Report& report) {
+                return memory.GpuToCpuAddress(report.address) == address;
+            })) {
+            RunFence();
+            return true;
+        }
+        return false;
+    }
+
     void FlushRegion(DAddr address, u64 size, VideoCommon::CacheType which) override {
         if (MustFlushRegion(address, size, which)) {
             memory.Write<u32>(owed_word->first, owed_word->second);
@@ -2158,6 +2168,46 @@ public:
 };
 
 } // Anonymous namespace
+
+TEST_CASE("Ampere SEM_EXECUTE acquire orders its read after a pending payload release",
+          "[video_core][semaphore_execute]") {
+    const auto fixture = std::make_unique<Fixture>();
+    Fixture& f = *fixture;
+    f.system.Initialize();
+    MappedPages pages{f};
+    FencedReports rasterizer{f.memory};
+    Tegra::Control::ChannelState channel{0};
+    Tegra::DmaPusher pusher{f.system, f.memory, channel};
+    pusher.BindRasterizer(&rasterizer);
+    const bool ampere = Tegra::g_nx2_ampere.exchange(true);
+    SCOPE_EXIT { Tegra::g_nx2_ampere = ampere; };
+
+    constexpr u32 acquire_equal = 0;
+    constexpr u32 release = 1;
+    constexpr GPUVAddr word = MappedPages::gpu_address + 0x1000;
+    const auto semaphore = [&](GPUVAddr address, u32 payload, u32 operation) {
+        using MethodCall = Tegra::Engines::Puller::MethodCall;
+        pusher.puller.CallMethod(pusher, MethodCall{0x17, static_cast<u32>(address)});
+        pusher.puller.CallMethod(pusher, MethodCall{0x18, static_cast<u32>(address >> 32)});
+        pusher.puller.CallMethod(pusher, MethodCall{0x19, payload});
+        pusher.puller.CallMethod(pusher, MethodCall{0x1B, operation});
+    };
+
+    semaphore(word, 1, release);
+    REQUIRE(rasterizer.reports.size() == 1);
+    REQUIRE(f.memory.Read<u32>(word) == 0);
+    semaphore(word + 0x20, 0, acquire_equal);
+    REQUIRE(f.memory.Read<u32>(word) == 0);
+    semaphore(word, 1, acquire_equal);
+    CHECK(f.memory.Read<u32>(word) == 1);
+    CHECK(rasterizer.reports.empty());
+
+    semaphore(word, 2, release);
+    REQUIRE(f.memory.Read<u32>(word) == 1);
+    semaphore(word, 1, acquire_equal);
+    CHECK(f.memory.Read<u32>(word) == 2);
+    CHECK(rasterizer.reports.empty());
+}
 
 TEST_CASE("Legacy compute launch rejects a shader capture error",
           "[video_core][legacy_compute_capture]") {
