@@ -46,10 +46,12 @@ enum class Action {
 
 struct Result {
     std::filesystem::path backup_directory;
-    std::filesystem::path retired_source;
+    std::filesystem::path retained_original;
     std::vector<std::string> merged_titles;
+    bool original_differs{};
 };
 
+bool SupportsMoves();
 Plan Inspect(const std::filesystem::path& source, std::optional<Target> target = std::nullopt);
 Result Execute(const Plan& preview, const std::filesystem::path& eden_dir, Action action);
 

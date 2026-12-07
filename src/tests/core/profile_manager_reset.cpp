@@ -32,15 +32,18 @@ struct NandFixture {
                    ("lichii-profile-reset-" + std::to_string(random()));
         } while (!std::filesystem::create_directory(nand));
         Common::FS::SetEdenPath(EdenPath::NANDDir, nand);
+        Common::FS::SetEdenPath(EdenPath::SaveDir, nand);
     }
     ~NandFixture() {
         Tests::RestoreEdenPath(EdenPath::NANDDir, previous_nand);
+        Tests::RestoreEdenPath(EdenPath::SaveDir, previous_saves);
         Settings::values.current_user = previous_user;
         std::error_code error;
         std::filesystem::remove_all(nand, error);
     }
 
     const std::filesystem::path previous_nand = Common::FS::GetEdenPath(EdenPath::NANDDir);
+    const std::filesystem::path previous_saves = Common::FS::GetEdenPath(EdenPath::SaveDir);
     const s32 previous_user = Settings::values.current_user.GetValue();
     std::filesystem::path nand;
 };
@@ -123,16 +126,22 @@ TEST_CASE("Only user ID folders count as orphaned profiles", "[core][acc]") {
     CHECK(std::filesystem::exists(other / "sub"));
 }
 
-TEST_CASE("Recovery registers a user without changing the saves", "[core][acc]") {
+TEST_CASE("Recovery registers a user for saves outside the configured NAND", "[core][acc]") {
     NandFixture fixture;
     Settings::values.current_user = 0;
     ProfileManager manager;
     const auto current = manager.GetUser(0);
     const Common::UUID orphan{"1a02030405060708090a0b0c0d0e0f10"};
     const std::string folder{"100F0E0D0C0B0A09080706050403021A"};
-    const auto title = fixture.nand / "user/save/0000000000000000" / folder / "01007EF00011E000";
+    const auto saves = fixture.nand / "custom-saves";
+    const auto title = saves / "user/save/0000000000000000" / folder / "01007EF00011E000";
     REQUIRE(std::filesystem::create_directories(title));
     std::ofstream{title / "save.bin"} << "original game progress";
+    const auto wrong_location = fixture.nand / "user/save/0000000000000000" /
+                                "11111111111111111111111111111111" / "01007EF00011E000";
+    REQUIRE(std::filesystem::create_directories(wrong_location));
+    std::ofstream{wrong_location / "save.bin"} << "not in the game's save directory";
+    Common::FS::SetEdenPath(EdenPath::SaveDir, saves);
 
     REQUIRE(manager.FindOrphanedProfiles() == std::vector{folder});
     REQUIRE(manager.RestoreUser(orphan, "Recovered saves"));

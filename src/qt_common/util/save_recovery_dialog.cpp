@@ -13,6 +13,7 @@
 #include <string_view>
 #include <vector>
 
+#include <QCloseEvent>
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -27,6 +28,7 @@
 #include <QMessageBox>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
@@ -85,11 +87,11 @@ Common::UUID LegacyUuid(std::string_view folder_name) {
 }
 
 Recovery::Target SaveTarget(Common::UUID uuid) {
-    const auto& nand = Common::FS::GetEdenPath(EdenPath::NANDDir);
-    const auto path = [&nand, uuid](bool future) {
-        return nand / fs::path(FileSys::SaveDataFactory::GetUserGameSaveDataRoot(uuid.AsU128(),
-                                                                              future))
-                          .relative_path();
+    const auto& save_dir = Common::FS::GetEdenPath(EdenPath::SaveDir);
+    const auto path = [&save_dir, uuid](bool future) {
+        const fs::path relative =
+            FileSys::SaveDataFactory::GetUserGameSaveDataRoot(uuid.AsU128(), future);
+        return save_dir / relative.relative_path();
     };
     return {path(false), path(true)};
 }
@@ -155,14 +157,13 @@ bool ConfirmMerge(QWidget* parent, const MergeCandidate& candidate) {
         list->setUniformRowHeights(true);
         list->setAlternatingRowColors(true);
         list->setHeaderLabels({tr("Game"), tr("Profile save · kept"), tr("Unlinked save · backed up")});
-        list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-        list->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-        list->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+        list->header()->setSectionResizeMode(QHeaderView::Stretch);
         for (const auto& title : titles) {
             const auto name = TitleText(title.id);
             for (const auto& conflict : title.conflicts) {
                 auto* row = new QTreeWidgetItem(
                     list, {name, DateText(conflict.latest_write), DateText(title.latest_write)});
+                row->setToolTip(0, name);
                 row->setToolTip(1, PathText(conflict.path));
                 row->setToolTip(2, PathText(title.path));
             }
@@ -301,9 +302,21 @@ bool Restore(QWidget* parent, ProfileManager& profiles, const fs::path& source) 
     return true;
 }
 
+class RecoveryProgress final : public QProgressDialog {
+public:
+    using QProgressDialog::QProgressDialog;
+
+    void reject() override {}
+
+protected:
+    void closeEvent(QCloseEvent* event) override {
+        event->ignore();
+    }
+};
+
 bool MoveSaves(QWidget* parent, const Recovery::Plan& plan, Recovery::Action action) {
     const auto eden_dir = Common::FS::GetEdenPath(EdenPath::EdenDir);
-    QProgressDialog progress(tr("Copying and verifying save data…"), {}, 0, 0, parent);
+    RecoveryProgress progress(tr("Copying and verifying save data…"), {}, 0, 0, parent);
     progress.setWindowTitle(tr("Recover save data"));
     progress.setWindowModality(Qt::ApplicationModal);
     progress.setCancelButton(nullptr);
@@ -324,7 +337,7 @@ bool MoveSaves(QWidget* parent, const Recovery::Plan& plan, Recovery::Action act
     }));
     wait.exec();
     const auto result = watcher.result();
-    progress.close();
+    progress.hide();
     if (!result) {
         LOG_ERROR(Frontend, "Save recovery failed for {}: {}", Common::FS::PathToUTF8String(plan.source),
                   error.toStdString());
@@ -348,12 +361,16 @@ bool MoveSaves(QWidget* parent, const Recovery::Plan& plan, Recovery::Action act
                        : tr("The folder is no longer shown as unlinked. Your save data is in "
                             "this verified backup:\n%1")
                              .arg(backup);
-    if (!result->retired_source.empty()) {
-        LOG_WARNING(Frontend, "Save recovery working copy remains at {}",
-                    Common::FS::PathToUTF8String(result->retired_source));
-        message += tr("\n\nLichii could not finish cleaning up its working copy:\n%1")
-                       .arg(PathText(result->retired_source));
+    LOG_INFO(Frontend, "Save recovery kept the original at {}",
+             Common::FS::PathToUTF8String(result->retained_original));
+    if (result->original_differs) {
+        LOG_WARNING(Frontend, "Save recovery could not verify that the retained original still "
+                             "matches its backup");
+        message += tr("\n\nThe original may have changed during recovery. It may contain newer "
+                      "progress than the backup or the merged saves.");
     }
+    message += tr("\n\nOriginal folder, kept separately for safety:\n%1")
+                   .arg(PathText(result->retained_original));
     Notice(parent, QMessageBox::Information, tr("Save recovery complete"), message);
     return true;
 }
@@ -446,14 +463,18 @@ void FixProfiles() {
                                source->summary->merge_blocker.empty();
         const bool user_slot = profiles.GetUserCount() < Service::Account::MAX_USERS;
         restore->setEnabled(can_merge && user_slot);
-        merge->setEnabled(can_merge);
-        backup->setEnabled(readable);
+        merge->setEnabled(can_merge && Recovery::SupportsMoves());
+        backup->setEnabled(readable && Recovery::SupportsMoves());
         path->setText(!source ? QString{} : tr("Folder: %1").arg(PathText(source->path)));
         if (source && !source->error.isEmpty()) {
             path->setText(path->text() + tr("\nLichii could not read this folder: %1").arg(source->error));
         } else if (readable && !source->summary->merge_blocker.empty()) {
             path->setText(path->text() + QStringLiteral("\n") +
                           QString::fromStdString(source->summary->merge_blocker));
+        } else if (readable && !Recovery::SupportsMoves()) {
+            path->setText(path->text() +
+                          tr("\nThis platform cannot safely move save folders. You can still "
+                             "restore supported folders as a user."));
         } else if (can_merge && !user_slot) {
             path->setText(path->text() + tr("\nNo space for another user. You can still merge "
                                           "or back up these saves."));
@@ -463,7 +484,12 @@ void FixProfiles() {
     first->setExpanded(true);
     folders->setCurrentItem(first);
 
+    bool busy = false;
     const auto resolve = [&](auto operation) {
+        if (busy || !selected()) {
+            return;
+        }
+        const QScopedValueRollback guard(busy, true);
         auto* row = selected_row();
         const auto& source = *selected();
         try {
