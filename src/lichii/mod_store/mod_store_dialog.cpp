@@ -2294,7 +2294,8 @@ private:
             } else if (installed && !local->components.isEmpty() && (current || reinstall)) {
                 QStringList names;
                 for (const auto& component : local->components) {
-                    names.append(component.section(u'/', -1));
+                    names.append(component.isEmpty() ? selected->name
+                                                     : component.section(u'/', -1));
                 }
                 hint->setText(tr("Installed: %1").arg(names.join(QStringLiteral(", "))));
             } else if (external && external->ambiguous_layout) {

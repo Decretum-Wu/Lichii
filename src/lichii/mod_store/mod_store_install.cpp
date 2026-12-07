@@ -176,7 +176,8 @@ std::optional<InstalledMod> ReadOwnedMod(const QString& path, const QString& tit
     if (const QJsonArray components = object[u"components"_s].toArray();
         components.size() <= MaxComponents) {
         for (const QJsonValue& component : components) {
-            if (const QString key = component.toString(); !key.isEmpty() && key.size() <= 512) {
+            if (const QString key = component.toString();
+                component.isString() && key.size() <= 512) {
                 mod.components.append(key);
             }
         }

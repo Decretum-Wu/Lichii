@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <utility>
 
 #include <QCryptographicHash>
@@ -176,6 +177,24 @@ private slots:
         result = Install(zip, u"gb-2"_s, true, {u"Missing"_s});
         QVERIFY(!result.error.isEmpty());
         QCOMPARE(Installed(u"gb-2"_s, u"exefs/hud.pchtxt"_s), u"hud"_s);
+    }
+
+    void keepsRootComponentChoice() {
+        const auto zip =
+            WriteZip(temp.path(), u"rooted.zip"_s,
+                     {{u"romfs/base.bin"_s, "base"}, {u"Optional/romfs/extra.bin"_s, "extra"}});
+        auto result = Install(zip, u"gb-10"_s);
+        QCOMPARE(result.choices.size(), 2);
+        QVERIFY(std::ranges::any_of(result.choices, [](const ModComponent& choice) {
+            return choice.key.isEmpty() && choice.name == u"Fixture mod"_s;
+        }));
+        result = Install(zip, u"gb-10"_s, true, {QString{}});
+        QCOMPARE(result.error, QString{});
+        QCOMPARE(Installed(u"gb-10"_s, u"romfs/base.bin"_s), u"base"_s);
+        QVERIFY(!Exists(u"gb-10"_s, u"romfs/extra.bin"_s));
+        const auto mods = ReadInstalledMods(root, Title);
+        QCOMPARE(mods.size(), 1);
+        QCOMPARE(mods.front().components, QStringList{QString{}});
     }
 
     void rejectsConflictingComponents() {

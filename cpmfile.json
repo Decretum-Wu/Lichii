@@ -170,6 +170,7 @@
             "ENABLE_PCREPOSIX OFF",
             "ENABLE_PCRE2POSIX OFF",
             "ENABLE_LIBGCC OFF",
+            "POSIX_REGEX_LIB NONE",
             "ENABLE_CNG OFF",
             "ENABLE_TAR OFF",
             "ENABLE_CPIO OFF",
