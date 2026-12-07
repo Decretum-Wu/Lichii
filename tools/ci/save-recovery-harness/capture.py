@@ -10,7 +10,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import PROFILE_NAME, manifest, prepare
+from fixture import (COLLISION, DESTINATION_DATE, ORPHAN, ORPHAN_DATE, PROFILE_DATA,
+                     PROFILE_NAME, manifest, prepare, stamp)
 
 
 def require_hosted_windows():
@@ -138,11 +139,14 @@ def main():
     if exe.resolve(strict=True) != exe:
         raise RuntimeError(f"Executable is not directly inside the scratch artifact: {exe}")
     user = exe.parent / "user"
-    save_root = prepare(user)
+    save_root = prepare(user, custom_saves=mode == "recovery")
     before = manifest(save_root)
+    profile_before = stamp(user / PROFILE_DATA)
     summary = {
         "target": target,
+        "save_root": str(save_root),
         "before": before,
+        "profile_before": profile_before,
         "windows": {},
     }
     proc = subprocess.Popen([str(exe)], cwd=exe.parent)
@@ -155,6 +159,8 @@ def main():
             capture(dialog, out / "00-legacy-warning.png")
         else:
             capture(dialog, out / "01-recover-save-data.png")
+            if f"Folder: {save_root / ORPHAN}" not in summary["windows"][title]:
+                raise RuntimeError("The startup dialog did not use the custom save directory")
             click_button(dialog, "Merge into a profile")
             picker = wait_for_window(proc, "Choose a profile")
             summary["windows"]["Choose a profile"] = accessible_text(picker)
@@ -165,6 +171,12 @@ def main():
             summary["windows"]["Review save conflicts"] = texts
             if not any(text.startswith(f"Destination: {PROFILE_NAME} (") for text in texts):
                 raise RuntimeError("The conflict preview did not show the fixture profile")
+            if COLLISION not in texts:
+                raise RuntimeError("The conflict preview did not show the shared title")
+            for date in (DESTINATION_DATE, ORPHAN_DATE):
+                prefix = f"{date.month}/{date.day}/{date.year} "
+                if not any(text.startswith(prefix) for text in texts):
+                    raise RuntimeError(f"The conflict preview did not show {date.date()}")
     except Exception:
         summary["failure_windows"] = list(windows(proc.pid).values())
         ImageGrab.grab(all_screens=True).save(out / "error-desktop.png")
@@ -178,9 +190,11 @@ def main():
             shutil.copyfile(log, out / log.name)
         after = manifest(save_root)
         summary["after"] = after
+        profile_after = stamp(user / PROFILE_DATA)
+        summary["profile_after"] = profile_after
         (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-        if before != after:
-            raise RuntimeError("A screenshot-only run changed the fake save files")
+        if before != after or profile_before != profile_after:
+            raise RuntimeError("A screenshot-only run changed the fake saves or profile")
 
 
 if __name__ == "__main__":
