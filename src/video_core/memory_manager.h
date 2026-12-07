@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <source_location>
+#include <span>
 #include <vector>
 #include <boost/container/small_vector.hpp>
 
@@ -60,6 +61,15 @@ public:
         const GPUVAddr shim = native_syncpoint_shim.load(std::memory_order_acquire);
         return shim != 0 && address < shim + NumShimSyncpoints * sizeof(u32) &&
                address + size > shim;
+    }
+
+    [[nodiscard]] std::optional<u32> SyncpointShimId(GPUVAddr address) const {
+        const GPUVAddr shim = native_syncpoint_shim.load(std::memory_order_acquire);
+        if (shim == 0 || address < shim || address - shim >= NumShimSyncpoints * sizeof(u32) ||
+            ((address - shim) & (sizeof(u32) - 1)) != 0) {
+            return std::nullopt;
+        }
+        return static_cast<u32>((address - shim) / sizeof(u32));
     }
 
     /// Switch 2 lays out block-linear surfaces with the console's GOB swizzle.
@@ -142,6 +152,10 @@ public:
     /// FlushCaching hands the written ranges, merged, to the rasterizer's
     /// InvalidateConstantBufferData instead of InnerInvalidation.
     void WriteConstantBufferData(DAddr device_addr, const void* data, std::size_t size);
+    /// Writes constant buffer data and, when `check_match` is set, returns whether device memory
+    /// already held identical bytes (skipping redundant stores when matching).
+    [[nodiscard]] bool WriteConstantBufferDataAndCompare(DAddr device_addr, const void* data,
+                                                         std::size_t size, bool check_match);
     /// Whether device memory at [device_addr, device_addr + size) already holds `data`.
     [[nodiscard]] bool ConstantBufferDataMatches(DAddr device_addr, const void* data,
                                                  std::size_t size);
@@ -149,6 +163,16 @@ public:
     [[nodiscard]] bool IsDeviceRangeCached(DAddr device_addr, std::size_t size) const {
         return memory.IsRangeCached(device_addr, size);
     }
+
+    /// Whether [gpu_addr, gpu_addr + size) maps only to unbacked-zero device pages or unmapped
+    /// GMMU gaps (so reading the whole range is guaranteed to yield all zeros without faulting).
+    [[nodiscard]] bool IsRangeUnbackedZero(GPUVAddr gpu_addr, std::size_t size) const;
+
+    /// Appends contiguous host-memory spans backing [gpu_addr, gpu_addr + size) without copying.
+    /// Unmapped GMMU gaps and unbacked-zero device pages are skipped; returns false if the range
+    /// overlaps the syncpoint shim, is out of bounds, or hits non-zero kept writes.
+    [[nodiscard]] bool CollectReadableHostSpans(GPUVAddr gpu_addr, std::size_t size,
+                                                std::vector<std::span<const u8>>& out) const;
 
     /**
      * Checks if a gpu region can be simply read with a pointer.

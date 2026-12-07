@@ -57,6 +57,21 @@ public:
         bool (*emit)(State*, Word method, Word value);
         Word (*read)(State*, Word address);
         const std::vector<Word>* fifo;
+        const Word* fast_regs;
+        const Word* fast_shadow;
+        const std::uint8_t* fast_skip_mask;
+        const std::uint8_t* fast_read_mask;
+        Word fast_regs_limit;
+        Word control_method;
+    };
+
+    struct FastAccess {
+        const Word* regs{};
+        const Word* shadow{};
+        const std::uint8_t* skip_mask{};
+        const std::uint8_t* read_mask{};
+        Word regs_limit{};
+        Word control_method{~0U};
     };
 
     enum Error : Word {
@@ -107,6 +122,13 @@ public:
     template <typename Read, typename Emit>
     Result Execute(Word start, std::vector<Word>& parameters, std::span<Word> data_ram, Read read,
                    Emit emit, Word* last_pc = nullptr) {
+        return Execute(start, parameters, data_ram, std::move(read), std::move(emit), last_pc,
+                       FastAccess{});
+    }
+
+    template <typename Read, typename Emit>
+    Result Execute(Word start, std::vector<Word>& parameters, std::span<Word> data_ram, Read read,
+                   Emit emit, Word* last_pc, const FastAccess& fast) {
         State state;
         state.regs.fill(0);
         state.carry = state.method = state.increment = 0;
@@ -121,6 +143,12 @@ public:
         state.params_size = static_cast<Word>(parameters.size());
         state.dram = data_ram.data();
         state.fifo = &parameters;
+        state.fast_regs = fast.regs;
+        state.fast_shadow = fast.shadow;
+        state.fast_skip_mask = fast.skip_mask;
+        state.fast_read_mask = fast.read_mask;
+        state.fast_regs_limit = fast.regs_limit;
+        state.control_method = fast.control_method;
         Thunks<Read, Emit> thunks{read, emit};
         state.user = &thunks;
         state.emit = &Thunks<Read, Emit>::CallEmit;
@@ -142,6 +170,11 @@ private:
         Emit& emit;
         static bool CallEmit(State* state, Word method, Word value) {
             auto result = static_cast<Thunks*>(state->user)->emit(method, value);
+            if (method == state->control_method) {
+                // Shadow RAM control changed mid-macro: fall back to C++ for remaining emits.
+                state->fast_skip_mask = nullptr;
+                state->fast_shadow = nullptr;
+            }
             if constexpr (std::is_same_v<decltype(result), EmitResult>) {
                 if (result != EmitResult::FifoChanged) {
                     return result == EmitResult::Accepted;
@@ -419,10 +452,28 @@ private:
                     Output(eax, d, d.out_emit[lane]);
                     mov(arg2.cvt32(), eax);
                     mov(arg1.cvt32(), dword[st + offsetof(State, method)]);
+                    Xbyak::Label slow_emit, done_emit;
+                    mov(rax, qword[st + offsetof(State, fast_skip_mask)]);
+                    test(rax, rax);
+                    jz(slow_emit);
+                    cmp(arg1.cvt32(), dword[st + offsetof(State, fast_regs_limit)]);
+                    jae(slow_emit);
+                    cmp(byte[rax + arg1], 0);
+                    je(slow_emit);
+                    mov(rax, qword[st + offsetof(State, fast_regs)]);
+                    cmp(dword[rax + arg1 * 4], arg2.cvt32());
+                    jne(slow_emit);
+                    mov(rax, qword[st + offsetof(State, fast_shadow)]);
+                    test(rax, rax);
+                    jz(done_emit);
+                    cmp(dword[rax + arg1 * 4], arg2.cvt32());
+                    je(done_emit);
+                    L(slow_emit);
                     mov(arg0, st);
                     call(ptr[st + offsetof(State, emit)]);
                     test(al, al);
                     jz(fail_emit, T_NEAR);
+                    L(done_emit);
                     mov(eax, dword[st + offsetof(State, increment)]);
                     add(dword[st + offsetof(State, method)], eax);
                 }
@@ -610,13 +661,27 @@ private:
                 Compare(op);
                 neg(eax);
                 return;
-            case 22:
+            case 22: {
                 lea(eax, ptr[rcx + rdx]);
                 and_(eax, 0xffff);
                 mov(arg1.cvt32(), eax);
+                Xbyak::Label slow_read, done_read;
+                mov(rax, qword[st + offsetof(State, fast_read_mask)]);
+                test(rax, rax);
+                jz(slow_read);
+                cmp(arg1.cvt32(), dword[st + offsetof(State, fast_regs_limit)]);
+                jae(slow_read);
+                cmp(byte[rax + arg1], 0);
+                je(slow_read);
+                mov(rax, qword[st + offsetof(State, fast_regs)]);
+                mov(eax, dword[rax + arg1 * 4]);
+                jmp(done_read);
+                L(slow_read);
                 mov(arg0, st);
                 call(ptr[st + offsetof(State, read)]);
+                L(done_read);
                 return;
+            }
             case 23: {
                 if (imm < 2) {
                     jmp(fail_loop, T_NEAR);

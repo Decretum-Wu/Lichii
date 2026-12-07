@@ -693,6 +693,58 @@ void MemoryManager::WriteConstantBufferData(DAddr device_addr, const void* data,
     constant_buffer_writes.emplace_back(device_addr, size);
 }
 
+bool MemoryManager::WriteConstantBufferDataAndCompare(DAddr device_addr, const void* data,
+                                                      std::size_t size, bool check_match) {
+    if (VideoCore::g_read_downloads.load(std::memory_order_relaxed) != 0 &&
+        rasterizer != nullptr && VideoCore::ReadDownloadsMayCover(device_addr, size)) {
+        FinishReadsBefore(device_addr, size, true);
+        check_match = false;
+    }
+    VideoCommon::GpuSplit::Get().StampWrite(device_addr, size,
+                                            VideoCommon::GpuSplit::Writer::ConstantData);
+    bool matched = check_match;
+    const auto* src = static_cast<const u8*>(data);
+    if (size <= Core::DEVICE_PAGESIZE - (device_addr & Core::DEVICE_PAGEMASK)) {
+        if (u8* const physical = memory.GetPointer<u8>(device_addr)) {
+            if (!matched || std::memcmp(physical, src, size) != 0) {
+                matched = false;
+                std::memcpy(physical, src, size);
+            }
+        } else {
+            matched = false;
+            memory.WriteKept(device_addr, src, size);
+        }
+    } else {
+        for (DAddr address = device_addr; address < device_addr + size;) {
+            const std::size_t amount = (std::min<std::size_t>)(
+                device_addr + size - address,
+                Core::DEVICE_PAGESIZE - (address & Core::DEVICE_PAGEMASK));
+            if (u8* const physical = memory.GetPointer<u8>(address)) {
+                if (!matched || std::memcmp(physical, src, amount) != 0) {
+                    matched = false;
+                    std::memcpy(physical, src, amount);
+                }
+            } else {
+                matched = false;
+                memory.WriteKept(address, src, amount);
+            }
+            address += amount;
+            src += amount;
+        }
+    }
+    if (!constant_buffer_writes.empty()) {
+        auto& [last, last_size] = constant_buffer_writes.back();
+        if (device_addr <= last + last_size && last <= device_addr + size) {
+            const DAddr end = (std::max)(last + last_size, device_addr + size);
+            last = (std::min)(last, device_addr);
+            last_size = end - last;
+            return matched;
+        }
+    }
+    constant_buffer_writes.emplace_back(device_addr, size);
+    return matched;
+}
+
 bool MemoryManager::ConstantBufferDataMatches(DAddr device_addr, const void* data,
                                               std::size_t size) {
     const auto* src = static_cast<const u8*>(data);
@@ -1113,6 +1165,45 @@ MemoryManager::GetSubmappedDeviceRange(GPUVAddr gpu_addr, std::size_t size) cons
         GetSubmappedRangeImpl<false>(gpu_addr, size, result);
     }
     return result;
+}
+
+bool MemoryManager::IsRangeUnbackedZero(GPUVAddr gpu_addr, std::size_t size) const {
+    if (size == 0) {
+        return true;
+    }
+    if (OverlapsSyncpointShim(gpu_addr, size) || !IsWithinGPUAddressRange(gpu_addr) ||
+        size > address_space_size - gpu_addr) {
+        return false;
+    }
+    const auto ranges = GetSubmappedDeviceRange(gpu_addr, size);
+    for (const auto& [dev_addr, dev_size] : ranges) {
+        if (!memory.IsRangeUnbackedZero(dev_addr, dev_size)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool MemoryManager::CollectReadableHostSpans(GPUVAddr gpu_addr, std::size_t size,
+                                             std::vector<std::span<const u8>>& out) const {
+    if (size == 0) {
+        return true;
+    }
+    if (OverlapsSyncpointShim(gpu_addr, size) || !IsWithinGPUAddressRange(gpu_addr) ||
+        size > address_space_size - gpu_addr) {
+        return false;
+    }
+    if (const u8* const direct = GetSpan(gpu_addr, size)) {
+        out.emplace_back(direct, size);
+        return true;
+    }
+    const auto ranges = GetSubmappedDeviceRange(gpu_addr, size);
+    for (const auto& [dev_addr, dev_size] : ranges) {
+        if (!memory.CollectReadableHostSpans(dev_addr, dev_size, out)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 boost::container::small_vector<std::pair<GPUVAddr, std::size_t>, 32>
