@@ -180,8 +180,8 @@ TEST_CASE("The draw sample GPU trace writes its programs and data, then draws",
         }
         CHECK(reader.Error().empty());
         CHECK(end);
-        // Two programs, the vertices and the indices, then each frame's commands.
-        CHECK(writes == 4 + 4);
+        // Two programs, vertices, indices, the shared uniform, then each frame's commands.
+        CHECK(writes == 5 + 4);
         CHECK(submits == 4);
         CHECK(presents == 4);
     }
@@ -211,8 +211,8 @@ TEST_CASE("The upload sample GPU trace writes new buffer data before every part 
         }
     }
     CHECK(reader.Error().empty());
-    // Two programs, then vertices, indices and the commands of each of the 8 parts of 4 frames.
-    CHECK(writes == 2 + 4 * 8 * 3);
+    // Two programs and the shared uniform, then vertices, indices and the commands of each part.
+    CHECK(writes == 3 + 4 * 8 * 3);
     CHECK(submits == 4 * 8);
     CHECK(presents == 4);
 }

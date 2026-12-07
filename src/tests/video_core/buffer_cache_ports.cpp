@@ -472,11 +472,11 @@ struct BufferCacheTestAccess {
     }
     static void KeepDraw(KeepCache& cache, BufferCacheChannelInfo& channel,
                          const Nx2FastDraw::Delta* delta, BufferId id, DAddr address,
-                         u32 size) {
+                         u32 size, bool unlent = false) {
         cache.channel_state = &channel;
         cache.maxwell3d = &channel.maxwell3d;
         cache.gpu_memory = &channel.gpu_memory;
-        cache.BeginGraphicsUniforms(delta);
+        cache.BeginGraphicsUniforms(delta, unlent);
         channel.uniform_buffers[0][0] = {.device_addr = address, .size = size, .buffer_id = id};
         cache.BindHostGraphicsUniformBuffer(0, 0, 0, true);
     }
@@ -486,6 +486,20 @@ struct BufferCacheTestAccess {
     static KeepCounts Counts(const KeepCache& cache) {
         const auto& keep = cache.uniform_keep;
         return {keep.kept, keep.streamed_binds, keep.verified, keep.mismatches};
+    }
+    static std::pair<u64, u64> UnlentCounts(const KeepCache& cache) {
+        const auto& counts = cache.unlent_uniform.counts;
+        return {counts.same_tick, counts.mismatches};
+    }
+    static u64 UnlentRetainable(const KeepCache& cache) {
+        return cache.unlent_uniform.counts.retainable;
+    }
+    static void TrackKeepRange(KeepCache& cache, DAddr addr, u32 size, bool track) {
+        if (track) {
+            cache.memory_tracker.ForEachUploadRange(addr, size, [](auto, auto) {});
+        } else {
+            cache.memory_tracker.MarkRegionAsCpuModified(addr, size);
+        }
     }
     static void GpuWrite(KeepCache& cache, BufferId id, DAddr address, u32 size) {
         cache.MarkWrittenBuffer(id, address, size);
@@ -670,8 +684,8 @@ struct KeepFixture : EnvGate, BasicFixture<KeepRuntime, KeepCache> {
         return bytes + (Ubo - 0x10000);
     }
     /// Draws and checks that the bound uniform data is what guest memory holds.
-    void Draw(const VideoCommon::Nx2FastDraw::Delta* delta) {
-        Access::KeepDraw(*cache, *channel, delta, id, Ubo, UboSize);
+    void Draw(const VideoCommon::Nx2FastDraw::Delta* delta, bool unlent = false) {
+        Access::KeepDraw(*cache, *channel, delta, id, Ubo, UboSize, unlent);
         const auto& data = runtime.allocations.at(runtime.bound.allocation);
         REQUIRE(data.size() == UboSize);
         REQUIRE(std::memcmp(data.data(), UboBytes(), UboSize) == 0);
@@ -1217,6 +1231,65 @@ TEST_CASE("Uniform keep binds unwritten uniform buffers of delta draws without r
     Access::KeepDraw(*f.cache, *f.channel, &unchanged, f.id, KeepFixture::Ubo, KeepFixture::UboSize);
     REQUIRE(f.Counts().kept == 4);
     REQUIRE(f.runtime.allocations.size() == allocations);
+}
+
+TEST_CASE("Unlent uniform verify requires tracked, unchanged bytes from the last draw",
+          "[buffer_ports]") {
+    namespace FastDraw = VideoCommon::Nx2FastDraw;
+    KeepFixture f{"EDEN_NX2_RENDER_UNLEND_UBO_VERIFY"};
+    f.cache->SetReadRunPageFilter([](DAddr, u64) { return true; });
+    Access::TrackKeepRange(*f.cache, f.Ubo, f.UboSize, false);
+    const auto draw = [&] { f.Draw(nullptr, true); };
+    const auto expect = [&](u64 expected) {
+        const auto [same_tick, mismatches] = Access::UnlentCounts(*f.cache);
+        CHECK(same_tick == expected);
+        CHECK(mismatches == 0);
+    };
+    draw();
+    draw();
+    expect(0);
+
+    Access::TrackKeepRange(*f.cache, f.Ubo, f.UboSize, true);
+    draw();
+    f.cache->NoteUnlentUniformWrite(f.Ubo + f.UboSize, 4);
+    draw();
+    expect(1);
+
+    f.UboBytes()[0] = 1;
+    f.cache->NoteUnlentUniformWrite(f.Ubo, 1);
+    draw();
+    expect(1);
+    draw();
+    expect(2);
+
+    FastDraw::BeginMemoryChange();
+    f.UboBytes()[1] = 2;
+    draw();
+    FastDraw::EndMemoryChange();
+    draw();
+    expect(2);
+
+    FastDraw::NoteSync();
+    draw();
+    expect(2);
+    f.sizes[0][0] += 4;
+    draw();
+    expect(2);
+    ++f.runtime.tick;
+    draw();
+    expect(2);
+    CHECK(Access::UnlentRetainable(*f.cache) == 3);
+    draw();
+    expect(3);
+
+    f.Draw(nullptr);
+    draw();
+    expect(3);
+    f.device.Map(0x50000, 0x10000, 0x1000, f.asid);
+    draw();
+    draw();
+    expect(3);
+    f.device.Unmap(0x50000, 0x1000);
 }
 
 TEST_CASE("Uniform keep ends at CPU writes the caches are told about", "[buffer_ports]") {

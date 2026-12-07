@@ -160,11 +160,14 @@ constexpr u64 ProgramOffset = 0x100000;
 constexpr u64 VertexProgramOffset = ProgramOffset;
 constexpr u64 PixelProgramOffset = ProgramOffset + 0x1000;
 constexpr u64 VertexOffset = 0x110000;
+constexpr u64 SharedUniformOffset = VertexOffset + 0x100;
 constexpr u64 IndexOffset = 0x111000;
-constexpr u64 UniformOffset = 0x120000;
+constexpr u64 UniformOffset = IndexOffset + 0x100;
 constexpr u64 FramePushSize = 0x10000;
 constexpr u32 UniformSize = 0x100;
 constexpr u32 UniformBank = 3;
+constexpr u32 SharedUniformBank = 4;
+constexpr std::array SharedUniform{1.0f};
 constexpr f32 FloatWidth = static_cast<f32>(Width);
 constexpr f32 FloatHeight = static_cast<f32>(Height);
 constexpr u32 DrawFrames = 4;
@@ -189,7 +192,7 @@ constexpr std::array VertexProgram{
     Instruction{0x00007a21, Uniform(0x8), 0, 0},          // FADD R0, R0, c[3][0x8]
     Instruction{0x01017a21, Uniform(0xc), 0, 0},          // FADD R1, R1, c[3][0xc]
     Instruction{0x00027802, 0, 0x00000f00, 0},            // MOV R2, 0
-    Instruction{0x00037802, 0x3f800000, 0x00000f00, 0},   // MOV R3, 1.0
+    Instruction{0x00037a02, SharedUniformBank << 22, 0x00000f00, 0}, // MOV R3, c[4][0x0]
     Instruction{0xff007322, 0x00007000, 0x00000cff, 0},   // AST.128 a[0x70], R0
     Exit,
 };
@@ -274,6 +277,11 @@ Commands DrawSetup() {
                     {Width << 16, Height << 16, std::bit_cast<u32>(0.0f),
                      std::bit_cast<u32>(1.0f)});
 
+    const u64 shared_uniform = GpuBase + SharedUniformOffset;
+    commands.Method(MAXWELL3D_REG_INDEX(const_buffer),
+                    {UniformSize, static_cast<u32>(shared_uniform >> 32),
+                     static_cast<u32>(shared_uniform)});
+    commands.Method(MAXWELL3D_REG_INDEX(bind_groups[0].raw_config), {1 | (SharedUniformBank << 4)});
     const u64 uniforms = GpuBase + UniformOffset;
     commands.Method(MAXWELL3D_REG_INDEX(const_buffer),
                     {UniformSize, static_cast<u32>(uniforms >> 32), static_cast<u32>(uniforms)});
@@ -416,6 +424,7 @@ bool WriteDrawSampleTrace(const std::filesystem::path& path) {
     writer.WriteMemory(PhysicalBase + PixelProgramOffset, Program(PixelProgram, true));
     writer.WriteMemory(PhysicalBase + VertexOffset, AsBytes(Vertices));
     writer.WriteMemory(PhysicalBase + IndexOffset, AsBytes(Indices));
+    writer.WriteMemory(PhysicalBase + SharedUniformOffset, AsBytes(SharedUniform));
     constexpr u64 Frame = 16'666'667;
     for (u32 frame = 0; frame < DrawFrames; ++frame) {
         Submit(writer, PushOffset + frame * FramePushSize, DrawFrame(frame));
@@ -432,6 +441,7 @@ bool WriteUploadSampleTrace(const std::filesystem::path& path) {
     WriteSampleSnapshot(writer);
     writer.WriteMemory(PhysicalBase + VertexProgramOffset, Program(VertexProgram, false));
     writer.WriteMemory(PhysicalBase + PixelProgramOffset, Program(PixelProgram, true));
+    writer.WriteMemory(PhysicalBase + SharedUniformOffset, AsBytes(SharedUniform));
     constexpr u32 Parts = 8;
     constexpr u64 PartPushSize = FramePushSize / Parts;
     constexpr u64 Frame = 16'666'667;

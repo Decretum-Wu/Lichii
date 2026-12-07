@@ -27,6 +27,10 @@ public:
         return region_size;
     }
 
+    [[nodiscard]] u64 Lap() const noexcept {
+        return lap;
+    }
+
     /// The offset of `bytes` for writes in `tick`, or none when a region it needs may still be
     /// read: `is_free(region_tick)` says whether the GPU is past a tick. Then the caller takes a
     /// separate buffer and the cursor stays where it is, so the next request asks again. Requests
@@ -58,6 +62,7 @@ public:
             used_iterator = 0;
             iterator = 0;
             free_iterator = bytes;
+            ++lap;
         }
         const size_t offset = iterator;
         iterator = Common::AlignUp(iterator + bytes, alignment);
@@ -95,6 +100,7 @@ private:
     size_t size;
     size_t region_size;
     size_t alignment;
+    u64 lap{};
     size_t iterator = 0;      ///< Where the next range starts
     size_t used_iterator = 0; ///< Ranges from here to the cursor are not marked yet
     size_t free_iterator = 0; ///< The regions up to the one holding this were checked in this lap
