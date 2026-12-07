@@ -1991,15 +1991,25 @@ TEST_CASE("A marked NUP Edition upgrade can supply the only program RomFS",
     }
     Put(program / "main", "main");
     Put(program / "main.npdm", BootNpdm(native ? EditionId : LegacyId, native));
+    fs::create_directories(program.parent_path() / "romfs");
     Put(addon / "data.bin", "edition data");
     if (marker) {
         Put(addon / "System/AoCUpgradeVersion.txt", "120");
     }
 
     const auto archive = t.path / "Game.nup";
-    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+    std::string error;
+    const auto result = FileSys::Nup::PackDump(root, archive, {}, {}, nullptr, &error);
+    INFO(error);
+    REQUIRE(result == FileSys::Nup::PackResult::Success);
     FileSys::RealVfsFilesystem vfs;
-    Loader::AppLoader_NUP loader{vfs.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    const auto file = vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
+    NupContainer nup{file};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    const auto selection = nup.SelectProgram();
+    REQUIRE(selection);
+    REQUIRE_FALSE(nup.GetRomFSDir(selection->package_index));
+    Loader::AppLoader_NUP loader{file};
     if (!should_mount) {
         FileSys::VirtualFile romfs;
         CHECK(loader.ReadRomFS(romfs) == Loader::ResultStatus::ErrorNoRomFS);
