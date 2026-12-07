@@ -1,3 +1,4 @@
+import argparse
 import ctypes
 import ctypes.wintypes as wt
 import json
@@ -47,16 +48,23 @@ def wait_for_window(proc, title):
     raise RuntimeError(f"Did not see {title!r}. Lichii windows: {list(windows(proc.pid).values())}")
 
 
-def capture(hwnd, path):
+def foreground(hwnd):
     if user32.GetForegroundWindow() != hwnd:
         user32.SetForegroundWindow(wt.HWND(hwnd))
         time.sleep(0.25)
     if user32.GetForegroundWindow() != hwnd:
-        raise RuntimeError(f"Cannot foreground {path.stem}; refusing to capture a covered window")
+        raise RuntimeError("Cannot foreground the expected Lichii window")
+
+
+def capture(hwnd, path):
+    foreground(hwnd)
     rect = wt.RECT()
     if dwmapi.DwmGetWindowAttribute(wt.HWND(hwnd), 9, ctypes.byref(rect), ctypes.sizeof(rect)):
         if not user32.GetWindowRect(wt.HWND(hwnd), ctypes.byref(rect)):
             raise ctypes.WinError()
+    if not (0 <= rect.left < rect.right <= user32.GetSystemMetrics(0) and
+            0 <= rect.top < rect.bottom <= user32.GetSystemMetrics(1)):
+        raise RuntimeError(f"{path.stem} does not fit on the desktop")
     user32.SetCursorPos(user32.GetSystemMetrics(0) - 2, 0)
     time.sleep(0.5)
     ImageGrab.grab(bbox=(rect.left, rect.top, rect.right, rect.bottom), all_screens=True).save(path)
@@ -67,34 +75,52 @@ def automation():
 
     api = comtypes.client.GetModule("UIAutomationCore.dll")
     return comtypes.client.CreateObject(
-        "{ff48dba4-60ef-4201-aa87-54103eef594e}", interface=api.IUIAutomation), api
+        "{ff48dba4-60ef-4201-aa87-54103eef594e}", interface=api.IUIAutomation)
 
 
 def controls(hwnd):
     return uia.ElementFromHandle(hwnd).FindAll(4, uia.CreateTrueCondition())
 
 
-def accessible_names(hwnd):
+def accessible_text(hwnd):
     elements = controls(hwnd)
-    return sorted({element.CurrentName for i in range(elements.Length)
-                   if (element := elements.GetElement(i)).CurrentName and
-                   not element.CurrentIsOffscreen})
+    texts = set()
+    for i in range(elements.Length):
+        element = elements.GetElement(i)
+        if element.CurrentIsOffscreen:
+            continue
+        for text in (element.CurrentName, element.GetCurrentPropertyValue(30045)):
+            if isinstance(text, str) and text:
+                texts.add(text)
+    return sorted(texts)
 
 
-def invoke_button(hwnd, name):
+def click_button(hwnd, name):
+    foreground(hwnd)
     elements = controls(hwnd)
     for i in range(elements.Length):
         element = elements.GetElement(i)
         if (element.CurrentControlType == 50000 and element.CurrentName == name and
                 element.CurrentIsEnabled and not element.CurrentIsOffscreen):
-            element.GetCurrentPattern(10000).QueryInterface(uia_api.IUIAutomationInvokePattern).Invoke()
+            rect = element.CurrentBoundingRectangle
+            if rect.right <= rect.left or rect.bottom <= rect.top:
+                raise RuntimeError(f"Button {name!r} has no area")
+            if not user32.SetCursorPos((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2):
+                raise ctypes.WinError()
+            user32.mouse_event(0x0002, 0, 0, 0, 0)
+            user32.mouse_event(0x0004, 0, 0, 0, 0)
             return
-    raise RuntimeError(f"No enabled button {name!r}; controls: {accessible_names(hwnd)}")
+    raise RuntimeError(f"No enabled button {name!r}; controls: {accessible_text(hwnd)}")
 
 
 def main():
     require_hosted_windows()
-    global user32, dwmapi, ImageGrab, uia, uia_api
+    parser = argparse.ArgumentParser()
+    parser.add_argument("out", type=Path)
+    out = parser.parse_args().out.resolve()
+    out.mkdir()
+
+    global user32, dwmapi, ImageGrab, uia
     user32, dwmapi = ctypes.windll.user32, ctypes.windll.dwmapi
     user32.GetForegroundWindow.restype = wt.HWND
     user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -104,11 +130,8 @@ def main():
     mode = target["mode"]
     if mode not in {"baseline", "recovery"}:
         raise ValueError(f"Unknown screenshot mode {mode!r}")
-    if mode == "recovery":
-        uia, uia_api = automation()
+    uia = automation()
 
-    out = Path(sys.argv[1]).resolve()
-    out.mkdir()
     temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     app = temp / "save-recovery-app"
     (exe,) = app.rglob("lichii.exe")
@@ -127,21 +150,21 @@ def main():
     try:
         title = "Orphaned Profiles Detected!" if mode == "baseline" else "Recover save data"
         dialog = wait_for_window(proc, title)
+        summary["windows"][title] = accessible_text(dialog)
         if mode == "baseline":
             capture(dialog, out / "00-legacy-warning.png")
         else:
             capture(dialog, out / "01-recover-save-data.png")
-            summary["windows"][title] = accessible_names(dialog)
-            invoke_button(dialog, "Merge into a profile")
+            click_button(dialog, "Merge into a profile")
             picker = wait_for_window(proc, "Choose a profile")
-            names = accessible_names(picker)
+            names = accessible_text(picker)
             summary["windows"]["Choose a profile"] = names
             if not any(PROFILE_NAME in name for name in names):
                 raise RuntimeError("The profile picker did not show the fixture profile")
-            invoke_button(picker, "OK")
+            click_button(picker, "OK")
             conflicts = wait_for_window(proc, "Review save conflicts")
             capture(conflicts, out / "02-review-save-conflicts.png")
-            summary["windows"]["Review save conflicts"] = accessible_names(conflicts)
+            summary["windows"]["Review save conflicts"] = accessible_text(conflicts)
     except Exception:
         summary["failure_windows"] = list(windows(proc.pid).values())
         ImageGrab.grab(all_screens=True).save(out / "error-desktop.png")
