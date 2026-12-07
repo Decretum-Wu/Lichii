@@ -794,6 +794,9 @@ private:
     void DiscardSparseLayerUploads(Image& image, const SubresourceRange& range) noexcept;
     void DiscardSparseLayerCopies(Image& image, std::span<const ImageCopy> copies) noexcept;
 
+    /// Queue an asynchronous download of an image the CPU reads back after GPU modifications
+    void QueuePreemptiveDownload(ImageId image_id);
+
     /// Synchronize image aliases, copying data if needed
     void SynchronizeAliases(ImageId image_id);
 
