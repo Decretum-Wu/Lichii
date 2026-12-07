@@ -52,7 +52,7 @@ constexpr int MaxExternalEntries = 65535;
 constexpr quint64 FreeSpaceMargin = 256ULL * 1024 * 1024;
 constexpr qsizetype MaxWrapperDepth = 6;
 constexpr int MaxComponents = 64;
-constexpr qint64 MaxManifestBytes = 16 * 1024;
+constexpr qint64 MaxManifestBytes = 64 * 1024;
 constexpr qint64 ChunkSize = 64 * 1024;
 const QString ManifestName = u".lichii-mod-store.json"_s;
 const QString ThumbnailName = u".lichii-mod-store-thumbnail.jpg"_s;
@@ -535,6 +535,14 @@ bool PlanExtraction(QList<ArchiveEntry>& entries, const QList<QStringList>& sele
         }
         entry.relative_path = path;
     }
+    for (const QString& key : planned) {
+        for (qsizetype slash = key.indexOf(u'/'); slash >= 0;
+             slash = key.indexOf(u'/', slash + 1)) {
+            if (planned.contains(key.left(slash))) {
+                return false;
+            }
+        }
+    }
     return payload;
 }
 
@@ -573,22 +581,32 @@ QList<ModComponent> DescribeComponents(QList<ArchiveEntry> entries, const QList<
                                        const QString& title_id, const QString& archive_name) {
     QList<ModComponent> components;
     QList<QSet<QString>> files;
+    QList<QSet<QString>> folders;
     for (const QStringList& root : roots) {
         components.append(DescribeComponent(entries, root, title_id, archive_name));
         QSet<QString> paths;
+        QSet<QString> parents;
         if (PlanExtraction(entries, {root}, true)) {
             for (const ArchiveEntry& entry : entries) {
-                if (!entry.directory && !entry.relative_path.isEmpty() &&
-                    !IsDocumentation(entry.parts.back())) {
-                    paths.insert(PlannedKey(entry.relative_path));
+                if (entry.directory || entry.relative_path.isEmpty() ||
+                    !entry.relative_path.contains(u'/')) {
+                    continue;
+                }
+                const QString key = PlannedKey(entry.relative_path);
+                paths.insert(key);
+                for (qsizetype slash = key.indexOf(u'/'); slash >= 0;
+                     slash = key.indexOf(u'/', slash + 1)) {
+                    parents.insert(key.left(slash));
                 }
             }
         }
         files.append(std::move(paths));
+        folders.append(std::move(parents));
     }
     for (qsizetype i = 0; i < components.size(); ++i) {
         for (qsizetype j = 0; j < components.size(); ++j) {
-            if (i != j && files[i].intersects(files[j])) {
+            if (i != j && (files[i].intersects(files[j]) || files[i].intersects(folders[j]) ||
+                           folders[i].intersects(files[j]))) {
                 components[i].conflicts.append(static_cast<int>(j));
             }
         }

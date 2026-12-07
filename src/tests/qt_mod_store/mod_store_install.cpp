@@ -226,6 +226,25 @@ private slots:
         QCOMPARE(Installed(u"gb-3"_s, u"exefs/60fps.pchtxt"_s), u"emulator"_s);
     }
 
+    void flagsHiddenComponentConflicts() {
+        const auto zip = WriteZip(temp.path(), u"hidden.zip"_s,
+                                  {{u"A/romfs/README.txt"_s, "a"},
+                                   {u"A/romfs/a.bin"_s, "a"},
+                                   {u"B/romfs/README.txt"_s, "b"},
+                                   {u"B/romfs/b.bin"_s, "b"},
+                                   {u"C/romfs/F"_s, "file"},
+                                   {u"D/romfs/F/x"_s, "nested"}});
+        const auto result = Install(zip, u"gb-12"_s);
+        QCOMPARE(result.choices.size(), 4);
+        QCOMPARE(result.choices[0].conflicts, QList<int>{1});
+        QCOMPARE(result.choices[1].conflicts, QList<int>{0});
+        QCOMPARE(result.choices[2].conflicts, QList<int>{3});
+        QCOMPARE(result.choices[3].conflicts, QList<int>{2});
+        QVERIFY(!Install(zip, u"gb-12"_s, true, {u"C"_s, u"D"_s}).error.isEmpty());
+        QVERIFY(!Exists(u"gb-12"_s));
+        QCOMPARE(Install(zip, u"gb-12"_s, true, {u"A"_s, u"C"_s}).error, QString{});
+    }
+
     void installs7zWithTitleFolder() {
         const auto archive =
             Write7z(temp.path(), u"titled.7z"_s,

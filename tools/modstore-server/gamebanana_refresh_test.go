@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -84,5 +86,47 @@ func TestGameBananaUnsupportedLayout(t *testing.T) {
 	api.put("/gamebanana", gameBananaSample, 200)
 	if files := parse[modDetail](t, api.get("/api/v1/mods/gb-123?installable=1", 200)).External.Files; len(files) != 1 {
 		t.Fatalf("a re-import without the marker cleared it: %+v", files)
+	}
+}
+
+func TestGameBananaRefreshEditionRules(t *testing.T) {
+	file := func(id int64, name, description string, added int64) gameBananaRemoteFile {
+		return gameBananaRemoteFile{ID: id, Name: name, Description: description, SizeBytes: 1, Added: added,
+			DownloadURL: gameBananaOrigin + "/dl/" + strconv.FormatInt(id, 10), Analysis: "ok", Antivirus: "clean"}
+	}
+	ids := func(files []gameBananaFile) []int64 {
+		out := []int64{}
+		for _, f := range files {
+			out = append(out, f.ID)
+		}
+		return out
+	}
+	const before, after = 1750000000, 1760000000
+	remote := gameBananaRemoteMod{Name: "Ultrawide", Files: []gameBananaRemoteFile{
+		file(1, "ultrawide.zip", "", after), file(2, "ultrawide_switch2.zip", "", after),
+		file(3, "ultrawide_v2.zip", "Requires Switch 2", after), file(4, "ultrawide_old.zip", "", before)}}
+	if got := ids(currentGameBananaFiles("0100000000010000", nil, remote)); !slices.Equal(got, []int64{1, 4}) {
+		t.Fatalf("Switch 1 title kept %v", got)
+	}
+	if got := ids(currentGameBananaFiles("0400C3F00006E000", nil, remote)); !slices.Equal(got, []int64{1, 2, 3, 4}) {
+		t.Fatalf("Switch 2 title kept %v", got)
+	}
+	if got := ids(currentGameBananaFiles(kirbyOriginal, nil, remote)); !slices.Equal(got, []int64{4}) {
+		t.Fatalf("Kirby original kept %v", got)
+	}
+	remote.Files = append(remote.Files, file(5, "fix_switch1.zip", "", after))
+	if got := ids(currentGameBananaFiles(kirbyOriginal, nil, remote)); !slices.Equal(got, []int64{5, 4}) {
+		t.Fatalf("Kirby original kept %v", got)
+	}
+	if got := ids(currentGameBananaFiles(kirbyEdition, nil, remote)); !slices.Equal(got, []int64{1, 2, 3, 4}) {
+		t.Fatalf("Kirby edition kept %v", got)
+	}
+	remote.Tagline = "For the Switch 1 version"
+	if got := ids(currentGameBananaFiles(kirbyOriginal, nil, remote)); !slices.Equal(got, []int64{1, 5, 4}) {
+		t.Fatalf("Kirby Switch 1 listing kept %v", got)
+	}
+	botw := gameBananaRemoteMod{Files: []gameBananaRemoteFile{file(6, "mod_cemu.zip", "", after), file(7, "mod.zip", "", after)}}
+	if got := ids(currentGameBananaFiles(breathOfWild, nil, botw)); !slices.Equal(got, []int64{7}) {
+		t.Fatalf("Breath of the Wild kept %v", got)
 	}
 }

@@ -184,6 +184,9 @@
             "ENABLE_WERROR OFF"
         ],
         "package": "LibArchive",
+        "patches": [
+            "0001-7zip-dictionary-limit.patch"
+        ],
         "repo": "libarchive/libarchive",
         "version": "v3.8.11"
     },

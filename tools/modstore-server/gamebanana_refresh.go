@@ -9,8 +9,10 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -22,9 +24,28 @@ const (
 	gameBananaMaxFiles     = 8
 )
 
+const (
+	kirbyOriginal = "01004D300C5AE000"
+	kirbyEdition  = "04004D300C5AE001"
+	breathOfWild  = "01007EF00011E000"
+)
+
+var (
+	kirbyEditionSplit = time.Date(2025, 8, 27, 0, 0, 0, 0, time.UTC)
+	kirbySwitch1      = regexp.MustCompile(`(?i)(?:^|[^A-Z0-9])(?:switch[ _-]*1|` + kirbyOriginal + `)(?:$|[^A-Z0-9])`)
+	switch2           = regexp.MustCompile(`(?i)(?:^|[^A-Z0-9])(?:switch[ _-]*2|nsw?2|sw2|nx2)(?:$|[^A-Z0-9])`)
+	wiiU              = regexp.MustCompile(`(?i)(?:^|[^A-Z0-9])(?:wii[ _-]*u|cemu)(?:$|[^A-Z0-9])`)
+	switch2Only       = regexp.MustCompile(`(?i)\b(?:switch[ _-]*2[ _-]+(?:edition[ _-]+)?only|(?:only|requires)[ _-]+(?:on[ _-]+)?(?:nintendo[ _-]+)?switch[ _-]*2)\b`)
+)
+
+type gameBananaRemoteName struct {
+	Name string `json:"_sName"`
+}
+
 type gameBananaRemoteFile struct {
 	ID          int64  `json:"_idRow"`
 	Name        string `json:"_sFile"`
+	Description string `json:"_sDescription"`
 	SizeBytes   int64  `json:"_nFilesize"`
 	Added       int64  `json:"_tsDateAdded"`
 	DownloadURL string `json:"_sDownloadUrl"`
@@ -34,17 +55,24 @@ type gameBananaRemoteFile struct {
 }
 
 type gameBananaRemoteMod struct {
-	ErrorCode string                 `json:"_sErrorCode"`
-	Withheld  bool                   `json:"_bIsWithheld"`
-	Trashed   bool                   `json:"_bIsTrashed"`
-	Private   bool                   `json:"_bIsPrivate"`
-	Files     []gameBananaRemoteFile `json:"_aFiles"`
+	ErrorCode     string                 `json:"_sErrorCode"`
+	Name          string                 `json:"_sName"`
+	Tagline       string                 `json:"_sDescription"`
+	Text          string                 `json:"_sText"`
+	Category      gameBananaRemoteName   `json:"_aCategory"`
+	SuperCategory gameBananaRemoteName   `json:"_aSuperCategory"`
+	Tags          json.RawMessage        `json:"_aTags"`
+	Withheld      bool                   `json:"_bIsWithheld"`
+	Trashed       bool                   `json:"_bIsTrashed"`
+	Private       bool                   `json:"_bIsPrivate"`
+	Files         []gameBananaRemoteFile `json:"_aFiles"`
 }
 
 func fetchGameBananaMod(ctx context.Context, client *http.Client, id int64) (gameBananaRemoteMod, error) {
 	var remote gameBananaRemoteMod
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, gameBananaAPI+strconv.FormatInt(id, 10)+
-		"?_csvProperties=_aFiles,_bIsWithheld,_bIsTrashed,_bIsPrivate", nil)
+		"?_csvProperties=_aFiles,_bIsWithheld,_bIsTrashed,_bIsPrivate,_sName,_sDescription,_sText,"+
+		"_aCategory,_aSuperCategory,_aTags", nil)
 	if err != nil {
 		return remote, err
 	}
@@ -74,11 +102,62 @@ func fetchGameBananaMod(ctx context.Context, client *http.Client, id int64) (gam
 	return remote, nil
 }
 
-func currentGameBananaFiles(previous []gameBananaFile, remote gameBananaRemoteMod) []gameBananaFile {
+func (m gameBananaRemoteMod) tagText() string {
+	var tags []json.RawMessage
+	if json.Unmarshal(m.Tags, &tags) != nil {
+		return ""
+	}
+	names := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		var name string
+		var row gameBananaRemoteName
+		if json.Unmarshal(tag, &name) == nil {
+			names = append(names, name)
+		} else if json.Unmarshal(tag, &row) == nil {
+			names = append(names, row.Name)
+		}
+	}
+	return strings.Join(names, " ")
+}
+
+func fileFilter(titleID string, remote gameBananaRemoteMod) func(gameBananaRemoteFile) bool {
+	labels := strings.Join([]string{remote.Name, remote.Tagline, remote.Category.Name,
+		remote.SuperCategory.Name, remote.tagText()}, " ")
+	originalListing := (titleID == kirbyOriginal || titleID == kirbyEdition) &&
+		kirbySwitch1.MatchString(labels+" "+remote.Text)
+	var wrong []*regexp.Regexp
+	if strings.HasPrefix(titleID, "0100") {
+		wrong = append(wrong, switch2)
+	}
+	if titleID == breathOfWild {
+		wrong = append(wrong, wiiU)
+	}
+	return func(f gameBananaRemoteFile) bool {
+		for _, pattern := range wrong {
+			if pattern.MatchString(f.Name) {
+				return false
+			}
+		}
+		text := f.Name + " " + f.Description
+		switch {
+		case strings.HasPrefix(titleID, "0100") && switch2Only.MatchString(f.Description):
+			return false
+		case titleID == kirbyEdition && kirbySwitch1.MatchString(text):
+			return false
+		case titleID == kirbyOriginal && !originalListing &&
+			!time.Unix(f.Added, 0).Before(kirbyEditionSplit) && !kirbySwitch1.MatchString(text):
+			return false
+		}
+		return true
+	}
+}
+
+func currentGameBananaFiles(titleID string, previous []gameBananaFile, remote gameBananaRemoteMod) []gameBananaFile {
 	files := []gameBananaFile{}
 	if remote.Withheld || remote.Trashed || remote.Private {
 		return files
 	}
+	allowed := fileFilter(titleID, remote)
 	known := make(map[int64]gameBananaFile, len(previous))
 	for _, file := range previous {
 		known[file.ID] = file
@@ -86,7 +165,7 @@ func currentGameBananaFiles(previous []gameBananaFile, remote gameBananaRemoteMo
 	for _, f := range remote.Files {
 		if f.Archived || f.Analysis != "ok" || f.Antivirus != "clean" || f.ID <= 0 || f.SizeBytes <= 0 ||
 			f.Added <= 0 || !validText(f.Name, 240, false) ||
-			f.DownloadURL != gameBananaOrigin+"/dl/"+strconv.FormatInt(f.ID, 10) {
+			f.DownloadURL != gameBananaOrigin+"/dl/"+strconv.FormatInt(f.ID, 10) || !allowed(f) {
 			continue
 		}
 		file := gameBananaFile{ID: f.ID, Name: f.Name, SizeBytes: f.SizeBytes,
@@ -106,17 +185,18 @@ func currentGameBananaFiles(previous []gameBananaFile, remote gameBananaRemoteMo
 
 func (s *store) refreshGameBanana(ctx context.Context, client *http.Client, pause time.Duration) (checked, changed int, err error) {
 	type listing struct {
-		id  string
-		raw string
+		id    string
+		title string
+		raw   string
 	}
 	var listings []listing
-	rows, err := s.db.QueryContext(ctx, "SELECT mod_id, metadata FROM gamebanana ORDER BY mod_id")
+	rows, err := s.db.QueryContext(ctx, "SELECT mod_id, title_id, metadata FROM gamebanana ORDER BY mod_id")
 	if err != nil {
 		return 0, 0, err
 	}
 	for rows.Next() {
 		var l listing
-		if err := rows.Scan(&l.id, &l.raw); err != nil {
+		if err := rows.Scan(&l.id, &l.title, &l.raw); err != nil {
 			rows.Close()
 			return 0, 0, err
 		}
@@ -152,7 +232,7 @@ func (s *store) refreshGameBanana(ctx context.Context, client *http.Client, paus
 			continue
 		}
 		checked++
-		files := currentGameBananaFiles(metadata.Files, remote)
+		files := currentGameBananaFiles(l.title, metadata.Files, remote)
 		before, err := json.Marshal(metadata.Files)
 		if err != nil {
 			return checked, changed, err
