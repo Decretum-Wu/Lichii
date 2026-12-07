@@ -85,15 +85,22 @@ std::string SockAddrString(std::span<const u8> addr) {
     return fmt::format("family {} ({} bytes)", addr.size() >= 2 ? addr[1] : 0, addr.size());
 }
 
+bool TraceEnabled(const char* name) {
+    const char* const value = std::getenv(name);
+    return value && std::string_view{value} == "1";
+}
+
 bool JoinTraceEnabled() {
-    static const bool enabled = [] {
-        const char* const value = std::getenv("EDEN_NX2_BSD_JOIN_TRACE");
-        return value && std::string_view{value} == "1";
-    }();
+    static const bool enabled = TraceEnabled("EDEN_NX2_BSD_JOIN_TRACE");
     return enabled;
 }
 
-std::string JoinTraceEndpoint(std::span<const u8> addr) {
+bool ConnectTraceEnabled() {
+    static const bool enabled = TraceEnabled("EDEN_NX2_BSD_CONNECT_TRACE");
+    return enabled;
+}
+
+std::string TraceEndpoint(std::span<const u8> addr) {
     if (addr.size() < 2) {
         return "none";
     }
@@ -132,7 +139,7 @@ std::string JoinTraceEndpoint(std::span<const u8> addr) {
 void TraceJoinDatagram(std::string_view call, s32 fd, u32 flags, std::span<const u8> addr,
                        size_t size, s32 ret, Errno error) {
     LOG_INFO(Service, "BsdJoinTrace {} fd {} endpoint {} flags {:#x} buffer_bytes {} -> {} errno {}",
-             call, fd, JoinTraceEndpoint(addr), flags, size, ret, static_cast<u32>(error));
+             call, fd, TraceEndpoint(addr), flags, size, ret, static_cast<u32>(error));
 }
 
 bool IsConnectionBased(Type type) {
@@ -1970,6 +1977,7 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
     // A poll that has to wait is deferred rather than answered, and this runs again whenever it
     // may be done, going on with the pollfds and deadline it was first sent with.
     std::optional<SelectRequest> request = select_notifier->Take(ctx);
+    const bool first_poll = !request;
     if (!request) {
         LOG_DEBUG(Service, "called. nfds={} timeout={}", nfds, timeout);
         if (nfds > 0 && ctx.ReadBuffer().size() >= sizeof(PollFD)) {
@@ -2001,14 +2009,16 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
     }
     std::vector<PollFD> fds = request->pollfds;
     const bool trace_join = JoinTraceEnabled();
-    std::vector<size_t> join_entries;
+    const bool trace_connect = ConnectTraceEnabled();
+    std::vector<std::pair<size_t, bool>> trace_entries;
     const auto complete = [&](s32 ret, Errno error) {
-        for (const size_t index : join_entries) {
+        for (const auto& [index, is_stream] : trace_entries) {
             const auto& pollfd = fds[index];
             LOG_INFO(Service,
-                     "BsdJoinTrace Poll fd {} events {:#x} revents {:#x} timeout {} -> {} errno {}",
-                     pollfd.fd, static_cast<u16>(pollfd.events), static_cast<u16>(pollfd.revents),
-                     timeout, ret, static_cast<u32>(error));
+                     "{} Poll fd {} events {:#x} revents {:#x} timeout {} -> {} errno {}",
+                     is_stream ? "BsdConnectTrace" : "BsdJoinTrace", pollfd.fd,
+                     static_cast<u16>(pollfd.events), static_cast<u16>(pollfd.revents), timeout,
+                     ret, static_cast<u32>(error));
         }
         return Outcome{ret, error};
     };
@@ -2039,8 +2049,9 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
                 pollfd.revents = PollEvents::Nval;
                 continue;
             }
-            if (trace_join && descriptor->is_udp) {
-                join_entries.push_back(i);
+            if ((trace_join && descriptor->is_udp) ||
+                (trace_connect && descriptor->is_connection_based)) {
+                trace_entries.emplace_back(i, descriptor->is_connection_based);
             }
             const Network::PollEvents events = Translate(pollfd.events);
             SelectWait::Entry entry{
@@ -2127,6 +2138,14 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
             return complete(-1, Errno::INTR);
         }
         ctx.SetIsDeferred();
+        if (first_poll && trace_connect) {
+            for (const auto& [index, is_stream] : trace_entries) {
+                if (is_stream) {
+                    LOG_INFO(Service, "BsdConnectTrace Poll fd {} events {:#x} timeout {} deferred",
+                             fds[index].fd, static_cast<u16>(fds[index].events), timeout);
+                }
+            }
+        }
         return std::nullopt;
     }
 
@@ -2326,7 +2345,7 @@ Errno BSD_USA::BindImpl(s32 fd, std::span<const u8> addr) {
     const auto complete = [&](Errno error) {
         if (descriptor->is_udp && JoinTraceEnabled()) {
             LOG_INFO(Service, "BsdJoinTrace Bind fd {} endpoint {} addr_len {} -> errno {}", fd,
-                     JoinTraceEndpoint(addr), addr.size(), static_cast<u32>(error));
+                     TraceEndpoint(addr), addr.size(), static_cast<u32>(error));
         }
         return error;
     };
@@ -2368,6 +2387,7 @@ Errno BSD_USA::ConnectImpl(s32 fd, std::span<const u8> addr) {
         return Errno::INVAL;
     }
     auto target = Translate(guest_target);
+    const bool trace_connect = descriptor->is_connection_based && ConnectTraceEnabled();
     if (descriptor->is_connection_based) {
         if (const auto routed =
                 Nextendo::RouteGamesync(system.GetApplicationProcessProgramID(), target)) {
@@ -2378,10 +2398,28 @@ Errno BSD_USA::ConnectImpl(s32 fd, std::span<const u8> addr) {
     // Checked on the address the socket would reach, which a host redirect moves off loopback.
     if (LoopbackOnly(descriptor->is_connection_based) &&
         !Network::LocalRedirect::IsLoopback(Network::LocalRedirect::ConnectTarget(target))) {
+        if (trace_connect) {
+            LOG_INFO(Service, "BsdConnectTrace Connect fd {} endpoint {} refused by loopback mode",
+                     fd, TraceEndpoint(addr));
+        }
         return Errno::NETUNREACH;
     }
 
+    if (trace_connect) {
+        constexpr std::array<u8, 12> mapped{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+        const bool v4_mapped = target.family == Network::Domain::INET6 &&
+                               std::ranges::equal(std::span{target.ip6}.first<12>(), mapped);
+        LOG_INFO(Service,
+                 "BsdConnectTrace Connect fd {} socket_family {} family {} endpoint {} port {} "
+                 "v4_mapped {} provider_match {}",
+                 fd, static_cast<u32>(descriptor->domain), static_cast<u32>(guest_target.family),
+                 TraceEndpoint(addr), target.portno, v4_mapped, Nextendo::IsProviderEndpoint(target));
+    }
     const Errno result = Translate(descriptor->socket->Connect(target));
+    if (trace_connect) {
+        LOG_INFO(Service, "BsdConnectTrace Connect fd {} -> errno {}", fd,
+                 static_cast<u32>(result));
+    }
 
     if (result == Errno::ISCONN) {
         LOG_DEBUG(Service, "returned ISCONN - socket already connected");
@@ -2554,6 +2592,11 @@ Errno BSD_USA::GetSockOptImpl(s32 fd, u32 level, OptName optname, std::vector<u8
         return put_flag(socket->GetReusePort());
     case OptName::ERROR_: {
         auto [pending_err, getsockopt_err] = socket->GetPendingError();
+        if (descriptor->is_connection_based && ConnectTraceEnabled()) {
+            LOG_INFO(Service, "BsdConnectTrace SO_ERROR fd {} -> pending {} errno {}", fd,
+                     static_cast<u32>(Translate(pending_err)),
+                     static_cast<u32>(Translate(getsockopt_err)));
+        }
         if (getsockopt_err == Network::Errno::SUCCESS) {
             put_value(Translate(pending_err));
         }
@@ -2594,7 +2637,17 @@ Errno BSD_USA::SetSockOptImpl(s32 fd, u32 level, OptName optname, std::span<cons
             if (optval.size() < sizeof(s32)) {
                 return Errno::INVAL;
             }
-            return Translate(socket->SetIpv6Option(*option, GetValue<s32>(optval)));
+            const auto value = GetValue<s32>(optval);
+            const auto result = socket->SetIpv6Option(*option, value);
+            if (*option == Network::Ipv6Option::V6Only && ConnectTraceEnabled()) {
+                const auto [actual, error] = socket->GetIpv6Option(*option);
+                LOG_INFO(Service,
+                         "BsdConnectTrace SetSockOpt fd {} IPV6_V6ONLY {} -> errno {} host {} "
+                         "readback_errno {}",
+                         fd, value, static_cast<u32>(Translate(result)), actual,
+                         static_cast<u32>(Translate(error)));
+            }
+            return Translate(result);
         }
     }
 
