@@ -19,6 +19,7 @@
 #include "common/fs/path_util.h"
 #include "common/fs/symlink.h"
 #include "common/nextendo.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/string_util.h"
 #include "core/file_sys/savedata_factory.h"
@@ -214,6 +215,75 @@ Result ProfileManager::CreateNewUser(UUID uuid, const std::string& username) {
         std::copy(username.begin(), username.end(), username_output.begin());
     }
     return CreateNewUser(uuid, username_output);
+}
+
+bool ProfileManager::RestoreUser(UUID uuid, const std::string& username) {
+    if (IsScratch() || is_save_needed || user_count >= MAX_USERS || uuid.IsInvalid() ||
+        UserExists(uuid) || username.empty() || username.size() > profile_username_size ||
+        username.find('\0') != std::string::npos) {
+        return false;
+    }
+
+    namespace fs = std::filesystem;
+    const auto path = FS::GetEdenPath(FS::EdenPath::NANDDir) / ACC_SAVE_AVATORS_BASE_PATH /
+                      "profiles.dat";
+    const auto read = [](const fs::path& file, ProfileDataRaw& data) {
+        const FS::IOFile input(file, FS::FileAccessMode::Read, FS::FileType::BinaryFile);
+        return input.IsOpen() && input.GetSize() == sizeof(data) && input.ReadObject(data);
+    };
+    ProfileDataRaw original{};
+    if (!read(path, original)) {
+        return false;
+    }
+
+    ProfileDataRaw updated = original;
+    const auto empty = std::stable_partition(updated.users.begin(), updated.users.end(),
+                                             [](const UserRaw& user) { return user.uuid.IsValid(); });
+    if (static_cast<std::size_t>(empty - updated.users.begin()) != user_count ||
+        !std::equal(updated.users.begin(), empty, profiles.begin(),
+                    [](const UserRaw& disk, const ProfileInfo& memory) {
+                        return disk.uuid == memory.user_uuid;
+                    })) {
+        return false;
+    }
+    *empty = UserRaw{.uuid = uuid, .uuid2 = uuid};
+    std::copy(username.begin(), username.end(), empty->username.begin());
+
+    const auto stage = path.parent_path() / ("profile-recovery-" + UUID::MakeRandom().RawString());
+    std::error_code error;
+    if (!fs::create_directory(stage, error)) {
+        return false;
+    }
+    SCOPE_EXIT {
+        std::error_code cleanup_error;
+        fs::remove_all(stage, cleanup_error);
+    };
+    const auto staged_file = stage / path.filename();
+    {
+        FS::IOFile output(staged_file, FS::FileAccessMode::Write, FS::FileType::BinaryFile);
+        if (!output.IsOpen() || !output.WriteObject(updated) || !output.Commit() ||
+            !output.Close()) {
+            return false;
+        }
+    }
+    ProfileDataRaw verify{};
+    if (!read(staged_file, verify) || std::memcmp(&verify, &updated, sizeof(verify)) != 0 ||
+        !read(path, verify) || std::memcmp(&verify, &original, sizeof(verify)) != 0) {
+        return false;
+    }
+    fs::rename(staged_file, path, error);
+    if (error) {
+        LOG_ERROR(Service_ACC, "Could not register recovered user {}: {}", uuid.RawString(),
+                  error.message());
+        return false;
+    }
+
+    return AddUser({.user_uuid = uuid,
+                    .username = empty->username,
+                    .creation_time = 0,
+                    .data = {},
+                    .is_open = false})
+        .IsSuccess();
 }
 
 std::optional<UUID> ProfileManager::GetUser(std::size_t index) const {
@@ -592,46 +662,18 @@ std::vector<std::string> ProfileManager::FindExistingProfileStrings()
     return uuid_strings;
 }
 
-std::vector<std::string> ProfileManager::FindGoodProfiles()
-{
-    if (IsScratch()) {
-        return FindExistingProfileStrings();
-    }
-
-    namespace fs = std::filesystem;
-
-    std::vector<std::string> good_uuids;
-
-    const auto path = Common::FS::GetEdenPath(Common::FS::EdenPath::NANDDir)
-                      / "user/save/0000000000000000";
-
-    // some exceptions, e.g. the "system" profile
-    static constexpr const std::array<const char* const, 1> EXCEPTION_UUIDS
-        = {"00000000000000000000000000000000"};
-
-    for (const char *const uuid : EXCEPTION_UUIDS) {
-        if (fs::exists(path / uuid))
-            good_uuids.emplace_back(uuid);
-    }
-
-    auto existing = FindExistingProfileStrings();
-    good_uuids.insert(good_uuids.end(), existing.begin(), existing.end());
-
-    return good_uuids;
-}
-
 std::vector<std::string> ProfileManager::FindOrphanedProfiles()
 {
     if (IsScratch()) {
         return {};
     }
 
-    std::vector<std::string> good_uuids = FindGoodProfiles();
+    const auto good_uuids = FindExistingProfileStrings();
 
     namespace fs = std::filesystem;
 
     // TODO: fetch save_id programmatically
-    const auto path = Common::FS::GetEdenPath(Common::FS::EdenPath::NANDDir)
+    const auto path = Common::FS::GetEdenPath(Common::FS::EdenPath::SaveDir)
                       / "user/save/0000000000000000";
 
     std::vector<std::string> orphaned_profiles;
@@ -640,6 +682,9 @@ std::vector<std::string> ProfileManager::FindOrphanedProfiles()
         path,
         [&good_uuids, &orphaned_profiles](const std::filesystem::directory_entry& entry) -> bool {
             const std::string uuid = entry.path().filename().string();
+            if (uuid.starts_with(".lichii-recovery-")) {
+                return true;
+            }
 
             // Only a user ID names a profile folder here. Anything else, such as a title folder
             // copied in by hand, is neither reported nor removed.
@@ -654,55 +699,27 @@ std::vector<std::string> ProfileManager::FindOrphanedProfiles()
                 return true;
             }
 
-            bool override = false;
-
-            // first off, we should always clear empty profiles
-            // 99% of the time these are useless. If not, they are recreated anyways...
-            const auto is_empty = [&entry, &override]() -> bool {
-                try {
-                    for (const auto& file : fs::recursive_directory_iterator(entry.path())) {
-                        // TODO: .yuzu_save_size is a weird file that gets created by certain games
-                        // I have no idea what its purpose is, but TEMPORARY SOLUTION: just mark the profile as valid if
-                        // this file exists (???) e.g. for SSBU
-                        // In short: if .yuzu_save_size is the ONLY file in a profile it's probably fine to keep
-                        if (file.path().filename().string() == FileSys::GetSaveDataSizeFileName())
-                            override = true;
-
-                        // if there are any regular files (NOT directories) there, do NOT delete it :p
-                        // Also: check for symlinks
-                        if (file.is_regular_file() || Common::FS::IsSymlink(file.path()))
-                            return false;
-                    }
-                } catch (const fs::filesystem_error&) {
-                    // if we get an error--no worries, just pretend it's not empty
-                    return false;
-                }
-
-                return true;
-            }();
-
-            if (is_empty) {
-                std::error_code error;
-                fs::remove_all(entry, error);
-                if (error) {
-                    LOG_WARNING(Service_ACC, "Could not remove the empty profile folder {}: {}",
-                                Common::FS::PathToUTF8String(entry.path()), error.message());
-                }
+            const auto upper_uuid = boost::to_upper_copy(uuid);
+            if (upper_uuid == "00000000000000000000000000000000" ||
+                std::ranges::find(good_uuids, upper_uuid) != good_uuids.end()) {
                 return true;
             }
 
-            // edge-case: some filesystems forcefully change filenames to lowercase
-            // so we can just ignore any differences
-            // looking at you microsoft... ;)
-            std::string upper_uuid = uuid;
-            boost::to_upper(upper_uuid);
-
-            // if profiles.dat contains the UUID--all good
-            // if not--it's an orphaned profile and should be resolved by the user
-            if (!override
-                && std::find(good_uuids.begin(), good_uuids.end(), upper_uuid) == good_uuids.end()) {
-                orphaned_profiles.emplace_back(uuid);
+            try {
+                if (!FS::IsSymlink(entry.path()) &&
+                    std::ranges::none_of(fs::recursive_directory_iterator(entry.path()),
+                                         [](const fs::directory_entry& file) {
+                                             return FS::IsSymlink(file.path()) ||
+                                                    (!file.is_directory() &&
+                                                     file.path().filename() !=
+                                                         FileSys::GetSaveDataSizeFileName());
+                                         })) {
+                    return true;
+                }
+            } catch (const fs::filesystem_error&) {
+                // Let recovery report why it cannot read this folder.
             }
+            orphaned_profiles.emplace_back(uuid);
             return true;
         },
         Common::FS::DirEntryFilter::Directory);

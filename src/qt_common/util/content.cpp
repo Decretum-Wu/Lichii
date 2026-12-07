@@ -7,7 +7,6 @@
 
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
-#include "core/hle/service/acc/profile_manager.h"
 #include "frontend_common/content_manager.h"
 #include "frontend_common/data_manager.h"
 #include "frontend_common/firmware_manager.h"
@@ -351,59 +350,6 @@ void VerifyInstalledContents() {
                 QString::fromStdString(fmt::format("{}", fmt::join(result, "\n"))));
         }
     }
-}
-
-void FixProfiles() {
-    // Reset user save files after config is initialized and migration is done.
-    // Doing it at init time causes profiles to read from the wrong place entirely if NAND dir is
-    // not default
-    // TODO: better solution
-    system->GetProfileManager().ResetUserSaveFile();
-    std::vector<std::string> orphaned = system->GetProfileManager().FindOrphanedProfiles();
-    std::vector<std::string> good = system->GetProfileManager().FindGoodProfiles();
-
-    // no orphaned dirs--all good :)
-    if (orphaned.empty())
-        return;
-
-    // otherwise, let the user know
-    QString qorphaned;
-
-    // max. of 8 orphaned profiles is fair, I think
-    // 36 = 32 (UUID) + 4 (<br>)
-    qorphaned.reserve(8 * 36);
-
-    for (const std::string& s : orphaned) {
-        qorphaned = qorphaned % QStringLiteral("<br>") % QString::fromStdString(s);
-    }
-
-    QString qgood;
-
-    // max. of 8 good profiles is fair, I think
-    // 36 = 32 (UUID) + 4 (<br>)
-    qgood.reserve(8 * 36);
-
-    for (const std::string& s : good) {
-        qgood = qgood % QStringLiteral("<br>") % QString::fromStdString(s);
-    }
-
-    QtCommon::Frontend::Critical(
-        tr("Orphaned Profiles Detected!"),
-        tr("UNEXPECTED BAD THINGS MAY HAPPEN IF YOU DON'T READ THIS!<br>"
-           "Eden has detected the following save directories with no attached profile:<br>"
-           "%1<br><br>"
-           "The following profiles are valid:<br>"
-           "%2<br><br>"
-           "Click \"OK\" to open your save folder and fix up your profiles.<br>"
-           "Hint: copy the contents of the largest or last-modified folder elsewhere, "
-           "delete all orphaned profiles, and move your copied contents to the good "
-           "profile.<br><br>"
-           "Still confused? See the <a "
-           "href='https://git.eden-emu.dev/eden-emu/eden/src/branch/master/docs/user/"
-           "Orphaned.md'>help page</a>.<br>")
-            .arg(qorphaned, qgood));
-
-    QtCommon::Game::OpenSaveFolder();
 }
 
 void ClearDataDir(FrontendCommon::DataManager::DataDir dir, const std::string& user_id) {

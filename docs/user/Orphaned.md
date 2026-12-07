@@ -1,31 +1,23 @@
-# Orphaned Profiles
+# Recover save data
 
-A bug present in earlier versions of Eden and Yuzu caused some profiles to be read from the incorrect location if your NAND directory was set to anything other than the default. This bug was fixed in Eden v0.0.4-rc1, but it can be destructive if you're not careful.
+Lichii shows **Recover save data** when it finds saves that aren't linked to a user. The saves are
+still on disk, but games won't find them under your current profile.
 
-## What are they?
+Select a folder to see the games it holds and when the saves last changed. Games without available
+name information are shown by title ID. Before trying recovery, close any other emulator using
+the same user folder.
 
-Orphaned profiles refer to emulated user profiles that may or may not contain valid save data, but are not referenced by the internal profile map. This means the save data is effectively inaccessible, and should be fixed in order to access your save data.
+- **Restore as a user** registers a new user for the folder and leaves the save files where they are.
+  Select the new user in your profile settings before starting a game.
+- **Merge into a profile** moves saves for games the destination profile doesn't already have.
+  If both folders have a save for the same game, the destination's save stays as it is. The
+  unlinked copy is in the backup. Lichii recommends a destination when exactly one profile has
+  no overlapping saves.
+- **Back up and hide** moves the entire folder out of the active saves without linking it to a user.
+- **Not now** leaves the folders where they are. Lichii can ask again on its next launch.
 
-## How do I fix it?
-
-There are lots of different cases of varying complexity.
-
-Remember to ALWAYS back up your saves!
-
-### Simple Copy
-
-Sometimes, a simple copying is all you need. For example, if the orphaned profile folder contains game saves, BUT the good profile is completely empty, then you can simply remove the empty folder and rename the orphaned profile to the same name as the good one.
-
-### Combination
-
-In more extreme cases, game saves can be strewn all throughout different profiles. In this case, you must look at each profile individually.
-
-Typically, one folder will clearly have more recent/numerous save data, in which case you can remove all the other profile folders and follow the same procedure as the simple copy.
-
-If multiple profile folders contain valid data, the recommended approach is to copy the contents of one folder into the other. There are likely to be file conflicts, the resolution of which is up to you.
-
-An alternate method for dealing with multiple valid profiles is to go into System -> Profiles, and create a new profile. From there, you can copy the contents of each previously-orphaned profile into a new profile.
-
-### Edge Cases
-
-There are way too many edge cases to cover here, but in general, make backups! You can never go wrong if you always have a backup of your saves.
+Both merge and backup keep a verified copy of the entire original folder under `save-recovery`
+in Lichii's user directory. They move the original folder aside without discarding it, in case
+another program writes to it during recovery. The dialog shows both locations. If an operation
+fails, the original save folder stays in place. On platforms that can't move save folders without
+risking replacement, Lichii offers only **Restore as a user** and **Not now**.
