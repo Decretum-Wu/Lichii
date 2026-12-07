@@ -58,6 +58,7 @@
 #include "core/hle/service/acc/profile_manager.h"
 #include "core/loader/loader.h"
 #include "core/loader/nsp.h"
+#include "core/loader/xci.h"
 #include "tests/common/test_log.h"
 
 namespace {
@@ -795,9 +796,9 @@ TEST_CASE("A secondary update program keeps its package's CNMT version", "[boot-
 TEST_CASE("Boot version tolerates an XCI with no secure partition", "[boot-version]") {
     Core::System system{Service::Account::ProfileStorage::Scratch};
     const auto file = std::make_shared<VectorVfsFile>(std::vector<u8>(0x200), "broken.xci");
-    const auto loader = Loader::GetLoader(system, file);
-    REQUIRE(loader);
-    CHECK(loader->ReadBootVersion(system).empty());
+    Loader::AppLoader_XCI loader{file, system.GetFileSystemController(), system.GetContentProvider(),
+                                 0, 0};
+    CHECK(loader.ReadBootVersion(system).empty());
 }
 
 TEST_CASE("NSP discovery skips unreadable NCA metadata", "[core][file_sys][nca_discovery]") {

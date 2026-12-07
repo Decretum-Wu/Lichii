@@ -9467,9 +9467,12 @@ void MainWindow::OnLanguageChanged(const QString& locale) {
         actions.at(i)->setText(GetTranslatedGameIconSize(i));
     }
 
+    const QString previous_title = windowTitle();
     ui->retranslateUi(this);
     multiplayer_state->retranslateUi();
-    if (!emulation_running) {
+    if (emulation_running) {
+        setWindowTitle(previous_title);
+    } else {
         UpdateWindowTitle();
     }
     // The status bar's buttons are named in code, so retranslateUi leaves them as they were.
