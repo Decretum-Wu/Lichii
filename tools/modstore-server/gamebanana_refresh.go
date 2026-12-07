@@ -16,7 +16,10 @@ import (
 	"time"
 )
 
-var gameBananaAPI = "https://gamebanana.com/apiv11/Mod/"
+var (
+	gameBananaAPI        = "https://gamebanana.com/apiv11/Mod/"
+	errGameBananaMissing = errors.New("GameBanana has no such page")
+)
 
 const (
 	gameBananaRefreshPause = time.Second
@@ -80,6 +83,9 @@ func getGameBanana(ctx context.Context, client *http.Client, url string, out any
 		return err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusGone {
+		return errGameBananaMissing
+	}
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", res.StatusCode)
 	}
@@ -89,6 +95,9 @@ func getGameBanana(ctx context.Context, client *http.Client, url string, out any
 	}
 	if len(body) > gameBananaMaxResponse {
 		return errors.New("response too large")
+	}
+	if len(bytes.TrimSpace(body)) == 0 || !json.Valid(body) {
+		return errGameBananaMissing
 	}
 	return json.Unmarshal(body, out)
 }
@@ -108,7 +117,9 @@ func fetchGameBananaMod(ctx context.Context, client *http.Client, id int64, titl
 			ErrorCode string          `json:"_sErrorCode"`
 			Tags      json.RawMessage `json:"_aTags"`
 		}
-		if err := getGameBanana(ctx, client, base+"/ProfilePage", &profile); err != nil {
+		if err := getGameBanana(ctx, client, base+"/ProfilePage", &profile); errors.Is(err, errGameBananaMissing) {
+			return remote, nil
+		} else if err != nil {
 			return remote, err
 		}
 		if profile.ErrorCode != "" {
