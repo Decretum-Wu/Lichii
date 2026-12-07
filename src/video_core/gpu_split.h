@@ -467,9 +467,12 @@ public:
         dispatches.indirect += indirect ? 1 : 0;
         dispatches.list_slots += list_slot ? 1 : 0;
     }
-    /// A posted dispatch's list copies or early downloads, lent after it.
-    void NoteDispatchTail() {
-        ++dispatches.tails;
+    enum class DispatchTail : u8 { ListCopies, EarlyDownloads, Both, TickWork, Count };
+    void NoteDispatchTail(DispatchTail reason, bool posted, bool parked) {
+        auto& tail = dispatches.tails[static_cast<size_t>(reason)];
+        tail.posted += posted ? 1 : 0;
+        tail.lent += posted ? 0 : 1;
+        tail.parked += parked ? 1 : 0;
     }
     /// GPURender: an unlent dispatch it could not configure (must be 0).
     void NoteUnlentDispatchFailed() {
@@ -731,12 +734,12 @@ public:
     /// The back: runs "call" on GPURender once it played every earlier packet, the back parked
     /// meanwhile (Fritchii's lend). The back must hold no lock GPURender's packets can take.
     template <typename Call>
-    void LendRender(Call&& call, std::source_location site = std::source_location::current()) {
+    bool LendRender(Call&& call, std::source_location site = std::source_location::current()) {
         if (!on_back_thread || !render_follower) {
             call();
-            return;
+            return false;
         }
-        LendRenderCall(
+        return LendRenderCall(
             site,
             [](void* argument) {
                 render_lent = true;
@@ -1453,10 +1456,15 @@ private:
     ClearCounts clears;
     bool unlend_dispatch{};
     struct DispatchCounts {
+        struct TailCounts {
+            u64 posted{};
+            u64 lent{};
+            u64 parked{};
+        };
         u64 unlent{};
         u64 indirect{};
         u64 list_slots{};
-        u64 tails{};
+        std::array<TailCounts, static_cast<size_t>(DispatchTail::Count)> tails{};
         std::array<u64, static_cast<size_t>(DispatchLent::Count)> lent{};
         std::atomic<u64> failed{};
         std::atomic<u64> slots_unheld{};
@@ -1574,7 +1582,7 @@ private:
     u64 render_lock_parks{};
     bool two_positions{};
     void CheckRenderLocks();
-    void LendRenderCall(const std::source_location& site, void (*call)(void*), void* argument);
+    bool LendRenderCall(const std::source_location& site, void (*call)(void*), void* argument);
     /// Where the back joined GPURender, and where it lent it a call (the shutdown lines'
     /// histograms, as Fritchii's lend trace by site, 5659ace40 and ddd32f51e).
     struct SiteCounts {
