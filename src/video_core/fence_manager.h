@@ -24,6 +24,7 @@
 #include "common/settings.h"
 #include "common/thread.h"
 #include "video_core/delayed_destruction_ring.h"
+#include "video_core/fire_emblem_upscale.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_split.h"
 #include "video_core/host1x/host1x.h"
@@ -94,14 +95,9 @@ public:
     }
 
 private:
-    /// `forced_wait`: the fence of WaitPendingFences(true), whose caller blocks until `func` runs.
-    /// It is always delayed: with fences that run their operation at once (Immediate, or Default
-    /// below High accuracy) `func` ran inside this call, so the forced wait returned without
-    /// waiting for anything, and the code after it read GPU results the host GPU had not made yet
-    /// (Fire Emblem: Fortune's Weave drew its lit scene black for a frame whenever the GPU ran
-    /// behind). Delayed, `func` runs on the fencing thread once this fence and every fence before
-    /// it have retired. Only the forced waits pay for it (about 20 a second in that title).
-    void SignalFenceImpl(std::function<void()>&& func, bool forced_wait) {
+    /// `force_delay` keeps Fortune's Weave's forced waits from reading unfinished GPU results
+    /// under Immediate fences. Other titles use the normal fence delay policy.
+    void SignalFenceImpl(std::function<void()>&& func, bool force_delay) {
         Nx2Profile::Scope profile_scope{Nx2Profile::Zone::Fence};
         // A fence that writes a fence-flagged query report is never skipped as empty: a skipped
         // fence runs its operation at once, before the host GPU has run the work the report
@@ -112,7 +108,7 @@ private:
                                            ? Settings::IsGPULevelHigh()
                                            : Settings::IsGPUFenceBehaviorBalanced() ||
                                                  Settings::IsGPUFenceBehaviorAccurate());
-        const bool delay_fence = delay_by_setting || forced_wait;
+        const bool delay_fence = delay_by_setting || force_delay;
         if constexpr (!can_async_check) {
             TryReleasePendingFences<false>();
         }
@@ -210,7 +206,8 @@ public:
                 wait_finished.store(true, std::memory_order_relaxed);
                 wait_cv.notify_all();
             });
-            SignalFenceImpl(std::move(func), true);
+            const bool force_delay = Settings::GetCurrentProgramID() == FireEmblemUpscale::ProgramId;
+            SignalFenceImpl(std::move(func), force_delay);
             // The fence's commands can be held back by a deferred flush that only this thread
             // submits. The fencing thread waits for that submission before releasing the fence,
             // so waiting here without submitting deadlocks (Ocarina of Time entering gameplay).
