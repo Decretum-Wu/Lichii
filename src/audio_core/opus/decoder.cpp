@@ -3,6 +3,8 @@
 
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+
 #include "audio_core/opus/decoder.h"
 #include "audio_core/opus/hardware_opus.h"
 #include "audio_core/opus/parameters.h"
@@ -38,6 +40,10 @@ OpusDecoder::~OpusDecoder() {
 }
 
 Result OpusDecoder::Initialize(const OpusParametersEx& params, Kernel::KTransferMemory* transfer_memory, u64 transfer_memory_size) {
+    R_UNLESS(params.channel_count == 1 || params.channel_count == 2,
+             ResultInvalidOpusChannelCount);
+    R_UNLESS(IsValidSampleRate(params.sample_rate), ResultInvalidOpusSampleRate);
+
     R_TRY(hardware_opus.RegisterDecoder(this));
     SCOPE_EXIT {
         if (!decode_object_initialized) {
@@ -45,28 +51,18 @@ Result OpusDecoder::Initialize(const OpusParametersEx& params, Kernel::KTransfer
         }
     };
 
-    // These come straight from the guest. A zero or too-large sample rate divides by zero below,
-    // and a too-small transfer memory puts out_data and in_data before the start of the buffer.
-    R_UNLESS(params.channel_count == 1 || params.channel_count == 2,
-             ResultInvalidOpusChannelCount);
-    R_UNLESS(IsValidSampleRate(params.sample_rate), ResultInvalidOpusSampleRate);
+    constexpr u64 in_data_size = 0x600;
+    const auto frame_size = params.use_large_frame_size ? 5760 : 1920;
+    const auto frame_bytes = (frame_size * params.channel_count) / (48'000 / params.sample_rate);
+    buffer_size = Common::AlignUp(frame_bytes, 16);
+    R_UNLESS(transfer_memory_size >= buffer_size + in_data_size, ResultBufferTooSmall);
 
-    auto frame_size{params.use_large_frame_size ? 5760 : 1920};
-    const u64 single_buffer_size{
-        Common::AlignUp((frame_size * params.channel_count) / (48'000 / params.sample_rate), 16)};
-    const u64 single_in_size{0x600u};
-    R_UNLESS(transfer_memory_size >=
-                 hardware_opus.GetWorkBufferSize(params.channel_count) + single_buffer_size +
-                     single_in_size,
-             ResultBufferTooSmall);
-
-    shared_buffer.resize(transfer_memory_size);
+    const u64 required_size = hardware_opus.GetWorkBufferSize(params.channel_count) +
+                              Common::AlignUp(frame_bytes, 64) + in_data_size;
+    shared_buffer.resize((std::max)(transfer_memory_size, required_size));
     shared_memory_mapped = true;
 
-    buffer_size = single_buffer_size;
-
     out_data = {shared_buffer.data() + shared_buffer.size() - buffer_size, buffer_size};
-    size_t in_data_size{0x600u};
     in_data = {out_data.data() - in_data_size, in_data_size};
 
     ON_RESULT_FAILURE {
