@@ -29,6 +29,8 @@ add_executable(tests
     video_core/frame_dump_readback.cpp
     video_core/frame_gen_generations.cpp
     video_core/frame_pacer.cpp
+    video_core/ocarina_capture_gates.cpp
+    video_core/present_frame_boundary.cpp
     video_core/nx2_stutter_trace.cpp
     video_core/depth_image_reuse.cpp
     video_core/back_idle_trace.cpp

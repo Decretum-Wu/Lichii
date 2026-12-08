@@ -23,6 +23,7 @@
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/ocarina_camera.h"
+#include "video_core/ocarina_capture_gates.h"
 #include "video_core/ocarina_upscale.h"
 #include "video_core/oot_network.h"
 #include "video_core/rasterizer_interface.h"
@@ -511,8 +512,7 @@ private:
     };
     [[nodiscard]] bool OcarinaTemporalMayRun() const;
     mutable std::atomic<s8> oot_temporal_state{-1};
-    u64 oot_back_camera_area{};
-    bool oot_back_actor_captured{};
+    VideoCommon::OcarinaCaptureGates oot_back_gates;
     void TrackOcarinaDraw(u64 shader_hash, bool is_indexed, bool is_indirect);
     [[nodiscard]] const ImageView* OcarinaCameraTarget() const;
     [[nodiscard]] std::optional<OcarinaCameraFacts> CaptureOcarinaCamera();

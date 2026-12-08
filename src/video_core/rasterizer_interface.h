@@ -309,7 +309,10 @@ public:
     /// Notify rasterizer that a frame is about to finish
     virtual void TickFrame() = 0;
 
-    /// Stream-ordered frame boundary on GPUBack (resets back-owned per-frame capture gates).
+    /// On the thread that runs the command stream (GPUBack under the split), where a present can
+    /// play next: a syncpoint signal, a present it finds due itself, or one another thread found
+    /// due.
+    /// Resets the back's per-frame capture gates.
     virtual void OnBackFrameBoundary() {}
 
     virtual bool AccelerateConditionalRendering() {

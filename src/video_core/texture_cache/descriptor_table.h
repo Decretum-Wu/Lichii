@@ -61,15 +61,15 @@ public:
         if constexpr (requires { gpu_memory.HostPointerSerial(); }) {
             const u64 host_serial = gpu_memory.HostPointerSerial();
             const void* const mem_id = static_cast<const void*>(&gpu_memory);
-            if (host_serial != cached_host_serial || mem_id != cached_memory) [[unlikely]] {
+            if (host_serial != cached_host_serial || mem_id != cached_memory) {
                 ResetHostPageCache(mem_id, host_serial);
             }
             const size_t page_offset = static_cast<size_t>(gpu_addr & Core::Memory::LICHII_PAGEMASK);
             const size_t page_idx =
                 static_cast<size_t>((gpu_addr >> Core::Memory::LICHII_PAGEBITS) - base_page);
-            if (page_idx < host_pages.size()) [[likely]] {
+            if (page_idx < host_pages.size()) {
                 const u8* page = host_pages[page_idx];
-                if (page == UnresolvedPage()) [[unlikely]] {
+                if (page == UnresolvedPage()) {
                     page = gpu_memory.GetPointer(gpu_addr &
                                                  ~GPUVAddr{Core::Memory::LICHII_PAGEMASK});
                     host_pages[page_idx] = page;

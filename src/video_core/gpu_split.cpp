@@ -1332,7 +1332,7 @@ void GpuSplit::FlushStateSlow() {
         entry[1 + i] = state_flags[i];
         state_flags[i] = 0;
     }
-    if (count <= 16) [[likely]] {
+    if (count <= 16) {
         u64* const dst = entry + 1 + StateFlagWords;
         for (u32 i = 0; i < count; ++i) {
             dst[i] = state_writes[i];
@@ -1364,7 +1364,7 @@ void GpuSplit::FlushCbDataSlow() {
     entry[0] = static_cast<u64>(Kind::CbData) | (u64{slot_mask} << 16) | (u64{count} << 32);
     std::memcpy(entry + 1, cb_slot_last.data(), sizeof(cb_slot_last));
     entry[size - 1] = 0;
-    if (count <= 32) [[likely]] {
+    if (count <= 32) {
         auto* const dst = reinterpret_cast<u32*>(entry + 3);
         for (u32 i = 0; i < count; ++i) {
             dst[i] = cb_words[i];
@@ -2262,7 +2262,7 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 NotifyFront();
             }
         }
-        if (hook_requested.load(std::memory_order_relaxed) && idle_hook != nullptr) [[unlikely]] {
+        if (hook_requested.load(std::memory_order_relaxed) && idle_hook != nullptr) {
             if (!Posts(PostedOp::IdleHook)) {
                 WaitRender();
             }

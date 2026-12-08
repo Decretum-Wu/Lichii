@@ -2408,6 +2408,9 @@ void RasterizerVulkan::PlayUnlentDraw(UnlentDraw& draw) {
     if (!configured) {
         VideoCommon::GpuSplit::Get().NoteUnlentFailed();
         TraceDrawFailure("configure failed (unlent)");
+        if (draw.ocarina) {
+            oot_back_gates.Reopen(draw.ocarina->camera.has_value(), draw.ocarina->actor != nullptr);
+        }
         return;
     }
     {
@@ -4893,7 +4896,7 @@ bool RasterizerVulkan::BackTakesInvalidation(std::span<const std::pair<DAddr, Si
     const CleanInvalGens cur_gens{pipe_gen, tex_gen, qry_gen, gpu_gen};
     if (clean_inval_gens != cur_gens) [[unlikely]] {
         clean_inval_gens = cur_gens;
-        if (++clean_inval_epoch == 0) [[unlikely]] {
+        if (++clean_inval_epoch == 0) {
             clean_inval_table.fill({});
             clean_inval_epoch = 1;
         }
@@ -5317,6 +5320,8 @@ void RasterizerVulkan::SyncOperation(std::function<void()>&& func) {
 }
 
 void RasterizerVulkan::SignalSyncPoint(u32 value) {
+    // A present whose fence this reaches composites right after it on GPURender.
+    OnBackFrameBoundary();
     if (PostFence([this, value] {
             VideoCommon::Nx2FastDraw::NoteSync();
             fence_manager.SignalSyncPoint(value);
@@ -5823,6 +5828,7 @@ std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOca
     if (!OcarinaTemporalMayRun()) {
         return nullptr;
     }
+    oot_back_gates.TakeReopen();
     std::unique_ptr<OcarinaDrawFacts> facts;
     const auto take = [&]() -> OcarinaDrawFacts& {
         if (!facts) {
@@ -5835,7 +5841,7 @@ std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOca
     if (regs.rt[0].format == Tegra::RenderTargetFormat::B10G11R11_FLOAT && regs.zeta_enable != 0 &&
         regs.rt[0].width >= 640 && regs.rt[0].height >= 360) {
         const u64 area = u64{regs.rt[0].width} * regs.rt[0].height;
-        if (area > oot_back_camera_area) {
+        if (oot_back_gates.WantsCamera(area)) {
             if (auto camera = CaptureOcarinaCamera()) {
                 if (!camera->gpu_written &&
                     VideoCommon::DecodeOcarinaCamera(
@@ -5843,16 +5849,16 @@ std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOca
                         ResolveOcarinaUpscaler(device) ==
                             VideoCommon::OcarinaUpscaleBackend::Dlss)
                             .issue == VideoCommon::OcarinaCameraIssue::None) {
-                    oot_back_camera_area = area;
+                    oot_back_gates.CameraDecoded(area);
                 }
                 take().camera = std::move(*camera);
             }
         }
     }
     if (shader_hash == 0x28c6e527634f814aULL && is_indexed && !is_indirect &&
-        !oot_back_actor_captured) {
+        oot_back_gates.WantsActor()) {
         if (auto actor = CaptureOcarinaActor()) {
-            oot_back_actor_captured = true;
+            oot_back_gates.ActorCaptured();
             take().actor = std::make_unique<OcarinaActorPose>(std::move(*actor));
         }
     }
@@ -6289,12 +6295,10 @@ void RasterizerVulkan::TickFrameRender() {
 }
 
 void RasterizerVulkan::OnBackFrameBoundary() {
-    oot_back_camera_area = 0;
-    oot_back_actor_captured = false;
+    oot_back_gates.FrameBoundary();
 }
 
 void RasterizerVulkan::TickFrameBackFull() {
-    OnBackFrameBoundary();
     VideoCommon::GpuSplit::CheckParked(VideoCommon::GpuSplit::Unparked::FrameTick);
     buffer_cache_runtime.Nx2Slots().LandDone(
         std::bind_front(&RasterizerVulkan::Nx2LandOwedWord, this));
@@ -6548,7 +6552,7 @@ bool RasterizerVulkan::PostInlineToMemory(GPUVAddr address, size_t copy_size,
         return false;
     }
     TraceInlineToMemory(address, copy_size, memory, cpu_addr);
-    if (copy_size <= Core::DEVICE_PAGESIZE - (address & Core::DEVICE_PAGEMASK)) [[likely]] {
+    if (copy_size <= Core::DEVICE_PAGESIZE - (address & Core::DEVICE_PAGEMASK)) {
         gpu_memory->WriteBlockUnsafeSinglePage(address, *cpu_addr, memory.data(), copy_size);
     } else {
         gpu_memory->WriteBlockUnsafe(address, memory.data(), copy_size);
