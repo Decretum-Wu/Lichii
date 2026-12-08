@@ -14,9 +14,10 @@ using Tegra::Texture::TICEntry;
 using VideoCore::Surface::PixelFormat;
 
 inline constexpr u64 TotkNs2eProgramId = 0x0400F2C0115B6001ULL;
+inline constexpr u64 BotwNs2eProgramId = 0x04007EF00011E001ULL;
 
 [[nodiscard]] constexpr bool UsesZeldaMaxwellGob(u64 program_id) {
-    return program_id == TotkNs2eProgramId;
+    return program_id == TotkNs2eProgramId || program_id == BotwNs2eProgramId;
 }
 
 // Native descriptors address the selected view directly. The legacy NVN

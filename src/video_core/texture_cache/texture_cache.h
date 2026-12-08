@@ -4184,8 +4184,7 @@ bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
         }
     }
     if (mapped && !maxwell && !native) {
-        // TotK's hinted textures all take the Maxwell order, so memory no image covers yet is
-        // written in the order its first hinted upload will read.
+        // Use the order the first hinted Zelda upload will read when no image covers the range.
         return UsesZeldaMaxwellGob(Settings::GetCurrentProgramID());
     }
     return maxwell;

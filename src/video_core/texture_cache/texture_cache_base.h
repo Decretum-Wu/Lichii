@@ -1089,7 +1089,7 @@ private:
     /// Clears every device range [gpu_addr, gpu_addr + size) maps to in memory.
     void ClearStaleGpu(Tegra::MemoryManager& memory, GPUVAddr gpu_addr, size_t size);
     StalePages stale_pages;
-    /// TotK: pages left in native order (or stale) by an evicted GPU image or written in native
+    /// Zelda NS2E: pages left in native order (or stale) by an evicted GPU image or written in native
     /// order by a software DMA. Kept tracked and cleared with stale_pages so a CPU replacement
     /// ends it; while marked, hinted views and DMA keep the native order.
     StalePages native_order_pages;
