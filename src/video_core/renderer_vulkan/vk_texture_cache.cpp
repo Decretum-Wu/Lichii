@@ -4088,7 +4088,6 @@ void Image::UploadMemory(VkBuffer buffer, VkDeviceSize offset,
     }
 
     scheduler->RequestOutsideRenderPassOperationContext();
-    auto vk_copies = TransformBufferImageCopies(copies, offset, aspect_mask);
     const VkBuffer src_buffer = buffer;
     const VkImage vk_image = *original_image;
     const VkImageAspectFlags vk_aspect_mask = aspect_mask;
@@ -4098,10 +4097,17 @@ void Image::UploadMemory(VkBuffer buffer, VkDeviceSize offset,
     }
     const bool was_initialized = std::exchange(initialized, true);
 
-    scheduler->Record([src_buffer, vk_image, vk_aspect_mask, was_initialized,
-                       vk_copies](vk::CommandBuffer cmdbuf) {
-        CopyBufferToImage(cmdbuf, src_buffer, vk_image, vk_aspect_mask, was_initialized, vk_copies);
-    });
+    if (const VkFormat packed_format = PackedDepthStencilHostFormat();
+        packed_format != VK_FORMAT_UNDEFINED) {
+        UploadPackedDepthStencil(buffer, offset, copies, packed_format, was_initialized);
+    } else {
+        auto vk_copies = TransformBufferImageCopies(copies, offset, aspect_mask);
+        scheduler->Record([src_buffer, vk_image, vk_aspect_mask, was_initialized,
+                           vk_copies](vk::CommandBuffer cmdbuf) {
+            CopyBufferToImage(cmdbuf, src_buffer, vk_image, vk_aspect_mask, was_initialized,
+                              vk_copies);
+        });
+    }
 
     if (is_rescaled) {
         ScaleUp();
@@ -4126,6 +4132,77 @@ VkFormat Image::PackedDepthStencilHostFormat() const {
 
 bool Image::CanPackDepthStencil() const {
     return PackedDepthStencilHostFormat() != VK_FORMAT_UNDEFINED;
+}
+
+void Image::UploadPackedDepthStencil(VkBuffer buffer, VkDeviceSize offset,
+                                     std::span<const VideoCommon::BufferImageCopy> copies,
+                                     VkFormat packed_format, bool was_initialized) {
+    // Vulkan takes depth and stencil as separate planes: gather the guest's packed words, split
+    // them on the GPU, then copy both planes into the image.
+    const auto packed_copies = TransformBufferImageCopies(copies, 0, VK_IMAGE_ASPECT_DEPTH_BIT);
+    const auto alignment =
+        (std::max)(runtime->device.GetStorageBufferAlignment(), VkDeviceSize{4});
+    boost::container::small_vector<D24S8DownloadPlanes, 8> planes;
+    VkDeviceSize size = 0;
+    for (const auto& copy : packed_copies) {
+        planes.push_back(SplitD24S8Download(copy, size, alignment));
+        size = planes.back().End();
+    }
+    const auto scratch = runtime->staging_buffer_pool.Request(size, MemoryUsage::DeviceLocal);
+    boost::container::small_vector<VkBufferCopy, 16> gathers;
+    boost::container::small_vector<VkBufferImageCopy, 16> plane_copies;
+    for (size_t i = 0; i < planes.size(); ++i) {
+        const size_t first = gathers.size();
+        AppendD24S8DownloadScatter(packed_copies[i],
+                                   scratch.offset + planes[i].copies[0].bufferOffset, offset,
+                                   gathers);
+        for (size_t j = first; j < gathers.size(); ++j) {
+            std::swap(gathers[j].srcOffset, gathers[j].dstOffset);
+        }
+        for (auto copy : planes[i].copies) {
+            copy.bufferOffset += scratch.offset;
+            plane_copies.push_back(copy);
+        }
+    }
+    scheduler->Record([buffer, dst = scratch.buffer, gathers](vk::CommandBuffer cmdbuf) {
+        static constexpr VkMemoryBarrier to_copy{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                               VK_PIPELINE_STAGE_TRANSFER_BIT, 0, to_copy);
+        cmdbuf.CopyBuffer(buffer, dst, gathers);
+        static constexpr VkMemoryBarrier gathered{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, gathered);
+    });
+    auto& pack = runtime->depth_stencil_pack_pass;
+    if (!pack) {
+        pack.emplace(runtime->device, *scheduler, runtime->descriptor_pool,
+                     runtime->compute_pass_descriptor_queue);
+    }
+    for (const auto& plane : planes) {
+        pack->Convert(scratch.buffer, scratch.offset + plane.copies[0].bufferOffset,
+                      scratch.offset + plane.copies[1].bufferOffset, plane.texels,
+                      packed_format == VK_FORMAT_D32_SFLOAT_S8_UINT,
+                      info.format == PixelFormat::S8_UINT_D24_UNORM, true);
+    }
+    scheduler->Record([src = scratch.buffer, image = *original_image, aspect = aspect_mask,
+                       was_initialized, plane_copies](vk::CommandBuffer cmdbuf) {
+        static constexpr VkMemoryBarrier unpacked{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               VK_PIPELINE_STAGE_TRANSFER_BIT, 0, unpacked);
+        CopyBufferToImage(cmdbuf, src, image, aspect, was_initialized, plane_copies);
+    });
 }
 
 void Image::DownloadMemory(VkBuffer buffer, size_t offset,
@@ -4408,10 +4485,10 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
                              runtime->compute_pass_descriptor_queue);
             }
             for (const auto& plane : planes) {
-                pack->Pack(scratch.buffer, scratch.offset + plane.copies[0].bufferOffset,
-                           scratch.offset + plane.copies[1].bufferOffset, plane.texels,
-                           packed_format == VK_FORMAT_D32_SFLOAT_S8_UINT,
-                           info.format == PixelFormat::S8_UINT_D24_UNORM);
+                pack->Convert(scratch.buffer, scratch.offset + plane.copies[0].bufferOffset,
+                              scratch.offset + plane.copies[1].bufferOffset, plane.texels,
+                              packed_format == VK_FORMAT_D32_SFLOAT_S8_UINT,
+                              info.format == PixelFormat::S8_UINT_D24_UNORM, false);
             }
             struct Scatter {
                 VkBuffer buffer;
