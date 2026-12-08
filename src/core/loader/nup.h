@@ -68,7 +68,7 @@ private:
     FileSys::VirtualFile icon_file;
     std::optional<std::size_t> embedded_program_package;
     u64 base_title_id{};
-    u64 upgrade_program_id{};
+    std::optional<u64> native_program_id;
     std::string display_title;
     std::string display_publisher;
     std::string display_version;

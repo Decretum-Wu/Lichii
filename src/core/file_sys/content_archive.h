@@ -81,6 +81,7 @@ public:
     RightsId GetRightsId() const;
     u32 GetSDKVersion() const;
     u8 GetKeyGeneration() const;
+    std::optional<u8> GetMissingKeyGeneration() const;
     bool IsUpdate() const;
 
     VirtualFile GetRomFS() const;

@@ -285,7 +285,7 @@ std::string GetFileTypeString(FileType type) {
     return "unknown";
 }
 
-constexpr std::array<const char*, 71> RESULT_MESSAGES{
+constexpr std::array<const char*, 72> RESULT_MESSAGES{
     "The operation completed successfully.",
     "The loader requested to load is already loaded.",
     "The operation is not implemented.",
@@ -306,7 +306,8 @@ constexpr std::array<const char*, 71> RESULT_MESSAGES{
     "Support for NCA0-type NCAs is not implemented.",
     "The title key for this game is missing. Add it to title.keys, or use a dump that includes "
     "its ticket.",
-    "The titlekek for this game's key generation is missing from prod.keys. Your keys are older "
+    "The titlekek for this game's key generation is missing from prod.keys. Your keys are "
+    "older "
     "than this game.",
     "The Rights ID in the header is invalid.",
     "The key area key for this game's key generation is missing from prod.keys. Your keys are "
@@ -360,10 +361,17 @@ constexpr std::array<const char*, 71> RESULT_MESSAGES{
     "The NUP container is malformed or its TOC hash does not match.",
     "The NUP container does not contain a loadable base package.",
     "The selected executable is not the Switch 2 HOME system program.",
+    "This NUP is missing program data (RomFS). Repack it with the complete program RomFS.",
 };
+static_assert(RESULT_MESSAGES.size() ==
+              static_cast<std::size_t>(ResultStatus::ErrorNUPNoProgramRomFS) + 1);
 
-std::string GetResultStatusString(ResultStatus status) {
-    return RESULT_MESSAGES.at(static_cast<std::size_t>(status));
+std::string GetResultStatusString(ResultStatus status, std::optional<u8> missing_key_generation) {
+    const auto description = RESULT_MESSAGES.at(static_cast<std::size_t>(status));
+    if (missing_key_generation && IsMissingKeyStatus(status)) {
+        return fmt::format("{} Required key generation: {}.", description, *missing_key_generation);
+    }
+    return description;
 }
 
 std::ostream& operator<<(std::ostream& os, ResultStatus status) {

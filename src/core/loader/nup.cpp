@@ -188,13 +188,7 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
         }
     }
     const auto exefs = selected->exefs;
-    if (nup->FindPackage(NupContainer::PackageKind::Addon)) {
-        FileSys::ProgramMetadata program_metadata;
-        if (program_metadata.Load(exefs->GetFile("main.npdm")) == ResultStatus::Success &&
-            program_metadata.IsSwitch2()) {
-            upgrade_program_id = program_metadata.GetTitleID();
-        }
-    }
+    native_program_id = FileSys::ProgramMetadata::ReadSwitch2ProgramId(exefs);
     secondary_loader = std::make_unique<AppLoader_DeconstructedRomDirectory>(exefs, true, false);
     has_program = true;
 
@@ -241,6 +235,15 @@ AppLoader::LoadResult AppLoader_NUP::Load(Kernel::KProcess& process, Core::Syste
         return {ResultStatus::ErrorNUPNoBasePackage, {}};
     }
 
+    FileSys::VirtualFile romfs;
+    const auto romfs_status = ReadRomFS(romfs);
+    if (romfs_status != ResultStatus::Success) {
+        if (native_program_id) {
+            return {ResultStatus::ErrorNUPNoProgramRomFS, {}};
+        }
+        LOG_WARNING(Service_FS, "Unable to read base RomFS");
+    }
+
     const auto result = secondary_loader->Load(process, system);
     if (result.first != ResultStatus::Success) {
         return result;
@@ -248,7 +251,8 @@ AppLoader::LoadResult AppLoader_NUP::Load(Kernel::KProcess& process, Core::Syste
 
     system.GetFileSystemController().RegisterProcess(
         process.GetProcessId(), base_title_id,
-        std::make_shared<FileSys::RomFSFactory>(*this, system.GetContentProvider(),
+        std::make_shared<FileSys::RomFSFactory>(std::move(romfs), IsRomFSUpdatable(),
+                                                system.GetContentProvider(),
                                                 system.GetFileSystemController()));
 
     // The frontend owns this provider, as for NX archives; aoc lists its add-ons and fsp opens
@@ -304,10 +308,9 @@ ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
         const auto it = disabled.find(id);
         return it != disabled.end() && std::ranges::find(it->second, "DLC") != it->second.end();
     };
-    if (upgrade_program_id != 0 && !dlc_disabled(base_title_id) &&
-        !dlc_disabled(upgrade_program_id) &&
-        !dlc_disabled(FileSys::GetBaseTitleID(upgrade_program_id))) {
-        if (const auto pack = nup->FindUpgradePack(upgrade_program_id);
+    if (native_program_id && !dlc_disabled(base_title_id) && !dlc_disabled(*native_program_id) &&
+        !dlc_disabled(FileSys::GetBaseTitleID(*native_program_id))) {
+        if (const auto pack = nup->FindUpgradePack(*native_program_id);
             pack && (merged || native_romfs)) {
             merged = FileSys::NupContainer::MergeShadowDirs(merged, nup->GetRomFSDir(*pack));
             LOG_INFO(Loader, "NUP upgrade pack {:016X} layered over the program RomFS",
