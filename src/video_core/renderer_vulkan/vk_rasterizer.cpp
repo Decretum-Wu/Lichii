@@ -4478,7 +4478,7 @@ bool RasterizerVulkan::Nx2LandOwedWord(DAddr device_addr, u32 value, u32 real) {
     // (EDEN_NX2_RENDER_LIST_WORDS_E) as a draw's cached writes: the buffer half there, the rest
     // lent or posted.
     const std::array<std::pair<DAddr, std::size_t>, 1> written{{{device_addr, sizeof(u32)}}};
-    InnerInvalidation(written);
+    InvalidateInlineData(written);
     return true;
 }
 
@@ -5040,7 +5040,20 @@ void RasterizerVulkan::InnerInvalidation(std::span<const std::pair<DAddr, std::s
     if (!buffer_half_only) {
         RENDER_LEND(InnerInvalidation(sequences))
     }
-    InvalidateCachedWrites(sequences, false, buffer_half_only);
+    InvalidateCachedWrites(sequences, false, buffer_half_only, true);
+}
+
+void RasterizerVulkan::InvalidateInlineData(
+    std::span<const std::pair<DAddr, std::size_t>> sequences) {
+    const bool buffer_half_only =
+        VideoCommon::GpuSplit::InvalidatesOnBack() &&
+        BackTakesInvalidation(sequences, VideoCommon::GpuSplit::InvalSite::Draw,
+                              VideoCommon::CacheType::TextureCache |
+                                  VideoCommon::CacheType::QueryCache);
+    if (!buffer_half_only) {
+        RENDER_LEND(InvalidateInlineData(sequences))
+    }
+    InvalidateCachedWrites(sequences, false, buffer_half_only, false);
 }
 
 void RasterizerVulkan::InvalidateConstantBufferData(
@@ -5054,12 +5067,12 @@ void RasterizerVulkan::InvalidateConstantBufferData(
     if (!buffer_half_only) {
         RENDER_LEND(InvalidateConstantBufferData(sequences))
     }
-    InvalidateCachedWrites(sequences, true, buffer_half_only);
+    InvalidateCachedWrites(sequences, true, buffer_half_only, true);
 }
 
 void RasterizerVulkan::InvalidateCachedWrites(
     std::span<const std::pair<DAddr, std::size_t>> sequences, bool constant_buffer_data,
-    bool buffer_half_only) {
+    bool buffer_half_only, bool allow_skip) {
     // The GPU's own cached writes (constant buffer data, every draw): most land where no image,
     // query or shader was ever registered, which page_filter tells without the caches' locks.
     const auto any = [&](const VideoCommon::PageFilter& filter) {
@@ -5085,7 +5098,7 @@ void RasterizerVulkan::InvalidateCachedWrites(
             texture_cache.WriteMemory(addr, size);
         }
     }
-    if (Settings::SkipCpuInnerInvalidation()) {
+    if (allow_skip && Settings::SkipCpuInnerInvalidation()) {
         return;
     }
     // Constant buffer data only streamed uniform buffers read needs no buffer cache work: those

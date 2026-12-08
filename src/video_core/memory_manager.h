@@ -260,10 +260,10 @@ public:
 
     void FlushCaching();
 
-    /// Leaves the caches' invalidation of a range already written for the next FlushCaching
-    /// (before every draw, dispatch, clear and copy), merged with neighbouring ranges.
+    /// Leaves the caches' invalidation of a deferred inline-to-memory write for the next
+    /// FlushCaching (before every draw, dispatch, clear and copy), merged with neighbouring ranges.
     void AccumulateInvalidation(GPUVAddr gpu_addr, std::size_t size) {
-        accumulator.Add(gpu_addr, size);
+        inline_accumulator.Add(gpu_addr, size);
     }
 
     const u8* GetSpan(const GPUVAddr src_addr, const std::size_t size) const;
@@ -387,6 +387,7 @@ private:
     static constexpr size_t continuous_bits = 64;
 
     alignas(64) VideoCommon::InvalidationAccumulator accumulator;
+    VideoCommon::InvalidationAccumulator inline_accumulator;
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> constant_buffer_writes;
 
     static std::atomic<size_t> unique_identifier_generator;

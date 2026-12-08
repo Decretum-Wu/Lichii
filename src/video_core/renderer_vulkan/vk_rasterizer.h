@@ -146,6 +146,7 @@ public:
                           VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     void PrepareRegionWrite(DAddr addr, u64 size, VideoCommon::CacheType which) override;
     void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
+    void InvalidateInlineData(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
     void InvalidateConstantBufferData(
         std::span<const std::pair<DAddr, std::size_t>> sequences) override;
     void OnCacheInvalidation(DAddr addr, u64 size) override;
@@ -678,7 +679,8 @@ private:
     void VerifyBackFlushAnswer(DAddr addr, u64 size, VideoCommon::CacheType which);
 
     void InvalidateCachedWrites(std::span<const std::pair<DAddr, std::size_t>> sequences,
-                                bool constant_buffer_data, bool buffer_half_only);
+                                bool constant_buffer_data, bool buffer_half_only,
+                                bool allow_skip = true);
     /// The back (EDEN_NX2_RENDER_INVAL_E): whether it applies these writes' buffer half itself.
     /// No range is on a page a shader was registered on, nor a page holding GPU-written buffer
     /// data. A range on an image or query page lends the call, or with

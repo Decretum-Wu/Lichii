@@ -48,6 +48,7 @@ MemoryManager::MemoryManager(Core::System& system_, MaxwellDeviceMemoryManager& 
     , page_table{address_space_bits, address_space_bits + page_bits - 38, page_bits != big_page_bits ? page_bits : 0}
     , kind_map{PTEKind::INVALID}
     , accumulator{}
+    , inline_accumulator{}
 {
     address_space_size = 1ULL << address_space_bits;
     page_size = 1ULL << page_bits;
@@ -1418,6 +1419,12 @@ void MemoryManager::FlushCaching() {
         GetSubmappedRangeImpl<false>(addr, size, page_stash2);
     })) {
         rasterizer->InnerInvalidation(page_stash2);
+        page_stash2.clear();
+    }
+    if (inline_accumulator.InvalidateAll([this](GPUVAddr addr, size_t size) {
+        GetSubmappedRangeImpl<false>(addr, size, page_stash2);
+    })) {
+        rasterizer->InvalidateInlineData(page_stash2);
         page_stash2.clear();
     }
     if (!constant_buffer_writes.empty()) {
