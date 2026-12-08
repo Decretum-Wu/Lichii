@@ -752,14 +752,23 @@ void BufferArena::Exec(const VertexReads& body, std::span<const u8>) {
         return;
     }
     vertex_binds.NoteNull(tick, nulls);
+    bound_in_epoch_mask &= ~nulls;
+    const u64 prior_epoch = scheduler.RecordingEpoch() - 1;
     while (nulls != 0) {
         const u32 first = static_cast<u32>(std::countr_zero(nulls));
         const u32 count = static_cast<u32>(std::countr_one(nulls >> first));
         nulls &= count == 32 ? 0U : ~(((1U << count) - 1) << first);
-        RecordVertices(scheduler, first, body.extended, HandleArray(count, body.null_buffer),
-                       VertexArray(count, 0),
-                       body.extended ? VertexArray(count, VK_WHOLE_SIZE) : VertexArray{},
-                       body.extended ? VertexArray(count, 0) : VertexArray{});
+        for (u32 slot = first; slot < first + count; ++slot) {
+            bound_vertices[slot].epoch = prior_epoch;
+        }
+        const HandleArray buffers(count, body.null_buffer);
+        const VertexArray offsets(count, 0);
+        if (body.extended) {
+            const VertexArray sizes(count, VK_WHOLE_SIZE);
+            RecordVerticesRange(scheduler, first, true, buffers, offsets, sizes, offsets);
+        } else {
+            RecordVerticesRange(scheduler, first, false, buffers, offsets, {}, {});
+        }
     }
 }
 
