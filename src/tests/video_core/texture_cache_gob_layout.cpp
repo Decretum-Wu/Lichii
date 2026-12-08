@@ -1034,7 +1034,9 @@ TEST_CASE("Sparse layer retry uploads ordinary mips without overwriting a writte
     for (size_t level = 0; level < 3; ++level) {
         f.bytes[info.layer_stride + image.mip_level_offsets[level]] = static_cast<u8>(0x10 + level);
     }
+    const auto sampling_before_write = cache.SamplingChangeSerial();
     cache.WriteMemory(cpu_addr, 1);
+    CHECK(cache.SamplingChangeSerial() != sampling_before_write);
     cache.WriteMemory(cpu_addr + info.layer_stride, info.layer_stride);
 
     Access::PrepareWrite(cache, id, {{2, 1}, {1, 1}});
@@ -1098,9 +1100,13 @@ TEST_CASE("Unmapping a tile of a zero-block sparse image resets it in place on i
     image.flags |= ImageFlagBits::Alias;
     other.flags |= ImageFlagBits::Alias;
 
+    const auto sampling_before_unmap = cache.SamplingChangeSerial();
     cache.UnmapMemory(cpu_addr + gob_bytes, gob_bytes);
+    CHECK(cache.SamplingChangeSerial() != sampling_before_unmap);
     if (gmmu_unmap) {
+        const auto sampling_before_remap = cache.SamplingChangeSerial();
         cache.UnmapGPUMemory(f.memory->GetID(), gpu_addr, 0x10000);
+        CHECK(cache.SamplingChangeSerial() != sampling_before_remap);
         REQUIRE(True(image.flags & ImageFlagBits::SparseTilesRemapped));
         REQUIRE_FALSE(True(image.flags & ImageFlagBits::Remapped));
     }

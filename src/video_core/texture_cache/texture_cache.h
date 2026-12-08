@@ -4545,6 +4545,7 @@ void TextureCache<P>::DetachAliasesAndOverlaps(ImageBase& image, ImageId image_i
 template <class P>
 void TextureCache<P>::MarkSparseTilesPending(Image& image, ImageId image_id, ImageFlagBits flag) {
     image.flags |= flag;
+    NoteSamplingChange();
     if (std::ranges::find(sparse_tiles_pending, image_id) == sparse_tiles_pending.end()) {
         sparse_tiles_pending.push_back(image_id);
     }
@@ -4801,7 +4802,10 @@ void TextureCache<P>::MarkSparseLayersWritten(Image& image, DAddr cpu_addr, size
             }
         }
     }
-    image.flags |= ImageFlagBits::CpuModified;
+    if (False(image.flags & ImageFlagBits::CpuModified)) {
+        image.flags |= ImageFlagBits::CpuModified;
+        NoteSamplingChange();
+    }
 }
 
 template <class P>
