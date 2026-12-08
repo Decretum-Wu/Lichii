@@ -70,6 +70,9 @@ class OwedWords {
         if (Empty() || Outside(address, size)) {
             return false;
         }
+        if (flat_count <= MaxFlat) {
+            return true;
+        }
         const auto it = words.lower_bound(address >= 3 ? address - 3 : 0);
         return it != words.end() && it->first < address + size;
     }
@@ -158,7 +161,7 @@ class OwedWords {
         u32 value;
         u64 tick;
     };
-    static constexpr size_t MaxFlat = 8;
+    static constexpr size_t MaxFlat = 32;
     static constexpr u32 PageBit(DAddr page) noexcept {
         return static_cast<u32>(((page * 0x9E3779B97F4A7C15ULL) >> 58) & 63U);
     }
@@ -195,7 +198,10 @@ class OwedWords {
         const DAddr end = address + size;
         if (flat_count <= MaxFlat) {
             for (u8 i = 0; i < flat_count; ++i) {
-                if (flat_addrs[i] < end && flat_addrs[i] + 4 > address) {
+                if (flat_addrs[i] >= end) {
+                    return true;
+                }
+                if (flat_addrs[i] + 4 > address) {
                     return false;
                 }
             }

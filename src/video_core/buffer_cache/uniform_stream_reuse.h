@@ -60,6 +60,9 @@ public:
         Ref ref{};
         u64 tick{};
         u64 device_addr{}; ///< Where `bytes` were last read
+        u64 cached_host_serial{};
+        u64 cached_page{};
+        const u8* cached_page_ptr{};
         u32 size{};        // 0: nothing streamed yet
         u16 misses{};      ///< Binds in a row whose bytes differed from the slot's last
         u16 direct{};      ///< Binds left that copy without comparing
@@ -72,6 +75,9 @@ public:
             for (Slot& slot : stage) {
                 slot.size = 0;
                 slot.tick = 0;
+                slot.cached_host_serial = 0;
+                slot.cached_page = 0;
+                slot.cached_page_ptr = nullptr;
                 slot.misses = 0;
                 slot.direct = 0;
                 slot.direct_cap = DirectBinds;
@@ -210,8 +216,24 @@ template <class Runtime, class DeviceMemory, class Reuse>
 [[nodiscard]] bool BindUniformSlotReusing(Reuse& reuse, typename Reuse::Slot& slot,
                                           Runtime& runtime, DeviceMemory& device_memory,
                                           size_t bind_stage, u32 binding_index, u64 device_addr,
-                                          u32 size, bool verify_keeps, u32* kept_size) {
-    const u8* const direct_ptr = DirectUniformPointer(device_memory, device_addr, size);
+                                          u32 size, bool verify_keeps, u32* kept_size,
+                                          u64 host_serial = 0) {
+    const u8* direct_ptr = nullptr;
+    constexpr u64 PageSize = 0x1000ULL;
+    const u64 page_off = device_addr & (PageSize - 1);
+    const u64 page = device_addr & ~(PageSize - 1);
+    if (host_serial != 0 && page_off + size <= PageSize &&
+        slot.cached_host_serial == host_serial && slot.cached_page == page &&
+        slot.cached_page_ptr != nullptr) [[likely]] {
+        direct_ptr = slot.cached_page_ptr + page_off;
+    } else {
+        direct_ptr = DirectUniformPointer(device_memory, device_addr, size);
+        if (host_serial != 0 && page_off + size <= PageSize && direct_ptr != nullptr) {
+            slot.cached_host_serial = host_serial;
+            slot.cached_page = page;
+            slot.cached_page_ptr = direct_ptr - page_off;
+        }
+    }
     if (slot.direct != 0) {
         // Keeps use the allocation, not its CPU copy. The next comparison and the verifier
         // still need the previous bind's bytes. Never read back from `span` (write-combined BAR).
@@ -342,7 +364,7 @@ template <class Runtime, class DeviceMemory>
 [[nodiscard]] bool BindSmallUniformReusing(
     UniformStreamReuse<typename Runtime::StreamUniformRef>& reuse, Runtime& runtime,
     DeviceMemory& device_memory, size_t stage, u32 index, u32 binding_index, u64 device_addr,
-    u32 size, bool verify_keeps, u32* kept_size = nullptr) {
+    u32 size, bool verify_keeps, u32* kept_size = nullptr, u64 host_serial = 0) {
     using Reuse = UniformStreamReuse<typename Runtime::StreamUniformRef>;
     if (size == 0 || size > Reuse::MaxBytes || stage >= Reuse::NumStages ||
         index >= Reuse::NumSlots) {
@@ -350,7 +372,7 @@ template <class Runtime, class DeviceMemory>
     }
     return uniform_reuse_detail::BindUniformSlotReusing(
         reuse, reuse.slots[stage][index], runtime, device_memory, stage, binding_index, device_addr,
-        size, verify_keeps, kept_size);
+        size, verify_keeps, kept_size, host_serial);
 }
 
 template <class Runtime, class DeviceMemory>

@@ -28,7 +28,7 @@ class UsageTracker {
     static constexpr size_t BUFFER_PAGE_BYTES = 1 << BUFFER_PAGE_SHIFT;
     static constexpr size_t BLOCK_WORDS_SHIFT = 6; // 64 u64 words (256 KiB) per dirty_blocks bit
     static constexpr size_t BLOCK_WORDS = size_t{1} << BLOCK_WORDS_SHIFT;
-    static constexpr size_t RECENT_SLOTS = 8;
+    static constexpr size_t RECENT_SLOTS = 16;
 
 public:
     UsageTracker() = default;
@@ -90,29 +90,42 @@ public:
     }
 
     void Track(u64 offset, u64 size) noexcept {
+        if (size == 0) [[unlikely]] {
+            return;
+        }
         // Tracking is idempotent until Reset: skip ranges tracked just before. Draws bind the
         // same (often multi-megabyte) storage buffers again and again, and each Track wrote a
         // word per 4 KiB of the range.
-        for (const auto& [recent_offset, recent_size] : recent) {
-            if (recent_offset == offset && recent_size == size) {
-                return;
-            }
+        const size_t page = offset >> BUFFER_PAGE_SHIFT;
+        const size_t offset_end = offset + size;
+        const size_t last_page = (offset_end - 1) >> BUFFER_PAGE_SHIFT;
+        if (full_end != 0 && page >= full_begin && last_page < full_end) [[likely]] {
+            return;
+        }
+        const size_t rslot = ((offset >> 6) ^ (size >> 6)) & (RECENT_SLOTS - 1);
+        if (recent[rslot].first == offset && recent[rslot].second == size) [[likely]] {
+            return;
         }
         tracked = true;
-        recent[recent_cursor++ & (RECENT_SLOTS - 1)] = {offset, size};
-        const size_t page = offset >> BUFFER_PAGE_SHIFT;
-        const size_t page_end = (offset + size) >> BUFFER_PAGE_SHIFT;
+        recent[rslot] = {offset, size};
+        const size_t page_end = offset_end >> BUFFER_PAGE_SHIFT;
         if (page_end < page || page_end >= pages.size()) {
             return;
         }
-        TrackPage(page, offset, size);
         if (page == page_end) {
+            TrackPage(page, offset, size);
             return;
         }
-        FillPages(page + 1, page_end);
-        const size_t offset_end = offset + size;
-        const size_t offset_end_page_aligned = Common::AlignDown(offset_end, BUFFER_PAGE_BYTES);
-        TrackPage(page_end, offset_end_page_aligned, offset_end - offset_end_page_aligned);
+        const bool start_aligned = (offset & (BUFFER_PAGE_BYTES - 1)) == 0;
+        const size_t fill_start = start_aligned ? page : page + 1;
+        if (!start_aligned) {
+            TrackPage(page, offset, size);
+        }
+        FillPages(fill_start, page_end);
+        const size_t tail = offset_end & (BUFFER_PAGE_BYTES - 1);
+        if (tail != 0) {
+            TrackPage(page_end, offset_end - tail, tail);
+        }
     }
 
     [[nodiscard]] bool IsUsed(u64 offset, u64 size) const noexcept {
@@ -237,18 +250,13 @@ private:
     mutable std::vector<u64> dirty_blocks;
     mutable size_t dirty_word_begin{};
     mutable size_t dirty_word_end{};
-    /// Ranges tracked last, (offset, size).
+    /// Direct-mapped recent ranges, (offset, size).
     std::array<std::pair<u64, u64>, RECENT_SLOTS> recent{{
-        {~u64{0}, 0},
-        {~u64{0}, 0},
-        {~u64{0}, 0},
-        {~u64{0}, 0},
-        {~u64{0}, 0},
-        {~u64{0}, 0},
-        {~u64{0}, 0},
-        {~u64{0}, 0},
+        {~u64{0}, 0}, {~u64{0}, 0}, {~u64{0}, 0}, {~u64{0}, 0},
+        {~u64{0}, 0}, {~u64{0}, 0}, {~u64{0}, 0}, {~u64{0}, 0},
+        {~u64{0}, 0}, {~u64{0}, 0}, {~u64{0}, 0}, {~u64{0}, 0},
+        {~u64{0}, 0}, {~u64{0}, 0}, {~u64{0}, 0}, {~u64{0}, 0},
     }};
-    size_t recent_cursor{};
     /// Implicit all-ones page run [full_begin, full_end); zero writes on Track and Reset.
     size_t full_begin{};
     size_t full_end{};

@@ -574,17 +574,26 @@ void KeplerCompute::CallMethod(Core::System& system, u32 method, u32 method_argu
 }
 
 void KeplerCompute::CallMultiMethod(Core::System& system, u32 method, const u32* base_start, u32 amount, u32 methods_pending) {
-    if (native_mode) {
-        for (u32 i = 0; i < amount; ++i) CallMethod(system, method, base_start[i], methods_pending - i <= 1);
+    if (amount == 0) {
         return;
     }
-    switch (method) {
-    case KEPLER_COMPUTE_REG_INDEX(data_upload):
+    if (method == KEPLER_COMPUTE_REG_INDEX(data_upload) &&
+        (!native_mode || upload_state.CanFastLinearBatch())) {
+        if (native_mode) {
+            native_registers[method] = base_start[amount - 1];
+        }
+        regs.reg_array[method] = base_start[amount - 1];
         upload_address = current_dma_segment;
         upload_dirty = current_dirty;
         current_dirty = false;
         upload_state.ProcessData(base_start, amount);
         return;
+    }
+    if (native_mode) {
+        for (u32 i = 0; i < amount; ++i) CallMethod(system, method, base_start[i], methods_pending - i <= 1);
+        return;
+    }
+    switch (method) {
     default:
         for (u32 i = 0; i < amount; i++) {
             CallMethod(system, method, base_start[i], methods_pending - i <= 1);
@@ -2348,6 +2357,42 @@ void KeplerCompute::FrontNoteUpload(VideoCommon::GpuSplit& split, FrontState& fs
     fs.upload_kept = false;
 }
 
+void KeplerCompute::FrontNoteUploadBatch(VideoCommon::GpuSplit& split, FrontState& fs,
+                                         std::span<const u32> words, bool last_call) {
+    if (words.empty()) {
+        return;
+    }
+    Upload::Registers upload;
+    std::memcpy(&upload, fs.registers.data() + KEPLER_COMPUTE_REG_INDEX(upload), sizeof(upload));
+    const bool linear = (fs.registers[KEPLER_COMPUTE_REG_INDEX(exec_upload)] & 1) != 0;
+    const auto range = Upload::UploadedRange(upload, linear);
+    if (fs.upload_kept &&
+        (range.address != fs.upload_range.address || range.size != fs.upload_range.size ||
+         split.MemoryWritesTarget(memory_manager, range.address, range.size) != fs.upload_last)) {
+        fs.upload_kept = false;
+    }
+    split.NoteWrite(memory_manager, range.address, range.size);
+    split.NotePlacedWriter(memory_manager, range.address, range.size);
+    if (!fs.upload_kept) {
+        return;
+    }
+    fs.upload_last = split.MemoryWritesTarget(memory_manager, range.address, range.size);
+    const size_t max_words = (static_cast<size_t>(range.size) + sizeof(u32) - 1) / sizeof(u32);
+    if (fs.upload_words.size() < max_words) {
+        const size_t take = (std::min)(words.size(), max_words - fs.upload_words.size());
+        fs.upload_words.insert(fs.upload_words.end(), words.data(), words.data() + take);
+    }
+    if (!last_call || fs.upload_words.size() * sizeof(u32) < range.size) {
+        return;
+    }
+    GetFrontQmd().NoteUpload(
+        &memory_manager, range.address,
+        std::span<const u8>{reinterpret_cast<const u8*>(fs.upload_words.data()),
+                            static_cast<size_t>(range.size)},
+        split.Position(), fs.upload_prior);
+    fs.upload_kept = false;
+}
+
 
 bool KeplerCompute::FrontRunsMacroWord(u32 method) const {
     const auto& executing = front ? front->executing_macro : native_executing_macro;
@@ -2444,9 +2489,14 @@ void KeplerCompute::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuS
     const VideoCommon::GpuSplit::PublishHold hold{split, IsQmdMethod(method)};
     split.MultiMethod(this, method, base_start, amount, methods_pending, segment,
                       FrontWrites(method));
-    // The back runs them one by one; what they write is the back's once it ran them all.
-    for (u32 i = 0; i < amount; ++i) {
-        FrontNoteWrites(split, fs, method, base_start[i], methods_pending - i <= 1);
+    if (method == KEPLER_COMPUTE_REG_INDEX(data_upload)) {
+        FrontNoteUploadBatch(split, fs, std::span<const u32>{base_start, amount},
+                             methods_pending <= amount);
+    } else {
+        // The back runs them one by one; what they write is the back's once it ran them all.
+        for (u32 i = 0; i < amount; ++i) {
+            FrontNoteWrites(split, fs, method, base_start[i], methods_pending - i <= 1);
+        }
     }
     FrontQmdCheck(split);
 }
@@ -2561,6 +2611,29 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
         }
     }
     u32 last_pc = ~0U;
+    boost::container::small_vector<u32, 64> upload_batch;
+    const auto flush_upload_batch = [&] {
+        if (upload_batch.empty()) {
+            return;
+        }
+        constexpr u32 data_method = KEPLER_COMPUTE_REG_INDEX(data_upload);
+        const u32 count = static_cast<u32>(upload_batch.size());
+        split.MultiMethod(this, data_method, upload_batch.data(), count, count, nullptr,
+                          FrontWrites(data_method));
+        FrontNoteUploadBatch(split, fs, upload_batch, true);
+        upload_batch.clear();
+    };
+    const auto batched_emit = [&](u32 address, u32 value) {
+        if (address == KEPLER_COMPUTE_REG_INDEX(data_upload)) {
+            ListTrace::NoteWrite(trace, address, value);
+            ++fs.upload.words;
+            fs.registers[address] = value;
+            upload_batch.push_back(value);
+            return true;
+        }
+        flush_upload_batch();
+        return emit(address, value);
+    };
 #ifdef ARCHITECTURE_x86_64
     if (!macro.native_jit) {
         macro.native_jit = std::make_shared<TuringMacroJit>();
@@ -2569,14 +2642,16 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
     macro.native_jit->Prepare(macro.native_code, macro.native_code_generation, capture_pc);
     const auto result =
         trace != nullptr && trace->data_ram
-            ? macro.native_interpreter.Execute(macro.native_code, start, fs.parameters, read, emit)
+            ? macro.native_interpreter.Execute(macro.native_code, start, fs.parameters, read,
+                                               batched_emit)
             : macro.native_jit->Execute(start, fs.parameters,
-                                        std::span<u32>{*macro.native_interpreter.active_dram},
-                                        read, emit, capture_pc ? &last_pc : nullptr);
+                                        std::span<u32>{*macro.native_interpreter.active_dram}, read,
+                                        batched_emit, capture_pc ? &last_pc : nullptr);
 #else
-    const auto result =
-        macro.native_interpreter.Execute(macro.native_code, start, fs.parameters, read, emit);
+    const auto result = macro.native_interpreter.Execute(macro.native_code, start, fs.parameters,
+                                                         read, batched_emit);
 #endif
+    flush_upload_batch();
     if (!result.success) {
         macro.native_execution_failed = true;
         LOG_ERROR(HW_GPU, "Native MME (split front) failed: compute start={:#x}, consumed={}, error={}",

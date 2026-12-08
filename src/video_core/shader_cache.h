@@ -244,7 +244,7 @@ private:
         GPUVAddr gpu_addr{};
         const ShaderInfo* info{};
     };
-    static constexpr size_t StageAddrCacheSize = 128;
+    static constexpr size_t StageAddrCacheSize = 1024;
     std::array<StageAddrEntry, StageAddrCacheSize> stage_addr_cache{};
 };
 

@@ -1052,25 +1052,49 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         // texture + image descriptor handles across all stages.
         half.handles.resize(num_image_elements, boost::container::default_init);
         u32* handle_out = half.handles.data();
-        GPUVAddr cached_gpu_page = ~GPUVAddr{0};
-        const u8* cached_host_page = nullptr;
+        constexpr size_t PageCacheSlots = 4;
+        std::array<GPUVAddr, PageCacheSlots> cached_gpu_pages{~GPUVAddr{0}, ~GPUVAddr{0},
+                                                              ~GPUVAddr{0}, ~GPUVAddr{0}};
+        std::array<const u8*, PageCacheSlots> cached_host_pages{};
+        size_t page_cache_cursor{};
+        const auto lookup_page{[&](GPUVAddr page) -> const u8* {
+            for (size_t i = 0; i < PageCacheSlots; ++i) {
+                if (cached_gpu_pages[i] == page) [[likely]] {
+                    return cached_host_pages[i];
+                }
+            }
+            const auto dev = gpu_memory->GpuToCpuAddress(page);
+            const u8* const ptr = dev ? gpu_memory->GetDevicePointer(*dev) : nullptr;
+            const size_t slot = page_cache_cursor++ & (PageCacheSlots - 1);
+            cached_gpu_pages[slot] = page;
+            cached_host_pages[slot] = ptr;
+            return ptr;
+        }};
         const auto read_u32{[&](GPUVAddr addr) -> u32 {
-            const GPUVAddr page = addr & ~GPUVAddr{0xfff};
             const u32 offset = static_cast<u32>(addr & 0xfff);
             if (offset <= 0xffc) [[likely]] {
-                if (page != cached_gpu_page) {
-                    cached_gpu_page = page;
-                    const auto dev = gpu_memory->GpuToCpuAddress(page);
-                    cached_host_page = dev ? gpu_memory->GetDevicePointer(*dev) : nullptr;
-                }
-                if (cached_host_page != nullptr) [[likely]] {
+                if (const u8* const p = lookup_page(addr & ~GPUVAddr{0xfff})) [[likely]] {
                     u32 value;
-                    std::memcpy(&value, cached_host_page + offset, sizeof(value));
+                    std::memcpy(&value, p + offset, sizeof(value));
                     return value;
                 }
             }
             return gpu_memory->Read<u32>(addr);
         }};
+        const auto read_u64{[&](GPUVAddr addr) -> u64 {
+            const u32 offset = static_cast<u32>(addr & 0xfff);
+            if (offset <= 0xff8) [[likely]] {
+                if (const u8* const p = lookup_page(addr & ~GPUVAddr{0xfff})) [[likely]] {
+                    u64 value;
+                    std::memcpy(&value, p + offset, sizeof(value));
+                    return value;
+                }
+            }
+            return gpu_memory->Read<u64>(addr);
+        }};
+        const u64 storage_alignment = device.GetStorageBufferAlignment();
+        const GPUVAddr storage_align_mask =
+            ~(GPUVAddr{(std::max)(storage_alignment, u64{1})} - 1);
         for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
             if (!stages_present[stage]) {
                 continue;
@@ -1090,11 +1114,30 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                 return cbuf < cbufs.size() && cbufs[cbuf].enabled ? cbufs[cbuf].address
                                                                   : GPUVAddr{};
             }};
+            const auto storage_base{[&](u32 binding) -> GPUVAddr {
+                if (binding >= info.storage_buffers_descriptors.size()) {
+                    return 0;
+                }
+                const auto& desc = info.storage_buffers_descriptors[binding];
+                const GPUVAddr cbuf = cbuf_address(desc.cbuf_index);
+                if (cbuf == 0) {
+                    return 0;
+                }
+                if (const GPUVAddr bound =
+                        buffer_cache.GraphicsStorageBufferGpuAddr(stage, binding);
+                    bound != 0) [[likely]] {
+                    return bound;
+                }
+                GPUVAddr base = read_u64(cbuf + desc.cbuf_offset);
+                if (base != 0 && desc.indirect_offset != ~0U) {
+                    base = read_u64(base + desc.indirect_offset);
+                }
+                return base & storage_align_mask;
+            }};
             const auto read_raw{[&](const auto& desc, u32 index) -> u32 {
                 if (desc.handle_program != ~0U) {
-                    return VideoCommon::EvaluateTextureHandle(
-                        info, desc.handle_program, *gpu_memory, cbuf_address,
-                        device.GetStorageBufferAlignment(), index);
+                    return VideoCommon::EvaluateTextureHandleCached(
+                        info, desc.handle_program, cbuf_address, read_u32, storage_base, index);
                 }
                 ASSERT(cbufs[desc.cbuf_index].enabled);
                 const GPUVAddr addr{cbufs[desc.cbuf_index].address + desc.cbuf_offset +
@@ -1112,9 +1155,8 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
             }};
             for (const auto& desc : info.texture_descriptors) {
                 if (desc.count > 1 && desc.handle_program != ~0U) {
-                    VideoCommon::EvaluateTextureHandles(
-                        info, desc.handle_program, *gpu_memory, cbuf_address,
-                        device.GetStorageBufferAlignment(), desc.count,
+                    VideoCommon::EvaluateTextureHandlesCached(
+                        info, desc.handle_program, cbuf_address, read_u32, storage_base, desc.count,
                         [&](u32, u32 raw) { *handle_out++ = raw; });
                     continue;
                 }

@@ -2221,6 +2221,7 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
             ++render_overlap_entries;
         }
         u32 batch_entries = 0;
+        u64 notified_wait_target = ~u64{0};
         while (read_position != available) {
             const size_t index = read_position & RingMask;
             back_entry_start = read_position;
@@ -2279,11 +2280,15 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 hook_requested.store(false, std::memory_order_seq_cst);
                 idle_hook(idle_argument);
             }
-            // Hand ring space back now and then while working through a long batch, and at once
-            // when the front waits for this position (WaitForWriters).
-            if ((read_position - last_store >= 4096 ||
-                 read_position >= wait_target.load(std::memory_order_relaxed)) &&
+            // Hand ring space back now and then while working through a long batch, and once
+            // when the front waits for a target position (WaitForWriters).
+            const u64 wt = wait_target.load(std::memory_order_relaxed);
+            const bool hit_wait_target = wt != notified_wait_target && read_position >= wt;
+            if ((read_position - last_store >= 4096 || hit_wait_target) &&
                 read_position != available) {
+                if (hit_wait_target) {
+                    notified_wait_target = wt;
+                }
                 SealFencedEntries(read_position);
                 consumed.store(read_position, std::memory_order_seq_cst);
                 if (two_positions) {

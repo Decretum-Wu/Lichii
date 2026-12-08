@@ -2285,6 +2285,14 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
                 if (!cbuf.enabled || cbuf.address == 0 || cbuf.size == 0) {
                     continue;
                 }
+                if (cbuf.size <= Core::DEVICE_PAGESIZE - (cbuf.address & Core::DEVICE_PAGEMASK))
+                    [[likely]] {
+                    if (const auto device_addr = gpu_memory->GpuToCpuAddress(cbuf.address);
+                        device_addr && slots.Owes(*device_addr, cbuf.size)) {
+                        return true;
+                    }
+                    continue;
+                }
                 for (const auto& [device_addr, size] :
                      gpu_memory->GetSubmappedDeviceRange(cbuf.address, cbuf.size)) {
                     if (slots.Owes(device_addr, size)) {
@@ -6537,7 +6545,12 @@ bool RasterizerVulkan::PostInlineToMemory(GPUVAddr address, size_t copy_size,
     if (!cpu_addr || pipeline_cache.page_filter.Any(*cpu_addr, copy_size)) {
         return false;
     }
-    TraceInlineToMemory(address, copy_size, memory, cpu_addr);
+    static const bool inline_trace_active =
+        std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr ||
+        std::getenv("EDEN_NX2_SEM_WATCH") != nullptr;
+    if (inline_trace_active) [[unlikely]] {
+        TraceInlineToMemory(address, copy_size, memory, cpu_addr);
+    }
     if (copy_size <= Core::DEVICE_PAGESIZE - (address & Core::DEVICE_PAGEMASK)) [[likely]] {
         gpu_memory->WriteBlockUnsafeSinglePage(address, *cpu_addr, memory.data(), copy_size);
     } else {
@@ -6579,7 +6592,12 @@ void RasterizerVulkan::AccelerateInlineToMemory(GPUVAddr address, size_t copy_si
     }
     RENDER_LEND(AccelerateInlineToMemory(address, copy_size, memory))
     auto cpu_addr = gpu_memory->GpuToCpuAddress(address);
-    TraceInlineToMemory(address, copy_size, memory, cpu_addr);
+    static const bool inline_trace_active =
+        std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr ||
+        std::getenv("EDEN_NX2_SEM_WATCH") != nullptr;
+    if (inline_trace_active) [[unlikely]] {
+        TraceInlineToMemory(address, copy_size, memory, cpu_addr);
+    }
     if (!cpu_addr) [[unlikely]] {
         gpu_memory->WriteBlock(address, memory.data(), copy_size);
         return;

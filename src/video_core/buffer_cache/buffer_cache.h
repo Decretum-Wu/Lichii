@@ -2171,18 +2171,30 @@ template <class P>
 void BufferCache<P>::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr gpu_addr,
                                                u32 size) {
     VideoCommon::GpuSplit::BackOwned("BufferCache::BindGraphicsUniformBuffer");
-    const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
-    if (!device_addr) {
-        channel_state->uniform_buffers[stage][index] = NULL_BINDING;
-        return;
+    const u64 map_serial = gpu_memory->MapSerial();
+    const GPUVAddr gpu_page = gpu_addr & ~GPUVAddr{0xfff};
+    auto& memo = channel_state->gpu_page_tlb[static_cast<size_t>(
+        ((gpu_page >> 12) * 0x9E3779B97F4A7C15ULL) >> 58)];
+    DAddr device_addr_val{};
+    if (memo.memory == gpu_memory && memo.map_serial == map_serial && memo.gpu_page == gpu_page &&
+        memo.device_page != 0) [[likely]] {
+        device_addr_val = memo.device_page + (gpu_addr & 0xfffULL);
+    } else {
+        const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
+        if (!device_addr) {
+            channel_state->uniform_buffers[stage][index] = NULL_BINDING;
+            return;
+        }
+        device_addr_val = *device_addr;
+        memo = {gpu_memory, map_serial, gpu_page, device_addr_val & ~DAddr{0xfff}};
     }
     auto& current = channel_state->uniform_buffers[stage][index];
     if (current.buffer_id && current.buffer_id != NULL_BUFFER_ID &&
-        current.device_addr == *device_addr && current.size == size) [[likely]] {
+        current.device_addr == device_addr_val && current.size == size) [[likely]] {
         return;
     }
     current = Binding{
-        .device_addr = *device_addr,
+        .device_addr = device_addr_val,
         .size = size,
         .buffer_id = BufferId{},
     };
@@ -2447,7 +2459,17 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
     GPUVAddr holder{};
     if (indirect_offset != ~0U) {
         // The pointer is an entry of a table the constant buffer points to.
-        holder = gpu_memory->Read<u64>(ssbo_addr);
+        if ((ssbo_addr & 0xfffULL) <= 0xff8ULL) [[likely]] {
+            const auto [dev_page, ptr] =
+                ssbo_page_memo.Lookup(*gpu_memory, ssbo_addr & ~GPUVAddr{0xfff});
+            if (ptr != nullptr) [[likely]] {
+                std::memcpy(&holder, ptr + (ssbo_addr & 0xfffULL), sizeof(holder));
+            } else {
+                holder = gpu_memory->Read<u64>(ssbo_addr);
+            }
+        } else {
+            holder = gpu_memory->Read<u64>(ssbo_addr);
+        }
         if (holder == 0) {
             channel_state->storage_buffers[stage][ssbo_index] = NULL_BINDING;
             return false;
@@ -2456,8 +2478,10 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
         if constexpr (requires { runtime.Nx2Owes(DAddr{}, u64{}); }) {
             // An unlent draw's back reads the entry itself: its constant buffers were checked.
             if (VideoCommon::GpuSplit::Unlends()) {
-                const auto device = gpu_memory->GpuToCpuAddress(ssbo_addr);
-                if (device && runtime.Nx2Owes(*device, 2 * sizeof(u64))) {
+                const auto [dev_page, ptr] =
+                    ssbo_page_memo.Lookup(*gpu_memory, ssbo_addr & ~GPUVAddr{0xfff});
+                if (dev_page != 0 &&
+                    runtime.Nx2Owes(dev_page + (ssbo_addr & 0xfffULL), 2 * sizeof(u64))) {
                     VideoCommon::GpuSplit::Get().NoteOwedTableRead();
                 }
             }
@@ -3340,9 +3364,14 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
             // EDEN_NX2_UBOREUSE=0 turns it off.
             if (VideoCommon::UniformStreamReuseEnabled() && !Nx2Owes(device_addr, size)) {
                 u32 kept_size = size;
+                const u64 host_serial =
+                    gpu_memory != nullptr
+                        ? ((static_cast<u64>(gpu_memory->GetID() + 1) << 48) |
+                           (gpu_memory->HostPointerSerial() & ((u64{1} << 48) - 1)))
+                        : 0;
                 streamed = VideoCommon::BindSmallUniformReusing(
                     ActiveUniformReuse(), runtime, device_memory, stage, index, binding_index,
-                    device_addr, size, ubo_keep_verify, &kept_size);
+                    device_addr, size, ubo_keep_verify, &kept_size, host_serial);
                 if (streamed) {
                     uniform_keep.clean[stage] |= 1u << index;
                     uniform_keep.ranges[stage][index] = {device_addr, kept_size};
@@ -3425,7 +3454,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
         // every storage binding of every draw.
         const u64 map_serial = gpu_memory->MapSerial();
         const size_t sr_idx = static_cast<size_t>(
-            ((binding.gpu_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> 58);
+            ((binding.gpu_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> 55);
         SingleRangeMemo& memo = single_ranges[sr_idx];
         const bool memo_hit = memo.memory == gpu_memory && memo.map_serial == map_serial &&
                               memo.gpu_addr == binding.gpu_addr && binding.size <= memo.size;
@@ -3793,23 +3822,39 @@ void BufferCache<P>::UpdateIndexBuffer() {
 
     const GPUVAddr gpu_addr_begin = index_buffer_ref.StartAddress();
     const GPUVAddr gpu_addr_end = index_buffer_ref.EndAddress();
-    const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr_begin);
     const u32 address_size = static_cast<u32>(gpu_addr_end - gpu_addr_begin);
     const u32 draw_size = (index_buffer_ref.count + index_buffer_ref.first) * u32(index_buffer_ref.FormatSizeInBytes());
     const u32 size = (std::min)(address_size, draw_size);
-    if (size == 0 || !device_addr) {
+    if (size == 0) {
         channel_state->index_buffer = NULL_BINDING;
         return;
     }
+    const u64 map_serial = gpu_memory->MapSerial();
+    const GPUVAddr gpu_page = gpu_addr_begin & ~GPUVAddr{0xfff};
+    auto& memo = channel_state->gpu_page_tlb[static_cast<size_t>(
+        ((gpu_page >> 12) * 0x9E3779B97F4A7C15ULL) >> 58)];
+    DAddr device_addr_val{};
+    if (memo.memory == gpu_memory && memo.map_serial == map_serial && memo.gpu_page == gpu_page &&
+        memo.device_page != 0) [[likely]] {
+        device_addr_val = memo.device_page + (gpu_addr_begin & 0xfffULL);
+    } else {
+        const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr_begin);
+        if (!device_addr) {
+            channel_state->index_buffer = NULL_BINDING;
+            return;
+        }
+        device_addr_val = *device_addr;
+        memo = {gpu_memory, map_serial, gpu_page, device_addr_val & ~DAddr{0xfff}};
+    }
     auto& current_index = channel_state->index_buffer;
     if (current_index.buffer_id && current_index.buffer_id != NULL_BUFFER_ID &&
-        current_index.device_addr == *device_addr && current_index.size == size) {
+        current_index.device_addr == device_addr_val && current_index.size == size) {
         return;
     }
     current_index = Binding{
-        .device_addr = *device_addr,
+        .device_addr = device_addr_val,
         .size = size,
-        .buffer_id = FindBuffer(*device_addr, size, false),
+        .buffer_id = FindBuffer(device_addr_val, size, false),
     };
 }
 
@@ -3863,24 +3908,47 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
         throw std::runtime_error("Native vertex stream exceeds supported 32-bit buffer size");
     }
     const GPUVAddr gpu_addr_end = native ? gpu_addr_begin + native_size : limit.Address() + 1;
-    const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr_begin);
     const u32 address_size = static_cast<u32>(gpu_addr_end - gpu_addr_begin);
     u32 size = address_size; // TODO: Analyze stride and number of vertices
-    if (array.enable == 0 || size == 0 || !device_addr) {
+    if (array.enable == 0 || size == 0) {
         channel_state->vertex_buffers[index] = NULL_BINDING;
         UpdateVertexBufferSlot(index, NULL_BINDING);
         return;
     }
+    const u64 map_serial = gpu_memory->MapSerial();
+    const GPUVAddr gpu_page = gpu_addr_begin & ~GPUVAddr{0xfff};
+    auto& memo = channel_state->gpu_page_tlb[static_cast<size_t>(
+        ((gpu_page >> 12) * 0x9E3779B97F4A7C15ULL) >> 58)];
+    DAddr device_addr_val{};
+    if (memo.memory == gpu_memory && memo.map_serial == map_serial && memo.gpu_page == gpu_page &&
+        memo.device_page != 0) [[likely]] {
+        device_addr_val = memo.device_page + (gpu_addr_begin & 0xfffULL);
+    } else {
+        const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr_begin);
+        if (!device_addr) {
+            channel_state->vertex_buffers[index] = NULL_BINDING;
+            UpdateVertexBufferSlot(index, NULL_BINDING);
+            return;
+        }
+        device_addr_val = *device_addr;
+        memo = {gpu_memory, map_serial, gpu_page, device_addr_val & ~DAddr{0xfff}};
+    }
     if (!gpu_memory->IsWithinGPUAddressRange(gpu_addr_end) || size >= 64_MiB) {
         size = static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr_begin, size));
     }
-    const BufferId buffer_id = FindBuffer(*device_addr, size, false);
+    auto& current_vb = channel_state->vertex_buffers[index];
+    if (current_vb.buffer_id && current_vb.buffer_id != NULL_BUFFER_ID &&
+        current_vb.device_addr == device_addr_val && current_vb.size == size) [[likely]] {
+        UpdateVertexBufferSlot(index, current_vb);
+        return;
+    }
+    const BufferId buffer_id = FindBuffer(device_addr_val, size, false);
     const Binding binding{
-        .device_addr = *device_addr,
+        .device_addr = device_addr_val,
         .size = size,
         .buffer_id = buffer_id,
     };
-    channel_state->vertex_buffers[index] = binding;
+    current_vb = binding;
     UpdateVertexBufferSlot(index, binding);
 }
 
@@ -4817,6 +4885,15 @@ bool BufferCache<P>::UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32
     // An upload over a clean word of the tracker (word_manager.h) finds and changes nothing:
     // walk only the dirty ones. Verify walks every word and checks the clean words.
     const bool skip_clean = !Nx2Perf::Verify();
+    const u64 dirty_serial = memory_tracker.CpuDirtySerial();
+    const size_t cu_idx = static_cast<size_t>(
+        ((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> 57);
+    CleanUploadMemo& cu_memo = clean_upload_memos[cu_idx];
+    if (skip_clean && cu_memo.dirty_serial == dirty_serial &&
+        device_addr >= cu_memo.device_addr &&
+        device_addr + size <= cu_memo.device_addr + cu_memo.size) [[likely]] {
+        return true;
+    }
     if (Nx2Perf::Verify()) {
         static std::atomic<u32> logged{};
         if (!memory_tracker.CleanWordsHold(device_addr, size) &&
@@ -4887,10 +4964,16 @@ bool BufferCache<P>::UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32
             }
         }
         if (total_size_bytes == 0) {
+            if (skip_clean && memory_tracker.CpuDirtySerial() == dirty_serial) {
+                cu_memo = {dirty_serial, device_addr, size};
+            }
             return true;
         }
         const std::span<BufferCopy> copies_span(upload_copies.data(), upload_copies.size());
         UploadMemory(buffer, total_size_bytes, largest_copy, copies_span);
+        if (skip_clean && memory_tracker.CpuDirtySerial() == dirty_serial) {
+            cu_memo = {dirty_serial, device_addr, size};
+        }
         // Mapped uploads carry their own barriers (or run in the upload command buffer, which
         // ends with one); another barrier here only ended the render pass (~50 times a frame in
         // Pokopia).
@@ -5442,14 +5525,17 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
     GPUVAddr gpu_addr{};
     u64 next_qword{};
     if ((ssbo_addr & 0xfffULL) <= 0xff0ULL) [[likely]] {
-        if (const auto dev = gpu_memory->GpuToCpuAddress(ssbo_addr)) [[likely]] {
-            if (const u8* const ptr = gpu_memory->GetDevicePointer(*dev)) [[likely]] {
-                std::memcpy(&gpu_addr, ptr, sizeof(gpu_addr));
+        const auto [dev_page, ptr] =
+            ssbo_page_memo.Lookup(*gpu_memory, ssbo_addr & ~GPUVAddr{0xfff});
+        if (dev_page != 0) [[likely]] {
+            if (ptr != nullptr) [[likely]] {
+                const u8* const p = ptr + (ssbo_addr & 0xfffULL);
+                std::memcpy(&gpu_addr, p, sizeof(gpu_addr));
                 if (gpu_addr == 0) {
                     return NULL_BINDING;
                 }
                 if (reads_size_word) {
-                    std::memcpy(&next_qword, ptr + 8, sizeof(next_qword));
+                    std::memcpy(&next_qword, p + 8, sizeof(next_qword));
                 }
             } else {
                 gpu_addr = gpu_memory->Read<u64>(ssbo_addr);
