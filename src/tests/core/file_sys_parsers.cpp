@@ -49,6 +49,7 @@
 #include "core/file_sys/fssystem/fssystem_nca_header.h"
 #include "core/file_sys/fssystem/fssystem_switch_storage.h"
 #include "core/file_sys/ips_layer.h"
+#include "core/file_sys/nup_convert.h"
 #include "core/file_sys/partition_filesystem.h"
 #include "core/file_sys/program_metadata.h"
 #include "core/file_sys/registered_cache.h"
@@ -60,6 +61,7 @@
 #include "core/file_sys/vfs/vfs_static.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/file_sys/xts_archive.h"
+#include "core/hle/kernel/k_process.h"
 #include "core/hle/service/acc/profile_manager.h"
 #include "core/loader/loader.h"
 #include "core/loader/nsp.h"
@@ -909,6 +911,19 @@ TEST_CASE("NSP discovery skips unreadable NCA metadata", "[core][file_sys][nca_d
             CHECK(nsp.GetProgramStatus() == Loader::ResultStatus::ErrorMissingKeyAreaKey);
             CHECK(Loader::GetContainerProgramStatus(file, Loader::FileType::NSP) ==
                   Loader::ResultStatus::ErrorMissingKeyAreaKey);
+            const ContentProviderUnion provider{};
+            Core::System system{Service::Account::ProfileStorage::Scratch};
+            Kernel::KProcess process{system.Kernel()};
+            Loader::AppLoader_NSP loader{file, system.GetFileSystemController(), provider, TitleId,
+                                         0};
+            const auto status = loader.Load(process, system).first;
+            CHECK(status == Loader::ResultStatus::ErrorMissingKeyAreaKey);
+            CHECK(loader.GetMissingKeyGeneration() == KeyGeneration);
+            CHECK(Loader::GetResultStatusString(status, loader.GetMissingKeyGeneration())
+                      .find("key generation 16") != std::string::npos);
+            std::string error;
+            CHECK_FALSE(Nup::ReadGameSource(provider, nullptr, file, TitleId, &error));
+            CHECK(error.find("key generation 16") != std::string::npos);
         }
         SECTION("An unreadable duplicate never masks a readable program") {
             record.nca_id.fill(0x11);
@@ -934,6 +949,52 @@ TEST_CASE("NSP discovery skips unreadable NCA metadata", "[core][file_sys][nca_d
                     REQUIRE(program != nullptr);
                     CHECK(program->GetStatus() == Loader::ResultStatus::Success);
                 }
+            }
+        }
+        SECTION("Only the selected program update's missing keys affect conversion") {
+            u64 update_id = TitleId + 0x800;
+            bool selected = true;
+            SECTION("same application") {}
+            SECTION("different application") {
+                update_id += 0x2000;
+                selected = false;
+            }
+            const auto exefs = MakePfs0WithFiles({{"main", {0}}, {"main.npdm", {0}}});
+            files.emplace_back(program_name,
+                               MakeDiscoveryNca(TitleId, NcaHeader::ContentType::Program, exefs));
+            header.title_id = update_id;
+            header.type = TitleType::Update;
+            record.nca_id.fill(0x11);
+            const CNMT update_cnmt{header, {}, {record}, {}};
+            files.emplace_back(
+                "update.cnmt.nca",
+                MakeDiscoveryNca(update_id, NcaHeader::ContentType::Meta,
+                                 MakePfs0WithFiles({{"test.cnmt", update_cnmt.Serialize()}})));
+            auto update = MakeDiscoveryNca(update_id, NcaHeader::ContentType::Program, exefs);
+            constexpr u8 KeyGeneration = 0x10;
+            Put(update, offsetof(NcaHeader, magic), NcaHeader::Magic3);
+            Put(update, offsetof(NcaHeader, key_generation), KeyGeneration);
+            if (Core::Crypto::KeyManager::Instance().HasKey(
+                    Core::Crypto::S128KeyType::KeyArea, KeyGeneration - 1,
+                    static_cast<u64>(Core::Crypto::KeyAreaKeyType::Application))) {
+                SKIP("A key area key for this key generation is loaded");
+            }
+            files.emplace_back("11111111111111111111111111111111.nca", std::move(update));
+
+            const auto file = MakeFile(MakePfs0WithFiles(files));
+            const NSP nsp{file, TitleId};
+            REQUIRE(nsp.GetProgramStatus() == Loader::ResultStatus::Success);
+            CHECK_FALSE(nsp.GetProgramStatusDetails().missing_key_generation);
+            const ContentProviderUnion provider{};
+            std::string error;
+            const auto source = Nup::ReadGameSource(provider, nullptr, file, TitleId, &error);
+            if (selected) {
+                CHECK_FALSE(source);
+                CHECK(error.find("program update") != std::string::npos);
+                CHECK(error.find("key generation 16") != std::string::npos);
+            } else {
+                REQUIRE(source);
+                CHECK(source->packages.size() == 1);
             }
         }
     }

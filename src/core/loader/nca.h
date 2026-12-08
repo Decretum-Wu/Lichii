@@ -62,7 +62,8 @@ public:
     u64 GetProgramId() const;
 
 private:
-    FileSys::VirtualDir ResolveExeFS(Core::System& system) const;
+    FileSys::VirtualDir ResolveExeFS(Core::System& system,
+                                     ProgramLoadStatus* update_failure = nullptr) const;
 
     std::unique_ptr<FileSys::NCA> nca;
     u64 update_only_program_id{};

@@ -85,14 +85,22 @@ Loader::ResultStatus NSP::GetStatus() const {
 }
 
 Loader::ResultStatus NSP::GetProgramStatus() const {
-    if (IsExtractedType() && GetExeFS() != nullptr && FileSys::IsDirectoryExeFS(GetExeFS())) {
-        return Loader::ResultStatus::Success;
-    }
+    return GetProgramStatusDetails().status;
+}
 
-    const auto iter = program_status.find(GetProgramTitleID());
-    if (iter == program_status.end())
-        return program_status.empty() ? nca_error : Loader::ResultStatus::ErrorNSPMissingProgramNCA;
-    return iter->second;
+Loader::ProgramLoadStatus NSP::GetProgramStatusDetails() const {
+    if (IsExtractedType() && GetExeFS() != nullptr && FileSys::IsDirectoryExeFS(GetExeFS())) {
+        return {Loader::ResultStatus::Success};
+    }
+    return program_status.empty() ? Loader::ProgramLoadStatus{nca_error}
+                                  : GetProgramStatusDetails(GetProgramTitleID());
+}
+
+Loader::ProgramLoadStatus NSP::GetProgramStatusDetails(u64 title_id) const {
+    const auto iter = program_status.find(title_id);
+    return iter == program_status.end()
+               ? Loader::ProgramLoadStatus{Loader::ResultStatus::ErrorNSPMissingProgramNCA}
+               : iter->second;
 }
 
 u64 NSP::GetProgramTitleID() const {
@@ -326,14 +334,17 @@ void NSP::ReadNCAs(const std::vector<VirtualFile>& files) {
                 if (next_nca->GetStatus() != Loader::ResultStatus::Success &&
                     next_nca->GetStatus() != Loader::ResultStatus::ErrorMissingBKTRBaseRomFS) {
                     if (rec.type == ContentRecordType::Program) {
-                        program_status.try_emplace(cnmt.GetTitleID() + rec.id_offset,
-                                                   next_nca->GetStatus());
+                        program_status.try_emplace(
+                            cnmt.GetTitleID() + rec.id_offset,
+                            Loader::ProgramLoadStatus{next_nca->GetStatus(),
+                                                      next_nca->GetMissingKeyGeneration()});
                     }
                     continue;
                 }
 
                 if (next_nca->GetType() == NCAContentType::Program) {
-                    program_status[next_nca->GetTitleId()] = next_nca->GetStatus();
+                    program_status.insert_or_assign(
+                        next_nca->GetTitleId(), Loader::ProgramLoadStatus{next_nca->GetStatus()});
                     program_ids.insert(next_nca->GetTitleId() & 0xFFFFFFFFFFFFF000);
                     if (cnmt.GetType() == TitleType::Application &&
                         rec.type == ContentRecordType::Program && rec.id_offset == 0 &&

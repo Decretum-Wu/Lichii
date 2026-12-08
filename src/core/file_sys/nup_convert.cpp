@@ -259,6 +259,11 @@ std::optional<GameSource> ReadGameSource(const ContentProvider& provider,
         }
         return std::nullopt;
     };
+    const auto fail_program = [&](std::string_view label, Loader::ProgramLoadStatus failure) {
+        return fail(fmt::format(
+            "{} cannot be read: {}", label,
+            Loader::GetResultStatusString(failure.status, failure.missing_key_generation)));
+    };
     if (file == nullptr) {
         return fail("the game file cannot be opened");
     }
@@ -268,12 +273,16 @@ std::optional<GameSource> ReadGameSource(const ContentProvider& provider,
     std::shared_ptr<NCA> base_nca;
     VirtualDir base_exefs;
     VirtualFile base_romfs;
-    switch (Loader::IdentifyFile(file)) {
+    auto type = Loader::IdentifyFile(file);
+    if (type == Loader::FileType::Unknown) {
+        type = Loader::GuessFromFilename(file->GetName());
+    }
+    switch (type) {
     case Loader::FileType::XCI:
-        nsp = XCI{file, program_id}.GetSecurePartitionNSP();
-        break;
+    case Loader::FileType::XCZ:
     case Loader::FileType::NSP:
-        nsp = std::make_shared<NSP>(file, program_id);
+    case Loader::FileType::NSZ:
+        nsp = Loader::OpenContainerAsNsp(file, type, program_id);
         break;
     case Loader::FileType::NCA:
         base_nca = std::make_shared<NCA>(file);
@@ -282,6 +291,13 @@ std::optional<GameSource> ReadGameSource(const ContentProvider& provider,
         break;
     }
     const bool extracted = nsp != nullptr && nsp->IsExtractedType();
+    if (program_id == 0 && nsp) {
+        const auto program = nsp->GetProgramStatusDetails();
+        if (Loader::IsMissingKeyStatus(program.status)) {
+            return fail_program("the program", program);
+        }
+        program_id = nsp->GetProgramTitleID();
+    }
     if (extracted) {
         // An extracted NSP holds the ExeFS files and the RomFS image side by side.
         base_romfs = nsp->GetRomFS();
@@ -296,20 +312,29 @@ std::optional<GameSource> ReadGameSource(const ContentProvider& provider,
     } else if (nsp != nullptr) {
         base_nca = nsp->GetNCA(program_id, ContentRecordType::Program);
     }
-    if (base_nca == nullptr && base_exefs == nullptr) {
+    if (base_nca == nullptr && base_exefs == nullptr && program_id != 0) {
         base_nca = provider.GetEntry(program_id, ContentRecordType::Program);
+    }
+    if (!base_nca && nsp && !extracted) {
+        const auto program = program_id == 0 ? nsp->GetProgramStatusDetails()
+                                             : nsp->GetProgramStatusDetails(program_id);
+        if (Loader::IsMissingKeyStatus(program.status)) {
+            return fail_program("the program", program);
+        }
     }
     if (base_nca != nullptr) {
         if (base_nca->GetStatus() != Loader::ResultStatus::Success) {
-            return fail(fmt::format("the program cannot be read: {}. Check that your keys are "
-                                    "installed.",
-                                    Loader::GetResultStatusString(base_nca->GetStatus())));
+            return fail_program("the program",
+                                {base_nca->GetStatus(), base_nca->GetMissingKeyGeneration()});
+        }
+        if (program_id == 0) {
+            program_id = base_nca->GetTitleId();
         }
         base_exefs = base_nca->GetExeFS();
         base_romfs = base_nca->GetRomFS();
         source.ncas.push_back(base_nca);
     }
-    if (base_exefs == nullptr || base_exefs->GetFile("main") == nullptr) {
+    if (program_id == 0 || base_exefs == nullptr || base_exefs->GetFile("main") == nullptr) {
         return fail("the game holds no program to convert");
     }
 
@@ -347,11 +372,21 @@ std::optional<GameSource> ReadGameSource(const ContentProvider& provider,
     std::shared_ptr<NCA> packed_control;
     if (update_raw == nullptr && nsp != nullptr && !extracted) {
         update_raw = nsp->GetPackedUpdateFile(program_id);
+        if (!update_raw) {
+            const auto update = nsp->GetProgramStatusDetails(update_id);
+            if (Loader::IsMissingKeyStatus(update.status)) {
+                return fail_program("the program update", update);
+            }
+        }
         packed_control = nsp->GetNCA(update_id, ContentRecordType::Control, TitleType::Update);
         update_version = 0;
     }
     if (update_raw != nullptr && base_nca != nullptr) {
         auto update = std::make_shared<NCA>(update_raw, base_nca.get());
+        if (Loader::IsMissingKeyStatus(update->GetStatus())) {
+            return fail_program("the program update",
+                                {update->GetStatus(), update->GetMissingKeyGeneration()});
+        }
         if (update->GetStatus() == Loader::ResultStatus::Success && update->GetExeFS() != nullptr) {
             SourcePackage package{.kind = SourceKind::Update,
                                   .title_id = update_id,

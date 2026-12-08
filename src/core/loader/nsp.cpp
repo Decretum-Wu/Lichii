@@ -37,6 +37,8 @@ AppLoader_NSP::AppLoader_NSP(FileSys::VirtualFile file_,
     if (nsp->IsExtractedType()) {
         secondary_loader = std::make_unique<AppLoader_DeconstructedRomDirectory>(nsp->GetExeFS(), false);
     } else {
+        secondary_loader = std::make_unique<AppLoader_NCA>(
+            nsp->GetNCAFile(nsp->GetProgramTitleID(), FileSys::ContentRecordType::Program));
         const auto control_nca =
             nsp->GetNCA(FileSys::GetBaseTitleID(nsp->GetProgramTitleID()), FileSys::ContentRecordType::Control);
         if (control_nca == nullptr || control_nca->GetStatus() != ResultStatus::Success) {
@@ -47,9 +49,6 @@ AppLoader_NSP::AppLoader_NSP(FileSys::VirtualFile file_,
             const FileSys::PatchManager pm{FileSys::GetBaseTitleID(nsp->GetProgramTitleID()), fsc, content_provider};
             return pm.ParseControlNCA(*control_nca);
         }();
-
-        secondary_loader = std::make_unique<AppLoader_NCA>(
-            nsp->GetNCAFile(nsp->GetProgramTitleID(), FileSys::ContentRecordType::Program));
     }
 }
 
@@ -110,9 +109,10 @@ AppLoader_NSP::LoadResult AppLoader_NSP::Load(Kernel::KProcess& process, Core::S
         return {nsp_status, {}};
     }
 
-    const auto nsp_program_status = nsp->GetProgramStatus();
-    if (nsp_program_status != ResultStatus::Success) {
-        return {nsp_program_status, {}};
+    const auto program = nsp->GetProgramStatusDetails();
+    if (program.status != ResultStatus::Success) {
+        missing_key_generation = program.missing_key_generation;
+        return {program.status, {}};
     }
 
     const auto title_id = nsp->GetProgramTitleID();
@@ -136,6 +136,14 @@ AppLoader_NSP::LoadResult AppLoader_NSP::Load(Kernel::KProcess& process, Core::S
 
     const auto result = secondary_loader->Load(process, system);
     if (result.first != ResultStatus::Success) {
+        if (result.first == ResultStatus::ErrorNoExeFS && !nsp->IsExtractedType()) {
+            const auto update = nsp->GetProgramStatusDetails(FileSys::GetUpdateTitleID(title_id));
+            if (IsMissingKeyStatus(update.status)) {
+                missing_key_generation = update.missing_key_generation;
+                return {update.status, {}};
+            }
+        }
+        missing_key_generation = secondary_loader->GetMissingKeyGeneration();
         return result;
     }
 

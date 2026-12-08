@@ -2755,7 +2755,8 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
                               "%1 signifies an error string.")
                          : tr("%1<br>Please redump your files or ask on Discord/Stoat for help.",
                               "%1 signifies an error string."))
-                        .arg(QString::fromStdString(GetResultStatusString(status)));
+                        .arg(QString::fromStdString(Loader::GetResultStatusString(
+                            status, QtCommon::system->GetLoadErrorKeyGeneration())));
 
                 QMessageBox::critical(this, title, description);
             } else {
@@ -6404,10 +6405,12 @@ void MainWindow::ConvertPackageToNup(const std::string& game_path) {
     const auto file = QtCommon::vfs->OpenFile(game_path, FileSys::OpenMode::Read);
     const auto loader = Loader::GetLoader(*QtCommon::system, file);
     u64 program_id{};
-    if (loader == nullptr || loader->ReadProgramId(program_id) != Loader::ResultStatus::Success ||
-        program_id == 0) {
+    if (loader == nullptr) {
         ArchiveNotice(this, convert_title, tr("This game cannot be read."));
         return;
+    }
+    if (loader->ReadProgramId(program_id) != Loader::ResultStatus::Success) {
+        program_id = 0;
     }
     std::string error;
     QApplication::setOverrideCursor(Qt::WaitCursor);

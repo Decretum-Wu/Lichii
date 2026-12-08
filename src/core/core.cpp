@@ -500,6 +500,7 @@ struct System::Impl {
     }
 
     SystemResultStatus Load(System& system, Frontend::EmuWindow& emu_window, const std::string& filepath, Service::AM::FrontendAppletParameters& params) {
+        load_error_key_generation.reset();
         if (profile_manager->IsScratch()) {
             return SystemResultStatus::ErrorSystemFiles;
         }
@@ -576,7 +577,10 @@ struct System::Impl {
         std::vector<u8> control;
         auto process = Service::AM::CreateApplicationProcess(control, app_loader, load_result, system, file, params.program_id, params.program_index);
         if (load_result != Loader::ResultStatus::Success) {
-            LOG_CRITICAL(Core, "Failed to load ROM (Error {})!", load_result);
+            load_error_key_generation =
+                app_loader ? app_loader->GetMissingKeyGeneration() : std::nullopt;
+            LOG_CRITICAL(Core, "Failed to load ROM: {}",
+                         Loader::GetResultStatusString(load_result, load_error_key_generation));
             // Its destructor finalizes the KProcess through the kernel: free it before the kernel
             // shuts down, as a normal stop does.
             process.reset();
@@ -863,6 +867,7 @@ struct System::Impl {
         std::make_unique<FileSys::ContentProviderUnion>();
     /// AppLoader used to load the current executing application
     std::unique_ptr<Loader::AppLoader> app_loader;
+    std::optional<u8> load_error_key_generation;
     std::stop_source stop_event;
 
     mutable std::mutex suspend_guard;
@@ -1155,6 +1160,10 @@ Loader::AppLoader& System::GetAppLoader() {
 
 const Loader::AppLoader& System::GetAppLoader() const {
     return *impl->app_loader;
+}
+
+std::optional<u8> System::GetLoadErrorKeyGeneration() const {
+    return impl->load_error_key_generation;
 }
 
 void System::SetFilesystem(FileSys::VirtualFilesystem vfs) {

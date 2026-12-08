@@ -58,14 +58,24 @@ FileType AppLoader_NCA::IdentifyType(const FileSys::VirtualFile& nca_file) {
     return FileType::Error;
 }
 
-FileSys::VirtualDir AppLoader_NCA::ResolveExeFS(Core::System& system) const {
+FileSys::VirtualDir AppLoader_NCA::ResolveExeFS(Core::System& system,
+                                                ProgramLoadStatus* update_failure) const {
     if (auto exefs = nca->GetExeFS()) {
         return exefs;
     }
     LOG_INFO(Loader, "No ExeFS found in NCA, looking for ExeFS from update");
     const auto update_nca = system.GetContentProvider().GetEntry(
         FileSys::GetUpdateTitleID(nca->GetTitleId()), FileSys::ContentRecordType::Program);
-    return update_nca ? update_nca->GetExeFS() : nullptr;
+    if (!update_nca) {
+        return nullptr;
+    }
+    if (IsMissingKeyStatus(update_nca->GetStatus())) {
+        if (update_failure) {
+            *update_failure = {update_nca->GetStatus(), update_nca->GetMissingKeyGeneration()};
+        }
+        return nullptr;
+    }
+    return update_nca->GetExeFS();
 }
 
 AppLoader_NCA::LoadResult AppLoader_NCA::Load(Kernel::KProcess& process, Core::System& system) {
@@ -75,6 +85,7 @@ AppLoader_NCA::LoadResult AppLoader_NCA::Load(Kernel::KProcess& process, Core::S
 
     const auto result = nca->GetStatus();
     if (result != ResultStatus::Success) {
+        missing_key_generation = nca->GetMissingKeyGeneration();
         return {result, {}};
     }
 
@@ -87,9 +98,11 @@ AppLoader_NCA::LoadResult AppLoader_NCA::Load(Kernel::KProcess& process, Core::S
         return {ResultStatus::ErrorNCANotProgram, {}};
     }
 
-    const auto exefs = ResolveExeFS(system);
+    ProgramLoadStatus update_failure{ResultStatus::ErrorNoExeFS};
+    const auto exefs = ResolveExeFS(system, &update_failure);
     if (exefs == nullptr) {
-        return {ResultStatus::ErrorNoExeFS, {}};
+        missing_key_generation = update_failure.missing_key_generation;
+        return {update_failure.status, {}};
     }
 
     directory_loader = std::make_unique<AppLoader_DeconstructedRomDirectory>(exefs, true);

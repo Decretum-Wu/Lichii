@@ -235,6 +235,14 @@ u8 NCA::GetKeyGeneration() const {
     return reader->GetKeyGeneration();
 }
 
+std::optional<u8> NCA::GetMissingKeyGeneration() const {
+    if (status == Loader::ResultStatus::ErrorMissingKeyAreaKey ||
+        status == Loader::ResultStatus::ErrorMissingTitlekek) {
+        return GetKeyGeneration();
+    }
+    return std::nullopt;
+}
+
 bool NCA::IsUpdate() const {
     return is_update;
 }
