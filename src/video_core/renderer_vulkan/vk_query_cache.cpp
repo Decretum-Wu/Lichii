@@ -283,7 +283,7 @@ public:
             return;
         }
         Resolve();
-        sync_values_stash.clear();
+        sync_values_stash_count = 0;
     }
 
     bool HasPendingSync() const override {
