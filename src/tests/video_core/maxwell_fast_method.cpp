@@ -2213,12 +2213,14 @@ public:
         reports.clear();
     }
 
-    void ReleaseFencesForSemaphore(DAddr address) override {
+    bool WaitForSemaphoreRelease(DAddr address) override {
         if (std::ranges::any_of(reports, [&](const Report& report) {
                 return memory.GpuToCpuAddress(report.address) == address;
             })) {
             RunFence();
+            return true;
         }
+        return false;
     }
 
     void FlushRegion(DAddr address, u64 size, VideoCommon::CacheType which) override {
@@ -2317,6 +2319,12 @@ TEST_CASE("Ampere SEM_EXECUTE acquire orders its read after a pending payload re
     REQUIRE(f.memory.Read<u32>(word) == 0);
     semaphore(word, 1, acquire_equal);
     CHECK(f.memory.Read<u32>(word) == 1);
+    CHECK(rasterizer.reports.empty());
+
+    semaphore(word, 2, release);
+    REQUIRE(f.memory.Read<u32>(word) == 1);
+    semaphore(word, 1, acquire_equal);
+    CHECK(f.memory.Read<u32>(word) == 2);
     CHECK(rasterizer.reports.empty());
 }
 

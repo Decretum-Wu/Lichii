@@ -161,7 +161,7 @@ public:
     void SignalReference() override;
     void ReleaseFences(bool force = true) override;
     void KickPendingFences() override;
-    void ReleaseFencesForSemaphore(DAddr addr) override;
+    bool WaitForSemaphoreRelease(DAddr addr) override;
     void FlushQueryResults(DAddr addr, u64 size) override;
     void FlushAndInvalidateRegion(
         DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) override;

@@ -126,7 +126,7 @@ private:
         should_flush |= query_cache.HasUncommittedFlushes();
         query_cache.CommitAsyncFlushes();
         if constexpr (can_async_check) {
-            if (!should_flush && committed_flushes == 0 && !forced_wait) {
+            if (!should_flush && committed_flushes == 0 && !force_delay) {
                 OperationList inline_ops;
                 VideoCommon::GpuSplit::FencedHold inline_hold;
                 bool inline_ok = false;
@@ -333,7 +333,9 @@ public:
                      ? Settings::IsGPULevelHigh()
                      : Settings::IsGPUFenceBehaviorBalanced() ||
                            Settings::IsGPUFenceBehaviorAccurate());
-            if (!delay_by_setting && !HasQueryFenceWork()) {
+            const bool force_delay =
+                wait_for_semaphore || Settings::GetCurrentProgramID() == FireEmblemUpscale::ProgramId;
+            if (!force_delay && !delay_by_setting && !HasQueryFenceWork()) {
                 bool no_cache_flushes = false;
                 {
                     std::scoped_lock lock{texture_cache.mutex};
@@ -391,8 +393,6 @@ public:
                 wait_finished.store(true, std::memory_order_relaxed);
                 wait_cv.notify_one();
             });
-            const bool force_delay =
-                wait_for_semaphore || Settings::GetCurrentProgramID() == FireEmblemUpscale::ProgramId;
             SignalFenceImpl(std::move(func), force_delay);
             // The fence's commands can be held back by a deferred flush that only this thread
             // submits. The fencing thread waits for that submission before releasing the fence,

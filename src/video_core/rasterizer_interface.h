@@ -106,8 +106,9 @@ public:
         ReleaseFences(false);
     }
 
-    virtual void ReleaseFencesForSemaphore([[maybe_unused]] DAddr addr) {
-        ReleaseFences();
+    /// After draining older entries, waits for a pending report to the acquired word, if any.
+    [[nodiscard]] virtual bool WaitForSemaphoreRelease([[maybe_unused]] DAddr addr) {
+        return false;
     }
 
     /// Writes the region's query reports to guest memory, waiting for pending host results.
