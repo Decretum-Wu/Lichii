@@ -698,6 +698,10 @@ MainWindow::MainWindow(bool has_broken_vulkan)
                     check->first != QtCommon::system->GetApplicationProcessProgramID()) {
                     return;
                 }
+                if (catalog) {
+                    Common::Nextendo::SetGameOnlineSupported(
+                        Common::Nextendo::IsTitleSupported(*catalog, check->first));
+                }
                 // Switch 2 titles are checked without the catalogue, which doesn't list them.
                 const auto verdict = Common::Nextendo::CheckGameVersion(
                     catalog.value_or(Common::Nextendo::GameCatalog{}), check->first, check->second);

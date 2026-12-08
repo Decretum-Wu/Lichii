@@ -406,7 +406,8 @@ void CoreTiming::UnscheduleEvent(const std::shared_ptr<EventType>& event_type,
 }
 
 static u64 GetNextTickCount(u64 next_ticks) {
-    if (Settings::values.use_custom_cpu_ticks.GetValue() && !Common::Nextendo::GameOnlineEnabled()) {
+    if (Settings::values.use_custom_cpu_ticks.GetValue() &&
+        !Common::Nextendo::GameOnlineSupported()) {
         return Settings::values.cpu_ticks.GetValue();
     }
     return next_ticks;
