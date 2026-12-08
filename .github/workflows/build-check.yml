@@ -391,6 +391,7 @@ jobs:
           -DENABLE_WERROR=ON
           -DBUILD_TESTING=ON
           -DLICHII_TESTS=ON
+          -DDYNARMIC_TESTS=ON
           -DENABLE_QT=ON
           -DENABLE_QT_TRANSLATION=ON
           -DLICHII_CMD=ON
