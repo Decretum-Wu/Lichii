@@ -2159,9 +2159,10 @@ void KeplerCompute::FrontQmdCheck(VideoCommon::GpuSplit& split) {
 // CPU command lists do not stall on it in WaitForSyncedListWrites. Returns false if the shader is
 // cold/unplaceable or any SSBO descriptor cannot be read cleanly, in which case the caller falls
 // back to GpuSplit::NoteWriter().
-bool PlaceNativeQmdWrites(VideoCommon::GpuSplit& split, const VideoCommon::FrontQmdView& qmd_view,
-                          const MemoryManager& memory_manager,
-                          const NativeQmdScheduler::Descriptor& qmd) {
+static bool PlaceNativeQmdWrites(VideoCommon::GpuSplit& split,
+                                 const VideoCommon::FrontQmdView& qmd_view,
+                                 const MemoryManager& memory_manager,
+                                 const NativeQmdScheduler::Descriptor& qmd) {
     const GPUVAddr code_addr = (GPUVAddr{qmd[49] & 0x1ffff} << 32) | qmd[48];
     VideoCommon::Nx2ComputeWrites::Schema schema;
     if (!VideoCommon::Nx2ComputeWrites::Lookup(memory_manager.GetID(), code_addr, schema) ||
