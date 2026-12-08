@@ -1,0 +1,15 @@
+{
+  "file_format_version": "1.1.2",
+  "layer": {
+    "name": "VK_LAYER_LICHII_amd_like_depth",
+    "type": "GLOBAL",
+    "library_path": "./libVkLayer_lichii_amd_like_depth.so",
+    "api_version": "1.4.300",
+    "implementation_version": "1",
+    "description": "Reports AMD's proprietary depth format features (no D24S8, no D32S8 blit destination)",
+    "functions": {
+      "vkGetInstanceProcAddr": "LichiiAmdLike_GetInstanceProcAddr",
+      "vkGetDeviceProcAddr": "LichiiAmdLike_GetDeviceProcAddr"
+    }
+  }
+}
