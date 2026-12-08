@@ -1153,7 +1153,9 @@ TEST_CASE("Full guest texture replacement drops native GOB provenance even after
     tic.a_type.Assign(ComponentType::UNORM);
     tic.texture_type.Assign(TextureType::Texture2D);
     tic.header_version.Assign(TICHeaderVersion::BlockLinear);
-    tic.load_store_hint.Assign(1);
+    const bool hinted = GENERATE(false, true);
+    CAPTURE(hinted);
+    tic.load_store_hint.Assign(hinted);
     tic.width_minus_one.Assign(63);
     tic.height_minus_1.Assign(63);
     ImageInfo info{tic};
@@ -1182,12 +1184,12 @@ TEST_CASE("Full guest texture replacement drops native GOB provenance even after
         const std::vector<u8> replacement(size, 0x73);
         f.memory->WriteBlockUnsafe(gpu_addr, replacement.data(), size);
         cache.WriteMemory(cpu_addr, size);
-        CHECK_FALSE(Access::HasCachedView(cache, tic));
-        CHECK(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
+        CHECK(Access::HasCachedView(cache, tic) == !hinted);
+        CHECK(cache.UsesMaxwellGobLayoutAt(gpu_addr, size) == hinted);
         Access::Delete(cache, image);
         CHECK(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
     }
-    SECTION("The unchanged descriptor chooses Maxwell even before eviction") {
+    SECTION("Only the unchanged hinted descriptor chooses Maxwell before eviction") {
         const std::vector<u8> replacement(size, 0x73);
         f.memory->WriteBlockUnsafe(gpu_addr, replacement.data(), size);
         cache.WriteMemory(cpu_addr, size);
@@ -1195,7 +1197,7 @@ TEST_CASE("Full guest texture replacement drops native GOB provenance even after
         maxwell.native_tiling = false;
         maxwell.maxwell_gob_layout = true;
         const auto upload = Access::Insert(cache, maxwell, gpu_addr, cpu_addr);
-        CHECK(Access::ResolveHintedView(cache, tic) == upload);
+        CHECK(Access::ResolveHintedView(cache, tic) == (hinted ? upload : image));
     }
 }
 

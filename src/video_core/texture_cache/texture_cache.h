@@ -3159,8 +3159,8 @@ void TextureCache<P>::MarkImageWritten(ImageId image_id, Image& image, DAddr cpu
         (native_gob_write || image.gpu_written || True(image.flags & ImageFlagBits::GpuModified)) &&
         HasGuestRange(image) && False(image.flags & ImageFlagBits::NonContiguous) &&
         cpu_addr <= image.cpu_addr && image.cpu_addr_end - cpu_addr <= size) {
-        const bool replaced_native_bytes = image.gpu_written && !native_gob_write &&
-                                           UsesZeldaMaxwellGob(Settings::GetCurrentProgramID());
+        const bool replaced_native_bytes =
+            image.gpu_written && !native_gob_write && image.zelda_gob_hint_seen;
         image.gpu_written = native_gob_write;
         if (replaced_native_bytes || True(image.flags & ImageFlagBits::GpuModified)) {
             image.flags |= ImageFlagBits::GuestReplacedContents;
@@ -4176,7 +4176,7 @@ bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
         native_written |= native_order_pages.Any(piece_addr, piece_size);
         ForEachImageInRegion(piece_addr, piece_size, [&](ImageId, ImageBase& image) {
             if (image.info.maxwell_gob_layout ||
-                (zelda && !image.gpu_written &&
+                (zelda && image.zelda_gob_hint_seen && !image.gpu_written &&
                  True(image.flags & ImageFlagBits::GuestReplacedContents))) {
                 maxwell = true;
             } else {
@@ -5185,7 +5185,9 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     ImageViewBase& image_view = slot_image_views[image_view_id];
     image_view.flags |= ImageViewFlagBits::Strong;
     image.flags |= ImageFlagBits::Strong;
-    image.xenoblade_gob_view |= xenoblade_gob || (any_format && hinted_gob);
+    const bool zelda_hinted = any_format && hinted_gob;
+    image.xenoblade_gob_view |= xenoblade_gob || zelda_hinted;
+    image.zelda_gob_hint_seen |= zelda_hinted;
     return image_view_id;
 }
 
