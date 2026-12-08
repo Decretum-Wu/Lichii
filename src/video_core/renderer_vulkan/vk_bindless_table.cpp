@@ -24,6 +24,9 @@ constexpr std::array<Shader::TextureType, 4> TYPES{
 
 constexpr u32 DEPTH_CLASS = Shader::BindlessClass(false, true);
 
+// The device gate counts this many texture arrays.
+static_assert(TYPES.size() == Device::EMULATED_BINDLESS_TABLE_ARRAYS);
+
 [[nodiscard]] u32 BindingOf(size_t type_index) {
     return Shader::BindlessTextureBinding(TYPES[type_index], DEPTH_CLASS);
 }

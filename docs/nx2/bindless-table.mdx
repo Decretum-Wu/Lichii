@@ -40,8 +40,12 @@ sampler id. Lookups then read as lit, and a warning is logged once.
 
 ## Requirements and switch
 
-- The device must pass the bindless table gate (descriptor indexing with update-after-bind,
-  partially bound arrays, and 786,432 sampled images plus 4,096 samplers per stage).
+- The device needs descriptor indexing with update-after-bind, partially bound arrays and
+  non-uniform sampled-image indexing, plus limits for the table's four depth arrays: 132,096
+  sampled images (4 x 32,768, plus 1,024 for the draw's own textures) and 4,096 samplers per
+  stage and set. VTX-HLE's table needs 786,432 sampled images, since it holds all 24 arrays.
+- When the device falls short, the boot log says
+  `Emulated bindless texture table: off (device lacks ...)` with the device's limits.
 - On for Switch 2 titles when VTX-HLE is off. `EDEN_NX2_BINDLESS_TABLE=0` turns it off (then
   shaders use the constant buffer fallback as before).
 - The log states `Emulated bindless texture table: on (depth-compare samples)` at boot. With

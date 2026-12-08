@@ -793,7 +793,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
     };
     host_info.ApplyDescriptorLimitPolicy();
     host_info.emulated_bindless_table =
-        Settings::EmulatedBindlessTable() && device.IsBindlessTableSupported();
+        Settings::EmulatedBindlessTable() && device.IsEmulatedBindlessTableSupported();
     if (host_info.emulated_bindless_table) {
         bindless_table =
             std::make_unique<EmulatedBindlessTable>(device, memory_allocator, scheduler);
@@ -802,8 +802,20 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
             host_info.emulated_bindless_table = false;
         }
     }
-    LOG_INFO(Render_Vulkan, "Emulated bindless texture table: {}",
-             host_info.emulated_bindless_table ? "on (depth-compare samples)" : "off");
+    if (host_info.emulated_bindless_table) {
+        LOG_INFO(Render_Vulkan, "Emulated bindless texture table: on (depth-compare samples)");
+    } else if (Settings::EmulatedBindlessTable()) {
+        const auto& limits = device.GetDescriptorIndexingProperties();
+        LOG_INFO(Render_Vulkan,
+                 "Emulated bindless texture table: off (device lacks update-after-bind "
+                 "descriptor indexing or its limits: {} sampled images and {} samplers per "
+                 "stage, {} resources)",
+                 limits.maxPerStageDescriptorUpdateAfterBindSampledImages,
+                 limits.maxPerStageDescriptorUpdateAfterBindSamplers,
+                 limits.maxPerStageUpdateAfterBindResources);
+    } else {
+        LOG_INFO(Render_Vulkan, "Emulated bindless texture table: off");
+    }
 
     if (device.GetMaxVertexInputAttributes() < Maxwell::NumVertexAttributes) {
         LOG_WARNING(Render_Vulkan, "maxVertexInputAttributes is too low: {} < {}",

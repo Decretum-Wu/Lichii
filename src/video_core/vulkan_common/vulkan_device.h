@@ -1143,6 +1143,17 @@ FN_MAX_LIMIT_LIST
     /// non-uniform values, and holds the table's descriptors in one set.
     bool IsBindlessTableSupported() const;
 
+    /// Texture arrays of the emulated path's table (renderer_vulkan/vk_bindless_table.h).
+    static constexpr u32 EMULATED_BINDLESS_TABLE_ARRAYS = 4;
+
+    /// The emulated path's bindless table: the same features as VTX-HLE's table, with limits for
+    /// its EMULATED_BINDLESS_TABLE_ARRAYS texture arrays only.
+    bool IsEmulatedBindlessTableSupported() const;
+
+    const VkPhysicalDeviceDescriptorIndexingProperties& GetDescriptorIndexingProperties() const {
+        return properties.descriptor_indexing;
+    }
+
     /// Returns true if descriptor bindings is partially bound.
     bool IsDescriptorBindingPartiallyBoundSupported() const {
         return features.descriptor_indexing.descriptorBindingPartiallyBound;
@@ -1378,6 +1389,9 @@ FN_MAX_LIMIT_LIST
 
 private:
     VmaAllocator CreateAllocator(bool externally_synchronized) const;
+
+    /// The bindless table features, with limits for `images` sampled images in one set and stage.
+    bool SupportsBindlessTableOf(u32 images) const;
 
     /// Checks if the physical device is suitable and configures the object state
     /// with all necessary info about its properties.

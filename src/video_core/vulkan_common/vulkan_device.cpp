@@ -2245,15 +2245,11 @@ void Device::ShutdownGPULogging() {
 
 namespace Vulkan {
 
-bool Device::IsBindlessTableSupported() const {
+bool Device::SupportsBindlessTableOf(u32 images) const {
     const auto& indexing = features.descriptor_indexing;
     const auto& limits = properties.descriptor_indexing;
-    // One set holds a texture array per image type and class plus the sampler array: the update
-    // after bind limits count the whole set and each stage.
-    constexpr u32 images = Shader::BINDLESS_TEXTURE_CAPACITY * Shader::BINDLESS_CLASS_COUNT *
-                           Shader::BINDLESS_TYPE_COUNT;
-    return (Settings::ResolveNvnHle().hle || Settings::EmulatedBindlessTable()) &&
-           indexing.shaderSampledImageArrayNonUniformIndexing &&
+    // The update after bind limits count the table's set and each stage.
+    return indexing.shaderSampledImageArrayNonUniformIndexing &&
            indexing.descriptorBindingPartiallyBound &&
            indexing.descriptorBindingSampledImageUpdateAfterBind &&
            indexing.descriptorBindingUpdateUnusedWhilePending &&
@@ -2264,6 +2260,21 @@ bool Device::IsBindlessTableSupported() const {
                Shader::BINDLESS_SAMPLER_CAPACITY &&
            limits.maxDescriptorSetUpdateAfterBindSamplers >= Shader::BINDLESS_SAMPLER_CAPACITY &&
            limits.maxPerStageUpdateAfterBindResources >= images + Shader::BINDLESS_SAMPLER_CAPACITY;
+}
+
+bool Device::IsBindlessTableSupported() const {
+    // One set holds a texture array per image type and class plus the sampler array.
+    constexpr u32 images = Shader::BINDLESS_TEXTURE_CAPACITY * Shader::BINDLESS_CLASS_COUNT *
+                           Shader::BINDLESS_TYPE_COUNT;
+    return Settings::ResolveNvnHle().hle && SupportsBindlessTableOf(images);
+}
+
+bool Device::IsEmulatedBindlessTableSupported() const {
+    // Only the depth arrays of the emulated table's types, plus room for the descriptors set 0
+    // binds in the same stage (the per-stage limits count every set of the layout).
+    constexpr u32 images =
+        Shader::BINDLESS_TEXTURE_CAPACITY * EMULATED_BINDLESS_TABLE_ARRAYS + 1024;
+    return Settings::EmulatedBindlessTable() && SupportsBindlessTableOf(images);
 }
 
 } // namespace Vulkan
