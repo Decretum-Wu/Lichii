@@ -135,7 +135,7 @@ enum class AcquireCheck {
 // (GpuSplit::SettledWordAt), and where the front can't tell that, or it doesn't meet it, it
 // drains as before.
 AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcquire& acquire,
-                               u64& release) {
+                               u64& release, bool resumed_poll = false) {
     auto& split = VideoCommon::GpuSplit::Get();
     auto& stats = VideoCommon::g_acquire_stats;
     if (!split.Active() || !split.FrontMacros() || !ReleasesLandAtOnce()) {
@@ -161,8 +161,9 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
     if (!acquire.WaitsToReach()) {
         VideoCommon::AcquireUnsettled why{};
         std::optional<u32> cache_only_value;
+        bool fenced_ran = false;
         const auto settled = split.SettledWordAt(dma_pusher.memory_manager, acquire.address,
-                                                 *device, why, &cache_only_value);
+                                                 *device, why, &cache_only_value, &fenced_ran);
         if (settled) {
             if (acquire.Matches(settled->value)) {
                 if (!settled->release) {
@@ -173,6 +174,11 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
             }
             // The word is settled (no queued write can change it) and does not match yet: wait
             // without draining, using the 1 ms safety valve as WaitsToReach does.
+            return AcquireCheck::NotMet;
+        }
+        if (resumed_poll && why == VideoCommon::AcquireUnsettled::Fenced && fenced_ran) {
+            // The back already executed the fenced release; draining newer work cannot land the
+            // host GPU fence, so poll via the 1 ms valve and wake on Nx2SemaphoreWaiters::Latched.
             return AcquireCheck::NotMet;
         }
         if (cache_only_value && !acquire.Matches(*cache_only_value)) {
@@ -304,7 +310,7 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
         return true;
     }
     u64 release = 0;
-    switch (const AcquireCheck check = CheckWithoutDrain(dma_pusher, *pending_acquire, release);
+    switch (const AcquireCheck check = CheckWithoutDrain(dma_pusher, *pending_acquire, release, true);
             check) {
     case AcquireCheck::MetByQueued:
         // What the front reads after the acquire waits for the work sent before the release.

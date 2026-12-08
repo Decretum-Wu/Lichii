@@ -310,11 +310,21 @@ void Writes::PackInto(Maxwell3D& engine, bool events, Packet& packet) {
         sent = values;
         key_words_written = true;
     }
+    const auto flag_count = [](const Flags& f) noexcept -> u64 {
+        if constexpr (sizeof(Flags) == 4 * sizeof(u64) && std::is_trivially_copyable_v<Flags>) {
+            std::array<u64, 4> w;
+            std::memcpy(w.data(), &f, sizeof(w));
+            return static_cast<u64>(std::popcount(w[0]) + std::popcount(w[1]) +
+                                    std::popcount(w[2]) + std::popcount(w[3]));
+        } else {
+            return f.count();
+        }
+    };
     if (events) {
         packet.raised = now;
         g_words += packet.words.size();
         g_binds += packet.binds.size();
-        g_raised += packet.raised.count();
+        g_raised += flag_count(packet.raised);
         return;
     }
     packet.consumed = consumed;
@@ -327,8 +337,8 @@ void Writes::PackInto(Maxwell3D& engine, bool events, Packet& packet) {
     after = now;
     g_words += packet.words.size();
     g_binds += packet.binds.size();
-    g_raised += packet.raised.count();
-    g_consumed += packet.consumed.count();
+    g_raised += flag_count(packet.raised);
+    g_consumed += flag_count(packet.consumed);
 }
 
 bool Writes::KeyWordsWritten(Maxwell3D& engine) const {

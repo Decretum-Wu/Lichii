@@ -795,7 +795,7 @@ bool GpuSplit::SyncpointIncrementLanded(u32 id) const {
 
 std::optional<GpuSplit::SettledWord> GpuSplit::SettledWordAt(
     const Tegra::MemoryManager& memory, GPUVAddr address, u64 device_address,
-    AcquireUnsettled& why, std::optional<u32>* cache_only_value) {
+    AcquireUnsettled& why, std::optional<u32>* cache_only_value, bool* fenced_ran) {
     // Unaligned, it reads part of two words, neither of which a note names (NoteSemaphoreWrite).
     if (device_address % sizeof(u32) != 0) {
         why = AcquireUnsettled::Unknown;
@@ -845,8 +845,11 @@ std::optional<GpuSplit::SettledWord> GpuSplit::SettledWordAt(
         return std::nullopt;
     }
     // Read after Ran: the back marks the pages its stores wrote before it stores its position.
-    const bool other_unsettled = queued ? queued->position < other_target : !Ran(other_target);
-    const bool any_unsettled = queued ? queued->position < any_target : !Ran(any_target);
+    // An already-executed write (Ran(target)) is no longer queued, even when an older fenced
+    // release is still pending in semaphore_writes.
+    const bool other_unsettled =
+        !Ran(other_target) && (!queued || queued->position < other_target);
+    const bool any_unsettled = !Ran(any_target) && (!queued || queued->position < any_target);
     const bool gpu_written = Tegra::Nx2MayBeGpuWritten(device_address, sizeof(u32));
     if (other_unsettled || any_unsettled || gpu_written) {
         if (cache_only_value != nullptr && !other_unsettled && !gpu_written && any_unsettled &&
@@ -865,6 +868,9 @@ std::optional<GpuSplit::SettledWord> GpuSplit::SettledWordAt(
     }
     if (queued) {
         if (queued->fenced) {
+            if (fenced_ran != nullptr) {
+                *fenced_ran = Ran(queued->position);
+            }
             why = AcquireUnsettled::Fenced;
             return std::nullopt;
         }
@@ -2284,6 +2290,9 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
             // when the front waits for a target position (WaitForWriters).
             const u64 wt = wait_target.load(std::memory_order_relaxed);
             const bool hit_wait_target = wt != notified_wait_target && read_position >= wt;
+            if (read_position == available) {
+                available = published.load(std::memory_order_acquire);
+            }
             if ((read_position - last_store >= 4096 || hit_wait_target) &&
                 read_position != available) {
                 if (hit_wait_target) {

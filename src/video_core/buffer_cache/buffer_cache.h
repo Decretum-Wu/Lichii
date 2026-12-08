@@ -260,8 +260,7 @@ void BufferCache<P>::TickFrameLight() {
         return;
     }
     frame_created_buffers.clear();
-    native_indirect_uniforms_this_frame.clear();
-    last_native_indirect_addr = ~DAddr{0};
+    ResetNativeUniformUploadHistory();
     const u32 hits = std::reduce(channel_state->uniform_cache_hits.begin(),
                                  channel_state->uniform_cache_hits.end());
     const u32 shots = std::reduce(channel_state->uniform_cache_shots.begin(),
@@ -305,7 +304,10 @@ void BufferCache<P>::WriteMemory(DAddr device_addr, u64 size, bool keep_page_gpu
     if (keep_page_gpu_data) {
         const DAddr page_begin = Common::AlignDown(device_addr, DEVICE_PAGESIZE);
         const DAddr page_end = Common::AlignUp(device_addr + size, DEVICE_PAGESIZE);
-        if (!gpu_modified_ranges.Intersects(page_begin, page_end - page_begin)) {
+        const bool maybe_gpu_written = !Tegra::g_nx2_ampere.load(std::memory_order_relaxed) ||
+                                       Tegra::Nx2MayBeGpuWritten(page_begin, page_end - page_begin);
+        if (!maybe_gpu_written ||
+            !gpu_modified_ranges.Intersects(page_begin, page_end - page_begin)) {
             if (!Nx2Perf::Verify()) {
                 if (engine_write) {
                     // Untracking the pages and tracking them again at the upload changed their
@@ -2174,7 +2176,7 @@ void BufferCache<P>::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr
     const u64 map_serial = gpu_memory->MapSerial();
     const GPUVAddr gpu_page = gpu_addr & ~GPUVAddr{0xfff};
     auto& memo = channel_state->gpu_page_tlb[static_cast<size_t>(
-        ((gpu_page >> 12) * 0x9E3779B97F4A7C15ULL) >> 58)];
+        ((gpu_page >> 12) * 0x9E3779B97F4A7C15ULL) >> 55)];
     DAddr device_addr_val{};
     if (memo.memory == gpu_memory && memo.map_serial == map_serial && memo.gpu_page == gpu_page &&
         memo.device_page != 0) [[likely]] {
@@ -2183,6 +2185,7 @@ void BufferCache<P>::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr
         const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
         if (!device_addr) {
             channel_state->uniform_buffers[stage][index] = NULL_BINDING;
+            channel_state->unresolved_uniform_buffers[stage] &= ~(1U << index);
             return;
         }
         device_addr_val = *device_addr;
@@ -2191,6 +2194,7 @@ void BufferCache<P>::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr
     auto& current = channel_state->uniform_buffers[stage][index];
     if (current.buffer_id && current.buffer_id != NULL_BUFFER_ID &&
         current.device_addr == device_addr_val && current.size == size) [[likely]] {
+        channel_state->unresolved_uniform_buffers[stage] &= ~(1U << index);
         return;
     }
     current = Binding{
@@ -2198,10 +2202,12 @@ void BufferCache<P>::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr
         .size = size,
         .buffer_id = BufferId{},
     };
+    channel_state->unresolved_uniform_buffers[stage] |= 1U << index;
 }
 
 template <class P>
 void BufferCache<P>::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
+    channel_state->unresolved_uniform_buffers[stage] &= ~(1U << index);
     auto& current = channel_state->uniform_buffers[stage][index];
     if (current.device_addr == 0 && current.size == 0 && current.buffer_id == NULL_BUFFER_ID)
         [[likely]] {
@@ -2211,17 +2217,19 @@ void BufferCache<P>::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
 }
 
 template <class P>
-void BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed) {
+void BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed, bool skip_storage_update) {
     VideoCommon::GpuSplit::BackOwned("BufferCache::UpdateGraphicsBuffers");
     do {
         channel_state->has_deleted_buffers = false;
-        DoUpdateGraphicsBuffers(is_indexed);
+        DoUpdateGraphicsBuffers(is_indexed, skip_storage_update);
+        skip_storage_update = false;
     } while (channel_state->has_deleted_buffers);
 }
 
 template <class P>
 void BufferCache<P>::UpdateComputeBuffers() {
     VideoCommon::GpuSplit::BackOwned("BufferCache::UpdateComputeBuffers");
+    ++draw_generation;
     do {
         channel_state->has_deleted_buffers = false;
         DoUpdateComputeBuffers();
@@ -2326,6 +2334,7 @@ void BufferCache<P>::SetUniformBuffersState(const std::array<u32, NUM_STAGES>& m
 
 template <class P>
 void BufferCache<P>::BeginGraphicsUniforms(const Nx2FastDraw::Delta* delta) {
+    ++draw_generation;
     UniformKeep& keep = uniform_keep;
     const u64 sync_serial = Nx2FastDraw::SyncSerial();
     const u64 host_serial = gpu_memory != nullptr ? gpu_memory->HostPointerSerial() : 0;
@@ -2411,6 +2420,7 @@ void BufferCache<P>::SetComputeUniformBufferState(u32 mask,
 
 template <class P>
 void BufferCache<P>::UnbindGraphicsStorageBuffers(size_t stage) {
+    last_graphics_ssbo_pipeline = nullptr;
     if (channel_state->enabled_storage_buffers[stage] == 0) {
         return;
     }
@@ -2961,8 +2971,9 @@ bool BufferCache<P>::IsRegionCpuModified(DAddr addr, size_t size) {
 
 template <class P>
 void BufferCache<P>::BindHostIndexBuffer() {
-    Buffer& buffer = slot_buffers[channel_state->index_buffer.buffer_id];
-    TouchBuffer(buffer, channel_state->index_buffer.buffer_id);
+    const BufferId buffer_id = channel_state->index_buffer.buffer_id;
+    Buffer& buffer = slot_buffers[buffer_id];
+    TouchBufferOnce(index_touch, buffer, buffer_id);
     const u32 offset = buffer.Offset(channel_state->index_buffer.device_addr);
     const u32 size = channel_state->index_buffer.size;
     const auto& draw_state = maxwell3d->draw_manager.draw_state;
@@ -3008,7 +3019,17 @@ void BufferCache<P>::BindHostIndexBuffer() {
         const u32 new_offset = offset + draw_state.index_buffer.first * u32(draw_state.index_buffer.FormatSizeInBytes());
         runtime.BindIndexBuffer(buffer, new_offset, size);
     } else {
-        buffer.MarkUsage(offset, size);
+        if constexpr (!IS_OPENGL) {
+            const u64 tick = runtime.CurrentTick();
+            if (index_usage_memo.buffer_id != buffer_id || index_usage_memo.offset != offset ||
+                index_usage_memo.size != size || index_usage_memo.deletions != buffer_deletions ||
+                index_usage_memo.tick != tick) {
+                buffer.MarkUsage(offset, size);
+                index_usage_memo = {buffer_id, offset, size, buffer_deletions, runtime.CurrentTick()};
+            }
+        } else {
+            buffer.MarkUsage(offset, size);
+        }
         runtime.BindIndexBuffer(draw_state.topology, draw_state.index_buffer.format, draw_state.index_buffer.first, draw_state.index_buffer.count, buffer, offset, size);
     }
 }
@@ -3101,7 +3122,12 @@ void BufferCache<P>::BindHostVertexBuffers() {
             }
             bindings.max_index = bindings.min_index + static_cast<u32>(bindings.buffers.size());
             runtime.BindVertexBuffers(bindings);
-            bindings = HostBindings<Buffer>{};
+            bindings.buffers.clear();
+            bindings.offsets.clear();
+            bindings.sizes.clear();
+            bindings.strides.clear();
+            bindings.min_index = NUM_VERTEX_BUFFERS;
+            bindings.max_index = 0;
             last_index = (std::numeric_limits<u32>::max)();
         };
         while (enabled_mask != 0) {
@@ -3220,11 +3246,11 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
             runtime.PushFastUniformBuffer(stage, binding_index, std::span<const u8>(data.data(), copied));
         } else if constexpr (VideoCommon::StreamUniformReusable<Runtime>) {
             const u64 serial = maxwell3d->root_tables.serial;
-            const u64 tick = runtime.CurrentTick();
             if (root_tables_stream_cache.engine == maxwell3d &&
                 root_tables_stream_cache.size >= size &&
                 root_tables_stream_cache.serial == serial &&
-                root_tables_stream_cache.tick == tick) {
+                VideoCommon::uniform_reuse_detail::StreamUniformSlotAlive(
+                    runtime, root_tables_stream_cache.ref, root_tables_stream_cache.tick)) {
                 runtime.RebindStreamUniform(root_tables_stream_cache.ref, size);
             } else {
                 const std::span<u8> span = runtime.BindMappedUniformBuffer(stage, binding_index, size);
@@ -3260,12 +3286,20 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     const bool native_bank = shader_size == 0x10000 && has_host_buffer && size != 0 &&
                              gpu_memory != nullptr && gpu_memory->UsesNativeTiling();
     bool verify_kept = false;
+    bool owes_checked = false;
+    bool owes_cached = false;
+    const auto range_owes = [&]() noexcept -> bool {
+        if (!owes_checked) {
+            owes_checked = true;
+            owes_cached = Nx2Owes(device_addr, size);
+        }
+        return owes_cached;
+    };
     if constexpr (!IS_OPENGL && VideoCommon::StreamUniformReusable<Runtime>) {
         // Unnoticed writes would reach a kept bank too: those stream as before.
         // A range with GPU-written list words owed in it streams: they go over the stream
         // (Nx2ListIndirect).
-        if (UniformRangeKept(stage, index, device_addr, size) && !native_bank &&
-            !Nx2Owes(device_addr, size)) {
+        if (UniformRangeKept(stage, index, device_addr, size) && !native_bank && !range_owes()) {
             auto& reuse = ActiveUniformReuse();
             if (ubo_keep_verify) {
                 // Only the ranges RebindKeptUniform would bind again: the others are streamed.
@@ -3299,31 +3333,10 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     const bool may_be_gpu_modified =
         !Tegra::g_nx2_ampere.load(std::memory_order_relaxed) ||
         Tegra::Nx2MayBeGpuWritten(device_addr, size);
-    if (native_bank && (Nx2Perf::Verify() || device_addr != last_native_indirect_addr)) {
-        if ((Nx2Perf::Verify() || !native_indirect_uniforms_this_frame.contains(device_addr)) &&
-            (!may_be_gpu_modified || !memory_tracker.IsRegionGpuModified(device_addr, size)) &&
-            native_indirect_uniforms_this_frame.insert(device_addr).second) {
-            Buffer& buffer = slot_buffers[binding.buffer_id];
-            // The bank size is only an upper limit: stop at the end of the mapped memory.
-            u64 mapped_size = 0;
-            while (mapped_size < size &&
-                   device_memory.template GetPointer<u8>(device_addr + mapped_size) != nullptr) {
-                mapped_size += Core::DEVICE_PAGESIZE - ((device_addr + mapped_size) & Core::DEVICE_PAGEMASK);
-            }
-            const u64 upload_size = (std::min<u64>)(mapped_size, size);
-            if (upload_size != 0) {
-                std::array<BufferCopy, 1> copies{BufferCopy{
-                    .src_offset = 0,
-                    .dst_offset = buffer.Offset(device_addr),
-                    .size = upload_size,
-                }};
-                UploadMemory(buffer, upload_size, upload_size, copies);
-            }
-        }
-        last_native_indirect_addr = device_addr;
-    }
     bool use_fast_buffer = has_host_buffer && size <= channel_state->uniform_buffer_skip_cache_size &&
-                           (!may_be_gpu_modified || !memory_tracker.IsRegionGpuModified(device_addr, size));
+                           (!may_be_gpu_modified ||
+                            !memory_tracker.IsRegionGpuModified(device_addr, size) ||
+                            !gpu_modified_ranges.Intersects(device_addr, size));
     u32 offset = 0;
     if (!use_fast_buffer) {
         offset = has_host_buffer ? slot_buffers[binding.buffer_id].Offset(device_addr) : 0;
@@ -3362,7 +3375,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
             // The same bytes as this slot's previous bind, in the same command buffer: bind that
             // stream allocation again instead of allocating and copying (uniform_stream_reuse.h).
             // EDEN_NX2_UBOREUSE=0 turns it off.
-            if (VideoCommon::UniformStreamReuseEnabled() && !Nx2Owes(device_addr, size)) {
+            if (VideoCommon::UniformStreamReuseEnabled() && !range_owes()) {
                 u32 kept_size = size;
                 const u64 host_serial =
                     gpu_memory != nullptr
@@ -3392,14 +3405,120 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     }
     // Classic cached path
     Buffer& buffer = slot_buffers[binding.buffer_id];
+    bool native_uploaded_full = false;
+    if (native_bank && (Nx2Perf::Verify() || device_addr < last_native_indirect_begin ||
+                        device_addr + size > last_native_indirect_end)) {
+        const DAddr req_end = device_addr + size;
+        DAddr cursor = device_addr;
+        boost::container::small_vector<std::pair<DAddr, DAddr>, 4> uncovered;
+        native_indirect_uniforms_this_frame.ForEachInRange(
+            device_addr, size, [&](DAddr lower, DAddr upper) {
+                if (cursor < lower) {
+                    uncovered.emplace_back(cursor, lower);
+                }
+                cursor = (std::max)(cursor, upper);
+            });
+        if (cursor < req_end) {
+            uncovered.emplace_back(cursor, req_end);
+        }
+        if (uncovered.empty()) {
+            last_native_indirect_begin = device_addr;
+            last_native_indirect_end = req_end;
+        } else if (!may_be_gpu_modified || !memory_tracker.IsRegionGpuModified(device_addr, size)) {
+            const DAddr buf_end = buffer.CpuAddr() + buffer.SizeBytes();
+            u64 total_uploaded = 0;
+            u64 largest = 0;
+            upload_copies.clear();
+            boost::container::small_vector<std::pair<DAddr, u64>, 4> uploaded_chunks;
+            for (const auto [sub_begin, sub_end] : uncovered) {
+                const DAddr target_end =
+                    (std::min)(Common::AlignUp(sub_end, Core::DEVICE_PAGESIZE), buf_end);
+                DAddr mapped_end = sub_begin;
+                while (mapped_end < target_end &&
+                       device_memory.template GetPointer<u8>(mapped_end) != nullptr) {
+                    mapped_end += Core::DEVICE_PAGESIZE - (mapped_end & Core::DEVICE_PAGEMASK);
+                }
+                mapped_end = (std::min)(mapped_end, target_end);
+                if (mapped_end <= sub_begin) {
+                    native_indirect_uniforms_this_frame.Add(sub_begin, sub_end - sub_begin);
+                    continue;
+                }
+                const u64 chunk = mapped_end - sub_begin;
+                if (may_be_gpu_modified && memory_tracker.IsRegionGpuModified(sub_begin, chunk)) {
+                    continue;
+                }
+                upload_copies.push_back(BufferCopy{
+                    .src_offset = total_uploaded,
+                    .dst_offset = buffer.Offset(sub_begin),
+                    .size = chunk,
+                });
+                uploaded_chunks.emplace_back(sub_begin, chunk);
+                total_uploaded += chunk;
+                largest = (std::max)(largest, chunk);
+                native_indirect_uniforms_this_frame.Add(sub_begin, chunk);
+                if (mapped_end < sub_end) {
+                    native_indirect_uniforms_this_frame.Add(mapped_end, sub_end - mapped_end);
+                }
+            }
+            if (total_uploaded != 0) {
+                UploadMemory(buffer, total_uploaded, largest,
+                             std::span<BufferCopy>(upload_copies.data(), upload_copies.size()));
+                if (!may_be_gpu_modified) {
+                    for (const auto [chunk_begin, chunk_size] : uploaded_chunks) {
+                        const DAddr clear_begin =
+                            Common::AlignUp(chunk_begin, Core::DEVICE_PAGESIZE);
+                        const DAddr clear_end =
+                            Common::AlignDown(chunk_begin + chunk_size, Core::DEVICE_PAGESIZE);
+                        if (clear_end > clear_begin) {
+                            memory_tracker.ForEachDirtyUploadRange(clear_begin,
+                                                                   clear_end - clear_begin,
+                                                                   [](u64, u64) {});
+                        }
+                    }
+                    if (uncovered.size() == 1 && uncovered[0].first == device_addr &&
+                        total_uploaded >= size) {
+                        native_uploaded_full = true;
+                    }
+                }
+            }
+            last_native_indirect_begin = device_addr;
+            last_native_indirect_end = req_end;
+        }
+    }
     if (verify_kept && uniform_keep.mismatches++ < 16) {
         LOG_ERROR(HW_GPU,
                   "Uniform keep verify: stage {} slot {} at {:#x}+{:#x} is no longer streamed",
                   stage, index, device_addr, size);
     }
-    if (SynchronizeBuffer(buffer, device_addr, size,
-                          Tegra::Nx2ListIndirect::OwedReader::GraphicsUniform)) {
+    BindMemo* const bind_memo = has_host_buffer ? &uniform_bind_memo[stage][index] : nullptr;
+    const bool bind_memo_hit = !native_uploaded_full && bind_memo != nullptr && !range_owes() &&
+                               BindMemoSyncHit(*bind_memo, binding.buffer_id, device_addr, size);
+    if (bind_memo_hit) {
         ++channel_state->uniform_cache_hits[0];
+    } else if (native_uploaded_full) {
+        const u64 ext_cpu_before = memory_tracker.ExternalCpuDirtySerial();
+        const u64 tracked_before = memory_tracker.TrackedWriteSerial();
+        if constexpr (requires { buffer.Handle(); }) {
+            if (Nx2PatchOwed(device_addr, size, buffer.Handle(), offset,
+                             Tegra::Nx2ListIndirect::OwedReader::GraphicsUniform)) {
+                buffer.MarkUsage(offset, size);
+            }
+        }
+        if (bind_memo != nullptr) {
+            BindMemoNote(*bind_memo, binding.buffer_id, device_addr, size, ext_cpu_before,
+                         tracked_before, false, range_owes());
+        }
+    } else {
+        const u64 ext_cpu_before = memory_tracker.ExternalCpuDirtySerial();
+        const u64 tracked_before = memory_tracker.TrackedWriteSerial();
+        if (SynchronizeBuffer(buffer, device_addr, size,
+                              Tegra::Nx2ListIndirect::OwedReader::GraphicsUniform)) {
+            ++channel_state->uniform_cache_hits[0];
+        }
+        if (bind_memo != nullptr) {
+            BindMemoNote(*bind_memo, binding.buffer_id, device_addr, size, ext_cpu_before,
+                         tracked_before, false, range_owes());
+        }
     }
     // Skip binding if it's not needed and if the bound buffer is not the fast version
     // This exists to avoid instances where the fast buffer is bound and a GPU write happens
@@ -3418,7 +3537,18 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     if constexpr (HAS_PERSISTENT_UNIFORM_BUFFER_BINDINGS) {
         channel_state->uniform_buffer_binding_sizes[stage][binding_index] = size;
     }
-    buffer.MarkUsage(offset, size);
+    if constexpr (!IS_OPENGL) {
+        const u64 cur_tick = runtime.CurrentTick();
+        if (!bind_memo_hit || !bind_memo->usage_marked || bind_memo->tick != cur_tick) {
+            buffer.MarkUsage(offset, size);
+            if (bind_memo != nullptr && bind_memo->valid) {
+                bind_memo->tick = cur_tick;
+                bind_memo->usage_marked = true;
+            }
+        }
+    } else {
+        buffer.MarkUsage(offset, size);
+    }
     if constexpr (NEEDS_BIND_UNIFORM_INDEX) {
         runtime.BindUniformBuffer(stage, binding_index, buffer, offset, size);
     } else {
@@ -3447,6 +3577,11 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
         if (binding.gpu_addr == 0 || binding.size == 0) {
             return;
         }
+        // A range contained within a single 4 KiB GPU page can never span multiple segments.
+        if (binding.size <= Core::DEVICE_PAGESIZE - (binding.gpu_addr & Core::DEVICE_PAGEMASK))
+            [[likely]] {
+            return;
+        }
         if (is_written && !runtime.PrefersSparseSources()) {
             return;
         }
@@ -3454,7 +3589,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
         // every storage binding of every draw.
         const u64 map_serial = gpu_memory->MapSerial();
         const size_t sr_idx = static_cast<size_t>(
-            ((binding.gpu_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> 55);
+            ((binding.gpu_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> 54);
         SingleRangeMemo& memo = single_ranges[sr_idx];
         const bool memo_hit = memo.memory == gpu_memory && memo.map_serial == map_serial &&
                               memo.gpu_addr == binding.gpu_addr && binding.size <= memo.size;
@@ -3474,7 +3609,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
             LOG_ERROR(HW_GPU, "Nx2Perf storage range: {:#x}+{:#x} remembered in one segment, has {}",
                       binding.gpu_addr, binding.size, found->size());
         }
-        const VirtualSegments segments = *found;
+        const VirtualSegments& segments = *found;
         const u32 first = static_cast<u32>(pool.size());
         const bool prefer_sparse = runtime.PrefersSparseSources();
         for (const VirtualSegment& segment : segments) {
@@ -3548,15 +3683,36 @@ void BufferCache<P>::BindHostGraphicsStorageBuffers(size_t stage) {
             return;
         }
         Buffer& buffer = slot_buffers[binding.buffer_id];
-        TouchBuffer(buffer, binding.buffer_id);
         const u32 size = binding.size;
-        SynchronizeBuffer(buffer, binding.device_addr, size);
-
         const u32 offset = buffer.Offset(binding.device_addr);
-        buffer.MarkUsage(offset, size);
-
-        if (is_written) {
-            MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
+        BindMemo* const bind_memo = !is_written && binding.buffer_id != NULL_BUFFER_ID
+                                        ? &storage_bind_memo[stage][index]
+                                        : nullptr;
+        const bool bind_memo_hit =
+            bind_memo != nullptr && !Nx2Owes(binding.device_addr, size) &&
+            BindMemoSyncHit(*bind_memo, binding.buffer_id, binding.device_addr, size);
+        if (bind_memo_hit) {
+            if constexpr (!IS_OPENGL) {
+                const u64 cur_tick = runtime.CurrentTick();
+                if (!bind_memo->usage_marked || bind_memo->tick != cur_tick) {
+                    buffer.MarkUsage(offset, size);
+                    bind_memo->tick = cur_tick;
+                    bind_memo->usage_marked = true;
+                }
+            }
+        } else {
+            const u64 ext_cpu_before = memory_tracker.ExternalCpuDirtySerial();
+            const u64 tracked_before = memory_tracker.TrackedWriteSerial();
+            TouchBuffer(buffer, binding.buffer_id);
+            SynchronizeBuffer(buffer, binding.device_addr, size);
+            buffer.MarkUsage(offset, size);
+            if (is_written) {
+                MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
+            } else if (bind_memo != nullptr) {
+                BindMemoNote(*bind_memo, binding.buffer_id, binding.device_addr, size,
+                             ext_cpu_before, tracked_before, true,
+                             Nx2Owes(binding.device_addr, size));
+            }
         }
 
         if constexpr (NEEDS_BIND_STORAGE_INDEX) {
@@ -3640,7 +3796,6 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
     ForEachEnabledBit(channel_state->enabled_compute_uniform_buffer_mask, [&](u32 index) {
         const Binding& binding = channel_state->compute_uniform_buffers[index];
         Buffer& buffer = slot_buffers[binding.buffer_id];
-        TouchBuffer(buffer, binding.buffer_id);
         const u32 size =
             (std::min)(binding.size, (*channel_state->compute_uniform_buffer_sizes)[index]);
         const bool has_host_buffer = binding.buffer_id != NULL_BUFFER_ID;
@@ -3659,15 +3814,25 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
         // Small buffers the GPU has not written are streamed, as graphics ones are: synchronizing
         // them made every dispatch re-protect pages an inline upload had just unprotected (two
         // VirtualProtect calls per dispatch, ~4,000 dispatches a second in title 1).
+        const bool may_be_gpu_modified =
+            !Tegra::g_nx2_ampere.load(std::memory_order_relaxed) ||
+            Tegra::Nx2MayBeGpuWritten(binding.device_addr, size);
         const bool use_fast_buffer =
             needs_alignment_stream ||
             (has_host_buffer && size <= channel_state->uniform_buffer_skip_cache_size &&
-             !memory_tracker.IsRegionGpuModified(binding.device_addr, size));
+             (!may_be_gpu_modified ||
+              !memory_tracker.IsRegionGpuModified(binding.device_addr, size) ||
+              !gpu_modified_ranges.Intersects(binding.device_addr, size)));
         if constexpr (!IS_OPENGL) {
             if (use_fast_buffer) {
                 const std::span<u8> span =
                     runtime.BindMappedUniformBuffer(0, binding_index, size);
-                device_memory.ReadBlockUnsafe(binding.device_addr, span.data(), size);
+                if (const u8* const direct = VideoCommon::uniform_reuse_detail::DirectUniformPointer(
+                        device_memory, binding.device_addr, size)) [[likely]] {
+                    VideoCommon::uniform_reuse_detail::SmallBytesCopy(span.data(), direct, size);
+                } else {
+                    device_memory.ReadBlockUnsafe(binding.device_addr, span.data(), size);
+                }
                 // GPU-written list words owed there go over their placeholders (Nx2ListIndirect).
                 const auto stream = runtime.LastStreamUniformRef();
                 Nx2PatchOwed(binding.device_addr, size, stream.buffer, stream.offset,
@@ -3676,10 +3841,33 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
             }
         }
 
-        SynchronizeBuffer(buffer, binding.device_addr, size,
-                          Tegra::Nx2ListIndirect::OwedReader::ComputeUniform);
-
-        buffer.MarkUsage(offset, size);
+        BindMemo* const bind_memo =
+            has_host_buffer ? &compute_uniform_bind_memo[index] : nullptr;
+        const bool bind_memo_hit =
+            bind_memo != nullptr && !Nx2Owes(binding.device_addr, size) &&
+            BindMemoSyncHit(*bind_memo, binding.buffer_id, binding.device_addr, size);
+        if (bind_memo_hit) {
+            if constexpr (!IS_OPENGL) {
+                const u64 cur_tick = runtime.CurrentTick();
+                if (!bind_memo->usage_marked || bind_memo->tick != cur_tick) {
+                    buffer.MarkUsage(offset, size);
+                    bind_memo->tick = cur_tick;
+                    bind_memo->usage_marked = true;
+                }
+            }
+        } else {
+            const u64 ext_cpu_before = memory_tracker.ExternalCpuDirtySerial();
+            const u64 tracked_before = memory_tracker.TrackedWriteSerial();
+            TouchBuffer(buffer, binding.buffer_id);
+            SynchronizeBuffer(buffer, binding.device_addr, size,
+                              Tegra::Nx2ListIndirect::OwedReader::ComputeUniform);
+            buffer.MarkUsage(offset, size);
+            if (bind_memo != nullptr) {
+                BindMemoNote(*bind_memo, binding.buffer_id, binding.device_addr, size,
+                             ext_cpu_before, tracked_before, true,
+                             Nx2Owes(binding.device_addr, size));
+            }
+        }
         if constexpr (NEEDS_BIND_UNIFORM_INDEX) {
             runtime.BindComputeUniformBuffer(binding_index, buffer, offset, size);
             ++binding_index;
@@ -3708,17 +3896,39 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
             return;
         }
         Buffer& buffer = slot_buffers[binding.buffer_id];
-        TouchBuffer(buffer, binding.buffer_id);
         const u32 size = binding.size;
-        SynchronizeBuffer(buffer, binding.device_addr, size);
-
         const u32 offset = buffer.Offset(binding.device_addr);
-        buffer.MarkUsage(offset, size);
+        BindMemo* const bind_memo = !is_written && binding.buffer_id != NULL_BUFFER_ID
+                                        ? &compute_storage_bind_memo[index]
+                                        : nullptr;
+        const bool bind_memo_hit =
+            bind_memo != nullptr && !Nx2Owes(binding.device_addr, size) &&
+            BindMemoSyncHit(*bind_memo, binding.buffer_id, binding.device_addr, size);
+        if (bind_memo_hit) {
+            if constexpr (!IS_OPENGL) {
+                const u64 cur_tick = runtime.CurrentTick();
+                if (!bind_memo->usage_marked || bind_memo->tick != cur_tick) {
+                    buffer.MarkUsage(offset, size);
+                    bind_memo->tick = cur_tick;
+                    bind_memo->usage_marked = true;
+                }
+            }
+        } else {
+            const u64 ext_cpu_before = memory_tracker.ExternalCpuDirtySerial();
+            const u64 tracked_before = memory_tracker.TrackedWriteSerial();
+            TouchBuffer(buffer, binding.buffer_id);
+            SynchronizeBuffer(buffer, binding.device_addr, size);
+            buffer.MarkUsage(offset, size);
 
-        const u32 mark =
-            is_written ? static_cast<u32>(std::min<u64>(size, write_mark_limit)) : 0;
-        if (mark != 0) {
-            MarkWrittenBuffer(binding.buffer_id, binding.device_addr, mark, true);
+            const u32 mark =
+                is_written ? static_cast<u32>(std::min<u64>(size, write_mark_limit)) : 0;
+            if (mark != 0) {
+                MarkWrittenBuffer(binding.buffer_id, binding.device_addr, mark, true);
+            } else if (bind_memo != nullptr) {
+                BindMemoNote(*bind_memo, binding.buffer_id, binding.device_addr, size,
+                             ext_cpu_before, tracked_before, true,
+                             Nx2Owes(binding.device_addr, size));
+            }
         }
 
         if constexpr (NEEDS_BIND_STORAGE_INDEX) {
@@ -3760,8 +3970,10 @@ void BufferCache<P>::BindHostComputeTextureBuffers() {
 }
 
 template <class P>
-void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed) {
-    graphics_segments.clear();
+void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed, bool skip_storage_update) {
+    if (!skip_storage_update) {
+        graphics_segments.clear();
+    }
     BufferOperations([&]() {
         if (is_indexed) {
             UpdateIndexBuffer();
@@ -3770,13 +3982,17 @@ void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed) {
         UpdateTransformFeedbackBuffers();
         for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
             UpdateUniformBuffers(stage);
-            UpdateStorageBuffers(stage);
+            if (!skip_storage_update) {
+                UpdateStorageBuffers(stage);
+            }
             UpdateTextureBuffers(stage);
         }
         if (current_draw_indirect) {
             UpdateDrawIndirect();
         }
-        RefreshMultiRangeSegments(graphics_segments);
+        if (!skip_storage_update) {
+            RefreshMultiRangeSegments(graphics_segments);
+        }
     });
 }
 
@@ -3832,7 +4048,7 @@ void BufferCache<P>::UpdateIndexBuffer() {
     const u64 map_serial = gpu_memory->MapSerial();
     const GPUVAddr gpu_page = gpu_addr_begin & ~GPUVAddr{0xfff};
     auto& memo = channel_state->gpu_page_tlb[static_cast<size_t>(
-        ((gpu_page >> 12) * 0x9E3779B97F4A7C15ULL) >> 58)];
+        ((gpu_page >> 12) * 0x9E3779B97F4A7C15ULL) >> 55)];
     DAddr device_addr_val{};
     if (memo.memory == gpu_memory && memo.map_serial == map_serial && memo.gpu_page == gpu_page &&
         memo.device_page != 0) [[likely]] {
@@ -3847,9 +4063,16 @@ void BufferCache<P>::UpdateIndexBuffer() {
         memo = {gpu_memory, map_serial, gpu_page, device_addr_val & ~DAddr{0xfff}};
     }
     auto& current_index = channel_state->index_buffer;
-    if (current_index.buffer_id && current_index.buffer_id != NULL_BUFFER_ID &&
-        current_index.device_addr == device_addr_val && current_index.size == size) {
-        return;
+    if (current_index.buffer_id && current_index.buffer_id != NULL_BUFFER_ID) {
+        if (current_index.device_addr == device_addr_val && current_index.size == size) {
+            return;
+        }
+        if (!Settings::IsGPUFenceBehaviorAccurate() &&
+            slot_buffers[current_index.buffer_id].IsInBounds(device_addr_val, size)) [[likely]] {
+            current_index.device_addr = device_addr_val;
+            current_index.size = size;
+            return;
+        }
     }
     current_index = Binding{
         .device_addr = device_addr_val,
@@ -3918,7 +4141,7 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
     const u64 map_serial = gpu_memory->MapSerial();
     const GPUVAddr gpu_page = gpu_addr_begin & ~GPUVAddr{0xfff};
     auto& memo = channel_state->gpu_page_tlb[static_cast<size_t>(
-        ((gpu_page >> 12) * 0x9E3779B97F4A7C15ULL) >> 58)];
+        ((gpu_page >> 12) * 0x9E3779B97F4A7C15ULL) >> 55)];
     DAddr device_addr_val{};
     if (memo.memory == gpu_memory && memo.map_serial == map_serial && memo.gpu_page == gpu_page &&
         memo.device_page != 0) [[likely]] {
@@ -3937,10 +4160,18 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
         size = static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr_begin, size));
     }
     auto& current_vb = channel_state->vertex_buffers[index];
-    if (current_vb.buffer_id && current_vb.buffer_id != NULL_BUFFER_ID &&
-        current_vb.device_addr == device_addr_val && current_vb.size == size) [[likely]] {
-        UpdateVertexBufferSlot(index, current_vb);
-        return;
+    if (current_vb.buffer_id && current_vb.buffer_id != NULL_BUFFER_ID) {
+        if (current_vb.device_addr == device_addr_val && current_vb.size == size) [[likely]] {
+            UpdateVertexBufferSlot(index, current_vb);
+            return;
+        }
+        if (!Settings::IsGPUFenceBehaviorAccurate() &&
+            slot_buffers[current_vb.buffer_id].IsInBounds(device_addr_val, size)) [[likely]] {
+            current_vb.device_addr = device_addr_val;
+            current_vb.size = size;
+            UpdateVertexBufferSlot(index, current_vb);
+            return;
+        }
     }
     const BufferId buffer_id = FindBuffer(device_addr_val, size, false);
     const Binding binding{
@@ -3976,11 +4207,15 @@ void BufferCache<P>::UpdateDrawIndirect() {
 
 template <class P>
 void BufferCache<P>::UpdateUniformBuffers(size_t stage) {
-    if (channel_state->enabled_uniform_buffer_masks[stage] == 0) [[likely]] {
+    const u32 unresolved =
+        channel_state->enabled_uniform_buffer_masks[stage] &
+        channel_state->unresolved_uniform_buffers[stage];
+    if (unresolved == 0) [[likely]] {
         return;
     }
-    ForEachEnabledBit(channel_state->enabled_uniform_buffer_masks[stage], [&](u32 index) {
+    ForEachEnabledBit(unresolved, [&](u32 index) {
         Binding& binding = channel_state->uniform_buffers[stage][index];
+        channel_state->unresolved_uniform_buffers[stage] &= ~(1U << index);
         if (binding.buffer_id) {
             // Already updated
             return;
@@ -4885,13 +5120,16 @@ bool BufferCache<P>::UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32
     // An upload over a clean word of the tracker (word_manager.h) finds and changes nothing:
     // walk only the dirty ones. Verify walks every word and checks the clean words.
     const bool skip_clean = !Nx2Perf::Verify();
-    const u64 dirty_serial = memory_tracker.CpuDirtySerial();
+    const u64 ext_cpu_serial = memory_tracker.ExternalCpuDirtySerial();
+    const u64 tracked_serial = memory_tracker.TrackedWriteSerial();
     const size_t cu_idx = static_cast<size_t>(
         ((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> 57);
     CleanUploadMemo& cu_memo = clean_upload_memos[cu_idx];
-    if (skip_clean && cu_memo.dirty_serial == dirty_serial &&
-        device_addr >= cu_memo.device_addr &&
-        device_addr + size <= cu_memo.device_addr + cu_memo.size) [[likely]] {
+    if (skip_clean && device_addr >= cu_memo.device_addr &&
+        device_addr + size <= cu_memo.device_addr + cu_memo.size &&
+        memory_tracker.CleanSince(cu_memo.ext_cpu_serial, cu_memo.tracked_write_serial,
+                                  device_addr, size)) [[likely]] {
+        cu_memo.tracked_write_serial = tracked_serial;
         return true;
     }
     if (Nx2Perf::Verify()) {
@@ -4964,15 +5202,17 @@ bool BufferCache<P>::UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32
             }
         }
         if (total_size_bytes == 0) {
-            if (skip_clean && memory_tracker.CpuDirtySerial() == dirty_serial) {
-                cu_memo = {dirty_serial, device_addr, size};
+            if (skip_clean && memory_tracker.ExternalCpuDirtySerial() == ext_cpu_serial &&
+                memory_tracker.TrackedWriteSerial() == tracked_serial) {
+                cu_memo = {ext_cpu_serial, tracked_serial, device_addr, size};
             }
             return true;
         }
         const std::span<BufferCopy> copies_span(upload_copies.data(), upload_copies.size());
         UploadMemory(buffer, total_size_bytes, largest_copy, copies_span);
-        if (skip_clean && memory_tracker.CpuDirtySerial() == dirty_serial) {
-            cu_memo = {dirty_serial, device_addr, size};
+        if (skip_clean && memory_tracker.ExternalCpuDirtySerial() == ext_cpu_serial &&
+            memory_tracker.TrackedWriteSerial() == tracked_serial) {
+            cu_memo = {ext_cpu_serial, tracked_serial, device_addr, size};
         }
         // Mapped uploads carry their own barriers (or run in the upload command buffer, which
         // ends with one); another barrier here only ended the render pass (~50 times a frame in
@@ -5182,6 +5422,7 @@ bool BufferCache<P>::InlineMemory(DAddr dest_address, size_t copy_size,
 template <class P>
 void BufferCache<P>::InlineMemoryFromGuest(DAddr dest_address, size_t copy_size,
                                            bool already_claimed) {
+    memory_tracker.NoteExternalCpuWrite();
     if (!already_claimed || ReadChecks()) {
         ClearDownload(dest_address, copy_size);
     }
@@ -5215,6 +5456,7 @@ void BufferCache<P>::InlineMemoryFromGuest(DAddr dest_address, size_t copy_size,
 template <class P>
 void BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                                 std::span<const u8> inlined_buffer) {
+    memory_tracker.NoteExternalCpuWrite();
     ClearDownload(dest_address, copy_size);
     gpu_modified_ranges.Subtract(dest_address, copy_size);
     MarkVertexBuffersStale(dest_address, copy_size);
@@ -5390,6 +5632,7 @@ template <class P>
 void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
     const StutterTrace::SiteScope site{StutterTrace::Site::BufferDelete};
     ++buffer_deletions;
+    last_graphics_ssbo_pipeline = nullptr;
     read_trapped_ranges.Subtract(slot_buffers[buffer_id].CpuAddr(),
                                  slot_buffers[buffer_id].SizeBytes());
     cpu_read_ranges.Subtract(slot_buffers[buffer_id].CpuAddr(), slot_buffers[buffer_id].SizeBytes());
@@ -5423,6 +5666,7 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
             flags[Dirty::VertexBuffer0 + index] = true;
         }
         std::ranges::for_each(channel.uniform_buffers, replace);
+        channel.unresolved_uniform_buffers.fill(~u32{0});
         std::ranges::for_each(channel.storage_buffers, replace);
         std::ranges::for_each(channel.texture_buffers, replace);
         replace(channel.transform_feedback_buffers);

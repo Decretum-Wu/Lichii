@@ -1182,7 +1182,8 @@ public:
     /// not note must have landed for either. Sends the state writes gathered so far first.
     [[nodiscard]] std::optional<SettledWord> SettledWordAt(
         const Tegra::MemoryManager& memory, GPUVAddr address, u64 device_address,
-        AcquireUnsettled& why, std::optional<u32>* cache_only_value = nullptr);
+        AcquireUnsettled& why, std::optional<u32>* cache_only_value = nullptr,
+        bool* fenced_ran = nullptr);
     /// A release just sent writes `size` bytes from `device_address` that the front does not
     /// value (a report's timestamp, a mirrored release): noted word by word as unknown, so that
     /// nothing takes memory there for what the back finds until they landed.
@@ -1356,10 +1357,10 @@ private:
     /// a read of a QMD only once they pushed it out of its set.
     static constexpr u32 WriteGranuleBits = 8;
     static constexpr u64 MaxNotedBytes = 0x4000;
-    static constexpr u32 WriteSlotBits = 12; ///< Sets
+    static constexpr u32 WriteSlotBits = 14; ///< Sets
     static constexpr u32 CoarseGranuleBits = 16;
     static constexpr u64 MaxCoarseNotedBytes = u64{16} << 20;
-    static constexpr u32 CoarseSlotBits = 10;
+    static constexpr u32 CoarseSlotBits = 12;
     /// Sets of the one-word releases NoteSemaphoreRelease places, by 256-byte granule as well.
     static constexpr u32 SemaphoreSlotBits = 8;
     static constexpr size_t WriteWays = 4;

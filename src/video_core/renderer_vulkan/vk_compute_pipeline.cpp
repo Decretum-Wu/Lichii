@@ -792,16 +792,56 @@ void ComputePipeline::ConfigureBack(Tegra::Engines::KeplerCompute& kepler_comput
     part.emplace(Zone::ComputeImages);
     const auto& qmd{kepler_compute.launch_description};
     const auto& cbufs{qmd.const_buffer_config};
+    const auto read_u32{[&](GPUVAddr addr) -> u32 {
+        const u32 offset = static_cast<u32>(addr & 0xfff);
+        if (offset <= 0xffc) [[likely]] {
+            if (const u8* const p = buffer_cache.LookupGpuPageHost(addr & ~GPUVAddr{0xfff}))
+                [[likely]] {
+                u32 value;
+                std::memcpy(&value, p + offset, sizeof(value));
+                return value;
+            }
+        }
+        return gpu_memory.Read<u32>(addr);
+    }};
+    const auto read_u64{[&](GPUVAddr addr) -> u64 {
+        const u32 offset = static_cast<u32>(addr & 0xfff);
+        if (offset <= 0xff8) [[likely]] {
+            if (const u8* const p = buffer_cache.LookupGpuPageHost(addr & ~GPUVAddr{0xfff}))
+                [[likely]] {
+                u64 value;
+                std::memcpy(&value, p + offset, sizeof(value));
+                return value;
+            }
+        }
+        return gpu_memory.Read<u64>(addr);
+    }};
     const auto cbuf_address{[&](u32 cbuf) -> GPUVAddr {
         return cbuf < cbufs.size() && ((qmd.const_buffer_enable_mask >> cbuf) & 1) != 0
                    ? cbufs[cbuf].Address()
                    : GPUVAddr{};
     }};
+    const u64 storage_alignment = device.GetStorageBufferAlignment();
+    const GPUVAddr storage_align_mask = ~(GPUVAddr{(std::max)(storage_alignment, u64{1})} - 1);
+    const auto storage_base{[&](u32 binding) -> GPUVAddr {
+        if (binding >= info.storage_buffers_descriptors.size()) {
+            return 0;
+        }
+        const auto& desc = info.storage_buffers_descriptors[binding];
+        const GPUVAddr cbuf = cbuf_address(desc.cbuf_index);
+        if (cbuf == 0) {
+            return 0;
+        }
+        GPUVAddr base = read_u64(cbuf + desc.cbuf_offset);
+        if (base != 0 && desc.indirect_offset != ~0U) {
+            base = read_u64(base + desc.indirect_offset);
+        }
+        return base & storage_align_mask;
+    }};
     const auto read_raw{[&](const auto& desc, u32 index) -> u32 {
         if (desc.handle_program != ~0U) {
-            return VideoCommon::EvaluateTextureHandle(info, desc.handle_program, gpu_memory,
-                                                      cbuf_address,
-                                                      device.GetStorageBufferAlignment(), index);
+            return VideoCommon::EvaluateTextureHandleCached(info, desc.handle_program, cbuf_address,
+                                                            read_u32, storage_base, index);
         }
         ASSERT(((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1) != 0);
         const u32 offset{desc.cbuf_offset + (index << desc.size_shift)};
@@ -811,17 +851,17 @@ void ComputePipeline::ConfigureBack(Tegra::Engines::KeplerCompute& kepler_comput
                 ASSERT(((qmd.const_buffer_enable_mask >> desc.secondary_cbuf_index) & 1) != 0);
                 const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].Address() +
                                              desc.secondary_cbuf_offset};
-                return (gpu_memory.Read<u32>(addr) << desc.shift_left) |
-                       (gpu_memory.Read<u32>(separate_addr) << desc.secondary_shift_left);
+                return (read_u32(addr) << desc.shift_left) |
+                       (read_u32(separate_addr) << desc.secondary_shift_left);
             }
         }
-        return gpu_memory.Read<u32>(addr);
+        return read_u32(addr);
     }};
     for (const auto& desc : info.texture_descriptors) {
         if (desc.count > 1 && desc.handle_program != ~0U) {
-            VideoCommon::EvaluateTextureHandles(info, desc.handle_program, gpu_memory, cbuf_address,
-                                                device.GetStorageBufferAlignment(), desc.count,
-                                                [&](u32, u32 raw) { half.handles.push_back(raw); });
+            VideoCommon::EvaluateTextureHandlesCached(
+                info, desc.handle_program, cbuf_address, read_u32, storage_base, desc.count,
+                [&](u32, u32 raw) { half.handles.push_back(raw); });
             continue;
         }
         for (u32 index = 0; index < desc.count; ++index) {

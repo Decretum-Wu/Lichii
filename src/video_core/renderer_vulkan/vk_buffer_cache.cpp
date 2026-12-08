@@ -209,8 +209,7 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept {
     return *this;
 }
 
-void Buffer::MarkUsage(u64 offset, u64 size) noexcept {
-    const u64 now = arena->Now();
+void Buffer::MarkUsageSlow(u64 offset, u64 size, u64 now) noexcept {
     if (last_usage_tick != 0 && last_usage_tick != now) {
         const u64 mapped = arena->MappedFast(now);
         if (last_usage_tick <= mapped || prev_usage_tick == 0 || prev_usage_tick <= mapped) {
