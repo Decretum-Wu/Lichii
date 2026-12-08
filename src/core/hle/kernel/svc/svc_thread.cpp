@@ -120,6 +120,23 @@ Result StartThread(Core::System& system, Handle thread_handle) {
         }
     }
 
+    {
+        auto& kernel = system.Kernel();
+        const auto& build_id = system.GetApplicationProcessBuildID();
+        u64 build_id_prefix = 0;
+        for (size_t i = 0; i < sizeof(u64); ++i) {
+            build_id_prefix = (build_id_prefix << 8) | build_id[i];
+        }
+        KScopedSchedulerLock sl{kernel};
+        KThread& caller = GetCurrentThread(kernel);
+        if (NeedsStarvedWorkerSlices(GetCurrentProcess(kernel).GetProgramId(), build_id_prefix,
+                                     caller.GetActiveCore(), caller.GetPriority(),
+                                     thread->GetActiveCore(), thread->GetPriority())) {
+            kernel.GlobalSchedulerContext().AddStarvedWorker(kernel, &caller,
+                                                             thread.GetPointerUnsafe());
+        }
+    }
+
     // On hardware a started thread that can run begins within microseconds. An emulated core takes
     // longer (wake-up, JIT), so let the thread reach its first SVC before the caller carries on.
     // Mario Tennis Fever's boot stub reuses the stack arguments it gave its threads right after
