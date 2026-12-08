@@ -809,6 +809,13 @@ TEST_CASE("Boot version tolerates an XCI with no secure partition", "[boot-versi
     CHECK(loader.ReadBootVersion(system).empty());
 }
 
+TEST_CASE("Missing title key names the generation without blaming old keys", "[nca_discovery]") {
+    const auto text = Loader::GetResultStatusString(Loader::ResultStatus::ErrorMissingTitlekey, 23);
+    CHECK(text.find("title key") != std::string::npos);
+    CHECK(text.find("uses key generation 23") != std::string::npos);
+    CHECK(text.find("older") == std::string::npos);
+}
+
 TEST_CASE("NSP discovery skips unreadable NCA metadata", "[core][file_sys][nca_discovery]") {
     if (Core::Crypto::KeyManager::Instance().HasKey(Core::Crypto::S256KeyType::Header)) {
         SKIP("A header key is installed");
