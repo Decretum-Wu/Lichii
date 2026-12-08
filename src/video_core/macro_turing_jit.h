@@ -129,6 +129,14 @@ public:
     template <typename Read, typename Emit>
     Result Execute(Word start, std::vector<Word>& parameters, std::span<Word> data_ram, Read read,
                    Emit emit, Word* last_pc, const FastAccess& fast) {
+        return Execute(start, std::span<const Word>{parameters}, parameters, data_ram,
+                       std::move(read), std::move(emit), last_pc, fast);
+    }
+
+    template <typename Read, typename Emit>
+    Result Execute(Word start, std::span<const Word> initial_params, std::vector<Word>& fifo,
+                   std::span<Word> data_ram, Read read, Emit emit, Word* last_pc,
+                   const FastAccess& fast) {
         State state;
         // Direct zero loop avoids MSVC STL's non-inlined _Is_all_bits_zero/memset under /Ob1.
         for (Word& r : state.regs) {
@@ -142,10 +150,10 @@ public:
         state.end_next = state.stopped = state.cancel_end = 0;
         state.start = start;
         state.steps = 1000000;
-        state.params = parameters.data();
-        state.params_size = static_cast<Word>(parameters.size());
+        state.params = initial_params.data();
+        state.params_size = static_cast<Word>(initial_params.size());
         state.dram = data_ram.data();
-        state.fifo = &parameters;
+        state.fifo = &fifo;
         state.fast_regs = fast.regs;
         state.fast_shadow = fast.shadow;
         state.fast_skip_mask = fast.skip_mask;

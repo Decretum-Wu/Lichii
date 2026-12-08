@@ -160,8 +160,9 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
     }
     if (!acquire.WaitsToReach()) {
         VideoCommon::AcquireUnsettled why{};
-        const auto settled =
-            split.SettledWordAt(dma_pusher.memory_manager, acquire.address, *device, why);
+        std::optional<u32> cache_only_value;
+        const auto settled = split.SettledWordAt(dma_pusher.memory_manager, acquire.address,
+                                                 *device, why, &cache_only_value);
         if (settled) {
             if (acquire.Matches(settled->value)) {
                 if (!settled->release) {
@@ -172,6 +173,12 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
             }
             // The word is settled (no queued write can change it) and does not match yet: wait
             // without draining, using the 1 ms safety valve as WaitsToReach does.
+            return AcquireCheck::NotMet;
+        }
+        if (cache_only_value && !acquire.Matches(*cache_only_value)) {
+            // Only shader-cache stores (Writes::Caches) are unsettled and the current word does
+            // not match: waiting without draining never passes early, and the 1 ms safety valve
+            // drains if a shader store was actually supposed to meet it.
             return AcquireCheck::NotMet;
         }
         VideoCommon::Count(stats.drain_operation);
