@@ -4751,7 +4751,9 @@ void TextureCache<P>::DetachAliasesAndOverlaps(ImageBase& image, ImageId image_i
 
 template <class P>
 void TextureCache<P>::MarkSparseTilesPending(Image& image, ImageId image_id, ImageFlagBits flag) {
-    image.flags |= flag;
+    // CpuModified as well, so that the paths that skip PrepareImage for an unmodified image
+    // still reach the refresh.
+    image.flags |= flag | ImageFlagBits::CpuModified;
     NoteSamplingChange();
     if (std::ranges::find(sparse_tiles_pending, image_id) == sparse_tiles_pending.end()) {
         sparse_tiles_pending.push_back(image_id);
@@ -4782,8 +4784,19 @@ void TextureCache<P>::DropSparseTilesPending(Image& image, ImageId image_id) {
             UntrackImage(image, image_id);
         }
     }
+    NoteSamplingChange();
     image.dirty_layers.clear();
     image.flags |= ImageFlagBits::Remapped;
+}
+
+template <class P>
+void TextureCache<P>::DropForeignSparseTiles(ImageId image_id) {
+    Image& image = slot_images[image_id];
+    if (True(image.flags &
+             (ImageFlagBits::SparseTilesUnmapped | ImageFlagBits::SparseTilesRemapped)) &&
+        image.address_space != current_address_space) {
+        DropSparseTilesPending(image, image_id);
+    }
 }
 
 template <class P>
@@ -4869,6 +4882,7 @@ void TextureCache<P>::RefreshUnmappedSparseTiles(Image& image, ImageId image_id,
         }
         image.dirty_ranges.clear();
         image.flags |= ImageFlagBits::CpuModified;
+        NoteSamplingChange();
         ++sparse_tiles_refreshed;
         static u32 logged{};
         if (logged++ < 16 || (sparse_tiles_refreshed & 63) == 0) {
@@ -5448,6 +5462,7 @@ ImageId TextureCache<P>::FindImage(const ImageInfo& info, GPUVAddr gpu_addr,
     ImageId image_id{};
     boost::container::small_vector<ImageId, 8> image_ids;
     const auto lambda = [&](ImageId existing_image_id, ImageBase& existing_image) {
+        DropForeignSparseTiles(existing_image_id);
         if (True(existing_image.flags & ImageFlagBits::Remapped)) {
             return false;
         }
@@ -5945,6 +5960,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     join_alias_indices.clear();
     const bool this_is_linear = info.type == ImageType::Linear;
     const auto region_check = [&](ImageId overlap_id, ImageBase& overlap) {
+        DropForeignSparseTiles(overlap_id);
         if (True(overlap.flags & ImageFlagBits::Remapped)) {
             join_ignore_textures.insert(overlap_id);
             return;
@@ -5998,6 +6014,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     ForEachImageInRegion(cpu_addr, size_bytes, region_check);
     const auto region_check_gpu = [&](ImageId overlap_id, ImageBase& overlap) {
         if (!join_overlaps_found.contains(overlap_id)) {
+            DropForeignSparseTiles(overlap_id);
             if (True(overlap.flags & ImageFlagBits::Remapped)) {
                 join_ignore_textures.insert(overlap_id);
             }

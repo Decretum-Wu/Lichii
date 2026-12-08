@@ -300,6 +300,10 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     /// mapping changed.
     void DropSparseTilesPending(Image& image, ImageId image_id);
 
+    /// Drops a lookup's candidate that another address space left owed a tile reset: once out of
+    /// the queue it is no longer refreshed before the lookup sees it.
+    void DropForeignSparseTiles(ImageId image_id);
+
     /// Removes the image from the alias and overlap lists of every image in its own lists.
     void DetachAliasesAndOverlaps(ImageBase& image, ImageId image_id);
 
