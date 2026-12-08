@@ -5010,11 +5010,15 @@ bool RasterizerVulkan::BackTakesInvalidation(std::span<const std::pair<DAddr, Si
             }
         }
         PostRenderOp(VideoCommon::GpuSplit::PostedOp::Invalidation,
-                     [this, rest, posted = std::move(posted)] {
+                     [this, rest, site, posted = std::move(posted)] {
                          if (True(rest & CacheType::TextureCache)) {
                              std::scoped_lock lock{texture_cache.mutex};
                              for (const auto& [addr, size] : posted) {
-                                 texture_cache.WriteMemory(addr, size);
+                                 if (site == Site::Gather || site == Site::Draw) {
+                                     texture_cache.WriteMemoryUnknownCoverage(addr, size);
+                                 } else {
+                                     texture_cache.WriteMemory(addr, size);
+                                 }
                              }
                          }
                          if (True(rest & CacheType::QueryCache)) {
@@ -5079,7 +5083,7 @@ void RasterizerVulkan::InvalidateCachedWrites(
     if (texture_hit) {
         std::scoped_lock lock{texture_cache.mutex};
         for (const auto& [addr, size] : sequences) {
-            texture_cache.WriteMemory(addr, size);
+            texture_cache.WriteMemoryUnknownCoverage(addr, size);
         }
     }
     if (Settings::SkipCpuInnerInvalidation()) {
@@ -5187,7 +5191,7 @@ void RasterizerVulkan::OnCacheInvalidations(std::span<const std::pair<DAddr, u64
         std::scoped_lock lock{texture_cache.mutex};
         for (const auto& range : ranges) {
             if (valid(range)) {
-                texture_cache.WriteMemory(range.first, range.second);
+                texture_cache.WriteMemoryUnknownCoverage(range.first, range.second);
             }
         }
     }
@@ -5229,14 +5233,26 @@ void RasterizerVulkan::OnCacheInvalidations(std::span<const std::pair<DAddr, u64
 }
 
 void RasterizerVulkan::OnCacheInvalidation(DAddr addr, u64 size) {
-    RENDER_LEND(OnCacheInvalidation(addr, size))
+    CacheInvalidation(addr, size, false);
+}
+
+void RasterizerVulkan::OnPageFaultInvalidation(DAddr addr, u64 size) {
+    CacheInvalidation(addr, size, true);
+}
+
+void RasterizerVulkan::CacheInvalidation(DAddr addr, u64 size, bool unknown_coverage) {
+    RENDER_LEND(CacheInvalidation(addr, size, unknown_coverage))
     if (addr == 0 || size == 0) {
         return;
     }
 
     {
         std::scoped_lock lock{texture_cache.mutex};
-        texture_cache.WriteMemory(addr, size);
+        if (unknown_coverage) {
+            texture_cache.WriteMemoryUnknownCoverage(addr, size);
+        } else {
+            texture_cache.WriteMemory(addr, size);
+        }
     }
     {
         std::scoped_lock lock{buffer_cache.mutex};
@@ -5245,8 +5261,8 @@ void RasterizerVulkan::OnCacheInvalidation(DAddr addr, u64 size) {
     pipeline_cache.InvalidateRegion(addr, size);
 }
 
-bool RasterizerVulkan::TryCacheInvalidation(DAddr addr, u64 size) {
-    RENDER_LEND_RESULT(TryCacheInvalidation(addr, size))
+bool RasterizerVulkan::TryPageFaultInvalidation(DAddr addr, u64 size) {
+    RENDER_LEND_RESULT(TryPageFaultInvalidation(addr, size))
     if (addr == 0 || size == 0) return true;
     {
         std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
@@ -5255,7 +5271,7 @@ bool RasterizerVulkan::TryCacheInvalidation(DAddr addr, u64 size) {
         const DAddr page_begin = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);
         const DAddr page_end = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE);
         if (buffer_cache.IsRegionGpuModified(page_begin, page_end - page_begin)) return false;
-        texture_cache.WriteMemory(addr, size);
+        texture_cache.WriteMemoryUnknownCoverage(addr, size);
         buffer_cache.WriteMemory(addr, size);
     }
     pipeline_cache.InvalidateRegion(addr, size);
@@ -6852,6 +6868,18 @@ bool AccelerateDMA::BufferToImage(const Tegra::DMA::ImageCopy& copy_info,
                                   const Tegra::DMA::BufferOperand& buffer_operand,
                                   const Tegra::DMA::ImageOperand& image_operand) {
     return DmaBufferImageCopy<true>(copy_info, buffer_operand, image_operand);
+}
+
+bool AccelerateDMA::UsesMaxwellGobLayout(GPUVAddr address, size_t size) {
+    RENDER_LEND_RESULT(UsesMaxwellGobLayout(address, size))
+    std::scoped_lock lock{texture_cache.mutex};
+    return texture_cache.UsesMaxwellGobLayoutAt(address, size);
+}
+
+void AccelerateDMA::InvalidateNativeGobWrite(GPUVAddr address, size_t size) {
+    RENDER_LEND(InvalidateNativeGobWrite(address, size))
+    std::scoped_lock lock{texture_cache.mutex};
+    texture_cache.InvalidateNativeGobWrite(address, size);
 }
 
 template <typename F>

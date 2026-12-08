@@ -1492,7 +1492,7 @@ struct Memory::Impl {
         auto& gpu = system.GPU();
         gpu_device_memory->ApplyOpOnPointer(
             p, core_memory_states[core].scratch_buffer,
-            [&](DAddr address) { gpu.InvalidateRegion(address, size, true); });
+            [&](DAddr address) { gpu.InvalidateFaultedPage(address, size); });
     }
 
 #ifdef HAS_NATIVE_PAGE_PROTECTION
@@ -1601,8 +1601,7 @@ struct Memory::Impl {
             if (write) {
                 InvalidateGPUMemory(reinterpret_cast<u8*>(ptr + address), LICHII_PAGESIZE);
             } else {
-                const auto* host = GetPointerImpl(address, []() {}, []() {});
-                DownloadFromRasterizer(host, address, LICHII_PAGESIZE);
+                DownloadFromRasterizer(address, LICHII_PAGESIZE);
             }
             lock.lock();
             const auto [current_ptr, current_type, current_block] =

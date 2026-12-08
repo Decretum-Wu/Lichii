@@ -276,8 +276,11 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     /// SparseTiles images: notes a written range, uploaded with the next refresh.
     void MarkRangeWritten(Image& image, DAddr cpu_addr, size_t size);
 
+    enum class WriteCoverage { Exact, Unknown, NativeGob };
+
     /// What a CPU write of [cpu_addr, +size) does to an image over it.
-    void MarkImageWritten(ImageId image_id, Image& image, DAddr cpu_addr, size_t size);
+    void MarkImageWritten(ImageId image_id, Image& image, DAddr cpu_addr, size_t size,
+                          WriteCoverage coverage = WriteCoverage::Exact);
 
     /// SparseTiles images: binds and uploads the parts written since the last upload.
     void RefreshSparseTiles(Image& image);
@@ -566,6 +569,8 @@ public:
     /// Mark images in a range as modified from the CPU
     void WriteMemory(DAddr cpu_addr, size_t size);
 
+    void WriteMemoryUnknownCoverage(DAddr cpu_addr, size_t size);
+
     /// After a DMA copy of [src_addr, +size) to [dest_addr, +size) in guest memory: marks the
     /// images over the destination whose contents guest memory now holds. gpu_written_dest are
     /// the destination ranges that took buffer cache GPU writes, which guest memory lacks.
@@ -640,6 +645,13 @@ public:
 
     /// Return true when a CPU region is modified from the GPU
     [[nodiscard]] bool IsRegionGpuModified(DAddr addr, size_t size);
+
+    /// Return true when block-linear guest data in [gpu_addr, gpu_addr + size) belongs to an
+    /// image read in the Maxwell GOB order, and no image the GPU wrote in the native order is
+    /// there; a native GPU-written image anywhere in the range keeps the native order.
+    [[nodiscard]] bool UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size);
+
+    void InvalidateNativeGobWrite(GPUVAddr gpu_addr, size_t size);
 
     [[nodiscard]] bool IsRescaling() const noexcept;
 
@@ -1102,7 +1114,9 @@ private:
     u64 overlap_download_images{};
     u64 overlap_download_bytes{};
     u64 overlap_download_wait_us{};
-    void ClearStale(DAddr addr, size_t size);
+    void ClearStale(DAddr addr, size_t size, bool keep_native_gob = false);
+    void WriteMemory(DAddr cpu_addr, size_t size, WriteCoverage coverage);
+    void MarkNativeGobPages(DAddr addr, size_t size);
     /// The memory manager a downloaded image is written back through (see WriteBackMemory), or
     /// null when no live address space maps it.
     std::shared_ptr<Tegra::MemoryManager> WriteBackMemory(const ImageBase& image);
@@ -1113,6 +1127,10 @@ private:
     /// Clears every device range [gpu_addr, gpu_addr + size) maps to in memory.
     void ClearStaleGpu(Tegra::MemoryManager& memory, GPUVAddr gpu_addr, size_t size);
     StalePages stale_pages;
+    /// Zelda NS2E: pages left in native order (or stale) by an evicted GPU image or written in native
+    /// order by a software DMA. A complete page replacement or unmap removes the marker;
+    /// while marked, hinted views and DMA keep the native order.
+    StalePages native_order_pages;
     u64 tc_stale_skips{};        ///< Uploads skipped (last 600 frames)
     u64 tc_stale_skip_bytes{};
     u64 tc_stale_gpu_written{};  ///< Stale but buffer-written pages: uploaded after all
