@@ -217,17 +217,21 @@ void StateAccess::CaptureChannel(Writer& writer, ChannelState& channel) {
     PutRegs(writer, StateKind::KeplerMemory, id, payload.kepler_memory.regs);
 }
 
-void StateAccess::CaptureGlobals(Writer& writer, ChannelState* any_channel,
+void StateAccess::CaptureGlobals(Writer& writer, std::span<ChannelState* const> channels,
                                  Tegra::Host1x::SyncpointManager& syncpoints) {
-    if (any_channel != nullptr) {
-        if (const auto& context = any_channel->payload->maxwell_3d.native_macro_context) {
-            Bytes bytes;
-            PutMacroEngine(bytes, context->engine);
-            bytes.Put(context->positions);
-            PutMacroEngine(bytes, context->compute_engine);
-            bytes.Put(context->compute_positions);
-            Emit(writer, StateKind::MacroContext, -1, bytes);
+    std::vector<const Tegra::NativeMacroContext*> contexts;
+    for (ChannelState* const channel : channels) {
+        const auto& context = channel->payload->maxwell_3d.native_macro_context;
+        if (!context || std::ranges::find(contexts, context.get()) != contexts.end()) {
+            continue;
         }
+        contexts.push_back(context.get());
+        Bytes bytes;
+        PutMacroEngine(bytes, context->engine);
+        bytes.Put(context->positions);
+        PutMacroEngine(bytes, context->compute_engine);
+        bytes.Put(context->compute_positions);
+        Emit(writer, StateKind::MacroContext, channel->bind_id, bytes);
     }
     {
         Bytes bytes;
@@ -253,6 +257,16 @@ void StateAccess::CaptureGlobals(Writer& writer, ChannelState* any_channel,
         }
         Emit(writer, StateKind::SemaphoreRegions, -1, bytes);
     }
+}
+
+bool StateAccess::SharedMacroContext(std::span<const Record> states) {
+    return std::ranges::any_of(states, [](const Record& state) {
+        if (!HasPayload(state, sizeof(StateRecord))) {
+            return false;
+        }
+        const auto& header = state.As<StateRecord>();
+        return header.kind == static_cast<u32>(StateKind::MacroContext) && header.channel == -1;
+    });
 }
 
 bool StateAccess::Restore(const Record& record, u32 version, ChannelState* channel,
@@ -371,10 +385,11 @@ bool StateAccess::Restore(const Record& record, u32 version, ChannelState* chann
     case StateKind::KeplerMemory:
         return GetRegs(cursor, channel->payload->kepler_memory.regs);
     case StateKind::MacroContext: {
-        if (any_channel == nullptr || !any_channel->payload) {
+        ChannelState* const target = channel != nullptr ? channel : any_channel;
+        if (target == nullptr || !target->payload) {
             return false;
         }
-        const auto& context = any_channel->payload->maxwell_3d.native_macro_context;
+        const auto& context = target->payload->maxwell_3d.native_macro_context;
         if (!context) {
             LOG_ERROR(HW_GPU, "GPU trace: the trace has Switch 2 macros, the replay's channels don't");
             return false;

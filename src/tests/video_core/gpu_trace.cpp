@@ -11,18 +11,22 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/scope_exit.h"
 #include "core/core.h"
 #include "tests/common/temp_dir.h"
 #include "tests/core/system_test_context.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/dma_pusher.h"
+#include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/gpu_trace/sample.h"
 #include "video_core/gpu_trace/state.h"
 #include "video_core/gpu_trace/trace_file.h"
 #include "video_core/host1x/syncpoint_manager.h"
+#include "video_core/macro.h"
 #include "video_core/memory_manager.h"
 #include "video_core/native_qmd.h"
+#include "video_core/nx2.h"
 
 namespace {
 using namespace VideoCommon::GpuTrace;
@@ -324,7 +328,8 @@ TEST_CASE("A format 1 trace's pusher and QMD state records restore",
     {
         Writer writer{path};
         REQUIRE(writer.IsOpen());
-        StateAccess::CaptureGlobals(writer, channel.get(), syncpoints);
+        const std::array channels{channel.get()};
+        StateAccess::CaptureGlobals(writer, channels, syncpoints);
         REQUIRE(writer.Finish());
     }
     std::vector<u8> captured;
@@ -344,4 +349,71 @@ TEST_CASE("A format 1 trace's pusher and QMD state records restore",
     CHECK(std::memcmp(captured.data() + sizeof(address), state.data(), state.size() - 1) == 0);
     CHECK_FALSE(StateAccess::Restore(old_qmds, FormatVersion, nullptr, channel.get(), syncpoints));
     shared.CopyStates(kept);
+}
+
+TEST_CASE("A GPU trace keeps the macros of each process's channels apart",
+          "[video_core][gpu_trace]") {
+    ScopedSystemTestContext context;
+    Core::System system;
+    Tegra::MemoryManager memory_manager{system};
+    Tegra::Host1x::SyncpointManager syncpoints;
+    const bool ampere = Tegra::g_nx2_ampere.exchange(true);
+    SCOPE_EXIT {
+        Tegra::g_nx2_ampere = ampere;
+    };
+    const auto open = [&](s32 bind_id, u64 program_id) {
+        auto channel = std::make_unique<Tegra::Control::ChannelState>(bind_id);
+        channel->memory_manager = &memory_manager;
+        channel->Init(system, program_id);
+        return channel;
+    };
+    // Mario Kart World's channels, then the error applet's.
+    const auto game = open(0, 0x0400C3F00006E000ULL);
+    const auto game_second = open(1, 0x0400C3F00006E000ULL);
+    const auto applet = open(2, 0x0100000000001005ULL);
+    auto& game_engine = game->payload->maxwell_3d;
+    auto& applet_engine = applet->payload->maxwell_3d;
+    game_engine.GetNativeMacroEngine().native_code[0xa8 * 3] = 0x111;
+    game_engine.GetNativeMacroPositions()[0] = 0xa8;
+    applet_engine.GetNativeMacroEngine().native_code[0xa8 * 3] = 0x222;
+    applet_engine.GetNativeMacroPositions()[0] = 0x10;
+
+    const Tests::TempDir directory{"lichii-gpu-trace-macro-contexts"};
+    const auto path = directory / "trace.lxtrace";
+    {
+        Writer writer{path};
+        REQUIRE(writer.IsOpen());
+        const std::array channels{game.get(), game_second.get(), applet.get()};
+        StateAccess::CaptureGlobals(writer, channels, syncpoints);
+        REQUIRE(writer.Finish());
+    }
+    std::vector<Record> contexts;
+    {
+        Reader reader{path};
+        while (auto record = reader.Next()) {
+            if (record->type == RecordType::State &&
+                record->As<StateRecord>().kind == static_cast<u32>(StateKind::MacroContext)) {
+                contexts.push_back(std::move(*record));
+            }
+        }
+    }
+    std::filesystem::remove(path);
+    REQUIRE(contexts.size() == 2);
+    CHECK(contexts[0].As<StateRecord>().channel == 0);
+    CHECK(contexts[1].As<StateRecord>().channel == 2);
+    CHECK_FALSE(StateAccess::SharedMacroContext(contexts));
+    // An earlier build's trace: one context for all its channels, under none.
+    const std::array legacy{StateOf(
+        StateKind::MacroContext, -1,
+        std::span<const u8>{contexts[0].payload}.subspan(sizeof(StateRecord)))};
+    CHECK(StateAccess::SharedMacroContext(legacy));
+
+    game_engine.GetNativeMacroEngine().native_code.fill(0);
+    applet_engine.GetNativeMacroEngine().native_code.fill(0);
+    REQUIRE(StateAccess::Restore(contexts[0], FormatVersion, game.get(), applet.get(), syncpoints));
+    REQUIRE(StateAccess::Restore(contexts[1], FormatVersion, applet.get(), game.get(), syncpoints));
+    CHECK(game_engine.GetNativeMacroEngine().native_code[0xa8 * 3] == 0x111);
+    CHECK(game_engine.GetNativeMacroPositions()[0] == 0xa8);
+    CHECK(applet_engine.GetNativeMacroEngine().native_code[0xa8 * 3] == 0x222);
+    CHECK(applet_engine.GetNativeMacroPositions()[0] == 0x10);
 }

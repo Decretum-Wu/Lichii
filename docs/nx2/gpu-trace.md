@@ -51,7 +51,7 @@ A 64-byte header (magic `LXGTRACE`, format version, header size), then one zstd 
 
 1. `Config`: JSON with the program id, whether it is a Switch 2 title, the memory layout and the output size.
 2. Maps: `AddressSpace` (a GMMU with its page geometry), `GmmuMap`, `SmmuMap` (device pages to physical pages, so aliasing survives).
-3. `Channel` per GPU channel, then `State` records: engine registers, the pusher's method state, the Switch 2 macro RAM, QMD scheduler state, syncpoints and semaphore regions (`gpu_trace/state.h`).
+3. `Channel` per GPU channel, then `State` records: engine registers, the pusher's method state, the Switch 2 macro RAM of each process, QMD scheduler state, syncpoints and semaphore regions (`gpu_trace/state.h`).
 4. `Memory`: physical ranges and their content. Content is a `Blob` stored once and named by its XXH3-128 hash, so identical pages cost nothing after the first.
 5. `SnapshotEnd`, then the stream: `Memory` (a CPU write the GPU sees from that point on), `Submit` (GPFIFO entries, prefetch words, submit-time word copies), map changes, `Present` (the layers and fences of a composite request) and `Resume`.
 6. `End`.

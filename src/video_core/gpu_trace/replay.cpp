@@ -359,6 +359,7 @@ bool Replayer::BringUp(std::string& error) {
         MapGmmu(map);
     }
 
+    const bool shared_macros = StateAccess::SharedMacroContext(states);
     Tegra::Control::ChannelState* any_channel = nullptr;
     for (const ChannelRecord& record : channel_records) {
         auto* const manager = AddressSpace(record.address_space);
@@ -369,7 +370,7 @@ bool Replayer::BringUp(std::string& error) {
         }
         auto channel = system.GPU().AllocateChannel();
         channel->memory_manager = manager;
-        system.GPU().InitChannel(*channel, program_id);
+        system.GPU().InitChannel(*channel, shared_macros ? program_id : record.program_id);
         any_channel = channel.get();
         channels.emplace(record.bind_id, std::move(channel));
     }

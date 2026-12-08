@@ -3,6 +3,9 @@
 
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <mutex>
+#include <unordered_map>
+
 #include "common/assert.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/dma_pusher.h"
@@ -26,14 +29,19 @@ constexpr u32 NvkM2mfSubchannel = 2;
 constexpr u32 Nvk2DSubchannel = 3;
 constexpr u32 NvkCopySubchannel = 4;
 
-// Switch 2 channels of a process share one TSG, whose graphics context holds the macro RAM.
-std::shared_ptr<NativeMacroContext> Nx2MacroContext() {
-    static const auto context = [] {
-        auto created = std::make_shared<NativeMacroContext>();
-        created->engine.native_turing = true;
-        created->compute_engine.native_turing = true;
-        return created;
-    }();
+// Switch 2 channels of a process share one TSG, whose graphics context holds the macro RAM. A
+// library applet is another process with its own: its NVN uploads its macros there, not over the
+// application's (Mario Kart World under an LLE error applet).
+std::shared_ptr<NativeMacroContext> Nx2MacroContext(u64 program_id) {
+    static std::mutex mutex;
+    static std::unordered_map<u64, std::shared_ptr<NativeMacroContext>> contexts;
+    std::scoped_lock lock{mutex};
+    auto& context = contexts[program_id];
+    if (!context) {
+        context = std::make_shared<NativeMacroContext>();
+        context->engine.native_turing = true;
+        context->compute_engine.native_turing = true;
+    }
     return context;
 }
 
@@ -76,7 +84,7 @@ void ChannelState::Init(Core::System& system, u64 program_id_) {
         // Switch 2 command streams use Ampere classes with Turing+ (MME64) macros, and its
         // block-linear surfaces the console's GOB swizzle.
         memory_manager->EnableNativeTiling();
-        const auto macros = Nx2MacroContext();
+        const auto macros = Nx2MacroContext(program_id);
         payload->maxwell_3d.SetNativeMacroContext(macros);
         payload->maxwell_3d.SetNativeTuringMacroMode(true);
         payload->kepler_compute.SetNativeMacroMode(&macros->engine, macros->positions,
