@@ -1082,6 +1082,71 @@ TEST_CASE("Hinted BC7 lookup waits for GPU-written native overlap bytes",
     }
 }
 
+TEST_CASE("A native GOB software DMA keeps provenance through destination invalidation",
+          "[video_core][texture_cache][gob_layout]") {
+    using namespace VideoCommon;
+
+    Fixture f;
+    auto& cache = *f.cache;
+    const u64 saved_program_id = Settings::GetCurrentProgramID();
+    SCOPE_EXIT { Settings::SetCurrentProgramID(saved_program_id); };
+    Settings::SetCurrentProgramID(TotkNs2eProgramId);
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    auto info = MakeInfo();
+    info.native_tiling = true;
+    const auto size = CalculateGuestSizeInBytes(info);
+    const auto image = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    Access::WriteGpu(cache, image, std::vector<u8>(CalculateUnswizzledSizeBytes(info), 0x5a));
+    Access::Delete(cache, image);
+    REQUIRE_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
+
+    const size_t write_size = GENERATE(512, 4096);
+    cache.InvalidateNativeGobWrite(gpu_addr, write_size);
+    CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
+
+    cache.WriteMemory(cpu_addr, size);
+    CHECK(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
+}
+
+TEST_CASE("Full guest texture replacement drops native GOB provenance even after a flush",
+          "[video_core][texture_cache][gob_layout]") {
+    using namespace VideoCommon;
+
+    Fixture f;
+    auto& cache = *f.cache;
+    const u64 saved_program_id = Settings::GetCurrentProgramID();
+    SCOPE_EXIT { Settings::SetCurrentProgramID(saved_program_id); };
+    Settings::SetCurrentProgramID(TotkNs2eProgramId);
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    auto info = MakeInfo();
+    info.native_tiling = true;
+    const auto size = CalculateGuestSizeInBytes(info);
+    const auto image = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    Access::WriteGpu(cache, image, std::vector<u8>(CalculateUnswizzledSizeBytes(info), 0x5a));
+
+    const bool flushed = GENERATE(false, true);
+    CAPTURE(flushed);
+    if (flushed) {
+        cache.DownloadMemory(cpu_addr, size);
+        REQUIRE_FALSE(cache.IsRegionGpuModified(cpu_addr, size));
+    }
+    CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
+
+    SECTION("A flush by itself does not change the layout after eviction") {
+        Access::Delete(cache, image);
+        CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
+    }
+    SECTION("A full guest upload does change the layout after eviction") {
+        const std::vector<u8> replacement(size, 0x73);
+        f.memory->WriteBlockUnsafe(gpu_addr, replacement.data(), size);
+        cache.WriteMemory(cpu_addr, size);
+        Access::Delete(cache, image);
+        CHECK(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
+    }
+}
+
 TEST_CASE("Cached Xenoblade LUT layout is invalidated by a conflicting write",
           "[video_core][texture_cache][gob_layout]") {
     using namespace VideoCommon;

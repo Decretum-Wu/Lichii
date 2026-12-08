@@ -13,6 +13,12 @@ namespace VideoCommon {
 using Tegra::Texture::TICEntry;
 using VideoCore::Surface::PixelFormat;
 
+inline constexpr u64 TotkNs2eProgramId = 0x0400F2C0115B6001ULL;
+
+[[nodiscard]] constexpr bool UsesZeldaMaxwellGob(u64 program_id) {
+    return program_id == TotkNs2eProgramId;
+}
+
 // Native descriptors address the selected view directly. The legacy NVN
 // layer-base bookkeeping is not an additional array prefix for this ABI.
 inline TICEntry TextureViewHeader(TICEntry entry, bool native) {

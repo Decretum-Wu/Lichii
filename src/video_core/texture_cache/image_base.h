@@ -170,8 +170,7 @@ struct ImageBase {
     /// frame_tick + 1 of the first frame a render pass other than a clear wrote it, or 0.
     u64 first_written_frame = 0;
     bool xenoblade_gob_view = false;
-    /// The GPU wrote this image (MarkModification). Unlike GpuModified, a flush back to guest
-    /// memory keeps it: those bytes stay in this image's GOB order.
+    /// The GPU wrote this image. A writeback keeps the GOB order; a full CPU replacement ends it.
     bool gpu_written = false;
     /// Levels whose every layer a shader last wrote through a storage view. Any other GPU write
     /// (render pass, clear, copy, alias copy) and an upload from guest memory clear them.

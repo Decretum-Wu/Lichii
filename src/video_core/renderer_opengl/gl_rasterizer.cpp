@@ -1559,4 +1559,9 @@ bool AccelerateDMA::UsesMaxwellGobLayout(GPUVAddr address, size_t size) {
     return texture_cache.UsesMaxwellGobLayoutAt(address, size);
 }
 
+void AccelerateDMA::InvalidateNativeGobWrite(GPUVAddr address, size_t size) {
+    std::scoped_lock lock{texture_cache.mutex};
+    texture_cache.InvalidateNativeGobWrite(address, size);
+}
+
 } // namespace OpenGL
