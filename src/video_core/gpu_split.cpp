@@ -817,12 +817,9 @@ std::optional<GpuSplit::SettledWord> GpuSplit::SettledWordAt(
     }
     FlushState();
     const u64 other_target = OtherWritesTarget(memory, address);
-    // Dedicated NVN2 queue semaphore first-pages are written by host/engine releases and the CPU,
-    // not shader stores (Writes::Caches); if a shader ever does write one, Nx2MayBeGpuWritten
-    // catches it below.
-    const bool queue_semaphore_page = Tegra::Nx2InSemaphoreFirstPage(address);
-    const u64 any_target =
-        queue_semaphore_page ? other_target : (std::min)(last_any_write, write_position);
+    // Shader stores (Writes::Caches) may write any page, queue semaphore first pages included:
+    // Nx2MayBeGpuWritten only shows them once the back ran them (RomainROCH on #3206).
+    const u64 any_target = (std::min)(last_any_write, write_position);
     auto queued = QueuedSemaphoreWriteAt(device_address);
     if (diverted) {
         if (const auto mirrored = QueuedMirrorSemaphoreWriteAt(device_address)) {
