@@ -5384,7 +5384,7 @@ bool RasterizerVulkan::WaitForSemaphoreRelease(DAddr addr) {
     auto& split = GpuSplit::Get();
     split.Run(
         [this, addr, &split, &waited] {
-            const auto wait_on_owner = [this, addr, &waited] {
+            auto wait_on_owner = [this, addr, &waited] {
                 if (query_cache.HoldsQueries(addr, sizeof(u32))) {
                     fence_manager.WaitPendingFences(true, true);
                     waited = true;
