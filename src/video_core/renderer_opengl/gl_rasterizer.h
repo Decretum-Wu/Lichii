@@ -63,6 +63,7 @@ public:
                        const Tegra::DMA::ImageOperand& dst) override;
 
     bool UsesMaxwellGobLayout(GPUVAddr address, size_t size) override;
+    void InvalidateNativeGobWrite(GPUVAddr address, size_t size) override;
 
 private:
     template <bool IS_IMAGE_UPLOAD>

@@ -61,8 +61,6 @@ namespace VideoCommon {
 
 inline constexpr u64 DkbProgramId = 0x040074A01BF12000ULL;
 
-inline constexpr u64 TotkNs2eProgramId = 0x0400F2C0115B6001ULL;
-
 [[nodiscard]] inline bool UsesXenobladeLutLayout(u64 program_id) {
     return program_id == 0x0400E95004038001ULL || program_id == 0x0400FF500E34A001ULL ||
            program_id == 0x0400453019AA8001ULL || program_id == 0x0100453019AA8000ULL;
@@ -70,7 +68,7 @@ inline constexpr u64 TotkNs2eProgramId = 0x0400F2C0115B6001ULL;
 
 /// Titles whose hinted textures (header word 2 bit 24) hold texels in the Maxwell GOB order.
 [[nodiscard]] inline bool UsesHintedMaxwellGob(u64 program_id) {
-    return UsesXenobladeLutLayout(program_id) || program_id == TotkNs2eProgramId;
+    return UsesXenobladeLutLayout(program_id) || UsesZeldaMaxwellGob(program_id);
 }
 
 /// EDEN_NATIVE_DRAW_DIAGNOSTICS is read once: getenv scans the whole environment block on Windows.
@@ -1415,13 +1413,15 @@ void TextureCache<P>::MarkStale(const ImageBase& image) {
 }
 
 template <class P>
-void TextureCache<P>::ClearStale(DAddr addr, size_t size) {
+void TextureCache<P>::ClearStale(DAddr addr, size_t size, bool native_gob_write) {
     stale_pages.Clear(addr, size, [this](DAddr run_addr, u64 run_size) {
         device_memory.UpdatePagesCachedCount(run_addr, run_size, -1);
     });
-    native_order_pages.Clear(addr, size, [this](DAddr run_addr, u64 run_size) {
-        device_memory.UpdatePagesCachedCount(run_addr, run_size, -1);
-    });
+    if (!native_gob_write) {
+        native_order_pages.Clear(addr, size, [this](DAddr run_addr, u64 run_size) {
+            device_memory.UpdatePagesCachedCount(run_addr, run_size, -1);
+        });
+    }
 }
 
 template <class P>
@@ -2971,25 +2971,38 @@ FramebufferId TextureCache<P>::GetFramebufferId(const RenderTargets& key) {
 
 template <class P>
 void TextureCache<P>::WriteMemory(DAddr cpu_addr, size_t size) {
+    WriteMemory(cpu_addr, size, false);
+}
+
+template <class P>
+void TextureCache<P>::WriteMemory(DAddr cpu_addr, size_t size, bool native_gob_write) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::WriteMemory");
     if (!async_overlap_downloads.empty()) {
         KeepGuestWrite(cpu_addr, size);
     }
-    ClearStale(cpu_addr, size);
-    ForEachImageInRegion(cpu_addr, size, [this, cpu_addr, size](ImageId image_id, Image& image) {
-        MarkImageWritten(image_id, image, cpu_addr, size);
-    });
+    ClearStale(cpu_addr, size, native_gob_write);
+    ForEachImageInRegion(cpu_addr, size,
+                         [this, cpu_addr, size, native_gob_write](ImageId image_id, Image& image) {
+                             MarkImageWritten(image_id, image, cpu_addr, size, native_gob_write);
+                         });
+    if (native_gob_write) {
+        MarkNativeGobPages(cpu_addr, size);
+    }
 }
 
 template <class P>
 void TextureCache<P>::MarkImageWritten(ImageId image_id, Image& image, DAddr cpu_addr,
-                                       size_t size) {
+                                       size_t size, bool native_gob_write) {
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
     InvalidateXenobladeGobViews(image);
-    if (image.info.native_tiling && True(image.flags & ImageFlagBits::GpuModified) &&
+    if (image.info.native_tiling &&
+        (native_gob_write || image.gpu_written || True(image.flags & ImageFlagBits::GpuModified)) &&
         HasGuestRange(image) && False(image.flags & ImageFlagBits::NonContiguous) &&
         cpu_addr <= image.cpu_addr && image.cpu_addr_end - cpu_addr <= size) {
-        image.flags |= ImageFlagBits::GuestReplacedContents;
+        image.gpu_written = native_gob_write;
+        if (True(image.flags & ImageFlagBits::GpuModified)) {
+            image.flags |= ImageFlagBits::GuestReplacedContents;
+        }
     }
     if (True(image.flags & ImageFlagBits::UnwrittenSparse)) {
         // Written at last: a backed image replaces it where it is used next.
@@ -4009,9 +4022,25 @@ bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
     if (mapped && !maxwell && !native) {
         // TotK's hinted textures all take the Maxwell order, so memory no image covers yet is
         // written in the order its first hinted upload will read.
-        return Settings::GetCurrentProgramID() == TotkNs2eProgramId;
+        return UsesZeldaMaxwellGob(Settings::GetCurrentProgramID());
     }
     return maxwell;
+}
+
+template <class P>
+void TextureCache<P>::InvalidateNativeGobWrite(GPUVAddr gpu_addr, size_t size) {
+    VideoCommon::GpuSplit::RenderOwned("TextureCache::InvalidateNativeGobWrite");
+    for (const auto& [cpu_addr, mapped_size] : gpu_memory->GetSubmappedDeviceRange(gpu_addr, size)) {
+        WriteMemory(cpu_addr, mapped_size, true);
+    }
+}
+
+template <class P>
+void TextureCache<P>::MarkNativeGobPages(DAddr cpu_addr, size_t size) {
+    native_order_pages.Mark(cpu_addr, size, [this](DAddr addr, u64 bytes) {
+        page_filter.Mark(addr, bytes);
+        device_memory.UpdatePagesCachedCount(addr, bytes, 1);
+    });
 }
 
 template <class P>
@@ -4846,7 +4875,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     const GPUVAddr image_gpu_addr = config.Address() - layer_offset;
     ImageId image_id{};
     const u64 program_id = Settings::GetCurrentProgramID();
-    const bool any_format = program_id == TotkNs2eProgramId;
+    const bool any_format = UsesZeldaMaxwellGob(program_id);
     bool xenoblade_gob = native && UsesHintedMaxwellGob(program_id) &&
                          IsMaxwellGobUpload(info, config, any_format);
     if (xenoblade_gob && any_format) {
@@ -6551,11 +6580,8 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
     if (image.gpu_written && image.info.native_tiling &&
         False(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous)) &&
-        Settings::GetCurrentProgramID() == TotkNs2eProgramId) {
-        native_order_pages.Mark(image.cpu_addr, image.guest_size_bytes,
-                                [this](DAddr addr, u64 size) {
-                                    device_memory.UpdatePagesCachedCount(addr, size, 1);
-                                });
+        UsesZeldaMaxwellGob(Settings::GetCurrentProgramID())) {
+        MarkNativeGobPages(image.cpu_addr, image.guest_size_bytes);
     }
     // Drop every decode still queued for it, whatever IsDecoding says: an image re-decoded while
     // a decode was in flight has two, and the first to finish clears the flag. A decode left

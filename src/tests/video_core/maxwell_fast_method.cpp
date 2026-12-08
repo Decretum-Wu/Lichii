@@ -44,6 +44,7 @@
 #include "video_core/nx2_list_indirect.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_null/null_rasterizer.h"
+#include "video_core/texture_cache/image_info.h"
 
 namespace VideoCommon {
 
@@ -343,6 +344,9 @@ class InvalidationRecorder final : public VideoCore::RasterizerInterface {
 public:
     using Ranges = std::vector<std::pair<DAddr, std::size_t>>;
 
+    explicit InvalidationRecorder(Tegra::Engines::AccelerateDMAInterface* dma_ = nullptr)
+        : dma{dma_} {}
+
     void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> sequences) override {
         inner.insert(inner.end(), sequences.begin(), sequences.end());
     }
@@ -372,7 +376,12 @@ public:
     VideoCore::RasterizerDownloadArea GetFlushArea(DAddr addr, u64 size) override {
         return {addr, addr + size, false};
     }
-    void InvalidateRegion(DAddr, u64, VideoCommon::CacheType) override {}
+    void InvalidateRegion(DAddr addr, u64 size, VideoCommon::CacheType which) override {
+        if (dma) {
+            direct.emplace_back(addr, size);
+            direct_types.push_back(which);
+        }
+    }
     void OnCacheInvalidation(DAddr, u64) override {}
     bool OnCPUWrite(DAddr, u64) override {
         return false;
@@ -387,12 +396,18 @@ public:
     void FlushCommands() override {}
     void TickFrame() override {}
     Tegra::Engines::AccelerateDMAInterface& AccessAccelerateDMA() override {
+        if (dma) {
+            return *dma;
+        }
         std::terminate();
     }
     void AccelerateInlineToMemory(GPUVAddr, size_t, std::span<const u8>) override {}
 
     Ranges inner;
     Ranges constant_data;
+    Ranges direct;
+    std::vector<VideoCommon::CacheType> direct_types;
+    Tegra::Engines::AccelerateDMAInterface* dma;
 };
 
 /// A Turing MME instruction that sends the next macro parameter to `method` (as in
@@ -791,6 +806,89 @@ TEST_CASE("GpuSplit CB batching preserves words at the GPU address space end",
         REQUIRE(engine->regs.const_buffer.offset == 8);
     }
     f.Compare();
+}
+
+TEST_CASE("Native GOB software DMA invalidates texture memory with its layout intact",
+          "[video_core][gob_layout]") {
+    using Tegra::Engines::MaxwellDMA;
+    using VideoCommon::CacheType;
+    struct NativeWriteRecorder : Null::AccelerateDMA {
+        void InvalidateNativeGobWrite(GPUVAddr addr, size_t size) override {
+            writes.emplace_back(addr, size);
+        }
+        std::vector<std::pair<GPUVAddr, size_t>> writes;
+    } dma_recorder;
+    InvalidationRecorder recorder{&dma_recorder};
+    Fixture f;
+    f.system.Initialize();
+    const u64 saved_program_id = Settings::GetCurrentProgramID();
+    SCOPE_EXIT { Settings::SetCurrentProgramID(saved_program_id); };
+    Settings::SetCurrentProgramID(VideoCommon::TotkNs2eProgramId);
+
+    Kernel::KProcess process{f.system.Kernel()};
+    SCOPE_EXIT { f.system.Kernel().UnregisterKernelObject(&process); };
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(20, 12);
+    process.GetMemory().SetCurrentPageTable(process);
+    const auto asid = f.device_memory.RegisterProcess(&process.GetMemory());
+    f.device_memory.BindInterface(&f.rasterizer);
+    f.memory.BindRasterizer(&recorder);
+    f.memory.EnableNativeTiling();
+    constexpr GPUVAddr src = 0x100000;
+    constexpr GPUVAddr dst = 0x200000;
+    constexpr size_t page_size = 0x1000;
+    constexpr std::array<DAddr, 4> device_addresses{0x10000, 0x11000, 0x20000, 0x30000};
+    SCOPE_EXIT {
+        for (DAddr address : device_addresses) {
+            f.device_memory.Unmap(address, page_size);
+        }
+        f.device_memory.UnregisterProcess(asid);
+    };
+    for (size_t i = 0; i < device_addresses.size(); ++i) {
+        const auto address = device_addresses[i];
+        auto* backing = f.physical.GetPointerFromRaw<u8>(address);
+        table.entries.GetAndFault(address / page_size)
+            .Store(false, Common::PageType::Memory, 1, reinterpret_cast<uintptr_t>(backing) - address);
+        f.device_memory.Map(address, address, page_size, asid);
+        std::memset(backing, i < 2 ? 0x5a : 0, page_size);
+        f.memory.Map((i < 2 ? src : dst) + (i % 2) * page_size, address, page_size,
+                     Tegra::PTEKind::PITCH, false);
+    }
+
+    MaxwellDMA dma{f.memory};
+    dma.BindRasterizer(&recorder);
+    const auto call = [&](u32 reg, u32 argument) {
+        dma.CallMethod(f.system, reg / sizeof(u32), argument, true);
+    };
+    call(0x404, src);
+    call(0x40c, dst);
+    call(0x410, 64);
+    call(0x418, 64);
+    call(0x41c, 128);
+    call(0x710, 64);
+    call(0x714, 128);
+    call(0x718, 1);
+    call(0x72c, 64);
+    call(0x730, 128);
+    call(0x734, 1);
+
+    u32 launch = 1u << 9;
+    SECTION("Pitch to block linear") {
+        launch |= 1u << 7;
+    }
+    SECTION("Block linear to block linear") {}
+    dma.CallMethod(f.system, MaxwellDMA::LaunchDmaMethod, launch, true);
+    f.memory.FlushCaching();
+    CHECK(recorder.inner.empty());
+    REQUIRE(recorder.direct == InvalidationRecorder::Ranges{{0x20000, page_size},
+                                                             {0x30000, page_size}});
+    CHECK(std::ranges::all_of(recorder.direct_types, [](CacheType which) {
+        return False(which & CacheType::TextureCache);
+    }));
+    REQUIRE(dma_recorder.writes.size() == 1);
+    CHECK(dma_recorder.writes.front() == std::pair{dst, 2 * page_size});
+    CHECK(*f.physical.GetPointerFromRaw<u8>(0x20000) == 0x5a);
+    CHECK(*f.physical.GetPointerFromRaw<u8>(0x30000) == 0x5a);
 }
 
 TEST_CASE("Constant buffer data goes through the bound buffer's translation and invalidation",

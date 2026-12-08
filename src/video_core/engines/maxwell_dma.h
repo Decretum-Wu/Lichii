@@ -101,6 +101,8 @@ public:
                                       [[maybe_unused]] size_t size) {
         return false;
     }
+
+    virtual void InvalidateNativeGobWrite(GPUVAddr, size_t) {}
 };
 
 /**
@@ -293,6 +295,9 @@ private:
     /// Whether block-linear data in [address, address + size) is in the native (Switch 2) GOB
     /// order.
     bool NativeTilingAt(GPUVAddr address, size_t size);
+
+    template <bool safe_read, typename Swizzle>
+    void WriteBlockLinear(GPUVAddr address, size_t size, bool native, Swizzle&& swizzle);
 
     void CopyBlockLinearToBlockLinear();
 

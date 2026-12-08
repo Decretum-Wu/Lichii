@@ -276,7 +276,8 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     void MarkRangeWritten(Image& image, DAddr cpu_addr, size_t size);
 
     /// What a CPU write of [cpu_addr, +size) does to an image over it.
-    void MarkImageWritten(ImageId image_id, Image& image, DAddr cpu_addr, size_t size);
+    void MarkImageWritten(ImageId image_id, Image& image, DAddr cpu_addr, size_t size,
+                          bool native_gob_write = false);
 
     /// SparseTiles images: binds and uploads the parts written since the last upload.
     void RefreshSparseTiles(Image& image);
@@ -613,6 +614,8 @@ public:
     /// image read in the Maxwell GOB order, and no image the GPU wrote in the native order is
     /// there; a native GPU-written image anywhere in the range keeps the native order.
     [[nodiscard]] bool UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size);
+
+    void InvalidateNativeGobWrite(GPUVAddr gpu_addr, size_t size);
 
     [[nodiscard]] bool IsRescaling() const noexcept;
 
@@ -1003,7 +1006,9 @@ private:
     u64 overlap_download_images{};
     u64 overlap_download_bytes{};
     u64 overlap_download_wait_us{};
-    void ClearStale(DAddr addr, size_t size);
+    void ClearStale(DAddr addr, size_t size, bool native_gob_write = false);
+    void WriteMemory(DAddr cpu_addr, size_t size, bool native_gob_write);
+    void MarkNativeGobPages(DAddr addr, size_t size);
     /// The memory manager a downloaded image is written back through (see WriteBackMemory), or
     /// null when no live address space maps it.
     std::shared_ptr<Tegra::MemoryManager> WriteBackMemory(const ImageBase& image);
@@ -1014,10 +1019,9 @@ private:
     /// Clears every device range [gpu_addr, gpu_addr + size) maps to in memory.
     void ClearStaleGpu(Tegra::MemoryManager& memory, GPUVAddr gpu_addr, size_t size);
     StalePages stale_pages;
-    /// TotK: pages a deleted native image the GPU wrote leaves in the native GOB order (written
-    /// back) or stale. Kept tracked and cleared with stale_pages, so a CPU write (the game's own
-    /// texels, in the Maxwell order) ends it; while marked, hinted views and DMA there keep the
-    /// native order.
+    /// TotK: pages left in native order (or stale) by an evicted GPU image or written in native
+    /// order by a software DMA. Kept tracked and cleared with stale_pages so a CPU replacement
+    /// ends it; while marked, hinted views and DMA keep the native order.
     StalePages native_order_pages;
     u64 tc_stale_skips{};        ///< Uploads skipped (last 600 frames)
     u64 tc_stale_skip_bytes{};
