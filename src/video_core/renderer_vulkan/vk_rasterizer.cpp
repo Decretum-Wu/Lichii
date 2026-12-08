@@ -4895,7 +4895,7 @@ bool RasterizerVulkan::BackTakesInvalidation(std::span<const std::pair<DAddr, Si
     const CleanInvalGens cur_gens{pipe_gen, tex_gen, qry_gen, gpu_gen};
     if (clean_inval_gens != cur_gens) [[unlikely]] {
         clean_inval_gens = cur_gens;
-        if (++clean_inval_epoch == 0) [[unlikely]] {
+        if (++clean_inval_epoch == 0) {
             clean_inval_table.fill({});
             clean_inval_epoch = 1;
         }
@@ -5319,6 +5319,8 @@ void RasterizerVulkan::SyncOperation(std::function<void()>&& func) {
 }
 
 void RasterizerVulkan::SignalSyncPoint(u32 value) {
+    // A present whose fence this reaches composites right after it on GPURender.
+    oot_back_gates.FrameBoundary();
     if (PostFence([this, value] {
             VideoCommon::Nx2FastDraw::NoteSync();
             fence_manager.SignalSyncPoint(value);
@@ -5331,6 +5333,10 @@ void RasterizerVulkan::SignalSyncPoint(u32 value) {
     RENDER_LEND(SignalSyncPoint(value))
     VideoCommon::Nx2FastDraw::NoteSync();
     fence_manager.SignalSyncPoint(value);
+}
+
+void RasterizerVulkan::NotePresentPosted() {
+    oot_back_gates.FrameBoundary();
 }
 
 void RasterizerVulkan::SignalReference() {
@@ -5811,7 +5817,7 @@ std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOca
     if (regs.rt[0].format == Tegra::RenderTargetFormat::B10G11R11_FLOAT && regs.zeta_enable != 0 &&
         regs.rt[0].width >= 640 && regs.rt[0].height >= 360) {
         const u64 area = u64{regs.rt[0].width} * regs.rt[0].height;
-        if (area > oot_back_camera_area) {
+        if (oot_back_gates.WantsCamera(area)) {
             if (auto camera = CaptureOcarinaCamera()) {
                 if (!camera->gpu_written &&
                     VideoCommon::DecodeOcarinaCamera(
@@ -5819,16 +5825,16 @@ std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOca
                         ResolveOcarinaUpscaler(device) ==
                             VideoCommon::OcarinaUpscaleBackend::Dlss)
                             .issue == VideoCommon::OcarinaCameraIssue::None) {
-                    oot_back_camera_area = area;
+                    oot_back_gates.CameraDecoded(area);
                 }
                 take().camera = std::move(*camera);
             }
         }
     }
     if (shader_hash == 0x28c6e527634f814aULL && is_indexed && !is_indirect &&
-        !oot_back_actor_captured) {
+        oot_back_gates.WantsActor()) {
         if (auto actor = CaptureOcarinaActor()) {
-            oot_back_actor_captured = true;
+            oot_back_gates.ActorCaptured();
             take().actor = std::make_unique<OcarinaActorPose>(std::move(*actor));
         }
     }
@@ -6196,8 +6202,6 @@ void RasterizerVulkan::FrameDumpPass(const Framebuffer* framebuffer) {
 
 void RasterizerVulkan::TickFrameRender() {
     frame_dump.TickFrame();
-    oot_back_camera_area = 0;
-    oot_back_actor_captured = false;
     ++render_trace_frame;
     render_trace_draws = 0;
     render_trace_clears = 0;
@@ -6520,7 +6524,7 @@ bool RasterizerVulkan::PostInlineToMemory(GPUVAddr address, size_t copy_size,
         return false;
     }
     TraceInlineToMemory(address, copy_size, memory, cpu_addr);
-    if (copy_size <= Core::DEVICE_PAGESIZE - (address & Core::DEVICE_PAGEMASK)) [[likely]] {
+    if (copy_size <= Core::DEVICE_PAGESIZE - (address & Core::DEVICE_PAGEMASK)) {
         gpu_memory->WriteBlockUnsafeSinglePage(address, *cpu_addr, memory.data(), copy_size);
     } else {
         gpu_memory->WriteBlockUnsafe(address, memory.data(), copy_size);

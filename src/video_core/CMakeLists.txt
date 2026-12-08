@@ -71,6 +71,7 @@ add_library(video_core STATIC
     fsr.h
     fsr4_support.h
     ocarina_camera.h
+    ocarina_capture_gates.h
     game_dlss_status.cpp
     game_dlss_status.h
     host1x/codecs/decoder.cpp

@@ -2178,7 +2178,7 @@ void BufferCache<P>::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr
     }
     auto& current = channel_state->uniform_buffers[stage][index];
     if (current.buffer_id && current.buffer_id != NULL_BUFFER_ID &&
-        current.device_addr == *device_addr && current.size == size) [[likely]] {
+        current.device_addr == *device_addr && current.size == size) {
         return;
     }
     current = Binding{
@@ -5441,9 +5441,9 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
         !(table_pointer && !is_written) && (!native_pointer || sized || compute);
     GPUVAddr gpu_addr{};
     u64 next_qword{};
-    if ((ssbo_addr & 0xfffULL) <= 0xff0ULL) [[likely]] {
-        if (const auto dev = gpu_memory->GpuToCpuAddress(ssbo_addr)) [[likely]] {
-            if (const u8* const ptr = gpu_memory->GetDevicePointer(*dev)) [[likely]] {
+    if ((ssbo_addr & 0xfffULL) <= 0xff0ULL) {
+        if (const auto dev = gpu_memory->GpuToCpuAddress(ssbo_addr)) {
+            if (const u8* const ptr = gpu_memory->GetDevicePointer(*dev)) {
                 std::memcpy(&gpu_addr, ptr, sizeof(gpu_addr));
                 if (gpu_addr == 0) {
                     return NULL_BINDING;

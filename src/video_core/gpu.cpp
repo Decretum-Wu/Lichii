@@ -609,6 +609,7 @@ struct GPU::Impl {
                     VideoCommon::GpuSplit::Get().Active() && VideoCommon::GpuSplit::UnlendEnabled();
                 if (RequestSyncOperation(
                         [this, composite] {
+                            renderer->ReadRasterizer()->NotePresentPosted();
                             if (VideoCommon::GpuSplit::LendsToRender()) {
                                 if (!VideoCore::Nx2Debug::HasRequests()) {
                                     VideoCommon::GpuSplit::Get().PostRender(

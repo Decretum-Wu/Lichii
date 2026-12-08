@@ -2853,7 +2853,7 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear, u32 clear_layers) {
                     image.overlapping_images.empty() && image.first_written_frame != 0 &&
                     image.storage_written_levels == 0) [[likely]] {
                     image.modification_tick = ++modification_tick;
-                    if (image.last_lru_tick != frame_tick) [[unlikely]] {
+                    if (image.last_lru_tick != frame_tick) {
                         image.last_lru_tick = frame_tick;
                         lru_cache.Touch(image.lru_index, frame_tick);
                     }
@@ -3017,7 +3017,7 @@ ImageViewId TextureCache<P>::VisitImageViewPrepared(u32 index, bool compute, boo
                GobViewBytesReady(image.cpu_addr, image.guest_size_bytes);
     };
     if (const auto* descriptor_ptr = table.ReadIfChangedPrepared(*gpu_memory, index);
-        descriptor_ptr != nullptr) [[unlikely]] {
+        descriptor_ptr != nullptr) {
         const auto& descriptor = *descriptor_ptr;
         if (IsValidEntry(*gpu_memory, descriptor)) {
             const auto [pair, is_new_tc] = channel_state->image_views.try_emplace(descriptor);
@@ -6138,7 +6138,7 @@ std::pair<u32, u32> TextureCache<P>::PrepareDmaImage(ImageId dst_id, GPUVAddr ba
     const auto base = image.TryFindBase(base_addr);
     PrepareImage(dst_id, mark_as_modified, false);
     ImageBase& new_image = slot_images[dst_id];
-    if (new_image.last_lru_tick != frame_tick) [[unlikely]] {
+    if (new_image.last_lru_tick != frame_tick) {
         new_image.last_lru_tick = frame_tick;
         lru_cache.Touch(new_image.lru_index, frame_tick);
     }
@@ -7425,7 +7425,7 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
             image.first_written_frame = frame_tick + 1;
         }
     }
-    if (image.last_lru_tick != frame_tick) [[unlikely]] {
+    if (image.last_lru_tick != frame_tick) {
         image.last_lru_tick = frame_tick;
         lru_cache.Touch(image.lru_index, frame_tick);
     }
