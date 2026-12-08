@@ -2924,15 +2924,34 @@ TEST_CASE("Split front passes equal and mask acquires only on what their word se
     CHECK(dma_pusher.puller.ResumeAcquire(dma_pusher));
     drains(0);
 
-    // GPU acquires read a word mirrored releases go beside from the mirror shadow.
-    const u64 elsewhere = unsettled(AcquireUnsettled::Elsewhere);
+    // GPU acquires read a diverted word from the mirror shadow without draining when no write is queued.
     Tegra::Nx2AddSemaphoreRegion(word & ~GPUVAddr{0xfff});
     Tegra::Nx2MirrorShadow::Get().NoteDirectRelease(word_device, word);
     CHECK(acquire(Equal, 11));
-    drains(1);
-    CHECK(unsettled(AcquireUnsettled::Elsewhere) == elsewhere + 1);
+    drains(0);
     Tegra::Nx2MirrorShadow::Get().Clear();
     Tegra::Nx2RemoveSemaphoreRegion(word & ~GPUVAddr{0xfff});
+
+    // SettledWordAt reports Elsewhere on the syncpoint shim while an increment is in flight.
+    f.memory.SetNativeSyncpointShim(word);
+    release = false;
+    split.Defer(
+        [&release] {
+            while (!release.load()) {
+                std::this_thread::yield();
+            }
+        },
+        0, VideoCommon::GpuSplit::Writes::Noted);
+    split.NoteSyncpointIncrement(0, VideoCommon::GpuSplit::Landing::AtRun);
+    split.Publish();
+    {
+        AcquireUnsettled why{};
+        CHECK_FALSE(split.SettledWordAt(f.memory, word, word_device, why));
+        CHECK(why == AcquireUnsettled::Elsewhere);
+    }
+    release = true;
+    split.Drain(VideoCommon::DrainSite::Other);
+    f.memory.SetNativeSyncpointShim(0);
 
     // A list word the back owes reads as its placeholder until it lands (Nx2NoteOwedListWord),
     // bit 31 set: what memory holds there decides nothing.
