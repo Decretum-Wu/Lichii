@@ -283,7 +283,10 @@ public:
             return;
         }
         Resolve();
-        sync_values_stash.clear();
+        for (size_t i = 0; i < sync_values_stash_count; ++i) {
+            sync_values_stash[i].clear();
+        }
+        sync_values_stash_count = 0;
     }
 
     bool HasPendingSync() const override {
