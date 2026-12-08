@@ -558,7 +558,6 @@ struct GPU::Impl {
             [this, current_request_counter, num_fences, composite_layers = std::move(layers),
              composite_fences = std::move(fences), done = std::move(on_composited)] {
                 if (num_fences == 0) {
-                    renderer->ReadRasterizer()->OnBackFrameBoundary();
                     CompositeOnOwner(composite_layers, done);
                     return;
                 }
@@ -590,6 +589,10 @@ struct GPU::Impl {
                           std::function<void()> done) {
         if (sync_request_failed.load(std::memory_order_acquire)) {
             return;
+        }
+        if (VideoCommon::GpuSplit::OnBackThread() ||
+            (VideoCommon::GpuSplit::OnGpuThread() && !VideoCommon::GpuSplit::Get().BackRunning())) {
+            renderer->ReadRasterizer()->OnBackFrameBoundary();
         }
         const auto composite = [this](const VideoCommon::DueComposites::Layers& due) {
             renderer->Composite(due);

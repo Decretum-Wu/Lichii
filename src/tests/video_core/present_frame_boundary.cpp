@@ -138,9 +138,9 @@ private:
 } // Anonymous namespace
 
 // The back's Ocarina capture gates end their frame where the GPU thread places a present in the
-// stream (RasterizerInterface::OnBackFrameBoundary). A present without fences composites at once
-// in its own request, which GPURender runs lent; one whose fence another thread reaches is posted
-// by the GPU thread later.
+// stream (RasterizerInterface::OnBackFrameBoundary). A present without fences, or one whose fence
+// was reached before its request, composites at once in its request, which GPURender runs lent;
+// one whose fence another thread reaches is posted by the GPU thread later.
 TEST_CASE("Every present notes a frame boundary on the GPU thread before it composites",
           "[video_core][present_frame_boundary]") {
     ScopedSystemTestContext environment;
@@ -183,6 +183,20 @@ TEST_CASE("Every present notes a frame boundary on the GPU thread before it comp
     SECTION("A present without fences") {
         unsigned composited = 0;
         gpu.RequestComposite({}, {}, [&] { ++composited; });
+        on_gpu_thread([&] { gpu.TickWork(); });
+        CHECK(composited == 1);
+        CHECK(recorded.Take() == std::vector<Event>{Event::Boundary, Event::Composite});
+        CHECK(recorded.boundary_thread == gpu_thread_id);
+    }
+
+    SECTION("A present whose fence was reached before its request") {
+        auto& syncpoints = system.Host1x().GetSyncpointManager();
+        constexpr u32 id = 7;
+        syncpoints.IncrementGuest(id);
+        const u32 value = syncpoints.GetGuestSyncpointValue(id);
+        unsigned composited = 0;
+        gpu.RequestComposite({}, {Service::Nvidia::NvFence{static_cast<s32>(id), value}},
+                             [&] { ++composited; });
         on_gpu_thread([&] { gpu.TickWork(); });
         CHECK(composited == 1);
         CHECK(recorded.Take() == std::vector<Event>{Event::Boundary, Event::Composite});

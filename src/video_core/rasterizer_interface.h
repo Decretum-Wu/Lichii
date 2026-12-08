@@ -305,7 +305,8 @@ public:
     virtual void TickFrame() = 0;
 
     /// On the thread that runs the command stream (GPUBack under the split), where a present can
-    /// play next: a syncpoint signal, a present without fences, or one another thread found due.
+    /// play next: a syncpoint signal, a present it finds due itself, or one another thread found
+    /// due.
     /// Resets the back's per-frame capture gates.
     virtual void OnBackFrameBoundary() {}
 
