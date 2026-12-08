@@ -1215,6 +1215,7 @@ std::optional<u64> BufferCache<P>::FinishReadDownloads(DAddr device_addr, u64 si
         if (!tick && !pending) {
             return std::nullopt;
         }
+        u64 finish_tick = tick.value_or(0);
         u64 waited = 0;
         if (pending) {
             lock.unlock();
@@ -1230,16 +1231,16 @@ std::optional<u64> BufferCache<P>::FinishReadDownloads(DAddr device_addr, u64 si
             if (resolved == 0 || resolved == ~u64{0}) {
                 return waited;
             }
-            tick = resolved;
-        } else if (!runtime.IsFree(*tick)) {
+            finish_tick = resolved;
+        } else if (!runtime.IsFree(finish_tick)) {
             lock.unlock();
             const u64 wait_start = VideoCore::AsyncReadback::Now();
-            runtime.WaitForHostRead(*tick);
+            runtime.WaitForHostRead(finish_tick);
             waited = (std::max)(VideoCore::AsyncReadback::Now() - wait_start, u64{1});
             VideoCore::AsyncReadback::CountHostWait(waited);
             lock.lock();
         }
-        WriteReadDownloads(*tick, VideoCore::AsyncReadback::t_reading
+        WriteReadDownloads(finish_tick, VideoCore::AsyncReadback::t_reading
                                       ? VideoCore::AsyncReadback::Landing::Reader
                                       : VideoCore::AsyncReadback::Landing::GpuSideWrite);
         return waited;
@@ -3660,7 +3661,7 @@ void BufferCache<P>::UpdateVertexBuffers() {
         dirty_mask |= static_cast<u32>(w1 << (64 - shift));
     }
     if constexpr (NUM_VERTEX_BUFFERS < 32) {
-        dirty_mask &= (u32{1} << NUM_VERTEX_BUFFERS) - 1;
+        dirty_mask &= static_cast<u32>((u64{1} << NUM_VERTEX_BUFFERS) - 1);
     }
     while (dirty_mask != 0) {
         const u32 index = static_cast<u32>(std::countr_zero(dirty_mask));
