@@ -81,7 +81,7 @@ struct TestImage;
 
 struct TestRuntime {
     TestAsyncBuffer DownloadStagingBuffer(size_t size, bool deferred = false) {
-        REQUIRE(deferred);
+        REQUIRE((deferred || allow_sync_download));
         ++downloads;
         if (separate_downloads) {
             // Several held at once (the collector's write-back batch): one buffer each, as many
@@ -196,6 +196,7 @@ struct TestRuntime {
     /// The collector's tests: it may wait for the GPU (counted), and its downloads get their own
     /// buffers.
     bool allow_finish{};
+    bool allow_sync_download{};
     u32 finishes{};
     bool separate_downloads{};
     std::deque<std::vector<u8>> download_buffers;
@@ -1129,8 +1130,11 @@ TEST_CASE("Full guest texture replacement drops native GOB provenance even after
     const bool flushed = GENERATE(false, true);
     CAPTURE(flushed);
     if (flushed) {
+        f.runtime.allow_sync_download = true;
+        f.runtime.allow_finish = true;
         cache.DownloadMemory(cpu_addr, size);
         REQUIRE_FALSE(cache.IsRegionGpuModified(cpu_addr, size));
+        REQUIRE(f.bytes[0] == 0x5a);
     }
     CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
 
