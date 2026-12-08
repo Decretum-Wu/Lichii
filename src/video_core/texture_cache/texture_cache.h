@@ -4770,6 +4770,16 @@ void TextureCache<P>::DropSparseTilesPending(Image& image, ImageId image_id) {
 }
 
 template <class P>
+void TextureCache<P>::DropForeignSparseTiles(ImageId image_id) {
+    Image& image = slot_images[image_id];
+    if (True(image.flags &
+             (ImageFlagBits::SparseTilesUnmapped | ImageFlagBits::SparseTilesRemapped)) &&
+        image.address_space != current_address_space) {
+        DropSparseTilesPending(image, image_id);
+    }
+}
+
+template <class P>
 void TextureCache<P>::RefreshUnmappedSparseTiles(Image& image, ImageId image_id,
                                                  bool allow_reset) {
     // Tiles mapped since need no reset; tiles unmapped do (their blocks still hold data).
@@ -5326,6 +5336,7 @@ ImageId TextureCache<P>::FindImage(const ImageInfo& info, GPUVAddr gpu_addr,
     ImageId image_id{};
     boost::container::small_vector<ImageId, 8> image_ids;
     const auto lambda = [&](ImageId existing_image_id, ImageBase& existing_image) {
+        DropForeignSparseTiles(existing_image_id);
         if (True(existing_image.flags & ImageFlagBits::Remapped)) {
             return false;
         }
@@ -5823,6 +5834,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     join_alias_indices.clear();
     const bool this_is_linear = info.type == ImageType::Linear;
     const auto region_check = [&](ImageId overlap_id, ImageBase& overlap) {
+        DropForeignSparseTiles(overlap_id);
         if (True(overlap.flags & ImageFlagBits::Remapped)) {
             join_ignore_textures.insert(overlap_id);
             return;
@@ -5872,6 +5884,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     ForEachImageInRegion(cpu_addr, size_bytes, region_check);
     const auto region_check_gpu = [&](ImageId overlap_id, ImageBase& overlap) {
         if (!join_overlaps_found.contains(overlap_id)) {
+            DropForeignSparseTiles(overlap_id);
             if (True(overlap.flags & ImageFlagBits::Remapped)) {
                 join_ignore_textures.insert(overlap_id);
             }

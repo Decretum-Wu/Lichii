@@ -428,6 +428,10 @@ struct TextureCacheTestAccess {
         return cache.FindImage(info, gpu_addr, RelaxedOptions{}, &retry);
     }
     template <class C>
+    static ImageId Join(C& cache, const ImageInfo& info, GPUVAddr gpu_addr, DAddr cpu_addr) {
+        return cache.JoinImages(info, gpu_addr, cpu_addr);
+    }
+    template <class C>
     static void WriteGpu(C& cache, ImageId id, std::vector<u8> bytes) {
         auto& image = cache.slot_images[id];
         image.gpu_bytes = std::move(bytes);
@@ -959,6 +963,65 @@ TEST_CASE("Another address space drops a kept sparse image's pending refresh",
     CHECK(True(image.flags & ImageFlagBits::CpuModified));
     CHECK(image.tile_reset_attempts == 0);
     image.address_space = owner;
+}
+
+TEST_CASE("Another address space does not find a sparse image still owed its tile reset",
+          "[video_core][texture_cache][sparse_tile_unmap]") {
+    using VideoCommon::ImageFlagBits;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    constexpr size_t gob_bytes = 512;
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.size = {32, 8, 1};
+    info.native_tiling = true;
+    f.runtime.allow_cpu_uploads = true;
+    const auto id = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    auto& image = Access::Image(cache, id);
+    image.flags |= ImageFlagBits::SparseTiles | ImageFlagBits::Unbacked;
+    image.flags &= ~ImageFlagBits::CpuModified;
+    image.shares_zero_tile = true;
+    Tegra::Nx2SparseRegionCreated(gpu_addr, image.guest_size_bytes, gob_bytes);
+    SCOPE_EXIT { Tegra::Nx2SparseRegionDestroyed(gpu_addr); };
+    Tegra::Nx2SparseBlockWritten(gpu_addr, 0);
+    const size_t size = image.guest_size_bytes;
+
+    // A second channel whose address space maps the same device memory.
+    auto other_memory =
+        std::make_shared<Tegra::MemoryManager>(f.system, f.device, 32, 1ULL << 31, 16);
+    other_memory->BindRasterizer(&f.rasterizer);
+    other_memory->EnableNativeTiling();
+    other_memory->Map(gpu_addr, cpu_addr, 0x10000, Tegra::PTEKind::PITCH, true);
+    Tegra::Control::ChannelState other_state{1};
+    other_state.memory_manager = other_memory.get();
+    other_state.payload.emplace(f.system, *other_memory, other_state);
+    cache.CreateChannel(other_state);
+    SCOPE_EXIT { f.cache.reset(); };
+
+    // The owner's lookup moves it onto the memory mapped now and leaves the reset to its next
+    // use: it is out of the queue, still owed the reset.
+    cache.UnmapMemory(cpu_addr + gob_bytes, gob_bytes);
+    REQUIRE(Access::Find(cache, info, gpu_addr) == id);
+    REQUIRE(image.tile_reset_attempts == 0);
+    REQUIRE(True(image.flags & ImageFlagBits::SparseTilesUnmapped));
+
+    cache.BindToChannel(1);
+    REQUIRE(image.address_space != other_memory->GetID());
+    SECTION("Found") {
+        CHECK_FALSE(Access::Find(cache, info, gpu_addr) == id);
+        CHECK(True(image.flags & ImageFlagBits::Remapped));
+        CHECK_FALSE(True(image.flags & ImageFlagBits::SparseTilesUnmapped));
+        CHECK(image.tile_reset_attempts == 0);
+    }
+    SECTION("Joined") {
+        // Not copied into the new image: dropped with what the owner left in its tiles.
+        image.flags |= ImageFlagBits::GpuModified;
+        const auto joined = Access::Join(cache, info, gpu_addr, cpu_addr);
+        CHECK(joined != id);
+        CHECK(Access::ImagesIn(cache, cpu_addr, size) == 1);
+        CHECK(f.runtime.uploaded.back() == gpu_addr);
+    }
 }
 
 TEST_CASE("Backing a sparse image whole settles its pending tile reset",
