@@ -80,6 +80,9 @@ public:
     bool BufferToImage(const Tegra::DMA::ImageCopy& copy_info, const Tegra::DMA::BufferOperand& src,
                        const Tegra::DMA::ImageOperand& dst) override;
 
+    bool UsesMaxwellGobLayout(GPUVAddr address, size_t size) override;
+    void InvalidateNativeGobWrite(GPUVAddr address, size_t size) override;
+
 private:
     template <bool IS_IMAGE_UPLOAD>
     bool DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
@@ -151,7 +154,8 @@ public:
         std::span<const std::pair<DAddr, std::size_t>> sequences) override;
     void OnCacheInvalidation(DAddr addr, u64 size) override;
     void OnCacheInvalidations(std::span<const std::pair<DAddr, u64>> ranges) override;
-    bool TryCacheInvalidation(DAddr addr, u64 size) override;
+    void OnPageFaultInvalidation(DAddr addr, u64 size) override;
+    bool TryPageFaultInvalidation(DAddr addr, u64 size) override;
     bool OnCPUWrite(DAddr addr, u64 size) override;
     void InvalidateGPUCache() override;
     void UnmapMemory(DAddr addr, u64 size) override;
@@ -680,6 +684,7 @@ private:
 
     void InvalidateCachedWrites(std::span<const std::pair<DAddr, std::size_t>> sequences,
                                 bool constant_buffer_data, bool buffer_half_only);
+    void CacheInvalidation(DAddr addr, u64 size, bool unknown_coverage);
     /// The back (EDEN_NX2_RENDER_INVAL_E): whether it applies these writes' buffer half itself.
     /// No range is on a page a shader was registered on, nor a page holding GPU-written buffer
     /// data. A range on an image or query page lends the call, or with

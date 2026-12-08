@@ -508,19 +508,20 @@ struct GPU::Impl {
     }
 
     /// Notify rasterizer that any caches of the specified region should be invalidated
-    void InvalidateRegion(DAddr addr, u64 size, bool preserve_gpu_writes) {
+    void InvalidateRegion(DAddr addr, u64 size) {
         VideoCommon::GpuTrace::NoteDeviceWrite(addr, size);
-        if (preserve_gpu_writes) {
-            VideoCore::RasterizerInterface* rasterizer = renderer->ReadRasterizer();
-            if (!rasterizer->TryCacheInvalidation(addr, size)) {
-                (void)RunSyncOperation([rasterizer, addr, size] {
-                    rasterizer->FlushRegion(addr, size, VideoCommon::CacheType::BufferCache);
-                    rasterizer->OnCacheInvalidation(addr, size);
-                });
-            }
-            return;
-        }
         gpu_thread.InvalidateRegion(addr, size);
+    }
+
+    void InvalidateFaultedPage(DAddr addr, u64 size) {
+        VideoCommon::GpuTrace::NoteDeviceWrite(addr, size);
+        VideoCore::RasterizerInterface* rasterizer = renderer->ReadRasterizer();
+        if (!rasterizer->TryPageFaultInvalidation(addr, size)) {
+            (void)RunSyncOperation([rasterizer, addr, size] {
+                rasterizer->FlushRegion(addr, size, VideoCommon::CacheType::BufferCache);
+                rasterizer->OnPageFaultInvalidation(addr, size);
+            });
+        }
     }
 
     bool OnCPUWrite(DAddr addr, u64 size) {
@@ -954,8 +955,12 @@ bool GPU::IsMapPending(GPUVAddr gpu_addr, u64 size) const {
     return impl->IsMapPending(gpu_addr, size);
 }
 
-void GPU::InvalidateRegion(DAddr addr, u64 size, bool preserve_gpu_writes) {
-    impl->InvalidateRegion(addr, size, preserve_gpu_writes);
+void GPU::InvalidateRegion(DAddr addr, u64 size) {
+    impl->InvalidateRegion(addr, size);
+}
+
+void GPU::InvalidateFaultedPage(DAddr addr, u64 size) {
+    impl->InvalidateFaultedPage(addr, size);
 }
 
 bool GPU::OnCPUWrite(DAddr addr, u64 size) {

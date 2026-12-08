@@ -32,6 +32,7 @@
 #include "video_core/renderer_opengl/renderer_opengl.h"
 #endif
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
+#include "video_core/texture_cache/image_info.h"
 #include "video_core/video_core.h"
 
 namespace {
@@ -61,6 +62,10 @@ namespace VideoCore {
 /// @brief Creates an emulated GPU instance using the given system context.
 void CreateGPU(std::optional<Tegra::GPU>& gpu, Core::Frontend::EmuWindow& emu_window,
                Core::System& system, u64 program_id) {
+    if (Settings::CurrentProgramIsSwitch2()) {
+        LOG_INFO(HW_GPU, "Zelda hinted Maxwell GOB policy: {} (program {:016X})",
+                 VideoCommon::UsesZeldaMaxwellGob(program_id) ? "on" : "off", program_id);
+    }
     Settings::values.UpdateRescalingInfo(program_id);
     if (Settings::ResolutionScaleLockedTo1X(program_id)) {
         LOG_INFO(HW_GPU,
