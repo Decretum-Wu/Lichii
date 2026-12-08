@@ -665,7 +665,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
                 }
                 QMessageBox::warning(this, tr("Signed out of Nextendo"),
                                      why + QLatin1Char(' ') +
-                                         tr("Sign in again in Configure > Network."));
+                                         tr("Sign in again in Settings › System › Network."));
             });
     connect(&nextendo_status_watcher,
             &QFutureWatcher<std::optional<Common::Nextendo::OnlineStatus>>::finished, this, [this] {
@@ -6599,7 +6599,7 @@ void MainWindow::PrepareShaderPrecache(u64 title_id, const std::filesystem::path
                            "which takes a few minutes. Later launches only build what is new, "
                            "until the GPU driver changes. The loading screen has a Skip "
                            "button.\n\n"
-                           "You can change this in Configure, Graphics, Advanced."),
+                           "You can change this in Settings › Graphics › Advanced › Shaders."),
                         QMessageBox::NoButton, this);
         QPushButton* const precache = box.addButton(tr("Precache now"), QMessageBox::AcceptRole);
         box.addButton(tr("Start without"), QMessageBox::RejectRole);
