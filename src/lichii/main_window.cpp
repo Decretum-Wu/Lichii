@@ -680,7 +680,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
                 QString message;
                 if (!Common::Nextendo::LoadAccount(nextendo_status_profile)) {
                     message = tr("Nextendo online play is on, but you aren't signed in. Sign in "
-                                 "in Configure > Network.");
+                                 "in Settings › System › Network.");
                 } else if (status && !status->allow) {
                     LOG_WARNING(Frontend, "nextendo.network refuses online play: {}",
                                 status->reason);
@@ -708,8 +708,8 @@ MainWindow::MainWindow(bool has_broken_vulkan)
                         !Common::Nextendo::MissingSwitch2Scope(check->first, *account).empty()) {
                         statusBar()->showMessage(
                             tr("This game plays online through NextRupees. Sign in to Nextendo "
-                               "again in Configure > Network and allow it, then turn on Online "
-                               "play on the NextRupees page of the Nextendo App."),
+                               "again in Settings › System › Network and allow it, then turn on "
+                               "Online play on the NextRupees page of the Nextendo App."),
                             30000);
                     }
                     return;
@@ -4164,7 +4164,7 @@ void MainWindow::OnGameListDumpRomFS(u64 program_id, const std::string& game_pat
         QMessageBox::warning(this, tr("RomFS Extraction Failed!"),
                              tr("There is not enough free space at %1 to extract the RomFS. Please "
                                 "free up space or select a different dump directory at "
-                                "Emulation > Configure > System > Filesystem > Dump Root")
+                                "Settings › General › Debug › Dump root")
                                  .arg(QString::fromStdString(path)));
         return;
     }
