@@ -125,8 +125,7 @@ void BufferCache<P>::TickFrame() {
     }
     runtime.TickFrame(slot_buffers);
     frame_created_buffers.clear();
-    native_indirect_uniforms_this_frame.clear();
-    last_native_indirect_addr = ~DAddr{0};
+    ResetNativeUniformUploadHistory();
     static const bool mem_trace = std::getenv("EDEN_NX2_MEM_TRACE") != nullptr;
     if (static std::chrono::steady_clock::time_point last{}; mem_trace) {
         if (const auto now = std::chrono::steady_clock::now(); now - last >= std::chrono::seconds{2}) {
