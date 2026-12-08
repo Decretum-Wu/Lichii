@@ -75,6 +75,15 @@ public:
         run.Flush();
     }
 
+    template <typename OnRun>
+    void ClearCovered(DAddr addr, u64 size, OnRun&& on_run) {
+        const DAddr begin = (addr + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+        const DAddr end = (addr + size) & ~(PAGE_SIZE - 1);
+        if (begin < end) {
+            Clear(begin, end - begin, on_run);
+        }
+    }
+
     /// Whether every page [addr, addr + size) touches is marked.
     [[nodiscard]] bool IsAll(DAddr addr, u64 size) const {
         if (count == 0 || size == 0) {
