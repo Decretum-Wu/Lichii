@@ -293,9 +293,15 @@ Result IUserLocalCommunicationService::Initialize(ClientProcessId aruid) {
     const auto network_interface = Network::GetSelectedNetworkInterface();
     R_UNLESS(network_interface, ResultAirplaneModeEnabled);
 
-    // A joined room carries the guest's sockets, so it carries LDN too
+    // A joined room carries the guest's sockets, so it carries LDN too, even in airplane mode
     auto room_member = Network::GetRoomMember().lock();
-    if (Settings::values.lan_play.GetValue() && !(room_member && room_member->IsConnected())) {
+    const bool in_room = room_member && room_member->IsConnected();
+    if (!in_room && Settings::values.airplane_mode.GetValue()) {
+        LOG_INFO(Service_LDN, "Airplane mode is on, local wireless is off");
+        R_RETURN(ResultAirplaneModeEnabled);
+    }
+
+    if (Settings::values.lan_play.GetValue() && !in_room) {
         R_TRY(lan_discovery.Initialize([&]() { OnEventFired(); }, network_interface));
         is_initialized = true;
         R_SUCCEED();
