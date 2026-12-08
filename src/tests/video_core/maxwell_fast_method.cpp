@@ -2816,6 +2816,34 @@ TEST_CASE("Split front passes equal and mask acquires only on what their word se
     CHECK(dma_pusher.puller.ResumeAcquire(dma_pusher));
     drains(0);
 
+    // RomainROCH on #3206: shader stores the back has yet to run may write a queue semaphore's
+    // first page too. One that clears the word keeps the acquire waiting.
+    {
+        Tegra::Nx2AddSemaphoreRegion(word & ~GPUVAddr{0xfff});
+        SCOPE_EXIT {
+            Tegra::Nx2RemoveSemaphoreRegion(word & ~GPUVAddr{0xfff});
+        };
+        release = false;
+        split.Defer(
+            [&release, &f, before = stats.drained.load()] {
+                while (VideoCommon::g_acquire_stats.drained.load() == before && !release.load()) {
+                    std::this_thread::yield();
+                }
+                f.memory.Write<u32>(word, 0);
+            },
+            0, VideoCommon::GpuSplit::Writes::Caches);
+        split.Publish();
+        const bool passed = acquire(Mask, 2);
+        release = true;
+        split.Drain(VideoCommon::DrainSite::Other);
+        CHECK_FALSE(passed);
+        drains(1);
+        CHECK(f.memory.Read<u32>(word) == 0);
+        f.memory.Write<u32>(word, 11);
+        CHECK(dma_pusher.puller.ResumeAcquire(dma_pusher));
+        CHECK_FALSE(dma_pusher.puller.HasPendingAcquire());
+    }
+
     // GPU acquires read a diverted word from the mirror shadow without draining when no write is queued.
     Tegra::Nx2AddSemaphoreRegion(word & ~GPUVAddr{0xfff});
     Tegra::Nx2MirrorShadow::Get().NoteDirectRelease(word_device, word);
@@ -3324,4 +3352,84 @@ TEST_CASE("Deferred inline invalidations reach the buffer cache even with SkipCp
     REQUIRE(recorder.invalidations.size() == 1);
     CHECK_FALSE(True(std::get<2>(recorder.invalidations[0]) & VideoCommon::CacheType::BufferCache));
     CHECK(True(std::get<2>(recorder.invalidations[0]) & VideoCommon::CacheType::TextureCache));
+}
+
+// RomainROCH on #3206: a macro whose parameters the front borrows (one multi-method run) and that
+// appends to its FIFO with MME_DMA_READ_FIFOED twice keeps both appends. The second append copied
+// the borrowed parameters over the FIFO again, dropping the first's words: the loads after it
+// read the second's words early and then ran out.
+TEST_CASE("Split front macros keep every FIFO DMA append when their parameters are borrowed",
+          "[video_core][gpu_split_dependencies]") {
+    using Access = VideoCommon::GpuSplitTestAccess;
+    Fixture f;
+    f.system.Initialize();
+    Kernel::KProcess process{f.system.Kernel()};
+    SCOPE_EXIT {
+        f.system.Kernel().UnregisterKernelObject(&process);
+    };
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(20, 12);
+    constexpr VAddr cpu_address = 0x4000;
+    constexpr DAddr device_address = 0x10000;
+    constexpr GPUVAddr gpu_address = 0x100000;
+    auto* backing = f.physical.GetPointerFromRaw<u8>(0x10000);
+    table.entries.GetAndFault(cpu_address >> 12)
+        .Store(false, Common::PageType::Memory, 1,
+               reinterpret_cast<uintptr_t>(backing) - cpu_address);
+    process.GetMemory().SetCurrentPageTable(process);
+    const auto asid = f.device_memory.RegisterProcess(&process.GetMemory());
+    f.device_memory.BindInterface(&f.rasterizer);
+    f.device_memory.Map(device_address, cpu_address, 0x1000, asid);
+    SCOPE_EXIT {
+        f.device_memory.Unmap(device_address, 0x1000);
+        f.device_memory.UnregisterProcess(asid);
+    };
+    f.memory.BindRasterizer(&f.rasterizer);
+    f.memory.Map(gpu_address, device_address, 0x1000, Tegra::PTEKind::PITCH, false);
+    std::memset(backing, 0, 0x1000);
+    constexpr std::array<u32, 2> words{0x111, 0x222};
+    std::memcpy(backing + 0x40, words.data(), sizeof(words));
+
+    auto& engine = f.fast;
+    engine.SetNativeTuringMacroMode(true);
+    const auto split_owner = std::make_unique<VideoCommon::GpuSplit>(); // Too big for the stack
+    VideoCommon::GpuSplit& split = *split_owner;
+    Access::Start(split, f.system);
+    SCOPE_EXIT {
+        split.Stop();
+    };
+    const auto front = [&](u32 method, u32 argument) {
+        engine.FrontCallMethod(f.system, split, method, argument, true);
+    };
+    constexpr u32 first = MAXWELL3D_REG_INDEX(shadow_scratch) + 1;
+    // Reads one word, then two, from the address in 0x154/0x155, and sends the three appended
+    // words to three scratch registers. The last load also clears a data RAM word, which keeps
+    // the macro on the front.
+    std::vector<u32> code;
+    for (const auto instruction : {FifoInstruction(0x158, false), FifoInstruction(0x158, false),
+                                   FifoInstruction(first, false), FifoInstruction(first + 1, false),
+                                   Encode(Mme{.end = true,
+                                              .op = {0, 31},
+                                              .imm = {first + 2, 0},
+                                              .out_method = {5, 0},
+                                              .out_emit = {3, 0}}),
+                                   Encode(Mme{})}) {
+        code.insert(code.end(), instruction.begin(), instruction.end());
+    }
+    front(MAXWELL3D_REG_INDEX(load_mme.instruction_ptr), 0);
+    engine.FrontCallMultiMethod(f.system, split, MAXWELL3D_REG_INDEX(load_mme.instruction),
+                                code.data(), static_cast<u32>(code.size()),
+                                static_cast<u32>(code.size()));
+    front(MAXWELL3D_REG_INDEX(load_mme.start_address_ptr), 0);
+    front(MAXWELL3D_REG_INDEX(load_mme.start_address), 0);
+    front(0x154, static_cast<u32>((gpu_address + 0x40) >> 32));
+    front(0x155, static_cast<u32>(gpu_address + 0x40));
+
+    constexpr std::array<u32, 2> counts{1, 2};
+    engine.FrontCallMultiMethod(f.system, split, 0xe00, counts.data(),
+                                static_cast<u32>(counts.size()), static_cast<u32>(counts.size()));
+    split.Drain(VideoCommon::DrainSite::Other);
+    CHECK(engine.regs.reg_array[first] == words[0]);
+    CHECK(engine.regs.reg_array[first + 1] == words[0]);
+    CHECK(engine.regs.reg_array[first + 2] == words[1]);
 }
