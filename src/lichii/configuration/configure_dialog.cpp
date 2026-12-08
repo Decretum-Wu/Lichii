@@ -1269,11 +1269,13 @@ void ConfigureDialog::BuildSystem(int system_page) {
                             0,
                             {QStringLiteral("load_path_edit|%1").arg(tr("Mod load root"))},
                             filesystem_tab_name},
-            AdvancedSection{tr("Caching"),
-                            {},
-                            1,
-                            {QStringLiteral("reset_game_list_cache")},
-                            filesystem_tab_name},
+            AdvancedSection{
+                tr("Caching"),
+                {},
+                1,
+                {QStringLiteral("cache_game_list|%1").arg(tr("Cache game list metadata")),
+                 QStringLiteral("reset_game_list_cache")},
+                filesystem_tab_name},
 
             AdvancedSection{
                 tr("Applet mode preference"),
@@ -1305,7 +1307,6 @@ void ConfigureDialog::BuildSystem(int system_page) {
          QStringLiteral("dump_path_button"),
          QStringLiteral("dump_nso"),
          QStringLiteral("dump_exefs"),
-         QStringLiteral("cache_game_list"),
          QStringLiteral("nextendo_client_id"),
          QStringLiteral("nextendo_sign_in"),
          QStringLiteral("nextendo_sign_out"),
