@@ -16,6 +16,7 @@
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/hle/service/ipc_helpers.h"
+#include "core/hle/service/ldn/direct_lan.h"
 #include "core/hle/service/ldn/lan_discovery.h"
 #include "core/hle/service/ldn/ldn_results.h"
 #include "core/hle/service/ldn/user_local_communication_service.h"
@@ -215,7 +216,7 @@ TEST_CASE("LDN creates fresh identities for recreated networks and separate host
     REQUIRE(other_host.Finalize().IsSuccess());
 }
 
-TEST_CASE("LDN initialize honours airplane mode outside a room", "[core][ldn]") {
+TEST_CASE("LDN initialize honours airplane mode outside a room or LAN play", "[core][ldn]") {
     using namespace Service::LDN;
     if (!Network::GetSelectedNetworkInterface()) {
         SKIP("LDN requires a host IPv4 interface");
@@ -300,6 +301,22 @@ TEST_CASE("LDN initialize honours airplane mode outside a room", "[core][ldn]") 
     REQUIRE(call(Initialize)[0] == ResultSuccess.raw);
     CHECK(state() == State::Initialized);
     REQUIRE(call(Finalize)[0] == ResultSuccess.raw);
+
+    const auto lan = Network::GetSelectedNetworkInterface();
+    DirectLan probe{[](const Network::LDNPacket&) {}};
+    const bool direct_lan = probe.Open(Network::TranslateIPv4(lan->ip_address),
+                                       Network::TranslateIPv4(lan->subnet_mask));
+    probe.Close();
+    if (direct_lan) {
+        Settings::values.lan_play.SetValue(true);
+        Settings::values.airplane_mode.SetValue(true);
+        REQUIRE(call(Initialize)[0] == ResultSuccess.raw);
+        CHECK(state() == State::Initialized);
+        REQUIRE(call(Finalize)[0] == ResultSuccess.raw);
+        Settings::values.lan_play.SetValue(false);
+    } else {
+        WARN("LAN play cannot open its sockets here");
+    }
 
     Network::Socket reserve;
     REQUIRE(reserve.Initialize(Network::Domain::INET, Network::Type::DGRAM,
