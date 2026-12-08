@@ -262,9 +262,13 @@ public:
         }
     }
 
-    virtual bool TryCacheInvalidation(DAddr addr, u64 size) {
-        if (MustFlushRegion(addr, size, VideoCommon::CacheType::BufferCache)) return false;
+    virtual void OnPageFaultInvalidation(DAddr addr, u64 size) {
         OnCacheInvalidation(addr, size);
+    }
+
+    virtual bool TryPageFaultInvalidation(DAddr addr, u64 size) {
+        if (MustFlushRegion(addr, size, VideoCommon::CacheType::BufferCache)) return false;
+        OnPageFaultInvalidation(addr, size);
         return true;
     }
 

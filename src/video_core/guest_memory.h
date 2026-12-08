@@ -26,4 +26,28 @@ using GpuGuestMemory = Core::Memory::GuestMemory<Tegra::MemoryManager, T, FLAGS>
 template <typename T, GuestMemoryFlags FLAGS>
 using GpuGuestMemoryScoped = Core::Memory::GuestMemoryScoped<Tegra::MemoryManager, T, FLAGS>;
 
+template <GuestMemoryFlags Flags, typename Write>
+void WriteBlockLinear(MemoryManager& memory, GPUVAddr address, size_t size,
+                      Common::ScratchBuffer<u8>& scratch, bool keep_native_gob, Write&& write) {
+    if (!keep_native_gob) {
+        GpuGuestMemoryScoped<u8, Flags> output(memory, address, size, &scratch);
+        write(output);
+        return;
+    }
+    using GuestBuffer = GpuGuestMemory<u8, Flags>;
+    struct Output : GuestBuffer {
+        using GuestBuffer::GuestBuffer;
+        using GuestBuffer::IsDataCopy;
+    };
+    Output output(memory, address, size, &scratch);
+    write(output);
+    if (size == 0) {
+        return;
+    }
+    if (output.IsDataCopy()) {
+        memory.WriteBlockUnsafe(address, output.data(), size);
+    }
+    memory.InvalidateNativeGobWrite(address, size);
+}
+
 } // namespace Tegra::Memory
