@@ -2,15 +2,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <future>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/common_funcs.h"
+#include "common/scope_exit.h"
+#include "common/settings.h"
+#include "core/hle/service/ipc_helpers.h"
+#include "core/hle/service/ldn/direct_lan.h"
 #include "core/hle/service/ldn/lan_discovery.h"
+#include "core/hle/service/ldn/ldn_results.h"
+#include "core/hle/service/ldn/user_local_communication_service.h"
+#include "core/hle/service/server_manager.h"
+#include "core/internal_network/network.h"
 #include "core/internal_network/network_interface.h"
+#include "core/internal_network/sockets.h"
+#include "network/network.h"
+#include "tests/audio_core/sysmix_test_context.h"
+
+// windows.h, reached through the socket headers, defines SendMessage.
+#undef SendMessage
 
 using namespace std::chrono_literals;
 
@@ -199,4 +217,126 @@ TEST_CASE("LDN creates fresh identities for recreated networks and separate host
     REQUIRE(other.network_id.session_id != recreated.network_id.session_id);
     REQUIRE(host.Finalize().IsSuccess());
     REQUIRE(other_host.Finalize().IsSuccess());
+}
+
+TEST_CASE("LDN initialize honours airplane mode outside a room or LAN play", "[core][ldn]") {
+    using namespace Service::LDN;
+    if (!Network::GetSelectedNetworkInterface()) {
+        SKIP("LDN requires a host IPv4 interface");
+    }
+    const bool previous_airplane = Settings::values.airplane_mode.GetValue();
+    const bool previous_lan_play = Settings::values.lan_play.GetValue();
+    Settings::values.lan_play.SetValue(false);
+
+    Network::NetworkInstance network_instance;
+    REQUIRE(Network::Init());
+    const auto room = Network::GetRoom().lock();
+    const auto member = Network::GetRoomMember().lock();
+    REQUIRE(room);
+    REQUIRE(member);
+
+    SysmixTests::Context context;
+    auto& kernel = context.system.Kernel();
+    Kernel::KThread client{kernel};
+    Kernel::KAutoObject::Create(&client);
+    REQUIRE(Kernel::KThread::InitializeDummyThread(context.system, &client, &*context.process)
+                .IsSuccess());
+    std::optional<std::jthread> server_thread;
+    Service::ServerManager server{context.system};
+    server_thread.emplace(
+        kernel.RunOnHostCoreProcess("ldn-airplane-test", [&] { server.LoopProcess(); }));
+    auto manager = std::make_shared<Service::SessionRequestManager>(kernel, server);
+    manager->ConvertToDomain();
+    std::optional<IUserLocalCommunicationService> service;
+    service.emplace(context.system);
+    SCOPE_EXIT {
+        service.reset();
+        context.process->UnregisterThread(kernel, &client);
+        context.process->Close(kernel);
+        kernel.UnregisterKernelObject(&client);
+        member->Leave();
+        room->Destroy();
+        Network::Shutdown();
+        Settings::values.airplane_mode.SetValue(previous_airplane);
+        Settings::values.lan_play.SetValue(previous_lan_play);
+    };
+
+    using Reply = std::array<u32, IPC::COMMAND_BUFFER_LENGTH>;
+    const auto call = [&](u32 command) {
+        std::array<u32_le, IPC::COMMAND_BUFFER_LENGTH> words{};
+        IPC::CommandHeader header{};
+        header.type.Assign(IPC::CommandType::Request);
+        header.data_size.Assign(16);
+        std::memcpy(words.data(), &header, sizeof(header));
+        IPC::DomainMessageHeader domain{};
+        domain.command.Assign(IPC::DomainMessageHeader::CommandType::SendMessage);
+        domain.size.Assign(16);
+        domain.object_id = 1;
+        std::memcpy(words.data() + 4, &domain, sizeof(domain));
+        words[8] = Common::MakeMagic('S', 'F', 'C', 'I');
+        words[10] = command;
+
+        Service::HLERequestContext request{kernel, context.Memory(), nullptr, &client};
+        request.SetSessionRequestManager(manager);
+        REQUIRE(request.PopulateFromIncomingCommandBuffer(words.data()).IsSuccess());
+        service->InvokeRequest(request);
+        REQUIRE(request.WriteToOutgoingCommandBuffer().IsSuccess());
+        Reply reply{};
+        std::copy_n(request.CommandBuffer(), reply.size(), reply.begin());
+        const auto sfco = std::ranges::find(reply, Common::MakeMagic('S', 'F', 'C', 'O'));
+        REQUIRE(sfco + 4 < reply.end());
+        return std::array<u32, 2>{sfco[2], sfco[4]};
+    };
+    constexpr u32 GetState = 0;
+    constexpr u32 Initialize = 400;
+    constexpr u32 Finalize = 401;
+    const auto state = [&] {
+        const auto reply = call(GetState);
+        REQUIRE(reply[0] == ResultSuccess.raw);
+        return static_cast<State>(reply[1]);
+    };
+
+    Settings::values.airplane_mode.SetValue(true);
+    CHECK(call(Initialize)[0] == ResultAirplaneModeEnabled.raw);
+    CHECK(state() == State::Error);
+
+    Settings::values.airplane_mode.SetValue(false);
+    REQUIRE(call(Initialize)[0] == ResultSuccess.raw);
+    CHECK(state() == State::Initialized);
+    REQUIRE(call(Finalize)[0] == ResultSuccess.raw);
+
+    const auto lan = Network::GetSelectedNetworkInterface();
+    DirectLan probe{[](const Network::LDNPacket&) {}};
+    const bool direct_lan = probe.Open(Network::TranslateIPv4(lan->ip_address),
+                                       Network::TranslateIPv4(lan->subnet_mask));
+    probe.Close();
+    if (direct_lan) {
+        Settings::values.lan_play.SetValue(true);
+        Settings::values.airplane_mode.SetValue(true);
+        REQUIRE(call(Initialize)[0] == ResultSuccess.raw);
+        CHECK(state() == State::Initialized);
+        REQUIRE(call(Finalize)[0] == ResultSuccess.raw);
+        Settings::values.lan_play.SetValue(false);
+    } else {
+        WARN("LAN play cannot open its sockets here");
+    }
+
+    Network::Socket reserve;
+    REQUIRE(reserve.Initialize(Network::Domain::INET, Network::Type::DGRAM,
+                               Network::Protocol::UDP) == Network::Errno::SUCCESS);
+    REQUIRE(reserve.Bind({Network::Domain::INET, {127, 0, 0, 1}, 0}) == Network::Errno::SUCCESS);
+    const auto [reserved, reserve_error] = reserve.GetSockName();
+    REQUIRE(reserve_error == Network::Errno::SUCCESS);
+    REQUIRE(reserve.Close() == Network::Errno::SUCCESS);
+    REQUIRE(room->Create("LDN airplane fixture", "", "127.0.0.1", reserved.portno, "fixture", 2));
+    member->Join("Player", "127.0.0.1", reserved.portno, 0, {192, 168, 0, 1}, "fixture");
+    for (unsigned i = 0; i < 400 && !member->IsConnected(); ++i) {
+        std::this_thread::sleep_for(10ms);
+    }
+    REQUIRE(member->IsConnected());
+
+    Settings::values.airplane_mode.SetValue(true);
+    REQUIRE(call(Initialize)[0] == ResultSuccess.raw);
+    CHECK(state() == State::Initialized);
+    REQUIRE(call(Finalize)[0] == ResultSuccess.raw);
 }
