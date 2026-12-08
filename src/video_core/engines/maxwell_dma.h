@@ -94,6 +94,13 @@ public:
 
     virtual bool BufferToImage(const DMA::ImageCopy& copy_info, const DMA::BufferOperand& src,
                                const DMA::ImageOperand& dst) = 0;
+
+    /// Whether a cached image at `address` is read in the Maxwell GOB order, so block-linear
+    /// copies done in guest memory must use that order too.
+    virtual bool UsesMaxwellGobLayout([[maybe_unused]] GPUVAddr address,
+                                      [[maybe_unused]] size_t size) {
+        return false;
+    }
 };
 
 /**
@@ -282,6 +289,10 @@ private:
     void CopyBlockLinearToPitch();
 
     void CopyPitchToBlockLinear();
+
+    /// Whether block-linear data in [address, address + size) is in the native (Switch 2) GOB
+    /// order.
+    bool NativeTilingAt(GPUVAddr address, size_t size);
 
     void CopyBlockLinearToBlockLinear();
 
