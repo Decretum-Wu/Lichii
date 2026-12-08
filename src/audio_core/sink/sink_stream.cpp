@@ -90,7 +90,7 @@ void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
     }
 }
 
-/// Leave headroom for the largest host request, the block already playing, and any timed
+/// Leave headroom for the observed host demand, the block already playing, and any timed
 /// wait overfill. Both sysmix and the renderer produce blocks of TargetSampleCount frames.
 u32 SinkStream::PlaybackQueueLimit(u32 minimum_blocks, u32 extra_blocks) const {
     const u64 ring_blocks =
@@ -231,13 +231,23 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
         return;
     }
 
-    if ((type == StreamType::Render || type == StreamType::Sysmix) &&
-        num_frames > largest_request_frames.load(std::memory_order_relaxed)) {
-        largest_request_frames.store(num_frames, std::memory_order_relaxed);
-        if (type == StreamType::Sysmix) {
-            LOG_INFO(Audio, "sysmix {}: host asks for {} frames per callback, queue limit {} blocks",
-                     name, num_frames, SysmixQueueLimit());
+    if (type == StreamType::Render) {
+        constexpr u32 WindowCallbacks = 512;
+        request_window_max = (std::max<u64>)(request_window_max, num_frames);
+        if (++request_window_callbacks == WindowCallbacks) {
+            request_previous_max = request_window_max;
+            request_window_max = 0;
+            request_window_callbacks = 0;
         }
+        const u64 request = (std::max)(request_window_max, request_previous_max);
+        if (request != largest_request_frames.load(std::memory_order_relaxed)) {
+            largest_request_frames.store(request, std::memory_order_relaxed);
+        }
+    } else if (type == StreamType::Sysmix &&
+               num_frames > largest_request_frames.load(std::memory_order_relaxed)) {
+        largest_request_frames.store(num_frames, std::memory_order_relaxed);
+        LOG_INFO(Audio, "sysmix {}: host asks for {} frames per callback, queue limit {} blocks",
+                 name, num_frames, SysmixQueueLimit());
     }
 
     while (frames_written < num_frames) {

@@ -299,8 +299,12 @@ private:
     u64 level_max_missing_frames{};
     /// Number of buffers waiting to be played
     std::atomic<u32> queued_buffers{};
-    /// Largest host callback in frames for renderer and sysmix streams
+    /// Largest host callback in frames: recent for renderer, lifetime for sysmix
     std::atomic<u64> largest_request_frames{};
+    /// Renderer request history, owned by the host callback
+    u64 request_window_max{};
+    u64 request_previous_max{};
+    u32 request_window_callbacks{};
     /// Nominal number of queued buffers before adapting to the host
     u32 max_queue_size{};
     /// Locks access to sample count tracking info
