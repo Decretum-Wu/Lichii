@@ -710,6 +710,11 @@ public:
     DAddr last_native_indirect_addr{~DAddr{0}};
 
 private:
+    void ResetNativeUniformUploadHistory() {
+        native_indirect_uniforms_this_frame.clear();
+        last_native_indirect_addr = ~DAddr{0};
+    }
+
     template <typename Mask, typename Func>
     static void ForEachEnabledBit(Mask enabled_mask, Func&& func) {
         for (u32 index = 0; enabled_mask != 0; ++index, enabled_mask >>= 1) {

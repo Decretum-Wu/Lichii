@@ -125,8 +125,7 @@ void BufferCache<P>::TickFrame() {
     }
     runtime.TickFrame(slot_buffers);
     frame_created_buffers.clear();
-    native_indirect_uniforms_this_frame.clear();
-    last_native_indirect_addr = ~DAddr{0};
+    ResetNativeUniformUploadHistory();
     static const bool mem_trace = std::getenv("EDEN_NX2_MEM_TRACE") != nullptr;
     if (static std::chrono::steady_clock::time_point last{}; mem_trace) {
         if (const auto now = std::chrono::steady_clock::now(); now - last >= std::chrono::seconds{2}) {
@@ -1191,7 +1190,8 @@ std::optional<u64> BufferCache<P>::FinishReadDownloads(DAddr device_addr, u64 si
     if constexpr (!IS_OPENGL) {
         std::unique_lock lock{mutex};
         // The newest one over the range: those before it are written first.
-        std::optional<u64> tick;
+        u64 tick{};
+        bool has_tick = false;
         std::shared_ptr<Nx2PendingReadTick<Async_Buffer>> pending;
         const bool finished_only = VideoCore::AsyncReadback::t_finished_reads_only;
         for (ReadDownload& download : read_downloads) {
@@ -1203,7 +1203,7 @@ std::optional<u64> BufferCache<P>::FinishReadDownloads(DAddr device_addr, u64 si
                         continue;
                     }
                     pending = download.pending;
-                    tick.reset();
+                    has_tick = false;
                     continue;
                 }
                 if (finished_only && !runtime.IsFree(download.tick)) {
@@ -1211,9 +1211,10 @@ std::optional<u64> BufferCache<P>::FinishReadDownloads(DAddr device_addr, u64 si
                 }
                 pending.reset();
                 tick = download.tick;
+                has_tick = true;
             }
         }
-        if (!tick && !pending) {
+        if (!has_tick && !pending) {
             return std::nullopt;
         }
         u64 waited = 0;
@@ -1232,15 +1233,15 @@ std::optional<u64> BufferCache<P>::FinishReadDownloads(DAddr device_addr, u64 si
                 return waited;
             }
             tick = resolved;
-        } else if (!runtime.IsFree(*tick)) {
+        } else if (!runtime.IsFree(tick)) {
             lock.unlock();
             const u64 wait_start = VideoCore::AsyncReadback::Now();
-            runtime.WaitForHostRead(*tick);
+            runtime.WaitForHostRead(tick);
             waited = (std::max)(VideoCore::AsyncReadback::Now() - wait_start, u64{1});
             VideoCore::AsyncReadback::CountHostWait(waited);
             lock.lock();
         }
-        WriteReadDownloads(*tick, VideoCore::AsyncReadback::t_reading
+        WriteReadDownloads(tick, VideoCore::AsyncReadback::t_reading
                                       ? VideoCore::AsyncReadback::Landing::Reader
                                       : VideoCore::AsyncReadback::Landing::GpuSideWrite);
         return waited;
@@ -3703,7 +3704,7 @@ void BufferCache<P>::UpdateVertexBuffers() {
         dirty_mask |= static_cast<u32>(w1 << (64 - shift));
     }
     if constexpr (NUM_VERTEX_BUFFERS < 32) {
-        dirty_mask &= (u32{1} << NUM_VERTEX_BUFFERS) - 1;
+        dirty_mask &= static_cast<u32>((u64{1} << NUM_VERTEX_BUFFERS) - 1);
     }
     while (dirty_mask != 0) {
         const u32 index = static_cast<u32>(std::countr_zero(dirty_mask));

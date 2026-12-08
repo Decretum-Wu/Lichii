@@ -793,7 +793,7 @@ void Maxwell3D::StoreStateRegisters(std::span<const u64, 4> flags, std::span<con
         cur[1] |= flags[1];
         cur[2] |= flags[2];
         cur[3] |= flags[3];
-        std::memcpy(&dirty.flags, cur.data(), sizeof(cur));
+        std::memcpy(static_cast<void*>(&dirty.flags), cur.data(), sizeof(cur));
     } else {
         for (size_t word = 0; word < flags.size(); ++word) {
             for (u64 bits = flags[word]; bits != 0; bits &= bits - 1) {
