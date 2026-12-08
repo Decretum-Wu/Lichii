@@ -98,10 +98,6 @@ public:
     /// Signal a GPU based reference as point
     virtual void SignalReference() = 0;
 
-    /// On the thread that runs the command stream (GPUBack under the split), where it places a
-    /// present in it: one without fences, or one another thread found due.
-    virtual void NotePresentPosted() {}
-
     /// Release all pending fences.
     virtual void ReleaseFences(bool force = true) = 0;
 

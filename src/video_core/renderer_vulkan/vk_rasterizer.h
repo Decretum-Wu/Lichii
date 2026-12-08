@@ -159,7 +159,6 @@ public:
     void SignalFence(std::function<void()>&& func) override;
     void SyncOperation(std::function<void()>&& func) override;
     void SignalSyncPoint(u32 value) override;
-    void NotePresentPosted() override;
     void SignalReference() override;
     void ReleaseFences(bool force = true) override;
     void KickPendingFences() override;

@@ -5321,7 +5321,7 @@ void RasterizerVulkan::SyncOperation(std::function<void()>&& func) {
 
 void RasterizerVulkan::SignalSyncPoint(u32 value) {
     // A present whose fence this reaches composites right after it on GPURender.
-    oot_back_gates.FrameBoundary();
+    OnBackFrameBoundary();
     if (PostFence([this, value] {
             VideoCommon::Nx2FastDraw::NoteSync();
             fence_manager.SignalSyncPoint(value);
@@ -5334,10 +5334,6 @@ void RasterizerVulkan::SignalSyncPoint(u32 value) {
     RENDER_LEND(SignalSyncPoint(value))
     VideoCommon::Nx2FastDraw::NoteSync();
     fence_manager.SignalSyncPoint(value);
-}
-
-void RasterizerVulkan::NotePresentPosted() {
-    oot_back_gates.FrameBoundary();
 }
 
 void RasterizerVulkan::SignalReference() {
@@ -6272,8 +6268,7 @@ void RasterizerVulkan::TickFrameRender() {
 }
 
 void RasterizerVulkan::OnBackFrameBoundary() {
-    oot_back_camera_area = 0;
-    oot_back_actor_captured = false;
+    oot_back_gates.FrameBoundary();
 }
 
 void RasterizerVulkan::TickFrameBackFull() {

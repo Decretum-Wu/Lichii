@@ -62,7 +62,7 @@ class BoundaryRasterizer final : public VideoCore::RasterizerInterface {
 public:
     explicit BoundaryRasterizer(Recorded& recorded_) : recorded{recorded_} {}
 
-    void NotePresentPosted() override {
+    void OnBackFrameBoundary() override {
         recorded.Note(Event::Boundary);
     }
 
@@ -138,8 +138,9 @@ private:
 } // Anonymous namespace
 
 // The back's Ocarina capture gates end their frame where the GPU thread places a present in the
-// stream (RasterizerVulkan::NotePresentPosted): a present without fences composites at once in
-// its request, which GPURender runs lent, so it never reaches the hand-off (#3196's review).
+// stream (RasterizerInterface::OnBackFrameBoundary). A present without fences composites at once
+// in its own request, which GPURender runs lent; one whose fence another thread reaches is posted
+// by the GPU thread later.
 TEST_CASE("Every present notes a frame boundary on the GPU thread before it composites",
           "[video_core][present_frame_boundary]") {
     ScopedSystemTestContext environment;
@@ -196,7 +197,8 @@ TEST_CASE("Every present notes a frame boundary on the GPU thread before it comp
         gpu.RequestComposite({}, {Service::Nvidia::NvFence{static_cast<s32>(id), value}},
                              [&] { ++composited; });
         on_gpu_thread([&] { gpu.TickWork(); });
-        CHECK(recorded.Take().empty());
+        CHECK(composited == 0);
+        recorded.Take();
         syncpoints.IncrementGuest(id);
         on_gpu_thread([&] { gpu.TickWork(); });
         CHECK(composited == 1);
