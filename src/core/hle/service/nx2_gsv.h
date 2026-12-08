@@ -1986,6 +1986,15 @@ inline u32 Nx2VsyncRateHz(bool online_locked) {
                        : (std::max<u32>)(Settings::values.frame_rate_limit.GetValue(), 1);
 }
 
+/// TotK's Switch 2 Edition asks for swap interval 2 once a frame, its present included, takes
+/// about 16 ms, and waits for its buffers' release fences outside that time. Held in the present
+/// until its deadline, it measured every frame at 33 ms and stayed at 30 fps: its presents return
+/// at once and the release fence paces it, as on the console. It doesn't start frames on the vsync
+/// event either.
+inline bool Nx2ReleasePaced(u64 program_id) {
+    return program_id == 0x0400F2C0115B6001ULL;
+}
+
 class INx2Vi2Session final : public ServiceFramework<INx2Vi2Session> {
 public:
     explicit INx2Vi2Session(Core::System& system_, std::shared_ptr<Nx2NativeObjects> objects_)
@@ -2114,7 +2123,10 @@ private:
         // Per-title defaults (Nx2FramesAhead). Title 1 runs ahead without the problems listed
         // there.
         const u64 app_program_id = system.GetApplicationProcessProgramID();
-        const int frames_ahead = Nx2FramesAhead(frames_ahead_setting, app_program_id);
+        const bool release_paced = Nx2ReleasePaced(app_program_id);
+        const int frames_ahead = frames_ahead_setting == -1 && release_paced
+                                     ? 0
+                                     : Nx2FramesAhead(frames_ahead_setting, app_program_id);
         const bool ahead_wait_yields = Nx2AheadWaitYields(frames_ahead_setting, app_program_id);
         const auto entered = std::chrono::steady_clock::now();
         static const bool fence_trace = [] {
@@ -2153,16 +2165,17 @@ private:
         const auto pacing = PresentInterval(w[12], ctx.GetThread().GetOwnerProcess());
         // With this frame's fence reached, return before its deadline and release the buffer
         // through a fence instead. Not on a wait that can return with the frame unfinished, and
-        // not with timestamp recorders, which record after the pacing as before. Single-core
-        // keeps the blocking path and its tick-based speed limiter.
+        // not with timestamp recorders, which record after the pacing as before (a release-paced
+        // title records the release's deadline instead). Single-core keeps the blocking path and
+        // its tick-based speed limiter.
         const bool queueable =
-            system.IsMulticore() && frames_ahead == 0 && (w[18] & 0xf) == 0 &&
+            system.IsMulticore() && frames_ahead == 0 && (release_paced || (w[18] & 0xf) == 0) &&
             (~w[22] >= 192 ||
              system.Host1x().GetSyncpointManager().IsReadyGuest(~w[22], w[24]));
         std::optional<Nx2PresentReleases::Release> release;
         std::chrono::steady_clock::time_point hold_until{};
         if (queueable) {
-            release = QueueRelease(pacing, hold_until);
+            release = QueueRelease(pacing, !release_paced, hold_until);
         }
         if (!Composite(w[5], ~w[22], w[24], w[7], w[8],
                        release ? release->on_composited : std::function<void()>{}) &&
@@ -2178,7 +2191,11 @@ private:
         }
         const auto paced = std::chrono::steady_clock::now();
         if (const u32 recorder = w[18] & 0xf; recorder != 0) {
-            m_recorded_ticks[recorder - 1] = system.CoreTiming().GetClockTicks();
+            // A queued present is shown when its release is due, not when it returns.
+            auto& timing = system.CoreTiming();
+            const auto shown_in = release ? release->deadline - timing.GetGlobalTimeNs()
+                                          : std::chrono::nanoseconds{0};
+            m_recorded_ticks[recorder - 1] = timing.GetClockTicksIn(shown_in);
         }
         if (const auto* const process = system.ApplicationProcess(); process != nullptr) {
             UpdateFrameInterval(*process, entered);
@@ -2268,13 +2285,14 @@ private:
 
     /**
      * Queues this present's release fence in place of holding it until its deadline: the buffer is
-     * released once the deadline has passed and the renderer composited it. A present still holds
-     * until the previous release's deadline (`hold_until`), so a game cycling any number of buffer
-     * slots stays at most one frame ahead of the pacing. Returns nothing to keep the blocking
-     * path: under #2178's cap, which holds every present, or when no release can be queued.
+     * released once the deadline has passed and the renderer composited it. With `hold`, a present
+     * still holds until the previous release's deadline (`hold_until`), so a game cycling any number
+     * of buffer slots stays at most one frame ahead of the pacing. Returns nothing to keep the
+     * blocking path: under #2178's cap, which holds every present, or when no release can be
+     * queued.
      */
     std::optional<Nx2PresentReleases::Release> QueueRelease(
-        const std::optional<PresentPacing>& pacing,
+        const std::optional<PresentPacing>& pacing, bool hold,
         std::chrono::steady_clock::time_point& hold_until) {
         if (pacing && pacing->capped) {
             return std::nullopt;
@@ -2296,7 +2314,8 @@ private:
                     m_release_module->GetContainer().GetSyncpointManager().FreeSyncpoint(id);
                 });
         }
-        hold_until = std::chrono::steady_clock::now() + m_releases->RunAhead();
+        hold_until = std::chrono::steady_clock::now() +
+                     (hold ? m_releases->RunAhead() : std::chrono::nanoseconds{0});
         // Deadlines keep the pacer's interval and catch-up; CoreTiming has another epoch, so the
         // queue gets the time left.
         Nx2PresentPacer pacer{m_present_pacer};
@@ -2660,6 +2679,9 @@ private:
         // its swap interval here as well kept it at 60 fps (interval 2 of a 120 Hz event). Only an
         // explicit FPS limit still applies then.
         const bool timer_paced = Nx2VsyncRateHz(online_locked) != 60;
+        // A release-paced title doesn't start its frames on the event: hold it to the event's rate.
+        const bool event_rate =
+            timer_paced && Nx2ReleasePaced(system.GetApplicationProcessProgramID());
         const bool limit_enabled = !timer_paced && Settings::SpeedLimitEnabled();
         const u32 speed = limit_enabled ? Settings::SpeedLimit() : 0;
         const bool speed_limited = speed != 0;
@@ -2671,7 +2693,7 @@ private:
                      "limit: presents are held to {} fps, the most its frame step patch is made for",
                      unpaced_cap);
         }
-        if (!speed_limited && fps_limit == 0 && unpaced_cap == 0) {
+        if (!speed_limited && fps_limit == 0 && unpaced_cap == 0 && !event_rate) {
             Tegra::g_nx2_guest_frame_interval_ns.store(0, std::memory_order_relaxed);
             return std::nullopt;
         }
@@ -2681,8 +2703,9 @@ private:
                      m_presents, swap_interval, refresh_rate, fps_limit, timing);
         }
         const auto vblank_interval =
-            timer_paced ? std::chrono::nanoseconds{0}
-                        : std::chrono::nanoseconds{100'000'000'000LL * swap_interval /
+            event_rate    ? std::chrono::nanoseconds{1'000'000'000LL / Nx2VsyncRateHz(online_locked)}
+            : timer_paced ? std::chrono::nanoseconds{0}
+                          : std::chrono::nanoseconds{100'000'000'000LL * swap_interval /
                                                    refresh_rate /
                                                    (speed_limited ? speed : 100)};
         const auto interval = unpaced_cap != 0
@@ -2754,9 +2777,19 @@ private:
         }
         auto& syncpoints = system.Host1x().GetSyncpointManager();
         const auto start = std::chrono::steady_clock::now();
-        // Long enough to cover shader/pipeline compile stalls: a game that gets more than a few
-        // command buffers ahead misses the equal-value gates its other channels acquire.
-        const auto deadline = start + std::chrono::milliseconds{4000};
+        // Long enough to cover shader/pipeline compile and large upload stalls on scene load: a game
+        // that gets more than a few command buffers ahead misses the equal-value gates its other
+        // channels acquire. Fixed waits get 15 s, extended to 4 s past each syncpoint move.
+        auto deadline = start + std::chrono::milliseconds{unless_gpu_waits ? 4000 : 15000};
+        u32 last_syncpoint = syncpoints.GetGuestSyncpointValue(fence_id);
+        const auto extend_on_progress = [&] {
+            const u32 current = syncpoints.GetGuestSyncpointValue(fence_id);
+            if (current != last_syncpoint) {
+                last_syncpoint = current;
+                deadline = (std::max)(deadline, std::chrono::steady_clock::now() +
+                                                    std::chrono::milliseconds{4000});
+            }
+        };
         if (!syncpoints.IsReadyGuest(fence_id, fence_value)) {
             // Fixed waits suspend the guest service thread so its core can run other work.
             // Adaptive waits retain their semaphore escape path below.
@@ -2771,13 +2804,14 @@ private:
                 while (!syncpoints.IsReadyGuest(fence_id, fence_value) && system.IsPoweredOn() &&
                        std::chrono::steady_clock::now() < deadline) {
                     s32 index = -1;
-                    // Retain bounded shutdown checks and the existing four-second deadline.
+                    // Retain bounded shutdown checks and the deadline.
                     const auto timeout = kernel.HardwareTimer().GetTick() + 50'000'000;
                     const Result result =
                         Kernel::KSynchronizationObject::Wait(kernel, &index, &event, 1, timeout);
                     if (result == Kernel::ResultTerminationRequested) {
                         break;
                     }
+                    extend_on_progress();
                 }
                 // Join any in-progress signal before the next request clears the event.
                 m_frame_wait_action.reset();
@@ -2812,15 +2846,28 @@ private:
                         }
                     }
                     wake->cv.wait_for(lk, std::chrono::milliseconds{unless_gpu_waits ? 1 : 50});
+                    if (!unless_gpu_waits) {
+                        extend_on_progress();
+                    }
                 }
             }
         }
         if (unless_gpu_waits && !syncpoints.IsReadyGuest(fence_id, fence_value)) {
             return false;
         }
-        if (!syncpoints.IsReadyGuest(fence_id, fence_value) && m_wait_timeouts++ < 64) {
-            LOG_WARNING(Service, "nx2:vi2 present #{} fence ({}, {}) not reached in 4 s (now {})",
-                        m_presents, fence_id, fence_value, syncpoints.GetGuestSyncpointValue(fence_id));
+        const auto waited_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - start)
+                                   .count();
+        if (!syncpoints.IsReadyGuest(fence_id, fence_value)) {
+            if (m_wait_timeouts++ < 64) {
+                LOG_WARNING(Service,
+                            "nx2:vi2 present #{} fence ({}, {}) not reached in {} ms (now {})",
+                            m_presents, fence_id, fence_value, waited_ms,
+                            syncpoints.GetGuestSyncpointValue(fence_id));
+            }
+        } else if (waited_ms > 4000) {
+            LOG_WARNING(Service, "nx2:vi2 present #{} fence ({}, {}) reached after {} ms", m_presents,
+                        fence_id, fence_value, waited_ms);
         }
         if (m_presents <= 8 || (m_presents % 600) == 0) {
             LOG_INFO(Service, "nx2:vi2 present #{} fence ({}, {}) now {}, waited {} us",

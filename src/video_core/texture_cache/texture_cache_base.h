@@ -276,11 +276,39 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     /// SparseTiles images: notes a written range, uploaded with the next refresh.
     void MarkRangeWritten(Image& image, DAddr cpu_addr, size_t size);
 
+    enum class WriteCoverage { Exact, Unknown, NativeGob };
+
     /// What a CPU write of [cpu_addr, +size) does to an image over it.
-    void MarkImageWritten(ImageId image_id, Image& image, DAddr cpu_addr, size_t size);
+    void MarkImageWritten(ImageId image_id, Image& image, DAddr cpu_addr, size_t size,
+                          WriteCoverage coverage = WriteCoverage::Exact);
 
     /// SparseTiles images: binds and uploads the parts written since the last upload.
     void RefreshSparseTiles(Image& image);
+
+    /// Brings a SparseTilesUnmapped or SparseTilesRemapped image up to date with the tiles mapped
+    /// now (see the flags). Without allow_reset, a SparseTilesUnmapped image is only moved onto
+    /// the memory mapped now and keeps the flag: its reset waits for the GPU, so it is left to
+    /// the image's next use.
+    void RefreshUnmappedSparseTiles(Image& image, ImageId image_id, bool allow_reset);
+
+    /// Sets a SparseTilesUnmapped or SparseTilesRemapped flag and queues the image for
+    /// RefreshPendingSparseTiles.
+    void MarkSparseTilesPending(Image& image, ImageId image_id, ImageFlagBits flag);
+
+    /// Refreshes the queued images of the current address space, so that a lookup finds them over
+    /// the memory mapped now, and drops the others (DropSparseTilesPending).
+    void RefreshPendingSparseTiles();
+
+    /// Gives up refreshing a queued image in place: it is Remapped like any other image whose
+    /// mapping changed.
+    void DropSparseTilesPending(Image& image, ImageId image_id);
+
+    /// Drops a lookup's candidate that another address space left owed a tile reset: once out of
+    /// the queue it is no longer refreshed before the lookup sees it.
+    void DropForeignSparseTiles(ImageId image_id);
+
+    /// Removes the image from the alias and overlap lists of every image in its own lists.
+    void DetachAliasesAndOverlaps(ImageBase& image, ImageId image_id);
 
     /// Image::BindTiles, counting what it binds in total_used_memory.
     bool BindSparseTiles(Image& image, std::span<const LevelRect> rects);
@@ -292,13 +320,15 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     bool UploadWrittenLayers(Image& image);
 
     /// Gives the written layers of a SparseLayers image memory and uploads them.
-    void RefreshSparseLayers(Image& image);
+    void RefreshSparseLayers(Image& image,
+                             std::optional<std::span<const u32>> already_bound = std::nullopt);
+    void MarkSparseLayersWritten(Image& image, DAddr cpu_addr, size_t size);
 
     /// Image::BindLayers, with the memory it binds counted in total_used_memory.
     std::vector<u32> BindSparseLayers(Image& image, std::span<const u32> layers);
 
     /// Uploads `layers` of the image from guest memory.
-    void UploadLayers(Image& image, std::span<const u32> layers);
+    void UploadLayers(Image& image, std::span<const u32> layers, u32 mip_mask = ~u32{});
 
     struct PendingUnswizzle {
         ImageId image_id;
@@ -360,10 +390,10 @@ public:
     bool PublishComputeCollisionImage(u32 index);
 
     /// Mark an image as modified from the GPU
-    void MarkModification(ImageId id) noexcept;
+    void MarkModification(ImageId id);
 
     /// Mark the image behind a view a shader writes through as a storage image
-    void MarkStorageWrite(ImageViewId id) noexcept;
+    void MarkStorageWrite(ImageViewId id);
 
     /// Whether a view's image is absent or holds a shader's storage writes over every level it
     /// covers, with nothing newer (no clear, render pass, copy or CPU write since).
@@ -539,6 +569,8 @@ public:
     /// Mark images in a range as modified from the CPU
     void WriteMemory(DAddr cpu_addr, size_t size);
 
+    void WriteMemoryUnknownCoverage(DAddr cpu_addr, size_t size);
+
     /// After a DMA copy of [src_addr, +size) to [dest_addr, +size) in guest memory: marks the
     /// images over the destination whose contents guest memory now holds. gpu_written_dest are
     /// the destination ranges that took buffer cache GPU writes, which guest memory lacks.
@@ -614,6 +646,13 @@ public:
     /// Return true when a CPU region is modified from the GPU
     [[nodiscard]] bool IsRegionGpuModified(DAddr addr, size_t size);
 
+    /// Return true when block-linear guest data in [gpu_addr, gpu_addr + size) belongs to an
+    /// image read in the Maxwell GOB order, and no image the GPU wrote in the native order is
+    /// there; a native GPU-written image anywhere in the range keeps the native order.
+    [[nodiscard]] bool UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size);
+
+    void InvalidateNativeGobWrite(GPUVAddr gpu_addr, size_t size);
+
     [[nodiscard]] bool IsRescaling() const noexcept;
 
     [[nodiscard]] bool IsRescaling(const ImageViewBase& image_view) const noexcept;
@@ -627,7 +666,8 @@ public:
     void CreateChannel(Tegra::Control::ChannelState& channel) final override;
 
     /// Prepare an image to be used
-    void PrepareImage(ImageId image_id, bool is_modification, bool invalidate);
+    void PrepareImage(ImageId image_id, bool is_modification, bool invalidate,
+                      std::optional<SubresourceRange> write_range = std::nullopt);
 
     /// Forget armed read-trap bookkeeping for pages disarmed or uncached externally.
     void ForgetReadTraps(DAddr cpu_addr, u64 size) {
@@ -833,7 +873,13 @@ private:
     void RetryFailedRenderTargets();
 
     /// Mark an image as modified from the GPU
-    void MarkModification(ImageBase& image) noexcept;
+    void MarkModification(Image& image,
+                          std::optional<SubresourceRange> write_range = std::nullopt) noexcept;
+    void DiscardSparseLayerUploads(Image& image, const SubresourceRange& range) noexcept;
+    void DiscardSparseLayerCopies(Image& image, std::span<const ImageCopy> copies) noexcept;
+
+    /// Queue an asynchronous download of an image the CPU reads back after GPU modifications
+    void QueuePreemptiveDownload(ImageId image_id);
 
     /// Synchronize image aliases, copying data if needed
     void SynchronizeAliases(ImageId image_id);
@@ -1068,7 +1114,9 @@ private:
     u64 overlap_download_images{};
     u64 overlap_download_bytes{};
     u64 overlap_download_wait_us{};
-    void ClearStale(DAddr addr, size_t size);
+    void ClearStale(DAddr addr, size_t size, bool keep_native_gob = false);
+    void WriteMemory(DAddr cpu_addr, size_t size, WriteCoverage coverage);
+    void MarkNativeGobPages(DAddr addr, size_t size);
     /// The memory manager a downloaded image is written back through (see WriteBackMemory), or
     /// null when no live address space maps it.
     std::shared_ptr<Tegra::MemoryManager> WriteBackMemory(const ImageBase& image);
@@ -1079,6 +1127,10 @@ private:
     /// Clears every device range [gpu_addr, gpu_addr + size) maps to in memory.
     void ClearStaleGpu(Tegra::MemoryManager& memory, GPUVAddr gpu_addr, size_t size);
     StalePages stale_pages;
+    /// Zelda NS2E: pages left in native order (or stale) by an evicted GPU image or written in native
+    /// order by a software DMA. A complete page replacement or unmap removes the marker;
+    /// while marked, hinted views and DMA keep the native order.
+    StalePages native_order_pages;
     u64 tc_stale_skips{};        ///< Uploads skipped (last 600 frames)
     u64 tc_stale_skip_bytes{};
     u64 tc_stale_gpu_written{};  ///< Stale but buffer-written pages: uploaded after all
@@ -1243,6 +1295,8 @@ private:
     ReadTrapTracker read_trapped_ranges;
     u64 modification_tick = 0;
     u64 frame_tick = 0;
+    u64 sparse_tiles_refreshed = 0; ///< Sparse tiled images brought up to date in place
+    std::vector<ImageId> sparse_tiles_pending; ///< Queued by MarkSparseTilesPending
 
     struct KeptViewRange {
         std::vector<u32> indices;

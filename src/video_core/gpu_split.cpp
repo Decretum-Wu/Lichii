@@ -817,12 +817,9 @@ std::optional<GpuSplit::SettledWord> GpuSplit::SettledWordAt(
     }
     FlushState();
     const u64 other_target = OtherWritesTarget(memory, address);
-    // Dedicated NVN2 queue semaphore first-pages are written by host/engine releases and the CPU,
-    // not shader stores (Writes::Caches); if a shader ever does write one, Nx2MayBeGpuWritten
-    // catches it below.
-    const bool queue_semaphore_page = Tegra::Nx2InSemaphoreFirstPage(address);
-    const u64 any_target =
-        queue_semaphore_page ? other_target : (std::min)(last_any_write, write_position);
+    // Shader stores (Writes::Caches) may write any page, queue semaphore first pages included:
+    // Nx2MayBeGpuWritten only shows them once the back ran them (RomainROCH on #3206).
+    const u64 any_target = (std::min)(last_any_write, write_position);
     auto queued = QueuedSemaphoreWriteAt(device_address);
     if (diverted) {
         if (const auto mirrored = QueuedMirrorSemaphoreWriteAt(device_address)) {
@@ -1348,7 +1345,7 @@ void GpuSplit::FlushStateSlow() {
         entry[1 + i] = state_flags[i];
         state_flags[i] = 0;
     }
-    if (count <= 16) [[likely]] {
+    if (count <= 16) {
         u64* const dst = entry + 1 + StateFlagWords;
         for (u32 i = 0; i < count; ++i) {
             dst[i] = state_writes[i];
@@ -1380,7 +1377,7 @@ void GpuSplit::FlushCbDataSlow() {
     entry[0] = static_cast<u64>(Kind::CbData) | (u64{slot_mask} << 16) | (u64{count} << 32);
     std::memcpy(entry + 1, cb_slot_last.data(), sizeof(cb_slot_last));
     entry[size - 1] = 0;
-    if (count <= 32) [[likely]] {
+    if (count <= 32) {
         auto* const dst = reinterpret_cast<u32*>(entry + 3);
         for (u32 i = 0; i < count; ++i) {
             dst[i] = cb_words[i];
@@ -2298,7 +2295,7 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 NotifyFront();
             }
         }
-        if (hook_requested.load(std::memory_order_relaxed) && idle_hook != nullptr) [[unlikely]] {
+        if (hook_requested.load(std::memory_order_relaxed) && idle_hook != nullptr) {
             if (!Posts(PostedOp::IdleHook)) {
                 WaitRender();
             }

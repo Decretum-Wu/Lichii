@@ -120,10 +120,12 @@ bool ReleasesLandAtOnce() {
 }
 
 enum class AcquireCheck {
-    Met,         ///< By the word in memory
-    MetByQueued, ///< By a release sent to the word that the back has not run yet
-    NotMet,      ///< Nothing sent to the word can meet it yet
-    Drain,       ///< Drain the split and read the word as before
+    Met,            ///< By the word in memory
+    MetByQueued,    ///< By a release sent to the word that the back has not run yet
+    NotMet,         ///< Nothing sent to the word can meet it yet
+    NotMetByQueued, ///< Nor can it once the back ran a release it has not run yet, but memory
+                    ///< still holds the word before that release
+    Drain,          ///< Drain the split and read the word as before
 };
 
 // Checks an acquire without draining the split. The words Switch 2 syncs on only advance (NVN2
@@ -171,9 +173,9 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
                 release = *settled->release;
                 return AcquireCheck::MetByQueued;
             }
-            // The word is settled (no queued write can change it) and does not match yet: wait
-            // without draining, using the 1 ms safety valve as WaitsToReach does.
-            return AcquireCheck::NotMet;
+            // The word settles at a value that does not match: wait without draining, using the
+            // 1 ms safety valve as WaitsToReach does.
+            return settled->release ? AcquireCheck::NotMetByQueued : AcquireCheck::NotMet;
         }
         if (cache_only_value && !acquire.Matches(*cache_only_value)) {
             // Only shader-cache stores (Writes::Caches) are unsettled and the current word does
@@ -248,7 +250,7 @@ void VerifyWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcquire& acq
     const u32 word = ReadSemaphoreWord(dma_pusher, acquire.address);
     auto& stats = VideoCommon::g_acquire_stats;
     if (acquire.Matches(word)) {
-        if (decided == AcquireCheck::NotMet) {
+        if (decided == AcquireCheck::NotMet || decided == AcquireCheck::NotMetByQueued) {
             VideoCommon::Count(stats.late);
         }
         return;
@@ -315,7 +317,8 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
         VideoCommon::Count(stats.passed);
         VerifyWithoutDrain(dma_pusher, *pending_acquire, check);
         return true;
-    case AcquireCheck::NotMet: {
+    case AcquireCheck::NotMet:
+    case AcquireCheck::NotMetByQueued: {
         // A release the back ran latches the waiter. Otherwise poll again later, without waiting
         // for the back: until it runs one, nothing sent to the word meets it. Work only a drain
         // finishes (the back's idle hook submits what the host GPU writes) still lands: a waiting
@@ -580,9 +583,12 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
             VideoCommon::Nx2FastDraw::NoteSync();
             return;
         }
-        const bool not_met = without_drain == AcquireCheck::NotMet;
-        const bool skip_not_met_drain =
-            not_met && VideoCommon::GpuSplit::Get().SoftReleasesEnabled();
+        const bool not_met =
+            without_drain == AcquireCheck::NotMet || without_drain == AcquireCheck::NotMetByQueued;
+        // The check below reads memory: with a release still queued, memory may hold an older
+        // word that meets the acquire, so it drains first (RomainROCH on #3197).
+        const bool skip_not_met_drain = without_drain == AcquireCheck::NotMet &&
+                                        VideoCommon::GpuSplit::Get().SoftReleasesEnabled();
         if (not_met) {
             VideoCommon::Count(stats.trigger_not_met);
         }
@@ -699,9 +705,10 @@ void Puller::ProcessSemaphoreExecute(DmaPusher& dma_pusher, u32 argument) {
         NoteRelease(dma_pusher, address, payload, false, VideoCommon::GpuSplit::Landing::Fenced);
         return;
     }
-    // Acquires: check once after draining; flush pending fences only if not yet met.
     DrainBack();
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Fence);
+    const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address);
+    const bool waited_for_release = device && dma_pusher.rasterizer->WaitForSemaphoreRelease(*device);
     const auto check_word = [&] {
         const u32 w = ReadSemaphoreWord(dma_pusher, address);
         const bool ok = operation == 0   ? w == payload
@@ -713,7 +720,7 @@ void Puller::ProcessSemaphoreExecute(DmaPusher& dma_pusher, u32 argument) {
         return std::pair{w, ok};
     };
     auto [word, ready] = check_word();
-    if (!ready) {
+    if (!ready && !waited_for_release) {
         ReleaseFences(dma_pusher);
         std::tie(word, ready) = check_word();
     }

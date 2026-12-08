@@ -6,16 +6,24 @@
 #include <cstring>
 
 #include "common/algorithm.h"
+#include "common/alignment.h"
 #include "common/assert.h"
+#include "common/settings.h"
 #include "video_core/engines/engine_upload.h"
 #include "video_core/guest_memory.h"
 #include "video_core/memory_manager.h"
 #include "video_core/rasterizer_interface.h"
+#include "video_core/texture_cache/image_info.h"
 #include "video_core/textures/decoders.h"
 
 namespace Tegra::Engines::Upload {
 
 namespace {
+
+u32 SourcePitch(const Registers& regs, bool native_tiling) {
+    return !native_tiling && regs.line_count > 1 ? Common::AlignUp(regs.line_length_in, 4U)
+                                                : regs.line_length_in;
+}
 
 /// The power of two bytes a swizzled upload moves per element (ProcessData).
 u32 SwizzleBppShift(const Registers& regs) {
@@ -53,7 +61,7 @@ void State::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) {
 void State::ProcessExec(const bool is_linear_) {
     write_offset = 0;
     flushed_offset = 0;
-    copy_size = regs.line_length_in * regs.line_count;
+    copy_size = SourcePitch(regs, memory_manager.UsesNativeTiling()) * regs.line_count;
     inner_buffer.resize_destructive(copy_size);
     is_linear = is_linear_;
 }
@@ -94,10 +102,12 @@ void State::ProcessData(const u32* data, size_t num_data) {
 
 void State::ProcessData(std::span<const u8> read_buffer) {
     const GPUVAddr address{regs.dest.Address()};
+    const bool native_tiling = memory_manager.UsesNativeTiling();
+    const u32 src_pitch = SourcePitch(regs, native_tiling);
     if (is_linear) {
         for (size_t line = 0; line < regs.line_count; ++line) {
             const GPUVAddr dest_line = address + line * regs.dest.pitch;
-            std::span<const u8> buffer(read_buffer.data() + line * regs.line_length_in,
+            std::span<const u8> buffer(read_buffer.data() + line * src_pitch,
                                        regs.line_length_in);
             rasterizer->AccelerateInlineToMemory(dest_line, regs.line_length_in, buffer);
         }
@@ -112,15 +122,15 @@ void State::ProcessData(std::span<const u8> read_buffer) {
             true, bytes_per_pixel, width, regs.dest.height, regs.dest.depth,
             regs.dest.BlockHeight(), regs.dest.BlockDepth());
 
-        Tegra::Memory::GpuGuestMemoryScoped<u8,
-                                            Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
-            tmp(memory_manager, address, dst_size, &tmp_buffer);
-
-        Tegra::Texture::SwizzleSubrect(tmp, read_buffer, bytes_per_pixel, width, regs.dest.height,
-                                       regs.dest.depth, x_offset, regs.dest.y, x_elements,
-                                       regs.line_count, regs.dest.BlockHeight(),
-                                       regs.dest.BlockDepth(), regs.line_length_in,
-                                       memory_manager.UsesNativeTiling());
+        const bool keep_native =
+            native_tiling && VideoCommon::UsesZeldaMaxwellGob(Settings::GetCurrentProgramID());
+        Memory::WriteBlockLinear<Memory::GuestMemoryFlags::SafeReadCachedWrite>(
+            memory_manager, address, dst_size, tmp_buffer, keep_native, [&](std::span<u8> output) {
+                Texture::SwizzleSubrect(output, read_buffer, bytes_per_pixel, width,
+                                        regs.dest.height, regs.dest.depth, x_offset, regs.dest.y,
+                                        x_elements, regs.line_count, regs.dest.BlockHeight(),
+                                        regs.dest.BlockDepth(), src_pitch, native_tiling);
+            });
     }
 }
 

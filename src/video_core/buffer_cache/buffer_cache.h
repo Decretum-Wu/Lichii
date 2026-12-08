@@ -339,7 +339,7 @@ void BufferCache<P>::WriteMemory(DAddr device_addr, u64 size, bool keep_page_gpu
     // Only the scheduler's owner may download (it records and submits): unmaps and other writes
     // reach this from CPU and service threads too, and submitting there raced the GPU thread's
     // own submissions (crashes in Scheduler::SubmitExecution). Those keep the old behaviour;
-    // guest CPU writes come through TryCacheInvalidation, which sends such pages to the GPU thread.
+    // Guest page faults use TryPageFaultInvalidation, which sends such pages to the GPU thread.
     const DAddr page_begin = Common::AlignDown(device_addr, DEVICE_PAGESIZE);
     const DAddr page_end = Common::AlignUp(device_addr + size, DEVICE_PAGESIZE);
     if (keep_page_gpu_data && gpu_modified_ranges.Intersects(page_begin, page_end - page_begin)) {
@@ -2514,6 +2514,48 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
 }
 
 template <class P>
+std::pair<GPUVAddr, u32> BufferCache<P>::BindGraphicsStorageBufferRange(size_t stage,
+                                                                        size_t ssbo_index,
+                                                                        GPUVAddr gpu_addr,
+                                                                        u32 size,
+                                                                        bool is_written) {
+    if (stage >= NUM_STAGES || ssbo_index >= NUM_STORAGE_BUFFERS) {
+        LOG_ERROR(HW_GPU, "Invalid graphics storage buffer binding: stage {}, index {}", stage,
+                  ssbo_index);
+        return {0, 0};
+    }
+    const bool already_enabled =
+        ((channel_state->enabled_storage_buffers[stage] >> ssbo_index) & 1U) != 0;
+    if constexpr (requires { runtime.ShouldLimitDynamicStorageBuffers(); }) {
+        if (runtime.ShouldLimitDynamicStorageBuffers() && !already_enabled) {
+            if (channel_state->total_graphics_storage_buffers >=
+                runtime.GetMaxDynamicStorageBuffers()) {
+                return {0, 0};
+            }
+            ++channel_state->total_graphics_storage_buffers;
+        }
+    }
+    channel_state->enabled_storage_buffers[stage] |= u64{1} << ssbo_index;
+    const u32 alignment = runtime.GetStorageBufferAlignment();
+    const GPUVAddr aligned_gpu_addr = Common::AlignDown(gpu_addr, alignment);
+    const u32 aligned_size = static_cast<u32>(gpu_addr - aligned_gpu_addr) + size;
+    const std::optional<DAddr> device_addr =
+        size != 0 ? gpu_memory->GpuToCpuAddress(aligned_gpu_addr) : std::nullopt;
+    if (!device_addr) {
+        channel_state->storage_buffers[stage][ssbo_index] = NULL_BINDING;
+        return {0, 0};
+    }
+    channel_state->written_storage_buffers[stage] |= u64{is_written ? 1U : 0U} << ssbo_index;
+    channel_state->storage_buffers[stage][ssbo_index] = Binding{
+        .device_addr = *device_addr,
+        .gpu_addr = aligned_gpu_addr,
+        .size = aligned_size,
+        .buffer_id = BufferId{},
+    };
+    return {aligned_gpu_addr, aligned_size};
+}
+
+template <class P>
 void BufferCache<P>::UnbindGraphicsTextureBuffers(size_t stage) {
     if (channel_state->enabled_texture_buffers[stage] == 0) {
         return;
@@ -4036,8 +4078,12 @@ template <class P>
 void BufferCache<P>::UpdateTransformFeedbackBuffer(u32 index) {
     const auto& binding = maxwell3d->regs.transform_feedback.buffers[index];
     const GPUVAddr gpu_addr = binding.Address() + binding.start_offset;
-    const u32 size = binding.size;
+    u32 size = binding.size;
     const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
+    if (binding.enable != 0 && device_addr &&
+        (!gpu_memory->IsWithinGPUAddressRange(gpu_addr + size) || size >= 64_MiB)) {
+        size = static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr, size));
+    }
     if (binding.enable == 0 || size == 0 || !device_addr) {
         channel_state->transform_feedback_buffers[index] = NULL_BINDING;
         return;

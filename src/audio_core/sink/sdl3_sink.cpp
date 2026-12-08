@@ -105,8 +105,10 @@ public:
      * @param event            - Event used only for audio renderer, signalled on buffer consume.
      */
     SDLSinkStream(u32 device_channels_, u32 system_channels_, const std::string& output_device,
-                  const std::string& input_device, StreamType type_, Core::System& system_)
+                  const std::string& input_device, const std::string& name_, StreamType type_,
+                  Core::System& system_)
         : SinkStream{system_, type_} {
+        name = name_;
         system_channels = system_channels_;
         device_channels = device_channels_;
 
@@ -131,19 +133,15 @@ public:
                                            this);
 
         if (stream == nullptr) {
-            LOG_CRITICAL(Audio_Sink, "Error opening SDL audio device: {}", SDL_GetError());
+            LOG_CRITICAL(Audio_Sink, "Error opening SDL stream {} type {} device '{}': {}",
+                         name, type, device_name.empty() ? "System default" : device_name,
+                         SDL_GetError());
             return;
         }
 
-        SDL_AudioSpec stream_in{};
-        SDL_AudioSpec stream_out{};
-        static_cast<void>(SDL_GetAudioStreamFormat(stream, &stream_in, &stream_out));
-
-        LOG_INFO(Service_Audio,
-                 "Opening SDL stream {} with: rate {} channels {} (system channels {}) "
-                 " format {}",
-                 static_cast<const void*>(stream), stream_out.freq, stream_out.channels,
-                 system_channels, static_cast<int>(stream_out.format));
+        device_id = SDL_GetAudioStreamDevice(stream);
+        LogDevice("Opened");
+        watching_device = SDL_AddEventWatch(DeviceEvent, this);
     }
 
     /**
@@ -162,7 +160,12 @@ public:
             return;
         }
 
+        if (watching_device) {
+            SDL_RemoveEventWatch(DeviceEvent, this);
+            watching_device = false;
+        }
         Stop();
+        LogDevice("Closing");
         SDL_ClearAudioStream(stream);
         SDL_DestroyAudioStream(stream);
         stream = nullptr;
@@ -206,6 +209,33 @@ public:
     }
 
 private:
+    void LogDevice(std::string_view action) {
+        if (const char* current_name = SDL_GetAudioDeviceName(device_id)) {
+            endpoint = current_name;
+        }
+        SDL_AudioSpec spec{};
+        if (SDL_GetAudioDeviceFormat(device_id, &spec, nullptr)) {
+            endpoint_format = spec;
+        }
+        const char* format = SDL_GetAudioFormatName(endpoint_format.format);
+        LOG_INFO(Service_Audio, "{} SDL stream {} type {} device '{}': {} Hz, {} channels {}",
+                 action, name, type, endpoint, endpoint_format.freq, endpoint_format.channels,
+                 format ? format : "(unknown)");
+    }
+
+    static bool SDLCALL DeviceEvent(void* user_data, SDL_Event* event) {
+        if (event->type == SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED ||
+            event->type == SDL_EVENT_AUDIO_DEVICE_REMOVED) {
+            auto& self = *static_cast<SDLSinkStream*>(user_data);
+            if (event->adevice.which == self.device_id) {
+                self.LogDevice(event->type == SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED
+                                   ? "Reconfigured"
+                                   : "Lost");
+            }
+        }
+        return true;
+    }
+
     /**
      * Main callback from SDL. Either expects samples from us (audio render/audio out), or will
      * provide samples to be copied (audio in).
@@ -259,6 +289,10 @@ private:
 
     /// SDL stream attached to an opened input/output device
     SDL_AudioStream* stream{};
+    SDL_AudioDeviceID device_id{};
+    std::string endpoint{"(unknown)"};
+    SDL_AudioSpec endpoint_format{};
+    bool watching_device{};
 };
 
 /// Configure the selected device name for both playback and capture streams.
@@ -277,10 +311,10 @@ SDLSink::SDLSink(std::string_view target_device_name) {
 SDLSink::~SDLSink() = default;
 
 SinkStream* SDLSink::AcquireSinkStream(Core::System& system, u32 system_channels_,
-                                       const std::string&, StreamType type) {
+                                       const std::string& name, StreamType type) {
     system_channels = system_channels_;
     SinkStreamPtr& stream = sink_streams.emplace_back(std::make_unique<SDLSinkStream>(
-        device_channels, system_channels, output_device, input_device, type, system));
+        device_channels, system_channels, output_device, input_device, name, type, system));
     stream->SetDeviceVolume(device_volume);
     return stream.get();
 }

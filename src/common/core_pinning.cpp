@@ -3,26 +3,45 @@
 
 #include <algorithm>
 #include <charconv>
+#include <utility>
 
 #include "common/core_pinning.h"
 
 namespace Common {
 
-GpuThreadPinning PlanGpuThreadPinning(std::span<const LogicalProcessor> processors) {
+GpuThreadPinning PlanGpuThreadPinning(std::span<const LogicalProcessor> processors,
+                                    GpuCachePolicy cache_policy) {
     GpuThreadPinning plan;
     if (processors.empty()) {
         return plan;
     }
     const u8 fastest =
         std::ranges::max(processors, {}, &LogicalProcessor::efficiency_class).efficiency_class;
-    std::vector<u32> cores;
+    // Each physical performance core with its cache domain, in core order.
+    using PhysicalCore = std::pair<u32, std::optional<u32>>;
+    std::vector<PhysicalCore> cores;
     for (const LogicalProcessor& processor : processors) {
         if (processor.efficiency_class == fastest) {
-            cores.push_back(processor.core);
+            cores.emplace_back(processor.core, processor.cache_domain);
         }
     }
     std::ranges::sort(cores);
-    cores.erase(std::unique(cores.begin(), cores.end()), cores.end());
+    const auto siblings = std::ranges::unique(cores, {}, &PhysicalCore::first);
+    cores.erase(siblings.begin(), siblings.end());
+    const auto shares_first_cache = [domain = cores.front().second](const PhysicalCore& entry) {
+        return entry.second == domain;
+    };
+    const auto has_consistent_cache = [&cores](const LogicalProcessor& processor) {
+        const auto core = std::ranges::lower_bound(cores, processor.core, {}, &PhysicalCore::first);
+        return core == cores.end() || core->first != processor.core ||
+               (processor.cache_domain && processor.cache_domain == core->second);
+    };
+    if (cache_policy == GpuCachePolicy::FirstIfEnough && cores.front().second &&
+        static_cast<std::size_t>(std::ranges::count_if(cores, shares_first_cache)) >=
+            MinCoresForOneCacheDomain &&
+        std::ranges::all_of(processors, has_consistent_cache)) {
+        std::erase_if(cores, [&](const PhysicalCore& entry) { return !shares_first_cache(entry); });
+    }
     plan.performance_cores = cores.size();
     plan.domain_cores = cores.size();
     if (cores.size() == CoresForGpuBackCorePinning) {
@@ -31,13 +50,16 @@ GpuThreadPinning PlanGpuThreadPinning(std::span<const LogicalProcessor> processo
         const bool uniform = std::ranges::all_of(processors, [fastest](const auto& processor) {
             return processor.efficiency_class == fastest;
         });
-        const bool smt = std::ranges::all_of(cores, [&processors](u32 core) {
-            return std::ranges::count(processors, core, &LogicalProcessor::core) == 2;
-        });
+        const bool smt = std::ranges::all_of(
+            cores,
+            [&processors](u32 core) {
+                return std::ranges::count(processors, core, &LogicalProcessor::core) == 2;
+            },
+            &PhysicalCore::first);
         if (!uniform || !smt) {
             return plan;
         }
-        const u32 back_core = cores[1];
+        const u32 back_core = cores[1].first;
         for (const LogicalProcessor& processor : processors) {
             if (processor.core == back_core) {
                 plan.back.push_back(processor.id);
@@ -61,8 +83,8 @@ GpuThreadPinning PlanGpuThreadPinning(std::span<const LogicalProcessor> processo
     // CCDs so 10+ active threads aren't squeezed onto 6 cores.
     std::vector<u32> domains;
     for (const LogicalProcessor& processor : processors) {
-        if (processor.efficiency_class == fastest) {
-            domains.push_back(processor.cache_domain);
+        if (processor.efficiency_class == fastest && processor.cache_domain) {
+            domains.push_back(*processor.cache_domain);
         }
     }
     std::ranges::sort(domains);
@@ -71,7 +93,7 @@ GpuThreadPinning PlanGpuThreadPinning(std::span<const LogicalProcessor> processo
     bool restrict_domain = false;
     u32 chosen_domain = 0;
     std::vector<u32> best_domain_cores;
-    if (domains.size() >= 2) {
+    if (cache_policy == GpuCachePolicy::LargestEligible && domains.size() >= 2) {
         for (const u32 domain : domains) {
             std::vector<u32> domain_cores;
             for (const LogicalProcessor& processor : processors) {
@@ -89,19 +111,27 @@ GpuThreadPinning PlanGpuThreadPinning(std::span<const LogicalProcessor> processo
             }
         }
         if (best_domain_cores.size() >= MinCoresForDedicatedRenderThread) {
-            cores = best_domain_cores;
-            plan.domain_cores = cores.size();
+            plan.domain_cores = best_domain_cores.size();
             plan.single_cache_domain = true;
             restrict_domain = true;
         }
     }
 
+    if (restrict_domain) {
+        std::erase_if(cores, [chosen_domain](const PhysicalCore& core) {
+            return core.second != chosen_domain;
+        });
+    }
+    std::vector<u32> core_ids;
+    for (const PhysicalCore& core : cores) {
+        core_ids.push_back(core.first);
+    }
     const bool dedicate_render = cores.size() >= MinCoresForDedicatedRenderThread;
     // Keep GPU front, back, and render inside the same L3 cache domain when possible.
     const std::vector<u32>& gpu_cores =
         (!restrict_domain && best_domain_cores.size() >= (dedicate_render ? 4u : 3u))
             ? best_domain_cores
-            : cores;
+            : core_ids;
     const u32 front_core = gpu_cores[1];
     const u32 back_core = gpu_cores[2];
     const u32 render_core = dedicate_render ? gpu_cores[3] : ~u32{0};
@@ -119,7 +149,7 @@ GpuThreadPinning PlanGpuThreadPinning(std::span<const LogicalProcessor> processo
             plan.back.push_back(processor.id);
         } else if (dedicate_render && processor.core == render_core) {
             plan.render.push_back(processor.id);
-        } else {
+        } else if (std::ranges::binary_search(cores, processor.core, {}, &PhysicalCore::first)) {
             plan.guest.push_back(processor.id);
         }
     }

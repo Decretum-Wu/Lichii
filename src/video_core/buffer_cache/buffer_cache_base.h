@@ -468,6 +468,12 @@ public:
         return channel_state->storage_buffers[stage][ssbo_index].gpu_addr;
     }
 
+    /// Binds a host-chosen range of GPU memory as a graphics storage buffer. Returns the bound
+    /// address (aligned down for the host) and size, or zeros when nothing was bound.
+    std::pair<GPUVAddr, u32> BindGraphicsStorageBufferRange(size_t stage, size_t ssbo_index,
+                                                            GPUVAddr gpu_addr, u32 size,
+                                                            bool is_written);
+
     void UnbindGraphicsTextureBuffers(size_t stage);
 
     void BindGraphicsTextureBuffer(size_t stage, size_t tbo_index, GPUVAddr gpu_addr, u32 size,

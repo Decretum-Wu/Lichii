@@ -1,0 +1,40 @@
+diff --git a/src/cubeb.c b/src/cubeb.c
+--- a/src/cubeb.c
++++ b/src/cubeb.c
+@@ -422,7 +422,9 @@
+
+   context->ops->destroy(context);
+
++#ifndef _WIN32
+   cubeb_set_log_callback(CUBEB_LOG_DISABLED, NULL);
++#endif
+ }
+
+ int
+diff --git a/src/cubeb_wasapi.cpp b/src/cubeb_wasapi.cpp
+--- a/src/cubeb_wasapi.cpp
++++ b/src/cubeb_wasapi.cpp
+@@ -2425,6 +2425,23 @@
+     LOG("Could not get the %s client %lx.", DIRECTION_NAME, hr);
+     return CUBEB_ERROR;
+   }
++
++  if (cubeb_log_get_callback()) {
++    com_ptr<IPropertyStore> store;
++    PROPVARIANT friendly_name{};
++    char const * name = nullptr;
++    if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, store.receive())) &&
++        SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName, &friendly_name)) &&
++        friendly_name.vt == VT_LPWSTR && friendly_name.pwszVal) {
++      name = wstr_to_utf8(friendly_name.pwszVal);
++    }
++    LOG("WASAPI endpoint opened (%p): %s '%s', %u Hz, %u channels, format %d",
++        static_cast<void *>(stm), DIRECTION_NAME, name ? name : "(unknown)",
++        mix_params->rate, mix_params->channels,
++        static_cast<int>(mix_params->format));
++    free(const_cast<char *>(name));
++    PropVariantClear(&friendly_name);
++  }
+
+   return CUBEB_OK;
+ }

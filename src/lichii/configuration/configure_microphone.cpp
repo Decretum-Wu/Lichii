@@ -106,7 +106,8 @@ void ConfigureMicrophone::RefreshDevices() {
         selected = QString::fromStdString(Settings::values.audio_input_device_id.GetValue());
     }
     devices->clear();
-    devices->addItem(tr("System default"), QStringLiteral("auto"));
+    devices->addItem(tr("No microphone"), QString::fromLatin1(Settings::DisabledAudioInput));
+    devices->addItem(tr("System default"), QString::fromLatin1(AudioCore::Sink::auto_device_name));
     for (const auto& name :
          AudioCore::Sink::GetDeviceListForSink(Settings::values.sink_id.GetValue(), true)) {
         if (name != "null") {
@@ -124,8 +125,13 @@ void ConfigureMicrophone::RefreshDevices() {
 /// Start independent capture for the level meter, reporting device or permission failures.
 void ConfigureMicrophone::StartTest() {
     using namespace AudioCore::Sink;
-    const auto available = GetDeviceListForSink(Settings::values.sink_id.GetValue(), true);
     const auto selected = devices->currentData().toString().toStdString();
+    if (selected.empty() || selected == Settings::DisabledAudioInput) {
+        status->setText(tr("No microphone is selected, so games hear silence."));
+        emit StateChanged();
+        return;
+    }
+    const auto available = GetDeviceListForSink(Settings::values.sink_id.GetValue(), true);
     if (available == std::vector<std::string>{"null"} ||
         (selected != auto_device_name &&
          std::find(available.begin(), available.end(), selected) == available.end())) {

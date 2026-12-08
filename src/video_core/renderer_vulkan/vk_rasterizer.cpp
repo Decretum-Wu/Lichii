@@ -1755,9 +1755,6 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func, bool is_in
         HandleTransformFeedback();
         query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64,
                                   maxwell3d->regs.zpass_pixel_count_enable);
-        if (BufferArena::ChecksVertexReads() && !mesh_draw) {
-            pipeline->CheckVertexReads();
-        }
         Profile::Scope scope{Profile::Zone::DrawRecord};
         scheduler.TraceGraphicsPipeline(pipeline->ShaderHashes());
         trace_draw_hashes = {pipeline->ShaderHashes()[1], pipeline->ShaderHashes()[5]};
@@ -2418,6 +2415,9 @@ void RasterizerVulkan::PlayUnlentDraw(UnlentDraw& draw) {
     if (!configured) {
         VideoCommon::GpuSplit::Get().NoteUnlentFailed();
         TraceDrawFailure("configure failed (unlent)");
+        if (draw.ocarina) {
+            oot_back_gates.Reopen(draw.ocarina->camera.has_value(), draw.ocarina->actor != nullptr);
+        }
         return;
     }
     {
@@ -4565,7 +4565,7 @@ void RasterizerVulkan::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType 
             texture_cache.DownloadMemory(addr, size);
         }
         if (True(which & VideoCommon::CacheType::QueryCache)) {
-            query_cache.FlushRegion(addr, size);
+            FlushQueryResults(addr, size);
         }
         return;
     }
@@ -4592,7 +4592,7 @@ void RasterizerVulkan::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType 
         buffer_cache.DownloadMemory(addr, size);
     }
     if ((True(which & VideoCommon::CacheType::QueryCache))) {
-        query_cache.FlushRegion(addr, size);
+        FlushQueryResults(addr, size);
     }
 }
 
@@ -4621,7 +4621,7 @@ void RasterizerVulkan::FlushRegionForRead(DAddr addr, u64 size) {
                                  texture_cache.DownloadMemory(addr, size);
                              }
                              if (query_cache.page_filter.Any(addr, size)) {
-                                 query_cache.FlushRegion(addr, size);
+                                 FlushQueryResults(addr, size);
                              }
                              buffer_cache.PlayUnlentReadDownload(unlent);
                          });
@@ -4647,7 +4647,7 @@ void RasterizerVulkan::FlushRegionForRead(DAddr addr, u64 size) {
         std::scoped_lock lock{buffer_cache.mutex};
         buffer_cache.DownloadMemoryForRead(addr, size);
     }
-    query_cache.FlushRegion(addr, size);
+    FlushQueryResults(addr, size);
 }
 
 void RasterizerVulkan::FinishRead(DAddr addr, u64 size) {
@@ -4903,7 +4903,7 @@ bool RasterizerVulkan::BackTakesInvalidation(std::span<const std::pair<DAddr, Si
     const CleanInvalGens cur_gens{pipe_gen, tex_gen, qry_gen, gpu_gen};
     if (clean_inval_gens != cur_gens) [[unlikely]] {
         clean_inval_gens = cur_gens;
-        if (++clean_inval_epoch == 0) [[unlikely]] {
+        if (++clean_inval_epoch == 0) {
             clean_inval_table.fill({});
             clean_inval_epoch = 1;
         }
@@ -5020,11 +5020,15 @@ bool RasterizerVulkan::BackTakesInvalidation(std::span<const std::pair<DAddr, Si
             }
         }
         PostRenderOp(VideoCommon::GpuSplit::PostedOp::Invalidation,
-                     [this, rest, posted = std::move(posted)] {
+                     [this, rest, site, posted = std::move(posted)] {
                          if (True(rest & CacheType::TextureCache)) {
                              std::scoped_lock lock{texture_cache.mutex};
                              for (const auto& [addr, size] : posted) {
-                                 texture_cache.WriteMemory(addr, size);
+                                 if (site == Site::Gather || site == Site::Draw) {
+                                     texture_cache.WriteMemoryUnknownCoverage(addr, size);
+                                 } else {
+                                     texture_cache.WriteMemory(addr, size);
+                                 }
                              }
                          }
                          if (True(rest & CacheType::QueryCache)) {
@@ -5102,7 +5106,7 @@ void RasterizerVulkan::InvalidateCachedWrites(
     if (texture_hit) {
         std::scoped_lock lock{texture_cache.mutex};
         for (const auto& [addr, size] : sequences) {
-            texture_cache.WriteMemory(addr, size);
+            texture_cache.WriteMemoryUnknownCoverage(addr, size);
         }
     }
     if (allow_skip && Settings::SkipCpuInnerInvalidation()) {
@@ -5210,7 +5214,7 @@ void RasterizerVulkan::OnCacheInvalidations(std::span<const std::pair<DAddr, u64
         std::scoped_lock lock{texture_cache.mutex};
         for (const auto& range : ranges) {
             if (valid(range)) {
-                texture_cache.WriteMemory(range.first, range.second);
+                texture_cache.WriteMemoryUnknownCoverage(range.first, range.second);
             }
         }
     }
@@ -5252,14 +5256,26 @@ void RasterizerVulkan::OnCacheInvalidations(std::span<const std::pair<DAddr, u64
 }
 
 void RasterizerVulkan::OnCacheInvalidation(DAddr addr, u64 size) {
-    RENDER_LEND(OnCacheInvalidation(addr, size))
+    CacheInvalidation(addr, size, false);
+}
+
+void RasterizerVulkan::OnPageFaultInvalidation(DAddr addr, u64 size) {
+    CacheInvalidation(addr, size, true);
+}
+
+void RasterizerVulkan::CacheInvalidation(DAddr addr, u64 size, bool unknown_coverage) {
+    RENDER_LEND(CacheInvalidation(addr, size, unknown_coverage))
     if (addr == 0 || size == 0) {
         return;
     }
 
     {
         std::scoped_lock lock{texture_cache.mutex};
-        texture_cache.WriteMemory(addr, size);
+        if (unknown_coverage) {
+            texture_cache.WriteMemoryUnknownCoverage(addr, size);
+        } else {
+            texture_cache.WriteMemory(addr, size);
+        }
     }
     {
         std::scoped_lock lock{buffer_cache.mutex};
@@ -5268,8 +5284,8 @@ void RasterizerVulkan::OnCacheInvalidation(DAddr addr, u64 size) {
     pipeline_cache.InvalidateRegion(addr, size);
 }
 
-bool RasterizerVulkan::TryCacheInvalidation(DAddr addr, u64 size) {
-    RENDER_LEND_RESULT(TryCacheInvalidation(addr, size))
+bool RasterizerVulkan::TryPageFaultInvalidation(DAddr addr, u64 size) {
+    RENDER_LEND_RESULT(TryPageFaultInvalidation(addr, size))
     if (addr == 0 || size == 0) return true;
     {
         std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
@@ -5278,7 +5294,7 @@ bool RasterizerVulkan::TryCacheInvalidation(DAddr addr, u64 size) {
         const DAddr page_begin = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);
         const DAddr page_end = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE);
         if (buffer_cache.IsRegionGpuModified(page_begin, page_end - page_begin)) return false;
-        texture_cache.WriteMemory(addr, size);
+        texture_cache.WriteMemoryUnknownCoverage(addr, size);
         buffer_cache.WriteMemory(addr, size);
     }
     pipeline_cache.InvalidateRegion(addr, size);
@@ -5340,6 +5356,8 @@ void RasterizerVulkan::SyncOperation(std::function<void()>&& func) {
 }
 
 void RasterizerVulkan::SignalSyncPoint(u32 value) {
+    // A present whose fence this reaches composites right after it on GPURender.
+    OnBackFrameBoundary();
     if (PostFence([this, value] {
             VideoCommon::Nx2FastDraw::NoteSync();
             fence_manager.SignalSyncPoint(value);
@@ -5394,6 +5412,32 @@ void RasterizerVulkan::KickPendingFences() {
     }
     RENDER_LEND(KickPendingFences())
     fence_manager.KickPendingFences();
+}
+
+bool RasterizerVulkan::WaitForSemaphoreRelease(DAddr addr) {
+    using VideoCommon::GpuSplit;
+    if (!query_cache.page_filter.Any(addr, sizeof(u32))) {
+        return false;
+    }
+    bool waited = false;
+    auto& split = GpuSplit::Get();
+    split.Run(
+        [this, addr, &split, &waited] {
+            auto wait_on_owner = [this, addr, &waited] {
+                if (query_cache.HoldsQueries(addr, sizeof(u32))) {
+                    fence_manager.WaitPendingFences(true, true);
+                    waited = true;
+                }
+            };
+            if (GpuSplit::LendsToRender()) {
+                NoteSyncLent();
+                split.LendRender(wait_on_owner);
+            } else {
+                wait_on_owner();
+            }
+        },
+        VideoCommon::DrainSite::FenceRelease);
+    return waited;
 }
 
 void RasterizerVulkan::FlushQueryResults(DAddr addr, u64 size) {
@@ -5820,6 +5864,7 @@ std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOca
     if (!OcarinaTemporalMayRun()) {
         return nullptr;
     }
+    oot_back_gates.TakeReopen();
     std::unique_ptr<OcarinaDrawFacts> facts;
     const auto take = [&]() -> OcarinaDrawFacts& {
         if (!facts) {
@@ -5832,7 +5877,7 @@ std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOca
     if (regs.rt[0].format == Tegra::RenderTargetFormat::B10G11R11_FLOAT && regs.zeta_enable != 0 &&
         regs.rt[0].width >= 640 && regs.rt[0].height >= 360) {
         const u64 area = u64{regs.rt[0].width} * regs.rt[0].height;
-        if (area > oot_back_camera_area) {
+        if (oot_back_gates.WantsCamera(area)) {
             if (auto camera = CaptureOcarinaCamera()) {
                 if (!camera->gpu_written &&
                     VideoCommon::DecodeOcarinaCamera(
@@ -5840,16 +5885,16 @@ std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOca
                         ResolveOcarinaUpscaler(device) ==
                             VideoCommon::OcarinaUpscaleBackend::Dlss)
                             .issue == VideoCommon::OcarinaCameraIssue::None) {
-                    oot_back_camera_area = area;
+                    oot_back_gates.CameraDecoded(area);
                 }
                 take().camera = std::move(*camera);
             }
         }
     }
     if (shader_hash == 0x28c6e527634f814aULL && is_indexed && !is_indirect &&
-        !oot_back_actor_captured) {
+        oot_back_gates.WantsActor()) {
         if (auto actor = CaptureOcarinaActor()) {
-            oot_back_actor_captured = true;
+            oot_back_gates.ActorCaptured();
             take().actor = std::make_unique<OcarinaActorPose>(std::move(*actor));
         }
     }
@@ -6286,12 +6331,10 @@ void RasterizerVulkan::TickFrameRender() {
 }
 
 void RasterizerVulkan::OnBackFrameBoundary() {
-    oot_back_camera_area = 0;
-    oot_back_actor_captured = false;
+    oot_back_gates.FrameBoundary();
 }
 
 void RasterizerVulkan::TickFrameBackFull() {
-    OnBackFrameBoundary();
     VideoCommon::GpuSplit::CheckParked(VideoCommon::GpuSplit::Unparked::FrameTick);
     buffer_cache_runtime.Nx2Slots().LandDone(
         std::bind_front(&RasterizerVulkan::Nx2LandOwedWord, this));
@@ -6873,6 +6916,18 @@ bool AccelerateDMA::BufferToImage(const Tegra::DMA::ImageCopy& copy_info,
                                   const Tegra::DMA::BufferOperand& buffer_operand,
                                   const Tegra::DMA::ImageOperand& image_operand) {
     return DmaBufferImageCopy<true>(copy_info, buffer_operand, image_operand);
+}
+
+bool AccelerateDMA::UsesMaxwellGobLayout(GPUVAddr address, size_t size) {
+    RENDER_LEND_RESULT(UsesMaxwellGobLayout(address, size))
+    std::scoped_lock lock{texture_cache.mutex};
+    return texture_cache.UsesMaxwellGobLayoutAt(address, size);
+}
+
+void AccelerateDMA::InvalidateNativeGobWrite(GPUVAddr address, size_t size) {
+    RENDER_LEND(InvalidateNativeGobWrite(address, size))
+    std::scoped_lock lock{texture_cache.mutex};
+    texture_cache.InvalidateNativeGobWrite(address, size);
 }
 
 template <typename F>

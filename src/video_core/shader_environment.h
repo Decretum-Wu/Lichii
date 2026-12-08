@@ -70,6 +70,10 @@ public:
 
     [[nodiscard]] std::vector<u64> MappedStoragePointerKeys() const override;
 
+    [[nodiscard]] bool ReadUnboundInstructions() const override {
+        return has_unbound_instructions;
+    }
+
     /// Answers the classification of these keys (see MappedStoragePointerKeys) as storage buffer
     /// pointers, whatever the slots hold now; called before the program is translated
     void KeepStoragePointers(std::span<const u64> keys);
@@ -340,6 +344,10 @@ public:
                 (!recorded_read_properties || *recorded_read_properties == read_properties));
     }
 
+    void ForgetLackedReads() override {
+        lacks_recorded_value = false;
+    }
+
 private:
     std::vector<u64> code;
     ::Common::unordered_map<u32, Shader::TextureType> texture_types;
@@ -459,6 +467,11 @@ void CheckGraphicsRecord(std::span<const u64> unique_hashes, size_t num_envs);
 /// shared memory and workgroup sizes of its environment: both are read from the same launch.
 void CheckComputeRecord(const FileEnvironment& env, u32 shared_memory_size,
                         const std::array<u32, 3>& workgroup_size);
+
+/// Throws Shader::RuntimeError when a compute program's texture or image descriptor reads its
+/// handle from a constant buffer past the eight compute has (KeplerCompute::NumConstBuffers): the
+/// pipeline reads the handle from that bank of the launch's eight at dispatch time.
+void CheckComputeHandleBanks(const Shader::Info& info);
 
 /// Rewrites a cache file without these records (complete records LoadPipelines read from it when
 /// it was `loaded_size` bytes long), keeping every other byte, records appended since included. The

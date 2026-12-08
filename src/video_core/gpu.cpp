@@ -508,19 +508,20 @@ struct GPU::Impl {
     }
 
     /// Notify rasterizer that any caches of the specified region should be invalidated
-    void InvalidateRegion(DAddr addr, u64 size, bool preserve_gpu_writes) {
+    void InvalidateRegion(DAddr addr, u64 size) {
         VideoCommon::GpuTrace::NoteDeviceWrite(addr, size);
-        if (preserve_gpu_writes) {
-            VideoCore::RasterizerInterface* rasterizer = renderer->ReadRasterizer();
-            if (!rasterizer->TryCacheInvalidation(addr, size)) {
-                (void)RunSyncOperation([rasterizer, addr, size] {
-                    rasterizer->FlushRegion(addr, size, VideoCommon::CacheType::BufferCache);
-                    rasterizer->OnCacheInvalidation(addr, size);
-                });
-            }
-            return;
-        }
         gpu_thread.InvalidateRegion(addr, size);
+    }
+
+    void InvalidateFaultedPage(DAddr addr, u64 size) {
+        VideoCommon::GpuTrace::NoteDeviceWrite(addr, size);
+        VideoCore::RasterizerInterface* rasterizer = renderer->ReadRasterizer();
+        if (!rasterizer->TryPageFaultInvalidation(addr, size)) {
+            (void)RunSyncOperation([rasterizer, addr, size] {
+                rasterizer->FlushRegion(addr, size, VideoCommon::CacheType::BufferCache);
+                rasterizer->OnPageFaultInvalidation(addr, size);
+            });
+        }
     }
 
     bool OnCPUWrite(DAddr addr, u64 size) {
@@ -557,9 +558,6 @@ struct GPU::Impl {
         pending_composite_fence = RequestSyncOperation(
             [this, current_request_counter, num_fences, composite_layers = std::move(layers),
              composite_fences = std::move(fences), done = std::move(on_composited)] {
-                if (auto* const rasterizer = renderer->ReadRasterizer()) {
-                    rasterizer->OnBackFrameBoundary();
-                }
                 if (num_fences == 0) {
                     CompositeOnOwner(composite_layers, done);
                     return;
@@ -593,6 +591,10 @@ struct GPU::Impl {
         if (sync_request_failed.load(std::memory_order_acquire)) {
             return;
         }
+        if (VideoCommon::GpuSplit::OnBackThread() ||
+            (VideoCommon::GpuSplit::OnGpuThread() && !VideoCommon::GpuSplit::Get().BackRunning())) {
+            renderer->ReadRasterizer()->OnBackFrameBoundary();
+        }
         const auto composite = [this](const VideoCommon::DueComposites::Layers& due) {
             renderer->Composite(due);
         };
@@ -612,6 +614,7 @@ struct GPU::Impl {
                     VideoCommon::GpuSplit::Get().Active() && VideoCommon::GpuSplit::UnlendEnabled();
                 if (RequestSyncOperation(
                         [this, composite] {
+                            renderer->ReadRasterizer()->OnBackFrameBoundary();
                             if (VideoCommon::GpuSplit::LendsToRender()) {
                                 if (!VideoCore::Nx2Debug::HasRequests()) {
                                     VideoCommon::GpuSplit::Get().PostRender(
@@ -952,8 +955,12 @@ bool GPU::IsMapPending(GPUVAddr gpu_addr, u64 size) const {
     return impl->IsMapPending(gpu_addr, size);
 }
 
-void GPU::InvalidateRegion(DAddr addr, u64 size, bool preserve_gpu_writes) {
-    impl->InvalidateRegion(addr, size, preserve_gpu_writes);
+void GPU::InvalidateRegion(DAddr addr, u64 size) {
+    impl->InvalidateRegion(addr, size);
+}
+
+void GPU::InvalidateFaultedPage(DAddr addr, u64 size) {
+    impl->InvalidateFaultedPage(addr, size);
 }
 
 bool GPU::OnCPUWrite(DAddr addr, u64 size) {

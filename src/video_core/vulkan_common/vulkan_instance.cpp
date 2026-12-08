@@ -9,6 +9,7 @@
 #include <future>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "common/common_types.h"
@@ -101,6 +102,14 @@ std::vector<const char*> RequiredExtensions(std::vector<VkExtensionProperties> c
         // Surface queries for present ids and present waits (VK_KHR_present_id2/wait2).
         if (HasExtension(properties, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
             extensions.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+            if (HasExtension(properties, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)) {
+                extensions.push_back(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+            }
+#ifdef VK_KHR_surface_maintenance1
+            if (HasExtension(properties, VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME)) {
+                extensions.push_back(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+            }
+#endif
         }
     }
     // Probe optional extensions against the same snapshot the caller verifies against, so the
@@ -206,11 +215,16 @@ vk::Instance CreateInstance(const Common::DynamicLibrary& library, vk::InstanceD
         throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
     }
     // A loader may return entry points of extensions the instance did not enable.
-    if (std::ranges::none_of(extensions, [](const char* name) {
-            return std::strcmp(name, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) == 0;
-        })) {
+    const auto extension_enabled = [&](std::string_view name) {
+        return std::ranges::find(extensions, name) != extensions.end();
+    };
+    if (!extension_enabled(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
         dld.vkGetPhysicalDeviceSurfaceCapabilities2KHR = nullptr;
     }
+    dld.ext_surface_maintenance1 = extension_enabled(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+#ifdef VK_KHR_surface_maintenance1
+    dld.khr_surface_maintenance1 = extension_enabled(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+#endif
     return instance;
 }
 

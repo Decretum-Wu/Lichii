@@ -489,6 +489,10 @@ struct System::Impl {
         is_powered_on = true;
         exit_locked = false;
         exit_requested = false;
+        {
+            std::scoped_lock lk{exit_error_mutex};
+            exit_error.clear();
+        }
 
         if (Settings::values.enable_renderdoc_hotkey) {
             renderdoc_api.emplace();
@@ -500,6 +504,7 @@ struct System::Impl {
     }
 
     SystemResultStatus Load(System& system, Frontend::EmuWindow& emu_window, const std::string& filepath, Service::AM::FrontendAppletParameters& params) {
+        load_error_key_generation.reset();
         if (profile_manager->IsScratch()) {
             return SystemResultStatus::ErrorSystemFiles;
         }
@@ -576,7 +581,10 @@ struct System::Impl {
         std::vector<u8> control;
         auto process = Service::AM::CreateApplicationProcess(control, app_loader, load_result, system, file, params.program_id, params.program_index);
         if (load_result != Loader::ResultStatus::Success) {
-            LOG_CRITICAL(Core, "Failed to load ROM (Error {})!", load_result);
+            load_error_key_generation =
+                app_loader ? app_loader->GetMissingKeyGeneration() : std::nullopt;
+            LOG_CRITICAL(Core, "Failed to load ROM: {}",
+                         Loader::GetResultStatusString(load_result, load_error_key_generation));
             // Its destructor finalizes the KProcess through the kernel: free it before the kernel
             // shuts down, as a normal stop does.
             process.reset();
@@ -820,6 +828,8 @@ struct System::Impl {
     ExecuteProgramCallback execute_program_callback;
     LaunchInNewSessionCallback launch_in_new_session_callback;
     ExitCallback exit_callback;
+    std::mutex exit_error_mutex;
+    std::string exit_error;
     ApplicationChangedCallback application_changed_callback;
 
     std::optional<Service::Services> services;
@@ -856,6 +866,7 @@ struct System::Impl {
         std::make_unique<FileSys::ContentProviderUnion>();
     /// AppLoader used to load the current executing application
     std::unique_ptr<Loader::AppLoader> app_loader;
+    std::optional<u8> load_error_key_generation;
     std::stop_source stop_event;
 
     mutable std::mutex suspend_guard;
@@ -1150,6 +1161,10 @@ const Loader::AppLoader& System::GetAppLoader() const {
     return *impl->app_loader;
 }
 
+std::optional<u8> System::GetLoadErrorKeyGeneration() const {
+    return impl->load_error_key_generation;
+}
+
 void System::SetFilesystem(FileSys::VirtualFilesystem vfs) {
     impl->virtual_filesystem = std::move(vfs);
 }
@@ -1388,6 +1403,19 @@ void System::Exit() {
     } else {
         LOG_CRITICAL(Core, "exit_callback must be initialized by the frontend");
     }
+}
+
+void System::ExitWithError(std::string error) {
+    {
+        std::scoped_lock lk{impl->exit_error_mutex};
+        impl->exit_error = std::move(error);
+    }
+    Exit();
+}
+
+std::string System::TakeExitError() {
+    std::scoped_lock lk{impl->exit_error_mutex};
+    return std::exchange(impl->exit_error, {});
 }
 
 void System::RegisterApplicationChangedCallback(ApplicationChangedCallback&& callback) {

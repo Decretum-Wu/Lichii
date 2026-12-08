@@ -71,6 +71,7 @@ add_library(video_core STATIC
     fsr.h
     fsr4_support.h
     ocarina_camera.h
+    ocarina_capture_gates.h
     game_dlss_status.cpp
     game_dlss_status.h
     host1x/codecs/decoder.cpp
@@ -134,6 +135,7 @@ add_library(video_core STATIC
     memory_manager.cpp
     memory_manager.h
     page_filter.h
+    pointer_windows.h
     native_lowering.cpp
     native_lowering.h
     native_qmd.h
@@ -308,6 +310,8 @@ add_library(video_core STATIC
     renderer_vulkan/vk_scheduler.h
     renderer_vulkan/fragment_barrier_state.h
     renderer_vulkan/vk_shader_pool_reuse.h
+    renderer_vulkan/vk_shader_reuse.cpp
+    renderer_vulkan/vk_shader_reuse.h
     renderer_vulkan/vk_shader_util.cpp
     renderer_vulkan/vk_shader_util.h
     renderer_vulkan/vk_staging_buffer_pool.cpp

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <array>
 #include <chrono>
 
 #include <catch2/catch_test_macros.hpp>
@@ -92,6 +93,18 @@ bool Recoverable(const PresentError& error) {
     return Vulkan::RecoverableAtPresent(error.result);
 }
 
+struct PresentFenceModel {
+    struct Fence {
+        std::array<VkResult, 2> results{VK_SUCCESS, VK_SUCCESS};
+        mutable unsigned waits{};
+
+        VkResult Wait() const {
+            return results.at(waits++);
+        }
+    } fence;
+    bool pending{true};
+};
+
 /// One frame's GPU-side ownership: the scheduler's flush signalled render_ready once. A submit or
 /// a discard waits on it and signals the frame's fence; a second one would wait on a binary
 /// semaphore nothing signals again, and signal a fence that is already pending.
@@ -155,6 +168,49 @@ TEST_CASE("Present results map to the recovery each needs", "[video_core][presen
     REQUIRE(Vulkan::RecreateAfterPresent(PresentResult::SurfaceLost));
     REQUIRE(Vulkan::RecreateAfterPresent(PresentResult::NotQueued));
     REQUIRE_FALSE(Vulkan::RecreateAfterPresent(PresentResult::Failed));
+}
+
+TEST_CASE("Retirement waits for queued presents, including rejected ones",
+          "[video_core][present_recovery]") {
+    for (const auto result : {VK_SUCCESS, VK_SUBOPTIMAL_KHR, VK_ERROR_OUT_OF_DATE_KHR,
+                              VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT,
+                              VK_ERROR_SURFACE_LOST_KHR}) {
+        CAPTURE(result);
+        REQUIRE(Vulkan::PresentNeedsReleaseWait(Vulkan::ClassifyPresent(result)));
+    }
+    for (const auto result : {VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                              VK_ERROR_DEVICE_LOST}) {
+        CAPTURE(result);
+        REQUIRE_FALSE(Vulkan::PresentNeedsReleaseWait(Vulkan::ClassifyPresent(result)));
+    }
+}
+
+TEST_CASE("A transient present-fence OOM does not skip later fences",
+          "[video_core][present_recovery]") {
+    for (const auto oom : {VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY}) {
+        for (unsigned failure_index = 0; failure_index < 3; ++failure_index) {
+            CAPTURE(oom, failure_index);
+            std::array<PresentFenceModel, 4> fences{};
+            fences[failure_index].fence.results[0] = oom;
+            fences.back().pending = false;
+
+            REQUIRE(Vulkan::WaitForPendingPresentFences(fences) == VK_SUCCESS);
+            for (unsigned i = 0; i < 3; ++i) {
+                REQUIRE(fences[i].fence.waits == (i == failure_index ? 2 : 1));
+            }
+            REQUIRE(fences.back().fence.waits == 0);
+        }
+    }
+}
+
+TEST_CASE("A persistent present-fence OOM cannot confirm release",
+          "[video_core][present_recovery]") {
+    std::array<PresentFenceModel, 2> fences{};
+    fences.front().fence.results.fill(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+
+    REQUIRE(Vulkan::WaitForPendingPresentFences(fences) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    REQUIRE(fences.front().fence.waits == 2);
+    REQUIRE(fences.back().fence.waits == 0);
 }
 
 TEST_CASE("A present refused after the copy was submitted leaves no wait pending",

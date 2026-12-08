@@ -106,6 +106,11 @@ public:
         ReleaseFences(false);
     }
 
+    /// After draining older entries, waits for a pending report to the acquired word, if any.
+    [[nodiscard]] virtual bool WaitForSemaphoreRelease([[maybe_unused]] DAddr addr) {
+        return false;
+    }
+
     /// Writes the region's query reports to guest memory, waiting for pending host results.
     virtual void FlushQueryResults(DAddr addr, u64 size) {
         FlushRegion(addr, size, VideoCommon::CacheType::QueryCache);
@@ -276,9 +281,13 @@ public:
         }
     }
 
-    virtual bool TryCacheInvalidation(DAddr addr, u64 size) {
-        if (MustFlushRegion(addr, size, VideoCommon::CacheType::BufferCache)) return false;
+    virtual void OnPageFaultInvalidation(DAddr addr, u64 size) {
         OnCacheInvalidation(addr, size);
+    }
+
+    virtual bool TryPageFaultInvalidation(DAddr addr, u64 size) {
+        if (MustFlushRegion(addr, size, VideoCommon::CacheType::BufferCache)) return false;
+        OnPageFaultInvalidation(addr, size);
         return true;
     }
 
@@ -313,7 +322,10 @@ public:
     /// Notify rasterizer that a frame is about to finish
     virtual void TickFrame() = 0;
 
-    /// Stream-ordered frame boundary on GPUBack (resets back-owned per-frame capture gates).
+    /// On the thread that runs the command stream (GPUBack under the split), where a present can
+    /// play next: a syncpoint signal, a present it finds due itself, or one another thread found
+    /// due.
+    /// Resets the back's per-frame capture gates.
     virtual void OnBackFrameBoundary() {}
 
     virtual bool AccelerateConditionalRendering() {
