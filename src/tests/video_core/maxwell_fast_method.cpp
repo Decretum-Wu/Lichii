@@ -1747,6 +1747,71 @@ TEST_CASE("Maxwell3D's split front uploads macro code sent as one multi-method r
     CHECK(std::equal(code.begin(), code.end(), macros.native_code.begin() + pointer * 3));
 }
 
+TEST_CASE("A library applet's macro uploads leave the application's split-front macros alone",
+          "[video_core][gpu_split_dependencies]") {
+    using Access = VideoCommon::GpuSplitTestAccess;
+    Fixture f;
+    const auto split_owner = std::make_unique<VideoCommon::GpuSplit>(); // Too big for the stack
+    VideoCommon::GpuSplit& split = *split_owner;
+    Access::Initialize(split, f.system);
+    const bool ampere = Tegra::g_nx2_ampere.exchange(true);
+    SCOPE_EXIT {
+        Tegra::g_nx2_ampere = ampere;
+    };
+    // Mario Kart World shows an online error through the LLE error applet, another process that
+    // opens its own channels and uploads its own macros over the same instructions.
+    constexpr u64 Game = 0x0400C3F00006E000ULL;
+    constexpr u64 ErrorApplet = 0x0100000000001005ULL;
+    constexpr u32 Start = 0xa8;
+    constexpr u32 FirstMacro = 0xe00;
+    const auto open = [&f](s32 bind_id, u64 program_id) {
+        auto channel = std::make_unique<Tegra::Control::ChannelState>(bind_id);
+        channel->memory_manager = &f.memory;
+        channel->Init(f.system, program_id);
+        channel->payload->maxwell_3d.BindRasterizer(&f.rasterizer);
+        return channel;
+    };
+    const auto upload = [&](Maxwell3D& engine, std::span<const u32> code) {
+        // An engine's first front call drains the split: run what the others sent, as the back.
+        Access::RunBack(split);
+        engine.FrontCallMethod(f.system, split, MAXWELL3D_REG_INDEX(load_mme.instruction_ptr),
+                               Start, true);
+        engine.FrontCallMultiMethod(f.system, split, MAXWELL3D_REG_INDEX(load_mme.instruction),
+                                    code.data(), static_cast<u32>(code.size()),
+                                    static_cast<u32>(code.size()));
+        engine.FrontCallMethod(f.system, split, MAXWELL3D_REG_INDEX(load_mme.start_address_ptr), 0,
+                               true);
+        engine.FrontCallMethod(f.system, split, MAXWELL3D_REG_INDEX(load_mme.start_address), Start,
+                               true);
+    };
+    const auto game = open(0, Game);
+    const auto game_second = open(1, Game);
+    auto& engine = game->payload->maxwell_3d;
+    REQUIRE(&game_second->payload->maxwell_3d.GetNativeMacroEngine() ==
+            &engine.GetNativeMacroEngine());
+    // Sends its parameter to a state register and ends.
+    const u32 target = f.state_methods.front();
+    const std::array<u32, 3> game_code{0x740003, 0x18c00000 | (target >> 2),
+                                       0x318c0001 | ((target & 3) << 30)};
+    upload(engine, game_code);
+
+    const auto applet = open(2, ErrorApplet);
+    auto& applet_engine = applet->payload->maxwell_3d;
+    CHECK(&applet_engine.GetNativeMacroEngine() != &engine.GetNativeMacroEngine());
+    // Its first instruction writes register 25 (the immediate), as the game's macros read after
+    // the applet's upload: "invalid destination register".
+    const std::array<u32, 3> applet_code{0x3, 0x18c00000, 0x318c8001};
+    upload(applet_engine, applet_code);
+    applet_engine.FrontCallMethod(f.system, split, FirstMacro, 7, true);
+    CHECK(applet_engine.GetNativeMacroEngine().native_execution_failed);
+
+    engine.FrontCallMethod(f.system, split, FirstMacro, 0x1234, true);
+    const auto& macros = engine.GetNativeMacroEngine();
+    CHECK_FALSE(macros.native_execution_failed);
+    CHECK(std::equal(game_code.begin(), game_code.end(), macros.native_code.begin() + Start * 3));
+    CHECK(engine.GetNativeMacroPositions()[0] == Start);
+}
+
 TEST_CASE("Split macro DMA reads wait only for the queued work that can write the words, or run "
           "on the back",
           "[video_core][gpu_split_dependencies]") {

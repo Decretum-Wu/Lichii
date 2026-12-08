@@ -33,7 +33,8 @@ enum class StateKind : u32 {
     Fermi2D = 4,
     MaxwellDMA = 5,
     KeplerMemory = 6,
-    /// The Switch 2 macro RAM all channels share (both macro engines and their bind tables).
+    /// The Switch 2 macro RAM a process's channels share (both macro engines and their bind
+    /// tables), under one of those channels. Traces from earlier builds hold one, under -1.
     MacroContext = 7,
     /// NativeQmdScheduler: per QMD address its descriptor and dependency counters.
     QmdStates = 8,
@@ -52,8 +53,10 @@ struct StateAccess {
     /// the channel at a command boundary (no macro call or upload in flight, the split's front
     /// handed back).
     static void CaptureChannel(Writer& writer, Tegra::Control::ChannelState& channel);
-    /// Writes the State records shared by every channel.
-    static void CaptureGlobals(Writer& writer, Tegra::Control::ChannelState* any_channel,
+    /// Writes the State records shared by several channels: each Switch 2 macro context once,
+    /// under the first of `channels` that uses it, then those shared by every channel.
+    static void CaptureGlobals(Writer& writer,
+                               std::span<Tegra::Control::ChannelState* const> channels,
                                Tegra::Host1x::SyncpointManager& syncpoints);
 
     /// Applies a State record of a trace in format `version` (Reader::Version). `channel` is the

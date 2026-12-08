@@ -368,7 +368,7 @@ bool Snapshot(Recorder& r, Core::System& system) {
     g_recording = true;
     CaptureRuns(r, runs);
 
-    Tegra::Control::ChannelState* any_channel = nullptr;
+    std::vector<Tegra::Control::ChannelState*> captured;
     for (const auto& channel : channels) {
         if (!channel->initialized || channel->memory_manager == nullptr) {
             continue;
@@ -379,9 +379,9 @@ bool Snapshot(Recorder& r, Core::System& system) {
                                          channel->program_id});
         r.channels.insert(channel->bind_id);
         StateAccess::CaptureChannel(*r.writer, *channel);
-        any_channel = channel.get();
+        captured.push_back(channel.get());
     }
-    StateAccess::CaptureGlobals(*r.writer, any_channel, system.Host1x().GetSyncpointManager());
+    StateAccess::CaptureGlobals(*r.writer, captured, system.Host1x().GetSyncpointManager());
     r.writer->Write(RecordType::SnapshotEnd, std::span<const u8>{});
     LOG_INFO(HW_GPU, "GPU trace: recording {} presents to {}", r.options.presents,
              r.options.path.string());
