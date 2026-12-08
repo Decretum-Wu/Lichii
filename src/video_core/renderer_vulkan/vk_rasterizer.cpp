@@ -4613,7 +4613,7 @@ void RasterizerVulkan::FlushRegionForRead(DAddr addr, u64 size) {
                                  texture_cache.DownloadMemory(addr, size);
                              }
                              if (query_cache.page_filter.Any(addr, size)) {
-                                 query_cache.FlushRegion(addr, size);
+                                 FlushQueryResults(addr, size);
                              }
                              buffer_cache.PlayUnlentReadDownload(unlent);
                          });
