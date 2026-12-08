@@ -223,7 +223,8 @@ u8 NCA::GetKeyGeneration() const {
 
 std::optional<u8> NCA::GetMissingKeyGeneration() const {
     if (status == Loader::ResultStatus::ErrorMissingKeyAreaKey ||
-        status == Loader::ResultStatus::ErrorMissingTitlekek) {
+        status == Loader::ResultStatus::ErrorMissingTitlekek ||
+        status == Loader::ResultStatus::ErrorMissingTitlekey) {
         return GetKeyGeneration();
     }
     return std::nullopt;
