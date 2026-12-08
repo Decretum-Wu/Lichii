@@ -106,6 +106,7 @@ public:
         ReleaseFences(false);
     }
 
+    /// After draining older entries, waits for a pending report to the acquired word, if any.
     [[nodiscard]] virtual bool WaitForSemaphoreRelease([[maybe_unused]] DAddr addr) {
         return false;
     }

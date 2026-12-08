@@ -5376,18 +5376,29 @@ void RasterizerVulkan::KickPendingFences() {
 }
 
 bool RasterizerVulkan::WaitForSemaphoreRelease(DAddr addr) {
+    using VideoCommon::GpuSplit;
     if (!query_cache.page_filter.Any(addr, sizeof(u32))) {
         return false;
     }
-    if (VideoCommon::GpuSplit::LendsToRender()) {
-        NoteSyncLent();
-    }
-    RENDER_LEND_RESULT(WaitForSemaphoreRelease(addr))
-    if (!query_cache.HoldsQueries(addr, sizeof(u32))) {
-        return false;
-    }
-    fence_manager.WaitPendingFences(true, true);
-    return true;
+    bool waited = false;
+    auto& split = GpuSplit::Get();
+    split.Run(
+        [this, addr, &split, &waited] {
+            const auto wait_on_owner = [this, addr, &waited] {
+                if (query_cache.HoldsQueries(addr, sizeof(u32))) {
+                    fence_manager.WaitPendingFences(true, true);
+                    waited = true;
+                }
+            };
+            if (GpuSplit::LendsToRender()) {
+                NoteSyncLent();
+                split.LendRender(wait_on_owner);
+            } else {
+                wait_on_owner();
+            }
+        },
+        VideoCommon::DrainSite::FenceRelease);
+    return waited;
 }
 
 void RasterizerVulkan::FlushQueryResults(DAddr addr, u64 size) {

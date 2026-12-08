@@ -691,14 +691,8 @@ void Puller::ProcessSemaphoreExecute(DmaPusher& dma_pusher, u32 argument) {
     }
     DrainBack();
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Fence);
-    bool waited_for_release = false;
-    if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address)) {
-        VideoCommon::GpuSplit::Get().Run(
-            [rasterizer = dma_pusher.rasterizer, device = *device, &waited_for_release] {
-                waited_for_release = rasterizer->WaitForSemaphoreRelease(device);
-            },
-            VideoCommon::DrainSite::FenceRelease);
-    }
+    const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address);
+    const bool waited_for_release = device && dma_pusher.rasterizer->WaitForSemaphoreRelease(*device);
     const auto check_word = [&] {
         const u32 w = ReadSemaphoreWord(dma_pusher, address);
         const bool ok = operation == 0   ? w == payload
