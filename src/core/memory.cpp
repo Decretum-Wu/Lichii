@@ -1604,7 +1604,8 @@ struct Memory::Impl {
             if (write) {
                 InvalidateGPUMemory(reinterpret_cast<u8*>(ptr + address), LICHII_PAGESIZE);
             } else {
-                DownloadFromRasterizer(address, LICHII_PAGESIZE);
+                const auto* host = GetPointerImpl(address, []() {}, []() {});
+                DownloadFromRasterizer(host, address, LICHII_PAGESIZE);
             }
             lock.lock();
             const auto [current_ptr, current_type, current_block] =
