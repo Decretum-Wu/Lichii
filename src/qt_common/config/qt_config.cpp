@@ -96,6 +96,16 @@ void QtConfig::SaveLastSeenRelease(u32 build) {
     WriteToIni();
 }
 
+void QtConfig::SaveLauncherStyle(Settings::LauncherStyle style, u32 asked_release) {
+    UISettings::values.launcher_style = style;
+    UISettings::values.launcher_style_asked_release = asked_release;
+    BeginGroup(Settings::TranslateCategory(Settings::Category::Ui));
+    WriteSettingGeneric(&UISettings::values.launcher_style);
+    WriteSettingGeneric(&UISettings::values.launcher_style_asked_release);
+    EndGroup();
+    WriteToIni();
+}
+
 bool QtConfig::SetAddonEnabled(u64 title_id, const std::string& name, bool enabled) {
     if (!global) {
         return false;
@@ -330,9 +340,9 @@ void QtConfig::ReadShortcutValues() {
 void QtConfig::ReadUIValues() {
     BeginGroup(Settings::TranslateCategory(Settings::Category::Ui));
 
-    UISettings::values.theme = ReadStringSetting(
+    UISettings::values.theme = UISettings::ThemeFromConfig(ReadStringSetting(
         std::string("theme"),
-        std::string(UISettings::themes[static_cast<size_t>(UISettings::default_theme)].second));
+        std::string(UISettings::themes[static_cast<size_t>(UISettings::default_theme)].second)));
 
     ReadUIGamelistValues();
     ReadUILayoutValues();

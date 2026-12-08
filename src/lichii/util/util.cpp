@@ -38,7 +38,8 @@ bool RunningUnderGamescope() {
 
 QIcon MenuIcon(const char* name) {
     QIcon icon;
-    if (!UISettings::IsLichiiTheme()) {
+    // The Basic window's classic look has no menu icons.
+    if (UISettings::ClassicWindow()) {
         return icon;
     }
     if (Spotlight::IsLight()) {
