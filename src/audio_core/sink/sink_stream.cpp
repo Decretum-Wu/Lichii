@@ -90,16 +90,19 @@ void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
     }
 }
 
-/// Blocks a sysmix stream may queue: enough for the host's largest callback plus one block.
-/// A host that asks for more than the queue holds (PipeWire's default 1024 frames against three
-/// 240-frame blocks) gets silence for the rest of every callback. The sample ring must hold the
-/// queued blocks and the one playing, at the device's channel count.
-u32 SinkStream::SysmixQueueLimit() const {
-    constexpr u64 MinimumBlocks = 3;
-    const u64 ring_blocks = SampleRingCapacity / (u64{TargetSampleCount} * device_channels) - 1;
+/// Leave headroom for the largest host request, the block already playing, and any timed
+/// wait overfill. Both sysmix and the renderer produce blocks of TargetSampleCount frames.
+u32 SinkStream::PlaybackQueueLimit(u32 minimum_blocks, u32 extra_blocks) const {
+    const u64 ring_blocks =
+        SampleRingCapacity / (u64{TargetSampleCount} * device_channels) - 1 - extra_blocks;
     const u64 request = largest_request_frames.load(std::memory_order_relaxed);
     const u64 blocks = (request + TargetSampleCount - 1) / TargetSampleCount + 1;
-    return static_cast<u32>(std::clamp<u64>(blocks, MinimumBlocks, (std::min<u64>)(ring_blocks, 64)));
+    return static_cast<u32>(
+        (std::min)({(std::max<u64>)(blocks, minimum_blocks), ring_blocks, u64{64}}));
+}
+
+u32 SinkStream::SysmixQueueLimit() const {
+    return PlaybackQueueLimit(3, 0);
 }
 
 bool SinkStream::TryAppendOutputBlock(SinkBuffer& buffer, std::span<s16> samples) {
@@ -228,10 +231,13 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
         return;
     }
 
-    if (type == StreamType::Sysmix && num_frames > largest_request_frames.load()) {
-        largest_request_frames.store(num_frames);
-        LOG_INFO(Audio, "sysmix {}: host asks for {} frames per callback, queue limit {} blocks",
-                 name, num_frames, SysmixQueueLimit());
+    if ((type == StreamType::Render || type == StreamType::Sysmix) &&
+        num_frames > largest_request_frames.load(std::memory_order_relaxed)) {
+        largest_request_frames.store(num_frames, std::memory_order_relaxed);
+        if (type == StreamType::Sysmix) {
+            LOG_INFO(Audio, "sysmix {}: host asks for {} frames per callback, queue limit {} blocks",
+                     name, num_frames, SysmixQueueLimit());
+        }
     }
 
     while (frames_written < num_frames) {
@@ -322,15 +328,17 @@ u64 SinkStream::GetExpectedPlayedSampleCount() {
 }
 
 void SinkStream::WaitFreeSpace(std::stop_token stop_token) {
+    constexpr u32 extra_blocks = 4;
+    const u32 limit = PlaybackQueueLimit(max_queue_size, extra_blocks);
     std::unique_lock lk{release_mutex};
 
-    auto can_continue = [this]() {
-        return paused || queued_buffers < max_queue_size;
+    auto can_continue = [this, limit]() {
+        return paused || queued_buffers < limit;
     };
 
     release_cv.wait_for(lk, std::chrono::milliseconds(7), can_continue);
 
-    if (queued_buffers > max_queue_size + 3) {
+    if (queued_buffers >= limit + extra_blocks) {
         release_cv.wait(lk, stop_token, can_continue);
     }
 }
