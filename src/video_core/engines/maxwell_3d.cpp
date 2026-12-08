@@ -1638,7 +1638,9 @@ bool Maxwell3D::WriteBoundConstantBuffer(u32 offset, const void* data, u32 bytes
     // keeps from the draw before (Donkey Kong Bananza and Mario Kart World frequently rewrite
     // identical handles and constant words). On cached, non-GPU-written pages, guest CPU writes
     // notify the caches directly, so an identical write is also a no-op for the host caches and
-    // skips StampWrite, memcpy, and cache invalidation.
+    // skips StampWrite, memcpy, and cache invalidation. Only Switch 2 titles mark GPU-written
+    // pages: elsewhere the buffer cache can hold GPU-written bytes memory lacks, which the write's
+    // invalidation replaces.
     const auto single_page_matches = [single_page_ptr, data, bytes]() noexcept -> bool {
         if (bytes <= 64 && (bytes & 3) == 0) [[likely]] {
             const auto* const a = single_page_ptr;
@@ -1680,7 +1682,8 @@ bool Maxwell3D::WriteBoundConstantBuffer(u32 offset, const void* data, u32 bytes
         }
         FastDraw::NoteDeviceDataUnchecked(device, device + bytes);
     }
-    if (cached_unchanged && VideoCore::g_read_downloads.load(std::memory_order_relaxed) == 0) {
+    if (cached_unchanged && Tegra::g_nx2_ampere.load(std::memory_order_relaxed) &&
+        VideoCore::g_read_downloads.load(std::memory_order_relaxed) == 0) {
         return true;
     }
     memory_manager.WriteConstantBufferData(device, data, bytes, single_page_ptr);
