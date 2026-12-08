@@ -27,6 +27,9 @@
 #include "network/network.h"
 #include "tests/audio_core/sysmix_test_context.h"
 
+// windows.h, reached through the socket headers, defines SendMessage.
+#undef SendMessage
+
 using namespace std::chrono_literals;
 
 namespace {
