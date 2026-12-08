@@ -119,9 +119,15 @@ void Scheduler::CommandChunk::ExecuteAll(vk::CommandBuffer cmdbuf) {
     last = nullptr;
 }
 
+bool Scheduler::DeviceSupportsRenderFollower(const Device& device) {
+    return device.GetDriverID() != VK_DRIVER_ID_AMD_PROPRIETARY && !device.IsMoltenVK() &&
+           device.IsHostQueryResetSupported();
+}
+
 Scheduler::Scheduler(const Device& device_, StateTracker& state_tracker_)
     : device{device_}, state_tracker{state_tracker_},
-      render_recorders{VideoCommon::GpuSplit::RenderThreadOn()},
+      render_recorders{VideoCommon::GpuSplit::RenderThreadOn() &&
+                       DeviceSupportsRenderFollower(device_)},
       buffer_arena{render_recorders && VideoCommon::GpuSplit::RenderSwitch("EDEN_NX2_BUFFER_ARENA")},
       master_semaphore{std::make_unique<MasterSemaphore>(device)},
       command_pool{std::make_unique<CommandPool>(*master_semaphore, device)},

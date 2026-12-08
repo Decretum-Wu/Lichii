@@ -764,9 +764,8 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
         [](void* argument) { static_cast<Scheduler*>(argument)->FlushDeferred(); }, &scheduler);
     VideoCommon::GpuSplit::Get().SetLendHooks(&LendEnter, &LendLeave, this);
     VideoCommon::GpuSplit::Get().ConfigureRenderFollower(
-        scheduler.RenderRecordersEnabled(), scheduler.BufferArenaEnabled(),
-        device.GetDriverID() != VK_DRIVER_ID_AMD_PROPRIETARY && !device.IsMoltenVK() &&
-        device.IsHostQueryResetSupported());
+        VideoCommon::GpuSplit::RenderThreadOn(), scheduler.BufferArenaEnabled(),
+        Scheduler::DeviceSupportsRenderFollower(device));
     VideoCommon::GpuSplit::Get().WatchRenderLocks({&buffer_cache.mutex, &texture_cache.mutex});
     oot_performance_scale =
         Settings::AppliedOcarinaRenderScale() == Settings::NvidiaDlssQuality::Performance;

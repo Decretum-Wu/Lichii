@@ -1027,7 +1027,8 @@ void ConfigureDialog::SetupGraphics(int graphics) {
                             {QStringLiteral("force_max_clock|%1|%2")
                                  .arg(tr("Force maximum GPU clocks"), tr("Uses more power")),
                              QStringLiteral("render_thread|%1|%2")
-                                 .arg(tr("Render thread"), tr("Experimental"))},
+                                 .arg(tr("Render thread"),
+                                      tr("Splits Vulkan recording onto a separate core"))},
                             advanced},
             AdvancedSection{
                 tr("Hacks"),
