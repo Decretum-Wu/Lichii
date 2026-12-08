@@ -32,6 +32,8 @@ pool for samplers that enable the comparison. Only headers whose bytes changed a
 again. An entry is resolved to a view only when the texture cache already holds its image (a
 shadow map is rendered before it is sampled), so stale headers never create images. Every
 other entry is a stand-in: a depth image with an `ALWAYS` compare sampler, which reads as lit.
+Stand-in entries are looked up again in turn, 64 per frame, since a shadow map's header is often
+written before its first render.
 
 When samplers are bound through the texture header (linked mode), the handle has no separate
 sampler id. Lookups then read as lit, and a warning is logged once.

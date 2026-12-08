@@ -368,6 +368,21 @@ void EmulatedBindlessTable::Resolve(TextureCache& texture_cache) {
     previous_texture_ids = texture_ids;
     previous_sampler_ids = sampler_ids;
 
+    // A stand-in entry's image may have been made since (a shadow map's header is written before
+    // its first render): look again for a few of them each frame, in turn.
+    constexpr size_t RETRIES_PER_FRAME = 64;
+    if (!texture_ids.empty()) {
+        retry_cursor %= texture_ids.size();
+        const size_t retries = std::min(RETRIES_PER_FRAME, texture_ids.size());
+        for (size_t step = 0; step < retries; ++step) {
+            Resolved& resolved = resolved_entries[texture_ids[retry_cursor]];
+            if (!resolved.view) {
+                resolved.key = 0;
+            }
+            retry_cursor = (retry_cursor + 1) % texture_ids.size();
+        }
+    }
+
     // An entry whose header is unchanged keeps the view resolved for it while that view still
     // exists with the same handles (most of the pool is stable from frame to frame). Making a view
     // can delete overlapping images and so views resolved before it: check again until a pass

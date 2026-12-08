@@ -97,6 +97,8 @@ private:
         VideoCommon::ImageViewId view{};
     };
     std::vector<Resolved> resolved_entries;
+    /// Index into texture_ids where the next frame's retries of stand-in entries start.
+    size_t retry_cursor{};
 
     u64 scanned_frame{~0ULL};
     u64 resolved_generation{~0ULL};
