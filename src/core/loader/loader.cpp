@@ -398,7 +398,8 @@ static_assert(RESULT_MESSAGES.size() ==
 std::string GetResultStatusString(ResultStatus status, std::optional<u8> missing_key_generation) {
     const auto description = RESULT_MESSAGES.at(static_cast<std::size_t>(status));
     if (missing_key_generation && IsMissingKeyStatus(status)) {
-        return fmt::format("{} Required key generation: {}.", description, *missing_key_generation);
+        return fmt::format("{} This title requires key generation {}.", description,
+                           static_cast<unsigned>(*missing_key_generation));
     }
     return description;
 }
