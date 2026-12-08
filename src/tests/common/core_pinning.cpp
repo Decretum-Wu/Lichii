@@ -1977,7 +1977,8 @@ TEST_CASE("Core pinning: two cache domains of 8 cores keep the plan to the first
     CHECK(plan.performance_cores == 8);
     CHECK(plan.front == Ids(2, 2));
     CHECK(plan.back == Ids(4, 2));
-    CHECK(plan.guest == Concat(Ids(0, 2), Ids(6, 10)));
+    CHECK(plan.render == Ids(6, 2));
+    CHECK(plan.guest == Concat(Ids(0, 2), Ids(8, 8)));
     CheckCoresAreDedicated(processors, plan);
 }
 
@@ -1994,7 +1995,8 @@ TEST_CASE("Core pinning: a 16-core, two-CCD Ryzen as Linux numbers it", "[common
     CHECK(plan.performance_cores == 8);
     CHECK(plan.front == std::vector<u32>{1, 17});
     CHECK(plan.back == std::vector<u32>{2, 18});
-    CHECK(plan.guest == std::vector<u32>{0, 3, 4, 5, 6, 7, 16, 19, 20, 21, 22, 23});
+    CHECK(plan.render == std::vector<u32>{3, 19});
+    CHECK(plan.guest == std::vector<u32>{0, 4, 5, 6, 7, 16, 20, 21, 22, 23});
     CheckCoresAreDedicated(processors, plan);
 }
 
@@ -2019,7 +2021,8 @@ TEST_CASE("Core pinning: incomplete cache topology keeps the existing masks",
     CHECK(plan.performance_cores == 16);
     CHECK(plan.front == Ids(2, 2));
     CHECK(plan.back == Ids(4, 2));
-    CHECK(plan.guest == Concat(Ids(0, 2), Ids(6, 26)));
+    CHECK(plan.render == Ids(6, 2));
+    CHECK(plan.guest == Concat(Ids(0, 2), Ids(8, 24)));
     CheckCoresAreDedicated(processors, plan);
 }
 
@@ -2033,7 +2036,8 @@ TEST_CASE("Core pinning: two cache domains of 6 cores share the guest cores",
     CHECK(plan.performance_cores == 12);
     CHECK(plan.front == Ids(2, 2));
     CHECK(plan.back == Ids(4, 2));
-    CHECK(plan.guest == Concat(Ids(0, 2), Ids(6, 18)));
+    CHECK(plan.render == Ids(6, 2));
+    CHECK(plan.guest == Concat(Ids(0, 2), Ids(8, 16)));
     CheckCoresAreDedicated(processors, plan);
 }
 
@@ -2047,7 +2051,8 @@ TEST_CASE("Core pinning: a first cache domain too small for the pinned threads i
     CHECK(plan.performance_cores == 12);
     CHECK(plan.front == Ids(2, 2));
     CHECK(plan.back == Ids(4, 2));
-    CHECK(plan.guest == Concat(Ids(0, 2), Ids(6, 18)));
+    CHECK(plan.render == Ids(6, 2));
+    CHECK(plan.guest == Concat(Ids(0, 2), Ids(8, 16)));
     CheckCoresAreDedicated(processors, plan);
 }
 
@@ -2063,7 +2068,8 @@ TEST_CASE("Core pinning: efficiency cores behind the cache don't count towards k
     CHECK(plan.performance_cores == 12);
     CHECK(plan.front == Ids(2, 2));
     CHECK(plan.back == Ids(4, 2));
-    CHECK(plan.guest == Concat(Concat(Ids(0, 2), Ids(6, 6)), Ids(20, 12)));
+    CHECK(plan.render == Ids(6, 2));
+    CHECK(plan.guest == Concat(Concat(Ids(0, 2), Ids(8, 4)), Ids(20, 12)));
     CheckCoresAreDedicated(processors, plan);
 }
 
@@ -2077,13 +2083,15 @@ TEST_CASE("Core pinning: a cache domain's name and the enumeration order don't c
     CHECK(expected.performance_cores == 8);
     CHECK(expected.front == Ids(2, 2));
     CHECK(expected.back == Ids(4, 2));
-    CHECK(expected.guest == Concat(Ids(0, 2), Ids(6, 10)));
+    CHECK(expected.render == Ids(6, 2));
+    CHECK(expected.guest == Concat(Ids(0, 2), Ids(8, 8)));
     std::ranges::reverse(processors);
     const auto plan = Common::PlanGpuThreadPinning(
         processors, Common::GpuCachePolicy::FirstIfEnough);
     CHECK(plan.performance_cores == 8);
     CHECK(Sorted(plan.front) == expected.front);
     CHECK(Sorted(plan.back) == expected.back);
+    CHECK(Sorted(plan.render) == expected.render);
     CHECK(Sorted(plan.guest) == expected.guest);
 }
 
@@ -2098,6 +2106,7 @@ TEST_CASE("Core pinning: hybrid P-cores behind two caches keep to the first",
     CHECK(plan.performance_cores == 8);
     CHECK(plan.front == Ids(2, 2));
     CHECK(plan.back == Ids(4, 2));
-    CHECK(plan.guest == Concat(Ids(0, 2), Ids(6, 10)));
+    CHECK(plan.render == Ids(6, 2));
+    CHECK(plan.guest == Concat(Ids(0, 2), Ids(8, 8)));
     CheckCoresAreDedicated(processors, plan);
 }
