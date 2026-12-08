@@ -1091,7 +1091,9 @@ TEST_CASE("A native GOB software DMA keeps provenance through destination invali
     auto& cache = *f.cache;
     const u64 saved_program_id = Settings::GetCurrentProgramID();
     SCOPE_EXIT { Settings::SetCurrentProgramID(saved_program_id); };
-    Settings::SetCurrentProgramID(TotkNs2eProgramId);
+    const u64 program_id = GENERATE(TotkNs2eProgramId, BotwNs2eProgramId);
+    CAPTURE(program_id);
+    Settings::SetCurrentProgramID(program_id);
     constexpr GPUVAddr gpu_addr = 0x100000;
     constexpr DAddr cpu_addr = 0x10000;
     auto info = MakeInfo();
@@ -1118,7 +1120,11 @@ TEST_CASE("Full guest texture replacement drops native GOB provenance even after
     auto& cache = *f.cache;
     const u64 saved_program_id = Settings::GetCurrentProgramID();
     SCOPE_EXIT { Settings::SetCurrentProgramID(saved_program_id); };
-    Settings::SetCurrentProgramID(TotkNs2eProgramId);
+    STATIC_REQUIRE_FALSE(UsesZeldaMaxwellGob(0x01007EF00011E000ULL));
+    STATIC_REQUIRE_FALSE(UsesZeldaMaxwellGob(0x0100F2C0115B6000ULL));
+    const u64 program_id = GENERATE(TotkNs2eProgramId, BotwNs2eProgramId);
+    CAPTURE(program_id);
+    Settings::SetCurrentProgramID(program_id);
     constexpr GPUVAddr gpu_addr = 0x100000;
     constexpr DAddr cpu_addr = 0x10000;
     auto info = MakeInfo();
