@@ -764,6 +764,9 @@ public:
 
 private:
     [[nodiscard]] VkFormat PackedDepthStencilHostFormat() const;
+    void UploadPackedDepthStencil(VkBuffer buffer, VkDeviceSize offset,
+                                  std::span<const VideoCommon::BufferImageCopy> copies,
+                                  VkFormat packed_format, bool was_initialized);
 
     bool BlitScaleHelper(bool scale_up);
 

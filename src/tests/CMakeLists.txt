@@ -231,6 +231,7 @@ add_executable(tests
     video_core/uniform_cache_history.cpp
     video_core/x8d24_conversion.cpp
     video_core/vulkan_depth_stencil_download.cpp
+    video_core/vulkan_depth_stencil_upload.cpp
     video_core/ampere_ported_half_compare.cpp
     video_core/ampere_geometry_capture.cpp
     video_core/ampere_geometry_exit.cpp
