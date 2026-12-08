@@ -454,12 +454,28 @@ struct TextureCacheTestAccess {
     }
     template <class C>
     static void CacheLutView(C& cache, ImageId id, const Tegra::Texture::TICEntry& tic) {
-        auto& channel = *cache.channel_state;
         auto& image = cache.slot_images[id];
         const auto view = cache.FindOrEmplaceImageView(id, ImageViewInfo{tic, 0});
         image.xenoblade_gob_view = true;
-        channel.image_views.emplace(tic, view);
+        CacheViewDescriptor(cache, tic, view);
+    }
+    template <class C>
+    static void CacheViewDescriptor(C& cache, const Tegra::Texture::TICEntry& tic, ImageViewId view) {
+        cache.channel_state->image_views.emplace(tic, view);
         cache.image_view_descriptors[view].emplace_back(cache.current_channel_id, tic);
+    }
+    template <class C>
+    static ImageId ResolveHintedView(C& cache, const Tegra::Texture::TICEntry& tic) {
+        const auto& descriptors = cache.channel_state->image_views;
+        if (const auto it = descriptors.find(tic); it != descriptors.end()) {
+            return cache.slot_image_views[it->second].image_id;
+        }
+        bool retry = false;
+        const auto view = cache.CreateImageView(tic, retry);
+        REQUIRE_FALSE(retry);
+        REQUIRE(view != NULL_IMAGE_VIEW_ID);
+        CacheViewDescriptor(cache, tic, view);
+        return cache.slot_image_views[view].image_id;
     }
     template <class C>
     static bool HasCachedView(C& cache, const Tegra::Texture::TICEntry& tic) {
@@ -1115,6 +1131,7 @@ TEST_CASE("A native GOB software DMA keeps provenance through destination invali
 TEST_CASE("Full guest texture replacement drops native GOB provenance even after a flush",
           "[video_core][texture_cache][gob_layout]") {
     using namespace VideoCommon;
+    using namespace Tegra::Texture;
 
     Fixture f;
     auto& cache = *f.cache;
@@ -1127,11 +1144,24 @@ TEST_CASE("Full guest texture replacement drops native GOB provenance even after
     Settings::SetCurrentProgramID(program_id);
     constexpr GPUVAddr gpu_addr = 0x100000;
     constexpr DAddr cpu_addr = 0x10000;
-    auto info = MakeInfo();
+    TICEntry tic{};
+    tic.address_low = gpu_addr;
+    tic.format.Assign(TextureFormat::A8B8G8R8);
+    tic.r_type.Assign(ComponentType::UNORM);
+    tic.g_type.Assign(ComponentType::UNORM);
+    tic.b_type.Assign(ComponentType::UNORM);
+    tic.a_type.Assign(ComponentType::UNORM);
+    tic.texture_type.Assign(TextureType::Texture2D);
+    tic.header_version.Assign(TICHeaderVersion::BlockLinear);
+    tic.load_store_hint.Assign(1);
+    tic.width_minus_one.Assign(63);
+    tic.height_minus_1.Assign(63);
+    ImageInfo info{tic};
     info.native_tiling = true;
     const auto size = CalculateGuestSizeInBytes(info);
     const auto image = Access::Insert(cache, info, gpu_addr, cpu_addr);
     Access::WriteGpu(cache, image, std::vector<u8>(CalculateUnswizzledSizeBytes(info), 0x5a));
+    REQUIRE(Access::ResolveHintedView(cache, tic) == image);
 
     const bool flushed = GENERATE(false, true);
     CAPTURE(flushed);
@@ -1152,8 +1182,20 @@ TEST_CASE("Full guest texture replacement drops native GOB provenance even after
         const std::vector<u8> replacement(size, 0x73);
         f.memory->WriteBlockUnsafe(gpu_addr, replacement.data(), size);
         cache.WriteMemory(cpu_addr, size);
+        CHECK_FALSE(Access::HasCachedView(cache, tic));
+        CHECK(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
         Access::Delete(cache, image);
         CHECK(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
+    }
+    SECTION("The unchanged descriptor chooses Maxwell even before eviction") {
+        const std::vector<u8> replacement(size, 0x73);
+        f.memory->WriteBlockUnsafe(gpu_addr, replacement.data(), size);
+        cache.WriteMemory(cpu_addr, size);
+        auto maxwell = info;
+        maxwell.native_tiling = false;
+        maxwell.maxwell_gob_layout = true;
+        const auto upload = Access::Insert(cache, maxwell, gpu_addr, cpu_addr);
+        CHECK(Access::ResolveHintedView(cache, tic) == upload);
     }
 }
 

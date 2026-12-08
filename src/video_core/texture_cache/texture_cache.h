@@ -3159,8 +3159,10 @@ void TextureCache<P>::MarkImageWritten(ImageId image_id, Image& image, DAddr cpu
         (native_gob_write || image.gpu_written || True(image.flags & ImageFlagBits::GpuModified)) &&
         HasGuestRange(image) && False(image.flags & ImageFlagBits::NonContiguous) &&
         cpu_addr <= image.cpu_addr && image.cpu_addr_end - cpu_addr <= size) {
+        const bool replaced_native_bytes = image.gpu_written && !native_gob_write &&
+                                           UsesZeldaMaxwellGob(Settings::GetCurrentProgramID());
         image.gpu_written = native_gob_write;
-        if (True(image.flags & ImageFlagBits::GpuModified)) {
+        if (replaced_native_bytes || True(image.flags & ImageFlagBits::GpuModified)) {
             image.flags |= ImageFlagBits::GuestReplacedContents;
         }
     }
@@ -4158,9 +4160,11 @@ bool TextureCache<P>::IsRegionGpuModified(DAddr addr, size_t size) {
 template <class P>
 bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::UsesMaxwellGobLayoutAt");
-    if (!gpu_memory->UsesNativeTiling() || !UsesHintedMaxwellGob(Settings::GetCurrentProgramID())) {
+    const u64 program_id = Settings::GetCurrentProgramID();
+    if (!gpu_memory->UsesNativeTiling() || !UsesHintedMaxwellGob(program_id)) {
         return false;
     }
+    const bool zelda = UsesZeldaMaxwellGob(program_id);
     bool maxwell = false;
     bool native = false;
     bool native_written = false;
@@ -4171,7 +4175,9 @@ bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
         mapped = true;
         native_written |= native_order_pages.Any(piece_addr, piece_size);
         ForEachImageInRegion(piece_addr, piece_size, [&](ImageId, ImageBase& image) {
-            if (image.info.maxwell_gob_layout) {
+            if (image.info.maxwell_gob_layout ||
+                (zelda && !image.gpu_written &&
+                 True(image.flags & ImageFlagBits::GuestReplacedContents))) {
                 maxwell = true;
             } else {
                 native = true;
@@ -4185,7 +4191,7 @@ bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
     }
     if (mapped && !maxwell && !native) {
         // Use the order the first hinted Zelda upload will read when no image covers the range.
-        return UsesZeldaMaxwellGob(Settings::GetCurrentProgramID());
+        return zelda;
     }
     return maxwell;
 }
@@ -5119,8 +5125,9 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     ImageId image_id{};
     const u64 program_id = Settings::GetCurrentProgramID();
     const bool any_format = UsesZeldaMaxwellGob(program_id);
-    bool xenoblade_gob = native && UsesHintedMaxwellGob(program_id) &&
-                         IsMaxwellGobUpload(info, config, any_format);
+    const bool hinted_gob = native && UsesHintedMaxwellGob(program_id) &&
+                            IsMaxwellGobUpload(info, config, any_format);
+    bool xenoblade_gob = hinted_gob;
     if (xenoblade_gob && any_format) {
         // TotK samples its render targets (shadow cascades, lighting buffers) through hinted
         // headers too, often in another format than they were drawn in. Memory a native image
@@ -5178,7 +5185,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     ImageViewBase& image_view = slot_image_views[image_view_id];
     image_view.flags |= ImageViewFlagBits::Strong;
     image.flags |= ImageFlagBits::Strong;
-    image.xenoblade_gob_view |= xenoblade_gob;
+    image.xenoblade_gob_view |= xenoblade_gob || (any_format && hinted_gob);
     return image_view_id;
 }
 
