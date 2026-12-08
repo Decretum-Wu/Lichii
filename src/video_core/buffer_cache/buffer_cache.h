@@ -1190,7 +1190,8 @@ std::optional<u64> BufferCache<P>::FinishReadDownloads(DAddr device_addr, u64 si
     if constexpr (!IS_OPENGL) {
         std::unique_lock lock{mutex};
         // The newest one over the range: those before it are written first.
-        std::optional<u64> tick;
+        u64 tick{};
+        bool has_tick = false;
         std::shared_ptr<Nx2PendingReadTick<Async_Buffer>> pending;
         const bool finished_only = VideoCore::AsyncReadback::t_finished_reads_only;
         for (ReadDownload& download : read_downloads) {
@@ -1202,7 +1203,7 @@ std::optional<u64> BufferCache<P>::FinishReadDownloads(DAddr device_addr, u64 si
                         continue;
                     }
                     pending = download.pending;
-                    tick.reset();
+                    has_tick = false;
                     continue;
                 }
                 if (finished_only && !runtime.IsFree(download.tick)) {
@@ -1210,12 +1211,12 @@ std::optional<u64> BufferCache<P>::FinishReadDownloads(DAddr device_addr, u64 si
                 }
                 pending.reset();
                 tick = download.tick;
+                has_tick = true;
             }
         }
-        if (!tick && !pending) {
+        if (!has_tick && !pending) {
             return std::nullopt;
         }
-        u64 finish_tick = tick.value_or(0);
         u64 waited = 0;
         if (pending) {
             lock.unlock();
@@ -1231,16 +1232,16 @@ std::optional<u64> BufferCache<P>::FinishReadDownloads(DAddr device_addr, u64 si
             if (resolved == 0 || resolved == ~u64{0}) {
                 return waited;
             }
-            finish_tick = resolved;
-        } else if (!runtime.IsFree(finish_tick)) {
+            tick = resolved;
+        } else if (!runtime.IsFree(tick)) {
             lock.unlock();
             const u64 wait_start = VideoCore::AsyncReadback::Now();
-            runtime.WaitForHostRead(finish_tick);
+            runtime.WaitForHostRead(tick);
             waited = (std::max)(VideoCore::AsyncReadback::Now() - wait_start, u64{1});
             VideoCore::AsyncReadback::CountHostWait(waited);
             lock.lock();
         }
-        WriteReadDownloads(finish_tick, VideoCore::AsyncReadback::t_reading
+        WriteReadDownloads(tick, VideoCore::AsyncReadback::t_reading
                                       ? VideoCore::AsyncReadback::Landing::Reader
                                       : VideoCore::AsyncReadback::Landing::GpuSideWrite);
         return waited;
