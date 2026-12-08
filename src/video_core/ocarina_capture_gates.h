@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "common/common_types.h"
 
 namespace VideoCommon {
@@ -31,9 +33,35 @@ public:
         actor_captured = false;
     }
 
+    /// GPURender: a draw that carried these facts was not recorded, so they were never applied.
+    /// The back reopens the gates at its next capture (TakeReopen); a reopen only adds captures.
+    void Reopen(bool camera, bool actor) {
+        const u8 bits = (camera ? ReopenCamera : 0) | (actor ? ReopenActor : 0);
+        if (bits != 0) {
+            reopen.fetch_or(bits, std::memory_order_release);
+        }
+    }
+    /// The back, before it captures a draw's facts.
+    void TakeReopen() {
+        if (reopen.load(std::memory_order_relaxed) == 0) {
+            return;
+        }
+        const u8 bits = reopen.exchange(0, std::memory_order_acquire);
+        if ((bits & ReopenCamera) != 0) {
+            camera_area = 0;
+        }
+        if ((bits & ReopenActor) != 0) {
+            actor_captured = false;
+        }
+    }
+
 private:
+    static constexpr u8 ReopenCamera = 1;
+    static constexpr u8 ReopenActor = 2;
+
     u64 camera_area{};
     bool actor_captured{};
+    std::atomic<u8> reopen{};
 };
 
 } // namespace VideoCommon

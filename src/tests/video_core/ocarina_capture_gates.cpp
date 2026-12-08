@@ -17,6 +17,8 @@ namespace {
 // A FIFO model of unlent Ocarina draws (RomainROCH's fixture on #3190): GPUBack captures facts
 // for each draw through the gates and posts it, GPURender plays draws and frame boundaries in
 // order. Every eligible draw has a decodable camera on a target of its area and an actor pose.
+// A failing draw is one GPURender does not record (ConfigureRender failed): its facts are not
+// applied, and it reopens the gates (#3196, RomainROCH).
 
 constexpr size_t Frames = 3;
 constexpr size_t DrawsPerFrame = 2;
@@ -95,9 +97,14 @@ private:
     std::optional<u64> sampled_area;
 };
 
-std::array<Applied, Frames> Oracle(const std::vector<Item>& items) {
+using Failing = std::array<bool, Frames * DrawsPerFrame>;
+
+std::array<Applied, Frames> Oracle(const std::vector<Item>& items, const Failing& failing = {}) {
     Render render;
     for (const Item& item : items) {
+        if (!item.boundary && failing[item.draw]) {
+            continue;
+        }
         render.Play({.boundary = item.boundary,
                      .draw = item.draw,
                      .area = item.area,
@@ -116,7 +123,8 @@ struct Run {
 };
 
 // schedule[i] is true where the back posts its next item, false where GPURender plays one.
-Run Play(const std::vector<Item>& items, const std::vector<bool>& schedule, Reset reset) {
+Run Play(const std::vector<Item>& items, const std::vector<bool>& schedule, Reset reset,
+         const Failing& failing = {}) {
     VideoCommon::OcarinaCaptureGates gates;
     std::deque<Posted> fifo;
     Render render;
@@ -131,6 +139,7 @@ Run Play(const std::vector<Item>& items, const std::vector<bool>& schedule, Rese
                     gates.FrameBoundary();
                 }
             } else {
+                gates.TakeReopen();
                 if (gates.WantsCamera(item.area)) {
                     gates.CameraDecoded(item.area);
                     posted.camera = true;
@@ -147,6 +156,10 @@ Run Play(const std::vector<Item>& items, const std::vector<bool>& schedule, Rese
         }
         const Posted posted = fifo.front();
         fifo.pop_front();
+        if (!posted.boundary && failing[posted.draw]) {
+            gates.Reopen(posted.camera, posted.actor);
+            continue;
+        }
         render.Play(posted);
         if (posted.boundary) {
             render.Boundary();
@@ -240,4 +253,61 @@ TEST_CASE("Ocarina capture gates: a reset where GPURender plays the boundary los
     const Tally tally = Sweep(Reset::RenderPlay);
     REQUIRE(tally.runs == 27U * 4862U);
     REQUIRE(tally.differ != 0U);
+}
+
+TEST_CASE("Ocarina capture gates: a draw GPURender failed to record reopens them",
+          "[video_core][ocarina]") {
+    // Frame 0's first equal-area draw takes both facts and fails; GPURender plays it before the
+    // back posts the second, which must carry both.
+    const auto items = Stream({2, 2, 2});
+    Failing failing{};
+    failing[0] = true;
+    std::vector<bool> schedule;
+    for (size_t i = 0; i < items.size(); ++i) {
+        schedule.push_back(true);
+        schedule.push_back(false);
+    }
+    const Run run = Play(items, schedule, Reset::BackPost, failing);
+    const auto oracle = Oracle(items, failing);
+    REQUIRE(oracle[0].actor == 1U);
+    REQUIRE(oracle[0].cameras == std::vector<u32>{1});
+    REQUIRE(run.applied == oracle);
+}
+
+TEST_CASE("Ocarina capture gates: failed draws played before the next draw is posted lose nothing",
+          "[video_core][ocarina]") {
+    // Each subset of frames whose first draw fails, on every schedule in which GPURender plays
+    // that draw before the back posts the frame's second one. Earlier, the second draw was
+    // captured through the closed gates already.
+    size_t runs = 0;
+    for (u32 subset = 1; subset < (1U << Frames); ++subset) {
+        Failing failing{};
+        for (size_t frame = 0; frame < Frames; ++frame) {
+            failing[frame * DrawsPerFrame] = ((subset >> frame) & 1) != 0;
+        }
+        std::array<size_t, Frames> patterns{};
+        for (size_t combo = 0; combo < 27; ++combo) {
+            for (size_t frame = 0, rest = combo; frame < Frames; ++frame, rest /= 3) {
+                patterns[frame] = rest % 3;
+            }
+            const auto items = Stream(patterns);
+            const auto oracle = Oracle(items, failing);
+            ForEachSchedule(items.size(), [&](const std::vector<bool>& schedule) {
+                std::vector<size_t> posted_at(items.size());
+                std::vector<size_t> played_at(items.size());
+                for (size_t step = 0, posted = 0, played = 0; step < schedule.size(); ++step) {
+                    (schedule[step] ? posted_at[posted++] : played_at[played++]) = step;
+                }
+                for (size_t i = 0; i < items.size(); ++i) {
+                    if (!items[i].boundary && failing[items[i].draw] &&
+                        played_at[i] > posted_at[i + 1]) {
+                        return;
+                    }
+                }
+                ++runs;
+                CHECK(Play(items, schedule, Reset::BackPost, failing).applied == oracle);
+            });
+        }
+    }
+    REQUIRE(runs != 0);
 }

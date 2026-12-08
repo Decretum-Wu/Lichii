@@ -2411,6 +2411,9 @@ void RasterizerVulkan::PlayUnlentDraw(UnlentDraw& draw) {
     if (!configured) {
         VideoCommon::GpuSplit::Get().NoteUnlentFailed();
         TraceDrawFailure("configure failed (unlent)");
+        if (draw.ocarina) {
+            oot_back_gates.Reopen(draw.ocarina->camera.has_value(), draw.ocarina->actor != nullptr);
+        }
         return;
     }
     {
@@ -5802,6 +5805,7 @@ std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOca
     if (!OcarinaTemporalMayRun()) {
         return nullptr;
     }
+    oot_back_gates.TakeReopen();
     std::unique_ptr<OcarinaDrawFacts> facts;
     const auto take = [&]() -> OcarinaDrawFacts& {
         if (!facts) {
