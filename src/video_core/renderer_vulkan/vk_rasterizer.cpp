@@ -6875,6 +6875,12 @@ bool AccelerateDMA::BufferToImage(const Tegra::DMA::ImageCopy& copy_info,
     return DmaBufferImageCopy<true>(copy_info, buffer_operand, image_operand);
 }
 
+bool AccelerateDMA::UsesMaxwellGobLayout(GPUVAddr address, size_t size) {
+    RENDER_LEND_RESULT(UsesMaxwellGobLayout(address, size))
+    std::scoped_lock lock{texture_cache.mutex};
+    return texture_cache.UsesMaxwellGobLayoutAt(address, size);
+}
+
 template <typename F>
 void RasterizerVulkan::RecordDynamic(F&& command, std::source_location location) {
     if (dynamic_commands != nullptr) {
