@@ -60,20 +60,19 @@ public:
                                            GPUVAddr gpu_addr) const noexcept {
         if constexpr (requires { gpu_memory.HostPointerSerial(); }) {
             const u64 host_serial = gpu_memory.HostPointerSerial();
-            if (host_serial != page_host_serial || &gpu_memory != page_memory) [[unlikely]] {
-                page_host_serial = host_serial;
-                page_memory = &gpu_memory;
-                std::fill(page_ptrs.begin(), page_ptrs.end(), nullptr);
+            const void* const mem_id = static_cast<const void*>(&gpu_memory);
+            if (host_serial != cached_host_serial || mem_id != cached_memory) [[unlikely]] {
+                ResetHostPageCache(mem_id, host_serial);
             }
             const size_t page_offset = static_cast<size_t>(gpu_addr & Core::Memory::LICHII_PAGEMASK);
             const size_t page_idx =
                 static_cast<size_t>((gpu_addr >> Core::Memory::LICHII_PAGEBITS) - base_page);
-            if (page_idx < page_ptrs.size()) [[likely]] {
-                const u8* page = page_ptrs[page_idx];
-                if (page == nullptr) [[unlikely]] {
+            if (page_idx < host_pages.size()) [[likely]] {
+                const u8* page = host_pages[page_idx];
+                if (page == UnresolvedPage()) [[unlikely]] {
                     page = gpu_memory.GetPointer(gpu_addr &
                                                  ~GPUVAddr{Core::Memory::LICHII_PAGEMASK});
-                    page_ptrs[page_idx] = page;
+                    host_pages[page_idx] = page;
                 }
                 return page != nullptr ? page + page_offset : nullptr;
             }
@@ -136,53 +135,97 @@ public:
         read_descriptors[index / 64] &= ~(1ULL << (index % 64));
     }
 
-    template <class MemoryManager>
-    [[nodiscard]] bool ReadIfChanged(const MemoryManager& gpu_memory, u32 index, T& out) noexcept {
-        DEBUG_ASSERT(ContainsIndex(index));
-        if (invalidated) [[unlikely]] {
-            ClearReadDescriptors();
-            invalidated = false;
+    bool EvictIndex(u32 index, Id expected) noexcept {
+        if (index > current_limit || index >= bound_ids.size() || bound_ids[index] != expected) {
+            return false;
         }
-        const GPUVAddr gpu_addr = current_gpu_addr + index * sizeof(T);
-        const u8* host = nullptr;
-        if ((gpu_addr & Core::Memory::LICHII_PAGEMASK) + sizeof(T) <=
-            Core::Memory::LICHII_PAGESIZE) [[likely]] {
-            host = GetPagePointer(gpu_memory, gpu_addr);
-        }
-        if (HasRead(index)) [[likely]] {
-            if (host != nullptr) [[likely]] {
-                if (std::memcmp(host, std::addressof(descriptors[index]), sizeof(T)) == 0)
-                    [[likely]] {
-                    return false;
-                }
-                std::memcpy(std::addressof(out), host, sizeof(T));
-            } else {
-                gpu_memory.ReadBlockUnsafe(gpu_addr, std::addressof(out), sizeof(T));
-                if (out == descriptors[index]) [[likely]] {
-                    return false;
-                }
-            }
-            descriptors[index] = out;
-            return true;
-        }
-        if (host != nullptr) [[likely]] {
-            std::memcpy(std::addressof(out), host, sizeof(T));
-        } else {
-            gpu_memory.ReadBlockUnsafe(gpu_addr, std::addressof(out), sizeof(T));
-        }
-        read_descriptors[index / 64] |= 1ULL << (index % 64);
-        descriptors[index] = out;
+        bound_ids[index] = Id{0};
+        read_descriptors[index >> 6] &= ~(u64{1} << (index & 63U));
         return true;
     }
 
     template <class MemoryManager>
-    [[nodiscard]] std::pair<T, bool> Read(const MemoryManager& gpu_memory, u32 index) noexcept {
-        std::pair<T, bool> result;
-        result.second = ReadIfChanged(gpu_memory, index, result.first);
-        if (!result.second) {
-            result.first = descriptors[index];
+    void PrepareRead(const MemoryManager& gpu_memory) noexcept {
+        if (invalidated) [[unlikely]] {
+            ClearReadDescriptors();
+            invalidated = false;
         }
-        return result;
+        if constexpr (requires { gpu_memory.HostPointerSerial(); }) {
+            const u64 serial = gpu_memory.HostPointerSerial();
+            const void* const mem_id = static_cast<const void*>(&gpu_memory);
+            if (serial != cached_host_serial || mem_id != cached_memory) {
+                ResetHostPageCache(mem_id, serial);
+            }
+        }
+    }
+
+    template <class MemoryManager>
+    [[nodiscard]] const T* ReadIfChangedPrepared(const MemoryManager& gpu_memory,
+                                                 u32 index) noexcept {
+        DEBUG_ASSERT(ContainsIndex(index));
+        const GPUVAddr gpu_addr = current_gpu_addr + index * sizeof(T);
+        const u64 page_offset = gpu_addr & Core::Memory::LICHII_PAGEMASK;
+        const bool one_page = page_offset + sizeof(T) <= Core::Memory::LICHII_PAGESIZE;
+        const u8* host = nullptr;
+        if (one_page) {
+            if constexpr (requires { gpu_memory.HostPointerSerial(); }) {
+                const size_t page_index =
+                    static_cast<size_t>((gpu_addr >> Core::Memory::LICHII_PAGEBITS) - base_page);
+                if (page_index < host_pages.size()) {
+                    const u8* page_ptr = host_pages[page_index];
+                    if (page_ptr == UnresolvedPage()) {
+                        page_ptr = gpu_memory.GetPointer(gpu_addr & ~Core::Memory::LICHII_PAGEMASK);
+                        host_pages[page_index] = page_ptr;
+                    }
+                    if (page_ptr != nullptr) {
+                        host = page_ptr + page_offset;
+                    }
+                } else {
+                    host = gpu_memory.GetPointer(gpu_addr);
+                }
+            } else {
+                host = gpu_memory.GetPointer(gpu_addr);
+            }
+        }
+        const u64 bit = 1ULL << (index & 63U);
+        u64& word = read_descriptors[index >> 6];
+        if (host != nullptr) {
+            if ((word & bit) != 0) {
+                if (std::memcmp(host, std::addressof(descriptors[index]), sizeof(T)) == 0) {
+                    return nullptr;
+                }
+            } else {
+                word |= bit;
+            }
+            static_assert(std::is_trivially_copyable_v<T>);
+            std::memcpy(static_cast<void*>(std::addressof(descriptors[index])), host, sizeof(T));
+            return std::addressof(descriptors[index]);
+        }
+        T value;
+        gpu_memory.ReadBlockUnsafe(gpu_addr, std::addressof(value), sizeof(T));
+        if ((word & bit) != 0) {
+            if (value == descriptors[index]) {
+                return nullptr;
+            }
+        } else {
+            word |= bit;
+        }
+        descriptors[index] = value;
+        return std::addressof(descriptors[index]);
+    }
+
+    template <class MemoryManager>
+    [[nodiscard]] const T* ReadIfChanged(const MemoryManager& gpu_memory, u32 index) noexcept {
+        PrepareRead(gpu_memory);
+        return ReadIfChangedPrepared(gpu_memory, index);
+    }
+
+    template <class MemoryManager>
+    [[nodiscard]] std::pair<T, bool> Read(const MemoryManager& gpu_memory, u32 index) noexcept {
+        if (const T* updated = ReadIfChanged(gpu_memory, index); updated != nullptr) {
+            return {*updated, true};
+        }
+        return {descriptors[index], false};
     }
 
     void Refresh(GPUVAddr gpu_addr, u32 limit) noexcept {
@@ -199,22 +242,25 @@ public:
         descriptors.resize(num_descriptors);
         bound_ids.resize(num_descriptors, Id{0});
         base_page = gpu_addr >> Core::Memory::LICHII_PAGEBITS;
-        const u64 end_addr = gpu_addr + (u64{limit} + 1) * sizeof(T);
-        const u64 last_page = (end_addr > 0 ? end_addr - 1 : 0) >> Core::Memory::LICHII_PAGEBITS;
-        const size_t num_pages =
-            last_page >= base_page ? static_cast<size_t>(last_page - base_page + 1) : 0;
-        page_ptrs.assign((std::min<size_t>)(num_pages, 16384), nullptr);
-        page_host_serial = 0;
-        page_memory = nullptr;
+        const u64 byte_span = static_cast<u64>(limit) * sizeof(T) + sizeof(T) - 1;
+        if (gpu_addr <= ~u64{0} - byte_span) {
+            const u64 last_page = (gpu_addr + byte_span) >> Core::Memory::LICHII_PAGEBITS;
+            const u64 num_pages = last_page - base_page + 1;
+            if (num_pages <= 65536) {
+                host_pages.assign(static_cast<size_t>(num_pages), UnresolvedPage());
+            } else {
+                host_pages.clear();
+            }
+        } else {
+            host_pages.clear();
+        }
+        cached_memory = nullptr;
+        cached_host_serial = 0;
     }
 
     std::vector<u64> read_descriptors;
     std::vector<T> descriptors;
     std::vector<Id> bound_ids;
-    mutable std::vector<const u8*> page_ptrs;
-    GPUVAddr base_page{};
-    mutable u64 page_host_serial{};
-    mutable const void* page_memory{};
     GPUVAddr current_gpu_addr{};
     u32 current_limit{};
     bool invalidated{}; ///< read_descriptors is to be cleared before the next read
@@ -227,6 +273,16 @@ private:
         return (read_descriptors[index / 64] & (1ULL << (index % 64))) != 0;
     }
 
+    static const u8* UnresolvedPage() noexcept {
+        return reinterpret_cast<const u8*>(uintptr_t{1});
+    }
+
+    void ResetHostPageCache(const void* mem_id, u64 serial) const noexcept {
+        std::fill(host_pages.begin(), host_pages.end(), UnresolvedPage());
+        cached_memory = mem_id;
+        cached_host_serial = serial;
+    }
+
     void ClearReadDescriptors() noexcept {
         // Reserved capacity is not addressable. A later limit increase clears its new range.
         const size_t words = (std::min)(read_descriptors.size(), size_t{current_limit} / 64 + 1);
@@ -234,6 +290,11 @@ private:
         const size_t ids = (std::min)(bound_ids.size(), size_t{current_limit} + 1);
         std::fill_n(bound_ids.begin(), ids, Id{0});
     }
+
+    mutable std::vector<const u8*> host_pages;
+    u64 base_page{};
+    mutable const void* cached_memory{};
+    mutable u64 cached_host_serial{};
 };
 
 } // namespace VideoCommon

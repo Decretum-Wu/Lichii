@@ -160,6 +160,7 @@ public:
     void SignalSyncPoint(u32 value) override;
     void SignalReference() override;
     void ReleaseFences(bool force = true) override;
+    void KickPendingFences() override;
     void FlushQueryResults(DAddr addr, u64 size) override;
     void FlushAndInvalidateRegion(
         DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
@@ -349,8 +350,10 @@ private:
     void UpdateDepthBiasEnable(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateLogicOpEnable(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateDepthClampEnable(Tegra::Engines::Maxwell3D::Regs& regs);
-    void UpdateAlphaToCoverageEnable(Tegra::Engines::Maxwell3D::Regs& regs);
-    void UpdateAlphaToOneEnable(Tegra::Engines::Maxwell3D::Regs& regs);
+    void UpdateAlphaToCoverageEnable(Tegra::Engines::Maxwell3D::Regs& regs,
+                                     const GraphicsPipeline* pipeline = nullptr);
+    void UpdateAlphaToOneEnable(Tegra::Engines::Maxwell3D::Regs& regs,
+                                const GraphicsPipeline* pipeline = nullptr);
     void UpdateFrontFace(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateStencilOp(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateStencilTestEnable(Tegra::Engines::Maxwell3D::Regs& regs);
@@ -432,6 +435,7 @@ private:
     boost::container::static_vector<VkSampler, MAX_TEXTURES> sampler_handles;
 
     u32 draw_counter = 0;
+    u64 draw_counter_tick = 0;
     std::optional<u64> oot_camera_sample_frame;
     /// Why this frame's largest scene-target draw with a camera buffer gave no camera.
     struct OcarinaCameraRefusal {
@@ -501,8 +505,12 @@ private:
     struct OcarinaDrawFacts {
         Tegra::MemoryManager* channel{};
         std::optional<OcarinaCameraFacts> camera;
-        std::optional<OcarinaActorPose> actor;
+        std::unique_ptr<OcarinaActorPose> actor;
     };
+    [[nodiscard]] bool OcarinaTemporalMayRun() const;
+    mutable std::atomic<s8> oot_temporal_state{-1};
+    u64 oot_back_camera_area{};
+    bool oot_back_actor_captured{};
     void TrackOcarinaDraw(u64 shader_hash, bool is_indexed, bool is_indirect);
     [[nodiscard]] const ImageView* OcarinaCameraTarget() const;
     [[nodiscard]] std::optional<OcarinaCameraFacts> CaptureOcarinaCamera();
@@ -525,6 +533,11 @@ private:
     /// The render targets' formats the integer mask above was taken from
     u64 last_target_formats{};
     Tegra::Engines::Maxwell3D::DirtyState::Flags dynamic_state_mask{};
+    bool any_draw_debug_active{};
+    bool indirect_reset_enabled{true};
+    bool last_repack_dynamic_input{};
+    const Tegra::Engines::Maxwell3D* last_repack_engine{};
+    bool RunDrawDebugHooks(bool is_indexed);
     VideoCommon::OotNetwork::BypassState oot_network_bypass;
     /// Mesh emulation diagnostics with a task program: one draw's distribution arguments.
     struct {
@@ -643,7 +656,11 @@ private:
 
     /// The buffer half of an inline upload: uploads into GPU-written buffer data. Whether it
     /// uploaded.
-    bool InlineBufferHalf(DAddr cpu_addr, size_t copy_size, std::span<const u8> memory, bool defer);
+    bool InlineBufferHalf(DAddr cpu_addr, size_t copy_size, std::span<const u8> memory, bool defer,
+                          VideoCommon::CommandArena* collect_arena = nullptr);
+    void TickFrameRender();
+    void TickFrameBackFull();
+    void TickFrameBackLight();
     void TraceInlineToMemory(GPUVAddr address, size_t copy_size, std::span<const u8> memory,
                              std::optional<DAddr> cpu_addr);
     /// The back (EDEN_NX2_RENDER_POST_INLINE): writes guest memory and runs the buffer half
@@ -759,9 +776,13 @@ private:
         bool operator==(const CleanInvalGens&) const = default;
     };
     CleanInvalGens clean_inval_gens{};
-    std::array<DAddr, 16> clean_inval_pages{};
-    u32 clean_inval_count{};
-    u32 clean_inval_next{};
+    struct CleanInvalEntry {
+        DAddr page{};
+        u32 epoch{};
+    };
+    static constexpr size_t CleanInvalTableSize = 128;
+    std::array<CleanInvalEntry, CleanInvalTableSize> clean_inval_table{};
+    u32 clean_inval_epoch{1};
     /// GPURender's currently bound channel address space (updated by posted BindChannel).
     Tegra::MemoryManager* render_gpu_memory{};
     /// With EDEN_NX2_RENDER_VERIFY_EVERY: the vertex input recorded last and its tick.
@@ -770,6 +791,7 @@ private:
     /// The back forced this lent clear to compare its view (EDEN_NX2_RENDER_VERIFY_EVERY).
     bool unlend_verify_clear{};
     u64 unlend_clear_candidates{};
+    u64 unlent_frame_ticks{};
     float depth_bias_slope_scale = 1.0f;
     VertexInputState recorded_vertex_input;
     bool vertex_input_recorded{};

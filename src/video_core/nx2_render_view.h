@@ -179,6 +179,26 @@ public:
             }
         }
     }
+    /// Tight per-register note used by Maxwell3D::StoreStateRegisters across a validated block:
+    /// accumulates `dirty_words` and `key_dirty` in local registers and commits them once.
+    template <typename Range>
+    void NoteUncheckedBatch(const Range& writes) noexcept {
+        u64 words_mask = dirty_words_mask;
+        u64 key = key_dirty;
+        for (const u64 write : writes) {
+            const u32 index = static_cast<u32>(write);
+            const u32 word = index >> 6;
+            const u64 bit = u64{1} << (index & 63);
+            const u64 masked = WatchMask[word] & bit;
+            if (masked != 0) {
+                dirty[word] |= masked;
+                words_mask |= u64{1} << word;
+                key |= key_mask[word] & bit;
+            }
+        }
+        dirty_words_mask = words_mask;
+        key_dirty = key;
+    }
     void NoteBind(size_t stage, u32 slot) noexcept;
 
     /// At a draw: what the view needs to match the engine now. With `events` (unlend) the flags

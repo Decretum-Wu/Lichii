@@ -761,8 +761,10 @@ public:
             return;
         }
         hook_requested.store(true, std::memory_order_seq_cst);
-        wake.fetch_add(1, std::memory_order_seq_cst);
-        wake.notify_one();
+        if (back_waiting.load(std::memory_order_seq_cst)) {
+            wake.fetch_add(1, std::memory_order_seq_cst);
+            wake.notify_one();
+        }
     }
 
     /// Starts the back thread once the split is wanted (EDEN_NX2_SPLIT=1, a Switch 2 title,
@@ -887,6 +889,15 @@ public:
         NoteWrites(writes);
     }
 
+    /// Coalesced subsequent draw.begin increments for an active Maxwell3D instance loop.
+    void AddInstances(Tegra::Engines::EngineInterface* engine, u32 count) {
+        SelectEngine(engine);
+        u64* const entry = Reserve(1);
+        entry[0] = static_cast<u64>(Kind::AddInstances) | (u64{count} << 32);
+        Commit(1);
+        NoteWrites(Writes::Noted);
+    }
+
     /// A Maxwell3D state register write (not in execution_mask) from the front, shadow RAM
     /// applied (not in replay) and changing the front's copy of the register. Writes in a row go
     /// to the back as one entry once another entry follows or the front publishes or waits; the
@@ -960,12 +971,12 @@ public:
     /// Defer, calling `func` with a copy of `words` (a std::span<const u32>).
     template <typename Func>
     void DeferWords(const Func& func, std::span<const u32> words,
-                    Writes writes = Writes::Anywhere) {
+                    Writes writes = Writes::Anywhere, u64 flags = 0) {
         static_assert(std::is_trivially_copyable_v<Func> && alignof(Func) <= alignof(u64));
         constexpr size_t function_words = (sizeof(Func) + sizeof(u64) - 1) / sizeof(u64);
         const size_t payload = function_words + 1 + (words.size() + 1) / 2;
         u64* const entry = Reserve(2 + payload);
-        entry[0] = static_cast<u64>(Kind::Call) | (u64{payload} << 8);
+        entry[0] = static_cast<u64>(Kind::Call) | flags | (u64{payload} << 8);
         entry[1] = reinterpret_cast<u64>(&CallWordsThunk<Func>);
         std::memcpy(entry + 2, &func, sizeof(Func));
         entry[2 + function_words] = words.size();
@@ -1122,6 +1133,15 @@ public:
     /// yet.
     [[nodiscard]] std::optional<QueuedSemaphoreWrite> QueuedSemaphoreWriteAt(
         u64 device_address) const;
+    /// Records a mirrored semaphore release into `device_address` (used to settle diverted words
+    /// without draining when Nx2MirrorShadow holds mirrored values).
+    void NoteMirrorSemaphoreWrite(u64 device_address, u32 payload, bool known, Landing landing);
+    [[nodiscard]] std::optional<QueuedSemaphoreWrite> QueuedMirrorSemaphoreWriteAt(
+        u64 device_address) const;
+    /// Records a queued syncpoint increment for `id` (syncpoint shim reads settle without draining
+    /// while no increment for that id is in flight).
+    void NoteSyncpointIncrement(u32 id, Landing landing);
+    [[nodiscard]] bool SyncpointIncrementLanded(u32 id) const;
     struct SettledWord {
         u32 value;
         std::optional<u64> release; ///< The position the back runs the noted release by
@@ -1199,13 +1219,19 @@ public:
     /// the writers a command list fetched now is ordered after. Returns whether any of it was
     /// still queued.
     bool WaitForSyncedWriters();
+    /// Whether WaitForSyncedWriters may need to synchronize with the back thread.
+    [[nodiscard]] bool SyncedWritersPending() const noexcept {
+        return waits_e || consumed_cache < (std::min)(synced_writer_position, write_position);
+    }
 
     /// The entry just sent (Writes::Noted) writes [address, address + size) of `memory`.
     void NoteWrite(const Tegra::MemoryManager& memory, GPUVAddr address, u64 size);
-    /// The same for a one-word release to `address` noted with NoteSemaphoreWrite. Placed apart
-    /// from the other writes: the noted releases are known word by word, so one to the next word
-    /// leaves what a note tells of this one (OtherWritesTarget). Readers wait for both.
-    void NoteSemaphoreRelease(const Tegra::MemoryManager& memory, GPUVAddr address);
+    /// The same for a release to [address, address + size) whose words are each noted with
+    /// NoteSemaphoreWrite / NoteMirrorSemaphoreWrite. Placed apart from other writes so one
+    /// release leaves neighboring words in the same granule clear (OtherWritesTarget). Readers
+    /// wait for both.
+    void NoteSemaphoreRelease(const Tegra::MemoryManager& memory, GPUVAddr address,
+                              u64 size = sizeof(u32));
     /// The same for the entry that ends at `position`, sent earlier (the releases of a QMD signal
     /// the front valued late).
     void NoteWriteAt(const Tegra::MemoryManager& memory, GPUVAddr address, u64 size, u64 position);
@@ -1222,6 +1248,11 @@ public:
     /// The entry just sent may write the GPU caches anywhere (Writes::Caches).
     void NoteCacheWrite() {
         last_any_write = write_position;
+    }
+    /// The entry just sent updates a syncpoint shim (reads through macro DMA wait for it;
+    /// non-shim guest semaphore memory does not change).
+    void NoteShimWrite() {
+        last_shim_write = write_position;
     }
     void NoteWrites(Writes writes) {
         if (writes == Writes::Anywhere) {
@@ -1266,10 +1297,11 @@ private:
         Method, ///< Bits 8-23 method, 32-63 argument; flags IsLast, HasSegment (word 1)
         Multi,  ///< Bits 8-23 method, 32-63 amount; word 1 methods pending, [segment], words
         Call,   ///< Bits 8-31 payload size in words; word 1 thunk, then the payload
-        State,  ///< Bits 8-23 last method that breaks, 32-63 count; flag HasBreak; words 1-4
-                ///< dirty flags; then (method | value << 32) per write (StateWrite)
-        CbData, ///< Bits 16-31 slot mask, 32-63 word count; words 1-2 last word idx per slot;
-                ///< then count u32 constant buffer words (CbDataWrite)
+        State,        ///< Bits 8-23 last method that breaks, 32-63 count; flag HasBreak; words 1-4
+                      ///< dirty flags; then (method | value << 32) per write (StateWrite)
+        CbData,       ///< Bits 16-31 slot mask, 32-63 word count; words 1-2 last word idx per slot;
+                      ///< then count u32 constant buffer words (CbDataWrite)
+        AddInstances, ///< Bits 32-63 count: coalesced draw.begin(Subsequent) increments
     };
     static constexpr u64 IsLast = 1 << 4;
     static constexpr u64 HasSegment = 1 << 5;
@@ -1281,7 +1313,7 @@ private:
     static constexpr size_t RingWords = size_t{1} << 20; // 8 MiB
     static constexpr size_t RingMask = RingWords - 1;
     static constexpr u32 MaxMultiWords = 8192;
-    static constexpr size_t PublishEvery = 256;
+    static constexpr size_t PublishEvery = 64;
     /// Words a back waiting for work gets without a publish_every (Commit).
     static constexpr size_t PublishAfterWait = 8;
 
@@ -1474,10 +1506,15 @@ private:
     /// The front's NoteSemaphoreWrite, by word address.
     Common::unordered_map<u64, SemaphoreWrite> semaphore_writes;
     size_t semaphore_writes_limit = 1024; ///< Forget what the back ran past this many
+    Common::unordered_map<u64, SemaphoreWrite> mirror_semaphore_writes;
+    size_t mirror_semaphore_writes_limit = 1024;
+    static constexpr size_t NumTrackedSyncpoints = 192;
+    std::array<SemaphoreWrite, NumTrackedSyncpoints> syncpoint_writes{};
     /// After the last entry that may write guest memory anywhere, the caches included
     /// (NoteCacheWrite) or not (NoteUnplacedWrite), the last one that may change the mappings
     /// (NoteAnyWrite), the last one NoteWrite placed, and the placed writes by granule.
     u64 last_any_write{};
+    u64 last_shim_write{};
     u64 last_unplaced_write{};
     u64 last_mapping_change{};
     u64 last_noted_write{};
@@ -1747,7 +1784,7 @@ private:
     void* lend_argument{};
     alignas(64) std::atomic<bool> hook_requested{};
     std::atomic<bool> back_running{};
-    std::atomic<bool> back_quiet{true};
+    alignas(64) std::atomic<bool> back_quiet{true};
     alignas(64) std::atomic<bool> render_flush_active{};
     std::atomic<bool> render_flush_requested{};
     alignas(64) std::atomic<u32> render_wake{};

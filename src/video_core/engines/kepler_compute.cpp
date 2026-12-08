@@ -695,7 +695,7 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
             return from_width >= 64 && to_width > from_width && to_width <= from_width * 4 &&
                    (cross_a > cross_b ? cross_a - cross_b : cross_b - cross_a) * 32 <= cross_a;
         };
-        const auto [reads, stores] = NativeImageHandles(regs.code_loc.Address());
+        const auto& [reads, stores] = NativeImageHandles(regs.code_loc.Address());
         std::optional<Texture::TICEntry> replacement_input;
         std::optional<Texture::TICEntry> replacement_output;
         if (native_upscale_input && network_skip_remaining > 0 && !stores.empty()) {
@@ -761,6 +761,10 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
                 // Does the program decode sRGB itself? (Ocarina's movie network does.)
                 const bool decodes_srgb = [&] {
                     const GPUVAddr program = regs.code_loc.Address();
+                    if (const auto it = native_srgb_cache.find(program);
+                        it != native_srgb_cache.end()) {
+                        return it->second;
+                    }
                     std::array<u32, 0x400> block{};
                     bool threshold = false, exponent = false;
                     for (u64 offset = 0; offset < 0x20000 && !(threshold && exponent);
@@ -774,7 +778,9 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
                             exponent |= opcode == 0x832 && block[word + 1] == 0x40cc40cc;
                         }
                     }
-                    return threshold && exponent;
+                    const bool result = threshold && exponent;
+                    native_srgb_cache.emplace(program, result);
+                    return result;
                 }();
                 const Fermi2D::Config config{
                     .operation = decodes_srgb ? Fermi2D::Operation::SrcCopySrgbToLinear
@@ -1402,9 +1408,15 @@ std::atomic<u32> g_nx2_trace_draws_after_upscale{};
 
 // The cbuf0 byte offsets of the texture handles a native program reads (TEX, TLD, TLD4, TXD) and
 // the surface handles it stores to (SUST.P), from its code up to the first unconditional EXIT.
-std::pair<std::vector<u32>, std::vector<u32>> KeplerCompute::NativeImageHandles(GPUVAddr program) {
-    static std::unordered_map<GPUVAddr, std::pair<std::vector<u32>, std::vector<u32>>> cache;
-    if (const auto it = cache.find(program); it != cache.end()) {
+const std::pair<std::vector<u32>, std::vector<u32>>& KeplerCompute::NativeImageHandles(
+    GPUVAddr program) {
+    if (last_native_handles && program == last_native_handles_program) {
+        return *last_native_handles;
+    }
+    if (const auto it = native_image_handles_cache.find(program);
+        it != native_image_handles_cache.end()) {
+        last_native_handles_program = program;
+        last_native_handles = &it->second;
         return it->second;
     }
     std::pair<std::vector<u32>, std::vector<u32>> handles;
@@ -1435,12 +1447,16 @@ std::pair<std::vector<u32>, std::vector<u32>> KeplerCompute::NativeImageHandles(
             }
         }
     }
-    return cache.emplace(program, std::move(handles)).first->second;
+    const auto& stored =
+        native_image_handles_cache.emplace(program, std::move(handles)).first->second;
+    last_native_handles_program = program;
+    last_native_handles = &stored;
+    return stored;
 }
 
 void KeplerCompute::RememberNativeUpscaleInput() {
     native_upscale_input.reset();
-    const auto [reads, stores] = NativeImageHandles(regs.code_loc.Address());
+    const auto& [reads, stores] = NativeImageHandles(regs.code_loc.Address());
     // An image-fed matrix pass writes its intermediate results to buffers. Retain its colour
     // input: the final pass's sampled image is another intermediate that a skipped network never
     // produced (Ocarina's movie network reads its colour at +0x58).
@@ -1868,8 +1884,9 @@ struct FrontQmdMemory {
                                         GPUVAddr address) const {
         return split.OtherWritesTarget(memory, address);
     }
-    void NoteSemaphoreRelease(VideoCommon::GpuSplit& split, GPUVAddr address) const {
-        split.NoteSemaphoreRelease(memory, address);
+    void NoteSemaphoreRelease(VideoCommon::GpuSplit& split, GPUVAddr address,
+                              u64 size = sizeof(u32)) const {
+        split.NoteSemaphoreRelease(memory, address, size);
     }
     [[nodiscard]] const void* Id() const {
         return &memory;
@@ -2252,7 +2269,7 @@ void KeplerCompute::FrontNoteWrites(VideoCommon::GpuSplit& split, FrontState& fs
         // ProcessNativeReportSemaphore: a payload with its timestamp at most.
         const GPUVAddr address =
             (GPUVAddr{fs.registers[0x6c0] & 0x1ffffff} << 32) | fs.registers[0x6c1];
-        split.NoteWrite(memory_manager, address, 16);
+        split.NoteSemaphoreRelease(memory_manager, address, 16);
         FrontNoteReport(split, fs, argument);
         break;
     }
