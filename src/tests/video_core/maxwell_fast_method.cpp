@@ -152,6 +152,10 @@ struct GpuSplitTestAccess {
         split.front_macros = true;
     }
 
+    static void SetSoftReleases(GpuSplit& split, bool on) {
+        split.soft_release_e = on;
+    }
+
     /// Runs what was sent and not run yet on the calling thread, as the back does.
     static void RunBack(GpuSplit& split) {
         GpuSplit::on_back_thread = true;
@@ -2895,6 +2899,85 @@ TEST_CASE("Split front passes equal and mask acquires only on what their word se
     CHECK(f.fast.regs.reg_array[state_method] == 0x1234);
     release = true;
     split.Drain(VideoCommon::DrainSite::Other);
+}
+
+// RomainROCH on #3197: with render-thread soft releases, an equal or mask acquire that a queued
+// release keeps from being met skipped the drain, and its last check read memory, which still held
+// the word before that release. Equal(5) over 5 with 6 queued, and Mask(1) over 1 with 0 queued,
+// passed on the stale word. They must wait, the back held until the acquire drains.
+TEST_CASE("Split front waits on an equal or mask acquire a queued release keeps unmet",
+          "[video_core][gpu_split_dependencies]") {
+    using Access = VideoCommon::GpuSplitTestAccess;
+    using MethodCall = Tegra::Engines::Puller::MethodCall;
+    constexpr u32 Equal = 0x1;
+    constexpr u32 Mask = 0x8;
+    constexpr u32 WideRelease = 0x2; // With a timestamp: lands as the back runs it
+    constexpr GPUVAddr word = MappedPages::gpu_address + 0x1000;
+    const auto fixture = std::make_unique<Fixture>();
+    Fixture& f = *fixture;
+    f.system.Initialize();
+    Tegra::Nx2ClearGpuWrittenPages();
+    MappedPages pages{f};
+    FencedReports fences{f.memory};
+    Tegra::Control::ChannelState channel_state{0};
+    Tegra::DmaPusher dma_pusher{f.system, f.memory, channel_state};
+    dma_pusher.BindRasterizer(&fences);
+    const auto accuracy = Settings::values.current_gpu_accuracy;
+    Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::Low;
+    const bool ampere = Tegra::g_nx2_ampere.exchange(true);
+    const bool counting = std::exchange(VideoCommon::g_acquire_counting, true);
+    auto& split = VideoCommon::GpuSplit::Get();
+    std::atomic<bool> release{};
+    Access::Start(split, f.system);
+    Access::SetFrontMacros(split);
+    Access::SetSoftReleases(split, true);
+    SCOPE_EXIT {
+        Access::SetSoftReleases(split, false);
+        split.Stop();
+        VideoCommon::g_acquire_counting = counting;
+        Tegra::g_nx2_ampere = ampere;
+        Settings::values.current_gpu_accuracy = accuracy;
+    };
+    SCOPE_EXIT {
+        release = true;
+    };
+    const auto semaphore = [&](u32 payload, u32 trigger) {
+        const std::array<std::pair<u32, u32>, 4> methods{{
+            {0x4, static_cast<u32>(word >> 32)},
+            {0x5, static_cast<u32>(word)},
+            {0x6, payload},
+            {0x7, trigger},
+        }};
+        for (const auto& [method, argument] : methods) {
+            dma_pusher.puller.CallMethod(dma_pusher, MethodCall{method, argument});
+        }
+    };
+    // The back holds the entry before the release until an acquire drains, so memory keeps the
+    // old word through the acquire's last check unless it drained.
+    const auto queue_release = [&](u32 payload) {
+        release = false;
+        split.Defer([&release, before = VideoCommon::g_acquire_stats.drained.load()] {
+            while (VideoCommon::g_acquire_stats.drained.load() == before && !release.load()) {
+                std::this_thread::yield();
+            }
+        });
+        semaphore(payload, WideRelease);
+    };
+    const auto check = [&](u32 operation, u32 value, u32 old_word, u32 queued) {
+        f.memory.Write<u32>(word, old_word);
+        queue_release(queued);
+        semaphore(value, operation);
+        CHECK(dma_pusher.puller.HasPendingAcquire());
+        release = true;
+        split.Drain(VideoCommon::DrainSite::Other);
+        CHECK(f.memory.Read<u32>(word) == queued);
+        CHECK_FALSE(dma_pusher.puller.ResumeAcquire(dma_pusher));
+        f.memory.Write<u32>(word, old_word);
+        CHECK(dma_pusher.puller.ResumeAcquire(dma_pusher));
+        CHECK_FALSE(dma_pusher.puller.HasPendingAcquire());
+    };
+    check(Equal, 5, 5, 6);
+    check(Mask, 1, 1, 0);
 }
 
 TEST_CASE("Split front sends state writes to the back as register blocks that match single writes",

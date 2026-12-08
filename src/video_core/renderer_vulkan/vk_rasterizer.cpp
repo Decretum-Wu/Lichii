@@ -6272,7 +6272,6 @@ void RasterizerVulkan::OnBackFrameBoundary() {
 }
 
 void RasterizerVulkan::TickFrameBackFull() {
-    OnBackFrameBoundary();
     VideoCommon::GpuSplit::CheckParked(VideoCommon::GpuSplit::Unparked::FrameTick);
     buffer_cache_runtime.Nx2Slots().LandDone(
         std::bind_front(&RasterizerVulkan::Nx2LandOwedWord, this));
