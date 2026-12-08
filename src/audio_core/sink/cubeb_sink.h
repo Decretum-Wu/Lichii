@@ -76,6 +76,7 @@ public:
     void SetSystemVolume(f32 volume) override;
 
 private:
+    std::string configured_device;
     /// Backend Cubeb context
     cubeb* ctx{};
     /// Cubeb id of the actual hardware output device

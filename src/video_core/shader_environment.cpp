@@ -1014,7 +1014,11 @@ GraphicsEnvironment::GraphicsEnvironment(Tegra::Engines::Maxwell3D& maxwell3d_,
 }
 
 u32 GraphicsEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
-    const auto& cbuf{maxwell3d->state.shader_stages[stage_index].const_buffers[cbuf_index]};
+    const auto& cbufs{maxwell3d->state.shader_stages[stage_index].const_buffers};
+    if (cbuf_index >= cbufs.size()) {
+        throw Shader::RuntimeError("Graphics program reads constant buffer {}", cbuf_index);
+    }
+    const auto& cbuf{cbufs[cbuf_index]};
     // Root tables 1-7 (banks 25-31) are read from an unbound bank 17 at byte 256 and up, which only
     // the buffer cache streams: a pointer or handle there can't be resolved, so reject the program.
     if (cbuf_index == 17 && !cbuf.enabled && cbuf_offset >= 256) {
@@ -1882,6 +1886,32 @@ void CheckGraphicsRecord(std::span<const u64> unique_hashes, size_t num_envs) {
     if (static_cast<size_t>(shaders) != num_envs) {
         throw std::ios_base::failure("Pipeline cache key and shader environments disagree");
     }
+}
+
+void CheckComputeHandleBanks(const Shader::Info& info) {
+    constexpr u32 banks{static_cast<u32>(Tegra::Engines::KeplerCompute::NumConstBuffers)};
+    const auto check{[](const auto& descriptors) {
+        for (const auto& desc : descriptors) {
+            // A handle program reads its words through the bounded constant buffer addresses.
+            if (desc.handle_program != ~0U) {
+                continue;
+            }
+            u32 bank{desc.cbuf_index};
+            if constexpr (requires { desc.has_secondary; }) {
+                if (desc.has_secondary) {
+                    bank = (std::max)(bank, desc.secondary_cbuf_index);
+                }
+            }
+            if (bank >= banks) {
+                throw Shader::RuntimeError("Compute program reads a handle from constant buffer {}",
+                                           bank);
+            }
+        }
+    }};
+    check(info.texture_buffer_descriptors);
+    check(info.image_buffer_descriptors);
+    check(info.texture_descriptors);
+    check(info.image_descriptors);
 }
 
 void CheckComputeRecord(const FileEnvironment& env, u32 shared_memory_size,

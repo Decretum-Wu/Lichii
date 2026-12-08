@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #include "common/assert.h"
@@ -336,7 +337,7 @@ bool IOFile::Close() {
 
     errno = 0;
 
-    const auto close_result = std::fclose(file) == 0;
+    const auto close_result = std::fclose(std::exchange(file, nullptr)) == 0;
 
     if (!close_result) {
         const auto ec = std::error_code{errno, std::generic_category()};
@@ -344,7 +345,6 @@ bool IOFile::Close() {
                   PathToUTF8String(file_path), ec.message());
     }
 
-    file = nullptr;
     return close_result;
 }
 

@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "core/file_sys/nup_container.h"
 #include "core/loader/loader.h"
@@ -66,9 +67,10 @@ private:
 
     std::unique_ptr<FileSys::NACP> nacp_file;
     FileSys::VirtualFile icon_file;
-    std::optional<std::size_t> embedded_program_package;
+    std::size_t boot_program_package{};
+    std::string_view embedded_program_path;
     u64 base_title_id{};
-    u64 upgrade_program_id{};
+    std::optional<u64> native_program_id;
     std::string display_title;
     std::string display_publisher;
     std::string display_version;

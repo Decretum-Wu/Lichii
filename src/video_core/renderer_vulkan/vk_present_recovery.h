@@ -56,6 +56,7 @@ constexpr PresentResult ClassifyPresent(VkResult result) {
     case VK_SUBOPTIMAL_KHR:
         return PresentResult::Shown;
     case VK_ERROR_OUT_OF_DATE_KHR:
+    case VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT:
         return PresentResult::OutOfDate;
     case VK_ERROR_SURFACE_LOST_KHR:
         return PresentResult::SurfaceLost;
@@ -65,6 +66,28 @@ constexpr PresentResult ClassifyPresent(VkResult result) {
     default:
         return PresentResult::Failed;
     }
+}
+
+constexpr bool PresentNeedsReleaseWait(PresentResult result) {
+    return result == PresentResult::Shown || result == PresentResult::OutOfDate ||
+           result == PresentResult::SurfaceLost;
+}
+
+template <typename Fences>
+VkResult WaitForPendingPresentFences(const Fences& fences) {
+    for (const auto& fence : fences) {
+        if (!fence.pending) {
+            continue;
+        }
+        VkResult result = fence.fence.Wait();
+        if (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+            result = fence.fence.Wait();
+        }
+        if (result != VK_SUCCESS) {
+            return result;
+        }
+    }
+    return VK_SUCCESS;
 }
 
 /// Errors the present loop recovers from by recreating the swapchain (or discarding the frame

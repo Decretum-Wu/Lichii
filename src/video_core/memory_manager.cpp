@@ -7,9 +7,6 @@
 #include <array>
 #include <atomic>
 #include <cstring>
-#ifdef ARCHITECTURE_x86_64
-#include <emmintrin.h>
-#endif
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -297,46 +294,6 @@ void LogOutOfRangeGpuAddress(GPUVAddr gpu_addr, DAddr dev_addr) {
               dev_addr);
 }
 
-inline void SmallCopyBytes(u8* dst, const void* src_void, std::size_t size) noexcept {
-    const auto* src = static_cast<const u8*>(src_void);
-#ifdef ARCHITECTURE_x86_64
-    if (size <= 256) [[likely]] {
-        if (size >= 16) [[likely]] {
-            std::size_t off = 0;
-            while (off + 16 < size) {
-                _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + off),
-                                 _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + off)));
-                off += 16;
-            }
-            _mm_storeu_si128(
-                reinterpret_cast<__m128i*>(dst + size - 16),
-                _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + size - 16)));
-            return;
-        }
-        if (size >= 8) {
-            u64 a, b;
-            std::memcpy(&a, src, 8);
-            std::memcpy(&b, src + size - 8, 8);
-            std::memcpy(dst, &a, 8);
-            std::memcpy(dst + size - 8, &b, 8);
-            return;
-        }
-        if (size >= 4) {
-            u32 a, b;
-            std::memcpy(&a, src, 4);
-            std::memcpy(&b, src + size - 4, 4);
-            std::memcpy(dst, &a, 4);
-            std::memcpy(dst + size - 4, &b, 4);
-            return;
-        }
-        for (std::size_t i = 0; i < size; ++i) {
-            dst[i] = src[i];
-        }
-        return;
-    }
-#endif
-    std::memcpy(dst, src, size);
-}
 } // Anonymous namespace
 
 std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr gpu_addr) const {
@@ -361,8 +318,7 @@ std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr gpu_addr) const {
     const u64 big_page = gpu_addr >> big_page_bits;
     PageTlbEntry& big_slot =
         big_tlb[static_cast<size_t>((big_page ^ (big_page >> 7)) & (BigTlbSize - 1))];
-    if (big_slot.owner_id == owner_id && big_slot.serial == serial &&
-        big_slot.page == big_page) [[likely]] {
+    if (big_slot.owner_id == owner_id && big_slot.serial == serial && big_slot.page == big_page) {
         return big_slot.dev_base + (gpu_addr & big_page_mask);
     }
     const u64 small_page = gpu_addr >> page_bits;
@@ -378,22 +334,22 @@ std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr gpu_addr) const {
             return std::nullopt;
         const DAddr dev_base = DAddr(page_table[PageEntryIndex(gpu_addr, false)]) << cpu_page_bits;
         dev_addr = dev_base + (gpu_addr & page_mask);
-        if ((dev_addr >> MaxwellDeviceMemoryManager::AS_BITS) != 0) [[unlikely]] {
+        if ((dev_addr >> MaxwellDeviceMemoryManager::AS_BITS) != 0) {
             LogOutOfRangeGpuAddress(gpu_addr, dev_addr);
             return std::nullopt;
         }
-        if (map_serial.load(std::memory_order_acquire) == serial) [[likely]] {
+        if (map_serial.load(std::memory_order_acquire) == serial) {
             small_slot = PageTlbEntry{owner_id, serial, small_page, dev_base};
         }
         return dev_addr;
     }
     const DAddr dev_base = DAddr(big_page_table_dev[PageEntryIndex(gpu_addr, true)]) << cpu_page_bits;
     dev_addr = dev_base + (gpu_addr & big_page_mask);
-    if ((dev_addr >> MaxwellDeviceMemoryManager::AS_BITS) != 0) [[unlikely]] {
+    if ((dev_addr >> MaxwellDeviceMemoryManager::AS_BITS) != 0) {
         LogOutOfRangeGpuAddress(gpu_addr, dev_addr);
         return std::nullopt;
     }
-    if (map_serial.load(std::memory_order_acquire) == serial) [[likely]] {
+    if (map_serial.load(std::memory_order_acquire) == serial) {
         big_slot = PageTlbEntry{owner_id, serial, big_page, dev_base};
     }
     return dev_addr;
@@ -753,7 +709,7 @@ void MemoryManager::WriteBlockUnsafeSinglePage(GPUVAddr gpu_dest_addr, DAddr dev
         FinishReadsBefore(device_addr, size, true);
     }
     split.StampWrite(device_addr, size, VideoCommon::GpuSplit::Writer::Block);
-    if (u8* const physical = memory.GetPointer<u8>(device_addr)) [[likely]] {
+    if (u8* const physical = memory.GetPointer<u8>(device_addr)) {
         std::memcpy(physical, src_buffer, size);
     } else {
         memory.WriteKept(device_addr, src_buffer, size);
@@ -790,7 +746,7 @@ void MemoryManager::WriteConstantBufferData(DAddr device_addr, const void* data,
     VideoCommon::GpuSplit::Get().StampWrite(device_addr, size,
                                             VideoCommon::GpuSplit::Writer::ConstantData);
     if (single_page_ptr != nullptr) [[likely]] {
-        SmallCopyBytes(single_page_ptr, data, size);
+        std::memcpy(single_page_ptr, data, size);
     } else {
         const auto* src = static_cast<const u8*>(data);
         for (DAddr address = device_addr; address < device_addr + size;) {
@@ -1140,6 +1096,12 @@ void MemoryManager::InvalidateRegion(GPUVAddr gpu_addr, size_t size,
         MemoryOperation(base, copy_amount, false, mapped_normal, do_nothing, do_nothing);
     };
     MemoryOperation(gpu_addr, size, true, mapped_big, do_nothing, invalidate_short_pages);
+}
+
+void MemoryManager::InvalidateNativeGobWrite(GPUVAddr gpu_addr, size_t size) const {
+    using VideoCommon::CacheType;
+    InvalidateRegion(gpu_addr, size, CacheType::All & ~CacheType::TextureCache);
+    rasterizer->AccessAccelerateDMA().InvalidateNativeGobWrite(gpu_addr, size);
 }
 
 void MemoryManager::CopyBlock(GPUVAddr gpu_dest_addr, GPUVAddr gpu_src_addr, std::size_t size,

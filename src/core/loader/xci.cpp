@@ -70,6 +70,9 @@ AppLoader_XCI::LoadResult AppLoader_XCI::Load(Kernel::KProcess& process, Core::S
     }
 
     if (xci->GetProgramNCAStatus() != ResultStatus::Success) {
+        if (const auto secure = xci->GetSecurePartitionNSP()) {
+            missing_key_generation = secure->GetProgramStatusDetails().missing_key_generation;
+        }
         return {xci->GetProgramNCAStatus(), {}};
     }
 
@@ -79,6 +82,17 @@ AppLoader_XCI::LoadResult AppLoader_XCI::Load(Kernel::KProcess& process, Core::S
 
     const auto result = nca_loader->Load(process, system);
     if (result.first != ResultStatus::Success) {
+        if (result.first == ResultStatus::ErrorNoExeFS) {
+            if (const auto secure = xci->GetSecurePartitionNSP()) {
+                const auto update = secure->GetProgramStatusDetails(
+                    FileSys::GetUpdateTitleID(xci->GetProgramTitleID()));
+                if (IsMissingKeyStatus(update.status)) {
+                    missing_key_generation = update.missing_key_generation;
+                    return {update.status, {}};
+                }
+            }
+        }
+        missing_key_generation = nca_loader->GetMissingKeyGeneration();
         return result;
     }
 

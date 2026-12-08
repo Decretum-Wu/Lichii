@@ -25,6 +25,7 @@
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
+#include "tests/common/committed_guest_memory.h"
 #include "tests/core/system_test_context.h"
 #include "shader_recompiler/storage_write_extent.h"
 #include "video_core/buffer_cache/buffer_cache.h"
@@ -540,6 +541,9 @@ struct BufferCacheTestAccess {
     static void UpdateUniforms(Cache& cache, size_t stage) {
         cache.UpdateUniformBuffers(stage);
     }
+    static void UpdateTransformFeedback(Cache& cache, u32 index) {
+        cache.UpdateTransformFeedbackBuffer(index);
+    }
     /// A graphics storage binding of [gpu_addr, gpu_addr + size), split into device ranges.
     static Binding ResolveSegments(MultiRangeCache& cache, Tegra::MemoryManager& memory,
                                    GPUVAddr gpu_addr, u32 size) {
@@ -583,6 +587,7 @@ struct BasicFixture {
 
     BasicFixture() {
         system.Initialize();
+        Tests::CommitFixtureMemory(physical);
         process = std::make_unique<Kernel::KProcess>(system.Kernel());
         auto& table = process->GetPageTable().GetImpl();
         table.Resize(24, 12);
@@ -1067,6 +1072,7 @@ TEST_CASE("Command page readers remain ordered during batch completion", "[buffe
         Runtime runtime;
         std::unique_ptr<Cache> cache = std::make_unique<Cache>(device, runtime);
     } f;
+    Tests::CommitFixtureMemory(f.physical);
     Access::Add(*f.cache, 0x20000, 0x10000);
     Access::Dirty(*f.cache, 0x20000, 0x1000);
     Access::DrawWrite(*f.cache, 0x20000);
@@ -3124,6 +3130,38 @@ TEST_CASE("The inline index buffer is unregistered when it is deleted or outgrow
     Access::Delete(*f.cache, large);
     REQUIRE(Access::InlineIndexBuffer(*f.cache) == VideoCommon::NULL_BUFFER_ID);
     REQUIRE(Access::BufferBytes(*f.cache) == bytes);
+}
+
+TEST_CASE("Transform feedback bindings stop at the mapped range", "[buffer_ports]") {
+    struct ChannelFixture : Fixture {
+        ChannelFixture() {
+            state.memory_manager = &*memory;
+            state.payload.emplace(system, *memory, state);
+            cache->CreateChannel(state);
+            cache->BindToChannel(0);
+        }
+        ~ChannelFixture() {
+            cache.reset();
+        }
+        Tegra::Control::ChannelState state{0};
+    } f;
+    auto& channel = Access::Channel(*f.cache, 0);
+    auto& buffer = channel.maxwell3d.regs.transform_feedback.buffers[0];
+    buffer.enable = 1;
+    buffer.address_high = 0;
+    buffer.address_low = 0x100000;
+    buffer.start_offset = 0x800;
+    const auto bind = [&](s32 size) {
+        buffer.size = size;
+        Access::UpdateTransformFeedback(*f.cache, 0);
+        return channel.transform_feedback_buffers[0];
+    };
+
+    REQUIRE(bind(0x100).size == 0x100);
+    REQUIRE(bind(0x4000000).size == 0xF800);
+    // Metroid Prime Remastered's morph ball binds a negative size, read as nearly 4 GiB. This
+    // address space is too small to hold it, so nothing is bound.
+    REQUIRE(bind(-0x100).buffer_id == VideoCommon::NULL_BUFFER_ID);
 }
 
 TEST_CASE("Claimed CPU writes keep their bytes when an earlier one downloads their page",

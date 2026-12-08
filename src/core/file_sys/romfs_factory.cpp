@@ -30,6 +30,11 @@ RomFSFactory::RomFSFactory(Loader::AppLoader& app_loader, ContentProvider& provi
     updatable = app_loader.IsRomFSUpdatable();
 }
 
+RomFSFactory::RomFSFactory(VirtualFile file_, bool updatable_, ContentProvider& provider,
+                           Service::FileSystem::FileSystemController& controller)
+    : file{std::move(file_)}, updatable{updatable_}, content_provider{provider},
+      filesystem_controller{controller} {}
+
 RomFSFactory::~RomFSFactory() = default;
 
 void RomFSFactory::SetPackedUpdate(VirtualFile update_raw_file) {

@@ -8,6 +8,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <span>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "common/page_table.h"
 #include "common/scope_exit.h"
@@ -26,10 +28,12 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
 #include "shader_recompiler/exception.h"
+#include "tests/common/committed_guest_memory.h"
 #include "tests/core/system_test_context.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/dma_pusher.h"
+#include "video_core/engines/engine_upload.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
@@ -44,6 +48,8 @@
 #include "video_core/nx2_list_indirect.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_null/null_rasterizer.h"
+#include "video_core/texture_cache/image_info.h"
+#include "video_core/textures/decoders.h"
 
 namespace VideoCommon {
 
@@ -152,6 +158,10 @@ struct GpuSplitTestAccess {
         split.front_macros = true;
     }
 
+    static void SetSoftReleases(GpuSplit& split, bool on) {
+        split.soft_release_e = on;
+    }
+
     /// Runs what was sent and not run yet on the calling thread, as the back does.
     static void RunBack(GpuSplit& split) {
         GpuSplit::on_back_thread = true;
@@ -213,6 +223,7 @@ struct Fixture {
     std::vector<u32> state_methods;
 
     Fixture() {
+        Tests::CommitFixtureMemory(physical);
         slow.fast_maxwell3d = false;
         fast.fast_maxwell3d = true;
         for (auto* engine : {&slow, &fast}) {
@@ -343,6 +354,9 @@ class InvalidationRecorder final : public VideoCore::RasterizerInterface {
 public:
     using Ranges = std::vector<std::pair<DAddr, std::size_t>>;
 
+    explicit InvalidationRecorder(Tegra::Engines::AccelerateDMAInterface* dma_ = nullptr)
+        : dma{dma_} {}
+
     void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> sequences) override {
         inner.insert(inner.end(), sequences.begin(), sequences.end());
     }
@@ -372,7 +386,12 @@ public:
     VideoCore::RasterizerDownloadArea GetFlushArea(DAddr addr, u64 size) override {
         return {addr, addr + size, false};
     }
-    void InvalidateRegion(DAddr, u64, VideoCommon::CacheType) override {}
+    void InvalidateRegion(DAddr addr, u64 size, VideoCommon::CacheType which) override {
+        if (dma) {
+            direct.emplace_back(addr, size);
+            direct_types.push_back(which);
+        }
+    }
     void OnCacheInvalidation(DAddr, u64) override {}
     bool OnCPUWrite(DAddr, u64) override {
         return false;
@@ -387,12 +406,23 @@ public:
     void FlushCommands() override {}
     void TickFrame() override {}
     Tegra::Engines::AccelerateDMAInterface& AccessAccelerateDMA() override {
+        if (dma) {
+            return *dma;
+        }
         std::terminate();
     }
-    void AccelerateInlineToMemory(GPUVAddr, size_t, std::span<const u8>) override {}
+    void AccelerateInlineToMemory(GPUVAddr addr, size_t size, std::span<const u8> bytes) override {
+        upload_ranges.emplace_back(addr, size);
+        upload_bytes.insert(upload_bytes.end(), bytes.begin(), bytes.end());
+    }
 
     Ranges inner;
     Ranges constant_data;
+    Ranges upload_ranges;
+    std::vector<u8> upload_bytes;
+    Ranges direct;
+    std::vector<VideoCommon::CacheType> direct_types;
+    Tegra::Engines::AccelerateDMAInterface* dma;
 };
 
 /// A Turing MME instruction that sends the next macro parameter to `method` (as in
@@ -402,6 +432,115 @@ std::array<u32, 3> FifoInstruction(u32 method, bool end) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("Maxwell inline uploads skip word padding between source rows",
+          "[video_core][legacy_maxwell_upload]") {
+    Fixture f;
+    InvalidationRecorder rasterizer;
+    Tegra::Engines::Upload::Registers regs{};
+    Tegra::Engines::Upload::State upload{f.memory, regs};
+    upload.BindRasterizer(&rasterizer);
+    regs.line_length_in = 14;
+    regs.line_count = 2;
+    regs.dest.address_low = 0x100000;
+    regs.dest.pitch = 24;
+    regs.dest.width = 16;
+    regs.dest.height = 8;
+    regs.dest.depth = 1;
+
+    std::array<u8, 32> source{};
+    std::iota(source.begin(), source.end(), u8{1});
+    std::array<u32, 8> words{};
+    std::memcpy(words.data(), source.data(), source.size());
+    std::vector<u8> expected(source.begin(), source.begin() + 14);
+    expected.insert(expected.end(), source.begin() + 16, source.begin() + 30);
+
+    SECTION("pitch destination with individual words or a bulk payload") {
+        const bool bulk = GENERATE(false, true);
+        upload.ProcessExec(true);
+        CHECK(upload.GetUploadSize() == source.size());
+        if (bulk) {
+            upload.ProcessData(words.data(), words.size());
+        } else {
+            for (size_t i = 0; i < words.size(); ++i) {
+                upload.ProcessData(words[i], i + 1 == words.size());
+            }
+        }
+        CHECK(rasterizer.upload_bytes == expected);
+        REQUIRE(rasterizer.upload_ranges.size() == 2);
+        CHECK(rasterizer.upload_ranges[0] == std::pair<DAddr, size_t>{0x100000, 14});
+        CHECK(rasterizer.upload_ranges[1] == std::pair<DAddr, size_t>{0x100018, 14});
+    }
+
+    SECTION("block-linear destination") {
+        f.system.Initialize();
+        Kernel::KProcess process{f.system.Kernel()};
+        SCOPE_EXIT { f.system.Kernel().UnregisterKernelObject(&process); };
+        auto& table = process.GetPageTable().GetImpl();
+        table.Resize(20, 12);
+        auto* backing = f.physical.GetPointerFromRaw<u8>(0x10000);
+        table.entries.GetAndFault(4).Store(false, Common::PageType::Memory, 1,
+                                         reinterpret_cast<uintptr_t>(backing) - 0x4000);
+        process.GetMemory().SetCurrentPageTable(process);
+        const auto asid = f.device_memory.RegisterProcess(&process.GetMemory());
+        f.device_memory.BindInterface(&rasterizer);
+        f.device_memory.Map(0x10000, 0x4000, 0x1000, asid);
+        SCOPE_EXIT {
+            f.device_memory.Unmap(0x10000, 0x1000);
+            f.device_memory.UnregisterProcess(asid);
+        };
+        f.memory.BindRasterizer(&rasterizer);
+        f.memory.Map(0x100000, 0x10000, 0x1000, Tegra::PTEKind::PITCH, false);
+        std::fill_n(backing, 512, 0);
+        upload.ProcessExec(false);
+        upload.ProcessData(words.data(), words.size());
+        std::array<u8, 28> actual{};
+        Tegra::Texture::UnswizzleSubrect(actual, {backing, 512}, 1, 16, 8, 1, 0, 0, 14, 2, 0,
+                                        0, 14, false);
+        CHECK(std::ranges::equal(actual, expected));
+    }
+
+    SECTION("native and legacy single-row pitch semantics are unchanged") {
+        if (GENERATE(false, true)) {
+            f.memory.EnableNativeTiling();
+        } else {
+            regs.line_count = 1;
+        }
+        upload.ProcessExec(true);
+        CHECK(upload.GetUploadSize() == regs.line_count * regs.line_length_in);
+        upload.ProcessData(words.data(), words.size());
+        CHECK(std::ranges::equal(rasterizer.upload_bytes,
+                                 std::span{source}.first(upload.GetUploadSize())));
+    }
+}
+
+TEST_CASE("Legacy vertex pulling sizes indirect indices from the mapped index range",
+          "[video_core][legacy_maxwell_indices]") {
+    Fixture f;
+    f.memory.BindRasterizer(&f.rasterizer);
+    f.memory.Map(0x100000, 0x10000, 0x1000, Tegra::PTEKind::PITCH, false);
+    auto& regs = f.fast.regs;
+    auto& indices = regs.index_buffer;
+    indices.start_addr_low = 0x100000;
+    indices.limit_addr_low = 0x100018;
+    indices.format = Maxwell3D::Regs::IndexFormat::UnsignedShort;
+    CHECK(f.fast.EstimateIndexBufferSize() == 12);
+    indices.limit_addr_low = 0x102000;
+    CHECK(f.fast.EstimateIndexBufferSize() == 0x800);
+    indices.limit_addr_low = 0xfffff;
+    CHECK(f.fast.EstimateIndexBufferSize() == 0);
+    indices.start_addr_low = 0x200000;
+    indices.limit_addr_low = 0x200018;
+    CHECK(f.fast.EstimateIndexBufferSize() == 0);
+    indices.start_addr_low = 0x100000;
+    indices.limit_addr_low = 0x100018;
+    regs.vertex_streams[0].enable.Assign(1);
+    regs.vertex_attrib_format[0].constant.Assign(1);
+    CHECK(f.fast.EstimateIndexBufferSize() == 8);
+    regs.vertex_streams[0].enable.Assign(0);
+    f.fast.SetNativeTuringMacroMode(true);
+    CHECK(f.fast.EstimateIndexBufferSize() == 0);
+}
 
 TEST_CASE("Maxwell3D fast method dispatch matches CallMethod on random method streams",
           "[video_core][maxwell_fast_method]") {
@@ -791,6 +930,103 @@ TEST_CASE("GpuSplit CB batching preserves words at the GPU address space end",
         REQUIRE(engine->regs.const_buffer.offset == 8);
     }
     f.Compare();
+}
+
+TEST_CASE("Native GOB software copies invalidate texture memory with their layout intact",
+          "[video_core][gob_layout]") {
+    using Tegra::Engines::MaxwellDMA;
+    using VideoCommon::CacheType;
+    struct NativeWriteRecorder : Null::AccelerateDMA {
+        void InvalidateNativeGobWrite(GPUVAddr addr, size_t size) override {
+            writes.emplace_back(addr, size);
+        }
+        std::vector<std::pair<GPUVAddr, size_t>> writes;
+    } dma_recorder;
+    InvalidationRecorder recorder{&dma_recorder};
+    Fixture f;
+    f.system.Initialize();
+    const u64 saved_program_id = Settings::GetCurrentProgramID();
+    SCOPE_EXIT { Settings::SetCurrentProgramID(saved_program_id); };
+    Settings::SetCurrentProgramID(VideoCommon::TotkNs2eProgramId);
+
+    Kernel::KProcess process{f.system.Kernel()};
+    SCOPE_EXIT { f.system.Kernel().UnregisterKernelObject(&process); };
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(20, 12);
+    process.GetMemory().SetCurrentPageTable(process);
+    const auto asid = f.device_memory.RegisterProcess(&process.GetMemory());
+    f.device_memory.BindInterface(&f.rasterizer);
+    f.memory.BindRasterizer(&recorder);
+    f.memory.EnableNativeTiling();
+    constexpr GPUVAddr src = 0x100000;
+    constexpr GPUVAddr dst = 0x200000;
+    constexpr size_t page_size = 0x1000;
+    constexpr std::array<DAddr, 4> device_addresses{0x10000, 0x11000, 0x20000, 0x30000};
+    SCOPE_EXIT {
+        for (DAddr address : device_addresses) {
+            f.device_memory.Unmap(address, page_size);
+        }
+        f.device_memory.UnregisterProcess(asid);
+    };
+    for (size_t i = 0; i < device_addresses.size(); ++i) {
+        const auto address = device_addresses[i];
+        auto* backing = f.physical.GetPointerFromRaw<u8>(address);
+        table.entries.GetAndFault(address / page_size)
+            .Store(false, Common::PageType::Memory, 1, reinterpret_cast<uintptr_t>(backing) - address);
+        f.device_memory.Map(address, address, page_size, asid);
+        std::memset(backing, i < 2 ? 0x5a : 0, page_size);
+        f.memory.Map((i < 2 ? src : dst) + (i % 2) * page_size, address, page_size,
+                     Tegra::PTEKind::PITCH, false);
+    }
+
+    MaxwellDMA dma{f.memory};
+    dma.BindRasterizer(&recorder);
+    const auto call = [&](u32 reg, u32 argument) {
+        dma.CallMethod(f.system, reg / sizeof(u32), argument, true);
+    };
+    call(0x404, src);
+    call(0x40c, dst);
+    call(0x410, 64);
+    call(0x418, 64);
+    call(0x41c, 128);
+    call(0x710, 64);
+    call(0x714, 128);
+    call(0x718, 1);
+    call(0x72c, 64);
+    call(0x730, 128);
+    call(0x734, 1);
+
+    SECTION("Pitch to block linear") {
+        dma.CallMethod(f.system, MaxwellDMA::LaunchDmaMethod, (1u << 9) | (1u << 7), true);
+    }
+    SECTION("Block linear to block linear") {
+        dma.CallMethod(f.system, MaxwellDMA::LaunchDmaMethod, 1u << 9, true);
+    }
+    SECTION("Block linear inline upload") {
+        Tegra::Engines::Upload::Registers regs{};
+        regs.line_length_in = 64;
+        regs.line_count = 128;
+        regs.dest.address_low = dst;
+        regs.dest.width = 64;
+        regs.dest.height = 128;
+        regs.dest.depth = 1;
+        Tegra::Engines::Upload::State upload{f.memory, regs};
+        upload.BindRasterizer(&recorder);
+        upload.ProcessExec(false);
+        const std::vector<u32> words(2 * page_size / sizeof(u32), 0x5a5a5a5a);
+        upload.ProcessData(words.data(), words.size());
+    }
+    f.memory.FlushCaching();
+    CHECK(recorder.inner.empty());
+    REQUIRE(recorder.direct == InvalidationRecorder::Ranges{{0x20000, page_size},
+                                                             {0x30000, page_size}});
+    CHECK(std::ranges::all_of(recorder.direct_types, [](CacheType which) {
+        return False(which & CacheType::TextureCache);
+    }));
+    REQUIRE(dma_recorder.writes.size() == 1);
+    CHECK(dma_recorder.writes.front() == std::pair{dst, 2 * page_size});
+    CHECK(*f.physical.GetPointerFromRaw<u8>(0x20000) == 0x5a);
+    CHECK(*f.physical.GetPointerFromRaw<u8>(0x30000) == 0x5a);
 }
 
 TEST_CASE("Constant buffer data goes through the bound buffer's translation and invalidation",
@@ -2094,6 +2330,16 @@ public:
         reports.clear();
     }
 
+    bool WaitForSemaphoreRelease(DAddr address) override {
+        if (std::ranges::any_of(reports, [&](const Report& report) {
+                return memory.GpuToCpuAddress(report.address) == address;
+            })) {
+            RunFence();
+            return true;
+        }
+        return false;
+    }
+
     void FlushRegion(DAddr address, u64 size, VideoCommon::CacheType which) override {
         if (MustFlushRegion(address, size, which)) {
             memory.Write<u32>(owed_word->first, owed_word->second);
@@ -2158,6 +2404,46 @@ public:
 };
 
 } // Anonymous namespace
+
+TEST_CASE("Ampere SEM_EXECUTE acquire orders its read after a pending payload release",
+          "[video_core][semaphore_execute]") {
+    const auto fixture = std::make_unique<Fixture>();
+    Fixture& f = *fixture;
+    f.system.Initialize();
+    MappedPages pages{f};
+    FencedReports rasterizer{f.memory};
+    Tegra::Control::ChannelState channel{0};
+    Tegra::DmaPusher pusher{f.system, f.memory, channel};
+    pusher.BindRasterizer(&rasterizer);
+    const bool ampere = Tegra::g_nx2_ampere.exchange(true);
+    SCOPE_EXIT { Tegra::g_nx2_ampere = ampere; };
+
+    constexpr u32 acquire_equal = 0;
+    constexpr u32 release = 1;
+    constexpr GPUVAddr word = MappedPages::gpu_address + 0x1000;
+    const auto semaphore = [&](GPUVAddr address, u32 payload, u32 operation) {
+        using MethodCall = Tegra::Engines::Puller::MethodCall;
+        pusher.puller.CallMethod(pusher, MethodCall{0x17, static_cast<u32>(address)});
+        pusher.puller.CallMethod(pusher, MethodCall{0x18, static_cast<u32>(address >> 32)});
+        pusher.puller.CallMethod(pusher, MethodCall{0x19, payload});
+        pusher.puller.CallMethod(pusher, MethodCall{0x1B, operation});
+    };
+
+    semaphore(word, 1, release);
+    REQUIRE(rasterizer.reports.size() == 1);
+    REQUIRE(f.memory.Read<u32>(word) == 0);
+    semaphore(word + 0x20, 0, acquire_equal);
+    REQUIRE(f.memory.Read<u32>(word) == 0);
+    semaphore(word, 1, acquire_equal);
+    CHECK(f.memory.Read<u32>(word) == 1);
+    CHECK(rasterizer.reports.empty());
+
+    semaphore(word, 2, release);
+    REQUIRE(f.memory.Read<u32>(word) == 1);
+    semaphore(word, 1, acquire_equal);
+    CHECK(f.memory.Read<u32>(word) == 2);
+    CHECK(rasterizer.reports.empty());
+}
 
 TEST_CASE("Legacy compute launch rejects a shader capture error",
           "[video_core][legacy_compute_capture]") {
@@ -2895,6 +3181,85 @@ TEST_CASE("Split front passes equal and mask acquires only on what their word se
     CHECK(f.fast.regs.reg_array[state_method] == 0x1234);
     release = true;
     split.Drain(VideoCommon::DrainSite::Other);
+}
+
+// RomainROCH on #3197: with render-thread soft releases, an equal or mask acquire that a queued
+// release keeps from being met skipped the drain, and its last check read memory, which still held
+// the word before that release. Equal(5) over 5 with 6 queued, and Mask(1) over 1 with 0 queued,
+// passed on the stale word. They must wait, the back held until the acquire drains.
+TEST_CASE("Split front waits on an equal or mask acquire a queued release keeps unmet",
+          "[video_core][gpu_split_dependencies]") {
+    using Access = VideoCommon::GpuSplitTestAccess;
+    using MethodCall = Tegra::Engines::Puller::MethodCall;
+    constexpr u32 Equal = 0x1;
+    constexpr u32 Mask = 0x8;
+    constexpr u32 WideRelease = 0x2; // With a timestamp: lands as the back runs it
+    constexpr GPUVAddr word = MappedPages::gpu_address + 0x1000;
+    const auto fixture = std::make_unique<Fixture>();
+    Fixture& f = *fixture;
+    f.system.Initialize();
+    Tegra::Nx2ClearGpuWrittenPages();
+    MappedPages pages{f};
+    FencedReports fences{f.memory};
+    Tegra::Control::ChannelState channel_state{0};
+    Tegra::DmaPusher dma_pusher{f.system, f.memory, channel_state};
+    dma_pusher.BindRasterizer(&fences);
+    const auto accuracy = Settings::values.current_gpu_accuracy;
+    Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::Low;
+    const bool ampere = Tegra::g_nx2_ampere.exchange(true);
+    const bool counting = std::exchange(VideoCommon::g_acquire_counting, true);
+    auto& split = VideoCommon::GpuSplit::Get();
+    std::atomic<bool> release{};
+    Access::Start(split, f.system);
+    Access::SetFrontMacros(split);
+    Access::SetSoftReleases(split, true);
+    SCOPE_EXIT {
+        Access::SetSoftReleases(split, false);
+        split.Stop();
+        VideoCommon::g_acquire_counting = counting;
+        Tegra::g_nx2_ampere = ampere;
+        Settings::values.current_gpu_accuracy = accuracy;
+    };
+    SCOPE_EXIT {
+        release = true;
+    };
+    const auto semaphore = [&](u32 payload, u32 trigger) {
+        const std::array<std::pair<u32, u32>, 4> methods{{
+            {0x4, static_cast<u32>(word >> 32)},
+            {0x5, static_cast<u32>(word)},
+            {0x6, payload},
+            {0x7, trigger},
+        }};
+        for (const auto& [method, argument] : methods) {
+            dma_pusher.puller.CallMethod(dma_pusher, MethodCall{method, argument});
+        }
+    };
+    // The back holds the entry before the release until an acquire drains, so memory keeps the
+    // old word through the acquire's last check unless it drained.
+    const auto queue_release = [&](u32 payload) {
+        release = false;
+        split.Defer([&release, before = VideoCommon::g_acquire_stats.drained.load()] {
+            while (VideoCommon::g_acquire_stats.drained.load() == before && !release.load()) {
+                std::this_thread::yield();
+            }
+        });
+        semaphore(payload, WideRelease);
+    };
+    const auto check = [&](u32 operation, u32 value, u32 old_word, u32 queued) {
+        f.memory.Write<u32>(word, old_word);
+        queue_release(queued);
+        semaphore(value, operation);
+        CHECK(dma_pusher.puller.HasPendingAcquire());
+        release = true;
+        split.Drain(VideoCommon::DrainSite::Other);
+        CHECK(f.memory.Read<u32>(word) == queued);
+        CHECK_FALSE(dma_pusher.puller.ResumeAcquire(dma_pusher));
+        f.memory.Write<u32>(word, old_word);
+        CHECK(dma_pusher.puller.ResumeAcquire(dma_pusher));
+        CHECK_FALSE(dma_pusher.puller.HasPendingAcquire());
+    };
+    check(Equal, 5, 5, 6);
+    check(Mask, 1, 1, 0);
 }
 
 TEST_CASE("Split front sends state writes to the back as register blocks that match single writes",

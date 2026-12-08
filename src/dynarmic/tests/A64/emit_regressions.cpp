@@ -4,6 +4,8 @@
 // Emitter regressions found by tools/jitbench/fuzz: each instruction compiled in a normal block
 // (Run) must give the result single-stepping gives, without the emitter throwing.
 
+#include <bit>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <oaknut/oaknut.hpp>
@@ -59,6 +61,32 @@ TEST_CASE("A64: SM4E table address", "[a64][emit_regressions]") {
     // 64bit disp") whenever the host image sits above 4 GiB (PIE, Windows).
     const auto gen = [](auto& code) { code.SM4E(V0.S4(), V1.S4()); };
     REQUIRE(RunV0(false, gen) == RunV0(true, gen));
+}
+
+TEST_CASE("A64: vector FCVTZS and FCVTZU with 64 fraction bits",
+          "[a64][emit_regressions]") {
+    HaltOnSvcEnv env;
+    oaknut::VectorCodeGenerator code{env.code_mem, nullptr};
+    code.FCVTZS(V0.D2(), V1.D2(), 64);
+    code.FCVTZU(V2.D2(), V3.D2(), 64);
+    code.FCVTZS(V4.D2(), V5.D2(), 64);
+    code.FCVTZU(V6.D2(), V5.D2(), 64);
+    code.SVC(0);
+
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.enable_cycle_counting = false;
+    A64::Jit jit{config};
+    env.jit = &jit;
+    jit.SetVector(1, {std::bit_cast<u64>(0.25), std::bit_cast<u64>(-0.5)});
+    jit.SetVector(3, {std::bit_cast<u64>(0.75), std::bit_cast<u64>(0x1p-63)});
+    jit.SetVector(5, {std::bit_cast<u64>(1.0), std::bit_cast<u64>(-1.0)});
+    jit.Run();
+
+    REQUIRE(jit.GetVector(0) == Vector{0x4000000000000000, 0x8000000000000000});
+    REQUIRE(jit.GetVector(2) == Vector{0xc000000000000000, 2});
+    REQUIRE(jit.GetVector(4) == Vector{0x7fffffffffffffff, 0x8000000000000000});
+    REQUIRE(jit.GetVector(6) == Vector{0xffffffffffffffff, 0});
 }
 
 TEST_CASE("A64: inline CNTPCT applies live clock changes to compiled code",
