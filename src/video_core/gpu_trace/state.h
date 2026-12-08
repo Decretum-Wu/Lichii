@@ -59,6 +59,10 @@ struct StateAccess {
                                std::span<Tegra::Control::ChannelState* const> channels,
                                Tegra::Host1x::SyncpointManager& syncpoints);
 
+    /// Whether `states` hold one macro context for every channel (traces from earlier builds):
+    /// the replay then puts all its channels on one program's context.
+    static bool SharedMacroContext(std::span<const Record> states);
+
     /// Applies a State record of a trace in format `version` (Reader::Version). `channel` is the
     /// record's channel, initialized (GPU::InitChannel), or null for a global one. Returns false
     /// if the record doesn't fit this build.

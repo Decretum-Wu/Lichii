@@ -401,6 +401,12 @@ TEST_CASE("A GPU trace keeps the macros of each process's channels apart",
     REQUIRE(contexts.size() == 2);
     CHECK(contexts[0].As<StateRecord>().channel == 0);
     CHECK(contexts[1].As<StateRecord>().channel == 2);
+    CHECK_FALSE(StateAccess::SharedMacroContext(contexts));
+    // An earlier build's trace: one context for all its channels, under none.
+    const std::array legacy{StateOf(
+        StateKind::MacroContext, -1,
+        std::span<const u8>{contexts[0].payload}.subspan(sizeof(StateRecord)))};
+    CHECK(StateAccess::SharedMacroContext(legacy));
 
     game_engine.GetNativeMacroEngine().native_code.fill(0);
     applet_engine.GetNativeMacroEngine().native_code.fill(0);

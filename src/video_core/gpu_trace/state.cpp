@@ -259,6 +259,16 @@ void StateAccess::CaptureGlobals(Writer& writer, std::span<ChannelState* const> 
     }
 }
 
+bool StateAccess::SharedMacroContext(std::span<const Record> states) {
+    return std::ranges::any_of(states, [](const Record& state) {
+        if (!HasPayload(state, sizeof(StateRecord))) {
+            return false;
+        }
+        const auto& header = state.As<StateRecord>();
+        return header.kind == static_cast<u32>(StateKind::MacroContext) && header.channel == -1;
+    });
+}
+
 bool StateAccess::Restore(const Record& record, u32 version, ChannelState* channel,
                           ChannelState* any_channel, Tegra::Host1x::SyncpointManager& syncpoints) {
     if (!HasPayload(record, sizeof(StateRecord))) {
