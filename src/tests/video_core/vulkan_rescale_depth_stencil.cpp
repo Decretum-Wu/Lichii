@@ -74,7 +74,8 @@ TEST_CASE("A rescaled D24S8 image reads back what was drawn at the scaled size",
     runtime.TransitionImageLayout(image);
     REQUIRE(image.ScaleUp(true));
 
-    // The guest draws into the scaled image: depth 0.75 (0xBFFFFF in D24) and stencil 0x5A.
+    // The guest draws into the scaled image, after ScaleUp filled it: depth 0.75 (0xBFFFFF in
+    // D24) and stencil 0x5A.
     scheduler.RequestOutsideRenderPassOperationContext();
     scheduler.Record([target = image.Handle()](Vulkan::vk::CommandBuffer cmdbuf) {
         const VkImageSubresourceRange range{
@@ -87,17 +88,17 @@ TEST_CASE("A rescaled D24S8 image reads back what was drawn at the scaled size",
         VkImageMemoryBarrier barrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext = nullptr,
-            .srcAccessMask = 0,
+            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
             .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = target,
             .subresourceRange = range,
         };
-        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                               0, barrier);
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                               VK_PIPELINE_STAGE_TRANSFER_BIT, 0, barrier);
         cmdbuf.ClearDepthStencilImage(target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                       VkClearDepthStencilValue{0.75f, 0x5a}, range);
         barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
