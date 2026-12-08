@@ -2149,6 +2149,7 @@ void ConfigurePerGame::OnRemoveCustomIcon() {
     }
     // Drops a picked image that is not saved yet, and the saved artwork when Game Settings closes.
     pending_custom_icon = {};
+    archive_icon.reset();
     remove_custom_icon = has_custom_icon;
     UpdateIconPreview(file_icon);
     UpdateRemoveIconButton();

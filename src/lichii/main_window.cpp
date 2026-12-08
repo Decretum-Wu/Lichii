@@ -6823,9 +6823,13 @@ void MainWindow::WriteArchiveFromSettings(u64 title_id, const std::string& game_
             if (nx_metadata_write_in_progress) {
                 ArchiveNotice(this, tr("NX Archive"), busy);
             } else if (CanWriteNxMetadata()) {
-                nx_artwork_title_id = title_id;
-                nx_tools->SetNxIcon(game_path, *icon,
-                                    [this] { return PrepareNxMetadataWrite(); });
+                nx_tools->SetNxIcon(game_path, *icon, [this, title_id] {
+                    if (!PrepareNxMetadataWrite()) {
+                        return false;
+                    }
+                    nx_artwork_title_id = title_id;
+                    return true;
+                });
             }
         }
 #endif
