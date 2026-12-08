@@ -365,6 +365,7 @@ public:
 
     [[nodiscard]] Loader::AppLoader& GetAppLoader();
     [[nodiscard]] const Loader::AppLoader& GetAppLoader() const;
+    [[nodiscard]] std::optional<u8> GetLoadErrorKeyGeneration() const;
 
     [[nodiscard]] Service::SM::ServiceManager& ServiceManager();
     [[nodiscard]] const Service::SM::ServiceManager& ServiceManager() const;

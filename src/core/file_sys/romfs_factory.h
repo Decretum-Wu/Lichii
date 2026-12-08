@@ -37,6 +37,8 @@ class RomFSFactory {
 public:
     explicit RomFSFactory(Loader::AppLoader& app_loader, ContentProvider& provider,
                           Service::FileSystem::FileSystemController& controller);
+    RomFSFactory(VirtualFile file, bool updatable, ContentProvider& provider,
+                 Service::FileSystem::FileSystemController& controller);
     ~RomFSFactory();
 
     void SetPackedUpdate(VirtualFile packed_update_raw);

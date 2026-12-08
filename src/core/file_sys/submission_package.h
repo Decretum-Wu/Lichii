@@ -11,13 +11,10 @@
 #include "common/common_types.h"
 #include "core/file_sys/nca_metadata.h"
 #include "core/file_sys/vfs/vfs.h"
+#include "core/loader/loader.h"
 
 namespace Core::Crypto {
 class KeyManager;
-}
-
-namespace Loader {
-enum class ResultStatus : u16;
 }
 
 namespace FileSys {
@@ -34,6 +31,8 @@ public:
 
     Loader::ResultStatus GetStatus() const;
     Loader::ResultStatus GetProgramStatus() const;
+    Loader::ProgramLoadStatus GetProgramStatusDetails() const;
+    Loader::ProgramLoadStatus GetProgramStatusDetails(u64 title_id) const;
     // Should only be used when one title id can be assured.
     u64 GetProgramTitleID() const;
     u64 GetExtractedTitleID() const;
@@ -80,7 +79,7 @@ private:
     bool extracted = false;
     Loader::ResultStatus status;
     Loader::ResultStatus nca_error;
-    std::map<u64, Loader::ResultStatus> program_status;
+    std::map<u64, Loader::ProgramLoadStatus> program_status;
 
     std::shared_ptr<PartitionFilesystem> pfs;
     mutable std::mutex resolved_nca_files_mutex;

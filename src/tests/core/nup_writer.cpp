@@ -33,6 +33,7 @@
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/frontend/emu_window.h"
 #include "core/frontend/graphics_context.h"
+#include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_system_control.h"
 #include "core/hle/service/acc/profile_manager.h"
 #include "core/hle/service/am/applet_manager.h"
@@ -2160,6 +2161,25 @@ TEST_CASE("Boot version reads a loose RomFS tag without a control NCA", "[boot-v
     REQUIRE(file);
     Loader::AppLoader_DeconstructedRomDirectory loader{file};
     CHECK(loader.ReadBootVersion(system) == "1.9.0");
+}
+
+TEST_CASE("NUP launch reports missing native program data before loading modules", "[nup]") {
+    TempDir t;
+    const auto root = t.path / "Game";
+    Put(root / "base/exefs/main", "not an NSO");
+    Put(root / "base/exefs/main.npdm", BootNpdm(TitleId + 1, true));
+    fs::create_directories(root / "base/romfs");
+    Put(root / "dlc/0100ABCD00011001/0/romfs/dlc.bin", "ordinary add-on");
+    const auto archive = t.path / "Game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+
+    FileSys::RealVfsFilesystem vfs;
+    Loader::AppLoader_NUP loader{vfs.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    Core::System system{Service::Account::ProfileStorage::Scratch};
+    system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
+    Kernel::KProcess process{system.Kernel()};
+    const auto status = loader.Load(process, system).first;
+    CHECK(Loader::GetResultStatusString(status).find("missing program data") != std::string::npos);
 }
 
 TEST_CASE("Loose Edition folders read program, matching update and base data", "[boot-inputs]") {
