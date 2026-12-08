@@ -618,12 +618,26 @@ bool RasterizerOpenGL::OnCPUWrite(DAddr addr, u64 size) {
 }
 
 void RasterizerOpenGL::OnCacheInvalidation(DAddr addr, u64 size) {
+    CacheInvalidation(addr, size, false);
+}
+
+void RasterizerOpenGL::OnCacheInvalidations(std::span<const std::pair<DAddr, u64>> ranges) {
+    for (const auto& [addr, size] : ranges) {
+        CacheInvalidation(addr, size, true);
+    }
+}
+
+void RasterizerOpenGL::CacheInvalidation(DAddr addr, u64 size, bool gathered) {
     if (addr == 0 || size == 0) {
         return;
     }
     {
         std::scoped_lock lock{texture_cache.mutex};
-        texture_cache.WriteMemory(addr, size);
+        if (gathered) {
+            texture_cache.WriteGatheredMemory(addr, size);
+        } else {
+            texture_cache.WriteMemory(addr, size);
+        }
     }
     {
         std::scoped_lock lock{buffer_cache.mutex};

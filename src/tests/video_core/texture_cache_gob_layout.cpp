@@ -21,6 +21,7 @@
 #include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/device_memory.h"
+#include "core/gpu_dirty_memory_manager.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
@@ -1199,6 +1200,93 @@ TEST_CASE("Full guest texture replacement drops native GOB provenance even after
         const auto upload = Access::Insert(cache, maxwell, gpu_addr, cpu_addr);
         CHECK(Access::ResolveHintedView(cache, tic) == (hinted ? upload : image));
     }
+}
+
+TEST_CASE("An ordinary partial write keeps native GOB order after texture eviction",
+          "[video_core][texture_cache][gob_layout]") {
+    using namespace VideoCommon;
+
+    Fixture f;
+    auto& cache = *f.cache;
+    const u64 saved_program_id = Settings::GetCurrentProgramID();
+    SCOPE_EXIT { Settings::SetCurrentProgramID(saved_program_id); };
+    Settings::SetCurrentProgramID(TotkNs2eProgramId);
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    auto info = MakeInfo();
+    info.size.height = 16;
+    info.native_tiling = true;
+    const auto size = CalculateGuestSizeInBytes(info);
+    REQUIRE(size == StalePages::PAGE_SIZE);
+    const auto image = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    Access::WriteGpu(cache, image, std::vector<u8>(CalculateUnswizzledSizeBytes(info), 0x5a));
+    f.runtime.allow_sync_download = true;
+    f.runtime.allow_finish = true;
+    cache.DownloadMemory(cpu_addr, size);
+    Access::Delete(cache, image);
+    REQUIRE_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
+
+    f.bytes[0] = 0x73;
+    cache.WriteMemory(cpu_addr, 1);
+    CHECK(f.bytes[1] == 0x5a);
+    CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
+
+    cache.WriteGatheredMemory(cpu_addr, size);
+    CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
+
+    std::memset(f.bytes, 0x73, size);
+    cache.WriteMemory(cpu_addr, size);
+    CHECK(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
+}
+
+TEST_CASE("Rounded guest write fragments cannot replace native GOB provenance",
+          "[video_core][texture_cache][gob_layout]") {
+    using namespace VideoCommon;
+
+    Fixture f;
+    auto& cache = *f.cache;
+    const u64 saved_program_id = Settings::GetCurrentProgramID();
+    SCOPE_EXIT { Settings::SetCurrentProgramID(saved_program_id); };
+    Settings::SetCurrentProgramID(TotkNs2eProgramId);
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    auto info = MakeInfo();
+    info.size.height = 8;
+    info.native_tiling = true;
+    const auto size = CalculateGuestSizeInBytes(info);
+    REQUIRE(size == 2048);
+    const auto image = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    Access::WriteGpu(cache, image, std::vector<u8>(CalculateUnswizzledSizeBytes(info), 0x5a));
+    f.runtime.allow_sync_download = true;
+    f.runtime.allow_finish = true;
+    cache.DownloadMemory(cpu_addr, size);
+
+    Core::GPUDirtyMemoryManager writes;
+    SECTION("Two precise stores together replace the texture") {
+        for (size_t offset : {size_t{0}, size / 2}) {
+            std::memset(f.bytes + offset, 0x73, size / 2);
+            writes.Collect(cpu_addr + offset, size / 2);
+        }
+        CHECK(f.bytes[1] == 0x73);
+    }
+    SECTION("A one-byte store in each dirty block leaves most texels untouched") {
+        for (size_t offset = 0; offset < size; offset += 64) {
+            f.bytes[offset] = 0x73;
+            writes.Collect(cpu_addr + offset, 1);
+        }
+        CHECK(f.bytes[1] == 0x5a);
+    }
+    size_t notifications = 0;
+    std::function<void(PAddr, size_t)> apply = [&](PAddr addr, size_t length) {
+        ++notifications;
+        CHECK(addr == cpu_addr);
+        CHECK(length == size);
+        cache.WriteGatheredMemory(addr, length);
+    };
+    writes.Gather(apply);
+    CHECK(notifications == 1);
+    CHECK(Access::Image(cache, image).gpu_written);
+    CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
 }
 
 TEST_CASE("Cached Xenoblade LUT layout is invalidated by a conflicting write",

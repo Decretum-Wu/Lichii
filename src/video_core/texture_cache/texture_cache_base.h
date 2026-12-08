@@ -275,9 +275,11 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     /// SparseTiles images: notes a written range, uploaded with the next refresh.
     void MarkRangeWritten(Image& image, DAddr cpu_addr, size_t size);
 
+    enum class WriteCoverage { Exact, Gathered, NativeGob };
+
     /// What a CPU write of [cpu_addr, +size) does to an image over it.
     void MarkImageWritten(ImageId image_id, Image& image, DAddr cpu_addr, size_t size,
-                          bool native_gob_write = false);
+                          WriteCoverage coverage = WriteCoverage::Exact);
 
     /// SparseTiles images: binds and uploads the parts written since the last upload.
     void RefreshSparseTiles(Image& image);
@@ -534,6 +536,8 @@ public:
 
     /// Mark images in a range as modified from the CPU
     void WriteMemory(DAddr cpu_addr, size_t size);
+
+    void WriteGatheredMemory(DAddr cpu_addr, size_t size);
 
     /// After a DMA copy of [src_addr, +size) to [dest_addr, +size) in guest memory: marks the
     /// images over the destination whose contents guest memory now holds. gpu_written_dest are
@@ -1006,8 +1010,8 @@ private:
     u64 overlap_download_images{};
     u64 overlap_download_bytes{};
     u64 overlap_download_wait_us{};
-    void ClearStale(DAddr addr, size_t size, bool native_gob_write = false);
-    void WriteMemory(DAddr cpu_addr, size_t size, bool native_gob_write);
+    void ClearStale(DAddr addr, size_t size, bool keep_native_gob = false);
+    void WriteMemory(DAddr cpu_addr, size_t size, WriteCoverage coverage);
     void MarkNativeGobPages(DAddr addr, size_t size);
     /// The memory manager a downloaded image is written back through (see WriteBackMemory), or
     /// null when no live address space maps it.
@@ -1020,8 +1024,8 @@ private:
     void ClearStaleGpu(Tegra::MemoryManager& memory, GPUVAddr gpu_addr, size_t size);
     StalePages stale_pages;
     /// Zelda NS2E: pages left in native order (or stale) by an evicted GPU image or written in native
-    /// order by a software DMA. Kept tracked and cleared with stale_pages so a CPU replacement
-    /// ends it; while marked, hinted views and DMA keep the native order.
+    /// order by a software DMA. A complete page replacement or unmap removes the marker;
+    /// while marked, hinted views and DMA keep the native order.
     StalePages native_order_pages;
     u64 tc_stale_skips{};        ///< Uploads skipped (last 600 frames)
     u64 tc_stale_skip_bytes{};

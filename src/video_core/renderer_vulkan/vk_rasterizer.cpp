@@ -4969,11 +4969,15 @@ bool RasterizerVulkan::BackTakesInvalidation(std::span<const std::pair<DAddr, Si
             }
         }
         PostRenderOp(VideoCommon::GpuSplit::PostedOp::Invalidation,
-                     [this, rest, posted = std::move(posted)] {
+                     [this, rest, site, posted = std::move(posted)] {
                          if (True(rest & CacheType::TextureCache)) {
                              std::scoped_lock lock{texture_cache.mutex};
                              for (const auto& [addr, size] : posted) {
-                                 texture_cache.WriteMemory(addr, size);
+                                 if (site == Site::Gather) {
+                                     texture_cache.WriteGatheredMemory(addr, size);
+                                 } else {
+                                     texture_cache.WriteMemory(addr, size);
+                                 }
                              }
                          }
                          if (True(rest & CacheType::QueryCache)) {
@@ -5146,7 +5150,7 @@ void RasterizerVulkan::OnCacheInvalidations(std::span<const std::pair<DAddr, u64
         std::scoped_lock lock{texture_cache.mutex};
         for (const auto& range : ranges) {
             if (valid(range)) {
-                texture_cache.WriteMemory(range.first, range.second);
+                texture_cache.WriteGatheredMemory(range.first, range.second);
             }
         }
     }

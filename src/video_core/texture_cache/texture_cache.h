@@ -1413,11 +1413,11 @@ void TextureCache<P>::MarkStale(const ImageBase& image) {
 }
 
 template <class P>
-void TextureCache<P>::ClearStale(DAddr addr, size_t size, bool native_gob_write) {
+void TextureCache<P>::ClearStale(DAddr addr, size_t size, bool keep_native_gob) {
     stale_pages.Clear(addr, size, [this](DAddr run_addr, u64 run_size) {
         device_memory.UpdatePagesCachedCount(run_addr, run_size, -1);
     });
-    if (!native_gob_write) {
+    if (!keep_native_gob) {
         native_order_pages.Clear(addr, size, [this](DAddr run_addr, u64 run_size) {
             device_memory.UpdatePagesCachedCount(run_addr, run_size, -1);
         });
@@ -2971,31 +2971,44 @@ FramebufferId TextureCache<P>::GetFramebufferId(const RenderTargets& key) {
 
 template <class P>
 void TextureCache<P>::WriteMemory(DAddr cpu_addr, size_t size) {
-    WriteMemory(cpu_addr, size, false);
+    WriteMemory(cpu_addr, size, WriteCoverage::Exact);
 }
 
 template <class P>
-void TextureCache<P>::WriteMemory(DAddr cpu_addr, size_t size, bool native_gob_write) {
+void TextureCache<P>::WriteGatheredMemory(DAddr cpu_addr, size_t size) {
+    WriteMemory(cpu_addr, size, UsesZeldaMaxwellGob(Settings::GetCurrentProgramID())
+                                    ? WriteCoverage::Gathered
+                                    : WriteCoverage::Exact);
+}
+
+template <class P>
+void TextureCache<P>::WriteMemory(DAddr cpu_addr, size_t size, WriteCoverage coverage) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::WriteMemory");
     if (!async_overlap_downloads.empty()) {
         KeepGuestWrite(cpu_addr, size);
     }
-    ClearStale(cpu_addr, size, native_gob_write);
+    ClearStale(cpu_addr, size, true);
+    if (coverage == WriteCoverage::Exact && native_order_pages.Count() != 0) {
+        native_order_pages.ClearCovered(cpu_addr, size, [this](DAddr addr, u64 bytes) {
+            device_memory.UpdatePagesCachedCount(addr, bytes, -1);
+        });
+    }
     ForEachImageInRegion(cpu_addr, size,
-                         [this, cpu_addr, size, native_gob_write](ImageId image_id, Image& image) {
-                             MarkImageWritten(image_id, image, cpu_addr, size, native_gob_write);
+                         [this, cpu_addr, size, coverage](ImageId image_id, Image& image) {
+                             MarkImageWritten(image_id, image, cpu_addr, size, coverage);
                          });
-    if (native_gob_write) {
+    if (coverage == WriteCoverage::NativeGob) {
         MarkNativeGobPages(cpu_addr, size);
     }
 }
 
 template <class P>
 void TextureCache<P>::MarkImageWritten(ImageId image_id, Image& image, DAddr cpu_addr,
-                                       size_t size, bool native_gob_write) {
+                                       size_t size, WriteCoverage coverage) {
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
     InvalidateXenobladeGobViews(image);
-    if (image.info.native_tiling &&
+    const bool native_gob_write = coverage == WriteCoverage::NativeGob;
+    if (coverage != WriteCoverage::Gathered && image.info.native_tiling &&
         (native_gob_write || image.gpu_written || True(image.flags & ImageFlagBits::GpuModified)) &&
         HasGuestRange(image) && False(image.flags & ImageFlagBits::NonContiguous) &&
         cpu_addr <= image.cpu_addr && image.cpu_addr_end - cpu_addr <= size) {
@@ -4036,7 +4049,7 @@ template <class P>
 void TextureCache<P>::InvalidateNativeGobWrite(GPUVAddr gpu_addr, size_t size) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::InvalidateNativeGobWrite");
     for (const auto& [cpu_addr, mapped_size] : gpu_memory->GetSubmappedDeviceRange(gpu_addr, size)) {
-        WriteMemory(cpu_addr, mapped_size, true);
+        WriteMemory(cpu_addr, mapped_size, WriteCoverage::NativeGob);
     }
 }
 
