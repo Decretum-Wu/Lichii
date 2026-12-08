@@ -934,6 +934,87 @@ bool DeviceMemoryManager<Traits>::IsRangeCached(DAddr addr, size_t size) const {
 }
 
 template <typename Traits>
+bool DeviceMemoryManager<Traits>::IsRangeUnbackedZero(DAddr addr, size_t size) const {
+    if (size == 0) {
+        return true;
+    }
+    if (addr + size < addr) {
+        return false;
+    }
+    const size_t start_page = addr >> Memory::LICHII_PAGEBITS;
+    const size_t end_page = (addr + size - 1) >> Memory::LICHII_PAGEBITS;
+    if (end_page >= tracked_entries.size()) {
+        return false;
+    }
+    for (size_t page = start_page; page <= end_page; ++page) {
+        if (tracked_entries[page].compressed_physical_ptr != 0) {
+            return false;
+        }
+    }
+    if (kept_count.load(std::memory_order_acquire) == 0) {
+        return true;
+    }
+    std::scoped_lock lk(kept_mutex);
+    for (size_t page = start_page; page <= end_page; ++page) {
+        if (const auto it = kept_pages.find(page); it != kept_pages.end() && it->second) {
+            return false;
+        }
+    }
+    return true;
+}
+
+template <typename Traits>
+bool DeviceMemoryManager<Traits>::CollectReadableHostSpans(
+    DAddr addr, size_t size, std::vector<std::span<const u8>>& out) const {
+    if (size == 0) {
+        return true;
+    }
+    if (addr + size < addr) {
+        return false;
+    }
+    const size_t end_page = (addr + size - 1) >> Memory::LICHII_PAGEBITS;
+    if (end_page >= tracked_entries.size()) {
+        return false;
+    }
+    const bool check_kept = kept_count.load(std::memory_order_acquire) != 0;
+    size_t remaining = size;
+    size_t page_index = addr >> Memory::LICHII_PAGEBITS;
+    size_t page_offset = addr & Memory::LICHII_PAGEMASK;
+    while (remaining != 0) {
+        const TrackedEntry& entry = tracked_entries[page_index];
+        const auto phys_addr = entry.compressed_physical_ptr;
+        if (phys_addr == 0) {
+            if (check_kept) {
+                std::scoped_lock lk(kept_mutex);
+                if (const auto it = kept_pages.find(page_index);
+                    it != kept_pages.end() && it->second) {
+                    return false;
+                }
+            }
+            const size_t skip = (std::min)(Memory::LICHII_PAGESIZE - page_offset, remaining);
+            page_index += 1;
+            page_offset = 0;
+            remaining -= skip;
+            continue;
+        }
+        const size_t run_pages = static_cast<size_t>(entry.continuity_tracker) + 1;
+        const size_t run_bytes =
+            (std::min)((run_pages << Memory::LICHII_PAGEBITS) - page_offset, remaining);
+        const u8* const ptr =
+            GetPointerFromRaw<u8>((PAddr(phys_addr - 1) << Memory::LICHII_PAGEBITS) + page_offset);
+        if (!out.empty() && out.back().data() + out.back().size() == ptr) {
+            out.back() = std::span<const u8>{out.back().data(), out.back().size() + run_bytes};
+        } else {
+            out.emplace_back(ptr, run_bytes);
+        }
+        page_index += run_pages;
+        page_offset = 0;
+        remaining -= run_bytes;
+    }
+    return true;
+}
+
+template <typename Traits>
 void DeviceMemoryManager<Traits>::UpdatePagesCachedCount(DAddr addr, size_t size, s32 delta) {
     Common::ScopedRangeLock lk(counter_guard, addr, size);
     UpdatePagesCachedCountNoLock(addr, size, delta);

@@ -9,7 +9,9 @@
 #include <mutex>
 #include <utility>
 #include <vector>
+#include <boost/container/small_vector.hpp>
 
+#include "common/scope_exit.h"
 #include "core/device_memory_manager.h"
 
 namespace Core {
@@ -46,11 +48,11 @@ public:
     /// Calls `callback` for each write collected and not yet applied, without consuming them: those
     /// still collecting and those a Gather is handing out.
     void ForEachPending(const std::function<void(PAddr, size_t)>& callback) {
-        std::vector<TransformAddress> pending;
+        boost::container::small_vector<TransformAddress, 16> pending;
         {
             std::scoped_lock gather_lk(gather_guard);
             std::scoped_lock lk(guard);
-            pending = back_buffer;
+            pending.assign(back_buffer.begin(), back_buffer.end());
             pending.insert(pending.end(), front_buffer.begin(), front_buffer.end());
             const TransformAddress t = current.load(std::memory_order_seq_cst);
             if (IsValid(t.address)) {
@@ -62,13 +64,18 @@ public:
         }
     }
 
-    void Gather(std::function<void(PAddr, size_t)>& callback) {
+    template <typename Func>
+    void Gather(Func&& callback) {
         // FlushRegion also gathers off the GPU thread (host1x video decode reads); serialize
         // gatherers so one cannot swap or clear front_buffer while another iterates it.
         std::scoped_lock gather_lk(gather_guard);
+        in_gather.store(true, std::memory_order_release);
+        SCOPE_EXIT {
+            in_gather.store(false, std::memory_order_release);
+        };
         {
             std::scoped_lock lk(guard);
-            TransformAddress t = current.exchange(default_transform, std::memory_order_relaxed);
+            TransformAddress t = current.exchange(default_transform, std::memory_order_acq_rel);
             front_buffer.swap(back_buffer);
             if (IsValid(t.address)) {
                 front_buffer.emplace_back(t);
@@ -87,6 +94,10 @@ public:
     /// the caller may order after itself.
     [[nodiscard]] bool MayHavePending() const {
         return current.load(std::memory_order_acquire).mask != 0;
+    }
+
+    [[nodiscard]] bool InGather() const {
+        return in_gather.load(std::memory_order_acquire);
     }
 
     /// Returns true when collected writes not yet gathered overlap [address, address + size).
@@ -207,6 +218,7 @@ private:
 
     std::atomic<TransformAddress> current{};
     std::atomic<u64> collects{};
+    std::atomic<bool> in_gather{false};
     std::mutex guard;
     std::mutex gather_guard;
     std::vector<TransformAddress> back_buffer;

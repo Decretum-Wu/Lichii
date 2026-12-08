@@ -213,9 +213,15 @@ struct GPU::Impl {
             return false;
         }
         std::unique_lock lck{sync_request_mutex};
-        sync_request_cv.wait(lck, [this, fence] {
-            return CurrentSyncRequestFence() >= fence || sync_requests_dropped;
-        });
+        if (CurrentSyncRequestFence() < fence && !sync_requests_dropped) {
+            ++sync_request_waiters;
+            SCOPE_EXIT {
+                --sync_request_waiters;
+            };
+            sync_request_cv.wait(lck, [this, fence] {
+                return CurrentSyncRequestFence() >= fence || sync_requests_dropped;
+            });
+        }
         return CurrentSyncRequestFence() >= fence;
     }
 
@@ -304,7 +310,9 @@ struct GPU::Impl {
             }
             current_sync_fence.fetch_add(1, std::memory_order_release);
             lck.lock();
-            sync_request_cv.notify_all();
+            if (sync_request_waiters != 0) {
+                sync_request_cv.notify_all();
+            }
         }
     }
 
@@ -633,6 +641,7 @@ struct GPU::Impl {
     VideoCommon::PendingMaps pending_maps;
     std::mutex sync_request_mutex;
     std::condition_variable sync_request_cv;
+    u32 sync_request_waiters{};
     /// The GPU threads stopped and the requests were dropped (NotifyShutdown, under the mutex).
     bool sync_requests_dropped{};
     std::atomic_bool sync_request_failed{};

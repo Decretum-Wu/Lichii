@@ -452,7 +452,11 @@ void Maxwell3D::ProcessMethodCall(u32 method, u32 argument, u32 nonshadow_argume
         return;
     case RootTables::LoadMethod:
         if (root_tables.offset < 256 && root_tables.offset % 4 == 0) {
-            root_tables.tables[root_tables.selected][root_tables.offset / 4] = argument;
+            u32& dst = root_tables.tables[root_tables.selected][root_tables.offset / 4];
+            if (dst != argument) {
+                dst = argument;
+                ++root_tables.serial;
+            }
             root_tables.loaded = true;
         }
         root_tables.offset += 4;

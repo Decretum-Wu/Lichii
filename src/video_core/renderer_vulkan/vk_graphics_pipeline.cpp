@@ -1470,6 +1470,7 @@ KeptGraphicsStages GraphicsPipeline::TakeKeptStages() {
 }
 
 void GraphicsPipeline::AddTransition(GraphicsPipeline* transition) {
+    transition_hashes.push_back(QuickKeyHash(transition->key));
     transition_keys.push_back(transition->key);
     transitions.push_back(transition);
 }

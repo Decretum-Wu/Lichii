@@ -924,6 +924,110 @@ void PrefaultGuestMemory(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, si
     helpers.wait();
 }
 
+namespace {
+
+void ParallelUnswizzleTexture(std::span<u8> output, std::span<const u8> input, u32 bytes_per_pixel,
+                              u32 width, u32 height, u32 depth, u32 block_height, u32 block_depth,
+                              u32 stride_alignment, bool native_tiling) {
+    using namespace Common::Literals;
+    const size_t pitch = size_t{width} * bytes_per_pixel;
+    const size_t slice_host_bytes = pitch * height;
+    const size_t total_host_bytes = slice_host_bytes * depth;
+    const u32 stride = Common::AlignUpLog2(width, stride_alignment) * bytes_per_pixel;
+    const u32 gobs_in_x = Common::DivCeilLog2(stride, GOB_SIZE_X_SHIFT);
+    const size_t block_size = size_t{gobs_in_x} << (GOB_SIZE_SHIFT + block_height + block_depth);
+
+    if (depth == 1 && block_depth == 0 && total_host_bytes >= 2_MiB) {
+        const u32 band_rows = GOB_SIZE_Y << block_height;
+        const u32 num_bands = Common::DivCeil(height, band_rows);
+        const size_t total_guest_bytes = size_t{num_bands} * block_size;
+        if (num_bands >= 2 && input.size() >= total_guest_bytes &&
+            output.size() >= total_host_bytes) {
+            constexpr size_t MaxHelpers = 7;
+            const u32 bands_per_task = (std::max)(1U, num_bands / 16U);
+            const u32 num_tasks = Common::DivCeil(num_bands, bands_per_task);
+            std::atomic<u32> next_task{0};
+            const auto run = [&] {
+                for (;;) {
+                    const u32 task = next_task.fetch_add(1, std::memory_order_relaxed);
+                    if (task >= num_tasks) {
+                        return;
+                    }
+                    const u32 b0 = task * bands_per_task;
+                    const u32 b1 = (std::min)(b0 + bands_per_task, num_bands);
+                    const u32 first_row = b0 * band_rows;
+                    const u32 rows = (std::min)(height - first_row, (b1 - b0) * band_rows);
+                    UnswizzleTexture(
+                        output.subspan(size_t{first_row} * pitch, size_t{rows} * pitch),
+                        input.subspan(size_t{b0} * block_size, size_t{b1 - b0} * block_size),
+                        bytes_per_pixel, width, rows, 1, block_height, 0, stride_alignment,
+                        native_tiling);
+                }
+            };
+            std::latch helpers{static_cast<std::ptrdiff_t>(MaxHelpers)};
+            size_t queued = 0;
+            auto& workers = Tegra::Texture::GetThreadWorkers();
+            while (queued < MaxHelpers && queued + 1 < num_tasks &&
+                   workers.TryQueueWork([&] {
+                       run();
+                       helpers.count_down();
+                   })) {
+                ++queued;
+            }
+            helpers.count_down(static_cast<std::ptrdiff_t>(MaxHelpers - queued));
+            run();
+            helpers.wait();
+            return;
+        }
+    } else if (depth > 1 && total_host_bytes >= 4_MiB) {
+        const u32 group_slices = 1U << block_depth;
+        const u32 num_groups = Common::DivCeil(depth, group_slices);
+        const size_t slice_guest_bytes =
+            size_t{Common::DivCeilLog2(height, block_height + GOB_SIZE_Y_SHIFT)} * block_size;
+        const size_t total_guest_bytes = size_t{num_groups} * slice_guest_bytes;
+        if (num_groups >= 2 && input.size() >= total_guest_bytes &&
+            output.size() >= total_host_bytes) {
+            constexpr size_t MaxHelpers = 7;
+            std::atomic<u32> next_group{0};
+            const auto run = [&] {
+                for (;;) {
+                    const u32 g = next_group.fetch_add(1, std::memory_order_relaxed);
+                    if (g >= num_groups) {
+                        return;
+                    }
+                    const u32 first_slice = g * group_slices;
+                    const u32 slices = (std::min)(depth - first_slice, group_slices);
+                    UnswizzleTexture(
+                        output.subspan(size_t{first_slice} * slice_host_bytes,
+                                       size_t{slices} * slice_host_bytes),
+                        input.subspan(size_t{g} * slice_guest_bytes, slice_guest_bytes),
+                        bytes_per_pixel, width, height, slices, block_height, block_depth,
+                        stride_alignment, native_tiling);
+                }
+            };
+            std::latch helpers{static_cast<std::ptrdiff_t>(MaxHelpers)};
+            size_t queued = 0;
+            auto& workers = Tegra::Texture::GetThreadWorkers();
+            while (queued < MaxHelpers && queued + 1 < num_groups &&
+                   workers.TryQueueWork([&] {
+                       run();
+                       helpers.count_down();
+                   })) {
+                ++queued;
+            }
+            helpers.count_down(static_cast<std::ptrdiff_t>(MaxHelpers - queued));
+            run();
+            helpers.wait();
+            return;
+        }
+    }
+
+    UnswizzleTexture(output, input, bytes_per_pixel, width, height, depth, block_height,
+                     block_depth, stride_alignment, native_tiling);
+}
+
+} // Anonymous namespace
+
 boost::container::small_vector<BufferImageCopy, 16> UnswizzleImage(
     Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, const ImageInfo& info,
     std::span<const u8> input, std::span<u8> output, Tegra::Texture::UnswizzleWorker* worker,
@@ -988,6 +1092,58 @@ boost::container::small_vector<BufferImageCopy, 16> UnswizzleImage(
             AdjustMipBlockSize(num_tiles, level_info.block, level, level_info.num_levels);
         const u32 stride_alignment = StrideAlignment(num_tiles, info.block, gob, bpp_log2);
         size_t guest_layer_offset = 0;
+        const size_t total_level_host_bytes =
+            size_t{host_bytes_per_layer} * static_cast<size_t>(info.resources.layers);
+        const bool can_parallel_layers =
+            !Nx2Perf::Verify() && info.resources.layers >= 4 &&
+            total_level_host_bytes >= (size_t{2} << 20) &&
+            guest_offset + static_cast<size_t>(info.resources.layers - 1) * layer_stride +
+                    level_sizes[level] <=
+                input.size() &&
+            host_offset + total_level_host_bytes <= output.size();
+        if (can_parallel_layers) {
+            constexpr size_t MaxHelpers = 7;
+            const u32 num_layers_u32 = static_cast<u32>(info.resources.layers);
+            const u32 layers_per_task = (std::max)(1U, num_layers_u32 / 16U);
+            const u32 num_tasks = Common::DivCeil(num_layers_u32, layers_per_task);
+            std::atomic<u32> next_task{0};
+            const auto run_layers = [&] {
+                for (;;) {
+                    const u32 task = next_task.fetch_add(1, std::memory_order_relaxed);
+                    if (task >= num_tasks) {
+                        return;
+                    }
+                    const u32 l0 = task * layers_per_task;
+                    const u32 l1 = (std::min)(l0 + layers_per_task, num_layers_u32);
+                    for (u32 layer = l0; layer < l1; ++layer) {
+                        const std::span<u8> dst = output.subspan(
+                            host_offset + size_t{layer} * host_bytes_per_layer,
+                            host_bytes_per_layer);
+                        const std::span<const u8> src = input.subspan(
+                            guest_offset + size_t{layer} * layer_stride, level_sizes[level]);
+                        UnswizzleTexture(dst, src, 1U << bpp_log2, num_tiles.width,
+                                         num_tiles.height, num_tiles.depth, block.height,
+                                         block.depth, stride_alignment, info.native_tiling);
+                    }
+                }
+            };
+            std::latch helpers{static_cast<std::ptrdiff_t>(MaxHelpers)};
+            size_t queued = 0;
+            auto& workers = Tegra::Texture::GetThreadWorkers();
+            while (queued < MaxHelpers && queued + 1 < num_tasks &&
+                   workers.TryQueueWork([&] {
+                       run_layers();
+                       helpers.count_down();
+                   })) {
+                ++queued;
+            }
+            helpers.count_down(static_cast<std::ptrdiff_t>(MaxHelpers - queued));
+            run_layers();
+            helpers.wait();
+            host_offset += static_cast<u32>(total_level_host_bytes);
+            guest_offset += level_sizes[level];
+            continue;
+        }
 
         for (s32 layer = 0; layer < info.resources.layers; ++layer) {
             const std::span<u8> dst = output.subspan(host_offset);
@@ -998,9 +1154,9 @@ boost::container::small_vector<BufferImageCopy, 16> UnswizzleImage(
                     dst.first(host_bytes_per_layer), src.first(level_sizes[level]), 1U << bpp_log2,
                     num_tiles.width, num_tiles.height, num_tiles.depth, block.height, block.depth,
                     stride_alignment, info.native_tiling, Nx2Perf::Verify())) {
-                UnswizzleTexture(dst, src, 1U << bpp_log2, num_tiles.width, num_tiles.height,
-                                 num_tiles.depth, block.height, block.depth, stride_alignment,
-                                 info.native_tiling);
+                ParallelUnswizzleTexture(dst, src, 1U << bpp_log2, num_tiles.width,
+                                         num_tiles.height, num_tiles.depth, block.height,
+                                         block.depth, stride_alignment, info.native_tiling);
             }
             guest_layer_offset += layer_stride;
             host_offset += host_bytes_per_layer;

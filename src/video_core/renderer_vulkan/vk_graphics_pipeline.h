@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -330,13 +331,36 @@ public:
         return configure_func(this, is_indexed, deferred);
     }
 
+    [[nodiscard]] static u64 QuickKeyHash(const GraphicsPipelineCacheKey& k) noexcept {
+        u64 state_prefix{};
+        u64 color_formats{};
+        std::memcpy(&state_prefix, &k.state, sizeof(state_prefix));
+        std::memcpy(&color_formats, k.state.color_formats.data(), sizeof(color_formats));
+        u64 h = k.unique_hashes[1] ^ (k.unique_hashes[5] * 0x9e3779b97f4a7c15ULL);
+        h ^= (k.unique_hashes[0] ^ k.unique_hashes[2] ^ k.unique_hashes[3] ^ k.unique_hashes[4]) *
+             0xbf58476d1ce4e5b9ULL;
+        h ^= (state_prefix ^ (color_formats * 0x517cc1b727220a95ULL) ^ k.state.raw2) *
+             0x94d049bb133111ebULL;
+        return h;
+    }
+
     [[nodiscard]] GraphicsPipeline* Next(const GraphicsPipelineCacheKey& current_key) noexcept {
         if (key == current_key) {
             return this;
         }
-        const auto it{std::find(transition_keys.begin(), transition_keys.end(), current_key)};
-        return it != transition_keys.end() ? transitions[std::distance(transition_keys.begin(), it)]
-                                           : nullptr;
+        const u64 hash = QuickKeyHash(current_key);
+        for (size_t i = 0; i < transition_hashes.size(); ++i) {
+            if (transition_hashes[i] == hash && transition_keys[i] == current_key) {
+                GraphicsPipeline* const found = transitions[i];
+                if (i != 0) {
+                    std::swap(transition_hashes[0], transition_hashes[i]);
+                    std::swap(transition_keys[0], transition_keys[i]);
+                    std::swap(transitions[0], transitions[i]);
+                }
+                return found;
+            }
+        }
+        return nullptr;
     }
 
     /// The frame the pipeline cache last handed this pipeline out (evicts long unused ones).
@@ -370,6 +394,7 @@ public:
 
     /// Forgets the transitions, which may point to pipelines the cache evicted.
     void ClearTransitions() noexcept {
+        transition_hashes.clear();
         transition_keys.clear();
         transitions.clear();
     }
@@ -540,6 +565,7 @@ private:
     std::vector<u64> pointer_table_scratch;
     std::vector<GPUVAddr> pointer_scratch;
 
+    std::vector<u64> transition_hashes;
     std::vector<GraphicsPipelineCacheKey> transition_keys;
     std::vector<GraphicsPipeline*> transitions;
     VideoCommon::EvictedPointerSlots::Slots mapped_pointers;

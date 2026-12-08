@@ -21,6 +21,7 @@
 #include "tests/core/system_test_context.h"
 #include "video_core/memory_manager.h"
 #include "video_core/texture_cache/util.h"
+#include "video_core/textures/astc.h"
 #include "video_core/textures/decoders.h"
 #include "video_core/textures/unswizzle_worker.h"
 #include "video_core/textures/workers.h"
@@ -551,4 +552,106 @@ TEST_CASE("Native address spaces can upload both texture GOB orders",
         CHECK(actual == expected);
         CHECK(actual[16] == input[native ? 0x40 : 0x20]);
     }
+}
+
+TEST_CASE("Parallel large 2D, 3D and array UnswizzleImage match serial decoding",
+          "[unswizzle_workers][texture_layout]") {
+    using namespace VideoCommon;
+    ScopedSystemTestContext context;
+    Core::System system;
+    Core::DeviceMemory physical;
+    Tegra::MaxwellDeviceMemoryManager device_memory{physical};
+    Tegra::MemoryManager memory{system, device_memory, 32, 1ULL << 31, 16};
+    memory.EnableNativeTiling();
+
+    // Large 2D (4 MiB, pitch % 4 == 0)
+    {
+        ImageInfo info;
+        info.type = ImageType::e2D;
+        info.format = PixelFormat::A8B8G8R8_UNORM;
+        info.size = {1024, 1024, 1};
+        info.block = {0, 4, 0};
+        info.resources = {1, 1};
+        info.native_tiling = true;
+        info.layer_stride = CalculateLayerStride(info);
+        std::vector<u8> input(CalculateGuestSizeInBytes(info));
+        Fill(input);
+        std::vector<u8> expected(CalculateUnswizzledSizeBytes(info));
+        std::vector<u8> actual(expected.size());
+        UnswizzleTexture(expected, input, 4, 1024, 1024, 1, 4, 0, 4, true);
+        [[maybe_unused]] const auto copies = UnswizzleImage(memory, 0, info, input, actual, nullptr);
+        REQUIRE(actual == expected);
+    }
+
+    // Large 3D (8 MiB: 256x256x32 RGBA8, block_depth=2)
+    {
+        ImageInfo info;
+        info.type = ImageType::e3D;
+        info.format = PixelFormat::A8B8G8R8_UNORM;
+        info.size = {256, 256, 32};
+        info.block = {0, 3, 2};
+        info.resources = {1, 1};
+        info.native_tiling = true;
+        info.layer_stride = CalculateLayerStride(info);
+        std::vector<u8> input(CalculateGuestSizeInBytes(info));
+        Fill(input);
+        std::vector<u8> expected(CalculateUnswizzledSizeBytes(info));
+        std::vector<u8> actual(expected.size());
+        UnswizzleTexture(expected, input, 4, 256, 256, 32, 3, 2, 4, true);
+        [[maybe_unused]] const auto copies = UnswizzleImage(memory, 0, info, input, actual, nullptr);
+        REQUIRE(actual == expected);
+    }
+
+    // Large 2D array (4 MiB: 256x256 x 16 layers)
+    {
+        ImageInfo info;
+        info.type = ImageType::e2D;
+        info.format = PixelFormat::A8B8G8R8_UNORM;
+        info.size = {256, 256, 1};
+        info.block = {0, 3, 0};
+        info.resources = {1, 16};
+        info.native_tiling = true;
+        info.layer_stride = CalculateLayerStride(info);
+        std::vector<u8> input(CalculateGuestSizeInBytes(info));
+        Fill(input);
+        std::vector<u8> expected(CalculateUnswizzledSizeBytes(info));
+        std::vector<u8> actual(expected.size());
+        for (u32 layer = 0; layer < 16; ++layer) {
+            UnswizzleTexture(std::span{expected}.subspan(size_t{layer} * 256 * 256 * 4, 256 * 256 * 4),
+                             std::span{input}.subspan(size_t{layer} * info.layer_stride), 4, 256,
+                             256, 1, 3, 0, 4, true);
+        }
+        [[maybe_unused]] const auto copies = UnswizzleImage(memory, 0, info, input, actual, nullptr);
+        REQUIRE(actual == expected);
+    }
+}
+
+TEST_CASE("Parallel ASTC::IsOpaque matches exact alpha detection across >1 MiB buffers",
+          "[unswizzle_workers][astc]") {
+    // 2 MiB of LDR void-extent opaque blocks: low=0x00000DFC (bits 0..8=0x1FC, bit 9=0 LDR,
+    // reserved bits 10..11=11), RGBA16 UNORM alpha at bytes 14..15 = 0xFFFF (opaque).
+    constexpr size_t TotalBytes = 2 * 1024 * 1024;
+    std::vector<u8> data(TotalBytes, 0);
+    for (size_t off = 0; off < TotalBytes; off += 16) {
+        data[off + 0] = 0xFC;
+        data[off + 1] = 0x0D;
+        data[off + 14] = 0xFF;
+        data[off + 15] = 0xFF;
+    }
+    REQUIRE(Tegra::Texture::ASTC::IsOpaque(data));
+
+    // Place a single non-opaque block at start, middle, and final block.
+    for (const size_t alpha_block : {size_t{0}, TotalBytes / 2, TotalBytes - 16}) {
+        data[alpha_block + 14] = 0x00;
+        data[alpha_block + 15] = 0x80;
+        REQUIRE_FALSE(Tegra::Texture::ASTC::IsOpaque(data));
+        data[alpha_block + 14] = 0xFF;
+        data[alpha_block + 15] = 0xFF;
+    }
+    // Verify HDR void-extent opaque block (bit 9=1, FP16 alpha=1.0 -> 0x3C00)
+    data[TotalBytes / 3 & ~size_t{15}] = 0xFC;
+    data[(TotalBytes / 3 & ~size_t{15}) + 1] = 0x0F;
+    data[(TotalBytes / 3 & ~size_t{15}) + 14] = 0x00;
+    data[(TotalBytes / 3 & ~size_t{15}) + 15] = 0x3C;
+    REQUIRE(Tegra::Texture::ASTC::IsOpaque(data));
 }

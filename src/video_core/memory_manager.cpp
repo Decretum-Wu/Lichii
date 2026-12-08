@@ -1127,6 +1127,45 @@ MemoryManager::GetSubmappedDeviceRange(GPUVAddr gpu_addr, std::size_t size) cons
     return result;
 }
 
+bool MemoryManager::IsRangeUnbackedZero(GPUVAddr gpu_addr, std::size_t size) const {
+    if (size == 0) {
+        return true;
+    }
+    if (OverlapsSyncpointShim(gpu_addr, size) || !IsWithinGPUAddressRange(gpu_addr) ||
+        size > address_space_size - gpu_addr) {
+        return false;
+    }
+    const auto ranges = GetSubmappedDeviceRange(gpu_addr, size);
+    for (const auto& [dev_addr, dev_size] : ranges) {
+        if (!memory.IsRangeUnbackedZero(dev_addr, dev_size)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool MemoryManager::CollectReadableHostSpans(GPUVAddr gpu_addr, std::size_t size,
+                                             std::vector<std::span<const u8>>& out) const {
+    if (size == 0) {
+        return true;
+    }
+    if (OverlapsSyncpointShim(gpu_addr, size) || !IsWithinGPUAddressRange(gpu_addr) ||
+        size > address_space_size - gpu_addr) {
+        return false;
+    }
+    if (const u8* const direct = GetSpan(gpu_addr, size)) {
+        out.emplace_back(direct, size);
+        return true;
+    }
+    const auto ranges = GetSubmappedDeviceRange(gpu_addr, size);
+    for (const auto& [dev_addr, dev_size] : ranges) {
+        if (!memory.CollectReadableHostSpans(dev_addr, dev_size, out)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 boost::container::small_vector<std::pair<GPUVAddr, std::size_t>, 32>
 MemoryManager::GetSubmappedRangeUncached(GPUVAddr gpu_addr, std::size_t size) const {
     boost::container::small_vector<std::pair<GPUVAddr, std::size_t>, 32> result{};

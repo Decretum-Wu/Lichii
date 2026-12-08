@@ -396,30 +396,33 @@ void BufferArena::Exec(const CopyBody& body, std::span<const VkBufferCopy> span)
         scheduler.RecordUpload(body.src, body.dst, span);
         return;
     }
-    boost::container::small_vector<VkBufferCopy, 8> copies(span.begin(), span.end());
     if (body.mode == CopyMode::UploadBuffer) {
-        scheduler.RecordWithUploadBuffer(
+        boost::container::small_vector<VkBufferCopy, 8> copies(span.begin(), span.end());
+        scheduler.RecordUploadBuffer(
             [src = body.src, dst = body.dst, copies = std::move(copies)](
-                vk::CommandBuffer, vk::CommandBuffer upload_cmdbuf) {
+                vk::CommandBuffer upload_cmdbuf) {
                 upload_cmdbuf.CopyBuffer(src, dst, copies);
             });
         return;
     }
-    scheduler.Record([src = body.src, dst = body.dst, copies = std::move(copies),
-                      barrier = body.barrier](vk::CommandBuffer cmdbuf) {
-        if (barrier) {
-            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
-                                   VK_PIPELINE_STAGE_TRANSFER_BIT, 0, COPY_READ_BARRIER);
-        }
-        cmdbuf.CopyBuffer(src, dst, copies);
-        if (barrier) {
-            // Later transfers too: a reordered upload of the same bytes in a later submission
-            // has no barrier of its own before it.
-            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                   vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0,
-                                   COPY_WRITE_BARRIER);
-        }
-    });
+    scheduler.RecordWithArray<VkBufferCopy>(
+        span,
+        [src = body.src, dst = body.dst, barrier = body.barrier](std::span<const VkBufferCopy> copies) {
+            return [src, dst, copies, barrier](vk::CommandBuffer cmdbuf) {
+                if (barrier) {
+                    cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, COPY_READ_BARRIER);
+                }
+                cmdbuf.CopyBuffer(src, dst, copies);
+                if (barrier) {
+                    // Later transfers too: a reordered upload of the same bytes in a later
+                    // submission has no barrier of its own before it.
+                    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                           vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0,
+                                           COPY_WRITE_BARRIER);
+                }
+            };
+        });
 }
 
 void BufferArena::Exec(const BarrierBody& body, std::span<const u8>) {

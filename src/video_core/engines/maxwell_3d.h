@@ -3211,6 +3211,7 @@ public:
         std::array<std::array<u32, 64>, 8> tables{};
         u32 selected{};
         u32 offset{};
+        u64 serial{1};
         bool loaded{};
     } root_tables;
 

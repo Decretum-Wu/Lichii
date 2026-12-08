@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <source_location>
+#include <span>
 #include <vector>
 #include <boost/container/small_vector.hpp>
 
@@ -154,6 +155,16 @@ public:
     [[nodiscard]] bool IsDeviceRangeCached(DAddr device_addr, std::size_t size) const {
         return memory.IsRangeCached(device_addr, size);
     }
+
+    /// Whether [gpu_addr, gpu_addr + size) maps only to unbacked-zero device pages or unmapped
+    /// GMMU gaps (so reading the whole range is guaranteed to yield all zeros without faulting).
+    [[nodiscard]] bool IsRangeUnbackedZero(GPUVAddr gpu_addr, std::size_t size) const;
+
+    /// Appends contiguous host-memory spans backing [gpu_addr, gpu_addr + size) without copying.
+    /// Unmapped GMMU gaps and unbacked-zero device pages are skipped; returns false if the range
+    /// overlaps the syncpoint shim, is out of bounds, or hits non-zero kept writes.
+    [[nodiscard]] bool CollectReadableHostSpans(GPUVAddr gpu_addr, std::size_t size,
+                                                std::vector<std::span<const u8>>& out) const;
 
     /**
      * Checks if a gpu region can be simply read with a pointer.

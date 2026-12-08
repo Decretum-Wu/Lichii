@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -19,6 +20,7 @@
 #include <queue>
 #include <source_location>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 #include "common/alignment.h"
@@ -282,13 +284,106 @@ public:
     /// a source depends on a pending copy, or the batch is full. Call outside a render pass.
     void RecordUpload(VkBuffer src, VkBuffer dst, std::span<const VkBufferCopy> copies);
 
-    /// Send work to a separate thread.
+    /// Send work that writes into the upload command buffer to the worker thread.
     template <typename T>
-        requires std::is_invocable_v<T, vk::CommandBuffer, vk::CommandBuffer>
-    void RecordWithUploadBuffer(T&& command,
-                                std::source_location location = std::source_location::current()) {
+        requires std::is_invocable_v<T, vk::CommandBuffer>
+    void RecordUploadBuffer(T&& c,
+                            std::source_location location = std::source_location::current()) {
+        Record(
+            [this, command = std::move(c)](vk::CommandBuffer) {
+                command(EnsureUploadCommandBuffer(true));
+            },
+            location);
+    }
+
+    /// Record a command alongside a trivially-copyable array allocated inline inside the chunk.
+    template <typename T, typename BuildCmd>
+    void RecordWithArray(std::span<const T> items, BuildCmd&& build_cmd,
+                         std::source_location location = std::source_location::current()) {
+        static_assert(std::is_trivially_copyable_v<T>);
         JoinRecorders();
-        if (VideoCommon::GpuSplit::check_owner) [[unlikely]] {
+        if (VideoCommon::GpuSplit::check_owner) {
+            VideoCommon::GpuSplit::CheckOwner("Scheduler::RecordWithArray");
+            BufferArena::CheckRecord("Scheduler::RecordWithArray", location);
+        }
+        if (uploads_pending) {
+            FlushUploads(location);
+        }
+        ++record_serial;
+        if (Common::DkbFrameTrace::GpuSitesEnabled()) {
+            RecordSiteMarker(location);
+        }
+        const auto wrap = [&](std::span<const T> span) {
+            return [fn = build_cmd(span)](vk::CommandBuffer cmdbuf) { fn(cmdbuf); };
+        };
+        if (items.size_bytes() <= 0x4000) {
+            if (chunk->RecordWithSpan(items, wrap)) {
+                return;
+            }
+            DispatchWork();
+            if (chunk->RecordWithSpan(items, wrap)) {
+                return;
+            }
+        }
+        std::vector<T> fallback(items.begin(), items.end());
+        auto cmd = [data = std::move(fallback),
+                    build = std::forward<BuildCmd>(build_cmd)](vk::CommandBuffer cmdbuf) {
+            build(std::span<const T>{data})(cmdbuf);
+        };
+        if (!chunk->Record(cmd)) {
+            DispatchWork();
+            (void)chunk->Record(cmd);
+        }
+    }
+
+    /// Record a command alongside two trivially-copyable arrays allocated inline inside the chunk.
+    template <typename T1, typename T2, typename BuildCmd>
+    void RecordWithTwoArrays(std::span<const T1> items1, std::span<const T2> items2,
+                             BuildCmd&& build_cmd,
+                             std::source_location location = std::source_location::current()) {
+        static_assert(std::is_trivially_copyable_v<T1> && std::is_trivially_copyable_v<T2>);
+        JoinRecorders();
+        if (VideoCommon::GpuSplit::check_owner) {
+            VideoCommon::GpuSplit::CheckOwner("Scheduler::RecordWithTwoArrays");
+            BufferArena::CheckRecord("Scheduler::RecordWithTwoArrays", location);
+        }
+        if (uploads_pending) {
+            FlushUploads(location);
+        }
+        ++record_serial;
+        if (Common::DkbFrameTrace::GpuSitesEnabled()) {
+            RecordSiteMarker(location);
+        }
+        const auto wrap = [&](std::span<const T1> s1, std::span<const T2> s2) {
+            return [fn = build_cmd(s1, s2)](vk::CommandBuffer cmdbuf) { fn(cmdbuf); };
+        };
+        if (items1.size_bytes() + items2.size_bytes() <= 0x4000) {
+            if (chunk->RecordWithTwoSpans(items1, items2, wrap)) {
+                return;
+            }
+            DispatchWork();
+            if (chunk->RecordWithTwoSpans(items1, items2, wrap)) {
+                return;
+            }
+        }
+        std::vector<T1> fb1(items1.begin(), items1.end());
+        std::vector<T2> fb2(items2.begin(), items2.end());
+        auto cmd = [d1 = std::move(fb1), d2 = std::move(fb2),
+                    build = std::forward<BuildCmd>(build_cmd)](vk::CommandBuffer cmdbuf) {
+            build(std::span<const T1>{d1}, std::span<const T2>{d2})(cmdbuf);
+        };
+        if (!chunk->Record(cmd)) {
+            DispatchWork();
+            (void)chunk->Record(cmd);
+        }
+    }
+
+    /// Send work to a separate thread; `location` labels it in EDEN_DKB_GPU_SITES's gpu_site log.
+    template <typename T>
+        requires std::is_invocable_v<T, vk::CommandBuffer>
+    void Record(T&& c, std::source_location location = std::source_location::current()) {
+        JoinRecorders();
+        if (VideoCommon::GpuSplit::check_owner) {
             VideoCommon::GpuSplit::CheckOwner("Scheduler::Record");
             BufferArena::CheckRecord("Scheduler::Record", location);
         }
@@ -300,22 +395,11 @@ public:
         if (Common::DkbFrameTrace::GpuSitesEnabled()) {
             RecordSiteMarker(location);
         }
-        if (chunk->Record(command)) {
+        if (chunk->Record(c)) {
             return;
         }
         DispatchWork();
-        (void)chunk->Record(command);
-    }
-
-    /// Send work to a separate thread; `location` labels it in EDEN_DKB_GPU_SITES's gpu_site log.
-    template <typename T>
-        requires std::is_invocable_v<T, vk::CommandBuffer>
-    void Record(T&& c, std::source_location location = std::source_location::current()) {
-        this->RecordWithUploadBuffer(
-            [command = std::move(c)](vk::CommandBuffer cmdbuf, vk::CommandBuffer) {
-                command(cmdbuf);
-            },
-            location);
+        (void)chunk->Record(c);
     }
 
     /// Whether anything was recorded since the last Flush or Finish, or waits to be: batched
@@ -472,7 +556,7 @@ private:
     public:
         virtual ~Command() = default;
 
-        virtual void Execute(vk::CommandBuffer cmdbuf, vk::CommandBuffer upload_cmdbuf) const = 0;
+        virtual void Execute(vk::CommandBuffer cmdbuf) const = 0;
 
         Command* GetNext() const {
             return next;
@@ -495,9 +579,8 @@ private:
         TypedCommand(TypedCommand&&) = delete;
         TypedCommand& operator=(TypedCommand&&) = delete;
 
-        void Execute(vk::CommandBuffer cmdbuf, vk::CommandBuffer upload_cmdbuf) const override {
-
-            command(cmdbuf, upload_cmdbuf);
+        void Execute(vk::CommandBuffer cmdbuf) const override {
+            command(cmdbuf);
         }
 
     private:
@@ -506,7 +589,7 @@ private:
 
     class CommandChunk final {
     public:
-        void ExecuteAll(vk::CommandBuffer cmdbuf, vk::CommandBuffer upload_cmdbuf);
+        void ExecuteAll(vk::CommandBuffer cmdbuf);
 
         template <typename T>
         bool Record(T& command) {
@@ -526,6 +609,69 @@ private:
                 first = last;
             }
             command_offset += sizeof(FuncType);
+            return true;
+        }
+
+        template <typename T, typename BuildCmd>
+        bool RecordWithSpan(std::span<const T> items, BuildCmd&& build_cmd) {
+            using CmdT = decltype(build_cmd(std::span<const T>{}));
+            using FuncType = TypedCommand<CmdT>;
+            const size_t cmd_off = Common::AlignUp(command_offset, alignof(FuncType));
+            const size_t arr_off = Common::AlignUp(cmd_off + sizeof(FuncType), alignof(T));
+            const size_t arr_bytes = items.size_bytes();
+            if (arr_off > sizeof(data) || arr_bytes > sizeof(data) - arr_off) {
+                return false;
+            }
+            T* const dst = reinterpret_cast<T*>(data.data() + arr_off);
+            if (arr_bytes != 0) {
+                std::memcpy(dst, items.data(), arr_bytes);
+            }
+            auto cmd = build_cmd(std::span<const T>{dst, items.size()});
+            Command* const current_last = last;
+            last = new (data.data() + cmd_off) FuncType(std::move(cmd));
+            if (current_last) {
+                current_last->SetNext(last);
+            } else {
+                first = last;
+            }
+            command_offset = arr_off + arr_bytes;
+            return true;
+        }
+
+        template <typename T1, typename T2, typename BuildCmd>
+        bool RecordWithTwoSpans(std::span<const T1> items1, std::span<const T2> items2,
+                                BuildCmd&& build_cmd) {
+            using CmdT = decltype(build_cmd(std::span<const T1>{}, std::span<const T2>{}));
+            using FuncType = TypedCommand<CmdT>;
+            const size_t cmd_off = Common::AlignUp(command_offset, alignof(FuncType));
+            const size_t arr1_off = Common::AlignUp(cmd_off + sizeof(FuncType), alignof(T1));
+            const size_t arr1_bytes = items1.size_bytes();
+            if (arr1_off > sizeof(data) || arr1_bytes > sizeof(data) - arr1_off) {
+                return false;
+            }
+            const size_t arr2_off = Common::AlignUp(arr1_off + arr1_bytes, alignof(T2));
+            const size_t arr2_bytes = items2.size_bytes();
+            if (arr2_off > sizeof(data) || arr2_bytes > sizeof(data) - arr2_off) {
+                return false;
+            }
+            T1* const dst1 = reinterpret_cast<T1*>(data.data() + arr1_off);
+            if (arr1_bytes != 0) {
+                std::memcpy(dst1, items1.data(), arr1_bytes);
+            }
+            T2* const dst2 = reinterpret_cast<T2*>(data.data() + arr2_off);
+            if (arr2_bytes != 0) {
+                std::memcpy(dst2, items2.data(), arr2_bytes);
+            }
+            auto cmd =
+                build_cmd(std::span<const T1>{dst1, items1.size()}, std::span<const T2>{dst2, items2.size()});
+            Command* const current_last = last;
+            last = new (data.data() + cmd_off) FuncType(std::move(cmd));
+            if (current_last) {
+                current_last->SetNext(last);
+            } else {
+                first = last;
+            }
+            command_offset = arr2_off + arr2_bytes;
             return true;
         }
 
@@ -584,6 +730,7 @@ private:
     void WorkerThread(std::stop_token stop_token);
 
     void AllocateWorkerCommandBuffer();
+    vk::CommandBuffer EnsureUploadCommandBuffer(bool has_writes);
 
     void TraceGpuSubmission();
     void ReportWorkTimes();
@@ -725,6 +872,8 @@ private:
 
     vk::CommandBuffer current_cmdbuf;
     vk::CommandBuffer current_upload_cmdbuf;
+    bool upload_cmdbuf_active{};
+    bool upload_cmdbuf_has_writes{};
 
     DeferredClear deferred_clear;
 
@@ -743,8 +892,10 @@ private:
     std::mutex execution_mutex;
     std::mutex reserve_mutex;
     std::mutex queue_mutex;
-    std::condition_variable_any event_cv;
+    std::condition_variable_any work_cv;
+    std::condition_variable empty_cv;
     bool worker_waiting{}; ///< The worker is waiting for work (guarded by queue_mutex)
+    u32 empty_waiters{};   ///< Threads waiting for work_queue.empty() (guarded by queue_mutex)
     std::jthread worker_thread;
 
     FramePacer frame_pacer;

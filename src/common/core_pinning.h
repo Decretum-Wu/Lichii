@@ -33,16 +33,12 @@ constexpr std::size_t MinCoresForGpuThreadPinning = 6;
 /// and every other thread of the process is kept off it (see ReserveGpuBackCore in thread.h).
 constexpr std::size_t CoresForGpuBackCorePinning = 4;
 
-/// Physical cores a cache domain needs before the plan keeps to it: one each for the GPU front,
-/// the GPU back and the six guest cores.
-constexpr std::size_t MinCoresForOneCacheDomain = 8;
-
 /// Logical processor ids for each pinned role. All three are empty when the host has fewer than
 /// MinCoresForGpuThreadPinning performance cores and does not get the four-core plan.
 struct GpuThreadPinning {
-    /// The physical performance cores the plan spreads over: those of one cache domain when it
-    /// keeps to one.
     std::size_t performance_cores{};
+    std::size_t domain_cores{};
+    bool single_cache_domain{};
     std::vector<u32> front;
     std::vector<u32> back;
     std::vector<u32> guest;
@@ -56,8 +52,8 @@ struct GpuThreadPinning {
 /// sibling shares it, and the guest cores get the remaining performance cores. Core 0 takes most
 /// interrupts, so the GPU threads get the next two. On a CPU of CoresForGpuBackCorePinning cores
 /// with SMT, only the back gets a core (the second one), and front and guest get the rest.
-/// When the first core's last-level cache has enough performance cores for all pinned roles,
-/// the plan excludes cores behind the other caches.
+/// With complete topology, keep to the largest last-level cache domain with at least
+/// MinCoresForGpuThreadPinning performance cores. Ties use the lowest domain ID.
 [[nodiscard]] GpuThreadPinning PlanGpuThreadPinning(std::span<const LogicalProcessor> processors);
 
 /// The CPUs of a Linux sysfs CPU list such as "0-3,8,10-11", in order. Empty for an empty or

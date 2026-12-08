@@ -360,8 +360,9 @@ inline void TakeDelta(Delta& out) {
 /// makes Reaches more conservative.
 inline bool AppendRange(std::array<u64, Delta::MaxWrites>& begins,
                         std::array<u64, Delta::MaxWrites>& ends, u32& count, u64 begin, u64 end) {
-    if (count != 0 && ends[count - 1] == begin) {
-        ends[count - 1] = end;
+    if (count != 0 && begin <= ends[count - 1] && begins[count - 1] <= end) {
+        begins[count - 1] = (std::min)(begins[count - 1], begin);
+        ends[count - 1] = (std::max)(ends[count - 1], end);
         return false;
     }
     for (u32 i = 0; i < count; ++i) {

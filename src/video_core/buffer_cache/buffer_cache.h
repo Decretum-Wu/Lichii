@@ -3304,7 +3304,9 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
         // Ranges found in one segment, until a map changes: the query is a hash lookup, for
         // every storage binding of every draw.
         const u64 map_serial = gpu_memory->MapSerial();
-        SingleRangeMemo& memo = single_ranges[(binding.gpu_addr >> 8) % single_ranges.size()];
+        const size_t memo_index = static_cast<size_t>(
+            ((binding.gpu_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> 58);
+        SingleRangeMemo& memo = single_ranges[memo_index];
         const bool memo_hit = memo.memory == gpu_memory && memo.map_serial == map_serial &&
                               memo.gpu_addr == binding.gpu_addr && binding.size <= memo.size;
         if (memo_hit && !Nx2Perf::Verify()) {
@@ -4365,7 +4367,8 @@ BufferId BufferCache<P>::FindBuffer(DAddr device_addr, u32 size, bool sparse_com
     // each). Only a deletion takes a buffer off the page table: a bigger one joining it deletes it.
     const bool should_sync =
         Settings::values.gpu_fence_behavior.GetValue() == Settings::GpuFenceBehavior::Accurate;
-    FindMemo& memo = find_memos[page % find_memos.size()];
+    const size_t memo_index = static_cast<size_t>((page * 0x9E3779B97F4A7C15ULL) >> 56);
+    FindMemo& memo = find_memos[memo_index];
     const bool memo_hit = !should_sync && memo.page == page &&
                           memo.deletions == buffer_deletions && device_addr >= memo.begin &&
                           device_addr + size <= memo.end &&

@@ -98,6 +98,14 @@ struct TaggedRun {
     std::vector<TaggedWrite> emits;
     std::vector<TaggedWrite> data_ram;
     size_t consumed{};
+
+    void Clear() noexcept {
+        status = Outcome{};
+        why = {};
+        emits.clear();
+        data_ram.clear();
+        consumed = 0;
+    }
 };
 
 /// A dry run of a macro call, as TuringMacroInterpreter::Execute runs it, that follows the list
@@ -120,7 +128,7 @@ void RunTagged(std::span<const u32> code, u32 start, std::span<const u32> params
                TaggedRun& run) {
     using Word = u32;
     using Decoded = TuringMacroInterpreter::Decoded;
-    run = {};
+    run.Clear();
     std::array<Word, 24> regs{};
     std::array<bool, 24> regs_tagged{};
     Word initialized{}, carry{}, method{}, increment{};
@@ -882,13 +890,12 @@ class ComputeFront {
                 return ctx.registers[address];
             },
             release);
-        std::vector<u32> params(count);
+        std::array<u32, SlotWords> params_buf{};
         for (u32 k = 0; k < count; ++k) {
-            params[k] = Placeholder(slot, k);
+            params_buf[k] = Placeholder(slot, k);
         }
-        TaggedRun run;
-        DryRun(ctx, channel, params, true, run);
-        if (run.status != TaggedRun::Outcome::Done || !Places(ctx, run)) {
+        DryRun(ctx, channel, std::span<const u32>{params_buf.data(), count}, true, scratch_run);
+        if (scratch_run.status != TaggedRun::Outcome::Done || !Places(ctx, scratch_run)) {
             return false;
         }
         if (pending.active) {
@@ -937,18 +944,17 @@ class ComputeFront {
                 return false;
             }
         }
-        TaggedRun run;
-        DryRun(ctx, channel, ctx.params, takes, run);
-        if (run.status == TaggedRun::Outcome::Done && Places(ctx, run)) {
-            Commit(ctx, channel, run);
+        DryRun(ctx, channel, ctx.params, takes, scratch_run);
+        if (scratch_run.status == TaggedRun::Outcome::Done && Places(ctx, scratch_run)) {
+            Commit(ctx, channel, scratch_run);
             if (takes) {
                 DropPending(ctx);
             }
             return true;
         }
-        reason = run.status == TaggedRun::Outcome::Escaped  ? Reason::Escaped
-                 : run.status == TaggedRun::Outcome::Failed ? Reason::Failed
-                                                            : place_reason;
+        reason = scratch_run.status == TaggedRun::Outcome::Escaped  ? Reason::Escaped
+                 : scratch_run.status == TaggedRun::Outcome::Failed ? Reason::Failed
+                                                                    : place_reason;
         ConcretizeAll(ctx, channel);
         concretized = true;
         return false;
@@ -1159,6 +1165,7 @@ class ComputeFront {
     std::vector<u8> params_tagged;
     std::vector<u64> owed;
     std::vector<u32> committing; ///< The slots Commit holds while it applies a run
+    TaggedRun scratch_run;
     Reason place_reason{};
 };
 

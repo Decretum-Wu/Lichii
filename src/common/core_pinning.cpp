@@ -27,21 +27,8 @@ GpuThreadPinning PlanGpuThreadPinning(std::span<const LogicalProcessor> processo
     std::ranges::sort(cores);
     const auto siblings = std::ranges::unique(cores, {}, &PhysicalCore::first);
     cores.erase(siblings.begin(), siblings.end());
-    const auto shares_first_cache = [domain = cores.front().second](const PhysicalCore& entry) {
-        return entry.second == domain;
-    };
-    const auto has_consistent_cache = [&cores](const LogicalProcessor& processor) {
-        const auto core = std::ranges::lower_bound(cores, processor.core, {}, &PhysicalCore::first);
-        return core == cores.end() || core->first != processor.core ||
-               (processor.cache_domain && processor.cache_domain == core->second);
-    };
-    if (cores.front().second &&
-        static_cast<std::size_t>(std::ranges::count_if(cores, shares_first_cache)) >=
-            MinCoresForOneCacheDomain &&
-        std::ranges::all_of(processors, has_consistent_cache)) {
-        std::erase_if(cores, [&](const PhysicalCore& entry) { return !shares_first_cache(entry); });
-    }
     plan.performance_cores = cores.size();
+    plan.domain_cores = cores.size();
     if (cores.size() == CoresForGpuBackCorePinning) {
         // Only on a CPU of one class whose every core has two SMT siblings: the back's speed comes
         // from its sibling staying idle, which a 4-thread CPU cannot afford.
@@ -71,6 +58,37 @@ GpuThreadPinning PlanGpuThreadPinning(std::span<const LogicalProcessor> processo
     }
     if (cores.size() < MinCoresForGpuThreadPinning) {
         return plan;
+    }
+
+    const auto has_consistent_cache = [&](const LogicalProcessor& processor) {
+        if (processor.efficiency_class != fastest) {
+            return true;
+        }
+        const auto core = std::ranges::lower_bound(cores, processor.core, {}, &PhysicalCore::first);
+        return processor.cache_domain && processor.cache_domain == core->second;
+    };
+    if (std::ranges::all_of(processors, has_consistent_cache)) {
+        std::vector<u32> domains;
+        for (const auto& [core, domain] : cores) {
+            domains.push_back(*domain);
+        }
+        std::ranges::sort(domains);
+        std::size_t best_count = 0;
+        u32 best_domain = 0;
+        for (auto first = domains.begin(); first != domains.end();) {
+            const auto end = std::upper_bound(first, domains.end(), *first);
+            const auto count = static_cast<std::size_t>(end - first);
+            if (count > best_count) {
+                best_count = count;
+                best_domain = *first;
+            }
+            first = end;
+        }
+        if (best_count < cores.size() && best_count >= MinCoresForGpuThreadPinning) {
+            std::erase_if(cores, [&](const PhysicalCore& core) { return core.second != best_domain; });
+            plan.domain_cores = best_count;
+            plan.single_cache_domain = true;
+        }
     }
     const u32 front_core = cores[1].first;
     const u32 back_core = cores[2].first;

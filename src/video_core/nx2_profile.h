@@ -188,10 +188,28 @@ inline thread_local ThreadData t_data;
 
 class Scope {
 public:
-    explicit Scope(Zone zone_) : zone{zone_}, enabled{g_zones_enabled} {
-        if (!enabled) {
-            return;
+    explicit Scope(Zone zone_) noexcept : zone{zone_}, enabled{g_zones_enabled} {
+        if (enabled) {
+            Enter();
         }
+    }
+
+    ~Scope() noexcept {
+        if (enabled) {
+            Leave();
+        }
+    }
+
+    Scope(const Scope&) = delete;
+    Scope& operator=(const Scope&) = delete;
+
+private:
+#if defined(_MSC_VER)
+    __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+    __attribute__((noinline))
+#endif
+    void Enter() noexcept {
         parent_child_ns = t_data.child_ns;
         t_data.child_ns = 0;
         parent = t_data.current;
@@ -204,10 +222,12 @@ public:
         }
     }
 
-    ~Scope() {
-        if (!enabled) {
-            return;
-        }
+#if defined(_MSC_VER)
+    __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+    __attribute__((noinline))
+#endif
+    void Leave() noexcept {
         const u64 end = Ticks();
         const u64 elapsed = end - start;
         auto& data = t_data;
@@ -229,10 +249,6 @@ public:
         }
     }
 
-    Scope(const Scope&) = delete;
-    Scope& operator=(const Scope&) = delete;
-
-private:
     Zone zone;
     Zone parent{Zone::Other};
     bool enabled;
