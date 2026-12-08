@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -41,6 +42,7 @@
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache_prebuild.h"
+#include "video_core/renderer_vulkan/vk_shader_reuse.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/shader_cache.h"
 #include "video_core/shader_cache_v2/cache.h"
@@ -323,6 +325,11 @@ private:
     /// Releases the pools' contents and keeps a few for later builds
     void ReturnPools(std::shared_ptr<ShaderPools> pools);
 
+    /// Shaders of an earlier graphics pipeline that fit `envs` (vk_shader_reuse.h), or null.
+    [[nodiscard]] std::shared_ptr<const ReusableShaders> FindReusableShaders(
+        const ShaderTranslationKey& key, std::span<Shader::Environment* const> envs,
+        u64 pipeline_hash);
+
     [[nodiscard]] bool StaleNullPointerSlot(const ComputePipelineCacheEntry& entry) const;
     /// The lookup key of the current dispatch's pipeline.
     [[nodiscard]] ComputePipelineLookupKey DispatchLookupKey(
@@ -386,10 +393,17 @@ private:
 
     void QueueVulkanPipelineCacheFlush();
 
+    /// Writes the driver pipeline cache file on the serialization thread once at least
+    /// `min_pipelines` were built since the last write and the flush interval has passed. From
+    /// TickFrame with 1, after it counts the background prebuild's finished driver builds, so
+    /// builds after the last write are saved even when no more pipelines are created.
+    void FlushVulkanPipelineCacheIfDue(size_t min_pipelines);
+
     /// Queues one write of the driver pipeline cache file on the serialization thread, with no
     /// throttle, or writes it now where reading the cache during a build crashes. For the end of
     /// a precache: its builds never reach the timed flush, which counts only pipelines built
-    /// during play. `after_save` runs once the file was written, never when the write failed.
+    /// during play and by the background prebuild. `after_save` runs once the file was written,
+    /// never when the write failed.
     void QueueVulkanPipelineCacheSave(std::function<void()> after_save = {});
 
     /// One build of the shader precache: a compute pipeline built and destroyed
@@ -423,6 +437,7 @@ private:
     /// Whether this boot's Vulkan pipeline cache started from the saved file, not empty
     bool vulkan_pipeline_cache_restored{};
     std::unique_ptr<Common::ThreadWorker> fragment_library_workers;
+    const bool use_shader_reuse;
     /// The pipelines' builds, the prebuild and the precache. Declared before the pipelines, whose
     /// builds it runs.
     std::optional<VideoCommon::ShaderJobScheduler> shader_jobs;
@@ -468,6 +483,7 @@ private:
     ShaderPools main_pools;
     std::mutex spare_pools_mutex;
     std::vector<std::shared_ptr<ShaderPools>> spare_pools;
+    ShaderReuseCache shader_reuse;
 
     Shader::Profile profile;
     Shader::HostTranslateInfo host_info;
@@ -496,8 +512,15 @@ private:
 
     std::filesystem::path vulkan_pipeline_cache_filename;
     vk::PipelineCache vulkan_pipeline_cache;
-    size_t pipelines_since_flush{};
-    std::chrono::steady_clock::time_point last_flush{};
+    std::atomic<size_t> pipelines_since_flush{};
+    /// The current background prebuild's builds the boot save holds; prebuilt_baseline_changed
+    /// tells TickFrame a (re)load replaced them. prebuilt_counted (TickFrame only) is how many
+    /// of its builds are saved or in pipelines_since_flush.
+    std::atomic<size_t> prebuilt_at_boot_save{};
+    std::atomic_bool prebuilt_baseline_changed{};
+    size_t prebuilt_counted{};
+    /// steady_clock time of the last driver cache write; 0 before the boot load's.
+    std::atomic<std::chrono::steady_clock::rep> last_flush{};
     std::atomic<size_t> last_cache_size{};
     std::atomic_bool flush_in_flight{};
 

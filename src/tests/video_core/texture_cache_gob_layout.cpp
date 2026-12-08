@@ -118,11 +118,10 @@ struct TestRuntime {
         ++unswizzle_uploads;
         uploaded.push_back(image.gpu_addr);
     }
-    void InsertUploadMemoryBarrier() {}
-    // UploadLayers uploads only with this (the CompactLayers path).
     void AccelerateImageUploadLayers(TestImage&, const TestAsyncBuffer&,
                                      std::span<const VideoCommon::SwizzleParameters>,
-                                     std::span<const u32>) {}
+                                     std::span<const u32>);
+    void InsertUploadMemoryBarrier() {}
     // A pooled image whose first use defines none of it (LeaveWithoutContents).
     template <class I>
     void TransitionImageLayout(I&) {
@@ -166,10 +165,10 @@ struct TestRuntime {
     bool HasNativeBgr() const {
         return false;
     }
-    // Reached by UpdateRenderTargets' paths; none of these tests copies or converts images.
-    // TransitionImageLayout and CanUploadMSAA are the pool's, above.
-    void CopyImage(auto&, auto&, auto) {
-        FAIL("Unexpected image copy");
+    std::optional<std::vector<VideoCommon::ImageCopy>> image_copies;
+    void CopyImage(auto&, auto&, std::span<const VideoCommon::ImageCopy> copies) {
+        REQUIRE(image_copies.has_value());
+        image_copies->insert(image_copies->end(), copies.begin(), copies.end());
     }
     void CopyImageMSAA(auto&, auto&, auto) {
         FAIL("Unexpected multisampled image copy");
@@ -244,7 +243,55 @@ struct TestImage : VideoCommon::ImageBase {
                 }
             }
         }
+        if (True(flags & VideoCommon::ImageFlagBits::SparseLayers)) {
+            gpu_bytes.resize(info.resources.layers);
+            sparse_mip_bytes.resize(info.resources.layers);
+            for (const auto& copy : copies) {
+                const u32 layer = copy.image_subresource.base_layer;
+                StoreSparseMip(layer, copy.image_subresource.base_level,
+                               map.mapped_span[copy.buffer_offset]);
+            }
+        }
         runtime->uploaded.push_back(gpu_addr);
+    }
+    std::vector<u32> BindLayers(std::span<const u32> layers) {
+        layer_bind_requests.emplace_back(layers.begin(), layers.end());
+        std::vector<u32> bound;
+        bool allocation_refused = false;
+        for (const u32 layer : layers) {
+            if (!CanBindSparseLayer(layer)) {
+                continue;
+            }
+            if (std::ranges::find(sparse_bound_layers, layer) == sparse_bound_layers.end()) {
+                if (allocation_refused) {
+                    continue;
+                }
+                if (refuse_layer == layer && layer_refusals != 0) {
+                    --layer_refusals;
+                    allocation_refused = true;
+                    continue;
+                }
+                sparse_bound_layers.push_back(layer);
+            }
+            bound.push_back(layer);
+        }
+        return bound;
+    }
+    bool CanBindSparseLayer(u32 layer) const {
+        return sparse_bound_layers.size() < sparse_layer_limit ||
+               std::ranges::find(sparse_bound_layers, layer) != sparse_bound_layers.end();
+    }
+    u32 SparseLayerBackedMips(u32 layer) const {
+        const bool bound =
+            std::ranges::find(sparse_bound_layers, layer) != sparse_bound_layers.end();
+        const s32 first =
+            bound ? 0 : (shared_sparse_layer_tail ? sparse_tail_level : info.resources.levels);
+        return (1U << info.resources.levels) - (1U << first);
+    }
+    void StoreSparseMip(u32 layer, s32 level, u8 value) {
+        uploaded_layers.push_back(layer);
+        gpu_bytes.at(layer) = value;
+        sparse_mip_bytes.at(layer).at(level) = value;
     }
     bool BindTiles(std::span<const VideoCommon::LevelRect>) {
         ++tile_bind_attempts;
@@ -257,6 +304,11 @@ struct TestImage : VideoCommon::ImageBase {
         shares_zero_tile = false;
         std::ranges::fill(gpu_bytes, 0);
         return true;
+    }
+    bool ResetTiles() {
+        ++tile_reset_attempts;
+        std::ranges::fill(gpu_bytes, 0);
+        return !std::exchange(refuse_next_tile_reset, false);
     }
     bool SparseTilesShareZeroBlock() const {
         return shares_zero_tile;
@@ -281,9 +333,36 @@ struct TestImage : VideoCommon::ImageBase {
     std::vector<u8> gpu_bytes;
     std::shared_ptr<int> lifetime;
     u32 tile_bind_attempts{};
+    u32 tile_reset_attempts{};
     bool refuse_next_tile_bind{};
+    bool refuse_next_tile_reset{};
     bool shares_zero_tile{};
+    u32 sparse_layer_limit{3};
+    std::optional<u32> refuse_layer;
+    u32 layer_refusals{};
+    bool shared_sparse_layer_tail{};
+    s32 sparse_tail_level{};
+    std::vector<std::array<u8, VideoCommon::MAX_MIP_LEVELS>> sparse_mip_bytes;
+    std::vector<u32> sparse_bound_layers;
+    std::vector<u32> uploaded_layers;
+    std::vector<std::vector<u32>> layer_bind_requests;
 };
+
+void TestRuntime::AccelerateImageUploadLayers(
+    TestImage& image, const TestAsyncBuffer& staging,
+    std::span<const VideoCommon::SwizzleParameters> swizzles, std::span<const u32> layers) {
+    REQUIRE(allow_cpu_uploads);
+    REQUIRE(True(image.flags & VideoCommon::ImageFlagBits::SparseLayers));
+    image.gpu_bytes.resize(image.info.resources.layers);
+    image.sparse_mip_bytes.resize(image.info.resources.layers);
+    for (size_t i = 0; i < layers.size(); ++i) {
+        for (const auto& swizzle : swizzles) {
+            image.StoreSparseMip(
+                layers[i], swizzle.level,
+                staging.mapped_span[i * image.info.layer_stride + swizzle.buffer_offset]);
+        }
+    }
+}
 
 struct TestImageView : VideoCommon::ImageViewBase {
     TestImageView(TestRuntime&, const VideoCommon::ImageViewInfo& info, VideoCommon::ImageId id,
@@ -421,6 +500,10 @@ struct TextureCacheTestAccess {
         return cache.FindImage(info, gpu_addr, RelaxedOptions{}, &retry);
     }
     template <class C>
+    static ImageId Join(C& cache, const ImageInfo& info, GPUVAddr gpu_addr, DAddr cpu_addr) {
+        return cache.JoinImages(info, gpu_addr, cpu_addr);
+    }
+    template <class C>
     static void WriteGpu(C& cache, ImageId id, std::vector<u8> bytes) {
         auto& image = cache.slot_images[id];
         image.gpu_bytes = std::move(bytes);
@@ -474,10 +557,14 @@ struct TextureCacheTestAccess {
         cache.slot_images[right].overlapping_images.push_back(left);
     }
     template <class C>
-    static void Delete(C& cache, ImageId id) {
+    static void RegisterAllocation(C& cache, ImageId id) {
         const auto alloc = cache.slot_image_allocs.insert();
         cache.image_allocs_table.emplace(cache.slot_images[id].gpu_addr, alloc);
         cache.slot_image_allocs[alloc].images.push_back(id);
+    }
+    template <class C>
+    static void Delete(C& cache, ImageId id) {
+        RegisterAllocation(cache, id);
         cache.UnregisterImage(id);
         cache.DeleteImage(id);
     }
@@ -492,6 +579,13 @@ struct TextureCacheTestAccess {
     template <class C>
     static void PrepareWrite(C& cache, ImageId id) {
         cache.PrepareImage(id, true, false);
+    }
+    template <class C>
+    static void PrepareWrite(C& cache, ImageId id, const SubresourceRange& range) {
+        const auto& info = cache.slot_images[id].info;
+        const auto view =
+            cache.FindOrEmplaceImageView(id, ImageViewInfo{ImageViewType::e2D, info.format, range});
+        cache.PrepareImageView(view, true, false);
     }
     template <class C>
     static void ScheduleDecode(C& cache, ImageId id, size_t bytes) {
@@ -624,6 +718,79 @@ struct Fixture {
 
 } // namespace
 
+TEST_CASE("Joining a render target from inside a layered image preserves the layer pitch",
+          "[video_core][texture_cache][join_layer_pitch]") {
+    using namespace VideoCommon;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    Fixture fixture;
+    fixture.runtime.image_copies.emplace();
+
+    ImageInfo existing = MakeInfo();
+    existing.size = {32, 32, 1};
+    existing.format = VideoCore::Surface::PixelFormat::R16G16B16A16_FLOAT;
+    existing.block = {0, 2, 0};
+    existing.resources = {3, 4};
+    existing.layer_stride = CalculateLayerStride(existing);
+    existing.maybe_unaligned_layer_stride = CalculateLayerSize(existing);
+    const ImageId array = Access::Insert(*fixture.cache, existing, gpu_addr, cpu_addr);
+    Access::RegisterAllocation(*fixture.cache, array);
+    Access::WriteGpu(*fixture.cache, array, {});
+
+    Tegra::Engines::Maxwell3D::Regs::RenderTargetConfig rt{};
+    rt.width = existing.size.width;
+    rt.height = existing.size.height;
+    rt.format = Tegra::RenderTargetFormat::R16G16B16A16_FLOAT;
+    rt.tile_mode.block_height.Assign(existing.block.height);
+    rt.depth.Assign(1);
+    const ImageInfo target{rt, Tegra::Texture::MsaaMode::Msaa1x1};
+    const ImageId joined = Access::Join(*fixture.cache, target, gpu_addr + existing.layer_stride,
+                                       cpu_addr + existing.layer_stride);
+    const auto& image = Access::Image(*fixture.cache, joined);
+    CHECK(image.gpu_addr == gpu_addr);
+    CHECK(image.info.resources == existing.resources);
+    CHECK(image.info.layer_stride == existing.layer_stride);
+    CHECK(image.info.maybe_unaligned_layer_stride == existing.maybe_unaligned_layer_stride);
+    CHECK(image.guest_size_bytes == CalculateGuestSizeInBytes(existing));
+    const auto base = image.TryFindBase(gpu_addr + existing.layer_stride);
+    REQUIRE(base.has_value());
+    CHECK(base->layer == 1);
+    CHECK(base->level == 0);
+    REQUIRE(fixture.runtime.image_copies->size() == 3);
+    for (const auto& copy : *fixture.runtime.image_copies) {
+        CHECK(copy.src_subresource.num_layers == 4);
+        CHECK(copy.dst_subresource.num_layers == 4);
+    }
+    CHECK(fixture.runtime.uploaded.empty());
+}
+
+TEST_CASE("An interior mip cannot supply missing pitch to a larger render target",
+          "[video_core][texture_cache][join_layer_pitch]") {
+    using namespace VideoCommon;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    ImageInfo existing = MakeInfo();
+    existing.size = {32, 32, 1};
+    existing.format = VideoCore::Surface::PixelFormat::R16G16B16A16_FLOAT;
+    existing.resources = {2, 4};
+    existing.layer_stride = CalculateLayerStride(existing);
+    existing.maybe_unaligned_layer_stride = CalculateLayerSize(existing);
+    const ImageBase image{existing, gpu_addr, cpu_addr};
+    const u32 offset = existing.layer_stride + CalculateMipLevelOffsets(existing)[1];
+    REQUIRE(image.TryFindBase(gpu_addr + offset) == SubresourceBase{1, 1});
+
+    ImageInfo target = existing;
+    target.size = {64, 64, 1};
+    target.resources = {1, 1};
+    target.layer_stride = target.maybe_unaligned_layer_stride = 0;
+    CHECK_FALSE(ResolveOverlap(target, gpu_addr + offset, cpu_addr + offset, image, true, false,
+                               false).has_value());
+
+    target.layer_stride = existing.layer_stride;
+    CHECK(ResolveOverlap(target, gpu_addr + offset, cpu_addr + offset, image, true, false,
+                         false).has_value());
+}
+
 TEST_CASE("A refused sparse tile bind leaves the upload pending for read-only preparation",
           "[video_core][texture_cache][sparse_tile_retry]") {
     using VideoCommon::ImageFlagBits;
@@ -737,6 +904,407 @@ TEST_CASE("A successful sparse reload while preparing a GPU write consumes the p
     CHECK(image.tile_bind_attempts == 3);
     CHECK(f.runtime.uploaded == std::vector<GPUVAddr>{gpu_addr});
     CHECK(image.gpu_bytes.at(0) == 0x33);
+}
+
+TEST_CASE("Sparse layer refresh retries only layers omitted by a transient refusal",
+          "[video_core][texture_cache][sparse_layer_retry]") {
+    using VideoCommon::ImageFlagBits;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    constexpr u32 layer_stride = 512;
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.size = {16, 8, 1};
+    info.resources.layers = 3;
+    info.layer_stride = layer_stride;
+    info.maybe_unaligned_layer_stride = layer_stride;
+    f.runtime.allow_cpu_uploads = true;
+    const auto id = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    auto& image = Access::Image(cache, id);
+    image.flags |= ImageFlagBits::SparseLayers | ImageFlagBits::Unbacked;
+    bool discover = false;
+    bool capped = false;
+    bool writable = false;
+    SECTION("Explicit dirty layers") {}
+    SECTION("Empty mask discovers only written layers") {
+        discover = true;
+    }
+    SECTION("The image cap retires the excluded layer") {
+        capped = true;
+    }
+    SECTION("A successful writable rebind uploads before the GPU write") {
+        writable = true;
+    }
+    SECTION(
+        "A writable shared mip tail retires the deferred upload if the layer still cannot bind") {
+        writable = true;
+        image.shared_sparse_layer_tail = true;
+    }
+
+    const u64 previous_low = Tegra::g_nx2_sparse_low.load();
+    const u64 previous_high = Tegra::g_nx2_sparse_high.load();
+    if (discover) {
+        Tegra::Nx2AddSparseSpan(gpu_addr, image.guest_size_bytes);
+        Tegra::Nx2SparseRegionCreated(gpu_addr, image.guest_size_bytes, layer_stride);
+        Tegra::Nx2SparseBlockWritten(gpu_addr, 0);
+        Tegra::Nx2SparseBlockWritten(gpu_addr, 2);
+    } else {
+        image.flags &= ~ImageFlagBits::CpuModified;
+        cache.WriteMemory(cpu_addr, 1);
+        cache.WriteMemory(cpu_addr + 2 * layer_stride, 1);
+    }
+    SCOPE_EXIT {
+        if (discover) {
+            Tegra::Nx2SparseRegionDestroyed(gpu_addr);
+            Tegra::g_nx2_sparse_low.store(previous_low);
+            Tegra::g_nx2_sparse_high.store(previous_high);
+        }
+    };
+    f.bytes[0] = 0x11;
+    f.bytes[2 * layer_stride] = 0x22;
+    if (capped) {
+        image.sparse_layer_limit = 1;
+    } else {
+        image.refuse_layer = 2;
+        image.layer_refusals = image.shared_sparse_layer_tail ? 2 : 1;
+    }
+
+    const std::vector<u32> expected_uploads =
+        image.shared_sparse_layer_tail ? std::vector<u32>{0} : std::vector<u32>{0, 2};
+    if (writable) {
+        Access::PrepareWrite(cache, id);
+        CHECK(image.uploaded_layers == expected_uploads);
+        REQUIRE(image.gpu_bytes.size() == 3);
+        CHECK(image.gpu_bytes.at(2) == (image.shared_sparse_layer_tail ? 0 : 0x22));
+        image.gpu_bytes.at(2) = 0x33;
+    } else {
+        Access::PrepareRead(cache, id);
+        CHECK(image.uploaded_layers == std::vector<u32>{0});
+        REQUIRE(image.gpu_bytes.size() == 3);
+        CHECK(image.gpu_bytes.at(0) == 0x11);
+        CHECK(True(image.flags & ImageFlagBits::CpuModified) == !capped);
+        if (!capped) {
+            CHECK(image.dirty_layers == std::vector<u64>{0, 0, 1});
+        }
+    }
+
+    Access::PrepareRead(cache, id);
+    CHECK_FALSE(True(image.flags & ImageFlagBits::CpuModified));
+    CHECK(image.dirty_layers.empty());
+    if (capped) {
+        CHECK(image.layer_bind_requests == std::vector<std::vector<u32>>{{0, 2}});
+        CHECK(image.uploaded_layers == std::vector<u32>{0});
+    } else if (writable) {
+        CHECK(image.layer_bind_requests == std::vector<std::vector<u32>>{{0, 2}, {0, 1, 2}});
+        CHECK(image.uploaded_layers == expected_uploads);
+        CHECK(image.gpu_bytes.at(2) == 0x33);
+    } else {
+        CHECK(image.layer_bind_requests == std::vector<std::vector<u32>>{{0, 2}, {2}});
+        CHECK(image.uploaded_layers == std::vector<u32>{0, 2});
+        CHECK(image.gpu_bytes.at(2) == 0x22);
+    }
+}
+
+TEST_CASE("Sparse layer retry uploads ordinary mips without overwriting a written shared tail",
+          "[video_core][texture_cache][sparse_layer_retry]") {
+    using VideoCommon::ImageFlagBits;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.resources = {3, 2};
+    info.layer_stride = VideoCommon::CalculateLayerStride(info);
+    info.maybe_unaligned_layer_stride = VideoCommon::CalculateLayerSize(info);
+    f.runtime.allow_cpu_uploads = true;
+    const auto id = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    auto& image = Access::Image(cache, id);
+    image.flags |= ImageFlagBits::SparseLayers | ImageFlagBits::Unbacked;
+    image.flags &= ~ImageFlagBits::CpuModified;
+    SECTION("CPU unswizzle") {}
+    SECTION("Accelerated upload") {
+        image.flags |= ImageFlagBits::AcceleratedUpload;
+    }
+    image.shared_sparse_layer_tail = true;
+    image.sparse_tail_level = 2;
+    image.refuse_layer = 1;
+    image.layer_refusals = 2;
+    f.bytes[0] = 0x01;
+    for (size_t level = 0; level < 3; ++level) {
+        f.bytes[info.layer_stride + image.mip_level_offsets[level]] = static_cast<u8>(0x10 + level);
+    }
+    const auto sampling_before_write = cache.SamplingChangeSerial();
+    cache.WriteMemory(cpu_addr, 1);
+    CHECK(cache.SamplingChangeSerial() != sampling_before_write);
+    cache.WriteMemory(cpu_addr + info.layer_stride, info.layer_stride);
+
+    Access::PrepareWrite(cache, id, {{2, 1}, {1, 1}});
+    REQUIRE(image.layer_bind_requests == std::vector<std::vector<u32>>{{0, 1}, {0, 1}});
+    REQUIRE(image.sparse_mip_bytes.size() == 2);
+    auto& layer = image.sparse_mip_bytes.at(1);
+    CHECK(layer[0] == 0);
+    CHECK(layer[1] == 0);
+    layer[2] = 0x82;
+
+    Access::PrepareRead(cache, id);
+    CHECK(image.layer_bind_requests == std::vector<std::vector<u32>>{{0, 1}, {0, 1}, {1}});
+    CHECK(layer[0] == 0x10);
+    CHECK(layer[1] == 0x11);
+    CHECK(layer[2] == 0x82);
+    CHECK_FALSE(True(image.flags & ImageFlagBits::CpuModified));
+}
+
+TEST_CASE("Unmapping a tile of a zero-block sparse image resets it in place on its next use",
+          "[video_core][texture_cache][sparse_tile_unmap]") {
+    using VideoCommon::ImageFlagBits;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    constexpr size_t gob_bytes = 512;
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.size = {32, 8, 1};
+    f.runtime.allow_cpu_uploads = true;
+    const auto id = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    auto other_info = MakeInfo();
+    other_info.size = {16, 8, 1};
+    const auto other_id = Access::Insert(cache, other_info, gpu_addr + 0x8000, cpu_addr + 0x8000);
+    auto& other = Access::Image(cache, other_id);
+    other.flags &= ~ImageFlagBits::CpuModified;
+    auto& image = Access::Image(cache, id);
+    image.flags |= ImageFlagBits::SparseTiles | ImageFlagBits::Unbacked;
+    image.flags &= ~ImageFlagBits::CpuModified;
+    image.shares_zero_tile = true;
+    image.gpu_bytes.assign(info.size.width * info.size.height * 4, 0x55);
+    Tegra::Nx2SparseRegionCreated(gpu_addr, image.guest_size_bytes, gob_bytes);
+    SCOPE_EXIT { Tegra::Nx2SparseRegionDestroyed(gpu_addr); };
+    Tegra::Nx2SparseBlockWritten(gpu_addr, 0);
+    DAddr backing = cpu_addr;
+    bool moved = false;
+    bool gmmu_unmap = false;
+    SECTION("The same device memory stays mapped") {}
+    SECTION("The GPU range moves to other device memory") {
+        moved = true;
+        backing = cpu_addr + 0x10000;
+        f.memory->Map(gpu_addr, backing, 0x10000, Tegra::PTEKind::PITCH, true);
+        SECTION("Mapped over the old mapping") {}
+        SECTION("Unmapped from the GMMU first") {
+            gmmu_unmap = true;
+        }
+    }
+    f.bytes[backing - cpu_addr] = 0x11;
+    Access::LinkOverlap(cache, id, other_id);
+    image.aliased_images.push_back({.copies = {}, .id = other_id});
+    other.aliased_images.push_back({.copies = {}, .id = id});
+    image.flags |= ImageFlagBits::Alias;
+    other.flags |= ImageFlagBits::Alias;
+
+    const auto sampling_before_unmap = cache.SamplingChangeSerial();
+    cache.UnmapMemory(cpu_addr + gob_bytes, gob_bytes);
+    CHECK(cache.SamplingChangeSerial() != sampling_before_unmap);
+    if (gmmu_unmap) {
+        const auto sampling_before_remap = cache.SamplingChangeSerial();
+        cache.UnmapGPUMemory(f.memory->GetID(), gpu_addr, 0x10000);
+        CHECK(cache.SamplingChangeSerial() != sampling_before_remap);
+        REQUIRE(True(image.flags & ImageFlagBits::SparseTilesRemapped));
+        REQUIRE_FALSE(True(image.flags & ImageFlagBits::Remapped));
+    }
+    REQUIRE(True(image.flags & ImageFlagBits::SparseTilesUnmapped));
+    REQUIRE(True(image.flags & ImageFlagBits::Registered));
+
+    // A lookup moves it onto the memory mapped now but leaves the reset, which waits for the
+    // GPU, to its next use.
+    Access::Find(cache, info, gpu_addr);
+    CHECK(image.tile_reset_attempts == 0);
+    CHECK(True(image.flags & ImageFlagBits::SparseTilesUnmapped));
+    CHECK(image.cpu_addr == backing);
+
+    image.refuse_next_tile_reset = true;
+    Access::PrepareRead(cache, id);
+    CHECK(image.tile_reset_attempts == 1);
+    CHECK(True(image.flags & ImageFlagBits::SparseTilesUnmapped));
+    CHECK(True(image.flags & ImageFlagBits::Registered));
+    CHECK(image.gpu_bytes.at(16 * 4) == 0);
+
+    Access::PrepareRead(cache, id);
+    CHECK(image.tile_reset_attempts == 2);
+    CHECK_FALSE(True(image.flags & ImageFlagBits::SparseTilesUnmapped));
+    CHECK_FALSE(True(image.flags & ImageFlagBits::CpuModified));
+    CHECK(f.runtime.uploaded == std::vector<GPUVAddr>{gpu_addr, gpu_addr});
+    CHECK(image.gpu_bytes.at(0) == 0x11);
+    CHECK(image.gpu_bytes.at(16 * 4) == 0);
+    CHECK(image.cpu_addr == backing);
+    // Links found over memory that stayed mapped still hold; those over the old memory go.
+    CHECK(image.aliased_images.size() == (moved ? 0 : 1));
+    CHECK(image.overlapping_images.size() == (moved ? 0 : 1));
+    CHECK(other.aliased_images.size() == (moved ? 0 : 1));
+    CHECK(other.overlapping_images.size() == (moved ? 0 : 1));
+    CHECK(True(image.flags & ImageFlagBits::Alias) == !moved);
+    CHECK(True(other.flags & ImageFlagBits::Alias) == !moved);
+    CHECK_FALSE(True(image.flags & ImageFlagBits::Remapped));
+    CHECK_FALSE(True(image.flags & ImageFlagBits::SparseTilesRemapped));
+
+    Access::PrepareRead(cache, id);
+    CHECK(image.tile_reset_attempts == 2);
+    CHECK(f.runtime.uploaded.size() == 2);
+
+    // A guest write to the backing mapped now reaches the image.
+    f.bytes[backing - cpu_addr] = 0x22;
+    cache.WriteMemory(backing, 1);
+    CHECK(True(image.flags & ImageFlagBits::CpuModified));
+    Access::PrepareRead(cache, id);
+    CHECK(image.gpu_bytes.at(0) == 0x22);
+}
+
+TEST_CASE("A fresh lookup finds a kept sparse image after its tiles are remapped",
+          "[video_core][texture_cache][sparse_tile_unmap]") {
+    using VideoCommon::ImageFlagBits;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    constexpr size_t gob_bytes = 512;
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.size = {32, 8, 1};
+    info.native_tiling = true;
+    f.runtime.allow_cpu_uploads = true;
+    const auto id = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    bool covered = false;
+    SECTION("No other image covers the new backing") {}
+    SECTION("Another image covers the new backing") {
+        covered = true;
+        auto other_info = MakeInfo();
+        other_info.size = {16, 8, 1};
+        Access::Insert(cache, other_info, 0x200000, cpu_addr + 0x10000);
+    }
+    auto& image = Access::Image(cache, id);
+    image.flags |= ImageFlagBits::SparseTiles | ImageFlagBits::Unbacked;
+    image.flags &= ~ImageFlagBits::CpuModified;
+    image.shares_zero_tile = true;
+    REQUIRE(Access::Find(cache, info, gpu_addr) == id);
+    Tegra::Nx2SparseRegionCreated(gpu_addr, image.guest_size_bytes, gob_bytes);
+    SCOPE_EXIT { Tegra::Nx2SparseRegionDestroyed(gpu_addr); };
+    Tegra::Nx2SparseBlockWritten(gpu_addr, 0);
+    f.bytes[0x10000] = 0x11;
+
+    f.memory->Map(gpu_addr, cpu_addr + 0x10000, 0x10000, Tegra::PTEKind::PITCH, true);
+    cache.UnmapGPUMemory(f.memory->GetID(), gpu_addr, 0x10000);
+    CHECK(True(image.flags & ImageFlagBits::SparseTilesRemapped));
+    CHECK_FALSE(True(image.flags & ImageFlagBits::Remapped));
+
+    // The lookup moves it onto the memory mapped now first; only another image there makes it
+    // Remapped, which a lookup skips.
+    CHECK((Access::Find(cache, info, gpu_addr) == id) == !covered);
+    CHECK_FALSE(True(image.flags & ImageFlagBits::SparseTilesRemapped));
+    CHECK(True(image.flags & ImageFlagBits::Remapped) == covered);
+    CHECK(image.cpu_addr == cpu_addr + 0x10000);
+    CHECK(image.tile_reset_attempts == 0);
+
+    Access::PrepareRead(cache, id);
+    CHECK(image.tile_reset_attempts == 0);
+    CHECK(f.runtime.uploaded == std::vector<GPUVAddr>{gpu_addr});
+    CHECK(image.gpu_bytes.at(0) == 0x11);
+}
+
+TEST_CASE("A GMMU unmap resets a kept sparse image's tiles on its next use",
+          "[video_core][texture_cache][sparse_tile_unmap]") {
+    using VideoCommon::ImageFlagBits;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.size = {32, 8, 1};
+    info.native_tiling = true;
+    f.runtime.allow_cpu_uploads = true;
+    const auto id = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    auto& image = Access::Image(cache, id);
+    image.flags |= ImageFlagBits::SparseTiles | ImageFlagBits::Unbacked;
+    image.flags &= ~ImageFlagBits::CpuModified;
+    image.shares_zero_tile = true;
+    image.gpu_bytes.assign(info.size.width * info.size.height * 4, 0x55);
+
+    bool unmapped = true;
+    f.memory->Unmap(gpu_addr, 0x10000);
+    SECTION("Unmapped") {}
+    SECTION("Reserved again, as a sparse range keeps its unmapped tiles") {
+        f.memory->MapSparse(gpu_addr, 0x10000, false);
+    }
+    SECTION("Mapped again with small pages") {
+        unmapped = false;
+        f.memory->Map(gpu_addr, cpu_addr, 0x10000, Tegra::PTEKind::PITCH, false);
+    }
+    cache.UnmapGPUMemory(f.memory->GetID(), gpu_addr, 0x10000);
+    CHECK(True(image.flags & ImageFlagBits::SparseTilesUnmapped) == unmapped);
+    CHECK(True(image.flags & ImageFlagBits::SparseTilesRemapped) == !unmapped);
+    CHECK_FALSE(True(image.flags & ImageFlagBits::Remapped));
+    Access::PrepareRead(cache, id);
+    CHECK(image.tile_reset_attempts == (unmapped ? 1 : 0));
+    if (unmapped) {
+        CHECK(image.gpu_bytes.at(0) == 0);
+    }
+}
+
+TEST_CASE("Another address space drops a kept sparse image's pending refresh",
+          "[video_core][texture_cache][sparse_tile_unmap]") {
+    using VideoCommon::ImageFlagBits;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.size = {32, 8, 1};
+    info.native_tiling = true;
+    const auto id = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    auto& image = Access::Image(cache, id);
+    image.flags |= ImageFlagBits::SparseTiles | ImageFlagBits::Unbacked;
+    image.flags &= ~ImageFlagBits::CpuModified;
+    image.shares_zero_tile = true;
+    cache.UnmapGPUMemory(f.memory->GetID(), gpu_addr, 0x10000);
+    REQUIRE(True(image.flags & ImageFlagBits::SparseTilesRemapped));
+
+    const size_t owner = image.address_space;
+    image.address_space = owner + 1;
+    CHECK_FALSE(Access::Find(cache, info, gpu_addr) == id);
+    CHECK(True(image.flags & ImageFlagBits::Remapped));
+    CHECK_FALSE(True(image.flags & ImageFlagBits::SparseTilesRemapped));
+    CHECK(True(image.flags & ImageFlagBits::CpuModified));
+    CHECK(image.tile_reset_attempts == 0);
+    image.address_space = owner;
+}
+
+TEST_CASE("Backing a sparse image whole settles its pending tile reset",
+          "[video_core][texture_cache][sparse_tile_unmap]") {
+    using VideoCommon::ImageFlagBits;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    constexpr size_t gob_bytes = 512;
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.size = {32, 8, 1};
+    f.runtime.allow_cpu_uploads = true;
+    const auto id = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    auto& image = Access::Image(cache, id);
+    image.flags |= ImageFlagBits::SparseTiles | ImageFlagBits::Unbacked;
+    image.flags &= ~ImageFlagBits::CpuModified;
+    image.shares_zero_tile = true;
+    Tegra::Nx2SparseRegionCreated(gpu_addr, image.guest_size_bytes, gob_bytes);
+    SCOPE_EXIT { Tegra::Nx2SparseRegionDestroyed(gpu_addr); };
+    Tegra::Nx2SparseBlockWritten(gpu_addr, 0);
+    f.bytes[0] = 0x11;
+
+    cache.UnmapMemory(cpu_addr + gob_bytes, gob_bytes);
+    image.refuse_next_tile_reset = true;
+    Access::PrepareWrite(cache, id);
+    CHECK(image.tile_reset_attempts == 1);
+    REQUIRE_FALSE(image.shares_zero_tile);
+    CHECK_FALSE(True(image.flags & ImageFlagBits::SparseTilesUnmapped));
+    CHECK(image.gpu_bytes.at(0) == 0x11);
+
+    Access::PrepareRead(cache, id);
+    CHECK(image.tile_reset_attempts == 1);
 }
 
 TEST_CASE("Async texture allocation failure retires without uploading",
@@ -882,6 +1450,74 @@ TEST_CASE("Async image downloads and the delete tick both hold the image alive",
         CHECK(f.bytes[0] == 0xA5);
         CHECK(lifetime.expired());
     }
+}
+
+// Both queue a preemptive download, which allocates: a failed allocation reaches the caller.
+static_assert(!noexcept(std::declval<Cache&>().MarkModification(VideoCommon::ImageId{})));
+static_assert(!noexcept(std::declval<Cache&>().MarkStorageWrite(VideoCommon::ImageViewId{})));
+
+TEST_CASE("A read-back image's later GPU writes reach guest memory without a flush",
+          "[video_core][texture_cache][preemptive_download]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    constexpr DAddr cpu_addr = 0x10000;
+    const auto id = Access::Insert(cache, MakeInfo(), 0x100000, cpu_addr);
+    auto& image = Access::Image(cache, id);
+    const size_t size = image.unswizzled_size_bytes;
+    Access::WriteGpu(cache, id, std::vector<u8>(size, 0xA5));
+
+    // Nothing has read it back: GPU writes queue no download.
+    cache.MarkStorageWrite(Access::View(cache, id));
+    REQUIRE_FALSE(cache.HasUncommittedFlushes());
+
+    // The first read flushes synchronously, and later reads count on preemptive downloads.
+    const auto first = cache.GetFlushArea(cpu_addr, 4);
+    REQUIRE(first);
+    REQUIRE_FALSE(first->preemtive);
+    REQUIRE(image.info.forced_flushed);
+
+    image.gpu_bytes.assign(size, 0x5A);
+    SECTION("A storage image write") {
+        cache.MarkStorageWrite(Access::View(cache, id));
+    }
+    SECTION("A blit, copy or DMA destination") {
+        Access::PrepareWrite(cache, id);
+    }
+    SECTION("A modification marked by image id") {
+        cache.MarkModification(id);
+    }
+    const auto second = cache.GetFlushArea(cpu_addr, 4);
+    REQUIRE(second);
+    REQUIRE(second->preemtive);
+    REQUIRE(cache.HasUncommittedFlushes());
+
+    cache.CommitAsyncFlushes();
+    f.runtime.completed_tick = f.runtime.current_tick;
+    cache.PopAsyncFlushes();
+    CHECK(f.bytes[0] == 0x5A);
+    CHECK(f.bytes[size - 1] == 0x5A);
+}
+
+TEST_CASE("A deleted image's queued download does not stand in for its slot's next image",
+          "[video_core][texture_cache][preemptive_download]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    const auto id = Access::Insert(cache, MakeInfo(), 0x100000, 0x10000);
+    const size_t size = Access::Image(cache, id).unswizzled_size_bytes;
+    Access::WriteGpu(cache, id, std::vector<u8>(size, 0xA5));
+    Access::QueueDownload(cache, id);
+    Access::Delete(cache, id);
+    REQUIRE(Access::Insert(cache, MakeInfo(), 0x104000, 0x14000) == id);
+
+    Access::Image(cache, id).info.forced_flushed = true;
+    Access::WriteGpu(cache, id, std::vector<u8>(size, 0x5A));
+    cache.MarkStorageWrite(Access::View(cache, id));
+
+    cache.CommitAsyncFlushes();
+    f.runtime.completed_tick = f.runtime.current_tick;
+    cache.PopAsyncFlushes();
+    CHECK(f.bytes[0] == 0xA5);
+    CHECK(f.bytes[0x4000] == 0x5A);
 }
 
 TEST_CASE("Deleting an image cancels only its queued unswizzle",
@@ -1502,4 +2138,34 @@ TEST_CASE("The collector writes its victims back after one GPU wait",
             CHECK(Access::ImagesIn(cache, 0x10000 + i * GuestSize, GuestSize) == 1);
         }
     }
+}
+
+TEST_CASE("Xenoblade hints the rest of its colour formats in the Maxwell GOB order",
+          "[video_core][texture_cache][gob_layout]") {
+    using namespace VideoCommon;
+    using Format = VideoCore::Surface::PixelFormat;
+
+    // DE's skin, terrain and shading-ramp textures are A8B8G8R8. The R8 and BCn upload rule
+    // misses them, so the cache takes the Maxwell order for any other 2D colour format.
+    CHECK(IsXenobladeColourGobFormat(Format::A8B8G8R8_UNORM));
+    CHECK(IsXenobladeColourGobFormat(Format::A2B10G10R10_UNORM));
+    CHECK(IsXenobladeColourGobFormat(Format::B8G8R8A8_UNORM));
+    CHECK_FALSE(IsXenobladeColourGobFormat(Format::R8_UNORM));
+    CHECK_FALSE(IsXenobladeColourGobFormat(Format::BC7_UNORM));
+    CHECK_FALSE(IsXenobladeColourGobFormat(Format::BC1_RGBA_UNORM));
+    CHECK_FALSE(IsXenobladeColourGobFormat(Format::D32_FLOAT));
+    CHECK_FALSE(IsXenobladeColourGobFormat(Format::S8_UINT));
+
+    CHECK(IsXenobladeSwitch2Title(0x0400FF500E34A001ULL));
+    CHECK(IsXenobladeSwitch2Title(0x0400E95004038001ULL));
+    CHECK(IsXenobladeSwitch2Title(0x0400453019AA8001ULL));
+    CHECK_FALSE(IsXenobladeSwitch2Title(0x0400C3F00006E000ULL));
+
+    // A render target the GPU drew stays native only for the whole range the descriptor asks for,
+    // so a partly covered range still takes the Maxwell order and a smaller target cannot force
+    // an uploaded atlas native.
+    CHECK(CoversGuestRange(0x1000, 0x2000, 0x1000, 0x1000));
+    CHECK(CoversGuestRange(0x1000, 0x2000, 0x1800, 0x800));
+    CHECK_FALSE(CoversGuestRange(0x1000, 0x2000, 0x1800, 0x900));
+    CHECK_FALSE(CoversGuestRange(0x1100, 0x2000, 0x1000, 0x100));
 }

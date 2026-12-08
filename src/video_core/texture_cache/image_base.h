@@ -71,6 +71,14 @@ enum class ImageFlagBits : u32 {
     /// has nowhere else to put it): its layers are uploaded as they are written like the sparse
     /// ones, where a full upload of it is over a gigabyte.
     StreamedLayers = 1 << 27,
+    /// A SparseTiles image whose guest tiles were unmapped: before its next use its blocks go
+    /// back to the zeroed one and the tiles mapped then are loaded again (TextureCache::
+    /// RefreshUnmappedSparseTiles), instead of deleting and re-creating the image.
+    SparseTilesUnmapped = 1 << 28,
+    /// A SparseTiles image sharing a zeroed block whose GPU range the GMMU changed: before its
+    /// next use its views of guest memory are made again and the tiles mapped then are loaded.
+    /// It is not Remapped, so lookups keep finding it (TextureCache::UnmapGPUMemory).
+    SparseTilesRemapped = 1 << 29,
 };
 DECLARE_ENUM_FLAG_OPERATORS(ImageFlagBits)
 
@@ -134,8 +142,8 @@ struct ImageBase {
     u32 converted_size_bytes = 0;
     u32 scale_rating = 0;
     u32 host_level_offset = 0; ///< Guest mip level held by host mip 0 (see TrimmedLevels).
-    /// Large layered images uploaded by layer: one bit per layer written since the last upload
-    /// while CpuModified. Empty while CpuModified means the whole image.
+    /// Layered images: one bit per dirty layer, or one guest mip mask per SparseLayers layer.
+    /// Empty while CpuModified means a full refresh or sparse discovery.
     std::vector<u64> dirty_layers;
     /// SparseTiles images: the guest byte ranges (offset, size) written since the last upload while
     /// CpuModified. Empty while CpuModified means all of it that can hold data.

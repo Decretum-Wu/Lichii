@@ -723,6 +723,9 @@ public:
     /// layers that have memory afterwards (a cap per image can leave some out).
     std::vector<u32> BindLayers(std::span<const u32> layers);
 
+    bool CanBindSparseLayer(u32 layer) const;
+    u32 SparseLayerBackedMips(u32 layer) const;
+
     /// SparseTiles images: gives the host sparse blocks under `rects` (and the mip tail, for
     /// levels in it) device memory where they have none yet. False if that failed.
     bool BindTiles(std::span<const VideoCommon::LevelRect> rects);
@@ -746,6 +749,11 @@ public:
     /// SparseTiles images sharing a zeroed block, before the GPU renders into them: every block
     /// gets memory of its own, all cleared (the caller loads the data again). False on failure.
     bool BackTilesWhole();
+
+    /// SparseTiles images sharing a zeroed block: every block with memory of its own goes back to
+    /// the zeroed block and the image is cleared, as if it had just been created. False when the
+    /// image has no zeroed block or the bind fails; after a failed bind it is cleared all the same.
+    bool ResetTiles();
 
     /// Device memory BindLayers has bound to the image's layers (an unbacked image has no other).
     u64 SparseBoundBytes() const noexcept {
@@ -798,6 +806,8 @@ private:
             other.level_tiles.clear();
             tail_level = other.tail_level;
             zero_block = std::exchange(other.zero_block, VK_NULL_HANDLE);
+            zero_memory = other.zero_memory;
+            zero_offset = other.zero_offset;
             tail_memory = std::exchange(other.tail_memory, VK_NULL_HANDLE);
             bound_bytes = other.bound_bytes;
             warned = other.warned;
@@ -842,6 +852,8 @@ private:
         /// SparseTiles: the zeroed block every block without memory of its own is bound to, where
         /// the driver can't sample unbound memory
         VmaAllocation zero_block{};
+        VkDeviceMemory zero_memory{}; ///< zero_block's memory and offset, for ResetTiles
+        VkDeviceSize zero_offset{};
         VmaAllocation tail_memory{};             ///< The mip tail all layers share, if one
         VkDeviceSize bound_bytes{};
         bool warned{};

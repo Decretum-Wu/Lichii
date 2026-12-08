@@ -259,22 +259,31 @@ public:
         PauseCounter();
         // A title that counts without resetting or reporting grows the query by a slot at every
         // submission and render pass, and the query keeps every bank it touches alive. Ocarina of
-        // Time's title screen and file select reached 16,384 slots over 64 banks, while gameplay
-        // windows in Hyrule Field, Kakariko Village, and the Shooting Gallery reach up to 346
-        // slots across two banks. Past 4 banks (1,024 slots), drop the count as a reset would.
+        // Time's title screen and file select reached 16,384 slots over 64 banks, and its gameplay
+        // passes 1,024 slots too (#2969). Past 4 banks (1,024 slots), resolve the count into the
+        // carry as a report would: its banks are freed and the next report still counts it.
         static constexpr size_t MaxRunningQuerySlots = 4 * SamplesQueryBank::BANK_SIZE;
-        if (current_query && current_query->size_slots > MaxRunningQuerySlots) {
-            // It drops a real count. Logged on the 1st, 2nd, 4th, 8th... drop, so a window this
-            // long during gameplay doesn't go unnoticed and a title screen doesn't flood the log.
-            ++bank_bound_resets;
-            if ((bank_bound_resets & (bank_bound_resets - 1)) == 0) {
-                LOG_WARNING(Render_Vulkan,
-                            "Samples query ran {} slots with no reset or report, dropped its "
-                            "count (drop {})",
-                            current_query->size_slots, bank_bound_resets);
-            }
-            ResetCounter();
+        if (!current_query || current_query->size_slots <= MaxRunningQuerySlots) {
+            return;
         }
+        const bool drop = IsTilerQueryDriver(device.GetDriverID());
+        if (!drop && !pending_sync.empty()) {
+            // The next presync resolves the running query with the pending reports.
+            return;
+        }
+        ++bank_bound_folds;
+        if ((bank_bound_folds & (bank_bound_folds - 1)) == 0) {
+            LOG_WARNING(Render_Vulkan,
+                        "Samples query ran {} slots with no reset or report, {} its count ({} {})",
+                        current_query->size_slots, drop ? "dropped" : "carried",
+                        drop ? "drop" : "carry", bank_bound_folds);
+        }
+        if (drop) {
+            ResetCounter();
+            return;
+        }
+        Resolve();
+        sync_values_stash.clear();
     }
 
     bool HasPendingSync() const override {
@@ -299,6 +308,11 @@ public:
         if (pending_sync.empty()) {
             return;
         }
+        Resolve();
+    }
+
+    /// Resolves the pending reports and the running query, whose count becomes the carry.
+    void Resolve() {
         PauseCounter();
         const auto driver_id = device.GetDriverID();
         if (IsTilerQueryDriver(driver_id)) {
@@ -643,9 +657,6 @@ private:
     }
 
     void ReplicateCurrentQueryIfNeeded() {
-        if (pending_sync.empty()) {
-            return;
-        }
         if (!current_query) {
             return;
         }
@@ -745,7 +756,7 @@ private:
     bool has_gpu_carry{};
     VideoCommon::HostQueryBase* current_query;
     bool has_started{};
-    u64 bank_bound_resets{}; ///< Counts CloseCounter dropped once a query outgrew the bank bound.
+    u64 bank_bound_folds{}; ///< Counts queries CloseCounter resolved at the bank bound.
     std::mutex flush_guard;
     std::optional<QueriesPrefixScanPass> queries_prefix_scan_pass;
 };

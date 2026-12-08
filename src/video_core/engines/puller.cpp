@@ -692,24 +692,26 @@ void Puller::ProcessSemaphoreExecute(DmaPusher& dma_pusher, u32 argument) {
         NoteRelease(dma_pusher, address, payload, false, VideoCommon::GpuSplit::Landing::Fenced);
         return;
     }
-    // Acquires: check once after draining; flush pending fences only if not yet met.
+    // Acquires: check once, after any pending release to this word has landed.
     DrainBack();
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Fence);
-    const auto check_word = [&] {
-        const u32 w = ReadSemaphoreWord(dma_pusher, address);
-        const bool ok = operation == 0   ? w == payload
-                        : operation == 2 ? w >= payload
-                        : operation == 3 ? static_cast<s32>(w - payload) >= 0
-                        : operation == 4 ? (w & payload) != 0
-                        : operation == 5 ? (w & payload) == 0
-                                         : true;
-        return std::pair{w, ok};
-    };
-    auto [word, ready] = check_word();
-    if (!ready) {
+    const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address);
+    if (device) {
+        VideoCommon::GpuSplit::Get().Run(
+            [rasterizer = dma_pusher.rasterizer, device = *device] {
+                rasterizer->ReleaseFencesForSemaphore(device);
+            },
+            VideoCommon::DrainSite::FenceRelease);
+    } else {
         ReleaseFences(dma_pusher);
-        std::tie(word, ready) = check_word();
     }
+    const u32 word = ReadSemaphoreWord(dma_pusher, address);
+    const bool ready = operation == 0   ? word == payload
+                       : operation == 2 ? word >= payload
+                       : operation == 3 ? static_cast<s32>(word - payload) >= 0
+                       : operation == 4 ? (word & payload) != 0
+                       : operation == 5 ? (word & payload) == 0
+                                        : true;
     if (!ready) {
         static std::atomic<u32> reported{};
         if (reported.fetch_add(1) < 8) {

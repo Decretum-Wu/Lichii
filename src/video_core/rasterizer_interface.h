@@ -106,6 +106,10 @@ public:
         ReleaseFences(false);
     }
 
+    virtual void ReleaseFencesForSemaphore([[maybe_unused]] DAddr addr) {
+        ReleaseFences();
+    }
+
     /// Writes the region's query reports to guest memory, waiting for pending host results.
     virtual void FlushQueryResults(DAddr addr, u64 size) {
         FlushRegion(addr, size, VideoCommon::CacheType::QueryCache);
