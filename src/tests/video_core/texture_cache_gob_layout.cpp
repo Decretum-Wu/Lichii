@@ -1227,11 +1227,13 @@ TEST_CASE("An ordinary partial write keeps native GOB order after texture evicti
     REQUIRE_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
 
     f.bytes[0] = 0x73;
-    cache.WriteMemory(cpu_addr, 1);
+    SECTION("An exact one-byte report does not replace the page") {
+        cache.WriteMemory(cpu_addr, 1);
+    }
+    SECTION("A page fault reporting one byte as an entire page is not exact") {
+        cache.WriteMemoryUnknownCoverage(cpu_addr, size);
+    }
     CHECK(f.bytes[1] == 0x5a);
-    CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
-
-    cache.WriteGatheredMemory(cpu_addr, size);
     CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
 
     std::memset(f.bytes, 0x73, size);
@@ -1281,7 +1283,7 @@ TEST_CASE("Rounded guest write fragments cannot replace native GOB provenance",
         ++notifications;
         CHECK(addr == cpu_addr);
         CHECK(length == size);
-        cache.WriteGatheredMemory(addr, length);
+        cache.WriteMemoryUnknownCoverage(addr, length);
     };
     writes.Gather(apply);
     CHECK(notifications == 1);

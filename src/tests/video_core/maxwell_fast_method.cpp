@@ -30,6 +30,7 @@
 #include "video_core/control/channel_state.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/dma_pusher.h"
+#include "video_core/engines/engine_upload.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
@@ -808,7 +809,7 @@ TEST_CASE("GpuSplit CB batching preserves words at the GPU address space end",
     f.Compare();
 }
 
-TEST_CASE("Native GOB software DMA invalidates texture memory with its layout intact",
+TEST_CASE("Native GOB software copies invalidate texture memory with their layout intact",
           "[video_core][gob_layout]") {
     using Tegra::Engines::MaxwellDMA;
     using VideoCommon::CacheType;
@@ -872,12 +873,26 @@ TEST_CASE("Native GOB software DMA invalidates texture memory with its layout in
     call(0x730, 128);
     call(0x734, 1);
 
-    u32 launch = 1u << 9;
     SECTION("Pitch to block linear") {
-        launch |= 1u << 7;
+        dma.CallMethod(f.system, MaxwellDMA::LaunchDmaMethod, (1u << 9) | (1u << 7), true);
     }
-    SECTION("Block linear to block linear") {}
-    dma.CallMethod(f.system, MaxwellDMA::LaunchDmaMethod, launch, true);
+    SECTION("Block linear to block linear") {
+        dma.CallMethod(f.system, MaxwellDMA::LaunchDmaMethod, 1u << 9, true);
+    }
+    SECTION("Block linear inline upload") {
+        Tegra::Engines::Upload::Registers regs{};
+        regs.line_length_in = 64;
+        regs.line_count = 128;
+        regs.dest.address_low = dst;
+        regs.dest.width = 64;
+        regs.dest.height = 128;
+        regs.dest.depth = 1;
+        Tegra::Engines::Upload::State upload{f.memory, regs};
+        upload.BindRasterizer(&recorder);
+        upload.ProcessExec(false);
+        const std::vector<u32> words(2 * page_size / sizeof(u32), 0x5a5a5a5a);
+        upload.ProcessData(words.data(), words.size());
+    }
     f.memory.FlushCaching();
     CHECK(recorder.inner.empty());
     REQUIRE(recorder.direct == InvalidationRecorder::Ranges{{0x20000, page_size},

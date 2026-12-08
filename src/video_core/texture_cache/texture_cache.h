@@ -3135,9 +3135,9 @@ void TextureCache<P>::WriteMemory(DAddr cpu_addr, size_t size) {
 }
 
 template <class P>
-void TextureCache<P>::WriteGatheredMemory(DAddr cpu_addr, size_t size) {
+void TextureCache<P>::WriteMemoryUnknownCoverage(DAddr cpu_addr, size_t size) {
     WriteMemory(cpu_addr, size, UsesZeldaMaxwellGob(Settings::GetCurrentProgramID())
-                                    ? WriteCoverage::Gathered
+                                    ? WriteCoverage::Unknown
                                     : WriteCoverage::Exact);
 }
 
@@ -3168,7 +3168,7 @@ void TextureCache<P>::MarkImageWritten(ImageId image_id, Image& image, DAddr cpu
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
     InvalidateXenobladeGobViews(image);
     const bool native_gob_write = coverage == WriteCoverage::NativeGob;
-    if (coverage != WriteCoverage::Gathered && image.info.native_tiling &&
+    if (coverage != WriteCoverage::Unknown && image.info.native_tiling &&
         (native_gob_write || image.gpu_written || True(image.flags & ImageFlagBits::GpuModified)) &&
         HasGuestRange(image) && False(image.flags & ImageFlagBits::NonContiguous) &&
         cpu_addr <= image.cpu_addr && image.cpu_addr_end - cpu_addr <= size) {

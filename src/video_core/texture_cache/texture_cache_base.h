@@ -276,7 +276,7 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     /// SparseTiles images: notes a written range, uploaded with the next refresh.
     void MarkRangeWritten(Image& image, DAddr cpu_addr, size_t size);
 
-    enum class WriteCoverage { Exact, Gathered, NativeGob };
+    enum class WriteCoverage { Exact, Unknown, NativeGob };
 
     /// What a CPU write of [cpu_addr, +size) does to an image over it.
     void MarkImageWritten(ImageId image_id, Image& image, DAddr cpu_addr, size_t size,
@@ -542,7 +542,7 @@ public:
     /// Mark images in a range as modified from the CPU
     void WriteMemory(DAddr cpu_addr, size_t size);
 
-    void WriteGatheredMemory(DAddr cpu_addr, size_t size);
+    void WriteMemoryUnknownCoverage(DAddr cpu_addr, size_t size);
 
     /// After a DMA copy of [src_addr, +size) to [dest_addr, +size) in guest memory: marks the
     /// images over the destination whose contents guest memory now holds. gpu_written_dest are

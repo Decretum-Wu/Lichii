@@ -582,12 +582,29 @@ void RasterizerOpenGL::PrepareRegionWrite(DAddr addr, u64 size, VideoCommon::Cac
 }
 
 void RasterizerOpenGL::InvalidateRegion(DAddr addr, u64 size, VideoCommon::CacheType which) {
+    InvalidateRegion(addr, size, which, false);
+}
+
+void RasterizerOpenGL::InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> ranges) {
+    const auto which = Settings::SkipCpuInnerInvalidation() ? VideoCommon::CacheType::TextureCache
+                                                           : VideoCommon::CacheType::All;
+    for (const auto& [addr, size] : ranges) {
+        InvalidateRegion(addr, size, which, true);
+    }
+}
+
+void RasterizerOpenGL::InvalidateRegion(DAddr addr, u64 size, VideoCommon::CacheType which,
+                                       bool unknown_coverage) {
     if (addr == 0 || size == 0) {
         return;
     }
     if (True(which & VideoCommon::CacheType::TextureCache)) {
         std::scoped_lock lock{texture_cache.mutex};
-        texture_cache.WriteMemory(addr, size);
+        if (unknown_coverage) {
+            texture_cache.WriteMemoryUnknownCoverage(addr, size);
+        } else {
+            texture_cache.WriteMemory(addr, size);
+        }
     }
     if (True(which & VideoCommon::CacheType::BufferCache)) {
         std::scoped_lock lock{buffer_cache.mutex};
@@ -621,20 +638,24 @@ void RasterizerOpenGL::OnCacheInvalidation(DAddr addr, u64 size) {
     CacheInvalidation(addr, size, false);
 }
 
+void RasterizerOpenGL::OnPageFaultInvalidation(DAddr addr, u64 size) {
+    CacheInvalidation(addr, size, true);
+}
+
 void RasterizerOpenGL::OnCacheInvalidations(std::span<const std::pair<DAddr, u64>> ranges) {
     for (const auto& [addr, size] : ranges) {
         CacheInvalidation(addr, size, true);
     }
 }
 
-void RasterizerOpenGL::CacheInvalidation(DAddr addr, u64 size, bool gathered) {
+void RasterizerOpenGL::CacheInvalidation(DAddr addr, u64 size, bool unknown_coverage) {
     if (addr == 0 || size == 0) {
         return;
     }
     {
         std::scoped_lock lock{texture_cache.mutex};
-        if (gathered) {
-            texture_cache.WriteGatheredMemory(addr, size);
+        if (unknown_coverage) {
+            texture_cache.WriteMemoryUnknownCoverage(addr, size);
         } else {
             texture_cache.WriteMemory(addr, size);
         }

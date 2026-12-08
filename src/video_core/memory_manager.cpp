@@ -1142,6 +1142,12 @@ void MemoryManager::InvalidateRegion(GPUVAddr gpu_addr, size_t size,
     MemoryOperation(gpu_addr, size, true, mapped_big, do_nothing, invalidate_short_pages);
 }
 
+void MemoryManager::InvalidateNativeGobWrite(GPUVAddr gpu_addr, size_t size) const {
+    using VideoCommon::CacheType;
+    InvalidateRegion(gpu_addr, size, CacheType::All & ~CacheType::TextureCache);
+    rasterizer->AccessAccelerateDMA().InvalidateNativeGobWrite(gpu_addr, size);
+}
+
 void MemoryManager::CopyBlock(GPUVAddr gpu_dest_addr, GPUVAddr gpu_src_addr, std::size_t size,
                               VideoCommon::CacheType which) {
     Tegra::Memory::GpuGuestMemoryScoped<u8, GuestMemoryFlags::SafeReadWrite> data(

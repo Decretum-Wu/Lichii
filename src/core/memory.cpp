@@ -1495,7 +1495,7 @@ struct Memory::Impl {
         auto& gpu = system.GPU();
         gpu_device_memory->ApplyOpOnPointer(
             p, core_memory_states[core].scratch_buffer,
-            [&](DAddr address) { gpu.InvalidateRegion(address, size, true); });
+            [&](DAddr address) { gpu.InvalidateFaultedPage(address, size); });
     }
 
 #ifdef HAS_NATIVE_PAGE_PROTECTION

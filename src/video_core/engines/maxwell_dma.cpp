@@ -344,27 +344,10 @@ template <bool safe_read, typename Swizzle>
 void MaxwellDMA::WriteBlockLinear(GPUVAddr address, size_t size, bool native, Swizzle&& swizzle) {
     constexpr auto flags = safe_read ? Memory::GuestMemoryFlags::SafeReadCachedWrite
                                      : Memory::GuestMemoryFlags::UnsafeReadCachedWrite;
-    if (native && VideoCommon::UsesZeldaMaxwellGob(Settings::GetCurrentProgramID())) {
-        using GuestBuffer = Memory::GpuGuestMemory<u8, flags>;
-        struct Output : GuestBuffer {
-            using GuestBuffer::GuestBuffer;
-            using GuestBuffer::IsDataCopy;
-        };
-        Output output(memory_manager, address, size, &write_buffer);
-        swizzle(output);
-        if (size == 0) {
-            return;
-        }
-        if (output.IsDataCopy()) {
-            memory_manager.WriteBlockUnsafe(address, output.data(), size);
-        }
-        memory_manager.InvalidateRegion(
-            address, size, VideoCommon::CacheType::All & ~VideoCommon::CacheType::TextureCache);
-        rasterizer->AccessAccelerateDMA().InvalidateNativeGobWrite(address, size);
-    } else {
-        Memory::GpuGuestMemoryScoped<u8, flags> output(memory_manager, address, size, &write_buffer);
-        swizzle(output);
-    }
+    const bool keep_native = native &&
+                             VideoCommon::UsesZeldaMaxwellGob(Settings::GetCurrentProgramID());
+    Memory::WriteBlockLinear<flags>(memory_manager, address, size, write_buffer, keep_native,
+                                    std::forward<Swizzle>(swizzle));
 }
 
 void MaxwellDMA::CopyPitchToBlockLinear() {
