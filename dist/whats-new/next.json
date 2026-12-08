@@ -1,15 +1,10 @@
 {
-  "summary": "Faster Switch 2 emulation, a choice of home screen, in-app mod installs, and game fixes.",
+  "summary": "Faster Switch 2 emulation, in-app mod installs, and game fixes.",
   "changes": [
     {
       "icon": "cpu",
       "title": "Faster Switch 2 emulation",
       "body": "The GPU and CPU do less work per frame. On one setup, mean FPS in the Mario Kart World 24-kart race-start test rose by 17.4%, then by another 12%. A third round of changes reached 60 FPS during active racing on that setup. Performance varies with hardware, settings, and the scene."
-    },
-    {
-      "icon": "apps",
-      "title": "Choose your home screen",
-      "body": "Channel is a full-screen home for TVs with controller and gyro-pointer navigation. Basic brings back the classic window and library list. The new design is still the default. Switch under Settings → General → Interface."
     },
     {
       "icon": "download",
