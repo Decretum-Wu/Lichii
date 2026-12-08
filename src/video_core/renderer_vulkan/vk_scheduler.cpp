@@ -252,7 +252,8 @@ bool Scheduler::DeferFlush() {
         }
         return s64{500};
     }();
-    if (interval_us <= 0 || !VideoCommon::GpuSplit::OnBackThread() ||
+    if (interval_us <= 0 || !VideoCommon::GpuSplit::Get().Active() ||
+        !VideoCommon::GpuSplit::OwnsScheduler() ||
         std::chrono::steady_clock::now() - last_flush >= std::chrono::microseconds{interval_us}) {
         return false;
     }
@@ -302,7 +303,7 @@ bool Scheduler::WaitSubmitted(u64 tick) {
     const auto start = std::chrono::steady_clock::now();
     auto next_log = start + std::chrono::seconds{2};
     for (u32 spins = 0; !IsSubmitted(tick); ++spins) {
-        if (!split.BackRunning()) {
+        if (!split.BackRunning() && !split.RenderFlushActive()) {
             return IsSubmitted(tick);
         }
         if (const auto now = std::chrono::steady_clock::now(); now >= next_log) {

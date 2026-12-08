@@ -202,6 +202,10 @@ public:
     [[nodiscard]] static bool OnBackThread() {
         return on_back_thread || render_lent;
     }
+    /// Whether the calling thread is GPURender (outside or inside a lent call).
+    [[nodiscard]] static bool OnRenderThread() {
+        return on_render_thread;
+    }
     /// Marks the calling thread as the GPU thread (the front, or the only one without the split).
     static void MarkGpuThread() {
         on_gpu_thread = true;
@@ -606,38 +610,71 @@ public:
             CheckRenderLocks();
         }
     }
+    /// The back: constructs an unlent draw, clear or dispatch in-place in GPURender's ring.
+    template <typename Packet, typename Init>
+    void EmplaceUnlent(Init&& init, UnlentKind kind = UnlentKind::Draw) {
+        ++(kind == UnlentKind::Draw    ? unlend.unlent
+           : kind == UnlentKind::Clear ? clears.unlent
+                                       : dispatches.unlent);
+        const u64 pos = back_entry_start;
+        if (render_follower->Emplace<Packet>(pos, [&](Packet& packet) {
+                packet.position = pos;
+                init(packet);
+            })) {
+            CheckRenderLocks();
+        }
+    }
     /// The back, at each unlent draw: GPURender reads the TIC and TSC pools in these ranges.
     void NotePools(GPUVAddr tic, u64 tic_size, GPUVAddr tsc, u64 tsc_size);
     /// The back, before it writes guest memory without the caches: waits for GPURender while a
     /// draw it has not played reads a pool there (Fritchii's GuardStreamWrite, e18356afa), and
     /// stamps the pages for CheckRenderRead.
     [[nodiscard]] bool Guarding() const {
-        return on_back_thread && render_unlend && render_follower->Pending();
+        if (!on_back_thread || !render_unlend) {
+            return false;
+        }
+        const u64 seq = render_follower->Pushed();
+        if (seq == last_quiet_seq) {
+            return false;
+        }
+        if (!render_follower->Pending()) {
+            last_quiet_seq = seq;
+            return false;
+        }
+        return true;
     }
     void GuardStreamWrite(GPUVAddr gpu_addr, u64 size) {
-        if (Guarding()) [[unlikely]] {
+        if (Guarding()) [[likely]] {
             GuardPools(gpu_addr, size);
         }
     }
     /// The back's direct guest writes, by path, as CheckRenderRead names them.
     enum class Writer : u8 { Word, Block, ConstantData, Payload, Gather, Count };
     void StampWrite(DAddr device_addr, u64 size, Writer writer) {
-        if (Guarding()) [[unlikely]] {
-            const u64 first_page = device_addr >> 12;
-            const u64 last_page = (device_addr + (std::max)(size, u64{1}) - 1) >> 12;
-            const u64 seq = render_follower->Pushed();
-            if (first_page == last_page && first_page == last_stamp_page &&
-                seq == last_stamp_seq && writer == last_stamp_writer) [[likely]] {
-                return;
-            }
-            Stamp(device_addr, size, writer);
-            if (first_page == last_page) {
-                last_stamp_page = first_page;
-                last_stamp_seq = seq;
-                last_stamp_writer = writer;
-            } else {
-                last_stamp_page = ~u64{0};
-            }
+        if (!on_back_thread || !render_unlend) [[unlikely]] {
+            return;
+        }
+        const u64 seq = render_follower->Pushed();
+        if (seq == last_quiet_seq) {
+            return;
+        }
+        const u64 first_page = device_addr >> 12;
+        const u64 last_page = (device_addr + (std::max)(size, u64{1}) - 1) >> 12;
+        if (first_page == last_page && first_page == last_stamp_page &&
+            seq == last_stamp_seq && writer == last_stamp_writer) [[likely]] {
+            return;
+        }
+        if (!render_follower->Pending()) {
+            last_quiet_seq = seq;
+            return;
+        }
+        Stamp(device_addr, size, writer);
+        if (first_page == last_page) {
+            last_stamp_page = first_page;
+            last_stamp_seq = seq;
+            last_stamp_writer = writer;
+        } else {
+            last_stamp_page = ~u64{0};
         }
     }
     /// GPURender reading guest memory for an unlent draw (image uploads): bytes the back wrote
@@ -700,12 +737,29 @@ public:
         idle_hook = hook;
         idle_argument = argument;
     }
+    /// Called on GPURender when woken by RequestIdleHook() or before parking with deferred work.
+    void SetRenderFlushHook(void (*hook)(void*), void* argument) {
+        render_flush_hook = hook;
+        render_flush_argument = argument;
+    }
     /// Any thread: whether the back thread runs (false before it starts and once it stopped).
     [[nodiscard]] bool BackRunning() const {
         return back_running.load(std::memory_order_acquire);
     }
-    /// Any thread: has the back call the idle hook soon, between entries or at once if it sleeps.
+    /// Any thread: whether GPURender is running and handles RequestIdleHook() directly.
+    [[nodiscard]] bool RenderFlushActive() const {
+        return render_flush_active.load(std::memory_order_acquire);
+    }
+    /// Any thread: has the scheduler owner call its flush hook soon, or at once if it sleeps.
     void RequestIdleHook() {
+        if (render_flush_active.load(std::memory_order_acquire)) {
+            render_flush_requested.store(true, std::memory_order_seq_cst);
+            if (render_sleeping.load(std::memory_order_seq_cst)) {
+                render_wake.fetch_add(1, std::memory_order_seq_cst);
+                render_wake.notify_one();
+            }
+            return;
+        }
         hook_requested.store(true, std::memory_order_seq_cst);
         wake.fetch_add(1, std::memory_order_seq_cst);
         wake.notify_one();
@@ -1638,6 +1692,7 @@ private:
     std::unique_ptr<std::atomic<u64>[]> stamps;
     u64 last_stamp_page{~u64{0}};
     u64 last_stamp_seq{~u64{0}};
+    mutable u64 last_quiet_seq{~u64{0}};
     Writer last_stamp_writer{Writer::Count};
     void LogUnlend() const;
     /// Must be 0: uses of GPURender's objects on the back, and of the back's on GPURender
@@ -1685,12 +1740,18 @@ private:
     SiteCounts lend_sites;
     void (*idle_hook)(void*){};
     void* idle_argument{};
+    void (*render_flush_hook)(void*){};
+    void* render_flush_argument{};
     void* (*lend_enter)(void*){};
     void (*lend_leave)(void*, void*){};
     void* lend_argument{};
     alignas(64) std::atomic<bool> hook_requested{};
     std::atomic<bool> back_running{};
     std::atomic<bool> back_quiet{true};
+    alignas(64) std::atomic<bool> render_flush_active{};
+    std::atomic<bool> render_flush_requested{};
+    alignas(64) std::atomic<u32> render_wake{};
+    std::atomic<bool> render_sleeping{};
 
     // 128 bytes: x86 spatial prefetchers pull 64-byte lines in pairs. back_waiting and wake are
     // always touched together by both threads, so they share a block.

@@ -605,7 +605,7 @@ void BufferCacheRuntime::WaitSubmittedTick(u64 tick) {
     // back for it rather than waiting for the back's next submission. If the back has stopped,
     // nothing else uses the scheduler and Wait submits it.
     if (!scheduler.IsSubmitted(tick) && VideoCommon::GpuSplit::Get().Active() &&
-        !VideoCommon::GpuSplit::OnBackThread()) {
+        !VideoCommon::GpuSplit::OwnsScheduler()) {
         VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::ListSubmitWait};
         if (!scheduler.WaitSubmitted(tick)) {
             scheduler.Wait(tick);
@@ -635,6 +635,18 @@ u64 BufferCacheRuntime::SubmitForHostRead() {
     return scheduler.Flush();
 }
 
+u64 BufferCacheRuntime::SubmitUnlentHostRead() {
+    return scheduler.Flush();
+}
+
+u64 BufferCacheRuntime::QueueUnlentHostRead() {
+    const u64 tick = scheduler.CurrentTick();
+    if (!scheduler.DeferFlush()) {
+        scheduler.Flush();
+    }
+    return tick;
+}
+
 u64 BufferCacheRuntime::QueueForHostRead() {
     const BufferArena::ImmediateScope immediate{arena};
     arena.OutsideRenderPass();
@@ -655,7 +667,7 @@ void BufferCacheRuntime::WaitForHostRead(u64 tick) {
     // A queued tick may not be submitted yet. Only the split's back submits: other threads ask it
     // to, as for fences (InnerFence::Wait). On the back, and once it has stopped, Wait submits it.
     if (!scheduler.IsSubmitted(tick) && VideoCommon::GpuSplit::Get().Active() &&
-        !VideoCommon::GpuSplit::OnBackThread() && scheduler.WaitSubmitted(tick)) {
+        !VideoCommon::GpuSplit::OwnsScheduler() && scheduler.WaitSubmitted(tick)) {
         master.Wait(tick);
     } else {
         scheduler.Wait(tick);

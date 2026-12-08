@@ -593,7 +593,9 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffe
     };
     auto mapped_normal = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
         const DAddr dev_addr_base = (DAddr(page_table[page_index]) << cpu_page_bits) + offset;
-        FinishReadsBefore(dev_addr_base, copy_amount, unsafe);
+        if (VideoCore::g_read_downloads.load(std::memory_order_relaxed) != 0) [[unlikely]] {
+            FinishReadsBefore(dev_addr_base, copy_amount, unsafe);
+        }
         split.StampWrite(dev_addr_base, copy_amount, VideoCommon::GpuSplit::Writer::Block);
         if (!unsafe) {
             rasterizer->PrepareRegionWrite(dev_addr_base, copy_amount, which);
@@ -611,7 +613,9 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffe
     };
     auto mapped_big = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
         const DAddr dev_addr_base = (DAddr(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
-        FinishReadsBefore(dev_addr_base, copy_amount, unsafe);
+        if (VideoCore::g_read_downloads.load(std::memory_order_relaxed) != 0) [[unlikely]] {
+            FinishReadsBefore(dev_addr_base, copy_amount, unsafe);
+        }
         split.StampWrite(dev_addr_base, copy_amount, VideoCommon::GpuSplit::Writer::Block);
         if (!unsafe) {
             rasterizer->PrepareRegionWrite(dev_addr_base, copy_amount, which);
@@ -667,7 +671,9 @@ void MemoryManager::WriteWordsCached(GPUVAddr gpu_dest_addr, const u32* words, s
 
 void MemoryManager::WriteConstantBufferData(DAddr device_addr, const void* data, std::size_t size,
                                             u8* single_page_ptr) {
-    FinishReadsBefore(device_addr, size, true);
+    if (VideoCore::g_read_downloads.load(std::memory_order_relaxed) != 0) [[unlikely]] {
+        FinishReadsBefore(device_addr, size, true);
+    }
     VideoCommon::GpuSplit::Get().StampWrite(device_addr, size,
                                             VideoCommon::GpuSplit::Writer::ConstantData);
     if (single_page_ptr != nullptr) [[likely]] {

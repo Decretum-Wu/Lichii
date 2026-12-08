@@ -619,6 +619,38 @@ private:
     u64 kept_scale_epoch{};
     bool kept_images_valid{};
 
+    /// 8-bucket x 2-way (16-slot) cache of resolved image/sampler descriptors for ConfigureRender.
+    struct RenderImageCacheEntry {
+        u64 hash{};
+        boost::container::small_vector<u32, 32> handles;
+        bool via_header_index{};
+        u64 frame_tick{};
+        u64 removal_serial{};
+        u64 scale_epoch{};
+        u64 sampling_serial{};
+        const void* image_table{};
+        u64 image_changes{};
+        const void* sampler_table{};
+        u64 sampler_changes{};
+        const void* gpu_memory{};
+        TextureCache::ImageSnapshot image_snapshot;
+        TextureCache::SamplerSnapshot sampler_snapshot;
+        boost::container::small_vector<VideoCommon::ImageViewInOut, 32> views;
+        boost::container::small_vector<DescriptorUpdateEntry, 32> entries;
+        std::array<std::pair<u16, u16>, NUM_STAGES> stage_ranges{};
+        std::array<u32, Shader::Backend::SPIRV::NUM_TEXTURE_AND_IMAGE_SCALING_WORDS> rescaling{};
+        u32 use_tick{};
+        bool valid{};
+    };
+    struct RenderImageCache {
+        static constexpr size_t Buckets = 8;
+        static constexpr size_t Ways = 2;
+        std::array<std::array<RenderImageCacheEntry, Ways>, Buckets> buckets{};
+        u32 tick{};
+        u16 misses{};
+    };
+    std::unique_ptr<RenderImageCache> render_image_cache;
+
     VkDescriptorSetLayout descriptor_set_layout{}; ///< Owned by the PipelineLayoutCache
     DescriptorAllocator descriptor_allocator;
     VkPipelineLayout pipeline_layout{}; ///< Owned by the PipelineLayoutCache

@@ -98,6 +98,9 @@ struct EngineValues {
 
 /// One draw's update of the view, by value.
 struct Packet {
+    /// Not value-initialized: the small vectors' inline storage stays untouched.
+    Packet() {}
+
     std::vector<u32> seed; ///< the whole register file, when the view starts over
     // Inline sizes that hold a typical draw's update: the back packs one per draw.
     boost::container::small_vector<RegPair, 32> words;
@@ -151,11 +154,18 @@ inline constexpr std::array<u64, NumRegs / 64> KeyMask = [] {
     return mask;
 }();
 
+using KeyMaskArray = std::array<u64, NumRegs / 64>;
+
 /// The back's side for one 3D engine (Maxwell3D::render_view_writes).
 class Writes {
 public:
     explicit Writes(Maxwell3D& engine);
     ~Writes();
+
+    void SetKeyMask(const KeyMaskArray& mask) noexcept {
+        key_mask = mask;
+        key_words_written = true;
+    }
 
     void Note(u32 index) noexcept {
         if (index < NumRegs) {
@@ -165,7 +175,7 @@ public:
             if (masked != 0) {
                 dirty[word] |= masked;
                 dirty_words_mask |= u64{1} << word;
-                key_dirty |= KeyMask[word] & bit;
+                key_dirty |= key_mask[word] & bit;
             }
         }
     }
@@ -174,6 +184,7 @@ public:
     /// At a draw: what the view needs to match the engine now. With `events` (unlend) the flags
     /// set on the engine are raised on the view, the caller clearing what GPURender consumes.
     [[nodiscard]] Packet Pack(Maxwell3D& engine, bool events = false);
+    void PackInto(Maxwell3D& engine, bool events, Packet& packet);
     /// After the draw: the forwarded flags it cleared go in the next packet.
     void DrawDone(const Maxwell3D& engine);
 
@@ -194,6 +205,7 @@ private:
     std::unique_ptr<Maxwell3D> view;
     static_assert(NumRegs / 64 <= 64);
     std::array<u64, NumRegs / 64> dirty{};
+    KeyMaskArray key_mask{KeyMask};
     u64 dirty_words_mask{}; ///< Non-zero words in `dirty` (bit w => dirty[w] != 0)
     u64 key_dirty{}; ///< KeyMask words noted since the last Pack (any bits)
     std::array<u64, 2> binds{};

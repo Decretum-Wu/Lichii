@@ -30,7 +30,9 @@ public:
     };
 
     void CaptureSnapshot(std::span<u32> indices, Snapshot& snapshot) const {
-        std::ranges::sort(indices);
+        if (indices.size() > 1 && !std::ranges::is_sorted(indices)) {
+            std::ranges::sort(indices);
+        }
         const auto duplicates = std::ranges::unique(indices);
         snapshot.runs.clear();
         snapshot.entries.clear();
@@ -54,6 +56,34 @@ public:
     }
 
     template <class MemoryManager>
+    [[nodiscard]] const u8* GetPagePointer(const MemoryManager& gpu_memory,
+                                           GPUVAddr gpu_addr) const noexcept {
+        if constexpr (requires { gpu_memory.HostPointerSerial(); }) {
+            const u64 host_serial = gpu_memory.HostPointerSerial();
+            if (host_serial != page_host_serial || &gpu_memory != page_memory) [[unlikely]] {
+                page_host_serial = host_serial;
+                page_memory = &gpu_memory;
+                std::fill(page_ptrs.begin(), page_ptrs.end(), nullptr);
+            }
+            const size_t page_offset = static_cast<size_t>(gpu_addr & Core::Memory::LICHII_PAGEMASK);
+            const size_t page_idx =
+                static_cast<size_t>((gpu_addr >> Core::Memory::LICHII_PAGEBITS) - base_page);
+            if (page_idx < page_ptrs.size()) [[likely]] {
+                const u8* page = page_ptrs[page_idx];
+                if (page == nullptr) [[unlikely]] {
+                    page = gpu_memory.GetPointer(gpu_addr &
+                                                 ~GPUVAddr{Core::Memory::LICHII_PAGEMASK});
+                    page_ptrs[page_idx] = page;
+                }
+                return page != nullptr ? page + page_offset : nullptr;
+            }
+            return gpu_memory.GetPointer(gpu_addr);
+        } else {
+            return gpu_memory.GetPointer(gpu_addr);
+        }
+    }
+
+    template <class MemoryManager>
     [[nodiscard]] bool MatchesSnapshot(const MemoryManager& gpu_memory,
                                        const Snapshot& snapshot) const noexcept {
         if (!snapshot.valid) {
@@ -66,7 +96,7 @@ public:
                 const size_t bytes =
                     (std::min<size_t>)(left, Core::Memory::LICHII_PAGESIZE -
                                                  (addr & Core::Memory::LICHII_PAGEMASK));
-                const u8* host = gpu_memory.GetPointer(addr);
+                const u8* host = GetPagePointer(gpu_memory, addr);
                 if (!host || std::memcmp(host, expected, bytes) != 0) {
                     return false;
                 }
@@ -107,61 +137,50 @@ public:
     }
 
     template <class MemoryManager>
-    [[nodiscard]] std::pair<T, bool> Read(const MemoryManager& gpu_memory, u32 index) noexcept {
+    [[nodiscard]] bool ReadIfChanged(const MemoryManager& gpu_memory, u32 index, T& out) noexcept {
         DEBUG_ASSERT(ContainsIndex(index));
-        if (invalidated) {
+        if (invalidated) [[unlikely]] {
             ClearReadDescriptors();
             invalidated = false;
         }
         const GPUVAddr gpu_addr = current_gpu_addr + index * sizeof(T);
-        std::pair<T, bool> result;
-        // This runs for every texture and sampler of every draw. Cache each page's host pointer
-        // while HostPointerSerial() is unchanged to avoid per-read page-table walks.
         const u8* host = nullptr;
-        if constexpr (requires { gpu_memory.HostPointerSerial(); }) {
-            const u64 host_serial = gpu_memory.HostPointerSerial();
-            if (host_serial != page_host_serial || &gpu_memory != page_memory) [[unlikely]] {
-                page_host_serial = host_serial;
-                page_memory = &gpu_memory;
-                std::fill(page_ptrs.begin(), page_ptrs.end(), nullptr);
-            }
-            const size_t page_offset = static_cast<size_t>(gpu_addr & Core::Memory::LICHII_PAGEMASK);
-            const size_t page_idx =
-                static_cast<size_t>((gpu_addr >> Core::Memory::LICHII_PAGEBITS) - base_page);
-            if (page_offset + sizeof(T) <= Core::Memory::LICHII_PAGESIZE) [[likely]] {
-                if (page_idx < page_ptrs.size()) [[likely]] {
-                    const u8* page = page_ptrs[page_idx];
-                    if (page == nullptr) [[unlikely]] {
-                        page = gpu_memory.GetPointer(gpu_addr & ~GPUVAddr{Core::Memory::LICHII_PAGEMASK});
-                        page_ptrs[page_idx] = page;
-                    }
-                    if (page != nullptr) [[likely]] {
-                        host = page + page_offset;
-                    }
-                } else {
-                    host = gpu_memory.GetPointer(gpu_addr);
+        if ((gpu_addr & Core::Memory::LICHII_PAGEMASK) + sizeof(T) <=
+            Core::Memory::LICHII_PAGESIZE) [[likely]] {
+            host = GetPagePointer(gpu_memory, gpu_addr);
+        }
+        if (HasRead(index)) [[likely]] {
+            if (host != nullptr) [[likely]] {
+                if (std::memcmp(host, std::addressof(descriptors[index]), sizeof(T)) == 0)
+                    [[likely]] {
+                    return false;
+                }
+                std::memcpy(std::addressof(out), host, sizeof(T));
+            } else {
+                gpu_memory.ReadBlockUnsafe(gpu_addr, std::addressof(out), sizeof(T));
+                if (out == descriptors[index]) [[likely]] {
+                    return false;
                 }
             }
-        } else {
-            const bool one_page = (gpu_addr & Core::Memory::LICHII_PAGEMASK) + sizeof(T) <=
-                                  Core::Memory::LICHII_PAGESIZE;
-            if (one_page) {
-                host = gpu_memory.GetPointer(gpu_addr);
-            }
+            descriptors[index] = out;
+            return true;
         }
         if (host != nullptr) [[likely]] {
-            std::memcpy(std::addressof(result.first), host, sizeof(T));
+            std::memcpy(std::addressof(out), host, sizeof(T));
         } else {
-            gpu_memory.ReadBlockUnsafe(gpu_addr, std::addressof(result.first), sizeof(T));
+            gpu_memory.ReadBlockUnsafe(gpu_addr, std::addressof(out), sizeof(T));
         }
-        if (HasRead(index)) {
-            result.second = result.first != descriptors[index];
-        } else {
-            read_descriptors[index / 64] |= 1ULL << (index % 64);
-            result.second = true;
-        }
-        if (result.second) {
-            descriptors[index] = result.first;
+        read_descriptors[index / 64] |= 1ULL << (index % 64);
+        descriptors[index] = out;
+        return true;
+    }
+
+    template <class MemoryManager>
+    [[nodiscard]] std::pair<T, bool> Read(const MemoryManager& gpu_memory, u32 index) noexcept {
+        std::pair<T, bool> result;
+        result.second = ReadIfChanged(gpu_memory, index, result.first);
+        if (!result.second) {
+            result.first = descriptors[index];
         }
         return result;
     }
@@ -192,10 +211,10 @@ public:
     std::vector<u64> read_descriptors;
     std::vector<T> descriptors;
     std::vector<Id> bound_ids;
-    std::vector<const u8*> page_ptrs;
+    mutable std::vector<const u8*> page_ptrs;
     GPUVAddr base_page{};
-    u64 page_host_serial{};
-    const void* page_memory{};
+    mutable u64 page_host_serial{};
+    mutable const void* page_memory{};
     GPUVAddr current_gpu_addr{};
     u32 current_limit{};
     bool invalidated{}; ///< read_descriptors is to be cleared before the next read

@@ -3167,6 +3167,11 @@ public:
     struct State {
         struct ShaderStageInfo {
             std::array<ConstBufferInfo, Regs::MaxConstBuffers> const_buffers;
+            std::array<u64, Regs::MaxConstBuffers> const_buffer_bind_tokens{
+                ~u64{0}, ~u64{0}, ~u64{0}, ~u64{0}, ~u64{0}, ~u64{0},
+                ~u64{0}, ~u64{0}, ~u64{0}, ~u64{0}, ~u64{0}, ~u64{0},
+                ~u64{0}, ~u64{0}, ~u64{0}, ~u64{0}, ~u64{0}, ~u64{0},
+            };
         };
 
         std::array<ShaderStageInfo, Regs::MaxShaderStage> shader_stages;
@@ -3387,7 +3392,7 @@ private:
         for (const auto& table : dirty.tables) {
             dirty.flags[table[method]] = true;
         }
-        if (render_view_writes) [[unlikely]] {
+        if (render_view_writes) {
             VideoCommon::Nx2RenderView::NoteWrite(*render_view_writes, method);
         }
     }

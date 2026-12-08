@@ -220,8 +220,8 @@ struct GPU::Impl {
     }
 
     template <typename Func>
-    bool RunSyncOperation(Func&& action) {
-        const u64 fence = RequestSyncOperation(std::forward<Func>(action));
+    bool RunSyncOperation(Func&& action, bool needs_render_sync = true) {
+        const u64 fence = RequestSyncOperation(std::forward<Func>(action), needs_render_sync);
         if (fence == 0) {
             return false;
         }
@@ -439,15 +439,20 @@ struct GPU::Impl {
         const u64 area_size = raster_area.end_address - raster_area.start_address;
         // In flight: an earlier read's downloads cover the area, only FinishRead is left.
         if (!raster_area.in_flight) {
-            const bool flushed = RunSyncOperation([this, raster_area, area_size] {
-                const u64 start = AsyncReadback::Now();
-                // Apply collected guest writes before downloading GPU data over guest memory.
-                InvalidateGPUCache();
-                renderer->ReadRasterizer()->FlushRegionForRead(raster_area.start_address,
-                                                               area_size);
-                AsyncReadback::Add(AsyncReadback::g_counters.flush_ns,
-                                   AsyncReadback::Now() - start);
-            });
+            // Do not unconditionally park GPURender in TickWork: FlushRegionForRead posts
+            // buffer-only readbacks to GPURender and lends itself when textures, queries or
+            // owed list words are involved.
+            const bool flushed = RunSyncOperation(
+                [this, raster_area, area_size] {
+                    const u64 start = AsyncReadback::Now();
+                    // Apply collected guest writes before downloading GPU data over guest memory.
+                    InvalidateGPUCache();
+                    renderer->ReadRasterizer()->FlushRegionForRead(raster_area.start_address,
+                                                                   area_size);
+                    AsyncReadback::Add(AsyncReadback::g_counters.flush_ns,
+                                       AsyncReadback::Now() - start);
+                },
+                false);
             if (!flushed) {
                 return {};
             }

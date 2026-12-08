@@ -173,6 +173,11 @@ public:
 
     /// FinishForHostRead without the wait: submits, and returns the tick to wait for.
     u64 SubmitForHostRead();
+    /// SubmitForHostRead for GPURender unlent read downloads: RecordListPageCopiesDirect already
+    /// switched outside render pass and emitted the host-read barrier without touching BufferArena.
+    u64 SubmitUnlentHostRead();
+    /// Deferred variant of SubmitUnlentHostRead for speculative early downloads (Scheduler::DeferFlush).
+    u64 QueueUnlentHostRead();
 
     /// SubmitForHostRead without the submission: the copies go with the GPU thread's next one, as
     /// a fence's do (Scheduler::DeferFlush). Returns the tick they go in.

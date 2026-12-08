@@ -744,8 +744,25 @@ private:
         Maxwell::PrimitiveTopology topology{};
     };
     UnlentLookup unlent_lookup;
+    /// Ensures `engine.render_view_writes` exists with Vulkan's dynamic-features-aware KeyMask.
+    void EnsureRenderViewWrites(Tegra::Engines::Maxwell3D& engine);
+
     /// Engine whose vertex buffer bindings GPURender's shadow cache currently holds.
     const Tegra::Engines::Maxwell3D* unlent_vb_engine{};
+    const Tegra::Engines::Maxwell3D* vertex_repack_engine{};
+    std::array<u64, Tegra::Engines::Maxwell3D::Regs::NUM_REGS / 64> vulkan_key_mask{};
+    /// Last 16 single-page device addresses verified clean across all page filters and GPU-written map.
+    struct CleanInvalGens {
+        u64 pipe_gen{~u64{0}};
+        u64 tex_gen{~u64{0}};
+        u64 qry_gen{~u64{0}};
+        u64 gpu_gen{~u64{0}};
+        bool operator==(const CleanInvalGens&) const = default;
+    };
+    CleanInvalGens clean_inval_gens{};
+    std::array<DAddr, 16> clean_inval_pages{};
+    u32 clean_inval_count{};
+    u32 clean_inval_next{};
     /// GPURender's currently bound channel address space (updated by posted BindChannel).
     Tegra::MemoryManager* render_gpu_memory{};
     /// With EDEN_NX2_RENDER_VERIFY_EVERY: the vertex input recorded last and its tick.

@@ -2195,6 +2195,35 @@ const std::vector<ImageViewInOut>* TextureCache<P>::ReuseImageViewRange(
 }
 
 template <class P>
+bool TextureCache<P>::CaptureGraphicsImages(std::span<const ImageViewInOut> views,
+                                            ImageSnapshot& snapshot) const {
+    const auto& table = channel_state->graphics_image_table;
+    const bool native_tiling = gpu_memory->UsesNativeTiling();
+    const bool byte_offsets =
+        Tegra::Texture::UsesHeaderByteOffsetHandles(native_tiling, Settings::GetCurrentProgramID());
+    boost::container::small_vector<u32, 32> indices;
+    indices.reserve(views.size());
+    for (const ImageViewInOut& view : views) {
+        if (native_tiling && view.id) {
+            const ImageId image_id = slot_image_views[view.id].image_id;
+            if (image_id && slot_images[image_id].info.maxwell_gob_layout) {
+                snapshot.valid = false;
+                return false;
+            }
+        }
+        const u32 idx =
+            Tegra::Texture::TextureHeaderIndex(view.index, table.current_limit, byte_offsets);
+        if (table.ContainsIndex(idx) && table.bound_ids[idx] != view.id) {
+            snapshot.valid = false;
+            return false;
+        }
+        indices.push_back(idx);
+    }
+    table.CaptureSnapshot(indices, snapshot);
+    return snapshot.valid;
+}
+
+template <class P>
 const std::vector<ImageViewInOut>* TextureCache<P>::KeepImageViewRange(
     std::span<const ImageViewInOut> views, u64 key, u64* fill_serial) {
     const bool keyed = key != 0;
@@ -2527,8 +2556,8 @@ SamplerId TextureCache<P>::GetSamplerId(u32 index, bool compute) {
         LOG_TRACE(HW_GPU, "Invalid sampler index={}", index);
         return NULL_SAMPLER_ID;
     }
-    auto const [descriptor, is_new] = table.Read(*gpu_memory, index);
-    if (is_new) {
+    Tegra::Texture::TSCEntry descriptor;
+    if (table.ReadIfChanged(*gpu_memory, index, descriptor)) [[unlikely]] {
         auto const id = FindSampler(descriptor, compute);
         table.bound_ids[index] = id;
         return id;
@@ -2884,8 +2913,8 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
                (image.overlapping_images.empty() && async_overlap_downloads.empty()) ||
                GobViewBytesReady(image.cpu_addr, image.guest_size_bytes);
     };
-    auto const [descriptor, is_new] = table.Read(*gpu_memory, index);
-    if (is_new) {
+    Tegra::Texture::TICEntry descriptor;
+    if (table.ReadIfChanged(*gpu_memory, index, descriptor)) [[unlikely]] {
         if (IsValidEntry(*gpu_memory, descriptor)) {
             const auto [pair, is_new_tc] = channel_state->image_views.try_emplace(descriptor);
             if (is_new_tc) {

@@ -410,7 +410,12 @@ void GpuSplit::MaybeStart(Core::System& system_) {
                 ? spin_time
                 : std::chrono::duration_cast<std::chrono::microseconds>(
                       Nx2RenderFollower::DefaultRenderSpin);
+        render_flush_requested.store(false, std::memory_order_relaxed);
+        render_sleeping.store(false, std::memory_order_relaxed);
+        last_quiet_seq = ~u64{0};
+        last_stamp_page = ~u64{0};
         render_follower.emplace(spin_time, ahead, Nx2RenderFollower::DefaultBytes, render_spin);
+        render_follower->BindRenderWake(&render_wake, &render_sleeping);
         render_thread = std::jthread([this] { RenderLoop(); });
         LOG_INFO(HW_GPU,
                  "GPU render follower: enabled, polls {} us (render {} us) before parking, "
@@ -443,6 +448,8 @@ void GpuSplit::Stop() {
         render_follower->Stop();
         render_thread.join();
         render_follower.reset();
+        last_quiet_seq = ~u64{0};
+        last_stamp_page = ~u64{0};
         two_positions = false;
         waits_e = false;
         render_owns = false;
@@ -1520,16 +1527,33 @@ void GpuSplit::RenderLoop() {
     Common::SetCurrentThreadToPerformanceCores();
     system->RegisterHostThread();
     on_render_thread = true;
+    render_flush_active.store(true, std::memory_order_release);
+    const auto run_flush = [](void* self_ptr) {
+        auto* const self = static_cast<GpuSplit*>(self_ptr);
+        self->render_flush_requested.store(false, std::memory_order_seq_cst);
+        if (self->render_flush_hook != nullptr) {
+            self->render_flush_hook(self->render_flush_argument);
+        }
+    };
     const bool profile = Nx2Profile::Enabled();
     const auto cpu_start = profile ? Common::CurrentThreadCpuTimeNs() : std::nullopt;
     u64 packets{};
     Nx2Profile::Report("GPU render thread");
     for (;;) {
+        if (render_flush_requested.load(std::memory_order_relaxed) &&
+            render_flush_hook != nullptr) [[unlikely]] {
+            run_flush(this);
+        }
         const auto kind = [&] {
             const Nx2Profile::Scope scope{Nx2Profile::Zone::SplitWait};
-            return render_follower->PlayNext();
+            return render_follower->PlayNext(&render_flush_requested, run_flush, this);
         }();
+        if (kind == Nx2RenderFollower::Kind::Wake) {
+            run_flush(this);
+            continue;
+        }
         if (kind == Nx2RenderFollower::Kind::Stop) {
+            run_flush(this);
             break;
         }
         if (two_positions) {
@@ -1538,6 +1562,7 @@ void GpuSplit::RenderLoop() {
         ++packets;
         Nx2Profile::Report("GPU render thread");
     }
+    render_flush_active.store(false, std::memory_order_seq_cst);
     const double joined = packets != 0 ? 100.0 * static_cast<double>(render_joins) /
                                              static_cast<double>(packets)
                                        : 0.0;
