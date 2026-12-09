@@ -122,6 +122,8 @@ public:
     VirtualDir GetRomFSDir(std::size_t package_index);
     VirtualDir GetPackageDir(std::size_t package_index);
     VirtualDir GetPackageSubdirectory(std::size_t package_index, std::string_view path);
+    std::optional<u32> FindPackageSubdirectoryIndex(std::size_t package_index,
+                                                    std::string_view path) const;
 
     /// Stream-hashes every member file against its stored SHA-256.
     Loader::ResultStatus VerifyIntegrity(

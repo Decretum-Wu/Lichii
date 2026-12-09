@@ -58,6 +58,8 @@ public:
 
     void ResumeHostConditionalRendering();
 
+    [[nodiscard]] bool IsHostConditionalRenderingSet() const;
+
     bool HostConditionalRenderingCompareValue(VideoCommon::LookupData object_1, bool qc_dirty);
 
     bool HostConditionalRenderingCompareValues(VideoCommon::LookupData object_1,

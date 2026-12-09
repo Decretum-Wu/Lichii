@@ -450,7 +450,7 @@ public:
         return on_back_thread && instance.unlend_clear;
     }
     /// Why the back lent a clear with EDEN_NX2_RENDER_UNLEND_CLEAR on.
-    enum class ClearLent : u8 { Diagnostics, Verify, Volume, Gather, Count };
+    enum class ClearLent : u8 { Diagnostics, Verify, Volume, ZeroClear, Gather, Count };
     void NoteClearLent(ClearLent reason) {
         ++clears.lent[static_cast<size_t>(reason)];
     }
