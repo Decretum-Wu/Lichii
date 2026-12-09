@@ -561,8 +561,6 @@ Result IApplicationFunctions::TryPopFromFriendInvitationStorageChannel(
 
     auto data = channel.back();
     channel.pop_back();
-    LOG_INFO(Service_AM, "Popped launch parameter {}: {}", launch_parameter_kind,
-             DescribeLaunchParameter(data));
 
     *out_storage = std::make_shared<IStorage>(system, std::move(data));
     R_SUCCEED();
