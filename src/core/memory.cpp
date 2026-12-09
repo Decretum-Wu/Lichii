@@ -1395,15 +1395,20 @@ struct Memory::Impl {
         }
         // The GPU had written it. The caches arm a page when the back records a GPU write, which
         // can be after the guest submitted it, so each submit arms these pages again.
-        const u64 page = (v_address & 0xffffffffffffULL) >> LICHII_PAGEBITS;
+        const u64 masked = v_address & 0xffffffffffffULL;
+        const u64 last_page = (masked + size - 1) >> LICHII_PAGEBITS;
         std::scoped_lock lk{read_back_mutex};
-        if (std::ranges::find(read_back_pages, page) != read_back_pages.end()) {
-            return;
+        for (u64 page = masked >> LICHII_PAGEBITS; page <= last_page; ++page) {
+            if (const auto it = std::ranges::find(read_back_pages, page);
+                it != read_back_pages.end()) {
+                std::rotate(it, it + 1, read_back_pages.end());
+                continue;
+            }
+            if (read_back_pages.size() == MaxReadBackPages) {
+                read_back_pages.erase(read_back_pages.begin());
+            }
+            read_back_pages.push_back(page);
         }
-        if (read_back_pages.size() == MaxReadBackPages) {
-            read_back_pages.erase(read_back_pages.begin());
-        }
-        read_back_pages.push_back(page);
         any_read_back.store(true, std::memory_order_release);
     }
 
@@ -1758,8 +1763,8 @@ struct Memory::Impl {
     std::atomic<u64> read_trap_generation{};
     static constexpr size_t MaxReadBackPages = 128;
     std::mutex read_back_mutex;
-    /// Pages whose software read trap a guest read took while the GPU had data for them, oldest
-    /// first.
+    /// Pages whose software read trap a guest read took while the GPU had data for them, least
+    /// recently read first.
     std::vector<u64> read_back_pages;
     std::atomic<bool> any_read_back{};
     struct SwTrapBlock {
