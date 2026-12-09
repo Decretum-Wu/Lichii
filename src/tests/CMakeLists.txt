@@ -161,6 +161,7 @@ add_executable(tests
     video_core/maxwell_numeric.cpp
     video_core/maxwell_r2p.cpp
     video_core/maxwell_bitfield.cpp
+    video_core/lower_fp64_to_fp32.cpp
     video_core/constant_fold_immediates.cpp
     video_core/maxwell_permute_lod.cpp
     video_core/submission_policy.cpp
