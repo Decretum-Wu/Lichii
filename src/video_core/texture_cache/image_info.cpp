@@ -72,8 +72,11 @@ bool IsMaxwellGobUpload(const ImageInfo& info, const TICEntry& config) {
         return false;
     }
     if (info.type == ImageType::e3D) {
-        return info.format == PixelFormat::A8B8G8R8_UNORM &&
-               info.size == Extent3D{16, 16, 16} && info.resources.levels == 1;
+        // The colour grading LUTs, and XC3's 128^3 R8 cloud density volume. Other shapes have
+        // no evidence of their order (and 3D DMA fills are never accelerated): they stay native.
+        return info.resources.levels == 1 &&
+               ((info.format == PixelFormat::A8B8G8R8_UNORM && info.size == Extent3D{16, 16, 16}) ||
+                (info.format == PixelFormat::R8_UNORM && info.size == Extent3D{128, 128, 128}));
     }
     return IsBlockCompressed(info.format) || info.format == PixelFormat::R8_UNORM;
 }

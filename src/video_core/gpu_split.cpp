@@ -2019,9 +2019,9 @@ void GpuSplit::RenderLoop() {
         };
         LOG_INFO(HW_GPU,
                  "GPU render unlent clears: {} unlent, lent: {} diagnostics, {} verify, {} volume "
-                 "slices, {} gathers; must be 0: {} view differences on a verify clear",
+                 "slices, {} zero clears, {} gathers; must be 0: {} view differences on a verify clear",
                  clears.unlent, lent(ClearLent::Diagnostics), lent(ClearLent::Verify),
-                 lent(ClearLent::Volume), lent(ClearLent::Gather),
+                 lent(ClearLent::Volume), lent(ClearLent::ZeroClear), lent(ClearLent::Gather),
                  clears.view_differences.load(std::memory_order_relaxed));
     }
     if (unlend_fast_delta) {

@@ -1093,7 +1093,17 @@ std::optional<NupContainer::ProgramSelection> NupContainer::SelectProgram() {
             program_id = executable_id;
         }
     }
-    return ProgramSelection{*update, std::move(update_exefs), program_id};
+    std::string_view embedded_path{};
+    if (packages[*update].romfs_dir == NoDir && packages[*update].exefs_dir != NoDir) {
+        for (const auto path : EditionProgramPaths) {
+            if (FindPackageSubdirectoryIndex(*update, fmt::format("{}/exefs", path)) ==
+                packages[*update].exefs_dir) {
+                embedded_path = path;
+                break;
+            }
+        }
+    }
+    return ProgramSelection{*update, std::move(update_exefs), program_id, embedded_path};
 }
 
 std::optional<std::size_t> NupContainer::FindUpgradePack(u64 program_id) {
@@ -1323,9 +1333,10 @@ VirtualDir NupContainer::GetPackageDir(std::size_t package_index) {
     return BuildPackageDir(packages[package_index].root_dir, false);
 }
 
-VirtualDir NupContainer::GetPackageSubdirectory(std::size_t package_index, std::string_view path) {
+std::optional<u32> NupContainer::FindPackageSubdirectoryIndex(std::size_t package_index,
+                                                              std::string_view path) const {
     if (status != Loader::ResultStatus::Success || package_index >= packages.size()) {
-        return nullptr;
+        return std::nullopt;
     }
     u32 index = packages[package_index].root_dir;
     while (!path.empty()) {
@@ -1344,15 +1355,23 @@ VirtualDir NupContainer::GetPackageSubdirectory(std::size_t package_index, std::
             });
         }
         if (child == child_dirs.end()) {
-            return nullptr;
+            return std::nullopt;
         }
         index = *child;
         if (separator == std::string_view::npos) {
-            return BuildPackageDir(index, false);
+            return index;
         }
         path.remove_prefix(separator + 1);
     }
-    return nullptr;
+    return std::nullopt;
+}
+
+VirtualDir NupContainer::GetPackageSubdirectory(std::size_t package_index, std::string_view path) {
+    const auto index = FindPackageSubdirectoryIndex(package_index, path);
+    if (!index) {
+        return nullptr;
+    }
+    return BuildPackageDir(*index, false);
 }
 
 VirtualDir NupContainer::MergeShadowDirs(const VirtualDir& base, const VirtualDir& overlay) {
