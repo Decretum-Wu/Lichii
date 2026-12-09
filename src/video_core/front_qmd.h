@@ -490,8 +490,8 @@ private:
         }
         const u64 qmd_end = *qmd + size;
         for (const Release& release : releases) {
-            if (AnyReleasedPiece(memory, release.address, [&](u64 device, u64 size) {
-                    return device < qmd_end && *qmd < device + size;
+            if (AnyReleasedPiece(memory, release.address, [&](u64 device, u64 piece_size) {
+                    return device < qmd_end && *qmd < device + piece_size;
                 })) {
                 return true;
             }
