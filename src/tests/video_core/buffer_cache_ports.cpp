@@ -33,7 +33,10 @@
 #include "video_core/buffer_cache/indirect_buffer.h"
 #include "video_core/buffer_cache/memory_tracker_base.h"
 #include "video_core/control/channel_state.h"
+#include "video_core/dirty_flags.h"
+#include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
+#include "video_core/nx2.h"
 #include "video_core/nx2_owed_words.h"
 #include "video_core/renderer_null/null_rasterizer.h"
 
@@ -703,16 +706,31 @@ VideoCommon::Nx2FastDraw::Delta Written(DAddr begin, DAddr end) {
     return delta;
 }
 
-/// Hands FinishRead to a buffer cache, as RasterizerVulkan does.
+/// Hands FinishRead and constant buffer data to a buffer cache, as RasterizerVulkan does.
 template <typename C>
 class ReadRasterizer final : public VideoCore::RasterizerInterface {
 public:
     explicit ReadRasterizer(C& cache_) : cache{cache_} {}
 
     std::function<void(DAddr, u64)> on_shader_invalidation;
+    std::vector<std::pair<DAddr, std::size_t>> constant_data;
 
     void FinishRead(DAddr addr, u64 size) override {
         cache.FinishReadDownloads(addr, size);
+    }
+    void InvalidateConstantBufferData(
+        std::span<const std::pair<DAddr, std::size_t>> sequences) override {
+        constant_data.insert(constant_data.end(), sequences.begin(), sequences.end());
+        std::vector<std::pair<DAddr, std::size_t>> applied;
+        for (const auto& range : sequences) {
+            if (cache.ConstantDataReachesBuffers(range.first, range.second)) {
+                applied.push_back(range);
+            }
+        }
+        cache.ClaimCpuWrites(applied);
+        for (const auto& [addr, size] : applied) {
+            cache.WriteMemory(addr, size, true, true);
+        }
     }
     void Draw(bool, u32) override {}
     void DrawTexture() override {}
@@ -1418,6 +1436,62 @@ TEST_CASE("Constant buffer data skips WriteMemory only on pages no other buffer 
     Access::MarkWritten(*f.cache, id, 0x24010, 0x10);
     REQUIRE(f.cache->ConstantDataReachesBuffers(0x24ff0, 4));
     REQUIRE_FALSE(f.cache->ConstantDataReachesBuffers(0x25000, 4));
+}
+
+TEST_CASE("Constant buffer data memory already holds replaces GPU-written buffer bytes",
+          "[buffer_ports][cb_data_skip]") {
+    using Tegra::Engines::Maxwell3D;
+    constexpr u32 CbSize = MAXWELL3D_REG_INDEX(const_buffer.size);
+    constexpr u32 CbAddressHigh = MAXWELL3D_REG_INDEX(const_buffer.address_high);
+    constexpr u32 CbAddressLow = MAXWELL3D_REG_INDEX(const_buffer.address_low);
+    constexpr u32 CbOffset = MAXWELL3D_REG_INDEX(const_buffer.offset);
+    constexpr u32 CbData = MAXWELL3D_REG_INDEX(const_buffer.buffer);
+    using Ranges = std::vector<std::pair<DAddr, std::size_t>>;
+    const bool switch2 = GENERATE(false, true);
+    const bool ampere = Tegra::g_nx2_ampere.exchange(switch2);
+    Tegra::Nx2ClearGpuWrittenPages();
+    SCOPE_EXIT {
+        Tegra::g_nx2_ampere = ampere;
+        Tegra::Nx2ClearGpuWrittenPages();
+    };
+    Fixture f;
+    ReadRasterizer reads{*f.cache};
+    f.memory->BindRasterizer(&reads);
+    SCOPE_EXIT { f.memory->BindRasterizer(&f.rasterizer); };
+    Maxwell3D engine{*f.memory};
+    engine.BindRasterizer(&f.rasterizer);
+    VideoCommon::Dirty::SetupDirtyFlags(engine.dirty.tables);
+    const auto call = [&](u32 method, u32 argument) {
+        engine.CallMethod(f.system, method, argument, true);
+    };
+    const auto id = Access::Add(*f.cache, 0x10000, 0x10000);
+    auto& buffer = Access::Get(*f.cache, id);
+    REQUIRE(f.memory->IsDeviceRangeCached(0x10040, 4));
+    REQUIRE(f.memory->IsDeviceRangeCached(0x12040, 4));
+    call(CbAddressHigh, 0);
+    call(CbAddressLow, 0x100000);
+    call(CbSize, 0x4000);
+
+    // A dispatch, transform feedback or DMA copy wrote the host buffer; guest memory still holds
+    // the old word, which the game uploads again. Its CB_DATA must replace the GPU's bytes.
+    std::fill_n(buffer.bytes.begin() + 0x40, 4, u8{0x73});
+    Access::MarkWritten(*f.cache, id, 0x10040, 4);
+    REQUIRE(Tegra::Nx2MayBeGpuWritten(0x10040, 4) == switch2);
+    call(CbOffset, 0x40);
+    call(CbData, 0);
+    f.memory->FlushCaching();
+    REQUIRE(reads.constant_data == Ranges{{0x10040, 4}});
+    REQUIRE_FALSE(f.cache->IsRegionGpuModified(0x10040, 4));
+    Access::Upload(*f.cache, id, 0x10040, 4);
+    REQUIRE(std::all_of(buffer.bytes.begin() + 0x40, buffer.bytes.begin() + 0x44,
+                        [](u8 b) { return b == 0; }));
+
+    // Where no GPU write is tracked, Switch 2 titles still skip it.
+    reads.constant_data.clear();
+    call(CbOffset, 0x2040);
+    call(CbData, 0);
+    f.memory->FlushCaching();
+    REQUIRE(reads.constant_data == (switch2 ? Ranges{} : Ranges{{0x12040, 4}}));
 }
 
 TEST_CASE("Read downloads stay GPU-modified until the reading thread writes them",
