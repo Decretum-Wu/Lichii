@@ -13,13 +13,6 @@ namespace VideoCommon {
 using Tegra::Texture::TICEntry;
 using VideoCore::Surface::PixelFormat;
 
-inline constexpr u64 TotkNs2eProgramId = 0x0400F2C0115B6001ULL;
-inline constexpr u64 BotwNs2eProgramId = 0x04007EF00011E001ULL;
-
-[[nodiscard]] constexpr bool UsesZeldaMaxwellGob(u64 program_id) {
-    return program_id == TotkNs2eProgramId || program_id == BotwNs2eProgramId;
-}
-
 // Native descriptors address the selected view directly. The legacy NVN
 // layer-base bookkeeping is not an additional array prefix for this ABI.
 inline TICEntry TextureViewHeader(TICEntry entry, bool native) {
@@ -68,9 +61,6 @@ struct ImageInfo {
 /// Whether the header asks for the Maxwell GOB order on a surface Xenoblade Chronicles 2's Switch 2
 /// Edition uploads that way: its colour grading volumes, its block-compressed art and its 8-bit
 /// coverage atlases. Sampled in the Switch 2 order those show a shifted grid over text and UI art.
-/// With `any_format`, every hinted single-sample block-linear surface: TotK's Switch 2 Edition
-/// writes its Switch 1 files' texels into texture storage as they are, in every format.
-[[nodiscard]] bool IsMaxwellGobUpload(const ImageInfo& info, const TICEntry& config,
-                                      bool any_format = false);
+[[nodiscard]] bool IsMaxwellGobUpload(const ImageInfo& info, const TICEntry& config);
 
 } // namespace VideoCommon

@@ -222,8 +222,6 @@ public:
     void InvalidateRegion(GPUVAddr gpu_addr, size_t size,
                           VideoCommon::CacheType which = VideoCommon::CacheType::All) const;
 
-    void InvalidateNativeGobWrite(GPUVAddr gpu_addr, size_t size) const;
-
     bool IsMemoryDirty(GPUVAddr gpu_addr, size_t size,
                        VideoCommon::CacheType which = VideoCommon::CacheType::All) const;
 

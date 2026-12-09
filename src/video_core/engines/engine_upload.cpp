@@ -8,12 +8,10 @@
 #include "common/algorithm.h"
 #include "common/alignment.h"
 #include "common/assert.h"
-#include "common/settings.h"
 #include "video_core/engines/engine_upload.h"
 #include "video_core/guest_memory.h"
 #include "video_core/memory_manager.h"
 #include "video_core/rasterizer_interface.h"
-#include "video_core/texture_cache/image_info.h"
 #include "video_core/textures/decoders.h"
 
 namespace Tegra::Engines::Upload {
@@ -122,15 +120,14 @@ void State::ProcessData(std::span<const u8> read_buffer) {
             true, bytes_per_pixel, width, regs.dest.height, regs.dest.depth,
             regs.dest.BlockHeight(), regs.dest.BlockDepth());
 
-        const bool keep_native =
-            native_tiling && VideoCommon::UsesZeldaMaxwellGob(Settings::GetCurrentProgramID());
-        Memory::WriteBlockLinear<Memory::GuestMemoryFlags::SafeReadCachedWrite>(
-            memory_manager, address, dst_size, tmp_buffer, keep_native, [&](std::span<u8> output) {
-                Texture::SwizzleSubrect(output, read_buffer, bytes_per_pixel, width,
-                                        regs.dest.height, regs.dest.depth, x_offset, regs.dest.y,
-                                        x_elements, regs.line_count, regs.dest.BlockHeight(),
-                                        regs.dest.BlockDepth(), src_pitch, native_tiling);
-            });
+        Tegra::Memory::GpuGuestMemoryScoped<u8,
+                                            Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
+            tmp(memory_manager, address, dst_size, &tmp_buffer);
+
+        Tegra::Texture::SwizzleSubrect(tmp, read_buffer, bytes_per_pixel, width, regs.dest.height,
+                                       regs.dest.depth, x_offset, regs.dest.y, x_elements,
+                                       regs.line_count, regs.dest.BlockHeight(),
+                                       regs.dest.BlockDepth(), src_pitch, native_tiling);
     }
 }
 

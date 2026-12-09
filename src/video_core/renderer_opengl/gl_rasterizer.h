@@ -62,9 +62,6 @@ public:
     bool BufferToImage(const Tegra::DMA::ImageCopy& copy_info, const Tegra::DMA::BufferOperand& src,
                        const Tegra::DMA::ImageOperand& dst) override;
 
-    bool UsesMaxwellGobLayout(GPUVAddr address, size_t size) override;
-    void InvalidateNativeGobWrite(GPUVAddr address, size_t size) override;
-
 private:
     template <bool IS_IMAGE_UPLOAD>
     bool DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
@@ -104,9 +101,6 @@ public:
                           VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     void PrepareRegionWrite(DAddr addr, u64 size, VideoCommon::CacheType which) override;
     void OnCacheInvalidation(PAddr addr, u64 size) override;
-    void OnPageFaultInvalidation(DAddr addr, u64 size) override;
-    void OnCacheInvalidations(std::span<const std::pair<DAddr, u64>> ranges) override;
-    void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> ranges) override;
     bool OnCPUWrite(PAddr addr, u64 size) override;
     void InvalidateGPUCache() override;
     void UnmapMemory(DAddr addr, u64 size) override;
@@ -155,8 +149,6 @@ public:
                                                             u32 pixel_stride);
 
 private:
-    void CacheInvalidation(DAddr addr, u64 size, bool unknown_coverage);
-    void InvalidateRegion(DAddr addr, u64 size, VideoCommon::CacheType which, bool unknown_coverage);
     static constexpr size_t MAX_TEXTURES = 192;
     static constexpr size_t MAX_IMAGES = 48;
     static constexpr size_t MAX_IMAGE_VIEWS = MAX_TEXTURES + MAX_IMAGES;

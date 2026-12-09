@@ -75,15 +75,6 @@ public:
         run.Flush();
     }
 
-    template <typename OnRun>
-    void ClearCovered(DAddr addr, u64 size, OnRun&& on_run) {
-        const DAddr begin = (addr + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
-        const DAddr end = (addr + size) & ~(PAGE_SIZE - 1);
-        if (begin < end) {
-            Clear(begin, end - begin, on_run);
-        }
-    }
-
     /// Whether every page [addr, addr + size) touches is marked.
     [[nodiscard]] bool IsAll(DAddr addr, u64 size) const {
         if (count == 0 || size == 0) {
@@ -109,21 +100,6 @@ public:
             ++page;
         }
         return true;
-    }
-
-    /// Whether any page [addr, addr + size) touches is marked.
-    [[nodiscard]] bool Any(DAddr addr, u64 size) const {
-        if (count == 0 || size == 0) {
-            return false;
-        }
-        const u64 first = addr >> PAGE_BITS;
-        const u64 end = (std::min<u64>)((addr + size + PAGE_SIZE - 1) >> PAGE_BITS, bits.size() * 64);
-        for (u64 page = first; page < end; ++page) {
-            if (((bits[page / 64] >> (page % 64)) & 1) != 0) {
-                return true;
-            }
-        }
-        return false;
     }
 
     [[nodiscard]] u64 Count() const {

@@ -21,7 +21,6 @@
 #include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/device_memory.h"
-#include "core/gpu_dirty_memory_manager.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
@@ -82,7 +81,7 @@ struct TestImage;
 
 struct TestRuntime {
     TestAsyncBuffer DownloadStagingBuffer(size_t size, bool deferred = false) {
-        REQUIRE((deferred || allow_sync_download));
+        REQUIRE(deferred);
         ++downloads;
         if (separate_downloads) {
             // Several held at once (the collector's write-back batch): one buffer each, as many
@@ -196,7 +195,6 @@ struct TestRuntime {
     /// The collector's tests: it may wait for the GPU (counted), and its downloads get their own
     /// buffers.
     bool allow_finish{};
-    bool allow_sync_download{};
     u32 finishes{};
     bool separate_downloads{};
     std::deque<std::vector<u8>> download_buffers;
@@ -538,28 +536,12 @@ struct TextureCacheTestAccess {
     }
     template <class C>
     static void CacheLutView(C& cache, ImageId id, const Tegra::Texture::TICEntry& tic) {
+        auto& channel = *cache.channel_state;
         auto& image = cache.slot_images[id];
         const auto view = cache.FindOrEmplaceImageView(id, ImageViewInfo{tic, 0});
         image.xenoblade_gob_view = true;
-        CacheViewDescriptor(cache, tic, view);
-    }
-    template <class C>
-    static void CacheViewDescriptor(C& cache, const Tegra::Texture::TICEntry& tic, ImageViewId view) {
-        cache.channel_state->image_views.emplace(tic, view);
+        channel.image_views.emplace(tic, view);
         cache.image_view_descriptors[view].emplace_back(cache.current_channel_id, tic);
-    }
-    template <class C>
-    static ImageId ResolveHintedView(C& cache, const Tegra::Texture::TICEntry& tic) {
-        const auto& descriptors = cache.channel_state->image_views;
-        if (const auto it = descriptors.find(tic); it != descriptors.end()) {
-            return cache.slot_image_views[it->second].image_id;
-        }
-        bool retry = false;
-        const auto view = cache.CreateImageView(tic, retry);
-        REQUIRE_FALSE(retry);
-        REQUIRE(view != NULL_IMAGE_VIEW_ID);
-        CacheViewDescriptor(cache, tic, view);
-        return cache.slot_image_views[view].image_id;
     }
     template <class C>
     static bool HasCachedView(C& cache, const Tegra::Texture::TICEntry& tic) {
@@ -1793,197 +1775,6 @@ TEST_CASE("Hinted BC7 lookup waits for GPU-written native overlap bytes",
         CHECK(f.runtime.downloads == 0);
         CHECK(f.bytes[0x40] == 0x73);
     }
-}
-
-TEST_CASE("A native GOB software DMA keeps provenance through destination invalidation",
-          "[video_core][texture_cache][gob_layout]") {
-    using namespace VideoCommon;
-
-    Fixture f;
-    auto& cache = *f.cache;
-    const u64 saved_program_id = Settings::GetCurrentProgramID();
-    SCOPE_EXIT { Settings::SetCurrentProgramID(saved_program_id); };
-    const u64 program_id = GENERATE(TotkNs2eProgramId, BotwNs2eProgramId);
-    CAPTURE(program_id);
-    Settings::SetCurrentProgramID(program_id);
-    constexpr GPUVAddr gpu_addr = 0x100000;
-    constexpr DAddr cpu_addr = 0x10000;
-    auto info = MakeInfo();
-    info.native_tiling = true;
-    const auto size = CalculateGuestSizeInBytes(info);
-    const auto image = Access::Insert(cache, info, gpu_addr, cpu_addr);
-    Access::WriteGpu(cache, image, std::vector<u8>(CalculateUnswizzledSizeBytes(info), 0x5a));
-    Access::Delete(cache, image);
-    REQUIRE_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
-
-    const size_t write_size = GENERATE(512, 4096);
-    cache.InvalidateNativeGobWrite(gpu_addr, write_size);
-    CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
-
-    cache.WriteMemory(cpu_addr, size);
-    CHECK(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
-}
-
-TEST_CASE("Full guest texture replacement drops native GOB provenance even after a flush",
-          "[video_core][texture_cache][gob_layout]") {
-    using namespace VideoCommon;
-    using namespace Tegra::Texture;
-
-    Fixture f;
-    auto& cache = *f.cache;
-    const u64 saved_program_id = Settings::GetCurrentProgramID();
-    SCOPE_EXIT { Settings::SetCurrentProgramID(saved_program_id); };
-    STATIC_REQUIRE_FALSE(UsesZeldaMaxwellGob(0x01007EF00011E000ULL));
-    STATIC_REQUIRE_FALSE(UsesZeldaMaxwellGob(0x0100F2C0115B6000ULL));
-    const u64 program_id = GENERATE(TotkNs2eProgramId, BotwNs2eProgramId);
-    CAPTURE(program_id);
-    Settings::SetCurrentProgramID(program_id);
-    constexpr GPUVAddr gpu_addr = 0x100000;
-    constexpr DAddr cpu_addr = 0x10000;
-    TICEntry tic{};
-    tic.address_low = gpu_addr;
-    tic.format.Assign(TextureFormat::A8B8G8R8);
-    tic.r_type.Assign(ComponentType::UNORM);
-    tic.g_type.Assign(ComponentType::UNORM);
-    tic.b_type.Assign(ComponentType::UNORM);
-    tic.a_type.Assign(ComponentType::UNORM);
-    tic.texture_type.Assign(TextureType::Texture2D);
-    tic.header_version.Assign(TICHeaderVersion::BlockLinear);
-    const bool hinted = GENERATE(false, true);
-    CAPTURE(hinted);
-    tic.load_store_hint.Assign(hinted);
-    tic.width_minus_one.Assign(63);
-    tic.height_minus_1.Assign(63);
-    ImageInfo info{tic};
-    info.native_tiling = true;
-    const auto size = CalculateGuestSizeInBytes(info);
-    const auto image = Access::Insert(cache, info, gpu_addr, cpu_addr);
-    Access::WriteGpu(cache, image, std::vector<u8>(CalculateUnswizzledSizeBytes(info), 0x5a));
-    REQUIRE(Access::ResolveHintedView(cache, tic) == image);
-
-    const bool flushed = GENERATE(false, true);
-    CAPTURE(flushed);
-    if (flushed) {
-        f.runtime.allow_sync_download = true;
-        f.runtime.allow_finish = true;
-        cache.DownloadMemory(cpu_addr, size);
-        REQUIRE_FALSE(cache.IsRegionGpuModified(cpu_addr, size));
-        REQUIRE(f.bytes[0] == 0x5a);
-    }
-    CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
-
-    SECTION("A flush by itself does not change the layout after eviction") {
-        Access::Delete(cache, image);
-        CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
-    }
-    SECTION("A full guest upload does change the layout after eviction") {
-        const std::vector<u8> replacement(size, 0x73);
-        f.memory->WriteBlockUnsafe(gpu_addr, replacement.data(), size);
-        cache.WriteMemory(cpu_addr, size);
-        CHECK(Access::HasCachedView(cache, tic) == !hinted);
-        CHECK(cache.UsesMaxwellGobLayoutAt(gpu_addr, size) == hinted);
-        Access::Delete(cache, image);
-        CHECK(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
-    }
-    SECTION("Only the unchanged hinted descriptor chooses Maxwell before eviction") {
-        const std::vector<u8> replacement(size, 0x73);
-        f.memory->WriteBlockUnsafe(gpu_addr, replacement.data(), size);
-        cache.WriteMemory(cpu_addr, size);
-        auto maxwell = info;
-        maxwell.native_tiling = false;
-        maxwell.maxwell_gob_layout = true;
-        const auto upload = Access::Insert(cache, maxwell, gpu_addr, cpu_addr);
-        CHECK(Access::ResolveHintedView(cache, tic) == (hinted ? upload : image));
-    }
-}
-
-TEST_CASE("An ordinary partial write keeps native GOB order after texture eviction",
-          "[video_core][texture_cache][gob_layout]") {
-    using namespace VideoCommon;
-
-    Fixture f;
-    auto& cache = *f.cache;
-    const u64 saved_program_id = Settings::GetCurrentProgramID();
-    SCOPE_EXIT { Settings::SetCurrentProgramID(saved_program_id); };
-    Settings::SetCurrentProgramID(TotkNs2eProgramId);
-    constexpr GPUVAddr gpu_addr = 0x100000;
-    constexpr DAddr cpu_addr = 0x10000;
-    auto info = MakeInfo();
-    info.size.height = 16;
-    info.native_tiling = true;
-    const auto size = CalculateGuestSizeInBytes(info);
-    REQUIRE(size == StalePages::PAGE_SIZE);
-    const auto image = Access::Insert(cache, info, gpu_addr, cpu_addr);
-    Access::WriteGpu(cache, image, std::vector<u8>(CalculateUnswizzledSizeBytes(info), 0x5a));
-    f.runtime.allow_sync_download = true;
-    f.runtime.allow_finish = true;
-    cache.DownloadMemory(cpu_addr, size);
-    Access::Delete(cache, image);
-    REQUIRE_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
-
-    f.bytes[0] = 0x73;
-    SECTION("An exact one-byte report does not replace the page") {
-        cache.WriteMemory(cpu_addr, 1);
-    }
-    SECTION("A page fault reporting one byte as an entire page is not exact") {
-        cache.WriteMemoryUnknownCoverage(cpu_addr, size);
-    }
-    CHECK(f.bytes[1] == 0x5a);
-    CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
-
-    std::memset(f.bytes, 0x73, size);
-    cache.WriteMemory(cpu_addr, size);
-    CHECK(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
-}
-
-TEST_CASE("Rounded guest write fragments cannot replace native GOB provenance",
-          "[video_core][texture_cache][gob_layout]") {
-    using namespace VideoCommon;
-
-    Fixture f;
-    auto& cache = *f.cache;
-    const u64 saved_program_id = Settings::GetCurrentProgramID();
-    SCOPE_EXIT { Settings::SetCurrentProgramID(saved_program_id); };
-    Settings::SetCurrentProgramID(TotkNs2eProgramId);
-    constexpr GPUVAddr gpu_addr = 0x100000;
-    constexpr DAddr cpu_addr = 0x10000;
-    auto info = MakeInfo();
-    info.size.height = 8;
-    info.native_tiling = true;
-    const auto size = CalculateGuestSizeInBytes(info);
-    REQUIRE(size == 2048);
-    const auto image = Access::Insert(cache, info, gpu_addr, cpu_addr);
-    Access::WriteGpu(cache, image, std::vector<u8>(CalculateUnswizzledSizeBytes(info), 0x5a));
-    f.runtime.allow_sync_download = true;
-    f.runtime.allow_finish = true;
-    cache.DownloadMemory(cpu_addr, size);
-
-    Core::GPUDirtyMemoryManager writes;
-    SECTION("Two precise stores together replace the texture") {
-        for (size_t offset : {size_t{0}, size / 2}) {
-            std::memset(f.bytes + offset, 0x73, size / 2);
-            writes.Collect(cpu_addr + offset, size / 2);
-        }
-        CHECK(f.bytes[1] == 0x73);
-    }
-    SECTION("A one-byte store in each dirty block leaves most texels untouched") {
-        for (size_t offset = 0; offset < size; offset += 64) {
-            f.bytes[offset] = 0x73;
-            writes.Collect(cpu_addr + offset, 1);
-        }
-        CHECK(f.bytes[1] == 0x5a);
-    }
-    size_t notifications = 0;
-    std::function<void(PAddr, size_t)> apply = [&](PAddr addr, size_t length) {
-        ++notifications;
-        CHECK(addr == cpu_addr);
-        CHECK(length == size);
-        cache.WriteMemoryUnknownCoverage(addr, length);
-    };
-    writes.Gather(apply);
-    CHECK(notifications == 1);
-    CHECK(Access::Image(cache, image).gpu_written);
-    CHECK_FALSE(cache.UsesMaxwellGobLayoutAt(gpu_addr, size));
 }
 
 TEST_CASE("Cached Xenoblade LUT layout is invalidated by a conflicting write",
