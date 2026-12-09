@@ -308,6 +308,10 @@ void HLE_DrawIndirectByteCount::Fallback(Core::System& system, Engines::Maxwell3
     maxwell3d.regs.draw.begin = parameters[0];
     maxwell3d.regs.draw_auto_stride = parameters[1];
     maxwell3d.regs.draw_auto_byte_count = parameters[2];
+    if (maxwell3d.regs.draw_auto_stride == 0) {
+        LOG_ERROR(HW_GPU, "HLE_DrawIndirectByteCount called with a zero stride");
+        return;
+    }
     maxwell3d.draw_manager.DrawArray(maxwell3d, maxwell3d.regs.draw.topology, 0, maxwell3d.regs.draw_auto_byte_count / maxwell3d.regs.draw_auto_stride, 0, 1);
 }
 void HLE_C713C83D8F63CCF3::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
