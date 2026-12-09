@@ -91,9 +91,9 @@ size_t GetStreamBufferSize(const Device& device) {
 
 StagingBufferPool::StagingBufferPool(const Device& device_, MemoryAllocator& memory_allocator_,
                                      Scheduler& scheduler_, const VideoCommon::ArenaClock* clock_,
-                                     u32 stream_divisor)
+                                     u32 stream_divisor, bool unshared)
     : device{device_}, memory_allocator{memory_allocator_}, scheduler{scheduler_}, clock{clock_},
-      shared_pool{clock == nullptr && scheduler.RenderRecordersEnabled()},
+      shared_pool{!unshared && clock == nullptr && scheduler.RenderRecordersEnabled()},
       stream_buffer_size{Common::AlignDown(GetStreamBufferSize(device) / stream_divisor,
                                            MAX_ALIGNMENT)},
       stream_ring{stream_buffer_size, MAX_ALIGNMENT} {
@@ -162,6 +162,22 @@ void StagingBufferPool::FreeDeferred(StagingBufferRef& ref) noexcept {
     StagingBuffers& cache_level = GetCache(ref.usage)[ref.log2_level];
     const bool retired = cache_level.RetireDeferred(ref.index, Now());
     ASSERT(retired);
+}
+
+void StagingBufferPool::ExtendTick(u64 from_tick) noexcept {
+    const auto lock = LockSharedPool();
+    const u64 now = Now();
+    if (now <= from_tick) {
+        return;
+    }
+    stream_ring.ExtendTick(from_tick, now);
+    for (StagingBuffers& level : upload_cache) {
+        for (StagingBuffer& entry : level.entries) {
+            if (!entry.retired && entry.tick >= from_tick && entry.tick < now) {
+                entry.tick = now;
+            }
+        }
+    }
 }
 
 void StagingBufferPool::TickFrame() {

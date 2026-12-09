@@ -29,7 +29,7 @@ class UsageTracker {
     static constexpr size_t BLOCK_WORDS_SHIFT = 6; // 64 u64 words (256 KiB) per dirty_blocks bit
     static constexpr size_t BLOCK_WORDS = size_t{1} << BLOCK_WORDS_SHIFT;
     static constexpr size_t RECENT_SLOTS = 16;
-    static constexpr size_t SMALL_DIRTY_PAGES = 8;
+    static constexpr size_t SMALL_DIRTY_PAGES = 32;
 
     struct RecentEntry {
         u64 offset{~u64{0}};
@@ -195,6 +195,9 @@ private:
         small_dirty_count = 0;
     }
 
+#ifdef _MSC_VER
+    __forceinline
+#endif
     void MarkPageDirty(size_t page) const noexcept {
         if (!dirty_overflow) {
             if (small_dirty_count < SMALL_DIRTY_PAGES) {
@@ -256,6 +259,9 @@ private:
         full_end = (std::max)(end, full_end);
     }
 
+#ifdef _MSC_VER
+    __forceinline
+#endif
     void TrackPage(u64 page, u64 offset, u64 size) noexcept {
         if (size == 0) {
             return;

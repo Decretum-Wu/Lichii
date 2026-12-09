@@ -2398,3 +2398,53 @@ TEST_CASE("NUP removes temporary files that earlier runs left behind", "[nup]") 
     REQUIRE(fs::exists(dir / "fedcba9876543210-8.tmp"));
     REQUIRE(fs::exists(dir / "notes.txt"));
 }
+
+TEST_CASE("NUP mounts sibling program/1/romfs when exefs_dir already points to program/1/exefs",
+          "[nup][boot-inputs]") {
+    constexpr u64 EditionId = 0x040074F013262001ULL;
+    TempDir t;
+    const auto root = t.path / "Game";
+    const auto edition = root / "updates/65536/program/1";
+    std::string main(0x100, '\0');
+    main.replace(0, 4, "NSO0");
+    main[0x40] = 'X';
+    Put(edition / "exefs/main", main);
+    Put(edition / "exefs/main.npdm", BootNpdm(EditionId, true));
+    Put(edition / "romfs/dummy.bin", "dummy");
+
+    const auto archive = t.path / "XC3.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+
+    // Point PackageRecord[0].exefs_dir directly at program/1/exefs while leaving romfs_dir unset,
+    // matching Switch 2 Edition NUPs packed with an indexed ExeFS pointer and no top-level RomFS.
+    FileSys::RealVfsFilesystem vfs;
+    FileSys::NupContainer packed{vfs.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    REQUIRE(packed.GetStatus() == Loader::ResultStatus::Success);
+    const auto exefs_index = packed.FindPackageSubdirectoryIndex(0, "program/1/exefs");
+    REQUIRE(exefs_index.has_value());
+
+    const auto patched = PatchArchive(ReadAll(archive), [&](std::string& bytes, u64 toc) {
+        const auto pkg0 = toc + 0x30;
+        SetLe(bytes, pkg0 + 0x0C, *exefs_index, 4);
+        SetLe(bytes, pkg0 + 0x10, 0xFFFFFFFFULL, 4);
+    });
+
+    FileSys::NupContainer container{patched};
+    REQUIRE(container.GetStatus() == Loader::ResultStatus::Success);
+    const auto selected = container.SelectProgram();
+    REQUIRE(selected.has_value());
+    CHECK(selected->program_id == EditionId);
+    CHECK(selected->embedded_program_path == "program/1");
+
+    Loader::AppLoader_NUP loader{patched};
+    u64 program_id{};
+    REQUIRE(loader.ReadProgramId(program_id) == Loader::ResultStatus::Success);
+    CHECK(program_id == EditionId);
+
+    FileSys::VirtualFile romfs;
+    REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+    const auto tree = FileSys::ExtractRomFS(romfs);
+    REQUIRE(tree != nullptr);
+    REQUIRE(tree->GetFile("dummy.bin") != nullptr);
+    CHECK(Read(tree->GetFile("dummy.bin")) == "dummy");
+}

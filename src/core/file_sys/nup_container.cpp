@@ -13,7 +13,6 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <new>
 #include <random>
 #include <span>
 #include <string_view>
@@ -38,7 +37,6 @@
 #include "common/fs/file.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
-#include "common/scope_exit.h"
 #include "common/string_util.h"
 #include "common/swap.h"
 #include "core/file_sys/common_funcs.h"
@@ -335,13 +333,9 @@ struct NupDecompressCache {
             index.erase(lru.back().file_index);
             lru.pop_back();
         }
-        lru.push_front({file_index, charge, std::make_shared<NupMember>()});
-        auto rollback = SCOPE_GUARD {
-            lru.pop_front();
-        };
-        index.emplace(file_index, lru.begin());
-        rollback.Cancel();
         bytes += charge;
+        lru.push_front({file_index, charge, std::make_shared<NupMember>()});
+        index.emplace(file_index, lru.begin());
         return lru.front().member;
     }
 
@@ -479,15 +473,11 @@ private:
             }
             member.decoding = true;
             lock.unlock();
-            const bool ok = [&] {
-                SCOPE_EXIT {
-                    lock.lock();
-                    member.decoding = false;
-                    member.progress.notify_all();
-                };
-                return DecodeStep(member);
-            }();
+            const bool ok = DecodeStep(member);
+            lock.lock();
+            member.decoding = false;
             member.failed = !ok;
+            member.progress.notify_all();
         }
         return true;
     }
@@ -505,30 +495,26 @@ private:
             }
         };
         const auto fail = [&](const char* reason) {
+            LOG_ERROR(Loader, "NUP zstd decompression of {} failed at byte {}: {}", name,
+                      member.produced, reason);
             finish();
-            try {
-                LOG_ERROR(Loader, "NUP zstd decompression of {} failed at byte {}: {}", name,
-                          member.produced, reason);
-            } catch (const std::bad_alloc&) {
-            }
             return false;
         };
         if (!member.dctx) {
             if (!member.started) {
+                member.started = true;
                 if (extent_size > backing->GetSize() ||
                     extent_offset > backing->GetSize() - extent_size) {
                     return fail("extent out of range");
                 }
                 if (spilled) {
+                    std::random_device random;
                     std::error_code ec;
-                    if (member.path.empty()) {
-                        std::random_device random;
-                        std::filesystem::create_directories(cache->spill_dir, ec);
-                        // The owner's process ID lets a later run remove files a crashed run left.
-                        member.path = cache->spill_dir / fmt::format("{}-{:08x}{:08x}-{}.tmp",
-                                                                     CurrentProcessId(), random(),
-                                                                     random(), cache_index);
-                    }
+                    std::filesystem::create_directories(cache->spill_dir, ec);
+                    // The owner's process ID lets a later run remove files a crashed run left.
+                    member.path = cache->spill_dir / fmt::format("{}-{:08x}{:08x}-{}.tmp",
+                                                                 CurrentProcessId(), random(),
+                                                                 random(), cache_index);
                     member.file.Open(member.path, Common::FS::FileAccessMode::Write);
                     member.file.Close();
                     member.file.Open(member.path, Common::FS::FileAccessMode::ReadWrite);
@@ -545,24 +531,22 @@ private:
                     member.data = std::make_unique_for_overwrite<u8[]>(
                         static_cast<std::size_t>(uncompressed_size));
                 }
-                member.started = true;
             }
             // A spilled member whose decoder was freed starts over; output already in its
             // temporary file is decoded again but not rewritten.
-            decltype(member.dctx) dctx{ZSTD_createDCtx(), &ZSTD_freeDCtx};
-            if (!dctx) {
+            member.dctx.reset(ZSTD_createDCtx());
+            if (!member.dctx) {
                 return fail("cannot create a decoder");
             }
+            member.consumed = 0;
+            member.produced = 0;
             if (spilled) {
                 cache->AddSpillDecoder(member);
             } else {
                 // Decoding straight into the member skips zstd's window buffer and its copy.
-                ZSTD_DCtx_setParameter(dctx.get(), ZSTD_d_stableOutBuffer, 1);
-                ZSTD_DCtx_setParameter(dctx.get(), ZSTD_d_windowLogMax, ZSTD_WINDOWLOG_MAX);
+                ZSTD_DCtx_setParameter(member.dctx.get(), ZSTD_d_stableOutBuffer, 1);
+                ZSTD_DCtx_setParameter(member.dctx.get(), ZSTD_d_windowLogMax, ZSTD_WINDOWLOG_MAX);
             }
-            member.dctx = std::move(dctx);
-            member.consumed = 0;
-            member.produced = 0;
         }
 
         thread_local std::vector<u8> input(DecodeInputChunk);
@@ -596,14 +580,9 @@ private:
             if (spilled && member.produced + produced > from) {
                 const auto count = static_cast<std::size_t>(member.produced + produced - from);
                 std::scoped_lock file_lock{member.file_mutex};
-                bool wrote{};
-                try {
-                    wrote = member.file.Seek(static_cast<s64>(from)) &&
-                            member.file.WriteSpan(std::span<const u8>{
-                                output.data() + (from - member.produced), count}) == count;
-                } catch (const std::bad_alloc&) {
-                }
-                if (!wrote) {
+                if (!member.file.Seek(static_cast<s64>(from)) ||
+                    member.file.WriteSpan(std::span<const u8>{
+                        output.data() + (from - member.produced), count}) != count) {
                     return fail("cannot write the temporary file");
                 }
             }
@@ -1114,7 +1093,17 @@ std::optional<NupContainer::ProgramSelection> NupContainer::SelectProgram() {
             program_id = executable_id;
         }
     }
-    return ProgramSelection{*update, std::move(update_exefs), program_id};
+    std::string_view embedded_path{};
+    if (packages[*update].romfs_dir == NoDir && packages[*update].exefs_dir != NoDir) {
+        for (const auto path : EditionProgramPaths) {
+            if (FindPackageSubdirectoryIndex(*update, fmt::format("{}/exefs", path)) ==
+                packages[*update].exefs_dir) {
+                embedded_path = path;
+                break;
+            }
+        }
+    }
+    return ProgramSelection{*update, std::move(update_exefs), program_id, embedded_path};
 }
 
 std::optional<std::size_t> NupContainer::FindUpgradePack(u64 program_id) {
@@ -1344,9 +1333,10 @@ VirtualDir NupContainer::GetPackageDir(std::size_t package_index) {
     return BuildPackageDir(packages[package_index].root_dir, false);
 }
 
-VirtualDir NupContainer::GetPackageSubdirectory(std::size_t package_index, std::string_view path) {
+std::optional<u32> NupContainer::FindPackageSubdirectoryIndex(std::size_t package_index,
+                                                              std::string_view path) const {
     if (status != Loader::ResultStatus::Success || package_index >= packages.size()) {
-        return nullptr;
+        return std::nullopt;
     }
     u32 index = packages[package_index].root_dir;
     while (!path.empty()) {
@@ -1365,15 +1355,23 @@ VirtualDir NupContainer::GetPackageSubdirectory(std::size_t package_index, std::
             });
         }
         if (child == child_dirs.end()) {
-            return nullptr;
+            return std::nullopt;
         }
         index = *child;
         if (separator == std::string_view::npos) {
-            return BuildPackageDir(index, false);
+            return index;
         }
         path.remove_prefix(separator + 1);
     }
-    return nullptr;
+    return std::nullopt;
+}
+
+VirtualDir NupContainer::GetPackageSubdirectory(std::size_t package_index, std::string_view path) {
+    const auto index = FindPackageSubdirectoryIndex(package_index, path);
+    if (!index) {
+        return nullptr;
+    }
+    return BuildPackageDir(*index, false);
 }
 
 VirtualDir NupContainer::MergeShadowDirs(const VirtualDir& base, const VirtualDir& overlay) {

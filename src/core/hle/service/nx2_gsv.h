@@ -3573,6 +3573,7 @@ private:
         std::optional<Tegra::Host1x::Nx2Picture> picture; // none: an empty end-of-stream frame
         u64 pts;
         bool end;
+        u64 frame_interval{};
     };
     struct Output {
         u32 image;
@@ -3580,6 +3581,7 @@ private:
         u32 height;
         u64 pts;
         bool end;
+        u64 frame_interval{};
     };
     struct Fence {
         u32 syncpoint;
@@ -3677,6 +3679,7 @@ private:
             m_height = w[6];
             m_clock.Reset();
             m_stream_start.reset();
+            m_last_decoded_pts.reset();
         }
         if (!m_worker.joinable()) {
             m_worker = std::thread{[this] { DecodeLoop(); }};
@@ -3778,13 +3781,14 @@ private:
         Log(ctx, "release output");
         {
             std::scoped_lock lk{m_mutex};
-            const auto acquired = m_acquired_image;
-            const auto is_acquired = [&](const Output& output) { return output.image == acquired; };
-            if (acquired && *acquired != w[2] && m_registered.contains(*acquired) &&
-                std::ranges::find(m_free, *acquired) == m_free.end() &&
-                std::ranges::none_of(m_outputs, is_acquired)) {
+            // The image given back may be that frame's own: Xenoblade Chronicles 3's movie player
+            // (nn::movie) has one image and holds each frame until its audio clock reaches it,
+            // which started ~0.4 s after the first acquire (a 2 fps movie while not followed).
+            if (const auto own_image = Nx2MovieClock::HeldRelease(
+                    m_acquired_image, w[2], m_registered, m_free, m_outputs)) {
                 m_clock.Released(HostTimeUs(),
-                                 Core::g_nx2_present_count.load(std::memory_order_relaxed));
+                                 Core::g_nx2_present_count.load(std::memory_order_relaxed),
+                                 *own_image, static_cast<s64>(m_frame_interval));
             }
         }
         const auto handle = HandOut(w[2], Fence{~w[4], w[6]});
@@ -3875,6 +3879,7 @@ private:
             m_end_queued = false;
             m_clock.Reset();
             m_stream_start.reset();
+            m_last_decoded_pts.reset();
             m_ready->room.store(true, std::memory_order_relaxed);
             // Only Stop: Bananza flushes (8) after its movies end and treats every completed
             // fence as a frame to acquire.
@@ -3901,6 +3906,7 @@ private:
             CompleteHandedFences();
             m_clock.Reset();
             m_stream_start.reset();
+            m_last_decoded_pts.reset();
         }
         TipcReplyWords(ctx, {});
     }
@@ -3983,7 +3989,8 @@ private:
                 output = m_outputs.front();
                 m_outputs.pop_front();
                 m_clock.Acquired(HostTimeUs(), output->pts, PauseEndUs(),
-                                 Core::g_nx2_present_count.load(std::memory_order_relaxed));
+                                 Core::g_nx2_present_count.load(std::memory_order_relaxed),
+                                 static_cast<s64>(output->frame_interval));
                 m_acquired_image = output->image;
             }
         }
@@ -4028,7 +4035,7 @@ private:
             if (m_flush) {
                 m_flush = false;
                 m_decoded.clear();
-                m_last_decoded_pts = 0;
+                m_last_decoded_pts.reset();
                 m_dropped_in_a_row = 0;
                 if (decoder) {
                     lk.unlock();
@@ -4058,7 +4065,8 @@ private:
                 const auto [width, height] = WriteImage(decoder.get(), image, frame, bytes);
                 lk.lock();
                 // Even an image written during a flush counts: the client waits for its value.
-                m_outputs.push_back({image, width, height, frame.pts, frame.end});
+                m_outputs.push_back(
+                    {image, width, height, frame.pts, frame.end, frame.frame_interval});
                 if (frame.end) {
                     m_stream_ended = true;
                     m_end_queued = false;
@@ -4142,11 +4150,20 @@ private:
             }
             for (auto& picture : pictures) {
                 const u64 pts = picture.pts;
-                if (pts > m_last_decoded_pts && pts - m_last_decoded_pts <= 100'000) {
-                    m_frame_interval = pts - m_last_decoded_pts;
+                if (m_last_decoded_pts && pts > *m_last_decoded_pts &&
+                    pts - *m_last_decoded_pts <= 100'000) {
+                    const u64 interval = pts - *m_last_decoded_pts;
+                    m_frame_interval = interval;
+                    if (!m_decoded.empty() && m_decoded.back().pts == *m_last_decoded_pts) {
+                        m_decoded.back().frame_interval = interval;
+                    } else if (!m_outputs.empty() && m_outputs.back().pts == *m_last_decoded_pts) {
+                        m_outputs.back().frame_interval = interval;
+                    } else {
+                        m_clock.SetFrameInterval(*m_last_decoded_pts, static_cast<s64>(interval));
+                    }
                 }
                 m_last_decoded_pts = pts;
-                m_decoded.push_back({std::move(picture), pts, false});
+                m_decoded.push_back({std::move(picture), pts, false, 0});
             }
             if (input.end) {
                 // The client stops at the frame marked end of stream; give it one even when the
@@ -4358,7 +4375,7 @@ private:
     u64 m_frames_dropped{};
     Nx2MovieClock m_clock;
     u64 m_frame_interval{16667}; ///< us, from consecutive decoded frames
-    u64 m_last_decoded_pts{};
+    std::optional<u64> m_last_decoded_pts;
     u32 m_dropped_in_a_row{};
     std::optional<std::pair<s64, u64>> m_stream_start; ///< Host time (us) and pts of its first frame
     Nx2VideoInputQueue m_inputs;
