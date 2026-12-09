@@ -33,11 +33,19 @@ MultiWaitHolder* MultiWait::TimedWaitImpl(Kernel::KernelCore& kernel, s64 timeou
     s32 out_index = -1;
     s32 num_objects = 0;
 
-    for (auto it = m_wait_list.begin(); it != m_wait_list.end(); it++) {
-        ASSERT(num_objects < Kernel::Svc::ArgumentHandleCountMax);
+    // The kernel wait caps at ArgumentHandleCountMax objects; a soft assert
+    // only logs by default, so enforce the cap in the loop itself. Sessions
+    // past the cap are not waited on this round rather than corrupting the
+    // stack arrays above.
+    auto it = m_wait_list.begin();
+    for (; it != m_wait_list.end() && num_objects < Kernel::Svc::ArgumentHandleCountMax; it++) {
         holders[num_objects] = std::addressof(*it);
         objects[num_objects] = it->GetNativeHandle();
         num_objects++;
+    }
+    if (it != m_wait_list.end()) {
+        LOG_ERROR(Service, "MultiWait has more than {} holders; excess holders are not waited on",
+                  Kernel::Svc::ArgumentHandleCountMax);
     }
 
     Kernel::KSynchronizationObject::Wait(kernel, std::addressof(out_index), objects.data(),
