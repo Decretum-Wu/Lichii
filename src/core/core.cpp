@@ -629,6 +629,9 @@ struct System::Impl {
             Common::Nextendo::SetGameOnlineSupported(Common::Nextendo::IsTitleSupported(
                 cached_catalog.value_or(Common::Nextendo::GameCatalog{}), params.program_id));
         }
+#if defined(ARCHITECTURE_x86_64)
+        core_timing.RefreshInlineCntpct();
+#endif
 
         // Track launch time for frontend launches
         LaunchTimestampCache::SaveLaunchTimestamp(params.program_id);
