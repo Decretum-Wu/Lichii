@@ -193,6 +193,8 @@ struct TICEntry {
                 BitField<22, 3, SwizzleSource> y_source;
                 BitField<25, 3, SwizzleSource> z_source;
                 BitField<28, 3, SwizzleSource> w_source;
+                // The texel's bytes reach the shader as they are, packed into its registers.
+                BitField<31, 1, u32> packed;
             };
             u32 address_low;
             union {

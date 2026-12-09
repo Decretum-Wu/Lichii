@@ -772,8 +772,25 @@ u32 CalculateLevelStrideAlignment(const ImageInfo& info, u32 level) {
 }
 
 PixelFormat PixelFormatFromTIC(const TICEntry& config) noexcept {
-    return PixelFormatFromTextureInfo(config.format, config.r_type, config.g_type, config.b_type,
-                                      config.a_type, config.srgb_conversion);
+    const PixelFormat format =
+        PixelFormatFromTextureInfo(config.format, config.r_type, config.g_type, config.b_type,
+                                   config.a_type, config.srgb_conversion);
+    if (config.packed == 0 || GetFormatType(format) != SurfaceType::ColorTexture ||
+        DefaultBlockWidth(format) != 1 || DefaultBlockHeight(format) != 1) {
+        return format;
+    }
+    // A float view of the same size hands the shader the texel's bits, as Ryujinx does (#5943).
+    // Yo-kai Watch samples an RGBA8 image packed and stores those words as RGBA32.
+    switch (BytesPerBlock(format)) {
+    case 4:
+        return PixelFormat::R32_FLOAT;
+    case 8:
+        return PixelFormat::R32G32_FLOAT;
+    case 16:
+        return PixelFormat::R32G32B32A32_FLOAT;
+    default:
+        return format;
+    }
 }
 
 ImageViewType RenderTargetImageViewType(const ImageInfo& info) noexcept {

@@ -7,6 +7,7 @@
 #include "video_core/texture_cache/image_base.h"
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/util.h"
+#include "video_core/textures/texture.h"
 
 namespace {
 
@@ -92,4 +93,34 @@ TEST_CASE("A reinterpret alias copies whole images in the destination's texels",
     // A reinterpreted copy between scaled images would move the bytes it packs.
     CHECK_FALSE(images[rgba8].info.rescaleable);
     CHECK_FALSE(images[rgba32].info.rescaleable);
+}
+
+TEST_CASE("A packed texture header samples the texel's bits", "[video_core][texture_cache]") {
+    using Tegra::Texture::ComponentType;
+    using Tegra::Texture::TextureFormat;
+    const auto tic = [](TextureFormat format, ComponentType type, bool packed) {
+        Tegra::Texture::TICEntry entry{};
+        entry.format.Assign(format);
+        entry.r_type.Assign(type);
+        entry.g_type.Assign(type);
+        entry.b_type.Assign(type);
+        entry.a_type.Assign(type);
+        entry.packed.Assign(packed ? 1 : 0);
+        return entry;
+    };
+    using VideoCommon::PixelFormatFromTIC;
+    // Yo-kai Watch reads its RGBA8 sprite target packed, one 32-bit word a texel.
+    CHECK(PixelFormatFromTIC(tic(TextureFormat::A8B8G8R8, ComponentType::UNORM, false)) ==
+          PixelFormat::A8B8G8R8_UNORM);
+    CHECK(PixelFormatFromTIC(tic(TextureFormat::A8B8G8R8, ComponentType::UNORM, true)) ==
+          PixelFormat::R32_FLOAT);
+    CHECK(PixelFormatFromTIC(tic(TextureFormat::R16G16B16A16, ComponentType::FLOAT, true)) ==
+          PixelFormat::R32G32_FLOAT);
+    CHECK(PixelFormatFromTIC(tic(TextureFormat::R32G32B32A32, ComponentType::UINT, true)) ==
+          PixelFormat::R32G32B32A32_FLOAT);
+    // No float view holds 1- or 2-byte texels' bits, and depth stays depth.
+    CHECK(PixelFormatFromTIC(tic(TextureFormat::R8, ComponentType::UNORM, true)) ==
+          PixelFormat::R8_UNORM);
+    CHECK(PixelFormatFromTIC(tic(TextureFormat::Z32, ComponentType::FLOAT, true)) ==
+          PixelFormat::D32_FLOAT);
 }

@@ -365,6 +365,9 @@ public:
     /// Mark the image behind a view a shader writes through as a storage image
     void MarkStorageWrite(ImageViewId id) noexcept;
 
+    /// Marks the aliased images the current draw stores to after its render targets.
+    void MarkDrawStorageWritesNewest() noexcept;
+
     /// Whether a view's image is absent or holds a shader's storage writes over every level it
     /// covers, with nothing newer (no clear, render pass, copy or CPU write since).
     [[nodiscard]] bool StorageViewHoldsShaderWrites(ImageViewId id) const noexcept;
@@ -1109,6 +1112,13 @@ private:
     /// True while a draw binds its render targets (UpdateRenderTargets(false)): only these writes
     /// set first_written_frame, not blits, copies or DMA.
     bool drawing_render_targets = false;
+    /// The last FillImageViews was for a draw: its storage writes go to draw_alias_storage_writes.
+    bool filling_draw_views = false;
+    /// Aliased images the current draw's shaders store to. The draw marks its render targets after
+    /// them (UpdateRenderTargets), then these again: a draw that stores into an alias of its own
+    /// target and writes no colour (Yo-kai Watch's RGBA32 view of its RGBA8 target) leaves the
+    /// stored data newest.
+    boost::container::small_vector<ImageId, 4> draw_alias_storage_writes;
     bool is_rescaling = false;
     /// The bound depth target is wider than tall by padding only (see FindDepthBuffer).
     bool depth_target_padded = false;
