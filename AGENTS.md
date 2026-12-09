@@ -66,6 +66,7 @@ Users report game bugs with Lichii logs (`eden_log.txt`, `eden_log.txt.old`). Ea
 | 0400453019AA8001 | Xenoblade Chronicles X: Definitive Edition - Nintendo Switch 2 Edition |
 | 0100D2F00D5C0000 | Nintendo Switch Sports (Switch 1) |
 | 04003DC020784000 | Shine Post: Be Your Idol! |
+| 0100C0000CEEA000 | Yo-kai Watch 1 (Switch 1) |
 
 Add ids here when a report identifies a new game.
 

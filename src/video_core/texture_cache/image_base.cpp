@@ -176,9 +176,42 @@ bool HoldsStorageWrites(const ImageBase& image, const SubresourceRange& range) n
            (image.storage_written_levels & mask) == mask;
 }
 
+namespace {
+void LinkAliases(ImageBase& lhs, ImageBase& rhs, AliasedImage&& lhs_alias,
+                 AliasedImage&& rhs_alias) {
+    lhs.aliased_images.push_back(std::move(lhs_alias));
+    rhs.aliased_images.push_back(std::move(rhs_alias));
+    lhs.newest_alias_tick = (std::max)(lhs.newest_alias_tick, rhs.modification_tick);
+    rhs.newest_alias_tick = (std::max)(rhs.newest_alias_tick, lhs.modification_tick);
+    lhs.flags &= ~ImageFlagBits::IsRescalable;
+    rhs.flags &= ~ImageFlagBits::IsRescalable;
+}
+
+/// A copy of the whole of `src` into `dst` through their bytes: its extent is in `dst`'s texels,
+/// as TextureCacheRuntime::ReinterpretImage takes it.
+[[nodiscard]] ImageCopy ReinterpretCopy(const ImageInfo& dst) {
+    constexpr SubresourceLayers whole{.base_level = 0, .base_layer = 0, .num_layers = 1};
+    return ImageCopy{
+        .src_subresource = whole,
+        .dst_subresource = whole,
+        .src_offset = {},
+        .dst_offset = {},
+        .extent = dst.size,
+    };
+}
+} // Anonymous namespace
+
 bool AddImageAlias(ImageBase& lhs, ImageBase& rhs, ImageId lhs_id, ImageId rhs_id) {
     static constexpr auto OPTIONS = RelaxedOptions::Size | RelaxedOptions::Format;
     ASSERT(lhs.info.type == rhs.info.type);
+    if (lhs.gpu_addr == rhs.gpu_addr && IsReinterpretAlias(lhs.info, rhs.info)) {
+        // A reinterpreted copy at another scale would move the bytes it packs.
+        lhs.info.rescaleable = false;
+        rhs.info.rescaleable = false;
+        LinkAliases(lhs, rhs, AliasedImage{.copies = {ReinterpretCopy(lhs.info)}, .id = rhs_id},
+                    AliasedImage{.copies = {ReinterpretCopy(rhs.info)}, .id = lhs_id});
+        return true;
+    }
     std::optional<SubresourceBase> base;
     if (lhs.info.type == ImageType::Linear) {
         base = SubresourceBase{.level = 0, .layer = 0};
@@ -271,12 +304,7 @@ bool AddImageAlias(ImageBase& lhs, ImageBase& rhs, ImageId lhs_id, ImageId rhs_i
     if (lhs_alias.copies.empty()) {
         return false;
     }
-    lhs.aliased_images.push_back(std::move(lhs_alias));
-    rhs.aliased_images.push_back(std::move(rhs_alias));
-    lhs.newest_alias_tick = (std::max)(lhs.newest_alias_tick, rhs.modification_tick);
-    rhs.newest_alias_tick = (std::max)(rhs.newest_alias_tick, lhs.modification_tick);
-    lhs.flags &= ~ImageFlagBits::IsRescalable;
-    rhs.flags &= ~ImageFlagBits::IsRescalable;
+    LinkAliases(lhs, rhs, std::move(lhs_alias), std::move(rhs_alias));
     return true;
 }
 
