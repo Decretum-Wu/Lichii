@@ -750,7 +750,7 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
                 image_view.StorageView(desc.type, desc.format, desc.is_byte_addressed,
                                        desc.read_format)};
             if (desc.is_written) {
-                texture_cache.MarkStorageWrite(image_view_id);
+                texture_cache.MarkStorageWrite(image_view_id, info.always_demotes);
             }
             guest_descriptor_queue.AddImage(vk_image_view);
             if (rescaling_active) {

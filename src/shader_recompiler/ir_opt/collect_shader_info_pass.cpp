@@ -994,6 +994,39 @@ void GatherInfoFromHeader(Environment& env, Info& info) {
     }
 }
 
+/// True when a block outside every branch and loop demotes, with no return before it.
+bool AlwaysDemotes(const IR::Program& program) {
+    using Type = IR::AbstractSyntaxNode::Type;
+    u32 depth{};
+    for (const IR::AbstractSyntaxNode& node : program.syntax_list) {
+        switch (node.type) {
+        case Type::If:
+        case Type::Loop:
+            ++depth;
+            break;
+        case Type::EndIf:
+        case Type::Repeat:
+            --depth;
+            break;
+        case Type::Return:
+        case Type::Unreachable:
+            return false;
+        case Type::Block:
+            if (depth == 0) {
+                for (const IR::Inst& inst : node.data.block->Instructions()) {
+                    if (inst.GetOpcode() == IR::Opcode::DemoteToHelperInvocation) {
+                        return true;
+                    }
+                }
+            }
+            break;
+        case Type::Break:
+            break;
+        }
+    }
+    return false;
+}
+
 /// True when position z and w are each stored once, in the same block, from the same value, and
 /// the program leaves the viewport at 0.
 bool PositionOnFarPlane(const IR::Program& program) {
@@ -1065,6 +1098,7 @@ void CollectShaderInfoPass(Environment& env, IR::Program& program) {
     }
     GatherInfoFromHeader(env, info);
     info.position_on_far_plane = program.stage == Stage::VertexB && PositionOnFarPlane(program);
+    info.always_demotes = program.stage == Stage::Fragment && AlwaysDemotes(program);
 }
 
 } // namespace Shader::Optimization

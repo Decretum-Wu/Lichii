@@ -331,6 +331,9 @@ struct Info {
     /// The vertex shader stores one value to position z and w, putting every vertex on viewport
     /// 0's far plane (z / w = 1), the usual way to draw a sky
     bool position_on_far_plane{};
+    /// The fragment shader demotes every invocation outside any branch or loop, so none of its
+    /// colour outputs is written
+    bool always_demotes{};
 
     bool stores_global_memory{};
     bool uses_local_memory{};

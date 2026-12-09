@@ -2163,7 +2163,7 @@ void TextureCache<P>::MarkDrawStorageWritesNewest() noexcept {
 }
 
 template <class P>
-void TextureCache<P>::MarkStorageWrite(ImageViewId id) noexcept {
+void TextureCache<P>::MarkStorageWrite(ImageViewId id, bool draw_writes_no_colour) noexcept {
     const ImageViewBase& view = slot_image_views[id];
     if (!view.image_id) {
         return;
@@ -2172,7 +2172,7 @@ void TextureCache<P>::MarkStorageWrite(ImageViewId id) noexcept {
     const u32 levels_before = image.storage_written_levels;
     MarkModification(image);
     NoteStorageWrite(image, levels_before, view.range);
-    if (filling_draw_views && !image.aliased_images.empty()) {
+    if (draw_writes_no_colour && !image.aliased_images.empty()) {
         draw_alias_storage_writes.push_back(view.image_id);
     }
 }
@@ -2359,8 +2359,9 @@ struct FillImageViewsTable {
 
 template <class P>
 void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compute, bool blacklist) {
-    filling_draw_views = !compute;
-    draw_alias_storage_writes.clear();
+    if (!compute) {
+        draw_alias_storage_writes.clear();
+    }
     auto& desc_table =
         compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
     const bool native_tiling = gpu_memory->UsesNativeTiling();
