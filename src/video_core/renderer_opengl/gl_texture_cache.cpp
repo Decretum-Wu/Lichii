@@ -1406,12 +1406,17 @@ void FormatConversionPass::ConvertImage(Image& dst_image, Image& src_image,
                                         std::span<const VideoCommon::ImageCopy> copies) {
     const GLenum dst_target = ImageTarget(dst_image.info);
     const GLenum src_target = ImageTarget(src_image.info);
-    const u32 img_bpp = BytesPerBlock(src_image.info.format);
+    const u32 src_bpp = BytesPerBlock(src_image.info.format);
+    const u32 dst_bpp = BytesPerBlock(dst_image.info.format);
     for (const ImageCopy& copy : copies) {
         const auto src_origin = MakeCopyOrigin(copy.src_offset, copy.src_subresource, src_target);
         const auto dst_origin = MakeCopyOrigin(copy.dst_offset, copy.dst_subresource, dst_target);
         const auto region = MakeCopyRegion(copy.extent, copy.dst_subresource, dst_target);
-        const u32 copy_size = region.width * region.height * region.depth * img_bpp;
+        // The extent is in the destination's texels; the source's are another size when the
+        // formats differ in bytes (IsReinterpretAlias).
+        const GLint src_x = static_cast<GLint>(src_origin.x * dst_bpp / src_bpp);
+        const GLsizei src_width = static_cast<GLsizei>(region.width * dst_bpp / src_bpp);
+        const u32 copy_size = region.width * region.height * region.depth * dst_bpp;
         if (pbo_size < copy_size) {
             intermediate_pbo.Create();
             pbo_size = Common::NextPow2(copy_size);
@@ -1419,10 +1424,10 @@ void FormatConversionPass::ConvertImage(Image& dst_image, Image& src_image,
         }
         // Copy from source to PBO
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glPixelStorei(GL_PACK_ROW_LENGTH, copy.extent.width);
+        glPixelStorei(GL_PACK_ROW_LENGTH, src_width);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, intermediate_pbo.handle);
-        glGetTextureSubImage(src_image.Handle(), src_origin.level, src_origin.x, src_origin.y,
-                             src_origin.z, region.width, region.height, region.depth,
+        glGetTextureSubImage(src_image.Handle(), src_origin.level, src_x, src_origin.y,
+                             src_origin.z, src_width, region.height, region.depth,
                              src_image.GlFormat(), src_image.GlType(),
                              static_cast<GLsizei>(pbo_size), nullptr);
 

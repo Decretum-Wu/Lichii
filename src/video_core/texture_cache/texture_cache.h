@@ -5723,6 +5723,13 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             join_right_aliased_ids.push_back(overlap_id);
             overlap.flags |= ImageFlagBits::Alias;
             join_copies_to_do.emplace_back(JoinCopy{true, overlap_id});
+        } else if (gpu_addr == overlap.gpu_addr && IsReinterpretAlias(new_info, overlap.info)) {
+            // Same bytes in another format size: kept in step through copies instead of each
+            // keeping the data it was last written with.
+            new_info.rescaleable = false;
+            join_left_aliased_ids.push_back(overlap_id);
+            overlap.flags |= ImageFlagBits::Alias;
+            join_copies_to_do.emplace_back(JoinCopy{true, overlap_id});
         } else {
             join_bad_overlap_ids.push_back(overlap_id);
         }
@@ -5742,7 +5749,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     ForEachSparseImageInRegion(channel_state->gpu_memory.GetID(), gpu_addr, size_bytes,
                                region_check_gpu);
 
-    bool can_rescale = info.rescaleable;
+    bool can_rescale = new_info.rescaleable;
     bool any_rescaled = false;
     for (const auto& copy : join_copies_to_do) {
         if (!can_rescale) {
@@ -7542,6 +7549,9 @@ void TextureCache<P>::CopyImage(ImageId dst_id, ImageId src_id, std::vector<Imag
                 copy.extent.height = resolution.ScaleUp(copy.extent.height);
             }
         }
+    }
+    if (IsReinterpretAlias(dst.info, src.info)) {
+        return runtime.ReinterpretImage(dst, src, copies);
     }
     const auto dst_format_type = GetFormatType(dst.info.format);
     const auto src_format_type = GetFormatType(src.info.format);
