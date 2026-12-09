@@ -3364,8 +3364,12 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
         area->start_address = (std::min)(area->start_address, download.cpu_addr);
         area->end_address = (std::max)(area->end_address, download.cpu_addr + download.size);
     }
+    // The core consumed the read's traps before asking: forget them even when no image here holds
+    // GPU writes, or the next modification here would count them armed and not arm the core.
     if (area) {
         ForgetReadTraps(area->start_address, area->end_address - area->start_address);
+    } else {
+        ForgetReadTraps(cpu_addr, size);
     }
     return area;
 }
