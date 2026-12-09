@@ -205,6 +205,9 @@ struct ComputePipelineCacheEntry {
     std::string failure;
     /// Constant buffer slots that were null pointers at translation (see NullStoragePointerSlots)
     std::vector<std::pair<u32, u32>> null_pointer_slots;
+    /// Pointer-table entries that held no mapped address at translation (see
+    /// UnmappedStoragePointerTableKeys)
+    std::vector<u64> null_table_slots;
     /// Constant buffer slots bound as storage buffer pointers (see MappedStoragePointerKeys)
     std::vector<u64> mapped_pointers;
     bool depends_on_local_memory_layout{};

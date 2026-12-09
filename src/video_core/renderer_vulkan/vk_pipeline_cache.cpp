@@ -1294,6 +1294,33 @@ bool PipelineCache::StaleNullPointerSlot(const ComputePipelineCacheEntry& entry)
             return true;
         }
     }
+    for (const u64 key : entry.null_table_slots) {
+        const u32 index{static_cast<u32>((key >> 32) & 0xff)};
+        const u32 offset{static_cast<u32>(key)};
+        const u32 indirect{static_cast<u32>((key >> 40) & 0x3fffff)};
+        if (index >= qmd.const_buffer_config.size() ||
+            ((qmd.const_buffer_enable_mask >> index) & 1) == 0) {
+            continue;
+        }
+        const auto& cbuf{qmd.const_buffer_config[index]};
+        if (offset + sizeof(u64) > cbuf.size) {
+            continue;
+        }
+        const GPUVAddr slot{cbuf.Address() + offset};
+        if (!gpu_memory->IsFullyMappedRange(slot, sizeof(u64))) {
+            continue;
+        }
+        const GPUVAddr table{gpu_memory->Read<u64>(slot)};
+        if (table != 0 &&
+            VideoCommon::StoragePointerTableEntryMapped(*gpu_memory, table + indirect)) {
+            LOG_INFO(Render_Vulkan,
+                     "Rebuilding compute program {:#x}: c{}[{:#x}] table entry {:#x} held no "
+                     "buffer at translation and now points to {:#x}",
+                     kepler_compute->regs.code_loc.Address() + qmd.program_start, index, offset,
+                     indirect, gpu_memory->Read<u64>(table + indirect));
+            return true;
+        }
+    }
     return false;
 }
 
@@ -1355,8 +1382,8 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
                 entry->rebuilds = MaxComputeRebuilds;
             }
         }
-    } else if (!entry->null_pointer_slots.empty() && entry->rebuilds < MaxComputeRebuilds &&
-               StaleNullPointerSlot(*entry)) {
+    } else if ((!entry->null_pointer_slots.empty() || !entry->null_table_slots.empty()) &&
+               entry->rebuilds < MaxComputeRebuilds && StaleNullPointerSlot(*entry)) {
         // The translation dropped accesses through a pointer that was null back then. Which slots
         // the game fills depends on the area, so the new one keeps binding every pointer this one
         // binds, null now or not: a null pointer binds nothing.
@@ -1400,7 +1427,8 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
         if (entry->write_schema_generation != schema_gen || entry->write_schema_addr != code_addr ||
             entry->write_schema_as != as_id) {
             VideoCommon::Nx2ComputeWrites::Publish(as_id, code_addr, result->ShaderInfo(),
-                                                   entry->null_pointer_slots);
+                                                   entry->null_pointer_slots,
+                                                   entry->null_table_slots);
             entry->write_schema_generation = schema_gen;
             entry->write_schema_addr = code_addr;
             entry->write_schema_as = as_id;
@@ -1427,8 +1455,8 @@ ComputePipeline* PipelineCache::UnlentComputePipeline(u64& native_key) {
     }
     ComputePipelineCacheEntry& entry{it->second};
     if (!entry.pipeline || entry.pending_rebuild ||
-        (!entry.null_pointer_slots.empty() && entry.rebuilds < MaxComputeRebuilds &&
-         StaleNullPointerSlot(entry)) ||
+        ((!entry.null_pointer_slots.empty() || !entry.null_table_slots.empty()) &&
+         entry.rebuilds < MaxComputeRebuilds && StaleNullPointerSlot(entry)) ||
         !KnownComputeShaderChecks(shader)) {
         return nullptr;
     }
@@ -1444,7 +1472,8 @@ ComputePipeline* PipelineCache::UnlentComputePipeline(u64& native_key) {
         if (entry.write_schema_generation != schema_gen || entry.write_schema_addr != code_addr ||
             entry.write_schema_as != as_id) {
             VideoCommon::Nx2ComputeWrites::Publish(as_id, code_addr, result->ShaderInfo(),
-                                                   entry.null_pointer_slots);
+                                                   entry.null_pointer_slots,
+                                                   entry.null_table_slots);
             entry.write_schema_generation = schema_gen;
             entry.write_schema_addr = code_addr;
             entry.write_schema_as = as_id;
@@ -4116,6 +4145,8 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(
     return {.pipeline = std::move(pipeline),
             .null_pointer_slots = env.IsNativeProgram() ? env.NullStoragePointerSlots()
                                                         : std::vector<std::pair<u32, u32>>{},
+            .null_table_slots =
+                env.IsNativeProgram() ? env.UnmappedStoragePointerTableKeys() : std::vector<u64>{},
             .mapped_pointers =
                 env.IsNativeProgram() ? env.MappedStoragePointerKeys() : std::vector<u64>{},
             .depends_on_local_memory_layout = depends_on_local_memory_layout};

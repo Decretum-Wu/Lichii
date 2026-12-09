@@ -76,6 +76,29 @@ static std::vector<std::pair<u32, u32>> NullStoragePointerSlots(
     return slots;
 }
 
+bool StoragePointerTableEntryMapped(const Tegra::MemoryManager& gpu_memory, GPUVAddr entry) {
+    if (!gpu_memory.IsFullyMappedRange(entry, sizeof(u64))) {
+        return false;
+    }
+    const GPUVAddr address = gpu_memory.Read<u64>(entry);
+    return address != 0 && gpu_memory.IsWithinGPUAddressRange(address) &&
+           gpu_memory.IsFullyMappedRange(address, 1);
+}
+
+// Pointer-table entries that held no mapped address when the program was translated. The game
+// can fill an entry later, which makes the translation stale too.
+static std::vector<u64> UnmappedStoragePointerTableKeys(
+    const ::Common::unordered_map<u64, u8>& storage_pointer_types) {
+    std::vector<u64> keys;
+    for (const auto& [key, type] : storage_pointer_types) {
+        if (type == 0 && (key >> 63) != 0) {
+            keys.push_back(key);
+        }
+    }
+    std::ranges::sort(keys);
+    return keys;
+}
+
 static std::vector<u64> MappedStoragePointerKeys(
     const ::Common::unordered_map<u64, u8>& storage_pointer_types) {
     std::vector<u64> keys;
@@ -281,11 +304,7 @@ bool GenericEnvironment::IsCbufIndirectStorageBufferPointer(u32 index, u32 offse
     if (IsCbufStorageBufferPointer(index, offset)) {
         const u64 holder =
             u64{ReadCbufValue(index, offset)} | (u64{ReadCbufValue(index, offset + 4)} << 32);
-        if (gpu_memory->IsFullyMappedRange(holder + indirect, sizeof(u64))) {
-            const u64 address = gpu_memory->Read<u64>(holder + indirect);
-            mapped = address != 0 && gpu_memory->IsWithinGPUAddressRange(address) &&
-                     gpu_memory->IsFullyMappedRange(address, 1);
-        }
+        mapped = StoragePointerTableEntryMapped(*gpu_memory, holder + indirect);
     }
     storage_pointer_types.emplace(key, static_cast<u8>(mapped));
     return mapped;
@@ -293,6 +312,10 @@ bool GenericEnvironment::IsCbufIndirectStorageBufferPointer(u32 index, u32 offse
 
 std::vector<std::pair<u32, u32>> GenericEnvironment::NullStoragePointerSlots() const {
     return VideoCommon::NullStoragePointerSlots(cbuf_values, storage_pointer_types);
+}
+
+std::vector<u64> GenericEnvironment::UnmappedStoragePointerTableKeys() const {
+    return VideoCommon::UnmappedStoragePointerTableKeys(storage_pointer_types);
 }
 
 std::vector<u64> GenericEnvironment::MappedStoragePointerKeys() const {
@@ -1386,6 +1409,10 @@ bool FileEnvironment::IsNativeProgram() const {
 
 std::vector<std::pair<u32, u32>> FileEnvironment::NullStoragePointerSlots() const {
     return VideoCommon::NullStoragePointerSlots(cbuf_values, storage_pointer_types);
+}
+
+std::vector<u64> FileEnvironment::UnmappedStoragePointerTableKeys() const {
+    return VideoCommon::UnmappedStoragePointerTableKeys(storage_pointer_types);
 }
 
 std::vector<u64> FileEnvironment::MappedStoragePointerKeys() const {

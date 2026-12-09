@@ -115,7 +115,7 @@ class CacheRecordsTest(unittest.TestCase):
         self.assertTrue(records[f"{TERRAIN:016x}"]["unbound"][0]["rebuilt"])
         table = records[f"{TERRAIN + 1:016x}"]["unbound"]
         self.assertEqual([(slot["slot"], slot["kind"], slot["rebuilt"]) for slot in table],
-                         [("c1[0x0][0x18]", "table", False)])
+                         [("c1[0x0][0x18]", "table", True)])
         graphics = records[f"{TERRAIN + 3:016x}"]
         self.assertEqual(graphics["stages"], ["vertex_b", "fragment"])
         self.assertEqual(graphics["shaders"], [f"{TERRAIN + 2:016x}", f"{TERRAIN + 3:016x}"])
