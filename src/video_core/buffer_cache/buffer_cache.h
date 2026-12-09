@@ -3484,7 +3484,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
             u64 largest = 0;
             upload_copies.clear();
             boost::container::small_vector<std::pair<DAddr, u64>, 4> uploaded_chunks;
-            for (const auto [sub_begin, sub_end] : uncovered) {
+            for (const auto& [sub_begin, sub_end] : uncovered) {
                 const DAddr target_end =
                     (std::min)(Common::AlignUp(sub_end, Core::DEVICE_PAGESIZE), buf_end);
                 DAddr mapped_end = sub_begin;
@@ -3518,7 +3518,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                 UploadMemory(buffer, total_uploaded, largest,
                              std::span<BufferCopy>(upload_copies.data(), upload_copies.size()));
                 if (!may_be_gpu_modified) {
-                    for (const auto [chunk_begin, chunk_size] : uploaded_chunks) {
+                    for (const auto& [chunk_begin, chunk_size] : uploaded_chunks) {
                         const DAddr clear_begin =
                             Common::AlignUp(chunk_begin, Core::DEVICE_PAGESIZE);
                         const DAddr clear_end =
