@@ -212,7 +212,7 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept {
 void Buffer::MarkUsageSlow(u64 offset, u64 size, u64 now) noexcept {
     if (last_usage_tick != 0 && last_usage_tick != now) {
         const u64 mapped = arena->MappedFast(now);
-        if (last_usage_tick <= mapped || prev_usage_tick == 0 || prev_usage_tick <= mapped) {
+        if (last_usage_tick <= mapped || (prev_usage_tick != 0 && prev_usage_tick <= mapped)) {
             if (arena->IsFreeFast(last_usage_tick, now)) {
                 tracker.Reset();
                 if (prev_usage_tick != 0) {

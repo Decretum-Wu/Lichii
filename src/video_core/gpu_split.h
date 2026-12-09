@@ -1096,6 +1096,8 @@ public:
     bool WaitUntil(u64 position, DrainSite site) {
         return WaitFor((std::min)(position, write_position), site);
     }
+    /// Waits on the engine for a targeted acquire dependency without forcing BackQuiet().
+    bool WaitUntilOnEngine(u64 position, DrainSite site);
     /// Whether the back executed everything sent before `position`. It may tell so a little
     /// late: the back stores its position every few thousand words and when it runs out of work.
     [[nodiscard]] bool Ran(u64 position) const {
@@ -1183,7 +1185,8 @@ public:
     [[nodiscard]] std::optional<SettledWord> SettledWordAt(
         const Tegra::MemoryManager& memory, GPUVAddr address, u64 device_address,
         AcquireUnsettled& why, std::optional<u32>* cache_only_value = nullptr,
-        bool* fenced_ran = nullptr);
+        bool* fenced_ran = nullptr, u64* unsettled_target = nullptr,
+        std::optional<u32>* current_word = nullptr);
     /// A release just sent writes `size` bytes from `device_address` that the front does not
     /// value (a report's timestamp, a mirrored release): noted word by word as unknown, so that
     /// nothing takes memory there for what the back finds until they landed.

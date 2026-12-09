@@ -690,6 +690,11 @@ GraphicsPipeline::GraphicsPipeline(
         num_image_elements += Shader::NumDescriptors(info->texture_descriptors);
         num_image_elements += Shader::NumDescriptors(info->image_descriptors);
         num_descriptor_entries += NumDescriptorEntries(*info);
+        num_buffer_entries +=
+            static_cast<u32>(std::popcount(info->constant_buffer_mask)) +
+            Shader::NumDescriptors(info->storage_buffers_descriptors) +
+            Shader::NumDescriptors(info->texture_buffer_descriptors) +
+            Shader::NumDescriptors(info->image_buffer_descriptors);
         u32& handles = handle_cbufs[stage];
         auto& cbuf_ranges = handle_cbuf_ranges[stage];
         constexpr u32 max_cbuf_slots = Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers;
@@ -1107,15 +1112,17 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     if (back_cache.valid && back_cache.engine == maxwell3d && back_cache.memory == gpu_memory &&
         back_cache.channel_id == channel_id && back_cache.host_serial == host_serial &&
         back_cache.deletions == deletions && back_cache.ext_cpu_serial == ext_cpu_serial &&
-        back_cache.gpu_serial == gpu_serial && back_cache.sync_serial == sync_serial &&
+        back_cache.sync_serial == sync_serial &&
         (!back_has_indirect_reads || !buffer_cache.Nx2HasOwed())) {
+        const bool gpu_changed = back_cache.gpu_serial != gpu_serial;
         const bool no_cb_writes = back_cache.cb_write_serial == cb_write_serial;
         const bool no_tracked_writes = back_cache.tracked_write_serial == tracked_write_serial;
         const bool consecutive_delta =
             back_cache.draw_generation + 1 == draw_gen && delta != nullptr &&
             !delta->no_uniform_keeps;
         const bool can_check_indirect =
-            !back_has_indirect_reads || (no_cb_writes && no_tracked_writes) || same_ssbo_pipeline;
+            !back_has_indirect_reads || (!gpu_changed && ((no_cb_writes && no_tracked_writes) ||
+                                                          same_ssbo_pipeline));
         if (can_check_indirect) {
             cache_hit = true;
             const bool check_writes = !no_cb_writes || !no_tracked_writes;
@@ -1127,13 +1134,17 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                     cache_hit = false;
                     break;
                 }
-                if (check_writes && cur_size != 0 && snap.watch_size != 0) {
+                if ((check_writes || gpu_changed) && cur_size != 0 && snap.watch_size != 0) {
                     if (!snap.single_page) {
                         cache_hit = false;
                         break;
                     }
                     const DAddr c_begin = snap.dev_addr;
                     const DAddr c_end = c_begin + snap.watch_size;
+                    if (gpu_changed && Tegra::Nx2MayBeGpuWritten(c_begin, snap.watch_size)) {
+                        cache_hit = false;
+                        break;
+                    }
                     if (!no_tracked_writes &&
                         !buffer_cache.CleanSince(ext_cpu_serial, back_cache.tracked_write_serial,
                                                  c_begin, snap.watch_size)) {
@@ -1193,6 +1204,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                 }
             }
         }
+        back_cache.gpu_serial = gpu_serial;
         back_cache.draw_generation = draw_gen;
         back_cache.tracked_write_serial = tracked_write_serial;
         back_cache.cb_write_serial = cb_write_serial;
@@ -1374,7 +1386,6 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         back_cache.gpu_serial = gpu_serial;
         back_cache.sync_serial = sync_serial;
         back_cache.draw_generation = draw_gen;
-        back_cache.tracked_write_serial = tracked_write_serial;
         back_cache.cb_write_serial = cb_write_serial;
         back_cache.valid = true;
     }
@@ -1390,10 +1401,16 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         buffer_cache.BindHostGeometryBuffers(is_indexed);
     }
     buffer_cache.SetLastGraphicsStoragePipeline(this);
-    if (buffer_cache.BufferDeletions() != deletions) {
-        back_cache.deletions = buffer_cache.BufferDeletions();
+    if (const u64 cur_del = buffer_cache.BufferDeletions(); cur_del != deletions) {
+        back_cache.deletions = cur_del;
     }
-    capture.BeginCapture(uses_descriptor_buffer);
+    const bool direct_entries = num_buffer_entries <= 24;
+    if (direct_entries) [[likely]] {
+        half.entries.resize(24, boost::container::default_init);
+        capture.BeginCaptureInto(half.entries.data(), uses_descriptor_buffer);
+    } else {
+        capture.BeginCapture(uses_descriptor_buffer);
+    }
     GuestDescriptorQueue* const queue = buffer_cache.runtime.SwapDescriptorQueue(&capture);
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
         if (!stages_present[stage]) {
@@ -1407,7 +1424,9 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     }
     buffer_cache.runtime.SwapDescriptorQueue(queue);
     const size_t entry_count = capture.UpdateCount();
-    if (entry_count != 0) {
+    if (direct_entries) [[likely]] {
+        half.entries.resize(entry_count, boost::container::default_init);
+    } else if (entry_count != 0) {
         static_assert(std::is_trivially_copyable_v<DescriptorUpdateEntry>);
         half.entries.resize(entry_count, boost::container::default_init);
         std::memcpy(half.entries.data(), capture.UpdateData(),
