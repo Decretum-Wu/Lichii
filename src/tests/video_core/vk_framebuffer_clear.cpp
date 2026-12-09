@@ -26,6 +26,7 @@ using VideoCore::Surface::PixelFormat;
 using Texel = std::array<u8, 4>;
 
 constexpr u32 SIZE = 4;
+constexpr VideoCommon::Region2D FULL_REGION{{0, 0}, {s32(SIZE), s32(SIZE)}};
 
 struct ClearHarness {
     ClearHarness()
@@ -195,6 +196,23 @@ TEST_CASE("An in-pass colour clear names the guest slot of its target",
         cmdbuf.ClearAttachments(attachment, rect);
     });
     const auto texels = ReadTargets(h, {&slot1, &slot2});
+    CHECK(texels[0] == Texel{0, 0, 0, 0});
+    CHECK(texels[1] == Texel{255, 0, 0, 0});
+}
+
+TEST_CASE("A masked colour clear writes only its guest slot",
+          "[video_core][vulkan][texture_cache]") {
+    ClearHarness h;
+    Target slot0(h.runtime, 0x100000);
+    Target slot2(h.runtime, 0x200000);
+    std::array<Vulkan::ImageView*, VideoCommon::NUM_RT> color_buffers{};
+    color_buffers[0] = &slot0.view;
+    color_buffers[2] = &slot2.view;
+    Vulkan::Framebuffer framebuffer(h.runtime, color_buffers, nullptr, TargetsKey());
+
+    ZeroTargets(h.scheduler, {&slot0, &slot2});
+    h.blit.ClearColor(&framebuffer, 2, 0x1, {1.0f, 1.0f, 1.0f, 1.0f}, FULL_REGION);
+    const auto texels = ReadTargets(h, {&slot0, &slot2});
     CHECK(texels[0] == Texel{0, 0, 0, 0});
     CHECK(texels[1] == Texel{255, 0, 0, 0});
 }
