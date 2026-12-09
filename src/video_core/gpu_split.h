@@ -723,11 +723,15 @@ public:
         }
         max_pending_payload_pkt = seq;
     }
+    /// Whether GPUBack has any posted PayloadWrite that GPURender may not have executed yet.
+    [[nodiscard]] bool HasPendingPayload() const noexcept {
+        return on_back_thread && max_pending_payload_pkt > cached_played_pkt &&
+               pending_payload_pkt && render_follower;
+    }
     /// Ensures any posted PayloadWrite touching [device_addr, +size) has executed on GPURender
     /// before GPUBack reads or overwrites guest RAM there.
     void GuardPendingPayload(DAddr device_addr, u64 size) {
-        if (!on_back_thread || max_pending_payload_pkt <= cached_played_pkt ||
-            !pending_payload_pkt || !render_follower || size == 0) [[likely]] {
+        if (!HasPendingPayload() || size == 0) [[likely]] {
             return;
         }
         GuardPendingPayloadSlow(device_addr, size);

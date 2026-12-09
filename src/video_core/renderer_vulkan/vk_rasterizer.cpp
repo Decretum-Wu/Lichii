@@ -3308,14 +3308,15 @@ bool RasterizerVulkan::TryUnlendClear(u32 layer_count) {
             .layer_count = layer_count,
         };
         // The packet raised the forwarded flags: GPURender consumes them on the view. Shaders,
-        // VertexBuffers and VertexInput stay on the back: the next draw's pipeline lookup,
-        // BufferCache::UpdateVertexBuffers and SetVertexRepackLayout consume them there, and a
-        // clear runs none of those, so dropping them kept stale shaders or vertex buffers.
+        // VertexBuffers, VertexInput and ViewportSwizzles stay on the back: the next draw's
+        // pipeline lookup, BufferCache::UpdateVertexBuffers and SetVertexRepackLayout consume them
+        // there, and a clear runs none of those, so dropping them kept stale state.
         static const View::Flags taken = [] {
             View::Flags flags = View::Forwarded();
             flags.reset(VideoCommon::Dirty::Shaders);
             flags.reset(VideoCommon::Dirty::VertexBuffers);
             flags.reset(Dirty::VertexInput);
+            flags.reset(Dirty::ViewportSwizzles);
             return flags;
         }();
         maxwell3d->dirty.flags &= ~taken;
@@ -4717,6 +4718,7 @@ void RasterizerVulkan::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType 
                 }
             }
             if (clean && True(which & CacheType::QueryCache)) {
+                split.GuardPendingPayload(addr, size);
                 clean = !query_cache.page_filter.Any(addr, size);
             }
         }
@@ -5577,6 +5579,9 @@ void RasterizerVulkan::KickPendingFences() {
 
 void RasterizerVulkan::FlushQueryResults(DAddr addr, u64 size) {
     using VideoCommon::GpuSplit;
+    if (addr != 0 && size != 0) {
+        GpuSplit::Get().GuardPendingPayload(addr, size);
+    }
     // EDEN_NX2_RENDER_POST_QUERY: SemiFlushRegion does nothing on pages no report was registered
     // on, and the back sees every mark: lent reports mark them with the back parked, posted ones
     // are marked by the back before they are posted. The filter is never cleared.

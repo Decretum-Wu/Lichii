@@ -2218,6 +2218,11 @@ void GpuSplit::GuardPendingPayloadSlow(DAddr device_addr, u64 size) {
     }
     const u64 first = device_addr >> 12;
     const u64 last = (device_addr + size - 1) >> 12;
+    if (last - first >= DeferredReadSlots) {
+        WaitRender();
+        cached_played_pkt = render_follower->Played();
+        return;
+    }
     const u64* const pkt = pending_payload_pkt.get();
     u64 max_req = 0;
     for (u64 p = first; p <= last; ++p) {

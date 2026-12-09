@@ -3352,6 +3352,8 @@ void BufferCache<P>::BindHostGraphicsUniformBuffers(size_t stage) {
                             if constexpr (requires { runtime.AllocRenderInline(size); }) {
                                 const auto [dst, ring_off] = runtime.AllocRenderInline(size);
                                 if (dst != nullptr) [[likely]] {
+                                    VideoCommon::GpuSplit::Get().GuardPendingPayload(device_addr,
+                                                                                     size);
                                     const u32 page_off =
                                         static_cast<u32>(device_addr & Core::DEVICE_PAGEMASK);
                                     if (page_off + size <= Core::DEVICE_PAGESIZE) [[likely]] {
@@ -3573,6 +3575,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
         }
         channel_state->fast_bound_uniform_buffers[stage] |= 1u << binding_index;
         channel_state->uniform_buffer_binding_sizes[stage][binding_index] = size;
+        VideoCommon::GpuSplit::Get().GuardPendingPayload(device_addr, size);
         // Stream buffer path to avoid stalling on non-Nvidia drivers or Vulkan
         bool streamed = false;
         if constexpr (!IS_OPENGL && VideoCommon::StreamUniformReusable<Runtime>) {
@@ -4155,6 +4158,8 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
                         !Nx2Owes(binding.device_addr, size)) {
                         const auto [dst, ring_off] = runtime.AllocRenderInline(size);
                         if (dst != nullptr) [[likely]] {
+                            VideoCommon::GpuSplit::Get().GuardPendingPayload(binding.device_addr,
+                                                                             size);
                             const u32 page_off =
                                 static_cast<u32>(binding.device_addr & Core::DEVICE_PAGEMASK);
                             if (page_off + size <= Core::DEVICE_PAGESIZE) [[likely]] {
@@ -4181,6 +4186,7 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
                     }
                 }
                 shader_read_pages.Mark(binding.device_addr, size);
+                VideoCommon::GpuSplit::Get().GuardPendingPayload(binding.device_addr, size);
                 const std::span<u8> span =
                     runtime.BindMappedUniformBuffer(0, binding_index, size);
                 if (const u8* const direct = VideoCommon::uniform_reuse_detail::DirectUniformPointer(
@@ -5675,6 +5681,7 @@ void BufferCache<P>::ImmediateUploadMemory([[maybe_unused]] Buffer& buffer,
         for (const BufferCopy& copy : copies) {
             std::span<const u8> upload_span;
             const DAddr device_addr = buffer.CpuAddr() + copy.dst_offset;
+            VideoCommon::GpuSplit::Get().GuardPendingPayload(device_addr, copy.size);
             if (IsRangeGranular(device_addr, copy.size)) {
                 auto* const ptr = device_memory.GetPointer<u8>(device_addr);
                 if (ptr != nullptr) {
@@ -5727,6 +5734,7 @@ void BufferCache<P>::MappedUploadMemory([[maybe_unused]] Buffer& buffer,
         for (BufferCopy& copy : copies) {
             u8* const src_pointer = staging_pointer.data() + copy.src_offset;
             const DAddr device_addr = buffer.CpuAddr() + copy.dst_offset;
+            VideoCommon::GpuSplit::Get().GuardPendingPayload(device_addr, copy.size);
             const u8* direct = nullptr;
             if ((device_addr & (DEVICE_PAGESIZE - 1)) + copy.size <= DEVICE_PAGESIZE) {
                 direct = device_memory.template GetPointer<u8>(device_addr);
@@ -5807,6 +5815,7 @@ bool BufferCache<P>::InlineMemory(DAddr dest_address, size_t copy_size,
 template <class P>
 void BufferCache<P>::InlineMemoryFromGuest(DAddr dest_address, size_t copy_size,
                                            bool already_claimed) {
+    VideoCommon::GpuSplit::Get().GuardPendingPayload(dest_address, copy_size);
     memory_tracker.NoteTrackedWrite(dest_address, copy_size);
     if (!already_claimed || ReadChecks()) {
         ClearDownload(dest_address, copy_size);
