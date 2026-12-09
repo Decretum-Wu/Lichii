@@ -20,6 +20,10 @@
 #include <qt_windows.h>
 #include <shellapi.h>
 #include <windowsx.h>
+
+// Undocumented messages Windows sends a captioned window to paint its themed caption and frame.
+constexpr UINT WM_NCUAHDRAWCAPTION = 0x00AE;
+constexpr UINT WM_NCUAHDRAWFRAME = 0x00AF;
 #endif
 
 #include "lichii/game/search_field.h"
@@ -326,7 +330,25 @@ bool WindowsWindowFrame::HandleMessage(QWidget& window, void* message, qintptr* 
         return false;
     }
 
+    // DefWindowProc paints the caption for these messages. WM_NCCALCSIZE left it no non-client
+    // area, so on Windows 10 it lands over the top of the client in the classic style.
     switch (msg.message) {
+    case WM_NCUAHDRAWCAPTION:
+    case WM_NCUAHDRAWFRAME:
+        *result = 0;
+        return true;
+    case WM_NCACTIVATE:
+        // An lParam of -1 updates the activation state without repainting the non-client area.
+        *result = DefWindowProcW(msg.hwnd, WM_NCACTIVATE, msg.wParam, -1);
+        return true;
+    case WM_SETTEXT:
+    case WM_SETICON:
+        // Without WS_CAPTION there is no caption to repaint. Restoring the style without
+        // SWP_FRAMECHANGED keeps the frame as it was.
+        SetWindowLongPtrW(msg.hwnd, GWL_STYLE, style & ~WS_CAPTION);
+        *result = DefWindowProcW(msg.hwnd, msg.message, msg.wParam, msg.lParam);
+        SetWindowLongPtrW(msg.hwnd, GWL_STYLE, style);
+        return true;
     case WM_NCCALCSIZE: {
         auto& bounds = msg.wParam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(msg.lParam)->rgrc[0]
                                   : *reinterpret_cast<RECT*>(msg.lParam);
