@@ -160,6 +160,7 @@ add_executable(tests
     video_core/blit_dither.cpp
     video_core/maxwell_numeric.cpp
     video_core/maxwell_r2p.cpp
+    video_core/maxwell_atom_inc.cpp
     video_core/maxwell_bitfield.cpp
     video_core/lower_fp64_to_fp32.cpp
     video_core/lower_fp16_to_fp32.cpp
