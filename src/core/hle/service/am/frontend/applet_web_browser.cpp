@@ -203,13 +203,22 @@ void ExtractSharedFonts(Core::System& system) {
             continue;
         }
 
-        std::vector<u32> font_data_u32(font_file->GetSize() / sizeof(u32));
-        font_file->ReadBytes<u32>(font_data_u32.data(), font_file->GetSize());
+        // A short file would underflow the header subtraction below and feed
+        // an empty word vector to the decrypter.
+        const auto font_size = font_file->GetSize();
+        if (font_size < 2 * sizeof(u32) || font_size % sizeof(u32) != 0) {
+            LOG_ERROR(Service_AM, "SharedFont file \"{}\" has invalid size {}!", font.second,
+                      font_size);
+            continue;
+        }
+
+        std::vector<u32> font_data_u32(font_size / sizeof(u32));
+        font_file->ReadBytes<u32>(font_data_u32.data(), font_size);
 
         std::transform(font_data_u32.begin(), font_data_u32.end(), font_data_u32.begin(),
                        Common::swap32);
 
-        std::vector<u8> decrypted_data(font_file->GetSize() - 8);
+        std::vector<u8> decrypted_data(font_size - 8);
 
         NS::DecryptSharedFontToTTF(font_data_u32, decrypted_data);
 
