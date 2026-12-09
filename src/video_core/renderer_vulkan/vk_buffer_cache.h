@@ -15,6 +15,7 @@
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/buffer_cache/memory_tracker_base.h"
 #include "video_core/buffer_cache/texel_view_cache.h"
+#include "video_core/buffer_cache/uniform_audit.h"
 #include "video_core/buffer_cache/uniform_stream_reuse.h"
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/engines/maxwell_3d.h"
@@ -386,6 +387,7 @@ public:
         u32 alloc_size;
         u64 stream_epoch0;
         u64 stream_epoch1;
+        const u8* mapped; ///< EDEN_NX2_UNIFORM_AUDIT: where the host GPU reads it
     };
 
     std::span<u8> BindMappedUniformBuffer([[maybe_unused]] size_t stage,
@@ -399,9 +401,24 @@ public:
             .alloc_size = size,
             .stream_epoch0 = ref.stream_epoch0,
             .stream_epoch1 = ref.stream_epoch1,
+            .mapped = ref.mapped_span.data(),
         };
+        last_bound_stream_uniform = last_stream_uniform;
+        ++stream_uniform_allocations;
         guest_descriptor_queue->AddBuffer(ref.buffer, ref.device_address, ref.offset, size);
         return ref.mapped_span;
+    }
+
+    /// EDEN_NX2_UNIFORM_AUDIT: the stream allocation the latest small uniform bind added, and how
+    /// many allocations BindMappedUniformBuffer made.
+    [[nodiscard]] const StreamUniformRef& LastBoundStreamUniform() const noexcept {
+        return last_bound_stream_uniform;
+    }
+    [[nodiscard]] u64 StreamUniformAllocations() const noexcept {
+        return stream_uniform_allocations;
+    }
+    [[nodiscard]] bool IsTickFree(u64 tick) const noexcept {
+        return master_semaphore.IsFree(tick);
     }
 
     /// True if `ref` still lives in an unrecycled region of the stream ring buffer.
@@ -584,6 +601,7 @@ public:
         if (ref.stream_epoch0 != 0) [[likely]] {
             UploadPool().TouchStreamRange(ref.offset, ref.alloc_size);
         }
+        last_bound_stream_uniform = ref;
         guest_descriptor_queue->AddBuffer(ref.buffer, ref.device_address, ref.offset, size);
     }
 
@@ -745,6 +763,8 @@ private:
     VkDeviceSize multi_range_total{};
 
     StreamUniformRef last_stream_uniform{};
+    StreamUniformRef last_bound_stream_uniform{};
+    u64 stream_uniform_allocations{};
 
     bool limit_dynamic_storage_buffers = false;
     u32 max_dynamic_storage_buffers = (std::numeric_limits<u32>::max)();

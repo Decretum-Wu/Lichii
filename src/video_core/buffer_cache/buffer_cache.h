@@ -2401,6 +2401,28 @@ void BufferCache<P>::BeginGraphicsUniforms(const Nx2FastDraw::Delta* delta) {
 }
 
 template <class P>
+void BufferCache<P>::AuditUniformBind(VideoCommon::UniformAudit::Path path, size_t stage,
+                                      u32 index, DAddr device_addr, u32 size) {
+    if constexpr (requires { runtime.LastBoundStreamUniform().mapped; }) {
+        if (!VideoCommon::UniformAuditEnabled()) [[likely]] {
+            return;
+        }
+        const u64 tick = runtime.CurrentTick();
+        uniform_audit.Recheck(tick, [this](u64 t) { return runtime.IsTickFree(t); });
+        uniform_audit_scratch.resize(size);
+        device_memory.ReadBlockUnsafe(device_addr, uniform_audit_scratch.data(), size);
+        if (path == VideoCommon::UniformAudit::Path::Keep &&
+            memory_tracker.IsRegionGpuModified(device_addr, size) &&
+            gpu_modified_ranges.Intersects(device_addr, size)) {
+            uniform_audit.NoteKeptOverGpuWrite(stage, index, device_addr, size, tick);
+        }
+        uniform_audit.Check(path, stage, index, device_addr, size,
+                            runtime.LastBoundStreamUniform().mapped, uniform_audit_scratch.data(),
+                            tick);
+    }
+}
+
+template <class P>
 bool BufferCache<P>::UniformRangeKept(size_t stage, u32 index, DAddr device_addr,
                                       u32 size) const noexcept {
     const UniformKeep& keep = uniform_keep;
@@ -3526,6 +3548,8 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                 channel_state->fast_bound_uniform_buffers[stage] |= 1u << binding_index;
                 channel_state->uniform_buffer_binding_sizes[stage][binding_index] = size;
                 ++uniform_keep.kept;
+                AuditUniformBind(VideoCommon::UniformAudit::Path::Keep, stage, index, device_addr,
+                                 size);
                 return;
             }
         }
@@ -3586,10 +3610,24 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                         ? ((static_cast<u64>(gpu_memory->GetID() + 1) << 48) |
                            (gpu_memory->HostPointerSerial() & ((u64{1} << 48) - 1)))
                         : 0;
+                const auto allocations = [this]() noexcept -> u64 {
+                    if constexpr (requires { runtime.StreamUniformAllocations(); }) {
+                        return runtime.StreamUniformAllocations();
+                    } else {
+                        return 0;
+                    }
+                };
+                const u64 allocations_before = allocations();
+                const bool was_direct = ActiveUniformReuse().slots[stage][index].direct != 0;
                 streamed = VideoCommon::BindSmallUniformReusing(
                     ActiveUniformReuse(), runtime, device_memory, stage, index, binding_index,
                     device_addr, size, ubo_keep_verify, &kept_size, host_serial);
                 if (streamed) {
+                    using AuditPath = VideoCommon::UniformAudit::Path;
+                    AuditUniformBind(allocations() == allocations_before
+                                         ? AuditPath::Reuse
+                                         : (was_direct ? AuditPath::Direct : AuditPath::Fresh),
+                                     stage, index, device_addr, size);
                     uniform_keep.clean[stage] |= 1u << index;
                     uniform_keep.ranges[stage][index] = {device_addr, kept_size};
                     ++uniform_keep.streamed_binds;

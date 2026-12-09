@@ -38,6 +38,7 @@
 #include "shader_recompiler/shader_info.h"
 #include "video_core/buffer_cache/buffer_base.h"
 #include "video_core/buffer_cache/read_trap_tracker.h"
+#include "video_core/buffer_cache/uniform_audit.h"
 #include "video_core/buffer_cache/uniform_stream_reuse.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
@@ -1527,6 +1528,11 @@ private:
     /// it may write pages the caches don't watch after one.
     [[nodiscard]] bool UniformRangeKept(size_t stage, u32 index, DAddr device_addr,
                                         u32 size) const noexcept;
+    /// EDEN_NX2_UNIFORM_AUDIT (uniform_audit.h).
+    void AuditUniformBind(VideoCommon::UniformAudit::Path path, size_t stage, u32 index,
+                          DAddr device_addr, u32 size);
+    VideoCommon::UniformAudit uniform_audit{"back"};
+    std::vector<u8> uniform_audit_scratch;
     void NoteUniformWrite(DAddr device_addr, u64 size) {
         if (size == 0) {
             return;
