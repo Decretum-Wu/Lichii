@@ -1387,7 +1387,7 @@ struct Memory::Impl {
     }
 
     VideoCore::RasterizerDownloadArea GpuOnCpuRead(DAddr address, size_t size) {
-        if (gpu_reads_for_test) [[unlikely]] {
+        if (gpu_reads_for_test) {
             return gpu_reads_for_test(address, size);
         }
         return system.GPU().OnCPURead(address, size);
