@@ -50,7 +50,8 @@ void CommandGenerator::GenerateDataSourceCommand(VoiceInfo& voice_info,
             while (destination != nullptr) {
                 if (destination->IsConfigured()) {
                     auto mix_id{destination->GetMixId()};
-                    if (mix_id < mix_context.GetCount() && mix_id != UnusedSplitterId) {
+                    if (mix_id >= 0 && mix_id < mix_context.GetCount() &&
+                        mix_id != UnusedSplitterId) {
                         auto mix_info{mix_context.GetInfo(mix_id)};
                         command_buffer.GenerateDepopPrepareCommand(
                             voice_info.node_id, voice_state, render_context.depop_buffer,
@@ -276,8 +277,8 @@ void CommandGenerator::GenerateVoiceCommand(VoiceInfo& voice_info) {
                 while (destination != nullptr) {
                     if (destination->IsConfigured()) {
                         const auto mix_id{destination->GetMixId()};
-                        if (mix_id < mix_context.GetCount() &&
-                            static_cast<s32>(mix_id) != UnusedSplitterId) {
+                        if (mix_id >= 0 && mix_id < mix_context.GetCount() &&
+                            mix_id != UnusedSplitterId) {
                             auto mix_info{mix_context.GetInfo(mix_id)};
                             GenerateVoiceMixCommand(
                                 destination->GetMixVolume(), destination->GetMixVolumePrev(),
@@ -652,7 +653,7 @@ void CommandGenerator::GenerateMixCommands(MixInfo& mix_info) {
             while (destination != nullptr) {
                 if (destination->IsConfigured()) {
                     auto splitter_mix_id{destination->GetMixId()};
-                    if (splitter_mix_id < mix_context.GetCount()) {
+                    if (splitter_mix_id >= 0 && splitter_mix_id < mix_context.GetCount()) {
                         auto splitter_mix_info{mix_context.GetInfo(splitter_mix_id)};
                         const s16 input_index{static_cast<s16>(mix_info.buffer_offset +
                                                                (dest_id % mix_info.buffer_count))};
