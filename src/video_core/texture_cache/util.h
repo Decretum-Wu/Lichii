@@ -263,7 +263,8 @@ struct RenderTargetClip {
 /// Whether two single-level 2D colour images at one address hold the same bytes in formats of
 /// different sizes: the same rows of bytes, height and block layout. Yo-kai Watch stores a
 /// screen as RGBA32 a quarter as wide as the RGBA8 it then samples (Ryujinx #5943); the formats
-/// are the pairs seen aliased this way, RGBA8 with RGBA32 or with R8.
+/// are the pairs seen aliased this way, RGBA8 with RGBA32 or with R8, without SNORM (OpenGL
+/// copies those through normalized values, which changes byte 0x80).
 [[nodiscard]] bool IsReinterpretAlias(const ImageInfo& lhs, const ImageInfo& rhs) noexcept;
 
 void DeduceBlitImages(ImageInfo& dst_info, ImageInfo& src_info, const ImageBase* dst,

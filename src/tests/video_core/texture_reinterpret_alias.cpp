@@ -51,6 +51,9 @@ TEST_CASE("Images with other bytes or layouts are not reinterpret aliases",
     CHECK_FALSE(IsReinterpretAlias(rgba8, Info(PixelFormat::R32G32B32A32_FLOAT, 256, 2048)));
     CHECK_FALSE(IsReinterpretAlias(rgba8, rgba8));
     CHECK_FALSE(IsReinterpretAlias(rgba8, Info(PixelFormat::R32G32_FLOAT, 1024, 2048)));
+    // OpenGL copies SNORM through normalized values, which changes byte 0x80.
+    CHECK_FALSE(IsReinterpretAlias(Info(PixelFormat::A8B8G8R8_SNORM, 2048, 2048),
+                                   Info(PixelFormat::R32G32B32A32_FLOAT, 512, 2048)));
     CHECK_FALSE(IsReinterpretAlias(Info(PixelFormat::R8_UNORM, 8192, 2048),
                                    Info(PixelFormat::R32G32B32A32_FLOAT, 512, 2048)));
 

@@ -5748,6 +5748,13 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     };
     ForEachSparseImageInRegion(channel_state->gpu_memory.GetID(), gpu_addr, size_bytes,
                                region_check_gpu);
+    // An alias may not have taken a newer alias's data yet (an R8 write to an RGBA8 image joined
+    // as RGBA32): it takes it before being copied into the new image.
+    for (const JoinCopy& copy : join_copies_to_do) {
+        if (copy.is_alias) {
+            SynchronizeAliases(copy.id);
+        }
+    }
 
     bool can_rescale = new_info.rescaleable;
     bool any_rescaled = false;
