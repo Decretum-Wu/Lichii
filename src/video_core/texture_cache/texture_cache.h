@@ -2172,7 +2172,7 @@ void TextureCache<P>::MarkStorageWrite(ImageViewId id, bool draw_writes_no_colou
     const u32 levels_before = image.storage_written_levels;
     MarkModification(image);
     NoteStorageWrite(image, levels_before, view.range);
-    if (draw_writes_no_colour && !image.aliased_images.empty()) {
+    if (draw_writes_no_colour) {
         draw_alias_storage_writes.push_back(view.image_id);
     }
 }
