@@ -91,9 +91,9 @@ size_t GetStreamBufferSize(const Device& device) {
 
 StagingBufferPool::StagingBufferPool(const Device& device_, MemoryAllocator& memory_allocator_,
                                      Scheduler& scheduler_, const VideoCommon::ArenaClock* clock_,
-                                     u32 stream_divisor)
+                                     u32 stream_divisor, bool unshared)
     : device{device_}, memory_allocator{memory_allocator_}, scheduler{scheduler_}, clock{clock_},
-      shared_pool{clock == nullptr && scheduler.RenderRecordersEnabled()},
+      shared_pool{!unshared && clock == nullptr && scheduler.RenderRecordersEnabled()},
       stream_buffer_size{Common::AlignDown(GetStreamBufferSize(device) / stream_divisor,
                                            MAX_ALIGNMENT)},
       stream_ring{stream_buffer_size, MAX_ALIGNMENT} {
@@ -130,7 +130,7 @@ StagingBufferPool::StagingBufferPool(const Device& device_, MemoryAllocator& mem
 
 StagingBufferPool::~StagingBufferPool() = default;
 
-std::unique_lock<std::mutex> StagingBufferPool::LockSharedPool() {
+std::unique_lock<std::mutex> StagingBufferPool::LockSharedPool() const {
     std::unique_lock lock{pool_mutex, std::defer_lock};
     if (shared_pool) {
         lock.lock();
@@ -183,12 +183,16 @@ auto StagingBufferPool::WithRegionFree(F&& f) const {
 }
 
 StagingBufferRef StagingBufferPool::GetStreamBuffer(size_t size) {
-    const std::optional<size_t> offset = WithRegionFree(
-        [&](const auto& is_free) { return stream_ring.Allocate(size, Now(), is_free); });
+    std::optional<size_t> offset = stream_ring.TryAllocateFast(size);
+    if (!offset) [[unlikely]] {
+        offset = WithRegionFree(
+            [&](const auto& is_free) { return stream_ring.Allocate(size, Now(), is_free); });
+    }
     if (!offset) {
         // Avoid waiting for the previous usages to be free
         return GetStagingBuffer(size, MemoryUsage::Upload);
     }
+    const auto [epoch0, epoch1] = stream_ring.RegionEpochs(*offset, size);
     return StagingBufferRef{
         .buffer = *stream_buffer,
         .device_address = stream_buffer_address,
@@ -197,6 +201,8 @@ StagingBufferRef StagingBufferPool::GetStreamBuffer(size_t size) {
         .usage{},
         .log2_level{},
         .index{},
+        .stream_epoch0 = epoch0,
+        .stream_epoch1 = epoch1,
     };
 }
 
