@@ -8,12 +8,14 @@
 #include <deque>
 #include <limits>
 #include <source_location>
+#include <unordered_map>
 
 #include <boost/container/small_vector.hpp>
 
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/buffer_cache/memory_tracker_base.h"
 #include "video_core/buffer_cache/texel_view_cache.h"
+#include "video_core/buffer_cache/uniform_stream_reuse.h"
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu_split.h"
@@ -76,16 +78,22 @@ public:
     }
 
     [[nodiscard]] bool IsRegionUsed(u64 offset, u64 size) const noexcept {
-        return tracker.IsUsed(offset, size) ||
-               (prev_usage_tick != 0 && prev_tracker.IsUsed(offset, size));
+        return curr_whole_used || (tracker_dirty && tracker.IsUsed(offset, size)) ||
+               (prev_usage_tick != 0 &&
+                (prev_whole_used || (prev_tracker_dirty && prev_tracker.IsUsed(offset, size))));
     }
 
     [[nodiscard]] bool IsCurrRegionUsed(u64 offset, u64 size) const noexcept {
-        return tracker.IsUsed(offset, size);
+        return curr_whole_used || (tracker_dirty && tracker.IsUsed(offset, size));
     }
 
     [[nodiscard]] bool IsPrevRegionUsed(u64 offset, u64 size) const noexcept {
-        return prev_usage_tick != 0 && prev_tracker.IsUsed(offset, size);
+        return prev_usage_tick != 0 &&
+               (prev_whole_used || (prev_tracker_dirty && prev_tracker.IsUsed(offset, size)));
+    }
+
+    void NoteUpload() noexcept {
+        last_upload_tick = arena->Now();
     }
 
 #ifdef _MSC_VER
@@ -93,15 +101,50 @@ public:
 #endif
     void MarkUsage(u64 offset, u64 size) noexcept {
         const u64 now = arena->Now();
+        constexpr u64 FineUsageWindow = 64;
+        if (last_upload_tick == 0 || now - last_upload_tick > FineUsageWindow) [[likely]] {
+            if (has_usage_tracking && curr_whole_used) [[likely]] {
+                if (last_usage_tick == now) [[likely]] {
+                    return;
+                }
+                const u64 mapped = arena->MappedFast(now);
+                if (last_usage_tick > mapped &&
+                    (prev_usage_tick == 0 || prev_usage_tick > mapped ||
+                     prev_not_free_gpu_tick == arena->GpuTickFast())) [[likely]] {
+                    last_usage_tick = now;
+                    return;
+                }
+            }
+            MarkUsageWhole(now);
+            return;
+        }
         if (has_usage_tracking) [[likely]] {
             if (last_usage_tick == now) [[likely]] {
+                if ((offset == last_tracked_offset[0] && size == last_tracked_size[0]) ||
+                    (offset == last_tracked_offset[1] && size == last_tracked_size[1])) [[likely]] {
+                    return;
+                }
                 tracker.Track(offset, size);
+                tracker_dirty = true;
+                last_tracked_offset[1] = last_tracked_offset[0];
+                last_tracked_size[1] = last_tracked_size[0];
+                last_tracked_offset[0] = offset;
+                last_tracked_size[0] = size;
                 return;
             }
             const u64 mapped = arena->MappedFast(now);
-            if (last_usage_tick > mapped && (prev_usage_tick == 0 || prev_usage_tick > mapped))
-                [[likely]] {
-                tracker.Track(offset, size);
+            if (last_usage_tick > mapped &&
+                (prev_usage_tick == 0 || prev_usage_tick > mapped ||
+                 prev_not_free_gpu_tick == arena->GpuTickFast())) [[likely]] {
+                if ((offset != last_tracked_offset[0] || size != last_tracked_size[0]) &&
+                    (offset != last_tracked_offset[1] || size != last_tracked_size[1])) {
+                    tracker.Track(offset, size);
+                    tracker_dirty = true;
+                    last_tracked_offset[1] = last_tracked_offset[0];
+                    last_tracked_size[1] = last_tracked_size[0];
+                    last_tracked_offset[0] = offset;
+                    last_tracked_size[0] = size;
+                }
                 last_usage_tick = now;
                 return;
             }
@@ -109,13 +152,19 @@ public:
         MarkUsageSlow(offset, size, now);
     }
 
+    void MarkUsageWhole(u64 now) noexcept;
     void MarkUsageSlow(u64 offset, u64 size, u64 now) noexcept;
 
     void ResetUsageTracking() noexcept;
 
     void ResetPrevUsageTracking() noexcept {
-        prev_tracker.Reset();
+        if (prev_tracker_dirty) {
+            prev_tracker.Reset();
+            prev_tracker_dirty = false;
+        }
+        prev_whole_used = false;
         prev_usage_tick = 0;
+        prev_not_free_gpu_tick = ~u64{0};
     }
 
     [[nodiscard]] bool HasUsageTracking() const noexcept {
@@ -151,11 +200,19 @@ private:
     VkDeviceAddress device_address{};
     u64 last_usage_tick{};
     u64 prev_usage_tick{};
+    u64 prev_not_free_gpu_tick{~u64{0}};
+    std::array<u64, 2> last_tracked_offset{~u64{0}, ~u64{0}};
+    std::array<u64, 2> last_tracked_size{};
     Buffer* usage_prev{};
     Buffer* usage_next{};
+    u64 last_upload_tick{};
     bool is_null{};
     bool sparse_compatible{};
     bool has_usage_tracking{};
+    bool curr_whole_used{};
+    bool prev_whole_used{};
+    bool tracker_dirty{};
+    bool prev_tracker_dirty{};
 };
 
 class QuadArrayIndexBuffer;
@@ -257,9 +314,13 @@ public:
     /// Bytes each cached buffer allocates past its size.
     u64 GetBufferAllocationTail() const;
 
-    u32 GetUniformBufferAlignment() const;
+    u32 GetUniformBufferAlignment() const noexcept {
+        return uniform_buffer_alignment;
+    }
 
-    u32 GetStorageBufferAlignment() const;
+    u32 GetStorageBufferAlignment() const noexcept {
+        return storage_buffer_alignment;
+    }
 
     /// Largest range a storage buffer binding may have
     u64 GetMaxStorageBufferRange() const;
@@ -355,6 +416,94 @@ public:
     /// The allocation of the latest BindMappedUniformBuffer call.
     [[nodiscard]] StreamUniformRef LastStreamUniformRef() const noexcept {
         return last_stream_uniform;
+    }
+
+    [[nodiscard]] bool HasRenderUniformPool() const noexcept {
+        return render_uniform_pool != nullptr;
+    }
+
+    [[nodiscard]] u16 ReserveDeferredUniformEntry() noexcept {
+        return guest_descriptor_queue->ReserveDeferredEntry();
+    }
+
+    /// GPURender: ticks the dedicated lock-free render-side uniform stream pool.
+    void TickFrameRender();
+
+    static constexpr size_t RenderInlineRingBytes = 16 * 1024 * 1024;
+    static_assert((RenderInlineRingBytes & (RenderInlineRingBytes - 1)) == 0);
+
+    /// GPUBack: bump-allocates `bytes` from the zero-malloc SPSC inline snapshot ring.
+    /// Returns {nullptr, 0} if the ring is unavailable or full.
+    [[nodiscard]] std::pair<u8*, u32> AllocRenderInline(u32 bytes) noexcept {
+        if (!render_inline_ring || bytes == 0 || bytes > 65536) [[unlikely]] {
+            return {nullptr, 0};
+        }
+        const u32 alloc = (bytes + 7u) & ~7u;
+        const u32 off = static_cast<u32>(inline_ring_write & (RenderInlineRingBytes - 1));
+        const u64 pad = (u64{off} + alloc > RenderInlineRingBytes) ? (RenderInlineRingBytes - off) : 0;
+        const u64 needed = pad + alloc;
+        if (inline_ring_write + needed - inline_ring_freed_cache > RenderInlineRingBytes)
+            [[unlikely]] {
+            inline_ring_freed_cache = inline_ring_freed.load(std::memory_order_acquire);
+            if (inline_ring_write + needed - inline_ring_freed_cache > RenderInlineRingBytes) {
+                return {nullptr, 0};
+            }
+        }
+        const u32 res_off = pad != 0 ? 0u : off;
+        inline_ring_write += needed;
+        return {render_inline_ring.get() + res_off, res_off};
+    }
+
+    [[nodiscard]] u64 InlineRingWritePos() const noexcept {
+        return inline_ring_write;
+    }
+
+    /// GPURender: advances the SPSC inline snapshot ring consumer watermark.
+    void ReleaseRenderInline(u64 end_pos) noexcept {
+        if (end_pos != 0) {
+            inline_ring_freed.store(end_pos, std::memory_order_release);
+        }
+    }
+
+    [[nodiscard]] const u8* RenderInlineBase() const noexcept {
+        return render_inline_ring.get();
+    }
+
+    [[nodiscard]] std::span<const u8> RenderInlineSpan() const noexcept {
+        return render_inline_ring ? std::span<const u8>{render_inline_ring.get(), RenderInlineRingBytes}
+                                  : std::span<const u8>{};
+    }
+
+    /// GPURender: resolves zero-copy deferred small uniform binds directly into `entries`.
+    void ResolveDeferredUniforms(size_t channel_id,
+                                 std::span<const VideoCommon::DeferredStreamUniform> uniforms,
+                                 std::span<DescriptorUpdateEntry> entries,
+                                 bool use_descriptor_buffer,
+                                 Tegra::MaxwellDeviceMemoryManager& device_memory,
+                                 std::span<const u8> inline_data = {});
+
+    /// GPURender: 8-slot lock-free GPU page -> host pointer cache for deferred handle reads.
+    [[nodiscard]] const u8* LookupRenderGpuPageHost(const Tegra::MemoryManager& mem,
+                                                    GPUVAddr gpu_page) noexcept {
+        const u64 serial = mem.HostPointerSerial();
+        if (render_page_memo.memory != &mem || render_page_memo.host_serial != serial)
+            [[unlikely]] {
+            render_page_memo.memory = &mem;
+            render_page_memo.host_serial = serial;
+            render_page_memo.gpu_pages.fill(~GPUVAddr{0});
+            render_page_memo.cursor = 0;
+        }
+        for (size_t i = 0; i < RenderPageMemo::Slots; ++i) {
+            if (render_page_memo.gpu_pages[i] == gpu_page) [[likely]] {
+                return render_page_memo.host_ptrs[i];
+            }
+        }
+        const auto dev = mem.GpuToCpuAddress(gpu_page);
+        const u8* const ptr = dev ? mem.GetDevicePointer(*dev) : nullptr;
+        const size_t slot = render_page_memo.cursor++ & (RenderPageMemo::Slots - 1);
+        render_page_memo.gpu_pages[slot] = gpu_page;
+        render_page_memo.host_ptrs[slot] = ptr;
+        return ptr;
     }
 
     /// GPU-written list words the host GPU took over (Nx2ListIndirect), owed in [device_addr,
@@ -522,6 +671,8 @@ private:
     VkDeviceSize NullBufferSize() const;
 
     const Device& device;
+    u32 uniform_buffer_alignment{};
+    u32 storage_buffer_alignment{};
     MemoryAllocator& memory_allocator;
     Scheduler& scheduler;
     const MasterSemaphore& master_semaphore; ///< The scheduler's, for CurrentTick
@@ -529,6 +680,36 @@ private:
     GuestDescriptorQueue* guest_descriptor_queue;
     BufferArena arena;
     std::unique_ptr<StagingBufferPool> upload_pool;
+    std::unique_ptr<StagingBufferPool> render_uniform_pool;
+    std::unique_ptr<u8[]> render_inline_ring;
+    u64 inline_ring_write{};
+    u64 inline_ring_freed_cache{};
+    alignas(64) std::atomic<u64> inline_ring_freed{};
+    using RenderUniformReuse = VideoCommon::UniformStreamReuse<StreamUniformRef>;
+    std::unordered_map<size_t, std::unique_ptr<RenderUniformReuse>> render_uniform_reuse;
+    size_t last_render_reuse_channel{~size_t{0}};
+    RenderUniformReuse* last_render_reuse{};
+    struct RenderLargeUniformSlot {
+        StreamUniformRef ref{};
+        u64 tick{};
+        DAddr device_addr{};
+        u32 size{};
+        std::vector<u8> bytes;
+    };
+    static constexpr size_t RenderLargeUniformSlots = 16;
+    std::array<RenderLargeUniformSlot, RenderLargeUniformSlots> render_large_uniforms{};
+    std::vector<u8> render_large_scratch;
+    struct RenderPageMemo {
+        static constexpr size_t Slots = 8;
+        const Tegra::MemoryManager* memory{};
+        u64 host_serial{};
+        std::array<GPUVAddr, Slots> gpu_pages{~GPUVAddr{0}, ~GPUVAddr{0}, ~GPUVAddr{0},
+                                              ~GPUVAddr{0}, ~GPUVAddr{0}, ~GPUVAddr{0},
+                                              ~GPUVAddr{0}, ~GPUVAddr{0}};
+        std::array<const u8*, Slots> host_ptrs{};
+        u32 cursor{};
+    };
+    RenderPageMemo render_page_memo{};
 
     std::shared_ptr<QuadArrayIndexBuffer> quad_array_index_buffer;
     std::shared_ptr<QuadStripIndexBuffer> quad_strip_index_buffer;

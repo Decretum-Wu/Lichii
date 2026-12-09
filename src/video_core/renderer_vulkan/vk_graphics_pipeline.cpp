@@ -762,6 +762,88 @@ GraphicsPipeline::GraphicsPipeline(
                 back_has_indirect_reads = true;
             }
         }
+        // Track the exact cbuf spans and SSBO bindings read by texture/image handle evaluation
+        // (excluding unrelated SSBOs that may be GPU-written by compute passes).
+        u32& ho_cbufs = handle_only_cbufs[stage];
+        auto& ho_ranges = handle_only_cbuf_ranges[stage];
+        u64& ho_ssbos = handle_only_ssbos[stage];
+        const auto add_ho_cbuf = [&](u32 idx, u32 begin, u32 end) {
+            if (idx >= Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers) {
+                return;
+            }
+            ho_cbufs |= 1U << idx;
+            auto& r = ho_ranges[idx];
+            if (r.first == 0 && r.second == 0) {
+                r = {begin, end};
+            } else {
+                r.first = (std::min)(r.first, begin);
+                r.second = (std::max)(r.second, end);
+            }
+        };
+        const auto add_ho_descs = [&](const auto& descriptors) {
+            for (const auto& desc : descriptors) {
+                if (desc.handle_program != ~0U) {
+                    if (desc.handle_program < info->handle_programs.size()) {
+                        const auto& code = info->handle_programs[desc.handle_program];
+                        Shader::ForEachHandleProgramCbuf(code, add_ho_cbuf);
+                        Shader::ForEachHandleProgramStorage(code, [&](u32 binding) {
+                            if (binding < info->storage_buffers_descriptors.size()) {
+                                ho_ssbos |= u64{1} << binding;
+                                const auto& sd = info->storage_buffers_descriptors[binding];
+                                add_ho_cbuf(sd.cbuf_index, sd.cbuf_offset, sd.cbuf_offset + 16);
+                                if (sd.indirect_offset != ~0U) {
+                                    handle_has_indirect_ssbo_ptr = true;
+                                }
+                            } else {
+                                handle_has_indirect_ssbo_ptr = true;
+                            }
+                        });
+                    } else {
+                        handle_has_indirect_ssbo_ptr = true;
+                    }
+                    continue;
+                }
+                if constexpr (requires { desc.secondary_cbuf_index; }) {
+                    if (desc.has_secondary) {
+                        add_ho_cbuf(desc.secondary_cbuf_index, desc.secondary_cbuf_offset,
+                                    desc.secondary_cbuf_offset + 4);
+                    }
+                }
+                const u32 end_off =
+                    desc.cbuf_offset +
+                    (desc.count > 0 ? ((desc.count - 1) << desc.size_shift) + 4 : 4);
+                add_ho_cbuf(desc.cbuf_index, desc.cbuf_offset, end_off);
+            }
+        };
+        add_ho_descs(info->texture_descriptors);
+        add_ho_descs(info->image_descriptors);
+        for (const auto& sd : info->storage_buffers_descriptors) {
+            has_any_ssbo = true;
+            if (sd.cbuf_index < Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers) {
+                ssbo_only_cbufs[stage] |= 1U << sd.cbuf_index;
+                auto& r = ssbo_only_cbuf_ranges[stage][sd.cbuf_index];
+                const u32 end_off = sd.cbuf_offset + 16;
+                if (r.first == 0 && r.second == 0) {
+                    r = {sd.cbuf_offset, end_off};
+                } else {
+                    r.first = (std::min)(r.first, sd.cbuf_offset);
+                    r.second = (std::max)(r.second, end_off);
+                }
+            }
+            if (sd.indirect_offset != ~0U) {
+                ssbo_has_indirect = true;
+            }
+        }
+        stages_present_mask |= static_cast<u8>(1U << stage);
+        if (!info->storage_buffers_descriptors.empty()) {
+            ssbo_stages_mask |= static_cast<u8>(1U << stage);
+        }
+        if ((ho_cbufs & ((1U << Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers) - 1)) != 0) {
+            handle_cbuf_stages_mask |= static_cast<u8>(1U << stage);
+        }
+        if (ho_ssbos != 0) {
+            handle_ssbo_stages_mask |= static_cast<u8>(1U << stage);
+        }
     }
     fragment_has_color0_output = stage_infos[NUM_STAGES - 1].stores_frag_color[0];
     if (!IsMeshPipeline() && !mesh_emulation) {
@@ -1098,6 +1180,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     namespace Profile = VideoCommon::Nx2Profile;
     buffer_cache.SetUniformBuffersState(enabled_uniform_buffer_masks, &uniform_buffer_sizes);
     const u64 host_serial = gpu_memory->HostPointerSerial();
+    const u64 map_serial = gpu_memory->MapSerial();
     const u64 deletions = buffer_cache.BufferDeletions();
     const u64 ext_cpu_serial = buffer_cache.ExternalCpuDirtySerial();
     const u64 tracked_write_serial = buffer_cache.TrackedWriteSerial();
@@ -1106,71 +1189,184 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     const u64 draw_gen = buffer_cache.DrawGeneration();
     const u64 cb_write_serial = VideoCommon::Nx2FastDraw::DeviceWriteSerial();
     const size_t channel_id = buffer_cache.CurrentChannelId();
+    half.channel_id = channel_id;
+    half.handles_deferred = false;
+    half.inline_cbuf_count = 0;
+    half.inline_ring_end = 0;
+    const u64 inline_ring_start = buffer_cache.runtime.InlineRingWritePos();
     const bool same_ssbo_pipeline =
-        buffer_cache.LastGraphicsStoragePipeline() == this && !Settings::IsGPUFenceBehaviorAccurate();
+        buffer_cache.LastGraphicsStoragePipeline() == this &&
+        Settings::values.gpu_fence_behavior.GetValue() != Settings::GpuFenceBehavior::Accurate;
+    const auto cbufs_unchanged = [&](const auto& saved_cbufs, u64 saved_gpu, u64 saved_tracked,
+                                     u64 saved_cb, u64 saved_draw_gen) -> bool {
+        const bool gpu_changed = saved_gpu != gpu_serial;
+        const bool no_cb_writes = saved_cb == cb_write_serial;
+        const bool no_tracked_writes = saved_tracked == tracked_write_serial;
+        const bool check_writes = !no_cb_writes || !no_tracked_writes;
+        const bool consecutive_delta =
+            saved_draw_gen + 1 == draw_gen && delta != nullptr && !delta->no_uniform_keeps;
+        for (const BackCacheCbuf& snap : saved_cbufs) {
+            const auto& cbuf = maxwell3d->state.shader_stages[snap.stage].const_buffers[snap.slot];
+            const u32 cur_size = cbuf.enabled ? cbuf.size : 0;
+            const GPUVAddr cur_addr = cbuf.enabled ? cbuf.address : 0;
+            if (cur_size != snap.size || cur_addr != snap.gpu_addr) {
+                return false;
+            }
+            if ((check_writes || gpu_changed) && cur_size != 0 && snap.watch_size != 0) {
+                if (!snap.single_page) {
+                    return false;
+                }
+                const DAddr c_begin = snap.dev_addr;
+                const DAddr c_end = c_begin + snap.watch_size;
+                if (gpu_changed && Tegra::Nx2MayBeGpuWritten(c_begin, snap.watch_size)) {
+                    return false;
+                }
+                if (!no_tracked_writes &&
+                    !buffer_cache.CleanSince(ext_cpu_serial, saved_tracked, c_begin,
+                                             snap.watch_size)) {
+                    return false;
+                }
+                if (!no_cb_writes) {
+                    if (consecutive_delta) {
+                        for (u32 w = 0; w < delta->num_device_writes; ++w) {
+                            if (delta->device_begin[w] < c_end && c_begin < delta->device_end[w]) {
+                                return false;
+                            }
+                        }
+                    } else if (!VideoCommon::Nx2FastDraw::DeviceWritesCleanSince(saved_cb, c_begin,
+                                                                                  c_end)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    };
+    bool skip_storage_update = false;
+    if (same_ssbo_pipeline) {
+        if (!has_any_ssbo) {
+            skip_storage_update = true;
+        } else if (ssbo_back_cache.valid && ssbo_back_cache.engine == maxwell3d &&
+                   ssbo_back_cache.memory == gpu_memory &&
+                   ssbo_back_cache.channel_id == channel_id &&
+                   ssbo_back_cache.host_serial == host_serial &&
+                   ssbo_back_cache.map_serial == map_serial &&
+                   ssbo_back_cache.deletions == deletions &&
+                   ssbo_back_cache.ext_cpu_serial == ext_cpu_serial &&
+                   ssbo_back_cache.sync_serial == sync_serial &&
+                   (!ssbo_has_indirect || !buffer_cache.Nx2HasOwed())) {
+            const bool gpu_changed = ssbo_back_cache.gpu_serial != gpu_serial;
+            const bool check_writes = ssbo_back_cache.cb_write_serial != cb_write_serial ||
+                                      ssbo_back_cache.tracked_write_serial != tracked_write_serial;
+            if ((!ssbo_has_indirect || !gpu_changed) &&
+                cbufs_unchanged(ssbo_back_cache.cbufs, ssbo_back_cache.gpu_serial,
+                                ssbo_back_cache.tracked_write_serial,
+                                ssbo_back_cache.cb_write_serial,
+                                ssbo_back_cache.draw_generation)) {
+                if (!ssbo_has_indirect || !check_writes ||
+                    buffer_cache.AllGraphicsStorageCleanSince(
+                        ext_cpu_serial, ssbo_back_cache.tracked_write_serial,
+                        ssbo_back_cache.cb_write_serial)) {
+                    skip_storage_update = true;
+                    ssbo_back_cache.gpu_serial = gpu_serial;
+                    ssbo_back_cache.draw_generation = draw_gen;
+                    ssbo_back_cache.tracked_write_serial = tracked_write_serial;
+                    ssbo_back_cache.cb_write_serial = cb_write_serial;
+                }
+            }
+        }
+    }
+    if (!skip_storage_update) {
+        for (u32 sm = stages_present_mask; sm != 0; sm &= sm - 1) {
+            const size_t stage = static_cast<size_t>(std::countr_zero(sm));
+            const Shader::Info& info{stage_infos[stage]};
+            buffer_cache.UnbindGraphicsStorageBuffers(stage);
+            size_t ssbo_index{};
+            for (const auto& desc : info.storage_buffers_descriptors) {
+                ASSERT(desc.count == 1);
+                buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
+                                                       desc.cbuf_offset, desc.is_written,
+                                                       desc.indirect_offset);
+                ++ssbo_index;
+            }
+        }
+        if (has_any_ssbo) {
+            ssbo_back_cache.cbufs.clear();
+            for (u32 sm = ssbo_stages_mask; sm != 0; sm &= sm - 1) {
+                const size_t stage = static_cast<size_t>(std::countr_zero(sm));
+                constexpr u32 max_slots = Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers;
+                const u32 mask = ssbo_only_cbufs[stage] & ((1U << max_slots) - 1);
+                const auto& cbufs = maxwell3d->state.shader_stages[stage].const_buffers;
+                for (u32 bits = mask; bits != 0; bits &= bits - 1) {
+                    const u32 slot = static_cast<u32>(std::countr_zero(bits));
+                    const auto& cbuf = cbufs[slot];
+                    const u32 csize = cbuf.enabled ? cbuf.size : 0;
+                    const GPUVAddr caddr = cbuf.enabled ? cbuf.address : 0;
+                    bool single_page = false;
+                    DAddr dev_addr = 0;
+                    u32 watch_size = csize;
+                    if (csize != 0) {
+                        const auto [r_begin, r_end] = ssbo_only_cbuf_ranges[stage][slot];
+                        const u32 w_begin = (r_begin < r_end && r_begin < csize) ? r_begin : 0;
+                        const u32 w_end = (r_begin < r_end) ? (std::min)(r_end, csize) : csize;
+                        watch_size = w_end > w_begin ? (w_end - w_begin) : 0;
+                        const GPUVAddr w_addr = caddr + w_begin;
+                        if (watch_size == 0) {
+                            single_page = true;
+                        } else if (watch_size <=
+                                   Core::DEVICE_PAGESIZE - (w_addr & Core::DEVICE_PAGEMASK)) {
+                            if (const auto dev_page = buffer_cache.LookupGpuPageDeviceFast(
+                                    w_addr & ~GPUVAddr{0xfff}, map_serial)) {
+                                single_page = true;
+                                dev_addr = *dev_page + (w_addr & Core::DEVICE_PAGEMASK);
+                            }
+                        }
+                    }
+                    ssbo_back_cache.cbufs.push_back(BackCacheCbuf{
+                        .stage = static_cast<u8>(stage),
+                        .slot = static_cast<u8>(slot),
+                        .single_page = single_page,
+                        .gpu_addr = caddr,
+                        .dev_addr = dev_addr,
+                        .size = csize,
+                        .watch_size = watch_size,
+                    });
+                }
+            }
+            ssbo_back_cache.engine = maxwell3d;
+            ssbo_back_cache.memory = gpu_memory;
+            ssbo_back_cache.channel_id = channel_id;
+            ssbo_back_cache.host_serial = host_serial;
+            ssbo_back_cache.map_serial = map_serial;
+            ssbo_back_cache.deletions = deletions;
+            ssbo_back_cache.ext_cpu_serial = ext_cpu_serial;
+            ssbo_back_cache.tracked_write_serial = tracked_write_serial;
+            ssbo_back_cache.gpu_serial = gpu_serial;
+            ssbo_back_cache.sync_serial = sync_serial;
+            ssbo_back_cache.draw_generation = draw_gen;
+            ssbo_back_cache.cb_write_serial = cb_write_serial;
+            ssbo_back_cache.valid = true;
+        }
+    }
     bool cache_hit = false;
-    if (back_cache.valid && back_cache.engine == maxwell3d && back_cache.memory == gpu_memory &&
-        back_cache.channel_id == channel_id && back_cache.host_serial == host_serial &&
-        back_cache.deletions == deletions && back_cache.ext_cpu_serial == ext_cpu_serial &&
-        back_cache.sync_serial == sync_serial &&
+    if (num_image_elements != 0 && back_cache.valid && back_cache.engine == maxwell3d &&
+        back_cache.memory == gpu_memory && back_cache.channel_id == channel_id &&
+        back_cache.host_serial == host_serial && back_cache.deletions == deletions &&
+        back_cache.ext_cpu_serial == ext_cpu_serial && back_cache.sync_serial == sync_serial &&
         (!back_has_indirect_reads || !buffer_cache.Nx2HasOwed())) {
         const bool gpu_changed = back_cache.gpu_serial != gpu_serial;
         const bool no_cb_writes = back_cache.cb_write_serial == cb_write_serial;
         const bool no_tracked_writes = back_cache.tracked_write_serial == tracked_write_serial;
-        const bool consecutive_delta =
-            back_cache.draw_generation + 1 == draw_gen && delta != nullptr &&
-            !delta->no_uniform_keeps;
         const bool can_check_indirect =
-            !back_has_indirect_reads || (!gpu_changed && ((no_cb_writes && no_tracked_writes) ||
-                                                          same_ssbo_pipeline));
-        if (can_check_indirect) {
+            !back_has_indirect_reads ||
+            (!gpu_changed && ((no_cb_writes && no_tracked_writes) || same_ssbo_pipeline));
+        if (can_check_indirect &&
+            cbufs_unchanged(back_cache.cbufs, back_cache.gpu_serial,
+                            back_cache.tracked_write_serial, back_cache.cb_write_serial,
+                            back_cache.draw_generation)) {
             cache_hit = true;
             const bool check_writes = !no_cb_writes || !no_tracked_writes;
-            for (const BackCacheCbuf& snap : back_cache.cbufs) {
-                const auto& cbuf = maxwell3d->state.shader_stages[snap.stage].const_buffers[snap.slot];
-                const u32 cur_size = cbuf.enabled ? cbuf.size : 0;
-                const GPUVAddr cur_addr = cbuf.enabled ? cbuf.address : 0;
-                if (cur_size != snap.size || cur_addr != snap.gpu_addr) {
-                    cache_hit = false;
-                    break;
-                }
-                if ((check_writes || gpu_changed) && cur_size != 0 && snap.watch_size != 0) {
-                    if (!snap.single_page) {
-                        cache_hit = false;
-                        break;
-                    }
-                    const DAddr c_begin = snap.dev_addr;
-                    const DAddr c_end = c_begin + snap.watch_size;
-                    if (gpu_changed && Tegra::Nx2MayBeGpuWritten(c_begin, snap.watch_size)) {
-                        cache_hit = false;
-                        break;
-                    }
-                    if (!no_tracked_writes &&
-                        !buffer_cache.CleanSince(ext_cpu_serial, back_cache.tracked_write_serial,
-                                                 c_begin, snap.watch_size)) {
-                        cache_hit = false;
-                        break;
-                    }
-                    if (!no_cb_writes) {
-                        if (consecutive_delta) {
-                            for (u32 w = 0; w < delta->num_device_writes; ++w) {
-                                if (delta->device_begin[w] < c_end && c_begin < delta->device_end[w]) {
-                                    cache_hit = false;
-                                    break;
-                                }
-                            }
-                            if (!cache_hit) {
-                                break;
-                            }
-                        } else if (!VideoCommon::Nx2FastDraw::DeviceWritesCleanSince(
-                                       back_cache.cb_write_serial, c_begin, c_end)) {
-                            cache_hit = false;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (cache_hit && check_writes && back_has_indirect_reads) {
+            if (check_writes && back_has_indirect_reads) {
                 if (!same_ssbo_pipeline ||
                     !buffer_cache.AllGraphicsStorageCleanSince(
                         ext_cpu_serial, back_cache.tracked_write_serial,
@@ -1180,35 +1376,141 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
             }
         }
     }
-    const bool skip_storage_update = cache_hit && same_ssbo_pipeline;
     if (cache_hit) {
         if (num_image_elements != 0) {
             half.handles.resize(num_image_elements, boost::container::default_init);
             std::memcpy(half.handles.data(), back_cache.handles.data(),
                         num_image_elements * sizeof(u32));
         }
-        if (!skip_storage_update) {
-            for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-                if (!stages_present[stage]) {
-                    continue;
-                }
-                const Shader::Info& info{stage_infos[stage]};
-                buffer_cache.UnbindGraphicsStorageBuffers(stage);
-                size_t ssbo_index{};
-                for (const auto& desc : info.storage_buffers_descriptors) {
-                    ASSERT(desc.count == 1);
-                    buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                           desc.cbuf_offset, desc.is_written,
-                                                           desc.indirect_offset);
-                    ++ssbo_index;
-                }
-            }
-        }
         back_cache.gpu_serial = gpu_serial;
         back_cache.draw_generation = draw_gen;
         back_cache.tracked_write_serial = tracked_write_serial;
         back_cache.cb_write_serial = cb_write_serial;
-    } else {
+    } else if (num_image_elements != 0) {
+        const bool has_owed = buffer_cache.Nx2HasOwed();
+        // Always snapshot handle cbuf bytes on GPUBack into render_inline_ring so GPURender never
+        // races with guest CPU writes to dynamic cbufs/SSBOs after back-side fence releases.
+        bool can_defer_handles = !handle_has_indirect_ssbo_ptr && handle_ssbo_stages_mask == 0 &&
+                                 buffer_cache.runtime.HasRenderUniformPool();
+        static constexpr u32 MaxInlineHandleCbufBytes = 4096;
+        if (can_defer_handles) {
+            for (u32 sm = handle_cbuf_stages_mask; sm != 0 && can_defer_handles; sm &= sm - 1) {
+                const size_t stage = static_cast<size_t>(std::countr_zero(sm));
+                constexpr u32 max_slots = Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers;
+                const u32 mask = handle_only_cbufs[stage] & ((1U << max_slots) - 1);
+                const auto& cbufs = maxwell3d->state.shader_stages[stage].const_buffers;
+                for (u32 bits = mask; bits != 0 && can_defer_handles; bits &= bits - 1) {
+                    const u32 slot = static_cast<u32>(std::countr_zero(bits));
+                    const auto& cbuf = cbufs[slot];
+                    if (!cbuf.enabled || cbuf.size == 0) {
+                        continue;
+                    }
+                    const auto [r_begin, r_end] = handle_only_cbuf_ranges[stage][slot];
+                    const u32 w_begin = (r_begin < r_end && r_begin < cbuf.size) ? r_begin : 0;
+                    const u32 w_end = (r_begin < r_end) ? (std::min)(r_end, cbuf.size) : cbuf.size;
+                    const u32 watch_size = w_end > w_begin ? (w_end - w_begin) : 0;
+                    if (watch_size == 0) {
+                        continue;
+                    }
+                    if (watch_size > MaxInlineHandleCbufBytes ||
+                        half.inline_cbuf_count >= half.inline_cbuf_slices.size()) {
+                        can_defer_handles = false;
+                        break;
+                    }
+                    const GPUVAddr slice_begin = cbuf.address + w_begin;
+                    const GPUVAddr slice_end = slice_begin + watch_size;
+                    bool already_inlined = false;
+                    for (u8 si = 0; si < half.inline_cbuf_count; ++si) {
+                        const auto& s = half.inline_cbuf_slices[si];
+                        if (slice_begin >= s.gpu_begin && slice_end <= s.gpu_begin + s.size) {
+                            already_inlined = true;
+                            break;
+                        }
+                    }
+                    if (already_inlined) {
+                        continue;
+                    }
+                    const u32 first_page_off =
+                        static_cast<u32>(slice_begin & Core::DEVICE_PAGEMASK);
+                    if (watch_size <= Core::DEVICE_PAGESIZE - first_page_off) [[likely]] {
+                        const auto dev_page = buffer_cache.LookupGpuPageDeviceFast(
+                            slice_begin & ~GPUVAddr{0xfff}, map_serial);
+                        if (!dev_page) [[unlikely]] {
+                            can_defer_handles = false;
+                            break;
+                        }
+                        const DAddr dev_addr = *dev_page + first_page_off;
+                        if (Tegra::Nx2MayBeGpuWritten(dev_addr, watch_size) ||
+                            (has_owed && buffer_cache.runtime.Nx2Owes(dev_addr, watch_size))) {
+                            can_defer_handles = false;
+                            break;
+                        }
+                        const u8* const host_ptr = buffer_cache.GetDevicePointer(dev_addr);
+                        if (!host_ptr) [[unlikely]] {
+                            can_defer_handles = false;
+                            break;
+                        }
+                        const auto [alloc_dst, ring_offset] =
+                            buffer_cache.runtime.AllocRenderInline(watch_size);
+                        if (alloc_dst == nullptr) [[unlikely]] {
+                            can_defer_handles = false;
+                            break;
+                        }
+                        std::memcpy(alloc_dst, host_ptr, watch_size);
+                        half.inline_cbuf_slices[half.inline_cbuf_count++] =
+                            BackHalf::InlineCbufSlice{slice_begin, watch_size, ring_offset};
+                        continue;
+                    }
+                    const auto [alloc_dst, ring_offset] =
+                        buffer_cache.runtime.AllocRenderInline(watch_size);
+                    if (alloc_dst == nullptr) {
+                        can_defer_handles = false;
+                        break;
+                    }
+                    u8* dst = alloc_dst;
+                    GPUVAddr cur = slice_begin;
+                    u32 remaining = watch_size;
+                    while (remaining > 0) {
+                        const u32 page_off = static_cast<u32>(cur & Core::DEVICE_PAGEMASK);
+                        const u32 chunk = (std::min)(
+                            remaining, static_cast<u32>(Core::DEVICE_PAGESIZE - page_off));
+                        const GPUVAddr page_addr = cur & ~GPUVAddr{0xfff};
+                        const auto dev_page =
+                            buffer_cache.LookupGpuPageDeviceFast(page_addr, map_serial);
+                        if (!dev_page) {
+                            can_defer_handles = false;
+                            break;
+                        }
+                        const DAddr dev_addr = *dev_page + page_off;
+                        if (Tegra::Nx2MayBeGpuWritten(dev_addr, chunk) ||
+                            (has_owed && buffer_cache.runtime.Nx2Owes(dev_addr, chunk))) {
+                            can_defer_handles = false;
+                            break;
+                        }
+                        const u8* const host_ptr = buffer_cache.GetDevicePointer(dev_addr);
+                        if (!host_ptr) {
+                            can_defer_handles = false;
+                            break;
+                        }
+                        std::memcpy(dst, host_ptr, chunk);
+                        dst += chunk;
+                        cur += chunk;
+                        remaining -= chunk;
+                    }
+                    if (!can_defer_handles) {
+                        break;
+                    }
+                    half.inline_cbuf_slices[half.inline_cbuf_count++] =
+                        BackHalf::InlineCbufSlice{slice_begin, watch_size, ring_offset};
+                }
+            }
+        }
+        if (!can_defer_handles) {
+            half.inline_cbuf_count = 0;
+        }
+        if (can_defer_handles) {
+            half.handles_deferred = true;
+        } else {
         Profile::Scope scope{Profile::Zone::ReadHandles};
         // CanUnlend() guarantees no texel buffers, so num_image_elements equals total
         // texture + image descriptor handles across all stages.
@@ -1246,15 +1548,6 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                 continue;
             }
             const Shader::Info& info{stage_infos[stage]};
-            buffer_cache.UnbindGraphicsStorageBuffers(stage);
-            size_t ssbo_index{};
-            for (const auto& desc : info.storage_buffers_descriptors) {
-                ASSERT(desc.count == 1);
-                buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                       desc.cbuf_offset, desc.is_written,
-                                                       desc.indirect_offset);
-                ++ssbo_index;
-            }
             const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
             const auto cbuf_address{[&cbufs](u32 cbuf) -> GPUVAddr {
                 return cbuf < cbufs.size() && cbufs[cbuf].enabled ? cbufs[cbuf].address
@@ -1388,10 +1681,13 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         back_cache.draw_generation = draw_gen;
         back_cache.cb_write_serial = cb_write_serial;
         back_cache.valid = true;
+        }
     }
-    for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-        if (stages_present[stage]) {
-            buffer_cache.UnbindGraphicsTextureBuffers(stage);
+    if (buffer_cache.HasAnyGraphicsTextureBuffers()) [[unlikely]] {
+        for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+            if (stages_present[stage]) {
+                buffer_cache.UnbindGraphicsTextureBuffers(stage);
+            }
         }
     }
     {
@@ -1403,6 +1699,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     buffer_cache.SetLastGraphicsStoragePipeline(this);
     if (const u64 cur_del = buffer_cache.BufferDeletions(); cur_del != deletions) {
         back_cache.deletions = cur_del;
+        ssbo_back_cache.deletions = cur_del;
     }
     const bool direct_entries = num_buffer_entries <= 24;
     if (direct_entries) [[likely]] {
@@ -1412,15 +1709,24 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         capture.BeginCapture(uses_descriptor_buffer);
     }
     GuestDescriptorQueue* const queue = buffer_cache.runtime.SwapDescriptorQueue(&capture);
-    for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-        if (!stages_present[stage]) {
-            continue;
-        }
+    const bool defer_uniforms = buffer_cache.runtime.HasRenderUniformPool();
+    if (defer_uniforms) {
+        buffer_cache.SetDeferredUniformsOut(&half.stream_uniforms, true);
+    }
+    for (u32 sm = stages_present_mask; sm != 0; sm &= sm - 1) {
+        const size_t stage = static_cast<size_t>(std::countr_zero(sm));
         Profile::Scope scope{Profile::Zone::BindStageBuffers};
         const BufferArena::SideScope side;
         const size_t first = capture.UpdateCount();
         buffer_cache.BindHostStageBuffers(stage);
         half.stage_entries[stage] = static_cast<u16>(capture.UpdateCount() - first);
+    }
+    if (defer_uniforms) {
+        buffer_cache.SetDeferredUniformsOut(nullptr, false);
+    }
+    const u64 inline_ring_now = buffer_cache.runtime.InlineRingWritePos();
+    if (inline_ring_now != inline_ring_start) {
+        half.inline_ring_end = inline_ring_now;
     }
     buffer_cache.runtime.SwapDescriptorQueue(queue);
     const size_t entry_count = capture.UpdateCount();
@@ -1438,26 +1744,156 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     }
 }
 
-bool GraphicsPipeline::ConfigureRender(const BackHalf& half,
-                                       const Tegra::Engines::Maxwell3D& view) {
+bool GraphicsPipeline::ConfigureRender(BackHalf& half,
+                                       Tegra::Engines::Maxwell3D& view) {
     namespace Profile = VideoCommon::Nx2Profile;
     {
         Profile::Scope scope{Profile::Zone::SyncDescriptors};
         texture_cache.SynchronizeDescriptors(false);
     }
+    if (!half.stream_uniforms.empty()) {
+        buffer_cache.runtime.ResolveDeferredUniforms(
+            half.channel_id, half.stream_uniforms, half.entries, uses_descriptor_buffer,
+            buffer_cache.DeviceMemory(), buffer_cache.runtime.RenderInlineSpan());
+    }
+    boost::container::small_vector<u32, 64> local_handles;
+    if (half.handles_deferred) {
+        Profile::Scope scope{Profile::Zone::ReadHandles};
+        const Tegra::MemoryManager& view_mem = view.GetMemoryManager();
+        const u8* const inline_base = buffer_cache.runtime.RenderInlineBase();
+        local_handles.resize(num_image_elements, boost::container::default_init);
+        u32* handle_out = local_handles.data();
+        const auto read_u32{[&](GPUVAddr addr) -> u32 {
+            for (u8 si = 0; si < half.inline_cbuf_count; ++si) {
+                const auto& s = half.inline_cbuf_slices[si];
+                if (addr >= s.gpu_begin && addr + sizeof(u32) <= s.gpu_begin + s.size) {
+                    u32 value;
+                    std::memcpy(&value, inline_base + s.ring_offset + (addr - s.gpu_begin),
+                                sizeof(value));
+                    return value;
+                }
+            }
+            const u32 offset = static_cast<u32>(addr & 0xfff);
+            if (offset <= 0xffc) [[likely]] {
+                if (const u8* const p = buffer_cache.runtime.LookupRenderGpuPageHost(
+                        view_mem, addr & ~GPUVAddr{0xfff})) [[likely]] {
+                    u32 value;
+                    std::memcpy(&value, p + offset, sizeof(value));
+                    return value;
+                }
+            }
+            return view_mem.Read<u32>(addr);
+        }};
+        const auto read_u64{[&](GPUVAddr addr) -> u64 {
+            for (u8 si = 0; si < half.inline_cbuf_count; ++si) {
+                const auto& s = half.inline_cbuf_slices[si];
+                if (addr >= s.gpu_begin && addr + sizeof(u64) <= s.gpu_begin + s.size) {
+                    u64 value;
+                    std::memcpy(&value, inline_base + s.ring_offset + (addr - s.gpu_begin),
+                                sizeof(value));
+                    return value;
+                }
+            }
+            const u32 offset = static_cast<u32>(addr & 0xfff);
+            if (offset <= 0xff8) [[likely]] {
+                if (const u8* const p = buffer_cache.runtime.LookupRenderGpuPageHost(
+                        view_mem, addr & ~GPUVAddr{0xfff})) [[likely]] {
+                    u64 value;
+                    std::memcpy(&value, p + offset, sizeof(value));
+                    return value;
+                }
+            }
+            return view_mem.Read<u64>(addr);
+        }};
+        const u64 storage_alignment = device.GetStorageBufferAlignment();
+        const GPUVAddr storage_align_mask =
+            ~(GPUVAddr{(std::max)(storage_alignment, u64{1})} - 1);
+        for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+            if (!stages_present[stage]) {
+                continue;
+            }
+            const Shader::Info& info{stage_infos[stage]};
+            const auto& cbufs{view.state.shader_stages[stage].const_buffers};
+            const auto cbuf_address{[&cbufs](u32 cbuf) -> GPUVAddr {
+                return cbuf < cbufs.size() && cbufs[cbuf].enabled ? cbufs[cbuf].address
+                                                                  : GPUVAddr{};
+            }};
+            const auto storage_base{[&](u32 binding) -> GPUVAddr {
+                if (binding >= info.storage_buffers_descriptors.size()) {
+                    return 0;
+                }
+                const auto& desc = info.storage_buffers_descriptors[binding];
+                const GPUVAddr cbuf = cbuf_address(desc.cbuf_index);
+                if (cbuf == 0) {
+                    return 0;
+                }
+                const GPUVAddr base = read_u64(cbuf + desc.cbuf_offset);
+                return base & storage_align_mask;
+            }};
+            const auto read_raw{[&](const auto& desc, u32 index) -> u32 {
+                if (desc.handle_program != ~0U) {
+                    return VideoCommon::EvaluateTextureHandleCached(
+                        info, desc.handle_program, cbuf_address, read_u32, storage_base, index);
+                }
+                ASSERT(cbufs[desc.cbuf_index].enabled);
+                const GPUVAddr addr{cbufs[desc.cbuf_index].address + desc.cbuf_offset +
+                                    (index << desc.size_shift)};
+                if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&>) {
+                    if (desc.has_secondary) {
+                        ASSERT(cbufs[desc.secondary_cbuf_index].enabled);
+                        const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +
+                                                     desc.secondary_cbuf_offset};
+                        return (read_u32(addr) << desc.shift_left) |
+                               (read_u32(separate_addr) << desc.secondary_shift_left);
+                    }
+                }
+                return read_u32(addr);
+            }};
+            u32 ptr_idx = stage_texture_ptr_base[stage];
+            for (const auto& desc : info.texture_descriptors) {
+                if (desc.count > 1 && desc.handle_program != ~0U) {
+                    VideoCommon::EvaluateTextureHandlesCached(
+                        info, desc.handle_program, cbuf_address, read_u32, storage_base, desc.count,
+                        [&](u32, u32 raw) { *handle_out++ = raw; });
+                    ptr_idx += desc.count;
+                    continue;
+                }
+                if (!any_texture_is_storage_ptr) [[likely]] {
+                    for (u32 index = 0; index < desc.count; ++index) {
+                        *handle_out++ = read_raw(desc, index);
+                    }
+                    ptr_idx += desc.count;
+                } else {
+                    for (u32 index = 0; index < desc.count; ++index) {
+                        *handle_out++ =
+                            texture_is_storage_ptr[ptr_idx++] ? 0 : read_raw(desc, index);
+                    }
+                }
+            }
+            for (const auto& desc : info.image_descriptors) {
+                for (u32 index = 0; index < desc.count; ++index) {
+                    *handle_out++ = read_raw(desc, index);
+                }
+            }
+        }
+        DEBUG_ASSERT(handle_out == local_handles.data() + num_image_elements);
+    }
+    const std::span<const u32> handles_span =
+        half.handles_deferred ? std::span<const u32>{local_handles.data(), local_handles.size()}
+                              : std::span<const u32>{half.handles.data(), half.handles.size()};
     const auto& regs{view.regs};
     const bool via_header_index{regs.sampler_binding == Maxwell::SamplerBinding::ViaHeaderBinding};
     const bool can_cache_images = !unlend_images && !separate_set_layout &&
                                   num_image_elements > 0 && num_image_elements <= 32 &&
-                                  half.handles.size() <= 32 &&
+                                  handles_span.size() <= 32 &&
                                   texture_cache.GetRuntime().OcarinaFsrLodBias() == 0.0f;
     u64 handle_hash{};
     size_t cache_bucket{};
     RenderImageCacheEntry* hit_entry{};
     if (can_cache_images) {
-        const size_t handle_count = half.handles.size();
+        const size_t handle_count = handles_span.size();
         u64 h = via_header_index ? 0x9E3779B97F4A7C15ULL : 0x517CC1B727220A95ULL;
-        const u32* const hdata = half.handles.data();
+        const u32* const hdata = handles_span.data();
         for (size_t i = 0; i < handle_count; ++i) {
             h ^= hdata[i] + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
         }
@@ -1565,7 +2001,7 @@ bool GraphicsPipeline::ConfigureRender(const BackHalf& half,
         if (should_capture) {
             sampler_indices.reserve(num_textures);
         }
-        const u32* handle{half.handles.data()};
+        const u32* handle{handles_span.data()};
         for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
             if (!stages_present[stage]) {
                 continue;
@@ -1680,7 +2116,7 @@ bool GraphicsPipeline::ConfigureRender(const BackHalf& half,
                                                       target->sampler_snapshot);
                 if (target->sampler_snapshot.valid) {
                     target->hash = handle_hash;
-                    target->handles.assign(half.handles.begin(), half.handles.end());
+                    target->handles.assign(handles_span.begin(), handles_span.end());
                     target->via_header_index = via_header_index;
                     target->frame_tick = texture_cache.FrameTick();
                     target->removal_serial = bound_view_serial;

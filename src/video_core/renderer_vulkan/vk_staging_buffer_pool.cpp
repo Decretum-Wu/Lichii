@@ -91,9 +91,9 @@ size_t GetStreamBufferSize(const Device& device) {
 
 StagingBufferPool::StagingBufferPool(const Device& device_, MemoryAllocator& memory_allocator_,
                                      Scheduler& scheduler_, const VideoCommon::ArenaClock* clock_,
-                                     u32 stream_divisor)
+                                     u32 stream_divisor, bool unshared)
     : device{device_}, memory_allocator{memory_allocator_}, scheduler{scheduler_}, clock{clock_},
-      shared_pool{clock == nullptr && scheduler.RenderRecordersEnabled()},
+      shared_pool{!unshared && clock == nullptr && scheduler.RenderRecordersEnabled()},
       stream_buffer_size{Common::AlignDown(GetStreamBufferSize(device) / stream_divisor,
                                            MAX_ALIGNMENT)},
       stream_ring{stream_buffer_size, MAX_ALIGNMENT} {
