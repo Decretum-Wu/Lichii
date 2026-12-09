@@ -4979,14 +4979,23 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
                                      texture_area->end_address - texture_area->start_address);
         return *texture_area;
     }
-    if (buffer_cache.FlushesOnCpuRead() &&
-        (!Tegra::g_nx2_ampere.load(std::memory_order_relaxed) ||
-         Tegra::Nx2MayBeGpuWritten(addr, size))) {
+    {
+        // The core consumed the read's traps before asking. When the buffer cache does not answer,
+        // it must still forget them, or it would count the pages armed and not arm its next GPU
+        // write there. Deciding under the lock orders that against the back's writes: one before
+        // it is flushed here (or, with downloads at every fence, lands at its fence as without
+        // read traps), one after it arms the core again. With read traps, reads only get here
+        // through an armed page.
         std::scoped_lock lock{buffer_cache.mutex};
-        auto area = buffer_cache.GetFlushArea(addr, size);
-        if (area) {
-            return *area;
+        if (buffer_cache.FlushesOnCpuRead() &&
+            (!Tegra::g_nx2_ampere.load(std::memory_order_relaxed) ||
+             Tegra::Nx2MayBeGpuWritten(addr, size))) {
+            auto area = buffer_cache.GetFlushArea(addr, size);
+            if (area) {
+                return *area;
+            }
         }
+        buffer_cache.ForgetReadTraps(addr, size);
     }
     VideoCore::RasterizerDownloadArea new_area{
         .start_address = Common::AlignDown(addr, Core::DEVICE_PAGESIZE),

@@ -537,6 +537,14 @@ struct TextureCacheTestAccess {
         cache.RunGarbageCollector(true, false);
     }
     template <class C>
+    static void Track(C& cache, ImageId id) {
+        cache.TrackImage(cache.slot_images[id], id);
+    }
+    template <class C>
+    static bool ReadTrapArmed(const C& cache, DAddr addr, u64 size) {
+        return cache.read_trapped_ranges.Armed(addr, size);
+    }
+    template <class C>
     static void PollWritebacks(C& cache) {
         cache.FinishAsyncOverlapDownloads(false);
     }
@@ -2438,4 +2446,26 @@ TEST_CASE("A render target's guest bytes are all pixels only without tiling padd
     info.size = {1536, 1408, 1};
     info.resources.levels = 2;
     CHECK_FALSE(VideoCommon::GuestBytesArePixels(info));
+}
+
+TEST_CASE("A read of one GPU-written image keeps the read traps of the others on its page",
+          "[video_core][texture_cache][read_traps]") {
+    using namespace VideoCommon;
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.size = {8, 1, 1};
+    const auto first = Access::Insert(cache, info, 0x100000, 0x10000);
+    const auto second = Access::Insert(cache, info, 0x100200, 0x10200);
+    for (const auto id : {first, second}) {
+        Access::Track(cache, id);
+        Access::WriteGpu(cache, id, {});
+    }
+    REQUIRE(Access::ReadTrapArmed(cache, 0x10200, 4));
+    // The guest reads the first image: the core took the trap of the whole page.
+    REQUIRE(cache.GetFlushArea(0x10000, 4).has_value());
+    // The second image's GPU write is not flushed yet, and its next modification will not arm it.
+    CHECK(Access::ReadTrapArmed(cache, 0x10200, 4));
+    Access::WriteGpu(cache, second, {});
+    CHECK(Access::ReadTrapArmed(cache, 0x10200, 4));
 }

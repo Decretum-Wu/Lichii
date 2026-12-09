@@ -1208,7 +1208,7 @@ struct Memory::Impl {
             const u64 masked_addr = addr & 0xffffffffffffULL;
             if (SoftwareReadTrapsEnabled()) {
                 if (SoftwareReadTrapArmed(masked_addr, sizeof(T))) [[unlikely]] {
-                    HandleRasterizerDownload(host_ptr, addr, sizeof(T));
+                    TakeSoftwareReadTrap(host_ptr, addr, sizeof(T));
                 }
             } else if (!ReadTrapsEnabled() || ReadTrapArmed(masked_addr, sizeof(T))) {
                 HandleRasterizerDownload(host_ptr, addr, sizeof(T));
@@ -1332,6 +1332,41 @@ struct Memory::Impl {
         Kernel::Nx2ThreadStats::CountMemory(Kernel::Nx2ThreadStats::t_run,
                                             timing.GetClockTicks() - start,
                                             VideoCore::AsyncReadback::t_reads != reads);
+    }
+
+    void TakeSoftwareReadTrap(const u8* p, VAddr v_address, size_t size) {
+        const u64 reads = VideoCore::AsyncReadback::t_reads;
+        HandleRasterizerDownload(p, v_address, size);
+        if (VideoCore::AsyncReadback::t_reads == reads) {
+            return;
+        }
+        // The GPU had written it. The caches arm a page when the back records a GPU write, which
+        // can be after the guest submitted it, so each submit arms these pages again.
+        const u64 masked = v_address & 0xffffffffffffULL;
+        const u64 last_page = (masked + size - 1) >> LICHII_PAGEBITS;
+        std::scoped_lock lk{read_back_mutex};
+        for (u64 page = masked >> LICHII_PAGEBITS; page <= last_page; ++page) {
+            if (const auto it = std::ranges::find(read_back_pages, page);
+                it != read_back_pages.end()) {
+                std::rotate(it, it + 1, read_back_pages.end());
+                continue;
+            }
+            if (read_back_pages.size() == MaxReadBackPages) {
+                read_back_pages.erase(read_back_pages.begin());
+            }
+            read_back_pages.push_back(page);
+        }
+        any_read_back.store(true, std::memory_order_release);
+    }
+
+    void RearmGpuReadBacks() {
+        if (!any_read_back.load(std::memory_order_acquire)) {
+            return;
+        }
+        std::scoped_lock lk{read_back_mutex};
+        for (const u64 page : read_back_pages) {
+            ArmSoftwareReadTraps(page << LICHII_PAGEBITS, LICHII_PAGESIZE);
+        }
     }
 
     void HandleRasterizerDownload(VAddr v_address, size_t size) {
@@ -1673,6 +1708,12 @@ struct Memory::Impl {
     };
     std::array<CoreMemoryState, Core::Hardware::NUM_CPU_CORES> core_memory_states{};
     std::atomic<u64> read_trap_generation{};
+    static constexpr size_t MaxReadBackPages = 128;
+    std::mutex read_back_mutex;
+    /// Pages whose software read trap a guest read took while the GPU had data for them, least
+    /// recently read first.
+    std::vector<u64> read_back_pages;
+    std::atomic<bool> any_read_back{};
     struct SwTrapBlock {
         std::array<std::atomic<u64>, 512> words{};
     };
@@ -1899,6 +1940,10 @@ void Memory::RasterizerMarkRegionCached(Common::ProcessAddress vaddr, u64 size, 
 
 void Memory::RasterizerArmReadTraps(Common::ProcessAddress vaddr, u64 size) {
     impl->RasterizerArmReadTraps(GetInteger(vaddr), size);
+}
+
+void Memory::RearmGpuReadBacks() {
+    impl->RearmGpuReadBacks();
 }
 
 void Memory::SetGpuReadsForTest(

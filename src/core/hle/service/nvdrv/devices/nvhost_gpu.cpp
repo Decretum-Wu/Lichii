@@ -549,6 +549,7 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
                                Tegra::CommandList{BuildIncrementWithWfiCommandList(params.fence)});
         }
     }
+    system.ApplicationMemory().RearmGpuReadBacks();
 
     if (g_nx2_driver) {
         LOG_TRACE(Service_NVDRV,
