@@ -13,6 +13,7 @@
 #include <QListWidgetItem>
 #include <QMessageBox>
 #include <QPointer>
+#include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QUrl>
 #include <QtConcurrent/QtConcurrent>
@@ -84,8 +85,11 @@ ConfigureNetwork::ConfigureNetwork(const Core::System& system_, QWidget* parent)
         RunFriendsRequest(Common::Nextendo::RefreshFriends);
     }
 
-    connect(ui->nextendo_profile, &QComboBox::currentIndexChanged, this,
-            &ConfigureNetwork::SwitchNextendoProfile);
+    connect(ui->nextendo_profile, &QComboBox::currentIndexChanged, this, [this] {
+        if (!showing_nextendo_profiles) {
+            SwitchNextendoProfile();
+        }
+    });
     connect(ui->nextendo_enabled, &QCheckBox::toggled, this, [this](bool enabled) {
         if (enabled) {
             ui->airplane_mode->setChecked(false);
@@ -256,7 +260,7 @@ void ConfigureNetwork::ShowNextendoProfiles() {
     const Common::UUID shown = nextendo_profiles.empty()
                                    ? Service::Account::Nextendo::CurrentProfile(system)
                                    : NextendoProfile();
-    const QSignalBlocker blocker{ui->nextendo_profile};
+    const QScopedValueRollback showing(showing_nextendo_profiles, true);
     ui->nextendo_profile->clear();
     nextendo_profiles.clear();
     const auto& profile_manager = system.GetProfileManager();
