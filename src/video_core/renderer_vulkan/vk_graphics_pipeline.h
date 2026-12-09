@@ -40,6 +40,10 @@ namespace VideoCore {
 class ShaderNotify;
 }
 
+namespace VideoCommon::Nx2FastDraw {
+struct Delta;
+}
+
 namespace Vulkan {
 
 struct GraphicsPipelineCacheKey {
@@ -313,9 +317,14 @@ public:
         VideoCommon::CommandArena commands;
     };
     /// Per stage, the constant buffers the back reads handles and storage buffer descriptors
-    /// from (all of them where a handle is computed at draw time).
+    /// Constant buffer slots per stage that ConfigureBack reads storage descriptors or handles
+    /// from, and the exact byte span [first, second) read in each slot (~0U = whole buffer).
     [[nodiscard]] const std::array<u32, NUM_STAGES>& HandleConstBuffers() const noexcept {
         return handle_cbufs;
+    }
+    [[nodiscard]] std::pair<u32, u32> HandleConstBufferRange(size_t stage,
+                                                             u32 slot) const noexcept {
+        return handle_cbuf_ranges[stage][slot];
     }
     /// Whether the pipeline's draws can go unlent: built, no texture or image buffers. Task and
     /// mesh pipelines need EDEN_NX2_RENDER_UNLEND_MESH and native mesh shaders (the rasterizer).
@@ -323,7 +332,8 @@ public:
         return !unlend_texel_buffers && !uses_pointer_windows && IsBuilt() && !Failed();
     }
     /// The back: the buffer bindings and the handle values, from the engine set by SetEngine.
-    void ConfigureBack(bool is_indexed, BackHalf& half, GuestDescriptorQueue& capture);
+    void ConfigureBack(bool is_indexed, BackHalf& half, GuestDescriptorQueue& capture,
+                       const VideoCommon::Nx2FastDraw::Delta* delta = nullptr);
     /// GPURender: the images, the descriptors and the binding, from `view`.
     bool ConfigureRender(const BackHalf& half, const Tegra::Engines::Maxwell3D& view);
 
@@ -585,9 +595,43 @@ private:
 
     std::array<Shader::Info, NUM_STAGES> stage_infos;
     std::array<u32, NUM_STAGES> handle_cbufs{};
+    std::array<std::array<std::pair<u32, u32>, Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers>,
+               NUM_STAGES>
+        handle_cbuf_ranges{};
+    bool back_has_indirect_reads{};
+    /// Per-pipeline ConfigureBack cache: reuses resolved texture/image handles (and skips SSBO
+    /// re-binding/updating when this pipeline ran immediately before) while all watched cbuf
+    /// byte spans and dirty serials are unchanged.
+    struct BackCacheCbuf {
+        u8 stage{};
+        u8 slot{};
+        bool single_page{};
+        GPUVAddr gpu_addr{};
+        DAddr dev_addr{};
+        u32 size{};
+        u32 watch_size{};
+    };
+    struct BackCache {
+        const Tegra::Engines::Maxwell3D* engine{};
+        const Tegra::MemoryManager* memory{};
+        size_t channel_id{};
+        u64 host_serial{};
+        u64 deletions{};
+        u64 ext_cpu_serial{};
+        u64 tracked_write_serial{};
+        u64 gpu_serial{};
+        u64 sync_serial{};
+        u64 draw_generation{};
+        u64 cb_write_serial{};
+        boost::container::small_vector<BackCacheCbuf, 8> cbufs;
+        boost::container::small_vector<u32, 24> handles;
+        bool valid{};
+    };
+    BackCache back_cache{};
     std::array<u32, 5> enabled_uniform_buffer_masks{};
     VideoCommon::UniformBufferSizes uniform_buffer_sizes{};
     u32 num_descriptor_entries{};
+    u32 num_buffer_entries{};
     /// Set 1 (Shader::IsSeparateTextureArray): its layout and bindings, which stages keep their
     /// large texture arrays there, and the set the draw being configured binds (and the one the
     /// delta draws keep).

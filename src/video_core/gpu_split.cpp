@@ -795,7 +795,8 @@ bool GpuSplit::SyncpointIncrementLanded(u32 id) const {
 
 std::optional<GpuSplit::SettledWord> GpuSplit::SettledWordAt(
     const Tegra::MemoryManager& memory, GPUVAddr address, u64 device_address,
-    AcquireUnsettled& why, std::optional<u32>* cache_only_value) {
+    AcquireUnsettled& why, std::optional<u32>* cache_only_value, bool* fenced_ran,
+    u64* unsettled_target, std::optional<u32>* current_word) {
     // Unaligned, it reads part of two words, neither of which a note names (NoteSemaphoreWrite).
     if (device_address % sizeof(u32) != 0) {
         why = AcquireUnsettled::Unknown;
@@ -842,10 +843,30 @@ std::optional<GpuSplit::SettledWord> GpuSplit::SettledWordAt(
         return std::nullopt;
     }
     // Read after Ran: the back marks the pages its stores wrote before it stores its position.
-    const bool other_unsettled = queued ? queued->position < other_target : !Ran(other_target);
-    const bool any_unsettled = queued ? queued->position < any_target : !Ran(any_target);
+    // An already-executed write (Ran(target)) is no longer queued, even when an older fenced
+    // release is still pending in semaphore_writes.
+    const bool other_unsettled =
+        !Ran(other_target) && (!queued || queued->position < other_target);
+    const bool any_unsettled = !Ran(any_target) && (!queued || queued->position < any_target);
     const bool gpu_written = Tegra::Nx2MayBeGpuWritten(device_address, sizeof(u32));
     if (other_unsettled || any_unsettled || gpu_written) {
+        if (!gpu_written) {
+            if (unsettled_target != nullptr) {
+                *unsettled_target =
+                    (std::max)(other_unsettled ? other_target : u64{0},
+                               any_unsettled ? any_target : u64{0});
+            }
+            if (current_word != nullptr && (!queued || !queued->fenced)) {
+                if (queued) {
+                    *current_word = queued->payload;
+                } else {
+                    const u32 guest = memory.Read<u32>(address);
+                    if (!Tegra::Nx2ListIndirect::IsPlaceholder(guest)) {
+                        *current_word = shadow.Read(device_address, guest).value_or(guest);
+                    }
+                }
+            }
+        }
         if (cache_only_value != nullptr && !other_unsettled && !gpu_written && any_unsettled &&
             (!queued || !queued->fenced)) {
             if (queued) {
@@ -862,6 +883,18 @@ std::optional<GpuSplit::SettledWord> GpuSplit::SettledWordAt(
     }
     if (queued) {
         if (queued->fenced) {
+            if (fenced_ran != nullptr) {
+                *fenced_ran = Ran(queued->position);
+            }
+            if (unsettled_target != nullptr) {
+                *unsettled_target = queued->position;
+            }
+            if (current_word != nullptr) {
+                const u32 guest = memory.Read<u32>(address);
+                if (!Tegra::Nx2ListIndirect::IsPlaceholder(guest)) {
+                    *current_word = shadow.Read(device_address, guest).value_or(guest);
+                }
+            }
             why = AcquireUnsettled::Fenced;
             return std::nullopt;
         }
@@ -1208,6 +1241,33 @@ bool GpuSplit::WaitForSyncedListWrites(const Tegra::MemoryManager& memory, GPUVA
 
 bool GpuSplit::WaitForSyncedWriters() {
     return WaitFor(std::min(synced_writer_position, write_position), DrainSite::ListWriters);
+}
+
+bool GpuSplit::WaitUntilOnEngine(u64 position, DrainSite site) {
+    const u64 target = std::min(position, write_position);
+    FlushState();
+    consumed_cache = FrontPosition(std::memory_order_acquire);
+    if (ReachedOnEngine(target, std::memory_order_acquire)) {
+        return false;
+    }
+    Nx2Profile::Scope scope{Nx2Profile::Zone::WriterWait};
+    const BackIdleTrace::FrontWait idle_trace{WaitState(site)};
+    const CountedWait counted{site};
+    wait_target.store(target, std::memory_order_seq_cst);
+    Publish();
+    const u64 start = Nx2Profile::Enabled() ? Nx2Profile::Ticks() : 0;
+    for (u32 spins = 0;; ++spins) {
+        consumed_cache = FrontPosition(std::memory_order_acquire);
+        if (ReachedOnEngine(target, std::memory_order_acquire)) {
+            if (consumed_cache < target) {
+                engine_early.fetch_add(1, std::memory_order_relaxed);
+            }
+            wait_target.store(~u64{0}, std::memory_order_relaxed);
+            Nx2Profile::AddDrain(site, start);
+            return true;
+        }
+        Backoff(spins, target, true);
+    }
 }
 
 bool GpuSplit::WaitFor(u64 target, DrainSite site) {
@@ -2281,6 +2341,9 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
             // when the front waits for a target position (WaitForWriters).
             const u64 wt = wait_target.load(std::memory_order_relaxed);
             const bool hit_wait_target = wt != notified_wait_target && read_position >= wt;
+            if (read_position == available) {
+                available = published.load(std::memory_order_acquire);
+            }
             if ((read_position - last_store >= 4096 || hit_wait_target) &&
                 read_position != available) {
                 if (hit_wait_target) {

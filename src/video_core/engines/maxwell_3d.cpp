@@ -926,7 +926,20 @@ void Maxwell3D::WriteStateRegisters(Core::System& system, std::span<const u64, 4
     const bool tracked =
         control == Regs::ShadowRamControl::Track || control == Regs::ShadowRamControl::TrackWithFilter;
     auto* const rv = render_view_writes.get();
-    if (tracked) [[likely]] {
+    if (tracked && rv != nullptr) [[likely]] {
+        u32* const shadow_array = shadow_state.reg_array.data();
+        u64 words_mask = rv->DirtyWordsMask();
+        u64 key = rv->KeyDirty();
+        for (size_t i = 0; i < write_count; ++i) {
+            const u64 w = write_data[i];
+            const u32 method = static_cast<u32>(w);
+            const u32 value = static_cast<u32>(w >> 32);
+            reg_array[method] = value;
+            shadow_array[method] = value;
+            rv->NoteUncheckedInto(method, words_mask, key);
+        }
+        rv->CommitNoted(words_mask, key);
+    } else if (tracked) {
         u32* const shadow_array = shadow_state.reg_array.data();
         for (size_t i = 0; i < write_count; ++i) {
             const u64 w = write_data[i];
@@ -935,14 +948,21 @@ void Maxwell3D::WriteStateRegisters(Core::System& system, std::span<const u64, 4
             reg_array[method] = value;
             shadow_array[method] = value;
         }
+    } else if (rv != nullptr) {
+        u64 words_mask = rv->DirtyWordsMask();
+        u64 key = rv->KeyDirty();
+        for (size_t i = 0; i < write_count; ++i) {
+            const u64 w = write_data[i];
+            const u32 method = static_cast<u32>(w);
+            reg_array[method] = static_cast<u32>(w >> 32);
+            rv->NoteUncheckedInto(method, words_mask, key);
+        }
+        rv->CommitNoted(words_mask, key);
     } else {
         for (size_t i = 0; i < write_count; ++i) {
             const u64 w = write_data[i];
             reg_array[static_cast<u32>(w)] = static_cast<u32>(w >> 32);
         }
-    }
-    if (rv != nullptr) {
-        rv->NoteUncheckedBatch(writes);
     }
     if constexpr (sizeof(DirtyState::Flags) == 4 * sizeof(u64) &&
                   std::is_trivially_copyable_v<DirtyState::Flags>) {
@@ -1630,9 +1650,36 @@ bool Maxwell3D::WriteBoundConstantBuffer(u32 offset, const void* data, u32 bytes
     // identical handles and constant words). On cached, non-GPU-written pages, guest CPU writes
     // notify the caches directly, so an identical write is also a no-op for the host caches and
     // skips StampWrite, memcpy, and cache invalidation.
-    const bool matches = single_page_ptr != nullptr
-                             ? std::memcmp(single_page_ptr, data, bytes) == 0
-                             : memory_manager.ConstantBufferDataMatches(device, data, bytes);
+    const auto single_page_matches = [single_page_ptr, data, bytes]() noexcept -> bool {
+        if (bytes <= 64 && (bytes & 3) == 0) [[likely]] {
+            const auto* const a = single_page_ptr;
+            const auto* const b = static_cast<const u8*>(data);
+            u32 off = 0;
+            while (off + 8 <= bytes) {
+                u64 va, vb;
+                std::memcpy(&va, a + off, sizeof(u64));
+                std::memcpy(&vb, b + off, sizeof(u64));
+                if (va != vb) {
+                    return false;
+                }
+                off += 8;
+            }
+            if (off < bytes) {
+                u32 va, vb;
+                std::memcpy(&va, a + off, sizeof(u32));
+                std::memcpy(&vb, b + off, sizeof(u32));
+                if (va != vb) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return std::memcmp(single_page_ptr, data, bytes) == 0;
+    };
+    const bool matches =
+        single_page_ptr != nullptr
+            ? single_page_matches()
+            : memory_manager.ConstantBufferDataMatches(device, data, bytes);
     const bool cached_unchanged =
         matches && !Tegra::Nx2MayBeGpuWritten(device, bytes) &&
         memory_manager.IsDeviceRangeCached(device, bytes);

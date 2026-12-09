@@ -2281,16 +2281,42 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
                 if (!cbuf.enabled || cbuf.address == 0 || cbuf.size == 0) {
                     continue;
                 }
-                if (cbuf.size <= Core::DEVICE_PAGESIZE - (cbuf.address & Core::DEVICE_PAGEMASK))
+                const auto [r_begin, r_end] = pipeline->HandleConstBufferRange(stage, index);
+                const u32 w_begin = (r_begin < r_end && r_begin < cbuf.size) ? r_begin : 0;
+                const u32 w_end = (r_begin < r_end) ? (std::min)(r_end, cbuf.size) : cbuf.size;
+                if (w_end <= w_begin) {
+                    continue;
+                }
+                const GPUVAddr w_addr = cbuf.address + w_begin;
+                const u32 w_size = w_end - w_begin;
+                if (w_size <= Core::DEVICE_PAGESIZE - (w_addr & Core::DEVICE_PAGEMASK))
                     [[likely]] {
-                    if (const auto device_addr = gpu_memory->GpuToCpuAddress(cbuf.address);
-                        device_addr && slots.Owes(*device_addr, cbuf.size)) {
+                    if (const auto dev_page =
+                            buffer_cache.LookupGpuPageDevice(w_addr & ~GPUVAddr{0xfff});
+                        dev_page &&
+                        slots.Owes(*dev_page + (w_addr & Core::DEVICE_PAGEMASK), w_size)) {
                         return true;
                     }
                     continue;
                 }
+                if (w_size <= 0x10000) [[likely]] {
+                    GPUVAddr cur = w_addr;
+                    u32 rem = w_size;
+                    while (rem != 0) {
+                        const u32 off = static_cast<u32>(cur & Core::DEVICE_PAGEMASK);
+                        const u32 chunk = (std::min)(rem, static_cast<u32>(Core::DEVICE_PAGESIZE - off));
+                        if (const auto dev_page =
+                                buffer_cache.LookupGpuPageDevice(cur & ~GPUVAddr{0xfff});
+                            dev_page && slots.Owes(*dev_page + off, chunk)) {
+                            return true;
+                        }
+                        cur += chunk;
+                        rem -= chunk;
+                    }
+                    continue;
+                }
                 for (const auto& [device_addr, size] :
-                     gpu_memory->GetSubmappedDeviceRange(cbuf.address, cbuf.size)) {
+                     gpu_memory->GetSubmappedDeviceRange(w_addr, w_size)) {
                     if (slots.Owes(device_addr, size)) {
                         return true;
                     }
@@ -2354,9 +2380,11 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
         {
             std::unique_lock lock{buffer_cache.mutex};
             pipeline->SetEngine(maxwell3d, gpu_memory);
+            const VideoCommon::Nx2FastDraw::Delta* active_delta = nullptr;
             if (VideoCommon::Nx2FastDraw::UniformDeltaEnabled()) {
                 VideoCommon::Nx2FastDraw::TakeDelta(taken_delta);
-                buffer_cache.BeginGraphicsUniforms(!uniform_writes_lost ? &taken_delta : nullptr);
+                active_delta = !uniform_writes_lost ? &taken_delta : nullptr;
+                buffer_cache.BeginGraphicsUniforms(active_delta);
             } else {
                 buffer_cache.BeginGraphicsUniforms(nullptr);
             }
@@ -2364,11 +2392,23 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
             {
                 Profile::Scope scope{Profile::Zone::Configure};
                 const BufferArena::Collect collect{draw.half.commands};
-                pipeline->ConfigureBack(is_indexed, draw.half, UnlendCapture());
+                pipeline->ConfigureBack(is_indexed, draw.half, UnlendCapture(), active_delta);
             }
             unlent_vb_engine = maxwell3d;
             draw.half.ensure_vertex_mask = buffer_cache.EnabledVertexBuffersMask();
-            draw.ocarina = CaptureOcarinaFacts(pipeline->ShaderHashes()[1], is_indexed, false);
+            if (program_id == 0x0400486024DEC000ULL &&
+                oot_temporal_state.load(std::memory_order_relaxed) != 0) {
+                const bool want_cam =
+                    regs.rt[0].format == Tegra::RenderTargetFormat::B10G11R11_FLOAT &&
+                    regs.zeta_enable != 0 && regs.rt[0].width >= 640 && regs.rt[0].height >= 360 &&
+                    u64{regs.rt[0].width} * regs.rt[0].height > oot_back_camera_area;
+                const bool want_actor =
+                    !oot_back_actor_captured && is_indexed &&
+                    pipeline->ShaderHashes()[1] == 0x28c6e527634f814aULL;
+                if (want_cam || want_actor) {
+                    draw.ocarina = CaptureOcarinaFacts(pipeline->ShaderHashes()[1], is_indexed, false);
+                }
+            }
             buffer_cache.NoteWorkRecorded(false);
         }
         draw.half.stamp = buffer_cache_runtime.Arena().CloseCollected();

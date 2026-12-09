@@ -88,7 +88,28 @@ public:
         return prev_usage_tick != 0 && prev_tracker.IsUsed(offset, size);
     }
 
-    void MarkUsage(u64 offset, u64 size) noexcept;
+#ifdef _MSC_VER
+    __forceinline
+#endif
+    void MarkUsage(u64 offset, u64 size) noexcept {
+        const u64 now = arena->Now();
+        if (has_usage_tracking) [[likely]] {
+            if (last_usage_tick == now) [[likely]] {
+                tracker.Track(offset, size);
+                return;
+            }
+            const u64 mapped = arena->MappedFast(now);
+            if (last_usage_tick > mapped && (prev_usage_tick == 0 || prev_usage_tick > mapped))
+                [[likely]] {
+                tracker.Track(offset, size);
+                last_usage_tick = now;
+                return;
+            }
+        }
+        MarkUsageSlow(offset, size, now);
+    }
+
+    void MarkUsageSlow(u64 offset, u64 size, u64 now) noexcept;
 
     void ResetUsageTracking() noexcept;
 
@@ -306,6 +327,9 @@ public:
         VkBuffer buffer;
         VkDeviceAddress device_address; // base of `buffer`, 0 without buffer device address
         u32 offset;
+        u32 alloc_size;
+        u64 stream_epoch0;
+        u64 stream_epoch1;
     };
 
     std::span<u8> BindMappedUniformBuffer([[maybe_unused]] size_t stage,
@@ -316,9 +340,21 @@ public:
             .buffer = ref.buffer,
             .device_address = ref.device_address,
             .offset = static_cast<u32>(ref.offset),
+            .alloc_size = size,
+            .stream_epoch0 = ref.stream_epoch0,
+            .stream_epoch1 = ref.stream_epoch1,
         };
-        RebindStreamUniform(last_stream_uniform, size);
+        guest_descriptor_queue->AddBuffer(ref.buffer, ref.device_address, ref.offset, size);
         return ref.mapped_span;
+    }
+
+    /// True if `ref` still lives in an unrecycled region of the stream ring buffer.
+    [[nodiscard]] bool IsStreamUniformAlive(const StreamUniformRef& ref) const noexcept {
+        if (ref.stream_epoch0 != 0) [[likely]] {
+            return UploadPool().IsStreamRangeReusable(ref.offset, ref.alloc_size, ref.stream_epoch0,
+                                                      ref.stream_epoch1);
+        }
+        return false;
     }
 
     /// The allocation of the latest BindMappedUniformBuffer call.
@@ -397,6 +433,9 @@ public:
     /// live: made on the scheduler tick that is current now, so the staging pool has not recycled
     /// it and the GPU has not even started on it.
     void RebindStreamUniform(const StreamUniformRef& ref, u32 size) {
+        if (ref.stream_epoch0 != 0) [[likely]] {
+            UploadPool().TouchStreamRange(ref.offset, ref.alloc_size);
+        }
         guest_descriptor_queue->AddBuffer(ref.buffer, ref.device_address, ref.offset, size);
     }
 
@@ -477,6 +516,9 @@ private:
 
     /// Buffer uploads and the uniform stream: the buffer side's own pool with the arena on.
     [[nodiscard]] StagingBufferPool& UploadPool() noexcept {
+        return upload_pool ? *upload_pool : staging_pool;
+    }
+    [[nodiscard]] const StagingBufferPool& UploadPool() const noexcept {
         return upload_pool ? *upload_pool : staging_pool;
     }
 
