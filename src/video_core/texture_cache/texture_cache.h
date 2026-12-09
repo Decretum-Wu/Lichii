@@ -5751,7 +5751,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     // An alias may not have taken a newer alias's data yet (an R8 write to an RGBA8 image joined
     // as RGBA32): it takes it before being copied into the new image.
     for (const JoinCopy& copy : join_copies_to_do) {
-        if (copy.is_alias) {
+        if (copy.is_alias && slot_images[copy.id].IsSafeGpuCopy()) {
             SynchronizeAliases(copy.id);
         }
     }
