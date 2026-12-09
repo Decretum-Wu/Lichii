@@ -95,6 +95,10 @@ inline constexpr u64 DkbProgramId = 0x040074A01BF12000ULL;
     return enabled;
 }
 
+[[nodiscard]] inline bool UsesHintedMaxwellGob(u64 program_id) {
+    return UsesXenobladeLutLayout(program_id) || program_id == 0x04007EF00011E001ULL;
+}
+
 /// EDEN_NX2_TC_TRACE=1: log every image the cache creates, uploads and deletes.
 [[nodiscard]] inline bool TextureCacheTrace() {
     static const bool enabled = [] {
@@ -5074,7 +5078,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     const GPUVAddr image_gpu_addr = config.Address() - layer_offset;
     ImageId image_id{};
     const bool xenoblade_gob =
-        native && UsesXenobladeLutLayout(Settings::GetCurrentProgramID()) &&
+        native && UsesHintedMaxwellGob(Settings::GetCurrentProgramID()) &&
         IsMaxwellGobUpload(info, config);
     if (xenoblade_gob) {
         info.maxwell_gob_layout = false;
@@ -7337,7 +7341,7 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     image.storage_written_levels = 0;
     SetModificationTick(slot_images, image, ++modification_tick);
     if (image.overlapping_images.empty() ||
-        !UsesXenobladeLutLayout(Settings::GetCurrentProgramID())) {
+        !UsesHintedMaxwellGob(Settings::GetCurrentProgramID())) {
         return;
     }
     for (ImageId other_id : image.overlapping_images) {

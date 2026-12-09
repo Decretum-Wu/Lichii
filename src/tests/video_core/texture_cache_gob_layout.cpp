@@ -1463,6 +1463,14 @@ TEST_CASE("The Xenoblade GOB selector covers XC2, DE, X and XC3",
     CHECK_FALSE(VideoCommon::UsesXenobladeLutLayout(0x0400C3F00006E000ULL));
 }
 
+TEST_CASE("BotW Switch 2 Edition opts into hinted uploads but not the broader color path",
+          "[video_core][texture_cache][gob_layout]") {
+    CHECK(VideoCommon::UsesHintedMaxwellGob(0x04007EF00011E001ULL));
+    CHECK_FALSE(VideoCommon::UsesHintedMaxwellGob(0x01007EF00011E000ULL));
+    CHECK_FALSE(VideoCommon::UsesHintedMaxwellGob(0x0100F2C0115B6000ULL));
+    CHECK_FALSE(VideoCommon::IsXenobladeSwitch2Title(0x04007EF00011E001ULL));
+}
+
 TEST_CASE("The collector writes its victims back after one GPU wait",
           "[video_core][texture_cache][collector_writeback]") {
     Fixture f;
