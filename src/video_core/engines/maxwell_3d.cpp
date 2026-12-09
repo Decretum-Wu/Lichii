@@ -2805,6 +2805,7 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
             std::span<const u32> parameters;
             u32 macro_method;
             bool fast_track;
+            bool owned;
         };
         const auto front_jit_read = [](TuringMacroJit::State* st, u32 address) -> u32 {
             auto* const ctx = static_cast<FrontJitCtx*>(st->user);
@@ -2867,8 +2868,9 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
             }
             ctx->self->FrontWrite(*ctx->split, fs_ref, address, value, true, true);
             if (address == dma_read || address == dma_read_fifoed) [[unlikely]] {
-                if (address == dma_read_fifoed && fs_ref.parameters.data() != ctx->parameters.data()) {
+                if (address == dma_read_fifoed && !ctx->owned) {
                     fs_ref.parameters.assign(ctx->parameters.begin(), ctx->parameters.end());
+                    ctx->owned = true;
                 }
                 ctx->self->FrontDmaRead(*ctx->split, fs_ref, ctx->macro_method, address, value);
                 if (address == dma_read_fifoed) {
@@ -2912,7 +2914,7 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
         if (trace != nullptr) [[unlikely]] {
             own();
         }
-        FrontJitCtx jit_ctx{this, &fs, &split, parameters, method, compute_fast_track()};
+        FrontJitCtx jit_ctx{this, &fs, &split, parameters, method, compute_fast_track(), owned};
         const auto result =
             trace == nullptr
                 ? engine.native_jit->ExecuteRaw(start, parameters, fs.parameters, dram, &jit_ctx,
