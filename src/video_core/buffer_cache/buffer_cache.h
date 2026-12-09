@@ -426,6 +426,21 @@ std::optional<VideoCore::RasterizerDownloadArea> BufferCache<P>::GetFlushArea(DA
     area->start_address = device_addr_start_aligned;
     area->end_address = device_addr_end_aligned;
     const u64 aligned_size = device_addr_end_aligned - device_addr_start_aligned;
+    if (VideoCore::AsyncReadback::t_unarmed_read &&
+        IsRegionGpuModified(device_addr_start_aligned, aligned_size)) {
+        static std::atomic<u64> found{};
+        const u64 count = found.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (count <= 64 || std::has_single_bit(count)) {
+            LOG_WARNING(HW_GPU,
+                        "Read trap check: read of {:#x} found GPU-modified buffer pages "
+                        "[{:#x}, {:#x}), preflushable={} not downloaded at fence={} cache counts "
+                        "them armed={} ({} so far)",
+                        device_addr, device_addr_start_aligned, device_addr_end_aligned,
+                        memory_tracker.IsRegionPreflushable(device_addr, size),
+                        HasGpuWritesNotDownloadedAtFence(device_addr_start_aligned, aligned_size),
+                        read_trapped_ranges.Armed(device_addr_start_aligned, aligned_size), count);
+        }
+    }
     const bool speculative =
         read_run_page_allowed &&
         std::ranges::any_of(read_downloads, [&](const ReadDownload& download) {

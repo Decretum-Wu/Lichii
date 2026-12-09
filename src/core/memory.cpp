@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <atomic>
+#include <bit>
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -745,6 +746,35 @@ struct Memory::Impl {
 #endif
     }
 
+    /// EDEN_NX2_READ_TRAP_CHECK=1: reads the software traps skip ask the rasterizer as without
+    /// them, and those that had to wait for GPU data are logged.
+    static bool ReadTrapCheck() {
+        static const bool enabled = [] {
+            const char* value = std::getenv("EDEN_NX2_READ_TRAP_CHECK");
+            return value != nullptr && value[0] == '1';
+        }();
+        return enabled;
+    }
+
+    void CheckUnarmedRead(const u8* p, VAddr v_address, size_t size) {
+        namespace AsyncReadback = VideoCore::AsyncReadback;
+        const u64 reads = AsyncReadback::t_reads;
+        AsyncReadback::t_unarmed_read = true;
+        DownloadFromRasterizer(p, v_address, size);
+        AsyncReadback::t_unarmed_read = false;
+        if (AsyncReadback::t_reads == reads) {
+            return;
+        }
+        static std::atomic<u64> missed{};
+        const u64 count = missed.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (count <= 64 || std::has_single_bit(count)) {
+            LOG_WARNING(HW_Memory,
+                        "Read trap check: a read of {:#x} ({} bytes) the traps skip waited for GPU "
+                        "data ({} so far)",
+                        v_address, size, count);
+        }
+    }
+
     void ArmSoftwareReadTraps(u64 vaddr, u64 size) {
         vaddr &= 0xffffffffffffULL;
         const u64 first_page = vaddr >> LICHII_PAGEBITS;
@@ -1209,6 +1239,8 @@ struct Memory::Impl {
             if (SoftwareReadTrapsEnabled()) {
                 if (SoftwareReadTrapArmed(masked_addr, sizeof(T))) [[unlikely]] {
                     HandleRasterizerDownload(host_ptr, addr, sizeof(T));
+                } else if (ReadTrapCheck()) {
+                    CheckUnarmedRead(host_ptr, addr, sizeof(T));
                 }
             } else if (!ReadTrapsEnabled() || ReadTrapArmed(masked_addr, sizeof(T))) {
                 HandleRasterizerDownload(host_ptr, addr, sizeof(T));

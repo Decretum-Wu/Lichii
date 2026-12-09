@@ -76,6 +76,9 @@ inline thread_local bool t_reading{};
 inline thread_local bool t_finished_reads_only{};
 /// The reads this thread waited for (EDEN_NX2_GUEST_THREAD_STATS tells read-backs apart by it).
 inline thread_local u64 t_reads{};
+/// EDEN_NX2_READ_TRAP_CHECK: set on a guest thread while a read the software read traps skip asks
+/// the rasterizer anyway, so the caches can name the GPU writes it finds.
+inline thread_local bool t_unarmed_read{};
 
 [[nodiscard]] inline u64 Now() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
