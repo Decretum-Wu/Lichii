@@ -1459,10 +1459,13 @@ struct Memory::Impl {
     }
 
     struct GPUDirtyState {
-        static constexpr size_t CacheSize = 8;
+        static constexpr size_t CacheSize = 64;
         static constexpr PAddr InvalidPage = ~PAddr{0};
-        std::array<PAddr, CacheSize> pages{InvalidPage, InvalidPage, InvalidPage, InvalidPage,
-                                           InvalidPage, InvalidPage, InvalidPage, InvalidPage};
+        std::array<PAddr, CacheSize> pages = [] {
+            std::array<PAddr, CacheSize> init;
+            init.fill(InvalidPage);
+            return init;
+        }();
         void Clear() {
             pages.fill(InvalidPage);
         }

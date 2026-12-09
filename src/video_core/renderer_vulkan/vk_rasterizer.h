@@ -146,6 +146,7 @@ public:
                           VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     void PrepareRegionWrite(DAddr addr, u64 size, VideoCommon::CacheType which) override;
     void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
+    void InvalidateInlineData(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
     void InvalidateConstantBufferData(
         std::span<const std::pair<DAddr, std::size_t>> sequences) override;
     void OnCacheInvalidation(DAddr addr, u64 size) override;
@@ -169,6 +170,7 @@ public:
     void TiledCacheBarrier() override;
     void FlushCommands() override;
     void TickFrame() override;
+    void OnBackFrameBoundary() override;
     bool AccelerateConditionalRendering() override;
     bool HasDrawTransformFeedback() override;
     bool AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surface& src,
@@ -275,11 +277,20 @@ private:
     bool query_sync_lent_only{};
     /// The back: the device addresses of the Z-pass reports it posted since the last sync.
     std::vector<DAddr> samples_slots;
+    /// 1-slot page cache for ZPassPixelCount64 reports on GPUBack.
+    GPUVAddr last_zpass_gpu_page{~GPUVAddr{0}};
+    DAddr last_zpass_cpu_page{};
+    const Tegra::MemoryManager* last_zpass_mem{};
+    u64 last_zpass_map_serial{};
+    GPUVAddr last_payload_gpu_page{~GPUVAddr{0}};
+    DAddr last_payload_cpu_page{};
+    const Tegra::MemoryManager* last_payload_mem{};
+    u64 last_payload_map_serial{};
     /// The value syncs of a posted fence or wait for idle, collected by the back at its place.
     struct QuerySyncPacket {
         VideoCommon::CommandArena commands;
         u64 stamp{};
-        std::vector<QuerySyncTarget> targets;
+        boost::container::small_vector<QuerySyncTarget, 4> targets;
     };
     void CollectQuerySync(QuerySyncPacket& packet);
     /// The back: whether a sync made now has to be lent for its query values.
@@ -677,7 +688,8 @@ private:
     void VerifyBackFlushAnswer(DAddr addr, u64 size, VideoCommon::CacheType which);
 
     void InvalidateCachedWrites(std::span<const std::pair<DAddr, std::size_t>> sequences,
-                                bool constant_buffer_data, bool buffer_half_only);
+                                bool constant_buffer_data, bool buffer_half_only,
+                                bool allow_skip = true);
     /// The back (EDEN_NX2_RENDER_INVAL_E): whether it applies these writes' buffer half itself.
     /// No range is on a page a shader was registered on, nor a page holding GPU-written buffer
     /// data. A range on an image or query page lends the call, or with
@@ -761,7 +773,12 @@ private:
     };
     UnlentLookup unlent_lookup;
     /// Ensures `engine.render_view_writes` exists with Vulkan's dynamic-features-aware KeyMask.
-    void EnsureRenderViewWrites(Tegra::Engines::Maxwell3D& engine);
+    void EnsureRenderViewWrites(Tegra::Engines::Maxwell3D& engine) {
+        if (!engine.render_view_writes) [[unlikely]] {
+            InitRenderViewWrites(engine);
+        }
+    }
+    void InitRenderViewWrites(Tegra::Engines::Maxwell3D& engine);
 
     /// Engine whose vertex buffer bindings GPURender's shadow cache currently holds.
     const Tegra::Engines::Maxwell3D* unlent_vb_engine{};

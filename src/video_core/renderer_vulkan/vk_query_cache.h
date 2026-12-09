@@ -33,8 +33,8 @@ struct QuerySyncTarget {
     VkBuffer buffer;
     u64 offset;
 };
-/// GPURender, while it plays such an op: its targets (null otherwise).
-inline thread_local const std::vector<QuerySyncTarget>* t_query_sync_targets{};
+/// GPURender, while it plays such an op: its targets (empty otherwise).
+inline thread_local std::span<const QuerySyncTarget> t_query_sync_targets{};
 
 class QueryCacheRuntime {
 public:

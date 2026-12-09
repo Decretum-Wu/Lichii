@@ -98,9 +98,10 @@ TEST_CASE("Xenoblade Chronicles 2's hinted uploads take the Maxwell GOB order",
     tic.height_minus_1.Assign(679);
     tic.raw[1] |= u64{1} << 24;
 
-    // The UI atlases the reported grid comes from.
+    // The UI atlases the reported grid comes from (including ASTC in TotK Switch 2 Edition).
     for (const auto format : {TextureFormat::DXT1, TextureFormat::DXT45, TextureFormat::DXN2,
-                              TextureFormat::R8}) {
+                              TextureFormat::R8, TextureFormat::ASTC_2D_4X4,
+                              TextureFormat::ASTC_2D_8X8}) {
         tic.format.Assign(format);
         const VideoCommon::ImageInfo info{tic};
         CHECK_FALSE(info.maxwell_gob_layout);
@@ -109,7 +110,8 @@ TEST_CASE("Xenoblade Chronicles 2's hinted uploads take the Maxwell GOB order",
 
     // sRGB conversion picks a different pixel format over the same stored blocks.
     tic.srgb_conversion.Assign(1);
-    for (const auto format : {TextureFormat::DXT1, TextureFormat::DXT45}) {
+    for (const auto format : {TextureFormat::DXT1, TextureFormat::DXT45,
+                              TextureFormat::ASTC_2D_4X4, TextureFormat::ASTC_2D_8X8}) {
         tic.format.Assign(format);
         CHECK(VideoCommon::IsMaxwellGobUpload(VideoCommon::ImageInfo{tic}, tic));
     }

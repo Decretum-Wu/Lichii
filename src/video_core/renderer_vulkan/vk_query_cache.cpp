@@ -1840,8 +1840,8 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
         impl->buffers_to_upload_to.clear();
         for (const auto& [begin, end] : impl->little_cache) {
             const QuerySyncTarget* target = nullptr;
-            if (t_query_sync_targets != nullptr) {
-                for (const QuerySyncTarget& candidate : *t_query_sync_targets) {
+            if (!t_query_sync_targets.empty()) {
+                for (const QuerySyncTarget& candidate : t_query_sync_targets) {
                     if (candidate.begin <= begin && end <= candidate.begin + candidate.bytes) {
                         target = &candidate;
                         break;
