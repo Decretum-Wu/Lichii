@@ -3131,10 +3131,15 @@ QWidget* SettingsPage::BindSlider(QSlider* source) {
     });
     auto* minus = new GlyphButton(QStringLiteral("\u2212"));
     auto* plus = new GlyphButton(QStringLiteral("+"));
-    connect(minus, &QAbstractButton::clicked, proxy,
-            [proxy] { proxy->triggerAction(QAbstractSlider::SliderSingleStepSub); });
-    connect(plus, &QAbstractButton::clicked, proxy,
-            [proxy] { proxy->triggerAction(QAbstractSlider::SliderSingleStepAdd); });
+    const bool inverted = source->invertedAppearance();
+    connect(minus, &QAbstractButton::clicked, proxy, [proxy, inverted] {
+        proxy->triggerAction(inverted ? QAbstractSlider::SliderSingleStepAdd
+                                      : QAbstractSlider::SliderSingleStepSub);
+    });
+    connect(plus, &QAbstractButton::clicked, proxy, [proxy, inverted] {
+        proxy->triggerAction(inverted ? QAbstractSlider::SliderSingleStepSub
+                                      : QAbstractSlider::SliderSingleStepAdd);
+    });
     auto* control = new QWidget;
     control->setProperty("spotlightTransparent", true);
     auto* layout = new QHBoxLayout(control);
