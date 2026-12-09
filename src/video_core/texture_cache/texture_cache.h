@@ -6930,6 +6930,9 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
         trace_delete_downloaded = false;
     }
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
+    draw_alias_storage_writes.erase(std::remove(draw_alias_storage_writes.begin(),
+                                                draw_alias_storage_writes.end(), image_id),
+                                    draw_alias_storage_writes.end());
     // Drop every decode still queued for it, whatever IsDecoding says: an image re-decoded while
     // a decode was in flight has two, and the first to finish clears the flag. A decode left
     // behind was uploaded into the next image to take this slot (another texture's data: garbage
