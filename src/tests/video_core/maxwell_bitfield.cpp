@@ -209,7 +209,43 @@ struct BitfieldProgram {
     }
 };
 
+// PTX ISA, bfe: bits of the field past bit 31 read as the sign bit (zero when unsigned), the
+// sign bit of a field past the word is bit 31, and an empty field is zero.
+u32 ReferenceBfe(u32 base, u32 position, u32 length, bool is_signed) {
+    const u32 pos = position & 0xff, len = length & 0xff;
+    const u32 sbit = !is_signed || len == 0 ? 0 : (base >> std::min(pos + len - 1, 31U)) & 1;
+    u32 result = 0;
+    for (u32 i = 0; i <= 31; ++i) {
+        const u32 bit = i < len && pos + i <= 31 ? (base >> (pos + i)) & 1 : sbit;
+        result |= bit << i;
+    }
+    return result;
+}
+
+constexpr std::array<u32, 13> FieldValues{0, 1, 7, 8, 15, 16, 24, 31, 32, 33, 40, 64, 255};
+constexpr std::array<u32, 3> Bases{0x8badf00dU, 0x7654321fU, 0xffffffffU};
+
 } // Anonymous namespace
+
+TEST_CASE("Maxwell BFE extracts the bits of the field that fit in the word",
+          "[shader][maxwell][bitfield]") {
+    for (const bool is_signed : {false, true}) {
+        BitfieldProgram program;
+        // BFE R0, R1, R2 (R2: position in bits 0-7, length in bits 8-15)
+        program.visitor.BFE_reg(0x5c00000000000000ULL | (u64{is_signed} << 48) | (u64{1} << 8) |
+                                (u64{2} << 20));
+        for (const u32 base : Bases) {
+            for (const u32 position : FieldValues) {
+                for (const u32 length : FieldValues) {
+                    INFO("signed " << is_signed << " base " << base << " position " << position
+                                   << " length " << length);
+                    REQUIRE(program.Run(base, position | length << 8, 0) ==
+                            ReferenceBfe(base, position, length, is_signed));
+                }
+            }
+        }
+    }
+}
 
 TEST_CASE("Maxwell SHF.W of 64-bit values wraps the shift at 64", "[shader][maxwell][bitfield]") {
     constexpr u32 low = 0x89abcdefU, high = 0x81234567U;
