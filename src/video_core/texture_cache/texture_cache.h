@@ -89,28 +89,6 @@ inline constexpr u64 DkbProgramId = 0x040074A01BF12000ULL;
     return image_addr <= range_addr && image_end >= range_addr + range_size;
 }
 
-/// The three Monolith Switch 2 Editions that hint the Maxwell GOB order on their colour textures:
-/// DE and XC2 (the LUT titles) and X.
-[[nodiscard]] inline bool IsXenobladeSwitch2Title(u64 program_id) {
-    return UsesXenobladeLutLayout(program_id) || program_id == 0x0400453019AA8001ULL;
-}
-
-/// The hinted colour formats ``IsMaxwellGobUpload`` does not cover by itself: 2D colour textures
-/// that are neither block-compressed nor R8. DE's skin, terrain and shading ramps are A8B8G8R8.
-[[nodiscard]] inline bool IsXenobladeColourGobFormat(PixelFormat format) {
-    return VideoCore::Surface::GetFormatType(format) ==
-               VideoCore::Surface::SurfaceType::ColorTexture &&
-           !IsPixelFormatBCn(format) &&
-           format != PixelFormat::R8_UNORM;
-}
-
-/// Whether the guest range an image occupies covers all of another one, so a write to it replaces
-/// every byte instead of only part.
-[[nodiscard]] constexpr bool CoversGuestRange(VAddr image_addr, VAddr image_end, VAddr range_addr,
-                                              u64 range_size) {
-    return image_addr <= range_addr && image_end >= range_addr + range_size;
-}
-
 /// EDEN_NATIVE_DRAW_DIAGNOSTICS is read once: getenv scans the whole environment block on Windows.
 [[nodiscard]] inline bool NativeDrawDiagnostics() {
     static const bool enabled = std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr;
