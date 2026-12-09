@@ -2227,7 +2227,8 @@ static bool PlaceNativeQmdWrites(VideoCommon::GpuSplit& split,
         const GPUVAddr cbuf_addr = (GPUVAddr{high & 0xff} << 32) | qmd[32 + ns.cbuf_index * 2];
         u64 table{};
         if (!qmd_view.ReadPatchedBytes(split, qmd_mem, cbuf_addr + ns.cbuf_offset, &table,
-                                       sizeof(table))) {
+                                       sizeof(table)) ||
+            qmd_view.ReleasedIntoBytes(qmd_mem, cbuf_addr + ns.cbuf_offset, sizeof(table))) {
             return false;
         }
         if (table == 0) {
@@ -2238,7 +2239,8 @@ static bool PlaceNativeQmdWrites(VideoCommon::GpuSplit& split,
             continue;
         }
         u64 ptr_val{};
-        if (!qmd_view.ReadPatchedBytes(split, qmd_mem, entry, &ptr_val, sizeof(ptr_val))) {
+        if (!qmd_view.ReadPatchedBytes(split, qmd_mem, entry, &ptr_val, sizeof(ptr_val)) ||
+            qmd_view.ReleasedIntoBytes(qmd_mem, entry, sizeof(ptr_val))) {
             return false;
         }
         if (ptr_val != 0 && memory_manager.IsWithinGPUAddressRange(ptr_val) &&

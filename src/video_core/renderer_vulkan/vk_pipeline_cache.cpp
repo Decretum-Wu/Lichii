@@ -1311,7 +1311,8 @@ bool PipelineCache::StaleNullPointerSlot(const ComputePipelineCacheEntry& entry)
             continue;
         }
         const GPUVAddr table{gpu_memory->Read<u64>(slot)};
-        if (table != 0 &&
+        if (table != 0 && gpu_memory->IsWithinGPUAddressRange(table) &&
+            gpu_memory->IsFullyMappedRange(table, 1) &&
             VideoCommon::StoragePointerTableEntryMapped(*gpu_memory, table + indirect)) {
             LOG_INFO(Render_Vulkan,
                      "Rebuilding compute program {:#x}: c{}[{:#x}] table entry {:#x} held no "
