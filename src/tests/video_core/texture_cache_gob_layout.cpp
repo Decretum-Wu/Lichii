@@ -514,6 +514,10 @@ struct TextureCacheTestAccess {
         return cache.FindOrInsertImage(info, gpu_addr, RelaxedOptions{}, &retry);
     }
     template <class C>
+    static ImageId Join(C& cache, const ImageInfo& info, GPUVAddr gpu_addr, DAddr cpu_addr) {
+        return cache.JoinImages(info, gpu_addr, cpu_addr);
+    }
+    template <class C>
     static void WriteGpu(C& cache, ImageId id, std::vector<u8> bytes) {
         auto& image = cache.slot_images[id];
         image.gpu_bytes = std::move(bytes);
