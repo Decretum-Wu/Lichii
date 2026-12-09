@@ -223,7 +223,10 @@ TEST_CASE("Back reads wait for posted payload writes before reading guest memory
     Settings::values.renderer_backend.SetValue(Settings::RendererBackend::Vulkan);
     split.ConfigureRenderFollower(true, true, true);
     split.MaybeStart(system);
+    Common::SpinRecursiveMutex fake_cache_lock;
+    split.WatchRenderLocks({&fake_cache_lock, nullptr});
     SCOPE_EXIT {
+        split.WatchRenderLocks({nullptr, nullptr});
         split.Stop();
         split.ConfigureRenderFollower(false, false, false);
         Settings::values.renderer_backend.SetValue(backend);
@@ -236,7 +239,8 @@ TEST_CASE("Back reads wait for posted payload writes before reading guest memory
     memory.Write<u32>(0x102000, 0x22222222U);
 
     // 1. ReadWordsUnsafe (as used by back-thread MME_DMA_READ_FIFOED macros) must wait for
-    //    a posted PayloadWrite on the same page, while reads of other pages do not block.
+    //    a posted PayloadWrite on the same page, while reads of other pages (including a
+    //    16 MiB-aliased hash-slot page) and reads while holding a watched cache lock do not block.
     std::latch started{1};
     std::latch release{1};
     std::atomic<bool> unrelated_done{false};
@@ -267,6 +271,13 @@ TEST_CASE("Back reads wait for posted payload writes before reading guest memory
 
         // Unrelated page read returns immediately without waiting on GPURender.
         memory.ReadWordsUnsafe(0x102000, &unrelated_word, 1);
+        // Same hash slot 16 MiB away must not falsely collide and block.
+        split.GuardPendingPayload(*payload_dev + (4096ULL << 12), sizeof(u32));
+        // Holding a watched cache lock must never wait on GPURender (avoids AB/BA deadlock).
+        {
+            std::scoped_lock lk{fake_cache_lock};
+            split.GuardPendingPayload(*payload_dev, sizeof(u32));
+        }
         unrelated_done.store(true, std::memory_order_release);
 
         // Same-page ReadWordsUnsafe must wait for the posted PayloadWrite to land.

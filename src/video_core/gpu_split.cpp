@@ -400,7 +400,7 @@ void GpuSplit::MaybeStart(Core::System& system_) {
             }
             hot_stream_written_pages = std::make_unique<FastPageBitmap>();
             deferred_read_pkt = std::make_unique<u64[]>(DeferredReadSlots);
-            pending_payload_pkt = std::make_unique<u64[]>(DeferredReadSlots);
+            pending_payload_pkt = std::make_unique<PendingPayloadSlot[]>(DeferredReadSlots);
             large_deferred_ranges = {};
             large_deferred_min = ~DAddr{0};
             large_deferred_max = 0;
@@ -1785,6 +1785,7 @@ void GpuSplit::CheckRenderLocks() {
 
 void GpuSplit::WaitRender(std::source_location site) {
     if (on_back_thread && RenderPending()) {
+        CheckRenderLocks();
         ++render_joins;
         const Nx2Profile::Scope scope{Nx2Profile::Zone::SplitWait};
         const bool parked = render_follower->Wait();
@@ -2223,12 +2224,12 @@ void GpuSplit::GuardPendingPayloadSlow(DAddr device_addr, u64 size) {
         cached_played_pkt = render_follower->Played();
         return;
     }
-    const u64* const pkt = pending_payload_pkt.get();
+    const PendingPayloadSlot* const slots = pending_payload_pkt.get();
     u64 max_req = 0;
     for (u64 p = first; p <= last; ++p) {
-        const u64 req = pkt[p & DeferredReadMask];
-        if (req > max_req) {
-            max_req = req;
+        const auto& slot = slots[p & DeferredReadMask];
+        if (slot.packet > max_req && (slot.page == p || slot.page == ~u64{0})) {
+            max_req = slot.packet;
         }
     }
     if (max_req <= cached_played_pkt) [[likely]] {

@@ -717,11 +717,26 @@ public:
         const u64 seq = render_follower->Pushed() + 1;
         const u64 first = device_addr >> 12;
         const u64 last = (device_addr + size - 1) >> 12;
-        u64* const pkt = pending_payload_pkt.get();
+        PendingPayloadSlot* const slots = pending_payload_pkt.get();
         for (u64 p = first; p <= last; ++p) {
-            pkt[p & DeferredReadMask] = seq;
+            auto& slot = slots[p & DeferredReadMask];
+            if (slot.packet > cached_played_pkt && slot.page != p) {
+                slot.page = ~u64{0};
+            } else {
+                slot.page = p;
+            }
+            slot.packet = seq;
         }
         max_pending_payload_pkt = seq;
+    }
+    /// Whether the current thread holds any cache lock that GPURender packets may take.
+    [[nodiscard]] bool HoldsRenderLock() const noexcept {
+        for (const auto* const lock : render_locks) {
+            if (lock != nullptr && lock->HeldByCurrentThread()) {
+                return true;
+            }
+        }
+        return false;
     }
     /// Whether GPUBack has any posted PayloadWrite that GPURender may not have executed yet.
     [[nodiscard]] bool HasPendingPayload() const noexcept {
@@ -729,9 +744,10 @@ public:
                pending_payload_pkt && render_follower;
     }
     /// Ensures any posted PayloadWrite touching [device_addr, +size) has executed on GPURender
-    /// before GPUBack reads or overwrites guest RAM there.
+    /// before GPUBack reads or overwrites guest RAM there. Never waits while holding a cache lock
+    /// that GPURender packets may take (would deadlock against GPURender).
     void GuardPendingPayload(DAddr device_addr, u64 size) {
-        if (!HasPendingPayload() || size == 0) [[likely]] {
+        if (!HasPendingPayload() || size == 0 || HoldsRenderLock()) [[likely]] {
             return;
         }
         GuardPendingPayloadSlow(device_addr, size);
@@ -765,7 +781,9 @@ public:
         if (first == last) [[likely]] {
             const size_t slot = static_cast<size_t>(first & DeferredReadMask);
             if (max_pending_payload_pkt > cached_played_pkt &&
-                pending_payload_pkt[slot] > cached_played_pkt) [[unlikely]] {
+                pending_payload_pkt[slot].packet > cached_played_pkt &&
+                (pending_payload_pkt[slot].page == first ||
+                 pending_payload_pkt[slot].page == ~u64{0})) [[unlikely]] {
                 GuardPendingPayloadSlow(device_addr, size);
             }
             const u64 req = deferred_read_pkt[slot];
@@ -1972,9 +1990,13 @@ private:
     u32 last_pool_tsc_slot{~u32{0}};
     static constexpr size_t DeferredReadSlots = 4096;
     static constexpr u64 DeferredReadMask = DeferredReadSlots - 1;
+    struct PendingPayloadSlot {
+        u64 page{};
+        u64 packet{};
+    };
     std::unique_ptr<FastPageBitmap> hot_stream_written_pages;
     std::unique_ptr<u64[]> deferred_read_pkt;
-    std::unique_ptr<u64[]> pending_payload_pkt;
+    std::unique_ptr<PendingPayloadSlot[]> pending_payload_pkt;
     struct LargeDeferredRange {
         DAddr begin{};
         DAddr end{};

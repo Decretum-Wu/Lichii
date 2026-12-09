@@ -540,11 +540,6 @@ void MemoryManager::Write(GPUVAddr addr, T data) {
             rasterizer->FinishRead(*address, sizeof(T));
         }
     }
-    if (auto& split = VideoCommon::GpuSplit::Get(); split.HasPendingPayload()) [[unlikely]] {
-        if (const auto address = GpuToCpuAddress(addr)) {
-            split.GuardPendingPayload(*address, sizeof(T));
-        }
-    }
 
     if (auto page_pointer{GetPointer(addr)}; page_pointer) {
         // NOTE: Avoid adding any extra logic to this fast-path block
@@ -554,11 +549,6 @@ void MemoryManager::Write(GPUVAddr addr, T data) {
     // A Switch 2 sparse block nobody wrote yet gets its memory now, or keeps the write until it
     // has some.
     Tegra::Nx2BackSparseWrite(addr, sizeof(T), &data);
-    if (auto& split = VideoCommon::GpuSplit::Get(); split.HasPendingPayload()) [[unlikely]] {
-        if (const auto address = GpuToCpuAddress(addr)) {
-            split.GuardPendingPayload(*address, sizeof(T));
-        }
-    }
 
     if (auto page_pointer{GetPointer(addr)}; page_pointer) {
         std::memcpy(page_pointer, &data, sizeof(T));
