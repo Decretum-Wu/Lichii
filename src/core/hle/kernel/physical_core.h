@@ -77,6 +77,11 @@ private:
     KThread* m_current_thread{};
     std::atomic<bool> m_is_interrupted{};
     bool m_is_single_core{};
+
+    mutable const KThread* m_loaded_thread{};
+    mutable const KProcess* m_loaded_process{};
+    mutable u64 m_loaded_thread_id{};
+    mutable u64 m_loaded_context_gen{};
 };
 
 } // namespace Kernel
