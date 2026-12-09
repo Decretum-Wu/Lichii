@@ -14,6 +14,7 @@
 #include <string_view>
 #include <chrono>
 #include <algorithm>
+#include <bit>
 #include <cstdlib>
 #include <fmt/ranges.h>
 #include "common/assert.h"
@@ -147,6 +148,28 @@ void ServiceFrameworkBase::RegisterHandlersBaseTipc(const FunctionInfoBase* func
         handlers_tipc.emplace_hint(handlers_tipc.cend(), functions[i].expected_header, functions[i]);
 }
 
+namespace {
+// EDEN_NX2_IPC_TRACE=1 logs every dispatched command. EDEN_NX2_IPC_TRACE=sampled logs each
+// command's first 16 calls, then its calls at powers of two, so a session-long trace keeps every
+// distinct call without the per-frame ones filling the log.
+bool TraceIpc(std::string_view service, u32 command, u64& call) {
+    static const char* const value = std::getenv("EDEN_NX2_IPC_TRACE");
+    if (value == nullptr) {
+        return false;
+    }
+    static const bool sampled = std::string_view{value} == "sampled";
+    if (!sampled) {
+        call = 0;
+        return true;
+    }
+    static std::mutex mutex;
+    static std::map<std::pair<std::string, u32>, u64> calls;
+    std::scoped_lock lk{mutex};
+    call = ++calls[{std::string{service}, command}];
+    return call <= 16 || std::has_single_bit(call);
+}
+} // namespace
+
 void ServiceFrameworkBase::ReportUnimplementedFunction(HLERequestContext& ctx,
                                                        const FunctionInfoBase* info) {
     // EDEN_NX2_AUTO_STUB=1 auto-stubs every unknown command without touching the config.
@@ -201,10 +224,16 @@ void ServiceFrameworkBase::InvokeRequest(HLERequestContext& ctx) {
         return ReportUnimplementedFunction(ctx, info);
 
     LOG_TRACE(Service, "{}", MakeFunctionString(info->name, GetServiceName(), ctx.CommandBuffer()));
-    // EDEN_NX2_IPC_TRACE=1 logs every dispatched command and the result word it returned.
-    static const bool ipc_trace = std::getenv("EDEN_NX2_IPC_TRACE") != nullptr;
+    // The trace logs each traced command and the result word it returned.
+    u64 call{};
+    const bool ipc_trace = TraceIpc(service_name, ctx.GetCommand(), call);
     if (ipc_trace) {
-        LOG_INFO(Service, "ipc {}::{} ({})", service_name, ctx.GetCommand(), info->name);
+        if (call == 0) {
+            LOG_INFO(Service, "ipc {}::{} ({})", service_name, ctx.GetCommand(), info->name);
+        } else {
+            LOG_INFO(Service, "ipc {}::{} ({}) call {}", service_name, ctx.GetCommand(),
+                     info->name, call);
+        }
     }
     handler_invoker(this, info->handler_callback, ctx);
     if (ipc_trace) {
@@ -229,8 +258,8 @@ void ServiceFrameworkBase::InvokeRequestTipc(HLERequestContext& ctx) {
         return ReportUnimplementedFunction(ctx, info);
 
     LOG_TRACE(Service, "{}", MakeFunctionString(info->name, GetServiceName(), ctx.CommandBuffer()));
-    static const bool ipc_trace = std::getenv("EDEN_NX2_IPC_TRACE") != nullptr;
-    if (ipc_trace) {
+    u64 call{};
+    if (TraceIpc(service_name, ctx.GetCommand(), call)) {
         const auto* w = ctx.CommandBuffer();
         LOG_INFO(Service, "tipc {}::{} ({}) [2]={:#x} [3]={:#x} [4]={:#x}", service_name,
                  ctx.GetCommand(), info->name, w[2], w[3], w[4]);

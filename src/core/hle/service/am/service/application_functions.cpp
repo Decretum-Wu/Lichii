@@ -3,6 +3,9 @@
 
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <string>
+#include <vector>
+
 #include <openssl/evp.h>
 
 #include "common/hex_util.h"
@@ -50,6 +53,16 @@ FileSys::PatchManager::Metadata GetApplicationMetadata(Core::System& system, u64
               "no metadata for program_id={:016X}, falling back to application_id={:016X}",
               program_id, application_id);
     return FileSys::PatchManager::GetMetadataFromBaseOrUpdate(system, application_id);
+}
+
+// A launch parameter's bytes for the log: hex, then the printable ones as text.
+std::string DescribeLaunchParameter(const std::vector<u8>& data) {
+    std::string text;
+    text.reserve(data.size());
+    for (const u8 byte : data) {
+        text.push_back(byte >= 0x20 && byte < 0x7F ? static_cast<char>(byte) : '.');
+    }
+    return fmt::format("{} bytes: {} \"{}\"", data.size(), Common::HexToString(data), text);
 }
 
 } // Anonymous namespace
@@ -158,6 +171,8 @@ Result IApplicationFunctions::PopLaunchParameter(Out<SharedPointer<IStorage>> ou
 
     auto data = channel.back();
     channel.pop_back();
+    LOG_INFO(Service_AM, "Popped launch parameter {}: {}", launch_parameter_kind,
+             DescribeLaunchParameter(data));
 
     *out_storage = std::make_shared<IStorage>(system, std::move(data));
     R_SUCCEED();
@@ -473,6 +488,8 @@ Result IApplicationFunctions::ExecuteProgram(ProgramSpecifyKind kind, u64 value)
 
     // Copy user channel ownership into the system so that it will be preserved
     system.GetUserChannel() = m_applet->user_channel_launch_parameter;
+    LOG_INFO(Service_AM, "Handing {} user channel parameter(s) to the next program",
+             system.GetUserChannel().size());
     system.ExecuteProgram(value);
     R_SUCCEED();
 }
@@ -504,7 +521,7 @@ Result IApplicationFunctions::ClearUserChannel() {
 }
 
 Result IApplicationFunctions::UnpopToUserChannel(SharedPointer<IStorage> storage) {
-    LOG_DEBUG(Service_AM, "called");
+    LOG_INFO(Service_AM, "called, {}", DescribeLaunchParameter(storage->GetData()));
     std::scoped_lock lk{m_applet->lock};
     m_applet->user_channel_launch_parameter.push_back(storage->GetData());
     R_SUCCEED();
@@ -544,6 +561,8 @@ Result IApplicationFunctions::TryPopFromFriendInvitationStorageChannel(
 
     auto data = channel.back();
     channel.pop_back();
+    LOG_INFO(Service_AM, "Popped launch parameter {}: {}", launch_parameter_kind,
+             DescribeLaunchParameter(data));
 
     *out_storage = std::make_shared<IStorage>(system, std::move(data));
     R_SUCCEED();

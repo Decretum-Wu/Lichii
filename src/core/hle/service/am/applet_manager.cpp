@@ -337,6 +337,8 @@ void AppletManager::SetWindowSystem(WindowSystem* window_system) {
     // Push UserChannel data from previous application
     if (!native_home && params.launch_type == LaunchType::ApplicationInitiated) {
         applet->user_channel_launch_parameter.swap(m_system.GetUserChannel());
+        LOG_INFO(Service_AM, "Application launched by its program: {} user channel parameter(s)",
+                 applet->user_channel_launch_parameter.size());
     }
 
     // TODO: Read whether we need a preselected user from NACP?

@@ -122,9 +122,9 @@ ISettingsServer::ISettingsServer(Core::System& system_,
 ISettingsServer::~ISettingsServer() = default;
 
 Result ISettingsServer::GetLanguageCode(Out<LanguageCode> out_language_code) {
-    LOG_DEBUG(Service_SET, "called");
-
     *out_language_code = GetEffectiveLanguageCode();
+    LOG_DEBUG(Service_SET, "called, language_code={:016X}",
+              static_cast<u64>(*out_language_code));
     R_SUCCEED();
 }
 
@@ -156,6 +156,7 @@ Result ISettingsServer::MakeLanguageCode(Out<LanguageCode> out_language_code, La
     R_UNLESS(index < available_language_codes.size(), Set::ResultInvalidLanguage);
 
     *out_language_code = available_language_codes[index];
+    LOG_DEBUG(Service_SET, "language_code={:016X}", static_cast<u64>(*out_language_code));
     R_SUCCEED();
 }
 
@@ -167,11 +168,10 @@ Result ISettingsServer::GetAvailableLanguageCodeCount(Out<s32> out_count) {
 }
 
 Result ISettingsServer::GetRegionCode(Out<SystemRegionCode> out_region_code) {
-    LOG_DEBUG(Service_SET, "called");
-
     *out_region_code =
         scratch_profile ? scratch_profile->GetScratchRegionCode()
                         : static_cast<SystemRegionCode>(Settings::values.region_index.GetValue());
+    LOG_DEBUG(Service_SET, "called, region_code={}", static_cast<u32>(*out_region_code));
     R_SUCCEED();
 }
 
