@@ -2143,12 +2143,22 @@ inline constexpr u64 Nx2MaxDecoderPoolSize = u64{2} << 30;
 // keeps one command from taking the id space.
 inline constexpr u32 Nx2MaxNativeImages = 65536;
 
-// `count` images of `size` bytes, or none if the product does not fit in 64 bits (435, 1291).
+// `count` images of `size` bytes, or none if the product does not fit in 64 bits.
 inline std::optional<u64> Nx2ImagesSize(u64 size, u32 count) {
     if (size != 0 && count > ~u64{0} / size) {
         return std::nullopt;
     }
     return size * count;
+}
+
+// The size of a native image pool of `count` images of `size` bytes (435, 1291), or none when the
+// command that makes the pool (429, 1211) would refuse that many images or the size does not fit
+// in 64 bits: the guest learns it before it allocates the memory.
+inline std::optional<u64> Nx2NativeImagesSize(u64 size, u32 count) {
+    if (count > Nx2MaxNativeImages) {
+        return std::nullopt;
+    }
+    return Nx2ImagesSize(size, count);
 }
 
 // The pool's layout if its preference and count are within the limits above.
@@ -5254,9 +5264,10 @@ private:
     void CalculateNativeImageSize(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
         const auto total =
-            Nx2ImagesSize(Nx2CalculateImageLayout(w + 2).size, std::max<u32>(w[18], 1));
+            Nx2NativeImagesSize(Nx2CalculateImageLayout(w + 2).size, std::max<u32>(w[18], 1));
         if (!total) {
-            LOG_WARNING(Service, "nx2:gsv 435 refused: count={} overflows the size", w[18]);
+            LOG_WARNING(Service, "nx2:gsv 435 refused: count={} is too many or overflows the size",
+                        w[18]);
             TipcReplyResult(ctx, Kernel::ResultInvalidSize);
             return;
         }
@@ -5467,9 +5478,10 @@ private:
     void CalculateChatImagePoolSize(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
         const auto layout = Nx2CalculateImageLayout(w + 2);
-        const auto total = Nx2ImagesSize(layout.size, std::max<u32>(w[18], 1));
+        const auto total = Nx2NativeImagesSize(layout.size, std::max<u32>(w[18], 1));
         if (!total) {
-            LOG_WARNING(Service, "nx2:gsv {} refused: {}x{} count={} overflows the size",
+            LOG_WARNING(Service,
+                        "nx2:gsv {} refused: {}x{} count={} is too many or overflows the size",
                         ctx.GetCommand(), layout.width, layout.height, w[18]);
             TipcReplyResult(ctx, Kernel::ResultInvalidSize);
             return;
