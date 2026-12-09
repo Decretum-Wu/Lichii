@@ -230,12 +230,30 @@ protected:
         case QEvent::Paint:
             Paint();
             return false;
-        case QEvent::MouseButtonPress:
-            if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton &&
-                dialog->windowHandle()) {
+        case QEvent::MouseButtonPress: {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->button() == Qt::LeftButton && dialog->windowHandle()) {
+                drag_origin = mouse->globalPosition().toPoint();
+                drag_pending = true;
+                return true;
+            }
+            return false;
+        }
+        case QEvent::MouseMove: {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            if (drag_pending && (mouse->buttons() & Qt::LeftButton) &&
+                (mouse->globalPosition().toPoint() - drag_origin).manhattanLength() >=
+                    QApplication::startDragDistance()) {
+                drag_pending = false;
                 keep_position = true;
                 dialog->windowHandle()->startSystemMove();
                 return true;
+            }
+            return false;
+        }
+        case QEvent::MouseButtonRelease:
+            if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+                drag_pending = false;
             }
             return false;
         default:
@@ -719,6 +737,8 @@ private:
     bool shown = false;
     bool fitting = false;
     bool keep_position = false;
+    QPoint drag_origin;
+    bool drag_pending = false;
 };
 
 // Masks a window to a rounded rectangle. A mask has hard edges, so the corner is one pixel smaller

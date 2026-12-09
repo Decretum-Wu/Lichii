@@ -37,9 +37,13 @@ protected:
     void showEvent(QShowEvent* event) override;
     void paintEvent(QPaintEvent*) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
+    QPoint drag_origin;
+    bool drag_pending = false;
     QVBoxLayout* column;
     QHBoxLayout* buttons;
     QAbstractButton* default_button = nullptr;

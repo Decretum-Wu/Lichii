@@ -3,6 +3,7 @@
 
 #include <utility>
 #include <QAbstractButton>
+#include <QApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -235,11 +236,31 @@ void StartupPrompt::paintEvent(QPaintEvent*) {
 }
 
 void StartupPrompt::mousePressEvent(QMouseEvent* event) {
-    if (event->button() == Qt::LeftButton && windowHandle() != nullptr &&
-        windowHandle()->startSystemMove()) {
+    if (event->button() == Qt::LeftButton && windowHandle() != nullptr) {
+        drag_origin = event->globalPosition().toPoint();
+        drag_pending = true;
         return;
     }
     QDialog::mousePressEvent(event);
+}
+
+void StartupPrompt::mouseMoveEvent(QMouseEvent* event) {
+    if (drag_pending && (event->buttons() & Qt::LeftButton) &&
+        (event->globalPosition().toPoint() - drag_origin).manhattanLength() >=
+            QApplication::startDragDistance()) {
+        drag_pending = false;
+        if (windowHandle()->startSystemMove()) {
+            return;
+        }
+    }
+    QDialog::mouseMoveEvent(event);
+}
+
+void StartupPrompt::mouseReleaseEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        drag_pending = false;
+    }
+    QDialog::mouseReleaseEvent(event);
 }
 
 void StartupPrompt::keyPressEvent(QKeyEvent* event) {
