@@ -5099,7 +5099,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
         info.maxwell_gob_layout = !image_id;
     }
     bool xenoblade_gob_copy = false;
-    if (native && !image_id && !info.maxwell_gob_layout && info.type != ImageType::e3D &&
+    if (native && !image_id && !xenoblade_gob && info.type != ImageType::e3D &&
         config.load_store_hint != 0 && config.IsBlockLinear() && info.num_samples == 1 &&
         IsXenobladeColourGobFormat(info.format) &&
         IsXenobladeSwitch2Title(Settings::GetCurrentProgramID())) {
