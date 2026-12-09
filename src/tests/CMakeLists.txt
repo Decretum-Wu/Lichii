@@ -86,6 +86,7 @@ add_executable(tests
     core/key_derivation.cpp
     core/profile_manager_reset.cpp
     core/eticket_title_key.cpp
+    core/ringcon_command.cpp
     core/keyblob_cmac.cpp
     core/aes_xts.cpp
     common/display_hdr.cpp
