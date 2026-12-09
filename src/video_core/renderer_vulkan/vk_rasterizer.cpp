@@ -2398,12 +2398,13 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
             draw.half.ensure_vertex_mask = buffer_cache.EnabledVertexBuffersMask();
             if (program_id == 0x0400486024DEC000ULL &&
                 oot_temporal_state.load(std::memory_order_relaxed) != 0) {
+                oot_back_gates.TakeReopen();
                 const bool want_cam =
                     regs.rt[0].format == Tegra::RenderTargetFormat::B10G11R11_FLOAT &&
                     regs.zeta_enable != 0 && regs.rt[0].width >= 640 && regs.rt[0].height >= 360 &&
-                    u64{regs.rt[0].width} * regs.rt[0].height > oot_back_camera_area;
+                    oot_back_gates.WantsCamera(u64{regs.rt[0].width} * regs.rt[0].height);
                 const bool want_actor =
-                    !oot_back_actor_captured && is_indexed &&
+                    oot_back_gates.WantsActor() && is_indexed &&
                     pipeline->ShaderHashes()[1] == 0x28c6e527634f814aULL;
                 if (want_cam || want_actor) {
                     draw.ocarina = CaptureOcarinaFacts(pipeline->ShaderHashes()[1], is_indexed, false);
