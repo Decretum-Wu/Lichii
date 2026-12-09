@@ -921,16 +921,17 @@ MainWindow::MainWindow(bool has_broken_vulkan)
         }
 
         if (!lp.filepath.empty()) {
-            BootGame(QString::fromStdString(lp.filepath), ApplicationAppletParameters());
+            BootGame(QString::fromStdString(lp.filepath), ApplicationAppletParameters(),
+                     StartGameType::Normal, true);
         } else if (lp.launch_setup) {
             LaunchFirmwareApplet(u64(Service::AM::AppletProgramId::Starter), std::nullopt);
         } else if (!launch_home && lp.launch_hlaunch) {
             std::filesystem::path const sd_dir =
                 Common::FS::GetEdenPathString(Common::FS::EdenPath::SDMCDir);
             auto const hbl_path = (sd_dir / "atmosphere" / "hbl.nsp").string();
-            BootGame(
-                QString::fromStdString(hbl_path),
-                LibraryAppletParameters(0x010000000000100Dull, Service::AM::AppletId::QLaunch));
+            BootGame(QString::fromStdString(hbl_path),
+                     LibraryAppletParameters(0x010000000000100Dull, Service::AM::AppletId::QLaunch),
+                     StartGameType::Normal, true);
         }
     }
 
@@ -2822,7 +2823,7 @@ bool MainWindow::ConfirmLowRamBoot(const QString& filename,
 }
 
 void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
-                          StartGameType type) {
+                          StartGameType type, bool from_command_line) {
     if (shutdown_game_in_progress) {
         return;
     }
@@ -2832,19 +2833,23 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         disconnect(startup_qlaunch_connection);
         library_launch_connection = connect(
             game_list, &GameList::PopulatingCompleted, this,
-            [this, filename, params, type] { BootGame(filename, params, type); },
+            [this, filename, params, type, from_command_line] {
+                BootGame(filename, params, type, from_command_line);
+            },
             Qt::SingleShotConnection);
         return;
     }
 
 #ifdef HAS_FLYHIGH
     // Frame generation was turned on in the settings, where nothing offers the model: offer it
-    // once before the first game.
+    // once before the first game started from the window. A command-line boot doesn't wait on
+    // the offer, which the player may not see.
     static bool flyhigh_offered = false;
     if (!flyhigh_offered && Settings::values.frame_gen.GetValue() &&
         Settings::values.frame_gen_type.GetValue() == Settings::FrameGenType::FlyHigh) {
-        flyhigh_offered = true;
-        OfferFlyHighModel(this);
+        const bool can_ask = !from_command_line && isVisible();
+        flyhigh_offered = can_ask;
+        OfferFlyHighModel(this, can_ask);
     }
 #endif
 #ifdef LICHII_NX_TOOLS
