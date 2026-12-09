@@ -508,6 +508,12 @@ public:
      */
     void RasterizerArmReadTraps(Common::ProcessAddress vaddr, u64 size);
 
+    /**
+     * The guest submitted GPU work: arms the software read traps of the pages its reads found
+     * GPU data in, so that the next read of each reaches the GPU after the submitted work.
+     */
+    void RearmGpuReadBacks();
+
     /// Tests: guest reads of cached pages translate through `device_memory` and ask `on_read`
     /// instead of Host1x's device memory and System::GPU().
     void SetGpuReadsForTest(
