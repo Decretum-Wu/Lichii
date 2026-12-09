@@ -2475,12 +2475,10 @@ bool IsReinterpretAlias(const ImageInfo& lhs, const ImageInfo& rhs) noexcept {
     const auto family = [](PixelFormat format) {
         switch (format) {
         case PixelFormat::R8_UNORM:
-        case PixelFormat::R8_SNORM:
         case PixelFormat::R8_UINT:
         case PixelFormat::R8_SINT:
             return Family::R8;
         case PixelFormat::A8B8G8R8_UNORM:
-        case PixelFormat::A8B8G8R8_SNORM:
         case PixelFormat::A8B8G8R8_UINT:
         case PixelFormat::A8B8G8R8_SINT:
         case PixelFormat::A8B8G8R8_SRGB:
