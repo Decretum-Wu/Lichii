@@ -75,6 +75,26 @@ public:
         }
     }
 
+    /// Extends any region written at or after `from_tick` (plus the open cursor regions) to
+    /// `to_tick` when a scheduler flush occurred between allocation and draw/dispatch recording.
+    void ExtendTick(u64 from_tick, u64 to_tick) noexcept {
+        if (to_tick <= from_tick) {
+            return;
+        }
+        for (u64& t : sync_ticks) {
+            if (t >= from_tick && t < to_tick) {
+                t = to_tick;
+            }
+        }
+        const size_t r_begin = Region(used_iterator);
+        const size_t r_end = (std::min)(Region(iterator), NumRegions - 1);
+        for (size_t r = r_begin; r <= r_end; ++r) {
+            if (sync_ticks[r] < to_tick) {
+                sync_ticks[r] = to_tick;
+            }
+        }
+    }
+
     /// The offset of `bytes` for writes in `tick`, or none when a region it needs may still be
     /// read: `is_free(region_tick)` says whether the GPU is past a tick. Then the caller takes a
     /// separate buffer and the cursor stays where it is, so the next request asks again. Requests

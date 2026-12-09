@@ -18,6 +18,16 @@
 
 namespace VideoCommon {
 
+/// A clean, non-stream-written small uniform buffer bind deferred from GPUBack to GPURender.
+/// Carries only the 16-byte range descriptor (zero payload copy on GPUBack).
+struct DeferredStreamUniform {
+    u64 device_addr;
+    u32 size;
+    u16 entry_index;
+    u8 stage;
+    u8 slot;
+};
+
 /// What a buffer cache runtime offers for stream uniform reuse.
 ///  - StreamUniformRef: a small trivially copyable description of one stream allocation (the
 ///    host buffer, its offset and whatever else the runtime needs to add it to a descriptor

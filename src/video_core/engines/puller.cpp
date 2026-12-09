@@ -179,9 +179,11 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
             // without draining, using the 1 ms safety valve as WaitsToReach does.
             return AcquireCheck::NotMet;
         }
-        if (resumed_poll && why == VideoCommon::AcquireUnsettled::Fenced && fenced_ran) {
-            // The back already executed the fenced release; draining newer work cannot land
-            // the host GPU fence, so poll via the 1 ms valve and wake on Latched.
+        if (resumed_poll && why == VideoCommon::AcquireUnsettled::Fenced) {
+            if (!fenced_ran) {
+                split.Publish();
+            }
+            // Wait via the 1 ms valve and wake on Latched without draining newer work.
             return AcquireCheck::NotMet;
         }
         if (why == VideoCommon::AcquireUnsettled::Writes) {
@@ -244,6 +246,17 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
             return AcquireCheck::MetByQueued;
         }
         if (diverted && queued->fenced) {
+            if (!acquire.Matches(read_current())) {
+                if (queued->known && !queued->at_least) {
+                    if (!split.Ran(queued->position)) {
+                        split.Publish();
+                    }
+                    return AcquireCheck::NotMet;
+                }
+                if (resumed_poll && split.Ran(queued->position)) {
+                    return AcquireCheck::NotMet;
+                }
+            }
             VideoCommon::Count(stats.drain_queued);
             return AcquireCheck::Drain;
         }
