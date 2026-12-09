@@ -106,6 +106,7 @@ add_executable(tests
     video_core/compute_handle_banks.cpp
     video_core/join_whole_copy.cpp
     video_core/padded_square.cpp
+    audio_core/command_generator_bounds.cpp
     audio_core/batch_decoder.cpp
     audio_core/adpcm_decode.cpp
     audio_core/renderer_revision.cpp

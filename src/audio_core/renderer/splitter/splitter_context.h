@@ -107,6 +107,13 @@ public:
     bool Update(const u8* input);
 
     /**
+     * Get the number of splitters in the workbuffer.
+     *
+     * @return The number of splitters.
+     */
+    s32 GetCount() const;
+
+    /**
      * Update the splitters.
      *
      * @param input          - Input buffer with the new info.

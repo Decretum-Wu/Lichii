@@ -20,6 +20,10 @@ SplitterInfo& SplitterContext::GetInfo(const s32 splitter_id) {
     return splitter_infos[splitter_id];
 }
 
+s32 SplitterContext::GetCount() const {
+    return info_count;
+}
+
 u32 SplitterContext::GetDataCount() const {
     return destinations_count;
 }
