@@ -1228,6 +1228,18 @@ private:
         u64 deletions{}; ///< buffer_deletions then: the id may be another buffer's since
     };
     std::array<TouchMemo, NUM_VERTEX_BUFFERS> vertex_touches{};
+    struct VertexBindFastCheck {
+        const Tegra::Engines::Maxwell3D* engine{};
+        size_t channel_id{~size_t{0}};
+        u32 enabled_mask{};
+        u64 vertex_serial{};
+        u64 deletions{};
+        u64 ext_cpu_serial{};
+        u64 tracked_write_serial{};
+        u64 gpu_serial{};
+        u64 frame_tick{};
+        bool valid{};
+    } vertex_bind_fast_check{};
     std::array<std::array<TouchMemo, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES> uniform_touches{};
     TouchMemo index_touch{};
     struct IndexUsageMemo {

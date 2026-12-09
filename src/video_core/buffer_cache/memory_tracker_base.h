@@ -418,6 +418,15 @@ public:
         ++external_cpu_dirty_serial;
     }
 
+    void NoteTrackedWrite(VAddr addr, u64 size) noexcept {
+        if (size == 0) {
+            return;
+        }
+        ForgetSynchronized(addr, size);
+        ++cpu_dirty_serial;
+        tracked_writes[++tracked_write_serial & (TrackedWriteRingSize - 1)] = {addr, addr + size};
+    }
+
     [[nodiscard]] bool CleanSince(u64 saved_ext_serial, u64 saved_tracked_serial, VAddr addr,
                                   u64 size) const noexcept {
         if (external_cpu_dirty_serial != saved_ext_serial) {

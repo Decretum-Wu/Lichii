@@ -88,11 +88,23 @@ public:
         return prev_usage_tick != 0 && prev_tracker.IsUsed(offset, size);
     }
 
+#ifdef _MSC_VER
+    __forceinline
+#endif
     void MarkUsage(u64 offset, u64 size) noexcept {
         const u64 now = arena->Now();
-        if (last_usage_tick == now && has_usage_tracking) [[likely]] {
-            tracker.Track(offset, size);
-            return;
+        if (has_usage_tracking) [[likely]] {
+            if (last_usage_tick == now) [[likely]] {
+                tracker.Track(offset, size);
+                return;
+            }
+            const u64 mapped = arena->MappedFast(now);
+            if (last_usage_tick > mapped && (prev_usage_tick == 0 || prev_usage_tick > mapped))
+                [[likely]] {
+                tracker.Track(offset, size);
+                last_usage_tick = now;
+                return;
+            }
         }
         MarkUsageSlow(offset, size, now);
     }

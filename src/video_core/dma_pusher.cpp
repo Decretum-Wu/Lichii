@@ -29,10 +29,13 @@
 #include "video_core/command_fetch_order.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/engines/engine_upload.h"
+#include "video_core/engines/fermi_2d.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/kepler_memory.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_dma.h"
+#include "video_core/surface.h"
+#include "video_core/textures/decoders.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_split.h"
 #include "video_core/nx2_mme_capture.h"
@@ -310,11 +313,12 @@ VideoCommon::GpuSplit::Writes EngineWrites(const Engines::EngineInterface& engin
     }
     switch (type) {
     case Engines::EngineTypes::MaxwellDMA:
+    case Engines::EngineTypes::Fermi2D:
         return Writes::Caches;
     case Engines::EngineTypes::KeplerMemory:
         return Writes::Noted;
     default:
-        // Blits and the engines without a front: where they write, the front does not know.
+        // Engines without a front: where they write, the front does not know.
         return Writes::Unplaced;
     }
 }
@@ -1257,11 +1261,43 @@ void DmaPusher::ShadowEngineMethod(Engines::EngineTypes type, u32 method, u32 ar
         if (method < inline_to_memory_registers.size()) {
             inline_to_memory_registers[method] = argument;
         }
+    } else if (type == Engines::EngineTypes::Fermi2D) {
+        constexpr u32 dst_first = FERMI2D_REG_INDEX(dst);
+        if (method >= dst_first && method < dst_first + fermi2d_dst_registers.size()) {
+            fermi2d_dst_registers[method - dst_first] = argument;
+        }
     }
 }
 
 void DmaPusher::NoteEngineWrites(Engines::EngineTypes type, u32 method) {
     auto& split = VideoCommon::GpuSplit::Get();
+    if (type == Engines::EngineTypes::Fermi2D) {
+        constexpr u32 blit_trigger = FERMI2D_REG_INDEX(pixels_from_memory.src_y0) + 1;
+        if (method != blit_trigger) {
+            return;
+        }
+        Engines::Fermi2D::Surface dst;
+        static_assert(sizeof(dst) == sizeof(fermi2d_dst_registers));
+        std::memcpy(&dst, fermi2d_dst_registers.data(), sizeof(dst));
+        const auto fmt = VideoCore::Surface::TryPixelFormatFromRenderTargetFormat(dst.format);
+        if (!fmt) {
+            if (dst.Address() != 0) {
+                split.NoteUnplacedWrite();
+            }
+            return;
+        }
+        const u32 bpp = VideoCore::Surface::BytesPerBlock(*fmt);
+        const u64 dst_size =
+            dst.linear == Engines::Fermi2D::MemoryLayout::Pitch
+                ? u64{dst.pitch} * dst.height
+                : Tegra::Texture::CalculateSize(true, bpp, dst.width, dst.height,
+                                                (std::max<u32>)(dst.depth, 1), dst.block_height,
+                                                dst.block_depth);
+        if (dst_size != 0 && dst.Address() != 0) {
+            split.NoteWrite(memory_manager, dst.Address(), dst_size);
+        }
+        return;
+    }
     if (type == Engines::EngineTypes::KeplerMemory) {
         if (method != KEPLERMEMORY_REG_INDEX(data)) {
             return;

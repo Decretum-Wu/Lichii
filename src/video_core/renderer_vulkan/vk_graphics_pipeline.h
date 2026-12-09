@@ -610,6 +610,7 @@ private:
     std::array<u32, 5> enabled_uniform_buffer_masks{};
     VideoCommon::UniformBufferSizes uniform_buffer_sizes{};
     u32 num_descriptor_entries{};
+    u32 num_buffer_entries{};
     /// Set 1 (Shader::IsSeparateTextureArray): its layout and bindings, which stages keep their
     /// large texture arrays there, and the set the draw being configured binds (and the one the
     /// delta draws keep).
