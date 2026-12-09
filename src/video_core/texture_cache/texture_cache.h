@@ -5047,6 +5047,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
         native && UsesXenobladeLutLayout(Settings::GetCurrentProgramID()) &&
         IsMaxwellGobUpload(info, config);
     if (xenoblade_gob) {
+        info.maxwell_gob_layout = false;
         if (const ImageId native_id = FindImage(info, image_gpu_addr, RelaxedOptions{}); native_id) {
             const ImageBase& image = slot_images[native_id];
             // Bytes the GPU wrote - a draw, a blit, a copy or a DMA - are in the layout it was

@@ -33,6 +33,10 @@ constexpr u32 DownscaleHeightThreshold = 512;
 
 namespace {
 
+bool IsBC7(PixelFormat format) {
+    return format == PixelFormat::BC7_UNORM || format == PixelFormat::BC7_SRGB;
+}
+
 bool IsBlockCompressed(PixelFormat format) {
     switch (format) {
     case PixelFormat::BC1_RGBA_UNORM:
@@ -60,7 +64,7 @@ bool IsBlockCompressed(PixelFormat format) {
 } // namespace
 
 bool IsMaxwellGobUpload(const ImageInfo& info, const TICEntry& config) {
-    if (config.load_store_hint == 0 || !config.IsBlockLinear() || info.maxwell_gob_layout ||
+    if (config.load_store_hint == 0 || !config.IsBlockLinear() || IsBC7(info.format) ||
         info.num_samples != 1 || config.BaseLayer() != 0) {
         return false;
     }
@@ -89,8 +93,7 @@ ImageInfo::ImageInfo(const TICEntry& config) noexcept {
         maxwell_gob_layout =
             config.load_store_hint != 0 &&
             (config.texture_type == TextureType::TextureCubeArray ||
-             (config.texture_type != TextureType::Texture3D &&
-              (format == PixelFormat::BC7_UNORM || format == PixelFormat::BC7_SRGB)));
+             (config.texture_type != TextureType::Texture3D && IsBC7(format)));
     }
     rescaleable = false;
     is_sparse = config.is_sparse != 0;
