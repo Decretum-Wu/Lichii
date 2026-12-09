@@ -3366,11 +3366,18 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
     }
     // The core consumed the read's traps before asking: forget them even when no image here holds
     // GPU writes, or the next modification here would count them armed and not arm the core.
-    if (area) {
-        ForgetReadTraps(area->start_address, area->end_address - area->start_address);
-    } else {
-        ForgetReadTraps(cpu_addr, size);
-    }
+    const DAddr forget_start = area ? area->start_address : cpu_addr;
+    const DAddr forget_end = area ? area->end_address : cpu_addr + size;
+    ForgetReadTraps(forget_start, forget_end - forget_start);
+    // The core's traps cover whole pages: other images on them whose GPU writes no read has
+    // flushed yet need theirs again, since their next modifications do not arm them.
+    const DAddr page_start = Common::AlignDown(forget_start, Core::DEVICE_PAGESIZE);
+    const DAddr page_end = Common::AlignUp(forget_end, Core::DEVICE_PAGESIZE);
+    ForEachImageInRegion(page_start, page_end - page_start, [&](ImageId, ImageBase& image) {
+        if (True(image.flags & ImageFlagBits::GpuModified) && !image.info.forced_flushed) {
+            ArmImageReadTraps(image);
+        }
+    });
     return area;
 }
 
