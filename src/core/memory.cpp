@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: 2015 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
 #include <atomic>
 #include <bit>
 #include <algorithm>
@@ -758,20 +759,40 @@ struct Memory::Impl {
 
     void CheckUnarmedRead(const u8* p, VAddr v_address, size_t size) {
         namespace AsyncReadback = VideoCore::AsyncReadback;
+        std::array<u8, 16> before{};
+        std::memcpy(before.data(), p, size);
         const u64 reads = AsyncReadback::t_reads;
+        AsyncReadback::t_unarmed_note.clear();
         AsyncReadback::t_unarmed_read = true;
         DownloadFromRasterizer(p, v_address, size);
         AsyncReadback::t_unarmed_read = false;
+        static std::atomic<u64> waited{};
+        static std::atomic<u64> stale{};
         if (AsyncReadback::t_reads == reads) {
             return;
         }
-        static std::atomic<u64> missed{};
-        const u64 count = missed.fetch_add(1, std::memory_order_relaxed) + 1;
+        const u64 waits = waited.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (std::memcmp(before.data(), p, size) == 0) {
+            if (std::has_single_bit(waits)) {
+                LOG_INFO(HW_Memory, "Read trap check: {} skipped reads waited for GPU data, {} "
+                                    "of them read stale bytes",
+                         waits, stale.load(std::memory_order_relaxed));
+            }
+            return;
+        }
+        u64 old_value{};
+        u64 new_value{};
+        std::memcpy(&old_value, before.data(), (std::min)(size, sizeof(u64)));
+        std::memcpy(&new_value, p, (std::min)(size, sizeof(u64)));
+        const u64 count = stale.fetch_add(1, std::memory_order_relaxed) + 1;
         if (count <= 64 || std::has_single_bit(count)) {
             LOG_WARNING(HW_Memory,
-                        "Read trap check: a read of {:#x} ({} bytes) the traps skip waited for GPU "
-                        "data ({} so far)",
-                        v_address, size, count);
+                        "Read trap check: STALE read of {:#x} ({} bytes): memory held {:#x}, the "
+                        "GPU's value is {:#x}; {} ({} stale of {} waits)",
+                        v_address, size, old_value, new_value,
+                        AsyncReadback::t_unarmed_note.empty() ? "no cache named it"
+                                                              : AsyncReadback::t_unarmed_note,
+                        count, waits);
         }
     }
 

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "common/common_types.h"
 #include "common/logging.h"
@@ -79,6 +80,8 @@ inline thread_local u64 t_reads{};
 /// EDEN_NX2_READ_TRAP_CHECK: set on a guest thread while a read the software read traps skip asks
 /// the rasterizer anyway, so the caches can name the GPU writes it finds.
 inline thread_local bool t_unarmed_read{};
+/// What the caches found for that read, logged only if the read's bytes changed.
+inline thread_local std::string t_unarmed_note{};
 
 [[nodiscard]] inline u64 Now() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(

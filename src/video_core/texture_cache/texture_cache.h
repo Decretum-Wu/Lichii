@@ -3332,21 +3332,16 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
             return;
         }
         if (VideoCore::AsyncReadback::t_unarmed_read) {
-            static std::atomic<u64> found{};
-            const u64 count = found.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (count <= 64 || std::has_single_bit(count)) {
-                const DAddr begin = Common::AlignDown(image.cpu_addr, Core::DEVICE_PAGESIZE);
-                const DAddr end = Common::AlignUp(image.cpu_addr_end, Core::DEVICE_PAGESIZE);
-                LOG_WARNING(HW_GPU,
-                            "Read trap check: read of {:#x} found GPU-modified image gpu={:#x} "
-                            "device=[{:#x}, {:#x}) {}x{}x{} format={} flags={:#x} "
-                            "forced_flushed={} cache counts it armed={} ({} so far)",
-                            cpu_addr, image.gpu_addr, image.cpu_addr, image.cpu_addr_end,
-                            image.info.size.width, image.info.size.height, image.info.size.depth,
-                            static_cast<u32>(image.info.format), static_cast<u32>(image.flags),
-                            image.info.forced_flushed, read_trapped_ranges.Armed(begin, end - begin),
-                            count);
-            }
+            const DAddr begin = Common::AlignDown(image.cpu_addr, Core::DEVICE_PAGESIZE);
+            const DAddr end = Common::AlignUp(image.cpu_addr_end, Core::DEVICE_PAGESIZE);
+            VideoCore::AsyncReadback::t_unarmed_note += fmt::format(
+                "image gpu={:#x} device=[{:#x}, {:#x}) {}x{}x{} format={} flags={:#x} "
+                "forced_flushed={} counted armed={} modification_tick={}/{}; ",
+                image.gpu_addr, image.cpu_addr, image.cpu_addr_end, image.info.size.width,
+                image.info.size.height, image.info.size.depth, static_cast<u32>(image.info.format),
+                static_cast<u32>(image.flags), image.info.forced_flushed,
+                read_trapped_ranges.Armed(begin, end - begin), image.modification_tick,
+                modification_tick);
         }
         if (!area) {
             area.emplace();

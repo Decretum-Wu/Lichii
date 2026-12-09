@@ -4816,6 +4816,9 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
     if (buffer_cache_runtime.Nx2Slots().Owes(owed_area.start_address,
                                              owed_area.end_address - owed_area.start_address)) {
         const u64 owed_size = owed_area.end_address - owed_area.start_address;
+        if (VideoCore::AsyncReadback::t_unarmed_read) {
+            VideoCore::AsyncReadback::t_unarmed_note += "vk: owed list words; ";
+        }
         if (texture_cache.page_filter.Any(owed_area.start_address, owed_size)) {
             std::scoped_lock lock{texture_cache.mutex};
             texture_cache.ForgetReadTraps(owed_area.start_address, owed_size);
@@ -4837,6 +4840,12 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
         buffer_cache.ForgetReadTraps(texture_area->start_address,
                                      texture_area->end_address - texture_area->start_address);
         return *texture_area;
+    }
+    if (VideoCore::AsyncReadback::t_unarmed_read) {
+        VideoCore::AsyncReadback::t_unarmed_note += fmt::format(
+            "vk: no texture area, buffer cache flushes on read={} switch 2={} marked GPU-written={}; ",
+            buffer_cache.FlushesOnCpuRead(), Tegra::g_nx2_ampere.load(std::memory_order_relaxed),
+            Tegra::Nx2MayBeGpuWritten(addr, size));
     }
     if (buffer_cache.FlushesOnCpuRead() &&
         (!Tegra::g_nx2_ampere.load(std::memory_order_relaxed) ||
