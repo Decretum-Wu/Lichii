@@ -109,6 +109,7 @@ add_executable(tests
     audio_core/batch_decoder.cpp
     audio_core/adpcm_decode.cpp
     audio_core/renderer_revision.cpp
+    audio_core/memory_pool_contains.cpp
     audio_core/resample.cpp
     audio_core/microphone.cpp
     audio_core/hardware_audio_codec.cpp
