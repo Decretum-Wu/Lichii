@@ -3403,9 +3403,22 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
     // flushed yet need theirs again, since their next modifications do not arm them.
     const DAddr page_start = Common::AlignDown(forget_start, Core::DEVICE_PAGESIZE);
     const DAddr page_end = Common::AlignUp(forget_end, Core::DEVICE_PAGESIZE);
-    ForEachImageInRegion(page_start, page_end - page_start, [&](ImageId, ImageBase& image) {
-        if (True(image.flags & ImageFlagBits::GpuModified) && !image.info.forced_flushed) {
-            ArmImageReadTraps(image);
+    ForEachImageInRegion(page_start, page_end - page_start, [&](ImageId id, ImageBase& image) {
+        if (False(image.flags & ImageFlagBits::GpuModified) || image.info.forced_flushed ||
+            False(image.flags & ImageFlagBits::Tracked)) {
+            return;
+        }
+        if (False(image.flags & ImageFlagBits::Sparse)) {
+            ArmReadTraps(image.cpu_addr, image.guest_size_bytes);
+            return;
+        }
+        // As TrackImage: through the mappings it registered, which do not depend on the channel
+        // bound now.
+        if (const auto it = sparse_views.find(id); it != sparse_views.end()) {
+            for (const auto map_view_id : it->second) {
+                const auto& map = slot_map_views[map_view_id];
+                ArmReadTraps(map.cpu_addr, map.size);
+            }
         }
     });
     return area;

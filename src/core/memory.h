@@ -509,8 +509,9 @@ public:
     void RasterizerArmReadTraps(Common::ProcessAddress vaddr, u64 size);
 
     /**
-     * The guest submitted GPU work: arms the software read traps of the pages its reads found
-     * GPU data in, so that the next read of each reaches the GPU after the submitted work.
+     * The guest submitted GPU work: arms the software read traps of the pages whose reads took a
+     * trap or found GPU data, so that the next read of each reaches the GPU after the submitted
+     * work.
      */
     void RearmGpuReadBacks();
 

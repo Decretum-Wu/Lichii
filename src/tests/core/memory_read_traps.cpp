@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -174,6 +175,9 @@ struct ReadTrapFixture {
             if (gpu_data) {
                 ++VideoCore::AsyncReadback::t_reads;
             }
+            if (during_read) {
+                during_read();
+            }
             return VideoCore::RasterizerDownloadArea{
                 .start_address = DevicePage,
                 .end_address = DevicePage + 0x2000,
@@ -215,6 +219,7 @@ struct ReadTrapFixture {
     u8* bytes{};
     std::vector<DAddr> reads;
     bool gpu_data{};
+    std::function<void()> during_read;
 };
 
 } // Anonymous namespace
@@ -238,7 +243,7 @@ TEST_CASE("A GPU write to a page still armed ends the read areas over it", "[cor
     REQUIRE(f.reads == std::vector<DAddr>{DevicePage, DevicePage + 0x1000});
 }
 
-TEST_CASE("A GPU submit arms the pages reads found GPU data in again", "[core][read_traps]") {
+TEST_CASE("A GPU submit arms the pages reads took traps on again", "[core][read_traps]") {
     ReadTrapFixture f;
     f.gpu_data = true;
     f.Memory().RasterizerArmReadTraps(GuestPage, 0x1000);
@@ -247,11 +252,33 @@ TEST_CASE("A GPU submit arms the pages reads found GPU data in again", "[core][r
     // write, which would arm the page: the read must still reach the GPU.
     f.Memory().RearmGpuReadBacks();
     (void)f.Memory().Read32(GuestPage);
-    // A read that found no GPU data does not make submits arm its page.
+    // The trap marks a GPU-written page even when its data had already landed.
     f.gpu_data = false;
     f.Memory().RasterizerArmReadTraps(NextGuestPage, 0x1000);
     (void)f.Memory().Read32(NextGuestPage);
     f.Memory().RearmGpuReadBacks();
     (void)f.Memory().Read32(NextGuestPage);
-    REQUIRE(f.reads == std::vector<DAddr>{DevicePage, DevicePage, DevicePage + 0x1000});
+    REQUIRE(f.reads ==
+            std::vector<DAddr>{DevicePage, DevicePage, DevicePage + 0x1000, DevicePage + 0x1000});
+}
+
+TEST_CASE("A block read that finds GPU data has submits arm its page", "[core][read_traps]") {
+    ReadTrapFixture f;
+    f.gpu_data = true;
+    u32 value{};
+    REQUIRE(f.Memory().ReadBlock(GuestPage, &value, sizeof(value)));
+    f.Memory().RearmGpuReadBacks();
+    (void)f.Memory().Read32(GuestPage);
+    REQUIRE(f.reads == std::vector<DAddr>{DevicePage, DevicePage});
+}
+
+TEST_CASE("A submit during a read's download arms the page after it", "[core][read_traps]") {
+    ReadTrapFixture f;
+    f.gpu_data = true;
+    f.during_read = [&f] { f.Memory().RearmGpuReadBacks(); };
+    f.Memory().RasterizerArmReadTraps(GuestPage, 0x1000);
+    (void)f.Memory().Read32(GuestPage);
+    f.during_read = {};
+    (void)f.Memory().Read32(GuestPage);
+    REQUIRE(f.reads == std::vector<DAddr>{DevicePage, DevicePage});
 }
