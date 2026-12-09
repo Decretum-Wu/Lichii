@@ -1202,6 +1202,16 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool key_unchanged) {
         ++graphics_lookups;
         last_lookup_kept = false;
     }
+    if (key_unchanged && current_pipeline != nullptr && !vertex_input_lent && StagesClean() &&
+        !(maxwell3d->GetNativeMacroEngine().native_turing && maxwell3d->regs.IsMeshEnabled()))
+        [[likely]] {
+        last_lookup_kept = true;
+        current_pipeline->MarkUsed(frame_count);
+        if (current_pipeline->IsBuilt()) [[likely]] {
+            return current_pipeline;
+        }
+        return BuiltPipeline(current_pipeline);
+    }
     std::array<u64, 6> hashes;
     if (key_unchanged) {
         hashes = graphics_key.unique_hashes;
