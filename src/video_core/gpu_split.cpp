@@ -1753,8 +1753,10 @@ void GpuSplit::RaisePlayed() {
 }
 
 bool GpuSplit::RaisePlayedAfterConsumed(u64 pos) {
-    // Caller just executed consumed.store(pos, seq_cst), providing the Dekker fence against
-    // GPURender's release/seq_cst update of Floor().
+    // The caller just stored "consumed": the fence orders that store before the reads of
+    // GPURender's count (RaisePlayed). A seq_cst store alone doesn't: on AArch64 with RCpc
+    // (LDAPR) the count's acquire load can complete before the store is visible.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     const u64 target = std::min(pos, render_follower->Floor());
     u64 current = played.load(std::memory_order_relaxed);
     while (current < target &&
