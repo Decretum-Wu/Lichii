@@ -278,6 +278,7 @@ add_executable(tests
     video_core/spirv_scalar_constants.cpp
     video_core/spirv_emit_twice.cpp
     video_core/spirv_image_query_levels.cpp
+    video_core/spirv_shared_memory_interface.cpp
     video_core/ssa_fixed_variables.cpp
     video_core/virtual_range_cache.cpp
     video_core/ocarina_upscale.cpp
