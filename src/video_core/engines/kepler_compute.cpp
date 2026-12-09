@@ -2214,6 +2214,40 @@ static bool PlaceNativeQmdWrites(VideoCommon::GpuSplit& split,
             return false;
         }
     }
+    // A table entry that fills makes the back rebuild the program, which then writes through it.
+    for (u8 i = 0; i < schema.null_table_count; ++i) {
+        const auto& ns = schema.null_table_slots[i];
+        if (((cbuf_mask >> ns.cbuf_index) & 1U) == 0) {
+            continue;
+        }
+        const u32 high = qmd[33 + ns.cbuf_index * 2];
+        if ((high & 0x1ff00) != 0) {
+            return false;
+        }
+        const GPUVAddr cbuf_addr = (GPUVAddr{high & 0xff} << 32) | qmd[32 + ns.cbuf_index * 2];
+        u64 table{};
+        if (!qmd_view.ReadPatchedBytes(split, qmd_mem, cbuf_addr + ns.cbuf_offset, &table,
+                                       sizeof(table)) ||
+            qmd_view.ReleasedIntoBytes(qmd_mem, cbuf_addr + ns.cbuf_offset, sizeof(table))) {
+            return false;
+        }
+        if (table == 0) {
+            continue;
+        }
+        const GPUVAddr entry = table + ns.indirect_offset;
+        if (!memory_manager.IsFullyMappedRange(entry, sizeof(u64))) {
+            continue;
+        }
+        u64 ptr_val{};
+        if (!qmd_view.ReadPatchedBytes(split, qmd_mem, entry, &ptr_val, sizeof(ptr_val)) ||
+            qmd_view.ReleasedIntoBytes(qmd_mem, entry, sizeof(ptr_val))) {
+            return false;
+        }
+        if (ptr_val != 0 && memory_manager.IsWithinGPUAddressRange(ptr_val) &&
+            memory_manager.IsFullyMappedRange(ptr_val, 1)) {
+            return false;
+        }
+    }
     if (schema.count == 0) {
         return true;
     }

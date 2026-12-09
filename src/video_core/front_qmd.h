@@ -144,6 +144,17 @@ public:
         written.overwritten = false;
     }
 
+    /// Whether a release the signal being placed ran before this launch writes into the `size`
+    /// bytes at `address`, which ReadPatchedBytes would read from before that release.
+    template <typename Memory>
+    [[nodiscard]] bool ReleasedIntoBytes(const Memory& memory, GPUVAddr address, u64 size) const {
+        constexpr GPUVAddr PageSize = 0x1000;
+        if ((address & (PageSize - 1)) + size > PageSize) {
+            return !releases.empty();
+        }
+        return ReleasedInto(memory, address, size);
+    }
+
     /// Reads `size` bytes at `address` from memory or from a kept inline upload that wrote it last,
     /// provided no other queued write covers the range and the pages are not GPU-written.
     template <typename Memory>
@@ -468,7 +479,8 @@ private:
     /// Whether a release the attempt ran writes into the QMD at `qmd_address`, through any GPU
     /// address. A QMD (256 bytes at a 256-byte boundary) lies in one GPU page.
     template <typename Memory>
-    [[nodiscard]] bool ReleasedInto(const Memory& memory, GPUVAddr qmd_address) const {
+    [[nodiscard]] bool ReleasedInto(const Memory& memory, GPUVAddr qmd_address,
+                                    u64 size = sizeof(Descriptor)) const {
         if (releases.empty()) {
             return false;
         }
@@ -476,10 +488,10 @@ private:
         if (!qmd) {
             return false; // No device memory there: no release writes what is read
         }
-        const u64 qmd_end = *qmd + sizeof(Descriptor);
+        const u64 qmd_end = *qmd + size;
         for (const Release& release : releases) {
-            if (AnyReleasedPiece(memory, release.address, [&](u64 device, u64 size) {
-                    return device < qmd_end && *qmd < device + size;
+            if (AnyReleasedPiece(memory, release.address, [&](u64 device, u64 piece_size) {
+                    return device < qmd_end && *qmd < device + piece_size;
                 })) {
                 return true;
             }
