@@ -2169,7 +2169,14 @@ TEST_CASE("NUP launch reports missing native program data before loading modules
     Put(root / "base/exefs/main", "not an NSO");
     Put(root / "base/exefs/main.npdm", BootNpdm(TitleId + 1, true));
     fs::create_directories(root / "base/romfs");
-    Put(root / "dlc/0100ABCD00011001/0/romfs/dlc.bin", "ordinary add-on");
+    const auto addon = root / "dlc/0100ABCD00011001/0/romfs";
+    Put(addon / "dlc.bin", "add-on data");
+    bool missing_data = true;
+    SECTION("ordinary add-on data does not substitute for the program RomFS") {}
+    SECTION("a matching upgrade pack can supply the program RomFS") {
+        Put(addon / "System/AoCUpgradeVersion.txt", "120");
+        missing_data = false;
+    }
     const auto archive = t.path / "Game.nup";
     REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
 
@@ -2179,7 +2186,12 @@ TEST_CASE("NUP launch reports missing native program data before loading modules
     system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
     Kernel::KProcess process{system.Kernel()};
     const auto status = loader.Load(process, system).first;
-    CHECK(Loader::GetResultStatusString(status).find("missing program data") != std::string::npos);
+    if (missing_data) {
+        CHECK(status == Loader::ResultStatus::ErrorNUPNoProgramRomFS);
+        CHECK(Loader::GetResultStatusString(status).find("missing program data") != std::string::npos);
+    } else {
+        CHECK(status == Loader::ResultStatus::ErrorLoadingNSO);
+    }
 }
 
 TEST_CASE("Loose Edition folders read program, matching update and base data", "[boot-inputs]") {
