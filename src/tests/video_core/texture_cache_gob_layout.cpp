@@ -502,11 +502,22 @@ struct TextureCacheTestAccess {
         cache.slot_images[left].overlapping_images.push_back(right);
         cache.slot_images[right].overlapping_images.push_back(left);
     }
+    /// The allocation bookkeeping InsertImage keeps, which Insert leaves out and DeleteImage needs.
     template <class C>
-    static void Delete(C& cache, ImageId id) {
+    static void AddAlloc(C& cache, ImageId id) {
         const auto alloc = cache.slot_image_allocs.insert();
         cache.image_allocs_table.emplace(cache.slot_images[id].gpu_addr, alloc);
         cache.slot_image_allocs[alloc].images.push_back(id);
+    }
+    template <class C>
+    static std::vector<ImageId> AllocImages(C& cache, GPUVAddr gpu_addr) {
+        const auto it = cache.image_allocs_table.find(gpu_addr);
+        return it == cache.image_allocs_table.end() ? std::vector<ImageId>{}
+                                                    : cache.slot_image_allocs[it->second].images;
+    }
+    template <class C>
+    static void Delete(C& cache, ImageId id) {
+        AddAlloc(cache, id);
         cache.UnregisterImage(id);
         cache.DeleteImage(id);
     }
@@ -1035,8 +1046,12 @@ TEST_CASE("Another address space does not find a sparse image still owed its til
     SECTION("Joined") {
         // Not copied into the new image: dropped with what the owner left in its tiles.
         image.flags |= ImageFlagBits::GpuModified;
+        Access::AddAlloc(cache, id);
+        REQUIRE(Access::AllocImages(cache, gpu_addr) == std::vector<VideoCommon::ImageId>{id});
         const auto joined = Access::Join(cache, info, gpu_addr, cpu_addr);
         CHECK(joined != id);
+        // Deleted whole: JoinImages' caller, InsertImage, records the new image's allocation.
+        CHECK(Access::AllocImages(cache, gpu_addr).empty());
         CHECK(Access::ImagesIn(cache, cpu_addr, size) == 1);
         CHECK(f.runtime.uploaded.back() == gpu_addr);
     }
