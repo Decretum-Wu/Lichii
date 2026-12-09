@@ -222,6 +222,16 @@ u32 ReferenceBfe(u32 base, u32 position, u32 length, bool is_signed) {
     return result;
 }
 
+// PTX ISA, bfi: the bits of the field that fit in the word are inserted.
+u32 ReferenceBfi(u32 insert, u32 base, u32 position, u32 length) {
+    const u32 pos = position & 0xff, len = length & 0xff;
+    u32 result = base;
+    for (u32 i = 0; i < len && pos + i <= 31; ++i) {
+        result = (result & ~(1U << (pos + i))) | (((insert >> i) & 1) << (pos + i));
+    }
+    return result;
+}
+
 constexpr std::array<u32, 13> FieldValues{0, 1, 7, 8, 15, 16, 24, 31, 32, 33, 40, 64, 255};
 constexpr std::array<u32, 3> Bases{0x8badf00dU, 0x7654321fU, 0xffffffffU};
 
@@ -242,6 +252,23 @@ TEST_CASE("Maxwell BFE extracts the bits of the field that fit in the word",
                     REQUIRE(program.Run(base, position | length << 8, 0) ==
                             ReferenceBfe(base, position, length, is_signed));
                 }
+            }
+        }
+    }
+}
+
+TEST_CASE("Maxwell BFI inserts the bits of the field that fit in the word",
+          "[shader][maxwell][bitfield]") {
+    BitfieldProgram program;
+    // BFI R0, R1, R2, R3: insert R1 into R3 at R2's position and length
+    program.visitor.BFI_reg(0x5bf0000000000000ULL | (u64{1} << 8) | (u64{2} << 20) |
+                            (u64{3} << 39));
+    for (const u32 base : Bases) {
+        for (const u32 position : FieldValues) {
+            for (const u32 length : FieldValues) {
+                INFO("base " << base << " position " << position << " length " << length);
+                REQUIRE(program.Run(0x13579bdfU, position | length << 8, base) ==
+                        ReferenceBfi(0x13579bdfU, base, position, length));
             }
         }
     }
