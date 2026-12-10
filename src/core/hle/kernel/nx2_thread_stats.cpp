@@ -8,10 +8,13 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <vector>
 #include <fmt/format.h>
 #include "common/cpu_features.h"
 #include "common/logging.h"
+#include "common/nx2_sampler.h"
 #include "core/arm/debug.h"
 #include "core/hardware_properties.h"
 #include "core/hle/kernel/k_process.h"
@@ -262,6 +265,33 @@ void Report(u64 now) {
 constexpr u32 StackDumps = 12;
 std::atomic<u32> g_stack_dumps_left{StackDumps};
 std::atomic<bool> g_stack_dump_due{false};
+// Under g_report_mutex: whether the last window had presents, and the host stack logs left (a
+// loading screen can stop presents as well).
+bool g_presented{};
+u32 g_host_stack_logs_left{3};
+
+/// A game that presented and then stopped for a whole window is hung or loading. The guest stacks
+/// can't show what a core's host thread waits for, nor the GPU threads: log every named host
+/// thread's stack, from a thread of its own (the sampler pauses the core threads).
+void LogHostStacks() {
+    std::thread{[] {
+        const std::string stacks = Nx2Sampler::StackSnapshot(5, 20);
+        if (stacks.empty()) {
+            return;
+        }
+        LOG_WARNING(Kernel,
+                    "No guest presents for {} s: host thread stacks, frames as module+offset",
+                    ReportSeconds);
+        for (size_t begin = 0; begin < stacks.size();) {
+            size_t end = stacks.find('\n', begin);
+            if (end == std::string::npos) {
+                end = stacks.size();
+            }
+            LOG_INFO(Kernel, "  {}", std::string_view{stacks}.substr(begin, end - begin));
+            begin = end + 1;
+        }
+    }}.detach();
+}
 
 void MaybeReport(u64 now) {
     std::unique_lock lk{g_report_mutex, std::try_to_lock};
@@ -273,6 +303,12 @@ void MaybeReport(u64 now) {
         if (g_stacks && g_stack_dumps_left.load(std::memory_order_relaxed) != 0) {
             g_stack_dump_due.store(true, std::memory_order_relaxed);
         }
+        const bool presented = g_presents.load(std::memory_order_relaxed) != g_window_presents;
+        if (g_stacks && g_presented && !presented && g_host_stack_logs_left != 0) {
+            --g_host_stack_logs_left;
+            LogHostStacks();
+        }
+        g_presented = presented;
     }
     g_window_ticks = now;
     g_window_ns = SteadyNs();

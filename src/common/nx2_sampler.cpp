@@ -33,6 +33,10 @@ namespace {
 
 constexpr size_t MaxDepth = 40;
 
+// DbgHelp is single-threaded: the debug server's `sample`, EDEN_NX2_SAMPLE and StackSnapshot can
+// report at the same time.
+std::mutex g_dbghelp_mutex;
+
 struct Sample {
     unsigned thread;
     unsigned depth;
@@ -459,10 +463,7 @@ std::string SampleThreads(const std::vector<std::string>& patterns, double secon
         }
         Sleep(1);
     }
-    // DbgHelp is single-threaded: the debug server's `sample` and EDEN_NX2_SAMPLE can report at
-    // the same time.
-    static std::mutex report_mutex;
-    std::unique_lock report_lock{report_mutex};
+    std::unique_lock report_lock{g_dbghelp_mutex};
     std::string text = Report(targets, samples, out.c_str());
     report_lock.unlock();
     std::fprintf(stderr, "nx2 sampler: %zu samples written to %s\n", samples.size(), out.c_str());
@@ -472,10 +473,88 @@ std::string SampleThreads(const std::vector<std::string>& patterns, double secon
     return text;
 }
 
+std::string SnapshotThreads(unsigned samples, unsigned interval_ms) {
+    std::vector<Target> targets = FindThreads({"*"});
+    std::erase_if(targets, [](const Target& target) {
+        if (!target.name.empty()) {
+            return false;
+        }
+        CloseHandle(target.handle);
+        return true;
+    });
+    const Modules modules = LoadedModules();
+    std::vector<Sample> taken;
+    // Nothing allocates while a thread is paused: it may hold the heap lock.
+    taken.reserve(static_cast<size_t>(samples) * targets.size());
+    for (unsigned round = 0; round < samples; ++round) {
+        if (round != 0) {
+            Sleep(interval_ms);
+        }
+        for (unsigned i = 0; i < targets.size(); ++i) {
+            const HANDLE handle = targets[i].handle;
+            if (SuspendThread(handle) == static_cast<DWORD>(-1)) {
+                continue;
+            }
+            CONTEXT context{};
+            context.ContextFlags = CONTEXT_FULL;
+            if (GetThreadContext(handle, &context)) {
+                Sample& sample = taken.emplace_back();
+                sample.thread = i;
+                sample.depth = GuardedWalk(context, sample.frames, targets[i].tib, modules,
+                                           sample.faulted);
+            }
+            ResumeThread(handle);
+        }
+    }
+    std::scoped_lock report_lock{g_dbghelp_mutex};
+    static Symbolizer symbolizer;
+    symbolizer.Refresh();
+    const auto frame = [](DWORD64 address) {
+        HMODULE module{};
+        char path[MAX_PATH] = "?";
+        DWORD64 offset = address;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCSTR>(address), &module)) {
+            GetModuleFileNameA(module, path, sizeof(path));
+            offset = address - reinterpret_cast<DWORD64>(module);
+        }
+        const char* base = std::strrchr(path, '\\');
+        std::string name = symbolizer.Name(address);
+        if (name.ends_with("!?")) {
+            name.clear();
+        }
+        return fmt::format("{}+{:#x} {}", base != nullptr ? base + 1 : path, offset, name);
+    };
+    std::string text;
+    for (unsigned thread = 0; thread < targets.size(); ++thread) {
+        std::map<std::vector<DWORD64>, unsigned> stacks;
+        for (const Sample& sample : taken) {
+            if (sample.thread == thread) {
+                ++stacks[std::vector<DWORD64>(sample.frames.begin(),
+                                              sample.frames.begin() + sample.depth)];
+            }
+        }
+        for (const auto& [frames, count] : stacks) {
+            text += fmt::format("thread \"{}\": {} of {} samples\n", targets[thread].name, count,
+                                samples);
+            for (size_t i = 0; i < frames.size(); ++i) {
+                text += fmt::format("  #{} {}\n", i, frame(frames[i]));
+            }
+        }
+        CloseHandle(targets[thread].handle);
+    }
+    return text;
+}
+
 } // Anonymous namespace
 
 std::string Sample(const char* names, double seconds, const std::string& out) {
     return SampleThreads(SplitNames(names), seconds, out);
+}
+
+std::string StackSnapshot(unsigned samples, unsigned interval_ms) {
+    return SnapshotThreads(samples, interval_ms);
 }
 
 void StartFromEnvironment() {
@@ -500,6 +579,9 @@ namespace Nx2Sampler {
 void StartFromEnvironment() {}
 std::string Sample(const char*, double, const std::string&) {
     return "the sampler is Windows only";
+}
+std::string StackSnapshot(unsigned, unsigned) {
+    return {};
 }
 } // namespace Nx2Sampler
 

@@ -81,3 +81,28 @@ TEST_CASE("Nx2Sampler ends a stack walk at generated code", "[common][nx2_sample
 
     CHECK(report.find("(jit)") != std::string::npos);
 }
+
+// A hung thread waits in host code: each of the snapshot's samples shows it there, as one stack.
+TEST_CASE("Nx2Sampler snapshot shows a blocked thread's one stack", "[common][nx2_sampler]") {
+    const HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    REQUIRE(event != nullptr);
+    std::atomic<bool> started{false};
+    std::thread thread{[&] {
+        Common::SetCurrentThreadName("Nx2SnapshotTest");
+        started = true;
+        WaitForSingleObject(event, INFINITE);
+    }};
+    while (!started) {
+        std::this_thread::yield();
+    }
+    Sleep(50);
+    const std::string snapshot = Nx2Sampler::StackSnapshot(3, 5);
+    SetEvent(event);
+    thread.join();
+    CloseHandle(event);
+
+    const auto header = snapshot.find("thread \"Nx2SnapshotTest\": 3 of 3 samples\n");
+    REQUIRE(header != std::string::npos);
+    CHECK(snapshot.compare(snapshot.find('\n', header) + 1, 5, "  #0 ") == 0);
+    CHECK(snapshot.find("thread \"Nx2SnapshotTest\": ", header + 1) == std::string::npos);
+}

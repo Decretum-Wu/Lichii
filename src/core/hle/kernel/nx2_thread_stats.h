@@ -23,7 +23,9 @@ namespace Kernel::Nx2ThreadStats {
 
 inline bool g_enabled = std::getenv("EDEN_NX2_GUEST_THREAD_STATS") != nullptr;
 /// EDEN_NX2_GUEST_THREAD_STACKS=1, with the stats on: after each of the first 12 reports, every
-/// application thread's state and frame-pointer backtrace (module+offset and symbol).
+/// application thread's state and frame-pointer backtrace (module+offset and symbol). On Windows,
+/// after a report window without presents that follows one with them, every named host thread's
+/// stacks (Nx2Sampler::StackSnapshot), up to 3 times.
 inline bool g_stacks = std::getenv("EDEN_NX2_GUEST_THREAD_STACKS") != nullptr;
 
 /// Called before the kernel starts: static initialization runs before the frontend loads
