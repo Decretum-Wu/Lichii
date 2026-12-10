@@ -1946,4 +1946,16 @@ TEST_CASE("A DMA copy is accelerated only into an image level its rectangle fits
         CHECK(guest == expected);
     }
     CHECK(f.runtime.downloads == 2);
+
+    // A copy as tall as the image from an operand one row tall writes only that row.
+    constexpr GPUVAddr tall_addr = 0x101000;
+    info.size = {8, 3, 1};
+    const auto tall = Access::Insert(*f.cache, info, tall_addr, 0x11000);
+    std::vector<u8> tall_texels(8 * 3 * 8, 0x5a);
+    Access::WriteGpu(*f.cache, tall, tall_texels);
+    auto short_operand = operand(8, 8, 1, 0, 0);
+    short_operand.address = tall_addr;
+    CHECK(target(short_operand, 8, 4) == NULL_IMAGE_ID);
+    CHECK(False(Access::Image(*f.cache, tall).flags & ImageFlagBits::GpuModified));
+    CHECK(f.runtime.downloads == 3);
 }
