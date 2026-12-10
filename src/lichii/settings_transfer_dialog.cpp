@@ -332,6 +332,12 @@ void SettingsTransferDialog::ShowExported(QWidget* parent, const QString& path) 
          new QDialogButtonBox(QDialogButtonBox::Ok));
 }
 
+void SettingsTransferDialog::ShowReadFailed(QWidget* parent) {
+    QMessageBox::warning(parent, tr("Export settings"),
+                         tr("A settings file can't be read, so nothing was exported. The log names "
+                            "the file."));
+}
+
 void SettingsTransferDialog::ShowExportFailed(QWidget* parent, const QString& path) {
     QMessageBox::warning(parent, tr("Export settings"),
                          tr("The settings could not be saved to %1. Pick another folder.")
@@ -404,8 +410,9 @@ void SettingsTransferDialog::ShowImported(QWidget* parent, const ST::ImportPlan&
 
 void SettingsTransferDialog::ShowImportFailed(QWidget* parent) {
     QMessageBox::warning(parent, tr("Import settings"),
-                         tr("The settings could not be written to the settings folder. Your "
-                            "previous settings are back; the log has the details."));
+                         tr("The settings could not be imported: a current settings file can't be "
+                            "copied, or the new ones can't be written. Your settings are as they "
+                            "were; the log has the details."));
 }
 
 bool SettingsTransferDialog::AskUndo(QWidget* parent) {

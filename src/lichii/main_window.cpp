@@ -6107,7 +6107,12 @@ void MainWindow::OnExportSettings() {
         return;
     }
     OnSaveConfig();
-    const auto bundle = ST::Collect();
+    const auto collected = ST::Collect();
+    if (!collected) {
+        SettingsTransferDialog::ShowReadFailed(this);
+        return;
+    }
+    const auto& bundle = *collected;
     if (!SettingsTransferDialog::AskExport(this, bundle)) {
         return;
     }

@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <random>
 #include <string>
 #include <system_error>
@@ -19,6 +21,18 @@ using Common::FS::EdenPath;
 
 namespace {
 
+void SetEnv(const char* name, const std::optional<std::string>& value) {
+#ifdef _WIN32
+    _putenv_s(name, value ? value->c_str() : "");
+#else
+    if (value) {
+        setenv(name, value->c_str(), 1);
+    } else {
+        unsetenv(name);
+    }
+#endif
+}
+
 // A scratch install: its own data, config and cache directories.
 class Install {
 public:
@@ -30,12 +44,18 @@ public:
             fs::create_directories(root / name);
             Common::FS::SetEdenPath(dir, root / name);
         }
+        // LoadNx2Switches reads the user's nx2_switches.txt from $XDG_CONFIG_HOME/lichii.
+        if (const char* xdg = std::getenv("XDG_CONFIG_HOME")) {
+            previous_xdg = xdg;
+        }
+        SetEnv("XDG_CONFIG_HOME", (root / "xdg").string());
     }
 
     ~Install() {
         for (std::size_t i = 0; i < Dirs.size(); ++i) {
             Tests::RestoreEdenPath(Dirs[i].first, previous[i]);
         }
+        SetEnv("XDG_CONFIG_HOME", previous_xdg);
         std::error_code ec;
         fs::remove_all(root, ec);
     }
@@ -60,6 +80,10 @@ public:
         return root / "config";
     }
 
+    fs::path Switches() const {
+        return root / "xdg" / "lichii" / "nx2_switches.txt";
+    }
+
     std::string Data() const {
         return (root / "data").generic_string();
     }
@@ -73,6 +97,7 @@ private:
         {EdenPath::CacheDir, "cache"},
     }};
     std::vector<fs::path> previous;
+    std::optional<std::string> previous_xdg;
 };
 
 bool Contains(const std::string& text, const std::string& part) {
@@ -104,9 +129,13 @@ TEST_CASE("Settings export and import reproduce the settings on another install"
         profile = "[Controls]\nbutton_a=\"engine:keyboard,code:65\"\n";
         source.Write("custom/0100152000022000.ini", game);
         source.Write("input/Pro.ini", profile);
-        source.Write("nx2_switches.txt", "EDEN_NX2_STUTTER_TRACE=1\n");
         source.Write("window_state.ini", "geometry=1\n");
-        entries = ST::Pack(ST::Collect());
+        fs::create_directories(source.Switches().parent_path());
+        std::ofstream{source.Switches()} << "EDEN_NX2_STUTTER_TRACE=1\n";
+        source.Write("nx2_switches.txt", "EDEN_NX2_IGNORED=1\n");
+        const auto bundle = ST::Collect();
+        REQUIRE(bundle);
+        entries = ST::Pack(*bundle);
     }
     REQUIRE(entries.contains("manifest.ini"));
     CHECK_FALSE(entries.contains("window_state.ini"));
@@ -125,7 +154,10 @@ TEST_CASE("Settings export and import reproduce the settings on another install"
 
     CHECK(target.Read("custom/0100152000022000.ini") == game);
     CHECK(target.Read("input/Pro.ini") == profile);
-    CHECK(target.Read("nx2_switches.txt") == "EDEN_NX2_STUTTER_TRACE=1\n");
+    std::ifstream switches{target.Switches()};
+    CHECK(std::string{std::istreambuf_iterator<char>{switches}, {}} ==
+          "EDEN_NX2_STUTTER_TRACE=1\n");
+    CHECK_FALSE(target.Has("nx2_switches.txt"));
     const auto global = target.Read("qt-config.ini");
     CHECK(Contains(global, "resolution_setup=3"));
     CHECK(Contains(global, "eden_token=mine"));
@@ -242,3 +274,60 @@ TEST_CASE("Settings files from a newer format or without a manifest are refused"
     REQUIRE(opened.bundle);
     CHECK(opened.bundle->files.size() == 1);
 }
+
+TEST_CASE("Settings import filters path lists and keeps this install's missing folders",
+          "[settings_transfer]") {
+    const Install install;
+    const auto rom = (install.root / "game.nsp").generic_string();
+    std::ofstream{install.root / "game.nsp"} << "x";
+    install.Write("qt-config.ini", "[Data%20Storage]\nnand_directory\\default=false\n"
+                                   "nand_directory=/missing/here/nand\n");
+
+    ST::Bundle bundle;
+    bundle.files = {
+        {"qt-config.ini",
+         fmt::format("[Data%20Storage]\nnand_directory\\default=false\n"
+                     "nand_directory=/missing/there/nand\n"
+                     "[UI]\nPaths\\recentFiles=\"/missing/a.nsp, {}, /missing/b.xci\"\n",
+                     rom)},
+    };
+    const auto plan = ST::Plan(Import(ST::Pack(bundle)));
+    REQUIRE(plan.dropped.size() == 1);
+    CHECK(plan.dropped[0].from == "/missing/there/nand");
+    CHECK(plan.dropped[0].to == "/missing/here/nand");
+    const auto& global = plan.files.at("qt-config.ini");
+    CHECK(Contains(global, "nand_directory=/missing/here/nand\n"));
+    CHECK(Contains(global, fmt::format("Paths\\recentFiles={}\n", rom)));
+}
+
+#ifndef _WIN32
+TEST_CASE("Settings import keeps written settings private and refuses an incomplete copy",
+          "[settings_transfer]") {
+    const Install install;
+    install.Write("qt-config.ini", "[WebService]\neden_token=mine\n");
+    install.Write("custom/A.ini", "[Cpu]\nvalue=1\n");
+
+    ST::Bundle bundle;
+    bundle.files = {{"qt-config.ini", "[Renderer]\nvalue=2\n"},
+                    {"custom/A.ini", "[Cpu]\nvalue=9\n"}};
+    const auto plan = ST::Plan(Import(ST::Pack(bundle)));
+
+    const auto others = fs::perms::group_all | fs::perms::others_all;
+    fs::permissions(install.Config() / "custom/A.ini", fs::perms::none);
+    if (!std::ifstream{install.Config() / "custom/A.ini"}) {
+        CHECK_FALSE(ST::Apply(plan));
+        CHECK_FALSE(ST::HasBackup());
+        CHECK(install.Read("qt-config.ini") == "[WebService]\neden_token=mine\n");
+    }
+    fs::permissions(install.Config() / "custom/A.ini",
+                    fs::perms::owner_read | fs::perms::owner_write);
+
+    REQUIRE(ST::Apply(plan));
+    CHECK((fs::status(install.Config() / "qt-config.ini").permissions() & others) ==
+          fs::perms::none);
+    CHECK((fs::status(install.Config() / "settings_import_backup").permissions() & others) ==
+          fs::perms::none);
+    CHECK((fs::status(install.Config() / "settings_import_backup/qt-config.ini").permissions() &
+           others) == fs::perms::none);
+}
+#endif

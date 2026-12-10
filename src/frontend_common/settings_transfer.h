@@ -20,7 +20,8 @@ inline constexpr int FormatVersion = 1;
 inline constexpr char Extension[] = "lichii-settings";
 
 /// Files by their path relative to the config directory, with '/' separators: qt-config.ini,
-/// custom/<game>.ini, input/<profile>.ini and nx2_switches.txt.
+/// custom/<game>.ini and input/<profile>.ini; and nx2_switches.txt, the user's one that
+/// LoadNx2Switches reads (lichii/nx2_switches.h), wherever it is.
 using Files = std::map<std::string, std::string>;
 
 /// Where a settings file comes from. The directories are the source install's, with '/'
@@ -42,8 +43,8 @@ struct Bundle {
 };
 
 /// The settings of this install, from the config directory, as an export writes them: without
-/// tokens, passwords and API keys.
-[[nodiscard]] Bundle Collect();
+/// tokens, passwords and API keys. Nullopt when one of the files can't be read.
+[[nodiscard]] std::optional<Bundle> Collect();
 
 /// The entries of the settings file: Files plus manifest.ini.
 [[nodiscard]] Files Pack(const Bundle& bundle);
@@ -99,15 +100,16 @@ struct ImportPlan {
 [[nodiscard]] ImportPlan Plan(const Bundle& bundle);
 
 /// Keeps a copy of the current settings (see RestoreBackup), then writes the plan's files. Games
-/// and input profiles the file does not carry keep their settings. On a failed write the copy is
-/// put back and false is returned.
+/// and input profiles the file does not carry keep their settings. Returns false, with the
+/// settings as they were, when a current file can't be copied or a write fails.
 bool Apply(const ImportPlan& plan);
 
 /// Whether a copy from before the last import exists.
 [[nodiscard]] bool HasBackup();
 
 /// Puts back the settings from before the last import, exactly as they were (games the import
-/// added lose their settings again), and removes the copy.
+/// added lose their settings again), and removes the copy. Nothing changes when the copy or the
+/// current files can't be read.
 bool RestoreBackup();
 
 } // namespace FrontendCommon::SettingsTransfer

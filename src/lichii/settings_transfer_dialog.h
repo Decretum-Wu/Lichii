@@ -16,6 +16,8 @@ public:
     /// Shows what an export holds and leaves out. True when the user goes on to pick a file.
     static bool AskExport(QWidget* parent, const FrontendCommon::SettingsTransfer::Bundle& bundle);
 
+    /// A settings file of this install can't be read, so nothing is exported.
+    static void ShowReadFailed(QWidget* parent);
     static void ShowExported(QWidget* parent, const QString& path);
     static void ShowExportFailed(QWidget* parent, const QString& path);
 

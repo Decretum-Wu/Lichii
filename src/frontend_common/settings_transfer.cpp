@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <set>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -24,6 +25,7 @@
 #undef CreateDirectory
 #undef MoveFile
 
+#include "common/fs/fs_paths.h"
 #include "common/fs/fs_util.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
@@ -107,12 +109,31 @@ std::optional<std::string> ReadFile(const fs::path& path) {
     return contents;
 }
 
+// Owner-only, as Config::WriteToIni writes the config: the files carry this install's tokens.
+void MakePrivate([[maybe_unused]] const fs::path& path, [[maybe_unused]] bool directory) {
+#ifndef _WIN32
+    std::error_code ec;
+    fs::permissions(
+        path, directory ? fs::perms::owner_all : fs::perms::owner_read | fs::perms::owner_write,
+        fs::perm_options::replace, ec);
+#endif
+}
+
 // Replaces the file only after the whole of it is written.
 bool WriteFile(const fs::path& path, const std::string& contents) {
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
     fs::path temporary = path;
     temporary += ".import.tmp";
+    fs::remove(temporary, ec);
+    {
+        // Created empty and made private before anything is written into it.
+        std::ofstream create{temporary, std::ios::binary};
+        if (!create) {
+            return false;
+        }
+    }
+    MakePrivate(temporary, false);
     {
         std::ofstream file{temporary, std::ios::binary | std::ios::trunc};
         file.write(contents.data(), static_cast<std::streamsize>(contents.size()));
@@ -130,34 +151,84 @@ bool WriteFile(const fs::path& path, const std::string& contents) {
     return true;
 }
 
-// The settings files under a config directory (or a copy of one).
-Files ReadFiles(const fs::path& root) {
+// Where the settings files live: a config directory (or the import's copy of one), and the
+// nx2_switches.txt that goes with it.
+struct Location {
+    fs::path root;
+    fs::path switches;
+
+    fs::path PathOf(const std::string& name) const {
+        return name == SwitchesFile ? switches : root / U8Path(name);
+    }
+};
+
+// The user's nx2_switches.txt, where LoadNx2Switches (lichii/nx2_switches.h) reads it: beside the
+// config on Linux, in %APPDATA%\lichii on Windows, outside a portable install's folder in both.
+fs::path SwitchesPath() {
+#ifdef _WIN32
+    const auto base = Common::FS::GetAppDataRoamingDirectory();
+#else
+    const auto base = Common::FS::GetDataDirectory("XDG_CONFIG_HOME");
+#endif
+    return base.is_absolute() ? base / EDEN_DIR / SwitchesFile : fs::path{};
+}
+
+Location Live() {
+    return {ConfigDir(), SwitchesPath()};
+}
+
+Location Backup() {
+    const auto root = ConfigDir() / BackupDir;
+    return {root, root / SwitchesFile};
+}
+
+// The settings files at a location; nullopt when one of them, or a folder of them, can't be read.
+std::optional<Files> ReadFiles(const Location& location) {
     Files files;
     std::error_code ec;
     for (const char* name : {GlobalFile, SwitchesFile}) {
-        if (fs::is_regular_file(root / name, ec)) {
-            if (auto contents = ReadFile(root / name)) {
-                files.emplace(name, std::move(*contents));
-            }
+        const auto path = location.PathOf(name);
+        if (path.empty() || !fs::exists(path, ec)) {
+            continue;
         }
+        auto contents = ReadFile(path);
+        if (!contents) {
+            LOG_ERROR(Config, "Could not read {}", Common::FS::PathToUTF8String(path));
+            return std::nullopt;
+        }
+        files.emplace(name, std::move(*contents));
     }
     for (const char* dir : FileDirs) {
-        for (fs::directory_iterator it{root / dir, ec}, end; !ec && it != end; it.increment(ec)) {
+        const auto folder = location.root / dir;
+        if (!fs::exists(folder, ec)) {
+            continue;
+        }
+        fs::directory_iterator it{folder, ec};
+        for (const fs::directory_iterator end; !ec && it != end; it.increment(ec)) {
             const auto relative =
                 std::string(dir) + "/" + Common::FS::PathToUTF8String(it->path().filename());
-            if (it->is_regular_file(ec) && IsSettingsFile(relative)) {
-                if (auto contents = ReadFile(it->path())) {
-                    files.emplace(relative, std::move(*contents));
-                }
+            if (!IsSettingsFile(relative)) {
+                continue;
             }
+            auto contents = ReadFile(it->path());
+            if (!contents) {
+                LOG_ERROR(Config, "Could not read {}", Common::FS::PathToUTF8String(it->path()));
+                return std::nullopt;
+            }
+            files.emplace(relative, std::move(*contents));
+        }
+        if (ec) {
+            LOG_ERROR(Config, "Could not list {}", Common::FS::PathToUTF8String(folder));
+            return std::nullopt;
         }
     }
     return files;
 }
 
-bool WriteFiles(const fs::path& root, const Files& files) {
+bool WriteFiles(const Location& location, const Files& files) {
     for (const auto& [name, contents] : files) {
-        if (!WriteFile(root / U8Path(name), contents)) {
+        const auto path = location.PathOf(name);
+        if (path.empty() || !WriteFile(path, contents)) {
             LOG_ERROR(Config, "Could not write {}", name);
             return false;
         }
@@ -165,10 +236,10 @@ bool WriteFiles(const fs::path& root, const Files& files) {
     return true;
 }
 
-void RemoveSettingsFiles(const fs::path& root) {
+void RemoveSettingsFiles(const Location& location, const Files& files) {
     std::error_code ec;
-    for (const auto& [name, contents] : ReadFiles(root)) {
-        fs::remove(root / U8Path(name), ec);
+    for (const auto& [name, contents] : files) {
+        fs::remove(location.PathOf(name), ec);
     }
 }
 
@@ -402,6 +473,28 @@ void RemoveSetting(CSimpleIniA& ini, const char* section, const std::string& key
 
 // Moves the paths inside the source install's directories to this install's, and drops the paths
 // this machine lacks. True when it changed the file.
+// The paths of a value that holds several, such as the recent files ("a, b").
+std::optional<std::vector<std::string>> PathList(const std::string& value) {
+    if (value.find(", ") == std::string::npos) {
+        return std::nullopt;
+    }
+    std::vector<std::string> paths;
+    std::size_t start = 0;
+    for (std::size_t end; start <= value.size(); start = end + 2) {
+        end = value.find(", ", start);
+        if (end == std::string::npos) {
+            end = value.size();
+        }
+        paths.push_back(Slashes(value.substr(start, end - start)));
+        if (!IsAbsolutePath(paths.back())) {
+            return std::nullopt;
+        }
+    }
+    return paths;
+}
+
+// Moves the paths inside the source install's directories to this install's, and drops the paths
+// this machine lacks. True when it changed the file.
 bool MapPaths(CSimpleIniA& ini, const std::string& file, const PathRules& rules,
               const CSimpleIniA* local, ImportPlan& plan) {
     bool changed = false;
@@ -409,7 +502,23 @@ bool MapPaths(CSimpleIniA& ini, const std::string& file, const PathRules& rules,
         if (IsFlag(key)) {
             continue;
         }
-        const auto value = Slashes(Unquote(ini.GetValue(section.c_str(), key.c_str(), "")));
+        const auto raw = Unquote(ini.GetValue(section.c_str(), key.c_str(), ""));
+        if (const auto paths = PathList(raw)) {
+            // Lists are histories of this kind, so missing entries leave quietly.
+            std::string kept;
+            for (const auto& path : *paths) {
+                const auto here = rules.Move(path).value_or(path);
+                if (rules.Keeps(here)) {
+                    kept.append(kept.empty() ? "" : ", ").append(here);
+                }
+            }
+            if (kept != raw) {
+                ini.SetValue(section.c_str(), key.c_str(), Quote(kept).c_str());
+                changed = true;
+            }
+            continue;
+        }
+        const auto value = Slashes(raw);
         if (!IsAbsolutePath(value)) {
             continue;
         }
@@ -419,15 +528,18 @@ bool MapPaths(CSimpleIniA& ini, const std::string& file, const PathRules& rules,
             changed = true;
         }
     }
+    // This install's own values are taken as they are, even when their folder is gone too.
+    std::set<std::pair<std::string, std::string>> local_values;
     // Each removal can renumber an array, so look again from the start after every one.
     for (bool again = true; again;) {
         again = false;
         for (const auto& [section, key] : Entries(ini)) {
-            if (IsFlag(key)) {
+            if (IsFlag(key) || local_values.contains({section, key})) {
                 continue;
             }
-            const auto value = Slashes(Unquote(ini.GetValue(section.c_str(), key.c_str(), "")));
-            if (!IsAbsolutePath(value) || rules.Keeps(value)) {
+            const auto raw = Unquote(ini.GetValue(section.c_str(), key.c_str(), ""));
+            const auto value = Slashes(raw);
+            if (PathList(raw) || !IsAbsolutePath(value) || rules.Keeps(value)) {
                 continue;
             }
             PathChange change{file, section + "/" + key, value, {}};
@@ -445,6 +557,7 @@ bool MapPaths(CSimpleIniA& ini, const std::string& file, const PathRules& rules,
                             (local_key == key || local_key.starts_with(key + "\\"))) {
                             ini.SetValue(section.c_str(), local_key.c_str(),
                                          local->GetValue(section.c_str(), local_key.c_str(), ""));
+                            local_values.insert({section, local_key});
                         }
                     }
                 }
@@ -472,7 +585,7 @@ std::string Now() {
 
 } // namespace
 
-Bundle Collect() {
+std::optional<Bundle> Collect() {
     using Common::FS::EdenPath;
     Bundle bundle;
     bundle.manifest.build = Common::g_build_fullname;
@@ -485,7 +598,11 @@ Bundle Collect() {
     bundle.manifest.data_dir = Slashes(Common::FS::GetEdenPathString(EdenPath::EdenDir));
     bundle.manifest.config_dir = Slashes(Common::FS::GetEdenPathString(EdenPath::ConfigDir));
     bundle.manifest.cache_dir = Slashes(Common::FS::GetEdenPathString(EdenPath::CacheDir));
-    bundle.files = ReadFiles(ConfigDir());
+    auto files = ReadFiles(Live());
+    if (!files) {
+        return std::nullopt;
+    }
+    bundle.files = std::move(*files);
     for (auto& [name, contents] : bundle.files) {
         if (IsIni(name)) {
             auto ini = LoadIni(contents);
@@ -592,52 +709,61 @@ ImportPlan Plan(const Bundle& bundle) {
 }
 
 bool Apply(const ImportPlan& plan) {
-    const auto config_dir = ConfigDir();
-    const auto backup = config_dir / BackupDir;
-    auto staging = backup;
-    staging += ".tmp";
+    const auto live = Live();
+    const auto backup = Backup();
+    Location staging{backup.root, {}};
+    staging.root += ".tmp";
+    staging.switches = staging.root / SwitchesFile;
     std::error_code ec;
-    fs::remove_all(staging, ec);
-    if (!fs::create_directories(staging, ec) || !WriteFiles(staging, ReadFiles(config_dir))) {
+    fs::remove_all(staging.root, ec);
+    // Every current settings file goes into the copy, or nothing is imported.
+    const auto current = ReadFiles(live);
+    bool copied = current && fs::create_directories(staging.root, ec);
+    if (copied) {
+        MakePrivate(staging.root, true);
+        copied = WriteFiles(staging, *current);
+    }
+    if (copied) {
+        fs::remove_all(backup.root, ec);
+        fs::rename(staging.root, backup.root, ec);
+        copied = !ec;
+    }
+    if (!copied) {
         LOG_ERROR(Config, "Could not keep a copy of the current settings; nothing was imported");
-        fs::remove_all(staging, ec);
+        fs::remove_all(staging.root, ec);
         return false;
     }
-    fs::remove_all(backup, ec);
-    fs::rename(staging, backup, ec);
-    if (ec) {
-        LOG_ERROR(Config, "Could not keep a copy of the current settings; nothing was imported");
-        fs::remove_all(staging, ec);
-        return false;
-    }
-    if (!WriteFiles(config_dir, plan.files)) {
+    if (!WriteFiles(live, plan.files)) {
         RestoreBackup();
         return false;
     }
     LOG_INFO(Config, "Imported {} settings files; the previous ones are in {}", plan.files.size(),
-             Common::FS::PathToUTF8String(backup));
+             Common::FS::PathToUTF8String(backup.root));
     return true;
 }
 
 bool HasBackup() {
     std::error_code ec;
-    return fs::is_directory(ConfigDir() / BackupDir, ec);
+    return fs::is_directory(Backup().root, ec);
 }
 
 bool RestoreBackup() {
     if (!HasBackup()) {
         return false;
     }
-    const auto config_dir = ConfigDir();
-    const auto backup = config_dir / BackupDir;
-    const auto files = ReadFiles(backup);
-    RemoveSettingsFiles(config_dir);
-    if (!WriteFiles(config_dir, files)) {
+    const auto live = Live();
+    const auto files = ReadFiles(Backup());
+    const auto current = ReadFiles(live);
+    if (!files || !current) {
+        return false;
+    }
+    RemoveSettingsFiles(live, *current);
+    if (!WriteFiles(live, *files)) {
         return false;
     }
     std::error_code ec;
-    fs::remove_all(backup, ec);
-    LOG_INFO(Config, "Restored the {} settings files from before the import", files.size());
+    fs::remove_all(Backup().root, ec);
+    LOG_INFO(Config, "Restored the {} settings files from before the import", files->size());
     return true;
 }
 
