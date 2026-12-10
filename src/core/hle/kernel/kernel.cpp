@@ -82,6 +82,11 @@ struct KernelCore::Impl {
     // And we have the guarantee that the data won't move out of the way so we can safely
     // take a reference to it. This isn't always universally true but this is "global" data
     // so it will be statically given a TLS slot anyways.
+    //
+    // Guest threads are fibers that resume on whichever host core thread schedules them. Clang
+    // computes a thread_local's address once per function, so the KernelCore accessors of this
+    // state stay out of line: inlined (LTO) into a caller that sleeps, they would keep reading
+    // the host thread the caller started on (#3343).
     static thread_local ThreadLocalData tls_data;
 
     explicit Impl(Core::System& system_, KernelCore& kernel_) : system{system_} {
@@ -1021,7 +1026,7 @@ const Kernel::PhysicalCore& KernelCore::PhysicalCore(std::size_t id) const {
     return *impl->cores[id];
 }
 
-size_t KernelCore::CurrentPhysicalCoreIndex() const {
+LICHII_NO_INLINE size_t KernelCore::CurrentPhysicalCoreIndex() const {
     const u32 core_id = impl->GetCurrentHostThreadID();
     if (core_id >= Core::Hardware::NUM_CPU_CORES) {
         return Core::Hardware::NUM_CPU_CORES - 1;
@@ -1037,7 +1042,7 @@ const Kernel::PhysicalCore& KernelCore::CurrentPhysicalCore() const {
     return *impl->cores[CurrentPhysicalCoreIndex()];
 }
 
-Kernel::KScheduler* KernelCore::CurrentScheduler() {
+LICHII_NO_INLINE Kernel::KScheduler* KernelCore::CurrentScheduler() {
     if (auto const core_id = impl->GetCurrentHostThreadID(); core_id < Core::Hardware::NUM_CPU_CORES)
         return std::addressof(*impl->schedulers[core_id]);
     return {}; // This is expected when called from not a guest thread
@@ -1228,15 +1233,15 @@ void KernelCore::RunOnGuestCoreProcess(std::string&& process_name, std::function
     ASSERT(R_SUCCEEDED(thread->Run(*this)));
 }
 
-u32 KernelCore::GetCurrentHostThreadID() const {
+LICHII_NO_INLINE u32 KernelCore::GetCurrentHostThreadID() const {
     return impl->GetCurrentHostThreadID();
 }
 
-KThread* KernelCore::GetCurrentEmuThread() const {
+LICHII_NO_INLINE KThread* KernelCore::GetCurrentEmuThread() const {
     return impl->GetCurrentEmuThread(Impl::tls_data);
 }
 
-void KernelCore::SetCurrentEmuThread(KThread* thread) {
+LICHII_NO_INLINE void KernelCore::SetCurrentEmuThread(KThread* thread) {
     impl->SetCurrentEmuThread(thread);
 }
 
@@ -1392,11 +1397,11 @@ const KMemoryLayout& KernelCore::MemoryLayout() const {
     return *impl->memory_layout;
 }
 
-bool KernelCore::IsPhantomModeForSingleCore() const {
+LICHII_NO_INLINE bool KernelCore::IsPhantomModeForSingleCore() const {
     return impl->IsPhantomModeForSingleCore();
 }
 
-void KernelCore::SetIsPhantomModeForSingleCore(bool value) {
+LICHII_NO_INLINE void KernelCore::SetIsPhantomModeForSingleCore(bool value) {
     impl->SetIsPhantomModeForSingleCore(value);
 }
 

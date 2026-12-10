@@ -65,6 +65,7 @@ Users report game bugs with Lichii logs (`eden_log.txt`, `eden_log.txt.old`). Ea
 | 040074F013262001 | Xenoblade Chronicles 3 - Nintendo Switch 2 Edition |
 | 0400453019AA8001 | Xenoblade Chronicles X: Definitive Edition - Nintendo Switch 2 Edition |
 | 04003DC020784000 | Shine Post: Be Your Idol! |
+| 04009570209F8000 | Hogwarts Legacy |
 
 Add ids here when a report identifies a new game.
 
