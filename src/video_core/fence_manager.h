@@ -130,7 +130,9 @@ private:
             return;
         }
         skipped_fences = 0;
-        should_flush |= query_cache.HasUncommittedFlushes();
+        // A forced fence keeps its completion: stubbed, it would run its operation before the host
+        // GPU reached the work it frees memory for.
+        should_flush |= forced_wait || query_cache.HasUncommittedFlushes();
         query_cache.CommitAsyncFlushes();
         if constexpr (can_async_check) {
             if (!should_flush && committed_flushes == 0 && !forced_wait) {
@@ -194,6 +196,7 @@ private:
             }
         }
         pending_flushes.push_back(committed_flushes);
+        pending_forced.push_back(forced_wait);
         QueueFence(new_fence);
         if (!delay_fence) {
             func();
@@ -476,8 +479,12 @@ private:
     void TryReleasePendingFences() {
         while (!fences.empty()) {
             TFence& current_fence = fences.front();
-            if (ShouldWait() && !IsFenceSignaled(current_fence)) {
-                if constexpr (force_wait) {
+            // A forced fence runs its operation only once the host GPU has finished the work
+            // before it, whatever the caches are waiting for: memory is freed there.
+            if (const bool forced = pending_forced.front();
+                forced ? !IsFenceSignaled(current_fence)
+                       : (ShouldWait() && !IsFenceSignaled(current_fence))) {
+                if (forced || force_wait) {
                     WaitFence(current_fence);
                 } else {
                     return;
@@ -486,6 +493,7 @@ private:
             VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Fence);
             PopAsyncFlushes(pending_flushes.front());
             pending_flushes.pop_front();
+            pending_forced.pop_front();
             auto operations = std::move(pending_operations.front());
             pending_operations.pop_front();
             auto hold = std::move(pending_holds.front());
@@ -534,6 +542,7 @@ private:
             pending_operations.pop_front();
             pending_holds.pop_front();
             pending_flushes.pop_front();
+            pending_forced.pop_front();
         };
         while (!stop_token.stop_requested()) {
             {
@@ -563,6 +572,8 @@ private:
             }
             {
                 std::unique_lock lock(guard);
+                // A forced fence is never stubbed, so it joins the batch only once the host GPU
+                // reached it: its operation frees memory that work in flight still reads.
                 while (batch.size() < MaxBatch && !fences.empty() &&
                        (fences.front()->IsStubbed() || IsFenceSignaled(fences.front()))) {
                     take_front();
@@ -770,6 +781,7 @@ private:
     /// from 64 operations at most fences: ~30 a fence at Ocarina of Time's water, in bursts).
     std::vector<OperationList> spare_operations; ///< Guarded by uncommitted_guard
     std::deque<u8> pending_flushes; ///< Per fence: the caches that committed downloads
+    std::deque<bool> pending_forced; ///< Per fence: it waits for the host GPU whatever it owes
     u32 skipped_fences{}; ///< Empty fences skipped since the last one made (GPU thread only)
 
     std::mutex guard;

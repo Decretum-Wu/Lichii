@@ -39,6 +39,17 @@ struct Cache {
     void PopAsyncFlushes() {}
 };
 
+// Nothing for the caches to wait for: a fence here is stubbed unless it is forced to complete.
+struct QuietCache {
+    std::mutex mutex;
+    bool HasUncommittedFlushes() const { return false; }
+    bool HasAsyncFlushWork() const { return false; }
+    bool ShouldWaitAsyncFlushes() const { return false; }
+    void AccumulateFlushes() {}
+    void CommitAsyncFlushes() {}
+    void PopAsyncFlushes() {}
+};
+
 struct Fence : VideoCommon::FenceBase {
     Fence(bool stubbed, u64 tick_) : FenceBase{stubbed}, tick{tick_} {}
     u64 tick;
@@ -119,6 +130,60 @@ protected:
         submission.wrong_owner |= std::this_thread::get_id() != submission.owner;
         submission.submitted = queued;
         ++submissions;
+        submission.cv.notify_all();
+    }
+
+private:
+    Submission& submission;
+};
+
+struct QuietTraits {
+    using FenceType = std::shared_ptr<Fence>;
+    using TextureCacheType = QuietCache;
+    using BufferCacheType = QuietCache;
+    using QueryCacheType = QuietCache;
+    static constexpr bool HAS_ASYNC_CHECK = true;
+};
+
+class QuietFenceManager final : public VideoCommon::FenceManager<QuietTraits> {
+public:
+    QuietFenceManager(VideoCore::RasterizerInterface& rasterizer_, Tegra::GPU& gpu_,
+                      QuietCache& texture, QuietCache& buffer, QuietCache& query,
+                      Submission& submission_)
+        : VideoCommon::FenceManager<QuietTraits>{rasterizer_, gpu_, texture, buffer, query},
+          submission{submission_} {}
+
+    ~QuietFenceManager() override {
+        StopFenceThread();
+    }
+
+    u64 queued{};
+
+protected:
+    std::shared_ptr<Fence> CreateFence(bool stubbed) override {
+        return std::make_shared<Fence>(stubbed, queued + 1);
+    }
+
+    void QueueFence(std::shared_ptr<Fence>& fence) override {
+        queued = fence->tick;
+    }
+
+    bool IsFenceSignaled(std::shared_ptr<Fence>& fence) const override {
+        std::scoped_lock lock{submission.mutex};
+        return submission.submitted >= fence->tick;
+    }
+
+    void WaitFence(std::shared_ptr<Fence>& fence) override {
+        std::unique_lock lock{submission.mutex};
+        if (!submission.cv.wait_for(lock, std::chrono::seconds{2},
+                                    [&] { return submission.submitted >= fence->tick; })) {
+            submission.timed_out.store(true);
+        }
+    }
+
+    void SubmitDeferredWork() override {
+        std::scoped_lock lock{submission.mutex};
+        submission.submitted = queued;
         submission.cv.notify_all();
     }
 
@@ -238,6 +303,42 @@ TEST_CASE("A forced fence wait under Immediate fences waits for the fences befor
         open_gate();
         REQUIRE(waiter.wait_for(std::chrono::seconds{2}) == std::future_status::ready);
         REQUIRE_FALSE(first_wait.load());
+        REQUIRE_FALSE(submission.timed_out.load());
+    }
+}
+
+TEST_CASE("A forced fence with nothing to download still waits for the host GPU",
+          "[video_core][split_fence_wait]") {
+    ScopedSystemTestContext context;
+    Core::System system;
+    Tegra::GPU gpu{system, false, false};
+    Null::RasterizerNull rasterizer{gpu};
+    QuietCache texture, buffer, query;
+    Submission submission;
+    const auto previous = Settings::values.gpu_fence_behavior.GetValue();
+    SCOPE_EXIT { Settings::values.gpu_fence_behavior.SetValue(previous); };
+    Settings::values.gpu_fence_behavior.SetValue(Settings::GpuFenceBehavior::Immediate);
+
+    std::atomic<bool> callback{};
+    {
+        QuietFenceManager manager{rasterizer, gpu, texture, buffer, query, submission};
+        // The backing release of nx2:gpu: its callback frees pages that command lists in flight
+        // still read. With no downloads pending a stubbed fence ran it at once, so it waits here
+        // until the host GPU reaches the fence.
+        manager.SignalFence([&] { callback.store(true); }, true);
+        for (int i = 0; i < 50 && !callback.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        }
+        REQUIRE_FALSE(callback.load());
+        {
+            std::scoped_lock lock{submission.mutex};
+            submission.submitted = manager.queued;
+        }
+        submission.cv.notify_all();
+        for (int i = 0; i < 200 && !callback.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        }
+        REQUIRE(callback.load());
         REQUIRE_FALSE(submission.timed_out.load());
     }
 }
