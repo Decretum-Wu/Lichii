@@ -106,7 +106,9 @@ private:
     std::optional<std::string> previous_switches_base;
 };
 
-bool Contains(const std::string& text, const std::string& part) {
+// SimpleIni ends lines with \r\n on Windows.
+bool Contains(std::string text, const std::string& part) {
+    std::erase(text, '\r');
     return text.find(part) != std::string::npos;
 }
 
