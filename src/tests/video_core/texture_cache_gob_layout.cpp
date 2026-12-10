@@ -2028,6 +2028,8 @@ TEST_CASE("A DMA copy is accelerated only into an image level its rectangle fits
     CHECK(target(short_operand, 8, 4) == NULL_IMAGE_ID);
     CHECK(False(Access::Image(*f.cache, tall).flags & ImageFlagBits::GpuModified));
     CHECK(f.runtime.downloads == 3);
+}
+
 TEST_CASE("NativeOrderRanges balances page traps across sub-page and full-page transitions",
           "[video_core][texture_cache][gob_layout]") {
     VideoCommon::NativeOrderRanges ranges;
