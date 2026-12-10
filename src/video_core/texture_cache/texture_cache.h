@@ -4195,6 +4195,16 @@ ImageId TextureCache<P>::DmaImageId(const Tegra::DMA::ImageOperand& operand,
                         operand.params.origin.y.Value(), base->level, image.gpu_addr,
                         level_size.width, level_size.height);
         }
+        // That copy writes the image's guest bytes back without reading them from the image
+        // first: unless it covers the whole image, save what only the GPU holds.
+        const bool covers_image = is_upload && image.info.resources.levels == 1 &&
+                                  image.info.resources.layers == 1 &&
+                                  operand.params.origin.x.Value() == 0 &&
+                                  operand.params.origin.y.Value() == 0 &&
+                                  right >= level_size.width && bottom >= level_size.height;
+        if (is_upload && !covers_image) {
+            DownloadMemory(image.cpu_addr, image.guest_size_bytes);
+        }
         return NULL_IMAGE_ID;
     }
     return dst_id;

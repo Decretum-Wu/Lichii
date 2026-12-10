@@ -81,7 +81,7 @@ struct TestImage;
 
 struct TestRuntime {
     TestAsyncBuffer DownloadStagingBuffer(size_t size, bool deferred = false) {
-        REQUIRE(deferred);
+        REQUIRE((deferred || sync_downloads));
         ++downloads;
         if (separate_downloads) {
             // Several held at once (the collector's write-back batch): one buffer each, as many
@@ -197,6 +197,8 @@ struct TestRuntime {
     /// buffers.
     bool allow_finish{};
     u32 finishes{};
+    /// DownloadMemory's staging, which is not deferred.
+    bool sync_downloads{};
     bool separate_downloads{};
     std::deque<std::vector<u8>> download_buffers;
     size_t reserved_downloads{};
@@ -1892,12 +1894,18 @@ TEST_CASE("A DMA copy is accelerated only into an image level its rectangle fits
     // one GOB tall, so FindDMAImage matches them, and the upload's second row would be copied
     // past the image's last row (VUID-vkCmdCopyBufferToImage-imageSubresource-07972).
     Fixture f;
+    f.runtime.allow_finish = true;
+    f.runtime.sync_downloads = true;
     constexpr GPUVAddr gpu_addr = 0x100000;
     auto info = MakeInfo();
     info.format = PixelFormat::R16G16B16A16_FLOAT;
     info.size = {8, 1, 1};
     const auto id = Access::Insert(*f.cache, info, gpu_addr, 0x10000);
-    Access::Image(*f.cache, id).flags |= ImageFlagBits::GpuModified;
+    std::vector<u8> texels(64);
+    for (size_t i = 0; i < texels.size(); ++i) {
+        texels[i] = static_cast<u8>(i + 1);
+    }
+    Access::WriteGpu(*f.cache, id, texels);
 
     const auto operand = [](u32 bytes_per_pixel, u32 width, u32 height, u32 x, u32 y) {
         Tegra::DMA::ImageOperand result{};
@@ -1919,7 +1927,23 @@ TEST_CASE("A DMA copy is accelerated only into an image level its rectangle fits
     CHECK(target(operand(1, 64, 2, 0, 0), 64, 2) == NULL_IMAGE_ID);
     CHECK(target(operand(1, 72, 1, 0, 0), 72, 1) == NULL_IMAGE_ID);
     CHECK(target(operand(8, 8, 1, 0, 0), 8, 1) == id);
-    CHECK(target(operand(8, 8, 2, 0, 1), 8, 1) == NULL_IMAGE_ID);
     CHECK(target(operand(8, 8, 1, 4, 0), 4, 1) == id);
-    CHECK(target(operand(8, 8, 1, 4, 0), 5, 1) == NULL_IMAGE_ID);
+    // Those that cover the whole image need nothing from it.
+    CHECK(f.runtime.downloads == 0);
+
+    // One that writes only part of it leaves the guest copy the rest: the image's texels.
+    std::vector<u8> expected(CalculateGuestSizeInBytes(info));
+    Tegra::Texture::SwizzleTexture(expected, texels, 8, 8, 1, 1, 0, 0, 0, info.native_tiling);
+    for (const u32 y : {0U, 1U}) {
+        CAPTURE(y);
+        Access::WriteGpu(*f.cache, id, texels);
+        // Past the right edge from the middle of the row, then below the image.
+        const u32 x = y == 0 ? 4 : 0;
+        CHECK(target(operand(8, 8, 2, x, y), y == 0 ? 5 : 8, 1) == NULL_IMAGE_ID);
+        CHECK(False(Access::Image(*f.cache, id).flags & ImageFlagBits::GpuModified));
+        std::vector<u8> guest(expected.size());
+        f.memory->ReadBlockUnsafe(gpu_addr, guest.data(), guest.size());
+        CHECK(guest == expected);
+    }
+    CHECK(f.runtime.downloads == 2);
 }
