@@ -2365,10 +2365,20 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             [[fallthrough]];
         case 0x305: case 0xb05: case 0xd05: { // F2I NTZ, register/constant-buffer/uniform source
             const u32 mode = insn.words[2] & ~(opcode == 0xd05 ? 0x08000000U : 0U);
+            // Bits 75-76 are the destination width as a log2 of its byte count (0: 8, 1: 16,
+            // 2: 32, 3: 64) and bits 84-85 the source's; bit 72 signs the result, 78-79 round it.
+            const u32 dest_size = insn.Bits(75, 2);
             const bool signed_half = opcode == 0x305 && (mode == 0x00103100 || mode == 0x00107100);
-            const bool half = signed_half || (opcode == 0x305 && (mode & ~0x100U) == 0x0010f000);
+            // F16 source, round to zero: [U|S]32.F16 above and [U|S]16.F16 with a 16-bit
+            // destination (Metroid Prime 4's F2I.U16.F16.RZ).
+            const bool half = signed_half || (opcode == 0x305 && (dest_size == 1 || dest_size == 2) &&
+                                              (mode & ~0x1900U) == 0x0010e000);
             const bool small = (mode & ~0xc000U) == 0x00212800;
             const bool short_trunc = opcode == 0x305 && (mode & ~0x100U) == 0x0021e800;
+            const bool half_16 = half && dest_size == 1;
+            // Maxwell's F2I clamps a 16-bit destination itself; only the 32-bit ones need the
+            // 2^32 clamp and the saturation mask the sequence below keeps.
+            const bool dest_16 = small || short_trunc || half_16;
             // Bit 62: |Rs| on the register form, and |c[..]| on the constant-buffer form; bit 63
             // negates either.
             const bool absolute = opcode != 0xd05 && !half && insn.Bits(62, 1);
@@ -2379,7 +2389,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 word && (insn.Bits(78, 2) == 2 || (insn.Bits(78, 2) == 3 && !insn.Bits(80, 1)));
             if ((!half && !small && !short_trunc && !byte && !word) ||
                 (signed_half && (insn.Bits(24, 8) || (insn.words[3] & 0xc00001ffU))) ||
-                ((byte || small || short_trunc || extended_word) &&
+                ((byte || small || short_trunc || half_16 || extended_word) &&
                  (insn.Bits(24, 8) || (insn.words[3] & 0xc00001ffU) ||
                   (opcode == 0xb05 && small && insn.Bits(59, 3)) ||
                   insn.Bits(91, 1) != static_cast<u32>(opcode == 0xd05))) ||
@@ -2441,7 +2451,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                      (u64{source} << 20) | (u64{7} << 39) | (u64{7} << 48));
                 emit(0x5c40000000000000ULL | predicate | 250 | (u64{source} << 8) |
                      (u64{250} << 20) | (u64{7} << 48));
-                if (!small && !short_trunc) {
+                if (!dest_16) {
                 mov_imm(252, 0x4f800000);
                 emit(0x5800000000000000ULL | predicate | 251 | (u64{250} << 8) |
                      (u64{252} << 20) | (u64{7} << 39) | (u64{6} << 48));
@@ -2451,10 +2461,10 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 }
                 source = 250;
             }
-            emit(base(0x5cb0000000000000ULL) | (u64{small || short_trunc ? 1U : 2U} << 8) | (u64{2} << 10) |
+            emit(base(0x5cb0000000000000ULL) | (u64{dest_16 ? 1U : 2U} << 8) | (u64{2} << 10) |
                  (u64{is_signed} << 12) | (u64{source} << 20) |
                  (u64{insn.Bits(78, 2)} << 39) | (u64{insn.Bits(80, 1)} << 44));
-            if (!is_signed && !small && !short_trunc && !byte) {
+            if (!is_signed && !dest_16 && !byte) {
                 emit(base(0x5c40000000000000ULL) | (dest << 8) | (u64{251} << 20) |
                      (u64{1} << 41) | (u64{7} << 48));
             }
