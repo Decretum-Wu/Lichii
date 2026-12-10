@@ -62,6 +62,7 @@ namespace VideoCommon {
 inline constexpr u64 DkbProgramId = 0x040074A01BF12000ULL;
 inline constexpr u64 TotkNs2eProgramId = 0x0400F2C0115B6001ULL;
 inline constexpr u64 BotwNs2eProgramId = 0x04007EF00011E001ULL;
+inline constexpr u64 Mp4Ns2eProgramId = 0x040019A01E2F2001ULL;
 
 [[nodiscard]] inline bool UsesXenobladeLutLayout(u64 program_id) {
     return program_id == 0x0400E95004038001ULL || program_id == 0x0400FF500E34A001ULL ||
@@ -76,9 +77,15 @@ inline constexpr u64 BotwNs2eProgramId = 0x04007EF00011E001ULL;
     return program_id == TotkNs2eProgramId || program_id == BotwNs2eProgramId;
 }
 
+/// Switch 2 Editions (TotK, BotW, Metroid Prime 4) whose hinted textures (header word 2 bit 24)
+/// upload Switch 1 texels in the Maxwell GOB order across every single-sample block-linear format.
+[[nodiscard]] inline bool UsesAllFormatHintedMaxwellGob(u64 program_id) {
+    return IsZeldaSwitch2Title(program_id) || program_id == Mp4Ns2eProgramId;
+}
+
 /// Titles whose hinted textures (header word 2 bit 24) hold texels in the Maxwell GOB order.
 [[nodiscard]] inline bool UsesHintedMaxwellGob(u64 program_id) {
-    return UsesXenobladeLutLayout(program_id) || IsZeldaSwitch2Title(program_id);
+    return UsesXenobladeLutLayout(program_id) || UsesAllFormatHintedMaxwellGob(program_id);
 }
 
 /// Whether `image` still holds GPU-written native-order contents (not replaced by guest writes or
@@ -1524,7 +1531,7 @@ bool TextureCache<P>::WriteBackImage(const ImageBase& image,
     }
     SwizzleKeeping(*memory, image.gpu_addr, image.info, copies, data, keep);
     const bool clear_native_order = !image.info.native_tiling;
-    if (stale_pages.Count() == 0 && (!clear_native_order || native_order_pages.Count() == 0)) {
+    if (stale_pages.Count() == 0 && (!clear_native_order || native_order_pages.Empty())) {
         return true;
     }
     if (False(image.flags & ImageFlagBits::Sparse)) {
@@ -1538,7 +1545,7 @@ bool TextureCache<P>::WriteBackImage(const ImageBase& image,
 template <class P>
 void TextureCache<P>::ClearStaleGpu(Tegra::MemoryManager& memory, GPUVAddr gpu_addr, size_t size,
                                     bool clear_native_order) {
-    if (stale_pages.Count() == 0 && (!clear_native_order || native_order_pages.Count() == 0)) {
+    if (stale_pages.Count() == 0 && (!clear_native_order || native_order_pages.Empty())) {
         return;
     }
     // Each piece is contiguous in device memory (GetSubmappedRange splits where it is not).
@@ -4273,9 +4280,9 @@ bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
         }
     }
     if (mapped && !maxwell && !native) {
-        // TotK and BotW NS2E's hinted textures all take the Maxwell order, so memory no image
-        // covers yet is written in the order its first hinted upload will read.
-        return IsZeldaSwitch2Title(program_id);
+        // Titles whose hinted textures all take the Maxwell order write uncovered memory in the
+        // order its first hinted upload will read.
+        return UsesAllFormatHintedMaxwellGob(program_id);
     }
     return maxwell;
 }
@@ -4283,7 +4290,8 @@ bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
 template <class P>
 void TextureCache<P>::MarkNativeOrderAt(GPUVAddr gpu_addr, size_t size) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::MarkNativeOrderAt");
-    if (!gpu_memory->UsesNativeTiling() || !IsZeldaSwitch2Title(Settings::GetCurrentProgramID())) {
+    if (!gpu_memory->UsesNativeTiling() ||
+        !UsesAllFormatHintedMaxwellGob(Settings::GetCurrentProgramID())) {
         return;
     }
     for (const auto& [piece_addr, piece_size] :
@@ -4291,6 +4299,13 @@ void TextureCache<P>::MarkNativeOrderAt(GPUVAddr gpu_addr, size_t size) {
         native_order_pages.Mark(piece_addr, piece_size, [this](DAddr addr, u64 run_size) {
             page_filter.Mark(addr, run_size);
             device_memory.UpdatePagesCachedCount(addr, run_size, 1);
+        });
+        ForEachImageInRegion(piece_addr, piece_size, [&](ImageId, ImageBase& image) {
+            if (image.info.maxwell_gob_layout &&
+                image.cpu_addr < piece_addr + piece_size && image.cpu_addr_end > piece_addr) {
+                InvalidateXenobladeGobViews(image);
+            }
+            return false;
         });
     }
 }
@@ -5207,7 +5222,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     const GPUVAddr image_gpu_addr = config.Address() - layer_offset;
     ImageId image_id{};
     const u64 program_id = Settings::GetCurrentProgramID();
-    const bool any_format = IsZeldaSwitch2Title(program_id);
+    const bool any_format = UsesAllFormatHintedMaxwellGob(program_id);
     bool xenoblade_gob =
         native && UsesHintedMaxwellGob(program_id) && IsMaxwellGobUpload(info, config, any_format);
     if (xenoblade_gob && any_format) {
@@ -7053,7 +7068,7 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
     if (HasNativeGpuWrittenLayout(image) &&
         False(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous)) &&
-        IsZeldaSwitch2Title(Settings::GetCurrentProgramID())) {
+        UsesAllFormatHintedMaxwellGob(Settings::GetCurrentProgramID())) {
         native_order_pages.Mark(image.cpu_addr, image.guest_size_bytes,
                                 [this](DAddr addr, u64 size) {
                                     device_memory.UpdatePagesCachedCount(addr, size, 1);
@@ -7502,7 +7517,7 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     if (image.overlapping_images.empty() || !UsesHintedMaxwellGob(program_id)) {
         return;
     }
-    const bool zelda_ns2e = IsZeldaSwitch2Title(program_id);
+    const bool all_format_gob = UsesAllFormatHintedMaxwellGob(program_id);
     for (ImageId other_id : image.overlapping_images) {
         ImageBase& other = slot_images[other_id];
         if (image.info.native_tiling == other.info.native_tiling) {
@@ -7511,9 +7526,9 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
         // For Xenoblade titles, a 2D GOB-order copy is only dropped when this write's image covers
         // all of it: then its next lookup finds this image instead. A partly overlapping copy
         // would be looked up into the GOB order again and invalidated on every write, rebuilding
-        // the image tables each frame. For Zelda NS2E, any GPU-written native overlap forces the
-        // native lookup, so invalidate every overlapping GOB view.
-        if (!zelda_ns2e && other.info.type != ImageType::e3D &&
+        // the image tables each frame. For all-format hinted titles, any GPU-written native
+        // overlap forces the native lookup, so invalidate every overlapping GOB view.
+        if (!all_format_gob && other.info.type != ImageType::e3D &&
             (other.cpu_addr < image.cpu_addr || other.cpu_addr_end > image.cpu_addr_end)) {
             continue;
         }

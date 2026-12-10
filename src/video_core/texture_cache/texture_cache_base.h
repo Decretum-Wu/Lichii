@@ -1093,7 +1093,7 @@ private:
     /// order (written back) or stale. Kept tracked and cleared with stale_pages, so a CPU write
     /// (the game's own texels, in the Maxwell order) ends it; while marked, hinted views and DMA
     /// there keep the native order.
-    StalePages native_order_pages;
+    NativeOrderRanges native_order_pages;
     u64 tc_stale_skips{};        ///< Uploads skipped (last 600 frames)
     u64 tc_stale_skip_bytes{};
     u64 tc_stale_gpu_written{};  ///< Stale but buffer-written pages: uploaded after all
