@@ -1,7 +1,7 @@
 name: release-binaries
 
-# nightly.yml finds nightly runs of nx2's head by this name.
-run-name: ${{ inputs.nightly && format('release-binaries nightly {0}', github.sha) || '' }}
+# nightly.yml finds nightly runs of nx2's head by this name; test runs that don't publish differ.
+run-name: ${{ inputs.nightly && format('release-binaries nightly{0} {1}', !inputs.publish_release && ' test' || '', github.sha) || '' }}
 
 on:
   workflow_dispatch:

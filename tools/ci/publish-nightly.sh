@@ -38,14 +38,39 @@ if ! gh release view "$tag" --repo "$repo" --json tagName > /dev/null 2>&1; then
     exit 0
 fi
 
-gh release upload "$tag" "$@" --repo "$repo" --clobber
+# Upload under staged names first, so a failed upload leaves every current file in place. Staged
+# files an interrupted run left behind are deleted.
+assets() {
+    gh release view "$tag" --repo "$repo" --json assets --jq '.assets[] | "\(.apiUrl) \(.name)"'
+}
+staged=.next
+assets | while read -r url name; do
+    if [[ "$name" == *"$staged" ]]; then
+        gh release delete-asset "$tag" "$name" --repo "$repo" --yes
+    fi
+done
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+for file in "$@"; do
+    ln -s "$(realpath "$file")" "$stage/$(basename "$file")$staged"
+done
+gh release upload "$tag" "$stage"/* --repo "$repo"
+
+# Then swap each staged file in for the current one, and drop the files the build no longer makes.
+current=$(assets)
+names=$(cut -d' ' -f2- <<< "$current")
 keep=$(for file in "$@"; do basename "$file"; done)
-gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' |
-    while read -r name; do
-        if [ -n "$name" ] && ! grep -qxF -- "$name" <<< "$keep"; then
-            gh release delete-asset "$tag" "$name" --repo "$repo" --yes
+while read -r url name; do
+    if [[ "$name" == *"$staged" ]]; then
+        if grep -qxF -- "${name%"$staged"}" <<< "$names"; then
+            gh release delete-asset "$tag" "${name%"$staged"}" --repo "$repo" --yes
         fi
-    done
+        gh api --method PATCH "repos/$repo/releases/assets/${url##*/}" -f "name=${name%"$staged"}" \
+            > /dev/null
+    elif [ -n "$name" ] && ! grep -qxF -- "$name" <<< "$keep"; then
+        gh release delete-asset "$tag" "$name" --repo "$repo" --yes
+    fi
+done <<< "$current"
 move_tag
 gh release edit "$tag" --repo "$repo" --prerelease --latest=false --title "$title" \
     --notes-file "$notes"

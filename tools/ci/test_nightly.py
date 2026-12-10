@@ -1,5 +1,5 @@
-"""Runs nightly-check.sh and publish-nightly.sh against a fake gh that keeps the repository's
-tags, releases and runs in a JSON file. --jq filters go through the system jq."""
+"""Runs nightly-check.sh, publish-nightly.sh and prune-caches.sh against a fake gh that keeps the
+repository's tags, releases, runs and caches in a JSON file. --jq filters go through the system jq."""
 
 import json
 import os
@@ -49,6 +49,7 @@ FAKE_GH = textwrap.dedent(
         sys.exit(code)
 
     release = state.get("release")
+    ASSETS = "https://api.github.com/repos/test/lichii/releases/assets"
     if args[0] == "api":
         endpoint = next(a for a in args[1:] if a.startswith("repos/"))
         method = option("--method", "GET")
@@ -64,14 +65,24 @@ FAKE_GH = textwrap.dedent(
         elif method == "POST" and endpoint.endswith("/git/refs"):
             assert fields()["ref"] == "refs/tags/nightly"
             state["tag"] = fields()["sha"]
+        elif method == "PATCH" and "/releases/assets/" in endpoint:
+            old = endpoint.rsplit("/", 1)[1]
+            new = fields()["name"]
+            assert new not in release["assets"]
+            release["assets"] = sorted(set(release["assets"]) - {old} | {new})
         else:
             finish(2)
+    elif args[:2] == ["cache", "list"]:
+        out(state["caches"])
+    elif args[:2] == ["cache", "delete"]:
+        state["caches"] = [c for c in state["caches"] if str(c["id"]) != args[-1]]
     elif args[:2] == ["run", "list"]:
         out(state["runs"])
     elif args[:2] == ["release", "view"]:
         if not release:
             finish(1)
-        out({"tagName": "nightly", "assets": [{"name": n} for n in release["assets"]]})
+        out({"tagName": "nightly", "body": release["notes"],
+             "assets": [{"name": n, "apiUrl": f"{ASSETS}/{n}"} for n in release["assets"]]})
     elif args[:2] == ["release", "create"]:
         assert "--verify-tag" in args and state.get("tag")
         files = [a for a in args[3:] if "/dist/" in a]
@@ -81,9 +92,12 @@ FAKE_GH = textwrap.dedent(
                             "prerelease": "--prerelease" in args,
                             "latest": "--latest=false" not in args}
     elif args[:2] == ["release", "upload"]:
-        assert "--clobber" in args
-        files = [a for a in args[3:] if "/dist/" in a]
-        release["assets"] = sorted(set(release["assets"]) | {os.path.basename(f) for f in files})
+        assert "--clobber" not in args
+        if state.get("fail_upload"):
+            finish(1)
+        names = {os.path.basename(f) for f in args[3:args.index("--repo")]}
+        assert not names & set(release["assets"]), "an upload without --clobber fails on a taken name"
+        release["assets"] = sorted(set(release["assets"]) | names)
     elif args[:2] == ["release", "delete-asset"]:
         release["assets"].remove(args[3])
     elif args[:2] == ["release", "edit"]:
@@ -137,13 +151,33 @@ class NightlyScripts(unittest.TestCase):
                               env=self.env, capture_output=True, text=True)
 
     @staticmethod
-    def run_of(sha, status="completed", conclusion="success"):
-        return {"displayTitle": f"release-binaries nightly {sha}", "status": status,
-                "conclusion": conclusion}
+    def run_of(sha, status="completed", conclusion="success", test=False):
+        return {"displayTitle": f"release-binaries nightly{' test' if test else ''} {sha}",
+                "status": status, "conclusion": conclusion}
+
+    @staticmethod
+    def release_of(sha, *assets):
+        return {"assets": list(assets), "title": "old", "notes": f"Nightly build of `nx2` at {sha}.",
+                "prerelease": True, "latest": False}
 
     def test_no_build_when_the_nightly_has_the_head(self):
-        self.save(head=NEW, tag=NEW)
+        self.save(head=NEW, tag=NEW, release=self.release_of(NEW))
         self.assertEqual(self.check(), {"sha": NEW, "dispatch": "false"})
+
+    def test_build_when_only_the_tag_has_the_head(self):
+        # A first publish cancelled between creating the tag and the release.
+        self.save(head=NEW, tag=NEW, runs=[self.run_of(NEW, conclusion="cancelled")])
+        self.assertEqual(self.check(), {"sha": NEW, "dispatch": "true"})
+        self.save(head=NEW, tag=NEW, release=self.release_of(OLD))
+        self.assertEqual(self.check(), {"sha": NEW, "dispatch": "true"})
+
+    def test_test_runs_do_not_block_the_nightly(self):
+        for status, conclusion in (("in_progress", ""), ("completed", "success"),
+                                   ("completed", "failure")):
+            with self.subTest(status=status, conclusion=conclusion):
+                self.save(head=NEW, tag=OLD, release=self.release_of(OLD),
+                          runs=[self.run_of(NEW, status, conclusion, test=True)])
+                self.assertEqual(self.check()["dispatch"], "true")
 
     def test_build_when_nx2_moved(self):
         self.save(head=NEW, tag=OLD, runs=[self.run_of(OLD), {"displayTitle": "release-binaries",
@@ -181,8 +215,9 @@ class NightlyScripts(unittest.TestCase):
 
     def test_update_replaces_files_before_the_tag_and_notes(self):
         self.save(head=NEW, tag=OLD,
-                  release={"assets": ["lichii-linux-x86_64.AppImage", "lichii-dropped.zip"],
-                           "title": "old", "notes": OLD, "prerelease": True, "latest": False})
+                  release=self.release_of(OLD, "lichii-linux-x86_64.AppImage",
+                                          "lichii-dropped.zip",
+                                          "lichii-windows-x86_64.zip.next"))
         result = self.publish(NEW, f"Nightly build of `nx2` at {NEW}.",
                               "lichii-linux-x86_64.AppImage", "lichii-windows-x86_64.zip")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -192,14 +227,39 @@ class NightlyScripts(unittest.TestCase):
                          ["lichii-linux-x86_64.AppImage", "lichii-windows-x86_64.zip"])
         self.assertIn(NEW, state["release"]["notes"])
         self.assertFalse(state["release"]["latest"])
-        steps = [" ".join(call[:2]) for call in state["log"]]
+        log = state["log"]
+        steps = [" ".join(call[:2]) for call in log]
+        leftover = log.index(["release", "delete-asset", "nightly",
+                              "lichii-windows-x86_64.zip.next", "--repo", "test/lichii", "--yes"])
         upload = steps.index("release upload")
-        delete = steps.index("release delete-asset")
-        move = next(i for i, call in enumerate(state["log"]) if "PATCH" in call)
+        self.assertEqual(sorted(os.path.basename(f) for f in log[upload][3:5]),
+                         ["lichii-linux-x86_64.AppImage.next", "lichii-windows-x86_64.zip.next"])
+        replace = log.index(["release", "delete-asset", "nightly", "lichii-linux-x86_64.AppImage",
+                             "--repo", "test/lichii", "--yes"])
+        renames = [i for i, call in enumerate(log)
+                   if "PATCH" in call and any("/releases/assets/" in a for a in call)]
+        stale = log.index(["release", "delete-asset", "nightly", "lichii-dropped.zip",
+                           "--repo", "test/lichii", "--yes"])
+        move = next(i for i, call in enumerate(log)
+                    if "PATCH" in call and any(a.endswith("/git/refs/tags/nightly") for a in call))
         edit = steps.index("release edit")
-        self.assertLess(upload, delete)
-        self.assertLess(delete, move)
+        self.assertEqual(len(renames), 2)
+        self.assertLess(leftover, upload)
+        self.assertLess(upload, replace)
+        self.assertLess(replace, min(renames))
+        self.assertLess(max(renames + [stale]), move)
         self.assertLess(move, edit)
+
+    def test_a_failed_upload_keeps_the_published_files(self):
+        self.save(head=NEW, tag=OLD, fail_upload=True,
+                  release=self.release_of(OLD, "lichii-linux-x86_64.AppImage"))
+        result = self.publish(NEW, f"Nightly build of `nx2` at {NEW}.",
+                              "lichii-linux-x86_64.AppImage")
+        self.assertNotEqual(result.returncode, 0)
+        state = self.load()
+        self.assertEqual(state["release"]["assets"], ["lichii-linux-x86_64.AppImage"])
+        self.assertEqual(state["tag"], OLD)
+        self.assertIn(OLD, state["release"]["notes"])
 
     def test_refuses_notes_without_the_commit_and_short_shas(self):
         self.save(head=NEW, tag=OLD)
@@ -207,6 +267,28 @@ class NightlyScripts(unittest.TestCase):
         self.assertNotEqual(self.publish(NEW[:7], f"at {NEW[:7]}", "a.zip").returncode, 0)
         self.assertEqual(self.load()["tag"], OLD)
         self.assertNotIn("release", self.load())
+
+
+    def prune(self, saved):
+        return subprocess.run([str(HERE / "prune-caches.sh"), "^objects-linux-", saved],
+                              env=dict(self.env, GITHUB_REF="refs/heads/nx2"),
+                              capture_output=True, text=True, check=True)
+
+    def test_concurrent_prunes_keep_the_newest_cache(self):
+        caches = [{"id": 1, "key": "objects-linux-old", "createdAt": "2026-12-10T10:00:00Z"},
+                  {"id": 2, "key": "objects-linux-stable", "createdAt": "2026-12-10T11:00:00Z"},
+                  {"id": 3, "key": "objects-linux-nightly", "createdAt": "2026-12-10T11:05:00Z"},
+                  {"id": 4, "key": "cpm-linux-x", "createdAt": "2026-12-10T09:00:00Z"}]
+        self.save(caches=caches)
+        self.prune("objects-linux-stable")
+        self.prune("objects-linux-nightly")
+        self.assertEqual([c["id"] for c in self.load()["caches"]], [3, 4])
+
+    def test_prune_keeps_everything_without_the_saved_cache(self):
+        caches = [{"id": 1, "key": "objects-linux-old", "createdAt": "2026-12-10T10:00:00Z"}]
+        self.save(caches=caches)
+        self.prune("objects-linux-missing")
+        self.assertEqual(self.load()["caches"], caches)
 
 
 if __name__ == "__main__":

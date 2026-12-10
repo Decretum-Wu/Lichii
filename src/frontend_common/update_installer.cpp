@@ -254,11 +254,12 @@ bool Install(const fs::path& staging, const fs::path& install_dir, std::error_co
     std::set<fs::path> new_files;
     for (fs::recursive_directory_iterator it{staging, ec}, end; !ec && it != end;
          it.increment(ec)) {
-        if (!IsInstallable(*it, ec)) {
+        const auto relative = it->path().lexically_relative(staging);
+        if (IsProtected(relative)) {
+            it.disable_recursion_pending();
             continue;
         }
-        const auto relative = it->path().lexically_relative(staging);
-        if (!IsProtected(relative) && relative != fs::path{ManifestName}) {
+        if (IsInstallable(*it, ec) && relative != fs::path{ManifestName}) {
             new_files.insert(relative);
         }
     }
@@ -315,7 +316,9 @@ bool Install(const fs::path& staging, const fs::path& install_dir, std::error_co
             for (fs::recursive_directory_iterator it{entry.path(), ec}, end; !ec && it != end;
                  it.increment(ec)) {
                 const auto relative = it->path().lexically_relative(install_dir);
-                if (IsInstallable(*it, ec) && !IsProtected(relative)) {
+                if (IsProtected(relative)) {
+                    it.disable_recursion_pending();
+                } else if (IsInstallable(*it, ec)) {
                     stream << relative.generic_string() << '\n';
                 }
             }

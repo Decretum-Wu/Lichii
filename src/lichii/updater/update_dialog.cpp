@@ -119,7 +119,7 @@ QString FileName(const QString& path) {
 
 UpdateDialog::UpdateDialog(const Common::Net::Release& release, bool channel_switch,
                            const QString& running, QWidget* parent)
-    : Spotlight::Dialog(parent), ui(new Ui::UpdateDialog) {
+    : Spotlight::Dialog(parent), ui(new Ui::UpdateDialog), m_tag(release.tag) {
     ui->setupUi(this);
     SetIcon(u"cloud-arrow-down", Spotlight::Color::Accent());
     setFixedWidth(702);
@@ -493,11 +493,15 @@ void UpdateDialog::InstallPackage(const std::filesystem::path& root) {
     cleanup();
 
     LOG_INFO(Frontend, "Installed {} over {}", m_asset.filename, root.string());
+    // Stable builds before this one cannot restore an unpacked package from the Help menu.
+    const auto text =
+        m_tag == UpdateChecker::NightlyTag
+            ? tr("The new version is installed. Help › Restore Previous Version brings back this "
+                 "one. Restart now?")
+            : tr("The new version is installed. The previous one is kept in %1. Restart now?")
+                  .arg(QString::fromStdString((root / UpdateInstaller::BackupName).string()));
     const auto button = QtCommon::Frontend::Success(
-        tr("Update Installed"),
-        tr("The new version is installed. Help › Restore Previous Version brings back this one. "
-           "Restart now?"),
-        QtCommon::Frontend::Yes | QtCommon::Frontend::No);
+        tr("Update Installed"), text, QtCommon::Frontend::Yes | QtCommon::Frontend::No);
     if (button == QtCommon::Frontend::Yes) {
         Restart(parentWidget(), QCoreApplication::applicationFilePath());
     }
@@ -684,9 +688,22 @@ bool UpdateDialog::DownloadTo(const QString& filename) {
         !m_asset.sha256.empty() &&
         hash.result().toHex() != QByteArray::fromStdString(m_asset.sha256);
     if (wrong_size || wrong_hash) {
+        file.cancelWriting();
+        // A newer nightly can replace the file between the check and the download: get that one.
+        if (m_tag == UpdateChecker::NightlyTag && !std::exchange(m_refreshed, true)) {
+            if (const auto latest = Common::Net::GetRelease(m_tag); latest.release) {
+                for (const auto& asset : latest.release->GetPlatformAssets()) {
+                    if (asset.filename == m_asset.filename && asset.sha256 != m_asset.sha256) {
+                        LOG_INFO(Frontend, "{} was replaced by a newer nightly, downloading it",
+                                 m_asset.filename);
+                        m_asset = asset;
+                        return DownloadTo(filename);
+                    }
+                }
+            }
+        }
         LOG_ERROR(Frontend, "Downloaded {} does not match the published size or SHA-256",
                   m_asset.filename);
-        file.cancelWriting();
         QtCommon::Frontend::Critical(
             tr("Download failed verification"),
             tr("The file does not match the checksum GitHub published for it, so it was not "

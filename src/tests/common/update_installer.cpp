@@ -348,6 +348,16 @@ TEST_CASE("An unpacked archive's files are in its only folder", "[updater]") {
 }
 
 #ifdef __linux__
+namespace {
+std::string Quoted(const fs::path& path) {
+    std::string quoted = "'";
+    for (const char c : path.string()) {
+        quoted += c == '\'' ? std::string{"'\\''"} : std::string{c};
+    }
+    return quoted + "'";
+}
+} // namespace
+
 TEST_CASE("A release tar.gz installs over the unpacked package it runs from", "[updater]") {
     TempDir dir;
     const auto make_package = [](const fs::path& root, const std::string& version) {
@@ -369,11 +379,13 @@ TEST_CASE("A release tar.gz installs over the unpacked package it runs from", "[
     Put(install, "user/config/qt-config.ini", "my settings");
     // Linux keeps portable data in user/ of the working directory, which can be usr/bin.
     Put(install, "usr/bin/user/nand/save.bin", "my save");
+    Put(install, "usr/bin/user/nand/private/key.bin", "unreadable");
+    fs::permissions(install / "usr/bin/user/nand/private", fs::perms::none);
     make_package(dir.path / "release/lichii", "new");
     const auto archive = dir.path / "lichii-linux-x86_64.tar.gz";
-    REQUIRE(std::system(("tar -czf '" + archive.string() + "' -C '" +
-                         (dir.path / "release").string() + "' lichii")
-                            .c_str()) == 0);
+    REQUIRE(std::system(
+                ("tar -czf " + Quoted(archive) + " -C " + Quoted(dir.path / "release") + " lichii")
+                    .c_str()) == 0);
 
     const auto exe = install / "usr/bin/lichii";
     const auto root = UpdateInstaller::PackageRoot(exe);
@@ -381,9 +393,7 @@ TEST_CASE("A release tar.gz installs over the unpacked package it runs from", "[
     REQUIRE(UpdateInstaller::CanWriteFolder(root));
     const auto staging = root / ".update-staging";
     fs::create_directories(staging);
-    REQUIRE(std::system(
-                ("tar -xzf '" + archive.string() + "' -C '" + staging.string() + "'").c_str()) ==
-            0);
+    REQUIRE(std::system(("tar -xzf " + Quoted(archive) + " -C " + Quoted(staging)).c_str()) == 0);
     const auto package = UpdateInstaller::UnpackedRoot(staging);
     REQUIRE(package == staging / "lichii");
 
@@ -417,14 +427,13 @@ TEST_CASE("A release tar.gz installs over the unpacked package it runs from", "[
 
     // The next update drops what the restored version listed, never the data beside it.
     fs::create_directories(staging);
-    REQUIRE(std::system(
-                ("tar -xzf '" + archive.string() + "' -C '" + staging.string() + "'").c_str()) ==
-            0);
+    REQUIRE(std::system(("tar -xzf " + Quoted(archive) + " -C " + Quoted(staging)).c_str()) == 0);
     REQUIRE(UpdateInstaller::Install(package, root, ec));
     CHECK(Read(exe) == "new exe");
     CHECK(fs::read_symlink(root / "usr/lib/libfoo.so.1") == "libfoo.so.1.new");
     CHECK(Read(root / "usr/bin/user/nand/save.bin") == "my save");
     CHECK(Read(root / "user/config/qt-config.ini") == "my settings");
     CHECK_FALSE(fs::exists(root / ".update-backup/usr/bin/user"));
+    fs::permissions(root / "usr/bin/user/nand/private", fs::perms::owner_all);
 }
 #endif

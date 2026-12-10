@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Decides whether the hourly nightly job starts a nightly build of a branch. It does not when the
-# nightly tag already points at the branch head, or when a nightly run of that head is queued,
-# running or finished, a failed one included: a failing head is not rebuilt every hour, only once
-# the branch moves or a run is forced. A cancelled run does not count.
+# nightly's notes already name the branch head (publish-nightly.sh writes them last), or when a
+# publishing nightly run of that head is queued, running or finished, a failed one included: a
+# failing head is not rebuilt every hour, only once the branch moves or a run is forced. A cancelled
+# run does not count, nor does a test run that does not publish.
 #
 # usage: nightly-check.sh <branch> [force]
 # Prints sha=<head> and dispatch=true|false, for $GITHUB_OUTPUT, and the reason on stderr.
@@ -19,8 +20,8 @@ if [ "$force" = true ]; then
     exit 0
 fi
 
-published=$(gh api "repos/$repo/git/ref/tags/nightly" --jq .object.sha 2> /dev/null || true)
-if [ "$published" = "$head" ]; then
+notes=$(gh release view nightly --repo "$repo" --json body --jq .body 2> /dev/null || true)
+if grep -qF -- "$head" <<< "$notes"; then
     echo "The nightly is already $branch at $head" >&2
     echo "dispatch=false"
     exit 0
