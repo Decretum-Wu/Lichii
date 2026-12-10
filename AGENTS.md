@@ -30,6 +30,7 @@ Users report game bugs with Lichii logs (`eden_log.txt`, `eden_log.txt.old`). Ea
 | 0400486024DEC000 | The Legend of Zelda: Ocarina of Time |
 | 0400245021D2C000 | Yoshi and the Mysterious Book |
 | 0400DDB020648000 | Cyberpunk 2077: Ultimate Edition |
+| 04009570209F8000 | Hogwarts Legacy |
 | 0100606026F12000 | Final Fantasy Resonance |
 | 0100B8A026F14000 | Final Fantasy Resonance (1.0.1) |
 | 0100EA80032EA000 | New Super Mario Bros. U Deluxe (Switch 1) |
