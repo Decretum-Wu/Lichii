@@ -265,8 +265,10 @@ void Report(u64 now) {
 constexpr u32 StackDumps = 12;
 std::atomic<u32> g_stack_dumps_left{StackDumps};
 std::atomic<bool> g_stack_dump_due{false};
-// Bumped when a session ends: its last present is no hang.
+// Bumped when a session ends: its last present is no hang. g_session_presents is the present count
+// at that point.
 std::atomic<u64> g_session{};
+std::atomic<u64> g_session_presents{};
 
 void LogHostStacks() {
     const std::string stacks = Nx2Sampler::StackSnapshot(5, 20);
@@ -296,8 +298,8 @@ void WatchPresents() {
             u64 session = g_session.load(std::memory_order_relaxed);
             u64 seen = g_presents.load(std::memory_order_relaxed);
             auto last_present = std::chrono::steady_clock::now();
-            // It starts with the second report: count the presents before it.
-            bool presented = seen != 0;
+            // It starts with the second report: count the session's presents before it.
+            bool presented = seen != g_session_presents.load(std::memory_order_relaxed);
             for (u32 logs_left = 3; logs_left != 0;) {
                 std::this_thread::sleep_for(std::chrono::seconds{1});
                 const auto now = std::chrono::steady_clock::now();
@@ -345,6 +347,8 @@ void MaybeReport(u64 now) {
 } // Anonymous namespace
 
 void EndSession() {
+    g_session_presents.store(g_presents.load(std::memory_order_relaxed),
+                             std::memory_order_relaxed);
     g_session.fetch_add(1, std::memory_order_relaxed);
 }
 
