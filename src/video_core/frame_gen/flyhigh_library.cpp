@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <mutex>
 #include <optional>
 
 #ifdef _WIN32
@@ -78,6 +79,47 @@ const FlyHighLibrary* LoadFlyHighLibrary() {
 
 bool FlyHighLibraryPresent() {
     return LoadFlyHighLibrary() != nullptr;
+}
+
+namespace {
+std::mutex priority_mutex;
+u32 priority_holders{};
+} // Anonymous namespace
+
+bool HoldGpuPriority() {
+    const auto* library = LoadFlyHighLibrary();
+    if (library == nullptr) {
+        return false;
+    }
+    std::scoped_lock lock{priority_mutex};
+    if (priority_holders != 0) {
+        ++priority_holders;
+        return true;
+    }
+    const int raised = library->fh_set_gpu_priority(1);
+    if (raised < 0) {
+        LOG_WARNING(Render_Vulkan, "FlyHigh could not raise the GPU priority: {}",
+                    library->LastError());
+        return false;
+    }
+    if (raised == 0) {
+        LOG_INFO(Render_Vulkan, "FlyHigh GPU priority is only available on Windows");
+        return false;
+    }
+    priority_holders = 1;
+    return true;
+}
+
+void ReleaseGpuPriority() {
+    const auto* library = LoadFlyHighLibrary();
+    if (library == nullptr) {
+        return;
+    }
+    std::scoped_lock lock{priority_mutex};
+    if (priority_holders == 0 || --priority_holders != 0) {
+        return;
+    }
+    library->fh_set_gpu_priority(0);
 }
 
 std::filesystem::path FlyHighModelDir() {

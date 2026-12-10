@@ -50,4 +50,12 @@ struct FlyHighLibrary {
 /// version without every function above; the log says which.
 [[nodiscard]] const FlyHighLibrary* LoadFlyHighLibrary();
 
+/// The process-wide GPU scheduling priority, for the workers that want it: the first hold raises
+/// it, the last release lowers it. A worker retires on its own thread after its replacement starts,
+/// so its release must not undo the replacement's hold. True when this caller holds it.
+[[nodiscard]] bool HoldGpuPriority();
+
+/// Gives up one hold from HoldGpuPriority.
+void ReleaseGpuPriority();
+
 } // namespace VideoCore::FrameGen

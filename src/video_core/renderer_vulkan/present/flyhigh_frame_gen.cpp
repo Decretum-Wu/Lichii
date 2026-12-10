@@ -121,7 +121,7 @@ struct FlyHighFrameGen::Worker {
                 fh.fh_engine_destroy(engine);
             }
             if (gpu_priority) {
-                fh.fh_set_gpu_priority(0);
+                VideoCore::FrameGen::ReleaseGpuPriority();
             }
         }
 
@@ -232,15 +232,7 @@ FlyHighFrameGen::FlyHighFrameGen(const Device& device, MemoryAllocator& memory_a
                 Fail(fmt::format("no FlyHigh engine on {}: {}", adapter, fh.LastError()));
             }
             if (settings.gpu_priority) {
-                const int raised = fh.fh_set_gpu_priority(1);
-                if (raised < 0) {
-                    LOG_WARNING(Render_Vulkan, "FlyHigh could not raise the GPU priority: {}",
-                                fh.LastError());
-                } else if (raised == 0) {
-                    LOG_INFO(Render_Vulkan, "FlyHigh GPU priority is only available on Windows");
-                } else {
-                    state.gpu_priority = true;
-                }
+                state.gpu_priority = VideoCore::FrameGen::HoldGpuPriority();
             }
             state.model = fh.fh_model_load(model_dir.c_str());
             if (!state.model) {
