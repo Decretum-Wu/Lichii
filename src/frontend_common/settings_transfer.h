@@ -21,7 +21,8 @@ inline constexpr char Extension[] = "lichii-settings";
 
 /// Files by their path relative to the config directory, with '/' separators: qt-config.ini,
 /// custom/<game>.ini and input/<profile>.ini; and nx2_switches.txt, the user's one that
-/// LoadNx2Switches reads (lichii/nx2_switches.h), wherever it is.
+/// LoadNx2Switches (lichii/nx2_switches.h) reads from %APPDATA%\lichii or ~/.config/lichii. The
+/// copies beside the executable or the AppImage belong to that build and stay out.
 using Files = std::map<std::string, std::string>;
 
 /// Where a settings file comes from. The directories are the source install's, with '/'

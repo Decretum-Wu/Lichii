@@ -21,6 +21,13 @@ using Common::FS::EdenPath;
 
 namespace {
 
+// Where LoadNx2Switches reads the user's nx2_switches.txt from, under lichii/.
+#ifdef _WIN32
+constexpr char SwitchesBase[] = "EDEN_APPDATA_ROAMING";
+#else
+constexpr char SwitchesBase[] = "XDG_CONFIG_HOME";
+#endif
+
 void SetEnv(const char* name, const std::optional<std::string>& value) {
 #ifdef _WIN32
     _putenv_s(name, value ? value->c_str() : "");
@@ -44,18 +51,17 @@ public:
             fs::create_directories(root / name);
             Common::FS::SetEdenPath(dir, root / name);
         }
-        // LoadNx2Switches reads the user's nx2_switches.txt from $XDG_CONFIG_HOME/lichii.
-        if (const char* xdg = std::getenv("XDG_CONFIG_HOME")) {
-            previous_xdg = xdg;
+        if (const char* base = std::getenv(SwitchesBase)) {
+            previous_switches_base = base;
         }
-        SetEnv("XDG_CONFIG_HOME", (root / "xdg").string());
+        SetEnv(SwitchesBase, (root / "switches").string());
     }
 
     ~Install() {
         for (std::size_t i = 0; i < Dirs.size(); ++i) {
             Tests::RestoreEdenPath(Dirs[i].first, previous[i]);
         }
-        SetEnv("XDG_CONFIG_HOME", previous_xdg);
+        SetEnv(SwitchesBase, previous_switches_base);
         std::error_code ec;
         fs::remove_all(root, ec);
     }
@@ -81,7 +87,7 @@ public:
     }
 
     fs::path Switches() const {
-        return root / "xdg" / "lichii" / "nx2_switches.txt";
+        return root / "switches" / "lichii" / "nx2_switches.txt";
     }
 
     std::string Data() const {
@@ -97,7 +103,7 @@ private:
         {EdenPath::CacheDir, "cache"},
     }};
     std::vector<fs::path> previous;
-    std::optional<std::string> previous_xdg;
+    std::optional<std::string> previous_switches_base;
 };
 
 bool Contains(const std::string& text, const std::string& part) {
