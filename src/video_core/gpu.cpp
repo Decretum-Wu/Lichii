@@ -557,6 +557,9 @@ struct GPU::Impl {
         pending_composite_fence = RequestSyncOperation(
             [this, current_request_counter, num_fences, composite_layers = std::move(layers),
              composite_fences = std::move(fences), done = std::move(on_composited)] {
+                if (auto* const rasterizer = renderer->ReadRasterizer()) {
+                    rasterizer->OnBackFrameBoundary();
+                }
                 if (num_fences == 0) {
                     CompositeOnOwner(composite_layers, done);
                     return;
@@ -610,12 +613,14 @@ struct GPU::Impl {
                 if (RequestSyncOperation(
                         [this, composite] {
                             if (VideoCommon::GpuSplit::LendsToRender()) {
-                                if (!VideoCore::Nx2Debug::HasRequests()) {
-                                    VideoCommon::GpuSplit::Get().PostRender(
+                                auto& split = VideoCommon::GpuSplit::Get();
+                                if (!VideoCore::Nx2Debug::HasRequests() &&
+                                    split.CanPostRenderCallback()) {
+                                    split.PostRenderCallback(
                                         [this, composite] { due_composites.Run(composite); });
                                     return;
                                 }
-                                VideoCommon::GpuSplit::Get().LendRender([this, composite] {
+                                split.LendRender([this, composite] {
                                     VideoCommon::Nx2FastDraw::Break(
                                         VideoCommon::Nx2FastDraw::Reason::TickWork);
                                     due_composites.Run(composite);

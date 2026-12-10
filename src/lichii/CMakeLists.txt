@@ -25,6 +25,7 @@ if(LICHII_TESTS)
         add_subdirectory(../tests/qt_mod_store ${CMAKE_BINARY_DIR}/qt_mod_store_tests)
         add_subdirectory(../tests/qt_nup ${CMAKE_BINARY_DIR}/qt_nup_tests)
         add_subdirectory(../tests/qt_sgdb ${CMAKE_BINARY_DIR}/qt_sgdb_tests)
+        add_subdirectory(../tests/qt_settings_transfer ${CMAKE_BINARY_DIR}/qt_settings_transfer_tests)
         add_subdirectory(../tests/qt_whats_new ${CMAKE_BINARY_DIR}/qt_whats_new_tests)
     else()
         message(STATUS "Qt6Test not found: skipping the Qt frontend tests")
@@ -250,6 +251,8 @@ add_executable(lichii
     util/overlay_dialog.cpp
     util/overlay_dialog.h
     util/overlay_dialog.ui
+    util/settings_archive.cpp
+    util/settings_archive.h
     util/sequence_dialog/sequence_dialog.cpp
     util/sequence_dialog/sequence_dialog.h
     util/url_request_interceptor.cpp
@@ -270,6 +273,7 @@ add_executable(lichii
     nup_dialogs.h nup_dialogs.cpp
     shader_warm_dialog.h shader_warm_dialog.cpp
     recommended_settings_dialog.h recommended_settings_dialog.cpp
+    settings_transfer_dialog.h settings_transfer_dialog.cpp
     whats_new_dialog.h whats_new_dialog.cpp
     bug_report_dialog.h bug_report_dialog.cpp
     migration_worker.h migration_worker.cpp
@@ -282,35 +286,6 @@ add_executable(lichii
     spotlight/dither.cpp spotlight/dither.h
     spotlight/hero_art.cpp spotlight/hero_art.h
     spotlight/launcher.cpp spotlight/launcher.h
-    channel/channel_theme.h
-    channel/controllers_page.cpp channel/controllers_page.h
-    channel/users_page.cpp channel/users_page.h
-    channel/pickers.cpp channel/pickers.h
-    channel/intro.cpp channel/intro.h
-    channel/motion.h
-    channel/music.cpp channel/music.h
-    channel/canvas.h
-    channel/players.h
-    channel/game_state.h
-    channel/grid_math.h
-    channel/order.h
-    channel/own_sticks.cpp channel/own_sticks.h
-    channel/path_case.h
-    channel/dialog_keys.h
-    channel/channel_art.cpp
-    channel/channel_art.h
-    channel/pad_reader.cpp
-    channel/pad_reader.h
-    channel/sounds.cpp
-    channel/sounds.h
-    channel/home.cpp channel/home.h
-    channel/host_checks.cpp channel/host_checks.h
-    channel/launcher_style.h
-    channel/pause_overlay.cpp channel/pause_overlay.h
-    channel/pointer_layer.cpp channel/pointer_layer.h
-    channel/pointer_math.h
-    channel/restart_args.h
-    channel/style_chooser.cpp channel/style_chooser.h
     spotlight/library_header.cpp spotlight/library_header.h
     spotlight/menu.cpp spotlight/menu.h
     spotlight/notice.cpp spotlight/notice.h
@@ -343,7 +318,9 @@ add_executable(lichii
     game/carousel.h game/carousel.cpp
 )
 
-set_target_properties(lichii PROPERTIES OUTPUT_NAME "lichii")
+set_target_properties(lichii PROPERTIES
+    OUTPUT_NAME "lichii"
+    AUTOGEN_ORIGIN_DEPENDS OFF)
 target_compile_definitions(lichii PRIVATE
     LICHII_USE_PENDING_RELEASE_NOTES=$<BOOL:${LICHII_USE_PENDING_RELEASE_NOTES}>)
 
@@ -383,6 +360,10 @@ endif()
 
 file(GLOB_RECURSE ICONS ${PROJECT_SOURCE_DIR}/dist/icons/*)
 file(GLOB_RECURSE THEMES ${PROJECT_SOURCE_DIR}/dist/qt_themes/*)
+# Only .qrc files in icons/themes need Qt autogen (AUTORCC); skip scanning 1,200+ static assets.
+set(_lichii_static_assets ${ICONS} ${THEMES})
+list(FILTER _lichii_static_assets EXCLUDE REGEX "\\.qrc$")
+set_source_files_properties(${_lichii_static_assets} PROPERTIES SKIP_AUTOGEN ON)
 
 if (ENABLE_UPDATE_CHECKER)
     target_compile_definitions(lichii PUBLIC ENABLE_UPDATE_CHECKER)
