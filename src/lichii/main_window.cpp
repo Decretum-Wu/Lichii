@@ -665,7 +665,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
                 }
                 QMessageBox::warning(this, tr("Signed out of Nextendo"),
                                      why + QLatin1Char(' ') +
-                                         tr("Sign in again in Configure > Network."));
+                                         tr("Sign in again in Settings › System › Network."));
             });
     connect(&nextendo_status_watcher,
             &QFutureWatcher<std::optional<Common::Nextendo::OnlineStatus>>::finished, this, [this] {
@@ -680,7 +680,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
                 QString message;
                 if (!Common::Nextendo::LoadAccount(nextendo_status_profile)) {
                     message = tr("Nextendo online play is on, but you aren't signed in. Sign in "
-                                 "in Configure > Network.");
+                                 "in Settings › System › Network.");
                 } else if (status && !status->allow) {
                     LOG_WARNING(Frontend, "nextendo.network refuses online play: {}",
                                 status->reason);
@@ -712,8 +712,8 @@ MainWindow::MainWindow(bool has_broken_vulkan)
                         !Common::Nextendo::MissingSwitch2Scope(check->first, *account).empty()) {
                         statusBar()->showMessage(
                             tr("This game plays online through NextRupees. Sign in to Nextendo "
-                               "again in Configure > Network and allow it, then turn on Online "
-                               "play on the NextRupees page of the Nextendo App."),
+                               "again in Settings › System › Network and allow it, then turn on "
+                               "Online play on the NextRupees page of the Nextendo App."),
                             30000);
                     }
                     return;
@@ -4168,7 +4168,7 @@ void MainWindow::OnGameListDumpRomFS(u64 program_id, const std::string& game_pat
         QMessageBox::warning(this, tr("RomFS Extraction Failed!"),
                              tr("There is not enough free space at %1 to extract the RomFS. Please "
                                 "free up space or select a different dump directory at "
-                                "Emulation > Configure > System > Filesystem > Dump Root")
+                                "Settings › General › Debug › Dump root")
                                  .arg(QString::fromStdString(path)));
         return;
     }
@@ -4930,6 +4930,9 @@ void MainWindow::ToggleFullscreen() {
 // We're going to return the screen that the given window has the most pixels on
 static QScreen* GuessCurrentScreen(QWidget* window) {
     const QList<QScreen*> screens = QGuiApplication::screens();
+    if (screens.isEmpty()) {
+        return QGuiApplication::primaryScreen();
+    }
     return *std::max_element(
         screens.cbegin(), screens.cend(), [window](const QScreen* left, const QScreen* right) {
             const QSize left_size = left->geometry().intersected(window->geometry()).size();
@@ -4940,9 +4943,12 @@ static QScreen* GuessCurrentScreen(QWidget* window) {
 }
 
 bool MainWindow::UsingExclusiveFullscreen() {
+    const QString platform = QGuiApplication::platformName();
+    // On Linux (Wayland and X11), showFullScreen() sets compositor fullscreen without calling
+    // setWindowFlags(), which would destroy the native window under a live Vulkan/OpenGL surface.
     return Settings::values.fullscreen_mode.GetValue() == Settings::FullscreenMode::Exclusive ||
-           QGuiApplication::platformName() == QStringLiteral("wayland") ||
-           QGuiApplication::platformName() == QStringLiteral("wayland-egl");
+           platform == QStringLiteral("wayland") || platform == QStringLiteral("wayland-egl") ||
+           platform == QStringLiteral("xcb");
 }
 
 void MainWindow::ShowFullscreen() {
@@ -4954,7 +4960,12 @@ void MainWindow::ShowFullscreen() {
             window->showFullScreen();
             return;
         }
-        auto screen_geometry = GuessCurrentScreen(window)->geometry();
+        QScreen* current_screen = GuessCurrentScreen(window);
+        if (current_screen == nullptr) {
+            window->showFullScreen();
+            return;
+        }
+        auto screen_geometry = current_screen->geometry();
 #ifdef _WIN32
         MONITORINFO monitor_info{};
         monitor_info.cbSize = sizeof(monitor_info);
@@ -6603,7 +6614,7 @@ void MainWindow::PrepareShaderPrecache(u64 title_id, const std::filesystem::path
                            "which takes a few minutes. Later launches only build what is new, "
                            "until the GPU driver changes. The loading screen has a Skip "
                            "button.\n\n"
-                           "You can change this in Configure, Graphics, Advanced."),
+                           "You can change this in Settings › Graphics › Advanced › Shaders."),
                         QMessageBox::NoButton, this);
         QPushButton* const precache = box.addButton(tr("Precache now"), QMessageBox::AcceptRole);
         box.addButton(tr("Start without"), QMessageBox::RejectRole);
