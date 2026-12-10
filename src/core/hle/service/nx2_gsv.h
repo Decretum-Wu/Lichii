@@ -5308,25 +5308,29 @@ private:
         // The decode thread writes a frame into a decoder image holding only that image's mutex,
         // after it read the image's memory address under m_objects->mutex. Hold the mutexes of
         // the images this memory backs before it goes, taken before m_objects->mutex as
-        // WriteImage, 426/428 and 912 take them: a write in flight finishes first, and a later
-        // one finds the memory gone and skips its frame.
+        // WriteImage, 426/428, 427 and 912 take them: a write in flight finishes first, and a later
+        // one finds the memory gone and skips its frame. A 426 in flight finishes its GPU mapping
+        // before the mapping is taken here, so the unmap below cannot run ahead of it. An image
+        // made on this memory (911) between collecting the mutexes and taking m_objects->mutex
+        // would be missed, so the set is checked again under it, as in BindMemory.
         std::vector<std::shared_ptr<std::mutex>> image_mutexes;
         {
             std::scoped_lock lk{m_objects->mutex};
-            for (const auto& [image_id, image] : m_objects->images) {
-                if (image.memory == id && image.decoder_mutex) {
-                    image_mutexes.push_back(image.decoder_mutex);
-                }
-            }
+            image_mutexes = m_objects->DecoderMutexesOf(id);
         }
         std::vector<std::unique_lock<std::mutex>> image_locks;
-        image_locks.reserve(image_mutexes.size());
-        for (const auto& image_mutex : image_mutexes) {
-            image_locks.emplace_back(*image_mutex);
-        }
         std::vector<DecoderMappingDrop> drops;
-        {
+        for (;;) {
+            image_locks.clear();
+            image_locks.reserve(image_mutexes.size());
+            for (const auto& image_mutex : image_mutexes) {
+                image_locks.emplace_back(*image_mutex);
+            }
             std::scoped_lock lk{m_objects->mutex};
+            if (auto now = m_objects->DecoderMutexesOf(id); now != image_mutexes) {
+                image_mutexes = std::move(now);
+                continue;
+            }
             for (auto& [image_id, image] : m_objects->images) {
                 if (image.memory == id &&
                     (image.primary != Nx2NativeObjects::Image::Primary::None ||
@@ -5335,6 +5339,7 @@ private:
                 }
             }
             m_objects->memories.erase(id);
+            break;
         }
         // A write that comes now finds the memory gone. Unmapping can wait for the GPU thread,
         // and the decode threads need not wait for it.

@@ -75,6 +75,33 @@ TEST_CASE("A memory whose image keeps an alias map after its primary 427 does no
     CHECK_FALSE(objects.RebindMovesMappedImages(1, B, Size, 0, 0));
 }
 
+// Each of these holds the memory by one term of the check alone, with no map counted.
+TEST_CASE("An alias map alone keeps a memory from moving", "[nx2_gsv]") {
+    Objects objects;
+    Setup(objects, 0);
+    auto& image = objects.images[7];
+    image.alias_gpu_vas.push_back(0xB000000000ULL);
+    std::scoped_lock lk{objects.mutex};
+    REQUIRE(image.gpu_maps == 0);
+    REQUIRE_FALSE(image.mapped_here);
+    REQUIRE_FALSE(image.primary_mapped);
+    REQUIRE_FALSE(image.owns_backing);
+    CHECK(objects.RebindMovesMappedImages(1, B, Size, 0, 0));
+}
+
+TEST_CASE("A primary map alone keeps a memory from moving", "[nx2_gsv]") {
+    Objects objects;
+    Setup(objects, 0);
+    auto& image = objects.images[7];
+    image.primary_mapped = true;
+    std::scoped_lock lk{objects.mutex};
+    REQUIRE(image.gpu_maps == 0);
+    REQUIRE_FALSE(image.mapped_here);
+    REQUIRE_FALSE(image.owns_backing);
+    REQUIRE(image.alias_gpu_vas.empty());
+    CHECK(objects.RebindMovesMappedImages(1, B, Size, 0, 0));
+}
+
 TEST_CASE("A memory may move once its images' last map is undone", "[nx2_gsv]") {
     Objects objects;
     Setup(objects, 2);
