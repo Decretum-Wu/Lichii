@@ -646,11 +646,9 @@ struct Memory::Impl {
             }
             if (!cached) {
                 perm |= Common::MemoryPermission::Write;
-                ForgetReadTraps(vaddr, size);
                 host_buffer->Protect(vaddr, size, perm);
-            } else if (perm != Common::MemoryPermission{} && ReadTrapsEnabled() &&
-                       armed_read_trap_count.load(std::memory_order_acquire) != 0) {
-                ProtectUnarmedPages(vaddr, size, perm);
+            } else if (perm != Common::MemoryPermission{} && ReadTrapsEnabled()) {
+                ProtectCachedRegion(vaddr, size, perm);
             } else {
                 host_buffer->Protect(vaddr, size, perm);
             }
@@ -856,7 +854,7 @@ struct Memory::Impl {
     }
 
     void DisarmSoftwareReadTraps(u64 vaddr, size_t size) {
-        if (!sw_trap_any.load(std::memory_order_acquire)) {
+        if (size == 0 || !sw_trap_any.load(std::memory_order_acquire)) {
             return;
         }
         vaddr &= 0xffffffffffffULL;
@@ -990,7 +988,7 @@ struct Memory::Impl {
         }
     }
 
-    bool ReadTrapArmed(u64 vaddr, u64 size) {
+    bool ReadTrapArmed(u64 vaddr, u64 size) const {
         if (size == 0 || armed_read_trap_count.load(std::memory_order_acquire) == 0) {
             return false;
         }
@@ -1003,9 +1001,23 @@ struct Memory::Impl {
         return it != armed_read_traps.end() && it->first < page_end;
     }
 
-    /// Applies `perm` to `[vaddr, vaddr + size)` while keeping currently armed read-trap pages
-    /// protected, serialized with `RasterizerArmReadTraps` under `read_trap_mutex`.
-    void ProtectUnarmedPages(u64 vaddr, u64 size, Common::MemoryPermission perm) {
+    [[nodiscard]] bool IsReadTrapArmed(u64 vaddr, u64 size) const {
+        if (size == 0) {
+            return false;
+        }
+        if (SoftwareReadTrapsEnabled()) {
+            return SoftwareReadTrapArmed(vaddr, size);
+        }
+        if (ReadTrapsEnabled()) {
+            return ReadTrapArmed(vaddr, size);
+        }
+        return false;
+    }
+
+    /// Applies `perm` to unarmed pages in `[vaddr, vaddr + size)` and restores `None` protection
+    /// on currently armed read-trap pages, serialized with `RasterizerArmReadTraps` under
+    /// `read_trap_mutex`.
+    void ProtectCachedRegion(u64 vaddr, u64 size, Common::MemoryPermission perm) {
         if (size == 0) {
             return;
         }
@@ -1021,8 +1033,15 @@ struct Memory::Impl {
                 host_buffer->Protect(cursor << LICHII_PAGEBITS, (it->first - cursor) << LICHII_PAGEBITS,
                                      perm);
             }
-            if (it->second > cursor) {
-                cursor = it->second;
+            const u64 armed_begin = (std::max)(cursor, it->first);
+            const u64 armed_end = (std::min)(page_end, it->second);
+            if (armed_end > armed_begin) {
+                host_buffer->Protect(armed_begin << LICHII_PAGEBITS,
+                                     (armed_end - armed_begin) << LICHII_PAGEBITS,
+                                     Common::MemoryPermission{});
+            }
+            if (armed_end > cursor) {
+                cursor = armed_end;
             }
         }
         if (cursor < page_end) {
@@ -1032,10 +1051,11 @@ struct Memory::Impl {
     }
 
     /// Removes armed read traps from `[vaddr, vaddr + size)` without touching host page protection
-    /// (used when pages are uncached, unmapped, or remapped). Software traps stay: the caches count
-    /// these pages armed until a read reaches them and arm them again only after that. A stale one
-    /// costs a single read through the rasterizer, which disarms it.
+    /// (used when pages are unmapped or remapped).
     void ForgetReadTraps(u64 vaddr, size_t size) {
+        if (SoftwareReadTrapsEnabled()) {
+            DisarmSoftwareReadTraps(vaddr, size);
+        }
         if (size == 0 || armed_read_trap_count.load(std::memory_order_acquire) == 0) {
             return;
         }
@@ -1259,7 +1279,7 @@ struct Memory::Impl {
             const u64 masked_addr = addr & 0xffffffffffffULL;
             if (SoftwareReadTrapsEnabled()) {
                 if (SoftwareReadTrapArmed(masked_addr, sizeof(T))) [[unlikely]] {
-                    TakeSoftwareReadTrap(host_ptr, addr, sizeof(T));
+                    HandleRasterizerDownload(host_ptr, addr, sizeof(T));
                 } else if (ReadTrapCheck()) {
                     CheckUnarmedRead(host_ptr, addr, sizeof(T));
                 }
@@ -1374,31 +1394,33 @@ struct Memory::Impl {
     }
 
     void HandleRasterizerDownload(const u8* p, VAddr v_address, size_t size) {
+        const bool software_traps = SoftwareReadTrapsEnabled();
+        const u64 masked = v_address & 0xffffffffffffULL;
+        const bool trapped = software_traps && SoftwareReadTrapArmed(masked, size);
+        const u64 reads = VideoCore::AsyncReadback::t_reads;
+        const u64 submits = gpu_submits.load();
         if (!Kernel::Nx2ThreadStats::g_enabled) {
             DownloadFromRasterizer(p, v_address, size);
-            return;
+        } else {
+            auto& timing = system.CoreTiming();
+            const u64 start = timing.GetClockTicks();
+            DownloadFromRasterizer(p, v_address, size);
+            Kernel::Nx2ThreadStats::CountMemory(Kernel::Nx2ThreadStats::t_run,
+                                                timing.GetClockTicks() - start,
+                                                VideoCore::AsyncReadback::t_reads != reads);
         }
-        auto& timing = system.CoreTiming();
-        const u64 start = timing.GetClockTicks();
-        const u64 reads = VideoCore::AsyncReadback::t_reads;
-        DownloadFromRasterizer(p, v_address, size);
-        Kernel::Nx2ThreadStats::CountMemory(Kernel::Nx2ThreadStats::t_run,
-                                            timing.GetClockTicks() - start,
-                                            VideoCore::AsyncReadback::t_reads != reads);
+        if (software_traps && (trapped || VideoCore::AsyncReadback::t_reads != reads)) {
+            NoteReadBack(masked, size, submits);
+        }
     }
 
-    void TakeSoftwareReadTrap(const u8* p, VAddr v_address, size_t size) {
-        const u64 reads = VideoCore::AsyncReadback::t_reads;
-        HandleRasterizerDownload(p, v_address, size);
-        if (VideoCore::AsyncReadback::t_reads == reads) {
-            return;
-        }
-        // The GPU had written it. The caches arm a page when the back records a GPU write, which
-        // can be after the guest submitted it, so each submit arms these pages again.
-        const u64 masked = v_address & 0xffffffffffffULL;
-        const u64 last_page = (masked + size - 1) >> LICHII_PAGEBITS;
+    /// The read took a trap or found GPU data, so the GPU writes these pages. The caches arm a
+    /// page when the back records a GPU write, which can be after the guest submitted it, so each
+    /// submit arms these pages again.
+    void NoteReadBack(u64 vaddr, size_t size, u64 submits_before) {
+        const u64 last_page = (vaddr + size - 1) >> LICHII_PAGEBITS;
         std::scoped_lock lk{read_back_mutex};
-        for (u64 page = masked >> LICHII_PAGEBITS; page <= last_page; ++page) {
+        for (u64 page = vaddr >> LICHII_PAGEBITS; page <= last_page; ++page) {
             if (const auto it = std::ranges::find(read_back_pages, page);
                 it != read_back_pages.end()) {
                 std::rotate(it, it + 1, read_back_pages.end());
@@ -1409,11 +1431,16 @@ struct Memory::Impl {
             }
             read_back_pages.push_back(page);
         }
-        any_read_back.store(true, std::memory_order_release);
+        any_read_back.store(true);
+        // A submit during the download may have armed the list before these pages were in it.
+        if (gpu_submits.load() != submits_before) {
+            ArmSoftwareReadTraps(vaddr, size);
+        }
     }
 
     void RearmGpuReadBacks() {
-        if (!any_read_back.load(std::memory_order_acquire)) {
+        gpu_submits.fetch_add(1);
+        if (!any_read_back.load()) {
             return;
         }
         std::scoped_lock lk{read_back_mutex};
@@ -1763,10 +1790,10 @@ struct Memory::Impl {
     std::atomic<u64> read_trap_generation{};
     static constexpr size_t MaxReadBackPages = 128;
     std::mutex read_back_mutex;
-    /// Pages whose software read trap a guest read took while the GPU had data for them, least
-    /// recently read first.
+    /// Pages whose read took a software trap or found GPU data, least recently read first.
     std::vector<u64> read_back_pages;
     std::atomic<bool> any_read_back{};
+    std::atomic<u64> gpu_submits{};
     struct SwTrapBlock {
         std::array<std::atomic<u64>, 512> words{};
     };
@@ -1781,7 +1808,7 @@ struct Memory::Impl {
     std::vector<std::pair<u64, u64>> armed_read_traps;
     std::vector<std::pair<u64, u64>> armed_read_trap_protect_runs;
     std::atomic<size_t> armed_read_trap_count{};
-    std::mutex read_trap_mutex;
+    mutable std::mutex read_trap_mutex;
     std::span<Core::GPUDirtyMemoryManager> gpu_dirty_managers;
     std::mutex sys_core_guard;
 #ifdef __ANDROID__
@@ -2004,6 +2031,10 @@ void Memory::SetGpuReadsForTest(
     std::function<VideoCore::RasterizerDownloadArea(DAddr, u64)> on_read) {
     impl->gpu_device_memory = device_memory;
     impl->gpu_reads_for_test = std::move(on_read);
+}
+
+bool Memory::IsReadTrapArmed(Common::ProcessAddress vaddr, u64 size) const {
+    return impl->IsReadTrapArmed(GetInteger(vaddr), size);
 }
 
 bool Memory::CanBridgeCachedProtection() const noexcept {

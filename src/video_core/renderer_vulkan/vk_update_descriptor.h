@@ -153,6 +153,13 @@ public:
         payload_start = payload_cursor = upload_start = out;
     }
 
+    /// Reserves a slot in the captured entry array to be populated later on GPURender.
+    [[nodiscard]] u16 ReserveDeferredEntry() noexcept {
+        const u16 index = static_cast<u16>(payload_cursor - payload_start);
+        ++payload_cursor;
+        return index;
+    }
+
     /// Entries an earlier draw added (delta draws).
     void AddEntries(std::span<const DescriptorUpdateEntry> entries) {
         std::memcpy(payload_cursor, entries.data(), entries.size_bytes());

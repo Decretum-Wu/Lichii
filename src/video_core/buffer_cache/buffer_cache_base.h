@@ -43,6 +43,7 @@
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/delayed_destruction_ring.h"
 #include "video_core/dirty_flags.h"
+#include "video_core/gpu_split.h"
 #include "video_core/nx2.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/kepler_compute.h"
@@ -164,7 +165,8 @@ struct Binding {
     u32 size{};
     BufferId buffer_id;
     u32 segment_first{};
-    u32 segment_count{};
+    u16 segment_count{};
+    bool known_single_range{};
 };
 
 struct MultiRangeSegment {
@@ -243,6 +245,7 @@ public:
     std::array<u32, NUM_STAGES> enabled_texture_buffers{};
     std::array<u32, NUM_STAGES> written_texture_buffers{};
     std::array<u32, NUM_STAGES> image_texture_buffers{};
+    u8 enabled_texture_buffers_stage_mask = 0;
     u32 enabled_compute_texture_buffers = 0;
     u32 written_compute_texture_buffers = 0;
     u32 image_compute_texture_buffers = 0;
@@ -389,12 +392,12 @@ public:
     }
 
     /// Cached GPU page -> device page lookup via the active channel's GPU page TLB.
-    [[nodiscard]] std::optional<DAddr> LookupGpuPageDevice(GPUVAddr gpu_page) noexcept {
-        if (!gpu_memory) {
+    [[nodiscard]] std::optional<DAddr> LookupGpuPageDeviceFast(GPUVAddr gpu_page,
+                                                               u64 map_serial) noexcept {
+        if (!gpu_memory) [[unlikely]] {
             return std::nullopt;
         }
         if (channel_state) [[likely]] {
-            const u64 map_serial = gpu_memory->MapSerial();
             auto& memo = channel_state->gpu_page_tlb[static_cast<size_t>(
                 ((gpu_page >> 12) * 0x9E3779B97F4A7C15ULL) >> 55)];
             if (memo.memory == gpu_memory && memo.map_serial == map_serial &&
@@ -408,6 +411,17 @@ public:
             return dev;
         }
         return gpu_memory->GpuToCpuAddress(gpu_page);
+    }
+
+    [[nodiscard]] std::optional<DAddr> LookupGpuPageDevice(GPUVAddr gpu_page) noexcept {
+        if (!gpu_memory) {
+            return std::nullopt;
+        }
+        return LookupGpuPageDeviceFast(gpu_page, gpu_memory->MapSerial());
+    }
+
+    [[nodiscard]] const u8* GetDevicePointer(DAddr device_addr) const noexcept {
+        return device_memory.template GetPointer<u8>(device_addr);
     }
 
     void SetReadRunPageFilter(std::function<bool(DAddr, u64)> filter) {
@@ -543,9 +557,7 @@ public:
         const bool tracked_same = saved_ext == memory_tracker.ExternalCpuDirtySerial() &&
                                   saved_tracked == memory_tracker.TrackedWriteSerial();
         const bool cb_same = saved_cb_serial == VideoCommon::Nx2FastDraw::DeviceWriteSerial();
-        if (tracked_same && cb_same) [[likely]] {
-            return true;
-        }
+        constexpr u32 MaxCachedStorageScanBytes = 256 * 1024;
         for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
             u64 mask = channel_state->enabled_storage_buffers[stage];
             while (mask != 0) {
@@ -556,8 +568,13 @@ public:
                     return false;
                 }
                 if (b.size != 0) {
+                    if (b.size > MaxCachedStorageScanBytes ||
+                        !device_memory.IsRangeCached(b.device_addr, b.size)) {
+                        return false;
+                    }
                     if (!tracked_same &&
-                        !memory_tracker.CleanSince(saved_ext, saved_tracked, b.device_addr, b.size)) {
+                        !memory_tracker.CleanSince(saved_ext, saved_tracked, b.device_addr,
+                                                   b.size)) {
                         return false;
                     }
                     if (!cb_same &&
@@ -622,6 +639,22 @@ public:
     [[nodiscard]] GPUVAddr GraphicsStorageBufferGpuAddr(size_t stage,
                                                         size_t ssbo_index) const noexcept {
         return channel_state->storage_buffers[stage][ssbo_index].gpu_addr;
+    }
+
+    [[nodiscard]] std::pair<DAddr, u32> GraphicsStorageBufferDeviceRange(
+        size_t stage, size_t ssbo_index) const noexcept {
+        const auto& b = channel_state->storage_buffers[stage][ssbo_index];
+        return {b.device_addr, b.size};
+    }
+
+    void SetDeferredUniformsOut(boost::container::small_vector<DeferredStreamUniform, 16>* out,
+                                bool allow_inline = false) noexcept {
+        deferred_uniforms_out = out;
+        deferred_uniforms_allow_inline = allow_inline;
+    }
+
+    [[nodiscard]] auto& DeviceMemory() noexcept {
+        return device_memory;
     }
 
     void UnbindGraphicsTextureBuffers(size_t stage);
@@ -838,6 +871,17 @@ public:
     /// Return true when a region is registered on the cache
     [[nodiscard]] bool IsRegionRegistered(DAddr addr, size_t size);
 
+    /// Return true when a region has ever been uploaded/synchronized or GPU-modified (lock-free).
+    [[nodiscard]] bool IsRegionEverSynchronized(DAddr addr, size_t size) const noexcept {
+        return memory_tracker.IsRegionEverSynchronized(addr, size);
+    }
+
+    /// Return true when a region has ever been bound/read by a draw or compute dispatch
+    /// (excludes RecordPayloadSyncs / ObtainCPUBuffer / DMA copy traffic).
+    [[nodiscard]] bool IsRegionShaderRead(DAddr addr, size_t size) const noexcept {
+        return shader_read_pages.Any(addr, size);
+    }
+
     /// Return true when a CPU region is modified from the CPU
     [[nodiscard]] bool IsRegionCpuModified(DAddr addr, size_t size);
 
@@ -871,6 +915,43 @@ public:
         return enabled_vertex_buffers_mask;
     }
 
+    [[nodiscard]] bool HasAnyGraphicsTextureBuffers() const noexcept {
+        return channel_state != nullptr && channel_state->enabled_texture_buffers_stage_mask != 0;
+    }
+
+    [[nodiscard]] const Tegra::MemoryManager* GpuMemory() const noexcept {
+        return gpu_memory;
+    }
+
+    [[nodiscard]] bool Nx2IsListPageRange(DAddr device_addr, u64 size) const noexcept {
+        if constexpr (IS_OPENGL) {
+            return false;
+        } else {
+            if (size == 0 || !Tegra::g_nx2_ampere.load(std::memory_order_relaxed) ||
+                !Tegra::g_nx2_has_command_list_pages.load(std::memory_order_relaxed)) {
+                return false;
+            }
+            constexpr u64 page_bits = Tegra::Nx2WrittenPageBits;
+            const u64 last = (std::min<u64>)((device_addr + size - 1) >> page_bits,
+                                             Tegra::g_nx2_command_list_pages.size() * 64 - 1);
+            for (u64 page = device_addr >> page_bits; page <= last;) {
+                const u64 word =
+                    Tegra::g_nx2_command_list_pages[page / 64].load(std::memory_order_relaxed) >>
+                    (page % 64);
+                if (word == 0) {
+                    page = (page / 64 + 1) * 64;
+                    continue;
+                }
+                const u64 hit = page + static_cast<u64>(std::countr_zero(word));
+                if (hit <= last) {
+                    return true;
+                }
+                break;
+            }
+            return false;
+        }
+    }
+
     Common::SpinRecursiveMutex mutex;
     Runtime& runtime;
     bool any_buffer_uploaded = false;
@@ -878,6 +959,13 @@ public:
     Common::RangeSet<DAddr> native_indirect_uniforms_this_frame;
     DAddr last_native_indirect_begin{0};
     DAddr last_native_indirect_end{0};
+    struct NativeBankHash {
+        u64 size{};
+        u64 hash{};
+        u64 creation_id{};
+    };
+    Common::unordered_map<DAddr, NativeBankHash> native_indirect_hashes;
+    u64 next_buffer_creation_id{1};
 
 private:
     void ResetNativeUniformUploadHistory() {
@@ -1006,9 +1094,11 @@ private:
     /// nothing had to be uploaded.
     bool SynchronizeBuffer(
         Buffer& buffer, DAddr device_addr, u32 size,
-        Tegra::Nx2ListIndirect::OwedReader reader = Tegra::Nx2ListIndirect::OwedReader::Bind);
+        Tegra::Nx2ListIndirect::OwedReader reader = Tegra::Nx2ListIndirect::OwedReader::Bind,
+        bool track_shader_read = true);
 
-    bool UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32 size);
+    bool UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32 size,
+                              bool track_shader_read = true);
 
     /// The host GPU reads [device_addr, +size) for `reader` from `handle` at `offset`, filled
     /// already: copies the GPU-written list words owed there over their placeholders. Whether it
@@ -1238,8 +1328,11 @@ private:
         u64 tracked_write_serial{};
         u64 gpu_serial{};
         u64 frame_tick{};
+        u64 tick{~u64{0}};
         bool valid{};
     } vertex_bind_fast_check{};
+    boost::container::small_vector<DeferredStreamUniform, 16>* deferred_uniforms_out{};
+    bool deferred_uniforms_allow_inline{};
     std::array<std::array<TouchMemo, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES> uniform_touches{};
     TouchMemo index_touch{};
     struct IndexUsageMemo {
@@ -1269,6 +1362,7 @@ private:
         bool may_be_gpu_written{};
         bool valid{};
         bool usage_marked{};
+        bool native_checked{};
     };
     std::array<std::array<BindMemo, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES> uniform_bind_memo{};
     std::array<std::array<BindMemo, NUM_STORAGE_BUFFERS>, NUM_STAGES> storage_bind_memo{};
@@ -1302,7 +1396,7 @@ private:
     }
     void BindMemoNote(BindMemo& memo, BufferId buffer_id, DAddr device_addr, u32 size,
                       u64 ext_cpu_before, u64 tracked_before, bool usage_marked,
-                      bool owes) noexcept {
+                      bool owes, bool native_checked = false) noexcept {
         if constexpr (!IS_OPENGL) {
             if (owes || memory_tracker.ExternalCpuDirtySerial() != ext_cpu_before ||
                 memory_tracker.TrackedWriteSerial() != tracked_before) {
@@ -1329,6 +1423,7 @@ private:
                 .may_be_gpu_written = may_gpu,
                 .valid = true,
                 .usage_marked = usage_marked,
+                .native_checked = native_checked,
             };
         }
     }
@@ -1343,7 +1438,7 @@ private:
         BufferId buffer_id{};
         bool sparse_compatible{};
     };
-    std::array<FindMemo, 256> find_memos{};
+    std::array<FindMemo, 512> find_memos{};
     /// Storage ranges VirtualRangeCache found in one segment (ResolveMultiRangeStorage).
     struct SingleRangeMemo {
         const Tegra::MemoryManager* memory{};
@@ -1356,10 +1451,11 @@ private:
     struct CleanUploadMemo {
         u64 ext_cpu_serial{};
         u64 tracked_write_serial{};
+        u64 creation_id{};
         DAddr device_addr{};
         u32 size{};
     };
-    std::array<CleanUploadMemo, 128> clean_upload_memos{};
+    std::array<CleanUploadMemo, 1024> clean_upload_memos{};
     /// Small 8-slot GPU page -> (device page, host ptr) cache for SSBO descriptor reads.
     struct GpuPageHostMemo {
         static constexpr size_t Slots = 8;
@@ -1821,6 +1917,7 @@ private:
 
     // Covers the device address space (MaxwellDeviceTraits::device_virtual_bits).
     std::array<BufferId, ((1ULL << 36) >> CACHING_PAGEBITS)> page_table;
+    VideoCommon::FastPageBitmap shader_read_pages;
     Common::ScratchBuffer<u8> tmp_buffer;
 
     /// A command list page (Nx2CopyListPages): the GPU writes noted to it and the last copy.

@@ -605,4 +605,33 @@ inline void ForEachHandleProgramCbuf(std::span<const u32> code, OnCbuf&& on_cbuf
     }
 }
 
+/// Visits every storage-buffer binding read by a handle program (`HandleOp::Storage`).
+template <typename OnStorage>
+inline void ForEachHandleProgramStorage(std::span<const u32> code, OnStorage&& on_storage) noexcept {
+    for (size_t pc = 0; pc < code.size();) {
+        const HandleOp op = static_cast<HandleOp>(code[pc++]);
+        switch (op) {
+        case HandleOp::Immediate:
+        case HandleOp::Tee:
+        case HandleOp::Load:
+            ++pc;
+            break;
+        case HandleOp::Storage:
+            if (pc < code.size()) {
+                on_storage(code[pc]);
+            }
+            ++pc;
+            break;
+        case HandleOp::Cbuf:
+            pc += 2;
+            break;
+        case HandleOp::CbufDynamic:
+            ++pc;
+            break;
+        default:
+            break;
+        }
+    }
+}
+
 } // namespace Shader

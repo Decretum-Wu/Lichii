@@ -509,8 +509,9 @@ public:
     void RasterizerArmReadTraps(Common::ProcessAddress vaddr, u64 size);
 
     /**
-     * The guest submitted GPU work: arms the software read traps of the pages its reads found
-     * GPU data in, so that the next read of each reaches the GPU after the submitted work.
+     * The guest submitted GPU work: arms the software read traps of the pages whose reads took a
+     * trap or found GPU data, so that the next read of each reaches the GPU after the submitted
+     * work.
      */
     void RearmGpuReadBacks();
 
@@ -519,6 +520,10 @@ public:
     void SetGpuReadsForTest(
         Core::DeviceMemoryManager<Tegra::MaxwellDeviceTraits>* device_memory,
         std::function<VideoCore::RasterizerDownloadArea(DAddr, u64)> on_read);
+
+    /// Whether any page in `[vaddr, vaddr + size)` currently has an armed software or hardware
+    /// rasterizer read trap.
+    [[nodiscard]] bool IsReadTrapArmed(Common::ProcessAddress vaddr, u64 size) const;
 
     /// True when all cached pages share uniform host permission (so delta=+1 VirtualProtect
     /// runs can safely bridge already-cached interior/gap pages into a single syscall).
