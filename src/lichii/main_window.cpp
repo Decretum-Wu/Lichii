@@ -6197,6 +6197,7 @@ void MainWindow::OnUndoSettingsImport() {
 bool MainWindow::ReplaceSettingsFiles(const std::function<bool()>& replace) {
     OnSaveConfig();
     // The library scan reads the settings cleared below.
+    const bool scan_enabled = game_list->IsScanEnabled();
     game_list->SetScanEnabled(false);
     const bool old_dev_keys = Settings::values.use_dev_keys.GetValue();
     // The config saves itself when destroyed, so it goes before the files change.
@@ -6224,7 +6225,7 @@ bool MainWindow::ReplaceSettingsFiles(const std::function<bool()>& replace) {
     emit UpdateThemedIcons();
     UpdateStatusButtons();
     // The NAND and SD card folders may have changed with the files.
-    game_list->SetScanEnabled(true);
+    game_list->SetScanEnabled(scan_enabled);
     game_list->RefreshContent(Settings::values.use_dev_keys.GetValue() != old_dev_keys);
     SetFirmwareVersion();
     return replaced;
