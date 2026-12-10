@@ -315,6 +315,31 @@ TEST_CASE("Settings import filters path lists and keeps this install's missing f
     CHECK(Contains(global, fmt::format("Paths\\recentFiles={}\n", Quoted(rom))));
 }
 
+TEST_CASE("Settings import checks drive roots, odd folder names and odd array indices",
+          "[settings_transfer]") {
+    const Install install;
+    const auto odd = (install.root / "Roms, Switch").generic_string();
+    fs::create_directories(install.root / "Roms, Switch");
+
+    ST::Bundle bundle;
+    bundle.files = {
+        {"qt-config.ini",
+         fmt::format("[UI]\nPaths\\gamedirs\\1\\path=Z:/\nPaths\\gamedirs\\2\\path={}\n"
+                     "Paths\\gamedirs\\size=2\n"
+                     "Paths\\external\\99999999999999999999\\path=/definitely/missing\n"
+                     "Paths\\external\\size=1\n",
+                     Quoted(odd))},
+    };
+    ST::ImportPlan plan;
+    REQUIRE_NOTHROW(plan = ST::Plan(Import(ST::Pack(bundle))));
+    REQUIRE(plan.dropped.size() == 2);
+    CHECK(plan.dropped[0].from == "Z:/");
+    CHECK(plan.dropped[1].from == "/definitely/missing");
+    const auto& global = plan.files.at("qt-config.ini");
+    CHECK(Contains(global, fmt::format("Paths\\gamedirs\\1\\path={}\n", Quoted(odd))));
+    CHECK(Contains(global, "Paths\\gamedirs\\size=1\n"));
+}
+
 #ifndef _WIN32
 TEST_CASE("Settings import keeps written settings private and refuses an incomplete copy",
           "[settings_transfer]") {

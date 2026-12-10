@@ -2010,7 +2010,10 @@ void MainWindow::RestoreUIState() {
     render_window->restoreGeometry(UISettings::values.renderwindow_geometry);
 
     game_list->LoadInterfaceLayout();
+    SyncUIActions();
+}
 
+void MainWindow::SyncUIActions() {
     ui->action_Single_Window_Mode->setChecked(UISettings::values.single_window_mode.GetValue());
     ToggleWindowMode();
 
@@ -6208,11 +6211,16 @@ bool MainWindow::ReplaceSettingsFiles(const std::function<bool()>& replace) {
     QtCommon::system->ApplySettings();
     QtCommon::system->HIDCore().ReloadInputDevices();
     InitializeHotkeys();
-    InitializeRecentFileMenuActions();
+    UpdateRecentFiles();
+    SyncUIActions();
+    SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
+    SetGamemodeEnabled(UISettings::values.enable_gamemode.GetValue());
     UpdateUITheme();
     emit UpdateThemedIcons();
     UpdateStatusButtons();
-    game_list->PopulateAsync(UISettings::values.game_dirs);
+    // The NAND and SD card folders may have changed with the files.
+    game_list->RefreshContent();
+    SetFirmwareVersion();
     return replaced;
 }
 

@@ -27,6 +27,29 @@ private slots:
         QVERIFY(*read == entries);
     }
 
+    void Damaged() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("settings.lichii-settings"));
+        std::string text;
+        for (int i = 0; i < 20000; ++i) {
+            text += "line " + std::to_string(i * 7919 % 10007) + "\n";
+        }
+        QVERIFY(SettingsArchive::Write(path,
+                                       {{"manifest.ini", "[Lichii]\n"}, {"qt-config.ini", text}}));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QByteArray bytes = file.readAll();
+        const qsizetype middle = bytes.indexOf("qt-config.ini") + 2000;
+        for (qsizetype i = middle; i < middle + 64; ++i) {
+            bytes[i] = static_cast<char>(bytes[i] ^ 0x5a);
+        }
+        file.seek(0);
+        file.write(bytes);
+        file.close();
+        QVERIFY(!SettingsArchive::Read(path).has_value());
+    }
+
     void NotAZip() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

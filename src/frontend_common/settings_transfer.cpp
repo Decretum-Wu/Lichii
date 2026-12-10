@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -66,7 +67,8 @@ fs::path ConfigDir() {
 
 std::string Slashes(std::string path) {
     std::replace(path.begin(), path.end(), '\\', '/');
-    while (path.size() > 1 && path.back() == '/') {
+    // A root ("/", "C:/") keeps its separator.
+    while (path.size() > 1 && path.back() == '/' && !(path.size() == 3 && path[1] == ':')) {
         path.pop_back();
     }
     return path;
@@ -236,11 +238,17 @@ bool WriteFiles(const Location& location, const Files& files) {
     return true;
 }
 
-void RemoveSettingsFiles(const Location& location, const Files& files) {
-    std::error_code ec;
+bool RemoveSettingsFiles(const Location& location, const Files& files) {
+    bool removed = true;
     for (const auto& [name, contents] : files) {
+        std::error_code ec;
         fs::remove(location.PathOf(name), ec);
+        if (ec) {
+            LOG_ERROR(Config, "Could not remove {}: {}", name, ec.message());
+            removed = false;
+        }
     }
+    return removed;
 }
 
 std::unique_ptr<CSimpleIniA> LoadIni(const std::string& text) {
@@ -406,15 +414,24 @@ struct PathRules {
     }
 };
 
+// A config array index: 1-based, and far below anything a real config holds.
+std::optional<int> Index(std::string_view text) {
+    int index = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), index);
+    if (error != std::errc{} || end != text.data() + text.size() || index < 1 || index > 1 << 20) {
+        return std::nullopt;
+    }
+    return index;
+}
+
 // The element of a numbered config array (Config::BeginArray) the key belongs to: the array's key
 // prefix, such as "gamedirs\\", and the element's 1-based index.
 std::optional<std::pair<std::string, int>> ArrayElement(const CSimpleIniA& ini, const char* section,
                                                         std::string_view key) {
     const auto components = Components(key);
     for (std::size_t i = components.size() - 1; i-- > 0;) {
-        const auto& index = components[i];
-        if (index.empty() || !std::all_of(index.begin(), index.end(),
-                                          [](unsigned char c) { return std::isdigit(c); })) {
+        const auto index = Index(components[i]);
+        if (!index) {
             continue;
         }
         std::string prefix;
@@ -422,7 +439,7 @@ std::optional<std::pair<std::string, int>> ArrayElement(const CSimpleIniA& ini, 
             prefix.append(components[j]).push_back('\\');
         }
         if (ini.GetValue(section, (prefix + "size").c_str(), nullptr) != nullptr) {
-            return std::make_pair(prefix, std::stoi(index));
+            return std::make_pair(prefix, *index);
         }
     }
     return std::nullopt;
@@ -438,12 +455,12 @@ void RemoveArrayElement(CSimpleIniA& ini, const char* section, const std::string
         }
         const auto rest = std::string_view(key).substr(prefix.size());
         const auto slash = rest.find('\\');
-        if (slash == std::string_view::npos || slash == 0 ||
-            !std::all_of(rest.begin(), rest.begin() + slash,
-                         [](unsigned char c) { return std::isdigit(c); })) {
+        const auto element_index =
+            slash == std::string_view::npos ? std::nullopt : Index(rest.substr(0, slash));
+        if (!element_index) {
             continue;
         }
-        const int element = std::stoi(std::string(rest.substr(0, slash)));
+        const int element = *element_index;
         if (element == index) {
             ini.Delete(section, key.c_str());
         } else if (element > index) {
@@ -473,22 +490,15 @@ void RemoveSetting(CSimpleIniA& ini, const char* section, const std::string& key
 
 // Moves the paths inside the source install's directories to this install's, and drops the paths
 // this machine lacks. True when it changed the file.
-// The paths of a value that holds several, such as the recent files ("a, b").
-std::optional<std::vector<std::string>> PathList(const std::string& value) {
-    if (value.find(", ") == std::string::npos) {
+// The paths of the recent files, which the launcher keeps as one value ("a, b").
+std::optional<std::vector<std::string>> PathList(std::string_view key, const std::string& value) {
+    if (!key.ends_with("recentFiles")) {
         return std::nullopt;
     }
     std::vector<std::string> paths;
-    std::size_t start = 0;
-    for (std::size_t end; start <= value.size(); start = end + 2) {
-        end = value.find(", ", start);
-        if (end == std::string::npos) {
-            end = value.size();
-        }
+    for (std::size_t start = 0, end; start < value.size(); start = end + 2) {
+        end = std::min(value.find(", ", start), value.size());
         paths.push_back(Slashes(value.substr(start, end - start)));
-        if (!IsAbsolutePath(paths.back())) {
-            return std::nullopt;
-        }
     }
     return paths;
 }
@@ -503,12 +513,12 @@ bool MapPaths(CSimpleIniA& ini, const std::string& file, const PathRules& rules,
             continue;
         }
         const auto raw = Unquote(ini.GetValue(section.c_str(), key.c_str(), ""));
-        if (const auto paths = PathList(raw)) {
-            // Lists are histories of this kind, so missing entries leave quietly.
+        if (const auto paths = PathList(key, raw)) {
+            // A history, so missing entries leave quietly.
             std::string kept;
             for (const auto& path : *paths) {
                 const auto here = rules.Move(path).value_or(path);
-                if (rules.Keeps(here)) {
+                if (!IsAbsolutePath(here) || rules.Keeps(here)) {
                     kept.append(kept.empty() ? "" : ", ").append(here);
                 }
             }
@@ -539,7 +549,7 @@ bool MapPaths(CSimpleIniA& ini, const std::string& file, const PathRules& rules,
             }
             const auto raw = Unquote(ini.GetValue(section.c_str(), key.c_str(), ""));
             const auto value = Slashes(raw);
-            if (PathList(raw) || !IsAbsolutePath(value) || rules.Keeps(value)) {
+            if (PathList(key, raw) || !IsAbsolutePath(value) || rules.Keeps(value)) {
                 continue;
             }
             PathChange change{file, section + "/" + key, value, {}};
@@ -757,8 +767,18 @@ bool RestoreBackup() {
     if (!files || !current) {
         return false;
     }
-    RemoveSettingsFiles(live, *current);
+    // The copy's files go back first, then the files the import added leave, so a failed write
+    // leaves every setting in place.
     if (!WriteFiles(live, *files)) {
+        return false;
+    }
+    Files added;
+    for (const auto& [name, contents] : *current) {
+        if (!files->contains(name)) {
+            added.emplace(name, std::string{});
+        }
+    }
+    if (!RemoveSettingsFiles(live, added)) {
         return false;
     }
     std::error_code ec;

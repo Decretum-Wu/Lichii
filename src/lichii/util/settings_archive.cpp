@@ -19,6 +19,17 @@ constexpr qint64 MaxTotalSize = 128 * 1024 * 1024;
 } // namespace
 
 bool Write(const QString& path, const FrontendCommon::SettingsTransfer::Files& entries) {
+    // Read takes no more than this.
+    qint64 total = 0;
+    for (const auto& [name, contents] : entries) {
+        total += static_cast<qint64>(contents.size());
+        if (static_cast<qint64>(contents.size()) > MaxEntrySize) {
+            return false;
+        }
+    }
+    if (entries.size() > static_cast<std::size_t>(MaxEntries) || total > MaxTotalSize) {
+        return false;
+    }
     const QString partial = path + QStringLiteral(".part");
     QFile::remove(partial);
     {
@@ -84,8 +95,11 @@ std::optional<FrontendCommon::SettingsTransfer::Files> Read(const QString& path)
             return std::nullopt;
         }
         const QByteArray data = file.read(MaxEntrySize + 1);
+        // close() clears a read error, so it is checked first.
+        const int read_error = file.getZipError();
         file.close();
-        if (data.size() > MaxEntrySize || file.getZipError() != UNZ_OK) {
+        if (read_error != UNZ_OK || file.getZipError() != UNZ_OK ||
+            static_cast<quint64>(data.size()) != info.uncompressedSize) {
             return std::nullopt;
         }
         entries.emplace(info.name.toStdString(), data.toStdString());
