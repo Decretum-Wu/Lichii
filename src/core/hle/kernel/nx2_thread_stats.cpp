@@ -265,32 +265,59 @@ void Report(u64 now) {
 constexpr u32 StackDumps = 12;
 std::atomic<u32> g_stack_dumps_left{StackDumps};
 std::atomic<bool> g_stack_dump_due{false};
-// Under g_report_mutex: whether the last window had presents, and the host stack logs left (a
-// loading screen can stop presents as well).
-bool g_presented{};
-u32 g_host_stack_logs_left{3};
+// Bumped when a session ends: its last present is no hang.
+std::atomic<u64> g_session{};
 
-/// A game that presented and then stopped for a whole window is hung or loading. The guest stacks
-/// can't show what a core's host thread waits for, nor the GPU threads: log every named host
-/// thread's stack, from a thread of its own (the sampler pauses the core threads).
 void LogHostStacks() {
-    std::thread{[] {
-        const std::string stacks = Nx2Sampler::StackSnapshot(5, 20);
-        if (stacks.empty()) {
-            return;
+    const std::string stacks = Nx2Sampler::StackSnapshot(5, 20);
+    if (stacks.empty()) {
+        return;
+    }
+    LOG_WARNING(Kernel, "No guest presents for {} s: host thread stacks, frames as module+offset",
+                ReportSeconds);
+    for (size_t begin = 0; begin < stacks.size();) {
+        size_t end = stacks.find('\n', begin);
+        if (end == std::string::npos) {
+            end = stacks.size();
         }
-        LOG_WARNING(Kernel,
-                    "No guest presents for {} s: host thread stacks, frames as module+offset",
-                    ReportSeconds);
-        for (size_t begin = 0; begin < stacks.size();) {
-            size_t end = stacks.find('\n', begin);
-            if (end == std::string::npos) {
-                end = stacks.size();
+        LOG_INFO(Kernel, "  {}", std::string_view{stacks}.substr(begin, end - begin));
+        begin = end + 1;
+    }
+}
+
+/// A game that presented and then stopped for ReportSeconds is hung (or loading, or paused). The
+/// guest stacks can't show what a core's host thread waits for, nor the GPU threads: log every
+/// named host thread's stacks, up to 3 times, each after presents resumed. A host thread of its
+/// own watches, since the reports need guest progress, which a hang can stop on every core.
+void WatchPresents() {
+    static std::once_flag started;
+    std::call_once(started, [] {
+        std::thread{[] {
+            u64 session = g_session.load(std::memory_order_relaxed);
+            u64 seen = g_presents.load(std::memory_order_relaxed);
+            auto last_present = std::chrono::steady_clock::now();
+            bool presented = false;
+            for (u32 logs_left = 3; logs_left != 0;) {
+                std::this_thread::sleep_for(std::chrono::seconds{1});
+                const auto now = std::chrono::steady_clock::now();
+                const u64 presents = g_presents.load(std::memory_order_relaxed);
+                if (const u64 current = g_session.load(std::memory_order_relaxed);
+                    current != session) {
+                    session = current;
+                    presented = false;
+                }
+                if (presents != seen) {
+                    seen = presents;
+                    last_present = now;
+                    presented = true;
+                } else if (presented && now - last_present >= std::chrono::seconds{ReportSeconds}) {
+                    presented = false;
+                    --logs_left;
+                    LogHostStacks();
+                }
             }
-            LOG_INFO(Kernel, "  {}", std::string_view{stacks}.substr(begin, end - begin));
-            begin = end + 1;
-        }
-    }}.detach();
+        }}.detach();
+    });
 }
 
 void MaybeReport(u64 now) {
@@ -303,12 +330,9 @@ void MaybeReport(u64 now) {
         if (g_stacks && g_stack_dumps_left.load(std::memory_order_relaxed) != 0) {
             g_stack_dump_due.store(true, std::memory_order_relaxed);
         }
-        const bool presented = g_presents.load(std::memory_order_relaxed) != g_window_presents;
-        if (g_stacks && g_presented && !presented && g_host_stack_logs_left != 0) {
-            --g_host_stack_logs_left;
-            LogHostStacks();
+        if (g_stacks) {
+            WatchPresents();
         }
-        g_presented = presented;
     }
     g_window_ticks = now;
     g_window_ns = SteadyNs();
@@ -318,6 +342,10 @@ void MaybeReport(u64 now) {
 }
 
 } // Anonymous namespace
+
+void EndSession() {
+    g_session.fetch_add(1, std::memory_order_relaxed);
+}
 
 bool TakeStackDump() {
     return g_stack_dump_due.load(std::memory_order_relaxed) &&

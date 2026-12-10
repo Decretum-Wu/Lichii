@@ -691,6 +691,7 @@ struct System::Impl {
 
     void ShutdownMainProcess() {
         VideoCore::Nx2Debug::EndSession();
+        Kernel::Nx2ThreadStats::EndSession();
         debug_service.reset();
         SetShuttingDown(true);
         Common::ADPF::Shutdown();
