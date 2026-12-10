@@ -265,8 +265,10 @@ void Report(u64 now) {
 constexpr u32 StackDumps = 12;
 std::atomic<u32> g_stack_dumps_left{StackDumps};
 std::atomic<bool> g_stack_dump_due{false};
-// Bumped when a session starts and when it ends: odd while the guest runs.
+// Bumped when a session starts and when it ends: odd while the guest runs. g_session_base is the
+// present count at the start.
 std::atomic<u64> g_session{};
+std::atomic<u64> g_session_base{};
 
 void LogHostStacks() {
     const std::string stacks = Nx2Sampler::StackSnapshot(5, 20);
@@ -299,12 +301,15 @@ void WatchPresents() {
             std::this_thread::sleep_for(std::chrono::seconds{1});
             const auto now = std::chrono::steady_clock::now();
             const u64 presents = g_presents.load(std::memory_order_relaxed);
-            const u64 current = g_session.load(std::memory_order_relaxed);
-            // Between sessions, and at a session's start, presents arm nothing.
-            if (current != session || (current & 1) == 0) {
+            const u64 current = g_session.load(std::memory_order_acquire);
+            if (current != session) {
                 session = current;
-                seen = presents;
+                seen = g_session_base.load(std::memory_order_relaxed);
                 presented = false;
+            }
+            // Between sessions presents arm nothing.
+            if ((current & 1) == 0) {
+                seen = presents;
                 continue;
             }
             if (presents != seen) {
@@ -343,7 +348,9 @@ void MaybeReport(u64 now) {
 void StartSession() {
     ReadSwitch();
     if ((g_session.load(std::memory_order_relaxed) & 1) == 0) {
-        g_session.fetch_add(1, std::memory_order_relaxed);
+        g_session_base.store(g_presents.load(std::memory_order_relaxed),
+                             std::memory_order_relaxed);
+        g_session.fetch_add(1, std::memory_order_release);
     }
     static std::once_flag watching;
     if (g_stacks) {
