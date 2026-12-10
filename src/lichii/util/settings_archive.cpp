@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <filesystem>
+#include <system_error>
 #include <QFile>
 #include <quazip.h>
 #include <quazipfile.h>
@@ -63,8 +65,11 @@ bool Write(const QString& path, const FrontendCommon::SettingsTransfer::Files& e
             return false;
         }
     }
-    QFile::remove(path);
-    if (!QFile::rename(partial, path)) {
+    // Replaces an earlier export in one step, so a failure keeps it.
+    std::error_code ec;
+    std::filesystem::rename(std::filesystem::path{partial.toStdU16String()},
+                            std::filesystem::path{path.toStdU16String()}, ec);
+    if (ec) {
         QFile::remove(partial);
         return false;
     }

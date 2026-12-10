@@ -5080,7 +5080,9 @@ void MainWindow::HideFullscreen() {
 void MainWindow::ToggleWindowMode() {
     if (ui->action_Single_Window_Mode->isChecked()) {
         // Render in the main window...
-        render_window->BackupGeometry();
+        if (ui->horizontalLayout->indexOf(render_window) < 0) {
+            render_window->BackupGeometry();
+        }
         ui->horizontalLayout->addWidget(render_window);
         render_window->setFocusPolicy(Qt::StrongFocus);
         if (emulation_running) {
@@ -6194,6 +6196,9 @@ void MainWindow::OnUndoSettingsImport() {
 
 bool MainWindow::ReplaceSettingsFiles(const std::function<bool()>& replace) {
     OnSaveConfig();
+    // The library scan reads the settings cleared below.
+    game_list->SetScanEnabled(false);
+    const bool old_dev_keys = Settings::values.use_dev_keys.GetValue();
     // The config saves itself when destroyed, so it goes before the files change.
     config.reset();
     const bool replaced = replace();
@@ -6219,7 +6224,8 @@ bool MainWindow::ReplaceSettingsFiles(const std::function<bool()>& replace) {
     emit UpdateThemedIcons();
     UpdateStatusButtons();
     // The NAND and SD card folders may have changed with the files.
-    game_list->RefreshContent();
+    game_list->SetScanEnabled(true);
+    game_list->RefreshContent(Settings::values.use_dev_keys.GetValue() != old_dev_keys);
     SetFirmwareVersion();
     return replaced;
 }
