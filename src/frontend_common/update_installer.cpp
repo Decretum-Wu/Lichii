@@ -27,14 +27,23 @@ namespace {
 
 constexpr std::string_view ProtectedFolder = "user";
 
+// The portable data folder is user/ beside the executable on Windows, but user/ in the working
+// directory on Linux, which can be usr/bin. No package has a folder of that name anywhere.
 bool IsProtected(const fs::path& relative) {
-    if (relative.empty()) {
-        return false;
-    }
-    const auto first = relative.begin()->generic_string();
-    return std::ranges::equal(first, ProtectedFolder, [](unsigned char a, unsigned char b) {
-        return std::tolower(a) == std::tolower(b);
+    return std::ranges::any_of(relative, [](const fs::path& part) {
+        return std::ranges::equal(
+            part.generic_string(), ProtectedFolder,
+            [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); });
     });
+}
+
+// A link is installed as the link itself, so a package can change where it points.
+bool IsInstallable(const fs::directory_entry& entry, std::error_code& ec) {
+    return entry.is_symlink(ec) || entry.is_regular_file(ec);
+}
+
+bool Present(const fs::path& path, std::error_code& ec) {
+    return fs::symlink_status(path, ec).type() != fs::file_type::not_found;
 }
 
 // A rename can fail for a moment on Windows while a virus scanner holds the file.
@@ -49,7 +58,12 @@ void Move(const fs::path& from, const fs::path& to, std::error_code& ec) {
             return;
         }
         if (ec == std::errc::cross_device_link) {
-            fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+            if (fs::is_symlink(from, ec)) {
+                fs::remove(to, ec);
+                fs::copy_symlink(from, to, ec);
+            } else {
+                fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+            }
             if (!ec) {
                 fs::remove(from, ec);
                 return;
@@ -240,11 +254,11 @@ bool Install(const fs::path& staging, const fs::path& install_dir, std::error_co
     std::set<fs::path> new_files;
     for (fs::recursive_directory_iterator it{staging, ec}, end; !ec && it != end;
          it.increment(ec)) {
-        if (!it->is_regular_file(ec)) {
+        if (!IsInstallable(*it, ec)) {
             continue;
         }
-        const auto relative = fs::relative(it->path(), staging, ec);
-        if (!ec && !IsProtected(relative) && relative != fs::path{ManifestName}) {
+        const auto relative = it->path().lexically_relative(staging);
+        if (!IsProtected(relative) && relative != fs::path{ManifestName}) {
             new_files.insert(relative);
         }
     }
@@ -294,14 +308,15 @@ bool Install(const fs::path& staging, const fs::path& install_dir, std::error_co
             if (name.generic_string().starts_with('.') || IsProtected(name)) {
                 continue;
             }
-            if (entry.is_regular_file(ec)) {
+            if (IsInstallable(entry, ec)) {
                 stream << name.generic_string() << '\n';
                 continue;
             }
             for (fs::recursive_directory_iterator it{entry.path(), ec}, end; !ec && it != end;
                  it.increment(ec)) {
-                if (it->is_regular_file(ec)) {
-                    stream << fs::relative(it->path(), install_dir).generic_string() << '\n';
+                const auto relative = it->path().lexically_relative(install_dir);
+                if (IsInstallable(*it, ec) && !IsProtected(relative)) {
+                    stream << relative.generic_string() << '\n';
                 }
             }
         }
@@ -329,7 +344,7 @@ bool Install(const fs::path& staging, const fs::path& install_dir, std::error_co
 
     for (const auto& relative : obsolete) {
         const auto target = install_dir / relative;
-        if (!fs::exists(target, ec)) {
+        if (!Present(target, ec)) {
             continue;
         }
         Move(target, pending_backup / relative, ec);
@@ -341,7 +356,7 @@ bool Install(const fs::path& staging, const fs::path& install_dir, std::error_co
     }
     for (const auto& relative : new_files) {
         const auto target = install_dir / relative;
-        const bool had_old = fs::exists(target, ec);
+        const bool had_old = Present(target, ec);
         if (had_old) {
             Move(target, pending_backup / relative, ec);
             if (ec) {

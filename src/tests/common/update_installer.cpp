@@ -360,11 +360,15 @@ TEST_CASE("A release tar.gz installs over the unpacked package it runs from", "[
         }
         fs::create_symlink("usr/bin/lichii", root / "lichii");
         fs::create_symlink("usr/bin/eden-cli", root / "eden-cli");
+        Put(root, "usr/lib/libfoo.so.1." + version, version + " foo");
+        fs::create_symlink("libfoo.so.1." + version, root / "usr/lib/libfoo.so.1");
     };
     const auto install = dir.path / "games/lichii";
     make_package(install, "old");
     Put(install, "usr/lib/libdropped.so", "only in the old version");
     Put(install, "user/config/qt-config.ini", "my settings");
+    // Linux keeps portable data in user/ of the working directory, which can be usr/bin.
+    Put(install, "usr/bin/user/nand/save.bin", "my save");
     make_package(dir.path / "release/lichii", "new");
     const auto archive = dir.path / "lichii-linux-x86_64.tar.gz";
     REQUIRE(std::system(("tar -czf '" + archive.string() + "' -C '" +
@@ -394,6 +398,14 @@ TEST_CASE("A release tar.gz installs over the unpacked package it runs from", "[
     CHECK(Read(root / "user/config/qt-config.ini") == "my settings");
     CHECK(Read(root / ".update-backup/usr/bin/lichii") == "old exe");
     CHECK(UpdateInstaller::PackageRoot(exe) == root);
+    CHECK(fs::read_symlink(root / "usr/lib/libfoo.so.1") == "libfoo.so.1.new");
+    CHECK(Read(root / "usr/lib/libfoo.so.1") == "new foo");
+    const auto manifest = Read(root / "install-manifest.txt");
+    CHECK(manifest.find("usr/lib/libfoo.so.1\n") != std::string::npos);
+    CHECK(manifest.find("usr/bin/user") == std::string::npos);
+    CHECK(Read(root / ".update-backup/install-manifest.txt").find("usr/bin/user") ==
+          std::string::npos);
+    CHECK(Read(root / "usr/bin/user/nand/save.bin") == "my save");
 
     // Help > Restore Previous Version installs the backup the same way.
     REQUIRE(UpdateInstaller::Install(root / UpdateInstaller::BackupName, root, ec));
@@ -401,5 +413,18 @@ TEST_CASE("A release tar.gz installs over the unpacked package it runs from", "[
     CHECK(Read(root / "lichii") == "old exe");
     CHECK(Read(root / "usr/lib/libdropped.so") == "only in the old version");
     CHECK(Read(root / "user/config/qt-config.ini") == "my settings");
+    CHECK(fs::read_symlink(root / "usr/lib/libfoo.so.1") == "libfoo.so.1.old");
+
+    // The next update drops what the restored version listed, never the data beside it.
+    fs::create_directories(staging);
+    REQUIRE(std::system(
+                ("tar -xzf '" + archive.string() + "' -C '" + staging.string() + "'").c_str()) ==
+            0);
+    REQUIRE(UpdateInstaller::Install(package, root, ec));
+    CHECK(Read(exe) == "new exe");
+    CHECK(fs::read_symlink(root / "usr/lib/libfoo.so.1") == "libfoo.so.1.new");
+    CHECK(Read(root / "usr/bin/user/nand/save.bin") == "my save");
+    CHECK(Read(root / "user/config/qt-config.ini") == "my settings");
+    CHECK_FALSE(fs::exists(root / ".update-backup/usr/bin/user"));
 }
 #endif

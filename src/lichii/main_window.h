@@ -482,6 +482,7 @@ private slots:
     void OnEmulatorUpdateAvailable();
     // Sets an unset update channel to the running build's own; returns whether it did.
     bool ResolveUpdateChannel();
+    static UpdateChecker::Channel SelectedUpdateChannel();
 #endif
     void KeepNextendoSessionAlive();
     // When a game boots with online play on: says why nextendo.network refuses it, if it does.
@@ -584,6 +585,7 @@ private:
     QFutureWatcher<UpdateChecker::CheckResult> update_watcher;
     bool update_check_running{};
     bool update_check_manual{};
+    UpdateChecker::Channel update_check_channel{};
 #endif
 
     MultiplayerState* multiplayer_state = nullptr;

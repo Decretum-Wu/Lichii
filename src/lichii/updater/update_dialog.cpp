@@ -453,6 +453,7 @@ void UpdateDialog::InstallPackage(const std::filesystem::path& root) {
     QEventLoop wait;
     connect(&tar, &QProcess::finished, &wait, &QEventLoop::quit);
     connect(&tar, &QProcess::errorOccurred, &wait, &QEventLoop::quit);
+    connect(&progress, &QDialog::rejected, &wait, &QEventLoop::quit);
     tar.start(QStringLiteral("tar"),
               {QStringLiteral("-xzf"), QString::fromStdString(archive.string()),
                QStringLiteral("-C"), QString::fromStdString(staging.string())});
@@ -460,6 +461,12 @@ void UpdateDialog::InstallPackage(const std::filesystem::path& root) {
         wait.exec();
     }
     progress.close();
+    if (progress.WasCanceled()) {
+        tar.kill();
+        tar.waitForFinished();
+        cleanup();
+        return;
+    }
     if (tar.exitStatus() != QProcess::NormalExit || tar.exitCode() != 0 ||
         tar.error() == QProcess::FailedToStart) {
         LOG_ERROR(Frontend, "tar could not unpack {}: {}", archive.string(),

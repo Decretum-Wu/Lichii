@@ -7117,6 +7117,12 @@ QString RunningBuildName() {
 
 } // namespace
 
+UpdateChecker::Channel MainWindow::SelectedUpdateChannel() {
+    return UISettings::values.update_channel.GetValue() == Settings::UpdateChannel::Nightly
+               ? UpdateChecker::Channel::Nightly
+               : UpdateChecker::Channel::Stable;
+}
+
 bool MainWindow::ResolveUpdateChannel() {
     if (UISettings::values.update_channel.GetValue() != Settings::UpdateChannel::Unset) {
         return false;
@@ -7135,12 +7141,10 @@ void MainWindow::CheckForUpdates(bool manual) {
         update_check_manual |= manual;
         return;
     }
-    const auto channel =
-        UISettings::values.update_channel.GetValue() == Settings::UpdateChannel::Nightly
-            ? UpdateChecker::Channel::Nightly
-            : UpdateChecker::Channel::Stable;
+    const auto channel = SelectedUpdateChannel();
     update_check_running = true;
     update_check_manual = manual;
+    update_check_channel = channel;
     update_future = QtConcurrent::run([channel] { return UpdateChecker::Check(channel); });
     update_watcher.setFuture(update_future);
 }
@@ -7148,6 +7152,11 @@ void MainWindow::CheckForUpdates(bool manual) {
 void MainWindow::OnEmulatorUpdateAvailable() {
     const bool manual = std::exchange(update_check_manual, false);
     update_check_running = false;
+    // The channel changed while this check ran: its answer is for the other channel.
+    if (update_check_channel != SelectedUpdateChannel()) {
+        CheckForUpdates(manual);
+        return;
+    }
     const auto result = update_future.result();
     if (manual && result.failure != UpdateChecker::Failure::None) {
         const auto title = tr("Check for Updates");
