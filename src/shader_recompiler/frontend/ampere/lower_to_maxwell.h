@@ -3617,34 +3617,43 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             mov_imm(static_cast<u32>(dest), converted);
             break;
         }
-        case 0x306: case 0xd06: { // I2F.F32.U8, round-to-nearest (0xd06: uniform source)
+        case 0x306: case 0xd06: { // I2F.{F16,F32}.{U,S}{8,16,32} (0xd06: uniform source)
+            // Bit 74 is a signed source (Maxwell's bit 13), bits 75-76 the destination size (1:
+            // F16, 2: F32), 84-85 the source size (0: 8, 1: 16, 2: 32 bits), 78-79 the rounding
+            // and bits 60-61 the byte or half selector. A 32-bit source carries no selector.
             const u32 source = opcode == 0xd06 ? uniform_register(insn.Bits(32, 8)) : insn.Bits(32, 8);
             const u64 is_signed = insn.Bits(74, 1);
-            if (opcode == 0x306 &&
-                (insn.words[2] == 0x00200c00 || insn.words[2] == 0x00209400)) {
-                const bool half = insn.words[2] == 0x00200c00;
-                if (insn.Bits(24, 8) || (insn.words[1] & ~0xffU) || (insn.words[3] & 0xc00001ffU))
-                    return fail(index, "native scalar integer-to-float conversion mode");
-                emit(base(0x5cb8000000000000ULL) | (u64{half ? 1U : 2U} << 8) | (u64{2} << 10) |
-                     (u64{1} << 13) | (u64{source} << 20) | (u64{half ? 0U : 2U} << 39));
+            const u32 float_format = insn.Bits(75, 2);
+            const u32 int_format = insn.Bits(84, 2);
+            const u32 rounding = insn.Bits(78, 2);
+            const u32 selector = insn.Bits(60, 2);
+            const u32 mode = insn.words[2] & ~(opcode == 0xd06 ? 0x08000000U : 0U);
+            // The uniform bit marks 0xd06 and nothing else; SPIR-V converts integers to floats at
+            // round-to-nearest, so only the round-up case the translator emits natively passes.
+            if ((float_format != 1 && float_format != 2) || int_format == 3 ||
+                insn.Bits(91, 1) != static_cast<u32>(opcode == 0xd06) ||
+                (mode & ~(0x400U | 0x1800U | 0xc000U | 0x300000U)) != 0)
+                return fail(index, "native integer-to-float conversion mode");
+            if (int_format == 2) {
+                // I2F.{F16,F32}.{U,S}32 Rd, Rs: round to nearest, or up for a signed F32 result.
+                if (insn.Bits(24, 8) || (insn.words[1] & ~0xffU) || (insn.words[3] & 0xc00001ffU) ||
+                    (opcode == 0xd06 && source == ~0U) ||
+                    (rounding != 0 && !(float_format == 2 && is_signed && rounding == 2)))
+                    return fail(index, "native integer-to-float conversion mode");
+                emit(base(0x5cb8000000000000ULL) | (u64{float_format} << 8) | (u64{2} << 10) |
+                     (is_signed << 13) | (u64{source} << 20) | (u64{rounding} << 39));
                 break;
             }
-            if (((opcode == 0x306 && (insn.words[2] & ~0x400U) == 0x00101000) ||
-                 (opcode == 0xd06 && (insn.words[2] & ~0x400U) == 0x08101000U && !insn.Bits(61, 1) &&
-                  !insn.Bits(24, 8) && !(insn.words[3] & 0xc00001ffU))) &&
-                !(insn.words[1] & 0xcfffff00U) && source != ~0U) {
-                // I2F.U16/S16 Rd, Rs(.H1): signedness and the halfword selector are independent.
-                emit(base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{1} << 10) |
-                     (u64{insn.Bits(74, 1)} << 13) | (u64{source} << 20) |
-                     (u64{insn.Bits(60, 2) * 2} << 41));
-                break;
-            }
-            // I2F.{U,S}8 Rd, Rs.B0-B3: the byte selector (bits 60-61) as Maxwell's (41-42).
-            if ((insn.words[2] & ~0x400U) != (opcode == 0xd06 ? 0x08001000U : 0x1000U) ||
-                (insn.words[1] & 0xcfffff00U) || source == ~0U)
-                return fail(index, "native byte-to-float conversion mode");
-            emit(base(0x5cb8000000000000ULL) | (u64{2} << 8) | (is_signed << 13) | (u64{source} << 20) |
-                 (u64{insn.Bits(60, 2)} << 41));
+            // I2F.{F16,F32}.{U,S}8 and {U,S}16 Rd, Rs.B0-B3/.H0-H1: round to nearest, as Maxwell
+            // converts 8- and 16-bit sources, and select the byte (bits 60-61) or the half (bit
+            // 60) through Maxwell's selector (41-42).
+            if (rounding != 0 || (int_format == 1 && selector > 1) ||
+                (insn.words[1] & 0xcfffff00U) || source == ~0U ||
+                (opcode == 0xd06 && (insn.Bits(24, 8) || (insn.words[3] & 0xc00001ffU))))
+                return fail(index, "native integer-to-float conversion mode");
+            emit(base(0x5cb8000000000000ULL) | (u64{float_format} << 8) | (u64{int_format} << 10) |
+                 (is_signed << 13) | (u64{source} << 20) |
+                 (u64{int_format == 0 ? selector : selector * 2} << 41));
             break;
         }
         case 0x245: case 0xa45: case 0xc45: { // I2FP.F32.U32
