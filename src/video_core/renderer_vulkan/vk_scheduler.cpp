@@ -1448,11 +1448,15 @@ void Scheduler::EndRenderPass()
         }
         hoist_slot.reset();
         ++recording_epoch;
+        // Compute dispatches or internal passes between render passes may push constants with
+        // incompatible pipeline layouts, disturbing both graphics rescaling words and down_factor.
+        state.rescaling_defined = false;
         state.rescaling_words_valid = false;
         fragment_barrier.Reset();
         render_pass_has_stores = false;
         ++render_pass_serial;
 
+        // Tests run the scheduler without a query cache.
         if (query_cache) {
             query_cache->CounterClose(VideoCommon::QueryType::StreamingByteCount);
         }
