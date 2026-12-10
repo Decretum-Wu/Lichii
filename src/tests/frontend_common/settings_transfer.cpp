@@ -106,6 +106,12 @@ private:
     std::optional<std::string> previous_switches_base;
 };
 
+// A value as Config::AdjustOutputString writes it.
+std::string Quoted(const std::string& value) {
+    return value.find_first_of("!#$%^&*|;'\",<>?`~=") == std::string::npos ? value
+                                                                           : '"' + value + '"';
+}
+
 // SimpleIni ends lines with \r\n on Windows.
 bool Contains(std::string text, const std::string& part) {
     std::erase(text, '\r');
@@ -253,8 +259,9 @@ TEST_CASE("Settings import moves the source install's folders and drops missing 
     CHECK_FALSE(Contains(global, "Missing"));
     CHECK_FALSE(Contains(global, "nand_directory"));
     CHECK(Contains(global, fmt::format("sdmc_directory={}\n", sd)));
-    CHECK(Contains(global,
-                   fmt::format("Screenshots\\screenshot_path={}/screenshots\n", install.Data())));
+    // Quoted where the path holds a special character, such as the ~ of a short Windows name.
+    CHECK(Contains(global, fmt::format("Screenshots\\screenshot_path={}\n",
+                                       Quoted(install.Data() + "/screenshots"))));
 }
 
 TEST_CASE("Settings files from a newer format or without a manifest are refused",
@@ -305,7 +312,7 @@ TEST_CASE("Settings import filters path lists and keeps this install's missing f
     CHECK(plan.dropped[0].to == "/missing/here/nand");
     const auto& global = plan.files.at("qt-config.ini");
     CHECK(Contains(global, "nand_directory=/missing/here/nand\n"));
-    CHECK(Contains(global, fmt::format("Paths\\recentFiles={}\n", rom)));
+    CHECK(Contains(global, fmt::format("Paths\\recentFiles={}\n", Quoted(rom))));
 }
 
 #ifndef _WIN32
