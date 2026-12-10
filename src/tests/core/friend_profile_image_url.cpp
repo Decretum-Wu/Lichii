@@ -20,8 +20,8 @@
 #include "core/hle/service/service.h"
 #include "tests/audio_core/sysmix_test_context.h"
 
-// Worms W.M.D aborted in nnSdk's CMIF client when command 11000 got the auto stub's reply, which
-// is shorter than the Url it reads back (#3327).
+// Worms W.M.D aborted in nnSdk's CMIF domain client on command 11000's reply until it carried the
+// Url and declared a size that fits the message buffer (#3327).
 TEST_CASE("friend GetProfileImageUrl answers with a sized Url", "[core][friend]") {
     SysmixTests::Context context;
     auto& kernel = context.system.Kernel();
@@ -90,8 +90,8 @@ TEST_CASE("friend GetProfileImageUrl answers with a sized Url", "[core][friend]"
         });
         IPC::CommandHeader header{};
         std::memcpy(&header, reply.data(), sizeof(header));
-        // Padding, domain header, CMIF header and the Url.
-        REQUIRE(header.data_size >= 12 + UrlWords);
+        // Padding, domain header, CMIF header and the Url, within the message buffer.
+        REQUIRE(header.data_size == 12 + UrlWords);
         std::array<char, 0xA0> out{};
         std::memcpy(out.data(), reply.data() + 12, out.size());
         CHECK(out.back() == '\0');
