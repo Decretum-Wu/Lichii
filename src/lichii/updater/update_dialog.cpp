@@ -460,8 +460,10 @@ void UpdateDialog::InstallPackage(const std::filesystem::path& root) {
     if (tar.state() != QProcess::NotRunning) {
         wait.exec();
     }
+    // Closing the dialog rejects it, so the cancel is read first.
+    const bool canceled = progress.WasCanceled();
     progress.close();
-    if (progress.WasCanceled()) {
+    if (canceled) {
         tar.kill();
         tar.waitForFinished();
         cleanup();
