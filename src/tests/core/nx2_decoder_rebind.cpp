@@ -54,6 +54,27 @@ TEST_CASE("A mapped image counts even if its map count wrapped to 0", "[nx2_gsv]
     CHECK(objects.RebindMovesMappedImages(1, B, Size, 0, 0));
 }
 
+// 426 twice (the second at an alias VA), then 427 of the primary: the alias outlives it, 426 keeps
+// the backing, and a later 426 restores the primary map at the memory's address.
+TEST_CASE("A memory whose image keeps an alias map after its primary 427 does not move",
+          "[nx2_gsv]") {
+    Objects objects;
+    Setup(objects, 1);
+    auto& image = objects.images[7];
+    image.mapped_here = false;
+    image.primary_mapped = false;
+    image.owns_backing = true;
+    image.alias_gpu_vas.push_back(0xB000000000ULL);
+    std::scoped_lock lk{objects.mutex};
+    CHECK(objects.RebindMovesMappedImages(1, B, Size, 0, 0));
+    image.gpu_maps = 0; // a wrapped count: the alias and the backing still hold it
+    CHECK(objects.RebindMovesMappedImages(1, B, Size, 0, 0));
+    image.alias_gpu_vas.clear();
+    CHECK(objects.RebindMovesMappedImages(1, B, Size, 0, 0));
+    image.owns_backing = false;
+    CHECK_FALSE(objects.RebindMovesMappedImages(1, B, Size, 0, 0));
+}
+
 TEST_CASE("A memory may move once its images' last map is undone", "[nx2_gsv]") {
     Objects objects;
     Setup(objects, 2);

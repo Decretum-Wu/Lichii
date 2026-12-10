@@ -1939,8 +1939,11 @@ struct Nx2NativeObjects {
     // new size, parent or parent offset at the same address counts as a move too: the parent and
     // its offset give the mapped image's GPU address (composite and WriteImage read it there), and
     // the size bounds what WriteImage writes (Holds). A rebind to the same range moves nothing.
-    // `mapped_here` is checked with `gpu_maps` so a count that wrapped to 0 still counts as
-    // mapped. Call with `mutex` held.
+    // The 427 of the primary map also finds it by the memory's address. Any of 426's state
+    // counts, as in DestroyNativeMemory: `gpu_maps`, the primary map (`mapped_here`,
+    // `primary_mapped`), an alias map, or the backing 426 took (`owns_backing`, which stays
+    // while an alias outlives the primary), so a count that wrapped to 0 still counts as mapped.
+    // Call with `mutex` held.
     bool RebindMovesMappedImages(u32 id, u64 address, u64 size, u32 parent,
                                  u64 parent_offset) const {
         const auto memory = memories.find(id);
@@ -1953,8 +1956,10 @@ struct Nx2NativeObjects {
             return false;
         }
         return std::ranges::any_of(images, [id](const auto& entry) {
-            return entry.second.memory == id &&
-                   (entry.second.gpu_maps != 0 || entry.second.mapped_here);
+            const Image& image = entry.second;
+            return image.memory == id &&
+                   (image.gpu_maps != 0 || image.mapped_here || image.primary_mapped ||
+                    image.owns_backing || !image.alias_gpu_vas.empty());
         });
     }
 
