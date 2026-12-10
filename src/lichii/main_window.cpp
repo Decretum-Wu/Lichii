@@ -640,6 +640,9 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 #ifdef ENABLE_UPDATE_CHECKER
     connect(&update_watcher, &QFutureWatcher<UpdateChecker::CheckResult>::finished, this,
             &MainWindow::OnEmulatorUpdateAvailable);
+    if (ResolveUpdateChannel()) {
+        config->SaveAllValues();
+    }
     if (UISettings::values.check_for_updates) {
         CheckForUpdates(false);
     }
@@ -2314,12 +2317,20 @@ void MainWindow::ConnectMenuEvents() {
     auto* restore_action = ui->menu_Help->addAction(tr("Restore Previous Version..."));
     restore_action->setVisible(false);
 #ifdef __linux__
+    // The AppImage, whose old copy sits beside it, or the backup an unpacked package keeps.
     const auto previous_version = [] {
         const std::filesystem::path target{qEnvironmentVariable("APPIMAGE").toStdString()};
         std::error_code ec;
-        return !target.empty() && std::filesystem::is_regular_file(
-                                      UpdateInstaller::PreviousPath(target), ec)
-                   ? target
+        if (!target.empty()) {
+            return std::filesystem::is_regular_file(UpdateInstaller::PreviousPath(target), ec)
+                       ? target
+                       : std::filesystem::path{};
+        }
+        const auto root = UpdateInstaller::PackageRoot(
+            std::filesystem::path{QCoreApplication::applicationFilePath().toStdString()});
+        const auto backup = root.empty() ? root : root / UpdateInstaller::BackupName;
+        return !backup.empty() && std::filesystem::is_directory(backup, ec)
+                   ? backup
                    : std::filesystem::path{};
     };
 #else
@@ -2351,10 +2362,14 @@ void MainWindow::ConnectMenuEvents() {
 #ifdef __linux__
         const UpdateInstaller::Lock lock{UpdateInstaller::LockPath(previous)};
         std::error_code ec;
+        const bool package = std::filesystem::is_directory(previous, ec);
         if (!lock.Held()) {
             ec = std::make_error_code(std::errc::device_or_resource_busy);
         }
-        if (!lock.Held() || !UpdateInstaller::Rollback(previous, ec)) {
+        const bool restored =
+            lock.Held() && (package ? UpdateInstaller::Install(previous, previous.parent_path(), ec)
+                                    : UpdateInstaller::Rollback(previous, ec));
+        if (!restored) {
             LOG_ERROR(Frontend, "Could not restore the previous version: {}", ec.message());
             QtCommon::Frontend::Critical(tr("Failed to restore"),
                                          tr("Could not restore the previous version: %1")
@@ -2362,7 +2377,8 @@ void MainWindow::ConnectMenuEvents() {
             return;
         }
         LOG_INFO(Frontend, "Restored the previous version of {}", previous.string());
-        UpdateDialog::Restart(this, QString::fromStdString(previous.string()));
+        UpdateDialog::Restart(this, package ? QCoreApplication::applicationFilePath()
+                                            : QString::fromStdString(previous.string()));
 #else
         UpdateDialog::LaunchInstaller(this, QString::fromStdWString(previous.wstring()));
 #endif
@@ -5287,6 +5303,9 @@ void MainWindow::OnConfigure() {
         return account ? account->pid : 0;
     };
     const u64 old_nextendo_pid = nextendo_pid();
+#ifdef ENABLE_UPDATE_CHECKER
+    const auto old_update_channel = UISettings::values.update_channel.GetValue();
+#endif
 
     Settings::SetConfiguringGlobal(true);
     UISettings::values.fullscreen = ui->action_Fullscreen->isChecked();
@@ -5409,7 +5428,17 @@ void MainWindow::OnConfigure() {
 
     UISettings::values.configuration_applied = false;
 
+#ifdef ENABLE_UPDATE_CHECKER
+    ResolveUpdateChannel();
+#endif
     config->SaveAllValues();
+#ifdef ENABLE_UPDATE_CHECKER
+    // A switch between Stable and Nightly is only offered when asked for, so changing the channel
+    // checks it right away.
+    if (UISettings::values.update_channel.GetValue() != old_update_channel) {
+        CheckForUpdates(true);
+    }
+#endif
 
     if (result != QDialog::Accepted) {
         // Cancel after Apply: keep what was applied, drop the controller edits made after it
@@ -7076,15 +7105,43 @@ void MainWindow::CheckNextendoGameVersion(u64 title_id,
 }
 
 #ifdef ENABLE_UPDATE_CHECKER
+namespace {
+
+QString RunningBuildName() {
+    const std::string_view tag{Common::g_build_release_tag};
+    if (tag == UpdateChecker::NightlyTag) {
+        return QStringLiteral("nightly %1").arg(QString::fromUtf8(Common::g_scm_rev).left(10));
+    }
+    return QString::fromUtf8(Common::g_build_release_tag);
+}
+
+} // namespace
+
+bool MainWindow::ResolveUpdateChannel() {
+    if (UISettings::values.update_channel.GetValue() != Settings::UpdateChannel::Unset) {
+        return false;
+    }
+    // The first build to run picks its own channel: a nightly build keeps getting nightlies.
+    UISettings::values.update_channel =
+        UpdateChecker::ChannelOfTag(Common::g_build_release_tag) == UpdateChecker::Channel::Nightly
+            ? Settings::UpdateChannel::Nightly
+            : Settings::UpdateChannel::Stable;
+    return true;
+}
+
 void MainWindow::CheckForUpdates(bool manual) {
     if (update_check_running) {
         // Report the check already in flight instead of starting another one.
         update_check_manual |= manual;
         return;
     }
+    const auto channel =
+        UISettings::values.update_channel.GetValue() == Settings::UpdateChannel::Nightly
+            ? UpdateChecker::Channel::Nightly
+            : UpdateChecker::Channel::Stable;
     update_check_running = true;
     update_check_manual = manual;
-    update_future = QtConcurrent::run([] { return UpdateChecker::Check(); });
+    update_future = QtConcurrent::run([channel] { return UpdateChecker::Check(channel); });
     update_watcher.setFuture(update_future);
 }
 
@@ -7101,6 +7158,11 @@ void MainWindow::OnEmulatorUpdateAvailable() {
                 tr("This test or development build (%1) has no published release tag. Download "
                    "a release from GitHub to get updates.")
                     .arg(QString::fromUtf8(Common::g_build_version)));
+            break;
+        case UpdateChecker::Failure::NoNightly:
+            QMessageBox::information(this, title,
+                                     tr("No nightly build is published yet. Try again later, or "
+                                        "switch the update channel back to Stable."));
             break;
         case UpdateChecker::Failure::RateLimited:
             QMessageBox::warning(this, title,
@@ -7135,24 +7197,31 @@ void MainWindow::OnEmulatorUpdateAvailable() {
     }
     if (!result.update) {
         if (manual) {
-            QMessageBox::information(this, tr("Check for Updates"),
-                                     tr("You're on the latest build (%1).")
-                                         .arg(QString::fromUtf8(Common::g_build_release_tag)));
+            QMessageBox::information(
+                this, tr("Check for Updates"),
+                tr("You're on the latest build (%1).").arg(RunningBuildName()));
         }
         return;
     }
 
     const auto& release = *result.update;
     const auto now = static_cast<unsigned long long>(QDateTime::currentSecsSinceEpoch());
-    if (!manual && (UISettings::values.skipped_update_tag.GetValue() == release.tag ||
-                    UISettings::values.update_remind_at.GetValue() > now)) {
+    // A switch to the other channel may be a downgrade, so it is never offered unasked.
+    if (!manual &&
+        (result.channel_switch ||
+         UISettings::values.skipped_update_tag.GetValue() == UpdateChecker::SkipKey(release) ||
+         UISettings::values.update_remind_at.GetValue() > now)) {
         return;
     }
 
-    UpdateDialog dialog(release, this);
-    switch (dialog.exec()) {
+    UpdateDialog dialog(release, result.channel_switch, RunningBuildName(), this);
+    const auto answer = dialog.exec();
+    if (result.channel_switch) {
+        return;
+    }
+    switch (answer) {
     case UpdateDialog::SkipVersion:
-        UISettings::values.skipped_update_tag = release.tag;
+        UISettings::values.skipped_update_tag = UpdateChecker::SkipKey(release);
         break;
     case QDialog::Rejected:
         UISettings::values.update_remind_at = now + 24 * 60 * 60;

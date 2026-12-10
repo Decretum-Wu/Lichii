@@ -13,7 +13,7 @@ endfunction()
 
 get_timestamp(BUILD_DATE)
 
-if (LICHII_BUILD_TAG MATCHES "^build-[0-9]+$")
+if (LICHII_BUILD_TAG MATCHES "^build-[0-9]+$" OR LICHII_BUILD_TAG STREQUAL "nightly")
     set(BUILD_VERSION "${LICHII_BUILD_TAG}")
     set(IS_DEV_BUILD false)
 elseif (DEFINED GIT_RELEASE)
@@ -26,7 +26,7 @@ else()
     set(IS_DEV_BUILD true)
 endif()
 
-if (NIGHTLY_BUILD)
+if (NIGHTLY_BUILD OR LICHII_BUILD_TAG STREQUAL "nightly")
     set(IS_NIGHTLY_BUILD true)
 else()
     set(IS_NIGHTLY_BUILD false)

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -322,3 +323,83 @@ TEST_CASE("Path list entries inside a folder are removed", "[updater]") {
     CHECK(StripPathListEntries("/a::/b", "/tmp/.mount_x") == "/a:/b");
     CHECK(StripPathListEntries("/a:/b", "") == "/a:/b");
 }
+
+TEST_CASE("Only the usr/bin of an unpacked package is a package root", "[updater]") {
+    TempDir dir;
+    const auto root = dir.path / "lichii";
+    Put(root, "usr/bin/lichii", "exe");
+    CHECK(UpdateInstaller::PackageRoot(root / "usr/bin/lichii").empty());
+    Put(root, "usr/bin/qt.conf", "[Paths]");
+    CHECK(UpdateInstaller::PackageRoot(root / "usr/bin/lichii") == root);
+    CHECK(UpdateInstaller::PackageRoot(root / "usr/bin/missing").empty());
+    CHECK(UpdateInstaller::PackageRoot(root / "usr/lichii").empty());
+    CHECK(UpdateInstaller::PackageRoot(dir.path / "bin/lichii").empty());
+    CHECK(UpdateInstaller::PackageRoot(fs::path{"/usr/bin/lichii"}).empty());
+}
+
+TEST_CASE("An unpacked archive's files are in its only folder", "[updater]") {
+    TempDir dir;
+    Put(dir.path, "lichii/usr/bin/lichii", "exe");
+    CHECK(UpdateInstaller::UnpackedRoot(dir.path) == dir.path / "lichii");
+    Put(dir.path, "README", "loose file");
+    CHECK(UpdateInstaller::UnpackedRoot(dir.path) == dir.path);
+    TempDir empty;
+    CHECK(UpdateInstaller::UnpackedRoot(empty.path) == empty.path);
+}
+
+#ifdef __linux__
+TEST_CASE("A release tar.gz installs over the unpacked package it runs from", "[updater]") {
+    TempDir dir;
+    const auto make_package = [](const fs::path& root, const std::string& version) {
+        Put(root, "usr/bin/lichii", version + " exe");
+        Put(root, "usr/bin/eden-cli", version + " cli");
+        Put(root, "usr/bin/qt.conf", "[Paths]\nPrefix = ../\n");
+        Put(root, "usr/lib/libQt6Core.so.6", version + " qt");
+        for (const auto* program : {"usr/bin/lichii", "usr/bin/eden-cli"}) {
+            fs::permissions(root / program, fs::perms::owner_exec, fs::perm_options::add);
+        }
+        fs::create_symlink("usr/bin/lichii", root / "lichii");
+        fs::create_symlink("usr/bin/eden-cli", root / "eden-cli");
+    };
+    const auto install = dir.path / "games/lichii";
+    make_package(install, "old");
+    Put(install, "usr/lib/libdropped.so", "only in the old version");
+    Put(install, "user/config/qt-config.ini", "my settings");
+    make_package(dir.path / "release/lichii", "new");
+    const auto archive = dir.path / "lichii-linux-x86_64.tar.gz";
+    REQUIRE(std::system(("tar -czf '" + archive.string() + "' -C '" +
+                         (dir.path / "release").string() + "' lichii")
+                            .c_str()) == 0);
+
+    const auto exe = install / "usr/bin/lichii";
+    const auto root = UpdateInstaller::PackageRoot(exe);
+    REQUIRE(root == install);
+    REQUIRE(UpdateInstaller::CanWriteFolder(root));
+    const auto staging = root / ".update-staging";
+    fs::create_directories(staging);
+    REQUIRE(std::system(
+                ("tar -xzf '" + archive.string() + "' -C '" + staging.string() + "'").c_str()) ==
+            0);
+    const auto package = UpdateInstaller::UnpackedRoot(staging);
+    REQUIRE(package == staging / "lichii");
+
+    std::error_code ec;
+    REQUIRE(UpdateInstaller::Install(package, root, ec));
+    CHECK(Read(exe) == "new exe");
+    CHECK(Read(root / "lichii") == "new exe");
+    CHECK(fs::is_symlink(root / "lichii"));
+    CHECK(fs::read_symlink(root / "eden-cli") == "usr/bin/eden-cli");
+    CHECK((fs::status(exe).permissions() & fs::perms::owner_exec) != fs::perms::none);
+    CHECK(Read(root / "usr/lib/libQt6Core.so.6") == "new qt");
+    CHECK(Read(root / "user/config/qt-config.ini") == "my settings");
+    CHECK(Read(root / ".update-backup/usr/bin/lichii") == "old exe");
+    CHECK(UpdateInstaller::PackageRoot(exe) == root);
+
+    // Help > Restore Previous Version installs the backup the same way.
+    REQUIRE(UpdateInstaller::Install(root / UpdateInstaller::BackupName, root, ec));
+    CHECK(Read(exe) == "old exe");
+    CHECK(Read(root / "lichii") == "old exe");
+    CHECK(Read(root / "usr/lib/libdropped.so") == "only in the old version");
+    CHECK(Read(root / "user/config/qt-config.ini") == "my settings");
+}
+#endif

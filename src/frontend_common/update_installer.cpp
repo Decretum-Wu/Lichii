@@ -129,21 +129,49 @@ fs::path PreviousPath(const fs::path& target) {
     return fs::path{target}.concat(".prev");
 }
 
-bool CanReplace(const fs::path& target) {
+bool CanWriteFolder(const fs::path& folder) {
     std::error_code ec;
-    if (!fs::is_regular_file(target, ec)) {
+    if (!fs::is_directory(folder, ec)) {
         return false;
     }
     const auto probe =
-        target.parent_path() /
-        (".lichii-update-write-test-" +
-         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        folder / (".lichii-update-write-test-" +
+                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     if (fs::symlink_status(probe, ec).type() != fs::file_type::not_found) {
         return false;
     }
     const bool writable = std::ofstream{probe}.is_open();
     fs::remove(probe, ec);
     return writable;
+}
+
+bool CanReplace(const fs::path& target) {
+    std::error_code ec;
+    return fs::is_regular_file(target, ec) && CanWriteFolder(target.parent_path());
+}
+
+fs::path PackageRoot(const fs::path& exe) {
+    const auto bin = exe.parent_path();
+    const auto usr = bin.parent_path();
+    const auto root = usr.parent_path();
+    std::error_code ec;
+    if (bin.filename() != "bin" || usr.filename() != "usr" || !root.has_relative_path() ||
+        !fs::is_regular_file(exe, ec) || !fs::is_regular_file(bin / "qt.conf", ec)) {
+        return {};
+    }
+    return root;
+}
+
+fs::path UnpackedRoot(const fs::path& dir) {
+    std::error_code ec;
+    fs::path only;
+    for (const auto& entry : fs::directory_iterator{dir, ec}) {
+        if (!only.empty() || !entry.is_directory(ec) || entry.is_symlink(ec)) {
+            return dir;
+        }
+        only = entry.path();
+    }
+    return only.empty() ? dir : only;
 }
 
 bool Swap(const fs::path& staged, const fs::path& target, std::error_code& ec) {

@@ -480,6 +480,8 @@ private slots:
     // A manual check reports every outcome and ignores the skipped release and remind-later time.
     void CheckForUpdates(bool manual);
     void OnEmulatorUpdateAvailable();
+    // Sets an unset update channel to the running build's own; returns whether it did.
+    bool ResolveUpdateChannel();
 #endif
     void KeepNextendoSessionAlive();
     // When a game boots with online play on: says why nextendo.network refuses it, if it does.
