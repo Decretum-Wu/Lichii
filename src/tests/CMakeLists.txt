@@ -101,6 +101,7 @@ add_executable(tests
     core/nsp_loader.cpp
     core/memory_acquire.cpp
     core/memory_read_traps.cpp
+    core/game_settings.cpp
     core/kip_sections.cpp
     core/memory_span.cpp
     core/kip_blz.cpp

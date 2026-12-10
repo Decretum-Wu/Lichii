@@ -47,6 +47,7 @@ enum class TitleID : std::uint64_t {
     NinjaGaidenRagebound = 0x0100781020710000ULL,
     DuskbloodsNetworkTest = 0x0400D1D02399A000ULL,
     DonkeyKongBananza = 0x040074A01BF12000ULL,
+    MarioKartWorld = 0x0400C3F00006E000ULL,
 };
 
 struct EnvironmentInfo {
@@ -56,6 +57,9 @@ struct EnvironmentInfo {
 };
 
 EnvironmentInfo DetectEnvironment(const VideoCore::RendererBase& renderer);
+
+/// The session settings a title needs whatever its configuration says.
+void ApplyTitleOverrides(std::uint64_t program_id);
 
 void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& renderer);
 

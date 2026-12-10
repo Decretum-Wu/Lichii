@@ -119,9 +119,7 @@ EnvironmentInfo DetectEnvironment(const VideoCore::RendererBase& renderer) {
     return env;
 }
 
-void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& renderer) {
-    const auto env = DetectEnvironment(renderer);
-
+void ApplyTitleOverrides(std::uint64_t program_id) {
     Settings::values.force_reactive_flushing = false;
     Settings::values.keep_cpu_inner_invalidation = false;
     switch (static_cast<TitleID>(program_id)) {
@@ -134,6 +132,13 @@ void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& rend
             // brightens and darkens every few frames.
             Settings::values.force_reactive_flushing = true;
             break;
+        case TitleID::MarioKartWorld:
+            // The game reads GPU-written memory on the CPU hundreds of times a second (10,000 to
+            // 90,000 reads in a build 596 session). Game configs from the old MKW preset still
+            // turn reactive flushing off, and there the read traps that stand in for it caught one
+            // read a session (#3320).
+            Settings::values.force_reactive_flushing = true;
+            break;
         case TitleID::DonkeyKongBananza:
             // Gold pieces in the dirt read buffers that the GPU engines' inner writes update. With
             // "Skip CPU Inner Invalidation" those buffers keep stale data, the main pass writes NaN
@@ -143,6 +148,11 @@ void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& rend
         default:
             break;
     }
+}
+
+void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& renderer) {
+    const auto env = DetectEnvironment(renderer);
+    ApplyTitleOverrides(program_id);
 
     LOG_INFO(Core, "Applied game settings for title ID {:016X} on OS {}, GPU vendor {} ({})",
              program_id,
