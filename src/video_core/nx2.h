@@ -359,6 +359,18 @@ inline void Nx2SparseRegionCreated(u64 gpu_address, u64 size, u64 block_size) {
                                        std::vector<bool>((size + block_size - 1) / block_size)};
 }
 
+/// An initially GPU-only pool now has explicit tiles: the game maps its own memory into it (216).
+/// Register it before its tiles, so the texture cache and the tiled images over it record which
+/// parts hold data instead of treating the whole pool as one ordinary, fully backed image.
+inline void Nx2SparseRegionTiled(u64 gpu_address, u64 size, u64 block_size) {
+    Nx2AddSparseSpan(gpu_address, size);
+    std::scoped_lock lk{g_nx2_sparse_state_mutex};
+    if (!g_nx2_sparse_state.contains(gpu_address)) {
+        g_nx2_sparse_state[gpu_address] = {
+            size, block_size, std::vector<bool>((size + block_size - 1) / block_size)};
+    }
+}
+
 inline void Nx2SparseRegionDestroyed(u64 gpu_address) {
     std::scoped_lock lk{g_nx2_sparse_state_mutex};
     g_nx2_sparse_state.erase(gpu_address);

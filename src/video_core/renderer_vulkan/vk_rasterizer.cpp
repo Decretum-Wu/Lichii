@@ -5506,13 +5506,17 @@ void RasterizerVulkan::ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size) {
     buffer_cache.UnmapGPUMemory(as_id, addr, size);
 }
 
-void RasterizerVulkan::SignalFence(std::function<void()>&& func) {
+void RasterizerVulkan::SignalFence(std::function<void()>&& func, bool force_completion) {
+    // A forced fence's callback waits for the host GPU wherever it is made, so it stays here: a
+    // posted sync point would run it in the back's fence manager, which at low accuracy hands it
+    // over at once.
     // EDEN_NX2_RENDER_POST_SIGNAL_FENCE: as a posted sync point. The callback runs where it did,
     // on the fence's completion; only the fence is made on GPURender in stream order.
-    if (FencePostable(VideoCommon::GpuSplit::PostedOp::SignalFence)) {
+    if (!force_completion && FencePostable(VideoCommon::GpuSplit::PostedOp::SignalFence)) {
         PostCheckedFence(VideoCommon::GpuSplit::PostedOp::SignalFence,
                          [this, func = std::move(func)]() mutable {
                              VideoCommon::Nx2FastDraw::NoteSync();
+                             // Never forced here: a forced fence skips this path.
                              fence_manager.SignalFence(std::move(func));
                          });
         return;
@@ -5520,9 +5524,9 @@ void RasterizerVulkan::SignalFence(std::function<void()>&& func) {
     if (VideoCommon::GpuSplit::LendsToRender()) {
         NoteSyncLent();
     }
-    RENDER_LEND(SignalFence(std::move(func)))
+    RENDER_LEND(SignalFence(std::move(func), force_completion))
     VideoCommon::Nx2FastDraw::NoteSync();
-    fence_manager.SignalFence(std::move(func));
+    fence_manager.SignalFence(std::move(func), force_completion);
 }
 
 void RasterizerVulkan::SyncOperation(std::function<void()>&& func) {

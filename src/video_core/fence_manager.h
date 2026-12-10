@@ -89,8 +89,11 @@ public:
         HoldUncommitted();
     }
 
-    void SignalFence(std::function<void()>&& func) {
-        SignalFenceImpl(std::move(func), false);
+    /// `force_completion`: the fence is delayed whatever the accuracy is, so its operation runs
+    /// only once the host GPU has finished the work before it. Used to free memory that command
+    /// lists still in flight read.
+    void SignalFence(std::function<void()>&& func, bool force_completion = false) {
+        SignalFenceImpl(std::move(func), force_completion);
     }
 
 private:

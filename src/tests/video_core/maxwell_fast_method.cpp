@@ -359,7 +359,7 @@ public:
                u32) override {}
     void BindGraphicsUniformBuffer(size_t, u32, GPUVAddr, u32) override {}
     void DisableGraphicsUniformBuffer(size_t, u32) override {}
-    void SignalFence(std::function<void()>&&) override {}
+    void SignalFence(std::function<void()>&&, bool) override {}
     void SyncOperation(std::function<void()>&&) override {}
     void SignalSyncPoint(u32) override {}
     void SignalReference() override {}
@@ -2082,7 +2082,7 @@ public:
         }
         reports.push_back({address, payload, VideoCommon::GpuSplit::Get().TrackFencedWrite()});
     }
-    void SignalFence(std::function<void()>&& func) override {
+    void SignalFence(std::function<void()>&& func, bool) override {
         func();
     }
     /// The fence after the reports passed.
@@ -3120,7 +3120,7 @@ public:
                u32) override {}
     void BindGraphicsUniformBuffer(size_t, u32, GPUVAddr, u32) override {}
     void DisableGraphicsUniformBuffer(size_t, u32) override {}
-    void SignalFence(std::function<void()>&& func) override {
+    void SignalFence(std::function<void()>&& func, bool) override {
         func();
     }
     void SyncOperation(std::function<void()>&& func) override {
@@ -3251,7 +3251,7 @@ TEST_CASE("Deferred inline invalidations reach the buffer cache even with SkipCp
                    u32) override {}
         void BindGraphicsUniformBuffer(size_t, u32, GPUVAddr, u32) override {}
         void DisableGraphicsUniformBuffer(size_t, u32) override {}
-        void SignalFence(std::function<void()>&& func) override {
+        void SignalFence(std::function<void()>&& func, bool) override {
             func();
         }
         void SyncOperation(std::function<void()>&& func) override {

@@ -623,6 +623,23 @@ private:
         system.GPU().RunInOrder([this, event] { event->Signal(system.Kernel()); });
     }
 
+    // Marks a region's backing released once the host GPU has run every command list that still
+    // reads it: a block's pages go back to the kernel only then, whichever fence mode is set. The
+    // call is held back to the end of 216's DeferScope, behind that batch's tile unmaps.
+    void QueueBackingRelease(std::shared_ptr<std::atomic<bool>> done) {
+        Nvidia::Devices::Nx2GpuMemoryRegistry::Defer([this, done] {
+            system.GPU().RunInOrder([this, done] {
+                auto* const rasterizer = system.GPU().Renderer().ReadRasterizer();
+                if (rasterizer == nullptr) {
+                    done->store(true, std::memory_order_release);
+                    return;
+                }
+                rasterizer->SignalFence([done] { done->store(true, std::memory_order_release); },
+                                        true);
+            });
+        });
+    }
+
     // Sub 102: word 2 is the memory handle 101 returned, word 3 the job slot. The game frees the
     // memory (svc 0x80 clears GPU access) and reuses it as ordinary heap right after, so nothing
     // on the GPU side may keep it: drop the mapping 101 made at its own address and every other
@@ -854,13 +871,12 @@ private:
                     region->second.cpu_address, region->second.size);
                 if (!done) {
                     done = std::make_shared<std::atomic<bool>>(false);
-                    Nvidia::Devices::Nx2GpuMemoryRegistry::Defer([this, done] {
-                        system.GPU().RunInOrder(
-                            [done] { done->store(true, std::memory_order_release); });
-                    });
                 }
                 m_released_regions.push_back({std::move(region->second), done});
                 region = m_gpu_only_regions.erase(region);
+            }
+            if (done) {
+                QueueBackingRelease(done);
             }
         }
     }
@@ -1340,7 +1356,12 @@ private:
                 region = &it->second;
             }
         }
-        if (const auto gpu_only = GpuOnlyRegionOf(gpu_address, size)) {
+        // A GPU-only region that is already a sparse region is backed lazily as it is written; the
+        // game maps its own memory into it here, so the request belongs to the tiles below, not to
+        // the region's own (mostly unbacked) pages. Only regions with no sparse region of their own
+        // keep their backing and are left out (whole-backed ones, and shared render targets).
+        if (const auto gpu_only = GpuOnlyRegionOf(gpu_address, size);
+            gpu_only && region == nullptr) {
             ApplyGpuOnlyRequest(*gpu_only, request);
             return;
         }
@@ -1536,6 +1557,7 @@ private:
     // tile was mapped, which the console would have dropped) go back.
     void StartTiles(u64 start, SparseRegion& region) {
         using Core::Memory::LICHII_PAGESIZE;
+        Tegra::Nx2SparseRegionTiled(start, region.size, SparseBlockSize);
         region.tiles = true;
         region.tile_pages.assign(Common::DivCeil(region.size, LICHII_PAGESIZE), false);
         std::shared_ptr<std::atomic<bool>> done;
@@ -1561,15 +1583,13 @@ private:
                                                                         backing->second.size);
             if (!done) {
                 done = std::make_shared<std::atomic<bool>>(false);
-                // Behind the tile unmap above, held back with it (216's DeferScope).
-                Nvidia::Devices::Nx2GpuMemoryRegistry::Defer([this, done] {
-                    system.GPU().RunInOrder(
-                        [done] { done->store(true, std::memory_order_release); });
-                });
             }
             released += backing->second.size;
             m_released_regions.push_back({std::move(backing->second), done});
             m_gpu_only_regions.erase(backing);
+        }
+        if (done) {
+            QueueBackingRelease(done);
         }
         m_sparse_released_bytes += released;
         LOG_INFO(Service, "nx2:gpu sparse region at {:#x}: the game maps its tiles, {} MiB of blocks "

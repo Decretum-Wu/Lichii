@@ -62,7 +62,7 @@ public:
                u32) override {}
     void BindGraphicsUniformBuffer(size_t, u32, GPUVAddr, u32) override {}
     void DisableGraphicsUniformBuffer(size_t, u32) override {}
-    void SignalFence(std::function<void()>&& func) override { func(); }
+    void SignalFence(std::function<void()>&& func, bool) override { func(); }
     void SyncOperation(std::function<void()>&& func) override { func(); }
     void SignalSyncPoint(u32) override {}
     void SignalReference() override {}
