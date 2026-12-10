@@ -296,7 +296,8 @@ void WatchPresents() {
             u64 session = g_session.load(std::memory_order_relaxed);
             u64 seen = g_presents.load(std::memory_order_relaxed);
             auto last_present = std::chrono::steady_clock::now();
-            bool presented = false;
+            // It starts with the second report: count the presents before it.
+            bool presented = seen != 0;
             for (u32 logs_left = 3; logs_left != 0;) {
                 std::this_thread::sleep_for(std::chrono::seconds{1});
                 const auto now = std::chrono::steady_clock::now();
