@@ -90,6 +90,12 @@ public:
         percent->setText(QStringLiteral("%1%").arg(value));
     }
 
+    // For a step that reports no progress.
+    void SetBusy() {
+        bar->setRange(0, 0);
+        percent->clear();
+    }
+
     bool WasCanceled() const {
         return canceled;
     }
@@ -441,7 +447,7 @@ void UpdateDialog::InstallPackage(const std::filesystem::path& root) {
     }
 
     TransferProgress progress(tr("Unpacking..."), parentWidget());
-    progress.SetValue(0);
+    progress.SetBusy();
     progress.show();
     QProcess tar;
     QEventLoop wait;

@@ -33,6 +33,11 @@ else()
 endif()
 
 set(GIT_DESC ${BUILD_VERSION})
+# The nightly tag moves, so the log's version line names the commit.
+if (LICHII_BUILD_TAG STREQUAL "nightly")
+    string(SUBSTRING ${GIT_COMMIT} 0 10 GIT_DESC)
+    set(GIT_DESC "nightly-${GIT_DESC}")
+endif()
 
 # Generate cpp with Git revision from template
 
