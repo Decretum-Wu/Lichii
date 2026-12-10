@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: Copyright 2026 Lichii Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <QFile>
+#include <QTemporaryDir>
+#include <QTest>
+#include "lichii/util/settings_archive.h"
+
+class SettingsArchiveTest : public QObject {
+    Q_OBJECT
+
+private slots:
+    void RoundTrip() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("settings.lichii-settings"));
+        const FrontendCommon::SettingsTransfer::Files entries{
+            {"manifest.ini", "[Lichii]\nformat_version=1\n"},
+            {"qt-config.ini", std::string(100000, 'a')},
+            {"custom/0100152000022000.ini", "[Cpu]\nvalue=1\n"},
+            {"input/Pro Controller \xc3\xa9.ini", "[Controls]\n"},
+        };
+        QVERIFY(SettingsArchive::Write(path, entries));
+        QVERIFY(!QFile::exists(path + QStringLiteral(".part")));
+        const auto read = SettingsArchive::Read(path);
+        QVERIFY(read.has_value());
+        QVERIFY(*read == entries);
+    }
+
+    void NotAZip() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("qt-config.ini"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("[Renderer]\nvalue=1\n");
+        file.close();
+        QVERIFY(!SettingsArchive::Read(path).has_value());
+        QVERIFY(!SettingsArchive::Read(dir.filePath(QStringLiteral("missing"))).has_value());
+    }
+};
+
+QTEST_GUILESS_MAIN(SettingsArchiveTest)
+#include "settings_archive.moc"
