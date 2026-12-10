@@ -626,6 +626,7 @@ TEST_CASE("Mesh fallback preserves groups across the storage buffer limit",
         const auto code = MeshComputeCode(mesh, spirv_version, [&](IR::IREmitter& ir) {
             ir.IsbeWriteAttribute(ir.Imm32(0), ir.WorkgroupIdX());
             ir.IsbeWriteAttribute(ir.Imm32(128), ir.IsbeRead(ir.Imm32(0)));
+            ir.IsbeWriteAttribute(ir.Imm32(256), ir.Imm32(0));
             write_point(ir);
         }, 1, 0);
         MeshCompute compute{harness, code};
@@ -739,6 +740,9 @@ TEST_CASE("Mesh fallback marks every index of an out-of-range primitive as unuse
         };
         indices[1][corners - 1] = max_vertices;
         const auto code = MeshComputeCode(mesh, spirv_version, [&](Shader::IR::IREmitter& ir) {
+            for (u32 vertex = 0; vertex < max_vertices; ++vertex) {
+                ir.IsbeWriteAttribute(ir.Imm32(vertex * 4), ir.Imm32(0x3f800000U));
+            }
             for (u32 primitive = 0; primitive < mesh.max_primitives; ++primitive) {
                 for (u32 corner = 0; corner < corners; ++corner) {
                     ir.IsbeWriteMapU8(ir.Imm32(4 + primitive * corners + corner),
@@ -755,6 +759,91 @@ TEST_CASE("Mesh fallback marks every index of an out-of-range primitive as unuse
                     CAPTURE(group, primitive, corner);
                     const u32 word =
                         group * block_words + max_vertices + primitive * corners + corner;
+                    CHECK(output[word] == expected[primitive][corner]);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Mesh fallback marks a primitive with a vertex the program never wrote as unused",
+          "[video_core][mesh_fallback][mesh_unwritten_vertex]") {
+    TestDevice test;
+    const u32 spirv_version = test.device->SupportedSpirvVersion();
+    if (spirv_version < 0x00010400) {
+        SKIP("The mesh compute shader requires SPIR-V 1.4 workgroup interfaces");
+    }
+    Harness harness{*test.device};
+    namespace IR = Shader::IR;
+    constexpr u32 max_vertices = 4;
+    constexpr u32 unwritten = 3;
+    constexpr u32 guest_nan = 2;
+    constexpr u32 marker = SPIRV::MESH_EMULATION_UNUSED_VERTEX;
+    for (const u32 topology : {0U, 1U, 4U}) {
+        CAPTURE(topology);
+        Shader::MeshInfo mesh;
+        mesh.topology = topology;
+        mesh.max_vertices = max_vertices;
+        mesh.max_primitives = 4;
+        mesh.payload_words = LOOKUP_PAYLOAD_WORDS;
+        mesh.vertex_lines = {
+            static_cast<u32>(IR::Attribute::PositionX),
+            static_cast<u32>(IR::Attribute::PositionY),
+            static_cast<u32>(IR::Attribute::PositionZ),
+            static_cast<u32>(IR::Attribute::PositionW),
+            static_cast<u32>(IR::Attribute::Generic0X),
+        };
+        const u32 lines = static_cast<u32>(mesh.vertex_lines.size());
+        const u32 corners = mesh.PrimitiveVertices();
+        const u32 block_words = SPIRV::MeshEmulationBlockWords(mesh);
+        // Vertex 3 is never written; vertex 2 gets a NaN w from the program itself.
+        const std::array<std::array<u32, 3>, 4> indices{{
+            {0, 1, 0},
+            {unwritten, 0, 1},
+            {1, 0, guest_nan},
+            {1, 1, 1},
+        }};
+        std::array<std::array<u32, 3>, 4> expected{};
+        for (u32 primitive = 0; primitive < indices.size(); ++primitive) {
+            const auto corner_used = [&](u32 corner) {
+                return indices[primitive][corner] != unwritten &&
+                       indices[primitive][corner] != guest_nan;
+            };
+            bool used = true;
+            for (u32 corner = 0; corner < corners; ++corner) {
+                used &= corner_used(corner);
+            }
+            for (u32 corner = 0; corner < corners; ++corner) {
+                expected[primitive][corner] = used ? indices[primitive][corner] : marker;
+            }
+        }
+        const auto code = MeshComputeCode(mesh, spirv_version, [&](IR::IREmitter& ir) {
+            for (u32 vertex = 0; vertex < max_vertices; ++vertex) {
+                if (vertex == unwritten) {
+                    continue;
+                }
+                for (u32 line = 0; line < lines; ++line) {
+                    const bool nan_w = vertex == guest_nan && line == 3;
+                    ir.IsbeWriteAttribute(ir.Imm32((line * 32 + vertex) * 4),
+                                          ir.Imm32(nan_w ? 0x7f800001U : 0x3f800000U));
+                }
+            }
+            for (u32 primitive = 0; primitive < mesh.max_primitives; ++primitive) {
+                for (u32 corner = 0; corner < corners; ++corner) {
+                    ir.IsbeWriteMapU8(ir.Imm32(4 + primitive * corners + corner),
+                                      ir.Imm32(indices[primitive][corner]));
+                }
+            }
+            ir.IsbeWriteMapU32(ir.Imm32(3), ir.Imm32(mesh.max_primitives));
+        });
+        MeshCompute compute{harness, code};
+        const auto output = compute.Run(1, 0, 0, block_words);
+        for (u32 group = 0; group < LOOKUP_GROUPS; ++group) {
+            for (u32 primitive = 0; primitive < mesh.max_primitives; ++primitive) {
+                for (u32 corner = 0; corner < corners; ++corner) {
+                    CAPTURE(group, primitive, corner);
+                    const u32 word = group * block_words + max_vertices * lines +
+                                     primitive * corners + corner;
                     CHECK(output[word] == expected[primitive][corner]);
                 }
             }

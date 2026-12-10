@@ -210,10 +210,36 @@ void ComputeMeshEpilogue(EmitContext& ctx) {
         }
     }
     // Primitive p: its k vertex indices (map bytes 4 + k * p). Its lines follow all the
-    // indices, at p * primitive_lines + l.
+    // indices, at p * primitive_lines + l. A primitive with a corner the program never wrote
+    // (its position still the prologue's NaN) is unused: Vulkan leaves the rasterization of NaN
+    // positions undefined, so it is dropped here rather than by the rasterizer.
     const u32 corners{mesh.PrimitiveVertices()};
     const Id unused_vertex{ctx.Const(MESH_EMULATION_UNUSED_VERTEX)};
     const Id max_vertices{ctx.Const(mesh.max_vertices)};
+    std::vector<u32> position_lines;
+    for (u32 line = 0; line < vertex_lines; ++line) {
+        const auto attribute{static_cast<IR::Attribute>(mesh.vertex_lines[line])};
+        if (attribute >= IR::Attribute::PositionX && attribute <= IR::Attribute::PositionW) {
+            position_lines.push_back(line);
+        }
+    }
+    const auto has_nan_position = [&](Id index) {
+        const Id vertex{Clamped(ctx, index, mesh.max_vertices)};
+        const Id group{ctx.OpShiftRightLogical(ctx.U32[1], vertex, ctx.Const(5U))};
+        const Id slot{ctx.OpBitwiseAnd(ctx.U32[1], vertex, ctx.Const(31U))};
+        const Id first{ctx.OpIAdd(
+            ctx.U32[1], ctx.OpIMul(ctx.U32[1], group, ctx.Const(vertex_lines * 32)), slot)};
+        Id nan{ctx.false_value};
+        for (const u32 line : position_lines) {
+            const Id word{ctx.OpLoad(
+                ctx.U32[1], SharedWord(ctx, ctx.mesh_attributes,
+                                       ctx.OpIAdd(ctx.U32[1], first, ctx.Const(line * 32))))};
+            const Id magnitude{ctx.OpBitwiseAnd(ctx.U32[1], word, ctx.Const(0x7fffffffU))};
+            nan = ctx.OpLogicalOr(ctx.U1, nan,
+                                  ctx.OpUGreaterThan(ctx.U1, magnitude, ctx.Const(0x7f800000U)));
+        }
+        return nan;
+    };
     const Id index_base{ctx.OpIAdd(ctx.U32[1], block, ctx.Const(vertex_words))};
     const u32 primitive_lines{static_cast<u32>(mesh.primitive_lines.size())};
     const Id primitive_line_base{
@@ -233,6 +259,10 @@ void ComputeMeshEpilogue(EmitContext& ctx) {
                 indices[element] = ctx.OpLoad(ctx.U32[1], SharedWord(ctx, ctx.mesh_map, map_index));
                 const Id in_range{ctx.OpULessThan(ctx.U1, indices[element], max_vertices)};
                 used = ctx.OpLogicalAnd(ctx.U1, used, in_range);
+                if (!position_lines.empty()) {
+                    used = ctx.OpLogicalAnd(
+                        ctx.U1, used, ctx.OpLogicalNot(ctx.U1, has_nan_position(indices[element])));
+                }
             }
             for (u32 element = 0; element < corners; ++element) {
                 ctx.OpStore(
