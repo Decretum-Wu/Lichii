@@ -1883,3 +1883,43 @@ TEST_CASE("A render target's guest bytes are all pixels only without tiling padd
     info.resources.levels = 2;
     CHECK_FALSE(VideoCommon::GuestBytesArePixels(info));
 }
+
+TEST_CASE("A DMA copy is accelerated only into an image level its rectangle fits",
+          "[video_core][texture_cache][dma]") {
+    using namespace VideoCommon;
+
+    // lichii#3133 (Sonic Frontiers): an 8x2 upload at an 8x1 RGBA16F image's address. Both are
+    // one GOB tall, so FindDMAImage matches them, and the upload's second row would be copied
+    // past the image's last row (VUID-vkCmdCopyBufferToImage-imageSubresource-07972).
+    Fixture f;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    auto info = MakeInfo();
+    info.format = PixelFormat::R16G16B16A16_FLOAT;
+    info.size = {8, 1, 1};
+    const auto id = Access::Insert(*f.cache, info, gpu_addr, 0x10000);
+    Access::Image(*f.cache, id).flags |= ImageFlagBits::GpuModified;
+
+    const auto operand = [](u32 bytes_per_pixel, u32 width, u32 height, u32 x, u32 y) {
+        Tegra::DMA::ImageOperand result{};
+        result.bytes_per_pixel = bytes_per_pixel;
+        result.params.width = width;
+        result.params.height = height;
+        result.params.depth = 1;
+        result.params.origin.x.Assign(x);
+        result.params.origin.y.Assign(y);
+        result.address = gpu_addr;
+        return result;
+    };
+    const auto target = [&](const Tegra::DMA::ImageOperand& image, u32 length_x, u32 length_y) {
+        return f.cache->DmaImageId(image, Tegra::DMA::ImageCopy{length_x, length_y}, true);
+    };
+
+    // CopyPitchToBlockLinear's operand: one byte a texel, so 64 of them are the image's 8.
+    CHECK(target(operand(1, 64, 1, 0, 0), 64, 1) == id);
+    CHECK(target(operand(1, 64, 2, 0, 0), 64, 2) == NULL_IMAGE_ID);
+    CHECK(target(operand(1, 72, 1, 0, 0), 72, 1) == NULL_IMAGE_ID);
+    CHECK(target(operand(8, 8, 1, 0, 0), 8, 1) == id);
+    CHECK(target(operand(8, 8, 2, 0, 1), 8, 1) == NULL_IMAGE_ID);
+    CHECK(target(operand(8, 8, 1, 4, 0), 4, 1) == id);
+    CHECK(target(operand(8, 8, 1, 4, 0), 5, 1) == NULL_IMAGE_ID);
+}

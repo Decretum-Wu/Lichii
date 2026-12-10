@@ -7003,7 +7003,7 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
                                        const Tegra::DMA::ImageOperand& image_operand) {
     RENDER_LEND_RESULT(DmaBufferImageCopy<IS_IMAGE_UPLOAD>(copy_info, buffer_operand, image_operand))
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
-    const auto image_id = texture_cache.DmaImageId(image_operand, IS_IMAGE_UPLOAD);
+    const auto image_id = texture_cache.DmaImageId(image_operand, copy_info, IS_IMAGE_UPLOAD);
     if (image_id == VideoCommon::NULL_IMAGE_ID) {
         return false;
     }
@@ -7028,11 +7028,7 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
                 buffer_operand.address % 4 != 0 || image->OutOfMemory() ||
                 level >= image->HostMipLevels() ||
                 copy.image_extent.height > copy.buffer_image_height ||
-                u64{copy.buffer_row_length} * copy.image_extent.height * 4 > size ||
-                u64{static_cast<u32>(copy.image_offset.x)} + copy.image_extent.width >
-                    (std::max)(image->info.size.width >> level, 1U) ||
-                u64{static_cast<u32>(copy.image_offset.y)} + copy.image_extent.height >
-                    (std::max)(image->info.size.height >> level, 1U)) {
+                u64{copy.buffer_row_length} * copy.image_extent.height * 4 > size) {
                 return false;
             }
         }

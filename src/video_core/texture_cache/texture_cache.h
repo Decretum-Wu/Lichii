@@ -4150,7 +4150,8 @@ void TextureCache<P>::PopAsyncFlushes() {
 }
 
 template <class P>
-ImageId TextureCache<P>::DmaImageId(const Tegra::DMA::ImageOperand& operand, bool is_upload) {
+ImageId TextureCache<P>::DmaImageId(const Tegra::DMA::ImageOperand& operand,
+                                    const Tegra::DMA::ImageCopy& copy_info, bool is_upload) {
     const ImageInfo dst_info(operand);
     const ImageId dst_id = FindDMAImage(dst_info, operand.address);
     if (!dst_id) {
@@ -4172,6 +4173,28 @@ ImageId TextureCache<P>::DmaImageId(const Tegra::DMA::ImageOperand& operand, boo
     }
     const auto base = image.TryFindBase(operand.address);
     if (!base) {
+        return NULL_IMAGE_ID;
+    }
+    // FindDMAImage matches sizes in whole GOBs, so the copy can reach past the image level it
+    // found (lichii#3133: two rows into an 8x1 image). The host can't copy past a level's
+    // extent; the guest memory copy does all of it instead.
+    const u64 bpp = VideoCore::Surface::BytesPerBlock(image.info.format);
+    const u64 operand_bpp = operand.bytes_per_pixel;
+    const Extent3D level_size = MipSize(image.info.size, base->level);
+    const u64 right = operand_bpp * operand.params.origin.x.Value() / bpp +
+                      operand_bpp * copy_info.length_x / bpp;
+    const u64 bottom = u64{operand.params.origin.y.Value()} + copy_info.length_y;
+    if (right > level_size.width || bottom > level_size.height) {
+        static u32 logged{};
+        if (logged++ < 16) {
+            LOG_WARNING(HW_GPU,
+                        "DMA {} at {:#x} ({}x{} at {},{}) exceeds level {} of image {:#x} ({}x{}); "
+                        "copying in guest memory",
+                        is_upload ? "upload" : "download", operand.address, copy_info.length_x,
+                        copy_info.length_y, operand.params.origin.x.Value(),
+                        operand.params.origin.y.Value(), base->level, image.gpu_addr,
+                        level_size.width, level_size.height);
+        }
         return NULL_IMAGE_ID;
     }
     return dst_id;

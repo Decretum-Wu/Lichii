@@ -116,6 +116,40 @@ namespace {
     return filtered;
 }
 
+// The extent of `level` of the VkImage `image` uses now: rescaled if it is, without the guest
+// levels it does not hold.
+[[nodiscard]] VideoCommon::Extent3D HostLevelExtent(const Image& image, s32 level,
+                                                    const Settings::ResolutionScalingInfo& resolution) {
+    VideoCommon::Extent3D size = image.info.size;
+    if (image.IsRescaled()) {
+        size.width = resolution.ScaleUp(size.width);
+        if (image.info.type == ImageType::e2D) {
+            size.height = resolution.ScaleUp(size.height);
+        }
+    }
+    return VideoCommon::MipSize(size, static_cast<u32>(level) + image.host_level_offset);
+}
+
+// Shrinks a reinterpret copy to what both levels hold: the destination in its texels, the source
+// in its own (bpp_in bytes each, against the destination's bpp_out). False if nothing is left.
+[[nodiscard]] bool FitReinterpretCopy(VideoCommon::ImageCopy& copy, VideoCommon::Extent3D src,
+                                      VideoCommon::Extent3D dst, u32 bpp_in, u32 bpp_out) {
+    const auto room = [](u64 size, s32 offset) {
+        return offset < 0 || u64(offset) >= size ? 0 : size - u64(offset);
+    };
+    const u64 src_x = u64{bpp_out} * static_cast<u32>((std::max)(copy.src_offset.x, 0)) / bpp_in;
+    const u64 width = (std::min)(room(dst.width, copy.dst_offset.x),
+                                 room(src.width, static_cast<s32>(src_x)) * bpp_in / bpp_out);
+    const u64 height = (std::min)(room(dst.height, copy.dst_offset.y),
+                                  room(src.height, copy.src_offset.y));
+    const u64 depth = (std::min)(room(dst.depth, copy.dst_offset.z),
+                                 room(src.depth, copy.src_offset.z));
+    copy.extent.width = static_cast<u32>((std::min)(u64{copy.extent.width}, width));
+    copy.extent.height = static_cast<u32>((std::min)(u64{copy.extent.height}, height));
+    copy.extent.depth = static_cast<u32>((std::min)(u64{copy.extent.depth}, depth));
+    return copy.extent.width != 0 && copy.extent.height != 0 && copy.extent.depth != 0;
+}
+
 constexpr bool ENABLE_MSAA_TILER_RESOLVE = true;
 constexpr bool ENABLE_MSAA_RESOLVE_CONSUME = true;
 constexpr bool ENABLE_MSAA_COLOR_DISCARD = true;
@@ -2033,6 +2067,31 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
                                            std::span<const VideoCommon::ImageCopy> copies) {
     boost::container::small_vector<VideoCommon::ImageCopy, 16> host_copies;
     copies = HostImageCopies(dst, src, copies, host_copies);
+    const auto bpp_in = BytesPerBlock(src.info.format) / DefaultBlockWidth(src.info.format);
+    const auto bpp_out = BytesPerBlock(dst.info.format) / DefaultBlockWidth(dst.info.format);
+    boost::container::small_vector<VideoCommon::ImageCopy, 16> fitted;
+    for (VideoCommon::ImageCopy copy : copies) {
+        const VideoCommon::Extent3D asked = copy.extent;
+        const bool fits = FitReinterpretCopy(
+            copy, HostLevelExtent(src, copy.src_subresource.base_level, resolution),
+            HostLevelExtent(dst, copy.dst_subresource.base_level, resolution), bpp_in, bpp_out);
+        if (copy.extent != asked) {
+            static std::atomic<u32> reported{};
+            if (reported.fetch_add(1, std::memory_order_relaxed) < 16) {
+                LOG_WARNING(Render_Vulkan,
+                            "Reinterpret copy {}x{}x{} from {:#x} level {} to {:#x} level {} "
+                            "shrunk to {}x{}x{}",
+                            asked.width, asked.height, asked.depth, src.gpu_addr,
+                            copy.src_subresource.base_level, dst.gpu_addr,
+                            copy.dst_subresource.base_level, copy.extent.width,
+                            copy.extent.height, copy.extent.depth);
+            }
+        }
+        if (fits) {
+            fitted.push_back(copy);
+        }
+    }
+    copies = fitted;
     if (copies.empty())
         return;
 
@@ -2055,8 +2114,6 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
     const VkImageAspectFlags src_copy_aspect = copy_aspect(src_aspect_mask);
     const VkImageAspectFlags dst_copy_aspect = copy_aspect(dst_aspect_mask);
 
-    const auto bpp_in = BytesPerBlock(src.info.format) / DefaultBlockWidth(src.info.format);
-    const auto bpp_out = BytesPerBlock(dst.info.format) / DefaultBlockWidth(dst.info.format);
     std::ranges::transform(copies, vk_in_copies.begin(),
                            [src_copy_aspect, bpp_in, bpp_out](const auto& copy) {
                                auto copy2 = copy;
