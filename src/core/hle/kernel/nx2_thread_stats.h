@@ -35,7 +35,9 @@ inline void ReadSwitch() {
     g_stacks = std::getenv("EDEN_NX2_GUEST_THREAD_STACKS") != nullptr;
 }
 
-/// The session's guest stops: its last present starts no hang watch.
+/// A session starts (ReadSwitch, then the present watch) and stops: presents between sessions
+/// start no hang watch.
+void StartSession();
 void EndSession();
 
 /// Whether a report asked for the stacks since the last call. The SVC handler that takes it logs
