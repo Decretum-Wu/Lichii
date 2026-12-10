@@ -352,6 +352,8 @@ void GpuSplit::MaybeStart(Core::System& system_) {
         const bool query_flush_wanted = RenderSwitch("EDEN_NX2_RENDER_QUERY_FLUSH_E");
         query_flush_e = query_flush_wanted && render_unlend;
         query_flushes_nothing_pending = 0;
+        query_flushes_skipped = 0;
+        posted_reports_moved.store(0, std::memory_order_relaxed);
         reports_landed_untracked.store(0, std::memory_order_relaxed);
         posted_waits_synced.store(0, std::memory_order_relaxed);
         guest_syncs_unlent.store(0, std::memory_order_relaxed);
@@ -395,12 +397,14 @@ void GpuSplit::MaybeStart(Core::System& system_) {
         last_pool_tic = last_pool_tic_size = last_pool_tsc = last_pool_tsc_size = 0;
         last_pool_tic_slot = last_pool_tsc_slot = ~u32{0};
         if (render_unlend) {
-            if (!stamps) {
-                stamps = std::make_unique<std::atomic<u64>[]>(StampSlots);
+            stamps = std::make_unique<std::atomic<u64>[]>(StampSlots);
+            for (auto& post : idle_posts) {
+                post.store(0, std::memory_order_relaxed);
             }
+            idle_post_count = 0;
             hot_stream_written_pages = std::make_unique<FastPageBitmap>();
             deferred_read_pkt = std::make_unique<u64[]>(DeferredReadSlots);
-            pending_payload_pkt = std::make_unique<u64[]>(DeferredReadSlots);
+            pending_payload_pkt = std::make_unique<PendingPayloadSlot[]>(DeferredReadSlots);
             large_deferred_ranges = {};
             large_deferred_min = ~DAddr{0};
             large_deferred_max = 0;
@@ -1749,8 +1753,10 @@ void GpuSplit::RaisePlayed() {
 }
 
 bool GpuSplit::RaisePlayedAfterConsumed(u64 pos) {
-    // Caller just executed consumed.store(pos, seq_cst), providing the Dekker fence against
-    // GPURender's release/seq_cst update of Floor().
+    // The caller just stored "consumed": the fence orders that store before the reads of
+    // GPURender's count (RaisePlayed). A seq_cst store alone doesn't: on AArch64 with RCpc
+    // (LDAPR) the count's acquire load can complete before the store is visible.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     const u64 target = std::min(pos, render_follower->Floor());
     u64 current = played.load(std::memory_order_relaxed);
     while (current < target &&
@@ -1785,6 +1791,7 @@ void GpuSplit::CheckRenderLocks() {
 
 void GpuSplit::WaitRender(std::source_location site) {
     if (on_back_thread && RenderPending()) {
+        CheckRenderLocks();
         ++render_joins;
         const Nx2Profile::Scope scope{Nx2Profile::Zone::SplitWait};
         const bool parked = render_follower->Wait();
@@ -2218,12 +2225,17 @@ void GpuSplit::GuardPendingPayloadSlow(DAddr device_addr, u64 size) {
     }
     const u64 first = device_addr >> 12;
     const u64 last = (device_addr + size - 1) >> 12;
-    const u64* const pkt = pending_payload_pkt.get();
+    if (last - first >= DeferredReadSlots) {
+        WaitRender();
+        cached_played_pkt = render_follower->Played();
+        return;
+    }
+    const PendingPayloadSlot* const slots = pending_payload_pkt.get();
     u64 max_req = 0;
     for (u64 p = first; p <= last; ++p) {
-        const u64 req = pkt[p & DeferredReadMask];
-        if (req > max_req) {
-            max_req = req;
+        const auto& slot = slots[p & DeferredReadMask];
+        if (slot.packet > max_req && (slot.page == p || slot.page == ~u64{0})) {
+            max_req = slot.packet;
         }
     }
     if (max_req <= cached_played_pkt) [[likely]] {

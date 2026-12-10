@@ -164,6 +164,22 @@ void StagingBufferPool::FreeDeferred(StagingBufferRef& ref) noexcept {
     ASSERT(retired);
 }
 
+void StagingBufferPool::ExtendTick(u64 from_tick) noexcept {
+    const auto lock = LockSharedPool();
+    const u64 now = Now();
+    if (now <= from_tick) {
+        return;
+    }
+    stream_ring.ExtendTick(from_tick, now);
+    for (StagingBuffers& level : upload_cache) {
+        for (StagingBuffer& entry : level.entries) {
+            if (!entry.retired && entry.tick >= from_tick && entry.tick < now) {
+                entry.tick = now;
+            }
+        }
+    }
+}
+
 void StagingBufferPool::TickFrame() {
     const auto lock = LockSharedPool();
     current_delete_level = (current_delete_level + 1) % NUM_LEVELS;

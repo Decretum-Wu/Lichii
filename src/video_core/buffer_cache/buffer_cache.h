@@ -271,7 +271,11 @@ void BufferCache<P>::TickFrameLight() {
     AdvanceUniformCacheHistory(channel_state->uniform_cache_hits);
     AdvanceUniformCacheHistory(channel_state->uniform_cache_shots);
     const bool skip_preferred = shots == 0 || hits * 256 < shots * 251;
-    channel_state->uniform_buffer_skip_cache_size = skip_preferred ? DEFAULT_SKIP_CACHE_SIZE : 0;
+    const u32 new_skip_cache_size = skip_preferred ? DEFAULT_SKIP_CACHE_SIZE : 0;
+    if (new_skip_cache_size < channel_state->uniform_buffer_skip_cache_size) {
+        uniform_keep.clean = {};
+    }
+    channel_state->uniform_buffer_skip_cache_size = new_skip_cache_size;
     ++frame_tick;
     WriteCompletedReadDownloads();
     if (!async_buffers_death_ring.empty()) {
@@ -3149,7 +3153,15 @@ void BufferCache<P>::BindHostVertexBuffers() {
         const u64 ext_cpu_serial = memory_tracker.ExternalCpuDirtySerial();
         const u64 tracked_write_serial = memory_tracker.TrackedWriteSerial();
         const u64 gpu_serial = memory_tracker.GpuDirtySerial();
-        if ((dirty_vb_mask & enabled_mask) == 0 && vertex_bind_fast_check.valid &&
+        const u64 cur_tick = [&]() noexcept -> u64 {
+            if constexpr (!IS_OPENGL) {
+                return runtime.CurrentTick();
+            } else {
+                return 0;
+            }
+        }();
+        if ((dirty_vb_mask & enabled_mask) == 0 && !Nx2HasOwed() &&
+            vertex_bind_fast_check.valid &&
             vertex_bind_fast_check.engine == maxwell3d &&
             vertex_bind_fast_check.channel_id == current_channel_id &&
             vertex_bind_fast_check.enabled_mask == enabled_mask &&
@@ -3157,7 +3169,8 @@ void BufferCache<P>::BindHostVertexBuffers() {
             vertex_bind_fast_check.deletions == buffer_deletions &&
             vertex_bind_fast_check.ext_cpu_serial == ext_cpu_serial &&
             vertex_bind_fast_check.gpu_serial == gpu_serial &&
-            vertex_bind_fast_check.frame_tick == frame_tick) {
+            vertex_bind_fast_check.frame_tick == frame_tick &&
+            vertex_bind_fast_check.tick == cur_tick) {
             if (vertex_bind_fast_check.tracked_write_serial == tracked_write_serial) [[likely]] {
                 return;
             }
@@ -3230,6 +3243,7 @@ void BufferCache<P>::BindHostVertexBuffers() {
             .tracked_write_serial = memory_tracker.TrackedWriteSerial(),
             .gpu_serial = memory_tracker.GpuDirtySerial(),
             .frame_tick = frame_tick,
+            .tick = cur_tick,
             .valid = true,
         };
     } else {
@@ -3391,6 +3405,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffers(size_t stage) {
                                 ++channel_state->uniform_cache_hits[0];
                                 TouchBufferOnce(stage_touches[index], binding.buffer_id);
                                 deferred_mask |= 1u << index;
+                                buffer.MarkUsage(offset, size);
                                 runtime.BindUniformBuffer(buffer, offset, size);
                                 continue;
                             }
@@ -3760,8 +3775,11 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                     }
                 }
             }
-            if (!may_be_gpu_modified && uncovered.size() == 1 && uncovered[0].first == device_addr &&
-                covered_bytes >= size) {
+            if (!may_be_gpu_modified && total_uploaded != 0 && uncovered.size() == 1 &&
+                uncovered[0].first == device_addr && covered_bytes >= size &&
+                (device_addr & Core::DEVICE_PAGEMASK) == 0 &&
+                (covered_bytes & Core::DEVICE_PAGEMASK) == 0 &&
+                device_memory.IsRangeCached(device_addr, size)) {
                 native_uploaded_full = true;
             }
             last_native_indirect_begin = device_addr;
@@ -3777,13 +3795,14 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     const bool bind_memo_hit = !native_uploaded_full && bind_memo != nullptr && !range_owes() &&
                                BindMemoSyncHit(*bind_memo, binding.buffer_id, device_addr, size);
     if (bind_memo_hit) {
-        if (native_bank) {
+        if (native_bank && device_memory.IsRangeCached(device_addr, size)) {
             bind_memo->native_checked = true;
         }
         ++channel_state->uniform_cache_hits[0];
     } else if (native_uploaded_full) {
         const u64 ext_cpu_before = memory_tracker.ExternalCpuDirtySerial();
         const u64 tracked_before = memory_tracker.TrackedWriteSerial();
+        shader_read_pages.Mark(device_addr, size);
         if constexpr (requires { buffer.Handle(); }) {
             if (Nx2PatchOwed(device_addr, size, buffer.Handle(), offset,
                              Tegra::Nx2ListIndirect::OwedReader::GraphicsUniform)) {
@@ -3802,8 +3821,10 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
             ++channel_state->uniform_cache_hits[0];
         }
         if (bind_memo != nullptr) {
+            const bool native_cached =
+                native_bank && device_memory.IsRangeCached(device_addr, size);
             BindMemoNote(*bind_memo, binding.buffer_id, device_addr, size, ext_cpu_before,
-                         tracked_before, false, range_owes(), native_bank);
+                         tracked_before, false, range_owes(), native_cached);
         }
     }
     // Skip binding if it's not needed and if the bound buffer is not the fast version
@@ -5475,13 +5496,18 @@ bool BufferCache<P>::UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32
                                           bool track_shader_read) {
     // An upload over a clean word of the tracker (word_manager.h) finds and changes nothing:
     // walk only the dirty ones. Verify walks every word and checks the clean words.
+    if (track_shader_read) {
+        shader_read_pages.Mark(device_addr, size);
+    }
     const bool skip_clean = !Nx2Perf::Verify();
     const u64 ext_cpu_serial = memory_tracker.ExternalCpuDirtySerial();
     const u64 tracked_serial = memory_tracker.TrackedWriteSerial();
     const size_t cu_idx = static_cast<size_t>(
         ((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> 54);
+    const u64 creation_id = buffer.getCreationId();
     CleanUploadMemo& cu_memo = clean_upload_memos[cu_idx];
-    if (skip_clean && device_addr >= cu_memo.device_addr &&
+    if (skip_clean && cu_memo.size != 0 && cu_memo.creation_id == creation_id &&
+        device_addr >= cu_memo.device_addr &&
         device_addr + size <= cu_memo.device_addr + cu_memo.size &&
         memory_tracker.CleanSince(cu_memo.ext_cpu_serial, cu_memo.tracked_write_serial,
                                   device_addr, size)) [[likely]] {
@@ -5560,7 +5586,7 @@ bool BufferCache<P>::UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32
         if (total_size_bytes == 0) {
             if (skip_clean && memory_tracker.ExternalCpuDirtySerial() == ext_cpu_serial &&
                 memory_tracker.TrackedWriteSerial() == tracked_serial) {
-                cu_memo = {ext_cpu_serial, tracked_serial, device_addr, size};
+                cu_memo = {ext_cpu_serial, tracked_serial, creation_id, device_addr, size};
             }
             return true;
         }
@@ -5571,7 +5597,7 @@ bool BufferCache<P>::UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32
         UploadMemory(buffer, total_size_bytes, largest_copy, copies_span);
         if (skip_clean && memory_tracker.ExternalCpuDirtySerial() == ext_cpu_serial &&
             memory_tracker.TrackedWriteSerial() == tracked_serial) {
-            cu_memo = {ext_cpu_serial, tracked_serial, device_addr, size};
+            cu_memo = {ext_cpu_serial, tracked_serial, creation_id, device_addr, size};
         }
         // Mapped uploads carry their own barriers (or run in the upload command buffer, which
         // ends with one); another barrier here only ended the render pass (~50 times a frame in

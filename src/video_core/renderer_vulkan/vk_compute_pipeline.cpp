@@ -959,14 +959,20 @@ bool ComputePipeline::ConfigureRender(BackHalf& half, const VideoCommon::Compute
             }
         }
     }
+    guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
+    u64 uniform_resolve_tick{};
     if (!half.stream_uniforms.empty()) {
+        uniform_resolve_tick = scheduler.CurrentTick();
         buffer_runtime.ResolveDeferredUniforms(
             half.channel_id | (size_t{1} << 62), half.stream_uniforms, half.entries,
             uses_descriptor_buffer, device_memory, buffer_runtime.RenderInlineSpan());
     }
-    guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
     guest_descriptor_queue.AddEntries({half.entries.data(), half.entries.size()});
     buffer_runtime.Arena().PlayCollected(half.commands, half.stamp);
+    if (!half.stream_uniforms.empty() && scheduler.CurrentTick() != uniform_resolve_tick)
+        [[unlikely]] {
+        buffer_runtime.ExtendRenderUniformsTick(uniform_resolve_tick);
+    }
     return FinishConfigure(scheduler, texture_cache, std::span(views.data(), views.size()),
                            std::span(samplers.data(), samplers.size()), std::nullopt, std::nullopt,
                            deferred_bind) == ConfigureResult::Ready;

@@ -64,6 +64,8 @@ public:
         stream_ring.TouchRange(static_cast<size_t>(offset), size, Now());
     }
 
+    void ExtendTick(u64 from_tick) noexcept;
+
     void TickFrame();
 
     /// Out of device memory: waits for the submitted work without submitting, then frees every
