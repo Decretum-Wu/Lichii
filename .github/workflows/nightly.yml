@@ -1,13 +1,13 @@
 name: nightly
 
-# Every hour, starts release-binaries for the nightly channel when nx2 moved since the last
+# Every 4 hours, starts release-binaries for the nightly channel when nx2 moved since the last
 # nightly. That run builds the usual packages and replaces the rolling "nightly" pre-release
 # (tools/ci/publish-nightly.sh). Nothing is built when nx2 has not moved. The nightly builds save
 # nx2's compiler caches like any nx2 build and prune the entries they supersede, so they add no
 # caches (docs/CI.md).
 on:
   schedule:
-    - cron: "41 * * * *"
+    - cron: "41 */4 * * *"
   workflow_dispatch:
     inputs:
       force:

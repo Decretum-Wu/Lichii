@@ -564,7 +564,7 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
            tr("Whether or not to check for updates upon startup."));
     INSERT(UISettings, update_channel, tr("Update channel"),
            tr("Stable offers the numbered releases. Nightly offers the newest untested build of "
-              "nx2, rebuilt every hour it changes."));
+              "nx2, rebuilt when it changes, checked every 4 hours."));
     INSERT(UISettings, system_title_bar, tr("Use system title bar"),
            tr("Lets the window manager draw the title bar and window controls. Applies after a "
               "restart."));

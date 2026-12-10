@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Decides whether the hourly nightly job starts a nightly build of a branch. It does not when the
-# nightly's notes already name the branch head (publish-nightly.sh writes them last), or when a
-# publishing nightly run of that head is queued, running or finished, a failed one included: a
-# failing head is not rebuilt every hour, only once the branch moves or a run is forced. A cancelled
-# run does not count, nor does a test run that does not publish.
+# Decides whether the nightly job, every 4 hours, starts a nightly build of a branch. It does not
+# when the nightly's notes already name the branch head (publish-nightly.sh writes them last), or
+# when a publishing nightly run of that head is queued, running or finished, a failed one included:
+# a failing head is not rebuilt on every check, only once the branch moves or a run is forced. A
+# cancelled run does not count, nor does a test run that does not publish.
 #
 # usage: nightly-check.sh <branch> [force]
 # Prints sha=<head> and dispatch=true|false, for $GITHUB_OUTPUT, and the reason on stderr.

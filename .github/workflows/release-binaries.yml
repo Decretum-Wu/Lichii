@@ -1010,7 +1010,7 @@ jobs:
             tag=nightly
             intro="Nightly build of \`${GITHUB_REF_NAME}\` at ${GITHUB_SHA}, built $(date -u '+%Y-%m-%d %H:%M UTC').
 
-          **Untested.** A nightly can break games or settings. It is replaced whenever \`${GITHUB_REF_NAME}\` changes (checked every hour); the numbered build-N releases are the stable channel. In Lichii, **Settings › General › General › Updates › Update channel** picks Stable or Nightly."
+          **Untested.** A nightly can break games or settings. It is replaced whenever \`${GITHUB_REF_NAME}\` changes (checked every 4 hours); the numbered build-N releases are the stable channel. In Lichii, **Settings › General › General › Updates › Update channel** picks Stable or Nightly."
           else
             tag_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/build-${GITHUB_RUN_NUMBER}" --jq '.object.sha')
             if [ "$tag_sha" != "$GITHUB_SHA" ]; then

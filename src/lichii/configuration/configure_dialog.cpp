@@ -1821,7 +1821,7 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
                      .arg(tr("Check for updates when Lichii starts")),
                  QStringLiteral("update_channel|%1|%2")
                      .arg(tr("Update channel"),
-                          tr("Nightly: the newest nx2 build, every hour it changes. Untested."))},
+                          tr("Nightly: the newest nx2 build, checked every 4 hours. Untested."))},
                 general_tab_name},
 #endif
             AdvancedSection{tr("Game folders"),
