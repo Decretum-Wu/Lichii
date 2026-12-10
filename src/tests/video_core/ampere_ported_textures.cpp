@@ -370,6 +370,31 @@ TEST_CASE("Ampere unpacked array depth samples keep LOD and reference in the sec
     }
 }
 
+TEST_CASE("Ampere unpacked four-value samples keep the coordinates in the first source",
+          "[video_core][ampere]") {
+    // TEX.LL.ARRAY_2D, unpacked: (layer, x, y) in R12, the LOD in R40. Halving the four values
+    // would read y and the LOD from R40 and R41.
+    const Instruction sample{{
+        0xb60U | (7U << 12) | (5U << 16) | (12U << 24),
+        40U | (0x10U << 8) | (2U << 22) | (5U << 29),
+        0xffU | (1U << 8) | (7U << 17) | (2U << 23),
+        0,
+    }};
+    const auto lowered = LowerToMaxwell(std::array{sample, Exit});
+    INFO(lowered.error);
+    REQUIRE(lowered);
+    const u64 pred = 7ULL << 16;
+    REQUIRE(lowered.instructions.size() >= 5);
+    CHECK(lowered.instructions[0] == Copy(pred, 250, 12));
+    CHECK(lowered.instructions[1] == Copy(pred, 251, 13));
+    CHECK(lowered.instructions[2] == Copy(pred, 252, 14));
+    CHECK(lowered.instructions[3] == Copy(pred, 246, 40));
+    const u64 tex = lowered.instructions[4];
+    CHECK((tex >> 56) == 0xc1);
+    CHECK(((tex >> 8) & 0xff) == 250);
+    CHECK(((tex >> 20) & 0xff) == 246);
+}
+
 TEST_CASE("Ampere array depth comparisons support nonlegacy descriptor bindings",
           "[video_core][ampere]") {
     // TEX.DC R5, R8 (layer, x), R0 (y, reference in R1), ARRAY_2D, descriptor buffer 4.

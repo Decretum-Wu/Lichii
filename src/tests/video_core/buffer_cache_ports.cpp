@@ -461,7 +461,7 @@ struct BufferCacheTestAccess {
         channel.compute_storage_write_marks[index] = write_mark;
     }
     static void NextFrame(Cache& cache) {
-        cache.native_indirect_uniforms_this_frame.clear();
+        cache.ResetNativeUniformUploadHistory();
     }
     static u32 CpuMarks(Cache& cache) {
         return cache.memory_tracker.cpu_marks;
@@ -699,9 +699,12 @@ VideoCommon::Nx2FastDraw::Delta Written(DAddr begin, DAddr end) {
 }
 
 /// Hands FinishRead to a buffer cache, as RasterizerVulkan does.
+template <typename C>
 class ReadRasterizer final : public VideoCore::RasterizerInterface {
 public:
-    explicit ReadRasterizer(Cache& cache_) : cache{cache_} {}
+    explicit ReadRasterizer(C& cache_) : cache{cache_} {}
+
+    std::function<void(DAddr, u64)> on_shader_invalidation;
 
     void FinishRead(DAddr addr, u64 size) override {
         cache.FinishReadDownloads(addr, size);
@@ -728,7 +731,11 @@ public:
     VideoCore::RasterizerDownloadArea GetFlushArea(DAddr addr, u64 size) override {
         return {addr, addr + size, true};
     }
-    void InvalidateRegion(DAddr, u64, VideoCommon::CacheType) override {}
+    void InvalidateRegion(DAddr addr, u64 size, VideoCommon::CacheType which) override {
+        if (on_shader_invalidation && which == VideoCommon::CacheType::ShaderCache) {
+            on_shader_invalidation(addr, size);
+        }
+    }
     void OnCacheInvalidation(DAddr, u64) override {}
     bool OnCPUWrite(DAddr, u64) override {
         return false;
@@ -748,7 +755,7 @@ public:
     void AccelerateInlineToMemory(GPUVAddr, size_t, std::span<const u8>) override {}
 
 private:
-    Cache& cache;
+    C& cache;
 };
 
 } // namespace
@@ -821,8 +828,10 @@ TEST_CASE("Storage binding cache preserves native and table size policies", "[bu
     REQUIRE(f.Bind(true, true, false, true).size == 8 << 20);
     REQUIRE(f.Bind(false, false, true).size == 80 << 20);
     f.Descriptor(base, 40 << 20);
+    // A written compute binding takes the size word too: Kirby Air Riders writes a 64 MiB page
+    // pool through one (#1693), and writes past an 8 MiB range are dropped.
     REQUIRE(f.Bind(false, true, false, true).size == 40 << 20);
-    REQUIRE(f.Bind(true, true, false, true).size == 8 << 20);
+    REQUIRE(f.Bind(true, true, false, true).size == 40 << 20);
     REQUIRE(f.Bind(false, true).size == 8 << 20);
     f.Descriptor(base, 100 << 20);
     REQUIRE(f.Bind(false, true, false, true).size == 8 << 20);
@@ -1138,9 +1147,10 @@ TEST_CASE("Native uniform uploads stop at holes and keep unaligned bank boundari
     f.device.Map(0x22000, 0x22000, 0x1000, f.asid);
     Access::NextFrame(*f.cache);
     Access::Uniform(*f.cache, channel, id, 0x20123, 0x10000);
-    REQUIRE(f.runtime.upload_bytes == 0x11edd);
+    REQUIRE(f.runtime.upload_bytes == 0x1edd + 0x10edd);
     REQUIRE(data[0x10122] == 0x6b);
-    REQUIRE(data[0x10123] == 0);
+    REQUIRE(data[0x10fff] == 0x6b);
+    REQUIRE(data[0x11000] == 0);
 }
 
 TEST_CASE("Downloads keep CPU writes collected and not yet applied", "[buffer_ports]") {
@@ -3267,7 +3277,18 @@ TEST_CASE("A DMA copy names the destination ranges whose GPU-written bytes guest
     // A source only the CPU wrote: the destination's guest memory has its bytes at once.
     std::memset(f.bytes + 0x5000, 7, 0x20);
     f.cache->WriteMemory(0x15000, 0x20);
+    ReadRasterizer reads{*f.cache};
+    bool invalidated{};
+    reads.on_shader_invalidation = [&](DAddr address, u64 size) {
+        CHECK(address == 0x17000);
+        CHECK(size == 0x20);
+        CHECK(std::all_of(f.bytes + 0x7000, f.bytes + 0x7020, [](u8 b) { return b == 7; }));
+        invalidated = true;
+    };
+    f.memory->BindRasterizer(&reads);
+    SCOPE_EXIT { f.memory->BindRasterizer(&f.rasterizer); };
     REQUIRE(f.cache->DMACopy(0x105000, 0x107000, 0x20, &gpu_written));
+    REQUIRE(invalidated);
     REQUIRE(gpu_written.empty());
     REQUIRE(std::all_of(f.bytes + 0x7000, f.bytes + 0x7020, [](u8 b) { return b == 7; }));
 }

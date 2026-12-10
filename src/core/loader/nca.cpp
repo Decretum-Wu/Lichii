@@ -10,10 +10,12 @@
 #include "common/hex_util.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
+#include "core/file_sys/common_funcs.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/nca_metadata.h"
 #include "core/file_sys/patch_manager.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs_factory.h"
 #include "core/hle/kernel/k_process.h"
@@ -77,6 +79,11 @@ AppLoader_NCA::LoadResult AppLoader_NCA::Load(Kernel::KProcess& process, Core::S
     }
 
     if (nca->GetType() != FileSys::NCAContentType::Program) {
+        return {ResultStatus::ErrorNCANotProgram, {}};
+    }
+
+    if (update_only_program_id == 0 && FileSys::IsApplicationTitleID(nca->GetTitleId()) &&
+        !FileSys::IsBaseApplicationTitleID(nca->GetTitleId())) {
         return {ResultStatus::ErrorNCANotProgram, {}};
     }
 
@@ -239,6 +246,14 @@ ResultStatus AppLoader_NCA::ReadProgramId(u64& out_program_id) {
 
     out_program_id = GetProgramId();
     return ResultStatus::Success;
+}
+
+std::optional<u64> AppLoader_NCA::ReadSwitch2ProgramId(u64 program_id) const {
+    if (nca->GetStatus() != ResultStatus::Success ||
+        nca->GetType() != FileSys::NCAContentType::Program) {
+        return AppLoader::ReadSwitch2ProgramId(program_id);
+    }
+    return FileSys::ProgramMetadata::ReadSwitch2ProgramId(nca->GetExeFS());
 }
 
 ResultStatus AppLoader_NCA::ReadControlData(FileSys::NACP& out_control) {
