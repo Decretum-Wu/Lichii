@@ -670,11 +670,16 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                  (u64{insn.Bits(63, 1)} << 45) | (u64{insn.Bits(78, 2)} << 39));
             break;
         }
-        case 0x304: { // F2F.F16.F32, scalar round-to-nearest conversion.
-            if (insn.words[2] != 0x00200800 || insn.Bits(24, 8) ||
-                (insn.words[1] & ~0xc00000ffU))
+        case 0x304: { // F2F.F16.F32 and F2F.F32.F16, scalar round-to-nearest conversions.
+            // Bits 75-76 are the destination format (1: F16, 2: F32) and 84-85 the source's; the
+            // widening form reads the source's low half, as bits 60-61 stay clear.
+            const u32 dst_size = insn.Bits(75, 2), src_size = insn.Bits(84, 2);
+            const bool narrowing = dst_size == 1 && src_size == 2;
+            const bool widening = dst_size == 2 && src_size == 1;
+            if ((!narrowing && !widening) || insn.Bits(24, 8) ||
+                (insn.words[1] & ~0xc00000ffU) || (insn.words[2] & ~(0x1800U | 0x300000U)))
                 return fail(index, "native scalar float conversion mode");
-            emit(base(0x5ca8000000000000ULL) | (u64{1} << 8) | (u64{2} << 10) |
+            emit(base(0x5ca8000000000000ULL) | (u64{dst_size} << 8) | (u64{src_size} << 10) |
                  (u64{insn.Bits(32, 8)} << 20) | (u64{insn.Bits(62, 1)} << 49) |
                  (u64{insn.Bits(63, 1)} << 45));
             break;

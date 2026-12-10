@@ -101,6 +101,34 @@ TEST_CASE("Ampere float-to-double conversion preserves its source and modifiers"
     REQUIRE_FALSE(static_cast<bool>(LowerToMaxwell(std::array{unsupported, EXIT})));
 }
 
+/// Checks the scalar half conversions read their formats from the destination and source fields.
+TEST_CASE("Ampere scalar half conversion reads both formats from the fields", "[video_core][ampere]") {
+    // F2F.F32.F16 R23, R23: bits 75-76 hold the destination format (2: F32) and 84-85 the
+    // source's (1: F16).
+    const Instruction widening{{0x00177304, 0x00000017, 0x00101000, 0}};
+    const auto lowered = LowerToMaxwell(std::array{widening, EXIT});
+    INFO(lowered.error);
+    REQUIRE(static_cast<bool>(lowered));
+    REQUIRE(!lowered.instructions.empty());
+    REQUIRE(Shader::Maxwell::Decode(lowered.instructions.front()) == Shader::Maxwell::Opcode::F2F_reg);
+    CHECK(((lowered.instructions.front() >> 8) & 3) == 2);
+    CHECK(((lowered.instructions.front() >> 10) & 3) == 1);
+    CHECK(((lowered.instructions.front() >> 20) & 255) == 23);
+    // F2F.F16.F32 keeps its narrowing direction.
+    const Instruction narrowing{{0x00177304, 0x00000017, 0x00200800, 0}};
+    const auto narrow = LowerToMaxwell(std::array{narrowing, EXIT});
+    REQUIRE(static_cast<bool>(narrow));
+    CHECK(((narrow.instructions.front() >> 8) & 3) == 1);
+    CHECK(((narrow.instructions.front() >> 10) & 3) == 2);
+    // A half source's .H1, a 64-bit format and a half-to-half form stay rejected.
+    const Instruction upper_half{{0x00177304, 0x10000017, 0x00101000, 0}};
+    CHECK_FALSE(static_cast<bool>(LowerToMaxwell(std::array{upper_half, EXIT})));
+    for (const u32 mode : {0x00100800U, 0x00201800U, 0x00300800U}) {
+        const Instruction convert{{0x00177304, 0x00000017, mode, 0}};
+        CHECK_FALSE(static_cast<bool>(LowerToMaxwell(std::array{convert, EXIT})));
+    }
+}
+
 /// Checks double-to-float rounding and rejects invalid register pairs or conversion modifiers.
 TEST_CASE("Ampere double-to-float conversion keeps rounding and aligned source pairs", "[video_core][ampere]") {
     for (const u32 rounding : {0U, 1U, 2U, 3U}) {
