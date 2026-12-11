@@ -5949,6 +5949,13 @@ void RasterizerVulkan::ApplyOcarinaCamera(const ImageView& color, const OcarinaC
                values[0x120 / sizeof(f32)], values[0x124 / sizeof(f32)]);
         return;
     }
+    // A camera taken at its draw's rect is weaker evidence than one that names the target, so it
+    // does not displace a camera this frame already took at a larger target.
+    if (unwritten && oot_camera_sample_frame == render_trace_frame &&
+        u64{color.size.width} * color.size.height <
+            u64{oot_motion.image_extent.width} * oot_motion.image_extent.height) {
+        return;
+    }
     // FSR renders at the target's size and takes the camera's rect out of it, which is all of it
     // unless the game drew a smaller scene into a padded target (OoT's smallest dynamic
     // resolution step is 427x240 drawn into 864x480). DLSS keeps taking the camera's size.
@@ -6063,8 +6070,10 @@ std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOca
                 camera->viewport = OcarinaDrawViewport(regs.rt[0].width, regs.rt[0].height);
                 const bool dlss = ResolveOcarinaUpscaler(device) ==
                                   VideoCommon::OcarinaUpscaleBackend::Dlss;
-                const auto decoded = OcarinaCameraAtDraw(*camera, regs.rt[0].width,
-                                                         regs.rt[0].height, dlss);
+                const auto decoded = VideoCommon::DecodeOcarinaCamera(
+                    camera->values, regs.rt[0].width, regs.rt[0].height,
+                    dlss ? VideoCommon::OcarinaCameraPadding::Bounded
+                         : VideoCommon::OcarinaCameraPadding::Inside);
                 // Only a camera this draw would be taken for keeps the area: one that is refused
                 // later must leave the capture open to the next scene draw at this size.
                 const bool matched =
