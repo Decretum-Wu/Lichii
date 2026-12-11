@@ -7,6 +7,7 @@
 
 #include <climits>
 #include <mutex>
+#include <optional>
 
 #include "common/common_types.h"
 #include "video_core/buffer_cache/command_arena.h"
@@ -46,7 +47,15 @@ public:
                                u32 stream_divisor = 1, bool unshared = false);
     ~StagingBufferPool();
 
+    /// Nothing when no memory was found for the request: the pool freed the staging buffers the
+    /// GPU was done with, waited for it once, and gave up. Callers that can skip or retry their
+    /// work use this; a failed allocation must not bring the process down (#3369).
+    std::optional<StagingBufferRef> TryRequest(size_t size, MemoryUsage usage,
+                                               bool deferred = false);
+
+    /// TryRequest, throwing VK_ERROR_OUT_OF_DEVICE_MEMORY when it found no memory.
     StagingBufferRef Request(size_t size, MemoryUsage usage, bool deferred = false);
+
     void FreeDeferred(StagingBufferRef& ref) noexcept;
 
     [[nodiscard]] VkBuffer StreamBuf() const noexcept {
@@ -108,7 +117,7 @@ private:
     using StagingBuffers = StagingBufferEntries<StagingBuffer>;
     using StagingBuffersCache = std::array<StagingBuffers, NUM_LEVELS>;
 
-    StagingBufferRef GetStreamBuffer(size_t size);
+    std::optional<StagingBufferRef> GetStreamBuffer(size_t size);
 
     /// Calls `f` with a predicate saying whether the GPU is past a stream buffer region's tick.
     /// Without an arena clock it reads the GPU's tick once for the whole scan; with one it asks
@@ -116,12 +125,14 @@ private:
     template <typename F>
     auto WithRegionFree(F&& f) const;
 
-    StagingBufferRef GetStagingBuffer(size_t size, MemoryUsage usage, bool deferred = false);
+    std::optional<StagingBufferRef> GetStagingBuffer(size_t size, MemoryUsage usage,
+                                                     bool deferred);
 
     std::optional<StagingBufferRef> TryGetReservedBuffer(size_t size, MemoryUsage usage,
                                                          bool deferred);
 
-    StagingBufferRef CreateStagingBuffer(size_t size, MemoryUsage usage, bool deferred);
+    std::optional<StagingBufferRef> CreateStagingBuffer(size_t size, MemoryUsage usage,
+                                                        bool deferred);
 
     StagingBuffersCache& GetCache(MemoryUsage usage);
 

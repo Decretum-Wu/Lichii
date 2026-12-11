@@ -122,3 +122,29 @@ TEST_CASE("StreamRing: ExtendTick protects regions across mid-configure flushes"
     const auto wrapped = ring.Allocate(RegionSize - 256, 3, is_free);
     REQUIRE(wrapped == 0);
 }
+
+// #3369: the pool left a failed allocation to the caller. A request no device can back returns
+// nothing, so a caller that can skip or retry its work does not throw from the GPU thread and
+// abort the process.
+TEST_CASE("Vulkan staging: a request no heap can hold returns nothing", "[vulkan_staging_oom]") {
+    VideoCore::Tests::VulkanTestDevice test;
+    Vulkan::MemoryAllocator allocator(*test.device);
+    Vulkan::StateTracker state_tracker;
+    Vulkan::Scheduler scheduler(*test.device, state_tracker);
+    Vulkan::StagingBufferPool pool(*test.device, allocator, scheduler);
+
+    // 1 TiB: no device backs it, and the pool rounds a request up to a power of two under a 32-bit
+    // level, which used to wrap a request this large to a small buffer.
+    constexpr size_t impossible = size_t{1} << 40;
+    CHECK_FALSE(pool.TryRequest(impossible, Vulkan::MemoryUsage::DeviceLocal, true));
+    CHECK_FALSE(pool.TryRequest(impossible, Vulkan::MemoryUsage::Download, true));
+    CHECK_FALSE(pool.TryRequest(impossible, Vulkan::MemoryUsage::Download));
+    REQUIRE_THROWS_AS(pool.Request(impossible, Vulkan::MemoryUsage::DeviceLocal, true),
+                      Vulkan::vk::Exception);
+
+    const auto fits = pool.TryRequest(1 << 20, Vulkan::MemoryUsage::Download, true);
+    REQUIRE(fits);
+    CHECK(fits->buffer != VK_NULL_HANDLE);
+    CHECK(fits->mapped_span.size() == (1u << 20));
+    pool.FreeDeferred(*fits);
+}
