@@ -6297,6 +6297,10 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
         const bool scene_size = oot_camera_sample_frame != render_trace_frame ||
                                 (tic && oot_motion.SceneSized(tic->Width(), tic->Height()));
         if (tic && tic->Address() && scene_size) {
+            if (oot_motion.depth_tic != index || oot_motion.depth_address != tic->Address()) {
+                LOG_INFO(Render_Vulkan, "Ocarina temporal: scene depth tic {} address {:#x}", index,
+                         tic->Address());
+            }
             oot_motion.depth_channel = gpu_memory;
             oot_motion.depth_frame = render_trace_frame;
             oot_motion.depth_tic = index;
@@ -6350,8 +6354,9 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
             oot_depth_reuse_window = window;
             if (oot_depth_reuse_count != 0) {
                 LOG_INFO(Render_Vulkan,
-                         "Ocarina temporal: {} frames in the last 600 reused the last scene depth",
-                         oot_depth_reuse_count);
+                         "Ocarina temporal: {} frames in the last 600 reused scene depth tic {} "
+                         "address {:#x}",
+                         oot_depth_reuse_count, oot_motion.depth_tic, oot_motion.depth_address);
                 oot_depth_reuse_count = 0;
             }
         }
