@@ -3416,6 +3416,8 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
                         }
                     }
                 });
+                // Repeated reads of one band record it again: one range, not one per record.
+                WritebackRanges::MergeRanges(keep);
             }
             if (entry.landed) {
                 // The copies write only the band's rows: bytes outside it are not kept.
@@ -3478,9 +3480,19 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
         }
         const LandedBand landed_band{job.band->guest_begin, job.band->guest_end,
                                      image.modification_tick};
+        // The same band read again lands the same bytes at the same tick: one record is enough.
+        const auto same = std::ranges::find_if(landed_bands, [&](const LandedBand& other) {
+            return other.begin == landed_band.begin && other.end == landed_band.end &&
+                   other.tick >= landed_band.tick;
+        });
+        if (same != landed_bands.end()) {
+            continue;
+        }
         landed_bands.push_back(landed_band);
         if (landed_bands.size() > 64) {
-            landed_bands.erase(landed_bands.begin());
+            // The oldest tick is the one an image is least likely to be older than.
+            landed_bands.erase(std::ranges::min_element(
+                landed_bands, {}, [](const LandedBand& band) { return band.tick; }));
         }
     }
 }
