@@ -59,11 +59,20 @@ constexpr DescriptorBankInfo BANK{.textures = 1, .images = 1, .score = 2};
 struct CameraMotionParameters {
     Matrix clip_to_previous_clip;
     std::array<f32, 2> jitter; ///< the scene's viewport offset this frame (render pixels)
+    std::array<f32, 2> source_scale; ///< the camera's rect over the depth image, 1 per axis
 };
 constexpr std::array PUSH_CONSTANTS{
     VkPushConstantRange{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CameraMotionParameters)},
 };
 constexpr VkImageSubresourceRange MOTION_RANGE{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+
+/// The drawn rect over the guest color image, 1 per axis when the draw filled it.
+struct ColorParameters {
+    std::array<f32, 2> source_scale;
+};
+constexpr std::array COLOR_PUSH_CONSTANTS{
+    VkPushConstantRange{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(ColorParameters)},
+};
 
 struct ActorTransforms {
     std::array<f32, 16> current;
@@ -403,12 +412,13 @@ class OcarinaColorPass final : public ComputePass {
 public:
     OcarinaColorPass(const Device& device_, Scheduler& scheduler, DescriptorPool& pool,
                       std::span<const u32> code = OCARINA_DLSS_COLOR_COMP_SPV)
-        : ComputePass(device_, scheduler, pool, BINDINGS, TEMPLATES, BANK, {},
+        : ComputePass(device_, scheduler, pool, BINDINGS, TEMPLATES, BANK, COLOR_PUSH_CONSTANTS,
                       code) {}
 
-    void Record(Scheduler& scheduler, const void* descriptors, VkImage input,
-                VkExtent2D extent, const OcarinaUpscaler* require_success = nullptr) {
-        scheduler.Record([this, descriptors, input, extent, require_success](vk::CommandBuffer cmd) {
+    void Record(Scheduler& scheduler, const void* descriptors, VkImage input, VkExtent2D extent,
+                std::array<f32, 2> source_scale, const OcarinaUpscaler* require_success = nullptr) {
+        scheduler.Record([this, descriptors, input, extent, source_scale,
+                          require_success](vk::CommandBuffer cmd) {
             if (require_success && require_success->EvaluationFailed()) {
                 return;
             }
@@ -429,6 +439,8 @@ public:
             device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptors);
             cmd.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
             cmd.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
+            cmd.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                              ColorParameters{.source_scale = source_scale});
             cmd.Dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
         });
     }
@@ -832,7 +844,7 @@ void OcarinaUpscaler::SaveSceneReference(VkImageView color) {
     state.queue.AddSampledImage(color, state.PointSampler());
     state.queue.AddImage(*state.native_scene_view);
     state.reference_pass->Record(state.scheduler, state.queue.UpdateData(), *state.native_scene,
-                                 extent, this);
+                                 extent, {1.0f, 1.0f}, this);
     state.scheduler.InvalidateState();
 }
 
@@ -917,11 +929,25 @@ VkImageView OcarinaUpscaler::CompositedView() const {
     return *impl->composite_view;
 }
 
+namespace {
+/// The camera's rect over an image that holds it: 1 per axis where the image is that rect, less
+/// where the game padded the image past it (OoT draws 427x240 into its 864x480 target at the
+/// dynamic resolution floor).
+std::array<f32, 2> SourceScale(VkExtent2D rect, VkExtent2D image) {
+    if (rect.width == 0 || rect.height == 0 || image.width == 0 || image.height == 0) {
+        return {1.0f, 1.0f};
+    }
+    return {(std::min)(1.0f, static_cast<f32>(rect.width) / static_cast<f32>(image.width)),
+            (std::min)(1.0f, static_cast<f32>(rect.height) / static_cast<f32>(image.height))};
+}
+} // namespace
+
 bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView target, VkExtent2D extent,
                             VkExtent2D output_extent, VkExtent2D target_extent,
                             const Matrix& current, const Matrix& previous,
                             const OcarinaActorMesh& mesh, VkImage depth_image, u64 frame,
-                            std::array<f32, 2> jitter, [[maybe_unused]] VkExtent2D depth_extent) {
+                            std::array<f32, 2> jitter, VkExtent2D depth_extent,
+                            VkExtent2D color_extent, VkExtent2D camera_extent) {
     auto& state = *impl;
     if (state.last_frame == frame || state.Failed()) {
         return false;
@@ -951,6 +977,12 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
         *slot = std::make_unique<OcarinaFrameSlot>(state.device, state.allocator, extent);
     }
     auto& resources = **slot;
+    // The game drew a smaller scene into a padded target, so the color and depth copies stretch
+    // its rect over this extent. Link's overlay and the glow marks read those images at their own
+    // size, which no longer lines up, and stay off for such a frame.
+    const bool scene_scaled = camera_extent.width != 0 &&
+                              (camera_extent.width != extent.width ||
+                               camera_extent.height != extent.height);
     const VkSampler sampler = state.PointSampler();
     const ActorTransforms actor_transforms{
         current, history_camera, mesh.current_origin, mesh.previous_origin,
@@ -958,7 +990,7 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     };
     // Without Link's pose (dialogue, cutscenes, first person) the motion comes from the camera alone.
     const ActorOverlay* active_overlay = nullptr;
-    if (!mesh.indices.empty()) {
+    if (!scene_scaled && !mesh.indices.empty()) {
         if (!state.actor_shared) {
             state.actor_shared = std::make_unique<ActorOverlayShared>(state.device);
         }
@@ -976,16 +1008,19 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     state.queue.AddSampledImage(depth, sampler);
     state.queue.AddImage(*resources.motion_view);
     resources.tick = state.scheduler.CurrentTick();
-    state.motion_pass.Record(state.scheduler, state.queue.UpdateData(), {*transform, jitter},
-                             *resources.motion, extent, active_overlay);
+    const std::array<f32, 2> depth_scale = SourceScale(camera_extent, depth_extent);
+    state.motion_pass.Record(state.scheduler, state.queue.UpdateData(),
+                             {*transform, jitter, depth_scale}, *resources.motion, extent,
+                             active_overlay);
     state.queue.Acquire(state.scheduler, 2);
     state.queue.AddSampledImage(color, sampler);
     state.queue.AddImage(*resources.color_view);
-    state.color_pass.Record(state.scheduler, state.queue.UpdateData(), *resources.color, extent);
+    state.color_pass.Record(state.scheduler, state.queue.UpdateData(), *resources.color, extent,
+                            SourceScale(camera_extent, color_extent));
 
     VkImageView bias_view{};
     VkImage bias_image{};
-    if (state.effects && state.effects->marked_frame == frame &&
+    if (!scene_scaled && state.effects && state.effects->marked_frame == frame &&
         state.effects->extent.width == extent.width &&
         state.effects->extent.height == extent.height) {
         auto& effects = *state.effects;

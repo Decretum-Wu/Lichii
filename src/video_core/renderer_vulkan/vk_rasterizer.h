@@ -472,16 +472,19 @@ private:
         GPUVAddr depth_address{};
         u32 depth_tic{};
         VkExtent2D extent{};
-        /// The scene render targets' size: larger than the extent where the game pads them.
+        /// The rect the camera's scene was drawn in, which the game may pad its targets beyond.
+        VkExtent2D camera_extent{};
+        /// The scene render targets' size: larger than the camera's rect where the game pads them.
         VkExtent2D image_extent{};
         std::array<f32, 16> current{};
         std::array<f32, 16> previous{};
 
-        /// Whether an image holds the whole scene: the game samples padded targets through
-        /// descriptors of the scene's own size.
+        /// Whether an image can hold the scene: at least the camera's rect, at most the padded
+        /// targets, or the extent the upscaler renders.
         [[nodiscard]] bool SceneSized(u32 width, u32 height) const noexcept {
-            return (width == extent.width || width == image_extent.width) &&
-                   (height == extent.height || height == image_extent.height);
+            const VkExtent2D smallest = camera_extent.width ? camera_extent : extent;
+            return width >= smallest.width && width <= image_extent.width &&
+                   height >= smallest.height && height <= image_extent.height;
         }
     } oot_motion;
     std::unique_ptr<class OcarinaUpscaler> oot_live_dlss;
@@ -515,6 +518,8 @@ private:
     struct OcarinaCameraFacts {
         VideoCommon::OcarinaCameraBuffer values;
         bool gpu_written;
+        /// The rect the draw rasterized in its color target, in pixels (x, y, width, height).
+        std::array<f32, 4> viewport{};
     };
     /// What Ocarina's temporal trackers read from guest memory and the buffer cache at a draw,
     /// taken at the draw's place in the stream (by the back for an unlent draw). GPURender applies
@@ -530,6 +535,7 @@ private:
     bool oot_back_actor_captured{};
     void TrackOcarinaDraw(u64 shader_hash, bool is_indexed, bool is_indirect);
     [[nodiscard]] const ImageView* OcarinaCameraTarget() const;
+    [[nodiscard]] std::array<f32, 4> OcarinaDrawViewport(u32 target_width, u32 target_height) const;
     [[nodiscard]] std::optional<OcarinaCameraFacts> CaptureOcarinaCamera();
     void ApplyOcarinaCamera(const ImageView& color, const OcarinaCameraFacts& camera,
                             const Tegra::MemoryManager* channel);

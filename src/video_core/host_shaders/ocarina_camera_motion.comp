@@ -7,6 +7,8 @@ layout(binding = 1, rg16f) uniform writeonly image2D motion;
 layout(push_constant, row_major) uniform Parameters {
     mat4 clip_to_previous_clip;
     vec2 jitter;
+    // The camera's rect over the scene depth, 1 per axis where the draw filled the image.
+    vec2 source_scale;
 } params;
 
 void main() {
@@ -17,7 +19,8 @@ void main() {
     }
 
     vec2 size = vec2(extent);
-    float depth = texelFetch(scene_depth, pixel, 0).r;
+    // The game may have drawn the scene into a rect of a padded depth target.
+    float depth = texture(scene_depth, (vec2(pixel) + 0.5) / size * params.source_scale).r;
     // The scene is drawn offset by the jitter, so this depth sample lies at the pixel centre minus
     // the jitter; motion goes from that unjittered position, as FSR expects motion without jitter.
     vec2 screen = (vec2(pixel) + 0.5 - params.jitter) / size;

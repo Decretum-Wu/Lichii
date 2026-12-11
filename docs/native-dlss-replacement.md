@@ -72,6 +72,11 @@ matched by shader hash, and stop matching when the lowering of their program cha
   size is taken: FSR/DLSS writes 1920x1080 handheld, and the 3840x2160 image above docked. A change
   of the scene size keeps the upscaler's images and history: they are made for the largest scene
   seen and only grow, and every evaluation passes the size it renders at (#3336, #3393).
+- At the dynamic resolution floor the game draws a 427x240 camera into the target it pads to
+  864x480. That camera's rect is the scene: the draw's viewport says whether it rasterized the
+  camera's rect or the whole target, and the temporal colour and motion copies stretch the rect
+  over the target's size for FSR. Frames that need the stretch keep Link's overlay, the glow marks
+  and the host jitter off, which all read those images at their own size.
 - The game has no motion vectors or jitter. Motion comes from the scene depth reprojected
   through this and the previous frame's camera (vertex constant buffer 3). Link's recognized
   skinned draw is replayed with both poses where his depth matches. Without his pose the frame
