@@ -24,30 +24,44 @@ namespace {
 /// Runs a Vulkan "count, then fetch" enumeration. The count can change between the two calls
 /// (a surface or swapchain being resized, for one): the driver then returns VK_INCOMPLETE, which
 /// is a success code, and the query has to be repeated. A zero count ends the query: a fetch with
-/// no room is a count query again, and its answer would be mistaken for fetched entries.
+/// no room is a count query again, and its answer would be mistaken for fetched entries. Entries
+/// an incomplete fetch did write stay in values, for callers that can use a partial list.
 template <typename T, typename Query>
 VkResult Enumerate(std::vector<T>& values, Query&& query) {
     static constexpr int MAX_ATTEMPTS = 8;
     std::vector<T> out;
     VkResult result = VK_INCOMPLETE;
-    for (int attempt = 0; attempt < MAX_ATTEMPTS && result == VK_INCOMPLETE; ++attempt) {
+    for (int attempt = 1; attempt <= MAX_ATTEMPTS && result == VK_INCOMPLETE; ++attempt) {
         u32 num{};
         result = query(&num, nullptr);
-        if (result != VK_SUCCESS) {
+        if (result == VK_INCOMPLETE && num > 0) {
+            // A layer can answer the count query this way; the count still names the room the
+            // fetch needs.
+            result = VK_SUCCESS;
+        } else if (result != VK_SUCCESS) {
+            LOG_INFO(Render_Vulkan, "Enumeration attempt {} of {}: count query returned {}",
+                     attempt, MAX_ATTEMPTS, string_VkResult(result));
             continue;
         }
-        out.resize(num);
-        if (num == 0) {
+        const u32 room = num;
+        out.resize(room);
+        if (room == 0) {
             break;
         }
         result = query(&num, out.data());
-        if (result == VK_SUCCESS && num <= out.size()) {
+        if (result == VK_INCOMPLETE) {
+            out.resize(num);
+            LOG_INFO(Render_Vulkan,
+                     "Enumeration attempt {} of {}: wrote {} of {} entries, then VK_INCOMPLETE",
+                     attempt, MAX_ATTEMPTS, num, room);
+        } else if (result == VK_SUCCESS && num <= room) {
             out.resize(num);
         } else if (result == VK_SUCCESS) {
+            // The driver wrote more than it counted; ask again with the larger count.
             result = VK_INCOMPLETE;
         }
     }
-    if (result == VK_SUCCESS) {
+    if (result == VK_SUCCESS || (result == VK_INCOMPLETE && !out.empty())) {
         values = std::move(out);
     }
     return result;
@@ -553,10 +567,21 @@ Instance Instance::Create(u32 version, Span<const char*> layers, Span<const char
 }
 
 std::vector<VkPhysicalDevice> Instance::EnumeratePhysicalDevices() const {
-    std::vector<VkPhysicalDevice> physical_devices =
-        Enumerate<VkPhysicalDevice>([this](u32* num, VkPhysicalDevice* devices) {
+    std::vector<VkPhysicalDevice> physical_devices;
+    const VkResult result =
+        Enumerate(physical_devices, [this](u32* num, VkPhysicalDevice* devices) {
             return dld->vkEnumeratePhysicalDevices(handle, num, devices);
         });
+    if (result == VK_INCOMPLETE && !physical_devices.empty()) {
+        // A driver or layer whose enumeration never converges still wrote these devices. Use them
+        // instead of failing the boot; the devices it did write are valid.
+        LOG_WARNING(Render_Vulkan,
+                    "Physical device enumeration stayed incomplete, using the {} device(s) it "
+                    "returned",
+                    physical_devices.size());
+    } else {
+        Check(result);
+    }
     SortPhysicalDevices(physical_devices, *dld);
     return physical_devices;
 }
