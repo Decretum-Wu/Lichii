@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <limits>
@@ -66,6 +67,16 @@ struct ChannelState;
 } // namespace Tegra
 
 namespace VideoCommon {
+
+/// EDEN_NX2_TC_TRACE=1: log every image the cache creates, uploads and deletes, the images a
+/// guest read's flush area covers, and the depth-stencil downloads the cache makes.
+[[nodiscard]] inline bool TextureCacheTrace() {
+    static const bool enabled = [] {
+        const char* const v = std::getenv("EDEN_NX2_TC_TRACE");
+        return v != nullptr && v[0] == '1';
+    }();
+    return enabled;
+}
 
 /// What TextureCacheRuntime::DefineRecycledContents did with a pooled image whose first use
 /// defines none of it.
