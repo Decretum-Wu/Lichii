@@ -23,7 +23,8 @@ namespace {
 
 /// Runs a Vulkan "count, then fetch" enumeration. The count can change between the two calls
 /// (a surface or swapchain being resized, for one): the driver then returns VK_INCOMPLETE, which
-/// is a success code, and the query has to be repeated.
+/// is a success code, and the query has to be repeated. A zero count ends the query: a fetch with
+/// no room is a count query again, and its answer would be mistaken for fetched entries.
 template <typename T, typename Query>
 VkResult Enumerate(std::vector<T>& values, Query&& query) {
     static constexpr int MAX_ATTEMPTS = 8;
@@ -32,10 +33,18 @@ VkResult Enumerate(std::vector<T>& values, Query&& query) {
     for (int attempt = 0; attempt < MAX_ATTEMPTS && result == VK_INCOMPLETE; ++attempt) {
         u32 num{};
         result = query(&num, nullptr);
-        if (result == VK_SUCCESS || result == VK_INCOMPLETE) {
+        if (result != VK_SUCCESS) {
+            continue;
+        }
+        out.resize(num);
+        if (num == 0) {
+            break;
+        }
+        result = query(&num, out.data());
+        if (result == VK_SUCCESS && num <= out.size()) {
             out.resize(num);
-            result = query(&num, out.data());
-            out.resize(num);
+        } else if (result == VK_SUCCESS) {
+            result = VK_INCOMPLETE;
         }
     }
     if (result == VK_SUCCESS) {
