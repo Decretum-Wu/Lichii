@@ -6036,8 +6036,20 @@ void RasterizerVulkan::UpdateOcarinaJitter() {
             }
         }
     }
-    if (want != oot_jitter_applied) {
-        oot_jitter_applied = want;
+    // The draw's offset is the shift the upscaler sees when it evaluates at the scene's rect, and
+    // the stretch by target over rect magnifies it when it evaluates at a padded target instead.
+    // That choice is the last frame's, which holds while the scene and its pass do.
+    std::array<f32, 2> viewport = want;
+    if (!oot_upscale_at_scene && want != std::array<f32, 2>{} &&
+        oot_motion.camera_extent.width != 0 && oot_motion.extent.width != 0 &&
+        oot_motion.extent.height != 0) {
+        viewport = {want[0] * static_cast<f32>(oot_motion.camera_extent.width) /
+                        static_cast<f32>(oot_motion.extent.width),
+                    want[1] * static_cast<f32>(oot_motion.camera_extent.height) /
+                        static_cast<f32>(oot_motion.extent.height)};
+    }
+    if (viewport != oot_jitter_applied) {
+        oot_jitter_applied = viewport;
         DrawEngine().dirty.flags[Dirty::Viewports] = true;
     }
 }
@@ -6387,6 +6399,7 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
     // history. The 4k path and native AA keep evaluating at the target.
     const VkExtent2D render_extent =
         pass == Scaled && !upscale_4k && !native_resolution ? scene : extent;
+    oot_upscale_at_scene = render_extent.width == scene.width && render_extent.height == scene.height;
     const bool valid_extents =
         pass_1440p || pass == Scaled ? scaled_scene
         : native_size ? target.size.width == extent.width && target.size.height == extent.height
