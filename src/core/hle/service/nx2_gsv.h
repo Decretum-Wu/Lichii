@@ -1798,6 +1798,10 @@ struct Nx2NativeObjects {
         u64 offset{}; // into its memory (images of a decoder pool share one)
         u64 stride{}; // image i of a non-decoder pool starts at i * stride (0: size)
         std::map<u32, std::vector<UserMap>> user_maps; // image id -> its 426 maps
+        // Images whose range had GPU backing this server did not take (a 423 allocation's). That
+        // backing outlives any of its maps, so nothing here releases it, even after the map that
+        // showed it is gone.
+        std::set<u32> user_parent_backed;
         bool window_pool{};
         bool decoder{}; // a video decoder output image (gsv 911)
         // A decoder image the client reads on the GPU (gsv 428/426): written block-linear.
@@ -5149,6 +5153,9 @@ private:
                             ++m_objects->active_aliases;
                         }
                         register_mapping = owned;
+                        if (!owned) {
+                            pool.user_parent_backed.insert(handle);
+                        }
                         maps.push_back({gpu_address, cpu_address, image_size, owned});
                     }
                 }
@@ -5381,7 +5388,8 @@ private:
                                     entries, [&same_range](const auto& map) {
                                         return !map.owned && same_range(map);
                                     });
-                                if (!still_owned && !borrowed) {
+                                if (!still_owned && !borrowed &&
+                                    !pool.user_parent_backed.contains(handle)) {
                                     drop.releases.emplace_back(entry.cpu_address, entry.size);
                                 }
                             }
@@ -5441,6 +5449,7 @@ private:
         // aliases of a second live map: the ranges this server mapped go, with the SMMU backing it
         // took, and a mapping the memory's allocation already held stays.
         for (const auto& [id, maps] : image.user_maps) {
+            const bool parent_backed = image.user_parent_backed.contains(id);
             const auto borrowed = [&maps](u64 cpu_address, u64 size) {
                 return std::ranges::any_of(maps, [=](const Nx2NativeObjects::UserMap& map) {
                     return !map.owned && map.cpu_address == cpu_address && map.size == size;
@@ -5453,7 +5462,7 @@ private:
                 }
                 drop.unmaps.emplace_back(map.va, map.size);
                 const std::pair range{map.cpu_address, map.size};
-                if (!borrowed(map.cpu_address, map.size) &&
+                if (!parent_backed && !borrowed(map.cpu_address, map.size) &&
                     std::ranges::find(drop.releases, range) == drop.releases.end()) {
                     drop.releases.push_back(range);
                 }
