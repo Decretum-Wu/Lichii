@@ -11,6 +11,7 @@ set(BN ${CMAKE_CURRENT_SOURCE_DIR}/bananative/dm)
 
 add_library(nvn_direct STATIC
     gen/nvn_dispatch.inc
+    nvn_acceleration.c
     gen_dispatch.py
     nvn_direct.h
     nvn_direct_state.h

@@ -69,6 +69,28 @@ static uint64_t call(const char* name, const uint64_t args[8]) {
 
 #define NVN(name, ...) call("nvn" #name, (uint64_t[8]){__VA_ARGS__})
 
+static void acceleration_sizes(uint8_t* arena) {
+    enum { Info = 0x9000, Geometry = 0xa000, Sizes = 0xb000 };
+    uint64_t* info = (uint64_t*)(arena + Info);
+    uint64_t* geometry = (uint64_t*)(arena + Geometry);
+    uint64_t* sizes = (uint64_t*)(arena + Sizes);
+    info[1] = Geometry;
+    info[2] = 1;
+    geometry[0] = 3;
+    geometry[2] = 4096;
+    sizes[0] = sizes[1] = sizes[2] = 0x100000001ULL;
+    NVN(DeviceCalculateAccelerationStructureMemoryRequirements, 0, Info, Sizes, Sizes + 8,
+        Sizes + 16);
+    CHECK(sizes[0] == 0x131000 && sizes[1] == 0x70000 && sizes[2] == 0);
+    info[2] = 2;
+    NVN(DeviceCalculateAccelerationStructureMemoryRequirements, 0, Info, Sizes, Sizes + 8, 0);
+    CHECK(sizes[0] == 0x100000 && sizes[1] == 0x100000);
+    info[2] = 1;
+    geometry[2] = UINT64_MAX;
+    NVN(DeviceCalculateAccelerationStructureMemoryRequirements, 0, Info, 0, Sizes + 8, 0);
+    CHECK(sizes[0] == 0x100000 && sizes[1] == 0x70000000);
+}
+
 static void clear_buffer(uint8_t* arena, uint32_t value) {
     enum {
         DeviceBuilder = 0x1000,
@@ -194,6 +216,7 @@ static uint64_t boot(uint8_t* arena, uint32_t value, uint32_t host_import, int d
         CHECK(vka_host_tick_done(42) == 1);
         stamp = translation_stamp();
         nvn_direct_init(arena, ArenaSize, &memory, 1, 20);
+        acceleration_sizes(arena);
         clear_buffer(arena, value);
         nvn_direct_stop();
         nvn_direct_park();

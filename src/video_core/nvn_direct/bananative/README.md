@@ -19,3 +19,13 @@ diagnostic variables are kept as upstream ships them; they cost nothing when uns
 Not imported: `nvn_dirty.c` (Lichii's write tracking replaces it), `vka_replay.c`,
 `vka_driver.c`, `vka_present.c`, `vka_framegen.c` and `lsfg/` (frame generation, GPL),
 the Metal and Apple files, upstream's tests and tools.
+
+The separate [acceleration structure sizing query](../nvn_acceleration.c) adapts
+[kraibse's Eglantine fix](https://github.com/Eglantine-Community/Eglantine/commit/9e607b6b39).
+Welcome Tour uses these estimates to size its memory pools. They are based on the SDK reply
+for one geometry with 4,096 instances. Direct does not build or trace acceleration structures.
+
+- FUKKO by Vortex727 (https://github.com/Vortex727/FUKKO)
+- VTX-HLE by Vortex727 (https://github.com/Vortex727/FUKKO)
+
+See the [attribution notice](../../../../vtx-hle/NOTICE).

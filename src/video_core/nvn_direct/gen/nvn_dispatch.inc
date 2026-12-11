@@ -258,6 +258,7 @@ D(nvnDeviceApplyDeferredFinalizes, 0, { ((void (*)(NVNdevice*, int))fn)((NVNdevi
 D(nvnDeviceBuilderGetFlags, 0, { return (uint64_t)((int (*)(const NVNdeviceBuilder*))fn)((const NVNdeviceBuilder*)host_ptr(x[0])); })
 D(nvnDeviceBuilderSetDefaults, 0, { ((void (*)(NVNdeviceBuilder*))fn)((NVNdeviceBuilder*)host_ptr(x[0])); return 0; })
 D(nvnDeviceBuilderSetFlags, 0, { ((void (*)(NVNdeviceBuilder*, int))fn)((NVNdeviceBuilder*)host_ptr(x[0]), (int)x[1]); return 0; })
+D(nvnDeviceCalculateAccelerationStructureMemoryRequirements, 0, { ((void (*)(const NVNdevice*, uint64_t, uint64_t, uint64_t, uint64_t))fn)((const NVNdevice*)host_ptr(x[0]), (uint64_t)x[1], (uint64_t)x[2], (uint64_t)x[3], (uint64_t)x[4]); return 0; })
 D(nvnDeviceCommandBufferGetHandle, 0, { return guest_addr((uint64_t)((NVNcommandHandle (*)(const void*))fn)((const void*)host_ptr(x[0]))); })
 D(nvnDeviceCommandBufferSetCommandMemorySize, 0, { ((void (*)(void*, uint64_t))fn)((void*)host_ptr(x[0]), (uint64_t)x[1]); return 0; })
 D(nvnDeviceCommandBufferSetComputeMemorySize, 0, { ((void (*)(void*, uint64_t))fn)((void*)host_ptr(x[0]), (uint64_t)x[1]); return 0; })
