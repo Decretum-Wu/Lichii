@@ -6060,17 +6060,24 @@ std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOca
         const u64 area = u64{regs.rt[0].width} * regs.rt[0].height;
         if (area > oot_back_camera_area) {
             if (auto camera = CaptureOcarinaCamera()) {
-                if (!camera->gpu_written &&
-                    VideoCommon::DecodeOcarinaCamera(
-                        camera->values, regs.rt[0].width, regs.rt[0].height,
-                        ResolveOcarinaUpscaler(device) ==
-                                VideoCommon::OcarinaUpscaleBackend::Dlss
-                            ? VideoCommon::OcarinaCameraPadding::Bounded
-                            : VideoCommon::OcarinaCameraPadding::Inside)
-                            .issue == VideoCommon::OcarinaCameraIssue::None) {
+                camera->viewport = OcarinaDrawViewport(regs.rt[0].width, regs.rt[0].height);
+                const bool dlss = ResolveOcarinaUpscaler(device) ==
+                                  VideoCommon::OcarinaUpscaleBackend::Dlss;
+                const auto decoded = VideoCommon::DecodeOcarinaCamera(
+                    camera->values, regs.rt[0].width, regs.rt[0].height,
+                    dlss ? VideoCommon::OcarinaCameraPadding::Bounded
+                         : VideoCommon::OcarinaCameraPadding::Inside);
+                // Only a camera this draw would be taken for keeps the area: one that is refused
+                // later must leave the capture open to the next scene draw at this size.
+                const bool matched =
+                    decoded.issue == VideoCommon::OcarinaCameraIssue::None &&
+                    (dlss || VideoCommon::MatchOcarinaCameraDraw(
+                                 decoded.width, decoded.height, regs.rt[0].width,
+                                 regs.rt[0].height, camera->viewport) !=
+                                 VideoCommon::OcarinaCameraMatch::None);
+                if (!camera->gpu_written && matched) {
                     oot_back_camera_area = area;
                 }
-                camera->viewport = OcarinaDrawViewport(regs.rt[0].width, regs.rt[0].height);
                 take().camera = std::move(*camera);
             }
         }
@@ -6089,7 +6096,13 @@ std::array<f32, 4> RasterizerVulkan::OcarinaDrawViewport(u32 target_width,
                                                        u32 target_height) const {
     const auto& regs = maxwell3d->regs;
     if (!regs.viewport_scale_offset_enabled) {
-        return {0.0f, 0.0f, static_cast<f32>(target_width), static_cast<f32>(target_height)};
+        // UpdateViewportsState falls back to the surface clip, then to the target.
+        if (regs.surface_clip.width == 0 || regs.surface_clip.height == 0) {
+            return {0.0f, 0.0f, static_cast<f32>(target_width), static_cast<f32>(target_height)};
+        }
+        return {static_cast<f32>(regs.surface_clip.x), static_cast<f32>(regs.surface_clip.y),
+                static_cast<f32>(regs.surface_clip.width),
+                static_cast<f32>(regs.surface_clip.height)};
     }
     const auto& viewport = regs.viewport_transform[0];
     const f32 width = std::abs(viewport.scale_x) * 2.0f;
@@ -6332,11 +6345,14 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
     }
     const bool upscale_4k = pass_1440p && !native_resolution;
     // The 1440p and scaled passes take any 16:9 scene up to their target: the DLSS render scales
-    // shrink it docked, and the game's dynamic resolution handheld (854x480 at its floor).
-    const bool scaled_scene = extent.width <= target.size.width &&
-                              extent.height <= target.size.height &&
-                              std::abs(static_cast<int>(extent.width * 9) -
-                                       static_cast<int>(extent.height * 16)) <= 32;
+    // shrink it docked, and the game's dynamic resolution handheld (854x480 at its floor). The
+    // scene is the camera's rect; the extent it is evaluated at may be a padded target past it.
+    const VkExtent2D scene =
+        oot_motion.camera_extent.width != 0 ? oot_motion.camera_extent : extent;
+    const bool scaled_scene = scene.width <= target.size.width &&
+                              scene.height <= target.size.height &&
+                              std::abs(static_cast<int>(scene.width * 9) -
+                                       static_cast<int>(scene.height * 16)) <= 32;
     const bool valid_extents =
         pass_1440p || pass == Scaled ? scaled_scene
         : native_size ? target.size.width == extent.width && target.size.height == extent.height

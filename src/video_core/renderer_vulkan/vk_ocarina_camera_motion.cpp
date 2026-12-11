@@ -48,14 +48,18 @@ constexpr std::array BINDINGS{
                                  VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
     VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
                                  VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+    VkDescriptorSetLayoutBinding{2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+                                 VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
 };
 constexpr std::array TEMPLATES{
     VkDescriptorUpdateTemplateEntry{0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                     0, sizeof(DescriptorUpdateEntry)},
     VkDescriptorUpdateTemplateEntry{1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                                     sizeof(DescriptorUpdateEntry), sizeof(DescriptorUpdateEntry)},
+    VkDescriptorUpdateTemplateEntry{2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                    2 * sizeof(DescriptorUpdateEntry), sizeof(DescriptorUpdateEntry)},
 };
-constexpr DescriptorBankInfo BANK{.textures = 1, .images = 1, .score = 2};
+constexpr DescriptorBankInfo BANK{.textures = 1, .images = 2, .score = 2};
 struct CameraMotionParameters {
     Matrix clip_to_previous_clip;
     std::array<f32, 2> jitter; ///< the scene's viewport offset this frame (render pixels)
@@ -342,9 +346,9 @@ public:
 
     /// Fill camera motion from depth, then overwrite visible actor pixels with skinned motion.
     void Record(Scheduler& scheduler, const void* descriptors,
-                const CameraMotionParameters& parameters, VkImage motion, VkExtent2D size,
-                const ActorOverlay* overlay) {
-        scheduler.Record([this, descriptors, parameters, motion, size, overlay]
+                const CameraMotionParameters& parameters, VkImage motion, VkImage depth_copy,
+                VkExtent2D size, const ActorOverlay* overlay) {
+        scheduler.Record([this, descriptors, parameters, motion, depth_copy, size, overlay]
                          (vk::CommandBuffer cmdbuf) {
             const VkMemoryBarrier read_depth{
                 .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -361,6 +365,9 @@ public:
                 .image = motion,
                 .subresourceRange = MOTION_RANGE,
             };
+            VkImageMemoryBarrier init_depth = init_motion;
+            init_depth.image = depth_copy;
+            const std::array init_images{init_motion, init_depth};
             cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
                                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
@@ -368,7 +375,7 @@ public:
                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
                                        VK_PIPELINE_STAGE_TRANSFER_BIT |
                                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                   0, read_depth, {}, init_motion);
+                                   0, read_depth, {}, init_images);
             const VkDescriptorSet set = descriptor_allocator.Commit();
             device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptors);
             cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
@@ -668,7 +675,10 @@ struct OcarinaFrameSlot {
           motion_view{CreateOcarinaView(device, *motion, MOTION_FORMAT)},
           color{CreateOcarinaImage(allocator, extent, LIVE_COLOR_FORMAT,
                                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)},
-          color_view{CreateOcarinaView(device, *color, LIVE_COLOR_FORMAT)} {}
+          color_view{CreateOcarinaView(device, *color, LIVE_COLOR_FORMAT)},
+          depth{CreateOcarinaImage(allocator, extent, VK_FORMAT_R32_SFLOAT,
+                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)},
+          depth_view{CreateOcarinaView(device, *depth, VK_FORMAT_R32_SFLOAT)} {}
 
     VkExtent2D extent;
     u64 tick{};
@@ -676,6 +686,9 @@ struct OcarinaFrameSlot {
     vk::ImageView motion_view;
     vk::Image color;
     vk::ImageView color_view;
+    /// The scene depth at the render size, stretched out of a padded target's rect for FSR.
+    vk::Image depth;
+    vk::ImageView depth_view;
     std::unique_ptr<ActorOverlay> overlay;
 };
 
@@ -1004,14 +1017,15 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     }
 
     state.scheduler.RequestOutsideRenderPassOperationContext();
-    state.queue.Acquire(state.scheduler, 2);
+    state.queue.Acquire(state.scheduler, 3);
     state.queue.AddSampledImage(depth, sampler);
     state.queue.AddImage(*resources.motion_view);
+    state.queue.AddImage(*resources.depth_view);
     resources.tick = state.scheduler.CurrentTick();
     const std::array<f32, 2> depth_scale = SourceScale(camera_extent, depth_extent);
     state.motion_pass.Record(state.scheduler, state.queue.UpdateData(),
-                             {*transform, jitter, depth_scale}, *resources.motion, extent,
-                             active_overlay);
+                             {*transform, jitter, depth_scale}, *resources.motion,
+                             *resources.depth, extent, active_overlay);
     state.queue.Acquire(state.scheduler, 2);
     state.queue.AddSampledImage(color, sampler);
     state.queue.AddImage(*resources.color_view);
@@ -1058,6 +1072,10 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
         return false;
     }
 #endif
+    // FSR reads all of its inputs at the render size, so a scene drawn into a padded target's
+    // rect is stretched into the depth copy the motion pass wrote instead of the guest depth.
+    const VkImageView fsr_depth = scene_scaled ? *resources.depth_view : depth;
+    const VkImage fsr_depth_image = scene_scaled ? *resources.depth : depth_image;
     bool used_fsr4 = false;
     if (state.UsesFsr4()) {
         const auto now = std::chrono::steady_clock::now();
@@ -1067,7 +1085,9 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
             static_cast<f32>(Settings::values.fsr_sharpening_slider.GetValue()) / 100.0f);
         used_fsr4 = state.fsr4->Upscale({
             .color = {*resources.color, LIVE_COLOR_FORMAT, COLOR_RANGE, VK_IMAGE_ASPECT_COLOR_BIT},
-            .depth = {depth_image, VK_FORMAT_D32_SFLOAT, DEPTH_RANGE, VK_IMAGE_ASPECT_DEPTH_BIT},
+            .depth = {fsr_depth_image, scene_scaled ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_D32_SFLOAT,
+                      scene_scaled ? COLOR_RANGE : DEPTH_RANGE,
+                      scene_scaled ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT},
             .motion_vectors = {*resources.motion, MOTION_FORMAT, COLOR_RANGE,
                                VK_IMAGE_ASPECT_COLOR_BIT},
             .reactive = bias_image ? std::optional{Fsr4Upscaler::Image{
@@ -1105,7 +1125,7 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
             reset || elapsed > VideoCommon::OcarinaHistoryStallMs || state.output_fsr4;
         state.fsr->Upscale({
             .color = *resources.color_view,
-            .depth = depth,
+            .depth = fsr_depth,
             .motion_vectors = *resources.motion_view,
             .render_size = extent,
             .upscale_size = output_extent,

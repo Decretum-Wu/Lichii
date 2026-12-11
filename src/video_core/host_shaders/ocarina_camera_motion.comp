@@ -3,6 +3,8 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D scene_depth;
 layout(binding = 1, rg16f) uniform writeonly image2D motion;
+// The same depth at the render size: FSR reads every input in one coordinate system.
+layout(binding = 2, r32f) uniform writeonly image2D render_depth;
 
 layout(push_constant, row_major) uniform Parameters {
     mat4 clip_to_previous_clip;
@@ -35,4 +37,5 @@ void main() {
         }
     }
     imageStore(motion, pixel, vec4(pixels, 0, 0));
+    imageStore(render_depth, pixel, vec4(depth));
 }
