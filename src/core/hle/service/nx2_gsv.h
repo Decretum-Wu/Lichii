@@ -5137,8 +5137,8 @@ private:
                             // it and the renderer's page table resolves it. Memory whose GPU
                             // mapping the parent allocation already holds keeps that one.
                             gpu_address = cpu_address;
-                            owned = Nvidia::Devices::Nx2GpuMemoryRegistry::Get().DeviceAddressOf(
-                                        gpu_address) == 0;
+                            owned = !Nvidia::Devices::Nx2GpuMemoryRegistry::Get().DeviceAddressOf(
+                                gpu_address);
                         } else {
                             // A second live map of one image (nn::gpu::sdk maps it read-only and
                             // read-write) needs its own VA, or nn::gpu::sdk's address-space tree
@@ -5365,11 +5365,23 @@ private:
                             ReleaseAliasVa(entry.va);
                             if (entry.owned) {
                                 drop.unmaps.emplace_back(entry.va, entry.size);
-                                const bool still_owned = std::ranges::any_of(
-                                    entries, [](const Nx2NativeObjects::UserMap& map) {
+                                // A live map of the same range that the memory's allocation owns
+                                // keeps reaching the SMMU backing, so only drop it with the last
+                                // map this server made when nothing borrowed covers it.
+                                const auto same_range = [&entry](
+                                                            const Nx2NativeObjects::UserMap& map) {
+                                    return map.cpu_address == entry.cpu_address &&
+                                           map.size == entry.size;
+                                };
+                                const bool still_owned =
+                                    std::ranges::any_of(entries, [](const auto& map) {
                                         return map.owned;
                                     });
-                                if (!still_owned) {
+                                const bool borrowed = std::ranges::any_of(
+                                    entries, [&same_range](const auto& map) {
+                                        return !map.owned && same_range(map);
+                                    });
+                                if (!still_owned && !borrowed) {
                                     drop.releases.emplace_back(entry.cpu_address, entry.size);
                                 }
                             }
@@ -5429,13 +5441,22 @@ private:
         // aliases of a second live map: the ranges this server mapped go, with the SMMU backing it
         // took, and a mapping the memory's allocation already held stays.
         for (const auto& [id, maps] : image.user_maps) {
+            const auto borrowed = [&maps](u64 cpu_address, u64 size) {
+                return std::ranges::any_of(maps, [=](const Nx2NativeObjects::UserMap& map) {
+                    return !map.owned && map.cpu_address == cpu_address && map.size == size;
+                });
+            };
             for (const auto& map : maps) {
                 ReleaseAliasVa(map.va);
                 if (!map.owned) {
                     continue;
                 }
                 drop.unmaps.emplace_back(map.va, map.size);
-                drop.releases.emplace_back(map.cpu_address, map.size);
+                const std::pair range{map.cpu_address, map.size};
+                if (!borrowed(map.cpu_address, map.size) &&
+                    std::ranges::find(drop.releases, range) == drop.releases.end()) {
+                    drop.releases.push_back(range);
+                }
             }
         }
         image.user_maps.clear();
