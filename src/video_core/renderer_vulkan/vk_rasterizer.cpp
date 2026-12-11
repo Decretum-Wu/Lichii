@@ -2483,6 +2483,15 @@ void RasterizerVulkan::PlayUnlentDraw(UnlentDraw& draw) {
         }
         UpdateOcarinaJitter();
         auto& view_flags = view.dirty.flags;
+        // A submit ended the command buffer the vertex input was recorded in. Inside an unlent draw
+        // Scheduler::InvalidateState raises VertexInput on the view through the state tracker, but
+        // a submit inside a lent call between two unlent draws raises it on the engine, and
+        // LendLeave keeps only the view's back-owned flags: the view never learns. The next draw
+        // then records no dynamic vertex input for a pipeline that wants one, and its draws drop
+        // (Fire Emblem: Fortune's Weave lost its 3D layer for a frame, HUD intact).
+        if (recorded_input_tick != scheduler.CurrentTick()) {
+            view_flags[Dirty::VertexInput] = true;
+        }
         const bool input_kept = draw.fast_delta && pipeline.HasDynamicVertexInput() &&
                                 !view_flags[Dirty::VertexInput] &&
                                 !view_flags[VideoCommon::Dirty::VertexBuffers];
@@ -2496,10 +2505,9 @@ void RasterizerVulkan::PlayUnlentDraw(UnlentDraw& draw) {
             auto& split = VideoCommon::GpuSplit::Get();
             split.NoteVertexInputKept();
             if (RenderVerifyEvery() != 0 &&
-                (recorded_input_tick != scheduler.CurrentTick() ||
-                 recorded_input_key != VertexInputKeyOf(view.regs,
-                                                        recorded_input_key.num_attributes,
-                                                        recorded_input_key.num_bindings))) {
+                recorded_input_key != VertexInputKeyOf(view.regs,
+                                                       recorded_input_key.num_attributes,
+                                                       recorded_input_key.num_bindings)) {
                 split.NoteVertexInputDiffers();
             }
         }
@@ -8058,8 +8066,8 @@ void RasterizerVulkan::UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs) 
     }
     if (RenderVerifyEvery() != 0) {
         recorded_input_key = key;
-        recorded_input_tick = scheduler.CurrentTick();
     }
+    recorded_input_tick = scheduler.CurrentTick();
     const u64 hash = key.Hash();
     std::shared_ptr<const VertexInputState> state = vertex_input_cache.Find(key, hash);
     if (!state) {
