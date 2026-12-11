@@ -808,9 +808,10 @@ private:
     u32 clean_inval_epoch{1};
     /// GPURender's currently bound channel address space (updated by posted BindChannel).
     Tegra::MemoryManager* render_gpu_memory{};
-    /// With EDEN_NX2_RENDER_VERIFY_EVERY: the vertex input recorded last and its tick.
+    /// The vertex input recorded last and the tick it was recorded in; a new tick means the next
+    /// command buffer has none. The key is kept only with EDEN_NX2_RENDER_VERIFY_EVERY.
     VideoCommon::VertexInputKey recorded_input_key;
-    u64 recorded_input_tick{};
+    u64 recorded_input_tick{~u64{0}};
     /// The back forced this lent clear to compare its view (EDEN_NX2_RENDER_VERIFY_EVERY).
     bool unlend_verify_clear{};
     /// A whole-surface zero colour clear ClearImpl recorded over these guest bytes (address, size):

@@ -2483,6 +2483,15 @@ void RasterizerVulkan::PlayUnlentDraw(UnlentDraw& draw) {
         }
         UpdateOcarinaJitter();
         auto& view_flags = view.dirty.flags;
+        // A submit ended the command buffer the vertex input was recorded in, and nothing forwards
+        // that to the view: VertexInput and VertexBuffers are the back's flags, raised on the
+        // engine by Scheduler::InvalidateState and never sent. A run of fast draws that keeps its
+        // vertex input would then keep a state the new command buffer does not have, and record
+        // its draws with no dynamic vertex input at all (Fire Emblem: Fortune's Weave drew its 3D
+        // layer blank for a frame whenever a submit split a run of fast draws).
+        if (draw.fast_delta && recorded_input_tick != scheduler.CurrentTick()) {
+            view_flags[Dirty::VertexInput] = true;
+        }
         const bool input_kept = draw.fast_delta && pipeline.HasDynamicVertexInput() &&
                                 !view_flags[Dirty::VertexInput] &&
                                 !view_flags[VideoCommon::Dirty::VertexBuffers];
@@ -8058,8 +8067,8 @@ void RasterizerVulkan::UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs) 
     }
     if (RenderVerifyEvery() != 0) {
         recorded_input_key = key;
-        recorded_input_tick = scheduler.CurrentTick();
     }
+    recorded_input_tick = scheduler.CurrentTick();
     const u64 hash = key.Hash();
     std::shared_ptr<const VertexInputState> state = vertex_input_cache.Find(key, hash);
     if (!state) {
