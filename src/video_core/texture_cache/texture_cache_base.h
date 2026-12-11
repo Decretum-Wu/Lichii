@@ -80,26 +80,64 @@ using Tegra::Texture::TSCEntry;
 using VideoCore::Surface::PixelFormat;
 using namespace Common::Literals;
 
-/// An image's guest range and last write, the two facts that decide whether one image's download
-/// makes another's redundant.
+/// An image's guest range, its last write, and the layout facts its download's byte footprint
+/// depends on: together they decide whether one image's download makes another's redundant.
 struct DownloadRange {
     DAddr cpu_addr{};
     u64 size{};
     u64 tick{};
+    PixelFormat format{};
+    ImageType type{};
+    Extent3D extent{1, 1, 1};
+    Extent3D block{};
+    u32 pitch{};
+    u32 levels{1};
+    u32 layers{1};
+    bool tiled{};
+    bool maxwell_gob{};
+    bool sparse{};
 
     [[nodiscard]] constexpr DAddr End() const noexcept {
         return cpu_addr + size;
     }
 };
 
+/// Whether every byte `older`'s download writes is a byte `newer`'s download writes too. Only
+/// layouts whose guest footprints nest qualify: one base address, one format, one row stride, and a
+/// texel extent no larger. A pitch-linear row sits at `pitch` times its line and is `width` texels
+/// wide, so an equal pitch covers a narrower and shorter image; a block-linear row's stride follows
+/// its width, so only an equal width (and equal GOB blocking) keeps the rows aligned. Mips and layers
+/// follow level 0 inside one allocation and 3D slices stride past a row, so those stay out.
+[[nodiscard]] constexpr bool DownloadCovers(const DownloadRange& newer,
+                                           const DownloadRange& older) noexcept {
+    if (newer.cpu_addr != older.cpu_addr || newer.format != older.format ||
+        newer.type != older.type || newer.tiled != older.tiled ||
+        newer.maxwell_gob != older.maxwell_gob || newer.sparse || older.sparse) {
+        return false;
+    }
+    if (newer.levels != 1 || older.levels != 1 || newer.layers != 1 || older.layers != 1) {
+        return false;
+    }
+    if (newer.extent.depth != 1 || older.extent.depth != 1 ||
+        older.extent.height > newer.extent.height) {
+        return false;
+    }
+    if (older.tiled) {
+        return older.extent.width == newer.extent.width && older.block == newer.block;
+    }
+    // A linear image without a pitch has its texels packed, so a wider one starts a new row sooner.
+    return older.pitch != 0 && older.pitch == newer.pitch &&
+           older.extent.width <= newer.extent.width;
+}
+
 /// Whether downloading `newer` makes downloading `older` redundant. A guest read wants the newest
-/// contents of the range, and copies run oldest first, so a newer image whose guest range covers the
-/// older one's whole range overwrites every byte that copy would have written. Equal ranges are never
-/// superseded: two registrations of one range can hold different formats, and at the same tick
-/// neither is the strictly larger image.
+/// contents of the range, and copies run oldest first, so a newer image whose download writes every
+/// byte the older one's writes (DownloadCovers) leaves the read as it was either way. Two images at
+/// one range and one tick are both kept: neither is the strictly larger, and their contents can
+/// differ.
 [[nodiscard]] constexpr bool SupersedesDownload(const DownloadRange& newer,
                                                 const DownloadRange& older) noexcept {
-    if (newer.cpu_addr == older.cpu_addr && newer.size == older.size) {
+    if (!DownloadCovers(newer, older)) {
         return false;
     }
     if (newer.tick < older.tick) {
