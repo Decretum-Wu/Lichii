@@ -3384,6 +3384,7 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
         std::optional<std::pair<DAddr, u64>> landed;
     };
     boost::container::small_vector<Pending, 16> pending;
+    boost::container::small_vector<ImageId, 8> landed_band_ids;
     size_t pending_bytes = 0;
     const auto flush_pending = [&] {
         if (pending.empty()) {
@@ -3430,7 +3431,9 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
                 keep = std::move(clipped);
             }
             if (WriteBackImage(image, entry.copies, entry.map.mapped_span, keep, entry.landed)) {
-                if (!entry.landed) {
+                if (entry.landed) {
+                    landed_band_ids.push_back(entry.image_id);
+                } else {
                     NoteFlushed(image);
                 }
             }
@@ -3465,7 +3468,8 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
     // and a later flush lands what it needs. Its bytes are recorded, because a band reaches past
     // the bytes its caller asked for and an older image's spill must not write over them.
     for (const Job& job : jobs) {
-        if (!job.band) {
+        if (!job.band ||
+            std::ranges::find(landed_band_ids, job.image_id) == landed_band_ids.end()) {
             continue;
         }
         const ImageBase& image = slot_images[job.image_id];
@@ -3474,13 +3478,6 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
         }
         const LandedBand landed_band{job.band->guest_begin, job.band->guest_end,
                                      image.modification_tick};
-        // Jobs land oldest first, so an overlapping record is older data than this one.
-        landed_bands.erase(std::remove_if(landed_bands.begin(), landed_bands.end(),
-                                          [&](const LandedBand& other) {
-                                              return other.begin < landed_band.end &&
-                                                     landed_band.begin < other.end;
-                                          }),
-                           landed_bands.end());
         landed_bands.push_back(landed_band);
         if (landed_bands.size() > 64) {
             landed_bands.erase(landed_bands.begin());
