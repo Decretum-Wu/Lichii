@@ -6036,19 +6036,8 @@ void RasterizerVulkan::UpdateOcarinaJitter() {
             }
         }
     }
-    // A scene the game drew into a rect smaller than its target is offset in the target's pixels
-    // and then stretched over them, so the viewport takes the offset scaled back by that stretch:
-    // the upscaler is told the offset it sees in its own render pixels.
-    std::array<f32, 2> viewport = want;
-    if (want != std::array<f32, 2>{} && oot_motion.camera_extent.width != 0 &&
-        oot_motion.extent.width != 0 && oot_motion.extent.height != 0) {
-        viewport = {want[0] * static_cast<f32>(oot_motion.camera_extent.width) /
-                        static_cast<f32>(oot_motion.extent.width),
-                    want[1] * static_cast<f32>(oot_motion.camera_extent.height) /
-                        static_cast<f32>(oot_motion.extent.height)};
-    }
-    if (viewport != oot_jitter_applied) {
-        oot_jitter_applied = viewport;
+    if (want != oot_jitter_applied) {
+        oot_jitter_applied = want;
         DrawEngine().dirty.flags[Dirty::Viewports] = true;
     }
 }
@@ -6391,6 +6380,13 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
                               scene.height <= target.size.height &&
                               std::abs(static_cast<int>(scene.width * 9) -
                                        static_cast<int>(scene.height * 16)) <= 32;
+    // The scaled pass is evaluated at the scene's own size: a padded target holds the scene in a
+    // smaller rect, and the game's upscaler stretches that rect over the target. Evaluating the
+    // rect is the upscale FSR reconstructs from; evaluating the padded target handed it a
+    // stretched image to run 1:1 on, which left the stretch's stair steps and a grid in its
+    // history. The 4k path and native AA keep evaluating at the target.
+    const VkExtent2D render_extent =
+        pass == Scaled && !upscale_4k && !native_resolution ? scene : extent;
     const bool valid_extents =
         pass_1440p || pass == Scaled ? scaled_scene
         : native_size ? target.size.width == extent.width && target.size.height == extent.height
@@ -6436,11 +6432,11 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
         if (oot_jitter_frame == render_trace_frame) {
             jitter = oot_jitter_offset;
         }
-        const VkExtent2D output_extent = native_resolution ? extent
+        const VkExtent2D output_extent = native_resolution ? render_extent
                                          : upscale_4k      ? VkExtent2D{3840, 2160}
                                                            : target_extent;
         const bool recorded = oot_live_dlss->Record(color_view, depth.DepthView(), target_view,
-                                                   extent, output_extent, target_extent, oot_motion.current,
+                                                   render_extent, output_extent, target_extent, oot_motion.current,
                                                    oot_motion.previous, mesh, depth.ImageHandle(),
                                                    render_trace_frame, jitter,
                                                    {depth.size.width, depth.size.height},
@@ -6457,7 +6453,8 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
         oot_dlss_frame = render_trace_frame;
         // AMD's jitter phase count for FSR: 8 * (output / render width)^2, so 18 for 1440p -> 4K
         // and 8 for native AA.
-        const f32 ratio = static_cast<f32>(output_extent.width) / static_cast<f32>(extent.width);
+        const f32 ratio =
+            static_cast<f32>(output_extent.width) / static_cast<f32>(render_extent.width);
         oot_jitter_phases = std::max(1U, static_cast<u32>(8.0f * ratio * ratio));
         oot_fallback_reason = nullptr;
         return true;
