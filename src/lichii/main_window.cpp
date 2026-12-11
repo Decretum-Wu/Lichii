@@ -881,7 +881,7 @@ MainWindow::MainWindow(bool has_broken_vulkan, bool relaunch_global_settings)
     if (launch) {
         const auto& lp = *launch;
         user_flag_cmd_line =
-            lp.selected_user && profile_manager.UserExistsIndex(*lp.selected_user);
+            lp.selected_user && QtCommon::system->GetProfileManager().UserExistsIndex(*lp.selected_user);
 
         // Override fullscreen setting if gamepath or argument is provided
         if (!lp.filepath.empty() || lp.fullscreen) {
