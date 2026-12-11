@@ -629,7 +629,11 @@ void ConfigureGraphics::ApplyConfiguration() {
         switch (backend) {
         case Settings::RendererBackend::Vulkan:
             Settings::values.vulkan_device.SetGlobal(Settings::IsConfiguringGlobal());
-            Settings::values.vulkan_device.SetValue(vulkan_device_combobox->currentIndex());
+            // An empty device list leaves the combobox without a selection; keeping the stored
+            // value beats writing the -1 as an index no enumeration can satisfy.
+            if (vulkan_device_combobox->currentIndex() >= 0) {
+                Settings::values.vulkan_device.SetValue(vulkan_device_combobox->currentIndex());
+            }
             break;
         case Settings::RendererBackend::OpenGL_GLSL:
         case Settings::RendererBackend::OpenGL_SPIRV:
@@ -674,8 +678,9 @@ void ConfigureGraphics::UpdateAPILayout() {
     for (auto* widget : hdr_widgets) {
         widget->setVisible(is_vulkan);
     }
-    if (is_vulkan && int(vulkan_device) < vulkan_device_combobox->count()) {
-        vulkan_device_combobox->setCurrentIndex(vulkan_device);
+    if (is_vulkan && vulkan_device_combobox->count() > 0) {
+        const bool stored_valid = vulkan_device < u32(vulkan_device_combobox->count());
+        vulkan_device_combobox->setCurrentIndex(stored_valid ? int(vulkan_device) : 0);
     }
     UpdateAmdFsr4Visibility();
 }
