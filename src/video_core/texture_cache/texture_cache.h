@@ -3405,6 +3405,17 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
                     }
                 });
             }
+            if (!landed_bands.empty()) {
+                ForEachWrittenRange(image, [&](DAddr begin, DAddr end) {
+                    for (const LandedBand& band : landed_bands) {
+                        if (band.tick > image.modification_tick && band.begin < end &&
+                            begin < band.end) {
+                            keep.emplace_back((std::max)(band.begin, begin),
+                                              (std::min)(band.end, end));
+                        }
+                    }
+                });
+            }
             if (entry.landed) {
                 // The copies write only the band's rows: bytes outside it are not kept.
                 const DAddr band_end = entry.landed->first + entry.landed->second;
@@ -3451,7 +3462,8 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
     }
     flush_pending();
     // A band leaves its image modified: only its rows are in memory, so only its read traps go,
-    // and a later flush lands what it needs.
+    // and a later flush lands what it needs. Its bytes are recorded, because a band reaches past
+    // the bytes its caller asked for and an older image's spill must not write over them.
     for (const Job& job : jobs) {
         if (!job.band) {
             continue;
@@ -3459,6 +3471,19 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
         const ImageBase& image = slot_images[job.image_id];
         if (False(image.flags & ImageFlagBits::Sparse)) {
             ForgetReadTraps(job.band->guest_begin, job.band->guest_end - job.band->guest_begin);
+        }
+        const LandedBand landed_band{job.band->guest_begin, job.band->guest_end,
+                                     image.modification_tick};
+        // Jobs land oldest first, so an overlapping record is older data than this one.
+        landed_bands.erase(std::remove_if(landed_bands.begin(), landed_bands.end(),
+                                          [&](const LandedBand& other) {
+                                              return other.begin < landed_band.end &&
+                                                     landed_band.begin < other.end;
+                                          }),
+                           landed_bands.end());
+        landed_bands.push_back(landed_band);
+        if (landed_bands.size() > 64) {
+            landed_bands.erase(landed_bands.begin());
         }
     }
 }
