@@ -157,6 +157,15 @@ struct BufferCopy {
     size_t size;
 };
 
+/// The part of an image's level 0 a guest read of part of its guest range needs: the copy downloads
+/// only those rows, packed at the staging buffer's start.
+struct DownloadBand {
+    BufferImageCopy copy;
+    /// The guest bytes the copy writes, the band's footprint in the image's layout.
+    DAddr guest_begin{};
+    DAddr guest_end{};
+};
+
 struct SwizzleParameters {
     Extent3D num_tiles;
     Extent3D block;

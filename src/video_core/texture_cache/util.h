@@ -170,6 +170,20 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
 [[nodiscard]] boost::container::small_vector<BufferImageCopy, 16> FullDownloadCopies(
     const ImageInfo& info);
 
+/// The rows of `info`'s level 0 that hold the guest bytes [begin, end) of the image at `cpu_addr`,
+/// or nothing when the image's layout cannot be cut into rows: mips, layers, 3D slices, sparse
+/// images, tile width spacing, or a range that misses the image. The band covers the range: it
+/// starts on the row group the range's first byte falls in and ends past the group its last byte
+/// falls in, so a download of it writes bytes the range's readers may not have asked for, all of
+/// them the image's own.
+[[nodiscard]] std::optional<DownloadBand> MakeDownloadBand(const ImageInfo& info, DAddr cpu_addr,
+                                                           DAddr begin, DAddr end);
+
+/// Writes a block-linear band (`MakeDownloadBand`) from a staging buffer into a level's guest
+/// span.
+void SwizzleDownloadBand(std::span<u8> level, std::span<const u8> input, const ImageInfo& info,
+                         const BufferImageCopy& copy);
+
 [[nodiscard]] Extent3D MipSize(Extent3D size, u32 level);
 
 [[nodiscard]] Extent3D MipBlockSize(const ImageInfo& info, u32 level);

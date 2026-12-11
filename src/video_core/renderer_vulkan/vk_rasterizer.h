@@ -123,7 +123,12 @@ public:
     void FlushAll() override;
     void FlushRegion(DAddr addr, u64 size,
                      VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
+    void FlushRegionForReader(DAddr addr, u64 size,
+                              VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     void FlushRegionForRead(DAddr addr, u64 size) override;
+    /// FlushRegion and FlushRegionForReader: `guest_writes` says whether the guest is about to
+    /// write the range, which decides how much of an image a flush lands.
+    void FlushRegionImpl(DAddr addr, u64 size, VideoCommon::CacheType which, bool guest_writes);
     void FinishRead(DAddr addr, u64 size) override;
     bool NoteReportPending(DAddr addr, u64 size) override;
     void FinishReport(DAddr addr, u64 size) override;

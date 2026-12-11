@@ -234,8 +234,20 @@ public:
     GPUVAddr MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_big_pages = true);
     void Unmap(GPUVAddr gpu_addr, std::size_t size);
 
+    /// Flushes caches over a map then over the big pages that hold it.
     void FlushRegion(GPUVAddr gpu_addr, size_t size,
                      VideoCommon::CacheType which = VideoCommon::CacheType::All) const;
+
+    /// FlushRegion for a reader of the range rather than a writer of it: the caches may land only
+    /// the bytes the reader asks for (RasterizerInterface::FlushRegionForReader).
+    void FlushRegionForReader(GPUVAddr gpu_addr, size_t size,
+                              VideoCommon::CacheType which = VideoCommon::CacheType::All) const;
+
+private:
+    void FlushRegionImpl(GPUVAddr gpu_addr, size_t size, VideoCommon::CacheType which,
+                         bool reader) const;
+
+public:
 
     void InvalidateRegion(GPUVAddr gpu_addr, size_t size,
                           VideoCommon::CacheType which = VideoCommon::CacheType::All) const;

@@ -676,7 +676,7 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std:
         const DAddr dev_addr_base = (DAddr(page_table[page_index]) << cpu_page_bits) + offset;
         VideoCommon::GpuSplit::Get().GuardPendingPayload(dev_addr_base, copy_amount);
         if (!unsafe) {
-            rasterizer->FlushRegion(dev_addr_base, copy_amount, which);
+            rasterizer->FlushRegionForReader(dev_addr_base, copy_amount, which);
         }
         // A device page without memory (a sparse block nobody wrote yet) reads zero, or what was
         // written to it while it waits for memory.
@@ -691,7 +691,7 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std:
         const DAddr dev_addr_base = (DAddr(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
         VideoCommon::GpuSplit::Get().GuardPendingPayload(dev_addr_base, copy_amount);
         if (!unsafe) {
-            rasterizer->FlushRegion(dev_addr_base, copy_amount, which);
+            rasterizer->FlushRegionForReader(dev_addr_base, copy_amount, which);
         }
         // A continuous big page may still have no host memory (a Switch 2 region backed as it is
         // written, while its backing is pending): the per-page copy handles that.
@@ -1003,17 +1003,32 @@ bool MemoryManager::ConstantBufferDataMatches(DAddr device_addr, const void* dat
 
 void MemoryManager::FlushRegion(GPUVAddr gpu_addr, size_t size,
                                 VideoCommon::CacheType which) const {
+    FlushRegionImpl(gpu_addr, size, which, false);
+}
+
+void MemoryManager::FlushRegionForReader(GPUVAddr gpu_addr, size_t size,
+                                         VideoCommon::CacheType which) const {
+    FlushRegionImpl(gpu_addr, size, which, true);
+}
+
+void MemoryManager::FlushRegionImpl(GPUVAddr gpu_addr, size_t size, VideoCommon::CacheType which,
+                                    bool reader) const {
     auto do_nothing = [&]([[maybe_unused]] std::size_t page_index,
                           [[maybe_unused]] std::size_t offset,
                           [[maybe_unused]] std::size_t copy_amount) {};
 
+    auto time_flush = [&](const DAddr dev_addr_base, const size_t copy_amount) {
+        if (reader) {
+            rasterizer->FlushRegionForReader(dev_addr_base, copy_amount, which);
+        } else {
+            rasterizer->FlushRegion(dev_addr_base, copy_amount, which);
+        }
+    };
     auto mapped_normal = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
-        const DAddr dev_addr_base = (DAddr(page_table[page_index]) << cpu_page_bits) + offset;
-        rasterizer->FlushRegion(dev_addr_base, copy_amount, which);
+        time_flush((DAddr(page_table[page_index]) << cpu_page_bits) + offset, copy_amount);
     };
     auto mapped_big = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
-        const DAddr dev_addr_base = (DAddr(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
-        rasterizer->FlushRegion(dev_addr_base, copy_amount, which);
+        time_flush((DAddr(big_page_table_dev[page_index]) << cpu_page_bits) + offset, copy_amount);
     };
     auto flush_short_pages = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
         GPUVAddr base = (page_index << big_page_bits) + offset;

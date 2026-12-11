@@ -118,6 +118,15 @@ public:
     virtual void FlushRegion(DAddr addr, u64 size,
                              VideoCommon::CacheType which = VideoCommon::CacheType::All) = 0;
 
+    /// FlushRegion for a reader of the region that is not the guest CPU: the memory manager's
+    /// ReadBlock, which DMA, engines and shaders use to read guest memory. The guest is not about
+    /// to write the range, so a cache may land only the bytes the reader asks for, as long as a
+    /// later flush can still land the rest.
+    virtual void FlushRegionForReader(DAddr addr, u64 size,
+                                      VideoCommon::CacheType which = VideoCommon::CacheType::All) {
+        FlushRegion(addr, size, which);
+    }
+
     /// FlushRegion for a guest CPU read of the region (GPU::OnCPURead), on the GPU thread: a
     /// cache may submit its downloads without waiting for the host GPU, for FinishRead to write.
     virtual void FlushRegionForRead(DAddr addr, u64 size) {

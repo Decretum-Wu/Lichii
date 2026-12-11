@@ -1675,9 +1675,10 @@ bool DmaPusher::FlushCachedCommands(GPUVAddr address, size_t size, bool live) {
             using VideoCommon::CacheType;
             *image_written = memory->IsMemoryDirty(address, size, CacheType::TextureCache);
             if (*image_written) {
-                memory->FlushRegion(address, size, CacheType::All);
+                memory->FlushRegionForReader(address, size, CacheType::All);
             } else if (live) {
-                memory->FlushRegion(address, size, CacheType::TextureCache | CacheType::QueryCache);
+                memory->FlushRegionForReader(address, size,
+                                             CacheType::TextureCache | CacheType::QueryCache);
             }
         },
         VideoCommon::DrainSite::SafeRead);

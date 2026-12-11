@@ -546,7 +546,11 @@ public:
                       std::span<const std::pair<DAddr, size_t>> gpu_written_dest);
 
     /// Download contents of host images to guest memory in a region
-    void DownloadMemory(DAddr cpu_addr, size_t size);
+    /// Download contents of host images to guest memory in a region. A reader of the range (a
+    /// DMA, engine or shader read of guest memory) asks for the bytes it will read and gets only
+    /// the rows holding them; a guest write needs everything it does not replace, so its default
+    /// lands whole images.
+    void DownloadMemory(DAddr cpu_addr, size_t size, bool guest_writes = true);
 
     std::optional<VideoCore::RasterizerDownloadArea> GetFlushArea(DAddr cpu_addr, u64 size);
 
@@ -1082,8 +1086,12 @@ private:
     std::shared_ptr<Tegra::MemoryManager> WriteBackMemory(const ImageBase& image);
     /// Swizzles a downloaded image into guest memory through WriteBackMemory's memory manager and
     /// clears its stale pages. False, writing nothing, when there is none.
+    /// Writes `copies` from `data` into guest memory. `landed` is the guest byte range the copies
+    /// cover when it is part of the image (a band): its stale pages are the only ones cleared. The
+    /// image's whole range is cleared when it is empty.
     bool WriteBackImage(const ImageBase& image, std::span<const BufferImageCopy> copies,
-                        std::span<const u8> data, const KeepRanges& keep = {});
+                        std::span<const u8> data, const KeepRanges& keep = {},
+                        std::optional<std::pair<DAddr, u64>> landed = std::nullopt);
     /// Clears every device range [gpu_addr, gpu_addr + size) maps to in memory.
     void ClearStaleGpu(Tegra::MemoryManager& memory, GPUVAddr gpu_addr, size_t size,
                        bool clear_native_order = true);

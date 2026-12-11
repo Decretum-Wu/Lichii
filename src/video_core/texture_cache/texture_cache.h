@@ -1524,18 +1524,21 @@ std::shared_ptr<Tegra::MemoryManager> TextureCache<P>::WriteBackMemory(const Ima
 template <class P>
 bool TextureCache<P>::WriteBackImage(const ImageBase& image,
                                      std::span<const BufferImageCopy> copies,
-                                     std::span<const u8> data, const KeepRanges& keep) {
+                                     std::span<const u8> data, const KeepRanges& keep,
+                                     std::optional<std::pair<DAddr, u64>> landed) {
     const std::shared_ptr<Tegra::MemoryManager> memory = WriteBackMemory(image);
     if (!memory) {
         return false;
     }
     SwizzleKeeping(*memory, image.gpu_addr, image.info, copies, data, keep);
     const bool clear_native_order = !image.info.native_tiling;
+    const auto [clear_addr, clear_size] =
+        landed ? *landed : std::pair<DAddr, u64>{image.cpu_addr, image.guest_size_bytes};
     if (stale_pages.Count() == 0 && (!clear_native_order || native_order_pages.Empty())) {
         return true;
     }
     if (False(image.flags & ImageFlagBits::Sparse)) {
-        ClearStale(image.cpu_addr, image.guest_size_bytes, clear_native_order);
+        ClearStale(clear_addr, clear_size, clear_native_order);
     } else {
         ClearStaleGpu(*memory, image.gpu_addr, image.guest_size_bytes, clear_native_order);
     }
@@ -3309,7 +3312,7 @@ bool TextureCache<P>::IsDownloadable(const ImageBase& image) const noexcept {
 }
 
 template <class P>
-void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
+void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_writes) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::DownloadMemory");
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::TextureCache};
     // Write-backs landed for this read: an older image downloaded below leaves their ranges as
@@ -3328,23 +3331,45 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
         // (waiting as the downloads below do, on the flushing thread with the cache's lock).
         FinishAsyncOverlapDownloads(true);
     }
-    boost::container::small_vector<ImageId, 16> images;
-    ForEachImageInRegion(cpu_addr, size, [this, &images](ImageId image_id, ImageBase& image) {
-        if (!IsDownloadable(image)) {
-            return;
+    boost::container::small_vector<ImageId, 16> candidates;
+    ForEachImageInRegion(cpu_addr, size, [this, &candidates](ImageId image_id, ImageBase& image) {
+        if (IsDownloadable(image)) {
+            candidates.push_back(image_id);
         }
-        image.flags &= ~ImageFlagBits::GpuModified;
-        if (False(image.flags & ImageFlagBits::Sparse)) {
-            ForgetReadTraps(image.cpu_addr, image.guest_size_bytes);
-        }
-        images.push_back(image_id);
     });
-    if (images.empty()) {
+    if (candidates.empty()) {
         return;
     }
+    // A reader asks for the bytes it will read: land only the rows holding them, and leave the
+    // image modified, because the bytes outside the band are still only in the host image. A guest
+    // write needs everything it does not replace: MarkImageWritten re-uploads the whole image from
+    // memory after a partial write, so a partial landing there would hand that upload stale bytes.
+    struct Job {
+        ImageId image_id;
+        std::optional<DownloadBand> band;
+    };
+    boost::container::small_vector<Job, 16> jobs;
+    for (const ImageId image_id : candidates) {
+        ImageBase& image = slot_images[image_id];
+        std::optional<DownloadBand> band;
+        if (!guest_writes &&
+            False(image.flags & (ImageFlagBits::Converted | ImageFlagBits::Rescaled |
+                                 ImageFlagBits::TrimmedLevels))) {
+            band = MakeDownloadBand(image.info, image.cpu_addr, cpu_addr, cpu_addr + size);
+        }
+        if (!band) {
+            image.flags &= ~ImageFlagBits::GpuModified;
+            if (False(image.flags & ImageFlagBits::Sparse)) {
+                ForgetReadTraps(image.cpu_addr, image.guest_size_bytes);
+            }
+        }
+        jobs.push_back(Job{image_id, std::move(band)});
+    }
     const StutterTrace::SiteScope site{StutterTrace::Site::TextureDownload};
-    std::ranges::sort(images, [this](ImageId lhs, ImageId rhs) {
-        return slot_images[lhs].modification_tick < slot_images[rhs].modification_tick;
+    // Oldest first, so where two registrations overlap the range the newer copy lands last.
+    std::ranges::sort(jobs, [this](const Job& lhs, const Job& rhs) {
+        return slot_images[lhs.image_id].modification_tick <
+               slot_images[rhs.image_id].modification_tick;
     });
     // Record the copies of a batch, wait for the GPU once, then swizzle in modification order
     // (the copies only read, so they do not depend on each other). A batch is capped so the
@@ -3356,6 +3381,7 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
         ImageId image_id;
         Map map;
         Copies copies;
+        std::optional<std::pair<DAddr, u64>> landed;
     };
     boost::container::small_vector<Pending, 16> pending;
     size_t pending_bytes = 0;
@@ -3379,25 +3405,62 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
                     }
                 });
             }
-            if (WriteBackImage(image, entry.copies, entry.map.mapped_span, keep)) {
-                NoteFlushed(image);
+            if (entry.landed) {
+                // The copies write only the band's rows: bytes outside it are not kept.
+                const DAddr band_end = entry.landed->first + entry.landed->second;
+                KeepRanges clipped;
+                for (const auto& [begin, end] : keep) {
+                    const DAddr clipped_begin = (std::max)(begin, entry.landed->first);
+                    const DAddr clipped_end = (std::min)(end, band_end);
+                    if (clipped_begin < clipped_end) {
+                        clipped.emplace_back(clipped_begin, clipped_end);
+                    }
+                }
+                keep = std::move(clipped);
+            }
+            if (WriteBackImage(image, entry.copies, entry.map.mapped_span, keep, entry.landed)) {
+                if (!entry.landed) {
+                    NoteFlushed(image);
+                }
             }
         }
         pending.clear();
         pending_bytes = 0;
     };
-    for (const ImageId image_id : images) {
-        Image& image = slot_images[image_id];
-        if (!pending.empty() && pending_bytes + image.unswizzled_size_bytes > MaxBatchBytes) {
+    for (Job& job : jobs) {
+        Image& image = slot_images[job.image_id];
+        Copies copies;
+        size_t staging_bytes = 0;
+        std::optional<std::pair<DAddr, u64>> landed_range;
+        if (job.band) {
+            copies.push_back(job.band->copy);
+            staging_bytes = job.band->copy.buffer_size;
+            landed_range = std::pair<DAddr, u64>{job.band->guest_begin,
+                                                 job.band->guest_end - job.band->guest_begin};
+        } else {
+            copies = FullDownloadCopies(image.info);
+            staging_bytes = image.unswizzled_size_bytes;
+        }
+        if (!pending.empty() && pending_bytes + staging_bytes > MaxBatchBytes) {
             flush_pending();
         }
-        auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes);
-        auto copies = FullDownloadCopies(image.info);
+        auto map = runtime.DownloadStagingBuffer(staging_bytes);
         image.DownloadMemory(map, copies);
-        pending_bytes += image.unswizzled_size_bytes;
-        pending.push_back(Pending{image_id, map, std::move(copies)});
+        pending_bytes += staging_bytes;
+        pending.push_back(Pending{job.image_id, map, std::move(copies), landed_range});
     }
     flush_pending();
+    // A band leaves its image modified: only its rows are in memory, so only its read traps go,
+    // and a later flush lands what it needs.
+    for (const Job& job : jobs) {
+        if (!job.band) {
+            continue;
+        }
+        const ImageBase& image = slot_images[job.image_id];
+        if (False(image.flags & ImageFlagBits::Sparse)) {
+            ForgetReadTraps(job.band->guest_begin, job.band->guest_end - job.band->guest_begin);
+        }
+    }
 }
 
 template <class P>
