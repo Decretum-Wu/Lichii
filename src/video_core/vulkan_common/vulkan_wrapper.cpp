@@ -25,7 +25,7 @@ namespace {
 /// (a surface or swapchain being resized, for one): the driver then returns VK_INCOMPLETE, which
 /// is a success code, and the query has to be repeated.
 template <typename T, typename Query>
-std::vector<T> Enumerate(Query&& query) {
+VkResult Enumerate(std::vector<T>& values, Query&& query) {
     static constexpr int MAX_ATTEMPTS = 8;
     std::vector<T> out;
     VkResult result = VK_INCOMPLETE;
@@ -38,8 +38,18 @@ std::vector<T> Enumerate(Query&& query) {
             out.resize(num);
         }
     }
-    Check(result);
-    return out;
+    if (result == VK_SUCCESS) {
+        values = std::move(out);
+    }
+    return result;
+}
+
+/// As above, for callers that cannot continue without the values.
+template <typename T, typename Query>
+std::vector<T> Enumerate(Query&& query) {
+    std::vector<T> values;
+    Check(Enumerate(values, std::forward<Query>(query)));
+    return values;
 }
 
 template <typename Func>
@@ -1140,13 +1150,10 @@ u32 AvailableVersion(const InstanceDispatch& dld) noexcept {
 
 std::optional<std::vector<VkExtensionProperties>> EnumerateInstanceExtensionProperties(
     const InstanceDispatch& dld) {
-    u32 num;
-    if (dld.vkEnumerateInstanceExtensionProperties(nullptr, &num, nullptr) != VK_SUCCESS) {
-        return std::nullopt;
-    }
-    std::vector<VkExtensionProperties> properties(num);
-    if (dld.vkEnumerateInstanceExtensionProperties(nullptr, &num, properties.data()) !=
-        VK_SUCCESS) {
+    std::vector<VkExtensionProperties> properties;
+    if (Enumerate(properties, [&dld](u32* num, VkExtensionProperties* values) {
+            return dld.vkEnumerateInstanceExtensionProperties(nullptr, num, values);
+        }) != VK_SUCCESS) {
         return std::nullopt;
     }
     return properties;
@@ -1154,12 +1161,10 @@ std::optional<std::vector<VkExtensionProperties>> EnumerateInstanceExtensionProp
 
 std::optional<std::vector<VkLayerProperties>> EnumerateInstanceLayerProperties(
     const InstanceDispatch& dld) {
-    u32 num;
-    if (dld.vkEnumerateInstanceLayerProperties(&num, nullptr) != VK_SUCCESS) {
-        return std::nullopt;
-    }
-    std::vector<VkLayerProperties> properties(num);
-    if (dld.vkEnumerateInstanceLayerProperties(&num, properties.data()) != VK_SUCCESS) {
+    std::vector<VkLayerProperties> properties;
+    if (Enumerate(properties, [&dld](u32* num, VkLayerProperties* values) {
+            return dld.vkEnumerateInstanceLayerProperties(num, values);
+        }) != VK_SUCCESS) {
         return std::nullopt;
     }
     return properties;
