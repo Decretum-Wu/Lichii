@@ -43,7 +43,7 @@ namespace {
 using Matrix = std::array<f32, 16>;
 
 constexpr VkFormat MOTION_FORMAT = VK_FORMAT_R16G16_SFLOAT;
-constexpr std::array BINDINGS{
+constexpr std::array MOTION_BINDINGS{
     VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
                                  VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
     VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
@@ -51,7 +51,7 @@ constexpr std::array BINDINGS{
     VkDescriptorSetLayoutBinding{2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
                                  VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
 };
-constexpr std::array TEMPLATES{
+constexpr std::array MOTION_TEMPLATES{
     VkDescriptorUpdateTemplateEntry{0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                     0, sizeof(DescriptorUpdateEntry)},
     VkDescriptorUpdateTemplateEntry{1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
@@ -59,7 +59,20 @@ constexpr std::array TEMPLATES{
     VkDescriptorUpdateTemplateEntry{2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                                     2 * sizeof(DescriptorUpdateEntry), sizeof(DescriptorUpdateEntry)},
 };
-constexpr DescriptorBankInfo BANK{.textures = 1, .images = 2, .score = 2};
+constexpr DescriptorBankInfo MOTION_BANK{.textures = 1, .images = 2, .score = 2};
+constexpr std::array COLOR_BINDINGS{
+    VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+                                 VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+    VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+                                 VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+};
+constexpr std::array COLOR_TEMPLATES{
+    VkDescriptorUpdateTemplateEntry{0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                    0, sizeof(DescriptorUpdateEntry)},
+    VkDescriptorUpdateTemplateEntry{1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                    sizeof(DescriptorUpdateEntry), sizeof(DescriptorUpdateEntry)},
+};
+constexpr DescriptorBankInfo COLOR_BANK{.textures = 1, .images = 1, .score = 2};
 struct CameraMotionParameters {
     Matrix clip_to_previous_clip;
     std::array<f32, 2> jitter; ///< the scene's viewport offset this frame (render pixels)
@@ -341,8 +354,8 @@ private:
 class CameraMotionPass final : public ComputePass {
 public:
     CameraMotionPass(const Device& device_, Scheduler& scheduler, DescriptorPool& pool)
-        : ComputePass(device_, scheduler, pool, BINDINGS, TEMPLATES, BANK, PUSH_CONSTANTS,
-                      OCARINA_CAMERA_MOTION_COMP_SPV) {}
+        : ComputePass(device_, scheduler, pool, MOTION_BINDINGS, MOTION_TEMPLATES, MOTION_BANK,
+                      PUSH_CONSTANTS, OCARINA_CAMERA_MOTION_COMP_SPV) {}
 
     /// Fill camera motion from depth, then overwrite visible actor pixels with skinned motion.
     void Record(Scheduler& scheduler, const void* descriptors,
@@ -419,8 +432,8 @@ class OcarinaColorPass final : public ComputePass {
 public:
     OcarinaColorPass(const Device& device_, Scheduler& scheduler, DescriptorPool& pool,
                       std::span<const u32> code = OCARINA_DLSS_COLOR_COMP_SPV)
-        : ComputePass(device_, scheduler, pool, BINDINGS, TEMPLATES, BANK, COLOR_PUSH_CONSTANTS,
-                      code) {}
+        : ComputePass(device_, scheduler, pool, COLOR_BINDINGS, COLOR_TEMPLATES, COLOR_BANK,
+                      COLOR_PUSH_CONSTANTS, code) {}
 
     void Record(Scheduler& scheduler, const void* descriptors, VkImage input, VkExtent2D extent,
                 std::array<f32, 2> source_scale, const OcarinaUpscaler* require_success = nullptr) {
@@ -800,6 +813,8 @@ struct OcarinaUpscaler::Impl {
     std::unique_ptr<ActorOverlayShared> actor_shared;
     std::array<std::unique_ptr<OcarinaFrameSlot>, 4> slots;
     std::optional<u64> last_frame;
+    /// The frame whose camera came from a draw's rect rather than the camera's own size.
+    std::optional<u64> unwritten_frame;
     Matrix last_view_projection{};
     vk::Image native_scene;
     vk::ImageView native_scene_view;
@@ -971,9 +986,14 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
                                                                        state.last_view_projection)
                               : std::nullopt;
     // A camera taken at the draw's rect may hold the previous frame's matrices, so the frame starts
-    // its history over instead of reprojecting along motion it cannot vouch for.
-    const bool reset =
-        VideoCommon::OcarinaHistoryReset(state.last_frame, frame, recorded) || camera_unwritten;
+    // its history over instead of reprojecting along motion it cannot vouch for, and so does the
+    // frame after it, which would otherwise reproject through that matrix.
+    const bool after_unwritten = state.unwritten_frame &&
+                                 *state.unwritten_frame != frame &&
+                                 *state.unwritten_frame + 1 >= frame;
+    const bool reset = VideoCommon::OcarinaHistoryReset(state.last_frame, frame, recorded) ||
+                       camera_unwritten || after_unwritten;
+    state.unwritten_frame = camera_unwritten ? std::optional{frame} : std::nullopt;
     // The history, and the actors in it, are projected through the camera it was recorded with, so a
     // frame that keeps it never mixes that camera with the guest's own previous one.
     const Matrix& history_camera = reset ? previous : state.last_view_projection;
