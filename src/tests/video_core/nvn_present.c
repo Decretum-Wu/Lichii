@@ -23,6 +23,9 @@ static int own_fence_done, stopping, hung, hangs;
 static int64_t host_tick;   // -1: the tick query fails
 static uint64_t hang_ns = 3600000000000ull, cpu_only_fence;
 static int ring_lost;   // vka_dev.c's ring no longer has any fence
+static unsigned created, destroyed;
+static VkImageView protected_view;
+void nvn_present_destroy(void);
 
 void dm_log(const char* file, int line, const char* function, const char* format, ...) {
     (void)file;
@@ -83,13 +86,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL create_view(VkDevice dev, const VkImageVie
     (void)dev;
     (void)info;
     (void)alloc;
-    static uintptr_t next = 1;
-    *view = (VkImageView)next++;
+    *view = (VkImageView)(uintptr_t)++created;
     return VK_SUCCESS;
 }
 static VKAPI_ATTR void VKAPI_CALL destroy_view(VkDevice dev, VkImageView view, const VkAllocationCallbacks* alloc) {
     (void)dev;
-    (void)view;
+    CHECK(view && view != protected_view);
+    destroyed++;
     (void)alloc;
 }
 
@@ -185,6 +188,50 @@ int main(void) {
     stopping = 1;
     CHECK(!nvn_direct_present_composite_pending(2));
     CHECK(images[0].holds == 2 && images[1].holds == 2);   // the held frames' references only
+    stopping = 0;
+    nvn_direct_frame sampling, submitted, queued[5], next;
+    CHECK(present(1, 15, &sampling));
+    CHECK(nvn_direct_present_frame(sampling.id, &shown));
+    CHECK(present(1, 16, &submitted));
+    CHECK(nvn_direct_present_frame(submitted.id, &shown));
+    nvn_direct_present_composited(shown.id, 10);
+    nvn_direct_present_cancel(sampling.id);
+    nvn_direct_present_cancel(submitted.id);
+    for (int i = 0; i < 5; i++) CHECK(present(2, 17 + i, &queued[i]));
+    CHECK(created - destroyed == 8);
+    protected_view = last.view;
+    CHECK(!present(2, 22, &next));
+    CHECK(!nvn_direct_present_frame(first.id, &shown));
+    CHECK(!nvn_direct_present_frame(sampling.id, &shown));
+    protected_view = submitted.view;
+    host_tick = -1;
+    CHECK(!present(2, 23, &next));
+    host_tick = 9;
+    CHECK(!present(2, 24, &next));
+    host_tick = 10;
+    protected_view = sampling.view;
+    CHECK(present(2, 25, &next));
+    nvn_direct_present_cancel(submitted.id);
+    CHECK(!nvn_direct_present_frame(submitted.id, &shown));
+    CHECK(nvn_direct_present_frame(last.id, &shown) && shown.view == last.view);
+    nvn_direct_present_composited(last.id, 11);
+    nvn_direct_frame dropped;
+    CHECK(!present(2, 26, &dropped));
+    nvn_direct_present_composited(sampling.id, 12);
+    CHECK(nvn_direct_present_composite_pending(1));
+    host_tick = 12;
+    CHECK(!nvn_direct_present_composite_pending(1));
+    for (int i = 0; i < 5; i++) nvn_direct_present_cancel(queued[i].id);
+    CHECK(nvn_direct_present_composite_pending(2));
+    nvn_direct_present_cancel(next.id);
+    nvn_direct_present_cancel(next.id);
+    CHECK(!nvn_direct_present_composite_pending(2));
+    CHECK(!nvn_direct_present_frame(next.id, &shown));
+    CHECK(!nvn_direct_present_frame(0, &shown));
+    protected_view = VK_NULL_HANDLE;
+    stopping = 1;
+    nvn_present_destroy();
+    CHECK(!images[0].holds && !images[1].holds && created == destroyed);
     puts("nvn_present_tests: ok");
     return 0;
 }

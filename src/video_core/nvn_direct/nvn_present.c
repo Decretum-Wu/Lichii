@@ -159,15 +159,13 @@ void mtl_present_flush(void) {
 }
 
 // The images handed to Lichii, by frame id: each held (vka_tex_acquire) with a view of its own
-// until NHELD later frames were taken, long after Lichii's composite of it ran (the game's present
-// waits for the previous composite: GPU::WaitForComposite). Holding it keeps the image, not its
+// until the slot is needed again and its composite is done. Holding it keeps the image, not its
 // contents: the game's next acquire of the image waits (nvn_direct_present_composite_pending)
 // while Lichii's composite of it is queued (queued: from the present until Lichii's GPU thread
 // comes to it), being recorded (sampling) or submitted at composite_tick (Lichii's scheduler
 // tick) and the GPU not past it.
 enum { NHELD = 8 };
 typedef struct {
-    uint64_t id;
     vka_img* im;
     nvn_direct_frame frame;
     uint64_t composite_tick;
@@ -176,6 +174,20 @@ typedef struct {
 static held_t g_held[NHELD];
 static uint64_t g_frames;
 static pthread_mutex_t g_held_mu = PTHREAD_MUTEX_INITIALIZER;
+static int tick_done(uint64_t tick);
+
+static held_t* free_frame(uint64_t completed, uint64_t* oldest) {
+    for (int i = 1; i <= NHELD; i++) {
+        held_t* h = &g_held[(g_frames + i) % NHELD];
+        if (h->queued || h->sampling) continue;
+        if (h->composite_tick <= completed) {
+            g_frames += i;
+            return h;
+        }
+        if (!*oldest || h->composite_tick < *oldest) *oldest = h->composite_tick;
+    }
+    return NULL;
+}
 
 static _Thread_local uint64_t t_ticket;
 static _Thread_local uint32_t t_interval;
@@ -230,31 +242,53 @@ int nvn_direct_present_take(nvn_direct_frame* out) {
         return 0;
     }
     pthread_mutex_lock(&g_held_mu);
-    const uint64_t id = ++g_frames;
-    held_t* h = &g_held[id % NHELD];
-    if (h->im) {
-        vk.vkDestroyImageView(V.dev, h->frame.view, NULL);
-        vka_tex_drop(h->im);
+    uint64_t oldest = 0;
+    held_t* h = free_frame(0, &oldest);
+    if (!h && oldest) {
+        pthread_mutex_unlock(&g_held_mu);
+        const uint64_t completed = tick_done(oldest) ? oldest : 0;
+        pthread_mutex_lock(&g_held_mu);
+        h = free_frame(completed, &oldest);
     }
-    h->id = id;
+    if (!h) {
+        pthread_mutex_unlock(&g_held_mu);
+        vk.vkDestroyImageView(V.dev, view, NULL);
+        vka_tex_drop(im);
+        return 0;
+    }
+    const held_t previous = *h;
     h->im = im;
     h->composite_tick = 0;
     h->queued = 1;   // (Lichii's present queues its composite next: core/nvn_hook.cpp PresentDirect)
     h->sampling = 0;
-    h->frame = (nvn_direct_frame){.id = id, .image = im->img, .view = view, .format = format, .width = im->scaled ? im->d.width : im->w, .height = im->scaled ? im->d.height : im->h,
+    h->frame = (nvn_direct_frame){.id = g_frames, .image = im->img, .view = view, .format = format, .width = im->scaled ? im->d.width : im->w, .height = im->scaled ? im->d.height : im->h,
                                   .scaled_width = im->w, .scaled_height = im->h, .interval = out->interval, .fence = p.fence,
                                   .semaphore = p.semaphore, .semaphore_value = p.semaphore_value};
     if (p.has_crop) memcpy(h->frame.crop, p.crop, sizeof p.crop);
     *out = h->frame;
     pthread_mutex_unlock(&g_held_mu);
+    if (previous.im) {
+        vk.vkDestroyImageView(V.dev, previous.frame.view, NULL);
+        vka_tex_drop(previous.im);
+    }
     return 1;
+}
+
+void nvn_direct_present_cancel(uint64_t id) {
+    pthread_mutex_lock(&g_held_mu);
+    held_t* h = &g_held[id % NHELD];
+    if (h->frame.id == id && h->queued) {
+        h->queued = 0;
+        h->frame.id = 0;
+    }
+    pthread_mutex_unlock(&g_held_mu);
 }
 
 // A composite is done with frame id: submitted at tick (0: it did not sample the frame).
 static void composite_done(uint64_t id, uint64_t tick) {
     pthread_mutex_lock(&g_held_mu);
     held_t* h = &g_held[id % NHELD];
-    if (h->id == id && h->im) {
+    if (id && h->frame.id == id && h->im) {
         h->sampling = 0;
         if (tick > h->composite_tick) h->composite_tick = tick;
     }
@@ -266,10 +300,9 @@ int nvn_direct_present_frame(uint64_t id, nvn_direct_frame* out) {
     // This present's composite request is no longer queued (only its own: presents from several
     // threads take frame ids in another order than they request their composites).
     held_t* h = &g_held[id % NHELD];
-    if (h->id == id) h->queued = 0;
-    // A frame dropped already (Lichii composited it late): the newest one held instead.
-    if (h->id != id || !h->im) h = &g_held[g_frames % NHELD];
-    const int ok = h->im != NULL && !vka_stopping() && !vka_hung();
+    const int matches = id && h->frame.id == id && h->im;
+    if (matches) h->queued = 0;
+    const int ok = matches && !h->sampling && !h->composite_tick && !vka_stopping() && !vka_hung();
     if (ok) {
         *out = h->frame;
         h->sampling = 1;

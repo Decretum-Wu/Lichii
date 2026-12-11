@@ -366,8 +366,11 @@ typedef struct nvn_direct_frame {
 /// backend, or a texture the replay never drew or uploaded).
 int nvn_direct_present_take(nvn_direct_frame* frame);
 
-/// On Lichii's GPU thread, once per composite: the frame taken with id (the newest one held if it
-/// was let go already), once the GPU finished drawing it (waits, bounded). 0: no usable frame (none
+/// Cancel an unexecuted request. A composite already recording or submitted keeps its image.
+void nvn_direct_present_cancel(uint64_t id);
+
+/// On Lichii's GPU thread, once per composite: the frame taken with id,
+/// once the GPU finished drawing it (waits, bounded). 0: no usable frame (none
 /// taken, its fence not reached in time, or the replay stopped). From the present until then, and
 /// from a frame given here until nvn_direct_present_composited, the game's acquires of its image
 /// wait.

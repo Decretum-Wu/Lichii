@@ -917,6 +917,14 @@ void LogStubCensus(State& state, u64 present) {
              state.halted_calls.load(), census.empty() ? " none" : census);
 }
 
+struct QueuedDirectFrame {
+    u64 id;
+
+    ~QueuedDirectFrame() {
+        nvn_direct_present_cancel(id);
+    }
+};
+
 /// Direct mode's present (nvnQueuePresentTexture): the replay's image goes to
 /// Lichii's presenter as a layer whose address names the frame (AccelerateDisplay finds it), and
 /// the present's bookkeeping is nx2:vi2's (Service::Nx2PresentBookkeeping): counts, capture,
@@ -952,7 +960,9 @@ void PresentDirect(Core::System& system, State& state) {
     // The game's present waits for the previous frame's composite (as many images as the window
     // has are in flight between the replay and Lichii's presenter). The wait fails once the GPU
     // stopped (a sync request failed), and nothing is composited then, as in HardwareComposer.
-    if (acquired && system.GPU().WaitForComposite()) {
+    if (acquired && !system.GPU().WaitForComposite()) {
+        nvn_direct_present_cancel(frame.id);
+    } else if (acquired) {
         u32 crop_width = frame.crop[2] > 0 ? static_cast<u32>(frame.crop[2]) : frame.width;
         u32 crop_height = frame.crop[3] > 0 ? static_cast<u32>(frame.crop[3]) : frame.height;
         if (frame.crop[2] <= 0 && !Settings::IsDockedMode()) {
@@ -985,7 +995,8 @@ void PresentDirect(Core::System& system, State& state) {
             .color_space = Service::Nx2NativeImageColorSpace(image_format,
                                                              Service::g_nx2_told_hdr.load()),
         }};
-        system.GPU().RequestComposite(std::move(layers), {});
+        system.GPU().RequestComposite(std::move(layers), {},
+                                      [queued = std::make_shared<QueuedDirectFrame>(frame.id)] {});
     }
     present.Finish(own);
     present.PaceToVblank((frame.interval << 16) | 60, system.ApplicationProcess(), own, nullptr);
