@@ -3328,17 +3328,52 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
         // (waiting as the downloads below do, on the flushing thread with the cache's lock).
         FinishAsyncOverlapDownloads(true);
     }
-    boost::container::small_vector<ImageId, 16> images;
-    ForEachImageInRegion(cpu_addr, size, [this, &images](ImageId image_id, ImageBase& image) {
-        if (!IsDownloadable(image)) {
-            return;
+    boost::container::small_vector<ImageId, 16> candidates;
+    ForEachImageInRegion(cpu_addr, size, [this, &candidates](ImageId image_id, ImageBase& image) {
+        if (IsDownloadable(image)) {
+            candidates.push_back(image_id);
         }
+    });
+    if (candidates.empty()) {
+        return;
+    }
+    // A re-sized render target leaves the older size registered over the same memory: Ocarina of
+    // Time's shadow map and MP4's Switch 2 Edition depth target both resize every frame. Copies run
+    // oldest first, so a newer image covering an older one's whole guest range overwrites every byte
+    // that copy would have written: the read gets the same bytes either way. MP4's Switch 2 Edition
+    // downloaded 2-4 whole depth images per flush this way, 44 GiB in 43 s (~1 GiB/s).
+    boost::container::small_vector<ImageId, 16> images;
+    size_t superseded = 0;
+    for (const ImageId image_id : candidates) {
+        const ImageBase& older = slot_images[image_id];
+        const DownloadRange older_range{.cpu_addr = older.cpu_addr,
+                                        .size = older.guest_size_bytes,
+                                        .tick = older.modification_tick};
+        const bool covered = std::ranges::any_of(candidates, [&](ImageId other_id) {
+            if (other_id == image_id) {
+                return false;
+            }
+            const ImageBase& other = slot_images[other_id];
+            return SupersedesDownload(DownloadRange{.cpu_addr = other.cpu_addr,
+                                                    .size = other.guest_size_bytes,
+                                                    .tick = other.modification_tick},
+                                      older_range);
+        });
+        if (covered) {
+            ++superseded;
+            continue;
+        }
+        ImageBase& image = slot_images[image_id];
         image.flags &= ~ImageFlagBits::GpuModified;
         if (False(image.flags & ImageFlagBits::Sparse)) {
             ForgetReadTraps(image.cpu_addr, image.guest_size_bytes);
         }
         images.push_back(image_id);
-    });
+    }
+    if (superseded != 0 && TextureCacheTrace()) {
+        LOG_WARNING(HW_GPU, "TCTRACE download set read=0x{:x}+0x{:x}: {} images, {} superseded",
+                    cpu_addr, size, images.size(), superseded);
+    }
     if (images.empty()) {
         return;
     }

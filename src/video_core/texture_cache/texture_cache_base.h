@@ -80,6 +80,37 @@ using Tegra::Texture::TSCEntry;
 using VideoCore::Surface::PixelFormat;
 using namespace Common::Literals;
 
+/// An image's guest range and last write, the two facts that decide whether one image's download
+/// makes another's redundant.
+struct DownloadRange {
+    DAddr cpu_addr{};
+    u64 size{};
+    u64 tick{};
+
+    [[nodiscard]] constexpr DAddr End() const noexcept {
+        return cpu_addr + size;
+    }
+};
+
+/// Whether downloading `newer` makes downloading `older` redundant. A guest read wants the newest
+/// contents of the range, and copies run oldest first, so a newer image whose guest range covers the
+/// older one's whole range overwrites every byte that copy would have written. Equal ranges are never
+/// superseded: two registrations of one range can hold different formats, and at the same tick
+/// neither is the strictly larger image.
+[[nodiscard]] constexpr bool SupersedesDownload(const DownloadRange& newer,
+                                                const DownloadRange& older) noexcept {
+    if (newer.cpu_addr == older.cpu_addr && newer.size == older.size) {
+        return false;
+    }
+    if (newer.tick < older.tick) {
+        return false;
+    }
+    if (newer.tick == older.tick && newer.size <= older.size) {
+        return false;
+    }
+    return newer.cpu_addr <= older.cpu_addr && older.End() <= newer.End();
+}
+
 struct ImageViewInOut {
     u32 index{};
     bool blacklist{};
