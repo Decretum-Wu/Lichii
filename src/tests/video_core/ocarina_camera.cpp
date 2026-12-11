@@ -37,14 +37,17 @@ std::array<f32, 16> ViewProjection(f32 yaw_degrees, f32 x, f32 z) {
     };
 }
 using VideoCommon::DecodeOcarinaCamera;
+using VideoCommon::MatchOcarinaCameraDraw;
 using VideoCommon::OcarinaCameraIssue;
+using VideoCommon::OcarinaCameraMatch;
+using enum VideoCommon::OcarinaCameraPadding;
 } // namespace
 
 TEST_CASE("Ocarina camera needs only the bytes through its previous matrix",
           "[video_core][ocarina]") {
     const auto values = Camera();
     REQUIRE(sizeof(values) == 0x1c0);
-    const auto camera = DecodeOcarinaCamera(values, 2560, 1440, false);
+    const auto camera = DecodeOcarinaCamera(values, 2560, 1440, Bounded);
     REQUIRE(camera.issue == OcarinaCameraIssue::None);
     CHECK(camera.width == 2560);
     CHECK(camera.height == 1440);
@@ -58,40 +61,75 @@ TEST_CASE("Ocarina camera refuses a buffer missing any part of its previous matr
           "[video_core][ocarina]") {
     const auto values = Camera();
     for (const size_t count : {size_t{0}, size_t{0x180 / sizeof(f32)}, values.size() - 1}) {
-        CHECK(DecodeOcarinaCamera(std::span{values}.first(count), 2560, 1440, false).issue ==
+        CHECK(DecodeOcarinaCamera(std::span{values}.first(count), 2560, 1440, Bounded).issue ==
               OcarinaCameraIssue::ShortBuffer);
     }
 }
 
 TEST_CASE("Ocarina camera keeps scene extent and perspective checks", "[video_core][ocarina]") {
-    CHECK(DecodeOcarinaCamera(Camera(1280, 720), 2560, 1440, false).issue ==
+    // DLSS still needs a camera that names its target, up to its 15 pixels of padding.
+    CHECK(DecodeOcarinaCamera(Camera(1280, 720), 2560, 1440, Bounded).issue ==
           OcarinaCameraIssue::Extent);
-    CHECK(DecodeOcarinaCamera(Camera(2561, 1440), 2560, 1440, true).issue ==
+    CHECK(DecodeOcarinaCamera(Camera(2561, 1440), 2560, 1440, Bounded).issue ==
           OcarinaCameraIssue::Extent);
-    CHECK(DecodeOcarinaCamera(Camera(2560.5f, 1440), 2561, 1440, true).issue ==
+    CHECK(DecodeOcarinaCamera(Camera(2560.5f, 1440), 2561, 1440, Bounded).issue ==
           OcarinaCameraIssue::Extent);
-    CHECK(DecodeOcarinaCamera(Camera(320, 180), 320, 180, false).issue ==
+    CHECK(DecodeOcarinaCamera(Camera(320, 180), 320, 180, Bounded).issue ==
           OcarinaCameraIssue::Extent);
+    // FSR takes any smaller camera; the draw's viewport then says which rect it rasterized.
+    CHECK(DecodeOcarinaCamera(Camera(427, 240), 864, 480, Inside).issue ==
+          OcarinaCameraIssue::None);
+    CHECK(DecodeOcarinaCamera(Camera(427, 240), 428, 240, Inside).issue ==
+          OcarinaCameraIssue::None);
+    CHECK(DecodeOcarinaCamera(Camera(159, 90), 864, 480, Inside).issue ==
+          OcarinaCameraIssue::Extent);
+    CHECK(DecodeOcarinaCamera(Camera(160, 90), 864, 480, Inside).issue ==
+          OcarinaCameraIssue::None);
     for (const f32 invalid : {std::numeric_limits<f32>::quiet_NaN(),
                               std::numeric_limits<f32>::infinity(), -1.0f}) {
-        CHECK(DecodeOcarinaCamera(Camera(invalid, 1440), 2560, 1440, false).issue ==
+        CHECK(DecodeOcarinaCamera(Camera(invalid, 1440), 2560, 1440, Inside).issue ==
               OcarinaCameraIssue::Extent);
     }
     auto orthographic = Camera();
     orthographic[0xa8 / sizeof(f32)] = 0.0f;
     orthographic[0xac / sizeof(f32)] = 1.0f;
-    CHECK(DecodeOcarinaCamera(orthographic, 2560, 1440, false).issue ==
+    CHECK(DecodeOcarinaCamera(orthographic, 2560, 1440, Inside).issue ==
           OcarinaCameraIssue::Projection);
 }
 
 TEST_CASE("Ocarina camera accepts DLSS padding only within the existing tolerance",
           "[video_core][ocarina]") {
-    CHECK(DecodeOcarinaCamera(Camera(2276, 1280), 2288, 1280, true).issue ==
+    CHECK(DecodeOcarinaCamera(Camera(2276, 1280), 2288, 1280, Bounded).issue ==
           OcarinaCameraIssue::None);
-    CHECK(DecodeOcarinaCamera(Camera(2276, 1280), 2288, 1280, false).issue ==
+    CHECK(DecodeOcarinaCamera(Camera(2276, 1280), 2288, 1280, Inside).issue ==
+          OcarinaCameraIssue::None);
+    CHECK(DecodeOcarinaCamera(Camera(2276, 1280), 2292, 1280, Bounded).issue ==
           OcarinaCameraIssue::Extent);
-    CHECK(DecodeOcarinaCamera(Camera(2276, 1280), 2292, 1280, true).issue ==
-          OcarinaCameraIssue::Extent);
+    CHECK(DecodeOcarinaCamera(Camera(2276, 1280), 2292, 1280, Inside).issue ==
+          OcarinaCameraIssue::None);
+}
+
+TEST_CASE("Ocarina camera takes the rect its draw rasterized", "[video_core][ocarina]") {
+    // OoT's smallest dynamic resolution step, drawn into the target it pads to 864x480.
+    CHECK(MatchOcarinaCameraDraw(427, 240, 864, 480, {0.0f, 0.0f, 427.0f, 240.0f}) ==
+          OcarinaCameraMatch::Camera);
+    // The same camera on a draw that filled the target: the content is the whole image.
+    CHECK(MatchOcarinaCameraDraw(427, 240, 864, 480, {0.0f, 0.0f, 864.0f, 480.0f}) ==
+          OcarinaCameraMatch::Target);
+    // The floor's 854x480 scene inside its padded target.
+    CHECK(MatchOcarinaCameraDraw(854, 480, 864, 480, {0.0f, 0.0f, 854.0f, 480.0f}) ==
+          OcarinaCameraMatch::Camera);
+    CHECK(MatchOcarinaCameraDraw(427, 240, 864, 480, {0.4f, 0.9f, 426.6f, 240.4f}) ==
+          OcarinaCameraMatch::Camera);
+    // A draw that put the camera's content somewhere else, or at another size, is not the scene.
+    CHECK(MatchOcarinaCameraDraw(427, 240, 864, 480, {10.0f, 0.0f, 427.0f, 240.0f}) ==
+          OcarinaCameraMatch::None);
+    CHECK(MatchOcarinaCameraDraw(427, 240, 864, 480, {0.0f, 0.0f, 854.0f, 480.0f}) ==
+          OcarinaCameraMatch::None);
+    CHECK(MatchOcarinaCameraDraw(427, 240, 864, 480, {0.0f, 0.0f, 433.0f, 240.0f}) ==
+          OcarinaCameraMatch::None);
+    CHECK(MatchOcarinaCameraDraw(427, 240, 864, 480, {0.0f, 0.0f, 432.0f, 240.0f}) ==
+          OcarinaCameraMatch::None);
 }
 
 TEST_CASE("Ocarina jitter keeps the viewport's right and bottom edges where AMD truncates them",

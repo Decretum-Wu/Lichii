@@ -5,6 +5,11 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D guest_color;
 layout(binding = 1, rgba16f) uniform writeonly image2D dlss_color;
 
+layout(push_constant) uniform Parameters {
+    // The camera's rect over the guest color image, 1 per axis where the draw filled it.
+    vec2 source_scale;
+} params;
+
 bool IsFinite(vec3 value) {
     const uvec3 exponent = floatBitsToUint(value) & 0x7f800000u;
     return all(notEqual(exponent, uvec3(0x7f800000u)));
@@ -15,8 +20,10 @@ void main() {
     if (any(greaterThanEqual(pixel, imageSize(dlss_color)))) {
         return;
     }
-    // The guest has already tonemapped this square-root-encoded color for LDR.
-    vec3 color = texelFetch(guest_color, pixel, 0).rgb;
+    // The guest has already tonemapped this square-root-encoded color for LDR. The game may
+    // have drawn the scene into a rect of a padded target, which this stretches to the output.
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(imageSize(dlss_color)) * params.source_scale;
+    vec3 color = texture(guest_color, uv).rgb;
     // DLSS spreads a NaN or infinite texel, or LDR input outside [0, 1], into a black block.
     // The exponent test is used because drivers may fold isnan/isinf away.
     if (!IsFinite(color)) {
