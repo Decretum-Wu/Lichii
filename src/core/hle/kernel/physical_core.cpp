@@ -131,6 +131,10 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                 // The thread's saved context is only refreshed by the scheduler's unload, which has
                 // not run yet: read it from the JIT so the dump names this loop, not the last switch.
                 interface->GetContext(thread->GetContext());
+                // The registers of the thread that read beyond its object say what it walked (the
+                // base, the end it compares against); the addresses it reached say only where it
+                // went. Once per storm dump, three at most.
+                interface->LogBacktrace(process);
             }
             Nx2ThreadStats::DumpStacks(kernel, process, dump == Nx2ThreadStats::StackDump::Periodic);
         }
