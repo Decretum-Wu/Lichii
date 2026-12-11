@@ -132,7 +132,7 @@ struct Transcoder {
             for (u32 level = 0; level < levels; ++level) {
                 std::memcpy(result.data() + whole.level_offsets[level] +
                                 whole.layer_bytes[level] * group.base,
-                            group.output.mapped_span.begin() + group.plan.level_offsets[level],
+                            group.output.mapped_span.data() + group.plan.level_offsets[level],
                             group.plan.layer_bytes[level] * group.count);
             }
         }
