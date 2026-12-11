@@ -212,14 +212,24 @@ std::optional<ShaderCacheV2::PipelineBinaries> Capture(const vk::DeviceDispatch&
             };
             VkPipelineBinaryKeyKHR binary_key{.sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR};
             size_t size = 0;
-            std::optional<std::vector<u8>> key_bytes;
+            // The key comes back from either call (vkGetPipelineBinaryDataKHR), so the size query
+            // names what the binary is before any of its data is read
             if ((result = dld.vkGetPipelineBinaryDataKHR(device, &data_info, &binary_key, &size,
-                                                         nullptr)) != VK_SUCCESS ||
-                size == 0 || !(key_bytes = KeyBytes(binary_key))) {
-                refusal = result != VK_SUCCESS
-                              ? fmt::format("vkGetPipelineBinaryDataKHR gave {}",
-                                            ResultName(result))
-                              : std::string{"the driver's binary names no key"};
+                                                         nullptr)) != VK_SUCCESS) {
+                refusal = fmt::format("vkGetPipelineBinaryDataKHR gave {}", ResultName(result));
+                captured.reset();
+                break;
+            }
+            const std::optional<std::vector<u8>> key_bytes = KeyBytes(binary_key);
+            if (size == 0) {
+                refusal = fmt::format("the driver's {} binaries hold no data",
+                                      handles.pipelineBinaryCount);
+                captured.reset();
+                break;
+            }
+            if (!key_bytes) {
+                refusal = fmt::format("the driver's binary names no key (keySize {}, {} bytes)",
+                                      binary_key.keySize, size);
                 captured.reset();
                 break;
             }
