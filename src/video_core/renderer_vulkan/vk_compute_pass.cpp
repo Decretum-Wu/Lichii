@@ -1086,51 +1086,81 @@ void AstcBcPass::Transcode(const VideoCommon::ImageInfo& info, size_t input_size
     }
 }
 
-void TranscodeAstcBatches(ASTCDecoderPass& decoder, BcEncoderPass& encoder,
-                          const VideoCommon::ImageInfo& info, size_t guest_size_bytes,
-                          const StagingBufferRef& map,
-                          std::span<const VideoCommon::SwizzleParameters> swizzles, VkImage decode,
-                          std::span<const vk::ImageView> level_views, u32 batch, bool bc3,
-                          VkBuffer output, VkDeviceSize output_offset, VkDeviceSize output_size,
-                          std::span<const u64> level_offsets, std::span<const u64> layer_bytes,
-                          bool decode_in_use) {
+BcBlockPlan MakeBcBlockPlan(const VideoCommon::ImageInfo& info, u32 host_levels, u64 block_bytes,
+                            u32 base_layer, u32 layer_count) {
+    ASSERT(layer_count != 0);
+    BcBlockPlan plan;
+    plan.copies.reserve(host_levels);
+    plan.level_offsets.reserve(host_levels);
+    plan.layer_bytes.reserve(host_levels);
+    for (u32 level = 0; level < host_levels; ++level) {
+        const u32 level_width = (std::max)(info.size.width >> level, 1U);
+        const u32 level_height = (std::max)(info.size.height >> level, 1U);
+        const u32 blocks_x = Common::DivCeil(level_width, 4U);
+        const u32 blocks_y = Common::DivCeil(level_height, 4U);
+        const u64 size = u64{blocks_x} * blocks_y * block_bytes * layer_count;
+        plan.copies.push_back({
+            .buffer_offset = plan.total,
+            .buffer_size = size,
+            .buffer_row_length = blocks_x * 4,
+            .buffer_image_height = blocks_y * 4,
+            .image_subresource{
+                .base_level = static_cast<s32>(level),
+                .base_layer = static_cast<s32>(base_layer),
+                .num_layers = static_cast<s32>(layer_count),
+            },
+            .image_offset{0, 0, 0},
+            .image_extent{level_width, level_height, 1},
+        });
+        plan.level_offsets.push_back(plan.total);
+        plan.layer_bytes.push_back(size / layer_count);
+        plan.total += size;
+    }
+    return plan;
+}
+
+void TranscodeAstcLayers(ASTCDecoderPass& decoder, BcEncoderPass& encoder,
+                         const VideoCommon::ImageInfo& info, size_t guest_size_bytes,
+                         const StagingBufferRef& map,
+                         std::span<const VideoCommon::SwizzleParameters> swizzles, VkImage decode,
+                         std::span<const vk::ImageView> level_views, u32 first_layer,
+                         u32 layer_count, bool bc3, VkBuffer output, VkDeviceSize output_offset,
+                         VkDeviceSize output_size, std::span<const u64> level_offsets,
+                         std::span<const u64> layer_bytes, bool decode_in_use, bool flush) {
     const u32 levels = static_cast<u32>(level_offsets.size());
     ASSERT(level_views.size() >= levels);
     const u32 layers = static_cast<u32>(info.resources.layers);
     const u64 layer_stride = info.layer_stride;
-    for (u32 base = 0; base < layers; base += batch) {
-        const u32 count = (std::min)(batch, layers - base);
-        // The swizzles describe one layer's levels and the decoder steps layer_stride per layer
-        // from the start of its input, so a batch is the same info with fewer layers, read from
-        // its first layer on. The swizzle math does not depend on the layer count.
-        VideoCommon::ImageInfo batch_info = info;
-        batch_info.resources.layers = static_cast<s32>(count);
-        StagingBufferRef batch_map = map;
-        batch_map.offset += u64{base} * layer_stride;
-        const size_t guest_offset = static_cast<size_t>(u64{base} * layer_stride);
-        const size_t batch_size =
-            batch == layers
-                ? guest_size_bytes
-                : (std::min)(static_cast<size_t>(u64{count} * layer_stride),
-                             guest_size_bytes - (std::min)(guest_size_bytes, guest_offset));
-        decoder.AssembleInto(
-            batch_info, 0, batch_size,
-            ASTCDecoderPass::Target{
-                .image = decode,
-                .aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT,
-                // A later batch overwrites what the previous batch's encode read: its barrier
-                // waits for that (initialized).
-                .initialized = decode_in_use || base != 0,
-                .level_view = [level_views](s32 level) { return *level_views[level]; },
-                // Flush only on the last batch. `map` carries this tick: a later batch reading it
-                // after a submit could find it freed, or refilled with the next upload.
-                .wait = base + count >= layers,
-                .levels = levels,
-            },
-            batch_map, swizzles);
-        encoder.EncodeLevels(level_views, info.size.width, info.size.height, levels, count, bc3,
-                             output, output_offset, output_size, level_offsets, layer_bytes, base);
-    }
+    // The swizzles describe one layer's levels and the decoder steps layer_stride per layer from
+    // the start of its input, so a group is the same info with fewer layers, read from its first
+    // layer on. The swizzle math does not depend on the layer count.
+    VideoCommon::ImageInfo group_info = info;
+    group_info.resources.layers = static_cast<s32>(layer_count);
+    StagingBufferRef group_map = map;
+    group_map.offset += u64{first_layer} * layer_stride;
+    const size_t guest_offset = static_cast<size_t>(u64{first_layer} * layer_stride);
+    const size_t group_size =
+        layer_count == layers
+            ? guest_size_bytes
+            : (std::min)(static_cast<size_t>(u64{layer_count} * layer_stride),
+                         guest_size_bytes - (std::min)(guest_size_bytes, guest_offset));
+    decoder.AssembleInto(
+        group_info, 0, group_size,
+        ASTCDecoderPass::Target{
+            .image = decode,
+            .aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT,
+            // A later group overwrites what the previous group's encode read: its barrier waits
+            // for that (initialized).
+            .initialized = decode_in_use || first_layer != 0,
+            .level_view = [level_views](s32 level) { return *level_views[level]; },
+            .wait = flush,
+            .levels = levels,
+        },
+        group_map, swizzles);
+    // The group's blocks start at the output buffer's start: the caller copies them out before
+    // the next group writes there.
+    encoder.EncodeLevels(level_views, info.size.width, info.size.height, levels, layer_count, bc3,
+                         output, output_offset, output_size, level_offsets, layer_bytes, 0);
 }
 
 constexpr u32 BL3D_BINDING_INPUT_BUFFER  = 0;
