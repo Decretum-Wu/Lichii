@@ -6019,12 +6019,7 @@ void RasterizerVulkan::UpdateOcarinaJitter() {
     // built horizontal stripes in its history over smooth skies and haze.
     const bool jittered = oot_backend == VideoCommon::OcarinaUpscaleBackend::Fsr ||
                           oot_backend == VideoCommon::OcarinaUpscaleBackend::Dlss;
-    // A scene the game drew into a rect smaller than its target is offset in the target's pixels
-    // but upscaled from its own, so these offsets would land half-pixel apart between them.
-    const bool scaled_scene = oot_motion.camera_extent.width != 0 &&
-                              (oot_motion.camera_extent.width != oot_motion.extent.width ||
-                               oot_motion.camera_extent.height != oot_motion.extent.height);
-    if (jittered && !scaled_scene && oot_motion.extent.width != 0 &&
+    if (jittered && oot_motion.extent.width != 0 &&
         oot_dlss_frame && *oot_dlss_frame + 1 >= render_trace_frame && regs.depth_test_enable) {
         const auto& targets = texture_cache.GetRenderTargets();
         if (targets.depth_buffer_id) {
@@ -6041,8 +6036,19 @@ void RasterizerVulkan::UpdateOcarinaJitter() {
             }
         }
     }
-    if (want != oot_jitter_applied) {
-        oot_jitter_applied = want;
+    // A scene the game drew into a rect smaller than its target is offset in the target's pixels
+    // and then stretched over them, so the viewport takes the offset scaled back by that stretch:
+    // the upscaler is told the offset it sees in its own render pixels.
+    std::array<f32, 2> viewport = want;
+    if (want != std::array<f32, 2>{} && oot_motion.camera_extent.width != 0 &&
+        oot_motion.extent.width != 0 && oot_motion.extent.height != 0) {
+        viewport = {want[0] * static_cast<f32>(oot_motion.camera_extent.width) /
+                        static_cast<f32>(oot_motion.extent.width),
+                    want[1] * static_cast<f32>(oot_motion.camera_extent.height) /
+                        static_cast<f32>(oot_motion.extent.height)};
+    }
+    if (viewport != oot_jitter_applied) {
+        oot_jitter_applied = viewport;
         DrawEngine().dirty.flags[Dirty::Viewports] = true;
     }
 }
