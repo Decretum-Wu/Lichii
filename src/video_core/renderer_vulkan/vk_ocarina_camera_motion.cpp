@@ -1010,12 +1010,13 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
         *slot = std::make_unique<OcarinaFrameSlot>(state.device, state.allocator, extent);
     }
     auto& resources = **slot;
-    // The game drew a smaller scene into a padded target, so the color and depth copies stretch
-    // its rect over this extent. Link's overlay and the glow marks read those images at their own
-    // size, which no longer lines up, and stay off for such a frame.
-    const bool scene_scaled = camera_extent.width != 0 &&
-                              (camera_extent.width != extent.width ||
-                               camera_extent.height != extent.height);
+    // The game drew its scene into a rect of a larger image: the colour copy takes that rect out
+    // of it, and the depth arrives through a copy at this extent, because the upscaler reads every
+    // input at its render size and the guest's depth image is the padded one. Link's overlay and
+    // the glow marks read those images at their own size, which no longer lines up, and stay off.
+    const bool scene_scaled = depth_extent.width != 0 &&
+                              (depth_extent.width != extent.width ||
+                               depth_extent.height != extent.height);
     const VkSampler sampler = state.PointSampler();
     const ActorTransforms actor_transforms{
         current, history_camera, mesh.current_origin, mesh.previous_origin,
