@@ -598,13 +598,21 @@ std::vector<VkPhysicalDevice> Instance::EnumeratePhysicalDevices() const {
         Enumerate(physical_devices, [this](u32* num, VkPhysicalDevice* devices) {
             return dld->vkEnumeratePhysicalDevices(handle, num, devices);
         });
-    if (result == VK_INCOMPLETE && !physical_devices.empty()) {
-        // A driver or layer whose enumeration never converges still wrote these devices. Use them
-        // instead of failing the boot; the devices it did write are valid.
-        LOG_WARNING(Render_Vulkan,
-                    "Physical device enumeration stayed incomplete, using the {} device(s) it "
-                    "returned",
-                    physical_devices.size());
+    if (result == VK_INCOMPLETE) {
+        if (!physical_devices.empty()) {
+            // A driver or layer whose enumeration never converges still wrote these devices. Use
+            // them instead of failing the boot; the devices it did write are valid.
+            LOG_WARNING(Render_Vulkan,
+                        "Physical device enumeration stayed incomplete, using the {} device(s) it "
+                        "returned",
+                        physical_devices.size());
+        } else {
+            LOG_ERROR(Render_Vulkan,
+                      "Physical device enumeration returned no devices after repeated attempts; an "
+                      "implicit Vulkan layer can cause this. Start Lichii with "
+                      "VK_LOADER_LAYERS_DISABLE=~implicit~ in the environment to test it");
+            Check(result);
+        }
     } else {
         Check(result);
     }
