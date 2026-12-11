@@ -1781,6 +1781,15 @@ struct Nx2NativeObjects {
         u32 parent{};
         u64 parent_offset{};
     };
+    // One 426 of a user (camera) image: the GPU VA it handed out, the image's CPU range and
+    // whether this server created the mapping. A map the memory's own allocation already had (423
+    // bound it into an allocation the GPU reaches) is borrowed and is never dropped here.
+    struct UserMap {
+        u64 va{};
+        u64 cpu_address{};
+        u64 size{};
+        bool owned{};
+    };
     struct Image {
         u32 memory{};
         std::array<u32, 16> preference{};
@@ -1788,7 +1797,7 @@ struct Nx2NativeObjects {
         u32 count{1}; // images in the pool; handle id + i is image i
         u64 offset{}; // into its memory (images of a decoder pool share one)
         u64 stride{}; // image i of a non-decoder pool starts at i * stride (0: size)
-        std::map<u32, std::vector<u64>> user_maps; // image id -> the GPU VAs 426 handed out
+        std::map<u32, std::vector<UserMap>> user_maps; // image id -> its 426 maps
         bool window_pool{};
         bool decoder{}; // a video decoder output image (gsv 911)
         // A decoder image the client reads on the GPU (gsv 428/426): written block-linear.
@@ -5122,11 +5131,14 @@ private:
                     if (map) {
                         const u64 cpu_address = memory_address + image_offset;
                         auto& maps = pool.user_maps[handle];
+                        bool owned = true;
                         if (maps.empty()) {
                             // The image's own address, as the decoder images use: nvnTexture* samples
-                            // it and the renderer's page table resolves it.
+                            // it and the renderer's page table resolves it. Memory whose GPU
+                            // mapping the parent allocation already holds keeps that one.
                             gpu_address = cpu_address;
-                            register_mapping = true;
+                            owned = Nvidia::Devices::Nx2GpuMemoryRegistry::Get().DeviceAddressOf(
+                                        gpu_address) == 0;
                         } else {
                             // A second live map of one image (nn::gpu::sdk maps it read-only and
                             // read-write) needs its own VA, or nn::gpu::sdk's address-space tree
@@ -5135,9 +5147,9 @@ private:
                             gpu_address = m_objects->next_alias_va;
                             m_objects->next_alias_va += aligned_size;
                             ++m_objects->active_aliases;
-                            register_mapping = true;
                         }
-                        maps.push_back(gpu_address);
+                        register_mapping = owned;
+                        maps.push_back({gpu_address, cpu_address, image_size, owned});
                     }
                 }
             }
@@ -5291,7 +5303,7 @@ private:
 
     struct DecoderMappingDrop {
         std::vector<std::pair<u64, u64>> unmaps;
-        std::optional<std::pair<u64, u64>> release;
+        std::vector<std::pair<u64, u64>> releases;
     };
 
     // 427(u32 handle, u32 address space, u64 address, u64 last address): undoes a 426. The last
@@ -5337,18 +5349,30 @@ private:
                     auto final_drop = TakeDecoderMapping(img);
                     drop.unmaps.insert(drop.unmaps.end(), final_drop.unmaps.begin(),
                                        final_drop.unmaps.end());
-                    drop.release = final_drop.release;
+                    drop.releases.insert(drop.releases.end(), final_drop.releases.begin(),
+                                         final_drop.releases.end());
                 }
             } else if (const auto pool_it = m_objects->images.upper_bound(handle);
                        pool_it != m_objects->images.begin()) {
                 auto& pool = std::prev(pool_it)->second;
                 if (!pool.decoder && handle - std::prev(pool_it)->first < pool.count) {
                     if (const auto maps = pool.user_maps.find(handle); maps != pool.user_maps.end()) {
-                        auto va = std::ranges::find(maps->second, unmap_va);
-                        if (va != maps->second.end()) {
-                            maps->second.erase(va);
-                            drop.unmaps.emplace_back(unmap_va, pool.size);
-                            ReleaseAliasVa(unmap_va);
+                        auto& entries = maps->second;
+                        auto va = std::ranges::find(entries, unmap_va, &Nx2NativeObjects::UserMap::va);
+                        if (va != entries.end()) {
+                            const Nx2NativeObjects::UserMap entry = *va;
+                            entries.erase(va);
+                            ReleaseAliasVa(entry.va);
+                            if (entry.owned) {
+                                drop.unmaps.emplace_back(entry.va, entry.size);
+                                const bool still_owned = std::ranges::any_of(
+                                    entries, [](const Nx2NativeObjects::UserMap& map) {
+                                        return map.owned;
+                                    });
+                                if (!still_owned) {
+                                    drop.releases.emplace_back(entry.cpu_address, entry.size);
+                                }
+                            }
                         }
                     }
                 }
@@ -5398,15 +5422,20 @@ private:
                 drop.unmaps.emplace_back(cpu_address, image.size);
             }
             if (had_primary || had_backing) {
-                drop.release = std::pair{cpu_address, image.size};
+                drop.releases.emplace_back(cpu_address, image.size);
             }
         }
         // A user image's 426 maps (GameChat's camera pool), both the image's own address and the
-        // aliases of a second live map: their page-table ranges go too.
-        for (const auto& [id, vas] : image.user_maps) {
-            for (const u64 va : vas) {
-                drop.unmaps.emplace_back(va, image.size);
-                ReleaseAliasVa(va);
+        // aliases of a second live map: the ranges this server mapped go, with the SMMU backing it
+        // took, and a mapping the memory's allocation already held stays.
+        for (const auto& [id, maps] : image.user_maps) {
+            for (const auto& map : maps) {
+                ReleaseAliasVa(map.va);
+                if (!map.owned) {
+                    continue;
+                }
+                drop.unmaps.emplace_back(map.va, map.size);
+                drop.releases.emplace_back(map.cpu_address, map.size);
             }
         }
         image.user_maps.clear();
@@ -5414,15 +5443,15 @@ private:
     }
 
     static void DropDecoderMapping(const DecoderMappingDrop& drop) {
-        if (drop.unmaps.empty() && !drop.release) {
+        if (drop.unmaps.empty() && drop.releases.empty()) {
             return;
         }
         auto& registry = Nvidia::Devices::Nx2GpuMemoryRegistry::Get();
         for (const auto& [gpu_va, size] : drop.unmaps) {
             registry.Unmap(gpu_va, size);
         }
-        if (drop.release) {
-            registry.ReleaseBacking(drop.release->first, drop.release->second);
+        for (const auto& [cpu_address, size] : drop.releases) {
+            registry.ReleaseBacking(cpu_address, size);
         }
     }
 
