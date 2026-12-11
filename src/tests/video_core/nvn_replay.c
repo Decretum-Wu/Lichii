@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "video_core/nvn_direct/nvn_direct.h"
+#include "nvn_hostseg.h"
 
 #define CHECK(expression)                                                                          \
     do {                                                                                           \
@@ -19,6 +20,8 @@ enum { ArenaSize = 4 << 20 };
 
 int vka_host_tick_done(uint64_t tick);
 unsigned vka_rc_stage_keys(int stage, uint64_t** out);
+uint64_t vka_fence_next(void);
+void vka_fence_cpu(uint64_t fence, void* ops, int n, void (*run)(void*, int));
 
 static int tick_done(void* context, uint64_t tick) {
     CHECK(tick == 42);
@@ -69,6 +72,76 @@ static uint64_t call(const char* name, const uint64_t args[8]) {
 
 #define NVN(name, ...) call("nvn" #name, (uint64_t[8]){__VA_ARGS__})
 
+static void linear_write(uint8_t* arena, uint64_t device, uint64_t pool, uint64_t storage,
+                         int flags, unsigned stride) {
+    enum { Builder = 0x9000, Texture = 0xa000, Region = 0xb000, Source = 0xc000, Offset = 0x60000 };
+    NVN(TextureBuilderSetDefaults, Builder);
+    NVN(TextureBuilderSetDevice, Builder, device);
+    NVN(TextureBuilderSetFlags, Builder, flags);
+    NVN(TextureBuilderSetTarget, Builder, NVN_TEXTURE_TARGET_2D);
+    NVN(TextureBuilderSetFormat, Builder, NVN_FORMAT_RGBA8);
+    NVN(TextureBuilderSetSize2D, Builder, 4, 3);
+    NVN(TextureBuilderSetStride, Builder, stride);
+    NVN(TextureBuilderSetStorage, Builder, pool, Offset);
+    CHECK(NVN(TextureInitialize, Texture, Builder));
+    const size_t pitch = stride ? stride : 32;
+    uint8_t* dst = arena + storage + Offset;
+    memset(dst, 0x77, 3 * pitch);
+    for (int i = 0; i < 48; i++) arena[Source + i] = (uint8_t)i;
+    NVNcopyRegion* region = (NVNcopyRegion*)(arena + Region);
+    *region = (NVNcopyRegion){0, 0, 0, 4, 3, 1};
+    NVN(TextureWriteTexels, Texture, 0, Region, Source);
+    for (int y = 0; y < 3; y++) {
+        CHECK(memcmp(dst + y * pitch, arena + Source + 16 * y, 16) == 0);
+        CHECK(dst[y * pitch + 16] == 0x77);
+    }
+    *region = (NVNcopyRegion){1, 1, 0, 2, 2, 1};
+    NVN(TextureWriteTexelsStrided, Texture, 0, Region, Source, 12, 0);
+    CHECK(memcmp(dst + pitch + 4, arena + Source, 8) == 0);
+    CHECK(memcmp(dst + 2 * pitch + 4, arena + Source + 12, 8) == 0);
+    CHECK(dst[pitch + 3] == 19 && dst[2 * pitch + 12] == 44);
+    NVN(TextureFinalize, Texture);
+}
+
+static void overflow_record(uint8_t* arena, uint64_t commands, uint64_t pool, uint64_t queue,
+                            uint64_t storage, uint64_t output) {
+    enum { Handle = 0x8000 };
+    NVN(CommandBufferAddCommandMemory, commands, pool, 0, 32);
+    NVN(CommandBufferSetMemoryCallback, commands, 0x1234);
+    NVN(CommandBufferSetCommandMemoryCallbackEnabled, commands, 0);
+    NVN(CommandBufferBeginRecording, commands);
+    NVN(CommandBufferSetViewport, commands, 0, 0, 16, 16);
+    NVN(CommandBufferClearBuffer, commands, output, 4, 0x55555555);
+    const uint64_t handle = NVN(CommandBufferEndRecording, commands);
+    nvn_direct_guest_call callback;
+    CHECK(!nvn_direct_guest_call_take(&callback));
+    CHECK(handle == storage);
+    const uint8_t* segment = ((const cmd_t*)(arena + commands))->seg;
+    CHECK(nvn_hostseg_busy(segment) == 1);
+    NVN(CommandBufferAddCommandMemory, commands, pool, 32, 32);
+    CHECK(nvn_hostseg_busy(segment) == 1);
+    memcpy(arena + Handle, &handle, sizeof(handle));
+    NVN(QueueSubmitCommands, queue, 1, Handle);
+    NVN(QueueFinish, queue);
+    CHECK(arena[output] == 0x55);
+    NVN(CommandBufferAddCommandMemory, commands, pool, 0, 32);
+    CHECK(nvn_hostseg_busy(segment) == 0);
+}
+
+static void acquire_wait(uint8_t* arena, uint64_t queue) {
+    enum { Sync = 0xd000 };
+    queue_t* q = (queue_t*)(arena + queue);
+    sync_t* sync = (sync_t*)(arena + Sync);
+    const uint64_t first = vka_fence_next();
+    const uint64_t second = vka_fence_next();
+    *sync = (sync_t){.fenced = 2, .fence = second};
+    CHECK(NVN(QueueWaitSync, queue, Sync));
+    CHECK(q->nwait == 2 && q->wait_fence[0] == first && q->wait_fence[1] == second);
+    CHECK(NVN(QueueWaitSync, queue, Sync) && q->nwait == 2);
+    vka_fence_cpu(first, NULL, 0, NULL);
+    vka_fence_cpu(second, NULL, 0, NULL);
+}
+
 static void clear_buffer(uint8_t* arena, uint32_t value) {
     enum {
         DeviceBuilder = 0x1000,
@@ -111,6 +184,10 @@ static void clear_buffer(uint8_t* arena, uint32_t value) {
         CHECK(memcmp(arena + Output + i, &value, sizeof(value)) == 0);
     }
     CHECK(arena[Output - 1] == 0 && arena[Output + Bytes] == 0);
+    linear_write(arena, Device, Pool, Storage, NVN_TEXTURE_FLAGS_LINEAR, 0);
+    linear_write(arena, Device, Pool, Storage, NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET, 128);
+    overflow_record(arena, Commands, Pool, Queue, Storage, Output);
+    acquire_wait(arena, Queue);
     NVN(CommandBufferFinalize, Commands);
     NVN(QueueFinalize, Queue);
     NVN(MemoryPoolFinalize, Pool);

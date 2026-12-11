@@ -924,15 +924,32 @@ NVN(nvnQueueFenceSync, void, NVNqueue *q, NVNsync *s, NVNsyncCondition c, int f)
 NVN(nvnQueueWaitSync, NVNboolean, NVNqueue *q, const NVNsync *s) {
     const sync_t *y = (const sync_t *)s; static int once;
     if (!y->fenced && !once++) LOG("[nvn] QueueWaitSync: the sync object has no fence yet, the host does not wait");
-    if (y->fenced == 1 && y->fence && !mtl_wait(y->fence, 0)) {
-        queue_t *o = (queue_t *)q; int kept = 0, full = 0; dm_host_mutex_lock(&g_sub_mu);
-        for (int i = 0; i < o->nwait; i++) kept |= o->wait_fence[i] == y->fence;
-        if (!kept && o->nwait == NVN_QUEUE_WAITS) { int n = 0; for (int i = 0; i < o->nwait; i++) if (!mtl_wait(o->wait_fence[i], 0)) o->wait_fence[n++] = o->wait_fence[i]; o->nwait = n; }
-        if (!kept) { if (o->nwait < NVN_QUEUE_WAITS) o->wait_fence[o->nwait++] = y->fence; else full = 1; }
-        pthread_mutex_unlock(&g_sub_mu);
-        uint64_t vka_hang_ns(void);
-        if (full && !mtl_wait(y->fence, vka_hang_ns())) { static int n; if (!n++) LOG("[RED] QueueWaitSync: more than %d fences to wait for before a submission, and fence %llu was not reached in time: not waited for", NVN_QUEUE_WAITS, (unsigned long long)y->fence); }
+    if (!y->fenced || !y->fence) return 1;
+    uint64_t vka_done(void);
+    uint64_t vka_hang_ns(void);
+    const uint64_t last = y->fence;
+    const int acquire = y->fenced == 2;
+    if ((acquire ? mtl_wait_acq : mtl_wait)(last, 0)) return 1;
+    if (last > mtl_last_fence()) return 0;
+    queue_t *o = (queue_t *)q;
+    dm_host_mutex_lock(&g_sub_mu);
+    for (uint64_t fence = acquire ? vka_done() + 1 : last; fence <= last; fence++) {
+        if (acquire && mtl_wait(fence, 0)) continue;
+        int kept = 0;
+        for (int i = 0; i < o->nwait; i++) kept |= o->wait_fence[i] == fence;
+        if (kept) continue;
+        if (o->nwait == NVN_QUEUE_WAITS) {
+            int n = 0;
+            for (int i = 0; i < o->nwait; i++) if (!mtl_wait(o->wait_fence[i], 0)) o->wait_fence[n++] = o->wait_fence[i];
+            o->nwait = n;
+        }
+        if (o->nwait == NVN_QUEUE_WAITS) {
+            pthread_mutex_unlock(&g_sub_mu);
+            return (acquire ? mtl_wait_acq : mtl_wait)(last, vka_hang_ns());
+        }
+        o->wait_fence[o->nwait++] = fence;
     }
+    pthread_mutex_unlock(&g_sub_mu);
     return 1;
 }
 // ZCull data: the host does no ZCull, so there is nothing to save / restore
@@ -1052,7 +1069,8 @@ static void cmd_new_segment(cmd_t *o, uint8_t *mem, size_t n) {
 #include "nvn_hostseg.h"   // Lichii: host-lent command memory segments (moved there for its test)
 NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {
     const pool_t *pl = (const pool_t *)p;
-    if (!pl || n < 64) { if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.hostseg++; pthread_mutex_unlock(&g_cs_mu); } size_t sz = nvn_hostseg_size(CB(c), !pl, n); cmd_new_segment(CB(c), nvn_hostseg_take(CB(c), sz), sz); return; }
+    const size_t padding = pl ? (-((uintptr_t)pl->mem + off) & 7) : 0;
+    if (!pl || n < OP_RESERVE + padding) { if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.hostseg++; pthread_mutex_unlock(&g_cs_mu); } size_t sz = nvn_hostseg_size(CB(c), !pl, n); cmd_new_segment(CB(c), nvn_hostseg_take(CB(c), sz), sz); return; }
     if (!pl->mem) { LOG("[RED] AddCommandMemory: pool has no CPU storage"); return; }
 #ifndef NVN_CMDMEM_ADDR
 #define NVN_CMDMEM_ADDR(a) ((uint8_t *)(a))
@@ -1080,10 +1098,15 @@ static uint8_t *cmd_alloc_keep(cmd_t *o, uint32_t size, uint32_t keep) {
         // The game's callback cannot supply enough (newer-SDK games hand out small chunks sized for real-device commands, or disable the callback and manage memory themselves): continue recording in a host segment instead of aborting
         if (1) {   // Lichii: the game's callback is guest code, which a host call made from the JIT cannot run: a host-lent segment every time (upstream: !o->cb || tries == 2)
             static int once; if (!once++) LOG("[nvn] command memory: the game's callback did not add enough (cb=%p, need %u bytes), using a host-lent segment", (void *)o->cb, size + keep);
+            const int callback = o->cb && !o->callback_disabled;
+            if (!callback && o->recording == 2 && o->cur && o->end - o->cur >= OP_RESERVE && nvn_hostseg_busy(o->seg) < 0) {
+                o->begin = o->cur;
+                o->recording = 1;
+            }
             size_t sz = nvn_hostseg_size(o, 0, size + keep); cmd_new_segment(o, nvn_hostseg_take(o, sz), sz);
             // Lichii: the callback runs once this call returns, and the memory it adds takes the next records. A game that adds command memory only from it (Orbitals) otherwise never
             // gave memory out again, so no lent segment was ever reclaimed (nvn_hostseg_release) and they reached HOSTSEG_CAP within half a minute
-            if (o->cb) nvn_direct_guest_call_owe((uint64_t)(uintptr_t)o->cb, nvn_direct_guest_of((uint64_t)(uintptr_t)o), NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_COMMAND_MEMORY, size + keep,
+            if (callback) nvn_direct_guest_call_owe((uint64_t)(uintptr_t)o->cb, nvn_direct_guest_of((uint64_t)(uintptr_t)o), NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_COMMAND_MEMORY, size + keep,
                                                  nvn_direct_guest_of((uint64_t)(uintptr_t)o->cb_data));
             break;
         }
@@ -2000,7 +2023,7 @@ NVN(nvnCommandBufferGetControlMemorySize, size_t, const NVNcommandBuffer *c) { r
 // Size and free bytes of the command memory the game last added (DRAGON QUEST XI S, Unreal Engine 4.18): as in NVN, size = used + free; free is what is left in the current segment
 NVN(nvnCommandBufferGetCommandMemoryFree, size_t, const NVNcommandBuffer *c) { const cmd_t *m = (const cmd_t *)c; return m->cur && m->end > m->cur ? (size_t)(m->end - m->cur) : 0; }
 NVN(nvnCommandBufferGetCommandMemorySize, size_t, const NVNcommandBuffer *c) { return h_nvnCommandBufferGetCommandMemoryUsed(c) + h_nvnCommandBufferGetCommandMemoryFree(c); }
-NVN_NOPROTO(nvnCommandBufferSetCommandMemoryCallbackEnabled, void, NVNcommandBuffer *c, uint32_t on) { (void)c; (void)on; }
+NVN_NOPROTO(nvnCommandBufferSetCommandMemoryCallbackEnabled, void, NVNcommandBuffer *c, uint32_t on) { CB(c)->callback_disabled = !on; }
 
 // nvnProgramSetShadersExt (NVN 55): each stage is 0x18 bytes = NVNshaderData{data, control} + one 8-byte extension field (filled from SMBW main 0x1074ff0).
 // The host identifies stages by the control section and does not use the extension field: convert to plain NVNshaderData and hand it to SetShaders.
@@ -2321,6 +2344,20 @@ static void write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r
     if (!bpb) { ONCE_LOG("[RED] WriteTexels: unknown format %#x", t->d.format); return; }
     unsigned level = v && v->set_levels ? (unsigned)v->base_level : 0, layer0 = v && v->set_layers ? (unsigned)v->min_layer : 0;
     int is3d = t->d.target == NVN_TEXTURE_TARGET_3D, nz = r->depth ? r->depth : 1;
+    if (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) {
+        if (level || layer0 || r->zoffset || nz != 1 || r->xoffset < 0 || r->yoffset < 0 ||
+            r->width <= 0 || r->height <= 0 || r->xoffset % bw || r->yoffset % bh ||
+            (uint64_t)r->xoffset + r->width > t->d.width || (uint64_t)r->yoffset + r->height > t->d.height) return;
+        const size_t pitch = t->L.size / t->d.height;
+        const size_t x = (size_t)(r->xoffset / bw) * bpb, y = r->yoffset / bh;
+        const size_t bytes = ((size_t)r->width + bw - 1) / bw * bpb, rows = ((size_t)r->height + bh - 1) / bh;
+        if (!row) row = bytes;
+        if (x + bytes > pitch || row < bytes) return;
+        dm_guest_write_prepare(t->mem, t->L.size);
+        for (size_t i = 0; i < rows; i++) memcpy(t->mem + (y + i) * pitch + x, src + i * row, bytes);
+        mtl_tex_cpu_written(t);
+        return;
+    }
     if (!is3d) {
         size_t wb0 = (size_t)((r->width + bw - 1) / bw) * bpb, row0 = row ? row : wb0, img0 = img ? img : row0 * (size_t)((r->height + bh - 1) / bh);
         dm_guest_write_prepare(t->mem, t->L.size);
