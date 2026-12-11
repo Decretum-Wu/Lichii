@@ -6,6 +6,7 @@
 // and records into our command buffer. Picking the FSR 4 provider by version follows
 // CheezerWheezer's FSR 4 integration for CheezyEmu.
 
+#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -237,7 +238,7 @@ void Fsr4Upscaler::DestroyContext() {
     context = nullptr;
 }
 
-bool Fsr4Upscaler::CreateContext(VkExtent2D render_size, VkExtent2D upscale_size) {
+bool Fsr4Upscaler::CreateContext(VkExtent2D max_render_size, VkExtent2D upscale_size) {
     DestroyContext();
     ffxCreateBackendVKDesc backend{};
 #if defined(__linux__)
@@ -270,28 +271,32 @@ bool Fsr4Upscaler::CreateContext(VkExtent2D render_size, VkExtent2D upscale_size
     ffxCreateContextDescUpscale create{};
     create.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     create.header.pNext = &api_version.header;
-    // Tonemapped LDR colour, standard (not reversed) finite depth, exposure given (unit).
-    create.flags = 0;
-    create.maxRenderSize = {render_size.width, render_size.height};
+    // Tonemapped LDR colour, standard (not reversed) finite depth, exposure given (unit). A
+    // context outlives the game's dynamic resolution steps: it is created at the largest render
+    // size seen so far and every dispatch passes the size it is rendering at.
+    create.flags = FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION;
+    create.maxRenderSize = {max_render_size.width, max_render_size.height};
     create.maxUpscaleSize = {upscale_size.width, upscale_size.height};
     create.fpMessage = Message;
     ffxContext ctx{};
     const ffxReturnCode_t result = api->create_context(&ctx, &create.header, nullptr);
     if (result != FFX_API_RETURN_OK) {
         LOG_ERROR(Render_Vulkan, "FSR 4: ffxCreateContext {}x{} -> {}x{} failed ({}); using FSR 3.1",
-                  render_size.width, render_size.height, upscale_size.width, upscale_size.height,
-                  result);
+                  max_render_size.width, max_render_size.height, upscale_size.width,
+                  upscale_size.height, result);
         return false;
     }
     context = ctx;
-    render_extent = render_size;
+    max_render_extent = max_render_size;
     upscale_extent = upscale_size;
 #if defined(__linux__) && !defined(__ANDROID__)
     LOG_INFO(Render_Vulkan, "FSR 4: fsr4-vk {} context {}x{} -> {}x{}", provider_name,
-             render_size.width, render_size.height, upscale_size.width, upscale_size.height);
+             max_render_size.width, max_render_size.height, upscale_size.width,
+             upscale_size.height);
 #else
     LOG_INFO(Render_Vulkan, "FSR 4: AMD FSR {} context {}x{} -> {}x{}", provider_name,
-             render_size.width, render_size.height, upscale_size.width, upscale_size.height);
+             max_render_size.width, max_render_size.height, upscale_size.width,
+             upscale_size.height);
 #endif
     return true;
 }
@@ -378,16 +383,27 @@ bool Fsr4Upscaler::Upscale(const Inputs& in) {
     if (failed.load()) {
         return false;
     }
-    const bool new_context = context == nullptr || in.render_size.width != render_extent.width ||
-                             in.render_size.height != render_extent.height ||
-                             in.upscale_size.width != upscale_extent.width ||
-                             in.upscale_size.height != upscale_extent.height;
+    const bool upscale_changed =
+        context == nullptr || in.upscale_size.width != upscale_extent.width ||
+        in.upscale_size.height != upscale_extent.height;
+    const bool render_grew = in.render_size.width > max_render_extent.width ||
+                             in.render_size.height > max_render_extent.height;
+    const bool new_context = upscale_changed || render_grew;
     if (new_context) {
-        if (!CreateContext(in.render_size, in.upscale_size)) {
+        // A step down in the game's dynamic resolution keeps this context, and with it FSR 4's
+        // history; only growth past what it was created for needs a new one.
+        const VkExtent2D capacity =
+            upscale_changed
+                ? in.render_size
+                : VkExtent2D{(std::max)(max_render_extent.width, in.render_size.width),
+                             (std::max)(max_render_extent.height, in.render_size.height)};
+        if (!CreateContext(capacity, in.upscale_size)) {
             failed = true;
             return false;
         }
-        CreateOutput(in.upscale_size);
+        if (upscale_changed) {
+            CreateOutput(in.upscale_size);
+        }
     }
 
     ffxDispatchDescUpscale dispatch{};
