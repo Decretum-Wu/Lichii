@@ -6613,6 +6613,13 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
                       "levels, {} layers); uploading it again when it is next used",
                       group_plan.total, image.gpu_addr, width, height, levels, layers);
         }
+        if (reused) {
+            // A borrowed image may still be read by an encode recorded in this tick, which
+            // TryRequest's release does not wait for: keep it as the end of this transcode does,
+            // instead of destroying it under those commands.
+            pending.tick = scheduler.CurrentTick();
+            pending_transcodes.push_back(std::move(pending));
+        }
         image.flags |= VideoCommon::ImageFlagBits::CpuModified;
         VideoCommon::NoteSamplingChange();
         TransitionImageLayout(image);
