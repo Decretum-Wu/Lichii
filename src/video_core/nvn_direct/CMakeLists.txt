@@ -98,6 +98,9 @@ target_compile_definitions(nvn_direct PRIVATE __ANDROID__ _GNU_SOURCE)
 # on ELF the linker collects them (nvn_direct.ld, in every binary that links the library), on COFF
 # the compiler (nvn_direct_state.h; MSVC's form below)
 if (NOT WIN32)
+    if (LINKER STREQUAL "mold" OR LINKER STREQUAL "gold")
+        target_link_options(nvn_direct INTERFACE -fuse-ld=bfd)
+    endif()
     target_link_options(nvn_direct INTERFACE "LINKER:-T,${CMAKE_CURRENT_SOURCE_DIR}/nvn_direct.ld")
     set_property(TARGET nvn_direct APPEND PROPERTY INTERFACE_LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/nvn_direct.ld)
     # LTO objects reach the linker as its own partitions, not as members of libnvn_direct.a, so
