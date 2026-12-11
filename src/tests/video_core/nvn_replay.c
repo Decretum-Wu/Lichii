@@ -1,0 +1,181 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "video_core/nvn_direct/nvn_direct.h"
+
+#define CHECK(expression)                                                                          \
+    do {                                                                                           \
+        if (!(expression)) {                                                                       \
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expression);                       \
+            exit(EXIT_FAILURE);                                                                    \
+        }                                                                                          \
+    } while (0)
+
+enum { ArenaSize = 4 << 20 };
+
+static void* map_view(void* context, uint64_t address, uint64_t size, uint64_t* unmapped) {
+    CHECK(address < ArenaSize && size <= ArenaSize - address);
+    *unmapped = 0;
+    return (uint8_t*)context + address;
+}
+
+static void unmap_view(void* context, void* view, uint64_t size) {}
+
+static void* backing(void* context, uint64_t address) {
+    return address < ArenaSize ? (uint8_t*)context + address : NULL;
+}
+
+static uint64_t call(const char* name, const uint64_t args[8]) {
+    for (int i = 0; i < nvn_direct_name_count(); ++i) {
+        if (strcmp(name, nvn_direct_name(i)) == 0) {
+            CHECK(nvn_direct_implemented(i));
+            uint64_t result = 0;
+            return nvn_direct_call(i, args, (uint64_t[8]){0}, 0xf000, 0, &result);
+        }
+    }
+    fprintf(stderr, "Missing NVN entry point: %s\n", name);
+    exit(EXIT_FAILURE);
+}
+
+#define NVN(name, ...) call("nvn" #name, (uint64_t[8]){__VA_ARGS__})
+
+static void clear_buffer(uint8_t* arena, uint32_t value) {
+    enum {
+        DeviceBuilder = 0x1000,
+        Device = 0x2000,
+        QueueBuilder = 0x3000,
+        Queue = 0x4000,
+        PoolBuilder = 0x5000,
+        Pool = 0x6000,
+        Commands = 0x7000,
+        Handles = 0x8000,
+        Control = 0x10000,
+        Storage = 0x100000,
+        Output = Storage + 0x80000,
+        Bytes = 4096,
+    };
+    NVN(DeviceBuilderSetDefaults, DeviceBuilder);
+    NVN(DeviceBuilderSetFlags, DeviceBuilder, 0);
+    CHECK(NVN(DeviceInitialize, Device, DeviceBuilder));
+    NVN(QueueBuilderSetDefaults, QueueBuilder);
+    NVN(QueueBuilderSetDevice, QueueBuilder, Device);
+    CHECK(NVN(QueueInitialize, Queue, QueueBuilder));
+    NVN(MemoryPoolBuilderSetDefaults, PoolBuilder);
+    NVN(MemoryPoolBuilderSetDevice, PoolBuilder, Device);
+    NVN(MemoryPoolBuilderSetStorage, PoolBuilder, Storage, 0x100000);
+    NVN(MemoryPoolBuilderSetFlags, PoolBuilder, 0x24);
+    CHECK(NVN(MemoryPoolInitialize, Pool, PoolBuilder));
+    CHECK(NVN(MemoryPoolGetBufferAddress, Pool) == Storage);
+    CHECK(NVN(CommandBufferInitialize, Commands, Device));
+    NVN(CommandBufferAddCommandMemory, Commands, Pool, 0, 0x40000);
+    NVN(CommandBufferAddControlMemory, Commands, Control, 0x20000);
+    NVN(CommandBufferBeginRecording, Commands);
+    NVN(CommandBufferClearBuffer, Commands, Output, Bytes, value);
+    const uint64_t handle = NVN(CommandBufferEndRecording, Commands);
+    CHECK(handle != 0);
+    memcpy(arena + Handles, &handle, sizeof(handle));
+    CHECK(arena[Output] == 0);
+    NVN(QueueSubmitCommands, Queue, 1, Handles);
+    NVN(QueueFinish, Queue);
+    for (size_t i = 0; i < Bytes; i += sizeof(value)) {
+        CHECK(memcmp(arena + Output + i, &value, sizeof(value)) == 0);
+    }
+    CHECK(arena[Output - 1] == 0 && arena[Output + Bytes] == 0);
+    NVN(CommandBufferFinalize, Commands);
+    NVN(QueueFinalize, Queue);
+    NVN(MemoryPoolFinalize, Pool);
+    NVN(DeviceFinalize, Device);
+}
+
+static void boot(uint32_t value, uint32_t host_import) {
+    const VkApplicationInfo app = {
+        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        .apiVersion = VK_API_VERSION_1_3,
+    };
+    const VkInstanceCreateInfo instance_info = {
+        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        .pApplicationInfo = &app,
+    };
+    VkInstance instance;
+    CHECK(vkCreateInstance(&instance_info, NULL, &instance) == VK_SUCCESS);
+    VkPhysicalDevice physical;
+    uint32_t count = 1;
+    CHECK(vkEnumeratePhysicalDevices(instance, &count, &physical) == VK_SUCCESS);
+    const float priority = 1.0f;
+    const VkDeviceQueueCreateInfo queue_info = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueCount = 1,
+        .pQueuePriorities = &priority,
+    };
+    VkPhysicalDeviceVulkan13Features features13 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+    };
+    VkPhysicalDeviceVulkan12Features features12 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        .pNext = &features13,
+    };
+    VkPhysicalDeviceFeatures2 features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &features12,
+    };
+    vkGetPhysicalDeviceFeatures2(physical, &features);
+    const char* extensions[] = {VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
+    const VkDeviceCreateInfo device_info = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .pNext = &features,
+        .queueCreateInfoCount = 1,
+        .pQueueCreateInfos = &queue_info,
+        .enabledExtensionCount = host_import,
+        .ppEnabledExtensionNames = extensions,
+    };
+    VkDevice device;
+    CHECK(vkCreateDevice(physical, &device_info, NULL, &device) == VK_SUCCESS);
+    nvn_direct_device replay = {
+        .get_instance_proc_addr = vkGetInstanceProcAddr,
+        .instance = instance,
+        .physical = physical,
+        .device = device,
+        .queue_count = 1,
+        .extensions = extensions,
+        .extension_count = host_import,
+        .scale_up = 1,
+    };
+    vkGetDeviceQueue(device, 0, 0, replay.queues);
+    uint8_t* arena = aligned_alloc(65536, ArenaSize);
+    CHECK(arena != NULL);
+    memset(arena, 0, ArenaSize);
+    const nvn_direct_memory memory = {
+        .map_view = map_view,
+        .unmap_view = unmap_view,
+        .backing = backing,
+        .context = arena,
+        .backing_fd = -1,
+        .backing_base = arena,
+    };
+    CHECK(nvn_direct_adopt_device(&replay) == (int)host_import);
+    if (host_import) {
+        nvn_direct_init(arena, ArenaSize, &memory, 1, 20);
+        clear_buffer(arena, value);
+        nvn_direct_stop();
+        nvn_direct_park();
+        CHECK(vkDeviceWaitIdle(device) == VK_SUCCESS);
+        nvn_direct_destroy();
+    }
+    vkDestroyDevice(device, NULL);
+    vkDestroyInstance(instance, NULL);
+    free(arena);
+    if (host_import) {
+        CHECK(nvn_direct_reset());
+    }
+}
+
+int main(void) {
+    boot(0xa5b6c7d1, 1);
+    boot(0xa5b6c7d2, 1);
+    boot(0, 0);
+    return 0;
+}
