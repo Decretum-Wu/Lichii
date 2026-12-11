@@ -33,6 +33,7 @@ add_library(qt_common STATIC
     abstract/progress.h abstract/progress.cpp
 
     game_list/model.h game_list/model.cpp
+    game_list/scan_wait.h game_list/scan_wait.cpp
     game_list/worker.h game_list/worker.cpp
     game_list/patch_cache.h
     game_list/scan_cache.h

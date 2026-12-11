@@ -5,7 +5,9 @@
 // content provider is complete before the last row, so a game can start while the rest are read.
 
 #include <array>
+#include <chrono>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <source_location>
@@ -14,7 +16,9 @@
 #include <vector>
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QTemporaryDir>
@@ -35,6 +39,7 @@
 #include "qt_common/config/uisettings.h"
 #include "qt_common/game_list/game_list_p.h"
 #include "qt_common/game_list/model.h"
+#include "qt_common/game_list/scan_wait.h"
 
 #if !defined(QT_STATICPLUGIN) || defined(__APPLE__)
 #define VMA_IMPLEMENTATION
@@ -276,6 +281,96 @@ void CheckNonBootableNcaFoldersHidden(const QString& root) {
     Check(!provider.HasEntry(QLaunch, ContentRecordType::Program));
 }
 
+// A scan stopped before its end clears IsVerifying() without emitting PopulatingCompleted, so a
+// launch parked on the scan cannot wait for that signal alone.
+void CheckStoppedScanReportsNoCompletion(const QString& games) {
+    Core::System system{Service::Account::ProfileStorage::Scratch};
+    auto vfs = std::make_shared<RealVfsFilesystem>();
+    ManualContentProvider provider;
+    system.SetContentProvider(std::make_unique<ContentProviderUnion>());
+    system.RegisterContentProvider(ContentProviderUnionSlot::FrontendManual, &provider);
+    system.GetFileSystemController().CreateFactories(*vfs);
+    PlayTime::PlayTimeManager play_time;
+    GameListModel model{vfs, &provider, play_time, system};
+
+    int completions = 0;
+    bool started = false;
+    QObject::connect(&model, &GameListModel::PopulatingCompleted, [&] { ++completions; });
+    // The first scan of an empty model announces itself after the worker starts, so stopping it
+    // here never races the scan.
+    QObject::connect(&model, &GameListModel::PopulatingStarted, [&] {
+        started = true;
+        model.SetScanEnabled(false);
+    });
+
+    QVector<UISettings::GameDir> dirs{{.path = games.toStdString(), .deep_scan = false}};
+    model.PopulateAsync(dirs);
+    Check(started);
+    Check(!model.IsVerifying());
+    for (int i = 0; i < 20; ++i) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+    Check(completions == 0);
+}
+
+bool SpinUntil(const std::function<bool()>& done, int timeout_ms) {
+    QElapsedTimer clock;
+    clock.start();
+    while (!done()) {
+        if (clock.elapsed() >= timeout_ms) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+    return true;
+}
+
+// The wait a launch parks on resumes on its own when the scan state clears without a completion,
+// resumes at once on the completion, and boots at the deadline when the scan never reports.
+void CheckScanWait() {
+    bool busy = true;
+    int resumes = 0;
+    bool stalled = false;
+    GameListScanWait wait{[&] { return busy; },
+                          [&](bool timed_out) {
+                              ++resumes;
+                              stalled = timed_out;
+                          },
+                          std::chrono::milliseconds{5}};
+    const auto wait_for_resume = [&](int expected) {
+        return SpinUntil([&] { return resumes == expected; }, 5000);
+    };
+
+    // A scan that is stopped instead of finished reports no completion, and the state clears.
+    wait.Start(std::chrono::milliseconds{5000});
+    Check(!resumes);
+    busy = false;
+    Check(wait_for_resume(1));
+    Check(!stalled);
+
+    // The scan's completion wakes the wait without a tick.
+    wait.Start(std::chrono::milliseconds{5000});
+    wait.Poll();
+    Check(wait_for_resume(2));
+    Check(!stalled);
+
+    // A scan that never returns cannot hold the launch past the deadline, and it boots once.
+    busy = true;
+    wait.Start(std::chrono::milliseconds{40});
+    Check(wait_for_resume(3));
+    Check(stalled);
+    wait.Poll();
+    Check(!SpinUntil([&] { return resumes != 3; }, 50));
+    Check(resumes == 3);
+
+    // A launch superseded before the scan ends never resumes.
+    busy = false;
+    wait.Start(std::chrono::milliseconds{5000});
+    wait.Cancel();
+    Check(!SpinUntil([&] { return resumes != 3; }, 50));
+    Check(resumes == 3);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -350,5 +445,7 @@ int main(int argc, char** argv) {
     Check(rows_ready_while_scanning);
 
     CheckNonBootableNcaFoldersHidden(root.path());
+    CheckStoppedScanReportsNoCompletion(games);
+    CheckScanWait();
     return 0;
 }

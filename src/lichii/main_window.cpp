@@ -466,6 +466,10 @@ constexpr int EmuThreadStopTimeoutMs = 10'000;
 // A teardown that keeps making progress (Common::ShutdownProgress) is waited for this long at
 // most before Lichii gives up on it and exits.
 constexpr qint64 MaxEmuThreadShutdownMs = 180'000;
+// A launch parked on the game-list scan boots anyway after this long. A scan of a large library
+// takes seconds; one that is still going is stuck in a filesystem call or on a dead network share,
+// and waiting for it would hold the launch.
+constexpr std::chrono::milliseconds kBootScanWaitLimit{30000};
 
 constexpr size_t CopyBufferSize = 1_MiB;
 
@@ -2816,16 +2820,72 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         return;
     }
 
-    disconnect(library_launch_connection);
+    // A scan that is verifying the rows it showed replaces those rows and the content provider
+    // behind them, with the scan's own updates and DLC only reaching the provider at its end, so a
+    // game started now can open without them. The wait must always end: a scan reports its
+    // completion only when it reaches one, a scan stopped instead (a new scan, scanning disabled)
+    // clears the state without it, and a scan that never returns reports nothing at all.
     if (game_list->IsVerifyingVisibleRows()) {
-        disconnect(startup_qlaunch_connection);
-        library_launch_connection = connect(
-            game_list, &GameList::PopulatingCompleted, this,
-            [this, filename, params, type] { BootGame(filename, params, type); },
-            Qt::SingleShotConnection);
+        ParkBoot(filename, params, type);
         return;
     }
 
+    CancelParkedBoot();
+    BootGameNow(filename, params, type);
+}
+
+void MainWindow::ParkBoot(const QString& filename, Service::AM::FrontendAppletParameters params,
+                          StartGameType type) {
+    const auto path = filename.toStdString();
+    parked_boot = [this, filename, params, type, path](bool timed_out) {
+        if (shutdown_game_in_progress) {
+            return;
+        }
+        if (timed_out) {
+            LOG_WARNING(Frontend,
+                        "BootGame: the game list scan is still running after {} ms; booting {} "
+                        "without its update and DLC entries",
+                        kBootScanWaitLimit.count(), path);
+        } else {
+            LOG_INFO(Frontend, "BootGame: the game list scan finished; booting {}", path);
+        }
+        BootGameNow(filename, params, type);
+    };
+    disconnect(startup_qlaunch_connection);
+    if (!scan_wait) {
+        scan_wait = std::make_unique<GameListScanWait>(
+            [this] { return game_list->IsVerifyingVisibleRows(); },
+            [this](bool timed_out) { ResumeParkedBoot(timed_out); });
+        connect(game_list, &GameList::PopulatingCompleted, this, [this] {
+            if (scan_wait) {
+                scan_wait->Poll();
+            }
+        });
+    }
+    LOG_INFO(Frontend, "BootGame: waiting for the game list scan before booting {}", path);
+    scan_wait->Start(kBootScanWaitLimit);
+}
+
+void MainWindow::ResumeParkedBoot(bool timed_out) {
+    if (!parked_boot) {
+        return;
+    }
+    const auto resume = std::exchange(parked_boot, nullptr);
+    resume(timed_out);
+}
+
+void MainWindow::CancelParkedBoot() {
+    if (!parked_boot) {
+        return;
+    }
+    parked_boot = nullptr;
+    if (scan_wait) {
+        scan_wait->Cancel();
+    }
+}
+
+void MainWindow::BootGameNow(const QString& filename, Service::AM::FrontendAppletParameters params,
+                             StartGameType type) {
 #ifdef HAS_FLYHIGH
     // Frame generation was turned on in the settings, where nothing offers the model: offer it
     // once before the first game.

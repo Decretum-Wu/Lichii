@@ -32,6 +32,7 @@
 #include "frontend_common/content_manager.h"
 #include "input_common/drivers/tas_input.h"
 #include "qt_common/config/qt_config.h"
+#include "qt_common/game_list/scan_wait.h"
 #include "qt_common/qt_common.h"
 #include "qt_common/util/game.h"
 #include "lichii/compatibility_report.h"
@@ -296,6 +297,13 @@ private:
     bool LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params);
     void BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
                   StartGameType with_config = StartGameType::Normal);
+    void BootGameNow(const QString& filename, Service::AM::FrontendAppletParameters params,
+                     StartGameType with_config);
+    /// Waits for the game list to stop verifying the rows it shows, then calls BootGameNow.
+    void ParkBoot(const QString& filename, Service::AM::FrontendAppletParameters params,
+                  StartGameType with_config);
+    void ResumeParkedBoot(bool timed_out);
+    void CancelParkedBoot();
     void BootGameFromList(const QString& filename, StartGameType with_config);
     /// Ends the session and waits for it; next says on the stopping overlay what follows.
     void ShutdownGame(const QString& next = {});
@@ -691,7 +699,10 @@ private:
     bool boot_in_progress = false;
     bool mod_store_open = false;
     QMetaObject::Connection startup_qlaunch_connection;
-    QMetaObject::Connection library_launch_connection;
+    /// Boots the launch parked at the game-list gate, with timed_out set when its scan ended or
+    /// the deadline passed first.
+    std::function<void(bool timed_out)> parked_boot;
+    std::unique_ptr<GameListScanWait> scan_wait;
     bool close_pending = false;
     // The "Close Lichii?" card while it is shown (ConfirmClose)
     QPointer<QDialog> close_confirmation;
