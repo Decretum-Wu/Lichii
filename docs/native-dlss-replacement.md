@@ -69,8 +69,9 @@ matched by shader hash, and stop matching when the lowering of their program cha
   or a DLSS render scale does (docked), it upscales with the scaled passes (native programs
   `d8efd9f0c95abd80`, shader `03bf0ffc7d2d0bed`, and `e4cda162ff6009e2`, shader
   `9302bc0d6d1d9bc1`; also shader `4c1ae2fe58f30a97`). Any 16:9 scene up to the pass's output
-  size is taken: FSR/DLSS writes 1920x1080 handheld, and the 3840x2160 image above docked. When the
-  scene size changes, the upscaler's images are recreated and its history starts over.
+  size is taken: FSR/DLSS writes 1920x1080 handheld, and the 3840x2160 image above docked. A change
+  of the scene size keeps the upscaler's images and history: they are made for the largest scene
+  seen and only grow, and every evaluation passes the size it renders at (#3336, #3393).
 - The game has no motion vectors or jitter. Motion comes from the scene depth reprojected
   through this and the previous frame's camera (vertex constant buffer 3). Link's recognized
   skinned draw is replayed with both poses where his depth matches. Without his pose the frame

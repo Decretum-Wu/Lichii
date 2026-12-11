@@ -78,7 +78,7 @@ public:
     }
 
 private:
-    bool CreateContext(VkExtent2D render_size, VkExtent2D upscale_size);
+    bool CreateContext(VkExtent2D max_render_size, VkExtent2D upscale_size);
     void DestroyContext();
     void CreateOutput(VkExtent2D upscale_size);
     void CreateExposure();
@@ -90,7 +90,7 @@ private:
     u64 provider_id{};
     std::string provider_name;
     void* context{}; ///< ffxContext
-    VkExtent2D render_extent{};
+    VkExtent2D max_render_extent{};
     VkExtent2D upscale_extent{};
     vk::Image output_image;
     vk::ImageView output_view;
