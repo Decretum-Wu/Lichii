@@ -24,12 +24,12 @@ void main() {
     // The game may have drawn the scene into a rect of a padded depth target. The sample is
     // bilinear so a stretched rect gives every pixel its own depth, and with it its own motion,
     // instead of stepping in blocks of the rect's texels; at 1:1 it lands on the texel itself.
-    vec2 texel = (vec2(pixel) + 0.5) / size * params.source_scale *
-                     vec2(textureSize(scene_depth, 0)) -
-                 vec2(0.5);
+    // The taps stop at the rect's last texel: past it lies the padding the game never drew.
+    vec2 depth_size = vec2(textureSize(scene_depth, 0));
+    vec2 texel = (vec2(pixel) + 0.5) / size * params.source_scale * depth_size - vec2(0.5);
     ivec2 base = ivec2(floor(texel));
     vec2 fraction = texel - vec2(base);
-    ivec2 limit = textureSize(scene_depth, 0) - ivec2(1);
+    ivec2 limit = ivec2(ceil(depth_size * params.source_scale)) - ivec2(1);
     float top = mix(texelFetch(scene_depth, clamp(base, ivec2(0), limit), 0).r,
                     texelFetch(scene_depth, clamp(base + ivec2(1, 0), ivec2(0), limit), 0).r,
                     fraction.x);
