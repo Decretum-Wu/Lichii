@@ -577,6 +577,10 @@ if (TARGET nvn_direct AND NOT WIN32)
               PATHS /usr/share/vulkan/icd.d /usr/local/share/vulkan/icd.d)
     if (NVN_TEST_VULKAN AND NVN_TEST_LAVAPIPE)
         add_executable(nvn_replay_tests video_core/nvn_replay.c)
+        target_include_directories(nvn_replay_tests SYSTEM PRIVATE
+            ${NVN_DIRECT_DIR}/bananative/gen
+            ${NVN_DIRECT_DIR}/bananative/dm/gfx/nvn/include
+            ${NVN_DIRECT_DIR}/bananative/dm/gfx/nvn)
         target_link_libraries(nvn_replay_tests PRIVATE nvn_direct ${NVN_TEST_VULKAN})
         set_target_properties(nvn_replay_tests PROPERTIES C_STANDARD 17)
         add_test(NAME nvn_replay_tests COMMAND nvn_replay_tests)
