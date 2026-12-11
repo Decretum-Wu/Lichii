@@ -474,6 +474,9 @@ private:
         VkExtent2D extent{};
         /// The rect the camera's scene was drawn in, which the game may pad its targets beyond.
         VkExtent2D camera_extent{};
+        /// This frame's camera was taken at the draw's rect because its size read unwritten.
+        bool camera_unwritten{};
+
         /// The scene render targets' size: larger than the camera's rect where the game pads them.
         VkExtent2D image_extent{};
         std::array<f32, 16> current{};
@@ -536,6 +539,11 @@ private:
     void TrackOcarinaDraw(u64 shader_hash, bool is_indexed, bool is_indirect);
     [[nodiscard]] const ImageView* OcarinaCameraTarget() const;
     [[nodiscard]] std::array<f32, 4> OcarinaDrawViewport(u32 target_width, u32 target_height) const;
+    /// The camera this draw carries, at the draw's rect when the game has not written its size yet.
+    [[nodiscard]] VideoCommon::OcarinaCamera OcarinaCameraAtDraw(const OcarinaCameraFacts& facts,
+                                                                u32 target_width,
+                                                                u32 target_height, bool dlss,
+                                                                bool* unwritten = nullptr);
     [[nodiscard]] std::optional<OcarinaCameraFacts> CaptureOcarinaCamera();
     void ApplyOcarinaCamera(const ImageView& color, const OcarinaCameraFacts& camera,
                             const Tegra::MemoryManager* channel);

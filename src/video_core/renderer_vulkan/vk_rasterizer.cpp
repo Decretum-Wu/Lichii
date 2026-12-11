@@ -5939,21 +5939,9 @@ void RasterizerVulkan::ApplyOcarinaCamera(const ImageView& color, const OcarinaC
     }
     const auto& values = facts.values;
     const bool dlss = oot_backend == VideoCommon::OcarinaUpscaleBackend::Dlss;
-    auto camera = VideoCommon::DecodeOcarinaCamera(
-        values, color.size.width, color.size.height,
-        dlss ? VideoCommon::OcarinaCameraPadding::Bounded
-             : VideoCommon::OcarinaCameraPadding::Inside);
-    // OoT writes its camera buffer's size after some draws have read it, which reads as 0x0. The
-    // draw's viewport is the rect it drew, and the projection fields are already there then.
-    if (!dlss && camera.issue == VideoCommon::OcarinaCameraIssue::Extent &&
-        (values[0x120 / sizeof(f32)] <= 0.0f || values[0x124 / sizeof(f32)] <= 0.0f)) {
-        const auto from_viewport = VideoCommon::CameraAtViewport(
-            values, static_cast<u32>(std::lround(std::abs(facts.viewport[2]))),
-            static_cast<u32>(std::lround(std::abs(facts.viewport[3]))));
-        if (from_viewport.issue == VideoCommon::OcarinaCameraIssue::None) {
-            camera = from_viewport;
-        }
-    }
+    bool unwritten = false;
+    const auto camera =
+        OcarinaCameraAtDraw(facts, color.size.width, color.size.height, dlss, &unwritten);
     if (camera.issue != VideoCommon::OcarinaCameraIssue::None) {
         refuse(camera.issue == VideoCommon::OcarinaCameraIssue::Extent
                    ? "no scene camera: its size does not match the scene target"
@@ -5987,6 +5975,7 @@ void RasterizerVulkan::ApplyOcarinaCamera(const ImageView& color, const OcarinaC
     oot_motion.camera_channel = channel;
     oot_motion.extent = extent;
     oot_motion.camera_extent = scene_rect;
+    oot_motion.camera_unwritten = unwritten;
     oot_motion.image_extent = {color.size.width, color.size.height};
     oot_motion.current = camera.current;
     oot_motion.previous = camera.previous;
@@ -6074,10 +6063,8 @@ std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOca
                 camera->viewport = OcarinaDrawViewport(regs.rt[0].width, regs.rt[0].height);
                 const bool dlss = ResolveOcarinaUpscaler(device) ==
                                   VideoCommon::OcarinaUpscaleBackend::Dlss;
-                const auto decoded = VideoCommon::DecodeOcarinaCamera(
-                    camera->values, regs.rt[0].width, regs.rt[0].height,
-                    dlss ? VideoCommon::OcarinaCameraPadding::Bounded
-                         : VideoCommon::OcarinaCameraPadding::Inside);
+                const auto decoded = OcarinaCameraAtDraw(*camera, regs.rt[0].width,
+                                                         regs.rt[0].height, dlss);
                 // Only a camera this draw would be taken for keeps the area: one that is refused
                 // later must leave the capture open to the next scene draw at this size.
                 const bool matched =
@@ -6120,6 +6107,32 @@ std::array<f32, 4> RasterizerVulkan::OcarinaDrawViewport(u32 target_width,
     const f32 height = std::abs(viewport.scale_y) * 2.0f;
     return {viewport.translate_x - width / 2.0f, viewport.translate_y - height / 2.0f, width,
             height};
+}
+
+VideoCommon::OcarinaCamera RasterizerVulkan::OcarinaCameraAtDraw(const OcarinaCameraFacts& facts,
+                                                                 u32 target_width,
+                                                                 u32 target_height, bool dlss,
+                                                                 bool* unwritten) {
+    auto camera = VideoCommon::DecodeOcarinaCamera(
+        facts.values, target_width, target_height,
+        dlss ? VideoCommon::OcarinaCameraPadding::Bounded
+             : VideoCommon::OcarinaCameraPadding::Inside);
+    // OoT writes its camera buffer's size after some of the frame's draws have read it, which
+    // reads as 0x0. The draw's viewport is the rect it drew, and the projection is already there.
+    if (!dlss && camera.issue == VideoCommon::OcarinaCameraIssue::Extent &&
+        (facts.values[0x120 / sizeof(f32)] <= 0.0f ||
+         facts.values[0x124 / sizeof(f32)] <= 0.0f)) {
+        const auto from_viewport = VideoCommon::CameraAtViewport(
+            facts.values, static_cast<u32>(std::lround(std::abs(facts.viewport[2]))),
+            static_cast<u32>(std::lround(std::abs(facts.viewport[3]))));
+        if (from_viewport.issue == VideoCommon::OcarinaCameraIssue::None) {
+            if (unwritten) {
+                *unwritten = true;
+            }
+            return from_viewport;
+        }
+    }
+    return camera;
 }
 
 std::optional<RasterizerVulkan::OcarinaCameraFacts> RasterizerVulkan::CaptureOcarinaCamera() {
@@ -6418,7 +6431,8 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
                                                    render_trace_frame, jitter,
                                                    {depth.size.width, depth.size.height},
                                                    {color.size.width, color.size.height},
-                                                   oot_motion.camera_extent);
+                                                   oot_motion.camera_extent,
+                                                   oot_motion.camera_unwritten);
         if (!recorded) {
             return fail("temporal upscaler declined the frame");
         }

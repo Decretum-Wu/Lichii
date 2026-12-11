@@ -960,7 +960,8 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
                             const Matrix& current, const Matrix& previous,
                             const OcarinaActorMesh& mesh, VkImage depth_image, u64 frame,
                             std::array<f32, 2> jitter, VkExtent2D depth_extent,
-                            VkExtent2D color_extent, VkExtent2D camera_extent) {
+                            VkExtent2D color_extent, VkExtent2D camera_extent,
+                            bool camera_unwritten) {
     auto& state = *impl;
     if (state.last_frame == frame || state.Failed()) {
         return false;
@@ -969,7 +970,10 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
                               ? VideoCommon::OcarinaClipToPreviousClip(current,
                                                                        state.last_view_projection)
                               : std::nullopt;
-    const bool reset = VideoCommon::OcarinaHistoryReset(state.last_frame, frame, recorded);
+    // A camera taken at the draw's rect may hold the previous frame's matrices, so the frame starts
+    // its history over instead of reprojecting along motion it cannot vouch for.
+    const bool reset =
+        VideoCommon::OcarinaHistoryReset(state.last_frame, frame, recorded) || camera_unwritten;
     // The history, and the actors in it, are projected through the camera it was recorded with, so a
     // frame that keeps it never mixes that camera with the guest's own previous one.
     const Matrix& history_camera = reset ? previous : state.last_view_projection;
