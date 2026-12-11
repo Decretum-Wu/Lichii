@@ -39,6 +39,7 @@ private:
     void DumpGraphicsMemoryInfo(HLERequestContext& ctx);
 
     void ServiceError(HLERequestContext& ctx, NvResult result);
+    void LogIoctlResult(DeviceFD fd, Ioctl command, NvResult result);
 
     std::shared_ptr<Module> nvdrv;
 

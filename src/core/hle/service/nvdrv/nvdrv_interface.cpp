@@ -4,6 +4,9 @@
 // SPDX-FileCopyrightText: 2021 Skyline Team and Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <mutex>
+#include <set>
+
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/string_util.h"
@@ -79,10 +82,28 @@ void NVDRV::Ioctl1(HLERequestContext& ctx) {
     if (command.is_out != 0) {
         ctx.WriteBuffer(output_buffer);
     }
+    LogIoctlResult(fd, command, nv_result);
 
     IPC::ResponseBuilder rb{ctx, 3};
     rb.Push(ResultSuccess);
     rb.PushEnum(nv_result);
+}
+
+// A failed ioctl aborts the Switch 2 SDK's NvOsDrv layer (CheckDrvStatus turns the driver's answer
+// into a fatal status, and nvnNativeImageInitialize's native image mapping ran into it, #3381), so
+// name the ioctl and its result in the log instead of leaving only the guest's backtrace.
+void NVDRV::LogIoctlResult(DeviceFD fd, Ioctl command, NvResult result) {
+    if (result == NvResult::Success) {
+        return;
+    }
+    static std::mutex reported_mutex;
+    static std::set<std::pair<u32, u32>> reported;
+    std::scoped_lock lk{reported_mutex};
+    if (!reported.emplace(command.raw, static_cast<u32>(result)).second) {
+        return;
+    }
+    LOG_WARNING(Service_NVDRV, "ioctl={:08X} group={:01X} command={:02X} fd={} -> result {:#x}",
+                command.raw, command.group, command.cmd, fd, static_cast<u32>(result));
 }
 
 void NVDRV::Ioctl2(HLERequestContext& ctx) {

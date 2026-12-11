@@ -147,6 +147,36 @@ TEST_CASE("Unrecognized native image requirements preserve existing layout", "[n
     }
 }
 
+TEST_CASE("GameChat camera pools pad to 16 pixels and 128 rows", "[nx2_image_layout]") {
+    // nn::chat::gsv's camera pool preference: dimensions only, words 0, 3 and 5 clear and word 1
+    // set. The console sizes 960x540 at 960x640x4 bytes, images spaced in 8 KiB multiples, and
+    // three of them in one 0x708000-byte native memory (the allocation Mario Kart 8 Deluxe's
+    // GameChat storage makes before its NVN native image pools).
+    const std::array<u32, 16> preference{
+        0, 1, (540U - 1) << 16 | (960U - 1), 0, 0, 0, 0, 0,
+    };
+    const auto layout = Service::Nx2CalculateChatImageLayout(preference.data());
+    REQUIRE(layout.has_value());
+    REQUIRE(layout->width == 960);
+    REQUIRE(layout->height == 640);
+    REQUIRE(layout->size == 0x258000);
+    REQUIRE(layout->stride == 0x258000);
+    REQUIRE(layout->alignment == 0x1000);
+    REQUIRE(layout->stride * 2 + layout->size == 0x708000);
+
+    // Mario Kart World's 384x216 camera images: the same padding, 384x256x4 bytes each.
+    auto small = preference;
+    small[2] = (216U - 1) << 16 | (384U - 1);
+    const auto small_layout = Service::Nx2CalculateChatImageLayout(small.data());
+    REQUIRE(small_layout.has_value());
+    REQUIRE(small_layout->width == 384);
+    REQUIRE(small_layout->height == 256);
+    REQUIRE(small_layout->size == 0x60000);
+
+    // A block-linear image preference (window pools) is not a camera pool.
+    REQUIRE_FALSE(Service::Nx2CalculateChatImageLayout(ColorPreference.data()).has_value());
+}
+
 TEST_CASE("Native image colour space follows the HDR answer, not the format",
           "[nx2_image_layout]") {
     using Service::Nx2NativeImageColorSpace;

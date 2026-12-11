@@ -36,6 +36,7 @@ Users report game bugs with Lichii logs (`eden_log.txt`, `eden_log.txt.old`). Ea
 | 010019A01E2F2000 | Metroid Prime 4: Beyond (Switch 1) |
 | 040019A01E2F2001 | Metroid Prime 4: Beyond - Nintendo Switch 2 Edition |
 | 0100152000022000 | Mario Kart 8 Deluxe (Switch 1) |
+| 0400152000022000 | Mario Kart 8 Deluxe - Nintendo Switch 2 Edition |
 | 040032B023CA4000 | Orbitals |
 | 0400921025B32000 | Sonic Frontiers (Switch 2 Edition) |
 | 04003F40232DE000 | Hyrule Warriors: Age of Imprisonment |

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 #include <span>
 
 #include "common/alignment.h"
@@ -40,6 +41,37 @@ struct Nx2ImageLayout {
     u64 size;
     u64 alignment;
 };
+
+// The GameChat camera pools (nn::chat::gsv 1211/1291) send the one image preference the gsv sizer
+// treats as RGBA: words 0, 3 and 5 clear and word 1 set (0x1'00000000 as the first u64). It carries
+// no pitch or block fields, only dimensions. Run over the console's sizer, the width pads to 16
+// pixels, the height to 128 rows, an image is four bytes a pixel (at least 4 KiB) and images are
+// spaced by 8 KiB multiples, all 4 KiB aligned. A 960x540 camera image is 960x640x4 = 0x258000
+// bytes, the size a title's three-image pool asks gsv 1291 for.
+struct Nx2ChatImageLayout {
+    u32 width;
+    u32 height;
+    u64 size;
+    u64 stride;
+    u64 alignment;
+};
+
+inline std::optional<Nx2ChatImageLayout> Nx2CalculateChatImageLayout(const u32* preference) {
+    if (preference[0] != 0 || preference[1] != 1 || preference[3] != 0 || preference[5] != 0) {
+        return std::nullopt;
+    }
+    Nx2ChatImageLayout layout{};
+    layout.width = (preference[2] & 0xFFF0) + 0x10;
+    layout.height = ((preference[2] >> 16) & 0xFF80) + 0x80;
+    const u64 pixels = u64{layout.width} * layout.height;
+    if ((pixels >> 30) != 0) {
+        return std::nullopt;
+    }
+    layout.size = std::max<u64>(pixels * 4, 0x1000);
+    layout.stride = Common::AlignUp(layout.size, u64{0x2000});
+    layout.alignment = 0x1000;
+    return layout;
+}
 
 inline Nx2ImageLayout Nx2CalculateImageLayout(const u32* preference) {
     Nx2ImageLayout layout{};

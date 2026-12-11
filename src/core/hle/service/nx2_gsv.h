@@ -21,6 +21,7 @@
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <memory>
@@ -1786,6 +1787,8 @@ struct Nx2NativeObjects {
         u64 size{};
         u32 count{1}; // images in the pool; handle id + i is image i
         u64 offset{}; // into its memory (images of a decoder pool share one)
+        u64 stride{}; // image i of a non-decoder pool starts at i * stride (0: size)
+        std::map<u32, std::vector<u64>> user_maps; // image id -> the GPU VAs 426 handed out
         bool window_pool{};
         bool decoder{}; // a video decoder output image (gsv 911)
         // A decoder image the client reads on the GPU (gsv 428/426): written block-linear.
@@ -1801,8 +1804,8 @@ struct Nx2NativeObjects {
     std::mutex mutex;
     std::map<u32, Memory> memories;
     std::map<u32, Image> images;
-    u64 next_decoder_alias_va{0xB000000000ULL};
-    u32 active_decoder_aliases{};
+    u64 next_alias_va{0xB000000000ULL};
+    u32 active_aliases{};
     std::optional<VideoTrace> last_video_write;
     u32 next_memory{1};
     u32 next_image{1};
@@ -1818,7 +1821,11 @@ struct Nx2NativeObjects {
 // nn::chat::gsv::Initialize: TIPC 1() returns a u32 id at word 3 (it aborts with 2162-0001 if
 // the id is over 0x3ff), then TIPC 11(u32 id) returns an event (copy handle at word 3, result at
 // word 4) that it attaches as a system event. 103 (OpenVirtualDisplay: u64 name packed from up to
-// 8 chars, u32 slot id) only reads the result. Everything else falls through to the nx2 auto stub.
+// 8 chars, u32 slot id) only reads the result, 102 closes that slot. 121 creates the metadata pool
+// each display's images carry records in: u64 client pool pointer, u64 entry count, u32 slot id,
+// and the reply is the result only (the SDK reads none of it back); 122(u64 pool pointer) destroys
+// it. The pool holds no state here: nothing in the emulator delivers images or metadata, so the
+// records are never read. Everything else falls through to the nx2 auto stub.
 class INx2ChatGsvSession final : public ServiceFramework<INx2ChatGsvSession> {
 public:
     explicit INx2ChatGsvSession(Core::System& system_)
@@ -1826,7 +1833,10 @@ public:
         RegisterHandlersTipc({
             {1, &INx2ChatGsvSession::GetEventId, "GetEventId (guessed)"},
             {11, &INx2ChatGsvSession::GetEvent, "GetEvent (guessed)"},
+            {102, &INx2ChatGsvSession::CloseVirtualDisplay, "CloseVirtualDisplay"},
             {103, &INx2ChatGsvSession::OpenVirtualDisplay, "OpenVirtualDisplay"},
+            {121, &INx2ChatGsvSession::CreateMetadataPool, "CreateMetadataPool"},
+            {122, &INx2ChatGsvSession::DestroyMetadataPool, "DestroyMetadataPool"},
         });
     }
 
@@ -1854,15 +1864,59 @@ private:
         rb.PushCopyObjects(ctx, event->GetReadableEvent());
     }
 
+    // Words 2-3 a name packed from up to 8 chars, word 4 the display's notification slot.
     void OpenVirtualDisplay(HLERequestContext& ctx) {
-        LOG_DEBUG(Service, "nx2:chat:gsv TIPC 103 [2]={:#x} [3]={:#x} [4]={:#x}",
-                  ctx.CommandBuffer()[2], ctx.CommandBuffer()[3], ctx.CommandBuffer()[4]);
+        const auto* w = ctx.CommandBuffer();
+        const u64 name = u64{w[2]} | (u64{w[3]} << 32);
+        const u32 slot = w[4];
+        m_displays.insert(slot);
+        LOG_INFO(Service, "nx2:chat:gsv 103 virtual display name={:#x} slot={}", name, slot);
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
+    void CloseVirtualDisplay(HLERequestContext& ctx) {
+        const u32 slot = ctx.CommandBuffer()[2];
+        m_displays.erase(slot);
+        LOG_INFO(Service, "nx2:chat:gsv 102 close virtual display slot={}", slot);
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
+    // nn::chat::gsv::CreateMetadataPool (sdk+0x6c2500): the SDK aborts on a result other than
+    // success. The pool pointer is the client's own cookie, the count its record count (at most
+    // 0x100 seen) and the slot the notification index of the display the pool belongs to.
+    void CreateMetadataPool(HLERequestContext& ctx) {
+        const auto* w = ctx.CommandBuffer();
+        const u64 pool = u64{w[2]} | (u64{w[3]} << 32);
+        const u64 count = u64{w[4]} | (u64{w[5]} << 32);
+        const u32 slot = w[6];
+        if (pool == 0 || count == 0 || count > 0x100 || slot > 0x3FF) {
+            LOG_WARNING(Service,
+                        "nx2:chat:gsv 121 metadata pool pool={:#x} count={} slot={} out of range",
+                        pool, count, slot);
+        } else {
+            m_metadata_pools[pool] = {count, slot};
+            LOG_INFO(Service, "nx2:chat:gsv 121 metadata pool pool={:#x} count={} slot={}", pool,
+                     count, slot);
+        }
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
+    void DestroyMetadataPool(HLERequestContext& ctx) {
+        const auto* w = ctx.CommandBuffer();
+        const u64 pool = u64{w[2]} | (u64{w[3]} << 32);
+        m_metadata_pools.erase(pool);
+        LOG_INFO(Service, "nx2:chat:gsv 122 close metadata pool pool={:#x}", pool);
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(ResultSuccess);
     }
 
     KernelHelpers::ServiceContext m_context;
     std::map<u32, Kernel::KEvent*> m_events;
+    std::set<u32> m_displays;
+    std::map<u64, std::pair<u64, u32>> m_metadata_pools; // pool -> (entries, slot)
 };
 
 // nn::camera::sdk camera context (gsv 602). GameChat builds its local camera video storage from it
@@ -4897,7 +4951,8 @@ private:
             std::scoped_lock lk{m_objects->mutex};
             for (auto& [image_id, image] : m_objects->images) {
                 if (image.memory == id &&
-                    (image.mapped_here || image.owns_backing || !image.alias_gpu_vas.empty())) {
+                    (image.mapped_here || image.owns_backing || !image.alias_gpu_vas.empty() ||
+                     !image.user_maps.empty())) {
                     drops.push_back(TakeDecoderMapping(image));
                 }
             }
@@ -4942,6 +4997,9 @@ private:
     }
 
     // 429(preference[16], u32 count, u32 memory id): result, u32 native image id.
+    // 1211 (nn::chat::gsv::CreateImagePool, the GameChat camera pools) sends the same request, but
+    // its preference is the RGBA form Nx2CalculateChatImageLayout recognizes (words 0, 3 and 5
+    // clear, word 1 = 1). Its images are handed to NVN through gsv 428/426 and a blank camera.
     void CreateNativeImage(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
         std::scoped_lock lk{m_objects->mutex};
@@ -4952,12 +5010,45 @@ private:
         m_objects->next_image += image.count;
         image.memory = w[19];
         std::copy_n(w + 2, image.preference.size(), image.preference.begin());
-        image.size = Nx2CalculateImageLayout(w + 2).size;
-        LOG_INFO(Service,
-                 "nx2:gsv {} CreateNativeImage memory={} count={} size={:#x} format={} "
-                 "word7={:#x} -> id {}",
-                 ctx.GetCommand(), w[19], w[18], image.size, image.preference[6],
-                 image.preference[7], id);
+        const auto chat_layout = Nx2CalculateChatImageLayout(image.preference.data());
+        if (chat_layout) {
+            image.size = chat_layout->size;
+            image.stride = chat_layout->stride;
+        } else {
+            image.size = Nx2CalculateImageLayout(w + 2).size;
+            image.stride = image.size;
+        }
+        if (chat_layout) {
+            LOG_INFO(Service,
+                     "nx2:gsv {} CreateNativeImage memory={} count={} chat camera {}x{} {}x{:#x} "
+                     "stride={:#x} -> id {}",
+                     ctx.GetCommand(), w[19], w[18], chat_layout->width, chat_layout->height,
+                     image.count, image.size, image.stride, id);
+        } else {
+            LOG_INFO(Service,
+                     "nx2:gsv {} CreateNativeImage memory={} count={} size={:#x} format={} "
+                     "word7={:#x} -> id {}",
+                     ctx.GetCommand(), w[19], w[18], image.size, image.preference[6],
+                     image.preference[7], id);
+        }
+        // GameChat's camera images are never written with no camera in the session; hand NVN a blank
+        // image instead of whatever the game's heap held.
+        u64 address{};
+        u64 bound{};
+        if (chat_layout) {
+            if (const auto memory = m_objects->memories.find(image.memory);
+                memory != m_objects->memories.end()) {
+                address = memory->second.address;
+                bound = memory->second.size;
+            }
+        }
+        const u64 blank = bool{chat_layout} ? std::min(bound, image.count * image.stride) : 0;
+        if (blank != 0) {
+            std::vector<u8> zeros(static_cast<size_t>(blank));
+            system.ApplicationMemory().WriteBlock(address, zeros.data(), zeros.size());
+            LOG_DEBUG(Service, "nx2:gsv {} zeroed the camera pool at {:#x}+{:#x}", ctx.GetCommand(),
+                      address, blank);
+        }
         TipcReplyWords(ctx, {id});
     }
 
@@ -4968,71 +5059,135 @@ private:
     // the camera pool (1211) got memory for none of its images.
     void CalculateChatImagePoolSize(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
-        const auto layout = Nx2CalculateImageLayout(w + 2);
-        const u64 size = layout.size * std::max<u32>(w[18], 1);
-        LOG_DEBUG(Service, "nx2:gsv 1291 {}x{} count={} -> size={:#x}", layout.width,
-                  layout.height, w[18], size);
+        const u32 count = std::max<u32>(w[18], 1);
+        u64 size{};
+        u64 alignment{};
+        u32 width{};
+        u32 height{};
+        if (const auto chat = Nx2CalculateChatImageLayout(w + 2)) {
+            size = chat->stride * (count - 1) + chat->size;
+            alignment = chat->alignment;
+            width = chat->width;
+            height = chat->height;
+        } else {
+            const auto layout = Nx2CalculateImageLayout(w + 2);
+            size = layout.size * count;
+            alignment = layout.alignment;
+            width = layout.width;
+            height = layout.height;
+        }
+        LOG_DEBUG(Service, "nx2:gsv 1291 {}x{} count={} -> size={:#x}", width, height, w[18],
+                  size);
         TipcReplyWords(ctx, {static_cast<u32>(size), static_cast<u32>(size >> 32),
-                             static_cast<u32>(layout.alignment),
-                             static_cast<u32>(layout.alignment >> 32)});
+                             static_cast<u32>(alignment), static_cast<u32>(alignment >> 32)});
     }
 
     // 428(u32 native image handle) nn::gpu::sdk::QueryNativeImage and 426(u32 handle, u32, u32
-    // address space, u8 permission) nn::gpu::sdk::MapNativeImage, used by NVN for images another
-    // server created (GameChat's camera pool from 1211). Reply words 3-4 the GPU address of the
-    // image (426 only; GPU == CPU address, see Nx2NativeObjects::Memory), 5-6 the u64 offset of
-    // the image in its memory, 7-38 a GpuOunceUserImageDescriptor and 39 the flags. The SDK
-    // requires descriptor byte 0x00 == 1, byte 0x20 == 1 and a non-zero size at 0x2c (offset at
-    // 0x28); NVN reads (width - 1) | (height - 1) << 16 at 0x08 and the layout kind at 0x24 (1
-    // takes RGBA formats 0x25/0x37/0x38, 2 the 0x99-0x9c formats). Block height and pitch use
-    // the 429 preference words (0x10, 0x14), a guess.
+    // address space, u8 permission) nn::gpu::sdk::MapNativeImage, used by NVN's
+    // nvnNativeImageInitialize for images another server created: GameChat's camera pool from 1211
+    // and the feature image pools of 311/321/615/811/1611. The reply is the console's, as
+    // nn::gpu::sdk parses it: words 3-4 the mapped image (426) or the image memory's base (428),
+    // 5-6 the mapped range's last address (426) or 0, 7-38 a GpuOunceUserImageDescriptor and 39 the
+    // flags. The descriptor is {1, 0, extent, 0, 0x0101000001, offset | size << 32}: kind 1 at 0x00,
+    // the extent at 0x08, memory kind 1 at 0x20 with the GPU kind at 0x23 and the layout kind 1 at
+    // 0x24, the image's offset in its memory at 0x28 and its size at 0x2c. NVN takes the extent from
+    // 0x08 and the layout kind from 0x24, and nn::gpu::sdk refuses a descriptor that is not kind 1
+    // with memory kind 1 and a size, which is what the abort in nvnNativeImageInitialize was.
     void QueryNativeImage(HLERequestContext& ctx) {
         const u32 handle = ctx.CommandBuffer()[2];
         if (QueryDecoderImage(ctx, handle)) {
             return;
         }
+        const bool map = ctx.GetCommand() == 426;
         std::array<u32, 16> preference{};
         u64 image_offset = 0;
+        u64 image_size = 0;
         u64 memory_address = 0;
+        u64 gpu_address = 0;
+        u32 dims = 0;
+        bool register_mapping = false;
         {
             std::scoped_lock lk{m_objects->mutex};
             auto it = m_objects->images.upper_bound(handle);
             if (it != m_objects->images.begin()) {
                 --it;
-                if (handle - it->first < it->second.count) {
-                    preference = it->second.preference;
-                    image_offset = (handle - it->first) * it->second.size;
-                    if (const auto memory = m_objects->memories.find(it->second.memory);
-                        memory != m_objects->memories.end()) {
-                        memory_address = memory->second.address;
+                auto& pool = it->second;
+                const u64 index = handle - it->first;
+                const u64 stride = pool.stride != 0 ? pool.stride : pool.size;
+                if (index < pool.count && !pool.decoder && memory_address_ready(pool, memory_address)) {
+                    preference = pool.preference;
+                    image_offset = index * stride;
+                    image_size = pool.size;
+                    dims = preference[2];
+                    if (map) {
+                        const u64 cpu_address = memory_address + image_offset;
+                        auto& maps = pool.user_maps[handle];
+                        if (maps.empty()) {
+                            // The image's own address, as the decoder images use: nvnTexture* samples
+                            // it and the renderer's page table resolves it.
+                            gpu_address = cpu_address;
+                            register_mapping = true;
+                        } else {
+                            // A second live map of one image (nn::gpu::sdk maps it read-only and
+                            // read-write) needs its own VA, or nn::gpu::sdk's address-space tree
+                            // aborts on the collision.
+                            const u64 aligned_size = Common::AlignUp(image_size, u64{0x10000});
+                            gpu_address = m_objects->next_alias_va;
+                            m_objects->next_alias_va += aligned_size;
+                            ++m_objects->active_aliases;
+                            register_mapping = true;
+                        }
+                        maps.push_back(gpu_address);
                     }
                 }
             }
         }
-        const auto layout = Nx2CalculateImageLayout(preference.data());
-        const u64 gpu_address = ctx.GetCommand() == 426 ? memory_address + image_offset : 0;
+        if (register_mapping && image_size != 0) {
+            Nvidia::Devices::Nx2GpuMemoryRegistry::Get().MapAt(
+                gpu_address, memory_address + image_offset, image_size);
+        }
         std::array<u32, 37> words{};
-        words[0] = static_cast<u32>(gpu_address);
-        words[1] = static_cast<u32>(gpu_address >> 32);
-        words[2] = static_cast<u32>(image_offset);
-        words[3] = static_cast<u32>(image_offset >> 32);
+        if (map) {
+            const u64 last = gpu_address + image_size - 1;
+            words[0] = static_cast<u32>(gpu_address);
+            words[1] = static_cast<u32>(gpu_address >> 32);
+            words[2] = static_cast<u32>(last);
+            words[3] = static_cast<u32>(last >> 32);
+        } else {
+            // nn::gpu::sdk reads this second address as the image's base and adds the descriptor's
+            // offset to it, so it is the memory's base, not the image's offset.
+            words[2] = static_cast<u32>(memory_address);
+            words[3] = static_cast<u32>(memory_address >> 32);
+        }
         u32* const desc = words.data() + 4;
         desc[0] = 1;
-        desc[1] = preference[1];
-        desc[2] = preference[2];
-        desc[4] = layout.block_height_log2;
-        desc[5] = static_cast<u32>(layout.pitch / 64);
-        desc[8] = 1;
+        desc[2] = dims;
+        desc[8] = 0x01000001;
         desc[9] = 1;
-        desc[11] = static_cast<u32>(layout.size);
-        LOG_WARNING(Service, "(STUBBED) nx2:gsv {} handle={} {}x{} size={:#x} gpu={:#x}",
-                    ctx.GetCommand(), handle, layout.width, layout.height, layout.size,
-                    gpu_address);
+        desc[10] = map ? 0 : static_cast<u32>(image_offset);
+        desc[11] = static_cast<u32>(image_size);
+        if (image_size == 0) {
+            LOG_WARNING(Service, "nx2:gsv {} native image {} names no image with bound memory",
+                        ctx.GetCommand(), handle);
+        }
+        LOG_INFO(Service, "nx2:gsv {} native image {} {}x{} at {:#x}+{:#x}{}",
+                 ctx.GetCommand(), handle, (dims & 0xFFFF) + 1, (dims >> 16) + 1, memory_address,
+                 image_offset, map ? fmt::format(", mapped at {:#x}", gpu_address) : "");
         IPC::ResponseBuilder rb{ctx, static_cast<u32>(2 + words.size())};
         rb.PushRaw<u32>(ResultSuccess.raw);
         for (const u32 w : words) {
             rb.Push<u32>(w);
         }
+    }
+
+    // Whether the pool's memory is bound, and its CPU address in `address`.
+    bool memory_address_ready(const Nx2NativeObjects::Image& pool, u64& address) {
+        const auto memory = m_objects->memories.find(pool.memory);
+        if (memory == m_objects->memories.end() || memory->second.address == 0) {
+            return false;
+        }
+        address = memory->second.address;
+        return true;
     }
 
     // 428/426 for a decoder output image (Fire Emblem: Fortune's Weave's movie player blits each
@@ -5090,10 +5245,10 @@ private:
                     // Simultaneous 426 maps of the same image (e.g. different permission flags)
                     // need distinct GPU VAs or nnSdk's address-space mapping tree aborts on collision.
                     const u64 aligned_size = Common::AlignUp(size, u64{0x10000});
-                    gpu_address = m_objects->next_decoder_alias_va;
-                    m_objects->next_decoder_alias_va += aligned_size;
+                    gpu_address = m_objects->next_alias_va;
+                    m_objects->next_alias_va += aligned_size;
                     image->second.alias_gpu_vas.push_back(gpu_address);
-                    ++m_objects->active_decoder_aliases;
+                    ++m_objects->active_aliases;
                     register_mapping = true;
                     if (!Nvidia::Devices::Nx2GpuMemoryRegistry::Get().DeviceAddressOf(cpu_address)) {
                         image->second.owns_backing = true;
@@ -5140,7 +5295,8 @@ private:
     };
 
     // 427(u32 handle, u32 address space, u64 address, u64 last address): undoes a 426. The last
-    // unmap of a decoder image drops the GPU mapping 426 made.
+    // unmap of a decoder image drops the GPU mapping 426 made; a user image's mapping goes back to
+    // the renderer's page table.
     void UnmapNativeImage(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
         const u32 handle = w[2];
@@ -5160,9 +5316,9 @@ private:
                 auto alias_it = std::ranges::find(img.alias_gpu_vas, unmap_va);
                 if (alias_it != img.alias_gpu_vas.end()) {
                     img.alias_gpu_vas.erase(alias_it);
-                    if (m_objects->active_decoder_aliases > 0 &&
-                        --m_objects->active_decoder_aliases == 0) {
-                        m_objects->next_decoder_alias_va = 0xB000000000ULL;
+                    if (m_objects->active_aliases > 0 &&
+                        --m_objects->active_aliases == 0) {
+                        m_objects->next_alias_va = 0xB000000000ULL;
                     }
                     drop.unmaps.emplace_back(unmap_va, img.size);
                 } else if (img.primary_mapped) {
@@ -5183,11 +5339,35 @@ private:
                                        final_drop.unmaps.end());
                     drop.release = final_drop.release;
                 }
+            } else if (const auto pool_it = m_objects->images.upper_bound(handle);
+                       pool_it != m_objects->images.begin()) {
+                auto& pool = std::prev(pool_it)->second;
+                if (!pool.decoder && handle - std::prev(pool_it)->first < pool.count) {
+                    if (const auto maps = pool.user_maps.find(handle); maps != pool.user_maps.end()) {
+                        auto va = std::ranges::find(maps->second, unmap_va);
+                        if (va != maps->second.end()) {
+                            maps->second.erase(va);
+                            drop.unmaps.emplace_back(unmap_va, pool.size);
+                            ReleaseAliasVa(unmap_va);
+                        }
+                    }
+                }
             }
         }
         LOG_DEBUG(Service, "nx2:gsv 427 image {} [{:#x}, {:#x}]", handle, unmap_va, Pair(w, 6));
         DropDecoderMapping(drop);
         TipcReplyWords(ctx, {});
+    }
+
+    // Gives an alias VA back (called with m_objects->mutex held). Alias VAs start above the 39-bit
+    // address space, so no CPU address is ever one.
+    void ReleaseAliasVa(u64 va) {
+        if (va < 0xB000000000ULL) {
+            return;
+        }
+        if (m_objects->active_aliases > 0 && --m_objects->active_aliases == 0) {
+            m_objects->next_alias_va = 0xB000000000ULL;
+        }
     }
 
     // The ranges 426 mapped for an image, if it did; called with m_objects->mutex held.
@@ -5201,12 +5381,12 @@ private:
         }
         image.alias_gpu_vas.clear();
         if (alias_count > 0) {
-            m_objects->active_decoder_aliases =
-                alias_count >= m_objects->active_decoder_aliases
+            m_objects->active_aliases =
+                alias_count >= m_objects->active_aliases
                     ? 0
-                    : m_objects->active_decoder_aliases - alias_count;
-            if (m_objects->active_decoder_aliases == 0) {
-                m_objects->next_decoder_alias_va = 0xB000000000ULL;
+                    : m_objects->active_aliases - alias_count;
+            if (m_objects->active_aliases == 0) {
+                m_objects->next_alias_va = 0xB000000000ULL;
             }
         }
         const bool had_primary = std::exchange(image.mapped_here, false);
@@ -5221,6 +5401,15 @@ private:
                 drop.release = std::pair{cpu_address, image.size};
             }
         }
+        // A user image's 426 maps (GameChat's camera pool), both the image's own address and the
+        // aliases of a second live map: their page-table ranges go too.
+        for (const auto& [id, vas] : image.user_maps) {
+            for (const u64 va : vas) {
+                drop.unmaps.emplace_back(va, image.size);
+                ReleaseAliasVa(va);
+            }
+        }
+        image.user_maps.clear();
         return drop;
     }
 
