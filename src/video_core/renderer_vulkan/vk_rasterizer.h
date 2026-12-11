@@ -474,8 +474,6 @@ private:
         VkExtent2D extent{};
         /// The rect the camera's scene was drawn in, which the game may pad its targets beyond.
         VkExtent2D camera_extent{};
-        /// This frame's camera was taken at the draw's rect because its size read unwritten.
-        bool camera_unwritten{};
 
         /// The scene render targets' size: larger than the camera's rect where the game pads them.
         VkExtent2D image_extent{};

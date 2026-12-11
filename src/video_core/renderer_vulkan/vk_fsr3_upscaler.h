@@ -71,6 +71,11 @@ public:
     [[nodiscard]] VkSampler PointSampler() const noexcept {
         return *point_sampler;
     }
+    /// For a copy that stretches a smaller scene rect over the render size: point filtering
+    /// would repeat its rows and columns.
+    [[nodiscard]] VkSampler LinearSampler() const noexcept {
+        return *linear_sampler;
+    }
 
 private:
     class Pass;

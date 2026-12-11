@@ -5982,7 +5982,6 @@ void RasterizerVulkan::ApplyOcarinaCamera(const ImageView& color, const OcarinaC
     oot_motion.camera_channel = channel;
     oot_motion.extent = extent;
     oot_motion.camera_extent = scene_rect;
-    oot_motion.camera_unwritten = unwritten;
     oot_motion.image_extent = {color.size.width, color.size.height};
     oot_motion.current = camera.current;
     oot_motion.previous = camera.previous;
@@ -6440,8 +6439,7 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
                                                    render_trace_frame, jitter,
                                                    {depth.size.width, depth.size.height},
                                                    {color.size.width, color.size.height},
-                                                   oot_motion.camera_extent,
-                                                   oot_motion.camera_unwritten);
+                                                   oot_motion.camera_extent);
         if (!recorded) {
             return fail("temporal upscaler declined the frame");
         }

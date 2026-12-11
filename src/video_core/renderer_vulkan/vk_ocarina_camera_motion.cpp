@@ -800,6 +800,13 @@ struct OcarinaUpscaler::Impl {
 #endif
         return fsr->PointSampler();
     }
+    /// The colour copy's sampler: a stretched scene rect is filtered, not repeated.
+    VkSampler ColorSampler(bool stretched) const {
+#ifdef EGLANTINE_STREAMLINE
+        if (dlss) return dlss->PointSampler();
+#endif
+        return stretched ? fsr->LinearSampler() : fsr->PointSampler();
+    }
     VkImageView OutputView() const {
 #ifdef EGLANTINE_STREAMLINE
         if (dlss) return dlss->OutputView();
@@ -813,8 +820,6 @@ struct OcarinaUpscaler::Impl {
     std::unique_ptr<ActorOverlayShared> actor_shared;
     std::array<std::unique_ptr<OcarinaFrameSlot>, 4> slots;
     std::optional<u64> last_frame;
-    /// The frame whose camera came from a draw's rect rather than the camera's own size.
-    std::optional<u64> unwritten_frame;
     Matrix last_view_projection{};
     vk::Image native_scene;
     vk::ImageView native_scene_view;
@@ -975,8 +980,7 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
                             const Matrix& current, const Matrix& previous,
                             const OcarinaActorMesh& mesh, VkImage depth_image, u64 frame,
                             std::array<f32, 2> jitter, VkExtent2D depth_extent,
-                            VkExtent2D color_extent, VkExtent2D camera_extent,
-                            bool camera_unwritten) {
+                            VkExtent2D color_extent, VkExtent2D camera_extent) {
     auto& state = *impl;
     if (state.last_frame == frame || state.Failed()) {
         return false;
@@ -985,15 +989,7 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
                               ? VideoCommon::OcarinaClipToPreviousClip(current,
                                                                        state.last_view_projection)
                               : std::nullopt;
-    // A camera taken at the draw's rect may hold the previous frame's matrices, so the frame starts
-    // its history over instead of reprojecting along motion it cannot vouch for, and so does the
-    // frame after it, which would otherwise reproject through that matrix.
-    const bool after_unwritten = state.unwritten_frame &&
-                                 *state.unwritten_frame != frame &&
-                                 *state.unwritten_frame + 1 >= frame;
-    const bool reset = VideoCommon::OcarinaHistoryReset(state.last_frame, frame, recorded) ||
-                       camera_unwritten || after_unwritten;
-    state.unwritten_frame = camera_unwritten ? std::optional{frame} : std::nullopt;
+    const bool reset = VideoCommon::OcarinaHistoryReset(state.last_frame, frame, recorded);
     // The history, and the actors in it, are projected through the camera it was recorded with, so a
     // frame that keeps it never mixes that camera with the guest's own previous one.
     const Matrix& history_camera = reset ? previous : state.last_view_projection;
@@ -1050,11 +1046,13 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     state.motion_pass.Record(state.scheduler, state.queue.UpdateData(),
                              {*transform, jitter, depth_scale}, *resources.motion,
                              *resources.depth, extent, active_overlay);
+    const std::array<f32, 2> color_scale = SourceScale(camera_extent, color_extent);
+    const bool stretched = color_scale[0] != 1.0f || color_scale[1] != 1.0f;
     state.queue.Acquire(state.scheduler, 2);
-    state.queue.AddSampledImage(color, sampler);
+    state.queue.AddSampledImage(color, state.ColorSampler(stretched));
     state.queue.AddImage(*resources.color_view);
     state.color_pass.Record(state.scheduler, state.queue.UpdateData(), *resources.color, extent,
-                            SourceScale(camera_extent, color_extent));
+                            color_scale);
 
     VkImageView bias_view{};
     VkImage bias_image{};
