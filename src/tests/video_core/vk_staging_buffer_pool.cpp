@@ -142,7 +142,7 @@ TEST_CASE("Vulkan staging: a request no heap can hold returns nothing", "[vulkan
     REQUIRE_THROWS_AS(pool.Request(impossible, Vulkan::MemoryUsage::DeviceLocal, true),
                       Vulkan::vk::Exception);
 
-    const auto fits = pool.TryRequest(1 << 20, Vulkan::MemoryUsage::Download, true);
+    auto fits = pool.TryRequest(1 << 20, Vulkan::MemoryUsage::Download, true);
     REQUIRE(fits);
     CHECK(fits->buffer != VK_NULL_HANDLE);
     CHECK(fits->mapped_span.size() == (1u << 20));
