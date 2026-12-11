@@ -6335,8 +6335,25 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
                                                 refusal.camera_width, refusal.camera_height,
                                                 refusal.target_width, refusal.target_height));
     }
-    if (oot_motion.depth_frame != render_trace_frame) {
+    // The depth reader's dispatch is skipped while its pipeline builds, and the view it records is
+    // the scene depth itself, so the last one stands in for a frame that skipped it. The address
+    // and size checks below still refuse a frame whose scene depth moved.
+    constexpr u64 MaxDepthReuseFrames = 600;
+    const bool depth_reused = oot_motion.depth_frame != render_trace_frame &&
+                              oot_motion.depth_frame != 0 &&
+                              render_trace_frame - oot_motion.depth_frame <= MaxDepthReuseFrames;
+    if (oot_motion.depth_frame != render_trace_frame && !depth_reused) {
         return fail("no scene depth this frame");
+    }
+    if (depth_reused) {
+        ++oot_depth_reuse_count;
+        if (const u64 window = render_trace_frame / 600; window != oot_depth_reuse_window) {
+            oot_depth_reuse_window = window;
+            LOG_INFO(Render_Vulkan,
+                     "Ocarina temporal: {} frames in the last 600 reused the last scene depth",
+                     oot_depth_reuse_count);
+            oot_depth_reuse_count = 0;
+        }
     }
     if (oot_motion.camera_channel != gpu_memory || oot_motion.depth_channel != gpu_memory) {
         return fail("camera and depth from another channel");

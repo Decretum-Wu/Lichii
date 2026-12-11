@@ -501,6 +501,8 @@ private:
     std::optional<u64> oot_jitter_frame;
     u32 oot_jitter_phases{8}; ///< Halton sequence length for the last FSR frame's scale
     bool oot_upscale_at_scene{true}; ///< the last FSR frame was evaluated at the scene's rect
+    u32 oot_depth_reuse_count{}; ///< frames that took the last scene depth, per 600-frame window
+    u64 oot_depth_reuse_window{}; ///< the window the count covers
     std::optional<u64> oot_4k_scene_frame;
     VkImage oot_4k_guest_present{};
     std::optional<u64> oot_effects_frame;
