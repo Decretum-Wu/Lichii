@@ -36,6 +36,7 @@ std::array<f32, 16> ViewProjection(f32 yaw_degrees, f32 x, f32 z) {
         -s,    0.0f, -c,     s * x + c * z,
     };
 }
+using VideoCommon::CameraAtViewport;
 using VideoCommon::DecodeOcarinaCamera;
 using VideoCommon::MatchOcarinaCameraDraw;
 using VideoCommon::OcarinaCameraIssue;
@@ -130,6 +131,24 @@ TEST_CASE("Ocarina camera takes the rect its draw rasterized", "[video_core][oca
           OcarinaCameraMatch::None);
     CHECK(MatchOcarinaCameraDraw(427, 240, 864, 480, {0.0f, 0.0f, 432.0f, 240.0f}) ==
           OcarinaCameraMatch::None);
+}
+
+TEST_CASE("Ocarina camera takes the draw's rect while its size fields are unwritten",
+          "[video_core][ocarina]") {
+    auto unwritten = Camera(0.0f, 0.0f);
+    const auto camera = CameraAtViewport(unwritten, 864, 480);
+    REQUIRE(camera.issue == OcarinaCameraIssue::None);
+    CHECK(camera.width == 864);
+    CHECK(camera.height == 480);
+    CHECK(camera.current[0] == 100.0f);
+    CHECK(camera.previous[0] == 200.0f);
+    CHECK(CameraAtViewport(unwritten, 0, 480).issue == OcarinaCameraIssue::Extent);
+    CHECK(CameraAtViewport(unwritten, 100, 50).issue == OcarinaCameraIssue::Extent);
+    CHECK(CameraAtViewport(std::span{unwritten}.first(8), 864, 480).issue ==
+          OcarinaCameraIssue::ShortBuffer);
+    auto empty = Camera(0.0f, 0.0f);
+    empty[0xa8 / sizeof(f32)] = 0.0f;
+    CHECK(CameraAtViewport(empty, 864, 480).issue == OcarinaCameraIssue::Projection);
 }
 
 TEST_CASE("Ocarina jitter keeps the viewport's right and bottom edges where AMD truncates them",
