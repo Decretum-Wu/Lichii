@@ -860,6 +860,48 @@ TEST_CASE("Shader cache v2: a program is recorded once per lowering", "[video_co
     REQUIRE(V2::ProgramStamp(log.parsed.live[0].payload) == (program.lowering_stamp ^ 1));
 }
 
+TEST_CASE("Shader cache v2: a cache written by one session is read by the next",
+          "[video_core][shader_cache_v2]") {
+    TempDir temp;
+    const auto file = temp.path / "cache.bin";
+    const V2::ProgramRecord program = LowerTestProgram(PlainProgram, false, 0);
+    {
+        // A session: the cache opens on a folder with no log, records the program it lowered, and
+        // ends without a save of its own (the writer drains as it is destroyed)
+        V2::Cache cache{file};
+        cache.RecordProgram(program);
+    }
+    REQUIRE(std::filesystem::exists(file));
+    REQUIRE(std::filesystem::file_size(file) > 0);
+
+    // The next session reads that file, and the program it holds needs no lowering again
+    V2::Cache cache{file};
+    const V2::LogFile log = V2::ReadLogFile(file);
+    REQUIRE(log.parsed.stats.file_size == std::filesystem::file_size(file));
+    REQUIRE(log.parsed.live.size() == 1);
+    cache.LoadPrograms(log.parsed.live);
+    const V2::FoundProgram found = cache.FindProgram(V2::ProgramKeyInputsOf(program));
+    REQUIRE(found.lookup == V2::ProgramLookup::Hit);
+    REQUIRE(found.code != nullptr);
+    // The session that reads a record doesn't write it again
+    cache.RecordProgram(program);
+    REQUIRE(cache.Writer().Drain(5s));
+    REQUIRE(V2::ReadLogFile(file).parsed.live.size() == 1);
+}
+
+TEST_CASE("Shader cache v2: a session that records nothing leaves no file",
+          "[video_core][shader_cache_v2]") {
+    TempDir temp;
+    const auto file = temp.path / "cache.bin";
+    {
+        V2::Cache cache{file};
+    }
+    // A boot that finds no file is not the same as one that finds an empty one, and an untouched
+    // cache writes none
+    REQUIRE_FALSE(std::filesystem::exists(file));
+    REQUIRE(V2::ReadLogFile(file).parsed.stats.file_size == 0);
+}
+
 TEST_CASE("Shader cache v2: the precache lowers as the emulator does", "[video_core][shader_cache_v2]") {
     // The layout the precache wrote before it called the emulator's lowering
     const auto lowered = Shader::Ampere::LowerToMaxwell(PlainProgram, false, true, {},

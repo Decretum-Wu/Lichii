@@ -24,6 +24,14 @@ CacheWriter::~CacheWriter() {
                     queued_records, Common::FS::PathToUTF8String(file));
     }
     thread.request_stop();
+    // What this session stored: a log that says 0 here kept nothing, and one that says a size kept
+    // what the next boot reads back
+    const WriterStats totals = Stats();
+    LOG_INFO(Common_Filesystem,
+             "Shader cache {}: {} records, {} bytes written this session, {} put off, {} failed, "
+             "{} dropped",
+             Common::FS::PathToUTF8String(file), totals.written_records, totals.written_bytes,
+             totals.busy, totals.failed, totals.dropped);
 }
 
 void CacheWriter::Append(RecordKind kind, u64 key, std::span<const u8> payload) {
@@ -150,6 +158,15 @@ void CacheWriter::WriteQueued(std::unique_lock<std::mutex>& lock) {
         queued_records += count;
         first_queued = first;
         retry_at = Clock::now() + options.retry;
+        // One line per session: without it a session whose writes all fail looks in the log like
+        // one that had nothing to write
+        if (stats.busy + stats.failed == 1) {
+            LOG_WARNING(Common_Filesystem, "Shader cache {}: a write {}, {} records wait for it",
+                        Common::FS::PathToUTF8String(file),
+                        result == WriteResult::Busy ? "is put off while another process holds it"
+                                                    : "failed",
+                        queued_records);
+        }
         break;
     case WriteResult::OtherVersion:
         if (stats.dropped == 0) {

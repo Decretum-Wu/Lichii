@@ -1536,11 +1536,17 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         }));
     cache_v2->LoadPrograms(log_v2->parsed.live);
     const CacheV2::LogStats& stats = log_v2->parsed.stats;
+    // A cache read as nothing is either one the session before never wrote or one that is gone
+    // (a player clearing it for a graphics test, or a cleaner): the reason a boot recompiles
+    // everything is only answerable when the log says which
+    const char* const file_state = stats.file_size != 0 ? ""
+                                   : Common::FS::Exists(pipeline_cache_filename) ? " (empty file)"
+                                                                                 : " (no file)";
     LOG_INFO(Render_Vulkan,
-             "Shader cache v2: {} bytes, {} live records, {} superseded, {} tombstones, {} "
+             "Shader cache v2: {} bytes{}, {} live records, {} superseded, {} tombstones, {} "
              "damaged headers, {} damaged records, {} bytes skipped, {} bytes cut off",
-             stats.file_size, stats.live, stats.superseded, stats.tombstones, stats.bad_headers,
-             stats.bad_payloads, stats.skipped_bytes, stats.torn_tail_bytes);
+             stats.file_size, file_state, stats.live, stats.superseded, stats.tombstones,
+             stats.bad_headers, stats.bad_payloads, stats.skipped_bytes, stats.torn_tail_bytes);
     std::vector<u64> expired_sessions;
     used_pipelines =
         UsedPipelinesFromLog(log_v2->parsed.live, MaxUsedPipelineAge(device), expired_sessions);

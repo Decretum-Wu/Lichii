@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <optional>
 #include <system_error>
 
 #include "common/fs/file.h"
@@ -24,10 +25,18 @@ using Common::FS::IOFile;
 /// How many bytes LogBuilder writes at once
 constexpr size_t WriteChunk = 4 * 1024 * 1024;
 
-u64 FileSize(const std::filesystem::path& file) {
+/// The file's size, or nothing when it can't be read. A size that is unknown is never taken for an
+/// empty file: writing a fresh header over a log that is still there loses every record in it.
+std::optional<u64> FileSize(const std::filesystem::path& file) {
     std::error_code error;
     const auto size = std::filesystem::file_size(file, error);
-    return error ? 0 : static_cast<u64>(size);
+    if (error == std::make_error_condition(std::errc::no_such_file_or_directory)) {
+        return 0;
+    }
+    if (error) {
+        return std::nullopt;
+    }
+    return static_cast<u64>(size);
 }
 
 /// Writes `bytes` to a temporary file, commits it to the disk and renames it over `file`
@@ -119,7 +128,11 @@ WriteResult AppendToLog(const std::filesystem::path& file, std::span<const u8> r
     if (lock.Busy()) {
         return WriteResult::Busy;
     }
-    const u64 size = FileSize(file);
+    const std::optional<u64> file_size = FileSize(file);
+    if (!file_size) {
+        return WriteResult::Failed;
+    }
+    const u64 size = *file_size;
     std::vector<u8> bytes;
     if (size < FileHeaderSize) {
         // New, or cut off within its header before any record was written

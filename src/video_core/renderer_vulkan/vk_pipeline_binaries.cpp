@@ -6,6 +6,7 @@
 #include <span>
 #include <vector>
 
+#include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "video_core/nx2_stutter_trace.h"
@@ -219,11 +220,16 @@ std::unique_ptr<PipelineBinaries> PipelineBinaries::Open(const Device& device,
         return nullptr;
     }
     const ShaderCacheV2::DriverBlobCounts counts = binaries->store.Counts();
+    const auto driver_file = directory / ShaderCacheV2::DriverFileName;
+    // As for the log: a store read as nothing is either new or gone, and only the file says which
+    const char* const file_state = counts.loaded_bytes != 0            ? ""
+                                   : Common::FS::Exists(driver_file) ? " (empty file)"
+                                                                     : " (no file)";
     LOG_INFO(Render_Vulkan,
              "Driver blobs (VK_KHR_pipeline_binary): {} pipelines stored for this driver ({} "
-             "bytes) in {}",
-             counts.loaded, counts.loaded_bytes,
-             Common::FS::PathToUTF8String(directory / ShaderCacheV2::DriverFileName));
+             "bytes){} in {}",
+             counts.loaded, counts.loaded_bytes, file_state,
+             Common::FS::PathToUTF8String(driver_file));
     return binaries;
 }
 
