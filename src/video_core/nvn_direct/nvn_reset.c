@@ -42,6 +42,8 @@ extern char __start_nvn_direct_data[] __attribute__((weak)), __stop_nvn_direct_d
 int nvn_direct_threads_left(void); // nvn_shutdown.c
 
 static unsigned char* g_initial_data KEPT;
+_Atomic uint64_t g_sg_gen KEPT = 1;
+_Atomic uint64_t g_lzgen KEPT = 1;
 
 __attribute__((constructor)) static void keep_initial_data(void) {
     const size_t size = (size_t)(DATA_END - DATA_BEGIN);
@@ -62,6 +64,8 @@ int nvn_direct_reset(void) {
     }
     memcpy(DATA_BEGIN, g_initial_data, (size_t)(DATA_END - DATA_BEGIN));
     memset(BSS_BEGIN, 0, (size_t)(BSS_END - BSS_BEGIN));
+    ++g_sg_gen;
+    ++g_lzgen;
     g_t0_ns = now_ns(); // (the game's clock: nvnDeviceGetCurrentTimestampInNanoseconds)
     return 1;
 }

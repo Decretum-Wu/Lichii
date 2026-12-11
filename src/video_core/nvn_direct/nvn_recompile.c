@@ -487,7 +487,8 @@ static void disk_open(void) {
     const char* t = getenv("DM_TEMP");
     if (!t || !*t) return;
     // (and to the render scale, which RescalingPass bakes into the SPIR-V)
-    const uint64_t stamp[2] = {NVN_RECOMPILE_STAMP, (uint64_t)V.props.vendorID << 48 ^ (uint64_t)V.props.deviceID << 32 ^ V.props.driverVersion ^
+    const uint64_t translation = vka_loop_checks_disabled() ? ~(uint64_t)NVN_RECOMPILE_STAMP : NVN_RECOMPILE_STAMP;
+    const uint64_t stamp[2] = {translation, (uint64_t)V.props.vendorID << 48 ^ (uint64_t)V.props.deviceID << 32 ^ V.props.driverVersion ^
                                                     (vka_scale_on() ? ((uint64_t)vka_scale_up << 8 | vka_scale_shift) * 0x9E3779B97F4A7C15ull : 0)};
     char path[1024]; snprintf(path, sizeof path, "%s/vk_recompiled.bin", t);
     FILE* f = fopen(path, "rb"); unsigned n = 0; int64_t good = 0, end = 0;

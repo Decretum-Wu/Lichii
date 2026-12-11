@@ -171,6 +171,7 @@ int vka_dev_ext(const char *name);                  // vka_dev.c (Lichii): the h
 int vka_async_pipelines(void);                     // vka_dev.c: Lichii's asynchronous shader building setting (nvn_direct_device.async_pipelines)
 int vka_prewarm_all_pipelines(void);               // vka_dev.c: Lichii's per-game Precompile All Shaders request
 int vka_host_tick_done(uint64_t tick);             // vka_dev.c: Lichii's GPU work up to its scheduler's tick is done: 1, not yet 0, not known -1 (nvn_direct_device.tick_done)
+int vka_loop_checks_disabled(void);
 void vka_pipeline_notify(int built);                // vka_dev.c: a pipeline made off the frame path starts (0) or is done (1): the host's "building shaders"
 void vka_stop(void);                                // vka_dev.c: as after a hang nothing more is submitted and every fence reads as done, silently; waits return at once
 int vka_stopping(void);

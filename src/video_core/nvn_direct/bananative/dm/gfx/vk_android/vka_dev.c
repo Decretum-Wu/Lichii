@@ -23,7 +23,8 @@ void vka_qlock(void) { if (g_adopt.queue_lock) g_adopt.queue_lock(g_adopt.queue_
 void vka_qunlock(void) { if (g_adopt.queue_unlock) g_adopt.queue_unlock(g_adopt.queue_context); else pthread_mutex_unlock(&V.qmu); }
 int vka_async_pipelines(void) { return g_adopt.async_pipelines; }
 int vka_prewarm_all_pipelines(void) { return g_adopt.prewarm_all_pipelines; }
-int vka_host_tick_done(uint64_t tick) { return !g_adopt.tick_done || g_adopt.tick_done(g_adopt.tick_context, tick); }
+int vka_host_tick_done(uint64_t tick) { return g_adopt.tick_done ? g_adopt.tick_done(g_adopt.tick_context, tick) : 1; }
+int vka_loop_checks_disabled(void) { return g_adopt.disable_shader_loop_safety_checks; }
 uint32_t vka_scale_up = 1, vka_scale_shift;
 int nvn_direct_adopt_device(const nvn_direct_device *d) {
     // (the array of extension names is the caller's, for the call: the replay keeps its own copy; the names live as long as the device)

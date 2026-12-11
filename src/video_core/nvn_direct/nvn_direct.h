@@ -186,6 +186,7 @@ typedef struct nvn_direct_device {
     /// VK_EXT_pipeline_creation_cache_control): only then does the replay ask the pipeline cache
     /// alone with VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT (vka_pso.c cache_probe).
     int pipeline_creation_cache_control;
+    int disable_shader_loop_safety_checks;
     /// Translates a program stage with Lichii's shader recompiler: 1 = done,
     /// 0 = not (shader->error says why). NULL: no recompiler.
     int (*shader_translate)(void* context, const nvn_direct_shader_source* source, nvn_direct_shader* shader);

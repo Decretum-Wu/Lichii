@@ -17,6 +17,32 @@
 
 enum { ArenaSize = 4 << 20 };
 
+int vka_host_tick_done(uint64_t tick);
+unsigned vka_rc_stage_keys(int stage, uint64_t** out);
+
+static int tick_done(void* context, uint64_t tick) {
+    CHECK(tick == 42);
+    return *(int*)context;
+}
+
+static uint64_t translation_stamp(void) {
+    uint64_t* keys;
+    vka_rc_stage_keys(5, &keys);
+    free(keys);
+    const char* directory = getenv("DM_TEMP");
+    CHECK(directory != NULL);
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/vk_recompiled.bin", directory);
+    FILE* file = fopen(path, "rb");
+    CHECK(file != NULL);
+    uint32_t magic;
+    uint64_t stamp;
+    CHECK(fread(&magic, sizeof(magic), 1, file) == 1);
+    CHECK(fread(&stamp, sizeof(stamp), 1, file) == 1);
+    fclose(file);
+    return stamp;
+}
+
 static void* map_view(void* context, uint64_t address, uint64_t size, uint64_t* unmapped) {
     CHECK(address < ArenaSize && size <= ArenaSize - address);
     *unmapped = 0;
@@ -91,7 +117,7 @@ static void clear_buffer(uint8_t* arena, uint32_t value) {
     NVN(DeviceFinalize, Device);
 }
 
-static void boot(uint32_t value, uint32_t host_import) {
+static uint64_t boot(uint8_t* arena, uint32_t value, uint32_t host_import, int disable_loop_checks) {
     const VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .apiVersion = VK_API_VERSION_1_3,
@@ -134,6 +160,7 @@ static void boot(uint32_t value, uint32_t host_import) {
     };
     VkDevice device;
     CHECK(vkCreateDevice(physical, &device_info, NULL, &device) == VK_SUCCESS);
+    int completion = -1;
     nvn_direct_device replay = {
         .get_instance_proc_addr = vkGetInstanceProcAddr,
         .instance = instance,
@@ -142,11 +169,12 @@ static void boot(uint32_t value, uint32_t host_import) {
         .queue_count = 1,
         .extensions = extensions,
         .extension_count = host_import,
+        .disable_shader_loop_safety_checks = disable_loop_checks,
         .scale_up = 1,
+        .tick_done = tick_done,
+        .tick_context = &completion,
     };
     vkGetDeviceQueue(device, 0, 0, replay.queues);
-    uint8_t* arena = aligned_alloc(65536, ArenaSize);
-    CHECK(arena != NULL);
     memset(arena, 0, ArenaSize);
     const nvn_direct_memory memory = {
         .map_view = map_view,
@@ -157,7 +185,14 @@ static void boot(uint32_t value, uint32_t host_import) {
         .backing_base = arena,
     };
     CHECK(nvn_direct_adopt_device(&replay) == (int)host_import);
+    uint64_t stamp = 0;
     if (host_import) {
+        CHECK(vka_host_tick_done(42) == -1);
+        completion = 0;
+        CHECK(vka_host_tick_done(42) == 0);
+        completion = 1;
+        CHECK(vka_host_tick_done(42) == 1);
+        stamp = translation_stamp();
         nvn_direct_init(arena, ArenaSize, &memory, 1, 20);
         clear_buffer(arena, value);
         nvn_direct_stop();
@@ -167,15 +202,19 @@ static void boot(uint32_t value, uint32_t host_import) {
     }
     vkDestroyDevice(device, NULL);
     vkDestroyInstance(instance, NULL);
-    free(arena);
     if (host_import) {
         CHECK(nvn_direct_reset());
     }
+    return stamp;
 }
 
 int main(void) {
-    boot(0xa5b6c7d1, 1);
-    boot(0xa5b6c7d2, 1);
-    boot(0, 0);
+    uint8_t* arena = aligned_alloc(65536, ArenaSize);
+    CHECK(arena != NULL);
+    const uint64_t guarded = boot(arena, 0xa5b6c7d1, 1, 0);
+    CHECK(boot(arena, 0xa5b6c7d2, 1, 1) != guarded);
+    CHECK(boot(arena, 0xa5b6c7d3, 1, 0) == guarded);
+    boot(arena, 0, 0, 0);
+    free(arena);
     return 0;
 }
