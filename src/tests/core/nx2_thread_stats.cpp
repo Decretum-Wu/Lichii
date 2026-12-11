@@ -51,3 +51,21 @@ TEST_CASE("Guest thread stats name the wait of each blocking SVC", "[nx2][kernel
     static_assert(Stats::WaitOf(0x0B) == Stats::Wait::Sleep);
     CHECK(Stats::WaitOf(0x43) == Stats::Wait::Other);
 }
+
+TEST_CASE("A storm of unmapped accesses asks for the guest stacks a bounded number of times",
+          "[nx2][kernel]") {
+    // Nothing is due until something asks.
+    CHECK(Stats::TakeStackDump() == Stats::StackDump::None);
+    Stats::RequestStormStackDump();
+    CHECK(Stats::TakeStackDump() == Stats::StackDump::Storm);
+    CHECK(Stats::TakeStackDump() == Stats::StackDump::None);
+    // Requests that arrive before a dump collapses into one...
+    Stats::RequestStormStackDump();
+    Stats::RequestStormStackDump();
+    CHECK(Stats::TakeStackDump() == Stats::StackDump::Storm);
+    // ...and a storm gets three dumps in all, however many times it asks.
+    Stats::RequestStormStackDump();
+    CHECK(Stats::TakeStackDump() == Stats::StackDump::Storm);
+    Stats::RequestStormStackDump();
+    CHECK(Stats::TakeStackDump() == Stats::StackDump::None);
+}

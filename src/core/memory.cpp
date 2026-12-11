@@ -1226,6 +1226,11 @@ struct Memory::Impl {
             static std::atomic<u64> unmapped_reads{};
             if (const u64 count = unmapped_reads.fetch_add(1); count < 1000 || count % 100000 == 0) {
                 LOG_ERROR(HW_Memory, "Unmapped Read{} @ {:#016x} (#{})", sizeof(T) * 8, addr, count);
+                // A thousand of them is a loop on a bad pointer, not a probe: have the next JIT
+                // return log where every guest thread is, so the report names the loop's code.
+                if (count >= 1000) {
+                    Kernel::Nx2ThreadStats::RequestStormStackDump();
+                }
             }
             ++UnmappedReadFlag();
         }, [&](u8* host_ptr) {
@@ -1263,6 +1268,9 @@ struct Memory::Impl {
             static std::atomic<u64> unmapped_writes{};
             if (const u64 count = unmapped_writes.fetch_add(1); count < 1000 || count % 100000 == 0) {
                 LOG_ERROR(HW_Memory, "Unmapped Write{} @ {:#016x} = {:#016x}", sizeof(T) * 8, addr, u64(data));
+                if (count >= 1000) {
+                    Kernel::Nx2ThreadStats::RequestStormStackDump();
+                }
             }
         }, [&](u8* host_ptr) {
             mem_change = HandleRasterizerWrite(host_ptr, addr, sizeof(T));

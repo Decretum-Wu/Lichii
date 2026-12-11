@@ -33,10 +33,18 @@ inline void ReadSwitch() {
     g_stacks = std::getenv("EDEN_NX2_GUEST_THREAD_STACKS") != nullptr;
 }
 
-/// Whether a report asked for the stacks since the last call. The SVC handler that takes it logs
-/// them with DumpStacks, where the process's thread list can be locked.
-bool TakeStackDump();
-void DumpStacks(KernelCore& kernel, KProcess* process);
+/// Why the stacks were asked for: the periodic report (EDEN_NX2_GUEST_THREAD_STACKS), or a guest
+/// loop that spun on an unmapped address.
+enum class StackDump : u8 { None, Periodic, Storm };
+
+/// Whether a report or a storm asked for the stacks since the last call. The SVC handler that takes
+/// it logs them with DumpStacks, where the process's thread list can be locked.
+StackDump TakeStackDump();
+/// Asks for the stacks at the next system call. A guest spinning on a bad pointer (a null object,
+/// a wrong handle) reads unmapped memory thousands of times a second and names none of its code
+/// otherwise; a few per process, whether or not the options above are on.
+void RequestStormStackDump();
+void DumpStacks(KernelCore& kernel, KProcess* process, bool periodic);
 
 enum class Wait : u8 { Ipc, SyncObjects, Arbiter, CondVar, Lock, Sleep, Other, Count };
 inline constexpr size_t Waits = static_cast<size_t>(Wait::Count);

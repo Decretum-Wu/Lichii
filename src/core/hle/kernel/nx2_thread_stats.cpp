@@ -262,6 +262,11 @@ void Report(u64 now) {
 constexpr u32 StackDumps = 12;
 std::atomic<u32> g_stack_dumps_left{StackDumps};
 std::atomic<bool> g_stack_dump_due{false};
+// Storms of unmapped accesses ask for their own dumps: enough to catch the loop once it settled
+// into whatever it spins on, and few enough for a log a player sends.
+constexpr u32 StormStackDumps = 3;
+std::atomic<u32> g_storm_dumps_left{StormStackDumps};
+std::atomic<bool> g_storm_dump_due{false};
 
 void MaybeReport(u64 now) {
     std::unique_lock lk{g_report_mutex, std::try_to_lock};
@@ -283,17 +288,36 @@ void MaybeReport(u64 now) {
 
 } // Anonymous namespace
 
-bool TakeStackDump() {
-    return g_stack_dump_due.load(std::memory_order_relaxed) &&
-           g_stack_dump_due.exchange(false, std::memory_order_relaxed);
+StackDump TakeStackDump() {
+    if (g_storm_dump_due.load(std::memory_order_relaxed) &&
+        g_storm_dump_due.exchange(false, std::memory_order_relaxed)) {
+        u32 left = g_storm_dumps_left.load(std::memory_order_relaxed);
+        while (left != 0 && !g_storm_dumps_left.compare_exchange_weak(
+                                 left, left - 1, std::memory_order_relaxed)) {
+        }
+        return StackDump::Storm;
+    }
+    if (g_stack_dump_due.load(std::memory_order_relaxed) &&
+        g_stack_dump_due.exchange(false, std::memory_order_relaxed)) {
+        return StackDump::Periodic;
+    }
+    return StackDump::None;
 }
 
-void DumpStacks(KernelCore& kernel, KProcess* process) {
+void RequestStormStackDump() {
+    if (g_storm_dumps_left.load(std::memory_order_relaxed) != 0) {
+        g_storm_dump_due.store(true, std::memory_order_relaxed);
+    }
+}
+
+void DumpStacks(KernelCore& kernel, KProcess* process, bool periodic) {
     if (!process->IsApplication()) {
-        g_stack_dump_due.store(true, std::memory_order_relaxed);
+        (periodic ? g_stack_dump_due : g_storm_dump_due).store(true, std::memory_order_relaxed);
         return;
     }
-    g_stack_dumps_left.fetch_sub(1, std::memory_order_relaxed);
+    if (periodic) {
+        g_stack_dumps_left.fetch_sub(1, std::memory_order_relaxed);
+    }
     std::vector<const KThread*> threads;
     {
         KScopedLightLock lk{process->GetListLock()};
@@ -304,7 +328,8 @@ void DumpStacks(KernelCore& kernel, KProcess* process) {
         }
     }
     const auto backtraces = Core::GetBacktraces(process, threads);
-    LOG_INFO(Kernel, "Guest thread stacks, {} threads:", threads.size());
+    LOG_INFO(Kernel, "Guest thread stacks{}, {} threads:",
+             periodic ? "" : " after a storm of unmapped accesses", threads.size());
     for (size_t i = 0; i < threads.size(); ++i) {
         const KThread* const thread = threads[i];
         std::string frames;
