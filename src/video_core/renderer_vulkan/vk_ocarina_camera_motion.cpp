@@ -1014,9 +1014,11 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     // of it, and the depth arrives through a copy at this extent, because the upscaler reads every
     // input at its render size and the guest's depth image is the padded one. Link's overlay and
     // the glow marks read those images at their own size, which no longer lines up, and stay off.
-    const bool scene_scaled = depth_extent.width != 0 &&
-                              (depth_extent.width != extent.width ||
-                               depth_extent.height != extent.height);
+    const bool scene_scaled =
+        camera_extent.width != 0 && (camera_extent.width != extent.width ||
+                                     camera_extent.height != extent.height ||
+                                     depth_extent.width != extent.width ||
+                                     depth_extent.height != extent.height);
     const VkSampler sampler = state.PointSampler();
     const ActorTransforms actor_transforms{
         current, history_camera, mesh.current_origin, mesh.previous_origin,
