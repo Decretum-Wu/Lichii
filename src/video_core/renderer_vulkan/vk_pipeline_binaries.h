@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <string_view>
@@ -46,12 +47,25 @@ public:
     void LogCounts(std::string_view when) const;
 
 private:
+    /// The steps a pipeline's binaries can be lost at; a session names the first failure of each
+    enum class Step : u32 {
+        Key,     ///< vkGetPipelineKeyKHR, the driver's name for the create info's binaries
+        Restore, ///< a pipeline built from the binaries stored for it
+        Capture, ///< a pipeline built to have the driver's binaries of it
+        Count,
+    };
+
     template <typename CreateInfo>
     vk::Pipeline Create(const CreateInfo& ci, VkPipelineCache cache,
                         VideoCommon::ShaderCacheV2::RecordKind kind, u64 key);
 
+    /// Counts a pipeline whose binaries are not stored, and logs the first failure of its step
+    void ReportNotStored(Step step, std::string_view reason);
+
     const Device& device;
     VideoCommon::ShaderCacheV2::DriverBlobStore store;
+    std::atomic<u32> reported{};
+    std::atomic<u64> not_stored{};
 };
 
 } // namespace Vulkan
