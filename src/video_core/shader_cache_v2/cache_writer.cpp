@@ -23,9 +23,10 @@ CacheWriter::~CacheWriter() {
         LOG_WARNING(Common_Filesystem, "{} shader cache records were not written to {}",
                     queued_records, Common::FS::PathToUTF8String(file));
     }
+    // Joined before the totals are read: a write in flight when the drain gave up updates them as
+    // it ends, and this line must not say a session stored nothing while it did
     thread.request_stop();
-    // What this session stored: a log that says 0 here kept nothing, and one that says a size kept
-    // what the next boot reads back
+    thread.join();
     const WriterStats totals = Stats();
     LOG_INFO(Common_Filesystem,
              "Shader cache {}: {} records, {} bytes written this session, {} put off, {} failed, "

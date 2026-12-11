@@ -221,10 +221,14 @@ std::unique_ptr<PipelineBinaries> PipelineBinaries::Open(const Device& device,
     }
     const ShaderCacheV2::DriverBlobCounts counts = binaries->store.Counts();
     const auto driver_file = directory / ShaderCacheV2::DriverFileName;
-    // As for the log: a store read as nothing is either new or gone, and only the file says which
-    const char* const file_state = counts.loaded_bytes != 0            ? ""
-                                   : Common::FS::Exists(driver_file) ? " (empty file)"
-                                                                     : " (no file)";
+    // As for the log: a store read as nothing is new, gone, or unreadable, and the file on disk
+    // says which
+    std::error_code size_error;
+    const auto on_disk = std::filesystem::file_size(driver_file, size_error);
+    const char* const file_state = counts.loaded_bytes != 0 ? ""
+                                   : size_error             ? " (no file)"
+                                   : on_disk != 0           ? " (unreadable)"
+                                                            : " (empty file)";
     LOG_INFO(Render_Vulkan,
              "Driver blobs (VK_KHR_pipeline_binary): {} pipelines stored for this driver ({} "
              "bytes){} in {}",
