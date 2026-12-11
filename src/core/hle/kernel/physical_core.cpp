@@ -127,6 +127,11 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
         // of its code otherwise); any JIT return can take them, and interrupts make one soon.
         if (const auto dump = Nx2ThreadStats::TakeStackDump();
             dump != Nx2ThreadStats::StackDump::None) {
+            if (dump == Nx2ThreadStats::StackDump::Storm && !supervisor_call) {
+                // The thread's saved context is only refreshed by the scheduler's unload, which has
+                // not run yet: read it from the JIT so the dump names this loop, not the last switch.
+                interface->GetContext(thread->GetContext());
+            }
             Nx2ThreadStats::DumpStacks(kernel, process, dump == Nx2ThreadStats::StackDump::Periodic);
         }
 
