@@ -534,10 +534,10 @@ Instance Instance::Create(u32 version, Span<const char*> layers, Span<const char
 }
 
 std::vector<VkPhysicalDevice> Instance::EnumeratePhysicalDevices() const {
-    u32 num;
-    Check(dld->vkEnumeratePhysicalDevices(handle, &num, nullptr));
-    std::vector<VkPhysicalDevice> physical_devices(num);
-    Check(dld->vkEnumeratePhysicalDevices(handle, &num, physical_devices.data()));
+    std::vector<VkPhysicalDevice> physical_devices =
+        Enumerate<VkPhysicalDevice>([this](u32* num, VkPhysicalDevice* devices) {
+            return dld->vkEnumeratePhysicalDevices(handle, num, devices);
+        });
     SortPhysicalDevices(physical_devices, *dld);
     return physical_devices;
 }
@@ -1025,11 +1025,9 @@ VkFormatProperties3 PhysicalDevice::GetFormatProperties3(VkFormat format) const 
 }
 
 std::vector<VkExtensionProperties> PhysicalDevice::EnumerateDeviceExtensionProperties() const {
-    u32 num;
-    dld->vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &num, nullptr);
-    std::vector<VkExtensionProperties> properties(num);
-    dld->vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &num, properties.data());
-    return properties;
+    return Enumerate<VkExtensionProperties>([this](u32* num, VkExtensionProperties* properties) {
+        return dld->vkEnumerateDeviceExtensionProperties(physical_device, nullptr, num, properties);
+    });
 }
 
 std::vector<VkQueueFamilyProperties> PhysicalDevice::GetQueueFamilyProperties() const {
