@@ -79,16 +79,17 @@ inline OcarinaCamera DecodeOcarinaCamera(std::span<const f32> values, u32 target
 inline OcarinaCameraMatch MatchOcarinaCameraDraw(u32 camera_width, u32 camera_height,
                                                  u32 target_width, u32 target_height,
                                                  const std::array<f32, 4>& viewport) {
-    const auto near = [](f32 value, u32 expected) {
+    // Not "near": that is a macro in the Windows SDK.
+    const auto matches = [](f32 value, u32 expected) {
         return std::abs(value - static_cast<f32>(expected)) <= 1.0f;
     };
     if (std::abs(viewport[0]) > 1.0f || std::abs(viewport[1]) > 1.0f) {
         return OcarinaCameraMatch::None;
     }
-    if (near(viewport[2], camera_width) && near(viewport[3], camera_height)) {
+    if (matches(viewport[2], camera_width) && matches(viewport[3], camera_height)) {
         return OcarinaCameraMatch::Camera;
     }
-    if (near(viewport[2], target_width) && near(viewport[3], target_height)) {
+    if (matches(viewport[2], target_width) && matches(viewport[3], target_height)) {
         return OcarinaCameraMatch::Target;
     }
     return OcarinaCameraMatch::None;
