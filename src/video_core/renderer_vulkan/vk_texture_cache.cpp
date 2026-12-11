@@ -4148,10 +4148,15 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
 
     if (VideoCommon::TextureCacheTrace()) {
         const auto& first = copies.front();
+        // The format the device resolves the guest format to, which is what the download reads:
+        // HostFormat() only translates converted images, and a depth image is never one.
+        const VkFormat resolved =
+            MaxwellToVK::SurfaceFormat(runtime->device, FormatType::Optimal, false, info.format)
+                .format;
         LOG_WARNING(HW_GPU,
-                    "TCTRACE download gpu={:#x} fmt={} host={} samples={} aspect={:#x} "
+                    "TCTRACE download gpu={:#x} fmt={} vk={} samples={} aspect={:#x} "
                     "copies={} first={}x{}x{} level={} packed={}",
-                    gpu_addr, static_cast<u32>(info.format), static_cast<u32>(HostFormat()),
+                    gpu_addr, static_cast<u32>(info.format), static_cast<u32>(resolved),
                     info.num_samples, static_cast<u32>(aspect_mask), copies.size(),
                     first.image_extent.width, first.image_extent.height, first.image_extent.depth,
                     first.image_subresource.base_level,
