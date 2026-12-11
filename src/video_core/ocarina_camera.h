@@ -73,6 +73,30 @@ inline OcarinaCamera DecodeOcarinaCamera(std::span<const f32> values, u32 target
     return camera;
 }
 
+/// The camera's matrices at the extent the draw's viewport gives it, for a buffer whose size
+/// fields are not written yet: OoT fills them after some of the frame's draws have read it, which
+/// reads as 0x0. The projection fields still have to be the perspective ones.
+inline OcarinaCamera CameraAtViewport(std::span<const f32> values, u32 width, u32 height) {
+    OcarinaCamera camera;
+    if (values.size_bytes() < OcarinaCameraBytes) {
+        return camera;
+    }
+    camera.issue = OcarinaCameraIssue::Extent;
+    if (width < 160 || height < 90) {
+        return camera;
+    }
+    camera.issue = OcarinaCameraIssue::Projection;
+    if (values[0xa8 / sizeof(f32)] != -1.0f || values[0xac / sizeof(f32)] != 0.0f) {
+        return camera;
+    }
+    camera.width = width;
+    camera.height = height;
+    std::copy_n(values.begin() + 0x30 / sizeof(f32), 16, camera.current.begin());
+    std::copy_n(values.begin() + 0x180 / sizeof(f32), 16, camera.previous.begin());
+    camera.issue = OcarinaCameraIssue::None;
+    return camera;
+}
+
 /// Which rect the draw that carried the camera rasterized, from its viewport in target pixels
 /// (x, y, width, height): the camera's own, the whole target, or neither, in which case the camera
 /// describes content this draw did not put at the target's origin.

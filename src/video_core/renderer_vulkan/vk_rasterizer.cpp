@@ -5939,10 +5939,21 @@ void RasterizerVulkan::ApplyOcarinaCamera(const ImageView& color, const OcarinaC
     }
     const auto& values = facts.values;
     const bool dlss = oot_backend == VideoCommon::OcarinaUpscaleBackend::Dlss;
-    const auto camera = VideoCommon::DecodeOcarinaCamera(
+    auto camera = VideoCommon::DecodeOcarinaCamera(
         values, color.size.width, color.size.height,
         dlss ? VideoCommon::OcarinaCameraPadding::Bounded
              : VideoCommon::OcarinaCameraPadding::Inside);
+    // OoT writes its camera buffer's size after some draws have read it, which reads as 0x0. The
+    // draw's viewport is the rect it drew, and the projection fields are already there then.
+    if (!dlss && camera.issue == VideoCommon::OcarinaCameraIssue::Extent &&
+        (values[0x120 / sizeof(f32)] <= 0.0f || values[0x124 / sizeof(f32)] <= 0.0f)) {
+        const auto from_viewport = VideoCommon::CameraAtViewport(
+            values, static_cast<u32>(std::lround(std::abs(facts.viewport[2]))),
+            static_cast<u32>(std::lround(std::abs(facts.viewport[3]))));
+        if (from_viewport.issue == VideoCommon::OcarinaCameraIssue::None) {
+            camera = from_viewport;
+        }
+    }
     if (camera.issue != VideoCommon::OcarinaCameraIssue::None) {
         refuse(camera.issue == VideoCommon::OcarinaCameraIssue::Extent
                    ? "no scene camera: its size does not match the scene target"
