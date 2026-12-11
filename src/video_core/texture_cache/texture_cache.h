@@ -130,15 +130,6 @@ inline constexpr u64 Mp4Ns2eProgramId = 0x040019A01E2F2001ULL;
     return enabled;
 }
 
-/// EDEN_NX2_TC_TRACE=1: log every image the cache creates, uploads and deletes.
-[[nodiscard]] inline bool TextureCacheTrace() {
-    static const bool enabled = [] {
-        const char* const v = std::getenv("EDEN_NX2_TC_TRACE");
-        return v != nullptr && v[0] == '1';
-    }();
-    return enabled;
-}
-
 using Tegra::Texture::TICEntry;
 using Tegra::Texture::TSCEntry;
 using VideoCore::Surface::GetFormatType;
@@ -3405,9 +3396,20 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
                                                                                u64 size) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::GetFlushArea");
     std::optional<VideoCore::RasterizerDownloadArea> area{};
+    if (TextureCacheTrace()) {
+        LOG_WARNING(HW_GPU, "TCTRACE flush-area read cpu=0x{:x}+0x{:x}", cpu_addr, size);
+    }
     ForEachImageInRegion(cpu_addr, size, [&](ImageId, ImageBase& image) {
         if (False(image.flags & ImageFlagBits::GpuModified)) {
             return;
+        }
+        if (TextureCacheTrace()) {
+            LOG_WARNING(HW_GPU,
+                        "TCTRACE flush-area image gpu={:#x} fmt={} {}x{}x{} lv={} ly={} "
+                        "guest=0x{:x}-0x{:x}",
+                        image.gpu_addr, static_cast<u32>(image.info.format), image.info.size.width,
+                        image.info.size.height, image.info.size.depth, image.info.resources.levels,
+                        image.info.resources.layers, image.cpu_addr, image.cpu_addr_end);
         }
         if (!area) {
             area.emplace();

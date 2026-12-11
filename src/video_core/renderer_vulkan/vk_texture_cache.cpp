@@ -4146,6 +4146,18 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
         ScaleDown();
     }
 
+    if (VideoCommon::TextureCacheTrace()) {
+        const auto& first = copies.front();
+        LOG_WARNING(HW_GPU,
+                    "TCTRACE download gpu={:#x} fmt={} host={} samples={} aspect={:#x} "
+                    "copies={} first={}x{}x{} level={} packed={}",
+                    gpu_addr, static_cast<u32>(info.format), static_cast<u32>(HostFormat()),
+                    info.num_samples, static_cast<u32>(aspect_mask), copies.size(),
+                    first.image_extent.width, first.image_extent.height, first.image_extent.depth,
+                    first.image_subresource.base_level,
+                    PackedDepthStencilHostFormat() != VK_FORMAT_UNDEFINED);
+    }
+
     if (info.num_samples > 1) {
         if (runtime->CanDownloadMsaa(info)) {
             const bool msaa_download_is_depth =
