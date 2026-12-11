@@ -158,6 +158,8 @@ Device CreateDevice(const vk::Instance& instance, const vk::InstanceDispatch& dl
         device_index = 0;
     }
     const vk::PhysicalDevice physical_device(devices[device_index], dld);
+    LOG_INFO(Render_Vulkan, "Using Vulkan device {}: {}", device_index,
+             physical_device.GetProperties().deviceName);
     return Device(*instance, physical_device, surface, dld);
 }
 

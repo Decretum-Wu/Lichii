@@ -4,8 +4,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdlib>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -50,7 +52,7 @@ VkResult Enumerate(std::vector<T>& values, Query&& query) {
         }
         result = query(&num, out.data());
         if (result == VK_INCOMPLETE) {
-            out.resize(num);
+            out.resize(std::min(num, room));
             LOG_INFO(Render_Vulkan,
                      "Enumeration attempt {} of {}: wrote {} of {} entries, then VK_INCOMPLETE",
                      attempt, MAX_ATTEMPTS, num, room);
@@ -530,6 +532,30 @@ VkResult Free(VkDevice device, VkCommandPool handle, Span<VkCommandBuffer> buffe
 
 Instance Instance::Create(u32 version, Span<const char*> layers, Span<const char*> extensions,
                           InstanceDispatch& dispatch) {
+    // Layers can wrap instance and device creation without being requested, and a layer whose
+    // device enumeration never settles is one shape of a persistent VK_INCOMPLETE at boot. Name
+    // what was asked for, what the loader reports, and what the environment disables.
+    std::string requested_layers;
+    for (const char* layer : layers) {
+        if (!requested_layers.empty()) {
+            requested_layers += ", ";
+        }
+        requested_layers += layer;
+    }
+    std::string available_layers;
+    if (const auto properties = EnumerateInstanceLayerProperties(dispatch)) {
+        for (const VkLayerProperties& layer : *properties) {
+            if (!available_layers.empty()) {
+                available_layers += ", ";
+            }
+            available_layers += layer.layerName;
+        }
+    }
+    const char* layers_disabled = std::getenv("VK_LOADER_LAYERS_DISABLE");
+    LOG_INFO(Render_Vulkan, "Vulkan layers requested: [{}]", requested_layers);
+    LOG_INFO(Render_Vulkan, "Vulkan layers the loader reports: [{}]", available_layers);
+    LOG_INFO(Render_Vulkan, "VK_LOADER_LAYERS_DISABLE: {}",
+             layers_disabled ? layers_disabled : "(unset)");
 #ifdef __APPLE__
     constexpr VkFlags ci_flags{VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR};
 #else
