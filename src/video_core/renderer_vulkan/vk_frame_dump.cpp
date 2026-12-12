@@ -346,13 +346,18 @@ FrameDump::FrameDump(const Device& device_, MemoryAllocator& memory_allocator_,
         return;
     }
     const char* const sampled_value = std::getenv("EDEN_NX2_FRAME_DUMP_SAMPLED");
+    base_directory = dir;
     directory = dir;
     start = std::chrono::steady_clock::now();
     const char* const at = std::getenv("EDEN_NX2_FRAME_DUMP_AT");
     const std::string_view value = at ? at : "60";
+    u32 frames = 1;
+    if (const char* const frames_value = std::getenv("EDEN_NX2_FRAME_DUMP_FRAMES")) {
+        frames = static_cast<u32>(std::strtoul(frames_value, nullptr, 10));
+    }
     // "file" captures once <dir>/capture.now exists, so a frame can be picked while playing.
     schedule.Configure(value, directory / "capture.now",
-                       sampled_value && *sampled_value != '\0' && *sampled_value != '0');
+                       sampled_value && *sampled_value != '\0' && *sampled_value != '0', frames);
     LOG_INFO(Render_Vulkan, "Frame dump armed: dir={} at={}",
              Common::FS::PathToUTF8String(directory), value);
 }
@@ -1180,6 +1185,15 @@ void FrameDump::TickFrame() {
         break;
     }
     std::error_code error;
+    if (schedule.MultiFrame()) {
+        // One directory per capture, so consecutive frames do not overwrite each other.
+        StopWriter();
+        {
+            std::scoped_lock lock{queue_mutex};
+            stop_writer = false;
+        }
+        directory = base_directory / fmt::format("frame{:04}", schedule.CaptureIndex());
+    }
     std::filesystem::create_directories(directory, error);
     manifest.open(directory / "manifest.jsonl", std::ios::trunc);
     if (!manifest) {
@@ -1209,10 +1223,11 @@ void FrameDump::TickFrame() {
 }
 
 void FrameDumpSchedule::Configure(std::string_view at, std::filesystem::path trigger_file_,
-                                  bool sampled_) {
+                                  bool sampled_, u32 frames_) {
     enabled = true;
     sampled = sampled_;
     buffers = sampled_;
+    frames = frames_ == 0 ? 1 : frames_;
     if (at == "file") {
         trigger_file = std::move(trigger_file_);
     } else if (at.ends_with('f')) {
@@ -1243,15 +1258,20 @@ FrameDumpSchedule::Step FrameDumpSchedule::Tick(double elapsed_seconds) {
     ++frame;
     if (capturing) {
         SetCapturing(false);
-        done = true;
+        if (++captures >= frames) {
+            done = true;
+        } else {
+            again = true;
+        }
         return Step::Finish;
     }
     std::error_code error;
-    if (frame < trigger_frame && elapsed_seconds < trigger_seconds &&
+    if (!again && frame < trigger_frame && elapsed_seconds < trigger_seconds &&
         (trigger_file.empty() || frame % 30 != 0 ||
          !std::filesystem::exists(trigger_file, error))) {
         return Step::None;
     }
+    again = false;
     SetCapturing(true);
     return Step::Start;
 }

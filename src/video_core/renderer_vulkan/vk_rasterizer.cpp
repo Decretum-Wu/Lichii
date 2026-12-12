@@ -2153,9 +2153,17 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
     };
     const auto& regs = maxwell3d->regs;
     const auto& draw_state = maxwell3d->draw_manager.draw_state;
+    // EDEN_NX2_FRAME_DUMP_UNLENT=1: keep a frame dump's draws unlent. The dump owns no state on
+    // this path (PlayUnlentDraw calls none of it) and every dump call stays on the back, whose lent
+    // clears still bound the passes, so the readbacks are recorded in order. Its draw list is then
+    // empty for the unlent draws: this is for the pass colour targets and the presented image.
+    static const bool unlent_dump = [] {
+        const char* const value = std::getenv("EDEN_NX2_FRAME_DUMP_UNLENT");
+        return value != nullptr && value[0] == '1';
+    }();
     static const bool diagnostics = [] {
         for (const char* name :
-             {"EDEN_NX2_FRAME_DUMP", "EDEN_NATIVE_DRAW_CAPTURE", "EDEN_NX2_CB24_TRACE",
+             {"EDEN_NATIVE_DRAW_CAPTURE", "EDEN_NX2_CB24_TRACE",
               "EDEN_NX2_TRACE_VS", "EDEN_NX2_SKIP_VS", "EDEN_NX2_RT_TRACE", "EDEN_NX2_WINDOW_TRACE",
               "EDEN_NX2_PENDING_WRITE_TRACE", "EDEN_NX2_NO_MESH", "EDEN_NX2_NO_MESH_FILE"}) {
             if (std::getenv(name) != nullptr) {
@@ -2164,7 +2172,7 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
         }
         return false;
     }();
-    if (diagnostics || !split.RenderPosting() || frame_dump.Capturing() ||
+    if (diagnostics || !split.RenderPosting() || (frame_dump.Capturing() && !unlent_dump) ||
         Tegra::Nx2ListIndirect::Stats::g_check || Common::DkbFrameTrace::Enabled() ||
         VideoCommon::RenderTrace::Enabled() || GPU::Logging::IsActive() ||
         DrawReuseProbeEnabled() || VideoCommon::HandleTableNotes::Wanted() ||

@@ -43,7 +43,9 @@ public:
     /// EDEN_NX2_FRAME_DUMP_AT: seconds after boot ("45"), a frame number ("2700f"), or "file" to
     /// capture once `trigger_file` exists. EDEN_NX2_FRAME_DUMP_SAMPLED reads back both the
     /// sampled textures and the bound buffers.
-    void Configure(std::string_view at, std::filesystem::path trigger_file, bool sampled);
+    /// `frames` captures that many consecutive frames instead of one (EDEN_NX2_FRAME_DUMP_FRAMES).
+    void Configure(std::string_view at, std::filesystem::path trigger_file, bool sampled,
+                   u32 frames = 1);
     /// Captures the next frame for the debug server, which is told `id`. False while a capture
     /// runs.
     bool Arm(bool sampled, bool buffers, u64 id, bool shaders = false);
@@ -73,6 +75,13 @@ public:
     [[nodiscard]] u64 CaptureId() const noexcept {
         return capture_id;
     }
+    /// The index of the capture running now, and whether more than one was asked for.
+    [[nodiscard]] u32 CaptureIndex() const noexcept {
+        return captures;
+    }
+    [[nodiscard]] bool MultiFrame() const noexcept {
+        return frames > 1;
+    }
 
 private:
     void SetCapturing(bool value);
@@ -88,6 +97,11 @@ private:
     double trigger_seconds{std::numeric_limits<double>::infinity()};
     u64 frame{};
     u64 capture_id{};
+    /// Consecutive frames to capture in a row (EDEN_NX2_FRAME_DUMP_FRAMES) and how many so far.
+    u32 frames{1};
+    u32 captures{};
+    /// A capture ended but another starts with the next frame, so the trigger is not polled again.
+    bool again{};
 };
 
 /// Whether pipelines keep the textures each draw and dispatch samples: only while a capture that
@@ -288,6 +302,7 @@ private:
     size_t size_cap{};
     u32 preview_max{};
     bool preview_jpeg{};
+    std::filesystem::path base_directory;
     std::filesystem::path directory;
     std::chrono::steady_clock::time_point start;
 
