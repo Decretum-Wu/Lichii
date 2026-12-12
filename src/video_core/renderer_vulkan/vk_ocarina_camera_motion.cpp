@@ -1025,8 +1025,14 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
         {static_cast<f32>(extent.width), static_cast<f32>(extent.height)}, jitter,
     };
     // Without Link's pose (dialogue, cutscenes, first person) the motion comes from the camera alone.
+    // The overlay reads the scene depth at the pixel it shades, so it fits a scene drawn into the
+    // top-left rect of a padded image as well, as long as the upscaler evaluates at that rect; it
+    // stays off when the evaluation extent is larger, where those pixels no longer line up.
+    const bool scene_at_extent =
+        camera_extent.width == 0 || (camera_extent.width == extent.width &&
+                                     camera_extent.height == extent.height);
     const ActorOverlay* active_overlay = nullptr;
-    if (!scene_scaled && !mesh.indices.empty()) {
+    if (scene_at_extent && !mesh.indices.empty()) {
         if (!state.actor_shared) {
             state.actor_shared = std::make_unique<ActorOverlayShared>(state.device);
         }
