@@ -75,6 +75,10 @@ void GameListModel::PopulateAsync(QVector<UISettings::GameDir>& game_dirs) {
 }
 
 void GameListModel::StartScan(QVector<UISettings::GameDir>& game_dirs, const QStringList& paths) {
+    if (worker_stopping) {
+        // A stopped worker has not returned yet; a new scan would run beside it.
+        return;
+    }
     StopWorker();
 
     if (std::exchange(content_changed, false)) {
@@ -377,6 +381,10 @@ void GameListModel::RemoveFavorite(u64 program_id) {
 }
 
 void GameListModel::StopWorker() {
+    if (worker_stopping) {
+        // The stopped worker still counts as the scan until it returns.
+        return;
+    }
     scan_in_progress = false;
     if (!current_worker) {
         return;
@@ -389,22 +397,45 @@ void GameListModel::StopWorker() {
     current_worker.release()->deleteLater();
 }
 
-void GameListModel::DetachWorker() {
+void GameListModel::StopWorkerThen(QObject* context, std::function<void()> stopped) {
     scan_enabled = false;
-    scan_in_progress = false;
+    stop_waiters.emplace_back(context, std::move(stopped));
+    if (worker_stopping) {
+        return;
+    }
     if (!current_worker) {
+        FinishStoppingWorker();
         return;
     }
     // The worker may be blocked in a filesystem call, where a stop request is only visible between
-    // calls. Drop our reference instead of waiting here: it can no longer reach the model, and a
-    // pool thread waits for run() to return before deleting it, so it outlives its final accesses.
+    // calls. A pool thread waits for it, so neither the caller nor a boot waits on that call: the
+    // waiters run once the worker can no longer reach the model or the content provider.
+    worker_stopping = true;
     GameListWorker* const worker = current_worker.release();
     worker->disconnect();
     worker->RequestStop();
-    QThreadPool::globalInstance()->start(QRunnable::create([worker] {
+    const QPointer<GameListModel> model{this};
+    QThreadPool::globalInstance()->start(QRunnable::create([worker, model] {
         worker->WaitForFinished();
-        QMetaObject::invokeMethod(worker, &QObject::deleteLater, Qt::QueuedConnection);
+        // The worker and the model live on the frontend thread, so finish there.
+        QMetaObject::invokeMethod(worker, [worker, model] {
+            worker->deleteLater();
+            if (auto* self = model.data()) {
+                self->FinishStoppingWorker();
+            }
+        }, Qt::QueuedConnection);
     }));
+}
+
+void GameListModel::FinishStoppingWorker() {
+    worker_stopping = false;
+    scan_in_progress = false;
+    auto waiters = std::exchange(stop_waiters, {});
+    for (auto& [context, stopped] : waiters) {
+        if (context && stopped) {
+            QMetaObject::invokeMethod(context, std::move(stopped), Qt::QueuedConnection);
+        }
+    }
 }
 
 void GameListModel::RefreshContent(bool reload_keys) {

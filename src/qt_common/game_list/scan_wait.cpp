@@ -22,9 +22,13 @@ void GameListScanWait::Poll() {
     if (!m_waiting) {
         return;
     }
-    const bool timed_out = m_waited.elapsed() >= m_limit.count();
-    if (!timed_out && m_busy()) {
-        return;
+    // The state first: a scan that finished just before the deadline is complete, not late.
+    bool timed_out = false;
+    if (m_busy()) {
+        if (m_waited.elapsed() < m_limit.count()) {
+            return;
+        }
+        timed_out = true;
     }
 
     // Clear the wait before resuming: the caller may park another launch from the resume.

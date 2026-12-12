@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include <QLabel>
 #include <QLineEdit>
 #include <QHash>
@@ -97,8 +99,8 @@ public:
 
     void PopulateAsync(QVector<UISettings::GameDir>& game_dirs);
     void SetScanEnabled(bool enabled, bool stop_worker = true);
-    /// Stops scanning without waiting for a worker that may be blocked in a filesystem call.
-    void DetachWorker();
+    /// Stops scanning without blocking: `stopped` runs once the scan worker has returned.
+    void StopScanThen(QObject* context, std::function<void()> stopped);
     bool IsScanEnabled() const;
     void SetReportableProgramId(u64 program_id);
     /// The File menu's NAND install action: while it is disabled an install is running.

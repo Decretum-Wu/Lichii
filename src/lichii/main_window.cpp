@@ -2831,7 +2831,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     }
 
     CancelParkedBoot();
-    BootGameNow(filename, params, type, false);
+    BootGameNow(filename, params, type);
 }
 
 void MainWindow::ParkBoot(const QString& filename, Service::AM::FrontendAppletParameters params,
@@ -2841,15 +2841,24 @@ void MainWindow::ParkBoot(const QString& filename, Service::AM::FrontendAppletPa
         if (shutdown_game_in_progress) {
             return;
         }
-        if (timed_out) {
-            LOG_WARNING(Frontend,
-                        "BootGame: the game list scan is still running after {} ms; booting {} "
-                        "without its update and DLC entries",
-                        kBootScanWaitLimit.count(), path);
-        } else {
+        if (!timed_out) {
             LOG_INFO(Frontend, "BootGame: the game list scan finished; booting {}", path);
+            BootGameNow(filename, params, type);
+            return;
         }
-        BootGameNow(filename, params, type, timed_out);
+        // A worker blocked in a filesystem call cannot answer a stop, and a boot would wait on the
+        // shared filesystem lock that worker holds, so the stop runs off this thread and the launch
+        // boots once the scan has really stopped.
+        LOG_WARNING(Frontend,
+                    "BootGame: the game list scan is still running after {} ms; stopping it before "
+                    "booting {}",
+                    kBootScanWaitLimit.count(), path);
+        game_list->StopScanThen(this, [this, filename, params, type] {
+            if (shutdown_game_in_progress) {
+                return;
+            }
+            BootGameNow(filename, params, type);
+        });
     };
     disconnect(startup_qlaunch_connection);
     if (!scan_wait) {
@@ -2885,7 +2894,7 @@ void MainWindow::CancelParkedBoot() {
 }
 
 void MainWindow::BootGameNow(const QString& filename, Service::AM::FrontendAppletParameters params,
-                             StartGameType type, bool detach_scan) {
+                             StartGameType type) {
 #ifdef HAS_FLYHIGH
     // Frame generation was turned on in the settings, where nothing offers the model: offer it
     // once before the first game.
@@ -2925,13 +2934,7 @@ void MainWindow::BootGameNow(const QString& filename, Service::AM::FrontendApple
     }
     disconnect(startup_qlaunch_connection);
     boot_in_progress = true;
-    if (detach_scan) {
-        // The scan passed its deadline without finishing, and a worker blocked in a filesystem call
-        // cannot answer a stop, so it is left to finish in the background rather than joined here.
-        game_list->DetachWorker();
-    } else {
-        game_list->SetScanEnabled(false);
-    }
+    game_list->SetScanEnabled(false);
     QElapsedTimer boot_timer;
     boot_timer.start();
     SCOPE_EXIT {

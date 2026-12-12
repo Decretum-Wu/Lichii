@@ -387,17 +387,26 @@ void CheckScanWait() {
     Check(!SpinUntil([&] { return resumes != 3; }, 50));
     Check(resumes == 3);
 
+    // A scan that finished before the deadline is complete, not late, even when the deadline runs
+    // out first.
+    busy = false;
+    wait.Start(std::chrono::milliseconds{0});
+    wait.Poll();
+    Check(resumes == 4);
+    Check(!stalled);
+    Check(!SpinUntil([&] { return resumes != 4; }, 50));
+
     // A launch superseded before the scan ends never resumes.
     busy = false;
     wait.Start(std::chrono::milliseconds{5000});
     wait.Cancel();
-    Check(!SpinUntil([&] { return resumes != 3; }, 50));
-    Check(resumes == 3);
+    Check(!SpinUntil([&] { return resumes != 4; }, 50));
+    Check(resumes == 4);
 }
 
-// A scan detached past its deadline leaves the model usable: it is gone at once, and the library can
-// scan again while the detached worker finishes in the background.
-void CheckDetachedScanLeavesTheModelUsable(const QString& games) {
+// A scan stopped past its deadline leaves the model usable: the stop never blocks the caller, the
+// model reports the scan until the worker has returned, and the library can scan again afterwards.
+void CheckStopScanThenLeavesTheModelUsable(const QString& games) {
     Core::System system{Service::Account::ProfileStorage::Scratch};
     auto vfs = std::make_shared<RealVfsFilesystem>();
     ManualContentProvider provider;
@@ -408,15 +417,19 @@ void CheckDetachedScanLeavesTheModelUsable(const QString& games) {
     GameListModel model{vfs, &provider, play_time, system};
 
     bool started = false;
-    QMetaObject::Connection detach;
-    detach = QObject::connect(&model, &GameListModel::PopulatingStarted, [&] {
-        QObject::disconnect(detach);
+    bool stopped = false;
+    QMetaObject::Connection stop;
+    stop = QObject::connect(&model, &GameListModel::PopulatingStarted, [&] {
+        QObject::disconnect(stop);
         started = true;
-        model.DetachWorker();
+        model.StopWorkerThen(&model, [&] { stopped = true; });
     });
     QVector<UISettings::GameDir> dirs{{.path = games.toStdString(), .deep_scan = false}};
     model.PopulateAsync(dirs);
     Check(started);
+    // The worker is still there until it returns, so a launch keeps waiting instead of racing it.
+    Check(model.IsVerifying());
+    Check(SpinUntil([&] { return stopped; }, 60000));
     Check(!model.IsVerifying());
 
     int completions = 0;
@@ -424,11 +437,12 @@ void CheckDetachedScanLeavesTheModelUsable(const QString& games) {
     model.SetScanEnabled(true);
     model.PopulateAsync(dirs);
     Check(SpinUntil([&] { return completions != 0; }, 60000));
-    Check(!model.IsVerifying());
     Check(CountGames(model.invisibleRootItem()) == 3);
 
-    // The detached worker holds this function's provider, vfs and system, so wait for the pool and
-    // its reaper before they go away.
+    // A stop with no worker left still calls back.
+    bool again = false;
+    model.StopWorkerThen(&model, [&] { again = true; });
+    Check(SpinUntil([&] { return again; }, 5000));
     Check(QThreadPool::globalInstance()->waitForDone(60000));
 }
 
@@ -508,7 +522,7 @@ int main(int argc, char** argv) {
     CheckNonBootableNcaFoldersHidden(root.path());
     CheckStoppedContainerAddsNoEntries(games);
     CheckStoppedScanReportsNoCompletion(games);
-    CheckDetachedScanLeavesTheModelUsable(games);
+    CheckStopScanThenLeavesTheModelUsable(games);
     CheckScanWait();
     return 0;
 }

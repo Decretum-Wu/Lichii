@@ -3,9 +3,12 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 #include <QFileSystemWatcher>
+#include <QPointer>
 #include <QStandardItemModel>
 #include <QStringList>
 #include <QVector>
@@ -67,10 +70,11 @@ public:
     void PopulateAsync(QVector<UISettings::GameDir>& game_dirs);
     void WorkerEvent();
     void SetScanEnabled(bool enabled, bool stop_worker = true);
-    /// Stops scanning without waiting for the worker: it is disconnected from this model, asked to
-    /// stop and deletes itself when it returns. For a caller that must not block, since a scan
-    /// blocked in a filesystem call cannot answer a synchronous stop.
-    void DetachWorker();
+    /// Stops scanning without blocking the caller. The worker is disconnected and asked to stop,
+    /// and `stopped` runs on the context's thread once it has returned. Until then the model still
+    /// reports a scan in progress, so another launch waits for the same worker instead of racing
+    /// it; a scan blocked in a filesystem call only sees the stop between calls.
+    void StopWorkerThen(QObject* context, std::function<void()> stopped);
     bool IsScanEnabled() const {
         return scan_enabled;
     }
@@ -106,6 +110,7 @@ private:
     void ShowRowsWhileScanning();
     void ScanRowsAdded();
     void ResetForVerifiedScan();
+    void FinishStoppingWorker();
     void DonePopulating(const QStringList& watch_list);
     void FinishRows();
     void SetWatchedPaths(const QStringList& paths);
@@ -121,6 +126,9 @@ private:
     std::vector<std::unique_ptr<GameListDir>> flat_dirs;
     bool scan_enabled = true;
     bool scan_in_progress = false;
+    /// A stopped worker that has not returned yet, and what waits for it.
+    bool worker_stopping = false;
+    std::vector<std::pair<QPointer<QObject>, std::function<void()>>> stop_waiters;
     bool content_ready = false;
     bool scan_rows_shown = false;
     bool showing_snapshot = false;
