@@ -58,6 +58,7 @@ typedef struct nvn_direct_shader_source {
     uint32_t first_binding;    ///< set 0 binding of the stage's first descriptor
     uint8_t vertex_input_types[32]; ///< vertex: generic input types, 0 float, 1 signed, 2 unsigned
     int convert_depth;         ///< pre-rasterization stages: z from -w..w to 0..w (the GL depth mode)
+    int mesh_as_compute;
     uint32_t per_primitive_inputs; ///< fragment after a mesh program: the generic inputs it writes per primitive
     uint32_t input_topology;   ///< geometry: Shader::InputTopology of the draw's primitives
     void* context;
@@ -80,8 +81,10 @@ enum {
     NVN_DIRECT_DESC_TEXTURE,
     NVN_DIRECT_DESC_IMAGE,
     NVN_DIRECT_DESC_LOOP_GUARD,     ///< storage buffer whose first word a loop's safety check sets when it ends a loop (at first_binding + NVN_DIRECT_LOOP_GUARD_SLOT)
+    NVN_DIRECT_DESC_MESH_OUTPUT,
 };
 #define NVN_DIRECT_LOOP_GUARD_SLOT 62
+#define NVN_DIRECT_MESH_OUTPUT_SLOT 63
 /// The texture and sampler pools a texture with the pool flag is read from, by the texture and sampler
 /// IDs of the handle the shader computes: descriptor set 1, binding 0 (sampled images) and 1 (samplers)
 /// (dmsh_abi_vk.h DMSH_VK_SET_POOL, DMSH_VK_POOL_TEX_BINDING, DMSH_VK_POOL_SAMP_BINDING); an image with
@@ -126,11 +129,14 @@ typedef struct nvn_direct_shader {
     nvn_direct_shader_desc* descs;
     uint32_t desc_count;
     uint32_t local[3], shared; ///< compute, task and mesh: the workgroup; compute: shared memory bytes
-    uint32_t input_mask;       ///< vertex: generic inputs read
+    uint32_t input_mask;       ///< vertex or fragment: generic inputs read
     uint32_t output_mask;      ///< fragment: colour outputs written
     uint32_t per_primitive_outputs; ///< mesh: generic outputs written per primitive
     uint32_t ssbo_align;       ///< storage buffers are bound at their address rounded down to this
     uint32_t uses_render_area; ///< graphics: reads the render area (NVN_DIRECT_RENDER_AREA_OFFSET)
+    uint32_t* mesh_vertex;
+    size_t mesh_vertex_words;
+    uint32_t mesh_block_words, mesh_group_vertices, mesh_topology, mesh_warp, mesh_generics;
     char error[256];           ///< why it was not translated
 } nvn_direct_shader;
 
@@ -186,6 +192,7 @@ typedef struct nvn_direct_device {
     /// VK_EXT_pipeline_creation_cache_control): only then does the replay ask the pipeline cache
     /// alone with VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT (vka_pso.c cache_probe).
     int pipeline_creation_cache_control;
+    int compute_warp32;
     int disable_shader_loop_safety_checks;
     /// Translates a program stage with Lichii's shader recompiler: 1 = done,
     /// 0 = not (shader->error says why). NULL: no recompiler.
@@ -219,6 +226,7 @@ typedef struct nvn_direct_device {
 /// same push-constant range.
 #define NVN_DIRECT_RENDER_AREA_OFFSET NVN_DIRECT_SCALE_PUSH_SIZE
 #define NVN_DIRECT_RENDER_AREA_SIZE 16
+#define NVN_DIRECT_MESH_BASE_OFFSET (NVN_DIRECT_RENDER_AREA_OFFSET + NVN_DIRECT_RENDER_AREA_SIZE)
 static inline uint32_t nvn_direct_scale_texture_bit(uint32_t nvn_stage) {
     return nvn_stage == 1 || nvn_stage == 5 ? 0 : nvn_stage == 0 || nvn_stage == 7 ? 64 : 96;
 }

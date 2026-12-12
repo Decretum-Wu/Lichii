@@ -369,6 +369,7 @@ static int rc_bind(const nvn_direct_shader_desc* s, int st, const cs_layout* l, 
         NO("binding %u: a handle at c%u + %#x", s->binding, s->cbuf_index, s->cbuf_offset);
     }
     case NVN_DIRECT_DESC_LOOP_GUARD: b->kind = VKA_KIND_LOOP_GUARD; b->flags |= DMSH_VK_BF_RW; return 1;
+    case NVN_DIRECT_DESC_MESH_OUTPUT: b->kind = VKA_KIND_MESH_OUTPUT; return 1;
     case NVN_DIRECT_DESC_IMAGE: case NVN_DIRECT_DESC_IMAGE_BUFFER: {
         b->dim = dim_of(s);
         if (s->pool) {   // the image pool by the handle the shader computes: set 1, which the dispatch binds for it (vka_draw.c any_pool)
@@ -429,7 +430,7 @@ static int rc_vks(int st) { return vka_vk_stage(st); }
 static unsigned rc_first_binding(int vks) { int r = vks == DMSH_VK_STAGE_CS || vks == DMSH_VK_STAGE_MS ? DMSH_VK_STAGE_VS : vks == DMSH_VK_STAGE_TS ? DMSH_VK_STAGE_TCS : vks; return (unsigned)r * DMSH_VK_STAGE_BINDINGS; }
 // A stage translated with draw d's state: 1 with *o filled (given back with vka_shader_translated_free), *vin_types the vertex inputs' types
 // it was made for (DMSH_VK_TYPE_* by location); gl_depth: the depth mode it is made for; else 0 and why
-static int rc_translate(uint64_t data, const uint8_t* code, uint32_t ncode, const rc_control* control, const vka_dstate* d, uint32_t prim_inputs, int gl_depth, nvn_direct_shader* o, uint64_t* vin_types, char* why, size_t whyn) {
+static int rc_translate(uint64_t data, const uint8_t* code, uint32_t ncode, const rc_control* control, const vka_dstate* d, uint32_t prim_inputs, int gl_depth, int mesh_compute, nvn_direct_shader* o, uint64_t* vin_types, char* why, size_t whyn) {
     int st = (int)control->stage;
     *vin_types = 0;
     if (st > 7 || rc_vks(st) < 0) { snprintf(why, whyn, "NVN stage %d", st); return 0; }
@@ -437,7 +438,7 @@ static int rc_translate(uint64_t data, const uint8_t* code, uint32_t ncode, cons
     rc_ctx* x = calloc(1, sizeof *x); if (!x) { snprintf(why, whyn, "out of memory"); return 0; }
     x->d = d; x->st = st; x->control = control; x->code = code; x->ncode = ncode;
     nvn_direct_shader_source src = {.nvn_stage = (uint32_t)st, .control = control->bytes, .code = x->code, .code_size = ncode, .code_address = data ? nvn_direct_guest_of(data) : 0,
-                                    .first_binding = rc_first_binding(rc_vks(st)), .convert_depth = gl_depth, .per_primitive_inputs = st == 1 ? prim_inputs : 0,
+                                    .first_binding = rc_first_binding(rc_vks(st)), .convert_depth = gl_depth, .mesh_as_compute = mesh_compute, .per_primitive_inputs = st == 1 ? prim_inputs : 0,
                                     .input_topology = st == 2 && prim_inputs ? prim_inputs - 1 : 0, .context = x,
                                     .read_cbuf = rc_cbuf, .read_memory = data ? rc_read : rc_archive_read,
                                     .texture_info = data ? rc_texture : rc_archive_texture};
@@ -612,12 +613,20 @@ static void rc_make(rc_shader* r, uint64_t key, const nvn_direct_shader* o, cons
     if (*why) g_unplaced++;   // a record the replay cannot fill: the shader is refused (vka_shader.c refusal) after this line
     char err[200] = "";
     uint16_t flags = ((r->st == 1 && prim_inputs) || (r->st == 7 && r->prim) ? DMSH_VK_F_MESH_PRIM : 0) | (o->uses_render_area ? VKA_F_RENDER_AREA : 0);
-    vka_shlib* L = b ? rc_lib(key, rc_vks(r->st), flags, o, b, o->desc_count, c1_len ? c1 : NULL, c1_len, vin_types, err, sizeof err) : NULL;
+    const int host_stage = o->mesh_vertex ? DMSH_VK_STAGE_CS : rc_vks(r->st);
+    vka_shlib* L = b ? rc_lib(key, host_stage, flags, o, b, o->desc_count, c1_len ? c1 : NULL, c1_len, vin_types, err, sizeof err) : NULL;
     free(b);
     if (!L) { if (!*why) snprintf(why, whyn, "%s", err); return; }
     pthread_mutex_lock(&g_mu);
     if (g_nlibs == g_libs_cap) { size_t nc = g_libs_cap ? 2 * g_libs_cap : 1024; vka_shlib** n = realloc(g_libs, nc * sizeof *n); if (n) { g_libs = n; g_libs_cap = nc; } }
-    if (g_nlibs < g_libs_cap) g_libs[g_nlibs++] = L;
+    if (g_nlibs == g_libs_cap) {
+        pthread_mutex_unlock(&g_mu);
+        free((void*)L->base);
+        free(L);
+        snprintf(why, whyn, "out of memory");
+        return;
+    }
+    g_libs[g_nlibs++] = L;
     pthread_mutex_unlock(&g_mu);
     r->sh = vka_shader_make(L, key);
     if (r->sh && r->st == 2) r->sh->gs_in = (uint8_t)prim_inputs;   // (Lichii: for the prewarm list, vka_pso.c pw_note)
@@ -641,7 +650,7 @@ static rc_shader* rc_new(const prog_t* p, unsigned i, uint64_t key, uint64_t slo
         uint32_t ncode, a, c1e; rc_c1_range(control, &a, &c1e);
         const uint64_t data = p->sd[i].data;
         code = rc_copy_code(data, control, &ncode);
-        if ((ok = rc_translate(data, code, ncode, control, t_draw, prim_inputs, gl_depth, &o, &vin_types, why, sizeof why))) {
+        if ((ok = rc_translate(data, code, ncode, control, t_draw, prim_inputs, gl_depth, 0, &o, &vin_types, why, sizeof why))) {
             if (a < c1e && c1e <= ncode) { c1 = code + a; c1_len = c1e - a; }
             r->prim = o.per_primitive_outputs;
             disk_put(slot, key, prim_inputs, &o, vin_types, gl_depth, control, c1, c1_len);
@@ -668,6 +677,70 @@ static rc_shader* rc_new(const prog_t* p, unsigned i, uint64_t key, uint64_t slo
 // Making a shader (the frame path translating it, a prewarm thread taking it from the file): one at a time, so a key gets one vka_shader, the one
 // the pipelines made ahead were keyed with
 static pthread_mutex_t g_make_mu = PTHREAD_MUTEX_INITIALIZER;
+static rc_map g_mesh;
+
+static int make_mesh(vka_mesh_pair* pair, uint64_t slot, const rc_control* control, const nvn_direct_shader* o,
+                     const uint8_t* code, uint32_t size, char* why, size_t whyn) {
+    const VkPhysicalDeviceLimits* limits = &V.props.limits;
+    if (!o->mesh_vertex || !o->mesh_vertex_words || !o->mesh_block_words || !o->mesh_group_vertices ||
+        o->mesh_topology > 2 || !o->local[0] || o->local[0] > limits->maxComputeWorkGroupSize[0] ||
+        o->local[0] > limits->maxComputeWorkGroupInvocations || o->shared > limits->maxComputeSharedMemorySize) {
+        snprintf(why, whyn, "unsupported mesh output or compute workgroup");
+        return 0;
+    }
+    uint32_t buffers = 0;
+    for (uint32_t i = 0; i < o->desc_count; i++)
+        if (o->descs[i].vk_type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) buffers += o->descs[i].count;
+    const int pin = o->mesh_warp && V.subgroup_size != 32;
+    if (buffers > limits->maxPerStageDescriptorStorageBuffers || (pin && o->local[0] > V.warp32_threads)) {
+        snprintf(why, whyn, "storage buffer or subgroup limit");
+        return 0;
+    }
+    uint32_t begin, end;
+    rc_c1_range(control, &begin, &end);
+    const uint32_t len = begin < end && end <= size ? end - begin : 0;
+    rc_shader cs = {.st = 7}, vs = {.st = 0};
+    rc_make(&cs, slot ^ 0x63736d65736866ull, o, control, len ? code + begin : NULL, len, 0, 0, why, whyn);
+    if (*why || !cs.sh) return 0;
+    cs.sh->mesh_warp = pin;
+    nvn_direct_shader_desc output = {.kind = NVN_DIRECT_DESC_MESH_OUTPUT, .vk_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                     .binding = NVN_DIRECT_MESH_OUTPUT_SLOT, .count = 1};
+    const nvn_direct_shader vertex = {.spirv = o->mesh_vertex, .spirv_words = o->mesh_vertex_words, .descs = &output,
+                                      .desc_count = 1, .ssbo_align = o->ssbo_align};
+    rc_make(&vs, slot ^ 0x76736d65736866ull, &vertex, control, NULL, 0, 0, 0, why, whyn);
+    if (*why || !vs.sh) return 0;
+    const VkPrimitiveTopology topologies[] = {VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+    *pair = (vka_mesh_pair){cs.sh, vs.sh, o->mesh_block_words, o->mesh_group_vertices, o->mesh_generics, topologies[o->mesh_topology]};
+    return 1;
+}
+
+const vka_mesh_pair* vka_rc_mesh(const prog_t* p, unsigned i, uint64_t key) {
+    const rc_control* control = rc_control_of(key);
+    if (!control || control->stage != 7) return NULL;
+    const int gl_depth = !vka_depth_zero();
+    const uint64_t slot = rc_translation_slot(key, 0, 7, gl_depth, 0);
+    pthread_mutex_lock(&g_make_mu);
+    rc_ent* e = rc_find(&g_mesh, slot);
+    vka_mesh_pair* pair = e ? e->val : calloc(1, sizeof *pair);
+    if (!e && pair) {
+        char why[300] = "";
+        uint32_t size;
+        uint64_t vin;
+        const uint64_t data = p->sd[i].data;
+        uint8_t* code = rc_copy_code(data, control, &size);
+        nvn_direct_shader o = {0};
+        if (rc_translate(data, code, size, control, t_draw, 0, gl_depth, 1, &o, &vin, why, sizeof why)) {
+            make_mesh(pair, slot, control, &o, code, size, why, sizeof why);
+            vka_shader_translated_free(&o);
+        }
+        free(code);
+        if (!pair->cs) VRED("mesh compute %016llx refused: %s", (unsigned long long)key, *why ? why : "module creation failed");
+        rc_put(&g_mesh, slot, pair);
+    }
+    pthread_mutex_unlock(&g_make_mu);
+    return pair && pair->cs ? pair : NULL;
+}
+
 static rc_shader* rc_lookup(uint64_t slot) { pthread_mutex_lock(&g_mu); rc_ent* e = rc_find(&g_sh, slot); rc_shader* r = e ? e->val : NULL; pthread_mutex_unlock(&g_mu); return r; }
 // The recompiled shader of program p's stage i (key), translated at its first use with the draw's state (or as an earlier run kept it); *st its
 // NVN stage (-1: no control section kept for the key). prim_inputs: a pixel shader's generic inputs its program's mesh shader writes per primitive
@@ -802,7 +875,7 @@ int nvn_direct_precache_compute(const uint8_t* code, size_t code_size, const uin
     uint64_t vin_types;
     char why[300];
     int warmed = 0;
-    if (rc_translate(0, code, ncode, copy, NULL, 0, 0, &o, &vin_types, why, sizeof why)) {
+    if (rc_translate(0, code, ncode, copy, NULL, 0, 0, 0, &o, &vin_types, why, sizeof why)) {
         if (o.spirv_words <= SPEC_MAX_WORDS)
             warmed = rc_ahead_make(key, code, ncode, copy, &o, vin_types, 1);
         vka_shader_translated_free(&o);
@@ -817,7 +890,7 @@ static void spec_one(spec_item it) {
     if (known) { g_spec_skipped++; return; }   // kept from an earlier run (made ahead), met by a draw already, or done speculatively in an earlier run
     int st = (int)it.control->stage;
     nvn_direct_shader o; uint64_t vin_types; char why[300]; why[0] = 0;
-    if (!rc_translate(it.data, it.code, it.size, it.control, NULL, 0, !vka_depth_zero(), &o, &vin_types, why, sizeof why)) { g_spec_failed++; disk_spec_done(it.key); return; }
+    if (!rc_translate(it.data, it.code, it.size, it.control, NULL, 0, !vka_depth_zero(), 0, &o, &vin_types, why, sizeof why)) { g_spec_failed++; disk_spec_done(it.key); return; }
     if (o.spirv_words > SPEC_MAX_WORDS) {
         VLOG("recompiler: %016llx (NVN stage %d) not made ahead: %zu SPIR-V words (over %d)", (unsigned long long)it.key, st, (size_t)o.spirv_words, (int)SPEC_MAX_WORDS);
         g_spec_huge++; vka_shader_translated_free(&o); disk_spec_done(it.key); return;
@@ -885,6 +958,7 @@ static void rc_map_free(rc_map* m, int values) {
     free(m->e);
 }
 void vka_rc_destroy(void) {
+    rc_map_free(&g_mesh, 1);
     for (size_t i = 0; i < g_nlibs; i++) { free((void*)g_libs[i]->base); free(g_libs[i]); }
     free(g_libs);
     rc_map_free(&g_sh, 1); rc_map_free(&g_ctl, 1); rc_map_free(&g_disk, 1); rc_map_free(&g_spec_done, 0);

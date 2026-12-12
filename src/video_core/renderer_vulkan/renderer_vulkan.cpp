@@ -361,6 +361,8 @@ bool AdoptNvnDirect(const vk::InstanceDispatch& dld, VkInstance instance, const 
                                      VideoCommon::ShaderWarm::ComputeWarmPath(
                                          Core::NvnHook::DirectProgramId())),
         .pipeline_creation_cache_control = device.IsPipelineCreationCacheControlSupported(),
+        .compute_warp32 = device.IsExtSubgroupSizeControlSupported() &&
+                          device.IsGuestWarpSizeSupported(VK_SHADER_STAGE_COMPUTE_BIT),
         .disable_shader_loop_safety_checks =
             Settings::values.disable_shader_loop_safety_checks.GetValue(),
         .shader_translate = &NvnDirectShaders::Translate,

@@ -46,6 +46,7 @@ using Shader::Ampere::Instruction;
 using Shader::Backend::SPIRV::RenderAreaLayout;
 using Shader::Backend::SPIRV::RescalingLayout;
 static_assert(sizeof(RenderAreaLayout) == NVN_DIRECT_RENDER_AREA_SIZE);
+static_assert(NVN_DIRECT_MESH_BASE_OFFSET == Shader::Backend::SPIRV::MESH_EMULATION_BASE_OFFSET);
 static_assert(sizeof(RescalingLayout) <= NVN_DIRECT_SCALE_PUSH_SIZE &&
               offsetof(RescalingLayout, rescaling_images) == NVN_DIRECT_SCALE_IMAGES_OFFSET &&
               offsetof(RescalingLayout, down_factor) == NVN_DIRECT_SCALE_DOWN_FACTOR_OFFSET);
@@ -494,6 +495,9 @@ int NvnDirectShaders::Translate(void* context, const nvn_direct_shader_source* s
 void NvnDirectShaders::Free(void*, nvn_direct_shader* shader) {
     std::free(shader->spirv);
     std::free(shader->descs);
+    std::free(shader->mesh_vertex);
+    shader->mesh_vertex = nullptr;
+    shader->mesh_vertex_words = 0;
     shader->spirv = nullptr;
     shader->descs = nullptr;
     shader->spirv_words = 0;
@@ -528,6 +532,19 @@ void NvnDirectShaders::TranslateStage(const nvn_direct_shader_source& source,
 
     Shader::RuntimeInfo runtime_info;
     runtime_info.previous_stage_stores.mask.set();
+    const bool mesh_compute = stage == Shader::Stage::Mesh && source.mesh_as_compute;
+    if (mesh_compute) {
+        const auto& mesh = program.mesh;
+        if ((mesh.topology != 0 && mesh.topology != 1 && mesh.topology != 4) ||
+            mesh.vertex_lines.empty() || !mesh.max_vertices || !mesh.max_primitives) {
+            throw Shader::RuntimeError("Unsupported Direct mesh output shape");
+        }
+        if (info.uses_render_area || !mesh.primitive_lines.empty()) {
+            throw Shader::RuntimeError("Unsupported Direct mesh render area or per-primitive outputs");
+        }
+        runtime_info.mesh_as_compute = true;
+        runtime_info.mesh_output_binding = source.first_binding + NVN_DIRECT_MESH_OUTPUT_SLOT;
+    }
     if (stage == Shader::Stage::VertexB) {
         for (size_t index = 0; index < runtime_info.generic_input_types.size(); ++index) {
             const u8 type = source.vertex_input_types[index];
@@ -702,6 +719,33 @@ void NvnDirectShaders::TranslateStage(const nvn_direct_shader_source& source,
         binding = source.first_binding + NVN_DIRECT_LOOP_GUARD_SLOT;
         add({.kind = NVN_DIRECT_DESC_LOOP_GUARD, .vk_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .count = 1}, 1);
     }
+    if (mesh_compute) {
+        binding = runtime_info.mesh_output_binding;
+        add({.kind = NVN_DIRECT_DESC_MESH_OUTPUT,
+             .vk_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+             .count = 1,
+             .is_written = 1}, 1);
+        const auto vertex = Shader::Backend::SPIRV::EmitMeshEmulationVertex(
+            profile, program.mesh, NVN_DIRECT_MESH_OUTPUT_SLOT, ~0U,
+            runtime_info.convert_depth_mode && !profile.support_native_ndc);
+        shader.mesh_vertex = static_cast<u32*>(std::malloc(vertex.size() * sizeof(u32)));
+        if (!shader.mesh_vertex) {
+            throw Shader::RuntimeError("Out of memory");
+        }
+        std::memcpy(shader.mesh_vertex, vertex.data(), vertex.size() * sizeof(u32));
+        shader.mesh_vertex_words = vertex.size();
+        shader.mesh_block_words = Shader::Backend::SPIRV::MeshEmulationBlockWords(program.mesh);
+        shader.mesh_group_vertices = program.mesh.max_primitives * program.mesh.PrimitiveVertices();
+        shader.mesh_topology = program.mesh.PrimitiveVertices() - 1;
+        shader.mesh_warp = info.uses_subgroup_invocation_id || info.uses_subgroup_shuffles ||
+                           info.uses_subgroup_vote || info.uses_subgroup_mask || info.uses_quad_shuffles;
+        for (const u32 line : program.mesh.vertex_lines) {
+            const auto attribute = static_cast<Shader::IR::Attribute>(line);
+            if (Shader::IR::IsGeneric(attribute)) {
+                shader.mesh_generics |= 1U << Shader::IR::GenericAttributeIndex(attribute);
+            }
+        }
+    }
     if (const u32 end = BindingEnd(spirv); end > binding) {
         throw Shader::RuntimeError("The SPIR-V binds up to {}, its descriptors end at {}", end,
                                    binding);
@@ -718,11 +762,19 @@ void NvnDirectShaders::TranslateStage(const nvn_direct_shader_source& source,
     std::memcpy(shader.descs, descs.data(), descs.size() * sizeof(nvn_direct_shader_desc));
     shader.desc_count = static_cast<u32>(descs.size());
     shader.local[0] = program.workgroup_size[0];
-    shader.local[1] = program.workgroup_size[1];
-    shader.local[2] = program.workgroup_size[2];
+    shader.local[1] = mesh_compute ? 1 : program.workgroup_size[1];
+    shader.local[2] = mesh_compute ? 1 : program.workgroup_size[2];
     shader.shared = program.shared_memory_size;
+    if (mesh_compute) {
+        const auto& mesh = program.mesh;
+        const u32 attributes = ((mesh.max_vertices + 31) & ~31U) *
+                               static_cast<u32>(mesh.vertex_lines.size());
+        const u32 map = 4 + mesh.max_primitives * mesh.PrimitiveVertices();
+        shader.shared += ((std::max)(1U, mesh.payload_words) + attributes + map + 1) * sizeof(u32);
+    }
     for (u32 index = 0; index < 32; ++index) {
-        if (stage == Shader::Stage::VertexB && info.loads.Generic(index)) {
+        if ((stage == Shader::Stage::VertexB || stage == Shader::Stage::Fragment) &&
+            info.loads.Generic(index)) {
             shader.input_mask |= 1U << index;
         }
         if (stage == Shader::Stage::Fragment && index < info.stores_frag_color.size() &&

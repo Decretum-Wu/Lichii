@@ -29,3 +29,10 @@ for one geometry with 4,096 instances. Direct does not build or trace accelerati
 - VTX-HLE by Vortex727 (https://github.com/Vortex727/FUKKO)
 
 See the [attribution notice](../../../../vtx-hle/NOTICE).
+
+The taskless mesh compute path adapts Marc Lemieux's [Lichii#2369](https://github.com/zortos293/Lichii/pull/2369)
+(`07efce46ee`, `a79677ea85`, `aa1ca4a6fc`) to the current nx2 mesh emitter and Direct ABI.
+On devices where the logical device disables mesh shaders, a one-dimensional direct draw uses
+the guest mesh bindings in compute and a generated vertex shader reads the result. The output
+buffer belongs to the submission, not a global frame ring. Task shaders, per-primitive outputs,
+indirect draws, and three-dimensional launches are not handled by this path.

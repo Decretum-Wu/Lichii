@@ -7,6 +7,7 @@
 
 #include "video_core/nvn_direct/nvn_direct.h"
 #include "nvn_hostseg.h"
+#include "nvn_mesh_frag.h"
 
 #define CHECK(expression)                                                                          \
     do {                                                                                           \
@@ -19,6 +20,7 @@
 enum { ArenaSize = 4 << 20 };
 
 int vka_host_tick_done(uint64_t tick);
+void emit_triangle(nvn_direct_shader* shader);
 unsigned vka_rc_stage_keys(int stage, uint64_t** out);
 uint64_t vka_fence_next(void);
 void vka_fence_cpu(uint64_t fence, void* ops, int n, void (*run)(void*, int));
@@ -71,6 +73,81 @@ static uint64_t call(const char* name, const uint64_t args[8]) {
 }
 
 #define NVN(name, ...) call("nvn" #name, (uint64_t[8]){__VA_ARGS__})
+
+static int translate(void* context, const nvn_direct_shader_source* source,
+                     nvn_direct_shader* shader) {
+    *shader = (nvn_direct_shader){0};
+    shader->ssbo_align = 16;
+    if (source->nvn_stage == 7) {
+        CHECK(source->mesh_as_compute && !source->first_binding);
+        emit_triangle(shader);
+        return 1;
+    }
+    if (source->nvn_stage == 1) {
+        shader->spirv = (uint32_t*)mesh_frag;
+        shader->spirv_words = sizeof(mesh_frag) / sizeof(uint32_t);
+        shader->input_mask = 1;
+        shader->output_mask = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static void free_shader(void* context, nvn_direct_shader* shader) {}
+
+static void mesh_draw(uint8_t* arena, uint64_t device, uint64_t pool, uint64_t queue,
+                      uint64_t commands, uint64_t storage) {
+    enum {
+        Program = 0x9000, Data = 0xa000, Control = 0xb000, Builder = 0xc000, Target = 0xd000,
+        Targets = 0xe000, Region = 0xe100, Color = 0xe200, Pixels = 0x40000, Handle = 0x8000,
+    };
+    NVN(TextureBuilderSetDefaults, Builder);
+    NVN(TextureBuilderSetDevice, Builder, device);
+    NVN(TextureBuilderSetTarget, Builder, NVN_TEXTURE_TARGET_2D);
+    NVN(TextureBuilderSetFormat, Builder, NVN_FORMAT_RGBA8);
+    NVN(TextureBuilderSetSize2D, Builder, 16, 16);
+    NVN(TextureBuilderSetStorage, Builder, pool, 0xa0000);
+    CHECK(NVN(TextureInitialize, Target, Builder));
+    *(uint64_t*)(arena + Targets) = Target;
+    CHECK(NVN(ProgramInitialize, Program, device));
+    for (int i = 0; i < 2; i++) {
+        const int base = Control + i * 256;
+        uint32_t* ctrl = (uint32_t*)(arena + base);
+        memset(ctrl, 0, 256);
+        ctrl[0] = 0x98761234;
+        ctrl[1] = 0xc9;
+        ctrl[0x44 / 4] = 256;
+        arena[base + 0x56] = i ? 1 : 7;
+        uint64_t* input = (uint64_t*)(arena + Data + i * 16);
+        input[0] = storage + 0x50000 + i * 256;
+        input[1] = base;
+        arena[input[0]] = arena[base + 0x56];
+    }
+    CHECK(NVN(ProgramSetShaders, Program, 2, Data));
+    memcpy(arena + Color, (float[4]){1, 0, 0, 1}, 4 * sizeof(float));
+    *(NVNcopyRegion*)(arena + Region) = (NVNcopyRegion){0, 0, 0, 16, 16, 1};
+    for (int count = 1; count <= 2; ++count) {
+        NVN(CommandBufferAddCommandMemory, commands, pool, 0, 0x40000);
+        NVN(CommandBufferBeginRecording, commands);
+        NVN(CommandBufferSetRenderTargets, commands, 1, Targets, 0, 0, 0);
+        NVN(CommandBufferSetViewport, commands, 0, 0, 16, 16);
+        NVN(CommandBufferSetScissor, commands, 0, 0, 16, 16);
+        NVN(CommandBufferClearColor, commands, 0, Color, 0xf);
+        NVN(CommandBufferBindProgram, commands, Program, 0x82);
+        NVN(CommandBufferDrawMeshTasks, commands, 7, 0);
+        NVN(CommandBufferDrawMeshTasks, commands, 6, count);
+        const uint64_t handle = NVN(CommandBufferEndRecording, commands);
+        memcpy(arena + Handle, &handle, sizeof(handle));
+        NVN(QueueSubmitCommands, queue, 1, Handle);
+        NVN(QueueFinish, queue);
+        memset(arena + Pixels, 0, 16 * 16 * 4);
+        NVN(TextureReadTexels, Target, 0, Region, Pixels);
+        CHECK(((uint32_t*)(arena + Pixels))[8 * 16 + 8] ==
+              (count == 1 ? 0xff0000ffu : 0xff00ff00u));
+    }
+    NVN(ProgramFinalize, Program);
+    NVN(TextureFinalize, Target);
+}
 
 static void acceleration_sizes(uint8_t* arena) {
     enum { Info = 0x9000, Geometry = 0xa000, Sizes = 0xb000 };
@@ -209,6 +286,7 @@ static void clear_buffer(uint8_t* arena, uint32_t value) {
     linear_write(arena, Device, Pool, Storage, NVN_TEXTURE_FLAGS_LINEAR, 0);
     linear_write(arena, Device, Pool, Storage, NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET, 128);
     overflow_record(arena, Commands, Pool, Queue, Storage, Output);
+    mesh_draw(arena, Device, Pool, Queue, Commands, Storage);
     acquire_wait(arena, Queue);
     NVN(CommandBufferFinalize, Commands);
     NVN(QueueFinalize, Queue);
@@ -248,13 +326,27 @@ static uint64_t boot(uint8_t* arena, uint32_t value, uint32_t host_import, int d
         .pNext = &features12,
     };
     vkGetPhysicalDeviceFeatures2(physical, &features);
-    const char* extensions[] = {VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
+    const char* extensions[] = {VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME,
+                                VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
+    uint32_t extension_count = host_import;
+    if (host_import && disable_loop_checks) {
+        uint32_t n;
+        CHECK(vkEnumerateDeviceExtensionProperties(physical, NULL, &n, NULL) == VK_SUCCESS);
+        VkExtensionProperties* available = calloc(n, sizeof(*available));
+        CHECK(available && vkEnumerateDeviceExtensionProperties(physical, NULL, &n, available) == VK_SUCCESS);
+        for (uint32_t i = 0; i < n; ++i) {
+            if (!strcmp(available[i].extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) {
+                extension_count = 2;
+            }
+        }
+        free(available);
+    }
     const VkDeviceCreateInfo device_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .pNext = &features,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &queue_info,
-        .enabledExtensionCount = host_import,
+        .enabledExtensionCount = extension_count,
         .ppEnabledExtensionNames = extensions,
     };
     VkDevice device;
@@ -267,11 +359,13 @@ static uint64_t boot(uint8_t* arena, uint32_t value, uint32_t host_import, int d
         .device = device,
         .queue_count = 1,
         .extensions = extensions,
-        .extension_count = host_import,
+        .extension_count = extension_count,
         .disable_shader_loop_safety_checks = disable_loop_checks,
         .scale_up = 1,
         .tick_done = tick_done,
         .tick_context = &completion,
+        .shader_translate = translate,
+        .shader_free = free_shader,
     };
     vkGetDeviceQueue(device, 0, 0, replay.queues);
     memset(arena, 0, ArenaSize);

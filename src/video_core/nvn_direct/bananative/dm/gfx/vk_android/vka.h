@@ -101,6 +101,7 @@ typedef struct {
     // and their draws skipped. mesh_inv / task_inv: the largest workgroup (maxMeshWorkGroupInvocations / maxTaskWorkGroupInvocations); mesh_out_v / mesh_out_p: the most vertices /
     // primitives a mesh workgroup may output; task_payload: maxTaskPayloadSize; task_groups / mesh_groups: maxTaskWorkGroupCount / maxMeshWorkGroupCount (a draw's counts, per dimension)
     int mesh, task; uint32_t mesh_inv, task_inv, mesh_out_v, mesh_out_p, task_payload, task_groups[3], mesh_groups[3];
+    uint32_t warp32_threads;
     int gpl;                                        // graphics pipeline libraries with fast linking (VK_EXT_graphics_pipeline_library): a pipeline the cache lacks is linked from stage libraries at once, the optimized one made in the background (vka_pso.c)
     int cache_ctl;                                  // pipelineCreationCacheControl, enabled on Lichii's device (nvn_direct_device.pipeline_creation_cache_control): a pipeline may be asked for with FAIL_ON_PIPELINE_COMPILE_REQUIRED (vka_pso.c cache_probe)
     uint32_t max_push, max_vin_bindings, subgroup_size, subgroup_min, subgroup_max, subgroup_stages;   // subgroup_stages: VkShaderStageFlags with subgroup operations
@@ -399,6 +400,7 @@ VkSampler vka_samp_default(void);                   // the sampler an unbound sa
 #include "vka_shlib.h"
 #include "vka_bind.h"
 typedef struct vka_shader {
+    int mesh_warp;
     uint64_t key; const dmsh_vk_entry *e; const dmsh_vk_bind *b;
     const vka_shlib *lib;               // the library the entry is in (its header's translator answers; its other modules)
     VkShaderModule mods[4];             // by DMSH_VK_MOD_* variant, made when a pipeline first asks (the base when the shader is made)
@@ -422,6 +424,13 @@ typedef struct { vka_shader *sh[VKA_NSTAGE]; unsigned bad; uint64_t vin_types; u
 int vka_progsh_current(const vka_progsh *ps);   // 1 = ps's shaders fit the depth mode, the draw's primitive and its vertex input types now
 #define VKA_BAD_MISSING (1u << VKA_NSTAGE)   // vka_progsh.bad: a stage's shader is not in the library (its NVN stage unknown)
 int vka_prog_shaders(const prog_t *p, vka_progsh *out);      // 1 = resolved (stages the program lacks are NULL); 0 = no program
+typedef struct {
+    vka_shader *cs, *vs;
+    uint32_t block_words, group_vertices, generics;
+    VkPrimitiveTopology topology;
+} vka_mesh_pair;
+const vka_mesh_pair *vka_rc_mesh(const prog_t *p, unsigned i, uint64_t key);
+const vka_mesh_pair *vka_prog_mesh(const prog_t *mesh, const prog_t *fragment, vka_shader **fs);
 void vka_prog_put(uint64_t serial, const vka_progsh *ps);   // a program made by the host itself (the selftest), by serial
 vka_shader *vka_shader_make(const vka_shlib *L, uint64_t key);
 vka_shader *vka_shader_by_key(uint64_t key, int gl_depth, uint32_t gs_in, uint64_t vin_types);   // the recompiled shader of key in depth mode gl_depth (vka_rc_by_key); NULL = not translated or refused

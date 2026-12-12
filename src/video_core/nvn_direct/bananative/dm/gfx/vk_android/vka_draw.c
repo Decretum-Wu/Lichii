@@ -209,7 +209,9 @@ static VkDescriptorPool g_dp[NSLOT][MAXPOOLS]; static int g_ndp[NSLOT], g_cur_dp
 void vka_dyn_invalidate(void);
 static void drv_memo_reset(void);
 static void fsc_reset(void);
+static VkDescriptorBufferInfo g_mesh_output;
 void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
+    g_mesh_output = (VkDescriptorBufferInfo){0};
     g_cb = cb; g_slot = slot % NSLOT; vka_dyn_invalidate();
     { void vka_mem_rec_thread(void); vka_mem_rec_thread(); }   // the address lookups' cache outside TLS for the recording thread (vka_mem.c)
     drv_memo_reset();   // the last submission's scratch spans go with its fence
@@ -916,6 +918,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             case VKA_R_GMEM_MAP: ok = gmem_map(bi); break;
             case VKA_R_GMEM_LOG: ok = gmem_log(bi); break;
             case VKA_R_SHARED_SPILL: ok = st == 5 && g_spill_range && g_spill.buf; if (ok) *bi = (VkDescriptorBufferInfo){g_spill.buf, g_spill.off, g_spill_range}; break;
+            case VKA_R_MESH_OUTPUT: *bi = g_mesh_output; ok = bi->buffer != VK_NULL_HANDLE; break;
             case VKA_R_LOOP_GUARD: ok = sh->loop_guard.buf != VK_NULL_HANDLE; if (ok) *bi = (VkDescriptorBufferInfo){sh->loop_guard.buf, sh->loop_guard.off, 16}; break;   // (Lichii, nvn_recompile.c)
             default: ok = 0; break;
             }
@@ -1314,26 +1317,66 @@ static int mesh_records(const p_draw *dw, vka_span *s) {
     free(c);
     return 1;
 }
+static int mesh_dispatch(const vka_dstate *d, const vka_mesh_pair *pair, const p_draw *dw) {
+    vka_shader *compute[VKA_NSTAGE] = {[5] = pair->cs};
+    vka_shader *guest[VKA_NSTAGE] = {[7] = pair->cs};
+    vka_layout layout;
+    if (!vka_layout_of(compute, 1, &layout)) return 0;
+    VkPipeline pipeline = vka_cs_pipeline(pair->cs, &layout);
+    if (!pipeline) return 0;
+    const VkDeviceSize bytes = (VkDeviceSize)pair->block_words * 4 * (uint32_t)dw->count;
+    if (bytes > V.sb_range || bytes > (64u << 20)) return 0;
+    if (bytes > g_mesh_output.range) {
+        VkDeviceSize capacity = 4096;
+        while (capacity < bytes) capacity *= 2;
+        if (capacity > V.sb_range) capacity = V.sb_range;
+        vka_span out;
+        if (!vka_scratch(capacity, V.sb_align, &out)) return 0;
+        g_mesh_output = (VkDescriptorBufferInfo){out.buf, out.off, capacity};
+    }
+    vka_rp_end();
+    walk_all(d, guest);
+    make_images(d, guest, 0);
+    if (!bind_sets(d, guest, &layout, VK_PIPELINE_BIND_POINT_COMPUTE, NULL)) return 0;
+    vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    vk.vkCmdPushConstants(g_cb, layout.layout, VK_SHADER_STAGE_ALL, NVN_DIRECT_MESH_BASE_OFFSET, 4, &dw->first);
+    vka_barrier(g_cb);
+    vk.vkCmdDispatch(g_cb, (uint32_t)dw->count, 1, 1);
+    vka_barrier(g_cb);
+    return 1;
+}
+
 void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++, vka_skip_line[__LINE__ & 2047]++; return; }
     if (!d->inited) vka_dstate_reset(d);
     // An NVN2 mesh draw (hle_nvn.c): a multi-draw of them is one record, drawn whole below
-    const int mesh = dw && (dw->prim == NVN_PRIM_MESH || dw->prim == NVN_PRIM_MESH_3D);
-    uint64_t mdi = mesh ? 0 : dw ? dw->mdi_cnt : di->mdi_cnt; int mdi_i = dw ? dw->mdi_i : di->mdi_i;
+    const int mesh_draw = dw && (dw->prim == NVN_PRIM_MESH || dw->prim == NVN_PRIM_MESH_3D);
+    const int mesh = mesh_draw && V.mesh;
+    const vka_mesh_pair *pair = NULL;
+    uint64_t mdi = mesh_draw ? 0 : dw ? dw->mdi_cnt : di->mdi_cnt; int mdi_i = dw ? dw->mdi_i : di->mdi_i;
     // An indirect-count multi-draw (hle_nvn.c records one draw per possible record): on a device with drawIndirectCount the first record draws them all with the count the
     // GPU reads (vkCmdDraw*IndirectCount, at most mdi_max), and the other records are skipped; else each record reads the count on the CPU at replay
     int mdi_gpu = mdi && V.draw_indirect_count && (dw ? dw->mdi_max : di->mdi_max) > 0;
     if (mdi_gpu && mdi_i > 0) return;
     if (mdi && !mdi_gpu) { uint32_t cnt = 0; if (!cpu_read(mdi, &cnt, 4) || (uint32_t)mdi_i >= cnt) return;   // past the multi-draw's count (read now: a count the GPU writes in this submission is not seen)
                VRED_ONCE("indirect-count multi-draws read their count on the CPU at replay"); }
-    d->b.base_instance = mesh ? 0 : (uint32_t)(dw ? dw->base_instance : di->base_instance);   // (a 3D mesh draw's z: hle_nvn.c)
+    d->b.base_instance = mesh_draw ? 0 : (uint32_t)(dw ? dw->base_instance : di->base_instance);   // (a 3D mesh draw's z: hle_nvn.c)
     vka_shader *sh[VKA_NSTAGE] = {0}; unsigned bad = 0;
-    vka_rc_draw(d, mesh ? -1 : dw ? dw->prim : di->prim);   // Lichii: the state shaders recompiled at this draw read (nvn_recompile.c)
+    vka_rc_draw(d, mesh_draw ? -1 : dw ? dw->prim : di->prim);   // Lichii: the state shaders recompiled at this draw read (nvn_recompile.c)
     PT(0);
     // An NVN2 mesh draw (nvnCommandBufferDrawMeshTasks and its indirect, 3D and multi-draw forms, hle_nvn.c): the task (optional) and mesh shaders of one program, the
     // fragment stage's shader, in a mesh pipeline (vka_pso.c pstate_fill) drawn with vkCmdDrawMeshTasks*EXT: no vertex input, primitive type or index buffer
-    if (mesh) {
-        if (!V.mesh) SKIP("mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
+    if (mesh_draw && !mesh) {
+        if (dw->prim != NVN_PRIM_MESH || dw->ind || d->tf_on) SKIP("mesh compute: unsupported draw shape");
+        if (!dw->count) return;
+        pair = vka_prog_mesh(d->bst[7], d->bst[1], &sh[1]);
+        if (!pair) SKIP("mesh compute: a task stage or unavailable shader");
+        if ((uint32_t)dw->count > V.props.limits.maxComputeWorkGroupCount[0] ||
+            (uint32_t)dw->count > UINT32_MAX / pair->group_vertices ||
+            (uint32_t)dw->first > UINT32_MAX - ((uint32_t)dw->count - 1))
+            SKIP("mesh compute: workgroup or vertex count out of range");
+        sh[0] = pair->vs;
+    } else if (mesh) {
         // The program whose task and mesh shaders run: the fragment stage's when it has a mesh shader (a program's stages are bound together), else the one bound at the
         // mesh stage bit. Task and mesh come from the same program (a program's task shader feeds its own mesh shader)
         const prog_t *mp = d->bst[7];
@@ -1364,7 +1407,9 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     if (d->poly.cull == NVN_FACE_FRONT_AND_BACK && !d->rast_discard) return;
     int prim = dw ? dw->prim : di->prim, expand = 0;
     VkPrimitiveTopology topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;   // (a mesh pipeline's: every translated mesh shader outputs triangles)
-    if (!mesh) {
+    if (pair) {
+        topo = pair->topology;
+    } else if (!mesh) {
         topo = topology(prim, &expand);
         if (expand < 0) SKIP("primitive type %d not on Vulkan: the draw is skipped", prim);
         if (topo == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST) {   // (Lichii: the patch size is the pipeline's)
@@ -1491,6 +1536,13 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     PT(4);
     VkPipeline p = vka_gfx_pipeline(sh, &lay, &k, !R.again);
     if (!p) { g_skipped++, vka_skip_line[__LINE__ & 2047]++; return; }
+    if (pair) {
+        if (g_wk.n[1] < 0 && !d->rast_discard) SKIP("mesh compute: fragment bindings unavailable");
+        if (!mesh_dispatch(d, pair, dw)) SKIP("mesh compute: dispatch unavailable");
+        walk_all(d, sh);
+        if (!rp_begin(rt, has_rt, d)) SKIP("mesh compute: could not resume rendering");
+        if (draw_writes(sh, d)) R.swrite = 1;
+    }
     if (!DY.valid || !g_dyn_filter || DY.pipe != p) { vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); DY.pipe = p; VB.vin_stale = 1; }
     if (vka_nan_on()) vka_nan_draw(mesh ? sh[7]->key : sh[0]->key, fs ? fs->key : 0);
     PT(5);
@@ -1567,7 +1619,9 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     PT(7);
     // The draw
     uint32_t inst = (uint32_t)((dw ? dw->instances : di->instances) > 0 ? (dw ? dw->instances : di->instances) : 1), binst = d->b.base_instance;
-    if (mesh && !ind) {   // count workgroups of the task shader, or of the mesh shader without one (the device's limit per dimension: maxTaskWorkGroupCount / maxMeshWorkGroupCount, 65535 on the Adreno 840)
+    if (pair) {
+        vk.vkCmdDraw(g_cb, (uint32_t)dw->count * pair->group_vertices, 1, 0, 0);
+    } else if (mesh && !ind) {   // count workgroups of the task shader, or of the mesh shader without one (the device's limit per dimension: maxTaskWorkGroupCount / maxMeshWorkGroupCount, 65535 on the Adreno 840)
         const int d3 = dw->prim == NVN_PRIM_MESH_3D;
         const uint32_t g[3] = {(uint32_t)dw->count, d3 ? (uint32_t)dw->instances : 1, d3 ? (uint32_t)dw->base_instance : 1}, *maxg = sh[6] ? V.task_groups : V.mesh_groups;
         static uint32_t largest; if (g[0] > largest) { largest = g[0]; static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("mesh draw: largest so far %u workgroups (task %016llx mesh %016llx)", largest, sh[6] ? (unsigned long long)sh[6]->key : 0ull, (unsigned long long)sh[7]->key); }

@@ -576,12 +576,17 @@ if (TARGET nvn_direct AND NOT WIN32)
     find_file(NVN_TEST_LAVAPIPE NAMES lvp_icd.x86_64.json lvp_icd.json
               PATHS /usr/share/vulkan/icd.d /usr/local/share/vulkan/icd.d)
     if (NVN_TEST_VULKAN AND NVN_TEST_LAVAPIPE)
-        add_executable(nvn_replay_tests video_core/nvn_replay.c)
+        set(mesh_fragment "${CMAKE_CURRENT_SOURCE_DIR}/video_core/nvn_mesh.frag")
+        add_custom_command(OUTPUT nvn_mesh_frag.h
+            COMMAND "${GLSLANGVALIDATOR}" -V --vn mesh_frag -o nvn_mesh_frag.h "${mesh_fragment}"
+            DEPENDS "${mesh_fragment}" VERBATIM)
+        add_executable(nvn_replay_tests video_core/nvn_replay.c video_core/nvn_mesh.cpp nvn_mesh_frag.h)
+        target_include_directories(nvn_replay_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
         target_include_directories(nvn_replay_tests SYSTEM PRIVATE
             ${NVN_DIRECT_DIR}/bananative/gen
             ${NVN_DIRECT_DIR}/bananative/dm/gfx/nvn/include
             ${NVN_DIRECT_DIR}/bananative/dm/gfx/nvn)
-        target_link_libraries(nvn_replay_tests PRIVATE nvn_direct ${NVN_TEST_VULKAN})
+        target_link_libraries(nvn_replay_tests PRIVATE nvn_direct shader_recompiler ${NVN_TEST_VULKAN})
         set_target_properties(nvn_replay_tests PROPERTIES C_STANDARD 17)
         add_test(NAME nvn_replay_tests COMMAND nvn_replay_tests)
         set_tests_properties(nvn_replay_tests PROPERTIES TIMEOUT 30

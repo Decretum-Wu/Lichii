@@ -295,6 +295,37 @@ int vka_progsh_current(const vka_progsh *ps) {
     return (!ps->depth || (ps->depth == 1 + !vka_depth_zero() && ps->vin_types == vka_rc_vin_types())) &&
            (!ps->gs_in || ps->gs_in == vka_rc_gs_input());
 }
+static int program_stage(const prog_t *p, int stage, uint64_t *key) {
+    if (!p || !p->serial) return -1;
+    for (unsigned i = 0; i < p->nstage && i < 6; i++) {
+        uint8_t md[8];
+        if (!prog_key(p, i, md)) continue;
+        const uint64_t k = vka_shlib_key(md);
+        if (vka_rc_stage(k) == stage) {
+            *key = k;
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+const vka_mesh_pair *vka_prog_mesh(const prog_t *mesh, const prog_t *fragment, vka_shader **fs) {
+    uint64_t key, task_key;
+    int i = program_stage(fragment, 7, &key);
+    if (i >= 0) mesh = fragment;
+    else i = program_stage(mesh, 7, &key);
+    if (i < 0 || program_stage(mesh, 6, &task_key) >= 0) return NULL;
+    const vka_mesh_pair *pair = vka_rc_mesh(mesh, (unsigned)i, key);
+    if (!pair) return NULL;
+    i = program_stage(fragment, 1, &key);
+    if (i >= 0) {
+        int stage;
+        *fs = vka_rc_shader(fragment, (unsigned)i, key, 0, !vka_depth_zero(), &stage);
+        if (!*fs || ((*fs)->e->vin_mask & ~pair->generics)) return NULL;
+    }
+    return pair;
+}
+
 int vka_prog_shaders(const prog_t *p, vka_progsh *out) {
     memset(out, 0, sizeof *out);
     if (!p || !p->serial) return 0;

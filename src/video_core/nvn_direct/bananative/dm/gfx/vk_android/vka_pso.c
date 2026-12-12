@@ -122,7 +122,7 @@ static VkPipelineLayout pipe_layout(VkDescriptorSetLayout s0, VkDescriptorSetLay
     if (!V.gpl) for (uint32_t i = 0; i < n; i++) if (!sets[i]) sets[i] = empty_set_layout();
     // Lichii: one push-constant range in every layout, so that all of them stay compatible for push constants: the render scale's while it scales,
     // then the render area
-    VkPushConstantRange push = {VK_SHADER_STAGE_ALL, vka_scale_on() ? 0 : NVN_DIRECT_RENDER_AREA_OFFSET, (vka_scale_on() ? NVN_DIRECT_RENDER_AREA_OFFSET : 0) + NVN_DIRECT_RENDER_AREA_SIZE};
+    VkPushConstantRange push = {VK_SHADER_STAGE_ALL, 0, NVN_DIRECT_MESH_BASE_OFFSET + sizeof(uint32_t)};
     VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .flags = graphics && V.gpl ? VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT : 0, .setLayoutCount = n, .pSetLayouts = sets,
                                      .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
     VkPipelineLayout l = VK_NULL_HANDLE; VkResult r = vk.vkCreatePipelineLayout(V.dev, &pi, NULL, &l);
@@ -1205,6 +1205,9 @@ static VkResult cs_create(vka_shader *cs, const vka_layout *lay, const char *wha
     for (unsigned i = 0; i < cs->e->bind_count; i++) if (cs->b[i].kind == DMSH_VK_KIND_SHARED_SPILL) spill = 1;
     VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .flags = spill ? VK_PIPELINE_CREATE_DISPATCH_BASE_BIT : 0, .layout = lay->layout,
         .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = cs->mods[DMSH_VK_MOD_BASE], .pName = "main"}};
+    const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo warp = {
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, .requiredSubgroupSize = 32};
+    if (cs->mesh_warp) ci.stage.pNext = &warp;
     int bs = build_begin(what, cs->key, 0);
     VkResult r = vk.vkCreateComputePipelines(V.dev, g_pc, 1, &ci, NULL, p);
     build_end(bs);
