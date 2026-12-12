@@ -1102,8 +1102,9 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
                                                      : static_cast<void*>(&direct_dynamic_rendering)};
         physical.GetFeatures2(query);
         direct_dynamic_rendering.pNext = const_cast<void*>(first_next);
-        first_next = query.pNext;
-        if (pipeline_library) {
+        first_next = &direct_dynamic_rendering;
+        if (pipeline_library && direct_pipeline_library.graphicsPipelineLibrary) {
+            features.graphics_pipeline_library.graphicsPipelineLibrary = VK_TRUE;
             loaded_extensions.insert(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
             loaded_extensions.insert(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
         }
