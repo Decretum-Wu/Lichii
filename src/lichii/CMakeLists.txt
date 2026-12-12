@@ -22,7 +22,10 @@ if(LICHII_TESTS)
     if(TARGET Qt6::Test)
         add_subdirectory(../tests/qt_compatibility ${CMAKE_BINARY_DIR}/qt_compatibility_tests)
         add_subdirectory(../tests/qt_iidb ${CMAKE_BINARY_DIR}/qt_iidb_tests)
+        add_subdirectory(../tests/qt_mod_store ${CMAKE_BINARY_DIR}/qt_mod_store_tests)
         add_subdirectory(../tests/qt_nup ${CMAKE_BINARY_DIR}/qt_nup_tests)
+        add_subdirectory(../tests/qt_sgdb ${CMAKE_BINARY_DIR}/qt_sgdb_tests)
+        add_subdirectory(../tests/qt_settings_transfer ${CMAKE_BINARY_DIR}/qt_settings_transfer_tests)
         add_subdirectory(../tests/qt_whats_new ${CMAKE_BINARY_DIR}/qt_whats_new_tests)
     else()
         message(STATUS "Qt6Test not found: skipping the Qt frontend tests")
@@ -173,6 +176,7 @@ add_executable(lichii
     configuration/configure_ui.h
     configuration/configure_ui.ui
     configuration/iidb_artwork_dialog.cpp configuration/iidb_artwork_dialog.h
+    configuration/steamgriddb_match_dialog.cpp configuration/steamgriddb_match_dialog.h
     configuration/iidb_key_dialog.cpp configuration/iidb_key_dialog.h
     configuration/configure_vibration.cpp
     configuration/configure_vibration.h
@@ -184,6 +188,7 @@ add_executable(lichii
     configuration/input_profiles.h
     configuration/shared_widget.cpp
     configuration/shared_widget.h
+    configuration/vibration_strengths.h
     debugger/console.cpp
     debugger/console.h
     debugger/controller.cpp
@@ -246,6 +251,8 @@ add_executable(lichii
     util/overlay_dialog.cpp
     util/overlay_dialog.h
     util/overlay_dialog.ui
+    util/settings_archive.cpp
+    util/settings_archive.h
     util/sequence_dialog/sequence_dialog.cpp
     util/sequence_dialog/sequence_dialog.h
     util/url_request_interceptor.cpp
@@ -254,6 +261,8 @@ add_executable(lichii
     util/util.h
     util/icon_search.cpp
     util/icon_search.h
+    util/steamgriddb.cpp
+    util/steamgriddb.h
 
     user_data_migration.h user_data_migration.cpp
 
@@ -264,6 +273,7 @@ add_executable(lichii
     nup_dialogs.h nup_dialogs.cpp
     shader_warm_dialog.h shader_warm_dialog.cpp
     recommended_settings_dialog.h recommended_settings_dialog.cpp
+    settings_transfer_dialog.h settings_transfer_dialog.cpp
     whats_new_dialog.h whats_new_dialog.cpp
     bug_report_dialog.h bug_report_dialog.cpp
     migration_worker.h migration_worker.cpp
@@ -308,7 +318,9 @@ add_executable(lichii
     game/carousel.h game/carousel.cpp
 )
 
-set_target_properties(lichii PROPERTIES OUTPUT_NAME "lichii")
+set_target_properties(lichii PROPERTIES
+    OUTPUT_NAME "lichii"
+    AUTOGEN_ORIGIN_DEPENDS OFF)
 target_compile_definitions(lichii PRIVATE
     LICHII_USE_PENDING_RELEASE_NOTES=$<BOOL:${LICHII_USE_PENDING_RELEASE_NOTES}>)
 
@@ -348,6 +360,10 @@ endif()
 
 file(GLOB_RECURSE ICONS ${PROJECT_SOURCE_DIR}/dist/icons/*)
 file(GLOB_RECURSE THEMES ${PROJECT_SOURCE_DIR}/dist/qt_themes/*)
+# Only .qrc files in icons/themes need Qt autogen (AUTORCC); skip scanning 1,200+ static assets.
+set(_lichii_static_assets ${ICONS} ${THEMES})
+list(FILTER _lichii_static_assets EXCLUDE REGEX "\\.qrc$")
+set_source_files_properties(${_lichii_static_assets} PROPERTIES SKIP_AUTOGEN ON)
 
 if (ENABLE_UPDATE_CHECKER)
     target_compile_definitions(lichii PUBLIC ENABLE_UPDATE_CHECKER)
@@ -497,7 +513,7 @@ endif()
 
 target_link_libraries(lichii PRIVATE nlohmann_json::nlohmann_json)
 target_link_libraries(lichii PRIVATE common core input_common frontend_common network video_core qt_common)
-target_link_libraries(lichii PRIVATE Boost::headers Qt6::Widgets Qt6::Concurrent Qt6::Network QuaZip::QuaZip)
+target_link_libraries(lichii PRIVATE Boost::headers Qt6::Widgets Qt6::Concurrent Qt6::Network QuaZip::QuaZip LibArchive::LibArchive)
 # Unpacks NVIDIA's files from the Streamline release (nvidia_dlss_panel.cpp).
 target_link_libraries(lichii PRIVATE ZLIB::ZLIB)
 if (WIN32)
