@@ -998,7 +998,7 @@ extern "C" SDL_AppResult SDL_AppIterate(void *appstate) {
             fmt::print(stderr, "Stopping emulation: the game broke execution ({})\n", error);
             return SDL_APP_FAILURE;
         }
-        return SDL_APP_SUCCESS;
+        return state->system.GPU().HasSyncRequestFailed() ? SDL_APP_FAILURE : SDL_APP_SUCCESS;
     }
     return state->emu_window && state->emu_window->IsOpen() ? SDL_APP_CONTINUE : SDL_APP_SUCCESS;
 }
