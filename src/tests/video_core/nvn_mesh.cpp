@@ -4,7 +4,7 @@
 #include <bit>
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
-#include "video_core/nvn_direct/nvn_direct.h"
+#include "nvn_mesh.h"
 
 extern "C" void emit_triangle(nvn_direct_shader* shader) {
     using namespace Shader;
