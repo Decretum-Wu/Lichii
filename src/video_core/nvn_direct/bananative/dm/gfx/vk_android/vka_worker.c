@@ -31,11 +31,11 @@ void vka_worker_waits(uint64_t *room_ns, uint64_t *sub_ns) { if (room_ns) *room_
 uint64_t vka_worker_sub_cpu(void) { return atomic_load(&g_sub_cpu_all); }   // a recording time far above it: the replay thread was blocked in the submission, not busy
 static uint64_t thread_cpu_ns(void) { struct timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 
-enum { J_SUB = 1, J_PRESENT, J_FORGET, J_EVENT };
+enum { J_SUB = 1, J_PRESENT, J_FORGET, J_EVENT, INLINE_H = 16 };
 typedef struct {
     int kind;
     uint64_t serial, fence, frame; int origin_ll;   // J_SUB: the queue, its window origin, the fence reserved for it, the game's frame when it submitted
-    const uint8_t **h; int nh;                   // J_SUB: the command handles, in order
+    const uint8_t **h; const uint8_t *inline_h[INLINE_H]; int nh;   // J_SUB: the command handles, in order (inline when nh <= INLINE_H)
     uint64_t wait[NVN_QUEUE_WAITS]; int nwait;   // J_SUB: the fences it waits for (mtl_sub_wait)
     uint64_t ticket; tex_t t; double period; int has_crop, crop[4];   // J_PRESENT
     volatile uint32_t *ev; int ev_mode; uint32_t ev_v;                // J_EVENT: a CPU signal (mtl_event_cpu)
@@ -79,10 +79,11 @@ static void *worker_main(void *arg) {
         uint64_t t1 = wns(), c1 = j.kind == J_SUB ? thread_cpu_ns() : 0; g_idle_ns += t1 - t0;
         aff_check();
         if (j.kind == J_SUB) {
+            const uint8_t *const *handles = j.h ? j.h : j.inline_h;
             vka_rp_queue_activate(j.serial); vka_rp_set_queue_origin(j.origin_ll);
             vka_gp_sub_frame(j.frame); vka_exec_sub_frame(j.frame); vka_rp_sub_begin();
             for (int i = 0; i < j.nwait; i++) vka_rp_sub_wait(j.wait[i]);
-            for (int i = 0; i < j.nh; i++) vka_rp_exec(j.h[i], j.fence);
+            for (int i = 0; i < j.nh; i++) vka_rp_exec(handles[i], j.fence);
             vka_rp_sub_commit(j.fence);
             free(j.h);
         } else if (j.kind == J_PRESENT) vka_present_fill(j.ticket, &j.t, j.period, j.has_crop ? j.crop : NULL);
@@ -125,6 +126,20 @@ static void push(const job_t *j) {
     pthread_mutex_unlock(&g_mu);
 }
 void vka_worker_wake(void) { pthread_mutex_lock(&g_mu); pthread_cond_broadcast(&g_cv); pthread_mutex_unlock(&g_mu); }
+int vka_worker_queue_full(void) {
+    if (!vka_worker_on() || g_up <= 0 || vka_stopping()) return 0;
+    pthread_mutex_lock(&g_mu);
+    const int full = g_qin - g_qout >= NJOB;
+    pthread_mutex_unlock(&g_mu);
+    return full;
+}
+int vka_worker_present_full(void) {
+    if (!vka_worker_on() || g_up <= 0 || vka_stopping()) return 0;
+    pthread_mutex_lock(&g_mu);
+    const int full = g_qin - g_qout >= NJOB || g_pres_in - g_pres_out >= (uint64_t)g_frames;
+    pthread_mutex_unlock(&g_mu);
+    return full;
+}
 int vka_worker_idle(uint64_t timeout_ns) {
     struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
     uint64_t ns = (uint64_t)dl.tv_nsec + timeout_ns; dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
@@ -175,9 +190,20 @@ uint64_t mtl_sub_commit(void) {
     g_in_sub = 0;
     job_t j = {J_SUB}; j.serial = g_pend_serial; j.origin_ll = g_pend_origin; j.nh = g_cur.nh;
     j.nwait = g_cur.nwait; memcpy(j.wait, g_cur.wait, sizeof j.wait);
-    j.h = malloc((size_t)(j.nh ? j.nh : 1) * sizeof *j.h); if (j.nh) memcpy(j.h, g_cur.h, (size_t)j.nh * sizeof *j.h);
+    const uint8_t *const *handles = j.inline_h;
+    if (j.nh > INLINE_H) {
+        j.h = malloc((size_t)j.nh * sizeof *j.h);
+        if (j.h) {
+            memcpy(j.h, g_cur.h, (size_t)j.nh * sizeof *j.h);
+            handles = j.h;
+        } else {
+            j.nh = 0;
+        }
+    } else if (j.nh > 0) {
+        memcpy(j.inline_h, g_cur.h, (size_t)j.nh * sizeof *j.inline_h);
+    }
     j.fence = vka_fence_next(); j.frame = vka_frame();
-    for (int i = 0; i < j.nh; i++) fence_syncs(j.h[i], j.fence, 0);
+    for (int i = 0; i < j.nh; i++) fence_syncs(handles[i], j.fence, 0);
     push(&j);
     return j.fence;
 }

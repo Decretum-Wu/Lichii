@@ -27,7 +27,7 @@ typedef struct {
 static qstate S;
 enum { NQS = 8 };
 static qstate g_qs[NQS]; static int g_nqs;
-enum { NSLOT = 8 };
+enum { NSLOT = VKA_NSLOT };
 enum { NCHUNK = 96 };   // (parts: every queue event signal and wait ends one when the NVN queues are Vulkan queues)
 static struct { VkCommandBuffer cb; uint64_t fence; VkCommandBuffer x[NCHUNK]; } g_slot[NSLOT];   // x: the command buffers a submission goes on in once it hands its first part to the queue (chunk)
 static unsigned g_slot_i;
@@ -191,7 +191,7 @@ static struct { PFN_vkCreateQueryPool create; PFN_vkCmdResetQueryPool reset; PFN
 static VkQueryPool g_qp; static int g_ts_ok = -1; static double g_ts_ns;   // nanoseconds per tick
 enum { GRING = 64 };
 static struct { _Atomic uint64_t frame, ns, t0, t1, span; _Atomic int pending; } g_gpu[GRING];
-static uint64_t g_slot_frame[8]; static uint8_t g_slot_ts[8]; static uint32_t g_slot_parts[8];
+static uint64_t g_slot_frame[NSLOT]; static uint8_t g_slot_ts[NSLOT]; static uint32_t g_slot_parts[NSLOT];
 enum { QPS = 2 * (NCHUNK + 1) };   // queries a slot: a top and a bottom per part
 static int ts_init(void) {
     if (g_ts_ok >= 0) return g_ts_ok;
@@ -306,15 +306,50 @@ static int queue_move(int n) {
 // later, on another queue as the console allows, held the replay thread here before it could submit that signal. It still waits while every slot's submission runs
 static unsigned slot_take(void) {
     while (V.multi) {
-        for (unsigned i = 0; i < NSLOT; i++) { unsigned k = (g_slot_i + i) % NSLOT; if (!g_slot[k].fence || vka_wait_fence(g_slot[k].fence, 0)) { g_slot_i = k + 1; return k; } }
-        vka_wait_fence(g_slot[g_slot_i % NSLOT].fence, 1000000);   // (then every slot again)
+        uint64_t oldest = UINT64_MAX;
+        for (unsigned i = 0; i < NSLOT; i++) {
+            unsigned k = (g_slot_i + i) % NSLOT;
+            if (!g_slot[k].fence || vka_wait_fence(g_slot[k].fence, 0)) { g_slot_i = k + 1; return k; }
+            if (g_slot[k].fence < oldest) oldest = g_slot[k].fence;
+        }
+        vka_wait_fence(oldest, 1000000);   // (then every slot again)
     }
     unsigned k = g_slot_i++ % NSLOT;
     if (g_slot[k].fence) vka_wait_done(g_slot[k].fence, UINT64_MAX);
     return k;
 }
+// Coalesced transfer destination ranges (OP_UPDATE_UB / OP_CLEAR_BUF / OP_COPY_B2B): consecutive
+// non-overlapping buffer transfers share one scoped TRANSFER_WRITE -> ALL_COMMANDS barrier before
+// the next reader/draw/dispatch/pass/submit instead of a full ALL_COMMANDS stall per transfer.
+enum { NXFER = 32 };
+static struct { uint64_t lo, hi; } g_xfer[NXFER];
+static int g_nxfer;
+static void xfer_flush(void) {
+    if (!g_nxfer) return;
+    if (g_cb) vka_xfer_barrier(g_cb);
+    g_nxfer = 0;
+}
+static int xfer_overlaps(uint64_t lo, uint64_t hi) {
+    for (int i = 0; i < g_nxfer; i++) if (g_xfer[i].lo < hi && g_xfer[i].hi > lo) return 1;
+    return 0;
+}
+static void xfer_before_write(uint64_t dst, uint64_t n) {
+    if (!n) return;
+    const uint64_t hi = dst + n;
+    if (hi < dst || g_nxfer == NXFER || xfer_overlaps(dst, hi)) xfer_flush();
+}
+static void xfer_before_read(uint64_t src, uint64_t n) {
+    if (!n) return;
+    const uint64_t hi = src + n;
+    if (hi < src || xfer_overlaps(src, hi)) xfer_flush();
+}
+static void xfer_after_write(uint64_t dst, uint64_t n) {
+    if (!n || dst + n < dst) { xfer_flush(); return; }
+    if (g_nxfer < NXFER) g_xfer[g_nxfer++] = (typeof(g_xfer[0])){dst, dst + n};
+    else xfer_flush();
+}
 void vka_rp_sub_begin(void) {
-    vka_perf_thread(0); vka_ctl_sub();
+    vka_perf_thread(0); vka_ctl_sub(); vka_pso_mark_replay_thread();
     { uint64_t f = g_job_frame_set ? g_job_frame : g_frame; if (atomic_load(&g_fstart_f[f % 64]) != f) { atomic_store(&g_fstart[f % 64], now_ns()); atomic_store(&g_fstart_f[f % 64], f); } }
     g_npost = 0; g_nrc_ts = 0; g_cb = VK_NULL_HANDLE;
     if (!vka_init()) return;
@@ -350,10 +385,12 @@ void vka_rp_sub_begin(void) {
         if (g_sqp) qf.reset(g_cb, g_sqp, (uint32_t)g_sq_base, SEGQ);
         vka_gp_sub_begin(g_cb, g_frame, g_qi);
     }
+    g_nxfer = 0;
     vka_enc_start(g_cb);
-    vka_barrier(g_cb);   // the host's writes to guest memory before this submission (made available by the submit), and earlier submissions' writes
-    vka_tex_prepare(g_cb);
-    vka_barrier(g_cb);   // the re-uploads of CPU-written textures before the submission's draws read them
+    vka_barrier(g_cb);   // earlier submissions' writes before this submission reads or overwrites them
+    int prep = vka_mem_prepare(g_cb);
+    prep |= vka_tex_prepare(g_cb);
+    if (prep) vka_xfer_barrier(g_cb);   // re-uploads of CPU-written textures and VRAM-backed pools before draws read them
     vka_draw_sub_begin(g_cb, k);
     { void vka_pso_pause(int on); vka_pso_pause(0); }   // the game submits: resumed (mtl_drain paused the pipeline threads)
     g_chunk_draws = VKA_ENV("DM_VK_CHUNK", 600);   // live: from the next submission
@@ -397,6 +434,7 @@ static void labels_close(void);
 static int chunk(void) {   // 1 = the part was ended and submitted
     unsigned k = (g_slot_i - 1) % NSLOT;
     if (g_nx >= NCHUNK) return 0;
+    xfer_flush();
     labels_close();
     if (!g_slot[k].x[g_nx]) {
         vka_enc_sync();   // the pool: not while the encoder thread records into one of its command buffers
@@ -426,7 +464,7 @@ static inline void chunk_check(void) {
     if (!g_cb) return;
     uint64_t in = g_stat_draws - g_chunk_d0;
     if (g_chunk_draws > 0 && in >= (uint64_t)g_chunk_draws && vka_rp_split_ok(&S.rt, S.has_rt)) { vka_rp_end(); chunk(); return; }
-    int cp = VKA_ENV("DM_VK_CHUNK_PASS", 600);
+    int cp = VKA_ENV("DM_VK_CHUNK_PASS", V.host_import ? 0 : 600);
     if (cp > 0 && in >= (uint64_t)cp && vka_rp_open_for(&S.rt, S.has_rt)) { vka_rp_end(); chunk(); }
 }
 static uint64_t g_cur_fence;   // the fence of the submission being replayed, reserved before it (vka_worker.c); 0 = reserved at its commit
@@ -444,7 +482,7 @@ uint64_t vka_rp_sub_commit(uint64_t reserved) {
     if (g_cb && g_stat_draws > g_sub_draws0) { int vka_floor_tail_add(void); tail = vka_floor_tail_add(); post((pop){3, 0, (uint32_t)tail, 0, g_job_frame_set ? g_job_frame : g_frame}); }   // the frame's span at the end of this submission with draws (post_run)
     pop *ops = g_npost ? malloc((size_t)g_npost * sizeof *ops) : NULL; if (ops) memcpy(ops, g_post, (size_t)g_npost * sizeof *ops);
     int n = g_npost; g_npost = 0;
-    if (g_cb) vka_rp_end();
+    if (g_cb) { xfer_flush(); vka_rp_end(); }
     if (S.has_rt) {
         for (int i = 0; i < S.rt.n && i < 8; ++i) keep_texture(&S.rt.color[i], &S.colors[i]);
         keep_texture(&S.rt.depth, &S.depth);
@@ -511,6 +549,7 @@ void mtl_drain(void) { vka_pso_pause(1); vka_pso_save(1); mtl_present_flush(); m
 // ---------- Buffers ----------
 static void buf_copy(uint64_t src, uint64_t dst, uint64_t n) {
     vka_tex_gw_copy(src, dst, n);
+    vka_mem_mark_gpu_write(dst, n);
     while (n) {
         VkBuffer sb, db; VkDeviceSize so, dof;
         uint64_t a = vka_addr_run(src, n, &sb, &so), b = vka_addr_run(dst, n, &db, &dof), k = a < b ? a : b;
@@ -521,6 +560,7 @@ static void buf_copy(uint64_t src, uint64_t dst, uint64_t n) {
 }
 static void buf_fill(uint64_t dst, uint64_t n, uint32_t value) {
     vka_tex_gw_fill(dst, n, value);
+    vka_mem_mark_gpu_write(dst, n);
     if ((dst | n) & 3) { VRED_ONCE("buffer fill at %#llx of %llu bytes is not 4-byte aligned", (unsigned long long)dst, (unsigned long long)n); return; }
     while (n) {
         VkBuffer b; VkDeviceSize o; uint64_t k = vka_addr_run(dst, n, &b, &o);
@@ -530,6 +570,7 @@ static void buf_fill(uint64_t dst, uint64_t n, uint32_t value) {
 }
 static void buf_update(const void *data, uint64_t dst, uint64_t n) {   // inline data, in GPU order: through scratch memory
     vka_tex_gw_update(dst, n, data);
+    vka_mem_mark_gpu_write(dst, n);
     vka_span s; if (!n || !vka_scratch(n, 16, &s)) return;
     memcpy(s.ptr, data, n);
     for (uint64_t done = 0; done < n;) {
@@ -788,6 +829,7 @@ static void copy_bt(const p_copy_b2t *c, int to_tex) {
     if (to_tex) { vk.vkCmdCopyBufferToImage(g_cb, bounce ? s.buf : b, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rg); vka_img_written(im); }
     else {
         vka_tex_gw_opaque(c->src, span);
+        vka_mem_mark_gpu_write(c->src, span);
         vk.vkCmdCopyImageToBuffer(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, bounce ? s.buf : b, 1, &rg);
         if (bounce) {
             vka_barrier(g_cb);
@@ -1149,8 +1191,8 @@ static void walk(walk_t *w) {
         case OP_CALL: { uint64_t t; memcpy(&t, a, 8); w->p[w->n - 1] = p + h.size;
             if (w->n < WDEPTH) w->p[w->n++] = (const uint8_t *)(uintptr_t)t; else VRED_ONCE("command lists nested deeper than 16");
             continue; }
-        case OP_WAIT_EVENT: if (V.multi) evsem_wait(a); break;
-        case OP_SIGNAL_EVENT: { uint64_t val; uint32_t m, v; memcpy(&val, a, 8); memcpy(&m, (const uint8_t *)a + 8, 4); memcpy(&v, (const uint8_t *)a + 12, 4); post((pop){1, m, v, 0, val});
+        case OP_WAIT_EVENT: xfer_flush(); if (V.multi) evsem_wait(a); break;
+        case OP_SIGNAL_EVENT: { xfer_flush(); uint64_t val; uint32_t m, v; memcpy(&val, a, 8); memcpy(&m, (const uint8_t *)a + 8, 4); memcpy(&v, (const uint8_t *)a + 12, 4); post((pop){1, m, v, 0, val});
             w->p[w->n - 1] = p + h.size;
             if (V.multi) { evsem_signal((volatile uint32_t *)(uintptr_t)val, m, v); ev_set((volatile uint32_t *)(uintptr_t)val, (int)m, v); continue; }   // (the event is first met at its value before this signal)
             ev_set((volatile uint32_t *)(uintptr_t)val, (int)m, v);
@@ -1177,30 +1219,30 @@ static void walk(walk_t *w) {
             if (ec->mode < 2) { uint64_t x = 0, y = 0; skip = rc_known(ec->addr, &x) && rc_known(ec->addr + 16, &y) && (ec->mode ? x == y : x != y); }
             if (ec->target) S.copy_skip = skip; else S.compute_skip = skip;
             break; }
-        case OP_WAIT_SYNC: { const sync_t *sy; memcpy(&sy, a, 8); if (sy && sy->magic == MAGIC('S', 'Y', 'N', 'C') && sy->fenced && sy->fence) wait_sync(sy->fence); break; }
+        case OP_WAIT_SYNC: { xfer_flush(); const sync_t *sy; memcpy(&sy, a, 8); if (sy && sy->magic == MAGIC('S', 'Y', 'N', 'C') && sy->fenced && sy->fence) wait_sync(sy->fence); break; }
         case OP_DEBUG_LABEL: if (g_cb && V.label_begin) label_op(a); break;
         default: break;
         }
         switch (h.op) {
-        case OP_CLEAR_BUF: if (g_cb) { const p_clear_buf *cb = a; buf_fill(cb->addr, cb->size, cb->value); vka_barrier(g_cb); } break;
-        case OP_COPY_B2B: if (g_cb && !S.copy_skip) { uint64_t s_, d, n; memcpy(&s_, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8); buf_copy(s_, d, n); vka_barrier(g_cb); } break;
-        case OP_UPDATE_UB: g_n_ub++; if (g_cb) { uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8); buf_update((const uint8_t *)a + 16, d, n); vka_barrier(g_cb); } break;
+        case OP_CLEAR_BUF: if (g_cb) { const p_clear_buf *cb = a; xfer_before_write(cb->addr, cb->size); buf_fill(cb->addr, cb->size, cb->value); xfer_after_write(cb->addr, cb->size); } break;
+        case OP_COPY_B2B: if (g_cb && !S.copy_skip) { uint64_t s_, d, n; memcpy(&s_, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8); xfer_before_read(s_, n); xfer_before_write(d, n); buf_copy(s_, d, n); xfer_after_write(d, n); } break;
+        case OP_UPDATE_UB: g_n_ub++; if (g_cb) { uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8); xfer_before_write(d, n); buf_update((const uint8_t *)a + 16, d, n); xfer_after_write(d, n); } break;
         case OP_SET_RT: S.rt = *(const p_set_rt *)a; S.has_rt = 1; break;
         case OP_SCISSOR: S.sc = *(const p_scissor *)a; S.has_sc = 1; break;
         case OP_COPY_STRIDE: { const p_copy_stride *cs = a; if (cs->image) S.copy_img_stride = cs->stride; else S.copy_stride = cs->stride; break; }
-        case OP_CLEAR_COLOR: if (g_cb) clear_color(a); break;
-        case OP_CLEAR_DS: if (g_cb) clear_ds(a); break;
-        case OP_CLEAR_TEX: if (g_cb) clear_tex(a); break;
-        case OP_COPY_B2T: if (g_cb && !S.copy_skip) copy_bt(a, 1); break;
-        case OP_COPY_T2B: if (g_cb && !S.copy_skip) copy_bt(a, 0); break;
-        case OP_COPY_T2T: if (g_cb && !S.copy_skip) copy_t2t(a); break;
-        case OP_BARRIER: if (g_cb && !bar_kept) vka_barrier(g_cb); break;
-        case OP_DRAW: if (!S.rc_skip && g_cb) { p_draw t; g_stat_draws++; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, draw_rec(a, h.size, &t), NULL); } break;
-        case OP_DRAW_IDX: if (!S.rc_skip && g_cb) { p_draw_idx t; g_stat_draws++; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, NULL, draw_idx_rec(a, h.size, &t)); } break;
-        case OP_DISPATCH: if (g_cb && !S.compute_skip) vka_dispatch(&S.d, a); break;
+        case OP_CLEAR_COLOR: if (g_cb) { xfer_flush(); clear_color(a); } break;
+        case OP_CLEAR_DS: if (g_cb) { xfer_flush(); clear_ds(a); } break;
+        case OP_CLEAR_TEX: if (g_cb) { xfer_flush(); clear_tex(a); } break;
+        case OP_COPY_B2T: if (g_cb && !S.copy_skip) { xfer_flush(); copy_bt(a, 1); } break;
+        case OP_COPY_T2B: if (g_cb && !S.copy_skip) { xfer_flush(); copy_bt(a, 0); } break;
+        case OP_COPY_T2T: if (g_cb && !S.copy_skip) { xfer_flush(); copy_t2t(a); } break;
+        case OP_BARRIER: if (g_cb && !bar_kept) { g_nxfer = 0; vka_barrier(g_cb); } break;
+        case OP_DRAW: if (!S.rc_skip && g_cb) { xfer_flush(); p_draw t; g_stat_draws++; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, draw_rec(a, h.size, &t), NULL); } break;
+        case OP_DRAW_IDX: if (!S.rc_skip && g_cb) { xfer_flush(); p_draw_idx t; g_stat_draws++; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, NULL, draw_idx_rec(a, h.size, &t)); } break;
+        case OP_DISPATCH: if (g_cb && !S.compute_skip) { xfer_flush(); vka_dispatch(&S.d, a); } break;
         case OP_DRAW_TEX: not_yet(h.op); break;
-        case OP_DLSS: if (g_cb) { vka_dlss_eval(g_cb, a); g_stat_ops++; } break;
-        case OP_COOPVEC_CONVERT: coopvec_convert(a); break;
+        case OP_DLSS: if (g_cb) { xfer_flush(); vka_dlss_eval(g_cb, a); g_stat_ops++; } break;
+        case OP_COOPVEC_CONVERT: xfer_flush(); coopvec_convert(a); break;
         default: break;   // state: taken by vka_state_op above
         }
         if (h.size < 8) { VRED("command record of size %u at %p (op %u): the list is cut here", h.size, (const void *)p, h.op); w->n--; continue; }

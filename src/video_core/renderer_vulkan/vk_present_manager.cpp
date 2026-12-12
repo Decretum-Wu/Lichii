@@ -266,9 +266,11 @@ Frame* PresentManager::GetRenderFrame() {
     std::unique_lock lock{free_mutex};
     free_cv.wait(lock, [this] { return !free_queue.empty(); });
 
-    // Take the frame from the queue
+    // Take the frame from the queue and release free_mutex before waiting on the fence so the
+    // present thread can continue returning completed frames (Eglantine 4599565413).
     Frame* frame = free_queue.front();
     free_queue.pop_front();
+    lock.unlock();
 
     // Wait for the presentation to be finished so all frame resources are free
     if (frame->present_done.Wait() == VK_ERROR_DEVICE_LOST) {

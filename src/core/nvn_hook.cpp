@@ -61,10 +61,14 @@ constexpr u32 GuestCallReturnSlot = 1;
 constexpr u32 FirstNameSlot = 2;
 
 struct Slot {
-    /// The front end's slot (-1: no implementation, the stub answers 0) and whether the call
-    /// leaves the JIT first (it may block: HaltedCallSvc).
+    /// The front end's slot (-1: no implementation, the stub answers 0) and cached dispatch flags.
     s32 front = -1;
+    bool implemented{};
     bool halts{};
+    bool float_args{};
+    bool float_return{};
+    bool sync_wait{};
+    bool present{};
 };
 
 /// The calls that may block. They run from the kernel (RunHaltedCall), not inside the JIT's
@@ -335,11 +339,12 @@ void InstallDirect(State& state) {
     for (int front = 0; front < nvn_direct_name_count(); ++front) {
         const std::string name = nvn_direct_name(front);
         const u32 slot = state.slot_count.load(std::memory_order_relaxed);
-        state.slots[slot] = {.front = front,
-                             .halts = std::ranges::find(HaltingCalls, name) != HaltingCalls.end()};
-        if (state.slots[slot].halts && nvn_direct_float_args(front)) {
-            LOG_CRITICAL(Core, "NVN direct: {} takes floats, which a halted call loses", name);
-        }
+        state.slots[slot] = {
+            .front = front,
+            .halts = std::ranges::find(HaltingCalls, name) != HaltingCalls.end(),
+            .sync_wait = name == "nvnSyncWait",
+            .present = name == "nvnQueuePresentTexture",
+        };
         state.slot_by_name.emplace(name, slot);
         state.slot_count.store(slot + 1, std::memory_order_release);
     }
@@ -476,11 +481,16 @@ void AliasRelease(void* context, void* region) {
 }
 #endif
 
-/// The guest's x0-x7 and the low halves of v0-v7.
-void ReadArguments(Dynarmic::A64::Jit& jit, std::array<u64, 8>& x, std::array<u64, 8>& v) {
+/// The guest's x0-x7, and the low halves of v0-v7 only when the call uses float arguments.
+void ReadArguments(Dynarmic::A64::Jit& jit, std::array<u64, 8>& x, std::array<u64, 8>& v,
+                   bool read_float_args) {
     for (size_t i = 0; i < 8; ++i) {
         x[i] = jit.GetRegister(i);
-        v[i] = jit.GetVector(i)[0];
+    }
+    if (read_float_args) {
+        for (size_t i = 0; i < 8; ++i) {
+            v[i] = jit.GetVector(i)[0];
+        }
     }
 }
 
@@ -606,6 +616,21 @@ bool DirectEntry(State& state, u64 pc, Dynarmic::A64::Jit& jit, Core::Memory::Me
             nvn_direct_init(page_table.GetImpl().fastmem_arena,
                             u64{1} << page_table.GetAddressSpaceWidth(), &views,
                             state.process->IsSwitch2(), state.sdk_major);
+            const u32 count = state.slot_count.load(std::memory_order_relaxed);
+            for (u32 i = FirstNameSlot; i < count; ++i) {
+                Slot& entry = state.slots[i];
+                if (entry.front < 0) {
+                    continue;
+                }
+                entry.implemented = nvn_direct_implemented(entry.front) != 0;
+                const int float_flags = nvn_direct_float_args(entry.front);
+                entry.float_args = (float_flags & NVN_DISPATCH_FLOAT_ARGS) != 0;
+                entry.float_return = (float_flags & NVN_DISPATCH_FLOAT_RETURN) != 0;
+                if (entry.halts && (entry.float_args || entry.float_return)) {
+                    LOG_CRITICAL(Core, "NVN direct: {} takes floats, which a halted call loses",
+                                 nvn_direct_name(entry.front));
+                }
+            }
             state.direct_ready = true;
         }
         const u32 found = DirectSlotOf(state, name);
@@ -620,7 +645,7 @@ bool DirectEntry(State& state, u64 pc, Dynarmic::A64::Jit& jit, Core::Memory::Me
     }
     const Slot& target = state.slots[slot];
     jit.SetRegister(16, lr);
-    if (target.front < 0 || !nvn_direct_implemented(target.front)) {
+    if (!target.implemented) {
         if (state.stub_calls[slot].fetch_add(1, std::memory_order_relaxed) == 0) {
             std::scoped_lock lock{state.mutex};
             for (const auto& [name, index] : state.slot_by_name) {
@@ -637,12 +662,12 @@ bool DirectEntry(State& state, u64 pc, Dynarmic::A64::Jit& jit, Core::Memory::Me
         t_halted_lr = lr;
         return true;
     }
-    std::array<u64, 8> x, v;
-    ReadArguments(jit, x, v);
+    std::array<u64, 8> x, v{};
+    ReadArguments(jit, x, v, target.float_args);
     u64 v0 = 0;
     const u64 result = nvn_direct_call(target.front, x.data(), v.data(), jit.GetSP(), lr, &v0);
     jit.SetRegister(0, result);
-    if (nvn_direct_float_args(target.front)) {
+    if (target.float_return) {
         jit.SetVector(0, {v0, 0});
     }
     if (nvn_direct_guest_call call; nvn_direct_guest_call_take(&call)) {
@@ -960,9 +985,9 @@ void PresentDirect(Core::System& system, State& state) {
     // The game's present waits for the previous frame's composite (as many images as the window
     // has are in flight between the replay and Lichii's presenter). The wait fails once the GPU
     // stopped (a sync request failed), and nothing is composited then, as in HardwareComposer.
-    const auto yield_guest = [&kernel = system.Kernel(), slice = s64{50'000}]() mutable {
+    const auto yield_guest = [&kernel = system.Kernel(), slice = s64{25'000}]() mutable {
         const s64 deadline = kernel.HardwareTimer().GetTick() + slice;
-        slice = (std::min)(slice * 2, s64{1'000'000});
+        slice = (std::min)(slice * 2, s64{250'000});
         return R_SUCCEEDED(Kernel::GetCurrentThread(kernel).Sleep(kernel, deadline));
     };
     if (acquired && !system.GPU().WaitForComposite(yield_guest)) {
@@ -1060,20 +1085,20 @@ void RunHaltedCall(Core::System& system, std::array<u64, 8>& args) {
     // image a window acquire hands out sleeps in the guest kernel until it would not wait: a host
     // wait here held the guest core, so the game's other threads there stopped (one of them may
     // be the one whose submission the GPU waits for).
-    const bool sync_wait = std::string_view{nvn_direct_name(target.front)} == "nvnSyncWait";
+    const bool sync_wait = target.sync_wait;
     bool waited = false;
     if (nvn_direct_call_blocks(target.front, args.data())) {
         auto& kernel = system.Kernel();
         const s64 start = kernel.HardwareTimer().GetTick();
         const u64 timeout = sync_wait ? args[1] : ~u64{0};
-        s64 slice = 50'000;
+        s64 slice = 25'000;
         while (nvn_direct_call_blocks(target.front, args.data())) {
             const s64 now = kernel.HardwareTimer().GetTick();
             if (timeout != ~u64{0} && static_cast<u64>(now - start) >= timeout) {
                 break;
             }
             static_cast<void>(Kernel::GetCurrentThread(kernel).Sleep(kernel, now + slice));
-            slice = (std::min)(slice * 2, s64{1'000'000});
+            slice = (std::min)(slice * 2, s64{250'000});
         }
         waited = true;
         if (sync_wait) {
@@ -1088,7 +1113,7 @@ void RunHaltedCall(Core::System& system, std::array<u64, 8>& args) {
     if (sync_wait && waited && args[0] == 0) {
         args[0] = 1; // NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED: it was signalled while waiting
     }
-    if (std::string_view{nvn_direct_name(target.front)} != "nvnQueuePresentTexture") {
+    if (!target.present) {
         return;
     }
     PresentDirect(system, state);

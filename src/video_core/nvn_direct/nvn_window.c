@@ -101,20 +101,22 @@ NVN(nvnWindowGetCrop, void, const NVNwindow* w, NVNrectangle* r) {
     r->width = o->ntex && o->tex[0] ? (int)CTX(o->tex[0])->d.width : 0;
     r->height = o->ntex && o->tex[0] ? (int)CTX(o->tex[0])->d.height : 0;
 }
-// The images go round in order; an acquire's sync is reached when the window's last present is:
-// its queue's last submission and every fence before it (mtl_wait_acq), as on the console, where
-// the image is free once the frame after it is on screen. The last submission of
-// any queue, as upstream's default mtl_acquire_fence, may be another queue's that waits for an
-// event the game signals only after this acquire's wait (Mario Kart World's second queue: a GPU
-// hang). Only the presenting queue's own fence was too early: the game then rewrote data the
-// other queues still read (device lost at the title). Lichii's composite reads the image on its
-// own queue: the acquire runs once the GPU is past it (nvn_direct_call_blocks).
+// The images go round in order; an acquire's sync is reached once the image is free from its last
+// present (and, on triple+ buffered swapchains, the frame after it that replaced it on screen),
+// waiting for every queue's fences up to that point (mtl_wait_acq). Waiting on o->last_pfence
+// serialized frame N+1 against frame N even with 3 swapchain textures; waiting only on the
+// presenting queue's own fence was too early for multi-queue games (Mario Kart World title screen).
+// Lichii's composite reads the image on its own queue: the acquire runs once the GPU is past it
+// (nvn_direct_call_blocks).
 NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow* w, NVNsync* s, int* idx) {
     win_t* o = (win_t*)w;
     *idx = o->ntex ? o->next++ % o->ntex : 0;
     if (s) {
+        const uint64_t slot_fence = o->ntex ? o->pfence[*idx] : o->last_pfence;
+        const uint64_t next_fence =
+            o->ntex > 2 && slot_fence ? o->pfence[(*idx + 1) % o->ntex] : slot_fence;
         ((sync_t*)s)->fenced = 2;
-        ((sync_t*)s)->fence = o->last_pfence;
+        ((sync_t*)s)->fence = next_fence > slot_fence ? next_fence : slot_fence;
     }
     return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
 }
@@ -135,8 +137,11 @@ NVN(nvnQueuePresentTexture, void, NVNqueue* q, NVNwindow* w, int idx) {
     o->pfence[idx] = o->last_pfence = nvn_direct_present_queue_fence = ((const queue_t*)q)->last_fence;
     const int interval = o->interval > 0 ? o->interval : 1;
     const int has_crop = o->crop[2] > 0 && o->crop[3] > 0;
-    nvn_cap_present(CTX(o->tex[idx]), has_crop ? o->crop : NULL); // DM_NVN_CAPTURE
-    nvn_direct_present_note(mtl_present(CTX(o->tex[idx]), interval / 60.0, has_crop ? o->crop : NULL), (uint32_t)interval);
+    const tex_t* const tex = CTX(o->tex[idx]);
+    nvn_cap_present(tex, has_crop ? o->crop : NULL); // DM_NVN_CAPTURE
+    const uint64_t tk = mtl_present(tex, interval / 60.0, has_crop ? o->crop : NULL);
+    nvn_direct_present_note_tex(tk, (uint32_t)interval, tex->serial, tex->d.width, tex->d.height,
+                                tex->d.format, has_crop ? o->crop : NULL);
 }
 
 // ---------- Window state and HDR metadata ----------

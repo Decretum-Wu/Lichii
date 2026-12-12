@@ -20,9 +20,8 @@
 #include "nvn_direct.h"
 #include "nvn_direct_front.h"
 
-// Presents filled and not yet taken (the game's thread takes each right after it presents: at
-// most one is outstanding per presenting thread).
-enum { NPRES = 8 };
+// Presents filled and not yet taken (kept wide enough for pipelined presents ahead of the worker).
+enum { NPRES = 16 };
 typedef struct {
     uint64_t ticket, fence;
     VkSemaphore semaphore;   // the GPU signal of fence (vka_fence_signal), taken when filled: VK_NULL_HANDLE none
@@ -167,6 +166,8 @@ void mtl_present_flush(void) {
 enum { NHELD = 8 };
 typedef struct {
     vka_img* im;
+    uint64_t serial;
+    uint64_t pending_ticket;
     nvn_direct_frame frame;
     uint64_t composite_tick;
     int queued, sampling;
@@ -191,9 +192,31 @@ static held_t* free_frame(uint64_t completed, uint64_t* oldest) {
 
 static _Thread_local uint64_t t_ticket;
 static _Thread_local uint32_t t_interval;
+static _Thread_local int t_has_meta;
+static _Thread_local uint64_t t_serial;
+static _Thread_local uint32_t t_width, t_height;
+static _Thread_local int t_nvn_format;
+static _Thread_local int t_has_crop;
+static _Thread_local int32_t t_crop[4];
+static _Thread_local uint64_t t_fence;
 void nvn_direct_present_note(uint64_t ticket, uint32_t interval) {
     t_ticket = ticket;
     t_interval = interval;
+    t_has_meta = 0;
+}
+void nvn_direct_present_note_tex(uint64_t ticket, uint32_t interval, uint64_t serial,
+                                 uint32_t width, uint32_t height, int nvn_format,
+                                 const int crop[4]) {
+    t_ticket = ticket;
+    t_interval = interval;
+    t_has_meta = 1;
+    t_serial = serial;
+    t_width = width;
+    t_height = height;
+    t_nvn_format = nvn_format;
+    t_has_crop = crop && crop[2] > 0 && crop[3] > 0;
+    if (t_has_crop) memcpy(t_crop, crop, sizeof t_crop);
+    t_fence = nvn_direct_present_queue_fence;
 }
 
 static VkImageView frame_view(const vka_img* im, VkFormat format) {
@@ -205,33 +228,24 @@ static VkImageView frame_view(const vka_img* im, VkFormat format) {
     return vk.vkCreateImageView(V.dev, &vi, NULL, &v) ? VK_NULL_HANDLE : v;
 }
 
-int nvn_direct_present_take(nvn_direct_frame* out) {
-    memset(out, 0, sizeof *out);
-    out->interval = t_interval ? t_interval : 1;
-    const uint64_t tk = t_ticket;
-    if (!tk) return 0;
-    t_ticket = 0;
-    pthread_mutex_lock(&g_mu);
-    while (g_filled < tk && !vka_stopping()) pthread_cond_wait(&g_cv, &g_mu);
-    const pres_t p = g_pres[tk % NPRES];
-    pthread_mutex_unlock(&g_mu);
-    if (vka_stopping()) return 0;   // the emulator shuts down (nvn_direct_stop): the worker may never fill it
-    if (!vka_ok() || p.ticket != tk) return 0;
-    if (p.fence && !p.semaphore) {
+static int resolve_filled_present(uint64_t tk, const pres_t* p, uint32_t interval, uint64_t id,
+                                  vka_img** out_im, nvn_direct_frame* out_frame) {
+    if (!vka_ok() || p->ticket != tk) return 0;
+    if (p->fence && !p->semaphore) {
         // No GPU work signals the submission that drew it (it ran on the CPU: no command buffer,
         // a failed vkQueueSubmit or a hang; or it was more than vka_dev.c's FQ_RING fences
         // before the present): nothing Lichii's queue could wait on for its writes. Not shown.
         static _Atomic int n;
-        if (atomic_fetch_add(&n, 1) < 8) VRED("present %llu: fence %llu has no GPU signal: dropped", (unsigned long long)tk, (unsigned long long)p.fence);
+        if (atomic_fetch_add(&n, 1) < 8) VRED("present %llu: fence %llu has no GPU signal: dropped", (unsigned long long)tk, (unsigned long long)p->fence);
         return 0;
     }
-    vka_img* im = vka_tex_acquire(p.serial);
+    vka_img* im = vka_tex_acquire(p->serial);
     if (!im) return 0;   // the replay never drew or uploaded it (a boot frame): nothing to show
     int ok = im->inited && im->aspect == VK_IMAGE_ASPECT_COLOR_BIT && im->samples == 1 && (im->usage & VK_IMAGE_USAGE_SAMPLED_BIT);
     // In the presenting texture's format: a texture of another format sharing the image wrote it in its own (an RGB10A2 window over an RGBA8 image)
-    VkFormat format = p.format;
+    VkFormat format = p->format;
     if (ok && format != im->f.vk && !(format && vka_img_lists(im, format))) {
-        VRED_ONCE("window texture serial %llu: its image (VkFormat %d) cannot be viewed in the texture's VkFormat %d: shown in the image's", (unsigned long long)p.serial, im->f.vk, format);
+        VRED_ONCE("window texture serial %llu: its image (VkFormat %d) cannot be viewed in the texture's VkFormat %d: shown in the image's", (unsigned long long)p->serial, im->f.vk, format);
         format = im->f.vk;
     }
     VkImageView view = ok ? frame_view(im, format) : VK_NULL_HANDLE;
@@ -241,7 +255,16 @@ int nvn_direct_present_take(nvn_direct_frame* out) {
         vka_tex_drop(im);
         return 0;
     }
-    pthread_mutex_lock(&g_held_mu);
+    *out_im = im;
+    *out_frame = (nvn_direct_frame){.id = id, .image = im->img, .view = view, .format = format,
+                                    .width = im->scaled ? im->d.width : im->w, .height = im->scaled ? im->d.height : im->h,
+                                    .scaled_width = im->w, .scaled_height = im->h, .interval = interval, .fence = p->fence,
+                                    .semaphore = p->semaphore, .semaphore_value = p->semaphore_value};
+    if (p->has_crop) memcpy(out_frame->crop, p->crop, sizeof p->crop);
+    return 1;
+}
+
+static held_t* take_free_slot_locked(void) {
     uint64_t oldest = 0;
     held_t* h = free_frame(0, &oldest);
     if (!h && oldest) {
@@ -250,21 +273,77 @@ int nvn_direct_present_take(nvn_direct_frame* out) {
         pthread_mutex_lock(&g_held_mu);
         h = free_frame(completed, &oldest);
     }
+    return h;
+}
+
+int nvn_direct_present_take(nvn_direct_frame* out) {
+    memset(out, 0, sizeof *out);
+    out->interval = t_interval ? t_interval : 1;
+    const uint64_t tk = t_ticket;
+    if (!tk) return 0;
+    t_ticket = 0;
+    const int has_meta = t_has_meta;
+    t_has_meta = 0;
+    if (vka_stopping() || !vka_ok()) return 0;
+    pthread_mutex_lock(&g_mu);
+    int filled = g_filled >= tk;
+    if (!filled && !has_meta) {
+        while (g_filled < tk && !vka_stopping()) pthread_cond_wait(&g_cv, &g_mu);
+        filled = g_filled >= tk;
+    }
+    const pres_t p = filled ? g_pres[tk % NPRES] : (pres_t){0};
+    pthread_mutex_unlock(&g_mu);
+    if (vka_stopping()) return 0;   // the emulator shuts down (nvn_direct_stop): the worker may never fill it
+    if (!filled) {
+        // Async replay worker still recording this frame: queue the composite now without blocking
+        // the guest thread; Lichii's GPU thread waits for the worker fill in nvn_direct_present_frame.
+        vka_fmt fmt;
+        const VkFormat format = vka_fmt_of(t_nvn_format, &fmt) ? fmt.vk : VK_FORMAT_UNDEFINED;
+        pthread_mutex_lock(&g_held_mu);
+        held_t* h = take_free_slot_locked();
+        if (!h) {
+            pthread_mutex_unlock(&g_held_mu);
+            return 0;
+        }
+        const held_t previous = *h;
+        h->im = NULL;
+        h->serial = t_serial;
+        h->pending_ticket = tk;
+        h->composite_tick = 0;
+        h->queued = 1;
+        h->sampling = 0;
+        h->frame = (nvn_direct_frame){.id = g_frames, .format = format, .width = t_width, .height = t_height,
+                                      .scaled_width = t_width, .scaled_height = t_height, .interval = out->interval,
+                                      .fence = t_fence};
+        if (t_has_crop) memcpy(h->frame.crop, t_crop, sizeof t_crop);
+        *out = h->frame;
+        pthread_mutex_unlock(&g_held_mu);
+        if (previous.im) {
+            vk.vkDestroyImageView(V.dev, previous.frame.view, NULL);
+            vka_tex_drop(previous.im);
+        }
+        return 1;
+    }
+    vka_img* im = NULL;
+    nvn_direct_frame resolved = {0};
+    if (!resolve_filled_present(tk, &p, out->interval, 0, &im, &resolved)) return 0;
+    pthread_mutex_lock(&g_held_mu);
+    held_t* h = take_free_slot_locked();
     if (!h) {
         pthread_mutex_unlock(&g_held_mu);
-        vk.vkDestroyImageView(V.dev, view, NULL);
+        vk.vkDestroyImageView(V.dev, resolved.view, NULL);
         vka_tex_drop(im);
         return 0;
     }
     const held_t previous = *h;
+    resolved.id = g_frames;
     h->im = im;
+    h->serial = p.serial;
+    h->pending_ticket = 0;
     h->composite_tick = 0;
     h->queued = 1;   // (Lichii's present queues its composite next: core/nvn_hook.cpp PresentDirect)
     h->sampling = 0;
-    h->frame = (nvn_direct_frame){.id = g_frames, .image = im->img, .view = view, .format = format, .width = im->scaled ? im->d.width : im->w, .height = im->scaled ? im->d.height : im->h,
-                                  .scaled_width = im->w, .scaled_height = im->h, .interval = out->interval, .fence = p.fence,
-                                  .semaphore = p.semaphore, .semaphore_value = p.semaphore_value};
-    if (p.has_crop) memcpy(h->frame.crop, p.crop, sizeof p.crop);
+    h->frame = resolved;
     *out = h->frame;
     pthread_mutex_unlock(&g_held_mu);
     if (previous.im) {
@@ -279,6 +358,8 @@ void nvn_direct_present_cancel(uint64_t id) {
     held_t* h = &g_held[id % NHELD];
     if (h->frame.id == id && h->queued) {
         h->queued = 0;
+        h->pending_ticket = 0;
+        h->serial = 0;
         h->frame.id = 0;
     }
     pthread_mutex_unlock(&g_held_mu);
@@ -288,9 +369,14 @@ void nvn_direct_present_cancel(uint64_t id) {
 static void composite_done(uint64_t id, uint64_t tick) {
     pthread_mutex_lock(&g_held_mu);
     held_t* h = &g_held[id % NHELD];
-    if (id && h->frame.id == id && h->im) {
+    if (id && h->frame.id == id) {
         h->sampling = 0;
+        h->pending_ticket = 0;
         if (tick > h->composite_tick) h->composite_tick = tick;
+        if (!h->im) {
+            h->serial = 0;
+            h->frame.id = 0;
+        }
     }
     pthread_mutex_unlock(&g_held_mu);
 }
@@ -300,17 +386,54 @@ int nvn_direct_present_frame(uint64_t id, nvn_direct_frame* out) {
     // This present's composite request is no longer queued (only its own: presents from several
     // threads take frame ids in another order than they request their composites).
     held_t* h = &g_held[id % NHELD];
-    const int matches = id && h->frame.id == id && h->im;
+    const int matches = id && h->frame.id == id && (h->im || h->pending_ticket);
     if (matches) h->queued = 0;
     const int ok = matches && !h->sampling && !h->composite_tick && !vka_stopping() && !vka_hung();
+    uint64_t pending_tk = 0;
+    uint32_t interval = 1;
     if (ok) {
-        *out = h->frame;
+        pending_tk = h->pending_ticket;
+        interval = h->frame.interval;
+        if (!pending_tk) *out = h->frame;
         h->sampling = 1;
     }
     pthread_mutex_unlock(&g_held_mu);
     if (!ok) return 0;
-    // Drawn on the replay's queues: Lichii samples it once the GPU is past its fence.
-    if (out->fence && !vka_wait_fence(out->fence, 1000000000ull)) {
+    if (pending_tk) {
+        pthread_mutex_lock(&g_mu);
+        while (g_filled < pending_tk && !vka_stopping() && !vka_hung()) {
+            struct timespec dl;
+            clock_gettime(CLOCK_REALTIME, &dl);
+            const uint64_t ns = (uint64_t)dl.tv_nsec + 100000000ull;
+            dl.tv_sec += (time_t)(ns / 1000000000ull);
+            dl.tv_nsec = (long)(ns % 1000000000ull);
+            pthread_cond_timedwait(&g_cv, &g_mu, &dl);
+        }
+        const pres_t p = g_pres[pending_tk % NPRES];
+        pthread_mutex_unlock(&g_mu);
+        if (vka_stopping() || vka_hung()) {
+            composite_done(id, 0);
+            return 0;
+        }
+        vka_img* im = NULL;
+        nvn_direct_frame resolved = {0};
+        if (!resolve_filled_present(pending_tk, &p, interval, id, &im, &resolved)) {
+            composite_done(id, 0);
+            return 0;
+        }
+        pthread_mutex_lock(&g_held_mu);
+        h->im = im;
+        h->serial = p.serial;
+        h->pending_ticket = 0;
+        h->frame = resolved;
+        *out = resolved;
+        pthread_mutex_unlock(&g_held_mu);
+    }
+    // When the replay submission gave a GPU timeline semaphore (the normal path), Lichii's
+    // composite submission waits on it directly on the GPU (scheduler.WaitOnNextSubmit) instead of
+    // stalling the GPU thread on the CPU for the frame to finish executing. Only fall back to a
+    // CPU wait when a fence has no GPU semaphore.
+    if (out->fence && !out->semaphore && !vka_wait_fence(out->fence, 1000000000ull)) {
         static _Atomic int n;
         if (atomic_fetch_add(&n, 1) < 8) VRED("present: frame %llu's fence %llu not reached in 1 s: dropped", (unsigned long long)out->id, (unsigned long long)out->fence);
         composite_done(out->id, 0);
@@ -320,9 +443,6 @@ int nvn_direct_present_frame(uint64_t id, nvn_direct_frame* out) {
         composite_done(out->id, 0);
         return 0;
     }
-    // out->semaphore: the composite's submission also waits for it (its queue's own timeline, not
-    // every queue's), which makes the image's writes visible to Lichii's queue (the CPU wait above
-    // alone does not); its value is reached already.
     return 1;
 }
 
@@ -352,16 +472,17 @@ static int tick_done(uint64_t tick) {
 int nvn_direct_present_composite_pending(uint64_t serial) {
     if (vka_stopping() || vka_hung() || !vka_ok()) return 0;
     vka_img* im = vka_tex_acquire(serial);
-    if (!im) return 0;
     uint64_t tick = 0;
     int owned = 0;
     pthread_mutex_lock(&g_held_mu);
-    for (int i = 0; i < NHELD; i++) if (g_held[i].im == im) {
-        owned |= g_held[i].queued || g_held[i].sampling;
-        if (g_held[i].composite_tick > tick) tick = g_held[i].composite_tick;
+    for (int i = 0; i < NHELD; i++) {
+        if ((im && g_held[i].im == im) || (serial && g_held[i].serial == serial)) {
+            owned |= g_held[i].queued || g_held[i].sampling;
+            if (g_held[i].composite_tick > tick) tick = g_held[i].composite_tick;
+        }
     }
     pthread_mutex_unlock(&g_held_mu);
-    vka_tex_drop(im);
+    if (im) vka_tex_drop(im);
     return owned || (tick && !tick_done(tick));
 }
 

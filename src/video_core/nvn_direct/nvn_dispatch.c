@@ -207,7 +207,17 @@ void nvn_nops_register(void);
 void* nvn_nop_fn(void);
 
 _Thread_local uint64_t nvn_direct_guest_lr;
-static struct { void* fn; const dispatch_entry* d; } g_slot[NVN_NFUNC];
+enum {
+    BLOCK_NONE = 0,
+    BLOCK_SYNC_WAIT,
+    BLOCK_QUEUE_FINISH,
+    BLOCK_WIN_ACQUIRE,
+    BLOCK_QUEUE_ACQUIRE,
+    BLOCK_READ_TEXELS,
+    BLOCK_QUEUE_SUBMIT,
+    BLOCK_QUEUE_PRESENT,
+};
+static struct { void* fn; const dispatch_entry* d; uint8_t block_kind; } g_slot[NVN_NFUNC];
 // The empty implementations of names without a prototype (hle_nvn.c g_nops: the shading-rate calls):
 // they take no arguments and return nothing.
 static uint64_t d_empty(void* fn, const uint64_t* x, const uint64_t* v, const uint64_t* s, uint64_t* v0) {
@@ -222,6 +232,17 @@ static const dispatch_entry g_empty = {"(empty)", d_empty, 0};
 static int g_switch2, g_sdk_major;
 int dm_sdk_ounce(void) { return g_switch2; }
 int dm_sdk_major(void) { return g_sdk_major; }
+
+static uint8_t block_kind_of(const char* name) {
+    if (!strcmp(name, "nvnSyncWait")) return BLOCK_SYNC_WAIT;
+    if (!strcmp(name, "nvnQueueFinish")) return BLOCK_QUEUE_FINISH;
+    if (!strcmp(name, "nvnWindowAcquireTexture")) return BLOCK_WIN_ACQUIRE;
+    if (!strcmp(name, "nvnQueueAcquireTexture")) return BLOCK_QUEUE_ACQUIRE;
+    if (!strcmp(name, "nvnTextureReadTexels") || !strcmp(name, "nvnTextureReadTexelsStrided")) return BLOCK_READ_TEXELS;
+    if (!strcmp(name, "nvnQueueSubmitCommands")) return BLOCK_QUEUE_SUBMIT;
+    if (!strcmp(name, "nvnQueuePresentTexture")) return BLOCK_QUEUE_PRESENT;
+    return BLOCK_NONE;
+}
 
 void nvn_direct_init(uint8_t* arena, uint64_t guest_size, const nvn_direct_memory* memory,
                      int switch2, int sdk_major) {
@@ -242,6 +263,7 @@ void nvn_direct_init(uint8_t* arena, uint64_t guest_size, const nvn_direct_memor
         // (nvnBootstrapLoader, nvnDeviceGetProcAddress: gen_dispatch.py HOOK_OWN).
         if (fn && !g_slot[i].d && fn == nvn_nop_fn()) g_slot[i].d = &g_empty;
         g_slot[i].fn = g_slot[i].d ? fn : NULL;
+        g_slot[i].block_kind = block_kind_of(nvn_names[i]);
     }
 }
 
@@ -249,26 +271,35 @@ int nvn_direct_name_count(void) { return NVN_NFUNC; }
 const char* nvn_direct_name(int slot) { return nvn_names[slot]; }
 int nvn_direct_implemented(int slot) { return g_slot[slot].fn != NULL; }
 int nvn_direct_float_args(int slot) {
-    return g_slot[slot].d && (g_slot[slot].d->flags & (NVN_DISPATCH_FLOAT_ARGS | NVN_DISPATCH_FLOAT_RETURN));
+    return g_slot[slot].d ? (g_slot[slot].d->flags & (NVN_DISPATCH_FLOAT_ARGS | NVN_DISPATCH_FLOAT_RETURN)) : 0;
 }
 
 int nvn_direct_call_blocks(int slot, const uint64_t x[8]) {
-    const char* const name = nvn_direct_name(slot);
-    if (!strcmp(name, "nvnSyncWait")) {
+    if (slot < 0 || slot >= NVN_NFUNC) return 0;
+    switch (g_slot[slot].block_kind) {
+    case BLOCK_SYNC_WAIT: {
         const sync_t* const s = host_ptr(x[0]);
         return s->fenced && !(s->fenced == 2 ? mtl_wait_acq : mtl_wait)(s->fence, 0);   // (one not fenced yet answers at once: hle_nvn.c)
     }
-    if (!strcmp(name, "nvnQueueFinish")) return !mtl_wait(((const queue_t*)host_ptr(x[0]))->last_fence, 0);
+    case BLOCK_QUEUE_FINISH:
+        return !mtl_wait(((const queue_t*)host_ptr(x[0]))->last_fence, 0);
     // The image the acquire hands out next (nvn_window.c), until Lichii's composite of it is done on the GPU
-    if (!strcmp(name, "nvnWindowAcquireTexture") || !strcmp(name, "nvnQueueAcquireTexture")) {
-        const win_t* const w = host_ptr(x[name[3] == 'W' ? 0 : 1]);
+    case BLOCK_WIN_ACQUIRE:
+    case BLOCK_QUEUE_ACQUIRE: {
+        const win_t* const w = host_ptr(x[g_slot[slot].block_kind == BLOCK_WIN_ACQUIRE ? 0 : 1]);
         const NVNtexture* const t = w->ntex ? w->tex[w->next % w->ntex] : NULL;
         return t && nvn_direct_present_composite_pending(((const tex_t*)t)->serial);
     }
     // A texture the GPU wrote is read back once everything submitted is done (the game waited for its own work; the replay may still be behind it)
-    if (!strcmp(name, "nvnTextureReadTexels") || !strcmp(name, "nvnTextureReadTexelsStrided"))
+    case BLOCK_READ_TEXELS:
         return mtl_tex_gpu_owned(((const tex_t*)host_ptr(x[0]))->serial) && !mtl_wait_acq(mtl_last_fence(), 0);
-    return 0;
+    case BLOCK_QUEUE_SUBMIT:
+        return vka_worker_queue_full();
+    case BLOCK_QUEUE_PRESENT:
+        return vka_worker_present_full();
+    default:
+        return 0;
+    }
 }
 static _Thread_local struct { int owed; nvn_direct_guest_call call; } g_guest_call;
 void nvn_direct_guest_call_owe(uint64_t function, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3) {

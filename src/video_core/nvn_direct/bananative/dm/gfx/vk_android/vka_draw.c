@@ -204,7 +204,7 @@ static int statics(void) {
 }
 
 // ---------- Descriptor sets that do not fit a push (per submission slot) ----------
-enum { NSLOT = 8, MAXPOOLS = 64 };
+enum { NSLOT = VKA_NSLOT, MAXPOOLS = 64 };
 static VkDescriptorPool g_dp[NSLOT][MAXPOOLS]; static int g_ndp[NSLOT], g_cur_dp[NSLOT];
 void vka_dyn_invalidate(void);
 static void drv_memo_reset(void);
@@ -549,7 +549,7 @@ int vka_rp_game_barrier(uint32_t bits) {
     (void)bits;
     if (!R.on) return 0;
     g_bar_in++;
-    if (R.swrite || !VKA_ENV("DM_VK_BAR_KEEP", 0)) return 0;
+    if (R.swrite || !VKA_ENV("DM_VK_BAR_KEEP", 1)) return 0;
     R.bar_pending = 1; g_bar_kept++;
     return 1;
 }
@@ -921,7 +921,10 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             int storage = r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             switch (r[i].what) {
             case VKA_R_BUF: ok = storage ? ssbo_desc(r[i].addr, r[i].size, bi) : ubo_desc(r[i].addr, r[i].size, bi);
-                if (ok && storage && (r[i].flags & DMSH_VK_BF_RW)) vka_tex_gw_opaque(r[i].addr, bi->range);   // the shader may store into it
+                if (ok && storage && (r[i].flags & DMSH_VK_BF_RW)) {
+                    vka_tex_gw_opaque(r[i].addr, bi->range);   // the shader may store into it
+                    vka_mem_mark_gpu_write(r[i].addr, bi->range);
+                }
                 break;
             case VKA_R_C1: if (sh->c1_len) *bi = (VkDescriptorBufferInfo){sh->c1.buf, sh->c1.off, (sh->c1_len + 15) & ~(VkDeviceSize)15}; else ok = 0; break;
             case VKA_R_SUPPORT:
@@ -1004,7 +1007,8 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
 // are the same word for word skips its push (DM_VK_PUSH_DEDUP=0: every draw pushes). Pushed descriptors stay bound across draws and pipeline binds while the layout stays
 // the same (Vulkan's pipeline layout compatibility); a new command buffer or a set bound in their place forgets them (vka_dyn_invalidate, bind_sets)
 static struct { uint64_t *w; size_t n, cap; } g_pd[2];
-static struct { VkPipelineLayout layout; VkDescriptorSet fs, pools; } g_graphics_sets;
+static struct { VkPipelineLayout layout; VkDescriptorSet set0, fs, pools; } g_graphics_sets;
+static struct { VkPipelineLayout layout; VkDescriptorSet set0, pools; } g_compute_sets;
 static uint64_t g_pd_skip, g_pd_push, g_pd_skip_all, g_pd_push_all, g_pd_delta_w, g_pd_delta_all;
 // The replay statistics' line: driver segments bound again (DM_VK_DRV_MEMO) and pushes skipped (DM_VK_PUSH_DEDUP) since the last line
 void vka_drv_memo_stats(char *b, size_t n) {
@@ -1038,7 +1042,7 @@ static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
     // only those are pushed. Vulkan lets push descriptors be updated incrementally; the others stay as the last push left them (until the set is disturbed: a new command
     // buffer or part, a set bound in its place, which forget g_pd)
     g_dwn = 0;
-    if (VKA_ENV("DM_VK_PUSH_DELTA", 0) && g_pd[c].n == k && g_pd[c].w[0] == buf[0] && g_pd[c].w[1] == buf[1]) {
+    if (VKA_ENV("DM_VK_PUSH_DELTA", 1) && g_pd[c].n == k && g_pd[c].w[0] == buf[0] && g_pd[c].w[1] == buf[1]) {
         int ok = 1;
         for (uint32_t i = 0; i < g_w.n && ok; i++) {
             const uint64_t *a = g_pd[c].w + 2 + 4 * (size_t)i, *b = buf + 2 + 4 * (size_t)i;
@@ -1136,16 +1140,26 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
     if (bp == VK_PIPELINE_BIND_POINT_GRAPHICS && g_graphics_sets.layout != lay->layout) {
         g_graphics_sets = (typeof(g_graphics_sets)){.layout = lay->layout};
         g_pd[0].n = 0;
+    } else if (bp == VK_PIPELINE_BIND_POINT_COMPUTE && g_compute_sets.layout != lay->layout) {
+        g_compute_sets = (typeof(g_compute_sets)){.layout = lay->layout};
+        g_pd[1].n = 0;
     }
-    if (lay->push) { int ps = g_w.n ? push_same(bp, lay->layout) : 1;
-                     if (ps == 0) vk.vkCmdPushDescriptorSetKHR(g_cb, bp, lay->layout, 0, g_w.n, g_w.w);
-                     else if (ps == 2) vk.vkCmdPushDescriptorSetKHR(g_cb, bp, lay->layout, 0, g_dwn, g_dw); }
-    else if (lay->set0) {
+    if (lay->push) {
+        int ps = g_w.n ? push_same(bp, lay->layout) : 1;
+        if (ps == 0) vk.vkCmdPushDescriptorSetKHR(g_cb, bp, lay->layout, 0, g_w.n, g_w.w);
+        else if (ps == 2) vk.vkCmdPushDescriptorSetKHR(g_cb, bp, lay->layout, 0, g_dwn, g_dw);
+        if (ps != 1) {
+            if (bp == VK_PIPELINE_BIND_POINT_GRAPHICS) g_graphics_sets.set0 = VK_NULL_HANDLE;
+            else g_compute_sets.set0 = VK_NULL_HANDLE;
+        }
+    } else if (lay->set0) {
         g_pd[bp == VK_PIPELINE_BIND_POINT_COMPUTE].n = 0;   // set 0 bound as a set: the last push is no longer what the draws see
-        VkDescriptorSet set = set_alloc(lay->set0); if (!set) return 0;
-        for (uint32_t i = 0; i < g_w.n; i++) g_w.w[i].dstSet = set;
-        if (g_w.n) vk.vkUpdateDescriptorSets(V.dev, g_w.n, g_w.w, 0, NULL);
-        vk.vkCmdBindDescriptorSets(g_cb, bp, lay->layout, 0, 1, &set, 0, NULL);
+        VkDescriptorSet set = fs_set_of(lay->set0, g_w.w, g_w.n); if (!set) return 0;
+        VkDescriptorSet *bound0 = bp == VK_PIPELINE_BIND_POINT_GRAPHICS ? &g_graphics_sets.set0 : &g_compute_sets.set0;
+        if (*bound0 != set) {
+            vk.vkCmdBindDescriptorSets(g_cb, bp, lay->layout, 0, 1, &set, 0, NULL);
+            *bound0 = set;
+        }
     }
     g_w.n = nall;
     if (fs_own) {
@@ -1160,9 +1174,12 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
     if (any_pool) {
         VkDescriptorSet ps = vka_bindless_set();
         if (!ps) VRED_ONCE("a shader reads the texture pool and there is no pool set");
-        else if (bp != VK_PIPELINE_BIND_POINT_GRAPHICS || ps != g_graphics_sets.pools) {
-            vk.vkCmdBindDescriptorSets(g_cb, bp, lay->layout, 1, 1, &ps, 0, NULL);
-            if (bp == VK_PIPELINE_BIND_POINT_GRAPHICS) g_graphics_sets.pools = ps;
+        else {
+            VkDescriptorSet *bound_pools = bp == VK_PIPELINE_BIND_POINT_GRAPHICS ? &g_graphics_sets.pools : &g_compute_sets.pools;
+            if (ps != *bound_pools) {
+                vk.vkCmdBindDescriptorSets(g_cb, bp, lay->layout, 1, 1, &ps, 0, NULL);
+                *bound_pools = ps;
+            }
         }
     }
     if (vka_scale_on()) {   // the render scale's push constants (Lichii's RescalingLayout): every layout has them while it scales (vka_pso.c pipe_layout)
@@ -1327,7 +1344,7 @@ static void ib_bind(VkBuffer b, VkDeviceSize o, VkIndexType t) {
     if (IB.valid && g_vb_filter && IB.b == b && IB.o == o && IB.t == t) return;
     vk.vkCmdBindIndexBuffer(g_cb, b, o, t); IB.valid = 1; IB.b = b; IB.o = o; IB.t = t;
 }
-void vka_dyn_invalidate(void) { DY.valid = 0; VB.valid = 0; IB.valid = 0; g_pd[0].n = g_pd[1].n = 0; g_graphics_sets.layout = VK_NULL_HANDLE; g_scale_pushed.valid = 0; g_area_pushed.valid = 0; }
+void vka_dyn_invalidate(void) { DY.valid = 0; VB.valid = 0; IB.valid = 0; g_pd[0].n = g_pd[1].n = 0; g_graphics_sets.layout = VK_NULL_HANDLE; g_compute_sets.layout = VK_NULL_HANDLE; g_scale_pushed.valid = 0; g_area_pushed.valid = 0; }
 #define PT(i) do { if (g_prof) { uint64_t t_ = cntvct(); if ((i) > 0 && g_pt_ph == (i) - 1) g_pt[(i) > 0 ? (i) - 1 : 0] += t_ - g_pt_last; g_pt_last = t_; g_pt_ph = (i); } } while (0)
 void vka_draw_prof(char *b, size_t n, double draws) {
     if (!g_prof || draws <= 0) { if (n) b[0] = 0; return; }
@@ -1426,6 +1443,7 @@ static int mesh_buffer(VkDescriptorBufferInfo *buf, VkDeviceSize bytes) {
     *buf = (VkDescriptorBufferInfo){out.buf, out.off, capacity};
     return 1;
 }
+static int compute_layout(vka_shader *const sh[VKA_NSTAGE], vka_layout *out);
 static int mesh_tasks(const vka_dstate *d, const vka_mesh_pair *pair, const p_draw *dw, uint32_t groups) {
     uint32_t count = (uint32_t)dw->count;
     uint32_t first = (uint32_t)dw->first;
@@ -1443,7 +1461,7 @@ static int mesh_tasks(const vka_dstate *d, const vka_mesh_pair *pair, const p_dr
     vka_shader *compute[VKA_NSTAGE] = {[5] = pair->task};
     vka_shader *guest[VKA_NSTAGE] = {[6] = pair->task};
     vka_layout layout;
-    if (!vka_layout_of(compute, 1, &layout)) return 0;
+    if (!compute_layout(compute, &layout)) return 0;
     const VkPipeline task = vka_cs_pipeline(pair->task, &layout);
     const compute_helper *dist = &g_task_distribution;
     VkDescriptorSet set = V.push_desc ? VK_NULL_HANDLE : set_alloc(dist->dsl);
@@ -1482,7 +1500,7 @@ static int mesh_dispatch(const vka_dstate *d, const vka_mesh_pair *pair, const p
     vka_shader *compute[VKA_NSTAGE] = {[5] = pair->cs};
     vka_shader *guest[VKA_NSTAGE] = {[7] = pair->cs};
     vka_layout layout;
-    if (!vka_layout_of(compute, 1, &layout)) return 0;
+    if (!compute_layout(compute, &layout)) return 0;
     VkPipeline pipeline = vka_cs_pipeline(pair->cs, &layout);
     if (!pipeline) return 0;
     const VkDeviceSize block = (VkDeviceSize)pair->block_words * 4;
@@ -1522,15 +1540,30 @@ static int mesh_dispatch(const vka_dstate *d, const vka_mesh_pair *pair, const p
 }
 
 static int draw_layout(vka_shader *const sh[VKA_NSTAGE], vka_layout *out) {
-    static struct { vka_shader *sh[VKA_NSTAGE]; vka_layout lay; } cache[32];
-    uintptr_t key = (uintptr_t)sh[0] ^ (uintptr_t)sh[1] ^ (uintptr_t)sh[7];
-    typeof(cache[0]) *entry = &cache[((key >> 4) ^ (key >> 12)) & 31];
+    static struct { vka_shader *sh[VKA_NSTAGE]; vka_layout lay; } cache[128];
+    uintptr_t key = (uintptr_t)sh[0] ^ ((uintptr_t)sh[1] * 3u) ^ ((uintptr_t)sh[2] * 5u) ^
+                    ((uintptr_t)sh[3] * 7u) ^ ((uintptr_t)sh[4] * 11u) ^ ((uintptr_t)sh[6] * 13u) ^
+                    ((uintptr_t)sh[7] * 17u);
+    typeof(cache[0]) *entry = &cache[((key >> 4) ^ (key >> 11)) & 127];
     if (entry->lay.layout && !memcmp(sh, entry->sh, sizeof entry->sh)) {
         *out = entry->lay;
         return 1;
     }
     if (!vka_layout_of(sh, 0, out)) return 0;
     memcpy(entry->sh, sh, sizeof entry->sh);
+    entry->lay = *out;
+    return 1;
+}
+static int compute_layout(vka_shader *const sh[VKA_NSTAGE], vka_layout *out) {
+    static struct { vka_shader *cs; vka_layout lay; } cache[64];
+    uintptr_t key = (uintptr_t)sh[5];
+    typeof(cache[0]) *entry = &cache[((key >> 4) ^ (key >> 10)) & 63];
+    if (entry->lay.layout && entry->cs == sh[5]) {
+        *out = entry->lay;
+        return 1;
+    }
+    if (!vka_layout_of(sh, 1, out)) return 0;
+    entry->cs = sh[5];
     entry->lay = *out;
     return 1;
 }
@@ -1646,7 +1679,8 @@ static void draw_one(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scis
         static vka_img *ims[64]; static int bs[64], ts[64];
         for (int i = 0; i < n && m < 64; i++) if (g_res[i].what == VKA_R_TEX && g_res[i].tid) { ims[m] = vka_tex_id_img(g_res[i].tid, g_cb); bs[m] = g_res[i].binding; ts[m++] = g_res[i].tid;
             static _Atomic int nd; if (atomic_fetch_add(&nd, 1) < 32) { char why[320]; vka_tex_id_desc(g_res[i].tid, why, sizeof why); vka_img *im = ims[m - 1];
-                if (getenv("DM_VK_NANSCAN_DUMP") && im && im->d.format >= 0x79 && im->d.format <= 0x94) vka_tex_id_dump(g_res[i].tid);
+                static int nan_dump = -1; if (nan_dump < 0) nan_dump = getenv("DM_VK_NANSCAN_DUMP") != NULL;
+                if (nan_dump && im && im->d.format >= 0x79 && im->d.format <= 0x94) vka_tex_id_dump(g_res[i].tid);
                 vka_tex_id_check(g_res[i].tid);
                 VLOG("NaN scan: input binding %u dim %#x texture ID %d sampler %d: %s; image inited %d gpu_owned %d track %d", g_res[i].binding, g_res[i].dim, g_res[i].tid, g_res[i].sid, why, im ? im->inited : -1, im ? im->gpu_owned : -1, im ? im->track : -1); } }
         int on = R.on; vka_rp_end(); (void)on;
@@ -1926,7 +1960,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (!resolve(d->cprog, 5, &sh[5], &bad)) SKIP("dispatch skipped: a program without shaders");
     if (bad) { g_skipped++, vka_skip_line[__LINE__ & 2047]++; return; }
     if (!sh[5]) SKIP("dispatch with no compute shader bound: skipped");
-    vka_layout lay; if (!vka_layout_of(sh, 1, &lay)) SKIP("dispatch skipped: no pipeline layout");
+    vka_layout lay; if (!compute_layout(sh, &lay)) SKIP("dispatch skipped: no pipeline layout");
     VkPipeline p = vka_cs_pipeline(sh[5], &lay);
     if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
     if (!p) { g_skipped++, vka_skip_line[__LINE__ & 2047]++; return; }
@@ -1946,16 +1980,17 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (dp->ind && c0.buf) {   // the group counts the GPU wrote, into c0's dispatch words before the dispatch reads them (nvn_mtl.m g_c0_dim_buf); NVN2 reads them at c0 + 4 too
         VkBufferCopy c[2] = {{io, c0.off + DMSH_C0_DISPATCH, 12}, {io, c0.off + DMSH_C0_DISPATCH_NVN2, 12}};
         vk.vkCmdCopyBuffer(g_cb, ib, c0.buf, d->b.nvn2 ? 2 : 1, c);
-        vka_barrier(g_cb);
+        vka_xfer_barrier(g_cb);
     }
     // DM_VK_DISPATCH_LOG=1: one line per dispatch (its index in the submission's run of dispatches since the last log reset, key, groups, workgroup, shared memory, flags);
     // DM_VK_DISPATCH_SKIP=<from>[,<to>]: dispatches from..to (default: to the end) are recorded without their vkCmdDispatch, to find the one that writes a wrong picture
-    uint64_t vka_frame(void); static unsigned long long nd; static uint64_t fr = ~0ull; static int lg; if (vka_frame() != fr) { fr = vka_frame(); lg = (int)VKA_ENV("DM_VK_DISPATCH_LOG", 0); nd = 0; }
-    unsigned long long di = nd++; const char *sk = getenv("DM_VK_DISPATCH_SKIP"); int skip = 0;
+    uint64_t vka_frame(void); static unsigned long long nd; static uint64_t fr = ~0ull; static int lg; static const char *sk;
+    if (vka_frame() != fr) { fr = vka_frame(); lg = (int)VKA_ENV("DM_VK_DISPATCH_LOG", 0); sk = getenv("DM_VK_DISPATCH_SKIP"); nd = 0; }
+    unsigned long long di = nd++; int skip = 0;
     if (sk && *sk) { char *e; unsigned long long a = strtoull(sk, &e, 10), b = *e == ',' ? strtoull(e + 1, NULL, 10) : ~0ull; skip = di >= a && di <= b; }
     if (lg) VLOG("dispatch %llu: %016llx groups %d,%d,%d%s local %u,%u,%u shared %u flags %#x%s", di, (unsigned long long)sh[5]->key, dp->x, dp->y, dp->z, dp->ind ? " (indirect)" : "",
                  sh[5]->e->local[0], sh[5]->e->local[1], sh[5]->e->local[2], sh[5]->e->shared, sh[5]->e->flags, skip ? " SKIPPED" : "");
-    if (skip) { vka_barrier(g_cb); g_dispatches++; return; }
+    if (skip) { vka_compute_barrier(g_cb); g_dispatches++; return; }
     if (vka_gp_active) {   // Lichii: DM_VK_GPUPROF: what the dispatch is, for the step its barrier ends
         char b[96]; snprintf(b, sizeof b, "dispatch %016llx %dx%dx%d%s local %ux%ux%u shared %u%s", (unsigned long long)sh[5]->key, dp->x, dp->y, dp->z, dp->ind ? " ind" : "",
                              sh[5]->e->local[0], sh[5]->e->local[1], sh[5]->e->local[2], sh[5]->e->shared, sb ? " spill" : "");
@@ -1967,7 +2002,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         if (sb && (uint64_t)dp->x * dp->y * dp->z > ns) spill_dispatch((uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z, ns);
         else vk.vkCmdDispatch(g_cb, (uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z);
     }
-    vka_barrier(g_cb);   // (also frees the shared memory spill buffer for the next dispatch)
+    vka_compute_barrier(g_cb);   // (also frees the shared memory spill buffer for the next dispatch)
     g_dispatches++;
 }
 void vka_draw_stats(uint64_t *draws, uint64_t *skipped, uint64_t *dispatches, uint64_t *pipelines) {

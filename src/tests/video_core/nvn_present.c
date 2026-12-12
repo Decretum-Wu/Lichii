@@ -5,9 +5,11 @@
 // fence and is given the GPU signal of it taken at the present, and a window acquire of an image
 // waits while Lichii's composite of it is queued, being recorded or not done on the GPU.
 
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include "vka.h"
 #include "video_core/nvn_direct/nvn_direct.h"
@@ -19,7 +21,7 @@ vka_fns vk;
 vka_dev V;
 
 static vka_img images[2];
-static int own_fence_done, stopping, hung, hangs;
+static int own_fence_done, wait_fence_calls, stopping, hung, hangs;
 static int64_t host_tick;   // -1: the tick query fails
 static uint64_t hang_ns = 3600000000000ull, cpu_only_fence;
 static int ring_lost;   // vka_dev.c's ring no longer has any fence
@@ -65,6 +67,7 @@ int vka_tex_rt_dump(const char* dir) { (void)dir; return 1; }
 // The fence alone: every earlier fence of the other queues (vka_wait_done) is not the composite's to wait for
 int vka_wait_fence(uint64_t fence, uint64_t timeout_ns) {
     CHECK(fence && timeout_ns);
+    wait_fence_calls++;
     return own_fence_done;
 }
 int vka_wait_done(uint64_t fence, uint64_t timeout_ns) {
@@ -107,6 +110,18 @@ static int present(uint64_t serial, uint64_t fence, nvn_direct_frame* frame) {
     return nvn_direct_present_take(frame);
 }
 
+typedef struct {
+    uint64_t ticket, serial;
+} async_fill_arg;
+static void* async_fill_thread(void* arg) {
+    const async_fill_arg* a = arg;
+    usleep(5000);
+    tex_t t = {0};
+    t.serial = a->serial;
+    vka_present_fill(a->ticket, &t, 1 / 60.0, NULL);
+    return NULL;
+}
+
 int main(void) {
     vk.vkCreateImageView = create_view;
     vk.vkDestroyImageView = destroy_view;
@@ -123,13 +138,11 @@ int main(void) {
     CHECK(nvn_direct_present_composite_pending(1));
     CHECK(!nvn_direct_present_composite_pending(2));   // another window image
     CHECK(!nvn_direct_present_composite_pending(3));   // a texture without an image
-    // Not past its own fence in 1 s: dropped, not sampled, and the image is no longer the compositor's
-    CHECK(!nvn_direct_present_frame(first.id, &shown));
-    CHECK(!nvn_direct_present_composite_pending(1));
-    own_fence_done = 1;
-    // vka_dev.c's ring lost the fence meanwhile: the signal taken at the present stands
+    // With a GPU timeline semaphore present, nvn_direct_present_frame hands it off without blocking
+    // on vka_wait_fence on the CPU, even if the replay's ring later lost the fence entry.
     ring_lost = 1;
     CHECK(nvn_direct_present_frame(first.id, &shown) && shown.id == first.id);
+    CHECK(wait_fence_calls == 0);
     CHECK(shown.semaphore == (VkSemaphore)(uintptr_t)0x502 && shown.semaphore_value == 1010);
     ring_lost = 0;
     // The image is the compositor's while the composite is recorded, then until its tick is done
@@ -228,6 +241,43 @@ int main(void) {
     CHECK(!nvn_direct_present_composite_pending(2));
     CHECK(!nvn_direct_present_frame(next.id, &shown));
     CHECK(!nvn_direct_present_frame(0, &shown));
+
+    // Async pipelined present: nvn_direct_present_take returns immediately before the replay worker
+    // fills the ticket, composite_pending tracks it by serial, and nvn_direct_present_frame resolves
+    // the image/view/semaphore once filled without calling vka_wait_fence.
+    nvn_direct_present_queue_fence = 30;
+    const uint64_t async_tk = vka_present_reserve();
+    nvn_direct_present_note_tex(async_tk, 1, 1, 64, 64, 0x25, NULL);
+    nvn_direct_frame async_frame = {0};
+    CHECK(nvn_direct_present_take(&async_frame) && async_frame.id && async_frame.width == 64 && async_frame.height == 64);
+    CHECK(async_frame.view == VK_NULL_HANDLE);
+    CHECK(nvn_direct_present_composite_pending(1));
+    async_fill_arg fa = {async_tk, 1};
+    pthread_t th;
+    CHECK(!pthread_create(&th, NULL, async_fill_thread, &fa));
+    CHECK(nvn_direct_present_frame(async_frame.id, &shown) && shown.id == async_frame.id);
+    CHECK(shown.image == images[0].img && shown.view != VK_NULL_HANDLE);
+    CHECK(shown.semaphore == (VkSemaphore)(uintptr_t)0x502 && shown.semaphore_value == 1030);
+    CHECK(wait_fence_calls == 0);
+    pthread_join(th, NULL);
+    nvn_direct_present_composited(shown.id, 13);
+    host_tick = 13;
+    CHECK(!nvn_direct_present_composite_pending(1));
+
+    // Cancelling an unfilled async present clears composite_pending cleanly.
+    nvn_direct_present_queue_fence = 31;
+    const uint64_t cancel_tk = vka_present_reserve();
+    nvn_direct_present_note_tex(cancel_tk, 1, 2, 64, 64, 0x25, NULL);
+    nvn_direct_frame cancel_frame = {0};
+    CHECK(nvn_direct_present_take(&cancel_frame) && cancel_frame.id);
+    CHECK(nvn_direct_present_composite_pending(2));
+    nvn_direct_present_cancel(cancel_frame.id);
+    CHECK(!nvn_direct_present_composite_pending(2));
+    CHECK(!nvn_direct_present_frame(cancel_frame.id, &shown));
+    tex_t t2 = {0};
+    t2.serial = 2;
+    vka_present_fill(cancel_tk, &t2, 1 / 60.0, NULL);
+
     protected_view = VK_NULL_HANDLE;
     stopping = 1;
     nvn_present_destroy();

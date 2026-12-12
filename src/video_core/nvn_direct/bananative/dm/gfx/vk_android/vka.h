@@ -235,6 +235,7 @@ uint32_t vks_tiled(const vks_img *s);               // image levels bound tile b
 uint64_t vks_img_bytes(vks_img *s);
 VkSemaphore vks_timeline(uint64_t *last);           // the sparse timeline and the last value anything handed to the queue signals on it (Lichii)
 void vks_free(vks_img *s);                          // img_destroy, before vkDestroyImage
+void vka_pso_mark_replay_thread(void); int vka_pso_replay_building(void);   // Lichii: a pipeline being made on the replay thread now (vka_pso.c)
 void vka_qlock(void); void vka_qunlock(void);   // Lichii: around every submission to the replay's queues (vka_dev.c: Lichii's submit lock)
 void vks_queue_locked(uint32_t *nw, VkSemaphore *ws, uint64_t *wv, VkPipelineStageFlags *wst);   // before a vkQueueSubmit of the replay or an upload batch, under V.qmu
 void vks_stats(char *b, size_t n);
@@ -250,6 +251,8 @@ int vka_pool_bda(uint64_t addr, VkDeviceAddress *bda);   // the device address o
 void *vka_mem_mapped(size_t n);   // no placed maps: a mapped allocation as a segment where the driver maps it (the selftest on an emulator)
 int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max);   // the placed segments by address (guest range and device address); the count
 uint64_t vka_mem_placed_bytes(uint64_t *peak);     // bytes of placed Vulkan memory now (and the peak)
+int vka_mem_prepare(VkCommandBuffer cb);           // uploads initial / CPU-dirtied ranges of DEVICE_LOCAL pool segments; 1 if copy/fill commands were recorded
+void vka_mem_mark_gpu_write(uint64_t addr, uint64_t len);   // marks DEVICE_LOCAL CPU-cached pool segments touched by a GPU write for InvalidateMappedRange readback
 
 // ---------- Textures (vka_tex.c) ----------
 typedef struct {
@@ -358,13 +361,18 @@ void vka_tex_own(vka_img *im, VkCommandBuffer cb);
 void vka_tex_big_stats(char *b, size_t n);           // the largest images the GPU has not written, with what sampled them and what lies over their storage (DM_VK_BIGIMG_MB)
 int vka_rp_is_open(void);                            // a render pass is open in the replay's command buffer (vka_draw.c)
 void vka_tex_writeback(VkCommandBuffer cb);   // mtl_sub_commit, after the last pass
+enum { VKA_NSLOT = 32 };   // in-flight submission slots shared by vka_exec.c and vka_draw.c
 VkImageView vka_view(vka_img *im, VkFormat fmt, VkImageViewType type, VkImageAspectFlags aspect, uint32_t level, uint32_t nlevels, uint32_t layer, uint32_t nlayers, const VkComponentMapping *swz);
-void vka_tex_prepare(VkCommandBuffer cb);           // at submit begin: dirty CPU textures re-uploaded, registered descriptors written
+int vka_tex_prepare(VkCommandBuffer cb);            // at submit begin: dirty CPU textures re-uploaded, registered descriptors written; returns 1 if commands were recorded into cb
 void vka_tex_uploads(VkCommandBuffer cb);
 VkDescriptorSet vka_bindless_set(void);
 VkDescriptorSetLayout vka_bindless_layout(void);
 void vka_barrier_at(VkCommandBuffer cb, const char *file, int line);   // a full memory barrier (the replay orders every transfer op after the previous one)
 #define vka_barrier(cb) vka_barrier_at(cb, __FILE_NAME__, __LINE__)   // the site names the step that ends there in DM_VK_GPUPROF's report (vka_gprof.c)
+void vka_xfer_barrier_at(VkCommandBuffer cb, const char *file, int line);   // scoped TRANSFER_WRITE -> ALL_COMMANDS barrier
+#define vka_xfer_barrier(cb) vka_xfer_barrier_at(cb, __FILE_NAME__, __LINE__)
+void vka_compute_barrier_at(VkCommandBuffer cb, const char *file, int line);   // scoped COMPUTE_SHADER_WRITE -> ALL_COMMANDS barrier
+#define vka_compute_barrier(cb) vka_compute_barrier_at(cb, __FILE_NAME__, __LINE__)
 // DM_VK_GPUPROF (vka_gprof.c): GPU timestamps between the steps of a profiled frame
 extern int vka_gp_active;
 void vka_gp_mark(VkCommandBuffer cb, const char *file, int line);

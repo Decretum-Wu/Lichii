@@ -331,7 +331,7 @@ static uint64_t sub_ex(int q, VkCommandBuffer cb, uint64_t signal, uint32_t nwai
     vka_qlock();
     uint64_t qv = 0;
     if (signal && !V.multi) { sig[ns] = V.tl; sv[ns++] = signal; }
-    else if (signal) { qv = ++V.qseq[q]; sig[ns] = V.qtl[q]; sv[ns++] = qv; }
+    else if (signal) { qv = __atomic_load_n(&V.qseq[q], __ATOMIC_RELAXED) + 1; __atomic_store_n(&V.qseq[q], qv, __ATOMIC_RELEASE); sig[ns] = V.qtl[q]; sv[ns++] = qv; }
     if (bin_signal) { sig[ns] = bin_signal; sv[ns++] = 0; }
     for (uint32_t i = 0; i < nsig && ns < 24; i++) { sig[ns] = sig_sems[i]; sv[ns++] = sig_vals[i]; }
     // The waits, one for the upload batches on queue 0 (a submission on another queue), and one more for the sparse binds queued before it (vks_queue_locked)
@@ -344,7 +344,7 @@ static uint64_t sub_ex(int q, VkCommandBuffer cb, uint64_t signal, uint32_t nwai
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &ti, .waitSemaphoreCount = nwait, .pWaitSemaphores = ws, .pWaitDstStageMask = wst,
                        .commandBufferCount = cb ? 1 : 0, .pCommandBuffers = &cb, .signalSemaphoreCount = ns, .pSignalSemaphores = sig};
     VkResult r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(host ? V.q : V.qs[q], 1, &si, VK_NULL_HANDLE);
-    if (signal) { if (r && V.multi) V.qseq[q]--; g_fq[signal % FQ_RING].fence = signal; g_fq[signal % FQ_RING].q = r ? -1 : q; g_fq[signal % FQ_RING].qv = qv; }   // (Lichii: one queue too, for vka_fence_signal)
+    if (signal) { if (r && V.multi) __atomic_store_n(&V.qseq[q], qv - 1, __ATOMIC_RELEASE); g_fq[signal % FQ_RING].fence = signal; g_fq[signal % FQ_RING].q = r ? -1 : q; g_fq[signal % FQ_RING].qv = qv; }   // (Lichii: one queue too, for vka_fence_signal)
     if (!r && signal > V.tl_queued) __atomic_store_n(&V.tl_queued, signal, __ATOMIC_RELEASE);
     vka_qunlock();
     *res = r;
@@ -508,7 +508,7 @@ static int multi_pass(uint64_t done, uint64_t sub, uint64_t *pending) {
 }
 static void multi_wait(void) {   // until any NVN queue's timeline moves (or 0.5 s)
     VkSemaphore sems[NVN_DIRECT_MAX_QUEUES]; uint64_t vals[NVN_DIRECT_MAX_QUEUES]; uint32_t n = 0;
-    for (int i = 0; i < V.nq - 1; i++) { uint64_t c = 0; vk.vkGetSemaphoreCounterValue(V.dev, V.qtl[i], &c); if (V.qseq[i] > c) { sems[n] = V.qtl[i]; vals[n++] = c + 1; } }
+    for (int i = 0; i < V.nq - 1; i++) { uint64_t c = 0; vk.vkGetSemaphoreCounterValue(V.dev, V.qtl[i], &c); if (__atomic_load_n(&V.qseq[i], __ATOMIC_ACQUIRE) > c) { sems[n] = V.qtl[i]; vals[n++] = c + 1; } }
     if (!n) { struct timespec ts = {0, 200000}; nanosleep(&ts, NULL); return; }   // (a fence handed to the queue but not recorded yet)
     VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .flags = VK_SEMAPHORE_WAIT_ANY_BIT, .semaphoreCount = n, .pSemaphores = sems, .pValues = vals};
     VkResult r = vk.vkWaitSemaphores(V.dev, &wi, 500000000ull);
@@ -534,6 +534,7 @@ static void *completion_main(void *arg) {
             if (v > done) { VkSemaphoreSignalInfo ss = {VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, .semaphore = V.tl, .value = v}; uint64_t cur = 0; vk.vkGetSemaphoreCounterValue(V.dev, V.tl, &cur); if (cur < v) vk.vkSignalSemaphore(V.dev, &ss); }
             uint64_t t = now_ns();
             if (n || !pending) stall_t0 = 0;
+            else if (vka_pso_replay_building()) { stall_t0 = 0; multi_wait(); }   // the replay thread compiles: the signal a gate waits for is still to come
             else {   // no fence completed in this pass
                 if (!stall_t0 || stall_at != pending) { stall_t0 = t; stall_at = pending; stall_logged = 0; }
                 double st = (t - stall_t0) / 1e9;

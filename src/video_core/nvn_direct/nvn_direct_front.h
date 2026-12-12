@@ -67,6 +67,15 @@ extern _Thread_local uint64_t nvn_direct_present_queue_fence;
 /// The ticket of the present this thread just made (nvn_window.c: mtl_present) and its window's
 /// present interval, for nvn_direct_present_take.
 void nvn_direct_present_note(uint64_t ticket, uint32_t interval);
+/// As nvn_direct_present_note, with the presented texture's metadata so nvn_direct_present_take can
+/// queue the composite without blocking the guest thread on the replay worker.
+void nvn_direct_present_note_tex(uint64_t ticket, uint32_t interval, uint64_t serial,
+                                 uint32_t width, uint32_t height, int nvn_format,
+                                 const int crop[4]);
 /// Whether Lichii's composite may still read the image of texture serial on the GPU
 /// (nvn_present.c): a window acquire of it waits (nvn_direct_call_blocks).
 int nvn_direct_present_composite_pending(uint64_t serial);
+/// Whether the replay worker's job queue or present pipeline is full (vka_worker.c): lets
+/// nvn_direct_call_blocks yield the guest core instead of blocking on a host condvar.
+int vka_worker_queue_full(void);
+int vka_worker_present_full(void);

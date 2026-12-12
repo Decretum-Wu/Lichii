@@ -469,6 +469,15 @@ static int build_begin(const char *what, uint64_t vs, uint64_t fs) {
     return -1;
 }
 static void build_end(int i) { if (i >= 0) atomic_store(&g_build[i].tid, 0); }
+// Lichii: the replay thread compiling on the frame path (a cold compute pipeline takes seconds) is not a GPU hang: the stall check (vka_dev.c) waits for it
+static _Atomic pid_t g_replay_tid;
+void vka_pso_mark_replay_thread(void) { pid_t t = gettid(); if (atomic_load_explicit(&g_replay_tid, memory_order_relaxed) != t) atomic_store(&g_replay_tid, t); }
+int vka_pso_replay_building(void) {
+    const pid_t t = atomic_load(&g_replay_tid);
+    if (!t) return 0;
+    for (int i = 0; i < NBUILD; i++) if (atomic_load(&g_build[i].tid) == t) return 1;
+    return 0;
+}
 // Lichii: the emulator shuts down and the device goes away after this. The prewarm and optimizer threads stop between pipelines (as for mtl_drain, but
 // the game submits no more, so for good); the builds in progress are waited for (bounded), then the cache and the prewarm list are saved a last time, and the saver
 // thread never saves again. 1: no build was in progress at the end
@@ -779,6 +788,9 @@ static void *opt_main(void *a) {
     return NULL;
 }
 static void opt_queue(gval *g, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k) {
+    // On NVIDIA, fast-linked GPL pipelines already run at full speed; background whole-pipeline
+    // builds contend with live compiles/links on driver locks (Eglantine e70a39afcf).
+    if (!VKA_ENV("DM_VK_GPL_OPT", V.driver_id != VK_DRIVER_ID_NVIDIA_PROPRIETARY)) return;
     static int ok;
     opt_job *j = malloc(sizeof *j); if (!j) return;
     j->next = NULL; j->g = g; memcpy(j->sh, sh, sizeof j->sh); j->lay = *lay; j->k = *k;
@@ -1191,20 +1203,25 @@ static inline VkPipeline gval_use(gval *g) {
     if (!p && __atomic_load_n(&g->busy, __ATOMIC_ACQUIRE)) atomic_fetch_add_explicit(&g_async_skips, 1, memory_order_relaxed);   // (Lichii: being made off the frame path)
     return p;
 }
+enum { GFX_L1 = 256, CS_L1 = 64 };
+static struct { uint64_t h; size_t len; gkey_full fk; gval *g; } g_gfx_l1[GFX_L1];
+static struct { vka_shader *cs; VkPipelineLayout layout; VkPipeline p; } g_cs_l1[CS_L1];
 VkPipeline vka_gfx_pipeline(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k, int wait) {
-    static gkey_full fk, last; static gval *last_g;
-    // With vertex input dynamic state the key's static vertex input (va, vb: two thirds of it) stays zero: only what comes before it is hashed and compared with the
-    // previous draw's key (draws in a row often share their pipeline). The entry's pipeline is read at each draw: the optimized one replaces a linked one in place
+    static gkey_full fk;
+    // With vertex input dynamic state the key's static vertex input (va, vb: two thirds of it) stays zero: only what comes before it is hashed and compared.
+    // The direct-mapped replay-thread L1 cache avoids locking g_mu across alternating pipelines; the entry's pipeline is read atomically so an optimized one replaces a linked one in place.
     size_t len = k->vin_static ? sizeof fk : offsetof(gkey_full, k.va);
     if (!k->vin_static && fk.k.vin_static) memset(&fk, 0, sizeof fk);
     memcpy(fk.sh, sh, sizeof fk.sh); fk.layout = lay->layout; memcpy(&fk.k, k, len - offsetof(gkey_full, k));
-    if (last_g && !memcmp(&fk, &last, len)) {
-        if (wait && __atomic_load_n(&last_g->busy, __ATOMIC_ACQUIRE)) async_claim(last_g);
-        return gval_use(last_g);
+    const uint64_t h = fnv(&fk, len, 1469598103934665603ull);
+    typeof(g_gfx_l1[0]) *e = &g_gfx_l1[h & (GFX_L1 - 1)];
+    if (e->g && e->h == h && e->len == len && !memcmp(&e->fk, &fk, len)) {
+        if (wait && __atomic_load_n(&e->g->busy, __ATOMIC_ACQUIRE)) async_claim(e->g);
+        return gval_use(e->g);
     }
     int made;
-    gval *g = gfx_obtain(&fk, fnv(&fk, len, 1469598103934665603ull), len, sh, lay, k, 0, wait, &made);
-    memcpy(&last, &fk, len); last_g = g;
+    gval *g = gfx_obtain(&fk, h, len, sh, lay, k, 0, wait, &made);
+    if (g) { e->h = h; e->len = len; memcpy(&e->fk, &fk, len); e->g = g; }
     return gval_use(g);
 }
 
@@ -1277,7 +1294,15 @@ static VkPipeline cs_obtain(vka_shader *cs, const vka_layout *lay, int prewarm, 
     *made = 1;
     return p;
 }
-VkPipeline vka_cs_pipeline(vka_shader *cs, const vka_layout *lay) { int made; return cs_obtain(cs, lay, 0, &made); }
+VkPipeline vka_cs_pipeline(vka_shader *cs, const vka_layout *lay) {
+    const uintptr_t key = (uintptr_t)cs ^ ((uintptr_t)lay->layout >> 3);
+    typeof(g_cs_l1[0]) *e = &g_cs_l1[((key >> 4) ^ (key >> 10)) & (CS_L1 - 1)];
+    if (e->p && e->cs == cs && e->layout == lay->layout) return e->p;
+    int made;
+    VkPipeline p = cs_obtain(cs, lay, 0, &made);
+    if (p) { e->cs = cs; e->layout = lay->layout; e->p = p; }
+    return p;
+}
 
 // Lichii: graphics pipeline libraries of the kept translations (nvn_recompile.c, the shaders this title showed in earlier runs) made ahead from the device's start on
 // two background threads (nice 10), each only to fill the pipeline and driver caches and destroyed: a vertex / pixel shader pair the frame path has not met then

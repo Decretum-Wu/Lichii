@@ -149,7 +149,7 @@ static void set_armed(uintptr_t lo, uintptr_t hi, int armed, int unprot, int res
         const uintptr_t base = page_lo(s->lo), end = page_hi(s->hi);
         const uintptr_t b = base > lo ? base : lo, e = end < hi ? end : hi;
         for (uintptr_t j = (b - base) >> PAGE_SHIFT; j < (e - base) >> PAGE_SHIFT; j++) {
-            s->armed[j] = (uint8_t)armed;
+            __atomic_store_n(&s->armed[j], (uint8_t)armed, __ATOMIC_RELEASE);
             if (unprot) {
                 atomic_store(&s->gen[j], GEN_UNPROT);
             } else if (restamp && atomic_load(&s->gen[j]) == GEN_UNPROT) {
@@ -286,6 +286,26 @@ void nvn_tracking_destroy(void) {
 void nvn_direct_host_written(const void* mem, size_t size) {
     if (!size) return;
     const uintptr_t lo = page_lo((uintptr_t)mem), hi = page_hi((uintptr_t)mem + size);
+    // Fast path: once command memory pages are marked host-written and disarmed, they can never be
+    // re-armed, so repeated AddCommandMemory grants avoid contending on g_mu with the replay thread.
+    pthread_rwlock_rdlock(&g_rw);
+    int all_ready = 1;
+    for (int i = first_after(lo); all_ready && i < g_nspans && g_spans[i]->lo < hi; i++) {
+        const span_t* s = g_spans[i];
+        if (s->hi <= lo) continue;
+        const uintptr_t base = page_lo(s->lo), end = page_hi(s->hi);
+        const uintptr_t b = base > lo ? base : lo, e = end < hi ? end : hi;
+        for (uintptr_t j = (b - base) >> PAGE_SHIFT; j < (e - base) >> PAGE_SHIFT; j++) {
+            if (!__atomic_load_n(&s->host[j], __ATOMIC_ACQUIRE) ||
+                __atomic_load_n(&s->armed[j], __ATOMIC_ACQUIRE)) {
+                all_ready = 0;
+                break;
+            }
+        }
+    }
+    pthread_rwlock_unlock(&g_rw);
+    if (all_ready) return;
+
     pthread_mutex_lock(&g_mu);
     const int first = first_after(lo);
     for (int i = first; i < g_nspans && g_spans[i]->lo < hi; i++) {
@@ -293,7 +313,9 @@ void nvn_direct_host_written(const void* mem, size_t size) {
         if (s->hi <= lo) continue;
         const uintptr_t base = page_lo(s->lo), end = page_hi(s->hi);
         const uintptr_t b = base > lo ? base : lo, e = end < hi ? end : hi;
-        memset(s->host + ((b - base) >> PAGE_SHIFT), 1, (e - b) >> PAGE_SHIFT);
+        for (uintptr_t j = (b - base) >> PAGE_SHIFT; j < (e - base) >> PAGE_SHIFT; j++) {
+            __atomic_store_n(&s->host[j], 1, __ATOMIC_RELEASE);
+        }
     }
     arm_shared(first, lo, hi, 0);
     pthread_mutex_unlock(&g_mu);

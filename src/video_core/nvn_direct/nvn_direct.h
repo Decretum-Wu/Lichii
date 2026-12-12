@@ -389,19 +389,21 @@ typedef struct nvn_direct_frame {
 /// address has that bit).
 #define NVN_DIRECT_FRAME_TAG (1ull << 62)
 
-/// The image of the present the calling thread just made (nvnQueuePresentTexture): waits until
-/// the replay reached it and keeps a reference to it for Lichii. 0: nothing to show (the null
-/// backend, or a texture the replay never drew or uploaded).
+/// The presented frame of the present the calling thread just made (nvnQueuePresentTexture): takes
+/// the frame immediately when metadata is available so the guest thread does not stall on the
+/// replay worker; Lichii's GPU thread waits for the worker fill in nvn_direct_present_frame.
+/// 0: nothing to show (the null backend, a texture the replay never drew or uploaded, or no free slot).
 int nvn_direct_present_take(nvn_direct_frame* frame);
 
 /// Cancel an unexecuted request. A composite already recording or submitted keeps its image.
 void nvn_direct_present_cancel(uint64_t id);
 
-/// On Lichii's GPU thread, once per composite: the frame taken with id,
-/// once the GPU finished drawing it (waits, bounded). 0: no usable frame (none
-/// taken, its fence not reached in time, or the replay stopped). From the present until then, and
-/// from a frame given here until nvn_direct_present_composited, the game's acquires of its image
-/// wait.
+/// On Lichii's GPU thread, once per composite: waits for the replay worker to finish submitting
+/// frame id if still pending, attaches its image/view/semaphore, and returns it so Lichii's
+/// composite waits on the GPU timeline semaphore instead of blocking the CPU on GPU completion.
+/// 0: no usable frame (none taken, no GPU signal, or the replay stopped/hung). From the present
+/// until then, and from a frame given here until nvn_direct_present_composited, the game's acquires
+/// of its image wait.
 int nvn_direct_present_frame(uint64_t id, nvn_direct_frame* frame);
 
 /// On Lichii's GPU thread, after nvn_direct_present_frame gave frame id: the composite that
