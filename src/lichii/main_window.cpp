@@ -2894,6 +2894,7 @@ void MainWindow::ParkBoot(const QString& filename, Service::AM::FrontendAppletPa
                 scan_wait->Poll();
             }
         });
+        boot_stop_timer.setSingleShot(true);
         connect(&boot_stop_timer, &QTimer::timeout, this, &MainWindow::OnBootScanStopTimeout);
     }
     LOG_INFO(Frontend, "BootGame: waiting for the game list scan before booting {}", path);
