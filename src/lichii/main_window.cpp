@@ -470,6 +470,9 @@ constexpr qint64 MaxEmuThreadShutdownMs = 180'000;
 // takes seconds; one that is still going is stuck in a filesystem call or on a dead network share,
 // and waiting for it would hold the launch.
 constexpr std::chrono::milliseconds kBootScanWaitLimit{30000};
+// A launch that asked a stalled scan to stop waits this long for it to return before it gives up,
+// so a scan blocked in a filesystem call cannot leave the launch parked to boot later.
+constexpr std::chrono::milliseconds kBootScanStopLimit{10000};
 
 constexpr size_t CopyBufferSize = 1_MiB;
 
@@ -2820,6 +2823,16 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         return;
     }
 
+    if (scan_stop_stalled) {
+        // A scan that never returned still holds the library's files and content, so say so now
+        // instead of parking another launch behind it.
+        QMessageBox::information(this, tr("Game List Busy"),
+                                 tr("The game list is stuck reading a file or folder it cannot open, "
+                                    "so a game cannot start yet. Check the game folders and try "
+                                    "again."));
+        return;
+    }
+
     // A scan that is verifying the rows it showed replaces those rows and the content provider
     // behind them, with the scan's own updates and DLC only reaching the provider at its end, so a
     // game started now can open without them. The wait must always end: a scan reports its
@@ -2837,7 +2850,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 void MainWindow::ParkBoot(const QString& filename, Service::AM::FrontendAppletParameters params,
                           StartGameType type) {
     const auto path = filename.toStdString();
-    parked_boot = [this, filename, params, type, path](bool timed_out) {
+    const quint64 request = ++boot_request;
+    parked_boot_name = filename;
+    parked_boot = [this, filename, params, type, path, request](bool timed_out) {
         if (shutdown_game_in_progress) {
             return;
         }
@@ -2848,17 +2863,26 @@ void MainWindow::ParkBoot(const QString& filename, Service::AM::FrontendAppletPa
         }
         // A worker blocked in a filesystem call cannot answer a stop, and a boot would wait on the
         // shared filesystem lock that worker holds, so the stop runs off this thread and the launch
-        // boots once the scan has really stopped.
+        // boots once the scan has really stopped. If it never does, the launch is given up below
+        // rather than booting later without anyone asking for it.
         LOG_WARNING(Frontend,
                     "BootGame: the game list scan is still running after {} ms; stopping it before "
                     "booting {}",
                     kBootScanWaitLimit.count(), path);
-        game_list->StopScanThen(this, [this, filename, params, type] {
-            if (shutdown_game_in_progress) {
+        game_list->StopScanThen(this, [this, filename, params, type, request] {
+            // The scan has returned (now or long after it was given up on): it no longer holds the
+            // library, so later launches are fine, and only the current request may boot.
+            scan_stop_stalled = false;
+            if (shutdown_game_in_progress || request != boot_request || !parked_boot) {
                 return;
             }
+            boot_stop_timer.stop();
+            LOG_INFO(Frontend, "BootGame: the game list scan stopped; booting {}",
+                     filename.toStdString());
+            parked_boot = nullptr;
             BootGameNow(filename, params, type);
         });
+        boot_stop_timer.start(kBootScanStopLimit);
     };
     disconnect(startup_qlaunch_connection);
     if (!scan_wait) {
@@ -2870,9 +2894,30 @@ void MainWindow::ParkBoot(const QString& filename, Service::AM::FrontendAppletPa
                 scan_wait->Poll();
             }
         });
+        connect(&boot_stop_timer, &QTimer::timeout, this, &MainWindow::OnBootScanStopTimeout);
     }
     LOG_INFO(Frontend, "BootGame: waiting for the game list scan before booting {}", path);
     scan_wait->Start(kBootScanWaitLimit);
+}
+
+void MainWindow::OnBootScanStopTimeout() {
+    if (shutdown_game_in_progress || !parked_boot) {
+        return;
+    }
+    // The scan was asked to stop and has not returned: give the launch up, so it cannot boot later
+    // after the user has moved on. The stop callback still runs when the scan finally returns, and
+    // it clears this state without booting.
+    scan_stop_stalled = true;
+    const auto path = parked_boot_name.toStdString();
+    parked_boot = nullptr;
+    ++boot_request;
+    LOG_WARNING(Frontend,
+                "BootGame: the game list scan has not stopped after {} ms; giving up on booting {}",
+                kBootScanStopLimit.count(), path);
+    QMessageBox::information(this, tr("Game List Busy"),
+                             tr("The game list is stuck reading a file or folder it cannot open, so "
+                                "this game cannot be started. Check the game folders and try "
+                                "again."));
 }
 
 void MainWindow::ResumeParkedBoot(bool timed_out) {
@@ -2888,6 +2933,7 @@ void MainWindow::CancelParkedBoot() {
         return;
     }
     parked_boot = nullptr;
+    boot_stop_timer.stop();
     if (scan_wait) {
         scan_wait->Cancel();
     }

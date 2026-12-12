@@ -70,15 +70,16 @@ void GameListModel::PopulateAsync(QVector<UISettings::GameDir>& game_dirs) {
     if (!scan_enabled || system.IsPoweredOn()) {
         return;
     }
+    if (worker_stopping) {
+        // A stopped worker has not returned yet: run this once it has, so the request is not lost.
+        scan_pending_after_stop = true;
+        return;
+    }
     changed_paths.clear();
     StartScan(game_dirs, {});
 }
 
 void GameListModel::StartScan(QVector<UISettings::GameDir>& game_dirs, const QStringList& paths) {
-    if (worker_stopping) {
-        // A stopped worker has not returned yet; a new scan would run beside it.
-        return;
-    }
     StopWorker();
 
     if (std::exchange(content_changed, false)) {
@@ -430,6 +431,9 @@ void GameListModel::StopWorkerThen(QObject* context, std::function<void()> stopp
 void GameListModel::FinishStoppingWorker() {
     worker_stopping = false;
     scan_in_progress = false;
+    if (std::exchange(scan_pending_after_stop, false) && scan_enabled) {
+        PopulateAsync(UISettings::values.game_dirs);
+    }
     auto waiters = std::exchange(stop_waiters, {});
     for (auto& [context, stopped] : waiters) {
         if (context && stopped) {

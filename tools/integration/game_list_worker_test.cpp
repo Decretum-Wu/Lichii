@@ -349,6 +349,52 @@ void CheckStoppedScanReportsNoCompletion(const QString& games) {
     Check(completions == 0);
 }
 
+// A stop requested while one is already pending queues behind it and both callbacks run once, after
+// the worker has returned; a callback whose context died in the meantime is dropped, and no launch
+// can start a scan beside the stopped one.
+void CheckStopScanThenCallbacks(const QString& games) {
+    Core::System system{Service::Account::ProfileStorage::Scratch};
+    auto vfs = std::make_shared<RealVfsFilesystem>();
+    ManualContentProvider provider;
+    system.SetContentProvider(std::make_unique<ContentProviderUnion>());
+    system.RegisterContentProvider(ContentProviderUnionSlot::FrontendManual, &provider);
+    system.GetFileSystemController().CreateFactories(*vfs);
+    PlayTime::PlayTimeManager play_time;
+    GameListModel model{vfs, &provider, play_time, system};
+    QVector<UISettings::GameDir> dirs{{.path = games.toStdString(), .deep_scan = false}};
+
+    int starts = 0;
+    QList<QString> ran;
+    QMetaObject::Connection start;
+    start = QObject::connect(&model, &GameListModel::PopulatingStarted, [&] {
+        if (std::exchange(starts, starts + 1) != 0) {
+            return;
+        }
+        QObject::disconnect(start);
+        // A caller that goes away before the scan returns is not called back.
+        auto* gone = new QObject;
+        model.StopWorkerThen(gone, [&] { ran.append(QStringLiteral("gone")); });
+        delete gone;
+        model.StopWorkerThen(&model, [&] { ran.append(QStringLiteral("first")); });
+        model.StopWorkerThen(&model, [&] { ran.append(QStringLiteral("second")); });
+        // A launch cannot start another scan beside the stopped one.
+        model.PopulateAsync(dirs);
+    });
+    model.PopulateAsync(dirs);
+    Check(starts == 1);
+    Check(SpinUntil([&] { return ran.size() >= 2; }, 60000));
+    Check(ran == QList<QString>{QStringLiteral("first"), QStringLiteral("second")});
+    Check(starts == 1);
+    Check(!model.IsVerifying());
+
+    int completions = 0;
+    QObject::connect(&model, &GameListModel::PopulatingCompleted, [&] { ++completions; });
+    model.SetScanEnabled(true);
+    model.PopulateAsync(dirs);
+    Check(SpinUntil([&] { return completions != 0; }, 60000));
+    Check(QThreadPool::globalInstance()->waitForDone(60000));
+}
+
 // The wait a launch parks on resumes on its own when the scan state clears without a completion,
 // resumes at once on the completion, and boots at the deadline when the scan never reports.
 void CheckScanWait() {
@@ -523,6 +569,7 @@ int main(int argc, char** argv) {
     CheckStoppedContainerAddsNoEntries(games);
     CheckStoppedScanReportsNoCompletion(games);
     CheckStopScanThenLeavesTheModelUsable(games);
+    CheckStopScanThenCallbacks(games);
     CheckScanWait();
     return 0;
 }

@@ -128,6 +128,8 @@ private:
     bool scan_in_progress = false;
     /// A stopped worker that has not returned yet, and what waits for it.
     bool worker_stopping = false;
+    /// A populate that arrived while the stopped worker was still returning.
+    bool scan_pending_after_stop = false;
     std::vector<std::pair<QPointer<QObject>, std::function<void()>>> stop_waiters;
     bool content_ready = false;
     bool scan_rows_shown = false;
