@@ -2901,7 +2901,7 @@ void MainWindow::ParkBoot(const QString& filename, Service::AM::FrontendAppletPa
 }
 
 void MainWindow::OnBootScanStopTimeout() {
-    if (shutdown_game_in_progress || !parked_boot) {
+    if (shutdown_game_in_progress || close_pending || !parked_boot) {
         return;
     }
     // The scan was asked to stop and has not returned: give the launch up, so it cannot boot later
