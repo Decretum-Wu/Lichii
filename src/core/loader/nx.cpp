@@ -815,18 +815,25 @@ u8 AppLoader_NX::ReadPlatform(const FileSys::VirtualFile& nx_file, u64 program_i
     return found ? found->platform : 0;
 }
 
-bool AppLoader_NX::RegisterContent(FileSys::ManualContentProvider& provider) const {
+bool AppLoader_NX::RegisterContent(FileSys::ManualContentProvider& provider,
+                                   const std::function<bool()>& cancelled) const {
     if (impl->status != ResultStatus::Success) {
         return false;
     }
     bool contributed = !impl->native_extras.empty();
     for (const auto& extra : impl->native_extras) {
-        provider.AddEntriesFromContainer(extra, false, impl->program_id);
+        if (cancelled && cancelled()) {
+            return contributed;
+        }
+        provider.AddEntriesFromContainer(extra, false, impl->program_id, nullptr, cancelled);
     }
     // Add-ons converted from NUP packages and extracted dumps have no NCA: their RomFS is
     // served as one.
     const auto& owner = impl->Archive().applications()[impl->app];
     for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count; ++si) {
+        if (cancelled && cancelled()) {
+            return contributed;
+        }
         const auto title_id = impl->Archive().snapshots()[si].addon_title_id();
         if (!title_id) {
             continue;

@@ -1329,7 +1329,8 @@ void ManualContentProvider::AddEntryWithVersion(TitleType title_type, ContentRec
 
 bool ManualContentProvider::AddEntriesFromContainer(VirtualFile file, bool only_content,
                                                     std::optional<u64> base_program_id,
-                                                    const ScanObserver* observer) {
+                                                    const ScanObserver* observer,
+                                                    const std::function<bool()>& cancelled) {
     if (NupContainer::IsNupFile(file)) {
         // A NUP holds loose trees: its add-ons are served as decrypted add-on NCAs, newest
         // version per title (as in Eglantine-Community/Eglantine#724). Its updates are left to
@@ -1356,6 +1357,9 @@ bool ManualContentProvider::AddEntriesFromContainer(VirtualFile file, bool only_
         }
         bool added = false;
         for (const auto& [title_id, index] : newest) {
+            if (cancelled && cancelled()) {
+                return added;
+            }
             const auto romfs_dir = nup.GetRomFSDir(index);
             const auto romfs = romfs_dir != nullptr ? CreateRomFS(romfs_dir) : nullptr;
             if (romfs == nullptr) {
@@ -1388,9 +1392,12 @@ bool ManualContentProvider::AddEntriesFromContainer(VirtualFile file, bool only_
 
     return ForEachContainerEntry(
         nsp, only_content, base_program_id,
-        [this, observer](TitleType title_type, ContentRecordType content_type, u64 title_id,
-                         const VirtualFile& entry_file, u32 version,
-                         const std::string& version_string) {
+        [this, observer, cancelled](TitleType title_type, ContentRecordType content_type,
+                                    u64 title_id, const VirtualFile& entry_file, u32 version,
+                                    const std::string& version_string) {
+            if (cancelled && cancelled()) {
+                return;
+            }
             if (title_type == TitleType::Update) {
                 AddEntryWithVersion(title_type, content_type, title_id, version, version_string,
                                     entry_file);

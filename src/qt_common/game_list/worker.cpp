@@ -777,7 +777,8 @@ void GameListWorker::ScanManualContent(const QString& path, Scan::File& cached) 
             capture(TitleType::Application, record_type, id, 0, {}, file);
         }
     } else if (type == FileType::NX) {
-        cached.rebuild_manual = static_cast<Loader::AppLoader_NX&>(*loader).RegisterContent(*provider);
+        cached.rebuild_manual = static_cast<Loader::AppLoader_NX&>(*loader).RegisterContent(
+            *provider, [this] { return stop_requested.load(); });
         if (cached.rebuild_manual) {
             std::vector<u64> ids;
             loader->ReadProgramIds(ids);
@@ -802,7 +803,8 @@ void GameListWorker::ScanManualContent(const QString& path, Scan::File& cached) 
                 },
                 .entry = capture,
             };
-            provider->AddEntriesFromContainer(file, false, std::nullopt, &observer);
+            provider->AddEntriesFromContainer(file, false, std::nullopt, &observer,
+                                              [this] { return stop_requested.load(); });
         }
     }
 }

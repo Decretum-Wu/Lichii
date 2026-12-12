@@ -293,9 +293,12 @@ public:
                   VirtualFile file);
     void AddEntryWithVersion(TitleType title_type, ContentRecordType content_type, u64 title_id,
                              u32 version, const std::string& version_string, VirtualFile file);
+    /// Adds every entry of a container file. `cancelled`, when set, is checked before each entry
+    /// and stops the rest of the container from being added.
     bool AddEntriesFromContainer(VirtualFile file, bool only_content = false,
                                  std::optional<u64> base_program_id = std::nullopt,
-                                 const ScanObserver* observer = nullptr);
+                                 const ScanObserver* observer = nullptr,
+                                 const std::function<bool()>& cancelled = {});
     void ClearAllEntries();
 
     /// Publish the paths from the last completed game-list scan, independently of NCA entries.

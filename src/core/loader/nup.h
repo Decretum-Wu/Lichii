@@ -43,7 +43,8 @@ public:
     LoadResult Load(Kernel::KProcess& process, Core::System& system) override;
 
     /// Adds the container's add-ons for this application to the provider, newest version each.
-    void RegisterContent(FileSys::ManualContentProvider& provider) const;
+    void RegisterContent(FileSys::ManualContentProvider& provider,
+                         const std::function<bool()>& cancelled = {}) const;
 
     ResultStatus VerifyIntegrity(std::function<bool(size_t, size_t)> progress_callback) override;
 

@@ -275,14 +275,15 @@ AppLoader::LoadResult AppLoader_NUP::Load(Kernel::KProcess& process, Core::Syste
     return result;
 }
 
-void AppLoader_NUP::RegisterContent(FileSys::ManualContentProvider& provider) const {
+void AppLoader_NUP::RegisterContent(FileSys::ManualContentProvider& provider,
+                                    const std::function<bool()>& cancelled) const {
     const auto& packages = nup->GetPackages();
     const auto addon_count = std::ranges::count(packages, NupContainer::PackageKind::Addon,
                                                 &NupContainer::PackageInfo::kind);
     if (addon_count == 0) {
         return;
     }
-    if (provider.AddEntriesFromContainer(file, true, base_title_id)) {
+    if (provider.AddEntriesFromContainer(file, true, base_title_id, nullptr, cancelled)) {
         LOG_INFO(Loader, "NUP add-on content registered for {:016X}", base_title_id);
     } else {
         LOG_WARNING(Loader, "NUP container has {} add-on package(s), none usable by {:016X}",

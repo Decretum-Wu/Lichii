@@ -71,7 +71,10 @@ public:
 
     /// Adds the base, update and add-on NCAs of a native archive to a content provider, so the
     /// patch manager finds them as it does for a base NSP with separate update files.
-    bool RegisterContent(FileSys::ManualContentProvider& provider) const;
+    /// Adds the archive's native extras and add-ons to the provider. `cancelled`, when set, is
+    /// checked before each one so a scan that is stopping adds nothing more.
+    bool RegisterContent(FileSys::ManualContentProvider& provider,
+                         const std::function<bool()>& cancelled = {}) const;
 
 private:
     ResultStatus ReadBootFileVersion(std::string& version, BootVersionFormat format) override;

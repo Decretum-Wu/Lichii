@@ -294,6 +294,29 @@ bool SpinUntil(const std::function<bool()>& done, int timeout_ms) {
     return true;
 }
 
+// A stop inside a container's entry loop keeps the rest of that container out of the provider, so a
+// scan that is stopping cannot change the content a running game reads.
+void CheckStoppedContainerAddsNoEntries(const QString& games) {
+    const QString path = games + QStringLiteral("/game0.nsp");
+
+    auto vfs = std::make_shared<RealVfsFilesystem>();
+    const auto open = [&] {
+        auto file = vfs->OpenFile(path.toStdString(), FileSys::OpenMode::Read);
+        Check(file != nullptr);
+        return file;
+    };
+
+    ManualContentProvider all;
+    Check(all.AddEntriesFromContainer(open()));
+    Check(all.ListEntriesFilter(std::nullopt, std::nullopt, std::nullopt).size() == 2);
+
+    int checks = 0;
+    ManualContentProvider stopped;
+    Check(stopped.AddEntriesFromContainer(open(), false, std::nullopt, nullptr,
+                                          [&] { return ++checks > 1; }));
+    Check(stopped.ListEntriesFilter(std::nullopt, std::nullopt, std::nullopt).size() == 1);
+}
+
 // A scan stopped before its end clears IsVerifying() without emitting PopulatingCompleted, so a
 // launch parked on the scan cannot wait for that signal alone.
 void CheckStoppedScanReportsNoCompletion(const QString& games) {
@@ -483,6 +506,7 @@ int main(int argc, char** argv) {
     Check(rows_ready_while_scanning);
 
     CheckNonBootableNcaFoldersHidden(root.path());
+    CheckStoppedContainerAddsNoEntries(games);
     CheckStoppedScanReportsNoCompletion(games);
     CheckDetachedScanLeavesTheModelUsable(games);
     CheckScanWait();
