@@ -22,6 +22,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <fmt/format.h>
@@ -402,6 +403,10 @@ void CheckDetachedScanLeavesTheModelUsable(const QString& games) {
     Check(SpinUntil([&] { return completions != 0; }, 60000));
     Check(!model.IsVerifying());
     Check(CountGames(model.invisibleRootItem()) == 3);
+
+    // The detached worker holds this function's provider, vfs and system, so wait for the pool and
+    // its reaper before they go away.
+    Check(QThreadPool::globalInstance()->waitForDone(60000));
 }
 
 } // namespace

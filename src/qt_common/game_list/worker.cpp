@@ -765,6 +765,9 @@ void GameListWorker::ScanManualContent(const QString& path, Scan::File& cached) 
 
     using Loader::FileType;
     const auto type = loader->GetFileType();
+    if (stop_requested) {
+        return;
+    }
     if (type == FileType::NCA) {
         u64 id{};
         if (loader->ReadProgramId(id) == Loader::ResultStatus::Success &&
@@ -806,6 +809,9 @@ void GameListWorker::ScanManualContent(const QString& path, Scan::File& cached) 
 
 bool GameListWorker::RestoreManualContent(const QString& path, const Scan::File& cached) {
     using namespace FileSys;
+    if (stop_requested) {
+        return false;
+    }
     if (cached.rebuild_manual) {
         return false;
     }
@@ -1127,7 +1133,10 @@ void GameListWorker::run() {
     std::size_t parsed{};
     std::size_t reused{};
     std::size_t manual_parsed{};
-    provider->ClearAllEntries();
+    // A scan stopped after the frontend started a game must not clear the content that game reads.
+    if (!stopped()) {
+        provider->ClearAllEntries();
+    }
     QList<const Scan::Source*> previous_sources;
     QList<QSet<QString>> dirty_files;
     for (auto& source : current.sources) {
