@@ -9,6 +9,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -319,6 +320,9 @@ public:
     VirtualFile GetEntryForVersion(u64 title_id, ContentRecordType type, u32 version) const;
 
 private:
+    /// The game list worker adds entries from its own thread while the library and a booting game
+    /// read them, so every access to the entries and paths below goes through this lock.
+    mutable std::recursive_mutex entries_mutex;
     std::map<std::tuple<TitleType, ContentRecordType, u64>, VirtualFile> entries;
     std::vector<ExternalUpdateEntry> multi_version_entries;
     GameListApplicationPaths application_paths;

@@ -453,6 +453,10 @@ void GameList::SetScanEnabled(bool enabled, bool stop_worker) {
     item_model->SetScanEnabled(enabled, stop_worker);
 }
 
+void GameList::DetachWorker() {
+    item_model->DetachWorker();
+}
+
 void GameList::SaveInterfaceLayout() {
     tree_view->SaveInterfaceLayout();
 }

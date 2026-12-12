@@ -97,6 +97,8 @@ public:
 
     void PopulateAsync(QVector<UISettings::GameDir>& game_dirs);
     void SetScanEnabled(bool enabled, bool stop_worker = true);
+    /// Stops scanning without waiting for a worker that may be blocked in a filesystem call.
+    void DetachWorker();
     bool IsScanEnabled() const;
     void SetReportableProgramId(u64 program_id);
     /// The File menu's NAND install action: while it is disabled an install is running.

@@ -298,7 +298,7 @@ private:
     void BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
                   StartGameType with_config = StartGameType::Normal);
     void BootGameNow(const QString& filename, Service::AM::FrontendAppletParameters params,
-                     StartGameType with_config);
+                     StartGameType with_config, bool detach_scan);
     /// Waits for the game list to stop verifying the rows it shows, then calls BootGameNow.
     void ParkBoot(const QString& filename, Service::AM::FrontendAppletParameters params,
                   StartGameType with_config);

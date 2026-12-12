@@ -281,6 +281,18 @@ void CheckNonBootableNcaFoldersHidden(const QString& root) {
     Check(!provider.HasEntry(QLaunch, ContentRecordType::Program));
 }
 
+bool SpinUntil(const std::function<bool()>& done, int timeout_ms) {
+    QElapsedTimer clock;
+    clock.start();
+    while (!done()) {
+        if (clock.elapsed() >= timeout_ms) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+    return true;
+}
+
 // A scan stopped before its end clears IsVerifying() without emitting PopulatingCompleted, so a
 // launch parked on the scan cannot wait for that signal alone.
 void CheckStoppedScanReportsNoCompletion(const QString& games) {
@@ -311,18 +323,6 @@ void CheckStoppedScanReportsNoCompletion(const QString& games) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
     }
     Check(completions == 0);
-}
-
-bool SpinUntil(const std::function<bool()>& done, int timeout_ms) {
-    QElapsedTimer clock;
-    clock.start();
-    while (!done()) {
-        if (clock.elapsed() >= timeout_ms) {
-            return false;
-        }
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-    }
-    return true;
 }
 
 // The wait a launch parks on resumes on its own when the scan state clears without a completion,
@@ -369,6 +369,39 @@ void CheckScanWait() {
     wait.Cancel();
     Check(!SpinUntil([&] { return resumes != 3; }, 50));
     Check(resumes == 3);
+}
+
+// A scan detached past its deadline leaves the model usable: it is gone at once, and the library can
+// scan again while the detached worker finishes in the background.
+void CheckDetachedScanLeavesTheModelUsable(const QString& games) {
+    Core::System system{Service::Account::ProfileStorage::Scratch};
+    auto vfs = std::make_shared<RealVfsFilesystem>();
+    ManualContentProvider provider;
+    system.SetContentProvider(std::make_unique<ContentProviderUnion>());
+    system.RegisterContentProvider(ContentProviderUnionSlot::FrontendManual, &provider);
+    system.GetFileSystemController().CreateFactories(*vfs);
+    PlayTime::PlayTimeManager play_time;
+    GameListModel model{vfs, &provider, play_time, system};
+
+    bool started = false;
+    QMetaObject::Connection detach;
+    detach = QObject::connect(&model, &GameListModel::PopulatingStarted, [&] {
+        QObject::disconnect(detach);
+        started = true;
+        model.DetachWorker();
+    });
+    QVector<UISettings::GameDir> dirs{{.path = games.toStdString(), .deep_scan = false}};
+    model.PopulateAsync(dirs);
+    Check(started);
+    Check(!model.IsVerifying());
+
+    int completions = 0;
+    QObject::connect(&model, &GameListModel::PopulatingCompleted, [&] { ++completions; });
+    model.SetScanEnabled(true);
+    model.PopulateAsync(dirs);
+    Check(SpinUntil([&] { return completions != 0; }, 60000));
+    Check(!model.IsVerifying());
+    Check(CountGames(model.invisibleRootItem()) == 3);
 }
 
 } // namespace
@@ -446,6 +479,7 @@ int main(int argc, char** argv) {
 
     CheckNonBootableNcaFoldersHidden(root.path());
     CheckStoppedScanReportsNoCompletion(games);
+    CheckDetachedScanLeavesTheModelUsable(games);
     CheckScanWait();
     return 0;
 }

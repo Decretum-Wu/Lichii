@@ -60,6 +60,15 @@ public:
     /// Requests the worker to stop and blocks until processing has finished.
     void Stop();
 
+    /// Requests the worker to stop without waiting for it. Returns false when a stop was already
+    /// requested. A worker blocked in a filesystem call only sees the request between calls, so a
+    /// caller that must not block (a boot past its scan deadline) uses this and waits elsewhere.
+    bool RequestStop();
+
+    /// Blocks until run() has returned. Detaching callers wait on a worker thread so the worker
+    /// stays alive through its own final accesses.
+    void WaitForFinished();
+
 public:
     /**
      * Synchronously processes any events queued by the worker.

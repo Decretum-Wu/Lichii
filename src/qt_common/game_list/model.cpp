@@ -8,6 +8,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QRunnable>
 #include <QSet>
 #include <QThreadPool>
 #include <QTimer>
@@ -386,6 +387,24 @@ void GameListModel::StopWorker() {
     current_worker->disconnect();
     current_worker->Stop();
     current_worker.release()->deleteLater();
+}
+
+void GameListModel::DetachWorker() {
+    scan_enabled = false;
+    scan_in_progress = false;
+    if (!current_worker) {
+        return;
+    }
+    // The worker may be blocked in a filesystem call, where a stop request is only visible between
+    // calls. Drop our reference instead of waiting here: it can no longer reach the model, and a
+    // pool thread waits for run() to return before deleting it, so it outlives its final accesses.
+    GameListWorker* const worker = current_worker.release();
+    worker->disconnect();
+    worker->RequestStop();
+    QThreadPool::globalInstance()->start(QRunnable::create([worker] {
+        worker->WaitForFinished();
+        QMetaObject::invokeMethod(worker, &QObject::deleteLater, Qt::QueuedConnection);
+    }));
 }
 
 void GameListModel::RefreshContent(bool reload_keys) {

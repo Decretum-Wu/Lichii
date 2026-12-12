@@ -609,13 +609,21 @@ GameListWorker::~GameListWorker() {
     Stop();
 }
 
+bool GameListWorker::RequestStop() {
+    return !stop_requested.exchange(true);
+}
+
+void GameListWorker::WaitForFinished() {
+    processing_completed.Wait();
+}
+
 void GameListWorker::Stop() {
-    if (stop_requested.exchange(true)) {
+    if (!RequestStop()) {
         return;
     }
     // Reads in progress see the request too, so the worker leaves the file it is reading.
     const auto requested = std::chrono::steady_clock::now();
-    processing_completed.Wait();
+    WaitForFinished();
     const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - requested);
     if (waited.count() > 100) {
