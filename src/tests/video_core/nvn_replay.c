@@ -20,7 +20,7 @@
 enum { ArenaSize = 4 << 20 };
 
 int vka_host_tick_done(uint64_t tick);
-void emit_triangle(nvn_direct_shader* shader);
+void emit_triangle(nvn_direct_shader* shader, int indirect);
 unsigned vka_rc_stage_keys(int stage, uint64_t** out);
 uint64_t vka_fence_next(void);
 void vka_fence_cpu(uint64_t fence, void* ops, int n, void (*run)(void*, int));
@@ -79,8 +79,8 @@ static int translate(void* context, const nvn_direct_shader_source* source,
     *shader = (nvn_direct_shader){0};
     shader->ssbo_align = 16;
     if (source->nvn_stage == 7) {
-        CHECK(source->mesh_as_compute && !source->first_binding);
-        emit_triangle(shader);
+        CHECK(source->mesh_emulation && !source->first_binding);
+        emit_triangle(shader, source->mesh_emulation == NVN_DIRECT_MESH_INDIRECT);
         return 1;
     }
     if (source->nvn_stage == 1) {
@@ -126,7 +126,21 @@ static void mesh_draw(uint8_t* arena, uint64_t device, uint64_t pool, uint64_t q
     CHECK(NVN(ProgramSetShaders, Program, 2, Data));
     memcpy(arena + Color, (float[4]){1, 0, 0, 1}, 4 * sizeof(float));
     *(NVNcopyRegion*)(arena + Region) = (NVNcopyRegion){0, 0, 0, 16, 16, 1};
-    for (int count = 1; count <= 2; ++count) {
+    const struct {
+        int indirect;
+        uint32_t first, count, pixel;
+    } draws[] = {
+        {0, 6, 1, 0xff0000ff},
+        {0, 6, 2, 0xff00ff00},
+        {1, 6, 2, 0xff00ff00},
+        {1, 6, 1, 0xff0000ff},
+        {1, 7, 0, 0xff0000ff},
+        {1, 0, UINT32_MAX, 0xff0000ff},
+        {1, UINT32_MAX, 9, 0xff0000ff},
+        {1, 0, 8, 0xff00ff00},
+        {1, 7, 1, 0xff00ff00},
+    };
+    for (size_t i = 0; i < sizeof(draws) / sizeof(draws[0]); ++i) {
         NVN(CommandBufferAddCommandMemory, commands, pool, 0, 0x40000);
         NVN(CommandBufferBeginRecording, commands);
         NVN(CommandBufferSetRenderTargets, commands, 1, Targets, 0, 0, 0);
@@ -135,15 +149,21 @@ static void mesh_draw(uint8_t* arena, uint64_t device, uint64_t pool, uint64_t q
         NVN(CommandBufferClearColor, commands, 0, Color, 0xf);
         NVN(CommandBufferBindProgram, commands, Program, 0x82);
         NVN(CommandBufferDrawMeshTasks, commands, 7, 0);
-        NVN(CommandBufferDrawMeshTasks, commands, 6, count);
+        if (draws[i].indirect) {
+            const uint64_t args = storage + 0x90004;
+            NVN(CommandBufferClearBuffer, commands, args, 4, draws[i].count);
+            NVN(CommandBufferClearBuffer, commands, args + 4, 4, draws[i].first);
+            NVN(CommandBufferDrawMeshTasksIndirect, commands, args);
+        } else {
+            NVN(CommandBufferDrawMeshTasks, commands, draws[i].first, draws[i].count);
+        }
         const uint64_t handle = NVN(CommandBufferEndRecording, commands);
         memcpy(arena + Handle, &handle, sizeof(handle));
         NVN(QueueSubmitCommands, queue, 1, Handle);
         NVN(QueueFinish, queue);
         memset(arena + Pixels, 0, 16 * 16 * 4);
         NVN(TextureReadTexels, Target, 0, Region, Pixels);
-        CHECK(((uint32_t*)(arena + Pixels))[8 * 16 + 8] ==
-              (count == 1 ? 0xff0000ffu : 0xff00ff00u));
+        CHECK(((uint32_t*)(arena + Pixels))[8 * 16 + 8] == draws[i].pixel);
     }
     NVN(ProgramFinalize, Program);
     NVN(TextureFinalize, Target);

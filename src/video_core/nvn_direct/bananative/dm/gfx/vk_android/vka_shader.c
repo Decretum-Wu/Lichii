@@ -309,13 +309,13 @@ static int program_stage(const prog_t *p, int stage, uint64_t *key) {
     return -1;
 }
 
-const vka_mesh_pair *vka_prog_mesh(const prog_t *mesh, const prog_t *fragment, vka_shader **fs) {
+const vka_mesh_pair *vka_prog_mesh(const prog_t *mesh, const prog_t *fragment, int mode, vka_shader **fs) {
     uint64_t key, task_key;
     int i = program_stage(fragment, 7, &key);
     if (i >= 0) mesh = fragment;
     else i = program_stage(mesh, 7, &key);
     if (i < 0 || program_stage(mesh, 6, &task_key) >= 0) return NULL;
-    const vka_mesh_pair *pair = vka_rc_mesh(mesh, (unsigned)i, key);
+    const vka_mesh_pair *pair = vka_rc_mesh(mesh, (unsigned)i, key, mode);
     if (!pair) return NULL;
     i = program_stage(fragment, 1, &key);
     if (i >= 0) {

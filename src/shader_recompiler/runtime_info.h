@@ -137,6 +137,7 @@ struct RuntimeInfo {
     /// writes its vertices and primitives to the storage buffer at mesh_output_binding (see
     /// EmitMeshEmulationVertex for the layout), for a vertex shader to draw them.
     bool mesh_as_compute{};
+    bool mesh_base_from_output{};
     u32 mesh_output_binding{};
     /// Mesh emulation with a task program (mesh_as_compute on both). The task's compute shader
     /// writes its payload (count at word 1) to the payload buffer, task_payload_words words per

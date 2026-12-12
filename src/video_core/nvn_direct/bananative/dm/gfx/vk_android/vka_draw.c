@@ -333,9 +333,11 @@ static int drawn_again(vka_img *im) {
 // before it begins (vulkan_nvn_direct_shading_rate.comp): per tile the rate of its index in viewport 0's palette (the replay draws with one viewport). The pipelines
 // replace their own rate with the attachment's (vka_pso.c). One attachment per submission slot (slots may run at once on other queues), at most VRS_MAX texels a side
 #include "video_core/host_shaders/vulkan_nvn_direct_shading_rate_comp_spv.h"
+#include "video_core/host_shaders/vulkan_nvn_direct_mesh_args_comp_spv.h"
 enum { VRS_TEXEL = 16, VRS_MAX = 1024 };
 static struct { VkImage img; VkDeviceMemory mem; VkImageView view; } g_vrs_att[NSLOT];
-static struct { VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkPipeline pipe; int failed; } g_vrs;
+typedef struct { VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkPipeline pipe; int failed; } compute_helper;
+static compute_helper g_vrs, g_mesh_args;
 typedef struct { const tex_t *tex; uint64_t serial; view_t view; uint8_t has_view, rate[16]; } vrs_key;
 // A palette entry as a Vulkan rate ((log2 width) << 2 | log2 height): no invocations and several a pixel have none, they shade at full rate
 static uint8_t vrs_rate(uint8_t e) {
@@ -355,22 +357,32 @@ static int vrs_want(const vka_dstate *d, vrs_key *k) {
 static int vrs_same(const vrs_key *k, int on) {
     return (R.vrs != 0) == on && (!on || (R.vrs_serial == k->serial && R.vrs_has_view == k->has_view && (!k->has_view || view_same(&R.vrs_view, &k->view)) && !memcmp(R.vrs_rate, k->rate, 16)));
 }
-static int vrs_pipeline(void) {
-    if (g_vrs.pipe || g_vrs.failed) return g_vrs.pipe != VK_NULL_HANDLE;
-    g_vrs.failed = 1;
-    const VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
-    VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = V.push_desc ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0, .bindingCount = 2, .pBindings = b};
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};
-    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof VULKAN_NVN_DIRECT_SHADING_RATE_COMP_SPV, .pCode = VULKAN_NVN_DIRECT_SHADING_RATE_COMP_SPV};
-    VkShaderModule m = VK_NULL_HANDLE; VkResult r = vk.vkCreateDescriptorSetLayout(V.dev, &li, NULL, &g_vrs.dsl);
-    VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_vrs.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
-    if (!r) r = vk.vkCreatePipelineLayout(V.dev, &pi, NULL, &g_vrs.layout);
+static int helper_pipeline(compute_helper *h, const VkDescriptorSetLayoutBinding *b, uint32_t count,
+                           uint32_t push_size, const uint32_t *code, size_t size, const char *name) {
+    if (h->pipe || h->failed) return h->pipe != VK_NULL_HANDLE;
+    h->failed = 1;
+    VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = V.push_desc ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0, .bindingCount = count, .pBindings = b};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size};
+    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = size, .pCode = code};
+    VkShaderModule m = VK_NULL_HANDLE; VkResult r = vk.vkCreateDescriptorSetLayout(V.dev, &li, NULL, &h->dsl);
+    VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &h->dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
+    if (!r) r = vk.vkCreatePipelineLayout(V.dev, &pi, NULL, &h->layout);
     if (!r) r = vk.vkCreateShaderModule(V.dev, &mi, NULL, &m);
-    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"}, .layout = g_vrs.layout};
-    if (!r) r = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, &g_vrs.pipe);
+    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"}, .layout = h->layout};
+    if (!r) r = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, &h->pipe);
     if (m) vk.vkDestroyShaderModule(V.dev, m, NULL);
-    if (r) { VRED("shading-rate attachment pipeline: %d; shading-rate images are drawn at full rate", r); g_vrs.pipe = VK_NULL_HANDLE; return 0; }
-    g_vrs.failed = 0; return 1;
+    if (r) { VRED("%s pipeline: %d", name, r); h->pipe = VK_NULL_HANDLE; return 0; }
+    h->failed = 0; return 1;
+}
+static void helper_destroy(compute_helper *h) {
+    if (h->pipe) vk.vkDestroyPipeline(V.dev, h->pipe, NULL);
+    if (h->layout) vk.vkDestroyPipelineLayout(V.dev, h->layout, NULL);
+    if (h->dsl) vk.vkDestroyDescriptorSetLayout(V.dev, h->dsl, NULL);
+}
+static int vrs_pipeline(void) {
+    const VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    return helper_pipeline(&g_vrs, b, 2, 32, VULKAN_NVN_DIRECT_SHADING_RATE_COMP_SPV,
+                           sizeof VULKAN_NVN_DIRECT_SHADING_RATE_COMP_SPV, "shading-rate attachment");
 }
 static VkImageView vrs_attachment(void) {
     typeof(g_vrs_att[0]) *a = &g_vrs_att[g_slot];
@@ -1317,15 +1329,53 @@ static int mesh_records(const p_draw *dw, vka_span *s) {
     free(c);
     return 1;
 }
-static int mesh_dispatch(const vka_dstate *d, const vka_mesh_pair *pair, const p_draw *dw) {
+enum { MESH_ARGUMENT_BYTES = 32 };
+static int mesh_arguments(uint64_t address, VkDeviceSize offset, uint32_t vertices, uint32_t max_groups) {
+    VkBuffer source;
+    VkDeviceSize record;
+    if (!vka_addr(address, 8, &source, &record, NULL) || (record & 3)) return 0;
+    const VkDescriptorSetLayoutBinding binding = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
+    const uint32_t pc[] = {(uint32_t)(offset / 4), vertices, max_groups};
+    if (!helper_pipeline(&g_mesh_args, &binding, 1, sizeof pc, VULKAN_NVN_DIRECT_MESH_ARGS_COMP_SPV,
+                         sizeof VULKAN_NVN_DIRECT_MESH_ARGS_COMP_SPV, "mesh indirect arguments")) return 0;
+    VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .descriptorCount = 1,
+                                  .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &g_mesh_output};
+    if (V.push_desc) {
+        vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_mesh_args.layout, 0, 1, &write);
+    } else {
+        write.dstSet = set_alloc(g_mesh_args.dsl);
+        if (!write.dstSet) return 0;
+        vk.vkUpdateDescriptorSets(V.dev, 1, &write, 0, NULL);
+        vk.vkCmdBindDescriptorSets(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_mesh_args.layout, 0, 1, &write.dstSet, 0, NULL);
+    }
+    const VkBufferCopy copy = {record, g_mesh_output.offset + offset, 8};
+    vka_barrier(g_cb);
+    vk.vkCmdCopyBuffer(g_cb, source, g_mesh_output.buffer, 1, &copy);
+    vka_barrier(g_cb);
+    vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_mesh_args.pipe);
+    vk.vkCmdPushConstants(g_cb, g_mesh_args.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+    vk.vkCmdDispatch(g_cb, 1, 1, 1);
+    vka_barrier(g_cb);
+    vka_dyn_invalidate();
+    return 1;
+}
+
+static int mesh_dispatch(const vka_dstate *d, const vka_mesh_pair *pair, const p_draw *dw, VkDeviceSize *args) {
     vka_shader *compute[VKA_NSTAGE] = {[5] = pair->cs};
     vka_shader *guest[VKA_NSTAGE] = {[7] = pair->cs};
     vka_layout layout;
     if (!vka_layout_of(compute, 1, &layout)) return 0;
     VkPipeline pipeline = vka_cs_pipeline(pair->cs, &layout);
     if (!pipeline) return 0;
-    const VkDeviceSize bytes = (VkDeviceSize)pair->block_words * 4 * (uint32_t)dw->count;
-    if (bytes > V.sb_range || bytes > (64u << 20)) return 0;
+    const VkDeviceSize block = (VkDeviceSize)pair->block_words * 4;
+    const VkDeviceSize budget = V.sb_range < (64u << 20) ? V.sb_range : (64u << 20);
+    uint32_t groups = V.props.limits.maxComputeWorkGroupCount[0];
+    if (groups > UINT32_MAX / pair->group_vertices) groups = UINT32_MAX / pair->group_vertices;
+    const VkDeviceSize reserved = dw->ind ? MESH_ARGUMENT_BYTES : 0;
+    if (budget <= reserved) return 0;
+    if (groups > (budget - reserved) / block) groups = (uint32_t)((budget - reserved) / block);
+    if (!groups || (!dw->ind && (uint32_t)dw->count > groups)) return 0;
+    const VkDeviceSize bytes = block * (dw->ind ? groups : (uint32_t)dw->count) + reserved;
     if (bytes > g_mesh_output.range) {
         VkDeviceSize capacity = 4096;
         while (capacity < bytes) capacity *= 2;
@@ -1335,13 +1385,21 @@ static int mesh_dispatch(const vka_dstate *d, const vka_mesh_pair *pair, const p
         g_mesh_output = (VkDescriptorBufferInfo){out.buf, out.off, capacity};
     }
     vka_rp_end();
+    uint32_t base = (uint32_t)dw->first;
+    if (dw->ind) {
+        const VkDeviceSize offset = bytes - MESH_ARGUMENT_BYTES;
+        if (!mesh_arguments(dw->ind, offset, pair->group_vertices, groups)) return 0;
+        *args = g_mesh_output.offset + offset;
+        base = (uint32_t)(offset / 4) + 3;
+    }
     walk_all(d, guest);
     make_images(d, guest, 0);
     if (!bind_sets(d, guest, &layout, VK_PIPELINE_BIND_POINT_COMPUTE, NULL)) return 0;
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-    vk.vkCmdPushConstants(g_cb, layout.layout, VK_SHADER_STAGE_ALL, NVN_DIRECT_MESH_BASE_OFFSET, 4, &dw->first);
+    vk.vkCmdPushConstants(g_cb, layout.layout, VK_SHADER_STAGE_ALL, NVN_DIRECT_MESH_BASE_OFFSET, 4, &base);
     vka_barrier(g_cb);
-    vk.vkCmdDispatch(g_cb, (uint32_t)dw->count, 1, 1);
+    if (dw->ind) vk.vkCmdDispatchIndirect(g_cb, g_mesh_output.buffer, *args);
+    else vk.vkCmdDispatch(g_cb, (uint32_t)dw->count, 1, 1);
     vka_barrier(g_cb);
     return 1;
 }
@@ -1353,6 +1411,7 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     const int mesh_draw = dw && (dw->prim == NVN_PRIM_MESH || dw->prim == NVN_PRIM_MESH_3D);
     const int mesh = mesh_draw && V.mesh;
     const vka_mesh_pair *pair = NULL;
+    VkDeviceSize mesh_args = 0;
     uint64_t mdi = mesh_draw ? 0 : dw ? dw->mdi_cnt : di->mdi_cnt; int mdi_i = dw ? dw->mdi_i : di->mdi_i;
     // An indirect-count multi-draw (hle_nvn.c records one draw per possible record): on a device with drawIndirectCount the first record draws them all with the count the
     // GPU reads (vkCmdDraw*IndirectCount, at most mdi_max), and the other records are skipped; else each record reads the count on the CPU at replay
@@ -1367,13 +1426,11 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     // An NVN2 mesh draw (nvnCommandBufferDrawMeshTasks and its indirect, 3D and multi-draw forms, hle_nvn.c): the task (optional) and mesh shaders of one program, the
     // fragment stage's shader, in a mesh pipeline (vka_pso.c pstate_fill) drawn with vkCmdDrawMeshTasks*EXT: no vertex input, primitive type or index buffer
     if (mesh_draw && !mesh) {
-        if (dw->prim != NVN_PRIM_MESH || dw->ind || d->tf_on) SKIP("mesh compute: unsupported draw shape");
-        if (!dw->count) return;
-        pair = vka_prog_mesh(d->bst[7], d->bst[1], &sh[1]);
+        if (dw->prim != NVN_PRIM_MESH || dw->mdi_cnt || dw->mdi_max > 1 || d->tf_on) SKIP("mesh compute: unsupported draw shape");
+        if (!dw->ind && !dw->count) return;
+        pair = vka_prog_mesh(d->bst[7], d->bst[1], dw->ind ? NVN_DIRECT_MESH_INDIRECT : NVN_DIRECT_MESH_DIRECT, &sh[1]);
         if (!pair) SKIP("mesh compute: a task stage or unavailable shader");
-        if ((uint32_t)dw->count > V.props.limits.maxComputeWorkGroupCount[0] ||
-            (uint32_t)dw->count > UINT32_MAX / pair->group_vertices ||
-            (uint32_t)dw->first > UINT32_MAX - ((uint32_t)dw->count - 1))
+        if (!dw->ind && (uint32_t)dw->first > UINT32_MAX - ((uint32_t)dw->count - 1))
             SKIP("mesh compute: workgroup or vertex count out of range");
         sh[0] = pair->vs;
     } else if (mesh) {
@@ -1538,7 +1595,7 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     if (!p) { g_skipped++, vka_skip_line[__LINE__ & 2047]++; return; }
     if (pair) {
         if (g_wk.n[1] < 0 && !d->rast_discard) SKIP("mesh compute: fragment bindings unavailable");
-        if (!mesh_dispatch(d, pair, dw)) SKIP("mesh compute: dispatch unavailable");
+        if (!mesh_dispatch(d, pair, dw, &mesh_args)) SKIP("mesh compute: dispatch unavailable");
         walk_all(d, sh);
         if (!rp_begin(rt, has_rt, d)) SKIP("mesh compute: could not resume rendering");
         if (draw_writes(sh, d)) R.swrite = 1;
@@ -1620,7 +1677,8 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     // The draw
     uint32_t inst = (uint32_t)((dw ? dw->instances : di->instances) > 0 ? (dw ? dw->instances : di->instances) : 1), binst = d->b.base_instance;
     if (pair) {
-        vk.vkCmdDraw(g_cb, (uint32_t)dw->count * pair->group_vertices, 1, 0, 0);
+        if (ind) vk.vkCmdDrawIndirect(g_cb, g_mesh_output.buffer, mesh_args + 16, 1, 16);
+        else vk.vkCmdDraw(g_cb, (uint32_t)dw->count * pair->group_vertices, 1, 0, 0);
     } else if (mesh && !ind) {   // count workgroups of the task shader, or of the mesh shader without one (the device's limit per dimension: maxTaskWorkGroupCount / maxMeshWorkGroupCount, 65535 on the Adreno 840)
         const int d3 = dw->prim == NVN_PRIM_MESH_3D;
         const uint32_t g[3] = {(uint32_t)dw->count, d3 ? (uint32_t)dw->instances : 1, d3 ? (uint32_t)dw->base_instance : 1}, *maxg = sh[6] ? V.task_groups : V.mesh_groups;
@@ -1760,8 +1818,7 @@ void vka_draw_destroy(void) {
         if (g_vrs_att[s].img) vk.vkDestroyImage(V.dev, g_vrs_att[s].img, NULL);
         if (g_vrs_att[s].mem) vk.vkFreeMemory(V.dev, g_vrs_att[s].mem, NULL);
     }
-    if (g_vrs.pipe) vk.vkDestroyPipeline(V.dev, g_vrs.pipe, NULL);
-    if (g_vrs.layout) vk.vkDestroyPipelineLayout(V.dev, g_vrs.layout, NULL);
-    if (g_vrs.dsl) vk.vkDestroyDescriptorSetLayout(V.dev, g_vrs.dsl, NULL);
+    helper_destroy(&g_vrs);
+    helper_destroy(&g_mesh_args);
 }
 #endif

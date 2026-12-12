@@ -438,7 +438,7 @@ static int rc_translate(uint64_t data, const uint8_t* code, uint32_t ncode, cons
     rc_ctx* x = calloc(1, sizeof *x); if (!x) { snprintf(why, whyn, "out of memory"); return 0; }
     x->d = d; x->st = st; x->control = control; x->code = code; x->ncode = ncode;
     nvn_direct_shader_source src = {.nvn_stage = (uint32_t)st, .control = control->bytes, .code = x->code, .code_size = ncode, .code_address = data ? nvn_direct_guest_of(data) : 0,
-                                    .first_binding = rc_first_binding(rc_vks(st)), .convert_depth = gl_depth, .mesh_as_compute = mesh_compute, .per_primitive_inputs = st == 1 ? prim_inputs : 0,
+                                    .first_binding = rc_first_binding(rc_vks(st)), .convert_depth = gl_depth, .mesh_emulation = mesh_compute, .per_primitive_inputs = st == 1 ? prim_inputs : 0,
                                     .input_topology = st == 2 && prim_inputs ? prim_inputs - 1 : 0, .context = x,
                                     .read_cbuf = rc_cbuf, .read_memory = data ? rc_read : rc_archive_read,
                                     .texture_info = data ? rc_texture : rc_archive_texture};
@@ -714,11 +714,11 @@ static int make_mesh(vka_mesh_pair* pair, uint64_t slot, const rc_control* contr
     return 1;
 }
 
-const vka_mesh_pair* vka_rc_mesh(const prog_t* p, unsigned i, uint64_t key) {
+const vka_mesh_pair* vka_rc_mesh(const prog_t* p, unsigned i, uint64_t key, int mode) {
     const rc_control* control = rc_control_of(key);
     if (!control || control->stage != 7) return NULL;
     const int gl_depth = !vka_depth_zero();
-    const uint64_t slot = rc_translation_slot(key, 0, 7, gl_depth, 0);
+    const uint64_t slot = rc_translation_slot(key, mode, 7, gl_depth, 0);
     pthread_mutex_lock(&g_make_mu);
     rc_ent* e = rc_find(&g_mesh, slot);
     vka_mesh_pair* pair = e ? e->val : calloc(1, sizeof *pair);
@@ -729,7 +729,7 @@ const vka_mesh_pair* vka_rc_mesh(const prog_t* p, unsigned i, uint64_t key) {
         const uint64_t data = p->sd[i].data;
         uint8_t* code = rc_copy_code(data, control, &size);
         nvn_direct_shader o = {0};
-        if (rc_translate(data, code, size, control, t_draw, 0, gl_depth, 1, &o, &vin, why, sizeof why)) {
+        if (rc_translate(data, code, size, control, t_draw, 0, gl_depth, mode, &o, &vin, why, sizeof why)) {
             make_mesh(pair, slot, control, &o, code, size, why, sizeof why);
             vka_shader_translated_free(&o);
         }

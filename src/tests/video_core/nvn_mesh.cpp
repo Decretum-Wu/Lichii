@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <bit>
+#include <vector>
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "video_core/nvn_direct/nvn_direct.h"
 
-extern "C" void emit_triangle(nvn_direct_shader* shader) {
+extern "C" void emit_triangle(nvn_direct_shader* shader, int indirect) {
     using namespace Shader;
     namespace SPIRV = Shader::Backend::SPIRV;
     ObjectPool<IR::Inst> pool;
@@ -49,9 +50,14 @@ extern "C" void emit_triangle(nvn_direct_shader* shader) {
     profile.supported_spirv = 0x00010500;
     RuntimeInfo runtime;
     runtime.mesh_as_compute = true;
+    runtime.mesh_base_from_output = indirect != 0;
     runtime.mesh_output_binding = NVN_DIRECT_MESH_OUTPUT_SLOT;
     Backend::Bindings bindings;
-    static auto compute = SPIRV::EmitSPIRV(profile, runtime, program, bindings);
+    static std::vector<u32> variants[2];
+    auto& compute = variants[indirect];
+    if (compute.empty()) {
+        compute = SPIRV::EmitSPIRV(profile, runtime, program, bindings);
+    }
     static auto vertex = SPIRV::EmitMeshEmulationVertex(profile, program.mesh,
                                                         runtime.mesh_output_binding, ~0U, false);
     static nvn_direct_shader_desc output{.kind = NVN_DIRECT_DESC_MESH_OUTPUT,

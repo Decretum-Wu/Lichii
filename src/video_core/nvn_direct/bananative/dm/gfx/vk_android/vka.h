@@ -429,8 +429,8 @@ typedef struct {
     uint32_t block_words, group_vertices, generics;
     VkPrimitiveTopology topology;
 } vka_mesh_pair;
-const vka_mesh_pair *vka_rc_mesh(const prog_t *p, unsigned i, uint64_t key);
-const vka_mesh_pair *vka_prog_mesh(const prog_t *mesh, const prog_t *fragment, vka_shader **fs);
+const vka_mesh_pair *vka_rc_mesh(const prog_t *p, unsigned i, uint64_t key, int mode);
+const vka_mesh_pair *vka_prog_mesh(const prog_t *mesh, const prog_t *fragment, int mode, vka_shader **fs);
 void vka_prog_put(uint64_t serial, const vka_progsh *ps);   // a program made by the host itself (the selftest), by serial
 vka_shader *vka_shader_make(const vka_shlib *L, uint64_t key);
 vka_shader *vka_shader_by_key(uint64_t key, int gl_depth, uint32_t gs_in, uint64_t vin_types);   // the recompiled shader of key in depth mode gl_depth (vka_rc_by_key); NULL = not translated or refused

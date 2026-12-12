@@ -532,7 +532,7 @@ void NvnDirectShaders::TranslateStage(const nvn_direct_shader_source& source,
 
     Shader::RuntimeInfo runtime_info;
     runtime_info.previous_stage_stores.mask.set();
-    const bool mesh_compute = stage == Shader::Stage::Mesh && source.mesh_as_compute;
+    const bool mesh_compute = stage == Shader::Stage::Mesh && source.mesh_emulation;
     if (mesh_compute) {
         const auto& mesh = program.mesh;
         if ((mesh.topology != 0 && mesh.topology != 1 && mesh.topology != 4) ||
@@ -543,6 +543,7 @@ void NvnDirectShaders::TranslateStage(const nvn_direct_shader_source& source,
             throw Shader::RuntimeError("Unsupported Direct mesh render area or per-primitive outputs");
         }
         runtime_info.mesh_as_compute = true;
+        runtime_info.mesh_base_from_output = source.mesh_emulation == NVN_DIRECT_MESH_INDIRECT;
         runtime_info.mesh_output_binding = source.first_binding + NVN_DIRECT_MESH_OUTPUT_SLOT;
     }
     if (stage == Shader::Stage::VertexB) {

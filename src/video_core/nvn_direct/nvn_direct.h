@@ -44,6 +44,8 @@ typedef struct nvn_direct_astc_level {
     int bc3; ///< BC3 (with alpha), else BC1
 } nvn_direct_astc_level;
 
+enum { NVN_DIRECT_MESH_DIRECT = 1, NVN_DIRECT_MESH_INDIRECT = 2 };
+
 /// One NVN program stage for Lichii's shader recompiler: its code and control
 /// section, and the reads of the draw's state translation makes (constant buffer words, the
 /// texture formats of handles, guest memory).
@@ -58,7 +60,7 @@ typedef struct nvn_direct_shader_source {
     uint32_t first_binding;    ///< set 0 binding of the stage's first descriptor
     uint8_t vertex_input_types[32]; ///< vertex: generic input types, 0 float, 1 signed, 2 unsigned
     int convert_depth;         ///< pre-rasterization stages: z from -w..w to 0..w (the GL depth mode)
-    int mesh_as_compute;
+    int mesh_emulation;
     uint32_t per_primitive_inputs; ///< fragment after a mesh program: the generic inputs it writes per primitive
     uint32_t input_topology;   ///< geometry: Shader::InputTopology of the draw's primitives
     void* context;
