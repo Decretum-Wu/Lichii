@@ -201,6 +201,7 @@ struct SdlState {
 
 constexpr int kRestartExitCode = 75;
 static std::atomic_bool restart_requested{false};
+static std::atomic_bool exit_requested{false};
 
 // ExecuteProgram state for the restarted process: what the Qt frontend keeps in-process when it
 // reboots a game. Only read when the launcher sets EDEN_CLI_RESTART_HANDOFF, so a leftover file
@@ -823,8 +824,8 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
             [](VideoCore::LoadCallbackStage, size_t value, size_t total) {});
     }
 
-    // don't do anything, SDL3 already exists for us :D
-    state->system.RegisterExitCallback([] {});
+    // Runs on a guest core (svcExitProcess, svcBreak): SDL_AppIterate ends the app.
+    state->system.RegisterExitCallback([] { exit_requested = true; });
 
     // A game executing a program (e.g. restarting after a settings change) writes its launch state
     // to the restart handoff and quits with kRestartExitCode; the launcher boots the same file again
@@ -990,6 +991,13 @@ extern "C" SDL_AppResult SDL_AppIterate(void *appstate) {
         state->emu_window->ApplyPendingTitle();
     }
     if (restart_requested) {
+        return SDL_APP_SUCCESS;
+    }
+    if (exit_requested) {
+        if (const std::string error = state->system.TakeExitError(); !error.empty()) {
+            fmt::print(stderr, "Stopping emulation: the game broke execution ({})\n", error);
+            return SDL_APP_FAILURE;
+        }
         return SDL_APP_SUCCESS;
     }
     return state->emu_window && state->emu_window->IsOpen() ? SDL_APP_CONTINUE : SDL_APP_SUCCESS;
