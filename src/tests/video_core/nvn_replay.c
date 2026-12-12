@@ -208,6 +208,10 @@ static void overflow_record(uint8_t* arena, uint64_t commands, uint64_t pool, ui
     NVN(CommandBufferAddCommandMemory, commands, pool, 0, 32);
     NVN(CommandBufferSetMemoryCallback, commands, 0x1234);
     NVN(CommandBufferSetCommandMemoryCallbackEnabled, commands, 0);
+    CHECK(((const cmd_t*)(arena + commands))->callback_disabled);
+    NVN(CommandBufferSetCommandMemoryCallbackEnabled, commands, 0x101);
+    CHECK(!((const cmd_t*)(arena + commands))->callback_disabled);
+    NVN(CommandBufferSetCommandMemoryCallbackEnabled, commands, 0x100);
     NVN(CommandBufferBeginRecording, commands);
     NVN(CommandBufferSetViewport, commands, 0, 0, 16, 16);
     NVN(CommandBufferClearBuffer, commands, output, 4, 0x55555555);

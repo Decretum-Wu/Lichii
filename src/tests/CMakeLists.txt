@@ -570,6 +570,7 @@ if (TARGET nvn_direct AND NOT WIN32)
         ${NVN_DIRECT_DIR}/bananative/dm/gfx/vk_android
         ${NVN_DIRECT_DIR})
     set_target_properties(nvn_bind_tests PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
+    target_link_libraries(nvn_bind_tests PRIVATE Vulkan::Headers)
     add_test(NAME nvn_bind_tests COMMAND nvn_bind_tests)
 
     find_library(NVN_TEST_VULKAN NAMES vulkan libvulkan.so.1)
