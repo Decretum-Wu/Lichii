@@ -5,8 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "video_core/nvn_direct/nvn_direct.h"
 #include "nvn_hostseg.h"
+#include "nvn_mesh.h"
 #include "nvn_mesh_frag.h"
 
 #define CHECK(expression)                                                                          \
@@ -20,7 +20,6 @@
 enum { ArenaSize = 4 << 20 };
 
 int vka_host_tick_done(uint64_t tick);
-void emit_triangle(nvn_direct_shader* shader, int indirect);
 unsigned vka_rc_stage_keys(int stage, uint64_t** out);
 uint64_t vka_fence_next(void);
 void vka_fence_cpu(uint64_t fence, void* ops, int n, void (*run)(void*, int));
