@@ -13,6 +13,7 @@
 #include "core/hle/kernel/k_page_table_base.h"
 #include "core/hle/kernel/k_scoped_resource_reservation.h"
 #include "core/hle/kernel/k_system_resource.h"
+#include "core/hle/kernel/transfer_memory_probe.h"
 
 namespace Kernel {
 
@@ -750,7 +751,8 @@ Result KPageTableBase::CheckMemoryState(KMemoryState* out_state, KMemoryPermissi
                                         KProcessAddress last_addr, KMemoryState state_mask,
                                         KMemoryState state, KMemoryPermission perm_mask,
                                         KMemoryPermission perm, KMemoryAttribute attr_mask,
-                                        KMemoryAttribute attr, KMemoryAttribute ignore_attr) const {
+                                        KMemoryAttribute attr, KMemoryAttribute ignore_attr,
+                                        TransferMemoryProbe* probe) const {
     ASSERT(this->IsLockedByCurrentThread());
 
     // Get information about the first block.
@@ -760,7 +762,15 @@ Result KPageTableBase::CheckMemoryState(KMemoryState* out_state, KMemoryPermissi
     const KMemoryState first_state = info.m_state;
     const KMemoryPermission first_perm = info.m_permission;
     const KMemoryAttribute first_attr = info.m_attribute;
+    if (probe) {
+        probe->stage = "block";
+        probe->first = info;
+    }
     while (true) {
+        if (probe) {
+            probe->block = info;
+            probe->failed_va = std::max<u64>(probe->failed_va, info.GetAddress());
+        }
         // Validate the current block.
         R_UNLESS(info.m_state == first_state, ResultInvalidCurrentMemory);
         R_UNLESS(info.m_permission == first_perm, ResultInvalidCurrentMemory);
@@ -809,14 +819,16 @@ Result KPageTableBase::CheckMemoryState(KMemoryState* out_state, KMemoryPermissi
                                         KProcessAddress addr, size_t size, KMemoryState state_mask,
                                         KMemoryState state, KMemoryPermission perm_mask,
                                         KMemoryPermission perm, KMemoryAttribute attr_mask,
-                                        KMemoryAttribute attr, KMemoryAttribute ignore_attr) const {
+                                        KMemoryAttribute attr, KMemoryAttribute ignore_attr,
+                                        TransferMemoryProbe* probe) const {
     ASSERT(this->IsLockedByCurrentThread());
 
     // Check memory state.
     const KProcessAddress last_addr = addr + size - 1;
     KMemoryBlockManager::const_iterator it = m_memory_block_manager.FindIterator(addr);
     R_TRY(this->CheckMemoryState(out_state, out_perm, out_attr, out_blocks_needed, it, last_addr,
-                                 state_mask, state, perm_mask, perm, attr_mask, attr, ignore_attr));
+                                 state_mask, state, perm_mask, perm, attr_mask, attr, ignore_attr,
+                                 probe));
 
     // If the start address isn't aligned, we need a block.
     if (out_blocks_needed != nullptr &&
@@ -832,13 +844,16 @@ Result KPageTableBase::LockMemoryAndOpen(KPageGroup* out_pg, KPhysicalAddress* o
                                          KMemoryState state, KMemoryPermission perm_mask,
                                          KMemoryPermission perm, KMemoryAttribute attr_mask,
                                          KMemoryAttribute attr, KMemoryPermission new_perm,
-                                         KMemoryAttribute lock_attr) {
+                                         KMemoryAttribute lock_attr, TransferMemoryProbe* probe) {
     // Validate basic preconditions.
     ASSERT(False(lock_attr & attr));
     ASSERT(False(lock_attr & (KMemoryAttribute::IpcLocked | KMemoryAttribute::DeviceShared)));
 
     // Validate the lock request.
     const size_t num_pages = size / PageSize;
+    if (probe) {
+        probe->failed_va = GetInteger(addr);
+    }
     R_UNLESS(this->Contains(addr, size), ResultInvalidCurrentMemory);
 
     // Lock the table.
@@ -858,7 +873,7 @@ Result KPageTableBase::LockMemoryAndOpen(KPageGroup* out_pg, KPhysicalAddress* o
                                  std::addressof(old_attr), std::addressof(num_allocator_blocks),
                                  addr, size, state_mask | KMemoryState::FlagReferenceCounted,
                                  state | KMemoryState::FlagReferenceCounted, perm_mask, perm,
-                                 attr_mask, attr));
+                                 attr_mask, attr, DefaultMemoryIgnoreAttr, probe));
 
     // Get the physical address, if we're supposed to.
     if (out_paddr != nullptr) {
@@ -867,7 +882,7 @@ Result KPageTableBase::LockMemoryAndOpen(KPageGroup* out_pg, KPhysicalAddress* o
 
     // Make the page group, if we're supposed to.
     if (out_pg != nullptr) {
-        R_TRY(this->MakePageGroup(*out_pg, addr, num_pages));
+        R_TRY(this->MakePageGroup(*out_pg, addr, num_pages, probe));
     }
 
     // Create an update allocator.
@@ -1807,13 +1822,22 @@ void KPageTableBase::RemapPageGroup(PageLinkedList* page_list, KProcessAddress a
     ASSERT((++pg_it) == pg.end());
 }
 
-Result KPageTableBase::MakePageGroup(KPageGroup& pg, KProcessAddress addr, size_t num_pages) {
+Result KPageTableBase::MakePageGroup(KPageGroup& pg, KProcessAddress addr, size_t num_pages,
+                                     TransferMemoryProbe* probe) {
     ASSERT(this->IsLockedByCurrentThread());
 
     const size_t size = num_pages * PageSize;
+    const auto reject = [&](const char* stage, size_t offset) {
+        if (probe) {
+            probe->stage = stage;
+            probe->failed_va = GetInteger(addr) + offset;
+            probe->block = m_memory_block_manager.FindBlock(addr + offset)->GetMemoryInfo();
+        }
+        return ResultInvalidCurrentMemory;
+    };
 
     // We're making a new group, not adding to an existing one.
-    R_UNLESS(pg.empty(), ResultInvalidCurrentMemory);
+    R_UNLESS(pg.empty(), reject("nonempty-group", 0));
 
     auto& impl = this->GetImpl();
 
@@ -1821,7 +1845,7 @@ Result KPageTableBase::MakePageGroup(KPageGroup& pg, KProcessAddress addr, size_
     TraversalContext context;
     TraversalEntry next_entry;
     R_UNLESS(BeginTraversal(impl, std::addressof(next_entry), std::addressof(context), addr),
-             ResultInvalidCurrentMemory);
+             reject("traversal", 0));
 
     // Prepare tracking variables.
     KPhysicalAddress cur_addr = next_entry.phys_addr;
@@ -1831,12 +1855,12 @@ Result KPageTableBase::MakePageGroup(KPageGroup& pg, KProcessAddress addr, size_
     // Iterate, adding to group as we go.
     while (tot_size < size) {
         R_UNLESS(ContinueTraversal(impl, std::addressof(next_entry), std::addressof(context)),
-                 ResultInvalidCurrentMemory);
+                 reject("traversal", tot_size));
 
         if (next_entry.phys_addr != (cur_addr + cur_size)) {
             const size_t cur_pages = cur_size / PageSize;
 
-            R_UNLESS(IsHeapPhysicalAddress(cur_addr), ResultInvalidCurrentMemory);
+            R_UNLESS(IsHeapPhysicalAddress(cur_addr), reject("non-heap", tot_size - cur_size));
             R_TRY(pg.AddBlock(cur_addr, cur_pages));
 
             cur_addr = next_entry.phys_addr;
@@ -1855,7 +1879,7 @@ Result KPageTableBase::MakePageGroup(KPageGroup& pg, KProcessAddress addr, size_
 
     // add the last block.
     const size_t cur_pages = cur_size / PageSize;
-    R_UNLESS(IsHeapPhysicalAddress(cur_addr), ResultInvalidCurrentMemory);
+    R_UNLESS(IsHeapPhysicalAddress(cur_addr), reject("non-heap", size - cur_size));
     R_TRY(pg.AddBlock(cur_addr, cur_pages));
 
     R_SUCCEED();
@@ -3716,11 +3740,11 @@ Result KPageTableBase::UnlockForIpcUserBuffer(KProcessAddress address, size_t si
 }
 
 Result KPageTableBase::LockForTransferMemory(KPageGroup* out, KProcessAddress address, size_t size,
-                                             KMemoryPermission perm) {
+                                             KMemoryPermission perm, TransferMemoryProbe* probe) {
     R_RETURN(this->LockMemoryAndOpen(out, nullptr, address, size, KMemoryState::FlagCanTransfer,
                                      KMemoryState::FlagCanTransfer, KMemoryPermission::All,
                                      KMemoryPermission::UserReadWrite, KMemoryAttribute::All,
-                                     KMemoryAttribute::None, perm, KMemoryAttribute::Locked));
+                                     KMemoryAttribute::None, perm, KMemoryAttribute::Locked, probe));
 }
 
 Result KPageTableBase::UnlockForTransferMemory(KProcessAddress address, size_t size,

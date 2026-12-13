@@ -54,6 +54,7 @@ class KHandleTable;
 class KHardwareTimer;
 class KMemoryLayout;
 class KMemoryManager;
+class TransferMemoryHistory;
 class KObjectName;
 class KObjectNameGlobalData;
 class KPageBuffer;
@@ -305,6 +306,8 @@ public:
 
     /// Gets the memory layout.
     const KMemoryLayout& MemoryLayout() const;
+
+    TransferMemoryHistory& TransferHistory();
 
 private:
     friend class KProcess;

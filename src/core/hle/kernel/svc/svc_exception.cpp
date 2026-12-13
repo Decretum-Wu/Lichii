@@ -10,6 +10,7 @@
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/svc.h"
 #include "core/hle/kernel/svc_types.h"
+#include "core/hle/kernel/transfer_memory_probe.h"
 #include "core/memory.h"
 #include "core/reporter.h"
 
@@ -51,6 +52,10 @@ void Break(Core::System& system, BreakReason reason, u64 info1, u64 info2) {
     };
     switch (break_reason) {
     case BreakReason::Panic:
+        if (GetCurrentProcess(system.Kernel()).GetProgramId() == TransferProbeProgram) {
+            auto& kernel = system.Kernel();
+            kernel.TransferHistory().LogPanic(GetCurrentThread(kernel).GetThreadId());
+        }
         LOG_CRITICAL(Debug_Emulated, "Userspace PANIC! info1={:#016x}, info2={:#016x}", info1,
                      info2);
         handle_debug_buffer(info1, info2);

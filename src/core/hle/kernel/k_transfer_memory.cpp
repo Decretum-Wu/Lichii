@@ -16,7 +16,8 @@ KTransferMemory::KTransferMemory(KernelCore& kernel)
 
 KTransferMemory::~KTransferMemory() = default;
 
-Result KTransferMemory::Initialize(KernelCore& kernel, KProcessAddress addr, std::size_t size, Svc::MemoryPermission own_perm) {
+Result KTransferMemory::Initialize(KernelCore& kernel, KProcessAddress addr, std::size_t size,
+                                   Svc::MemoryPermission own_perm, TransferMemoryProbe* probe) {
     // Set members.
     m_owner = GetCurrentProcessPointer(kernel);
 
@@ -31,7 +32,7 @@ Result KTransferMemory::Initialize(KernelCore& kernel, KProcessAddress addr, std
 
     // Lock the memory.
     R_TRY(page_table.LockForTransferMemory(std::addressof(*m_page_group), addr, size,
-                                           ConvertToKMemoryPermission(own_perm)));
+                                           ConvertToKMemoryPermission(own_perm), probe));
 
     // Set remaining tracking members.
     m_owner->Open(kernel);

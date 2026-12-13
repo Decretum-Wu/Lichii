@@ -24,6 +24,8 @@
 
 namespace Kernel {
 
+struct TransferMemoryProbe;
+
 enum class DisableMergeAttribute : u8 {
     None = (0U << 0),
 
@@ -405,13 +407,15 @@ private:
                             KMemoryState state_mask, KMemoryState state,
                             KMemoryPermission perm_mask, KMemoryPermission perm,
                             KMemoryAttribute attr_mask, KMemoryAttribute attr,
-                            KMemoryAttribute ignore_attr = DefaultMemoryIgnoreAttr) const;
+                            KMemoryAttribute ignore_attr = DefaultMemoryIgnoreAttr,
+                            TransferMemoryProbe* probe = nullptr) const;
     Result CheckMemoryState(KMemoryState* out_state, KMemoryPermission* out_perm,
                             KMemoryAttribute* out_attr, size_t* out_blocks_needed,
                             KProcessAddress addr, size_t size, KMemoryState state_mask,
                             KMemoryState state, KMemoryPermission perm_mask, KMemoryPermission perm,
                             KMemoryAttribute attr_mask, KMemoryAttribute attr,
-                            KMemoryAttribute ignore_attr = DefaultMemoryIgnoreAttr) const;
+                            KMemoryAttribute ignore_attr = DefaultMemoryIgnoreAttr,
+                            TransferMemoryProbe* probe = nullptr) const;
     Result CheckMemoryState(size_t* out_blocks_needed, KProcessAddress addr, size_t size,
                             KMemoryState state_mask, KMemoryState state,
                             KMemoryPermission perm_mask, KMemoryPermission perm,
@@ -433,7 +437,8 @@ private:
                              size_t size, KMemoryState state_mask, KMemoryState state,
                              KMemoryPermission perm_mask, KMemoryPermission perm,
                              KMemoryAttribute attr_mask, KMemoryAttribute attr,
-                             KMemoryPermission new_perm, KMemoryAttribute lock_attr);
+                             KMemoryPermission new_perm, KMemoryAttribute lock_attr,
+                             TransferMemoryProbe* probe = nullptr);
     Result UnlockMemory(KProcessAddress addr, size_t size, KMemoryState state_mask,
                         KMemoryState state, KMemoryPermission perm_mask, KMemoryPermission perm,
                         KMemoryAttribute attr_mask, KMemoryAttribute attr,
@@ -454,7 +459,8 @@ private:
     void RemapPageGroup(PageLinkedList* page_list, KProcessAddress address, size_t size,
                         const KPageGroup& pg);
 
-    Result MakePageGroup(KPageGroup& pg, KProcessAddress addr, size_t num_pages);
+    Result MakePageGroup(KPageGroup& pg, KProcessAddress addr, size_t num_pages,
+                         TransferMemoryProbe* probe = nullptr);
     bool IsValidPageGroup(const KPageGroup& pg, KProcessAddress addr, size_t num_pages);
 
     Result GetContiguousMemoryRangeWithState(MemoryRange* out, KProcessAddress address, size_t size,
@@ -608,7 +614,7 @@ public:
     Result UnlockForIpcUserBuffer(KProcessAddress address, size_t size);
 
     Result LockForTransferMemory(KPageGroup* out, KProcessAddress address, size_t size,
-                                 KMemoryPermission perm);
+                                 KMemoryPermission perm, TransferMemoryProbe* probe = nullptr);
     Result UnlockForTransferMemory(KProcessAddress address, size_t size, const KPageGroup& pg);
     Result LockForCodeMemory(KPageGroup* out, KProcessAddress address, size_t size);
     Result UnlockForCodeMemory(KProcessAddress address, size_t size, const KPageGroup& pg);

@@ -48,6 +48,7 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/physical_core.h"
 #include "core/hle/kernel/svc_results.h"
+#include "core/hle/kernel/transfer_memory_probe.h"
 #include "core/hle/result.h"
 #include "core/hle/service/server_manager.h"
 #include "core/hle/service/sm/sm.h"
@@ -198,6 +199,7 @@ struct KernelCore::Impl {
         next_kernel_process_id = KProcess::InitialProcessIdMin;
         next_user_process_id = KProcess::ProcessIdMin;
         next_thread_id = 1;
+        transfer_history.Reset();
 
         preemption_event = nullptr;
 
@@ -843,6 +845,7 @@ struct KernelCore::Impl {
     std::atomic<u64> next_kernel_process_id{KProcess::InitialProcessIdMin};
     std::atomic<u64> next_user_process_id{KProcess::ProcessIdMin};
     std::atomic<u64> next_thread_id{1};
+    TransferMemoryHistory transfer_history;
 
     // Lists all processes that exist in the current session.
     std::mutex process_list_lock;
@@ -1111,6 +1114,10 @@ u32 KernelCore::CreateNewObjectID() {
 
 u64 KernelCore::CreateNewThreadID() {
     return impl->next_thread_id++;
+}
+
+TransferMemoryHistory& KernelCore::TransferHistory() {
+    return impl->transfer_history;
 }
 
 u64 KernelCore::CreateNewKernelProcessID() {

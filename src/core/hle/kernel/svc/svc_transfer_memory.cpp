@@ -7,8 +7,10 @@
 #include "core/core.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_scoped_resource_reservation.h"
+#include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/k_transfer_memory.h"
 #include "core/hle/kernel/svc.h"
+#include "core/hle/kernel/transfer_memory_probe.h"
 
 namespace Kernel::Svc {
 namespace {
@@ -24,11 +26,8 @@ constexpr bool IsValidTransferMemoryPermission(MemoryPermission perm) {
     }
 }
 
-} // Anonymous namespace
-
-/// Creates a TransferMemory object
-Result CreateTransferMemory(Core::System& system, Handle* out, u64 address, u64 size,
-                            MemoryPermission map_perm) {
+Result CreateTransferMemoryImpl(Core::System& system, Handle* out, u64 address, u64 size,
+                                MemoryPermission map_perm, TransferMemoryProbe* probe) {
     auto& kernel = system.Kernel();
 
     // Validate the size.
@@ -61,7 +60,7 @@ Result CreateTransferMemory(Core::System& system, Handle* out, u64 address, u64 
     R_UNLESS(process.GetPageTable().Contains(address, size), ResultInvalidCurrentMemory);
 
     // Initialize the transfer memory.
-    R_TRY(trmem->Initialize(system.Kernel(), address, size, map_perm));
+    R_TRY(trmem->Initialize(system.Kernel(), address, size, map_perm, probe));
 
     // Commit the reservation.
     trmem_reservation.Commit();
@@ -71,6 +70,28 @@ Result CreateTransferMemory(Core::System& system, Handle* out, u64 address, u64 
 
     // Add the transfer memory to the handle table.
     R_RETURN(handle_table.Add(system.Kernel(), out, trmem));
+}
+
+} // Anonymous namespace
+
+Result CreateTransferMemory(Core::System& system, Handle* out, u64 address, u64 size,
+                            MemoryPermission map_perm) {
+    auto& kernel = system.Kernel();
+    if (GetCurrentProcess(kernel).GetProgramId() != TransferProbeProgram) {
+        R_RETURN(CreateTransferMemoryImpl(system, out, address, size, map_perm, nullptr));
+    }
+
+    TransferMemoryProbe probe{};
+    if (address + size <= address) {
+        probe.stage = "wrap";
+    }
+    const Result result = CreateTransferMemoryImpl(system, out, address, size, map_perm, &probe);
+    const u64 thread = GetCurrentThread(kernel).GetThreadId();
+    const u64 call = kernel.TransferHistory().Record(thread, result);
+    if (result == ResultInvalidCurrentMemory) {
+        probe.LogFailure(thread, call, address, size, static_cast<u32>(map_perm));
+    }
+    R_RETURN(result);
 }
 
 Result MapTransferMemory(Core::System& system, Handle trmem_handle, uint64_t address, uint64_t size,

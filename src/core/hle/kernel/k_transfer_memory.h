@@ -23,6 +23,7 @@ namespace Kernel {
 
 class KernelCore;
 class KProcess;
+struct TransferMemoryProbe;
 
 class KTransferMemory final
     : public KAutoObjectWithSlabHeapAndContainer<KTransferMemory, KAutoObjectWithList> {
@@ -32,7 +33,8 @@ public:
     explicit KTransferMemory(KernelCore& kernel);
     ~KTransferMemory() override;
 
-    Result Initialize(KernelCore& kernel, KProcessAddress address, std::size_t size, Svc::MemoryPermission owner_perm);
+    Result Initialize(KernelCore& kernel, KProcessAddress address, std::size_t size,
+                      Svc::MemoryPermission owner_perm, TransferMemoryProbe* probe);
 
     void Finalize(KernelCore& kernel) override;
 

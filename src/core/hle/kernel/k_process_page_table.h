@@ -231,8 +231,8 @@ public:
     }
 
     Result LockForTransferMemory(KPageGroup* out, KProcessAddress address, size_t size,
-                                 KMemoryPermission perm) {
-        R_RETURN(m_page_table.LockForTransferMemory(out, address, size, perm));
+                                 KMemoryPermission perm, TransferMemoryProbe* probe = nullptr) {
+        R_RETURN(m_page_table.LockForTransferMemory(out, address, size, perm, probe));
     }
 
     Result UnlockForTransferMemory(KProcessAddress address, size_t size, const KPageGroup& pg) {
