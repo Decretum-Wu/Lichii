@@ -5,9 +5,13 @@ AddJsonPackage(NAME renhdrum DOWNLOAD_ONLY)
 set(renhdrum_filename "${CMAKE_SHARED_LIBRARY_PREFIX}renhdrum${CMAKE_SHARED_LIBRARY_SUFFIX}")
 set(renhdrum_lib "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${renhdrum_filename}")
 set(renhdrum_target "${CMAKE_CURRENT_BINARY_DIR}/renhdrum")
+if (MSVC)
+    set(renhdrum_env "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=${CMAKE_LINKER}")
+endif()
 add_custom_command(
     OUTPUT "${renhdrum_lib}"
-    COMMAND "${RENHDRUM_CARGO}" build --release --locked --target-dir "${renhdrum_target}"
+    COMMAND "${CMAKE_COMMAND}" -E env ${renhdrum_env}
+            "${RENHDRUM_CARGO}" build --release --locked --target-dir "${renhdrum_target}"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "${renhdrum_target}/release/${renhdrum_filename}" "${renhdrum_lib}"
     WORKING_DIRECTORY "${renhdrum_SOURCE_DIR}"

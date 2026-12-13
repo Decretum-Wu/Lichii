@@ -53,18 +53,32 @@ public:
 
     bool Tick() {
         std::array<u16, 4> motors{};
+        const auto now_ms = SDL_GetTicks();
+        if (refresh_at_ms && now_ms >= refresh_at_ms) {
+            if (RenHDrum().xbox_rumble_resend(rumble) != RENHDRUM_OK) {
+                return false;
+            }
+            refresh_at_ms = 0;
+        }
         const int send = RenHDrum().xbox_rumble_tick(
             rumble, static_cast<s64>(SDL_GetTicksNS() / 1000), motors.data());
         if (send != 1) {
             return send == 0;
         }
-        if (!SDL_RumbleGamepad(gamepad, motors[0], motors[1], 2000)) {
+        constexpr u32 body_ms = 2000;
+        constexpr u32 trigger_ms = 200;
+        if (!SDL_RumbleGamepad(gamepad, motors[0], motors[1], body_ms)) {
             return false;
         }
+        refresh_at_ms = motors[0] || motors[1] ? now_ms + body_ms / 2 : 0;
         if (triggers) {
             const u32 strength = Settings::values.trigger_rumble_strength.GetValue();
+            if (motors[2] || motors[3]) {
+                refresh_at_ms = now_ms + trigger_ms / 2;
+            }
             return SDL_RumbleGamepadTriggers(gamepad, static_cast<u16>(motors[2] * strength / 100),
-                                             static_cast<u16>(motors[3] * strength / 100), 200);
+                                             static_cast<u16>(motors[3] * strength / 100),
+                                             trigger_ms);
         }
         return true;
     }
@@ -83,6 +97,7 @@ private:
             RenHDrum().xbox_rumble_destroy(rumble);
         }
         triggers = enable;
+        refresh_at_ms = 0;
         rumble = RenHDrum().xbox_rumble_create_motors(SDL_GetGamepadConnectionState(gamepad) !=
                                                           SDL_JOYSTICK_CONNECTION_WIRED,
                                                       triggers ? 4 : 2);
@@ -91,6 +106,7 @@ private:
 
     SDL_Gamepad* gamepad{};
     RenHdcXboxRumble* rumble{};
+    u64 refresh_at_ms{};
     bool has_triggers{};
     bool triggers{};
 };
@@ -110,7 +126,7 @@ public:
         const bool usb = SDL_GetGamepadProduct(pad) == 0x1302;
         format = usb ? RENHDRUM_VALVE_GRIP_FORMAT_MULAW_8K : RENHDRUM_VALVE_GRIP_FORMAT_MULAW_4K;
         period = usb ? RENHDRUM_VALVE_GRIP_PERIOD_NS_8K : RENHDRUM_VALVE_GRIP_PERIOD_NS_4K;
-        dsp = RenHDrum().valve_grip_dsp_create_ex(100, true, true);
+        dsp = RenHDrum().valve_grip_dsp_create_ex(100, false, true);
         if (!dsp) {
             return false;
         }

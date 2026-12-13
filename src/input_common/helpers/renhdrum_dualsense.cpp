@@ -50,8 +50,7 @@ bool RenHDrumDualSense::Open(SDL_Gamepad* gamepad) {
         return false;
     }
 
-    const bool crisp_notes = wired;
-    dsp = RenHDrum().dualsense_dsp_create(100, crisp_notes);
+    dsp = RenHDrum().dualsense_dsp_create(100, false);
     if (!dsp) {
         return false;
     }

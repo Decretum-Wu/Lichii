@@ -58,6 +58,7 @@ public:
     RENHDRUM_BIND(xbox_rumble_destroy);
     RENHDRUM_BIND(xbox_rumble_push_half_sample);
     RENHDRUM_BIND(xbox_rumble_tick);
+    RENHDRUM_BIND(xbox_rumble_resend);
     RENHDRUM_BIND(valve_grip_dsp_create_ex);
     RENHDRUM_BIND(valve_grip_build_report);
     RENHDRUM_BIND(valve_grip_mode_off);
