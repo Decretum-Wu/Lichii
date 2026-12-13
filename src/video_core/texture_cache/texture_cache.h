@@ -3378,7 +3378,7 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
     struct Download {
         ImageId id;
         std::shared_ptr<Tegra::MemoryManager> memory;
-        boost::container::small_vector<ImageId, 2> covered;
+        ImageId covered;
     };
     const auto pin = [this](const ImageBase& image) {
         auto memory = WriteBackMemory(image);
@@ -3391,25 +3391,41 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
     std::ranges::sort(candidates, [this](ImageId lhs, ImageId rhs) {
         return slot_images[lhs].modification_tick < slot_images[rhs].modification_tick;
     });
+    const auto sole_overlap = [&](ImageId id) {
+        const ImageBase& image = slot_images[id];
+        ImageId result{};
+        for (const ImageId other_id : candidates) {
+            if (other_id == id) {
+                continue;
+            }
+            const ImageBase& other = slot_images[other_id];
+            if (!HasGuestRange(other) || True(other.flags & ImageFlagBits::NonContiguous)) {
+                return ImageId{};
+            }
+            if (other.Overlaps(image.cpu_addr, image.guest_size_bytes)) {
+                if (result) {
+                    return ImageId{};
+                }
+                result = other_id;
+            }
+        }
+        return result;
+    };
     boost::container::small_vector<Download, 16> images;
     for (const ImageId id : candidates | std::views::reverse) {
         const ImageBase& older = slot_images[id];
         if (!images.empty() && eligible(older)) {
-            const auto range = download_range(older);
-            const auto cover = std::ranges::find_if(images, [&](Download& other) {
-                const ImageBase& newer = slot_images[other.id];
-                if (!eligible(newer) || newer.info.native_tiling != older.info.native_tiling ||
-                    !SupersedesDownload(download_range(newer), range)) {
-                    return false;
-                }
-                if (!other.memory) {
-                    other.memory = pin(newer);
-                }
-                return other.memory != nullptr;
-            });
+            const auto cover = std::ranges::find(images, sole_overlap(id), &Download::id);
             if (cover != images.end()) {
-                cover->covered.push_back(id);
-                continue;
+                const ImageBase& newer = slot_images[cover->id];
+                if (eligible(newer) && newer.info.native_tiling == older.info.native_tiling &&
+                    SupersedesDownload(download_range(newer), download_range(older))) {
+                    if (auto memory = pin(newer)) {
+                        cover->memory = std::move(memory);
+                        cover->covered = id;
+                        continue;
+                    }
+                }
             }
         }
         images.push_back(Download{id, {}, {}});
@@ -3432,7 +3448,7 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
     };
     boost::container::small_vector<Pending, 16> pending;
     size_t pending_bytes = 0;
-    bool lost_cover = false;
+    boost::container::small_vector<ImageId, 2> lost_covers;
     const auto retire = [this](ImageBase& image) {
         image.flags &= ~ImageFlagBits::GpuModified;
         if (False(image.flags & ImageFlagBits::Sparse)) {
@@ -3470,12 +3486,12 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
                 NoteFlushed(image);
                 if (!replay) {
                     retire(image);
-                    for (const ImageId id : entry.download.covered) {
+                    if (const ImageId id = entry.download.covered) {
                         retire(slot_images[id]);
                     }
                 }
-            } else if (!entry.download.covered.empty()) {
-                lost_cover = true;
+            } else if (entry.download.covered) {
+                lost_covers.push_back(entry.download.covered);
             }
         }
         pending.clear();
@@ -3496,9 +3512,9 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
         flush_pending(replay);
     };
     run(false);
-    if (lost_cover) {
+    if (!lost_covers.empty()) {
         images.clear();
-        for (const ImageId id : candidates | std::views::reverse) {
+        for (const ImageId id : lost_covers) {
             images.push_back(Download{id, {}, {}});
         }
         run(true);

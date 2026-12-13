@@ -1558,6 +1558,42 @@ TEST_CASE("A flush skips only images with a writable, byte-covering replacement"
     }
 }
 
+TEST_CASE("A lost cover cannot undo a newer partial overlap",
+          "[video_core][texture_cache][download]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    f.runtime.allow_finish = true;
+    f.runtime.reader_downloads = true;
+    f.memory->Map(0x200000, 0x10000, 0x10000, Tegra::PTEKind::PITCH, true);
+    f.memory->Map(0x300000, 0x10000, 0x10000, Tegra::PTEKind::PITCH, true);
+    auto info = MakeInfo();
+    info.type = VideoCommon::ImageType::Linear;
+    info.size.height = 2;
+    info.pitch = 256;
+    const auto older = Access::Insert(cache, info, 0x100000, 0x10000);
+    const auto cover = Access::Insert(cache, info, 0x200000, 0x10000);
+    info.size.height = 1;
+    const auto newer = Access::Insert(cache, info, 0x300100, 0x10100);
+    Access::WriteGpu(cache, older, std::vector<u8>(512, 0x11));
+    Access::WriteGpu(cache, cover, std::vector<u8>(512, 0x22));
+    Access::WriteGpu(cache, newer, std::vector<u8>(256, 0x33));
+    const bool remap_newer = GENERATE(false, true);
+    f.runtime.on_finish = [&] {
+        if (f.runtime.finishes == 1) {
+            f.memory->Map(0x200000, 0x20000, 0x10000, Tegra::PTEKind::PITCH, true);
+        } else if (remap_newer && f.runtime.finishes == 2) {
+            f.memory->Map(0x300000, 0x30000, 0x10000, Tegra::PTEKind::PITCH, true);
+        }
+    };
+    cache.DownloadMemory(0x10000, 512);
+    CHECK(f.runtime.finishes == 1);
+    CHECK(f.bytes[0] == 0x11);
+    CHECK(f.bytes[256] == 0x33);
+    CHECK_FALSE(True(Access::Image(cache, older).flags & VideoCommon::ImageFlagBits::GpuModified));
+    cache.DownloadMemory(0x10000, 512);
+    CHECK(f.bytes[256] == 0x33);
+}
+
 TEST_CASE("The collector writes its victims back after one GPU wait",
           "[video_core][texture_cache][collector_writeback]") {
     Fixture f;
