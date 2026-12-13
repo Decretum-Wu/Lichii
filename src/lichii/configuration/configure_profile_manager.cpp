@@ -276,9 +276,9 @@ QWidget* ConfigureProfileManager::CreateSwitcher(std::function<void()> manage) {
                            "border: 1px solid %2; border-radius: 18px; }")
                 .arg(CssColor(Color::DialogSolid()), CssColor(Color::StrokeSubtle())));
         outer->addWidget(panel);
-        auto* layout = new QVBoxLayout(panel);
-        layout->setContentsMargins(22, 20, 22, 22);
-        layout->setSpacing(12);
+        auto* panel_layout = new QVBoxLayout(panel);
+        panel_layout->setContentsMargins(22, 20, 22, 22);
+        panel_layout->setSpacing(12);
         auto* heading = new QHBoxLayout;
         auto* title = SettingsPage::Text(tr("Switch user"), 24);
         title->setFont(DisplayFont(24));
@@ -287,7 +287,7 @@ QWidget* ConfigureProfileManager::CreateSwitcher(std::function<void()> manage) {
         close->setAccessibleName(tr("Close"));
         connect(close, &QAbstractButton::clicked, popup, &QWidget::close);
         heading->addWidget(close);
-        layout->addLayout(heading);
+        panel_layout->addLayout(heading);
         auto* scroll = new QScrollArea;
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
@@ -311,7 +311,7 @@ QWidget* ConfigureProfileManager::CreateSwitcher(std::function<void()> manage) {
         }
         const QRect screen = button->screen()->availableGeometry();
         scroll->setFixedHeight(std::min(list->minimumSizeHint().height(), screen.height() - 180));
-        layout->addWidget(scroll);
+        panel_layout->addWidget(scroll);
         auto* actions = new QHBoxLayout;
         auto* add = new PillButton(tr("Add a profile"), QStringLiteral("plus"));
         add->setEnabled(CanAddUser());
@@ -327,7 +327,7 @@ QWidget* ConfigureProfileManager::CreateSwitcher(std::function<void()> manage) {
         actions->addWidget(add);
         actions->addStretch();
         actions->addWidget(profiles);
-        layout->addLayout(actions);
+        panel_layout->addLayout(actions);
         popup->setMinimumWidth(380);
         popup->adjustSize();
         const QPoint anchor = button->mapToGlobal(QPoint(0, button->height()));
