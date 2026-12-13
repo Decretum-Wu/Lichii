@@ -82,6 +82,9 @@ struct TestImage;
 
 struct TestRuntime {
     TestAsyncBuffer DownloadStagingBuffer(size_t size, bool deferred = false) {
+        if (!deferred && reader_downloads) {
+            return {download_buffers.emplace_back(size)};
+        }
         REQUIRE(deferred);
         ++downloads;
         if (separate_downloads) {
@@ -199,6 +202,7 @@ struct TestRuntime {
     bool allow_finish{};
     u32 finishes{};
     bool separate_downloads{};
+    bool reader_downloads{};
     std::deque<std::vector<u8>> download_buffers;
     size_t reserved_downloads{};
     size_t max_reserved{std::numeric_limits<size_t>::max()};
@@ -1473,6 +1477,64 @@ TEST_CASE("The Xenoblade GOB selector covers XC2, DE, X and XC3",
     CHECK(VideoCommon::UsesHintedMaxwellGob(VideoCommon::Mp4Ns2eProgramId));
     CHECK_FALSE(VideoCommon::UsesAllFormatHintedMaxwellGob(0x010019A01E2F2000ULL));
     CHECK_FALSE(VideoCommon::UsesHintedMaxwellGob(0x010019A01E2F2000ULL));
+}
+
+TEST_CASE("A flush skips only images with a writable, byte-covering replacement",
+          "[video_core][texture_cache][download]") {
+    using VideoCommon::ImageFlagBits;
+    Fixture f;
+    auto& cache = *f.cache;
+    f.runtime.allow_finish = true;
+    f.runtime.reader_downloads = true;
+    auto info = MakeInfo();
+    info.native_tiling = true;
+    info.size = {32, 16, 1};
+    info.block = {0, 4, 0};
+    const auto older = Access::Insert(cache, info, 0x100000, 0x10000);
+    Access::WriteGpu(cache, older, std::vector<u8>(32 * 16 * 4, 0x11));
+    const auto insert_cover = [&](GPUVAddr address) {
+        const auto id = Access::Insert(cache, info, address, 0x10000);
+        Access::WriteGpu(cache, id, std::vector<u8>(32 * info.size.height * 4, 0x22));
+        return id;
+    };
+    SECTION("An unrelated write cannot stand in for a closed address space") {
+        const auto missing = insert_cover(0x200000);
+        Access::Image(cache, missing).address_space = std::numeric_limits<size_t>::max();
+        const auto other = Access::Insert(cache, info, 0x104000, 0x14000);
+        Access::WriteGpu(cache, other, std::vector<u8>(32 * 16 * 4, 0x33));
+        cache.DownloadMemory(0x10000, 0x5000);
+        CHECK(f.bytes[0] == 0x11);
+        CHECK(f.bytes[0x4000] == 0x33);
+        CHECK(True(Access::Image(cache, missing).flags & ImageFlagBits::GpuModified));
+        CHECK_FALSE(True(Access::Image(cache, older).flags & ImageFlagBits::GpuModified));
+    }
+    SECTION("A split mapping cannot cover a contiguous mapping") {
+        const auto newer = insert_cover(0x100000);
+        Access::Image(cache, newer).flags |= ImageFlagBits::NonContiguous;
+        cache.DownloadMemory(0x10000, 4);
+        CHECK(f.runtime.download_buffers.size() == 2);
+    }
+    SECTION("A split mapping cannot be suppressed by a contiguous mapping") {
+        Access::Image(cache, older).flags |= ImageFlagBits::NonContiguous;
+        insert_cover(0x100000);
+        cache.DownloadMemory(0x10000, 4);
+        CHECK(f.runtime.download_buffers.size() == 2);
+    }
+    SECTION("A shorter image has a different effective GOB height") {
+        info.size.height = 24;
+        insert_cover(0x100000);
+        cache.DownloadMemory(0x10000, 4);
+        CHECK(f.bytes[0] == 0x22);
+        CHECK(f.bytes[1536] == 0x11);
+    }
+    SECTION("A successful cover retires both registrations on the first flush") {
+        insert_cover(0x100000);
+        cache.DownloadMemory(0x10000, 4);
+        cache.DownloadMemory(0x10000, 4);
+        CHECK(f.runtime.download_buffers.size() == 1);
+        CHECK(f.bytes[0] == 0x22);
+        CHECK_FALSE(True(Access::Image(cache, older).flags & ImageFlagBits::GpuModified));
+    }
 }
 
 TEST_CASE("The collector writes its victims back after one GPU wait",

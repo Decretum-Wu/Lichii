@@ -1152,7 +1152,8 @@ private:
     /// Swizzles a downloaded image into guest memory through WriteBackMemory's memory manager and
     /// clears its stale pages. False, writing nothing, when there is none.
     bool WriteBackImage(const ImageBase& image, std::span<const BufferImageCopy> copies,
-                        std::span<const u8> data, const KeepRanges& keep = {});
+                        std::span<const u8> data, const KeepRanges& keep = {},
+                        std::shared_ptr<Tegra::MemoryManager> memory = {});
     /// Clears every device range [gpu_addr, gpu_addr + size) maps to in memory.
     void ClearStaleGpu(Tegra::MemoryManager& memory, GPUVAddr gpu_addr, size_t size,
                        bool clear_native_order = true);
