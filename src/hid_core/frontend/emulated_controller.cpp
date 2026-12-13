@@ -1300,14 +1300,16 @@ bool EmulatedController::SetVibration(u32 slot, Core::HID::VibrationGcErmCommand
     return SetVibration(DeviceIndex::Left, vibration_value, Common::Input::VibrationSide::Both);
 }
 
-bool EmulatedController::SetVibration(DeviceIndex device_index, const VibrationValue& vibration) {
+bool EmulatedController::SetVibration(DeviceIndex device_index, const VibrationValue& vibration,
+                                      bool nx2_mode2) {
     return SetVibration(device_index, vibration,
                         device_index == DeviceIndex::Left ? Common::Input::VibrationSide::Left
-                                                          : Common::Input::VibrationSide::Right);
+                                                          : Common::Input::VibrationSide::Right,
+                        nx2_mode2);
 }
 
 bool EmulatedController::SetVibration(DeviceIndex device_index, const VibrationValue& vibration,
-                                      Common::Input::VibrationSide side) {
+                                      Common::Input::VibrationSide side, bool nx2_mode2) {
     const auto outputs = LoadOutputDevices();
     if (!is_initialized || !AllLoaded(outputs)) {
         return false;
@@ -1321,7 +1323,8 @@ bool EmulatedController::SetVibration(DeviceIndex device_index, const VibrationV
     }
 
     // Skip duplicated vibrations
-    if (last_vibration_value[index] == vibration) {
+    if (last_vibration_value[index] == vibration &&
+        !(Settings::values.enable_renhdrum.GetValue() && outputs[index]->IsVibrationStreamed())) {
         return Settings::values.vibration_enabled.GetValue();
     }
 
@@ -1369,6 +1372,7 @@ bool EmulatedController::SetVibration(DeviceIndex device_index, const VibrationV
         .high_frequency = vibration.high_frequency,
         .type = type,
         .side = side,
+        .nx2_mode2 = nx2_mode2,
     };
 
     // Send vibrations to Android's input overlay

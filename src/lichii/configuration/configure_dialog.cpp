@@ -450,6 +450,9 @@ void ConfigureDialog::ApplyConfiguration() {
     }
     if (input_initialized) {
         input_tab->ApplyConfiguration();
+        if (rumble_mode) {
+            Settings::values.enable_renhdrum.SetValue(rumble_mode->currentIndex() == 1);
+        }
         ConfigurationShared::ApplyVibrationSliders(
             Settings::values.players,
             std::span<const int>(vibration_strength.constData(),
@@ -892,7 +895,8 @@ void ConfigureDialog::SetupControls(int controls) {
                          chip});
         sections.append({tr("Vibration"),
                          {},
-                         {key("vibration"), key("vibration_strength"), key("vibration_options")},
+                         {key("vibration"), key("rumble_mode"), key("vibration_strength"),
+                          key("vibration_options")},
                          chip});
         sections.append({tr("Console mode"), {}, {key("console_mode")}, chip});
         sections.append({tr("Motion"), {}, {key("motion"), key("motion_touch")}, chip});
@@ -2056,6 +2060,12 @@ void ConfigureDialog::BuildControls(int category) {
     };
     auto* vibration_group = input_tab->findChild<QGroupBox*>(QStringLiteral("vibrationGroup"));
     auto* vibration_button = input_tab->findChild<QPushButton*>(QStringLiteral("vibrationButton"));
+#ifdef HAVE_RENHDRUM
+    rumble_mode = new QComboBox(vibration_group);
+    rumble_mode->hide();
+    rumble_mode->addItems({tr("Standard"), tr("HD rumble (RenHDrum)")});
+    rumble_mode->setCurrentIndex(Settings::values.enable_renhdrum.GetValue() ? 1 : 0);
+#endif
     auto* motion_group = input_tab->findChild<QGroupBox*>(QStringLiteral("motionGroup"));
     auto* motion_button = input_tab->findChild<QPushButton*>(QStringLiteral("motionButton"));
     QList<QSlider*> vibration_sliders;
@@ -2100,6 +2110,15 @@ void ConfigureDialog::BuildControls(int category) {
 
         settings_page->AddAdvancedRow(category, key("vibration"), tr("Vibration"),
                                       tr("All players"), SettingsPage::BindToggle(vibration_group));
+        if (rumble_mode) {
+            auto* mode = SettingsPage::BindCombo(rumble_mode);
+            mode->setToolTip(tr("RenHDrum drives DualSense haptics over USB or Bluetooth. "
+                                "Use only one wired DualSense. Switch 2 Pro HD rumble, Xbox One S "
+                                "motor translation and Steam Controller (2026) grips are experimental. "
+                                "Other controllers use standard rumble."));
+            settings_page->AddAdvancedRow(category, key("rumble_mode"), tr("Rumble mode"),
+                                          tr("All players · Standard fallback per controller"), mode);
+        }
         auto* vibration = new QWidget;
         vibration->setProperty("spotlightTransparent", true);
         auto* vibration_layout = new QHBoxLayout(vibration);

@@ -397,7 +397,8 @@ public:
      * Sends a specific vibration to the output device
      * @return true if vibration had no errors
      */
-    bool SetVibration(DeviceIndex device_index, const VibrationValue& vibration);
+    bool SetVibration(DeviceIndex device_index, const VibrationValue& vibration,
+                      bool nx2_mode2 = false);
 
     /**
      * @return The last sent vibration
@@ -521,7 +522,7 @@ private:
 
     /// Sends a vibration to the output device for the given side of the controller
     bool SetVibration(DeviceIndex device_index, const VibrationValue& vibration,
-                      Common::Input::VibrationSide side);
+                      Common::Input::VibrationSide side, bool nx2_mode2 = false);
 
     /**
      * @param use_temporary_value If true tmp_npad_type will be used

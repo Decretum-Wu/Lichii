@@ -164,6 +164,7 @@ private:
     QAbstractButton* add_profile = nullptr;
     bool input_initialized = false;
     QList<int> vibration_strength;
+    QComboBox* rumble_mode{};
     /// Sliders moved (by the player, or by the Vibration dialog's changes) since the page was
     /// built or last applied: only these are written.
     QList<bool> vibration_touched;
