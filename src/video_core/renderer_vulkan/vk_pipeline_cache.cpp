@@ -670,6 +670,11 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
       use_vulkan_pipeline_cache{Settings::values.use_vulkan_driver_pipeline_cache.GetValue() &&
                                 !device_.DriverCachesPipelines()},
       serialization_thread(1, "VkPipelineSerialization", {}, Common::ThreadPlacement::Background) {
+    const auto* direct = std::getenv("EDEN_NX2_AMPERE_IR");
+    try_direct_fragment = direct && std::string_view{direct} == "1";
+    if (try_direct_fragment) {
+        LOG_INFO(Shader, "Ampere IR: direct fragment translation enabled");
+    }
     // A sixty-fourth of the RAM (16 GB: 256 MB), about 25 KB per evicted pipeline
     const u64 ram = Common::GetMemInfo().TotalPhysicalMemory;
     kept_stages = decltype(kept_stages){ram != 0 ? ram / 64 : u64{256} << 20};
@@ -1164,6 +1169,10 @@ PipelineCache::~PipelineCache() {
     }
     Common::NoteShutdownProgress();
     LogRuntimePipelineTotals();
+    if (try_direct_fragment) {
+        LOG_INFO(Shader, "Ampere IR: {} direct fragment translations, {} via Maxwell",
+                 direct_fragments.load(), fallback_fragments.load());
+    }
     // After the records the serialization thread queued: its writer drains on destruction
     shader_cache_v2 = nullptr;
     cache_v2.reset();
@@ -3227,12 +3236,20 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             }
             const u32 cfg_offset{
                 static_cast<u32>(env.StartAddress() + sizeof(Shader::ProgramHeader))};
-            Shader::Maxwell::Flow::CFG cfg(env, pools.flow_block, cfg_offset, index == 0);
-            return TranslateProgram(pools.inst, pools.block, env, cfg, host_info);
+            return VideoCommon::TranslateGraphicsStage(pools, env, cfg_offset, index == 0, host_info);
         };
         if (!uses_vertex_a || index != 1) {
             // Normal path
             programs[index] = translate();
+            if (try_direct_fragment && build_in_parallel && env.ShaderStage() == Shader::Stage::Fragment &&
+                env.IsNativeProgram()) {
+                if (env.DirectFragment().empty()) {
+                    ++fallback_fragments;
+                } else if (++direct_fragments == 1) {
+                    LOG_INFO(Shader, "Ampere IR: first direct fragment {:016x}, {} instructions",
+                             key.unique_hashes[index], env.DirectFragment().size());
+                }
+            }
         } else {
             // VertexB path when VertexA is present.
             auto& program_va{programs[0]};

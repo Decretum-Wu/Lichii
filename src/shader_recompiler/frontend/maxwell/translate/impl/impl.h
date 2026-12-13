@@ -60,6 +60,9 @@ struct TranslatorVisitor {
     Environment& env;
     IR::IREmitter ir;
 
+    void ExitFragment();
+    IR::F32 InterpolatedAttribute(IR::Attribute attribute, IR::F32 value, bool constant);
+
 #define INST(name, cute, encode) void name(u64 insn);
 #include "shader_recompiler/frontend/maxwell/maxwell.inc"
 #undef INST

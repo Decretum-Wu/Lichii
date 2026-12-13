@@ -406,8 +406,14 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     HostTranslateInfo normalized_host_info{host_info};
     normalized_host_info.ApplyDescriptorLimitPolicy();
 
+    return FinalizeProgram(BuildASL(inst_pool, block_pool, env, cfg, normalized_host_info), env,
+                           normalized_host_info);
+}
+
+IR::Program FinalizeProgram(IR::AbstractSyntaxList&& syntax_list, Environment& env,
+                            const HostTranslateInfo& normalized_host_info) {
     IR::Program program;
-    program.syntax_list = BuildASL(inst_pool, block_pool, env, cfg, normalized_host_info);
+    program.syntax_list = std::move(syntax_list);
     program.blocks = GenerateBlocks(program.syntax_list);
     program.post_order_blocks = PostOrder(program.syntax_list.front());
     program.stage = env.ShaderStage();
@@ -527,7 +533,7 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     // Adreno's proprietary driver culls 8x8 low-resolution-Z tiles with stale data in Ocarina
     // (checkerboard holes in depth, sky showing through near geometry and water). Writing
     // FragDepth = FragCoord.z from every fragment shader makes the driver turn LRZ off.
-    if (host_info.needs_lrz_disable && program.stage == Stage::Fragment &&
+    if (normalized_host_info.needs_lrz_disable && program.stage == Stage::Fragment &&
         !program.info.stores_frag_depth && !program.blocks.empty()) {
         IR::Block& entry{*program.blocks.front()};
         IR::IREmitter ir{entry, entry.begin()};

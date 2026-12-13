@@ -6,11 +6,13 @@
 #pragma once
 
 #include <array>
+#include <span>
 #include <utility>
 #include <vector>
 #include "common/container/unordered_map.h"
 
 #include "common/common_types.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/program_header.h"
 #include "shader_recompiler/shader_info.h"
 #include "shader_recompiler/stage.h"
@@ -145,6 +147,10 @@ public:
         return stage;
     }
 
+    [[nodiscard]] std::span<const Ampere::Instruction> DirectFragment() const noexcept {
+        return direct_fragment;
+    }
+
     [[nodiscard]] u32 StartAddress() const noexcept {
         return start_address;
     }
@@ -165,6 +171,7 @@ public:
     }
 
 protected:
+    std::span<const Ampere::Instruction> direct_fragment;
     ProgramHeader sph{};
     std::array<u32, 8> gp_passthrough_mask{};
     std::array<u32, 3> mesh_registers{};

@@ -128,10 +128,11 @@ protected:
     /// With a v2 cache, a captured program it holds a record of isn't lowered again.
     void InitializeNativeCode(std::shared_ptr<const LoweredNativeCode> lowered,
                               u32 source_header_size = 128, bool geometry_stage = false,
-                              ShaderCacheV2::Cache* cache_v2 = nullptr);
+                              ShaderCacheV2::Cache* cache_v2 = nullptr, bool try_direct = false);
     std::shared_ptr<const LoweredNativeCode> LowerNativeCode(u32 source_header_size,
                                                           bool geometry_stage,
-                                                          ShaderCacheV2::Cache* cache_v2);
+                                                          ShaderCacheV2::Cache* cache_v2,
+                                                          bool try_direct);
     size_t native_source_size{};
     std::shared_ptr<const LoweredNativeCode> lowered_native;
     std::shared_ptr<const ShaderCacheV2::ProgramRecord> program_record;
@@ -177,7 +178,7 @@ public:
                                  Tegra::Engines::Maxwell3D::Regs::ShaderType program,
                                  GPUVAddr program_base_, u32 start_address_,
                                  std::shared_ptr<const LoweredNativeCode> lowered_native_ = {},
-                                 ShaderCacheV2::Cache* cache_v2 = nullptr);
+                                 ShaderCacheV2::Cache* cache_v2 = nullptr, bool try_direct = false);
 
     ~GraphicsEnvironment() override = default;
 

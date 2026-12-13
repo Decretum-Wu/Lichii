@@ -1,12 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "common/logging.h"
 #include "shader_recompiler/exception.h"
+#include "shader_recompiler/frontend/ampere/direct_fragment.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "video_core/shader_jobs.h"
 #include "video_core/shader_stage_translation.h"
 
 namespace VideoCommon {
+
+Shader::IR::Program TranslateGraphicsStage(ShaderPools& pools, Shader::Environment& env,
+                                          u32 cfg_offset, bool exits_to_dispatcher,
+                                          const Shader::HostTranslateInfo& host_info) {
+    if (!env.DirectFragment().empty()) {
+        try {
+            return Shader::Ampere::TranslateFragment(pools.inst, pools.block, env, host_info);
+        } catch (const Shader::Exception& error) {
+            LOG_WARNING(Shader, "Ampere IR: retrying fragment via Maxwell: {}", error.what());
+        }
+    }
+    Shader::Maxwell::Flow::CFG cfg{env, pools.flow_block, cfg_offset, exits_to_dispatcher};
+    return Shader::Maxwell::TranslateProgram(pools.inst, pools.block, env, cfg, host_info);
+}
 
 Shader::IR::Program StageTranslation::Take() {
     if (exception) {
@@ -24,10 +40,8 @@ void TranslateStages(ShaderJobScheduler& jobs, std::span<StageTranslation> stage
         StageTranslation& stage = stages[index];
         const auto begin = std::chrono::steady_clock::now();
         try {
-            Shader::Maxwell::Flow::CFG cfg{*stage.env, stage.pools->flow_block, stage.cfg_offset,
-                                           stage.exits_to_dispatcher};
-            stage.program = Shader::Maxwell::TranslateProgram(stage.pools->inst, stage.pools->block,
-                                                              *stage.env, cfg, host_info);
+            stage.program = TranslateGraphicsStage(*stage.pools, *stage.env, stage.cfg_offset,
+                                                   stage.exits_to_dispatcher, host_info);
         } catch (...) {
             stage.exception = std::current_exception();
         }

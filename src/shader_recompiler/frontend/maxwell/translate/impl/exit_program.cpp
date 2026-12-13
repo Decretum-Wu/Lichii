@@ -7,9 +7,8 @@
 #include "shader_recompiler/frontend/maxwell/translate/impl/impl.h"
 
 namespace Shader::Maxwell {
-namespace {
-void ExitFragment(TranslatorVisitor& v) {
-    const ProgramHeader sph{v.env.SPH()};
+void TranslatorVisitor::ExitFragment() {
+    const ProgramHeader sph{env.SPH()};
     IR::Reg src_reg{IR::Reg::R0};
     for (u32 render_target = 0; render_target < 8; ++render_target) {
         if (!sph.ps.HasOutputComponents(render_target)) {
@@ -21,23 +20,22 @@ void ExitFragment(TranslatorVisitor& v) {
                 ++src_reg;
                 continue;
             }
-            v.ir.SetFragColor(render_target, component, v.F(src_reg));
+            ir.SetFragColor(render_target, component, F(src_reg));
             ++src_reg;
         }
     }
     if (sph.ps.omap.sample_mask != 0) {
-        v.ir.SetSampleMask(v.X(src_reg));
+        ir.SetSampleMask(X(src_reg));
     }
     if (sph.ps.omap.depth != 0) {
-        v.ir.SetFragDepth(v.F(src_reg + 1));
+        ir.SetFragDepth(F(src_reg + 1));
     }
 }
-} // Anonymous namespace
 
 void TranslatorVisitor::EXIT(u64) {
     switch (env.ShaderStage()) {
     case Stage::Fragment:
-        ExitFragment(*this);
+        ExitFragment();
         break;
     default:
         break;

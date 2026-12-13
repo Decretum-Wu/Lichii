@@ -28,6 +28,7 @@ struct LoweredNativeCode {
     /// Shader header, lowered instructions with Maxwell scheduling words, then the native
     /// address map (what the environment's `code` used to be filled with).
     std::vector<u64> code;
+    std::vector<Shader::Ampere::Instruction> direct_fragment;
     std::vector<Shader::Ampere::Instruction> trap_prefix;
     /// Bytes of the native program that were read, header included.
     size_t source_size{};

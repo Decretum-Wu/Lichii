@@ -165,29 +165,7 @@ void TranslatorVisitor::IPA(u64 insn) {
     const IR::Attribute attribute{ipa.attribute};
     IR::F32 value{is_indexed ? ir.GetAttributeIndexed(X(ipa.index_reg))
                              : ir.GetAttribute(attribute)};
-    const bool is_legacy{IR::IsLegacyAttribute(attribute)};
-    if (IR::IsGeneric(attribute) || is_legacy) {
-        bool is_perspective{is_legacy &&
-                            ipa.interpolation_mode != InterpolationMode::Sc};
-        if (!is_legacy) {
-            const ProgramHeader& sph{env.SPH()};
-            const u32 attr_index{IR::GenericAttributeIndex(attribute)};
-            const std::array input_map{sph.ps.GenericInputMap(attr_index)};
-            Shader::PixelImap effective_imap{Shader::PixelImap::Unused};
-            for (const Shader::PixelImap component : input_map) {
-                if (component != Shader::PixelImap::Unused) {
-                    effective_imap = component;
-                    break;
-                }
-            }
-            is_perspective = effective_imap == Shader::PixelImap::Perspective ||
-                             effective_imap == Shader::PixelImap::Unused;
-        }
-        if (is_perspective) {
-            const IR::F32 position_w{ir.GetAttribute(IR::Attribute::PositionW)};
-            value = ir.FPMul(value, position_w);
-        }
-    }
+    value = InterpolatedAttribute(attribute, value, ipa.interpolation_mode == InterpolationMode::Sc);
     if (ipa.interpolation_mode == InterpolationMode::Multiply) {
         value = ir.FPMul(value, F(ipa.multiplier));
     }
@@ -203,6 +181,21 @@ void TranslatorVisitor::IPA(u64 insn) {
     }
 
     F(ipa.dest_reg, value);
+}
+
+IR::F32 TranslatorVisitor::InterpolatedAttribute(IR::Attribute attribute, IR::F32 value,
+                                                 bool constant) {
+    bool perspective{IR::IsLegacyAttribute(attribute) && !constant};
+    if (IR::IsGeneric(attribute)) {
+        perspective = true;
+        for (const auto component : env.SPH().ps.GenericInputMap(IR::GenericAttributeIndex(attribute))) {
+            if (component != PixelImap::Unused) {
+                perspective = component == PixelImap::Perspective;
+                break;
+            }
+        }
+    }
+    return perspective ? IR::F32{ir.FPMul(value, ir.GetAttribute(IR::Attribute::PositionW))} : value;
 }
 
 } // namespace Shader::Maxwell

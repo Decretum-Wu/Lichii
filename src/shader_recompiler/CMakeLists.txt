@@ -59,6 +59,8 @@ add_library(shader_recompiler STATIC
     frontend/ir/type.h
     frontend/ir/value.cpp
     frontend/ir/value.h
+    frontend/ampere/direct_fragment.cpp
+    frontend/ampere/direct_fragment.h
     frontend/ampere/lower_to_maxwell.h
     frontend/ampere/program_override.h
     frontend/ampere/program_address_map.h

@@ -34,6 +34,10 @@ struct ShaderPools {
     Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_block{32};
 };
 
+[[nodiscard]] Shader::IR::Program TranslateGraphicsStage(ShaderPools& pools, Shader::Environment& env,
+                                                         u32 cfg_offset, bool exits_to_dispatcher,
+                                                         const Shader::HostTranslateInfo& host_info);
+
 /// One graphics stage of a pipeline translated on a CPU worker of the shader jobs, so the stages
 /// of a pipeline translate at once (shader cache v2). Each stage has its own environment and IR
 /// pools: an environment memoizes what it reads, and pools are not thread-safe.

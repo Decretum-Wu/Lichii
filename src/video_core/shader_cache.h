@@ -159,6 +159,7 @@ protected:
 
     /// The v2 cache that records the native programs lowered here, while one is open
     ShaderCacheV2::Cache* shader_cache_v2{};
+    bool try_direct_fragment{};
 
 private:
     friend struct ShaderCacheTestAccess;

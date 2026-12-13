@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <thread>
 #include <filesystem>
@@ -32,6 +33,7 @@
 #include <ranges>
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/exception.h"
+#include "shader_recompiler/frontend/ampere/direct_fragment.h"
 #include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
 #include "shader_recompiler/frontend/ampere/trap_guards.h"
 #include "shader_recompiler/frontend/ampere/program_override.h"
@@ -184,7 +186,7 @@ static std::string_view StageToPrefix(Shader::Stage stage) {
     }
 }
 
-static void DumpImpl(u64 /*pipeline_hash*/, u64 shader_hash, std::span<const u64> code,
+static void DumpImpl(u64 /*pipeline_hash*/, u64 shader_hash, std::span<const std::byte> code,
                      [[maybe_unused]] u32 read_highest, [[maybe_unused]] u32 read_lowest,
                      u32 initial_offset, Shader::Stage stage) {
     const auto dump_dir{Common::FS::GetEdenPath(Common::FS::EdenPath::DumpDir)};
@@ -198,9 +200,8 @@ static void DumpImpl(u64 /*pipeline_hash*/, u64 shader_hash, std::span<const u64
                                 Settings::GetCurrentProgramID(), shader_hash, prefix)};
     std::fstream shader_file(name, std::ios::out | std::ios::binary);
     ASSERT(initial_offset % sizeof(u64) == 0);
-    const size_t jump_index = initial_offset / sizeof(u64);
     const size_t code_size = code.size_bytes() - initial_offset;
-    shader_file.write(reinterpret_cast<const char*>(&code[jump_index]), code_size);
+    shader_file.write(reinterpret_cast<const char*>(code.data() + initial_offset), code_size);
 
     // + 1 instruction, due to the fact that we skip the final self branch instruction in the code,
     // but we need to consider it for padding, otherwise nvdisasm rages.
@@ -235,6 +236,15 @@ std::array<u32, 3> GenericEnvironment::WorkgroupSize() const {
 }
 
 u64 GenericEnvironment::ReadInstruction(u32 address) {
+    if (!direct_fragment.empty()) {
+        auto lowered = LowerNativeProgram(direct_fragment, {});
+        if (!lowered) {
+            throw Shader::RuntimeError("Native fragment fallback failed: {}", lowered.error);
+        }
+        code = std::move(MakeLoweredNativeCode(direct_fragment, sph, 128, {}, lowered)->code);
+        cached_highest = static_cast<u32>((code.size() - 1) * sizeof(u64));
+        direct_fragment = {};
+    }
     read_lowest = (std::min)(read_lowest, address);
     read_highest = (std::max)(read_highest, address);
 
@@ -346,7 +356,7 @@ size_t GenericEnvironment::ReadSizeBytes() const noexcept {
 
 bool GenericEnvironment::CanBeSerialized() const noexcept {
     // Read properties, the texture markers and the local layout are four more values.
-    return !has_unbound_instructions &&
+    return (!lowered_native || lowered_native->direct_fragment.empty()) && !has_unbound_instructions &&
            std::max({texture_types.size(), texture_pixel_formats.size(), cbuf_values.size() + 4,
                      storage_pointer_types.size(), cbuf_replacements.size()}) <=
                MAX_RECORDED_VALUES;
@@ -368,7 +378,12 @@ u64 GenericEnvironment::CalculateHash() const {
 }
 
 void GenericEnvironment::Dump(u64 pipeline_hash, u64 shader_hash) {
-    DumpImpl(pipeline_hash, shader_hash, code, read_highest, read_lowest, initial_offset, stage);
+    if (!direct_fragment.empty()) {
+        DumpImpl(pipeline_hash, shader_hash, std::as_bytes(direct_fragment), 0, 0, 0, stage);
+        return;
+    }
+    DumpImpl(pipeline_hash, shader_hash, std::as_bytes(std::span{code}), read_highest, read_lowest,
+             initial_offset, stage);
 }
 
 void GenericEnvironment::Serialize(std::ostream& file, u32 read_properties) const {
@@ -603,9 +618,9 @@ private:
 // environments built later for its pipelines receive that result instead of lowering again.
 void GenericEnvironment::InitializeNativeCode(std::shared_ptr<const LoweredNativeCode> lowered,
                                               u32 source_header_size, bool geometry_stage,
-                                              ShaderCacheV2::Cache* cache_v2) {
+                                              ShaderCacheV2::Cache* cache_v2, bool try_direct) {
     if (!lowered) {
-        lowered = LowerNativeCode(source_header_size, geometry_stage, cache_v2);
+        lowered = LowerNativeCode(source_header_size, geometry_stage, cache_v2, try_direct);
     }
     if (!Shader::Ampere::VerifyTrapGuards(lowered->trap_prefix, [&](u32 bank, u32 offset) {
             return ReadTrapGuardConstant(bank, offset);
@@ -617,13 +632,14 @@ void GenericEnvironment::InitializeNativeCode(std::shared_ptr<const LoweredNativ
     }
     native_source_size = lowered->source_size;
     code = lowered->code;
+    direct_fragment = lowered->direct_fragment;
     cached_lowest = 0;
     cached_highest = static_cast<u32>((code.size() - 1) * sizeof(u64));
     lowered_native = std::move(lowered);
 }
 
 std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(
-    u32 source_header_size, bool geometry_stage, ShaderCacheV2::Cache* cache_v2) {
+    u32 source_header_size, bool geometry_stage, ShaderCacheV2::Cache* cache_v2, bool try_direct) {
     using Shader::Ampere::Instruction;
     using Clock = std::chrono::steady_clock;
     const Clock::time_point capture_begin = cache_v2 ? Clock::now() : Clock::time_point{};
@@ -684,16 +700,33 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(
     // A program the v2 cache holds a record of from this build's lowering is not lowered again:
     // the lowering depends on nothing else. Every check below still runs on its code.
     ShaderCacheV2::FoundProgram found;
-    if (cache_v2) {
+    std::shared_ptr<const LoweredNativeCode> result;
+    const auto direct_inputs = try_direct && stage == Shader::Stage::Fragment
+                                   ? Shader::Ampere::AnalyzeFragment(native)
+                                   : std::nullopt;
+    if (direct_inputs) {
+        constexpr u64 DirectFragmentTag = 0x4e5832414d504952ULL;
+        auto direct = std::make_shared<LoweredNativeCode>();
+        direct->native_program_key = Shader::Ampere::NativeProgramKey(native);
+        direct->source_size = native_header_size + native.size() * sizeof(Instruction);
+        direct->direct_fragment = native;
+        direct->texture_bound = direct_inputs->texture_buffer;
+        direct->code.resize(sizeof(sph) / sizeof(u64));
+        std::memcpy(direct->code.data(), &sph, sizeof(sph));
+        direct->code.push_back(direct->native_program_key);
+        direct->code.push_back(DirectFragmentTag);
+        result = std::move(direct);
+    } else if (cache_v2) {
         found = cache_v2->FindProgram(ShaderCacheV2::MakeProgramKeyInputs(
             stage, native_header_size, sph, native, inputs, verified_traps));
+        result = found.code;
     }
     const Clock::time_point lookup_end = cache_v2 ? Clock::now() : Clock::time_point{};
     Shader::Ampere::LoweredProgram lowered;
-    if (!found.code) {
+    if (!result) {
         lowered = LowerNativeProgram(native, inputs);
     }
-    if (cache_v2) {
+    if (cache_v2 && !direct_inputs) {
         const auto nanoseconds = [](Clock::duration duration) {
             return static_cast<u64>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
@@ -744,7 +777,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(
             }
         }
     }
-    if (!found.code && !lowered) {
+    if (!result && !lowered) {
         if (const char* directory = std::getenv("EDEN_NATIVE_SHADER_OVERRIDE_DIR")) {
             const auto key = fmt::format("{:016x}", Shader::Ampere::NativeProgramKey(native));
             const auto folder = std::filesystem::path{directory};
@@ -797,7 +830,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(
             }
         }
     }
-    if (!found.code && !lowered) {
+    if (!result && !lowered) {
         const size_t failed = lowered.error_offset / sizeof(Shader::Ampere::Instruction);
         const auto words = failed < native.size() ? native[failed].words : std::array<u32, 4>{};
         throw Shader::RuntimeError(
@@ -805,7 +838,6 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(
             program_base, lowered.error_offset, lowered.error, words[0] & 0xfff, words[0],
             words[1], words[2], words[3]);
     }
-    std::shared_ptr<const LoweredNativeCode> result = found.code;
     if (!result) {
         result = MakeLoweredNativeCode(native, sph, native_header_size, verified_traps, lowered);
     }
@@ -835,6 +867,9 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(
             }
         }
     }
+    if (!result->direct_fragment.empty()) {
+        return result;
+    }
     if (found.code) {
         LOG_DEBUG(Shader, "Native shader at {:#x} from its v2 record: {} source bytes",
                   program_base, result->source_size);
@@ -856,7 +891,7 @@ GraphicsEnvironment::GraphicsEnvironment(Tegra::Engines::Maxwell3D& maxwell3d_,
                                          Maxwell::ShaderType program, GPUVAddr program_base_,
                                          u32 start_address_,
                                          std::shared_ptr<const LoweredNativeCode> lowered_native_,
-                                         ShaderCacheV2::Cache* cache_v2)
+                                         ShaderCacheV2::Cache* cache_v2, bool try_direct)
     : GenericEnvironment{gpu_memory_, program_base_, start_address_}, maxwell3d{&maxwell3d_} {
     gpu_memory->ReadBlock(program_base + start_address, &sph, sizeof(sph));
     initial_offset = sizeof(sph);
@@ -1003,7 +1038,7 @@ GraphicsEnvironment::GraphicsEnvironment(Tegra::Engines::Maxwell3D& maxwell3d_,
                      static_cast<u32>(regs.tessellation.params.output_primitives.Value()),
                      regs.patch_vertices);
         }
-        InitializeNativeCode(std::move(lowered_native_), 128, geometry, cache_v2);
+        InitializeNativeCode(std::move(lowered_native_), 128, geometry, cache_v2, try_direct);
     }
     const u64 local_size{sph.LocalMemorySize()};
     ASSERT(local_size <= (std::numeric_limits<u32>::max)());
@@ -1370,7 +1405,8 @@ size_t FileEnvironment::MemorySize() const {
 }
 
 void FileEnvironment::Dump(u64 pipeline_hash, u64 shader_hash) {
-    DumpImpl(pipeline_hash, shader_hash, code, read_highest, read_lowest, initial_offset, stage);
+    DumpImpl(pipeline_hash, shader_hash, std::as_bytes(std::span{code}), read_highest, read_lowest,
+             initial_offset, stage);
 }
 
 u32 FileEnvironment::TranslateProgramAddress(u32 address) const {

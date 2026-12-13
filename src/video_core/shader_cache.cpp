@@ -261,7 +261,7 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
                     const Nx2Profile::Scope profile_scope{Nx2Profile::Zone::ShaderCapture};
                     GraphicsEnvironment env{*maxwell3d, *gpu_memory, program,
                                             native ? shader_addr : base_addr, start_address, {},
-                                            shader_cache_v2};
+                                            shader_cache_v2, try_direct_fragment};
                     shader_info = MakeShaderInfo(env, *cpu_shader_addr);
                 } catch (const Shader::Exception&) {
                     RememberRejection(*cpu_shader_addr, shader_addr, seen_map_serial);

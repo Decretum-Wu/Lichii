@@ -31,6 +31,7 @@
 #include "shader_recompiler/stage.h"
 #include "tests/core/system_test_context.h"
 #include "video_core/engines/kepler_compute.h"
+#include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
 #include "video_core/macro.h"
 #include "video_core/memory_manager.h"
@@ -466,6 +467,67 @@ void SetEnvironment(const char* name, const std::string& value) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("Ampere IR captures complete fragments without reusing or publishing Maxwell records",
+          "[video_core][shader_cache_v2][ampere_direct]") {
+    NativeComputeFixture fixture;
+    using Engine = Tegra::Engines::Maxwell3D;
+    const auto engine = std::make_unique<Engine>(*fixture.memory);
+    engine->SetNativeTuringMacroMode(true);
+    constexpr auto pixel = Engine::Regs::ShaderType::Pixel;
+    constexpr std::array code{
+        Instruction{{0x00047326, 0xff, 0xe0020, 0}},
+        Instruction{{0x00057326, 0xff, 0xe0021, 0}},
+        Instruction{{0x04007b60, 0x30801105, 0x001e0f02, 0}}, Exit,
+    };
+    const auto address = fixture.Place(128, code) - 128;
+    TempDir temp;
+    const auto file = temp.path / "cache.bin";
+    {
+        V2::Cache empty{temp.path / "empty.bin"};
+        VideoCommon::GraphicsEnvironment initial{*engine, *fixture.memory, pixel, address, 0, {},
+                                                 &empty};
+        const auto record = initial.TakeProgramRecord();
+        REQUIRE(record);
+        WriteLog(file, std::span{record.get(), 1});
+    }
+    const auto log = V2::ReadLogFile(file);
+    V2::Cache cache{file};
+    cache.LoadPrograms(log.parsed.live);
+    VideoCommon::GraphicsEnvironment standard{*engine, *fixture.memory, pixel, address, 0, {}, &cache};
+    REQUIRE(standard.DirectFragment().empty());
+    REQUIRE_FALSE(standard.TakeProgramRecord());
+    REQUIRE(standard.CanBeSerialized());
+    VideoCommon::GraphicsEnvironment direct{*engine, *fixture.memory, pixel, address, 0, {}, &cache,
+                                            true};
+    REQUIRE(direct.DirectFragment().size() == code.size());
+    CHECK(direct.Analyze() != standard.Analyze());
+    CHECK(direct.SourceSizeBytes() == 128 + sizeof(code));
+    CHECK(direct.TextureBoundBuffer() == 2);
+    CHECK_FALSE(direct.CanBeSerialized());
+    CHECK_FALSE(direct.TakeProgramRecord());
+    VideoCommon::GraphicsEnvironment retry{*engine, *fixture.memory, pixel, address, 0,
+                                           direct.LoweredNative()};
+    retry.SetCachedSize(direct.CachedSizeBytes());
+    REQUIRE(retry.DirectFragment().size() == code.size());
+    CHECK(retry.ReadInstruction(sizeof(Shader::ProgramHeader)) ==
+          standard.ReadInstruction(sizeof(Shader::ProgramHeader)));
+    CHECK(retry.DirectFragment().empty());
+    CHECK_FALSE(retry.CanBeSerialized());
+    CHECK_FALSE(direct.DirectFragment().empty());
+    const std::array predicated{Instruction{{0x00000802, 0x3f800000, 0xf00, 0}}, Exit};
+    fixture.Place(128, predicated);
+    VideoCommon::GraphicsEnvironment fallback{*engine, *fixture.memory, pixel, address, 0, {},
+                                              &cache, true};
+    CHECK(fallback.DirectFragment().empty());
+    CHECK(fallback.CanBeSerialized());
+    CHECK(fallback.TakeProgramRecord());
+    engine->SetNativeTuringMacroMode(false);
+    VideoCommon::GraphicsEnvironment legacy{*engine, *fixture.memory, pixel, address, 0, {}, &cache,
+                                            true};
+    CHECK_FALSE(legacy.IsNativeProgram());
+    CHECK(legacy.DirectFragment().empty());
+}
 
 TEST_CASE("Shader cache v2: compute environments take recorded programs with every check",
           "[video_core][shader_cache_v2]") {
