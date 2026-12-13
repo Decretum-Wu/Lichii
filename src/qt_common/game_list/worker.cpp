@@ -1064,7 +1064,7 @@ void GameListWorker::PublishRows(const Scan::Cache& cache, bool reset) {
 
 QFuture<bool> GameListWorker::CheckWatchChanges(const QStringList& paths) const {
     return QtConcurrent::run([paths, directories = watched_directories, files = watched_files,
-                              storage = VerifyStorage(paths)] {
+                              roots = loose_roots, storage = VerifyStorage(paths)] {
         if (storage) {
             return true;
         }
@@ -1079,6 +1079,11 @@ QFuture<bool> GameListWorker::CheckWatchChanges(const QStringList& paths) const 
                                       });
         };
         for (const auto& path : paths) {
+            if (std::ranges::any_of(roots, [&](const auto& root) {
+                    return Scan::InDirectory(path, root);
+                })) {
+                return true;
+            }
             const auto dir = directories.constFind(path);
             if (dir == directories.cend()) {
                 if (!files.contains(path) || !unchanged(path)) {
@@ -1259,6 +1264,7 @@ void GameListWorker::run() {
             const bool stat = !cached || FileAffected(changed_paths, path);
             const auto stamp = stat ? Scan::ReadStamp(path) : std::optional{cached->stamp};
             if (!stamp || stamp->size < 0) {
+                stable = false;
                 continue;
             }
             source.watch_files.append(path);
@@ -1302,6 +1308,8 @@ void GameListWorker::run() {
                         }
                         if (const auto sidecar_stamp = Scan::ReadStamp(sidecar)) {
                             sidecars.insert(sidecar, *sidecar_stamp);
+                        } else {
+                            stable = false;
                         }
                     }
                 }
@@ -1429,8 +1437,8 @@ void GameListWorker::run() {
                 if (row.can_forward && row.program_id != 0) {
                     application_paths.try_emplace(row.program_id, row.path.toStdString());
                 }
-                if (row.loose) {
-                    loose_dumps.insert(row.path);
+                if (row.loose && loose_dumps.insert(row.path).second) {
+                    loose_roots.append(Scan::ToString(LooseDumpContentDir(row.path.toStdString())));
                 }
             }
         }

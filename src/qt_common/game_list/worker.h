@@ -96,6 +96,7 @@ private:
     bool publish_snapshot;
     QHash<QString, GameListScanCache::Directory> watched_directories;
     QHash<QString, GameListScanCache::Stamp> watched_files;
+    QStringList loose_roots;
 
     GameListPatchCache patch_cache;
     QMap<quint64, QByteArray> title_configurations;
