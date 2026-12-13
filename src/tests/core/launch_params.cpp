@@ -61,6 +61,54 @@ TEST_CASE("LaunchInformationText finds the option among other arguments", "[core
     CHECK(both->find("Usage: lichii") != std::string::npos);
 }
 
+TEST_CASE("Qt shortcuts survive both startup parses", "[core][launch_params]") {
+    for (const char* option : {"-qlaunch", "-hlaunch", "-setup"}) {
+        for (const bool fullscreen : {false, true}) {
+            CAPTURE(option, fullscreen);
+            std::vector<std::string> args{"lichii"};
+            if (fullscreen) {
+                args.emplace_back("-f");
+            }
+            args.emplace_back(option);
+            CHECK_FALSE(Information(args).has_value());
+            const auto launch = Parse(args);
+            CHECK(launch.launch_qlaunch == (args.back() == "-qlaunch"));
+            CHECK(launch.launch_hlaunch == (args.back() == "-hlaunch"));
+            CHECK(launch.launch_setup == (args.back() == "-setup"));
+            CHECK(launch.fullscreen == fullscreen);
+            CHECK(launch.filepath.empty());
+            CHECK(launch.selected_user_name == "");
+            CHECK_FALSE(launch.selected_user.has_value());
+            CHECK_FALSE(launch.force_single_core);
+        }
+    }
+}
+
+TEST_CASE("Qt shortcuts respect option values and positional paths", "[core][launch_params]") {
+    const auto values = Parse({"lichii", "-u", "-qlaunch", "--game", "-hlaunch", "-x", "-setup"});
+    CHECK(values.selected_user_name == "-qlaunch");
+    CHECK(values.filepath == "-hlaunch");
+    CHECK(values.log_filter == "-setup");
+    CHECK_FALSE(values.launch_qlaunch);
+    CHECK_FALSE(values.launch_hlaunch);
+    CHECK_FALSE(values.launch_setup);
+
+    const auto mixed = Parse({"lichii", "game.nsp", "-qlaunch", "-fsu2"});
+    CHECK(mixed.filepath == "game.nsp");
+    CHECK(mixed.launch_qlaunch);
+    CHECK(mixed.fullscreen);
+    CHECK(mixed.force_single_core);
+    CHECK(mixed.selected_user == 2);
+
+    const auto escaped = Parse({"lichii", "-f", "--", "-qlaunch"});
+    CHECK(escaped.launch_qlaunch);
+    CHECK(escaped.fullscreen);
+    CHECK(escaped.filepath.empty());
+    CHECK(Parse({"lichii", "--", "-h"}).filepath == "-h");
+    CHECK_FALSE(Information({"lichii", "--", "game.nsp", "-h"}).has_value());
+    CHECK(Information({"lichii", "-qlaunch", "-h"}).has_value());
+}
+
 TEST_CASE("-d and --debug take a GDB stub port from 1 to 65535", "[core][launch_params]") {
     CHECK(Parse({"lichii", "-d", "6545"}).override_gdb_port == 6545);
     CHECK(Parse({"lichii", "--debug", "1", "-g", "game.nsp"}).override_gdb_port == 1);

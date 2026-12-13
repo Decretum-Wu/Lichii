@@ -30,10 +30,7 @@ namespace {
 // Without a system -u is not looked up.
 LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w[]) noexcept {
     LaunchParams p{};
-    // 0 restarts getopt, so a second parse in the same process starts over.
-    optind = 0;
-
-    int option_index = 0;
+    static constexpr char short_options[] = "d:c:fhg:m:p:u:vi:nsx";
     static struct option long_options[] = {
         // clang-format off
         {"debug", required_argument, 0, 'd'},
@@ -65,9 +62,22 @@ LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w
         // clang-format on
     };
 
+    // Reset getopt on argv[0] alone so both startup parses can inspect argv[1] before getopt does.
+    optind = 0;
+    getopt_long(1, argv, short_options, long_options, nullptr);
+    bool end_of_options = false;
     while (optind < argc) {
-        if (int arg = getopt_long(argc, argv, "d:c:fhg:m:p:u:vi:nsx", long_options, &option_index); arg != -1) {
-            switch (arg) {
+        const std::string_view token{argv[optind]};
+        if (token == "-hlaunch") {
+            p.launch_hlaunch = true;
+        } else if (token == "-qlaunch") {
+            p.launch_qlaunch = true;
+        } else if (token == "-setup") {
+            p.launch_setup = true;
+        } else if (!end_of_options && token == "--") {
+            end_of_options = true;
+        } else if (!end_of_options && token.size() > 1 && token.front() == '-') {
+            switch (getopt_long(argc, argv, short_options, long_options, nullptr)) {
             case 'd': {
                 char* end = nullptr;
                 const long port = std::strtol(optarg, &end, 10);
@@ -218,29 +228,16 @@ LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w
                 }
                 break;
             }
+            continue;
         } else {
-            if (optind >= argc) {
-                break;
-            }
-            // only kept due to shortcuts made by Qt frontend which use "-qlaunch"
-            if (strcmp(argv[optind], "-hlaunch") == 0) {
-                p.launch_hlaunch = true;
-            } else if (strcmp(argv[optind], "-qlaunch") == 0) {
-                p.launch_qlaunch = true;
-            } else if (strcmp(argv[optind], "-setup") == 0) {
-                p.launch_setup = true;
-            } else {
-                // qt feeds utf8 data, sdl frontend feeds raw utf16 data
+            // qt feeds utf8 data, sdl frontend feeds raw utf16 data
 #ifdef _WIN32
-                p.filepath = argv_w != nullptr
-                    ? Common::UTF16ToUTF8(argv_w[optind])
-                    : argv[optind];
+            p.filepath = argv_w != nullptr ? Common::UTF16ToUTF8(argv_w[optind]) : argv[optind];
 #else
-                p.filepath = argv[optind];
+            p.filepath = argv[optind];
 #endif
-            }
-            optind++;
         }
+        ++optind;
     }
     p.argv0 = argv[0];
     return p;
