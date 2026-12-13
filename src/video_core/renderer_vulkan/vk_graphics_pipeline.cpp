@@ -1549,17 +1549,19 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
             }
             const Shader::Info& info{stage_infos[stage]};
             const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
-            const auto cbuf_address{[&cbufs](u32 cbuf) -> GPUVAddr {
-                return cbuf < cbufs.size() && cbufs[cbuf].enabled ? cbufs[cbuf].address
-                                                                  : GPUVAddr{};
+            const auto cbuf_address{[&cbufs](u32 cbuf) -> VideoCommon::CbufBinding {
+                return cbuf < cbufs.size() && cbufs[cbuf].enabled
+                           ? VideoCommon::CbufBinding{cbufs[cbuf].address, cbufs[cbuf].size}
+                           : VideoCommon::CbufBinding{};
             }};
             const auto storage_base{[&](u32 binding) -> GPUVAddr {
                 if (binding >= info.storage_buffers_descriptors.size()) {
                     return 0;
                 }
                 const auto& desc = info.storage_buffers_descriptors[binding];
-                const GPUVAddr cbuf = cbuf_address(desc.cbuf_index);
-                if (cbuf == 0) {
+                const GPUVAddr descriptor_addr = VideoCommon::ResolveCbufWordAddress(
+                    cbuf_address, desc.cbuf_index, desc.cbuf_offset, sizeof(u64));
+                if (descriptor_addr == 0) {
                     return 0;
                 }
                 if (const GPUVAddr bound =
@@ -1567,7 +1569,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                     bound != 0) [[likely]] {
                     return bound;
                 }
-                GPUVAddr base = read_u64(cbuf + desc.cbuf_offset);
+                GPUVAddr base = read_u64(descriptor_addr);
                 if (base != 0 && desc.indirect_offset != ~0U) {
                     base = read_u64(base + desc.indirect_offset);
                 }
@@ -1819,20 +1821,22 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
             }
             const Shader::Info& info{stage_infos[stage]};
             const auto& cbufs{view.state.shader_stages[stage].const_buffers};
-            const auto cbuf_address{[&cbufs](u32 cbuf) -> GPUVAddr {
-                return cbuf < cbufs.size() && cbufs[cbuf].enabled ? cbufs[cbuf].address
-                                                                  : GPUVAddr{};
+            const auto cbuf_address{[&cbufs](u32 cbuf) -> VideoCommon::CbufBinding {
+                return cbuf < cbufs.size() && cbufs[cbuf].enabled
+                           ? VideoCommon::CbufBinding{cbufs[cbuf].address, cbufs[cbuf].size}
+                           : VideoCommon::CbufBinding{};
             }};
             const auto storage_base{[&](u32 binding) -> GPUVAddr {
                 if (binding >= info.storage_buffers_descriptors.size()) {
                     return 0;
                 }
                 const auto& desc = info.storage_buffers_descriptors[binding];
-                const GPUVAddr cbuf = cbuf_address(desc.cbuf_index);
-                if (cbuf == 0) {
+                const GPUVAddr descriptor_addr = VideoCommon::ResolveCbufWordAddress(
+                    cbuf_address, desc.cbuf_index, desc.cbuf_offset, sizeof(u64));
+                if (descriptor_addr == 0) {
                     return 0;
                 }
-                const GPUVAddr base = read_u64(cbuf + desc.cbuf_offset);
+                const GPUVAddr base = read_u64(descriptor_addr);
                 return base & storage_align_mask;
             }};
             const auto read_raw{[&](const auto& desc, u32 index) -> u32 {
@@ -2321,8 +2325,10 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
             }
         }
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
-        const auto cbuf_address{[&cbufs](u32 cbuf) -> GPUVAddr {
-            return cbuf < cbufs.size() && cbufs[cbuf].enabled ? cbufs[cbuf].address : GPUVAddr{};
+        const auto cbuf_address{[&cbufs](u32 cbuf) -> VideoCommon::CbufBinding {
+            return cbuf < cbufs.size() && cbufs[cbuf].enabled
+                       ? VideoCommon::CbufBinding{cbufs[cbuf].address, cbufs[cbuf].size}
+                       : VideoCommon::CbufBinding{};
         }};
         // Records each handle computed at draw time (ComputedHandlesChanged evaluates them again):
         // one entry per descriptor, and its elements' values in order.
@@ -3080,9 +3086,10 @@ bool GraphicsPipeline::ComputedHandlesChanged() const {
         bool changed{};
         VideoCommon::EvaluateTextureHandles(
             info, program, *gpu_memory,
-            [&](u32 cbuf) -> GPUVAddr {
-                return cbuf < cbufs.size() && cbufs[cbuf].enabled ? cbufs[cbuf].address
-                                                                  : GPUVAddr{};
+            [&](u32 cbuf) -> VideoCommon::CbufBinding {
+                return cbuf < cbufs.size() && cbufs[cbuf].enabled
+                           ? VideoCommon::CbufBinding{cbufs[cbuf].address, cbufs[cbuf].size}
+                           : VideoCommon::CbufBinding{};
             },
             device.GetStorageBufferAlignment(), handle.count, [&](u32 element, u32 value) {
                 changed |= value != delta_computed_values[handle.first_value + element];

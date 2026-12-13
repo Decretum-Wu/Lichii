@@ -281,6 +281,8 @@ private:
 
     void SetDefaultUIGeometry();
     void RestoreUIState();
+    /// Checks the window and view actions as UISettings says and applies them.
+    void SyncUIActions();
 
     void ConnectWidgetEvents();
     void ConnectMenuEvents();
@@ -429,6 +431,11 @@ private slots:
     void OnApplyRecommendedSettings();
     void OnRestorePreviousSettings();
     void OnDataDialog();
+    void OnExportSettings();
+    void OnImportSettings();
+    void OnUndoSettingsImport();
+    /// Writes the settings files with replace and loads them again in the running launcher.
+    bool ReplaceSettingsFiles(const std::function<bool()>& replace);
     void OnFocusLibrarySearch();
     void OnToggleStatusBar();
     void OnTogglePerfOverlay();
@@ -549,6 +556,7 @@ private:
     void OpenURL(const QUrl& url);
     void LoadTranslation();
     void OpenPerGameConfiguration(u64 title_id, const std::string& file_name);
+    void OpenGlobalConfiguration(bool profiles);
     bool OpenModStore(QWidget* parent, u64 initial_title_id, const std::string& file_name,
                       QSet<QString>& store_toggled);
     bool CheckFirmwarePresence();

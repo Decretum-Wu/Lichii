@@ -372,6 +372,7 @@ add_executable(tests
     video_core/vertex_repack.cpp
     video_core/vk_texel_buffer_range.cpp
     video_core/ampere_lowering.cpp
+    video_core/ampere_physical_attributes.cpp
     video_core/ampere_geometry.cpp
     video_core/ampere_i2f.cpp
     video_core/ampere_gradient.cpp
@@ -479,7 +480,21 @@ target_compile_definitions(tests PRIVATE
     LICHII_NEXTENDO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/common/nextendo_fixtures"
     LICHII_TESTS_LOG_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-log")
 
-add_test(NAME tests COMMAND tests)
+# Shard the Catch2 test binary across 4 CTest jobs so `ctest --parallel` uses all runner cores
+# instead of running the full suite serially in one process. All shards share a fixed RNG seed
+# so every process partitions the exact same shuffled test order without skipping or duplicating
+# cases while keeping slow suites spread evenly across shards.
+set(LICHII_TEST_SHARDS 4 CACHE STRING "Number of parallel Catch2 shards for the tests target")
+if (LICHII_TEST_SHARDS GREATER 1)
+    math(EXPR _last_shard "${LICHII_TEST_SHARDS} - 1")
+    foreach(_shard RANGE 0 ${_last_shard})
+        add_test(NAME tests_shard_${_shard}
+                 COMMAND tests --order rand --rng-seed 1
+                         --shard-count ${LICHII_TEST_SHARDS} --shard-index ${_shard})
+    endforeach()
+else()
+    add_test(NAME tests COMMAND tests)
+endif()
 
 # The query prefix scans built with QUERY_SCAN_CHECK_BOUNDS, which count out-of-range indices.
 set(QUERY_SCAN_SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/query_scan_shaders)
@@ -667,9 +682,11 @@ if (NOT ANDROID)
         common/online_speed.cpp
         common/recommended_settings.cpp
         common/resolution_scaling.cpp
+        frontend_common/settings_transfer.cpp
         ../frontend_common/profile_import.cpp
         ../frontend_common/config.cpp
-        ../frontend_common/recommended_settings.cpp)
+        ../frontend_common/recommended_settings.cpp
+        ../frontend_common/settings_transfer.cpp)
     target_link_libraries(config_tests PRIVATE common SimpleIni::SimpleIni Catch2::Catch2WithMain
         ${PLATFORM_LIBRARIES})
     # Tests::InitializeTestLog, the same folder as the tests target's.

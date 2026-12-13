@@ -88,6 +88,7 @@ public:
     void SetLibrarySort(Lichii::LibrarySort sort);
     void RefreshLibraryOrder();
     void PlaySelected();
+    QModelIndex SelectedGame() const;
     /// Selects the program's library entry, when the current view shows it.
     void SelectProgram(u64 program_id);
     void PlaySingleResult();
@@ -97,6 +98,7 @@ public:
 
     void PopulateAsync(QVector<UISettings::GameDir>& game_dirs);
     void SetScanEnabled(bool enabled, bool stop_worker = true);
+    bool IsScanEnabled() const;
     void SetReportableProgramId(u64 program_id);
     /// The File menu's NAND install action: while it is disabled an install is running.
     void SetInstallAction(QAction* action);
@@ -177,7 +179,6 @@ private:
     void ApplySort();
     void RememberSelection();
     void UpdateLibrary();
-    QModelIndex SelectedGame() const;
     bool eventFilter(QObject* obj, QEvent* event) override;
     void changeEvent(QEvent*) override;
 

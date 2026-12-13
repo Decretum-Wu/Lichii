@@ -1160,3 +1160,68 @@ TEST_CASE("Ampere TEX with five values keeps its coordinates in Ra",
     CHECK((has(offset, mov(246, 8)) && has(offset, mov(247, 9))));
     CHECK_FALSE(has(offset, mov(246, 7)));
 }
+
+TEST_CASE("Ampere USHF.R.S32.HI lowers signed uniform right shifts", "[video_core][ampere]") {
+    // Metroid Prime 4 NS2: USHF.R.S32.W.HI UR5, URZ, UR5, UR6.
+    const Instruction wrap_shift{{0x3f057299, 0x00000005, 0x08011c06, 0x000fe200}};
+    const auto wrapped = LowerToMaxwell(std::array{wrap_shift, EXIT});
+    INFO(wrapped.error);
+    REQUIRE(static_cast<bool>(wrapped));
+    const u64 shr = FindMaxwell(wrapped, 0x5c29, 48);
+    REQUIRE(shr != 0);
+    CHECK((shr & 0xff) == 216 + 5);          // UR5
+    CHECK(((shr >> 8) & 0xff) == 216 + 6);   // UR6
+    CHECK(((shr >> 20) & 0xff) == 216 + 5);  // UR5
+    CHECK(((shr >> 39) & 1) == 1);           // wrap
+    CHECK(((shr >> 48) & 1) == 1);           // signed (S32)
+    CHECK(FindMaxwell(wrapped, 0x3820, 48) == 0);
+
+    // Non-wrap USHF.R.S32.HI UR5, URZ, UR5, UR6 clamps shift to 31 via IMNMX before SHR.S32.W.
+    Instruction clamped_shift = wrap_shift;
+    clamped_shift.words[2] &= ~0x800U;
+    const auto clamped = LowerToMaxwell(std::array{clamped_shift, EXIT});
+    INFO(clamped.error);
+    REQUIRE(static_cast<bool>(clamped));
+    const u64 clamp = FindMaxwell(clamped, 0x3820, 48);
+    REQUIRE(clamp != 0);
+    CHECK((clamp & 0xff) == 250);
+    CHECK(((clamp >> 8) & 0xff) == 216 + 5);
+    CHECK(((clamp >> 20) & 0xff) == 31);
+    const u64 clamped_shr = FindMaxwell(clamped, 0x5c29, 48);
+    REQUIRE(clamped_shr != 0);
+    CHECK(((clamped_shr >> 20) & 0xff) == 250);
+    CHECK(((clamped_shr >> 48) & 1) == 1);
+
+    // Non-zero low word stays rejected.
+    Instruction non_zero_low = wrap_shift;
+    non_zero_low.words[0] = (non_zero_low.words[0] & 0x00ffffffU) | (4U << 24);
+    CHECK_FALSE(static_cast<bool>(LowerToMaxwell(std::array{non_zero_low, EXIT})));
+}
+
+TEST_CASE("Ampere FRND.F16 lowers floor and ceil rounding modes", "[video_core][ampere]") {
+    // Metroid Prime 4 NS2: FRND.F16.RM R14, R6 (words[2] = 0x00104800).
+    const Instruction floor_f16{{0x000e7307, 0x00000006, 0x00104800, 0x001e3000}};
+    const auto lowered_rm = LowerToMaxwell(std::array{floor_f16, EXIT});
+    INFO(lowered_rm.error);
+    REQUIRE(static_cast<bool>(lowered_rm));
+    const u64 f2f_rm = FindMaxwell(lowered_rm, 0x5ca8, 48);
+    REQUIRE(f2f_rm != 0);
+    CHECK((f2f_rm & 0xff) == 14);
+    CHECK(((f2f_rm >> 8) & 3) == 1);        // dst F16
+    CHECK(((f2f_rm >> 10) & 3) == 1);       // src F16
+    CHECK(((f2f_rm >> 20) & 0xff) == 6);    // src R6
+    CHECK(((f2f_rm >> 39) & 0x0b) == 9);    // Floor
+    CHECK(((f2f_rm >> 41) & 1) == 0);       // H0
+
+    // FRND.F16.RP R14, R6.H1 (words[2] = 0x00108800, bit 60 set).
+    Instruction ceil_f16 = floor_f16;
+    ceil_f16.words[1] |= 1U << 28;
+    ceil_f16.words[2] = 0x00108800;
+    const auto lowered_rp = LowerToMaxwell(std::array{ceil_f16, EXIT});
+    INFO(lowered_rp.error);
+    REQUIRE(static_cast<bool>(lowered_rp));
+    const u64 f2f_rp = FindMaxwell(lowered_rp, 0x5ca8, 48);
+    REQUIRE(f2f_rp != 0);
+    CHECK(((f2f_rp >> 39) & 0x0b) == 10);   // Ceil
+    CHECK(((f2f_rp >> 41) & 1) == 1);       // H1
+}

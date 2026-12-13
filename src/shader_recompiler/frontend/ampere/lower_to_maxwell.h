@@ -2366,9 +2366,12 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
         case 0x305: case 0xb05: case 0xd05: { // F2I NTZ, register/constant-buffer/uniform source
             const u32 mode = insn.words[2] & ~(opcode == 0xd05 ? 0x08000000U : 0U);
             const bool signed_half = opcode == 0x305 && (mode == 0x00103100 || mode == 0x00107100);
-            const bool half = signed_half || (opcode == 0x305 && (mode & ~0x100U) == 0x0010f000);
+            const bool half_short_trunc = opcode == 0x305 && mode == 0x0010e800;
+            const bool half =
+                signed_half || half_short_trunc || (opcode == 0x305 && (mode & ~0x100U) == 0x0010f000);
             const bool small = (mode & ~0xc000U) == 0x00212800;
-            const bool short_trunc = opcode == 0x305 && (mode & ~0x100U) == 0x0021e800;
+            const bool short_trunc =
+                opcode == 0x305 && ((mode & ~0x100U) == 0x0021e800 || half_short_trunc);
             // Bit 62: |Rs| on the register form, and |c[..]| on the constant-buffer form; bit 63
             // negates either.
             const bool absolute = opcode != 0xd05 && !half && insn.Bits(62, 1);
@@ -3199,8 +3202,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             break;
         }
         case 0x307: case 0xb07: { // FRND.F32, round to an integral floating-point value (0xb07: cbuf)
-            if (opcode == 0x307 &&
-                (insn.words[2] == 0x00100800 || insn.words[2] == 0x0010c800)) {
+            if (opcode == 0x307 && (insn.words[2] & ~0xc000U) == 0x00100800U) {
                 if (insn.Bits(24, 8) || (insn.words[1] & ~0x100000ffU) ||
                     (insn.words[3] & 0xc00001ffU))
                     return fail(index, "native half round mode");
@@ -3238,23 +3240,36 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             }
             break;
         }
+        case 0x920: { // AL2P Rd, Ra, offset: the physical address of attribute offset indexed by Ra
+            if (insn.Bits(32, 8) || insn.Bits(51, 13) || insn.words[2])
+                return fail(index, "native attribute to physical mode");
+            emit(base(0xefa0000000000000ULL) | (u64{insn.Bits(24, 8)} << 8) |
+                 (u64{insn.Bits(40, 11)} << 20));
+            break;
+        }
         case 0x321: // ALD
         case 0x322: { // AST
             const bool patch = insn.Bits(76, 1) != 0;
+            // .PHYS: Ra holds the whole address, an AL2P result.
+            const bool physical = insn.Bits(77, 1) != 0;
             const bool output = insn.Bits(79, 1) != 0;
             const u32 address = insn.Bits(40, 10);
+            const u32 indexing = insn.Bits(24, 8);
             const u32 components = insn.Bits(74, 2) + 1;
             const bool tessellation_coordinates =
                 tessellation_stage == TessellationStage::Evaluation && opcode == 0x321 &&
                 !patch && address >= 0x2f0 && address + components * 4 <= 0x2f8;
-            if (insn.Bits(77, 1) || (patch && tessellation_stage == TessellationStage::None) ||
+            // The SPIR-V indexed attribute helpers take no invocation or vertex in tessellation stages.
+            if ((physical && (patch || address != 0 || indexing == 255 ||
+                              tessellation_stage != TessellationStage::None)) ||
+                (patch && tessellation_stage == TessellationStage::None) ||
                 (output && ((!patch && !tessellation_coordinates) || opcode != 0x321)) ||
                 (patch && opcode == 0x321 &&
                  output != (tessellation_stage == TessellationStage::Control)) ||
                 (patch && opcode == 0x322 && tessellation_stage != TessellationStage::Control)) {
                 return fail(index, "native indexed/patch attribute access");
             }
-            if (address % 4 || address + components * 4 > 0x400 || insn.Bits(24, 8) != 255) {
+            if (address % 4 || address + components * 4 > 0x400 || (!physical && indexing != 255)) {
                 return fail(index, "native attribute address or indexing");
             }
             // a[0x5c] has no Maxwell meaning (Ampere uses it for a per-primitive hint such as the
@@ -3270,7 +3285,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             if (value_reg + components > 255) return fail(index, "native attribute register range");
             const u32 vertex = opcode == 0x321 ? insn.Bits(32, 8) : insn.Bits(64, 8);
             const u64 translated = (opcode == 0x321 ? 0xefd8000000000000ULL : 0xeff0000000000000ULL) |
-                predicate | value_reg | (u64{255} << 8) | (u64{address} << 20) |
+                predicate | value_reg | (u64{physical ? indexing : 255U} << 8) | (u64{address} << 20) |
                 (u64{patch} << 31) | (u64{output} << 32) |
                 (u64{vertex} << 39) | (u64{components - 1} << 47);
             result.instructions.push_back(translated);
@@ -3517,6 +3532,19 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 // USHF.R.U64 URd, URlow, URs, URhigh: the low word of URhigh:URlow >> URs, as 0x219
                 // (Drag x Drive: @UP3 USHF.R.U64 UR33, UR32, UR34, UR33).
                 right_shift_u64_low(dst, low, high, shift);
+                break;
+            }
+            if (low == 255 && !(insn.words[1] & ~0xffU) && dst != ~0U && dst != 255 &&
+                shift != ~0U && high != ~0U && (insn.words[2] & ~0x8ffU) == 0x08011400U &&
+                !(insn.words[3] & 0xc00001ffU)) {
+                // USHF.R.S32[.W].HI URd, URZ, URs, URhigh: signed right shift, as 0x219
+                // (Metroid Prime 4 NS2: USHF.R.S32.W.HI UR5, URZ, UR5, UR6).
+                const bool wrap = insn.Bits(75, 1) != 0;
+                if (!wrap)
+                    emit(0x3820000000000000ULL | predicate | 250 | (u64{shift} << 8) |
+                         (u64{31} << 20) | (u64{7} << 39));
+                emit(0x5c28000000000000ULL | predicate | dst | (u64{high} << 8) |
+                     (u64{wrap ? shift : 250U} << 20) | (u64{1} << 39) | (u64{1} << 48));
                 break;
             }
             if (dst == ~0U || dst == 255 || low == ~0U || shift == ~0U || high == ~0U ||
