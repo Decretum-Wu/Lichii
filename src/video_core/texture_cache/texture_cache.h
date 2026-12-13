@@ -1526,13 +1526,22 @@ bool TextureCache<P>::WriteBackImage(const ImageBase& image,
                                      std::span<const BufferImageCopy> copies,
                                      std::span<const u8> data, const KeepRanges& keep,
                                      std::shared_ptr<Tegra::MemoryManager> memory) {
-    if (!memory) {
+    const bool covering = memory != nullptr;
+    if (!covering) {
         memory = WriteBackMemory(image);
     }
     if (!memory) {
         return false;
     }
+    const u64 serial = covering ? memory->MapSerial() : 0;
+    if (covering && (memory->GpuToCpuAddress(image.gpu_addr) != image.cpu_addr ||
+                     !memory->IsContinuousRange(image.gpu_addr, image.guest_size_bytes))) {
+        return false;
+    }
     SwizzleKeeping(*memory, image.gpu_addr, image.info, copies, data, keep);
+    if (covering && serial != memory->MapSerial()) {
+        return false;
+    }
     const bool clear_native_order = !image.info.native_tiling;
     if (stale_pages.Count() == 0 && (!clear_native_order || native_order_pages.Empty())) {
         return true;

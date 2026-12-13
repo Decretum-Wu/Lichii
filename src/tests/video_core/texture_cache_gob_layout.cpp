@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <latch>
 #include <limits>
 #include <memory>
@@ -162,6 +163,9 @@ struct TestRuntime {
             FAIL("A texture lookup must not wait for the GPU");
         }
         ++finishes;
+        if (on_finish) {
+            on_finish();
+        }
     }
 
     bool HasBrokenTextureViewFormats() const {
@@ -201,6 +205,7 @@ struct TestRuntime {
     /// buffers.
     bool allow_finish{};
     u32 finishes{};
+    std::function<void()> on_finish;
     bool separate_downloads{};
     bool reader_downloads{};
     std::deque<std::vector<u8>> download_buffers;
@@ -1513,6 +1518,17 @@ TEST_CASE("A flush skips only images with a writable, byte-covering replacement"
         Access::Image(cache, newer).flags |= ImageFlagBits::NonContiguous;
         cache.DownloadMemory(0x10000, 4);
         CHECK(f.runtime.download_buffers.size() == 2);
+    }
+    SECTION("A fixed remap during the GPU wait cannot redirect a cover") {
+        f.memory->Map(0x200000, 0x10000, 0x10000, Tegra::PTEKind::PITCH, true);
+        const auto newer = insert_cover(0x200000);
+        f.runtime.on_finish = [&] {
+            f.memory->Map(0x200000, 0x20000, 0x10000, Tegra::PTEKind::PITCH, true);
+        };
+        cache.DownloadMemory(0x10000, 4);
+        CHECK(f.bytes[0x10000] == 0);
+        CHECK(True(Access::Image(cache, older).flags & ImageFlagBits::GpuModified));
+        CHECK(True(Access::Image(cache, newer).flags & ImageFlagBits::GpuModified));
     }
     SECTION("A split mapping cannot be suppressed by a contiguous mapping") {
         Access::Image(cache, older).flags |= ImageFlagBits::NonContiguous;
