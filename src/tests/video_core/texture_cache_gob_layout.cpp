@@ -82,6 +82,9 @@ struct TestImage;
 
 struct TestRuntime {
     TestAsyncBuffer DownloadStagingBuffer(size_t size, bool deferred = false) {
+        if (!deferred && reader_downloads) {
+            return {download_buffers.emplace_back(size)};
+        }
         REQUIRE(deferred);
         ++downloads;
         if (separate_downloads) {
@@ -199,6 +202,7 @@ struct TestRuntime {
     bool allow_finish{};
     u32 finishes{};
     bool separate_downloads{};
+    bool reader_downloads{};
     std::deque<std::vector<u8>> download_buffers;
     size_t reserved_downloads{};
     size_t max_reserved{std::numeric_limits<size_t>::max()};
@@ -858,6 +862,57 @@ TEST_CASE("A plain texture array uploads only the layers that are dirty",
     CHECK_FALSE(uploads_by_layer(image));
     image.guest_size_bytes = 64 * 1024 * 1024;
     CHECK(uploads_by_layer(image));
+}
+
+TEST_CASE("Older async snapshots preserve every newer band and land untouched rows",
+          "[video_core][texture_cache][download]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    f.runtime.allow_finish = true;
+    f.runtime.reader_downloads = true;
+    auto info = MakeInfo();
+    info.type = VideoCommon::ImageType::Linear;
+    info.size.height = 132;
+    info.pitch = 256;
+    const auto id = Access::Insert(cache, info, 0x100000, 0x10000);
+    Access::WriteGpu(cache, id, std::vector<u8>(info.pitch * info.size.height, 0x11));
+    Access::QueueDownload(cache, id);
+    cache.CommitAsyncFlushes();
+    for (u32 row = 0; row < 130; row += 2) {
+        Access::WriteGpu(cache, id, std::vector<u8>(info.pitch, 0x22));
+        cache.DownloadMemory(0x10000 + row * info.pitch, 4, false);
+    }
+    REQUIRE(f.bytes[0] == 0x22);
+    REQUIRE(f.bytes[info.pitch] == 0);
+    f.runtime.completed_tick = 1;
+    cache.PopAsyncFlushes();
+    CHECK(f.bytes[0] == 0x22);
+    CHECK(f.bytes[info.pitch] == 0x11);
+    CHECK(f.bytes[128 * info.pitch] == 0x22);
+}
+
+TEST_CASE("Unrelated band landings cannot retire a newer overlap",
+          "[video_core][texture_cache][download]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    f.runtime.allow_finish = true;
+    f.runtime.reader_downloads = true;
+    auto info = MakeInfo();
+    info.type = VideoCommon::ImageType::Linear;
+    info.size.height = 1;
+    info.pitch = 256;
+    const auto older = Access::Insert(cache, info, 0x100000, 0x10000);
+    Access::WriteGpu(cache, older, std::vector<u8>(256, 0x11));
+    info.size.height = 66;
+    const auto newer = Access::Insert(cache, info, 0x100080, 0x10080);
+    for (u32 row = 0; row < 65; ++row) {
+        Access::WriteGpu(cache, newer, std::vector<u8>(256, 0x22));
+        cache.DownloadMemory(0x10100 + row * info.pitch, 4, false);
+    }
+    REQUIRE(f.bytes[128] == 0x22);
+    cache.DownloadMemory(0x10000, 4);
+    CHECK(f.bytes[127] == 0x11);
+    CHECK(f.bytes[128] == 0x22);
 }
 
 TEST_CASE("Async image downloads and the delete tick both hold the image alive",

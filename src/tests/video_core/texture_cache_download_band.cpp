@@ -4,6 +4,7 @@
 
 #include <vector>
 
+#include "core/guest_memory.h"
 #include "video_core/textures/decoders.h"
 #include "video_core/texture_cache/util.h"
 
@@ -107,6 +108,39 @@ TEST_CASE("A compressed image has no band", "[video_core][texture_cache][downloa
     linear.type = ImageType::Linear;
     linear.pitch = 512;
     CHECK_FALSE(MakeDownloadBand(linear, ImageAddr, ImageAddr + 8, ImageAddr + 12));
+}
+
+TEST_CASE("A band must own every byte in its guest span", "[video_core][texture_cache][download]") {
+    auto info = TiledInfo(64, 64);
+    info.block.depth = 1;
+    CHECK_FALSE(MakeDownloadBand(info, ImageAddr, ImageAddr + 4096, ImageAddr + 4100));
+    CHECK_FALSE(MakeDownloadBand(LinearInfo(60, 8, 256), ImageAddr, ImageAddr, ImageAddr + 4));
+    CHECK_FALSE(MakeDownloadBand(TiledInfo(60, 64), ImageAddr, ImageAddr, ImageAddr + 4));
+    CHECK_FALSE(MakeDownloadBand(TiledInfo(64, 11), ImageAddr, ImageAddr + 2048, ImageAddr + 2052));
+}
+
+TEST_CASE("A copied safe read-write preserves the whole destination before reading",
+          "[video_core][texture_cache][download]") {
+    struct Memory {
+        enum { HAS_FLUSH_INVALIDATION = true };
+        u8* GetSpan(u64, size_t) { return nullptr; }
+        void FlushRegion(u64, size_t) { flushed = true; }
+        void ReadBlock(u64, void*, size_t) { read_after_flush = flushed; }
+        void WriteBlock(u64, const void*, size_t) { written = true; }
+        void InvalidateRegion(u64, size_t) {}
+        bool flushed{};
+        bool read_after_flush{};
+        bool written{};
+    } memory;
+    {
+        Core::Memory::GuestMemoryScoped<Memory, u8, Core::Memory::SafeReadWrite> dest{
+            memory, ImageAddr, 4};
+        CHECK(memory.read_after_flush);
+    }
+    CHECK(memory.written);
+    memory.flushed = false;
+    Core::Memory::GuestMemory<Memory, u8, Core::Memory::SafeRead> source{memory, ImageAddr, 4};
+    CHECK_FALSE(memory.flushed);
 }
 
 TEST_CASE("A band swizzle writes its rows and leaves the rest",

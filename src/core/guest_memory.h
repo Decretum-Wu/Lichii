@@ -138,6 +138,9 @@ public:
             m_is_data_copy = true;
             m_span_valid = true;
             if constexpr (FLAGS & GuestMemoryFlags::Safe) {
+                if constexpr ((FLAGS & GuestMemoryFlags::Write) && M::HAS_FLUSH_INVALIDATION) {
+                    m_memory->FlushRegion(m_addr, this->size_bytes());
+                }
                 m_memory->ReadBlock(m_addr, this->data(), this->size_bytes());
             } else {
                 m_memory->ReadBlockUnsafe(m_addr, this->data(), this->size_bytes());

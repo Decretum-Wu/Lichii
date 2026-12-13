@@ -1077,12 +1077,7 @@ private:
     /// Guest bytes a band download landed, and the tick of the image that wrote them. A band is
     /// rounded out to whole rows or GOB groups, so it can reach past the bytes its caller asked
     /// for; an older image's copy keeps those bytes instead of writing its own over them.
-    struct LandedBand {
-        DAddr begin{};
-        DAddr end{};
-        u64 tick{};
-    };
-    boost::container::small_vector<LandedBand, 32> landed_bands;
+    WritebackRanges::BandLandings landed_bands;
     u64 overlap_partial_keeps{};
     u64 overlap_download_skips{};
     u64 overlap_download_batches{};  ///< GC overlap downloads (EDEN_DKB_FRAME_TRACE summary)

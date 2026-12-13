@@ -801,6 +801,7 @@ bool TextureCache<P>::OverlapHasNewerData(ImageId image_id, const ImageBase& ima
     const u64 tick = image.modification_tick;
     const DAddr begin = image.cpu_addr;
     const DAddr end = image.cpu_addr + image.guest_size_bytes;
+    landed_bands.AppendNewer(keep, begin, end, tick, keep_ticks);
     const DAddr first_page = begin >> OverlapPageBits;
     const DAddr last_page = (end - 1) >> OverlapPageBits;
     // Only the bytes newer data owns are kept: small targets packed together share pages, and
@@ -1369,7 +1370,7 @@ template <class P>
 void TextureCache<P>::KeepNewerLanded(const ImageBase& image, u64 tick, KeepRanges& keep,
                                       std::span<const WritebackRanges::TickedRange> queued) {
     keep.clear();
-    if (overlap_writeback_ranges.empty()) {
+    if (overlap_writeback_ranges.empty() && landed_bands.Empty()) {
         return;
     }
     const auto waiting = [this, queued](const WritebackRange& range) {
@@ -1387,6 +1388,10 @@ void TextureCache<P>::KeepNewerLanded(const ImageBase& image, u64 tick, KeepRang
             });
     };
     ForEachWrittenRange(image, [&](DAddr begin, DAddr end) {
+        landed_bands.AppendNewer(keep, begin, end, tick);
+        if (overlap_writeback_ranges.empty()) {
+            return;
+        }
         const DAddr first_page = begin >> OverlapPageBits;
         const DAddr last_page = (end - 1) >> OverlapPageBits;
         for (DAddr page = first_page; page <= last_page; ++page) {
@@ -3352,9 +3357,10 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
     for (const ImageId image_id : candidates) {
         ImageBase& image = slot_images[image_id];
         std::optional<DownloadBand> band;
-        if (!guest_writes &&
+        if (!guest_writes && HasGuestRange(image) &&
             False(image.flags & (ImageFlagBits::Converted | ImageFlagBits::Rescaled |
-                                 ImageFlagBits::TrimmedLevels))) {
+                                 ImageFlagBits::TrimmedLevels | ImageFlagBits::Remapped |
+                                 ImageFlagBits::NonContiguous))) {
             band = MakeDownloadBand(image.info, image.cpu_addr, cpu_addr, cpu_addr + size);
         }
         if (!band) {
@@ -3384,7 +3390,6 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
         std::optional<std::pair<DAddr, u64>> landed;
     };
     boost::container::small_vector<Pending, 16> pending;
-    boost::container::small_vector<ImageId, 8> landed_band_ids;
     size_t pending_bytes = 0;
     const auto flush_pending = [&] {
         if (pending.empty()) {
@@ -3405,18 +3410,6 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
                         }
                     }
                 });
-            }
-            if (!landed_bands.empty()) {
-                ForEachWrittenRange(image, [&](DAddr begin, DAddr end) {
-                    for (const LandedBand& band : landed_bands) {
-                        if (band.tick > image.modification_tick && band.begin < end &&
-                            begin < band.end) {
-                            keep.emplace_back((std::max)(band.begin, begin),
-                                              (std::min)(band.end, end));
-                        }
-                    }
-                });
-                // Repeated reads of one band record it again: one range, not one per record.
                 WritebackRanges::MergeRanges(keep);
             }
             if (entry.landed) {
@@ -3434,7 +3427,15 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
             }
             if (WriteBackImage(image, entry.copies, entry.map.mapped_span, keep, entry.landed)) {
                 if (entry.landed) {
-                    landed_band_ids.push_back(entry.image_id);
+                    const auto [begin, bytes] = *entry.landed;
+                    landed_bands.Record(begin, begin + bytes, image.modification_tick);
+                    for (auto& download : async_overlap_downloads) {
+                        if (!download.cancelled) {
+                            WritebackRanges::KeepNewerBytes(download, begin, begin + bytes,
+                                                            image.modification_tick);
+                        }
+                    }
+                    ForgetReadTraps(begin, bytes);
                 } else {
                     NoteFlushed(image);
                 }
@@ -3466,35 +3467,6 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
         pending.push_back(Pending{job.image_id, map, std::move(copies), landed_range});
     }
     flush_pending();
-    // A band leaves its image modified: only its rows are in memory, so only its read traps go,
-    // and a later flush lands what it needs. Its bytes are recorded, because a band reaches past
-    // the bytes its caller asked for and an older image's spill must not write over them.
-    for (const Job& job : jobs) {
-        if (!job.band ||
-            std::ranges::find(landed_band_ids, job.image_id) == landed_band_ids.end()) {
-            continue;
-        }
-        const ImageBase& image = slot_images[job.image_id];
-        if (False(image.flags & ImageFlagBits::Sparse)) {
-            ForgetReadTraps(job.band->guest_begin, job.band->guest_end - job.band->guest_begin);
-        }
-        const LandedBand landed_band{job.band->guest_begin, job.band->guest_end,
-                                     image.modification_tick};
-        // The same band read again lands the same bytes at the same tick: one record is enough.
-        const auto same = std::ranges::find_if(landed_bands, [&](const LandedBand& other) {
-            return other.begin == landed_band.begin && other.end == landed_band.end &&
-                   other.tick >= landed_band.tick;
-        });
-        if (same != landed_bands.end()) {
-            continue;
-        }
-        landed_bands.push_back(landed_band);
-        if (landed_bands.size() > 64) {
-            // The oldest tick is the one an image is least likely to be older than.
-            landed_bands.erase(std::ranges::min_element(
-                landed_bands, {}, [](const LandedBand& band) { return band.tick; }));
-        }
-    }
 }
 
 template <class P>
@@ -4243,7 +4215,9 @@ void TextureCache<P>::PopAsyncFlushes() {
             }
             const ImageBase& image = download_info.GetImage(slot_images);
             const auto copies = FullDownloadCopies(image.info);
-            if (WriteBackImage(image, copies, download_span)) {
+            KeepRanges keep;
+            KeepNewerLanded(image, image.modification_tick, keep);
+            if (WriteBackImage(image, copies, download_span, keep)) {
                 NoteFlushed(image);
             }
             download_map.offset += image.unswizzled_size_bytes;

@@ -2146,7 +2146,7 @@ std::optional<DownloadBand> MakeDownloadBand(const ImageInfo& info, DAddr cpu_ad
     DAddr band_end = image_end;
     if (info.type == ImageType::Linear) {
         // Rows sit at the pitch the guest gave them, so the band is a run of them.
-        if (info.pitch == 0 || info.pitch % bytes_per_block != 0) {
+        if (info.pitch == 0 || info.pitch != u64{info.size.width} * bytes_per_block) {
             return std::nullopt;
         }
         const DAddr first_row = (begin - cpu_addr) / info.pitch;
@@ -2164,19 +2164,18 @@ std::optional<DownloadBand> MakeDownloadBand(const ImageInfo& info, DAddr cpu_ad
     } else if (info.type == ImageType::e2D) {
         // A block-linear level is a run of GOB groups: a group holds whole rows of blocks, and the
         // group's bytes are its rows of blocks. A band is whole groups, so it cannot cut one.
-        const LevelInfo level_info = MakeLevelInfo(info);
-        const u32 gobs_in_x =
-            Common::DivCeilLog2<u32, size_t>(info.size.width * bytes_per_block, GOB_SIZE_X_SHIFT);
-        const Extent3D block = level_info.block;
-        const u32 group_shift = static_cast<u32>(block.height) + static_cast<u32>(block.depth);
-        const u64 group_bytes = u64{gobs_in_x} << (GOB_SIZE_SHIFT + group_shift);
-        const u32 group_rows = GOB_SIZE_Y << group_shift;
+        const u64 row_bytes = u64{info.size.width} * bytes_per_block;
+        if (info.block.depth != 0 || info.block.width != 0 || row_bytes == 0 ||
+            row_bytes % GOB_SIZE_X != 0) {
+            return std::nullopt;
+        }
+        const u32 group_rows = GOB_SIZE_Y << MipBlockSize(info, 0).height;
+        const u64 group_bytes = row_bytes * group_rows;
         const DAddr first_group = (begin - cpu_addr) / group_bytes;
         const DAddr last_group = (end - 1 - cpu_addr) / group_bytes;
         const u64 first_row = first_group * group_rows;
-        const u64 row_count = (std::min)(u64{info.size.height} - first_row,
-                                         (last_group - first_group + 1) * u64{group_rows});
-        if (first_row >= info.size.height || row_count >= info.size.height) {
+        const u64 row_count = (last_group - first_group + 1) * group_rows;
+        if (first_row + row_count > info.size.height || row_count >= info.size.height) {
             return std::nullopt;
         }
         copy.image_offset.y = static_cast<s32>(first_row);

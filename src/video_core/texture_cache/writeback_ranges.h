@@ -7,6 +7,7 @@
 #include <utility>
 
 #include <boost/container/small_vector.hpp>
+#include <boost/icl/interval_map.hpp>
 
 #include "common/common_types.h"
 
@@ -69,6 +70,41 @@ inline void NoteTick(TickedRanges& ranges, DAddr begin, DAddr end, u64 tick) {
     }
     ranges = std::move(merged);
 }
+
+class BandLandings {
+    using Map = boost::icl::interval_map<DAddr, u64, boost::icl::partial_absorber, std::less,
+                                         boost::icl::inplace_max>;
+    using Interval = Map::interval_type;
+
+public:
+    void Record(DAddr begin, DAddr end, u64 tick) {
+        ticks.add({Interval::right_open(begin, end), tick});
+    }
+
+    bool Empty() const {
+        return ticks.empty();
+    }
+
+    template <typename Keep>
+    void AppendNewer(Keep& keep, DAddr begin, DAddr end, u64 tick,
+                     TickedRanges* keep_ticks = nullptr) const {
+        const auto [first, last] = ticks.equal_range(Interval::right_open(begin, end));
+        for (auto it = first; it != last; ++it) {
+            if (it->second <= tick) {
+                continue;
+            }
+            const DAddr lo = (std::max)(begin, it->first.lower());
+            const DAddr hi = (std::min)(end, it->first.upper());
+            keep.emplace_back(lo, hi);
+            if (keep_ticks) {
+                NoteTick(*keep_ticks, lo, hi, it->second);
+            }
+        }
+    }
+
+private:
+    Map ticks;
+};
 
 /// A write-back still waiting (cpu_addr, size, tick, keep, keep_ticks) keeps the bytes
 /// [begin, end) that an image with newer contents (`tick`) wrote to guest memory meanwhile (it
