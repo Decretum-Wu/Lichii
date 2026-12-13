@@ -71,6 +71,7 @@ enum class ImageFlagBits : u32 {
     /// has nowhere else to put it): its layers are uploaded as they are written like the sparse
     /// ones, where a full upload of it is over a gigabyte.
     StreamedLayers = 1 << 27,
+    RearmAfterBand = 1 << 28,
 };
 DECLARE_ENUM_FLAG_OPERATORS(ImageFlagBits)
 

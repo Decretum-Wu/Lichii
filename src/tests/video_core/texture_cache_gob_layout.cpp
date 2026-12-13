@@ -442,6 +442,20 @@ struct TextureCacheTestAccess {
         image.flags &= ~ImageFlagBits::CpuModified;
         cache.MarkModification(image);
     }
+    template <class C>
+    static auto OverlapKeeps(C& cache, ImageId id) {
+        typename C::KeepRanges keep;
+        REQUIRE_FALSE(cache.OverlapHasNewerData(id, cache.slot_images[id], keep));
+        return keep;
+    }
+    template <class C>
+    static void Track(C& cache, ImageId id) {
+        cache.TrackImage(cache.slot_images[id], id);
+    }
+    template <class C>
+    static bool NeedsArm(C& cache, DAddr addr) {
+        return cache.read_trapped_ranges.Arm(addr, Core::DEVICE_PAGESIZE);
+    }
     /// The images registered over [addr, addr + size).
     template <class C>
     static size_t ImagesIn(C& cache, DAddr addr, size_t size) {
@@ -913,6 +927,60 @@ TEST_CASE("Unrelated band landings cannot retire a newer overlap",
     cache.DownloadMemory(0x10000, 4);
     CHECK(f.bytes[127] == 0x11);
     CHECK(f.bytes[128] == 0x22);
+}
+
+TEST_CASE("A later draw in a large target preserves a smaller image's landed rows",
+          "[video_core][texture_cache][download]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    f.runtime.allow_finish = true;
+    f.runtime.reader_downloads = true;
+    auto info = MakeInfo();
+    info.type = VideoCommon::ImageType::Linear;
+    info.pitch = 256;
+    const auto large = Access::Insert(cache, info, 0x100000, 0x10000);
+    Access::WriteGpu(cache, large, {});
+    auto& target = Access::Image(cache, large);
+    target.load_tick = target.modification_tick;
+    info.size.height = 8;
+    const auto small = Access::Insert(cache, info, 0x101000, 0x11000);
+    Access::WriteGpu(cache, small, std::vector<u8>(info.pitch, 0x22));
+    cache.DownloadMemory(0x11000, 4, false);
+    Access::WriteGpu(cache, small, {});
+    CHECK(Access::OverlapKeeps(cache, small).empty());
+    Access::WriteGpu(cache, large, {});
+    const auto keep = Access::OverlapKeeps(cache, large);
+    REQUIRE(keep.size() == 1);
+    CHECK(keep.front().first == 0x11000);
+    CHECK(keep.front().second == 0x11100);
+    Access::Image(cache, large).load_tick = Access::Image(cache, large).modification_tick;
+    CHECK(Access::OverlapKeeps(cache, large).empty());
+}
+
+TEST_CASE("A partial landing re-arms an overlapping target on its next render",
+          "[video_core][texture_cache][download]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    f.runtime.allow_finish = true;
+    f.runtime.reader_downloads = true;
+    auto info = MakeInfo();
+    info.type = VideoCommon::ImageType::Linear;
+    info.pitch = 256;
+    info.size.height = 1;
+    const auto first = Access::Insert(cache, info, 0x100000, 0x10000);
+    Access::WriteGpu(cache, first, std::vector<u8>(256, 0x11));
+    info.size.height = 8;
+    const auto second = Access::Insert(cache, info, 0x100080, 0x10080);
+    Access::Track(cache, second);
+    Access::WriteGpu(cache, second, std::vector<u8>(256, 0x22));
+    REQUIRE_FALSE(Access::NeedsArm(cache, 0x10000));
+    const auto area = cache.GetFlushArea(0x10000, 4);
+    REQUIRE(area);
+    cache.DownloadMemory(area->start_address, area->end_address - area->start_address, false);
+    REQUIRE(f.bytes[128] == 0x22);
+    REQUIRE_FALSE(Access::Image(cache, second).info.forced_flushed);
+    Access::WriteGpu(cache, second, std::vector<u8>(256, 0x33));
+    CHECK_FALSE(Access::NeedsArm(cache, 0x10000));
 }
 
 TEST_CASE("Async image downloads and the delete tick both hold the image alive",

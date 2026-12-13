@@ -801,7 +801,7 @@ bool TextureCache<P>::OverlapHasNewerData(ImageId image_id, const ImageBase& ima
     const u64 tick = image.modification_tick;
     const DAddr begin = image.cpu_addr;
     const DAddr end = image.cpu_addr + image.guest_size_bytes;
-    landed_bands.AppendNewer(keep, begin, end, tick, keep_ticks);
+    landed_bands.AppendNewer(keep, begin, end, tick, keep_ticks, image.load_tick);
     const DAddr first_page = begin >> OverlapPageBits;
     const DAddr last_page = (end - 1) >> OverlapPageBits;
     // Only the bytes newer data owns are kept: small targets packed together share pages, and
@@ -2920,7 +2920,8 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear, u32 clear_layers) {
             constexpr auto rt_fast_mask =
                 ImageFlagBits::GpuModified | ImageFlagBits::CpuModified |
                 ImageFlagBits::SparseTiles | ImageFlagBits::SparseLayers |
-                ImageFlagBits::UnwrittenSparse | ImageFlagBits::GuestReplacedContents;
+                ImageFlagBits::UnwrittenSparse | ImageFlagBits::GuestReplacedContents |
+                ImageFlagBits::RearmAfterBand;
             for (u32 mask = rt_active_mask; mask != 0; mask &= mask - 1) {
                 const u32 index = static_cast<u32>(std::countr_zero(mask));
                 const ImageId image_id = index < NUM_RT ? rt_image_id[index] : rt_depth_image_id;
@@ -3428,7 +3429,8 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
             if (WriteBackImage(image, entry.copies, entry.map.mapped_span, keep, entry.landed)) {
                 if (entry.landed) {
                     const auto [begin, bytes] = *entry.landed;
-                    landed_bands.Record(begin, begin + bytes, image.modification_tick);
+                    landed_bands.Record(begin, begin + bytes, image.modification_tick,
+                                        image.guest_size_bytes);
                     for (auto& download : async_overlap_downloads) {
                         if (!download.cancelled) {
                             WritebackRanges::KeepNewerBytes(download, begin, begin + bytes,
@@ -3436,6 +3438,7 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool guest_wri
                         }
                     }
                     ForgetReadTraps(begin, bytes);
+                    image.flags |= ImageFlagBits::RearmAfterBand;
                 } else {
                     NoteFlushed(image);
                 }
@@ -7544,8 +7547,10 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     const bool was_modified = True(image.flags & ImageFlagBits::GpuModified);
     image.flags |= ImageFlagBits::GpuModified;
     image.gpu_written = true;
-    if (!was_modified || image.info.forced_flushed) {
+    if (!was_modified || image.info.forced_flushed ||
+        True(image.flags & ImageFlagBits::RearmAfterBand)) {
         ArmImageReadTraps(image);
+        image.flags &= ~ImageFlagBits::RearmAfterBand;
     }
     image.storage_written_levels = 0;
     SetModificationTick(slot_images, image, ++modification_tick);
