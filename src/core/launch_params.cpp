@@ -30,7 +30,7 @@ namespace {
 // Without a system -u is not looked up.
 LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w[]) noexcept {
     LaunchParams p{};
-    static constexpr char short_options[] = "d:c:fhg:m:p:u:vi:nsx";
+    static constexpr char short_options[] = "d:c:fhg:m:p:u:vi:nsx:";
     static struct option long_options[] = {
         // clang-format off
         {"debug", required_argument, 0, 'd'},
@@ -45,7 +45,7 @@ LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w
         {"input-profile", required_argument, 0, 'i'},
         {"null-render", no_argument, 0, 'n'},
         {"singlecore", no_argument, 0, 's'},
-        {"filter", no_argument, 0, 'x'},
+        {"filter", required_argument, 0, 'x'},
         {"pack-nup", required_argument, 0, 'N'},
         {"unpack-nup", required_argument, 0, 'U'},
         {"edit-nup", required_argument, 0, 'E'},
@@ -222,10 +222,7 @@ LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w
                 p.force_single_core = true;
                 break;
             case 'x':
-                if (optind < argc) {
-                    p.log_filter = argv[optind];
-                    ++optind;
-                }
+                p.log_filter = optarg;
                 break;
             }
             continue;

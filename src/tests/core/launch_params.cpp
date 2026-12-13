@@ -109,6 +109,17 @@ TEST_CASE("Qt shortcuts respect option values and positional paths", "[core][lau
     CHECK(Information({"lichii", "-qlaunch", "-h"}).has_value());
 }
 
+TEST_CASE("A clustered log filter leaves the next option intact", "[core][launch_params]") {
+    CHECK(Information({"lichii", "-xf", "*:Info", "-h"}).has_value());
+    CHECK(Information({"lichii", "-fx", "*:Info", "-h"}).has_value());
+    CHECK(Parse({"lichii", "--filter", "-qlaunch"}).log_filter == "-qlaunch");
+    const auto launch = Parse({"lichii", "-fx", "*:Info", "-qlaunch"});
+    CHECK(launch.fullscreen);
+    CHECK(launch.log_filter == "*:Info");
+    CHECK(launch.launch_qlaunch);
+    CHECK(launch.filepath.empty());
+}
+
 TEST_CASE("-d and --debug take a GDB stub port from 1 to 65535", "[core][launch_params]") {
     CHECK(Parse({"lichii", "-d", "6545"}).override_gdb_port == 6545);
     CHECK(Parse({"lichii", "--debug", "1", "-g", "game.nsp"}).override_gdb_port == 1);
