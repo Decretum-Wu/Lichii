@@ -18,6 +18,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QSet>
+#include <QtConcurrentRun>
 
 #include "common/fs/fs.h"
 #include "common/fs/fs_util.h"
@@ -1061,6 +1062,42 @@ void GameListWorker::PublishRows(const Scan::Cache& cache, bool reset) {
     });
 }
 
+QFuture<bool> GameListWorker::CheckWatchChanges(const QStringList& paths) const {
+    return QtConcurrent::run([paths, directories = watched_directories, files = watched_files,
+                              storage = VerifyStorage(paths)] {
+        if (storage) {
+            return true;
+        }
+        const auto unchanged = [&](const QString& path) {
+            const auto file = files.constFind(path);
+            return file == files.cend() || Scan::ReadStamp(path) == file.value();
+        };
+        const auto same_entries = [&](const auto& entries, const QStringList& names) {
+            return std::ranges::equal(entries, names,
+                                      [&](const fs::path& entry, const QString& name) {
+                                          return Scan::ToString(entry) == name && unchanged(name);
+                                      });
+        };
+        for (const auto& path : paths) {
+            const auto dir = directories.constFind(path);
+            if (dir == directories.cend()) {
+                if (!files.contains(path) || !unchanged(path)) {
+                    return true;
+                }
+                continue;
+            }
+            const auto listing = GameListDiscovery::ReadDirectory(fs::path{path.toStdU16String()},
+                                                                  [] { return false; });
+            if (listing.error || !listing.present || !unchanged(path) ||
+                !same_entries(listing.directories, dir->directories) ||
+                !same_entries(listing.files, dir->files)) {
+                return true;
+            }
+        }
+        return false;
+    });
+}
+
 void GameListWorker::run() {
     // Registering content needs whatever it reads, so only a stop ends its reads early.
     const Core::Crypto::SolidDecodeLimit stop_reads{stop_requested, ~u64{}};
@@ -1405,6 +1442,22 @@ void GameListWorker::run() {
              "manual_parsed={} cancelled={}",
              elapsed_ms(), watch_list.size(), parsed, reused, listed, manual_parsed, stopped());
     if (!stopped()) {
+        if (stable) {
+            for (const auto& source : std::as_const(current.sources)) {
+                for (const auto& path : source.watch_paths) {
+                    const auto dir = source.directories.constFind(path);
+                    if (dir != source.directories.cend() && dir->present) {
+                        watched_directories.insert(path, dir.value());
+                    }
+                }
+                for (auto file = source.files.cbegin(); file != source.files.cend(); ++file) {
+                    watched_files.insert(file.key(), file->stamp);
+                    for (auto it = file->sidecars.cbegin(); it != file->sidecars.cend(); ++it) {
+                        watched_files.insert(it.key(), it.value());
+                    }
+                }
+            }
+        }
         if (!incremental && (!snapshot_shown || !SameRows(previous, current))) {
             PublishRows(current, true);
         }
