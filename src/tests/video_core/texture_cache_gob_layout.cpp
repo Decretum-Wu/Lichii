@@ -84,11 +84,15 @@ struct TestImage;
 struct TestRuntime {
     TestAsyncBuffer DownloadStagingBuffer(size_t size, bool deferred = false) {
         if (!deferred && reader_downloads) {
+            if (reuse_immediate) {
+                staging.resize(size);
+                return {staging};
+            }
             return {download_buffers.emplace_back(size)};
         }
         REQUIRE(deferred);
         ++downloads;
-        if (separate_downloads) {
+        if (separate_downloads || reader_downloads) {
             // Several held at once (the collector's write-back batch): one buffer each, as many
             // as max_reserved allows, as a staging pool out of memory would.
             if (reserved_downloads >= max_reserved) {
@@ -101,7 +105,7 @@ struct TestRuntime {
         return {staging};
     }
     void FreeDeferredStagingBuffer(TestAsyncBuffer&) {
-        if (separate_downloads) {
+        if (separate_downloads || reader_downloads) {
             REQUIRE(reserved_downloads > 0);
             --reserved_downloads;
         }
@@ -208,6 +212,7 @@ struct TestRuntime {
     std::function<void()> on_finish;
     bool separate_downloads{};
     bool reader_downloads{};
+    bool reuse_immediate{};
     std::deque<std::vector<u8>> download_buffers;
     size_t reserved_downloads{};
     size_t max_reserved{std::numeric_limits<size_t>::max()};
@@ -1592,6 +1597,43 @@ TEST_CASE("A lost cover cannot undo a newer partial overlap",
     CHECK_FALSE(True(Access::Image(cache, older).flags & VideoCommon::ImageFlagBits::GpuModified));
     cache.DownloadMemory(0x10000, 512);
     CHECK(f.bytes[256] == 0x33);
+}
+
+TEST_CASE("Two lost covers retain separate staging reservations until writeback",
+          "[video_core][texture_cache][download]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    f.runtime.allow_finish = true;
+    f.runtime.reader_downloads = true;
+    f.runtime.reuse_immediate = true;
+    f.memory->Map(0x200000, 0x10000, 0x10000, Tegra::PTEKind::PITCH, true);
+    auto info = MakeInfo();
+    info.type = VideoCommon::ImageType::Linear;
+    info.pitch = 256;
+    info.size.height = 1;
+    for (u32 i = 0; i < 2; ++i) {
+        const u32 offset = i * 256;
+        const auto older = Access::Insert(cache, info, 0x100000 + offset, 0x10000 + offset);
+        const auto cover = Access::Insert(cache, info, 0x200000 + offset, 0x10000 + offset);
+        Access::WriteGpu(cache, older, std::vector<u8>(256, i == 0 ? 0x11 : 0x33));
+        Access::WriteGpu(cache, cover, std::vector<u8>(256, 0x22));
+    }
+    f.runtime.on_finish = [&] {
+        if (f.runtime.finishes == 1) {
+            f.memory->Map(0x200000, 0x20000, 0x10000, Tegra::PTEKind::PITCH, true);
+        }
+    };
+    SECTION("Both fallback rows survive reuse of an unreserved map") {
+        cache.DownloadMemory(0x10000, 512);
+        CHECK(f.bytes[0] == 0x11);
+        CHECK(f.bytes[256] == 0x33);
+        CHECK(f.runtime.reserved_downloads == 0);
+    }
+    SECTION("A failed second reservation releases the first") {
+        f.runtime.max_reserved = 1;
+        CHECK_THROWS_AS(cache.DownloadMemory(0x10000, 512), std::runtime_error);
+        CHECK(f.runtime.reserved_downloads == 0);
+    }
 }
 
 TEST_CASE("The collector writes its victims back after one GPU wait",

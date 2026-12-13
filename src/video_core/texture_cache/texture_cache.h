@@ -3448,6 +3448,16 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
     };
     boost::container::small_vector<Pending, 16> pending;
     size_t pending_bytes = 0;
+    const auto release_pending = [&] {
+        for (Pending& entry : pending) {
+            runtime.FreeDeferredStagingBuffer(entry.map);
+        }
+        pending.clear();
+        pending_bytes = 0;
+    };
+    SCOPE_EXIT {
+        release_pending();
+    };
     boost::container::small_vector<ImageId, 2> lost_covers;
     const auto retire = [this](ImageBase& image) {
         image.flags &= ~ImageFlagBits::GpuModified;
@@ -3494,8 +3504,7 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
                 lost_covers.push_back(entry.download.covered);
             }
         }
-        pending.clear();
-        pending_bytes = 0;
+        release_pending();
     };
     const auto run = [&](bool replay) {
         for (Download& download : images | std::views::reverse) {
@@ -3503,11 +3512,12 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
             if (!pending.empty() && pending_bytes + image.unswizzled_size_bytes > MaxBatchBytes) {
                 flush_pending(replay);
             }
-            auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes);
-            auto copies = FullDownloadCopies(image.info);
-            image.DownloadMemory(map, copies);
+            pending.reserve(pending.size() + 1);
+            auto& entry = pending.emplace_back(Pending{
+                download, runtime.DownloadStagingBuffer(image.unswizzled_size_bytes, true), {}});
+            entry.copies = FullDownloadCopies(image.info);
+            image.DownloadMemory(entry.map, entry.copies);
             pending_bytes += image.unswizzled_size_bytes;
-            pending.push_back(Pending{download, map, std::move(copies)});
         }
         flush_pending(replay);
     };
