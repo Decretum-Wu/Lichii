@@ -12,6 +12,7 @@
 
 #include "common/settings.h"
 #include "video_core/renderer_vulkan/blit_image.h"
+#include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -110,9 +111,10 @@ TEST_CASE("A rescaled D24S8 image reads back what was drawn at the scaled size",
     });
 
     constexpr size_t bytes = size_t{width} * height * 4;
-    const auto download = staging.Request(bytes, Vulkan::MemoryUsage::Download);
-    REQUIRE(download.mapped_span.size() >= bytes);
-    std::ranges::fill(download.mapped_span.first(bytes), u8{0});
+    auto download = Vulkan::CreateWrappedBuffer(allocator, bytes, Vulkan::MemoryUsage::Download);
+    REQUIRE(download.Mapped().size() >= bytes);
+    std::ranges::fill(download.Mapped().first(bytes), u8{0});
+    download.Flush();
     const VideoCommon::BufferImageCopy copy{
         .buffer_offset = 0,
         .buffer_size = bytes,
@@ -122,11 +124,12 @@ TEST_CASE("A rescaled D24S8 image reads back what was drawn at the scaled size",
         .image_offset = {0, 0, 0},
         .image_extent = {width, height, 1},
     };
-    image.DownloadMemory(download.buffer, download.offset, std::span{&copy, 1});
+    image.DownloadMemory(*download, 0, std::span{&copy, 1});
     scheduler.Finish();
+    download.Invalidate();
 
     std::vector<u32> words(size_t{width} * height);
-    std::memcpy(words.data(), download.mapped_span.data(), bytes);
+    std::memcpy(words.data(), download.Mapped().data(), bytes);
     constexpr u32 expected = (0xbfffffU << 8) | 0x5aU;
     const auto wrong = std::ranges::count_if(words, [](u32 word) { return word != expected; });
     UNSCOPED_INFO("first word " << std::hex << words.front());
