@@ -46,6 +46,8 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     // A new runtime has a new scheduler (its ticks restart) and a new stream buffer: whatever the
     // stream uniform reuse remembers refers to the old ones. Before the early return below.
     VideoCommon::ResetUniformStreamReuse<Runtime>();
+    LOG_INFO(HW_GPU, "Uniform keep: {}",
+             uniform_keep_enabled ? "on (default)" : "off (EDEN_NX2_UNIFORM_KEEP=0)");
     // Ensure the first slot is used for the null buffer
     void(slot_buffers.insert(runtime, NullBufferParams{}));
     gpu_modified_ranges.Clear();
@@ -261,6 +263,13 @@ void BufferCache<P>::TickFrameLight() {
     }
     frame_created_buffers.clear();
     ResetNativeUniformUploadHistory();
+    // #3400 diagnostic: the switch state and how hot the keep is, so a run has positive evidence.
+    static u64 keep_log_frame{};
+    if (++keep_log_frame % 600 == 0) {
+        LOG_INFO(HW_GPU, "Uniform keep: {}, kept {}, suppressed {}",
+                 uniform_keep_enabled ? "on (default)" : "off (EDEN_NX2_UNIFORM_KEEP=0)",
+                 uniform_keep.kept, uniform_keep_suppressed);
+    }
     const u32 hits = std::reduce(channel_state->uniform_cache_hits.begin(),
                                  channel_state->uniform_cache_hits.end());
     const u32 shots = std::reduce(channel_state->uniform_cache_shots.begin(),
@@ -3299,7 +3308,12 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
         // Unnoticed writes would reach a kept bank too: those stream as before.
         // A range with GPU-written list words owed in it streams: they go over the stream
         // (Nx2ListIndirect).
-        if (UniformRangeKept(stage, index, device_addr, size) && !native_bank && !range_owes()) {
+        const bool keep_hit =
+            UniformRangeKept(stage, index, device_addr, size) && !native_bank && !range_owes();
+        if (keep_hit && !uniform_keep_enabled) {
+            ++uniform_keep_suppressed;
+        }
+        if (keep_hit && uniform_keep_enabled) {
             auto& reuse = ActiveUniformReuse();
             if (ubo_keep_verify) {
                 // Only the ranges RebindKeptUniform would bind again: the others are streamed.

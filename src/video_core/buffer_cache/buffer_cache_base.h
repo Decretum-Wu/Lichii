@@ -1440,6 +1440,15 @@ private:
             keep.clean[stage] = clean;
         }
     }
+    /// EDEN_NX2_UNIFORM_KEEP=0 streams every small uniform bind instead of keeping it (diagnostic
+    /// for #3400: the keep reuses the last stream allocation across submissions).
+    const bool uniform_keep_enabled = [] {
+        const char* const value = std::getenv("EDEN_NX2_UNIFORM_KEEP");
+        return value == nullptr || value[0] != '0';
+    }();
+    /// Binds the keep would have served, streamed because EDEN_NX2_UNIFORM_KEEP=0 turned it off.
+    u64 uniform_keep_suppressed{};
+
     /// EDEN_NX2_UBO_KEEP_VERIFY=1: binds what a keep would skip the original way and logs where
     /// guest memory changed.
     const bool ubo_keep_verify = [] {
