@@ -32,6 +32,8 @@ Users report game bugs with Lichii logs (`eden_log.txt`, `eden_log.txt.old`). Ea
 | 0400DDB020648000 | Cyberpunk 2077: Ultimate Edition |
 | 0100606026F12000 | Final Fantasy Resonance |
 | 0100B8A026F14000 | Final Fantasy Resonance (1.0.1) |
+| 010038B015560000 | Final Fantasy Tactics - The Ivalice Chronicles (Switch 1) |
+| 01007E301AA90000 | Professor Layton and the New World of Steam (Switch 1) |
 | 0100EA80032EA000 | New Super Mario Bros. U Deluxe (Switch 1) |
 | 010019A01E2F2000 | Metroid Prime 4: Beyond (Switch 1) |
 | 040019A01E2F2001 | Metroid Prime 4: Beyond - Nintendo Switch 2 Edition |
