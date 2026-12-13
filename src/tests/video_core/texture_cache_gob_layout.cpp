@@ -1526,9 +1526,14 @@ TEST_CASE("A flush skips only images with a writable, byte-covering replacement"
             f.memory->Map(0x200000, 0x20000, 0x10000, Tegra::PTEKind::PITCH, true);
         };
         cache.DownloadMemory(0x10000, 4);
+        CHECK(f.bytes[0] == 0x11);
         CHECK(f.bytes[0x10000] == 0);
         CHECK(True(Access::Image(cache, older).flags & ImageFlagBits::GpuModified));
         CHECK(True(Access::Image(cache, newer).flags & ImageFlagBits::GpuModified));
+        f.runtime.on_finish = {};
+        cache.DownloadMemory(0x10000, 4);
+        CHECK(f.bytes[0] == 0x11);
+        CHECK(f.bytes[0x10000] == 0);
     }
     SECTION("A split mapping cannot be suppressed by a contiguous mapping") {
         Access::Image(cache, older).flags |= ImageFlagBits::NonContiguous;

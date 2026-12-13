@@ -1526,20 +1526,20 @@ bool TextureCache<P>::WriteBackImage(const ImageBase& image,
                                      std::span<const BufferImageCopy> copies,
                                      std::span<const u8> data, const KeepRanges& keep,
                                      std::shared_ptr<Tegra::MemoryManager> memory) {
-    const bool covering = memory != nullptr;
-    if (!covering) {
+    const bool verify_mapping = memory != nullptr;
+    if (!verify_mapping) {
         memory = WriteBackMemory(image);
     }
     if (!memory) {
         return false;
     }
-    const u64 serial = covering ? memory->MapSerial() : 0;
-    if (covering && (memory->GpuToCpuAddress(image.gpu_addr) != image.cpu_addr ||
-                     !memory->IsContinuousRange(image.gpu_addr, image.guest_size_bytes))) {
+    const u64 serial = verify_mapping ? memory->MapSerial() : 0;
+    if (verify_mapping && (memory->GpuToCpuAddress(image.gpu_addr) != image.cpu_addr ||
+                           !memory->IsContinuousRange(image.gpu_addr, image.guest_size_bytes))) {
         return false;
     }
     SwizzleKeeping(*memory, image.gpu_addr, image.info, copies, data, keep);
-    if (covering && serial != memory->MapSerial()) {
+    if (verify_mapping && serial != memory->MapSerial()) {
         return false;
     }
     const bool clear_native_order = !image.info.native_tiling;
@@ -3380,6 +3380,14 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
         std::shared_ptr<Tegra::MemoryManager> memory;
         boost::container::small_vector<ImageId, 2> covered;
     };
+    const auto pin = [this](const ImageBase& image) {
+        auto memory = WriteBackMemory(image);
+        if (memory && (memory->GpuToCpuAddress(image.gpu_addr) != image.cpu_addr ||
+                       !memory->IsContinuousRange(image.gpu_addr, image.guest_size_bytes))) {
+            memory.reset();
+        }
+        return memory;
+    };
     std::ranges::sort(candidates, [this](ImageId lhs, ImageId rhs) {
         return slot_images[lhs].modification_tick < slot_images[rhs].modification_tick;
     });
@@ -3395,14 +3403,9 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
                     return false;
                 }
                 if (!other.memory) {
-                    auto memory = WriteBackMemory(newer);
-                    if (!memory || memory->GpuToCpuAddress(newer.gpu_addr) != newer.cpu_addr ||
-                        !memory->IsContinuousRange(newer.gpu_addr, newer.guest_size_bytes)) {
-                        return false;
-                    }
-                    other.memory = std::move(memory);
+                    other.memory = pin(newer);
                 }
-                return true;
+                return other.memory != nullptr;
             });
             if (cover != images.end()) {
                 cover->covered.push_back(id);
@@ -3429,19 +3432,26 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
     };
     boost::container::small_vector<Pending, 16> pending;
     size_t pending_bytes = 0;
+    bool lost_cover = false;
     const auto retire = [this](ImageBase& image) {
         image.flags &= ~ImageFlagBits::GpuModified;
         if (False(image.flags & ImageFlagBits::Sparse)) {
             ForgetReadTraps(image.cpu_addr, image.guest_size_bytes);
         }
     };
-    const auto flush_pending = [&] {
+    const auto flush_pending = [&](bool replay) {
         if (pending.empty()) {
             return;
         }
         runtime.Finish();
         for (Pending& entry : pending) {
             Image& image = slot_images[entry.download.id];
+            if (!entry.download.memory && eligible(image)) {
+                entry.download.memory = WriteBackMemory(image);
+                if (!entry.download.memory) {
+                    continue;
+                }
+            }
             KeepRanges keep;
             KeepNewerLanded(image, image.modification_tick, keep);
             if (!landed.empty()) {
@@ -3458,27 +3468,41 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
             if (WriteBackImage(image, entry.copies, entry.map.mapped_span, keep,
                                std::move(entry.download.memory))) {
                 NoteFlushed(image);
-                retire(image);
-                for (const ImageId id : entry.download.covered) {
-                    retire(slot_images[id]);
+                if (!replay) {
+                    retire(image);
+                    for (const ImageId id : entry.download.covered) {
+                        retire(slot_images[id]);
+                    }
                 }
+            } else if (!entry.download.covered.empty()) {
+                lost_cover = true;
             }
         }
         pending.clear();
         pending_bytes = 0;
     };
-    for (Download& download : images | std::views::reverse) {
-        Image& image = slot_images[download.id];
-        if (!pending.empty() && pending_bytes + image.unswizzled_size_bytes > MaxBatchBytes) {
-            flush_pending();
+    const auto run = [&](bool replay) {
+        for (Download& download : images | std::views::reverse) {
+            Image& image = slot_images[download.id];
+            if (!pending.empty() && pending_bytes + image.unswizzled_size_bytes > MaxBatchBytes) {
+                flush_pending(replay);
+            }
+            auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes);
+            auto copies = FullDownloadCopies(image.info);
+            image.DownloadMemory(map, copies);
+            pending_bytes += image.unswizzled_size_bytes;
+            pending.push_back(Pending{download, map, std::move(copies)});
         }
-        auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes);
-        auto copies = FullDownloadCopies(image.info);
-        image.DownloadMemory(map, copies);
-        pending_bytes += image.unswizzled_size_bytes;
-        pending.push_back(Pending{download, map, std::move(copies)});
+        flush_pending(replay);
+    };
+    run(false);
+    if (lost_cover) {
+        images.clear();
+        for (const ImageId id : candidates | std::views::reverse) {
+            images.push_back(Download{id, {}, {}});
+        }
+        run(true);
     }
-    flush_pending();
 }
 
 template <class P>
