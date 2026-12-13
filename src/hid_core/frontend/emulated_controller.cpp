@@ -1322,9 +1322,11 @@ bool EmulatedController::SetVibration(DeviceIndex device_index, const VibrationV
         return false;
     }
 
+    const bool streamed = outputs[index]->IsVibrationStreamed();
+    const bool changed_route = last_vibration_streamed[index] != streamed;
     // Skip duplicated vibrations
-    if (last_vibration_value[index] == vibration &&
-        !(Settings::values.enable_renhdrum.GetValue() && outputs[index]->IsVibrationStreamed())) {
+    if (!changed_route && last_vibration_value[index] == vibration &&
+        !(Settings::values.enable_renhdrum.GetValue() && streamed)) {
         return Settings::values.vibration_enabled.GetValue();
     }
 
@@ -1342,8 +1344,7 @@ bool EmulatedController::SetVibration(DeviceIndex device_index, const VibrationV
         return false;
     }
 
-    if (!Settings::values.enable_accurate_vibrations.GetValue() &&
-        !outputs[index]->IsVibrationStreamed()) {
+    if (!Settings::values.enable_accurate_vibrations.GetValue() && !streamed) {
         using std::chrono::duration_cast;
         using std::chrono::milliseconds;
         using std::chrono::steady_clock;
@@ -1351,7 +1352,7 @@ bool EmulatedController::SetVibration(DeviceIndex device_index, const VibrationV
         const auto now = steady_clock::now();
 
         // Filter out non-zero vibrations that are within 15ms of each other.
-        if ((vibration.low_amplitude != 0.0f || vibration.high_amplitude != 0.0f) &&
+        if (!changed_route && (vibration.low_amplitude != 0.0f || vibration.high_amplitude != 0.0f) &&
             duration_cast<milliseconds>(now - last_vibration_timepoint[index]) < milliseconds(15)) {
             return false;
         }
@@ -1378,7 +1379,11 @@ bool EmulatedController::SetVibration(DeviceIndex device_index, const VibrationV
     // Send vibrations to Android's input overlay
     outputs[4]->SetVibration(status);
 
-    return outputs[index]->SetVibration(status) == Common::Input::DriverResult::Success;
+    const bool sent = outputs[index]->SetVibration(status) == Common::Input::DriverResult::Success;
+    if (sent) {
+        last_vibration_streamed[index] = streamed;
+    }
+    return sent;
 }
 
 VibrationValue EmulatedController::GetActualVibrationValue(DeviceIndex device_index) const {

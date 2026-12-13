@@ -678,8 +678,10 @@ public:
                 triggers_rumbling = false;
             }
         }
-        if (fallback) {
-            PlayStandard(*fallback);
+        for (const auto& side : fallback) {
+            if (side) {
+                PlayStandard(*side);
+            }
         }
     }
 #endif
@@ -1168,6 +1170,11 @@ void SDLDriver::HandleGameControllerEvent(const SDL_Event& event) {
     case SDL_EVENT_JOYSTICK_ADDED:
         InitJoystick(event.jdevice.which);
         break;
+#ifdef HAVE_RENHDRUM
+    case SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED:
+        rumble_devices_changed = true;
+        break;
+#endif
     case SDL_EVENT_AUDIO_DEVICE_REMOVED: {
         if (event.adevice.recording) {
             break;

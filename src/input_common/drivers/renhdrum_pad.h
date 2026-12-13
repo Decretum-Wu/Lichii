@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -25,8 +26,8 @@ public:
     void AudioRemoved(SDL_AudioDeviceID device);
     bool IsActive() const;
     bool Submit(const Common::Input::VibrationStatus& vibration);
-    std::optional<Common::Input::VibrationStatus> Pump(bool enabled, bool single_dualsense,
-                                                       bool steam_input);
+    using Fallback = std::array<std::optional<Common::Input::VibrationStatus>, 2>;
+    Fallback Pump(bool enabled, bool single_dualsense, bool steam_input);
 
 private:
     struct Connection;
@@ -42,6 +43,7 @@ private:
         s64 time_us;
     };
     std::vector<Sample> pending;
+    std::array<std::optional<Sample>, 2> latest;
 };
 
 } // namespace InputCommon

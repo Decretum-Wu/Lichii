@@ -126,10 +126,14 @@ TEST_CASE("RenHDrum stops, releases rejected output and reconnects without a sta
         CHECK(first.writes == 1);
         first.refuse = true;
         REQUIRE(pad.Submit(left));
+        REQUIRE(pad.Submit({.side = Common::Input::VibrationSide::Right}));
         SDL_Delay(RENHDRUM_PRO2_PERIOD_US / 1000 + 1);
         const auto fallback = pad.Pump(true, false, false);
-        REQUIRE(fallback);
-        CHECK(fallback->low_amplitude == left.low_amplitude);
+        REQUIRE(fallback[0]);
+        CHECK(fallback[0]->low_amplitude == left.low_amplitude);
+        REQUIRE(fallback[1]);
+        CHECK(fallback[1]->side == Common::Input::VibrationSide::Right);
+        CHECK(fallback[1]->low_amplitude == 0.0f);
         CHECK_FALSE(pad.IsActive());
         pad.Pump(false, false, false);
         CHECK_FALSE(pad.Submit(left));

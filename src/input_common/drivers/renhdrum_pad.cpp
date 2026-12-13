@@ -269,7 +269,7 @@ struct RenHDrumPad::Connection {
     std::unique_ptr<SDL_Gamepad, decltype(&SDL_CloseGamepad)> gamepad{nullptr, SDL_CloseGamepad};
     std::variant<RenHDrumPro2, RenHDrumDualSense, Xbox, SteamGrips> output;
     std::vector<Sample> samples;
-    std::optional<Sample> last_signal;
+    std::optional<s64> last_signal_us;
 
     bool Open(SDL_JoystickID instance, bool single_dualsense, bool steam_input) {
         gamepad.reset(SDL_OpenGamepad(instance));
@@ -319,6 +319,7 @@ void RenHDrumPad::Connect(SDL_Gamepad* gamepad) {
     id = instance;
     active = false;
     pending.clear();
+    latest = {};
     removed_audio.clear();
 }
 
@@ -343,11 +344,18 @@ bool RenHDrumPad::Submit(const VibrationStatus& vibration) {
         pending.erase(pending.begin());
     }
     pending.push_back({vibration, static_cast<s64>(SDL_GetTicksNS() / 1000)});
+    if (vibration.side != VibrationSide::Right) {
+        latest[0] = pending.back();
+        latest[0]->vibration.side = VibrationSide::Left;
+    }
+    if (vibration.side != VibrationSide::Left) {
+        latest[1] = pending.back();
+        latest[1]->vibration.side = VibrationSide::Right;
+    }
     return true;
 }
 
-std::optional<VibrationStatus> RenHDrumPad::Pump(bool enabled, bool single_dualsense,
-                                                 bool steam_input) {
+RenHDrumPad::Fallback RenHDrumPad::Pump(bool enabled, bool single_dualsense, bool steam_input) {
     SDL_JoystickID instance;
     std::vector<SDL_AudioDeviceID> removed;
     {
@@ -383,6 +391,7 @@ std::optional<VibrationStatus> RenHDrumPad::Pump(bool enabled, bool single_duals
             SDL_RumbleGamepad(connection->gamepad.get(), 0, 0, 0);
         }
         std::scoped_lock lock{mutex};
+        latest = {};
         active = id == instance;
         return {};
     }
@@ -407,30 +416,32 @@ std::optional<VibrationStatus> RenHDrumPad::Pump(bool enabled, bool single_duals
     }
     for (const auto& sample : samples) {
         ready = ready && connection->Play(sample.vibration, sample.time_us);
-        connection->last_signal = sample;
+        connection->last_signal_us = sample.time_us;
     }
     const s64 now_us = static_cast<s64>(SDL_GetTicksNS() / 1000);
-    if (connection->last_signal && now_us - connection->last_signal->time_us >= 2'000'000) {
+    constexpr s64 timeout_us = 2'000'000;
+    if (connection->last_signal_us && now_us - *connection->last_signal_us >= timeout_us) {
         ready = ready && connection->Play({}, now_us);
-        connection->last_signal.reset();
+        connection->last_signal_us.reset();
     }
     if (ready && std::visit([](auto& device) { return device.Tick(); }, output)) {
         return {};
     }
-    auto fallback = connection->last_signal;
     connection.reset();
     retry_at = now + 5000;
     LOG_WARNING(Input, "RenHDrum output lost on gamepad {}, using regular rumble", instance);
     std::scoped_lock lock{mutex};
     active = false;
-    if (!pending.empty()) {
-        fallback = pending.back();
-        pending.clear();
+    pending.clear();
+    Fallback fallback{};
+    if (id == instance) {
+        for (std::size_t i = 0; i < latest.size(); ++i) {
+            if (latest[i] && now_us - latest[i]->time_us < timeout_us) {
+                fallback[i] = latest[i]->vibration;
+            }
+        }
     }
-    if (id == instance && fallback) {
-        return fallback->vibration;
-    }
-    return {};
+    return fallback;
 }
 
 } // namespace InputCommon
