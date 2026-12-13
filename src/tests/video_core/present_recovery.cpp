@@ -11,6 +11,38 @@ using namespace std::chrono_literals;
 using Vulkan::AcquireAction;
 using Vulkan::PresentRecovery;
 
+TEST_CASE("A rejected mutable SDR swapchain retries once without alternate views",
+          "[video_core][present_recovery]") {
+    const VkFormat views[]{VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM,
+                           VK_FORMAT_B8G8R8A8_SRGB};
+    const VkImageFormatListCreateInfo list{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
+        .viewFormatCount = 3,
+        .pViewFormats = views,
+    };
+    VkSwapchainCreateInfoKHR info{
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+        .pNext = &list,
+        .flags = VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR | VK_SWAPCHAIN_CREATE_PROTECTED_BIT_KHR,
+        .imageFormat = views[0],
+        .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+        .imageExtent = {2560, 1441},
+    };
+    constexpr auto unsupported = VK_ERROR_FORMAT_NOT_SUPPORTED;
+    CHECK_FALSE(Vulkan::RecoverableAtPresent(unsupported));
+    CHECK_FALSE(Vulkan::RetryPlainSdrSwapchain(VK_ERROR_DEVICE_LOST, info, list));
+    info.imageColorSpace = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+    CHECK_FALSE(Vulkan::RetryPlainSdrSwapchain(unsupported, info, list));
+    info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    REQUIRE(Vulkan::RetryPlainSdrSwapchain(unsupported, info, list));
+    CHECK(info.flags == VK_SWAPCHAIN_CREATE_PROTECTED_BIT_KHR);
+    CHECK(info.pNext == nullptr);
+    CHECK(info.imageFormat == views[0]);
+    CHECK(info.imageExtent.width == 2560);
+    CHECK(info.imageExtent.height == 1441);
+    CHECK_FALSE(Vulkan::RetryPlainSdrSwapchain(unsupported, info, list));
+}
+
 TEST_CASE("An acquire that gets no image recreates the swapchain", "[video_core][present_recovery]") {
     REQUIRE(Vulkan::ClassifyAcquire(VK_SUCCESS) == AcquireAction::Present);
     REQUIRE(Vulkan::ClassifyAcquire(VK_SUBOPTIMAL_KHR) == AcquireAction::Present);

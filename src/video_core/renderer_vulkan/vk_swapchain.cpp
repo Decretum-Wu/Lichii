@@ -606,9 +606,25 @@ void Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities) {
         swapchain_ci.flags |=
             VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR | VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR;
     }
-    const auto create = [this, &swapchain_ci] {
+    const auto create_with_format_fallback = [this, &swapchain_ci, &format_list] {
         try {
-            swapchain = device.GetLogical().CreateSwapchainKHR(swapchain_ci);
+            return device.GetLogical().CreateSwapchainKHR(swapchain_ci);
+        } catch (const vk::Exception& exception) {
+            if (FrameGenLoaded() ||
+                !RetryPlainSdrSwapchain(exception.GetResult(), swapchain_ci, format_list)) {
+                throw;
+            }
+            LOG_WARNING(Render_Vulkan,
+                        "Mutable SDR swapchain creation failed ({}), retrying {}x{} format {} "
+                        "without mutable views",
+                        exception.what(), swapchain_ci.imageExtent.width,
+                        swapchain_ci.imageExtent.height, static_cast<u32>(swapchain_ci.imageFormat));
+            return device.GetLogical().CreateSwapchainKHR(swapchain_ci);
+        }
+    };
+    const auto create = [this, &swapchain_ci, &create_with_format_fallback] {
+        try {
+            swapchain = create_with_format_fallback();
         } catch (const vk::Exception& exception) {
             const VkResult result = exception.GetResult();
             if (!present_ids2 || result == VK_ERROR_SURFACE_LOST_KHR ||
@@ -628,7 +644,7 @@ void Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities) {
             swapchain_ci.flags &= ~static_cast<VkSwapchainCreateFlagsKHR>(
                 VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR |
                 VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR);
-            swapchain = device.GetLogical().CreateSwapchainKHR(swapchain_ci);
+            swapchain = create_with_format_fallback();
         }
     };
     // Request the size again to reduce the possibility of a TOCTOU race condition.

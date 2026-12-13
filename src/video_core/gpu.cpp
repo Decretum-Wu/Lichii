@@ -336,8 +336,11 @@ struct GPU::Impl {
                 FailSyncRequests("unknown exception");
                 return;
             }
-            current_sync_fence.fetch_add(1, std::memory_order_release);
             lck.lock();
+            if (sync_request_failed.load(std::memory_order_acquire)) {
+                return;
+            }
+            current_sync_fence.fetch_add(1, std::memory_order_release);
             if (sync_request_waiters != 0) {
                 sync_request_cv.notify_all();
             }
@@ -645,7 +648,7 @@ struct GPU::Impl {
         if (shutting_down.load(std::memory_order_relaxed)) {
             return !sync_request_failed.load(std::memory_order_acquire);
         }
-        return WaitForSyncOperation(fence);
+        return WaitForSyncOperation(fence) && !sync_request_failed.load(std::memory_order_acquire);
     }
 
     std::vector<u8> GetAppletCaptureBuffer() {
@@ -718,7 +721,8 @@ struct GPU::Impl {
     std::deque<size_t> free_swap_counters;
     std::deque<size_t> request_swap_counters;
     std::mutex request_swap_mutex;
-    VideoCommon::DueComposites due_composites;
+    VideoCommon::DueComposites due_composites{
+        [this](std::string_view reason) { FailSyncRequests(reason); }};
     u64 pending_composite_fence{};
 };
 

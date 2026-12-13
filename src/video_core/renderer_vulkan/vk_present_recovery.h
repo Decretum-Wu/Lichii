@@ -18,6 +18,19 @@ namespace Vulkan {
 /// waiting for ever on some drivers; the presenter recreates the swapchain instead (#2618).
 constexpr u64 ACQUIRE_TIMEOUT_NS = 1'000'000'000;
 
+inline bool RetryPlainSdrSwapchain(VkResult result, VkSwapchainCreateInfoKHR& info,
+                                   const VkImageFormatListCreateInfo& formats) {
+    if (result != VK_ERROR_FORMAT_NOT_SUPPORTED ||
+        info.imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ||
+        !(info.flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR) || info.pNext != &formats ||
+        info.oldSwapchain != VK_NULL_HANDLE) {
+        return false;
+    }
+    info.flags &= ~static_cast<VkSwapchainCreateFlagsKHR>(VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR);
+    info.pNext = formats.pNext;
+    return true;
+}
+
 enum class AcquireAction {
     Present,  ///< An image was acquired (VK_SUBOPTIMAL_KHR still presents, then recreates).
     Recreate, ///< No image: recreate the swapchain and acquire again.

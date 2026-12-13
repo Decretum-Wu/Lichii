@@ -6,6 +6,9 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -80,7 +83,7 @@ private:
 // GPU::RequestComposite does, routed as its executer routes it.
 struct Presents {
     SyncpointManager syncpoints;
-    DueComposites due;
+    DueComposites due{[](std::string_view) { std::terminate(); }};
     Owner owner;
     std::mutex shown_mutex;
     std::vector<DAddr> shown;
@@ -126,6 +129,37 @@ struct Presents {
 };
 
 } // Anonymous namespace
+
+TEST_CASE("A composite failure stops both direct and handed-off fence callbacks",
+          "[video_core][due_composites]") {
+    for (const bool owner : {true, false}) {
+        CAPTURE(owner);
+        SyncpointManager syncpoints;
+        std::vector<std::string> failures;
+        DueComposites due{[&](std::string_view reason) { failures.emplace_back(reason); }};
+        unsigned attempts{};
+        unsigned completed{};
+        unsigned posted{};
+        const auto composite = [&](const DueComposites::Layers&) {
+            ++attempts;
+            throw std::runtime_error{"VK_ERROR_FORMAT_NOT_SUPPORTED"};
+        };
+        const auto reach = [&] {
+            due.Reached({}, owner, composite, [&] { ++posted; }, [&] { ++completed; });
+        };
+        syncpoints.RegisterGuestAction(5, 1, reach);
+        syncpoints.RegisterGuestAction(5, 2, reach);
+        CHECK_NOTHROW(syncpoints.IncrementGuest(5));
+        CHECK_NOTHROW(syncpoints.IncrementGuest(5));
+        CHECK(posted == (owner ? 0 : 2));
+        for (unsigned i = 0; i < posted; ++i) {
+            CHECK_NOTHROW(due.Run(composite));
+        }
+        CHECK(attempts == 1);
+        CHECK(completed == 0);
+        CHECK(failures == std::vector<std::string>{"VK_ERROR_FORMAT_NOT_SUPPORTED"});
+    }
+}
 
 TEST_CASE("A present fence a service thread signals composites on the owner",
           "[video_core][due_composites]") {
