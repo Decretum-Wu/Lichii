@@ -4,7 +4,7 @@ AddJsonPackage(NAME renhdrum DOWNLOAD_ONLY)
 
 set(renhdrum_filename "${CMAKE_SHARED_LIBRARY_PREFIX}renhdrum${CMAKE_SHARED_LIBRARY_SUFFIX}")
 set(renhdrum_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
-if (CMAKE_CONFIGURATION_TYPES)
+if (IS_MULTI_CONFIG)
     string(APPEND renhdrum_dir "/$<CONFIG>")
 endif()
 set(renhdrum_lib "${renhdrum_dir}/${renhdrum_filename}")

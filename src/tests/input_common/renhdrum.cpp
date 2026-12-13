@@ -137,6 +137,20 @@ TEST_CASE("RenHDrum stops, releases rejected output and reconnects without a sta
         CHECK_FALSE(pad.IsActive());
         pad.Pump(false, false, false);
         CHECK_FALSE(pad.Submit(left));
+        pad.Connect(second.gamepad);
+        pad.Pump(true, false, false);
+        REQUIRE(pad.Submit(left));
+        pad.Pump(true, false, false);
+        SDL_Delay(1010);
+        auto right = left;
+        right.side = Common::Input::VibrationSide::Right;
+        REQUIRE(pad.Submit(right));
+        second.refuse = true;
+        SDL_Delay(RENHDRUM_PRO2_PERIOD_US / 1000 + 1);
+        const auto after_idle = pad.Pump(true, false, false);
+        CHECK_FALSE(after_idle[0]);
+        REQUIRE(after_idle[1]);
+        CHECK(after_idle[1]->low_amplitude == right.low_amplitude);
     }
     SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 }

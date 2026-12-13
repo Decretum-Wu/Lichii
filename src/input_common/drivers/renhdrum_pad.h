@@ -43,7 +43,9 @@ private:
         s64 time_us;
     };
     std::vector<Sample> pending;
-    std::array<std::optional<Sample>, 2> latest;
+    Fallback latest;
+    std::optional<s64> last_submission_us;
+    s64 idle_timeout_us{};
 };
 
 } // namespace InputCommon

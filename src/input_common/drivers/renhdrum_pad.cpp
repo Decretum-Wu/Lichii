@@ -320,6 +320,7 @@ void RenHDrumPad::Connect(SDL_Gamepad* gamepad) {
     active = false;
     pending.clear();
     latest = {};
+    last_submission_us.reset();
     removed_audio.clear();
 }
 
@@ -340,17 +341,23 @@ bool RenHDrumPad::Submit(const VibrationStatus& vibration) {
     if (!active) {
         return false;
     }
+    const auto now_us = static_cast<s64>(SDL_GetTicksNS() / 1000);
+    if (last_submission_us && now_us - *last_submission_us >= idle_timeout_us) {
+        latest = {};
+        pending.clear();
+    }
+    last_submission_us = now_us;
     if (pending.size() == 32) {
         pending.erase(pending.begin());
     }
-    pending.push_back({vibration, static_cast<s64>(SDL_GetTicksNS() / 1000)});
+    pending.push_back({vibration, now_us});
     if (vibration.side != VibrationSide::Right) {
-        latest[0] = pending.back();
-        latest[0]->vibration.side = VibrationSide::Left;
+        latest[0] = vibration;
+        latest[0]->side = VibrationSide::Left;
     }
     if (vibration.side != VibrationSide::Left) {
-        latest[1] = pending.back();
-        latest[1]->vibration.side = VibrationSide::Right;
+        latest[1] = vibration;
+        latest[1]->side = VibrationSide::Right;
     }
     return true;
 }
@@ -392,6 +399,8 @@ RenHDrumPad::Fallback RenHDrumPad::Pump(bool enabled, bool single_dualsense, boo
         }
         std::scoped_lock lock{mutex};
         latest = {};
+        last_submission_us.reset();
+        idle_timeout_us = std::holds_alternative<Xbox>(connection->output) ? 750'000 : 1'000'000;
         active = id == instance;
         return {};
     }
@@ -419,8 +428,7 @@ RenHDrumPad::Fallback RenHDrumPad::Pump(bool enabled, bool single_dualsense, boo
         connection->last_signal_us = sample.time_us;
     }
     const s64 now_us = static_cast<s64>(SDL_GetTicksNS() / 1000);
-    constexpr s64 timeout_us = 2'000'000;
-    if (connection->last_signal_us && now_us - *connection->last_signal_us >= timeout_us) {
+    if (connection->last_signal_us && now_us - *connection->last_signal_us >= idle_timeout_us) {
         ready = ready && connection->Play({}, now_us);
         connection->last_signal_us.reset();
     }
@@ -433,15 +441,10 @@ RenHDrumPad::Fallback RenHDrumPad::Pump(bool enabled, bool single_dualsense, boo
     std::scoped_lock lock{mutex};
     active = false;
     pending.clear();
-    Fallback fallback{};
-    if (id == instance) {
-        for (std::size_t i = 0; i < latest.size(); ++i) {
-            if (latest[i] && now_us - latest[i]->time_us < timeout_us) {
-                fallback[i] = latest[i]->vibration;
-            }
-        }
+    if (id == instance && last_submission_us && now_us - *last_submission_us < idle_timeout_us) {
+        return latest;
     }
-    return fallback;
+    return {};
 }
 
 } // namespace InputCommon
