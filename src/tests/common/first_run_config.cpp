@@ -784,7 +784,7 @@ TEST_CASE("Desktop game configs follow the global value of settings Game setting
         REQUIRE(found != Settings::values.linkage.by_key.end());
         REQUIRE(found->second->Switchable());
         sections[Settings::TranslateCategory(found->second->GetCategory())] +=
-            fmt::format("{0}\\use_global=false\n{0}\\default=true\n", label);
+            fmt::format("{}\\use_global=false\n", label);
     }
     sections["Renderer"] += "scaling_filter\\use_global=false\nscaling_filter\\default=true\n";
 
@@ -819,4 +819,35 @@ TEST_CASE("Desktop game configs follow the global value of settings Game setting
         }
     }
     Settings::values.use_disk_shader_cache.SetValue(true);
+}
+
+TEST_CASE("Desktop game configs keep Quick settings but ignore the hidden background color",
+          "[config]") {
+    ConfigDirectory directory;
+    const auto& values = Settings::values;
+    Config::SaveGameValue("game", values.resolution_setup,
+                          std::to_string(u32(Settings::ResolutionSetup::Res2X)));
+    Config::SaveGameValue("game", values.fps_limit, "60");
+    Config::SaveGameValue("game", values.frame_gen, "true");
+    Config::SaveGameValue("game", values.use_asynchronous_shaders, "false");
+    Config::SaveGameValue("game", values.skip_cpu_inner_invalidation, "true");
+    Config::SaveGameValue("game", values.use_speed_limit, "false");
+    Config::SaveGameValue("game", values.speed_limit, "75");
+    Config::SaveGameValue("game", values.bg_red, "100");
+    Config::SaveGameValue("game", values.bg_green, "120");
+    Config::SaveGameValue("game", values.bg_blue, "140");
+    for (int i = 0; i < 2; ++i) {
+        FileConfig game{std::string{"game"}, Config::ConfigType::PerGameConfig, true};
+        CHECK(values.resolution_setup.GetValue() == Settings::ResolutionSetup::Res2X);
+        CHECK(values.fps_limit.GetValue() == 60);
+        CHECK(values.frame_gen.GetValue());
+        CHECK_FALSE(values.use_asynchronous_shaders.GetValue());
+        CHECK(values.skip_cpu_inner_invalidation.GetValue());
+        CHECK_FALSE(values.use_speed_limit.GetValue());
+        CHECK(values.speed_limit.GetValue() == 75);
+        CHECK(values.bg_red.UsingGlobal());
+        CHECK(values.bg_green.UsingGlobal());
+        CHECK(values.bg_blue.UsingGlobal());
+        Settings::RestoreGlobalState(false);
+    }
 }

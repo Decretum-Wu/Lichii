@@ -234,11 +234,19 @@ public:
 
     void TickFrame(Common::SlotVector<Buffer>& slot_buffers) noexcept;
 
+    /// Computes the mask of bindings that require vertex repacking without mutating state.
+    [[nodiscard]] u32 ComputeVertexRepackMask(const Tegra::Engines::Maxwell3D::Regs& regs,
+                                              bool dynamic_input) const;
+
     /// Returns the mask of bindings whose repacked state changed.
     u32 SetVertexRepackLayout(const Tegra::Engines::Maxwell3D::Regs& regs, bool dynamic_input);
 
     [[nodiscard]] bool HasVertexRepackPass() const noexcept {
         return vertex_repack_pass != nullptr;
+    }
+
+    [[nodiscard]] u32 VertexRepackBindingsMask() const noexcept {
+        return vertex_repack_mask;
     }
 
     bool IsVertexRepacked(u32 binding) const {
@@ -428,6 +436,10 @@ public:
 
     /// GPURender: ticks the dedicated lock-free render-side uniform stream pool.
     void TickFrameRender();
+
+    /// GPURender: extends render_uniform_pool lifetimes allocated at or after `from_tick` when a
+    /// scheduler flush occurred between uniform resolution and draw/dispatch recording.
+    void ExtendRenderUniformsTick(u64 from_tick) noexcept;
 
     static constexpr size_t RenderInlineRingBytes = 16 * 1024 * 1024;
     static_assert((RenderInlineRingBytes & (RenderInlineRingBytes - 1)) == 0);

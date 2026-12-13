@@ -653,6 +653,7 @@ private:
         const Tegra::MemoryManager* memory{};
         size_t channel_id{};
         u64 host_serial{};
+        u64 map_serial{};
         u64 deletions{};
         u64 ext_cpu_serial{};
         u64 tracked_write_serial{};

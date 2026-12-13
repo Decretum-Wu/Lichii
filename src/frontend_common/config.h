@@ -58,6 +58,9 @@ public:
     static constexpr auto desktop_global_only_settings = std::to_array<std::string_view>({
         "frame_gen_dump_flow",
         "use_asynchronous_gpu_emulation",
+        "bg_red",
+        "bg_green",
+        "bg_blue",
         "native_compute_write_mark",
         "use_disk_shader_cache",
         "use_vulkan_driver_pipeline_cache",

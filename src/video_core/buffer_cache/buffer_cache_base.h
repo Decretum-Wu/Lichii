@@ -557,9 +557,7 @@ public:
         const bool tracked_same = saved_ext == memory_tracker.ExternalCpuDirtySerial() &&
                                   saved_tracked == memory_tracker.TrackedWriteSerial();
         const bool cb_same = saved_cb_serial == VideoCommon::Nx2FastDraw::DeviceWriteSerial();
-        if (tracked_same && cb_same) [[likely]] {
-            return true;
-        }
+        constexpr u32 MaxCachedStorageScanBytes = 256 * 1024;
         for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
             u64 mask = channel_state->enabled_storage_buffers[stage];
             while (mask != 0) {
@@ -570,8 +568,13 @@ public:
                     return false;
                 }
                 if (b.size != 0) {
+                    if (b.size > MaxCachedStorageScanBytes ||
+                        !device_memory.IsRangeCached(b.device_addr, b.size)) {
+                        return false;
+                    }
                     if (!tracked_same &&
-                        !memory_tracker.CleanSince(saved_ext, saved_tracked, b.device_addr, b.size)) {
+                        !memory_tracker.CleanSince(saved_ext, saved_tracked, b.device_addr,
+                                                   b.size)) {
                         return false;
                     }
                     if (!cb_same &&
@@ -1325,6 +1328,7 @@ private:
         u64 tracked_write_serial{};
         u64 gpu_serial{};
         u64 frame_tick{};
+        u64 tick{~u64{0}};
         bool valid{};
     } vertex_bind_fast_check{};
     boost::container::small_vector<DeferredStreamUniform, 16>* deferred_uniforms_out{};
@@ -1447,6 +1451,7 @@ private:
     struct CleanUploadMemo {
         u64 ext_cpu_serial{};
         u64 tracked_write_serial{};
+        u64 creation_id{};
         DAddr device_addr{};
         u32 size{};
     };

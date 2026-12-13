@@ -491,6 +491,12 @@ T MemoryManager::Read(GPUVAddr addr) const {
         }
     }
 
+    if (auto& split = VideoCommon::GpuSplit::Get(); split.HasPendingPayload()) [[unlikely]] {
+        if (const auto address = GpuToCpuAddress(addr)) {
+            split.GuardPendingPayload(*address, sizeof(T));
+        }
+    }
+
     if (auto page_pointer{GetPointer(addr)}; page_pointer) {
         // NOTE: Avoid adding any extra logic to this fast-path block
         T value;
@@ -534,6 +540,7 @@ void MemoryManager::Write(GPUVAddr addr, T data) {
             rasterizer->FinishRead(*address, sizeof(T));
         }
     }
+
     if (auto page_pointer{GetPointer(addr)}; page_pointer) {
         // NOTE: Avoid adding any extra logic to this fast-path block
         std::memcpy(page_pointer, &data, sizeof(T));
@@ -542,6 +549,7 @@ void MemoryManager::Write(GPUVAddr addr, T data) {
     // A Switch 2 sparse block nobody wrote yet gets its memory now, or keeps the write until it
     // has some.
     Tegra::Nx2BackSparseWrite(addr, sizeof(T), &data);
+
     if (auto page_pointer{GetPointer(addr)}; page_pointer) {
         std::memcpy(page_pointer, &data, sizeof(T));
         return;
@@ -666,6 +674,7 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std:
     };
     auto mapped_normal = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
         const DAddr dev_addr_base = (DAddr(page_table[page_index]) << cpu_page_bits) + offset;
+        VideoCommon::GpuSplit::Get().GuardPendingPayload(dev_addr_base, copy_amount);
         if (!unsafe) {
             rasterizer->FlushRegion(dev_addr_base, copy_amount, which);
         }
@@ -680,6 +689,7 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std:
     };
     auto mapped_big = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
         const DAddr dev_addr_base = (DAddr(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
+        VideoCommon::GpuSplit::Get().GuardPendingPayload(dev_addr_base, copy_amount);
         if (!unsafe) {
             rasterizer->FlushRegion(dev_addr_base, copy_amount, which);
         }
@@ -717,6 +727,11 @@ void MemoryManager::ReadBlockUnsafe(GPUVAddr gpu_src_addr, void* dest_buffer, co
     // back to ReadBlockImpl only for unmapped, sparse or non-continuous big pages.
     constexpr std::size_t SmallPage = 0x1000;
     if (size <= SmallPage && (gpu_src_addr & (SmallPage - 1)) + size <= SmallPage) [[likely]] {
+        if (auto& split = VideoCommon::GpuSplit::Get(); split.HasPendingPayload()) [[unlikely]] {
+            if (const auto device = GpuToCpuAddress(gpu_src_addr)) {
+                split.GuardPendingPayload(*device, size);
+            }
+        }
         if (const u8* const pointer = GetPointer(gpu_src_addr)) [[likely]] {
             std::memcpy(dest_buffer, pointer, size);
             return;
@@ -732,6 +747,7 @@ void MemoryManager::ReadBlockUnsafe(GPUVAddr gpu_src_addr, void* dest_buffer, co
                 ReadBlockImpl(cur, dst, rem, VideoCommon::CacheType::None, true, caller);
                 return;
             }
+            VideoCommon::GpuSplit::Get().GuardPendingPayload(*device, step);
             const bool single_host_page = ((*device & (SmallPage - 1)) + step) <= SmallPage;
             if (single_host_page || IsBigPageContinuous(PageEntryIndex(cur, true))) [[likely]] {
                 if (const u8* const physical = memory.GetPointer<u8>(*device)) [[likely]] {
