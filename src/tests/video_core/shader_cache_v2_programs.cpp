@@ -466,10 +466,19 @@ void SetEnvironment(const char* name, const std::string& value) {
 #endif
 }
 
+TestProgram ConfigureRejectedProgram() {
+    TestProgram rejected{"rejected", Shader::Stage::Compute, {{{0x00007918, 0, 0, 0}}, Exit}, {}};
+    // EDEN_NX2_REJECT_HASH is read at the first lowering in the process.
+    SetEnvironment("EDEN_NX2_REJECT_HASH",
+                   fmt::format("{:016x}", Shader::Ampere::NativeProgramKey(rejected.native)));
+    return rejected;
+}
+
 } // Anonymous namespace
 
 TEST_CASE("Ampere IR captures complete fragments without reusing or publishing Maxwell records",
           "[video_core][shader_cache_v2][ampere_direct]") {
+    ConfigureRejectedProgram();
     NativeComputeFixture fixture;
     using Engine = Tegra::Engines::Maxwell3D;
     const auto engine = std::make_unique<Engine>(*fixture.memory);
@@ -534,11 +543,7 @@ TEST_CASE("Shader cache v2: compute environments take recorded programs with eve
     std::vector<TestProgram> programs = TestPrograms();
     TestProgram& traps = programs[6];
     TestProgram& texture = programs[8];
-    TestProgram rejected{"rejected", Shader::Stage::Compute, {{{0x00007918, 0, 0, 0}}, Exit}, {}};
-    // EDEN_NX2_REJECT_HASH is read at the first lowering in the process: no other test lowers
-    // in an environment.
-    SetEnvironment("EDEN_NX2_REJECT_HASH",
-                   fmt::format("{:016x}", Shader::Ampere::NativeProgramKey(rejected.native)));
+    TestProgram rejected = ConfigureRejectedProgram();
 
     NativeComputeFixture fixture;
     traps.inputs.native_code_address = fixture.Place(0x1000, traps.native);
