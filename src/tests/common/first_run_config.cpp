@@ -169,6 +169,24 @@ void CheckUnchangedProfile() {
 
 } // namespace
 
+TEST_CASE("The early Vulkan check reads the saved global option without creating a profile",
+          "[config][vulkan_startup]") {
+    ConfigDirectory directory;
+    const auto check_enabled = [] {
+        return Config::ReadGlobalBoolEarly("qt-config", Settings::values.perform_vulkan_check);
+    };
+
+    CHECK(check_enabled());
+    CHECK_FALSE(std::filesystem::exists(directory.path / "qt-config.ini"));
+
+    directory.Write("qt-config.ini", "[Debugging]\nperform_vulkan_check=false\n"
+                                     "perform_vulkan_check\\default=false\n");
+    CHECK_FALSE(check_enabled());
+    directory.Write("qt-config.ini", "[Debugging]\nperform_vulkan_check=false\n"
+                                     "perform_vulkan_check\\default=true\n");
+    CHECK(check_enabled());
+}
+
 TEST_CASE("Absent global config receives the first-run profile and persists it", "[config]") {
     ConfigDirectory directory;
     std::unique_ptr<FileConfig> config;

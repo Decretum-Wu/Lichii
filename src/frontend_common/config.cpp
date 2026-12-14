@@ -46,6 +46,22 @@ std::string GameConfigPath(const std::string& config_file) {
 Config::Config(const ConfigType config_type)
     : type(config_type), global{config_type == ConfigType::GlobalConfig} {}
 
+bool Config::ReadGlobalBoolEarly(const std::string& config_name,
+                                 const Settings::Setting<bool>& setting) {
+    const auto path = FS::GetEdenPath(FS::EdenPath::ConfigDir) / fmt::format("{}.ini", config_name);
+    CSimpleIniA ini;
+    ini.SetUnicode(true);
+    if (ini.LoadFile(path.c_str()) < 0) {
+        return setting.GetDefault();
+    }
+    const auto* section = Settings::TranslateCategory(setting.GetCategory());
+    const auto key = AdjustKey(setting.GetLabel());
+    if (ini.GetBoolValue(section, (key + "\\default").c_str(), true)) {
+        return setting.GetDefault();
+    }
+    return ini.GetBoolValue(section, key.c_str(), setting.GetDefault());
+}
+
 void Config::Initialize(const std::string& config_name) {
     FrontendCommon::CheckLegacyProfileBeforeConfig();
     const std::filesystem::path fs_config_loc = FS::GetEdenPath(FS::EdenPath::ConfigDir);
