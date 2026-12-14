@@ -53,6 +53,19 @@ static void ParseSwitchFile(const std::filesystem::path& path,
     }
 }
 
+#ifdef __APPLE__
+static std::filesystem::path GetMacExecutablePath() {
+    std::uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    if (size == 0 || _NSGetExecutablePath(path.data(), &size) != 0) {
+        return {};
+    }
+    std::error_code ec;
+    return std::filesystem::canonical(path.c_str(), ec);
+}
+#endif
+
 static std::filesystem::path GetSwitchExeDirectory([[maybe_unused]] const char* argv0) {
 #ifdef _WIN32
     return Common::FS::GetExeDirectory();
@@ -63,14 +76,8 @@ static std::filesystem::path GetSwitchExeDirectory([[maybe_unused]] const char* 
         return exe.parent_path();
     }
 #elif defined(__APPLE__)
-    std::uint32_t size = 0;
-    if (_NSGetExecutablePath(nullptr, &size) != 0 && size != 0) {
-        std::string path(size, '\0');
-        if (_NSGetExecutablePath(path.data(), &size) == 0) {
-            if (const auto exe = std::filesystem::canonical(path.c_str(), ec); !ec) {
-                return exe.parent_path();
-            }
-        }
+    if (const auto exe = GetMacExecutablePath(); !exe.empty()) {
+        return exe.parent_path();
     }
 #endif
     const auto exe = std::filesystem::absolute(argv0, ec);

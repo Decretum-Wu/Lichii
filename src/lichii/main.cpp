@@ -36,9 +36,6 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
-#include <QFile>
-#include <QFileInfo>
-#include <QStandardPaths>
 #endif
 
 #include "lichii/spotlight/startup_prompt.h"
@@ -257,12 +254,9 @@ int main(int argc, char* argv[]) {
 
     const char* probe_executable = argv[0];
 #if defined(__APPLE__)
-    const QString name = QFile::decodeName(argv[0]);
-    const auto executable = QFile::encodeName(name.contains(QLatin1Char('/'))
-                                                 ? QFileInfo(name).canonicalFilePath()
-                                                 : QStandardPaths::findExecutable(name));
-    if (!executable.isEmpty()) {
-        probe_executable = executable.constData();
+    const auto executable = GetMacExecutablePath();
+    if (!executable.empty()) {
+        probe_executable = executable.c_str();
     }
 
     // Convert the relative path to an absolute path before the chdir
