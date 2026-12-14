@@ -182,6 +182,9 @@ TEST_CASE("The early Vulkan check reads the saved global option without creating
     directory.Write("qt-config.ini", "[Debugging]\nperform_vulkan_check=false\n"
                                      "perform_vulkan_check\\default=false\n");
     CHECK_FALSE(check_enabled());
+    directory.Write("qt-config.ini", "[Debugging]\nperform_vulkan_check=\"false\"\n"
+                                     "perform_vulkan_check\\default=false\n");
+    CHECK_FALSE(check_enabled());
     directory.Write("qt-config.ini", "[Debugging]\nperform_vulkan_check=false\n"
                                      "perform_vulkan_check\\default=true\n");
     CHECK(check_enabled());

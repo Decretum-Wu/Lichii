@@ -36,6 +36,9 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <QFile>
+#include <QFileInfo>
+#include <QStandardPaths>
 #endif
 
 #include "lichii/spotlight/startup_prompt.h"
@@ -252,13 +255,19 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
+    const char* probe_executable = argv[0];
 #if defined(__APPLE__)
-    // Resolve relative paths, including the probe executable, before changing directories.
+    const QString name = QFile::decodeName(argv[0]);
+    const auto executable = QFile::encodeName(name.contains(QLatin1Char('/'))
+                                                 ? QFileInfo(name).absoluteFilePath()
+                                                 : QStandardPaths::findExecutable(name));
+    if (!executable.isEmpty()) {
+        probe_executable = executable.constData();
+    }
+
+    // Convert the relative path to an absolute path before the chdir
     char resolved[PATH_MAX];
-    for (int i = 0; i < argc; ++i) {
-        if (i == 0 && !strchr(argv[i], '/')) {
-            continue;
-        }
+    for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "-u") == 0 || strcmp(argv[i], "-input-profile") == 0) {
             ++i;
         } else if (argv[i][0] != '-' && argv[i][0] != '/' && realpath(argv[i], resolved)) {
@@ -275,7 +284,7 @@ int main(int argc, char* argv[]) {
 
     const bool check_vulkan =
         Config::ReadGlobalBoolEarly("qt-config", Settings::values.perform_vulkan_check);
-    if (StartupChecks(argv[0], &has_broken_vulkan, check_vulkan)) {
+    if (StartupChecks(probe_executable, &has_broken_vulkan, check_vulkan)) {
         return 0;
     }
 

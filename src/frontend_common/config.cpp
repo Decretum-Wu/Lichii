@@ -59,7 +59,11 @@ bool Config::ReadGlobalBoolEarly(const std::string& config_name,
     if (ini.GetBoolValue(section, (key + "\\default").c_str(), true)) {
         return setting.GetDefault();
     }
-    return ini.GetBoolValue(section, key.c_str(), setting.GetDefault());
+    std::string value = ini.GetValue(section, key.c_str(), "");
+    boost::replace_all(value, "\"", "");
+    auto decoded = setting;
+    decoded.LoadString(value);
+    return decoded.GetValue();
 }
 
 void Config::Initialize(const std::string& config_name) {
