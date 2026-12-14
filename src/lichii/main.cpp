@@ -259,7 +259,7 @@ int main(int argc, char* argv[]) {
 #if defined(__APPLE__)
     const QString name = QFile::decodeName(argv[0]);
     const auto executable = QFile::encodeName(name.contains(QLatin1Char('/'))
-                                                 ? QFileInfo(name).absoluteFilePath()
+                                                 ? QFileInfo(name).canonicalFilePath()
                                                  : QStandardPaths::findExecutable(name));
     if (!executable.isEmpty()) {
         probe_executable = executable.constData();
