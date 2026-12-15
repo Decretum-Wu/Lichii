@@ -3,7 +3,11 @@
 
 #include <array>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -14,6 +18,7 @@
 #include "shader_recompiler/frontend/maxwell/decode.h"
 #include "shader_recompiler/frontend/maxwell/opcodes.h"
 #include "shader_recompiler/object_pool.h"
+#include "video_core/shader_environment.h"
 
 namespace {
 
@@ -22,7 +27,19 @@ using Shader::Maxwell::Opcode;
 
 constexpr u64 Nop = 0x50B0000000070F00ULL;  // NOP: neither branches nor exits
 constexpr u64 Exit = 0xE30000000007000FULL; // EXIT, unconditional
-constexpr u64 Brx = 0xE25000000007000FULL;  // BRX through R0, no table set up for it
+
+/// BRA, unconditional, to `target` from an instruction at `pc` (the offset counts from the next
+/// instruction).
+constexpr u64 Branch(u32 pc, u32 target) {
+    const u32 offset = target - (pc + 8);
+    return 0xE24000000007000FULL | (u64{offset & 0xFFFFFF} << 20);
+}
+
+/// Instruction slots control flow analysis reads in a window of `bytes`: every fourth 8-byte slot
+/// of a 32-byte group is a scheduling word, which it skips.
+constexpr u64 InstructionReads(u64 bytes) {
+    return bytes / sizeof(u64) / 4 * 3;
+}
 
 // More reads than any bounded analysis makes: past it the analysis is running away, and the test
 // fails at once instead of walking the address space.
@@ -88,17 +105,71 @@ public:
     u64 reads{};
 };
 
-void Analyze(NopMemory& env, u32 start) {
+/// The shader cache's environment over a program it holds whole, as for a lowered native
+/// program: `bytes` of NOPs from address 0 with an EXIT in the last instruction slot. Reads past
+/// the held code would go to guest memory, which this environment has none of, so the program
+/// is longer than every read the analysis makes.
+class HeldProgram final : public VideoCommon::GenericEnvironment {
+public:
+    HeldProgram(u32 bytes, bool native) {
+        stage = Shader::Stage::Compute;
+        code.assign(bytes / sizeof(u64) + 4, Nop);
+        exit_address = bytes - static_cast<u32>(sizeof(u64));
+        code[exit_address / sizeof(u64)] = Exit;
+        cached_lowest = 0;
+        cached_highest = static_cast<u32>((code.size() - 1) * sizeof(u64));
+        workgroup_size = {1, 1, 1};
+        // A lowered native program records how much native code it came from.
+        native_source_size = native ? bytes : 0;
+    }
+
+    u32 exit_address{};
+
+    u32 ReadCbufValue(u32, u32) override {
+        return 0;
+    }
+    Shader::TextureType ReadTextureType(u32) override {
+        return Shader::TextureType::Color2D;
+    }
+    Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
+        return {};
+    }
+    bool IsTexturePixelFormatInteger(u32) override {
+        return false;
+    }
+    u32 ReadViewportTransformState() override {
+        return 0;
+    }
+    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
+        return std::nullopt;
+    }
+};
+
+/// The same program as a disk cache record replays it.
+VideoCommon::FileEnvironment Recorded(const HeldProgram& program) {
+    std::ostringstream out{std::ios::binary};
+    program.Serialize(out, 0);
+    const std::string bytes = out.str();
+    std::istringstream in{bytes, std::ios::binary};
+    VideoCommon::FileEnvironment file;
+    file.Deserialize(in, static_cast<std::streamoff>(bytes.size()));
+    return file;
+}
+
+void Analyze(Shader::Environment& env, u32 start) {
     Shader::ObjectPool<Shader::Maxwell::Flow::Block> blocks{32};
     Shader::Maxwell::Flow::CFG cfg{env, blocks, start};
 }
 
+// A window past 1 MiB: its EXIT is beyond a guest memory program's limit.
+constexpr u32 LongProgram = MAX_PROGRAM_SIZE + 0x1000;
+
 } // namespace
 
-TEST_CASE("The test program's filler is a NOP", "[shader][control_flow]") {
+TEST_CASE("The test programs' instruction words decode as intended", "[shader][control_flow]") {
     CHECK(Shader::Maxwell::Decode(Nop) == Opcode::NOP);
     CHECK(Shader::Maxwell::Decode(Exit) == Opcode::EXIT);
-    CHECK(Shader::Maxwell::Decode(Brx) == Opcode::BRX);
+    CHECK(Shader::Maxwell::Decode(Branch(0x108, 0x8)) == Opcode::BRA);
 }
 
 TEST_CASE("Control flow analysis of a program with no exit stops at the program size limit",
@@ -106,8 +177,8 @@ TEST_CASE("Control flow analysis of a program with no exit stops at the program 
     for (const u32 start : {0u, 0x50u, 0x7fff'0000u}) {
         NopMemory env;
         CHECK_THROWS_AS(Analyze(env, start), Shader::RuntimeError);
-        // Every instruction slot up to the limit, and no more.
-        CHECK(env.reads <= MAX_PROGRAM_SIZE / sizeof(u64));
+        // Exactly the instruction slots of the window from the start, and not one more.
+        CHECK(env.reads == InstructionReads(MAX_PROGRAM_SIZE));
     }
 }
 
@@ -121,6 +192,26 @@ TEST_CASE("Control flow analysis accepts a program that ends at the size limit",
     }
 }
 
+TEST_CASE("Control flow analysis refuses a program whose exit is the first slot past the limit",
+          "[shader][control_flow]") {
+    // From 0x50 the slot at start + limit is an instruction, not a scheduling word: the first
+    // address outside the window is read only if the bound lets it through.
+    NopMemory env;
+    env.words[0] = {0x50u + MAX_PROGRAM_SIZE, Exit};
+    CHECK_THROWS_AS(Analyze(env, 0x50), Shader::RuntimeError);
+    CHECK(env.reads == InstructionReads(MAX_PROGRAM_SIZE));
+}
+
+TEST_CASE("Control flow analysis refuses a branch to before the program's start",
+          "[shader][control_flow]") {
+    // The program's first instruction branches 0x100 bytes back, below its start.
+    NopMemory env;
+    env.words[0] = {0x108u, Branch(0x108, 0x8)};
+    env.words[1] = {0x8u, Exit};
+    CHECK_THROWS_AS(Analyze(env, 0x100), Shader::RuntimeError);
+    CHECK(env.reads < 16);
+}
+
 TEST_CASE("An environment that bounds its own reads can raise the analysis limit",
           "[shader][control_flow]") {
     NopMemory env;
@@ -129,12 +220,21 @@ TEST_CASE("An environment that bounds its own reads can raise the analysis limit
     CHECK_NOTHROW(Analyze(env, 0));
 }
 
-TEST_CASE("The indirect branch table search stops at a program that starts at address 0",
+TEST_CASE("A lowered native program is analyzed past a guest memory program's limit",
           "[shader][control_flow]") {
-    // A BRX in the program's first slot, with nothing before it that loads its table: the
-    // search back from it reaches the start at once.
-    NopMemory env;
-    env.words[0] = {8u, Brx};
-    CHECK_THROWS_AS(Analyze(env, 0), Shader::Exception);
-    CHECK(env.reads < 16);
+    HeldProgram native{LongProgram, true};
+    REQUIRE(native.exit_address >= MAX_PROGRAM_SIZE);
+    CHECK_NOTHROW(Analyze(native, 0));
+
+    // The same code, held but not lowered, is a guest memory program: refused at the limit.
+    HeldProgram guest{LongProgram, false};
+    CHECK_THROWS_AS(Analyze(guest, 0), Shader::RuntimeError);
+}
+
+TEST_CASE("A disk cache record is analyzed past a guest memory program's limit",
+          "[shader][control_flow]") {
+    // A record of the lowered program above, as the pipeline cache replays it at boot.
+    HeldProgram native{LongProgram, true};
+    VideoCommon::FileEnvironment record = Recorded(native);
+    CHECK_NOTHROW(Analyze(record, 0));
 }
