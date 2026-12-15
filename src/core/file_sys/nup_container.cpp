@@ -1499,9 +1499,10 @@ Loader::ResultStatus NupContainer::VerifyIntegrity(
     // Each member is read from its extent in chunks and hashed as it goes: a compressed one is
     // decoded on the way, as one zstd stream (the format has no dictionary or seek table), not
     // through the game's decompression cache. Nothing is written to disk and nothing a running
-    // game cached is evicted. The stream decoder keeps zstd's default window limit (128 MiB) and
-    // sizes nothing by a record's size, which a damaged file can set to anything. A frame that
-    // asks for more is refused for a member the reader spills, as reading it is, and otherwise
+    // game cached is evicted. The stream decoder has the readers' window limit
+    // (CreateNupZstdDecoder, NupZstdWindowLogMax: 128 MiB) and sizes nothing by a record's size,
+    // which a damaged file can set to anything. A frame that asks for more is refused for a
+    // member the reader spills, as reading it is, and otherwise
     // hashed through the reader with a cache of the verification's own, which holds the member
     // whole (at most half the cache cap, whatever its record says) until it ends; so a member
     // verifies exactly when it can be read and its hash matches. The stream decoder gets a
@@ -1547,7 +1548,8 @@ Loader::ResultStatus NupContainer::VerifyIntegrity(
 
     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx{EVP_MD_CTX_new(),
                                                                 &EVP_MD_CTX_free};
-    std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> dctx{ZSTD_createDCtx(), &ZSTD_freeDCtx};
+    std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> dctx{CreateNupZstdDecoder(),
+                                                              &ZSTD_freeDCtx};
     if (!ctx || !dctx) {
         // Not ErrorNotInitialized: callers take every status but the failed one as verified.
         LOG_ERROR(Loader, "NUP integrity check could not create a hash or a decoder");
@@ -1581,7 +1583,7 @@ Loader::ResultStatus NupContainer::VerifyIntegrity(
         }
         if (compressed && !dctx) {
             // Freed by a large-window member before this one.
-            dctx.reset(ZSTD_createDCtx());
+            dctx.reset(CreateNupZstdDecoder());
             if (!dctx) {
                 return fail("a decoder could not be created");
             }
