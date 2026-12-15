@@ -18,7 +18,7 @@ Open **Settings → Quick settings** and choose **Save & review** next to **Appl
 
 **Use recommended** applies the developer's Graphics, System and CPU settings to every game. It resets per-game overrides for those settings only. Language, region, resolution and graphics backend stay as they are.
 
-You can also open the review from **Tools & help → Help → Apply Recommended Settings**. To bring back the global values and per-game overrides saved before you first applied the recommendations, choose **Help → Restore My Previous Settings**.
+You can also open the review from **Tools & help → Help → Apply Recommended Settings**. Choose **Help → Restore My Previous Settings** to bring back the earliest value Lichii backed up for each global setting and per-game override.
 
 Neither is available while a game runs.
 
