@@ -188,8 +188,8 @@ Function::Function(ObjectPool<Block>& block_pool, Location start_address)
 
 CFG::CFG(Environment& env_, ObjectPool<Block>& block_pool_, Location start_address,
          bool exits_to_dispatcher_)
-    : env{env_}, block_pool{block_pool_}, program_start{start_address}, exits_to_dispatcher{
-                                                                            exits_to_dispatcher_} {
+    : env{env_}, block_pool{block_pool_}, program_start{start_address},
+      program_size_limit{env_.ProgramSizeLimit()}, exits_to_dispatcher{exits_to_dispatcher_} {
     if (exits_to_dispatcher) {
         dispatch_block = block_pool.Create(Block{});
         dispatch_block->begin = {};
@@ -275,10 +275,10 @@ bool CFG::InspectVisitedBlocks(FunctionId function_id, const Label& label) {
 CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Location pc) {
     // A program with no reachable exit would otherwise be analyzed on through memory without
     // bound. The subtraction wraps for an address before the start, which is rejected too.
-    if (pc.Offset() - program_start.Offset() >= MAX_PROGRAM_SIZE) {
+    if (pc.Offset() - program_start.Offset() >= program_size_limit) {
         throw RuntimeError("Program analysis reached {:#x}, outside {:#x} bytes from its start "
                            "{:#x}",
-                           pc.Offset(), MAX_PROGRAM_SIZE, program_start.Offset());
+                           pc.Offset(), program_size_limit, program_start.Offset());
     }
     const Instruction inst{env.ReadInstruction(pc.Offset())};
     const Opcode opcode{Decode(inst.raw)};

@@ -58,6 +58,8 @@ public:
 
     [[nodiscard]] u64 ReadInstruction(u32 address) final;
 
+    [[nodiscard]] u32 ProgramSizeLimit() const override;
+
     [[nodiscard]] u32 TranslateProgramAddress(u32 address) const override;
 
     [[nodiscard]] bool IsNativeProgram() const override;
@@ -306,6 +308,8 @@ public:
     [[nodiscard]] size_t MemorySize() const;
 
     [[nodiscard]] u64 ReadInstruction(u32 address) override;
+
+    [[nodiscard]] u32 ProgramSizeLimit() const override;
 
     [[nodiscard]] u32 TranslateProgramAddress(u32 address) const override;
 

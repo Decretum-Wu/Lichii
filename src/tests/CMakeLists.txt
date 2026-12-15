@@ -127,7 +127,6 @@ add_executable(tests
     core/system_test_context.cpp
     core/system_test_context.h
     video_core/ampere_branch_modifiers.cpp
-    video_core/cfg_program_bound.cpp
     video_core/ampere_capture_end.cpp
     video_core/ampere_fast_fusion_logged.cpp
     video_core/fast_fusion_surface_store.cpp
@@ -139,6 +138,7 @@ add_executable(tests
     video_core/storage_buffer_pointer_tracking.cpp
     video_core/storage_write_extent.cpp
     video_core/storage_buffer_control_flow.cpp
+    video_core/cfg_program_bound.cpp
     video_core/conditional_barrier.cpp
     video_core/warp_shared_order.cpp
     video_core/shared_memory_bounds.cpp

@@ -71,6 +71,10 @@ struct ConstBufferAddr {
     u32 handle_program{~0U}; ///< index in Info::handle_programs for a handle computed per draw
 };
 
+/// The farthest a program read from guest memory may reach from its start, in bytes. The shader
+/// cache searches this far for a program's end (GenericEnvironment::TryFindSize).
+inline constexpr u32 MAX_PROGRAM_SIZE{0x100000};
+
 class Environment {
 public:
     virtual ~Environment() = default;
@@ -78,6 +82,11 @@ public:
     [[nodiscard]] virtual u64 ReadInstruction(u32 address) = 0;
 
     [[nodiscard]] virtual u32 TranslateProgramAddress(u32 address) const { return address; }
+
+    /// How far from its start control flow analysis may follow the program, in bytes. An
+    /// environment whose ReadInstruction already refuses addresses outside the program can raise
+    /// it: control flow analysis throws past it.
+    [[nodiscard]] virtual u32 ProgramSizeLimit() const { return MAX_PROGRAM_SIZE; }
 
     /// A Switch 2 native program lowered to Maxwell instructions. Its storage buffer pointers are
     /// raw 8-byte arguments in constant buffers, without the NVN descriptor layout.
