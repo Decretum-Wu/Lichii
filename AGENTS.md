@@ -78,12 +78,13 @@ Add ids here when a report identifies a new game.
 
 ## Before writing a fix
 
-Lichii is a fork of [Eglantine](https://github.com/Djihads80/Eglantine). Do not guess, and do not rewrite a fix upstream already has.
+Start here for every incoming issue or PR, including performance work, before proposing a fix or writing code.
 
-1. `git remote add upstream https://github.com/Djihads80/Eglantine.git && git fetch upstream`.
-2. Check `upstream/nx2`, open and closed PRs, unmerged branches, and issues for the game and symptom (`gh pr list -R Djihads80/Eglantine --state all`, `gh issue list -R Djihads80/Eglantine --state all`, `gh pr diff <n>`). Read the diffs, not only the titles.
-3. If nx2 is behind `upstream/nx2`, merge upstream first. Port an existing upstream fix before writing a new one, and cite its PR or commit.
-4. Write a new fix only when nothing upstream addresses the root cause the log shows.
+1. Lichii is a fork of [Eglantine](https://github.com/Eglantine-Community/Eglantine). If `upstream` is missing, run `git remote add upstream https://github.com/Eglantine-Community/Eglantine.git`. Run `git fetch origin && git fetch upstream` and check `upstream/nx2`.
+2. Search Lichii and Eglantine by game, program ID, symptom, error text, and subsystem. Check open and closed issues and PRs, including merged PRs (`gh issue list -R OWNER/REPO --state all --search "TERM"`, `gh pr list -R OWNER/REPO --state all --search "TERM"`). Search branches and commits, including unmerged work (`git branch -r`, `git log --all -i --grep="TERM"`).
+3. Check other relevant emulators, including [nxnative](https://github.com/seedds/nxnative) for Switch 2 and [Eden](https://git.eden-emu.dev/eden-emu/eden) for Switch 1. Read the diffs (`gh pr diff NUMBER -R OWNER/REPO`), comments, and dependencies. Use logs, traces, or measurements to confirm the same root cause. Don't guess from titles or symptoms.
+4. If Lichii's `nx2` is behind `upstream/nx2`, get approval and merge upstream first. Port a suitable fix for the same root cause rather than rewrite it. Adapt it to Lichii, follow its license, credit the authors, and link the source PR or commit. Write a new fix only if none applies. In that case, note what you checked and why any candidates didn't fit.
+5. Verify the fix against the original symptom. For performance work, report before-and-after measurements with the same workload, hardware, and settings.
 
 ## Live debug server
 
