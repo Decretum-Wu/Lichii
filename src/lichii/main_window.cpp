@@ -6090,7 +6090,8 @@ void MainWindow::OnWhatsNew() {
     const auto build = WhatsNewDialog::ParseBuildTag(Common::g_build_release_tag);
     const auto date = QDate::fromString(QString::fromLatin1(Common::g_build_date).left(10),
                                        Qt::ISODate);
-    whats_new_dialog = new WhatsNewDialog(build, date, LICHII_USE_PENDING_RELEASE_NOTES, this);
+    whats_new_dialog = new WhatsNewDialog(build, date, LICHII_USE_PENDING_RELEASE_NOTES, this,
+                                          QString::fromUtf8(Common::g_build_label));
     whats_new_dialog->setAttribute(Qt::WA_DeleteOnClose);
     ConfigurationShared::FitToScreen(whats_new_dialog, QSize(442, 576));
     whats_new_dialog->show();
@@ -7275,6 +7276,9 @@ void MainWindow::CheckNextendoGameVersion(u64 title_id,
 namespace {
 
 QString RunningBuildName() {
+    if (Common::g_build_label[0]) {
+        return QString::fromUtf8(Common::g_build_label);
+    }
     const std::string_view tag{Common::g_build_release_tag};
     if (tag == UpdateChecker::NightlyTag) {
         return QStringLiteral("nightly %1").arg(QString::fromUtf8(Common::g_scm_rev).left(10));
@@ -7474,8 +7478,9 @@ void MainWindow::UpdateWindowTitle(std::string_view title_name, std::string_view
                                    std::string_view gpu_vendor) {
     static const std::string build_id = std::string{Common::g_build_id};
     static const std::string lichii_title =
-        fmt::format("{} | {} | {}", std::string{Common::g_build_name},
-                    std::string{Common::g_build_version}, std::string{Common::g_compiler_id});
+        Common::g_build_label[0] ? Common::g_build_label
+                                 : fmt::format("{} | {} | {}", Common::g_build_name,
+                                               Common::g_build_version, Common::g_compiler_id);
 
     const auto override_title =
         fmt::format(fmt::runtime(std::string(Common::g_title_bar_format_idle)), build_id);

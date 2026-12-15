@@ -6,6 +6,12 @@ Run `release-binaries` on the desired branch. Set `publish_release`, `include_wh
 
 Linux ARM64 PGO installations with the fallback updater (starting with build 116) select the standard ARM64 package on their next update to a release without PGO: AppImage for AppImage installations, `.tar.gz` for unpacked installations. A writable AppImage can be replaced in place, and so can a writable unpacked tarball (the update is unpacked with the system `tar` and installed over the folder, which keeps the previous version in `.update-backup` for **Help › Restore Previous Version**). Builds 75 and 83 match only PGO assets and can first update through an existing PGO release such as [build 386](https://github.com/zortos293/Lichii/releases/tag/build-386) while the updater still lists it. If no update appears, or if you use build 70, which shipped without an updater, download the standard ARM64 package from [GitHub Releases](https://github.com/zortos293/Lichii/releases).
 
+### Display labels
+
+`release-binaries` uses the run's original UTC `created_at` for every platform and every retry. On `nx2`, the first new stable release in a month is `Lichii YYYY.MM.1`, the second is `.2`, and so on. Keep that GitHub title when editing the notes or promoting a pre-release. The next build reads those titles across all pages of `build-N` releases, including pre-releases but excluding drafts. Old titles such as `Lichii nx2 build 650 (4c0e80c)` don't count. Missing or ambiguous metadata falls back to the original build identity.
+
+A published nightly shows the run time, for example `Nightly · 15 Dec 2026 · 12:50 UTC`. A manual run with publishing off shows `Test build N`. These labels don't change the updater's `build-N` or `nightly` tag. Use **Help → About** for the tag and commit.
+
 ## Nightly builds
 
 To publish the latest `nx2` commit now, open [Actions → nightly](https://github.com/zortos293/Lichii/actions/workflows/nightly.yml), choose **Run workflow**, keep `nx2` and the default options, then click **Run workflow**. This rebuilds even an unchanged or previously failed commit. Open the run summary for a link to the `release-binaries` run. Check its **Publish release** job to confirm publication. GitHub keeps the original publication date on the [rolling nightly](https://github.com/zortos293/Lichii/releases/tag/nightly), so check the commit and build time in its notes.
