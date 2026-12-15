@@ -1228,6 +1228,54 @@ private:
 thread_local const IR::Program* g_program{};
 thread_local std::optional<Dominance> g_dominance;
 
+// The place of each instruction of g_program in the order the backend emits them (program.blocks,
+// which follows the syntax list), built when a texture index first needs it.
+class EmissionOrder {
+public:
+    explicit EmissionOrder(const IR::Program& program) {
+        size_t count{};
+        for (const IR::Block* const block : program.blocks) {
+            count += block->Instructions().size();
+        }
+        places.reserve(count);
+        size_t place{};
+        for (const IR::Block* const block : program.blocks) {
+            for (const IR::Inst& inst : block->Instructions()) {
+                places.emplace(&inst, place++);
+            }
+        }
+    }
+
+    /// Whether def is emitted before use.
+    [[nodiscard]] bool Before(const IR::Inst* def, const IR::Inst* use) const {
+        const auto def_place{places.find(def)};
+        const auto use_place{places.find(use)};
+        return def_place != places.end() && use_place != places.end() &&
+               def_place->second < use_place->second;
+    }
+
+private:
+    std::unordered_map<const IR::Inst*, size_t> places;
+};
+
+thread_local std::optional<EmissionOrder> g_emission_order;
+
+// Whether the index word of a tracked address is emitted before the texture instruction. A search
+// through a loop's Phi can reach a constant buffer read the loop makes after the instruction, and
+// the backend has no value for that index where the instruction uses it. An index emitted earlier
+// stays, also where it doesn't dominate the instruction (a read under the same condition as the
+// texture, in an earlier block). An address of one element uses no index.
+bool DynamicOffsetEmittedBefore(const ConstBufferAddr& addr, const IR::Inst& inst) {
+    if (addr.count <= 1 || addr.dynamic_offset.IsEmpty() || addr.dynamic_offset.IsImmediate() ||
+        g_program == nullptr) {
+        return true;
+    }
+    if (!g_emission_order) {
+        g_emission_order.emplace(*g_program);
+    }
+    return g_emission_order->Before(addr.dynamic_offset.InstRecursive(), &inst);
+}
+
 // The one value a web of Phis carries (a stack pointer through loops), else the value itself.
 IR::Value ThroughPhis(const IR::Value& value) {
     const IR::Value start{value.Resolve()};
@@ -1499,7 +1547,7 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
     if (IsBindless(inst)) {
         const std::optional<ConstBufferAddr> track_addr{TrackCached(inst.Arg(0), env, host_info, block)};
 
-        if (track_addr) {
+        if (track_addr && DynamicOffsetEmittedBefore(*track_addr, inst)) {
             addr = *track_addr;
         } else {
             // Read from a storage buffer (a handle table): computed for each draw.
@@ -1540,19 +1588,28 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                     throw NotImplementedException("Failed to track bindless texture constant buffer (stopped at {}, budget {})",
                                                   g_handle_failure, budget);
                 }
+                ConstBufferAddr cbuf{*legacy};
+                const bool index_dropped{!DynamicOffsetEmittedBefore(cbuf, inst)};
+                if (index_dropped) {
+                    // Its index comes after the texture instruction: the first element.
+                    cbuf.dynamic_offset = {};
+                    cbuf.count = 1;
+                }
                 // The word the search found may be the pointer a load reads the handle through
                 // (a light table's address): that binds no texture.
                 const bool pointer_word{!ReachesOutsideLoads(inst.Arg(0), legacy_inst, block)};
                 static std::atomic<int> warnings{};
                 if (warnings.fetch_add(1, std::memory_order_relaxed) < 32) {
-                    LOG_WARNING(Shader, "Bindless {} handle not computable per draw (stopped at {}): "
-                                "taking cbuf{}+{:#x}{}",
+                    LOG_WARNING(Shader,
+                                "Bindless {} handle not computable per draw (stopped at {}): "
+                                "taking cbuf{}+{:#x}{}{}",
                                 inst.GetOpcode(), g_handle_failure, legacy->index, legacy->offset,
+                                index_dropped ? ", the first element (index defined after it)" : "",
                                 pointer_word ? ", a pointer: no texture"
                                              : ", likely not the texture the shader reads");
                 }
                 return TextureInst{
-                    .cbuf = *legacy, .inst = &inst, .block = block, .pointer_word = pointer_word};
+                    .cbuf = cbuf, .inst = &inst, .block = block, .pointer_word = pointer_word};
             }
             TrimTrailingTees(code);
             auto& programs{*g_handle_programs};
@@ -1846,9 +1903,11 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     g_handle_programs = &program.info.handle_programs;
     g_program = &program;
     g_dominance.reset();
+    g_emission_order.reset();
     SCOPE_EXIT {
         g_program = nullptr;
         g_dominance.reset();
+        g_emission_order.reset();
     };
     for (IR::Block* const block : program.post_order_blocks) {
         env.track_cache.clear();

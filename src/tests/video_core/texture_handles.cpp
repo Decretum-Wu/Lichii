@@ -9,10 +9,12 @@
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 
+#include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/ir_opt/passes.h"
+#include "shader_recompiler/profile.h"
 #include "video_core/shader_handle_program.h"
 
 namespace {
@@ -620,6 +622,290 @@ TEST_CASE("A table index not defined where the texture is read takes the first e
     const auto& descriptor{shader.Descriptor(sample)};
     CHECK(descriptor.count == 1);
     CHECK(EvaluateTableElement(shader, descriptor, 0) == 0x1000 + 16);
+    CHECK(sample.Arg(0).IsEmpty());
+}
+
+namespace {
+// The blocks of a HandleProgram as a loop: block -> left -> right -> left, left -> merge.
+void MakeLoop(HandleProgram& shader) {
+    shader.block.AddBranch(&shader.left);
+    shader.left.AddBranch(&shader.right);
+    shader.left.AddBranch(&shader.merge);
+    shader.right.AddBranch(&shader.left);
+    shader.program.blocks = {&shader.block, &shader.left, &shader.right, &shader.merge};
+    shader.program.post_order_blocks = {&shader.right, &shader.merge, &shader.left, &shader.block};
+}
+
+// A handle the loop carries: a Phi in its header (left), sampled there, of no value on entry and
+// of the constant buffer word its latch (right) reads at base plus an index (a register, or a
+// storage buffer word), after the sample.
+IR::Inst& SampleLoopCarriedHandle(HandleProgram& shader, u32 base, bool storage_index = false) {
+    MakeLoop(shader);
+    shader.env.cbuf_values = {{{2, base}, 0xabc}};
+    const Value undefined{shader.Emit(Opcode::UndefU32)};
+    shader.insertion_block = &shader.left;
+    const Value handle{shader.Emit(Opcode::Phi)};
+    handle.Inst()->SetFlags(IR::Type::U32);
+    auto& sample{shader.Sample(handle)};
+    shader.insertion_block = &shader.right;
+    const Value index{storage_index ? shader.Storage(0)
+                                    : shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})};
+    const Value next{shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{base})})};
+    handle.Inst()->AddPhiOperand(&shader.block, undefined);
+    handle.Inst()->AddPhiOperand(&shader.right, next);
+    return sample;
+}
+} // namespace
+
+TEST_CASE("A constant buffer index a loop reads after the texture takes the first element",
+          "[video_core][texture_handles]") {
+    HandleProgram shader;
+    auto& sample{SampleLoopCarriedHandle(shader, 160)};
+    shader.Run();
+
+    const auto& descriptor{shader.Descriptor(sample)};
+    CHECK(descriptor.count == 1);
+    CHECK(descriptor.cbuf_index == 2);
+    CHECK(descriptor.cbuf_offset == 160);
+    CHECK(sample.Arg(0).IsEmpty());
+}
+
+TEST_CASE("An index defined after the texture in its own block takes the first element",
+          "[video_core][texture_handles]") {
+    // block -> left -> left, left -> merge: the loop is one block, which reads the next handle
+    // after it samples.
+    HandleProgram shader;
+    shader.block.AddBranch(&shader.left);
+    shader.left.AddBranch(&shader.left);
+    shader.left.AddBranch(&shader.merge);
+    shader.program.blocks = {&shader.block, &shader.left, &shader.merge};
+    shader.program.post_order_blocks = {&shader.merge, &shader.left, &shader.block};
+    shader.env.cbuf_values = {{{2, 160}, 0xabc}};
+    const Value undefined{shader.Emit(Opcode::UndefU32)};
+    shader.insertion_block = &shader.left;
+    const Value handle{shader.Emit(Opcode::Phi)};
+    handle.Inst()->SetFlags(IR::Type::U32);
+    auto& sample{shader.Sample(handle)};
+    const Value index{shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})};
+    const Value next{shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{160U})})};
+    handle.Inst()->AddPhiOperand(&shader.block, undefined);
+    handle.Inst()->AddPhiOperand(&shader.left, next);
+    shader.Run();
+
+    const auto& descriptor{shader.Descriptor(sample)};
+    CHECK(descriptor.count == 1);
+    CHECK(descriptor.cbuf_offset == 160);
+    CHECK(sample.Arg(0).IsEmpty());
+}
+
+TEST_CASE("A constant buffer index defined before a loop indexes a texture array in it",
+          "[video_core][texture_handles]") {
+    // The same read in one block gives the array the loop's read must keep.
+    HandleProgram flat;
+    flat.env.cbuf_values = {{{2, 160}, 0xabc}};
+    const Value flat_index{flat.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})};
+    auto& flat_sample{
+        flat.Sample(flat.Emit(Opcode::GetCbufU32, {Value{2U}, flat.Add(flat_index, Value{160U})}))};
+    flat.Run();
+    const u32 count{flat.Descriptor(flat_sample).count};
+    REQUIRE(count > 1);
+
+    HandleProgram shader;
+    MakeLoop(shader);
+    shader.env.cbuf_values = {{{2, 160}, 0xabc}};
+    const Value index{shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})};
+    const Value handle{
+        shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{160U})})};
+    shader.insertion_block = &shader.left;
+    auto& sample{shader.Sample(handle)};
+    shader.Run();
+
+    const auto& descriptor{shader.Descriptor(sample)};
+    CHECK(descriptor.count == count);
+    CHECK(descriptor.cbuf_index == 2);
+    CHECK(descriptor.cbuf_offset == 160);
+    REQUIRE_FALSE(sample.Arg(0).IsEmpty());
+    CHECK(sample.Arg(0).InstRecursive()->GetOpcode() == Opcode::UMin32);
+}
+
+TEST_CASE("An index read under the texture's condition in an earlier block indexes its array",
+          "[video_core][texture_handles]") {
+    // if (c) { handle = cbuf[index + 160]; } if (c) { sample(handle); }: the read's block doesn't
+    // dominate the sample's, but the index is emitted before it and defined wherever it runs.
+    HandleProgram shader;
+    IR::Block& first{shader.block};
+    IR::Block& first_body{shader.left};
+    IR::Block& second{shader.right};
+    IR::Block& second_body{shader.merge};
+    IR::Block exit{shader.pool};
+    first.AddBranch(&first_body);
+    first.AddBranch(&second);
+    first_body.AddBranch(&second);
+    second.AddBranch(&second_body);
+    second.AddBranch(&exit);
+    second_body.AddBranch(&exit);
+    shader.program.blocks = {&first, &first_body, &second, &second_body, &exit};
+    shader.program.post_order_blocks = {&exit, &second_body, &second, &first_body, &first};
+    shader.env.cbuf_values = {{{2, 160}, 0xabc}};
+
+    const Value condition{shader.Emit(
+        Opcode::IEqual, {shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R1}}), Value{0U}})};
+    const Value undefined{shader.Emit(Opcode::UndefU32)};
+    shader.Emit(Opcode::ConditionRef, {condition});
+    shader.insertion_block = &first_body;
+    const Value index{shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})};
+    const Value read{shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{160U})})};
+    shader.insertion_block = &second;
+    const Value handle{shader.Emit(Opcode::Phi)};
+    handle.Inst()->SetFlags(IR::Type::U32);
+    handle.Inst()->AddPhiOperand(&first, undefined);
+    handle.Inst()->AddPhiOperand(&first_body, read);
+    shader.Emit(Opcode::ConditionRef, {condition});
+    shader.insertion_block = &second_body;
+    auto& sample{shader.Sample(handle)};
+    shader.Run();
+
+    const auto& descriptor{shader.Descriptor(sample)};
+    CHECK(descriptor.count > 1);
+    CHECK(descriptor.cbuf_index == 2);
+    CHECK(descriptor.cbuf_offset == 160);
+    REQUIRE_FALSE(sample.Arg(0).IsEmpty());
+    CHECK(sample.Arg(0).InstRecursive()->GetOpcode() == Opcode::UMin32);
+}
+
+TEST_CASE("An index that is a Phi of an earlier block indexes its texture array",
+          "[video_core][texture_handles]") {
+    // The loop's header keeps the index in a Phi and reads the handle at it; the latch samples,
+    // then steps the index.
+    HandleProgram shader;
+    MakeLoop(shader);
+    shader.env.cbuf_values = {{{2, 160}, 0xabc}};
+    const Value first_index{shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})};
+    shader.insertion_block = &shader.left;
+    const Value index{shader.Emit(Opcode::Phi)};
+    index.Inst()->SetFlags(IR::Type::U32);
+    const Value handle{
+        shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{160U})})};
+    shader.insertion_block = &shader.right;
+    auto& sample{shader.Sample(handle)};
+    const Value next_index{shader.Add(index, Value{8U})};
+    index.Inst()->AddPhiOperand(&shader.block, first_index);
+    index.Inst()->AddPhiOperand(&shader.right, next_index);
+    shader.Run();
+
+    const auto& descriptor{shader.Descriptor(sample)};
+    CHECK(descriptor.count > 1);
+    CHECK(descriptor.cbuf_index == 2);
+    CHECK(descriptor.cbuf_offset == 160);
+    REQUIRE_FALSE(sample.Arg(0).IsEmpty());
+    CHECK(sample.Arg(0).InstRecursive()->GetOpcode() == Opcode::UMin32);
+}
+
+TEST_CASE("A loop-carried handle whose index comes after the texture emits SPIR-V",
+          "[video_core][texture_handles]") {
+    // A do-while loop: entry -> header -> latch -> header, latch -> exit. The handle is a Phi of
+    // the header, which samples it; the latch reads the next handle at an index it reads from
+    // another constant buffer word. The backend had no value for that index at the sample, and
+    // Sirit aborted.
+    using NodeType = IR::AbstractSyntaxNode::Type;
+    HandleProgram shader;
+    IR::Block& entry{shader.block};
+    IR::Block& header{shader.left};
+    IR::Block& latch{shader.right};
+    IR::Block& exit{shader.merge};
+    entry.AddBranch(&header);
+    header.AddBranch(&latch);
+    latch.AddBranch(&header);
+    latch.AddBranch(&exit);
+    shader.program.blocks = {&entry, &header, &latch, &exit};
+    shader.program.post_order_blocks = {&exit, &latch, &header, &entry};
+    shader.program.syntax_list = {
+        {{.block = &entry}, NodeType::Block},
+        {{.block = &header}, NodeType::Block},
+        {{.loop{&latch, &latch, &exit}}, NodeType::Loop},
+        {{.block = &latch}, NodeType::Block},
+        {{.repeat{IR::U1{Value{false}}, &header, &exit}}, NodeType::Repeat},
+        {{.block = &exit}, NodeType::Block},
+        {{}, NodeType::Return},
+    };
+    shader.env.cbuf_values = {{{1, 0}, 0}, {{2, 160}, 0xabc}};
+    const Value undefined{shader.Emit(Opcode::UndefU32)};
+    shader.insertion_block = &header;
+    const Value handle{shader.Emit(Opcode::Phi)};
+    handle.Inst()->SetFlags(IR::Type::U32);
+    auto& sample{shader.Sample(handle)};
+    shader.insertion_block = &latch;
+    const Value index{shader.Emit(Opcode::GetCbufU32, {Value{1U}, Value{0U}})};
+    const Value next{shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{160U})})};
+    handle.Inst()->AddPhiOperand(&entry, undefined);
+    handle.Inst()->AddPhiOperand(&latch, next);
+    shader.Run();
+    Shader::Optimization::CollectShaderInfoPass(shader.env, shader.program);
+
+    CHECK(sample.Arg(0).IsEmpty());
+    Shader::Profile profile{};
+    profile.supported_spirv = 0x00010300;
+    const std::vector<u32> code{Shader::Backend::SPIRV::EmitSPIRV(profile, shader.program)};
+    CHECK(code.size() > 5);
+}
+
+TEST_CASE("A loop's handle refused for its index becomes a handle table array",
+          "[video_core][texture_handles]") {
+    // The latch reads the next handle at the light index, read for each invocation before the
+    // loop, scaled to a descriptor: the scaled index comes after the sample, the light index not.
+    HandleProgram shader;
+    MakeLoop(shader);
+    shader.env.cbuf_values = {{{2, 0}, 0xabc}};
+    const Value list_offset{shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})};
+    const Value light{shader.Emit(Opcode::LoadStorage32, {Value{0U}, list_offset})};
+    const Value undefined{shader.Emit(Opcode::UndefU32)};
+    shader.insertion_block = &shader.left;
+    const Value handle{shader.Emit(Opcode::Phi)};
+    handle.Inst()->SetFlags(IR::Type::U32);
+    auto& sample{shader.Sample(handle)};
+    shader.insertion_block = &shader.right;
+    const Value scaled{shader.Emit(Opcode::ShiftLeftLogical32, {light, Value{3U}})};
+    const Value next{shader.Emit(Opcode::GetCbufU32, {Value{2U}, scaled})};
+    handle.Inst()->AddPhiOperand(&shader.block, undefined);
+    handle.Inst()->AddPhiOperand(&shader.right, next);
+    shader.Run();
+
+    const auto& descriptor{shader.Descriptor(sample)};
+    CHECK(descriptor.count > 1);
+    REQUIRE(descriptor.handle_program < shader.program.info.handle_programs.size());
+    // Element k is the handle at k descriptors into the constant buffer.
+    for (const u32 element : {0U, 1U, 5U}) {
+        const auto result{Shader::EvaluateHandleProgram(
+            shader.program.info.handle_programs[descriptor.handle_program],
+            [](u32 index, u32 offset) -> u32 {
+                REQUIRE(index == 2);
+                return 0x1000 + offset;
+            },
+            [](u32, u32) -> u32 { throw std::logic_error("Unexpected evaluator storage read"); },
+            element)};
+        REQUIRE(result.has_value());
+        CHECK(*result == 0x1000 + element * 8);
+    }
+    REQUIRE_FALSE(sample.Arg(0).IsEmpty());
+    const IR::Inst* const selection{sample.Arg(0).InstRecursive()};
+    REQUIRE(selection->GetOpcode() == Opcode::UMin32);
+    CHECK(selection->Arg(0).Resolve() == light.Resolve());
+}
+
+TEST_CASE("A loop's constant buffer read with room for one texture keeps its static descriptor",
+          "[video_core][texture_handles]") {
+    // Past the bytes a texture array can index from (16 per descriptor the host allows), the read
+    // is a single texture at its base: the index that isn't defined at the sample is never used. A
+    // storage buffer index would let a handle program be built for the read if it were refused.
+    HandleProgram shader;
+    auto& sample{SampleLoopCarriedHandle(shader, 0x8000, true)};
+    shader.Run();
+
+    const auto& descriptor{shader.Descriptor(sample)};
+    CHECK(descriptor.count == 1);
+    CHECK(descriptor.handle_program == ~0U);
+    CHECK(descriptor.cbuf_index == 2);
+    CHECK(descriptor.cbuf_offset == 0x8000);
     CHECK(sample.Arg(0).IsEmpty());
 }
 
