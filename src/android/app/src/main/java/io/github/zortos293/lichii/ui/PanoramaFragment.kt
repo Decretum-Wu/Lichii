@@ -21,6 +21,7 @@ import androidx.core.view.updateLayoutParams
 import androidx.core.view.updatePadding
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
+import androidx.lifecycle.Lifecycle
 import androidx.navigation.fragment.findNavController
 import androidx.preference.PreferenceManager
 import io.github.zortos293.lichii.HomeNavigationDirections
@@ -136,7 +137,7 @@ class PanoramaFragment : Fragment(R.layout.fragment_panorama) {
                 refresh()
             }
         }
-        games.games.collect(viewLifecycleOwner) { refresh() }
+        games.games.collect(viewLifecycleOwner, Lifecycle.State.RESUMED) { refresh() }
         games.isReloading.collect(viewLifecycleOwner) { refresh() }
     }
 }

@@ -76,7 +76,10 @@ enum class IntSetting(override val key: String) : AbstractIntSetting {
     ANDROID_PIPELINE_WORKERS("pipeline_worker_count")
     ;
 
-    override fun getInt(needsGlobal: Boolean): Int = NativeConfig.getInt(key, needsGlobal)
+    override fun getInt(needsGlobal: Boolean): Int {
+        val value = NativeConfig.getInt(key, needsGlobal)
+        return if (this == RENDERER_SCREEN_LAYOUT) Settings.EmulationOrientation.from(value).int else value
+    }
 
     override fun setInt(value: Int) {
         if (NativeConfig.isPerGameConfigLoaded()) {
