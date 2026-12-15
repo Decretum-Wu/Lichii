@@ -14,10 +14,11 @@ Before touching the settings, see the game boots with stock options. We try our 
 
 ## Recommended settings
 
-Lichii can switch to the developer's recommended settings. It never asks on its own: use the Help menu. They only change performance options on the Graphics (Advanced and Extras), System and CPU pages. Language, region, resolution, graphics backend and per-game settings stay as they are.
+Open **Settings → Quick settings** and choose **Save & review** next to **Apply recommended settings**. Lichii saves your current edits and shows the proposed global changes. Choose **Not now** to keep your edits without applying the recommendations.
 
-- `Help/Apply Recommended Settings...`: Asks whether to use them, then lists what changed.
-- `Help/Restore My Previous Settings`: Puts back the values you had before you first applied the recommended ones. It appears once the recommended settings have changed something.
+**Use recommended** applies the developer's Graphics, System and CPU settings to every game. It resets per-game overrides for those settings only. Language, region, resolution and graphics backend stay as they are.
+
+You can also open the review from **Tools & help → Help → Apply Recommended Settings**. To bring back the global values and per-game overrides saved before you first applied the recommendations, choose **Help → Restore My Previous Settings**.
 
 Neither is available while a game runs.
 

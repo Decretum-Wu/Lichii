@@ -5467,7 +5467,10 @@ void MainWindow::OpenGlobalConfiguration(bool profiles) {
     controller_dialog->refreshConfiguration();
     QtCommon::system->ApplySettings();
 
-    if (configure_dialog.ReopenRequested()) {
+    if (configure_dialog.NextAction() == ConfigureDialog::FollowUp::ReviewRecommendedSettings) {
+        OnApplyRecommendedSettings();
+    }
+    if (configure_dialog.NextAction() != ConfigureDialog::FollowUp::Close) {
         QTimer::singleShot(0, this, &MainWindow::OnConfigure);
     }
 }
