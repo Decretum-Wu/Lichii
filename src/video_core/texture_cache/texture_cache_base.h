@@ -45,6 +45,7 @@
 #include "video_core/engines/fermi_2d.h"
 #include "video_core/game_dlss_status.h"
 #include "video_core/surface.h"
+#include "video_core/texture_cache/attachmentless_render_area.h"
 #include "video_core/texture_cache/descriptor_table.h"
 #include "video_core/texture_cache/image_base.h"
 #include "video_core/texture_cache/image_info.h"
@@ -497,7 +498,13 @@ public:
     /// Update bound render targets and upload memory if necessary
     /// @param is_clear True when the render targets are being used for clears
     /// `clear_layers`: the layers a clear writes from clear_surface.layer on (0 writes none).
-    void UpdateRenderTargets(bool is_clear, u32 clear_layers = 1);
+    /// @param bounding_scissors How many of the guest scissors bound a draw (1, or those the host
+    ///                          binds when a shader picks the viewport). Where the runtime cuts
+    ///                          attachment-less passes (CutsAttachmentlessRenderArea) such a draw
+    ///                          gets a framebuffer cut to them (AttachmentlessRenderArea,
+    ///                          NextAttachmentlessSize); 0, for a clear or anything that is not a
+    ///                          bounded draw, needs the full surface clip.
+    void UpdateRenderTargets(bool is_clear, u32 clear_layers = 1, u32 bounding_scissors = 0);
 
     /// Find a framebuffer with the currently bound render targets
     /// UpdateRenderTargets should be called before this
@@ -614,6 +621,14 @@ public:
     /// Return true when a CPU region is modified from the GPU
     [[nodiscard]] bool IsRegionGpuModified(DAddr addr, size_t size);
 
+    /// Return true when block-linear guest data in [gpu_addr, gpu_addr + size) belongs to an
+    /// image read in the Maxwell GOB order, and no image the GPU wrote in the native order is
+    /// there; a native GPU-written image anywhere in the range keeps the native order.
+    [[nodiscard]] bool UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size);
+
+    /// Mark `[gpu_addr, gpu_addr + size)` as holding native-order bytes after a software DMA write.
+    void MarkNativeOrderAt(GPUVAddr gpu_addr, size_t size);
+
     [[nodiscard]] bool IsRescaling() const noexcept;
 
     [[nodiscard]] bool IsRescaling(const ImageViewBase& image_view) const noexcept;
@@ -643,6 +658,10 @@ public:
 
 private:
     PendingCpuWrites pending_cpu_writes;
+
+    /// The framebuffer size for the current surface clip and targets: for a pass without
+    /// attachments, where the runtime cuts it, what NextAttachmentlessSize gives.
+    [[nodiscard]] Extent2D RenderTargetsSize(bool targets_changed, u32 bounding_scissors) const;
 
     /// Iterate over all page indices in a range
     template <typename Func>
@@ -1068,7 +1087,7 @@ private:
     u64 overlap_download_images{};
     u64 overlap_download_bytes{};
     u64 overlap_download_wait_us{};
-    void ClearStale(DAddr addr, size_t size);
+    void ClearStale(DAddr addr, size_t size, bool clear_native_order = true);
     /// The memory manager a downloaded image is written back through (see WriteBackMemory), or
     /// null when no live address space maps it.
     std::shared_ptr<Tegra::MemoryManager> WriteBackMemory(const ImageBase& image);
@@ -1077,8 +1096,14 @@ private:
     bool WriteBackImage(const ImageBase& image, std::span<const BufferImageCopy> copies,
                         std::span<const u8> data, const KeepRanges& keep = {});
     /// Clears every device range [gpu_addr, gpu_addr + size) maps to in memory.
-    void ClearStaleGpu(Tegra::MemoryManager& memory, GPUVAddr gpu_addr, size_t size);
+    void ClearStaleGpu(Tegra::MemoryManager& memory, GPUVAddr gpu_addr, size_t size,
+                       bool clear_native_order = true);
     StalePages stale_pages;
+    /// Zelda NS2E (TotK/BotW): pages a deleted native image the GPU wrote leaves in the native GOB
+    /// order (written back) or stale. Kept tracked and cleared with stale_pages, so a CPU write
+    /// (the game's own texels, in the Maxwell order) ends it; while marked, hinted views and DMA
+    /// there keep the native order.
+    NativeOrderRanges native_order_pages;
     u64 tc_stale_skips{};        ///< Uploads skipped (last 600 frames)
     u64 tc_stale_skip_bytes{};
     u64 tc_stale_gpu_written{};  ///< Stale but buffer-written pages: uploaded after all

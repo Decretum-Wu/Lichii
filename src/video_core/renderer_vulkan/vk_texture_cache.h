@@ -155,6 +155,8 @@ public:
 
     u64 GetDeviceHeapMemoryBudget() const;
 
+    bool CapsDeviceMemoryBudget() const;
+
     u64 GetDeviceMemorySlack() const;
 
     bool CanReportMemoryUsage() const;
@@ -234,6 +236,12 @@ public:
 
     bool CanAccelerateImageUpload(Image&) const noexcept {
         return false;
+    }
+
+    /// Attachment-less passes are cut to their scissors where the render area costs
+    /// (AttachmentlessRenderArea, Device::HasRenderAreaCost)
+    bool CutsAttachmentlessRenderArea() const noexcept {
+        return device.HasRenderAreaCost();
     }
 
     bool CanUploadMSAA() const noexcept {
@@ -986,6 +994,7 @@ private:
     struct StorageViews {
         std::array<std::array<vk::ImageView, Shader::NUM_TEXTURE_TYPES>,
                    static_cast<size_t>(Shader::ImageFormat::R32G32B32A32_UINT) + 1> formats;
+        std::array<vk::ImageView, Shader::NUM_TEXTURE_TYPES> typeless;
     };
 
     [[nodiscard]] vk::ImageView MakeView(VkFormat vk_format, VkImageAspectFlags aspect_mask,
@@ -1006,7 +1015,6 @@ private:
     std::unique_ptr<NullImages> null_images;
     mutable std::array<vk::ImageView, Shader::NUM_TEXTURE_TYPES> image_views;
     std::optional<StorageViews> storage_views;
-    vk::ImageView typeless_storage_view;
     struct ReadFormatView {
         PixelFormat format;
         Shader::TextureType texture_type;

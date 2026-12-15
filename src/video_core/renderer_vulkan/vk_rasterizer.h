@@ -79,6 +79,10 @@ public:
     bool BufferToImage(const Tegra::DMA::ImageCopy& copy_info, const Tegra::DMA::BufferOperand& src,
                        const Tegra::DMA::ImageOperand& dst) override;
 
+    bool UsesMaxwellGobLayout(GPUVAddr address, size_t size) override;
+
+    void MarkNativeLayout(GPUVAddr address, size_t size) override;
+
 private:
     template <bool IS_IMAGE_UPLOAD>
     bool DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
@@ -680,6 +684,9 @@ private:
     /// itself, and posts GPURender's half (the collected uploads, the query and image
     /// invalidations). False to lend the call: an upload over a shader page.
     bool PostInlineToMemory(GPUVAddr address, size_t copy_size, std::span<const u8> memory);
+    /// AccelerateInlineToMemory for one piece SplitInlineWrite gave: device-contiguous, or with no
+    /// device address at its start. It does not split again.
+    void InlineToMemoryPiece(GPUVAddr address, size_t copy_size, std::span<const u8> memory);
     VideoCommon::CommandArena inline_commands;
     /// The back (EDEN_NX2_RENDER_POST_CONDITIONAL): a dynamic render enable may have set host
     /// conditional rendering since the last end it posted.
@@ -817,6 +824,7 @@ private:
     u64 unlend_clear_candidates{};
     u64 unlent_frame_ticks{};
     float depth_bias_slope_scale = 1.0f;
+    std::array<u32, 2> unclipped_rt_extent{};
     VertexInputState recorded_vertex_input;
     bool vertex_input_recorded{};
 

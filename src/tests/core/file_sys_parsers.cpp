@@ -32,6 +32,7 @@
 #include "core/crypto/key_manager.h"
 #include "core/crypto/xts_encryption_layer.h"
 #include "core/file_sys/card_image.h"
+#include "core/file_sys/common_funcs.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/decrypted_nca.h"
 #include "core/file_sys/errors.h"
@@ -1886,9 +1887,9 @@ VirtualFile MakeText(std::string_view text) {
     return MakeFile(std::vector<u8>(text.begin(), text.end()));
 }
 
-// Applies an IPSwitch text patch to `size` zero bytes.
-std::vector<u8> ApplyIPSwitch(const IPSwitchCompiler& compiler, size_t size) {
-    return compiler.Apply(MakeFile(std::vector<u8>(size)))->ReadAllBytes();
+// Applies an IPSwitch text patch to `size` bytes of `fill`.
+std::vector<u8> ApplyIPSwitch(const IPSwitchCompiler& compiler, size_t size, u8 fill = 0) {
+    return compiler.Apply(MakeFile(std::vector<u8>(size, fill)))->ReadAllBytes();
 }
 
 TEST_CASE("IPSwitch applies a record after an offset shift", "[core][file_sys]") {
@@ -1912,6 +1913,41 @@ TEST_CASE("IPSwitch offset shift without a value does not read the next lines",
     const auto out = ApplyIPSwitch(compiler, 0x40);
     REQUIRE(out[0] == 0xAB);
     REQUIRE(out[0x20] == 0);
+}
+
+TEST_CASE("IPSwitch hex value of one digit is an empty record", "[core][file_sys]") {
+    // Found by fuzz_ips: "4" converts to no bytes, and parsing copied them with memcpy from an
+    // empty vector, a null pointer (undefined behaviour, reported by UBSan only). This pins what
+    // such a line does: an empty record at its offset, which writes nothing and replaces a record
+    // read before it at the same offset.
+    const IPSwitchCompiler compiler{
+        MakeText("@enabled\n00000004 AB\n00000004 4\n0000000a 4\n00000008 CD\n")};
+    // Over 0xFF, so a record that wrote zeros would show.
+    const auto out = ApplyIPSwitch(compiler, 0x10, 0xFF);
+    REQUIRE(out.size() == 0x10);
+    CHECK(out[4] == 0xFF);
+    CHECK(out[0xa] == 0xFF);
+    CHECK(out[8] == 0xCD);
+}
+
+TEST_CASE("IPSwitch empty string replacement leaves the bytes alone", "[core][file_sys]") {
+    // Found by fuzz_ips: applying a record with no bytes called memcpy with its null data()
+    // (undefined behaviour, reported by UBSan only). The test documents what applying it does.
+    const IPSwitchCompiler compiler{MakeText("@enabled\n00000008 ''\n0000000C CD\n")};
+    const auto out = ApplyIPSwitch(compiler, 0x10, 0xFF);
+    REQUIRE(out.size() == 0x10);
+    CHECK(std::all_of(out.begin(), out.begin() + 0xC, [](u8 byte) { return byte == 0xFF; }));
+    CHECK(out[0xC] == 0xCD);
+    CHECK(std::all_of(out.begin() + 0xD, out.end(), [](u8 byte) { return byte == 0xFF; }));
+}
+
+TEST_CASE("IPSwitch empty record past the end of the file changes nothing", "[core][file_sys]") {
+    // Out of range records are only logged; an empty one there must not reach the copy either.
+    const IPSwitchCompiler compiler{MakeText("@enabled\n00000040 ''\n00000044 4\n00000000 CD\n")};
+    const auto out = ApplyIPSwitch(compiler, 0x10, 0xFF);
+    REQUIRE(out.size() == 0x10);
+    CHECK(out[0] == 0xCD);
+    CHECK(std::all_of(out.begin() + 1, out.end(), [](u8 byte) { return byte == 0xFF; }));
 }
 
 
@@ -2134,6 +2170,84 @@ TEST_CASE("NAND install of a card image with only its base game reports the base
     CHECK(ContentManager::InstallContainer(nand.cache, file, &VfsRawCopy) ==
           ContentManager::InstallResult::BaseInstallAttempted);
     CHECK_FALSE(nand.cache.HasEntry(Base, ContentRecordType::Meta));
+}
+
+TEST_CASE("Standalone non-bootable NCAs are not bootable game containers",
+          "[core][file_sys]") {
+    constexpr u64 Base = 0x0100ABCD00010000ULL;
+    constexpr u64 SubProgram = Base + 1;
+    constexpr u64 Switch2Edition = 0x0400F2C0115B6001ULL;
+    constexpr u64 Update = Base | 0x800;
+    constexpr u64 Dlc = Base + 0x1001;
+    constexpr u64 SysModule = 0x0100000000000001ULL;
+    constexpr u64 QLaunch = 0x0100000000001000ULL;
+    constexpr u64 Switch2Home = 0x0400000000001000ULL;
+
+    CHECK(FileSys::IsBaseApplicationTitleID(Base));
+    CHECK(FileSys::IsBaseApplicationTitleID(SubProgram));
+    CHECK(FileSys::IsBaseApplicationTitleID(Switch2Edition));
+    CHECK_FALSE(FileSys::IsBaseApplicationTitleID(0));
+    CHECK_FALSE(FileSys::IsBaseApplicationTitleID(Update));
+    CHECK_FALSE(FileSys::IsBaseApplicationTitleID(Dlc));
+    CHECK_FALSE(FileSys::IsBaseApplicationTitleID(SysModule));
+    CHECK_FALSE(FileSys::IsBaseApplicationTitleID(QLaunch));
+    CHECK_FALSE(FileSys::IsBaseApplicationTitleID(Switch2Home));
+
+    const auto exefs = MakePfs0WithFiles({{"main", {0}}, {"main.npdm", {0}}});
+    const auto non_exefs = MakePfs0WithFiles({{"readme.txt", {0}}});
+
+    const auto make_named = [](std::vector<u8> bytes, std::string name) -> VirtualFile {
+        return std::make_shared<VectorVfsFile>(std::move(bytes), std::move(name));
+    };
+
+    const auto make_bktr = [&](u64 title_id) {
+        auto bytes = MakeDiscoveryNca(title_id, NcaHeader::ContentType::Program, exefs);
+        NcaFsHeader fs{};
+        std::memcpy(&fs, bytes.data() + sizeof(NcaHeader), sizeof(fs));
+        fs.encryption_type = NcaFsHeader::EncryptionType::AesCtrEx;
+        Put(bytes, sizeof(NcaHeader), fs);
+        return make_named(std::move(bytes), "update_bktr.nca");
+    };
+
+    const auto base_nca =
+        make_named(MakeDiscoveryNca(Base, NcaHeader::ContentType::Program, exefs), "base.nca");
+    const auto exe_update_nca =
+        make_named(MakeDiscoveryNca(Update, NcaHeader::ContentType::Program, exefs), "update.nca");
+    const auto bktr_update_nca = make_bktr(Update);
+    const auto dlc_nca =
+        make_named(MakeDiscoveryNca(Dlc, NcaHeader::ContentType::PublicData, non_exefs), "dlc.nca");
+    const auto data_nca =
+        make_named(MakeDiscoveryNca(Dlc, NcaHeader::ContentType::Data, non_exefs), "data.nca");
+    const auto control_nca = make_named(
+        MakeDiscoveryNca(Base, NcaHeader::ContentType::Control, non_exefs), "control.nca");
+    const auto meta_nca =
+        make_named(MakeDiscoveryNca(Base, NcaHeader::ContentType::Meta, non_exefs), "meta.cnmt.nca");
+    const auto manual_nca =
+        make_named(MakeDiscoveryNca(Base, NcaHeader::ContentType::Manual, non_exefs), "manual.nca");
+    const auto sysmodule_nca = make_named(
+        MakeDiscoveryNca(SysModule, NcaHeader::ContentType::Program, exefs), "sysmodule.nca");
+    const auto qlaunch_nca =
+        make_named(MakeDiscoveryNca(QLaunch, NcaHeader::ContentType::Program, exefs), "qlaunch.nca");
+    const auto no_exefs_nca =
+        make_named(MakeDiscoveryNca(Base, NcaHeader::ContentType::Program, non_exefs), "noexefs.nca");
+    const auto corrupt_nca = make_named(std::vector<u8>(0xC00, 0xA5), "corrupt.nca");
+
+    CHECK(Loader::IsBootableGameContainer(base_nca, Loader::FileType::NCA));
+    for (const auto& rejected : {exe_update_nca, bktr_update_nca, dlc_nca, data_nca, control_nca,
+                                 meta_nca, manual_nca, sysmodule_nca, qlaunch_nca, no_exefs_nca,
+                                 corrupt_nca}) {
+        CAPTURE(rejected->GetName());
+        CHECK_FALSE(Loader::IsBootableGameContainer(rejected, Loader::FileType::NCA));
+        CHECK(Loader::GetContainerProgramStatus(rejected, Loader::FileType::NCA) ==
+              Loader::ResultStatus::ErrorNCANotProgram);
+    }
+
+    // Null-file NCA getters must not crash.
+    const NCA null_nca{nullptr};
+    CHECK(null_nca.GetStatus() == Loader::ResultStatus::ErrorNullFile);
+    CHECK(null_nca.GetTitleId() == 0);
+    CHECK(null_nca.GetSDKVersion() == 0);
+    CHECK(null_nca.GetKeyGeneration() == 0);
 }
 
 } // namespace

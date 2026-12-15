@@ -29,6 +29,7 @@
 #include <android/api-level.h>
 #include <android/native_window_jni.h>
 #include <common/fs/fs.h>
+#include <core/file_sys/common_funcs.h>
 #include <core/file_sys/patch_manager.h>
 #include <core/file_sys/savedata_factory.h>
 #include <core/loader/nro.h>
@@ -238,7 +239,8 @@ void EmulationSession::ConfigureFilesystemProvider(const std::string& filepath) 
 
     u64 program_id = 0;
     const auto res2 = loader->ReadProgramId(program_id);
-    if (res2 == Loader::ResultStatus::Success && file_type == Loader::FileType::NCA) {
+    if (res2 == Loader::ResultStatus::Success && file_type == Loader::FileType::NCA &&
+        FileSys::IsBaseApplicationTitleID(program_id)) {
         m_manual_provider->AddEntry(FileSys::TitleType::Application,
                                     FileSys::GetCRTypeFromNCAType(FileSys::NCA{file}.GetType()),
                                     program_id, file);
@@ -2221,6 +2223,10 @@ static std::vector<uint8_t> DecompressYaz0(const FileSys::VirtualFile& file) {
     file->ReadObject(&decoded_length, 4);
     decoded_length = Common::swap32(decoded_length);
 
+    if (file->GetSize() < 16) {
+        return std::vector<uint8_t>();
+    }
+
     std::size_t input_size = file->GetSize() - 16;
     std::vector<uint8_t> input(input_size);
     file->ReadBytes(input.data(), input_size, 16);
@@ -2250,6 +2256,9 @@ static std::vector<uint8_t> DecompressYaz0(const FileSys::VirtualFile& file) {
             uint8_t byte2 = input[input_offset++];
 
             uint32_t dist = ((byte1 & 0xF) << 8) | byte2;
+            if (dist + 1 > output_offset) {
+                return std::vector<uint8_t>();
+            }
             uint32_t position = output_offset - (dist + 1);
 
             uint32_t length = byte1 >> 4;
