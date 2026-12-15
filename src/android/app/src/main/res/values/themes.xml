@@ -2,8 +2,8 @@
 <resources>
 
     <style name="Theme.Lichii.Splash.Main" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">@color/eden_background</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_lichii_splash</item>
+        <item name="windowSplashScreenBackground">@color/panorama_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/panorama_splash</item>
         <item name="postSplashScreenTheme">@style/Theme.Lichii.Main</item>
     </style>
 

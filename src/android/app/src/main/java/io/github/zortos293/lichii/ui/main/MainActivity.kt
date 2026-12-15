@@ -70,6 +70,7 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
 
     private val CHECKED_DECRYPTION = "CheckedDecryption"
     private var checkedDecryption = false
+    private var darkBackdrop = false
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(LichiiApplication.applyLanguage(base))
@@ -77,11 +78,24 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
-        splashScreen.setKeepOnScreenCondition { !DirectoryInitialization.areDirectoriesReady }
 
         ThemeHelper.ThemeChangeListener(this)
         ThemeHelper.setTheme(this)
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            val firstSetup = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+                .getBoolean(Settings.PREF_FIRST_APP_LAUNCH, true)
+            if (!firstSetup) {
+                val deadline = android.os.SystemClock.uptimeMillis() + 1200
+                splashScreen.setKeepOnScreenCondition {
+                    gamesViewModel.isReloading.value && gamesViewModel.games.value.isEmpty() &&
+                        android.os.SystemClock.uptimeMillis() < deadline
+                }
+            }
+            splashScreen.setOnExitAnimationListener { splash ->
+                splash.view.animate().alpha(0f).setDuration(180).withEndAction { splash.remove() }.start()
+            }
+        }
         NativeLibrary.initMultiplayer()
 
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -317,6 +331,16 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
     }
 
     private fun setUpNavigation(navController: NavController) {
+        navController.addOnDestinationChangedListener { _, destination, _ ->
+            darkBackdrop = destination.id == R.id.panoramaFragment ||
+                destination.id == R.id.gamesFragment || destination.id == R.id.homeSettingsFragment
+            if (darkBackdrop) {
+                useDarkBackdrop()
+            } else {
+                ThemeHelper.setThemeMode(this)
+            }
+            binding.navigationBarShade.visibility = if (darkBackdrop) View.GONE else View.VISIBLE
+        }
         val firstTimeSetup = PreferenceManager.getDefaultSharedPreferences(applicationContext)
             .getBoolean(Settings.PREF_FIRST_APP_LAUNCH, true)
 
@@ -349,7 +373,14 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
     override fun onResume() {
         ThemeHelper.setCorrectTheme(this)
         super.onResume()
+        if (darkBackdrop) useDarkBackdrop()
         applyFullscreenPreference()
+    }
+
+    private fun useDarkBackdrop() {
+        val bars = WindowCompat.getInsetsController(window, binding.root)
+        bars.isAppearanceLightStatusBars = false
+        bars.isAppearanceLightNavigationBars = false
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

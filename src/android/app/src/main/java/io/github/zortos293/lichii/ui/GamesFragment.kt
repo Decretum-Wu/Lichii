@@ -35,6 +35,7 @@ import io.github.zortos293.lichii.R
 import io.github.zortos293.lichii.LichiiApplication
 import io.github.zortos293.lichii.adapters.GameAdapter
 import io.github.zortos293.lichii.databinding.FragmentGamesBinding
+import io.github.zortos293.lichii.features.settings.ui.useSettingsMotion
 import io.github.zortos293.lichii.features.settings.model.BooleanSetting
 import io.github.zortos293.lichii.model.AppletInfo
 import io.github.zortos293.lichii.model.Game
@@ -49,6 +50,11 @@ import java.util.Locale
 import androidx.core.content.edit
 
 class GamesFragment : Fragment() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        useSettingsMotion(savedInstanceState != null)
+    }
+
     private var _binding: FragmentGamesBinding? = null
     private val binding get() = _binding!!
 
@@ -86,8 +92,7 @@ class GamesFragment : Fragment() {
     private fun getCurrentViewType(): Int {
         val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val key = if (isLandscape) CarouselRecyclerView.CAROUSEL_VIEW_TYPE_LANDSCAPE else CarouselRecyclerView.CAROUSEL_VIEW_TYPE_PORTRAIT
-        val fallback = if (isLandscape) GameAdapter.VIEW_TYPE_CAROUSEL else GameAdapter.VIEW_TYPE_GRID
-        return preferences.getInt(key, fallback)
+        return preferences.getInt(key, GameAdapter.VIEW_TYPE_GRID)
     }
 
     private fun setCurrentViewType(type: Int) {
@@ -107,7 +112,7 @@ class GamesFragment : Fragment() {
     @SuppressLint("NotifyDataSetChanged")
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        homeViewModel.setStatusBarShadeVisibility(true)
+        homeViewModel.setStatusBarShadeVisibility(false)
         mainActivity = requireActivity() as MainActivity
 
         if (savedInstanceState != null) {
@@ -179,6 +184,10 @@ class GamesFragment : Fragment() {
         }
 
         setupTopView()
+        binding.backHome.setOnClickListener { findNavController().popBackStack() }
+        if (arguments?.getBoolean(PanoramaFragment.SEARCH) == true && savedInstanceState == null) {
+            binding.searchText.doOnPreDraw { if (_binding != null) focusSearch() }
+        }
 
         updateButtonsVisibility()
 

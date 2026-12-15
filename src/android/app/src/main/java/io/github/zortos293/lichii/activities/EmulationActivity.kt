@@ -220,6 +220,7 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (emulationViewModel.drawerOpen.value) return super.onKeyDown(keyCode, event)
         if (event.action == KeyEvent.ACTION_DOWN) {
             if (keyCode == KeyEvent.KEYCODE_ENTER) {
                 // Special case, we do not support multiline input, dismiss the keyboard.
@@ -396,7 +397,25 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
+        if (emulationViewModel.drawerOpen.value) {
+            return when (event.keyCode) {
+                KeyEvent.KEYCODE_BUTTON_A -> super.dispatchKeyEvent(
+                    KeyEvent(
+                        event.downTime, event.eventTime, event.action, KeyEvent.KEYCODE_DPAD_CENTER,
+                        event.repeatCount, event.metaState, event.deviceId, event.scanCode,
+                        event.flags, event.source
+                    )
+                )
+                KeyEvent.KEYCODE_BUTTON_B -> {
+                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+                    true
+                }
+                else -> super.dispatchKeyEvent(event)
+            }
+        }
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
             event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
             return super.dispatchKeyEvent(event)
@@ -411,10 +430,6 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
             event.source and InputDevice.SOURCE_MOUSE != InputDevice.SOURCE_MOUSE &&
             !isPhysicalKeyboard
         ) {
-            return super.dispatchKeyEvent(event)
-        }
-
-        if (emulationViewModel.drawerOpen.value) {
             return super.dispatchKeyEvent(event)
         }
 
@@ -747,7 +762,7 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
                         BooleanSetting.ENABLE_INPUT_OVERLAY_AUTO_HIDE.getBoolean() &&
                         !BooleanSetting.HIDE_OVERLAY_ON_CONTROLLER_INPUT.getBoolean()) {
                         fragment.handler.removeCallbacksAndMessages(null)
-                        fragment.toggleOverlay(true)
+                        fragment.revealOverlay()
                     }
                 }
                 MotionEvent.ACTION_UP -> {

@@ -5,6 +5,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="?attr/colorSurface"
+    android:theme="@style/PanoramaLibrary"
     android:clipChildren="false"
     >
 
@@ -17,14 +18,22 @@
         app:layout_constraintTop_toTopOf="parent"
         >
 
-        <com.google.android.material.textview.MaterialTextView
+        <ImageButton
+            android:id="@+id/backHome"
+            style="@style/PanoramaIcon"
+            android:layout_marginStart="0dp"
+            android:contentDescription="@string/panorama_home"
+            android:src="@drawable/panorama_arrow_left" />
+
+        <TextView
             android:id="@+id/title"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/app_name"
-            style="@style/SynthwaveText.Title"
-            android:textSize="27sp"
-            />
+            style="@style/PanoramaText"
+            android:layout_marginStart="10dp"
+            android:layout_gravity="center_vertical"
+            android:letterSpacing="-0.04"
+            android:text="@string/panorama_library"
+            android:textSize="21sp"
+            android:textStyle="bold" />
 
         <Space
             android:layout_width="0dp"
