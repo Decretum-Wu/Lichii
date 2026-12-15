@@ -321,19 +321,29 @@ TEST_CASE("Settings import checks drive roots, odd folder names and odd array in
     const auto odd = (install.root / "Roms, Switch").generic_string();
     fs::create_directories(install.root / "Roms, Switch");
 
+    // A drive root that does not exist here: the import must drop it rather than keep a root
+    // that resolves nowhere (some machines do have a Z: drive).
+    std::string missing_root{"Z:/"};
+    for (char letter = 'A'; letter <= 'Z'; ++letter) {
+        if (!fs::exists(std::string{letter} + ":/")) {
+            missing_root = {letter, ':', '/'};
+            break;
+        }
+    }
+
     ST::Bundle bundle;
     bundle.files = {
         {"qt-config.ini",
-         fmt::format("[UI]\nPaths\\gamedirs\\1\\path=Z:/\nPaths\\gamedirs\\2\\path={}\n"
+         fmt::format("[UI]\nPaths\\gamedirs\\1\\path={}\nPaths\\gamedirs\\2\\path={}\n"
                      "Paths\\gamedirs\\size=2\n"
                      "Paths\\external\\99999999999999999999\\path=/definitely/missing\n"
                      "Paths\\external\\size=1\n",
-                     Quoted(odd))},
+                     missing_root, Quoted(odd))},
     };
     ST::ImportPlan plan;
     REQUIRE_NOTHROW(plan = ST::Plan(Import(ST::Pack(bundle))));
     REQUIRE(plan.dropped.size() == 2);
-    CHECK(plan.dropped[0].from == "Z:/");
+    CHECK(plan.dropped[0].from == missing_root);
     CHECK(plan.dropped[1].from == "/definitely/missing");
     const auto& global = plan.files.at("qt-config.ini");
     CHECK(Contains(global, fmt::format("Paths\\gamedirs\\1\\path={}\n", Quoted(odd))));
