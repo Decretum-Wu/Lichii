@@ -706,6 +706,7 @@ add_executable(shader_translation_tests
     video_core/stage_translation.cpp
     video_core/tcs_invocation_id.cpp
     video_core/undeclared_resource_access.cpp
+    video_core/tcs_builtin_outputs.cpp
     ../video_core/shader_jobs.cpp
     video_core/texture_handle_program_depth.cpp
     video_core/storage_atomic_exchange64.cpp
@@ -714,6 +715,11 @@ add_executable(shader_translation_tests
     video_core/spirv_declared_image_capabilities.cpp
     ../video_core/shader_stage_translation.cpp)
 target_sources(shader_translation_tests PRIVATE video_core/unreachable_software_hmma.cpp)
+# The GLSL check of the tessellation control built-in outputs needs the OpenGL backends.
+if (ENABLE_OPENGL)
+    set_source_files_properties(video_core/tcs_builtin_outputs.cpp
+        PROPERTIES COMPILE_DEFINITIONS LICHII_TEST_GL_BACKENDS)
+endif()
 target_link_libraries(shader_translation_tests PRIVATE common shader_recompiler
     Catch2::Catch2WithMain Threads::Threads)
 target_sources(shader_translation_tests PRIVATE video_core/storage_image_sampled_type.cpp)
