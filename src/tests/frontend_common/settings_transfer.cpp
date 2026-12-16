@@ -325,8 +325,10 @@ TEST_CASE("Settings import checks drive roots, odd folder names and odd array in
     // that resolves nowhere (some machines do have a Z: drive).
     std::string missing_root{"Z:/"};
     for (char letter = 'A'; letter <= 'Z'; ++letter) {
-        if (!fs::exists(std::string{letter} + ":/")) {
-            missing_root = {letter, ':', '/'};
+        const std::string candidate{letter, ':', '/'};
+        std::error_code ec;
+        if (!fs::exists(candidate, ec) && !ec) {
+            missing_root = candidate;
             break;
         }
     }
