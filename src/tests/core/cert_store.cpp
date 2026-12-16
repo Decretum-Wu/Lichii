@@ -91,3 +91,25 @@ TEST_CASE("CertStore: stock certificates remain when Nextendo is disabled", "[co
     REQUIRE(Certificates(store, {CaCertificateId::NintendoCAG3}) ==
             std::vector<Entry>{{CaCertificateId::NintendoCAG3, {0x11}}});
 }
+
+TEST_CASE("CertStore: repeated IDs require space for every entry", "[core]") {
+    ResetSettings();
+    SSL::CertStore store{StockCertificates()};
+    const std::vector ids{CaCertificateId::AmazonRootCA1, CaCertificateId::NintendoCAG3,
+                          CaCertificateId::AmazonRootCA1};
+    u32 size{};
+    u32 count{};
+    REQUIRE(store.GetCertificateBufSize(&size, &count, ids).IsSuccess());
+    REQUIRE(count == 3);
+    REQUIRE(size == 4 * sizeof(SSL::BuiltInCertificateInfo) + 12);
+
+    const std::vector<u8> sentinel(size - 1, 0xAA);
+    auto short_buffer = sentinel;
+    REQUIRE(store.GetCertificates(&count, short_buffer, ids) == ResultUnknown);
+    REQUIRE(short_buffer == sentinel);
+
+    REQUIRE(Certificates(store, ids) ==
+            std::vector<Entry>{{CaCertificateId::AmazonRootCA1, {0x33, 0x33, 0x33}},
+                               {CaCertificateId::NintendoCAG3, {0x11}},
+                               {CaCertificateId::AmazonRootCA1, {0x33, 0x33, 0x33}}});
+}
