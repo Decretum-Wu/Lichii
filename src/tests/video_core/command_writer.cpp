@@ -121,7 +121,8 @@ TEST_CASE("GPFIFO returns to a parked register write even when word counts match
     SCOPE_EXIT { Tegra::g_nx2_ampere.store(ampere); };
     SerialEngine engine;
     engine.execution_mask.set();
-    pusher.BindSubchannel(&engine, 0, Tegra::Engines::EngineTypes::Fermi2D);
+    // The methods below are Maxwell3D-scale; a Fermi2D binding would drop >= 0x258.
+    pusher.BindSubchannel(&engine, 0, Tegra::Engines::EngineTypes::Maxwell3D);
 
     const auto write = [](u32 method, u32 count) {
         return Tegra::BuildCommandHeader(static_cast<Tegra::BufferMethods>(method), count,
