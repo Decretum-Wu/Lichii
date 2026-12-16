@@ -9,6 +9,9 @@
 #include <random>
 #include <string>
 #include <system_error>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <catch2/catch_test_macros.hpp>
 #include <fmt/format.h>
 #include "common/fs/path_util.h"
@@ -324,6 +327,12 @@ TEST_CASE("Settings import checks drive roots, odd folder names and odd array in
     // A drive root that does not exist here: the import must drop it rather than keep a root
     // that resolves nowhere (some machines do have a Z: drive).
     std::string missing_root{"Z:/"};
+#ifdef _WIN32
+    // Probing an empty removable drive (a card-reader slot, say) must not pop
+    // the system "no disk in drive" dialog; the error code alone is enough.
+    DWORD previous_error_mode{};
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS, &previous_error_mode);
+#endif
     for (char letter = 'A'; letter <= 'Z'; ++letter) {
         const std::string candidate{letter, ':', '/'};
         std::error_code ec;
@@ -332,6 +341,9 @@ TEST_CASE("Settings import checks drive roots, odd folder names and odd array in
             break;
         }
     }
+#ifdef _WIN32
+    SetThreadErrorMode(previous_error_mode, nullptr);
+#endif
 
     ST::Bundle bundle;
     bundle.files = {
