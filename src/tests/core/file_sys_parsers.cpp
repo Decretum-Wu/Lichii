@@ -799,6 +799,29 @@ TEST_CASE("A secondary update program keeps its package's CNMT version", "[boot-
     CHECK(versions.front().version == 0x90000);
 }
 
+TEST_CASE("Manual update registration ignores unsupported content record types", "[boot-version]") {
+    constexpr u64 Update = GetUpdateTitleID(0x0400ABCD00010000ULL);
+    constexpr u32 Version = 0x90000;
+    const auto file = MakeFile({0});
+    ManualContentProvider provider;
+
+    provider.AddEntryWithVersion(TitleType::Update, ContentRecordType::Count, Update, Version,
+                                 "ignored", file);
+    CHECK(provider.ListUpdateVersions(Update).empty());
+    CHECK(provider.ListEntriesFilter(TitleType::Update, {}, Update).empty());
+
+    provider.AddEntryWithVersion(TitleType::Update, ContentRecordType::DeltaFragment, Update,
+                                 Version, "valid", file);
+    provider.AddEntryWithVersion(TitleType::Update, ContentRecordType::Count, Update, Version,
+                                 "ignored", file);
+
+    const auto versions = provider.ListUpdateVersions(Update);
+    REQUIRE(versions.size() == 1);
+    CHECK(versions.front().version_string == "valid");
+    CHECK(provider.GetEntryForVersion(Update, ContentRecordType::DeltaFragment, Version) == file);
+    CHECK(provider.ListEntriesFilter(TitleType::Update, {}, Update).size() == 1);
+}
+
 TEST_CASE("Boot version tolerates an XCI with no secure partition", "[boot-version]") {
     Core::System system{Service::Account::ProfileStorage::Scratch};
     const auto file = std::make_shared<VectorVfsFile>(std::vector<u8>(0x200), "broken.xci");
