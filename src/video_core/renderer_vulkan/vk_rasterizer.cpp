@@ -218,9 +218,8 @@ void SanitizeViewport(const Device& device, VkViewport& viewport, size_t index) 
     const auto finite_or = [](float value, float fallback) {
         return std::isfinite(value) ? value : fallback;
     };
-    // A pixel of room on each side, so the width and height below can stay positive.
-    viewport.x = std::clamp(finite_or(viewport.x, 0.0f), bounds_min, bounds_max - 1.0f);
-    viewport.y = std::clamp(finite_or(viewport.y, 0.0f), bounds_min + 1.0f, bounds_max - 1.0f);
+    viewport.x = std::clamp(finite_or(viewport.x, 0.0f), bounds_min, bounds_max);
+    viewport.y = std::clamp(finite_or(viewport.y, 0.0f), bounds_min, bounds_max);
     // A width must be positive; a fractional one is legal and kept.
     const float width = viewport.width;
     viewport.width = width > 0.0f && std::isfinite(width)
@@ -232,13 +231,31 @@ void SanitizeViewport(const Device& device, VkViewport& viewport, size_t index) 
                                  ? (std::min)(std::abs(height), static_cast<float>(max_height))
                                  : 1.0f;
     viewport.height = std::signbit(height) ? -abs_height : abs_height;
-    // Both edges must stay within the bounds range.
-    viewport.width = (std::min)(viewport.width, bounds_max - viewport.x);
+    // Both edges must stay within the bounds range. A legal viewport is left as it is; one whose
+    // origin sits on the bound it extends towards moves a pixel in, to keep a nonzero extent.
+    if (viewport.x + viewport.width > bounds_max) {
+        if (viewport.x < bounds_max) {
+            viewport.width = bounds_max - viewport.x;
+        } else {
+            viewport.x = bounds_max - 1.0f;
+            viewport.width = 1.0f;
+        }
+    }
     const float y_end = viewport.y + viewport.height;
     if (y_end > bounds_max) {
-        viewport.height = bounds_max - viewport.y;
+        if (viewport.y < bounds_max) {
+            viewport.height = bounds_max - viewport.y;
+        } else {
+            viewport.y = bounds_max - 1.0f;
+            viewport.height = 1.0f;
+        }
     } else if (y_end < bounds_min) {
-        viewport.height = bounds_min - viewport.y;
+        if (viewport.y > bounds_min) {
+            viewport.height = bounds_min - viewport.y;
+        } else {
+            viewport.y = bounds_min + 1.0f;
+            viewport.height = -1.0f;
+        }
     }
     viewport.minDepth = finite_or(viewport.minDepth, 0.0f);
     viewport.maxDepth = finite_or(viewport.maxDepth, 1.0f);

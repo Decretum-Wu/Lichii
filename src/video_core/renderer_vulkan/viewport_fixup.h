@@ -122,7 +122,11 @@ inline std::optional<std::array<f32, 4>> FitViewport(ViewportRect& rect,
         const double high = (std::max)(origin, origin + extent);
         const double bounds_min = limits.bounds_min;
         const double bounds_max = limits.bounds_max;
-        if (std::abs(extent) <= max_extent && low >= bounds_min && high <= bounds_max) {
+        // A legal axis is left as it is. A width that isn't positive (or a zero height) would be
+        // replaced by the clamp, so it is refitted, which keeps its mapping in the transform.
+        const bool legal_extent = keep_sign ? extent != 0.0f : extent > 0.0f;
+        if (legal_extent && std::abs(extent) <= max_extent && low >= bounds_min &&
+            high <= bounds_max) {
             return Axis{.origin = origin, .extent = extent, .scale = 1.0f, .offset = 0.0f};
         }
         const double first_pixel = high > 0.0 ? 0.0 : -1.0;
