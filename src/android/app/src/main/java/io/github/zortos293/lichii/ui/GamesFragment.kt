@@ -137,7 +137,7 @@ class GamesFragment : Fragment() {
             binding.swipeRefresh.isRefreshing = it
             updateNotice()
         }
-        gamesViewModel.games.collect(viewLifecycleOwner, Lifecycle.State.RESUMED) { filterAndSearch(it) }
+        gamesViewModel.games.collect(viewLifecycleOwner, Lifecycle.State.STARTED) { filterAndSearch(it) }
         gamesViewModel.shouldSwapData.collect(
             viewLifecycleOwner,
             resetState = { gamesViewModel.setShouldSwapData(false) }
@@ -228,6 +228,9 @@ class GamesFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
+        if (currentFilter == R.id.recent || currentFilter == R.id.filter_recently_played) {
+            filterAndSearch()
+        }
         if (getCurrentViewType() == GameAdapter.VIEW_TYPE_CAROUSEL) {
             (binding.gridGames as? CarouselRecyclerView)?.setupCarousel(true)
             (binding.gridGames as? CarouselRecyclerView)?.restoreScrollState(gamesViewModel.lastScrollPosition)
