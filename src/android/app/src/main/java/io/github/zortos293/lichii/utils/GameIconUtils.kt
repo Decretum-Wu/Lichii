@@ -16,6 +16,7 @@ import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.LifecycleOwner
 import coil.ImageLoader
 import coil.decode.DataSource
+import coil.dispose
 import coil.fetch.DrawableResult
 import coil.fetch.FetchResult
 import coil.fetch.Fetcher
@@ -82,6 +83,12 @@ object GameIconUtils {
                 .build()
         }
         .build()
+
+    fun clearGameIcon(imageView: ImageView) {
+        gameIconTargets.remove(imageView)
+        imageView.dispose()
+        imageView.setImageDrawable(null)
+    }
 
     fun loadGameIcon(game: Game, imageView: ImageView, useDefaultIcon: Boolean = true) {
         gameIconTargets[imageView] = GameIconTarget(game, useDefaultIcon)

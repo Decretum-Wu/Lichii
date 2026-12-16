@@ -28,7 +28,7 @@ object GameHelper {
 
     private lateinit var preferences: SharedPreferences
 
-    fun getGames(): List<Game> {
+    fun getGames(onListingFailure: () -> Unit = {}): List<Game> {
         val games = mutableListOf<Game>()
         val gamesByProgramId = mutableMapOf<String, Game>()
         val context = LichiiApplication.appContext
@@ -64,9 +64,10 @@ object GameHelper {
                 addGamesRecursive(
                     games,
                     gamesByProgramId,
-                    FileUtil.listFiles(gameDirUri),
+                    FileUtil.listFiles(gameDirUri, onListingFailure),
                     scanDepth,
-                    mountedContainerUris
+                    mountedContainerUris,
+                    onListingFailure
                 )
             } else {
                 badDirs.add(index)
@@ -140,7 +141,8 @@ object GameHelper {
         gamesByProgramId: MutableMap<String, Game>,
         files: Array<MinimalDocumentFile>,
         depth: Int,
-        mountedContainerUris: MutableSet<String>
+        mountedContainerUris: MutableSet<String>,
+        onListingFailure: () -> Unit
     ) {
         if (depth <= 0) {
             return
@@ -148,12 +150,14 @@ object GameHelper {
 
         files.forEach {
             if (it.isDirectory) {
+                if (depth == 1) return@forEach
                 addGamesRecursive(
                     games,
                     gamesByProgramId,
-                    FileUtil.listFiles(it.uri),
+                    FileUtil.listFiles(it.uri, onListingFailure),
                     depth - 1,
-                    mountedContainerUris
+                    mountedContainerUris,
+                    onListingFailure
                 )
             } else {
                 val extension = FileUtil.getExtension(it.uri).lowercase()

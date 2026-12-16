@@ -700,10 +700,10 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
 
     private var pictureInPictureReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent) {
-            if (intent.action == actionPlay) {
-                if (NativeLibrary.isPaused()) NativeLibrary.unpauseEmulation()
-            } else if (intent.action == actionPause) {
-                if (!NativeLibrary.isPaused()) NativeLibrary.pauseEmulation()
+            if (intent.action == actionPlay || intent.action == actionPause) {
+                val host = supportFragmentManager.findFragmentById(R.id.fragment_container) as? NavHostFragment
+                val fragment = host?.childFragmentManager?.primaryNavigationFragment as? EmulationFragment
+                fragment?.setPictureInPicturePaused(intent.action == actionPause)
             }
             if (intent.action == actionUnmute) {
                 if (BooleanSetting.AUDIO_MUTED.getBoolean()) {

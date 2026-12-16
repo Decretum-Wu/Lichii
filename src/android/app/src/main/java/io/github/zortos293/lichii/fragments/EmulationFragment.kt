@@ -1391,6 +1391,18 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         cancel.recycle()
     }
 
+    fun setPictureInPicturePaused(paused: Boolean) {
+        if (_binding == null || !this::emulationState.isInitialized || isStoppingForRomSwap ||
+            emulationViewModel.isEmulationStopping.value
+        ) return
+        if (paused && emulationState.isRunning) {
+            pauseEmulationAndCaptureFrame()
+        } else if (!paused && emulationState.isPaused) {
+            confirmingExit = false
+            resumeEmulationFromUi()
+        }
+    }
+
     private fun pauseEmulationAndCaptureFrame() {
         cancelOverlayTouch()
         emulationState.pause()

@@ -401,6 +401,10 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
     }
 
     private fun onTouchWhileEditing(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            refreshControls()
+            return true
+        }
         val pointerIndex = event.actionIndex
         val fingerPositionX = event.getX(pointerIndex).toInt()
         val fingerPositionY = event.getY(pointerIndex).toInt()
@@ -827,6 +831,11 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
         if (gameless) {
             gamelessMode = true
         }
+
+        buttonBeingConfigured = null
+        dpadBeingConfigured = null
+        joystickBeingConfigured = null
+        hasMoved = false
 
         // Remove all the overlay buttons from the HashSet.
         overlayButtons.clear()

@@ -258,7 +258,7 @@ internal class PanoramaScreen(
             if (!root.isInTouchMode && !root.hasFocus()) binding.rail.requestFocus()
         } else {
             featuredPath = null
-            artwork.setImageDrawable(null)
+            GameIconUtils.clearGameIcon(artwork)
             artwork.updateLayoutParams { height = ViewGroup.LayoutParams.MATCH_PARENT }
             emptyTitle.setText(when {
                 !emptyLibrary -> R.string.panorama_no_matches

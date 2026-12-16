@@ -134,7 +134,7 @@ class GamesViewModel : ViewModel() {
                         }
                     }
 
-                    setGames(GameHelper.getGames())
+                    setGames(GameHelper.getGames { scanFailed = true })
                     _shouldScrollAfterReload.value = true
 
                     if (directoriesChanged) {
