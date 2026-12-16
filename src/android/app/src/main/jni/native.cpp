@@ -383,6 +383,7 @@ void EmulationSession::ShutdownEmulation() {
     m_is_running = false;
     m_is_paused = false;
     m_ready_to_run = false;
+    m_applet_id = static_cast<int>(Service::AM::AppletId::Application);
 
     // Unload user input.
     m_system.HIDCore().UnloadInputDevices();
@@ -470,9 +471,6 @@ void EmulationSession::RunEmulation() {
         if (reload_title.has_value())
             ReloadDiskShaderCache(*reload_title);
     }
-
-    // Reset current applet ID.
-    m_applet_id = static_cast<int>(Service::AM::AppletId::Application);
 }
 
 void EmulationSession::RequestDiskShaderCacheReload(u64 program_id) {
