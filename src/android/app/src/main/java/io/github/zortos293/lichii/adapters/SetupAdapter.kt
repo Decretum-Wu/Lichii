@@ -33,28 +33,33 @@ class SetupAdapter(pages: List<SetupPage>) :
             }
 
             val container = binding.pageButtonContainer
-            container.removeAllViews()
             container.isVisible = model.pageButtons.isNotEmpty()
             binding.actionPanel?.isVisible = container.isVisible
-            val inflater = LayoutInflater.from(container.context)
-            for (button in model.pageButtons) {
-                val row = PageButtonBinding.inflate(inflater, container, false)
+            if (container.childCount > model.pageButtons.size) {
+                container.removeViews(model.pageButtons.size, container.childCount - model.pageButtons.size)
+            }
+            model.pageButtons.forEachIndexed { index, button ->
+                val row = container.getChildAt(index)?.let(PageButtonBinding::bind)
+                    ?: PageButtonBinding.inflate(LayoutInflater.from(container.context), container, true)
                 row.icon.setImageResource(button.iconId)
                 row.title.setText(button.titleId)
-                if (button.isComplete()) {
+                val complete = button.isComplete()
+                row.root.isFocusable = !complete
+                ViewCompat.setScreenReaderFocusable(row.root, complete)
+                if (complete) {
                     row.description.setText(button.completedDescriptionId)
                     row.status.setImageResource(R.drawable.ic_check)
                     row.status.imageTintList = ColorStateList.valueOf(
                         container.context.getColor(R.color.panorama_setup_accent)
                     )
+                    row.root.setOnClickListener(null)
                     row.root.isClickable = false
-                    row.root.isFocusable = false
-                    ViewCompat.setScreenReaderFocusable(row.root, true)
                 } else {
+                    row.status.setImageResource(R.drawable.panorama_settings_next)
+                    row.status.imageTintList = null
                     row.description.setText(button.descriptionId)
                     row.root.setOnClickListener { button.buttonAction() }
                 }
-                container.addView(row.root)
             }
         }
     }

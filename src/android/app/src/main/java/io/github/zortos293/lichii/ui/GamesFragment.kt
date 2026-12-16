@@ -24,6 +24,7 @@ import androidx.core.view.updatePadding
 import androidx.core.widget.doOnTextChanged
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
+import androidx.lifecycle.Lifecycle
 import androidx.navigation.fragment.findNavController
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.RecyclerView
@@ -136,7 +137,7 @@ class GamesFragment : Fragment() {
             binding.swipeRefresh.isRefreshing = it
             updateNotice()
         }
-        gamesViewModel.games.collect(viewLifecycleOwner) { filterAndSearch(it) }
+        gamesViewModel.games.collect(viewLifecycleOwner, Lifecycle.State.RESUMED) { filterAndSearch(it) }
         gamesViewModel.shouldSwapData.collect(
             viewLifecycleOwner,
             resetState = { gamesViewModel.setShouldSwapData(false) }
