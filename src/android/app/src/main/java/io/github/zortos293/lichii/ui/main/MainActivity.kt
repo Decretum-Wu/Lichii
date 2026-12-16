@@ -3,8 +3,11 @@
 
 package io.github.zortos293.lichii.ui.main
 
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
 import android.content.Intent
 import android.content.Context
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
@@ -15,6 +18,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.animation.doOnEnd
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
@@ -93,7 +97,17 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
                 }
             }
             splashScreen.setOnExitAnimationListener { splash ->
-                splash.view.animate().alpha(0f).setDuration(180).withEndAction { splash.remove() }.start()
+                val backdrop = ColorDrawable(getColor(R.color.panorama_background)).apply { alpha = 0 }
+                splash.view.foreground = backdrop
+                AnimatorSet().apply {
+                    playSequentially(
+                        ObjectAnimator.ofInt(backdrop, "alpha", 0, 255),
+                        ObjectAnimator.ofFloat(splash.view, View.ALPHA, 1f, 0f)
+                    )
+                    duration = 90
+                    doOnEnd { splash.remove() }
+                    start()
+                }
             }
         }
         NativeLibrary.initMultiplayer()
