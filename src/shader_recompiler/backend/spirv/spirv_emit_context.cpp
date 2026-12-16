@@ -705,6 +705,7 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineComputeMeshPrologue();
     DefineRescalingInput(program.info);
     DefineRenderArea(program.info);
+    DefineViewportFixup();
 }
 
 EmitContext::~EmitContext() = default;
@@ -1821,8 +1822,41 @@ void EmitContext::DefineRescalingInput(const Info& info) {
     }
 }
 
+void EmitContext::AddViewportFixupMember(boost::container::static_vector<Id, 6>& members,
+                                         u32& member_index) {
+    const Id array_type{TypeArray(F32[4], Const(Backend::SPIRV::NUM_VIEWPORT_FIXUPS))};
+    Decorate(array_type, spv::Decoration::ArrayStride, 16u);
+    members.push_back(array_type);
+    viewport_fixup_member_index = member_index++;
+}
+
+void EmitContext::DecorateViewportFixupMember(Id push_constant_struct) {
+    MemberDecorate(push_constant_struct, viewport_fixup_member_index, spv::Decoration::Offset,
+                   Backend::SPIRV::VIEWPORT_FIXUP_OFFSET);
+    MemberName(push_constant_struct, viewport_fixup_member_index, "viewport_fixups");
+}
+
+void EmitContext::DefineViewportFixup() {
+    if (!UsesViewportFixup() || Sirit::ValidId(viewport_fixup_push_constant)) {
+        return;
+    }
+    boost::container::static_vector<Id, 6> members{};
+    u32 member_index{0};
+    AddViewportFixupMember(members, member_index);
+    const Id push_constant_struct{TypeStruct(std::span(members.data(), members.size()))};
+    Decorate(push_constant_struct, spv::Decoration::Block);
+    Name(push_constant_struct, "ViewportFixupInfo");
+    DecorateViewportFixupMember(push_constant_struct);
+    const Id pointer_type{TypePointer(spv::StorageClass::PushConstant, push_constant_struct)};
+    viewport_fixup_push_constant = AddGlobalVariable(pointer_type, spv::StorageClass::PushConstant);
+    Name(viewport_fixup_push_constant, "viewport_fixup_push_constants");
+    if (profile.supported_spirv >= 0x00010400) {
+        interfaces.push_back(viewport_fixup_push_constant);
+    }
+}
+
 void EmitContext::DefineRescalingInputPushConstant(bool mesh_render_area) {
-    boost::container::static_vector<Id, 5> members{};
+    boost::container::static_vector<Id, 6> members{};
     u32 member_index{0};
 
     rescaling_textures_type = TypeArray(U32[1], Const(4u));
@@ -1847,9 +1881,16 @@ void EmitContext::DefineRescalingInputPushConstant(bool mesh_render_area) {
         members.push_back(U32[1]);
         mesh_base_member_index = member_index++;
     }
+    const bool viewport_fixup{UsesViewportFixup()};
+    if (viewport_fixup) {
+        AddViewportFixupMember(members, member_index);
+    }
     const Id push_constant_struct{TypeStruct(std::span(members.data(), members.size()))};
     Decorate(push_constant_struct, spv::Decoration::Block);
     Name(push_constant_struct, "ResolutionInfo");
+    if (viewport_fixup) {
+        DecorateViewportFixupMember(push_constant_struct);
+    }
 
     MemberDecorate(push_constant_struct, rescaling_textures_member_index, spv::Decoration::Offset,
                    static_cast<u32>(offsetof(RescalingLayout, rescaling_textures)));
@@ -1878,6 +1919,9 @@ void EmitContext::DefineRescalingInputPushConstant(bool mesh_render_area) {
     const Id pointer_type{TypePointer(spv::StorageClass::PushConstant, push_constant_struct)};
     rescaling_push_constants = AddGlobalVariable(pointer_type, spv::StorageClass::PushConstant);
     Name(rescaling_push_constants, "rescaling_push_constants");
+    if (viewport_fixup) {
+        viewport_fixup_push_constant = rescaling_push_constants;
+    }
     if (mesh_render_area) {
         render_area_push_constant = rescaling_push_constants;
     }
@@ -1904,15 +1948,23 @@ void EmitContext::DefineRenderArea(const Info& info) {
     }
 
     if (profile.unified_descriptor_binding) {
-        boost::container::static_vector<Id, 1> members{};
+        boost::container::static_vector<Id, 6> members{};
         u32 member_index{0};
 
         members.push_back(F32[4]);
         render_are_member_index = member_index++;
+        const bool viewport_fixup{UsesViewportFixup() &&
+                                  !Sirit::ValidId(viewport_fixup_push_constant)};
+        if (viewport_fixup) {
+            AddViewportFixupMember(members, member_index);
+        }
 
         const Id push_constant_struct{TypeStruct(std::span(members.data(), members.size()))};
         Decorate(push_constant_struct, spv::Decoration::Block);
         Name(push_constant_struct, "RenderAreaInfo");
+        if (viewport_fixup) {
+            DecorateViewportFixupMember(push_constant_struct);
+        }
 
         MemberDecorate(push_constant_struct, render_are_member_index, spv::Decoration::Offset, 0);
         MemberName(push_constant_struct, render_are_member_index, "render_area");
@@ -1921,6 +1973,9 @@ void EmitContext::DefineRenderArea(const Info& info) {
         render_area_push_constant =
             AddGlobalVariable(pointer_type, spv::StorageClass::PushConstant);
         Name(render_area_push_constant, "render_area_push_constants");
+        if (viewport_fixup) {
+            viewport_fixup_push_constant = render_area_push_constant;
+        }
 
         if (profile.supported_spirv >= 0x00010400) {
             interfaces.push_back(render_area_push_constant);

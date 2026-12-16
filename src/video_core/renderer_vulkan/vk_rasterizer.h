@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <span>
 #include <array>
 #include <optional>
 #include <source_location>
@@ -29,6 +30,7 @@
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_descriptor_buffer.h"
+#include "video_core/renderer_vulkan/viewport_fixup.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_fence_manager.h"
 #include "video_core/renderer_vulkan/vk_frame_dump.h"
@@ -346,6 +348,9 @@ private:
     void HandleTransformFeedback();
 
     void UpdateViewportsState(Tegra::Engines::Maxwell3D::Regs& regs);
+    /// Keep every viewport legal: fit the ones the viewport fixup covers, clamp the rest.
+    void FitViewports(std::span<VkViewport> viewports);
+    void PushViewportFixups(const GraphicsPipeline* pipeline);
     void UpdateScissorsState(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateDepthBias(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateBlendConstants(Tegra::Engines::Maxwell3D::Regs& regs);
@@ -767,6 +772,10 @@ private:
     /// for it: it gets a depth bias towards the far value and depth clamping (see
     /// UpdateDynamicStates).
     bool far_plane_draw{};
+    /// The viewports were set for a pipeline with the viewport fixup (viewport_fixup.h).
+    bool viewport_fixup_draw{};
+    /// Clip space transforms the viewport fixup draws the viewports with (ViewportFixupLayout).
+    std::array<std::array<f32, 4>, NumViewportFixups> viewport_fixups{};
     /// EDEN_NX2_RENDER_UNLEND: the view GPURender records an unlent draw from (DrawEngine).
     Tegra::Engines::Maxwell3D* render_engine{};
     /// Set in a lent gather that reached GPURender's caches (images, queries, shaders).

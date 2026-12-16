@@ -1309,6 +1309,18 @@ FN_MAX_LIMIT_LIST
         return properties.properties.limits.maxViewports;
     }
 
+    /// Largest viewport width and height.
+    std::array<u32, 2> GetMaxViewportDimensions() const {
+        const auto& limits = properties.properties.limits;
+        return {limits.maxViewportDimensions[0], limits.maxViewportDimensions[1]};
+    }
+
+    /// Range every viewport corner must lie in.
+    std::array<f32, 2> GetViewportBoundsRange() const {
+        const auto& limits = properties.properties.limits;
+        return {limits.viewportBoundsRange[0], limits.viewportBoundsRange[1]};
+    }
+
     u32 GetMaxUserClipDistances() const {
         return properties.properties.limits.maxClipDistances;
     }

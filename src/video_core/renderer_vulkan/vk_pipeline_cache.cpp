@@ -982,6 +982,16 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         device.IsExtExtendedDynamicState2ExtrasSupported();
     dynamic_features.has_extended_dynamic_state_2_patch_control_points = false;
 
+    const auto [max_viewport_width, max_viewport_height] = device.GetMaxViewportDimensions();
+    const auto [viewport_bounds_min, viewport_bounds_max] = device.GetViewportBoundsRange();
+    dynamic_features.has_viewport_fixup = true;
+    dynamic_features.viewport_limits = {
+        .max_width = static_cast<f32>(max_viewport_width),
+        .max_height = static_cast<f32>(max_viewport_height),
+        .bounds_min = viewport_bounds_min,
+        .bounds_max = viewport_bounds_max,
+    };
+
     dynamic_features.has_extended_dynamic_state_3_blend =
         device.IsExtExtendedDynamicState3BlendingSupported();
     dynamic_features.has_extended_dynamic_state_3_enables =
@@ -3555,6 +3565,24 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     std::array<std::vector<u32>, Maxwell::MaxShaderStage> reference_spirv;
 
     const Shader::IR::Program* previous_stage{};
+    // The last stage before rasterization applies the viewport fixup (viewport_fixup.h). Transform
+    // feedback would capture the moved positions, and a native passthrough geometry shader or a
+    // viewport mask sends one position to several viewports: those draws keep the clamp.
+    const size_t viewport_fixup_stage = [&]() -> size_t {
+        if (key.state.viewport_fixup == 0 || key.state.xfb_enabled != 0 || mesh_emulation) {
+            return 0;
+        }
+        const bool has_geometry = key.unique_hashes[4] != 0 || layer_source_program != nullptr;
+        const size_t last = has_geometry ? 4 : (key.unique_hashes[3] != 0 ? 3 : 1);
+        const Shader::IR::Program& program = programs[last];
+        if (program.stage == Shader::Stage::Mesh || program.stage == Shader::Stage::Task ||
+            (program.is_geometry_passthrough && host_info.support_geometry_shader_passthrough) ||
+            (program.info.stores[Shader::IR::Attribute::ViewportMask] &&
+             device.IsNvViewportArray2Supported())) {
+            return 0;
+        }
+        return last;
+    }();
     Shader::Backend::Bindings binding;
     for (size_t index = uses_vertex_a && uses_vertex_b ? 1 : 0; index < Maxwell::MaxShaderProgram;
          ++index) {
@@ -3583,6 +3611,10 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             Shader::Maxwell::TrimGeometryPassthrough(program, previous_stage->info.stores);
         }
         auto runtime_info{MakeRuntimeInfo(programs, key, program, previous_stage, device)};
+        if (index == viewport_fixup_stage) {
+            runtime_info.viewport_fixup = true;
+            program.info.uses_viewport_fixup = true;
+        }
         if (mesh_emulation && (program.stage == Shader::Stage::Mesh ||
                                program.stage == Shader::Stage::Task)) {
             runtime_info.mesh_as_compute = true;

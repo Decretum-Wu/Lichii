@@ -12,6 +12,7 @@
 #include "common/common_types.h"
 
 #include "video_core/engines/maxwell_3d.h"
+#include "video_core/renderer_vulkan/viewport_fixup.h"
 #include "video_core/surface.h"
 #include "video_core/transform_feedback.h"
 
@@ -38,6 +39,9 @@ struct DynamicFeatures {
     bool has_provoking_vertex_first_mode;
     bool has_provoking_vertex_last_mode;
     bool has_provoking_vertex_tf_preserve;
+    /// Viewports beyond these limits are drawn through the viewport fixup (viewport_fixup.h).
+    bool has_viewport_fixup;
+    ViewportLimits viewport_limits;
 };
 
 struct FixedPipelineState {
@@ -231,6 +235,8 @@ struct FixedPipelineState {
         BitField<15, 1, u32> alpha_to_coverage_enabled;
         BitField<16, 1, u32> alpha_to_one_enabled;
         BitField<17, 3, Tegra::Engines::Maxwell3D::EngineHint> app_stage;
+        /// A viewport the fixup covers is beyond the device's limits (viewport_fixup.h).
+        BitField<20, 1, u32> viewport_fixup;
     };
     std::array<u8, Maxwell::NumRenderTargets> color_formats;
 
