@@ -278,9 +278,18 @@ void SetupInPerVertex(EmitContext& ctx, std::string& header) {
     if (ctx.stage != Stage::TessellationControl && ctx.stage != Stage::TessellationEval) {
         return;
     }
-    const bool loads_position{ctx.info.loads.AnyComponent(IR::Attribute::PositionX)};
-    const bool loads_point_size{ctx.info.loads[IR::Attribute::PointSize]};
-    const bool loads_clip_distance{ctx.info.loads.ClipDistances()};
+    // At the interface between two separable programs the gl_PerVertex blocks only match when
+    // their members match exactly, in order (OpenGL 4.6, 7.4.1). A tessellation evaluation program
+    // therefore declares what the previous stage's output block declares, from the previous
+    // stage's stores as that stage chose them, besides what it loads itself.
+    const bool mirror{ctx.stage == Stage::TessellationEval};
+    const VaryingState& previous{ctx.runtime_info.previous_stage_stores};
+    const bool loads_position{ctx.info.loads.AnyComponent(IR::Attribute::PositionX) ||
+                              (mirror && previous.AnyComponent(IR::Attribute::PositionX))};
+    const bool loads_point_size{ctx.info.loads[IR::Attribute::PointSize] ||
+                                (mirror && previous[IR::Attribute::PointSize])};
+    const bool loads_clip_distance{ctx.info.loads.ClipDistances() ||
+                                   (mirror && previous.ClipDistances())};
     const bool loads_per_vertex{loads_position || loads_point_size || loads_clip_distance};
     if (!loads_per_vertex) {
         return;

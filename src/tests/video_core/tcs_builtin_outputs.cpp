@@ -78,6 +78,8 @@ const std::vector<u64> BuiltInsProgram{S2RInvocationId,
                                        StoreZero(ClipDistance0Address),
                                        Exit};
 /// Stores the layer, viewport index and viewport mask, and generic output 0.
+/// Stores only the position x.
+const std::vector<u64> PositionOnlyProgram{StoreZero(PositionXAddress), Exit};
 /// Reads the first input vertex's position x into generic output 0.
 const std::vector<u64> ReadPositionProgram{LoadR0(PositionXAddress), StoreR0(Generic0Address), Exit};
 const std::vector<u64> RasterOutputsProgram{
@@ -318,9 +320,9 @@ bool StoresAttribute(const Shader::IR::Program& program, Shader::IR::Attribute a
 
 #ifdef LICHII_TEST_GL_BACKENDS
 std::string EmitGlsl(Shader::IR::Program& program, const char* name,
-                     const char* extension = "tesc") {
+                     const char* extension = "tesc", const Shader::RuntimeInfo& runtime = {}) {
     Shader::Backend::Bindings bindings;
-    std::string glsl{Shader::Backend::GLSL::EmitGLSL(FullProfile(), {}, program, bindings)};
+    std::string glsl{Shader::Backend::GLSL::EmitGLSL(FullProfile(), runtime, program, bindings)};
     if (const char* const output_dir{std::getenv("EDEN_TCS_OUTPUTS_TEST_OUTPUT")}) {
         std::ofstream file{std::filesystem::path{output_dir} / fmt::format("{}.{}", name, extension)};
         file << glsl;
@@ -484,5 +486,46 @@ TEST_CASE("A tessellation evaluation program redeclares the gl_PerVertex inputs 
         none_translation.Translate(Stage::TessellationEval, PointSizeAndClipProgram)};
     const std::string none_glsl{EmitGlsl(none, "tes_reads_nothing", "tese")};
     CHECK(Count(none_glsl, "in gl_PerVertex") == 0);
+}
+
+TEST_CASE("A tessellation evaluation program's input block mirrors the control program's output "
+          "block in GLSL",
+          "[shader][tessellation]") {
+    // The members between the block's opening brace and its closing one.
+    const auto members = [](const std::string& glsl, std::string_view opening) {
+        const std::size_t start{glsl.find(opening)};
+        if (start == std::string::npos) {
+            return std::string{};
+        }
+        const std::size_t first{start + opening.size()};
+        return glsl.substr(first, glsl.find('}', first) - first);
+    };
+    struct Pair {
+        const std::vector<u64>* control_program;
+        const char* control_name;
+        const char* eval_name;
+        const char* expected;
+    };
+    for (const Pair& pair :
+         {Pair{&BuiltInsProgram, "tcs_three_members", "tes_after_three_members",
+               "vec4 gl_Position;float gl_PointSize;float gl_ClipDistance[];"},
+          Pair{&PositionOnlyProgram, "tcs_position_only", "tes_after_position_only",
+               "vec4 gl_Position;"}}) {
+        CAPTURE(pair.control_name);
+        Translation control_translation;
+        Shader::IR::Program control{
+            control_translation.Translate(Stage::TessellationControl, *pair.control_program)};
+        const std::string control_glsl{EmitGlsl(control, pair.control_name)};
+        // As the OpenGL pipeline cache links them: the evaluation program sees the control
+        // program's stores. It reads only the position.
+        Shader::RuntimeInfo runtime{};
+        runtime.previous_stage_stores = control.info.stores;
+        Translation eval_translation;
+        Shader::IR::Program eval{
+            eval_translation.Translate(Stage::TessellationEval, ReadPositionProgram)};
+        const std::string eval_glsl{EmitGlsl(eval, pair.eval_name, "tese", runtime)};
+        CHECK(members(control_glsl, "out gl_PerVertex{") == pair.expected);
+        CHECK(members(eval_glsl, "in gl_PerVertex{") == pair.expected);
+    }
 }
 #endif
