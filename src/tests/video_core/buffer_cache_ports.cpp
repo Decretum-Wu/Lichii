@@ -833,6 +833,18 @@ private:
 
 } // namespace
 
+TEST_CASE("Graphics texture and image buffers share the per-stage limit", "[buffer_cache]") {
+    Shader::Info info{};
+    REQUIRE(VideoCommon::FitsGraphicsTextureBufferLimit(info));
+
+    info.texture_buffer_descriptors.push_back({.count = 16});
+    info.image_buffer_descriptors.push_back({.count = 16});
+    REQUIRE(VideoCommon::FitsGraphicsTextureBufferLimit(info));
+
+    info.image_buffer_descriptors.push_back({.count = 1});
+    REQUIRE_FALSE(VideoCommon::FitsGraphicsTextureBufferLimit(info));
+}
+
 TEST_CASE("Storage ranges with a gap are not remembered as one segment", "[buffer_ports]") {
     BasicFixture<MultiRangeRuntime, MultiRangeCache> f;
     constexpr GPUVAddr base = 0x200000;
