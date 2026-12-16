@@ -58,6 +58,10 @@ constexpr u64 StoreZero(u32 address) {
     return 0xEFF07F800007FFFFULL | (static_cast<u64>(address) << 20);
 }
 /// AST.32 a[address], R0 of vertex RZ
+/// ALD.32 R0, a[address] of vertex RZ
+constexpr u64 LoadR0(u32 address) {
+    return 0xEFD87F800007FF00ULL | (static_cast<u64>(address) << 20);
+}
 constexpr u64 StoreR0(u32 address) {
     return 0xEFF07F800007FF00ULL | (static_cast<u64>(address) << 20);
 }
@@ -74,6 +78,8 @@ const std::vector<u64> BuiltInsProgram{S2RInvocationId,
                                        StoreZero(ClipDistance0Address),
                                        Exit};
 /// Stores the layer, viewport index and viewport mask, and generic output 0.
+/// Reads the first input vertex's position x into generic output 0.
+const std::vector<u64> ReadPositionProgram{LoadR0(PositionXAddress), StoreR0(Generic0Address), Exit};
 const std::vector<u64> RasterOutputsProgram{
     StoreZero(LayerAddress), StoreZero(ViewportIndexAddress), StoreZero(ViewportMaskAddress),
     StoreZero(Generic0Address), Exit};
@@ -311,11 +317,12 @@ bool StoresAttribute(const Shader::IR::Program& program, Shader::IR::Attribute a
 }
 
 #ifdef LICHII_TEST_GL_BACKENDS
-std::string EmitGlsl(Shader::IR::Program& program, const char* name) {
+std::string EmitGlsl(Shader::IR::Program& program, const char* name,
+                     const char* extension = "tesc") {
     Shader::Backend::Bindings bindings;
     std::string glsl{Shader::Backend::GLSL::EmitGLSL(FullProfile(), {}, program, bindings)};
     if (const char* const output_dir{std::getenv("EDEN_TCS_OUTPUTS_TEST_OUTPUT")}) {
-        std::ofstream file{std::filesystem::path{output_dir} / fmt::format("{}.tesc", name)};
+        std::ofstream file{std::filesystem::path{output_dir} / fmt::format("{}.{}", name, extension)};
         file << glsl;
     }
     return glsl;
@@ -457,5 +464,25 @@ TEST_CASE("A tessellation control program writes the built-ins of its own output
     CHECK(Count(raster_glsl, "gl_ViewportMask") == 0);
     // It writes no built-in, so it redeclares no gl_PerVertex output.
     CHECK(Count(raster_glsl, "out gl_PerVertex") == 0);
+}
+
+TEST_CASE("A tessellation evaluation program redeclares the gl_PerVertex inputs it reads in GLSL",
+          "[shader][tessellation]") {
+    Translation translation;
+    Shader::IR::Program program{translation.Translate(Stage::TessellationEval, ReadPositionProgram)};
+    const std::string glsl{EmitGlsl(program, "tes_reads_position", "tese")};
+    // A separable program redeclares gl_PerVertex before it reads gl_in[], with the members read.
+    CHECK(Count(glsl, "in gl_PerVertex{vec4 gl_Position;}gl_in[gl_MaxPatchVertices];") == 1);
+    CHECK(glsl.find("in gl_PerVertex{") < glsl.find("void main()"));
+    CHECK(Count(glsl, ".gl_Position.x;") == 1);
+    // Its own output block stays as it was.
+    CHECK(Count(glsl, "out gl_PerVertex{vec4 gl_Position;};") == 1);
+
+    // A program that reads no input vertex redeclares no input block.
+    Translation none_translation;
+    Shader::IR::Program none{
+        none_translation.Translate(Stage::TessellationEval, PointSizeAndClipProgram)};
+    const std::string none_glsl{EmitGlsl(none, "tes_reads_nothing", "tese")};
+    CHECK(Count(none_glsl, "in gl_PerVertex") == 0);
 }
 #endif

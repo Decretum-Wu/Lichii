@@ -272,9 +272,10 @@ void SetupOutPerVertex(EmitContext& ctx, std::string& header) {
 }
 
 void SetupInPerVertex(EmitContext& ctx, std::string& header) {
-    // Currently only required for TessellationControl to adhere to
-    // ARB_separate_shader_objects requirements
-    if (ctx.stage != Stage::TessellationControl) {
+    // Tessellation programs read their input vertices through gl_in[]. As separable programs they
+    // must redeclare gl_PerVertex before reading it (ARB_separate_shader_objects; NVIDIA refuses
+    // to link one that doesn't). Geometry programs declare their input block with their layout.
+    if (ctx.stage != Stage::TessellationControl && ctx.stage != Stage::TessellationEval) {
         return;
     }
     const bool loads_position{ctx.info.loads.AnyComponent(IR::Attribute::PositionX)};
