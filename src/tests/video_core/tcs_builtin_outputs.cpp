@@ -433,6 +433,20 @@ TEST_CASE("A tessellation control program writes the built-ins of its own output
     CHECK(Count(glsl, "gl_Position.x=") == 1);
     CHECK(Count(glsl, "gl_out[gl_InvocationID].gl_ClipDistance[0]=") == 1);
     CHECK(Count(glsl, "gl_ClipDistance[0]=") == 1);
+    // A separable program redeclares gl_PerVertex before it uses the members, with each one it
+    // writes.
+    CHECK(Count(glsl, "out gl_PerVertex{vec4 gl_Position;float gl_PointSize;"
+                      "float gl_ClipDistance[];}gl_out[];") == 1);
+    CHECK(glsl.find("out gl_PerVertex{") < glsl.find("void main()"));
+
+    // Without a position store, the redeclaration has only the members written.
+    Translation no_position_translation;
+    Shader::IR::Program no_position{
+        no_position_translation.Translate(Stage::TessellationControl, PointSizeAndClipProgram)};
+    const std::string no_position_glsl{EmitGlsl(no_position, "tcs_point_size_and_clip")};
+    CHECK(Count(no_position_glsl,
+                "out gl_PerVertex{float gl_PointSize;float gl_ClipDistance[];}gl_out[];") == 1);
+    CHECK(Count(no_position_glsl, "gl_Position") == 0);
 
     Translation raster_translation;
     Shader::IR::Program raster{
@@ -441,5 +455,7 @@ TEST_CASE("A tessellation control program writes the built-ins of its own output
     CHECK(Count(raster_glsl, "gl_Layer") == 0);
     CHECK(Count(raster_glsl, "gl_ViewportIndex") == 0);
     CHECK(Count(raster_glsl, "gl_ViewportMask") == 0);
+    // It writes no built-in, so it redeclares no gl_PerVertex output.
+    CHECK(Count(raster_glsl, "out gl_PerVertex") == 0);
 }
 #endif

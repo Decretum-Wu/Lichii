@@ -219,7 +219,35 @@ std::string_view OutputPrimitive(OutputTopology topology) {
     throw InvalidArgument("Invalid output topology {}", topology);
 }
 
+// A tessellation control program writes its built-ins through gl_out[gl_InvocationID]. OpenGL
+// links each stage as a separable program, and a separable program must redeclare gl_PerVertex
+// before it uses any of its members, with each member it uses (OpenGL 4.6, 7.4.1). Redeclare the
+// members the program writes, as the other stages declare them.
+void SetupTessellationControlOutPerVertex(EmitContext& ctx, std::string& header) {
+    const bool stores_position{ctx.info.stores.AnyComponent(IR::Attribute::PositionX)};
+    const bool stores_point_size{ctx.info.stores[IR::Attribute::PointSize]};
+    const bool stores_clip_distance{ctx.info.stores.ClipDistances()};
+    if (!stores_position && !stores_point_size && !stores_clip_distance) {
+        return;
+    }
+    header += "out gl_PerVertex{";
+    if (stores_position) {
+        header += "vec4 gl_Position;";
+    }
+    if (stores_point_size) {
+        header += "float gl_PointSize;";
+    }
+    if (stores_clip_distance) {
+        header += "float gl_ClipDistance[];";
+    }
+    header += "}gl_out[];";
+}
+
 void SetupOutPerVertex(EmitContext& ctx, std::string& header) {
+    if (ctx.stage == Stage::TessellationControl) {
+        SetupTessellationControlOutPerVertex(ctx, header);
+        return;
+    }
     if (!StoresPerVertexAttributes(ctx.stage)) {
         return;
     }
