@@ -41,6 +41,7 @@
     </style>
 
     <style name="panorama_settings_theme" parent="ThemeOverlay.Material3.Dark">
+        <item name="materialAlertDialogTheme">@style/PanoramaDialog</item>
         <item name="android:windowBackground">@color/panorama_background</item>
         <item name="android:colorBackground">@color/panorama_background</item>
         <item name="colorSurface">@color/panorama_background</item>

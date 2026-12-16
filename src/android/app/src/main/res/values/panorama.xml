@@ -1,10 +1,10 @@
 <resources>
-    <color name="panorama_background">#0C0D12</color>
+    <color name="panorama_background">#0C0C13</color>
     <color name="panorama_surface">#171820</color>
     <color name="panorama_raised">#22232B</color>
     <color name="panorama_text">#FAFAFC</color>
     <color name="panorama_muted">#A5A7B4</color>
-    <color name="panorama_accent">#FF7099</color>
+    <color name="panorama_accent">#FF729E</color>
     <color name="panorama_on_accent">#200F18</color>
     <color name="panorama_outline">#1CFFFFFF</color>
 

@@ -3,6 +3,20 @@
 package io.github.zortos293.lichii.ui
 
 import io.github.zortos293.lichii.model.Game
+import info.debatty.java.stringsimilarity.Jaccard
+import info.debatty.java.stringsimilarity.JaroWinkler
+
+internal fun List<Game>.searchTitles(query: String): List<Game> {
+    val term = query.trim().lowercase()
+    if (term.isEmpty()) return this
+    val matches = filter { it.title.contains(term, ignoreCase = true) }
+    if (matches.isNotEmpty()) return matches
+    val algorithm = if (term.length > 1) Jaccard(2) else JaroWinkler()
+    return mapNotNull { game ->
+        val score = algorithm.similarity(term, game.title.lowercase())
+        if (score > 0.03) game to score else null
+    }.sortedByDescending { it.second }.map { it.first }
+}
 
 internal enum class Platform { SWITCH_ONE, SWITCH_TWO }
 

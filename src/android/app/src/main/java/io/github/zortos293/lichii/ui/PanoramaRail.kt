@@ -4,6 +4,7 @@ package io.github.zortos293.lichii.ui
 
 import android.animation.ValueAnimator
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.KeyEvent
@@ -27,6 +28,7 @@ internal class PanoramaRail(
     private val library: PanoramaLibrary,
     private val tile: Int,
     private val onSelect: (Game) -> Unit,
+    private val isFavorite: (Game) -> Boolean,
     private val onPlay: () -> Unit,
     private val onFavorite: () -> Unit,
     private val onOptions: () -> Unit
@@ -34,6 +36,7 @@ internal class PanoramaRail(
     private val layout = LinearLayoutManager(rail.context, RecyclerView.HORIZONTAL, false)
     private val rtl get() = rail.layoutDirection == View.LAYOUT_DIRECTION_RTL
     private val margin = rail.resources.getDimensionPixelSize(R.dimen.panorama_margin)
+    private var anchor = 0
 
     init {
         rail.layoutManager = layout
@@ -41,12 +44,11 @@ internal class PanoramaRail(
         rail.itemAnimator = null
         rail.updatePaddingRelative(start = margin)
         rail.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            val end = (rail.width - margin - tile).coerceAtLeast(0)
+            anchor = ((rail.width - tile) / 2 - margin).coerceIn(0, tile * 3 / 4)
+            val end = (rail.width - margin - tile - anchor).coerceAtLeast(0)
             if (rail.paddingEnd != end) {
                 rail.updatePaddingRelative(end = end)
-                rail.post {
-                    if (library.index >= 0) layout.scrollToPositionWithOffset(library.index, 0)
-                }
+                rail.post { scrollToSelection() }
             }
         }
         rail.addOnScrollListener(object : RecyclerView.OnScrollListener() {
@@ -78,13 +80,21 @@ internal class PanoramaRail(
         }
     }
 
-    private fun distance(child: View) =
-        if (rtl) child.right - (rail.width - margin) else child.left - margin
+    private fun offset(position: Int) = if (position > 0) anchor else 0
+
+    private fun distance(child: View): Int {
+        val target = margin + offset(rail.getChildAdapterPosition(child))
+        return if (rtl) child.right - (rail.width - target) else child.left - target
+    }
+
+    private fun scrollToSelection() {
+        if (library.index >= 0) layout.scrollToPositionWithOffset(library.index, offset(library.index))
+    }
 
     fun refresh() {
         rail.stopScroll()
         notifyDataSetChanged()
-        if (library.index >= 0) layout.scrollToPositionWithOffset(library.index, 0)
+        scrollToSelection()
     }
 
     fun select(position: Int, scroll: Boolean = true) {
@@ -93,7 +103,7 @@ internal class PanoramaRail(
             (rail.getChildViewHolder(it) as Cover).highlight(rail.getChildAdapterPosition(it) == position, true)
         }
         onSelect(library.games[position])
-        if (scroll) layout.scrollToPositionWithOffset(position, 0)
+        if (scroll) scrollToSelection()
     }
 
     override fun getItemCount() = library.games.size
@@ -110,6 +120,7 @@ internal class PanoramaRail(
         private val card = FrameLayout(frame.context)
         private val art = ShapeableImageView(frame.context)
         private val fallback = TextView(frame.context)
+        private val star = ImageView(frame.context)
         private val ring = GradientDrawable().apply {
             cornerRadius = tile * 0.14f
             setStroke((tile / 52).coerceAtLeast(2), frame.context.getColor(R.color.panorama_accent))
@@ -121,21 +132,29 @@ internal class PanoramaRail(
             card.background = ring
             val inset = (tile / 24).coerceAtLeast(1)
             card.setPadding(inset, inset, inset, inset)
-            fallback.gravity = Gravity.CENTER
-            fallback.textSize = 16f
+            fallback.gravity = Gravity.BOTTOM or Gravity.START
+            fallback.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, tile * 0.134f)
+            fallback.typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
+            fallback.letterSpacing = -0.035f
+            fallback.isAllCaps = true
+            fallback.clipToOutline = true
             fallback.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             fallback.setTextColor(Color.WHITE)
-            fallback.setPadding(inset, inset, inset, inset)
-            fallback.maxLines = 3
+            fallback.setShadowLayer(inset * 0.6f, 0f, 1f, Color.BLACK)
+            fallback.setPadding(inset * 2, inset, inset * 2, inset * 2)
+            fallback.maxLines = 2
             fallback.ellipsize = android.text.TextUtils.TruncateAt.END
-            fallback.background = GradientDrawable().apply {
-                cornerRadius = tile * 0.1f
-                setColor(frame.context.getColor(R.color.panorama_raised))
-            }
             card.addView(fallback)
             art.scaleType = ImageView.ScaleType.CENTER_CROP
             art.shapeAppearanceModel = art.shapeAppearanceModel.withCornerSize(tile * 0.1f)
             card.addView(art)
+            star.setImageResource(R.drawable.panorama_star_fill)
+            star.setColorFilter(frame.context.getColor(R.color.panorama_accent))
+            star.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            card.addView(star, FrameLayout.LayoutParams(tile / 7, tile / 7, Gravity.START or Gravity.TOP).apply {
+                marginStart = inset * 2
+                topMargin = inset * 2
+            })
             frame.setOnClickListener { select(bindingAdapterPosition) }
             frame.setOnLongClickListener {
                 select(bindingAdapterPosition)
@@ -147,6 +166,8 @@ internal class PanoramaRail(
         fun bind(game: Game) {
             frame.contentDescription = game.title
             fallback.text = game.title
+            fallback.background = PanoramaLandscape(game.title)
+            star.visibility = if (isFavorite(game)) View.VISIBLE else View.GONE
             GameIconUtils.loadGameIcon(game, art, useDefaultIcon = false)
         }
 

@@ -27,6 +27,7 @@ import coil.request.Options
 import io.github.zortos293.lichii.R
 import io.github.zortos293.lichii.LichiiApplication
 import io.github.zortos293.lichii.model.Game
+import io.github.zortos293.lichii.ui.PanoramaLandscape
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -102,7 +103,7 @@ object GameIconUtils {
                     crossfade(170)
                 }
             }
-            .apply { if (useDefaultIcon) error(R.drawable.default_icon) }
+            .apply { if (useDefaultIcon) error(PanoramaLandscape(game.title)) }
             .listener(
                 onSuccess = { _, _ ->
                     val target = gameIconTargets[imageView]

@@ -346,8 +346,10 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
 
     private fun setUpNavigation(navController: NavController) {
         navController.addOnDestinationChangedListener { _, destination, _ ->
-            darkBackdrop = destination.id == R.id.panoramaFragment ||
-                destination.id == R.id.gamesFragment || destination.id == R.id.homeSettingsFragment
+            darkBackdrop = themeId == R.style.Theme_Lichii_Panorama ||
+                destination.id == R.id.firstTimeSetupFragment || destination.id == R.id.panoramaFragment ||
+                destination.id == R.id.gamesFragment || destination.id == R.id.homeSettingsFragment ||
+                destination.id == R.id.perGamePropertiesFragment
             if (darkBackdrop) {
                 useDarkBackdrop()
             } else {

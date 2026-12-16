@@ -42,7 +42,7 @@ import kotlin.math.roundToInt
 class PanoramaFragment : Fragment(R.layout.fragment_panorama) {
     companion object {
         const val SEARCH = "openSearch"
-        private const val FAVORITES = "panoramaFavorites"
+        internal const val FAVORITES = "panoramaFavorites"
         private const val ORDER = "panoramaOrder"
         private const val SELECTED = "panoramaSelected"
         private const val PLATFORM = "panoramaPlatform"
@@ -157,11 +157,15 @@ internal class PanoramaScreen(
     private val resources = binding.root.resources
     private val wide = resources.configuration.screenWidthDp >= 720
     private val compact = resources.configuration.screenHeightDp < 560
-    private val tile = if (compact) dp(92) else resources.getDimensionPixelSize(R.dimen.panorama_tile)
+    private val tile = when {
+        compact -> dp(92)
+        wide -> resources.getDimensionPixelSize(R.dimen.panorama_tile)
+        else -> minOf(dp(152), dp(resources.configuration.screenWidthDp) / 3)
+    }
     private var favorites = emptySet<String>()
     private var featuredPath: String? = null
     private val shelfAdapter = PanoramaRail(
-        binding.rail, selection, tile, ::showGame,
+        binding.rail, selection, tile, ::showGame, { it.path in favorites },
         { binding.play.performClick() },
         { binding.favorite.performClick() },
         { binding.options.performClick() }
@@ -198,6 +202,7 @@ internal class PanoramaScreen(
             } else {
                 spacer.updateLayoutParams<LinearLayout.LayoutParams> { weight = 0.18f }
             }
+            if (!wide || compact) binding.rail.updateLayoutParams { height = tile + dp(16) }
             if (compact) {
                 title.textSize = 31f
                 title.updateLayoutParams { height = dp(40) }
@@ -206,16 +211,15 @@ internal class PanoramaScreen(
                     topMargin = dp(4)
                 }
                 shelf.updateLayoutParams<LinearLayout.LayoutParams> { topMargin = dp(4) }
-                binding.rail.updateLayoutParams { height = tile + dp(12) }
                 emptyIcon.isVisible = false
             }
             val shade = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0xCC080A12.toInt(), 0x30080A12, Color.TRANSPARENT, 0x800C0D12.toInt(), 0xFF0C0D12.toInt())
+                intArrayOf(0xA00C0C13.toInt(), Color.TRANSPARENT, 0x270C0C13, 0xCF0C0C13.toInt(), 0xFF0C0C13.toInt())
             )
             artwork.foreground = if (wide) LayerDrawable(arrayOf(
                 GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                    intArrayOf(0xFF0C0D12.toInt(), 0x9A0C0D12.toInt(), Color.TRANSPARENT)),
+                    intArrayOf(0xF50C0C13.toInt(), 0x830C0C13.toInt(), Color.TRANSPARENT)),
                 shade
             )) else shade
             actions.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -295,16 +299,20 @@ internal class PanoramaScreen(
             null -> R.string.panorama_homebrew
         })
         val minutes = playTime(game.programId) / 60
-        history.isVisible = minutes > 0
-        history.text = if (minutes >= 60) {
-            resources.getString(R.string.panorama_time, minutes / 60, minutes % 60)
-        } else {
-            resources.getString(R.string.panorama_minutes, minutes)
+        history.isVisible = minutes > 0 || game.isHomebrew
+        history.setCompoundDrawablesRelativeWithIntrinsicBounds(
+            if (minutes > 0) R.drawable.panorama_clock else 0, 0, 0, 0
+        )
+        history.text = when {
+            minutes >= 60 -> resources.getString(R.string.panorama_time, minutes / 60, minutes % 60)
+            minutes > 0 -> resources.getString(R.string.panorama_minutes, minutes)
+            game.isHomebrew -> "NRO"
+            else -> ""
         }
         val saved = game.path in favorites
         favorite.setImageResource(if (saved) R.drawable.panorama_star_fill else R.drawable.panorama_star)
         favorite.setColorFilter(root.context.getColor(if (saved) R.color.panorama_accent else R.color.panorama_text))
         favorite.contentDescription = resources.getString(if (saved) R.string.panorama_unfavorite else R.string.panorama_favorite)
-        GameIconUtils.loadGameIcon(game, artwork, useDefaultIcon = false)
+        GameIconUtils.loadGameIcon(game, artwork)
     }
 }
