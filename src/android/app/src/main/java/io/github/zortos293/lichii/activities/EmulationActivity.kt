@@ -437,7 +437,7 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
             notifyControllerInput()
         }
 
-        return InputHandler.dispatchKeyEvent(event)
+        return InputHandler.dispatchKeyEvent(event, emulationViewModel.gameplayInput)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
@@ -463,7 +463,7 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
             notifyControllerInput()
         }
 
-        return InputHandler.dispatchGenericMotionEvent(event)
+        return InputHandler.dispatchGenericMotionEvent(event, emulationViewModel.gameplayInput)
     }
 
     private fun notifyControllerInput() {

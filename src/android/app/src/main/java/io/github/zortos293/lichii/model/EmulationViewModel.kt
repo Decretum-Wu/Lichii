@@ -3,11 +3,16 @@
 package io.github.zortos293.lichii.model
 
 import androidx.lifecycle.ViewModel
+import io.github.zortos293.lichii.features.input.GameplayInput
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-class EmulationViewModel : ViewModel() {
+class EmulationViewModel internal constructor(
+    internal val gameplayInput: GameplayInput
+) : ViewModel() {
+    constructor() : this(GameplayInput())
+
     val emulationStarted: StateFlow<Boolean> get() = _emulationStarted
     private val _emulationStarted = MutableStateFlow(false)
 
@@ -70,6 +75,7 @@ class EmulationViewModel : ViewModel() {
     }
 
     fun setDrawerOpen(value: Boolean) {
+        if (value && !_drawerOpen.value) gameplayInput.release()
         _drawerOpen.value = value
     }
 }

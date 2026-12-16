@@ -2639,10 +2639,13 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
     fun onPhysicalControllerStateChanged(hasConnectedControllers: Boolean) {
         hasPhysicalControllerConnected = hasConnectedControllers
         if (!isAdded || _binding == null) return
-        if (binding.surfaceInputOverlay.isGamelessMode()) return
+        val overlay = binding.surfaceInputOverlay
+        if (overlay.isGamelessMode()) return
 
-        binding.surfaceInputOverlay.temporarilyHidden =
+        val wasHidden = overlay.temporarilyHidden
+        overlay.temporarilyHidden =
             hasConnectedControllers && BooleanSetting.HIDE_OVERLAY_ON_CONTROLLER_INPUT.getBoolean()
+        if (wasHidden && !overlay.temporarilyHidden) initializeOverlayAutoHide()
         updateQuickOverlayMenuEntry(overlayVisible)
         updatePlayMenu()
     }
