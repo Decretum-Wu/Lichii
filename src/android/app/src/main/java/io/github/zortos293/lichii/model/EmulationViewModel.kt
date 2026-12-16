@@ -13,6 +13,8 @@ class EmulationViewModel internal constructor(
 ) : ViewModel() {
     constructor() : this(GameplayInput())
 
+    internal var session: EmulationSession? = null
+
     val emulationStarted: StateFlow<Boolean> get() = _emulationStarted
     private val _emulationStarted = MutableStateFlow(false)
 

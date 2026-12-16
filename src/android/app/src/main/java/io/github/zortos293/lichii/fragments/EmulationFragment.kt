@@ -83,6 +83,7 @@ import io.github.zortos293.lichii.features.settings.model.Settings.EmulationVert
 import io.github.zortos293.lichii.features.settings.model.ShortSetting
 import io.github.zortos293.lichii.features.settings.utils.SettingsFile
 import io.github.zortos293.lichii.model.DriverViewModel
+import io.github.zortos293.lichii.model.EmulationSession
 import io.github.zortos293.lichii.model.EmulationViewModel
 import io.github.zortos293.lichii.model.Game
 import io.github.zortos293.lichii.overlay.model.OverlayControl
@@ -110,7 +111,7 @@ import kotlin.coroutines.suspendCoroutine
 import kotlin.or
 
 class EmulationFragment : Fragment(), SurfaceHolder.Callback {
-    private lateinit var emulationState: EmulationState
+    private lateinit var emulationState: EmulationSession
     private var emulationActivity: EmulationActivity? = null
 
     private var perfStatsUpdater: (() -> Unit)? = null
@@ -132,7 +133,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
     private val driverViewModel: DriverViewModel by activityViewModels()
 
     private var isInFoldableLayout = false
-    private var emulationStarted = false
+    private var surface: Surface? = null
 
     private lateinit var gpuModel: String
     private lateinit var fwVersion: String
@@ -140,7 +141,6 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
     private lateinit var driverInUse: String
 
     private var intentGame: Game? = null
-    private var isCustomSettingsIntent = false
     private var isStoppingForRomSwap = false
     private var deferGameSetupUntilStopCompletes = false
 
@@ -228,10 +228,16 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
             return
         }
 
+        emulationViewModel.session?.let {
+            emulationState = it
+            game = it.game
+            shouldUseCustom = it.useCustom
+            return
+        }
+
         val intent = requireActivity().intent
         val intentUri: Uri? = intent.data
         intentGame = null
-        isCustomSettingsIntent = false
 
         if (intent.action == CustomSettingsHandler.CUSTOM_CONFIG_ACTION) {
             handleEmuReadyIntent(intent)
@@ -358,10 +364,8 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
             Log.warning("[EmulationFragment] Failed to load Freedreno config: ${e.message}")
         }
 
-        emulationState = EmulationState(game!!.path) {
-            return@EmulationState driverViewModel.isInteractionAllowed.value &&
-                !isStoppingForRomSwap
-        }
+        emulationState = EmulationSession(game!!, shouldUseCustom)
+        emulationViewModel.session = emulationState
     }
 
     /**
@@ -440,7 +444,6 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                                     Toast.LENGTH_SHORT
                                 ).show()
                                 intentGame = foundGame
-                                isCustomSettingsIntent = false
                             } else {
                                 Log.info(
                                     "[EmulationFragment] User cancelled launch after custom settings failure"
@@ -453,8 +456,6 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                                 requireActivity().finish()
                                 return@launch
                             }
-                        } else {
-                            isCustomSettingsIntent = true
                         }
                     } else {
                         Log.info("[EmulationFragment] Launching game with default settings")
@@ -477,7 +478,6 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                             Toast.LENGTH_SHORT
                         ).show()
                         intentGame = foundGame
-                        isCustomSettingsIntent = false
                     }
 
                     if (intentGame != null) {
@@ -497,11 +497,10 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
 
                                     // For intent launches, check if surface is ready and start emulation
                                     binding.root.post {
-                                        if (binding.surfaceEmulation.holder.surface?.isValid == true && !emulationStarted) {
-                                            emulationStarted = true
-                                            emulationState.newSurface(
-                                                binding.surfaceEmulation.holder.surface
-                                            )
+                                        val current = _binding?.surfaceEmulation?.holder?.surface
+                                        if (current?.isValid == true && surface == null) {
+                                            surface = current
+                                            bindSurfaceIfReady()
                                         }
                                     }
                                 }
@@ -912,7 +911,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 ViewUtils.showView(binding.surfaceInputOverlay)
                 ViewUtils.hideView(binding.loadingIndicator)
 
-                emulationState.updateSurface()
+                updateSurface()
 
                 updateShowStatsOverlay()
                 updateSocOverlay()
@@ -954,7 +953,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
             }
         }
         emulationViewModel.programChanged.collect(viewLifecycleOwner) {
-            if (it != 0) {
+            if (it != -1) {
                 emulationViewModel.setEmulationStarted(false)
                 binding.drawerLayout.close()
                 binding.drawerLayout
@@ -979,22 +978,19 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         }
 
         driverViewModel.isInteractionAllowed.collect(viewLifecycleOwner) {
-            if (it &&
-                !isStoppingForRomSwap &&
-                !NativeLibrary.isRunning() &&
-                !NativeLibrary.isPaused()
-            ) {
+            if (it && canStartEmulation()) {
                 if (!DirectoryInitialization.areDirectoriesReady) {
                     DirectoryInitialization.start()
                 }
 
                 updateScreenLayout()
-
-                emulationState.run(emulationActivity!!.isActivityRecreated)
+                if (emulationState.worker == null) bindSurfaceIfReady()
             }
         }
 
-        driverViewModel.onLaunchGame()
+        if (this::emulationState.isInitialized && emulationState.worker == null) {
+            driverViewModel.onLaunchGame()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -1462,7 +1458,9 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
     }
 
     private fun resumeEmulationFromUi() {
-        emulationState.resume()
+        val current = surface ?: return
+        if (!current.isValid || !canStartEmulation()) return
+        emulationState.resume { NativeLibrary.surfaceChanged(current) }
         if (!emulationState.isPaused) {
             animatePlayMenu()
             clearPausedFrame()
@@ -1960,9 +1958,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 b.surfaceEmulation.layoutParams = params
             }
         }
-        if (this::emulationState.isInitialized) {
-            emulationState.updateSurface()
-        }
+        updateSurface()
         emulationActivity?.buildPictureInPictureParams()
     }
 
@@ -2004,39 +2000,34 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         Log.debug("[EmulationFragment] Surface changed. Resolution: " + width + "x" + height)
-        if (!emulationStarted) {
-            emulationStarted = true
-
-            // For intent launches, wait for driver initialization to complete
-            if (isCustomSettingsIntent || intentGame != null) {
-                if (!driverViewModel.isInteractionAllowed.value) {
-                    Log.info("[EmulationFragment] Intent launch: waiting for driver initialization")
-                    // Driver is still initializing, wait for it
-                    lifecycleScope.launch {
-                        driverViewModel.isInteractionAllowed.collect { allowed ->
-                            if (allowed && holder.surface.isValid) {
-                                emulationState.newSurface(holder.surface)
-                            }
-                        }
-                    }
-                    return
-                }
-            }
-
-            emulationState.newSurface(holder.surface)
-        } else {
-            // Surface changed due to rotation/config change
-            // Only update surface reference, don't trigger state changes
-            emulationState.updateSurfaceReference(holder.surface)
-        }
+        surface = holder.surface
+        bindSurfaceIfReady()
         updatePausedFrameVisibility()
     }
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        if (this::emulationState.isInitialized && !hasNewerEmulationFragment()) {
-            emulationState.clearSurface()
+    private fun canStartEmulation() = this::emulationState.isInitialized &&
+        driverViewModel.isInteractionAllowed.value && !isStoppingForRomSwap &&
+        !emulationViewModel.isEmulationStopping.value
+
+    private fun bindSurfaceIfReady() {
+        val current = surface ?: return
+        if (current.isValid && canStartEmulation()) {
+            emulationState.onSurfaceReady { NativeLibrary.surfaceChanged(current) }
         }
-        emulationStarted = false
+    }
+
+    private fun updateSurface() {
+        if (this::emulationState.isInitialized && emulationState.isRunning) {
+            surface?.let { NativeLibrary.surfaceChanged(it) }
+        }
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        if (surface != null && this::emulationState.isInitialized && !hasNewerEmulationFragment()) {
+            emulationState.pause()
+            NativeLibrary.surfaceDestroyed()
+        }
+        surface = null
     }
 
     private fun hasNewerEmulationFragment(): Boolean {
@@ -2061,7 +2052,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
             onStopped()
             return
         }
-        val emuThread = runCatching { emulationState.emulationThread }.getOrNull()
+        val emuThread = emulationState.worker
         if (emuThread == null || !emuThread.isAlive) {
             onStopped()
             return
@@ -2328,189 +2319,6 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
                 insets
             }
-        }
-    }
-
-    private class EmulationState(
-        private val gamePath: String,
-        private val emulationCanStart: () -> Boolean
-    ) {
-        private var state: State
-        private var surface: Surface? = null
-        lateinit var emulationThread: Thread
-
-        init {
-            state = State.STOPPED
-        }
-
-        @get:Synchronized
-        val isStopped: Boolean
-            get() = state == State.STOPPED
-
-        @get:Synchronized
-        val isPaused: Boolean
-            get() = state == State.PAUSED
-
-        @get:Synchronized
-        val isRunning: Boolean
-            get() = state == State.RUNNING
-
-        @Synchronized
-        fun stop() {
-            if (state != State.STOPPED) {
-                Log.debug("[EmulationFragment] Stopping emulation.")
-                NativeLibrary.stopEmulation()
-                state = State.STOPPED
-            } else {
-                Log.warning("[EmulationFragment] Stop called while already stopped.")
-                NativeLibrary.stopEmulation()
-            }
-        }
-
-        @Synchronized
-        fun pause() {
-            if (state != State.PAUSED) {
-                Log.debug("[EmulationFragment] Pausing emulation.")
-
-                NativeLibrary.pauseEmulation()
-                NativeLibrary.playTimeManagerStop()
-
-                state = State.PAUSED
-            } else {
-                Log.warning("[EmulationFragment] Pause called while already paused.")
-            }
-        }
-
-        @Synchronized
-        fun run(isActivityRecreated: Boolean, programIndex: Int = 0) {
-            if (isActivityRecreated) {
-                if (NativeLibrary.isRunning()) {
-                    state = State.PAUSED
-                }
-            } else {
-                Log.debug("[EmulationFragment] activity resumed or fresh start")
-            }
-
-            // If the surface is set, run now. Otherwise, wait for it to get set.
-            if (surface != null) {
-                runWithValidSurface(programIndex)
-            }
-        }
-
-        @Synchronized
-        fun resume() {
-            if (state != State.PAUSED) {
-                Log.warning("[EmulationFragment] Resume called while emulation is not paused.")
-                return
-            }
-            if (!emulationCanStart.invoke()) {
-                Log.warning("[EmulationFragment] Resume blocked by emulationCanStart check.")
-                return
-            }
-            val currentSurface = surface
-            if (currentSurface == null || !currentSurface.isValid) {
-                Log.debug("[EmulationFragment] Resume requested with invalid surface.")
-                return
-            }
-
-            NativeLibrary.surfaceChanged(currentSurface)
-            Log.debug("[EmulationFragment] Resuming emulation.")
-            NativeLibrary.unpauseEmulation()
-            NativeLibrary.playTimeManagerStart()
-            state = State.RUNNING
-        }
-
-        @Synchronized
-        fun changeProgram(programIndex: Int) {
-            emulationThread.join()
-            emulationThread = Thread({
-                Log.debug("[EmulationFragment] Starting emulation thread.")
-                NativeLibrary.run(gamePath, programIndex, false)
-            }, "NativeEmulation")
-            emulationThread.start()
-        }
-
-        // Surface callbacks
-        @Synchronized
-        fun newSurface(surface: Surface?) {
-            this.surface = surface
-            if (this.surface != null) {
-                runWithValidSurface()
-            }
-        }
-
-        @Synchronized
-        fun updateSurface() {
-            if (surface != null && state == State.RUNNING) {
-                NativeLibrary.surfaceChanged(surface)
-            }
-        }
-
-        @Synchronized
-        fun updateSurfaceReference(surface: Surface?) {
-            this.surface = surface
-            if (this.surface != null && state == State.RUNNING) {
-                NativeLibrary.surfaceChanged(this.surface)
-            }
-        }
-
-        @Synchronized
-        fun clearSurface() {
-            if (surface == null) {
-                Log.debug("[EmulationFragment] clearSurface called, but surface already null.")
-            } else {
-                if (state == State.RUNNING) {
-                    pause()
-                }
-                NativeLibrary.surfaceDestroyed()
-                surface = null
-                Log.debug("[EmulationFragment] Surface destroyed.")
-                when (state) {
-                    State.PAUSED -> Log.debug(
-                        "[EmulationFragment] Surface cleared while emulation paused."
-                    )
-
-                    else -> Log.debug(
-                        "[EmulationFragment] Surface cleared while emulation stopped."
-                    )
-                }
-            }
-        }
-
-        private fun runWithValidSurface(programIndex: Int = 0) {
-            if (!emulationCanStart.invoke()) {
-                return
-            }
-            val currentSurface = surface
-            if (currentSurface == null || !currentSurface.isValid) {
-                Log.debug("[EmulationFragment] runWithValidSurface called with invalid surface.")
-                return
-            }
-
-            when (state) {
-                State.STOPPED -> {
-                    NativeLibrary.surfaceChanged(currentSurface)
-                    emulationThread = Thread({
-                        Log.debug("[EmulationFragment] Starting emulation thread.")
-                        NativeLibrary.run(gamePath, programIndex, true)
-                    }, "NativeEmulation")
-                    emulationThread.start()
-                    state = State.RUNNING
-                }
-
-                State.PAUSED -> {
-                    Log.debug(
-                        "[EmulationFragment] Surface restored while emulation paused; " +
-                            "waiting for explicit resume."
-                    )
-                }
-
-                else -> Log.debug("[EmulationFragment] Bug, run called while already running.")
-            }
-        }
-
-        private enum class State {
-            STOPPED, RUNNING, PAUSED
         }
     }
 

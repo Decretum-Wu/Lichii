@@ -71,7 +71,6 @@ import androidx.core.os.BundleCompat
 class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager.InputDeviceListener {
     private lateinit var binding: ActivityEmulationBinding
 
-    var isActivityRecreated = false
     private lateinit var nfcReader: NfcReader
     private lateinit var inputManager: InputManager
 
@@ -124,7 +123,8 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
 
         super.onCreate(savedInstanceState)
 
-        NativeConfig.reloadGlobalConfig()
+        val restoringSession = emulationViewModel.session != null
+        if (!restoringSession) NativeConfig.reloadGlobalConfig()
 
         InputHandler.updateControllerData()
         val players = NativeConfig.getInputSettings(true)
@@ -157,7 +157,8 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
         setContentView(binding.root)
 
         val launchIntent = Intent(intent)
-        val shouldDeferLaunchForSwap = hasEmulationSession && isSwapIntent(launchIntent)
+        val shouldDeferLaunchForSwap =
+            !restoringSession && hasEmulationSession && isSwapIntent(launchIntent)
         if (shouldDeferLaunchForSwap) {
             Log.info("[EmulationActivity] onCreate detected existing session; deferring new game setup for swap")
             emulationViewModel.setIsEmulationStopping(true)
@@ -179,8 +180,6 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
                 handleSwapIntent(launchIntent)
             }
         }
-
-        isActivityRecreated = savedInstanceState != null
 
         // Set these options now so that the SurfaceView the game renders into is the right size.
         enableFullscreenImmersive()
@@ -377,6 +376,7 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
     private fun applyGameLaunchIntent(intent: Intent) {
         hasEmulationSession = true
         processHasEmulationSession = true
+        emulationViewModel.session = null
         emulationViewModel.setIsEmulationStopping(false)
         emulationViewModel.setEmulationStopped(false)
         setIntent(Intent(intent))
@@ -784,24 +784,14 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
     }
 
     fun onEmulationStarted() {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { onEmulationStarted() }
-            return
-        }
         hasEmulationSession = true
         processHasEmulationSession = true
         emulationViewModel.setEmulationStarted(true)
-        emulationViewModel.setIsEmulationStopping(false)
         emulationViewModel.setEmulationStopped(false)
-        NativeLibrary.playTimeManagerStart()
-
+        if (emulationViewModel.session?.isRunning == true) NativeLibrary.playTimeManagerStart()
     }
 
     fun onEmulationStopped(status: Int) {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { onEmulationStopped(status) }
-            return
-        }
         hasEmulationSession = false
         processHasEmulationSession = false
         if (isWaitingForRomSwapStop) {
@@ -822,10 +812,6 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
     }
 
     fun onProgramChanged(programIndex: Int) {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { onProgramChanged(programIndex) }
-            return
-        }
         emulationViewModel.setProgramChanged(programIndex)
     }
 
