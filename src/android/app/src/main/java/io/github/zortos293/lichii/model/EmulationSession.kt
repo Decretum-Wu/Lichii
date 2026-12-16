@@ -9,6 +9,10 @@ import io.github.zortos293.lichii.NativeLibrary
 internal class EmulationSession(
     val game: Game,
     val useCustom: Boolean,
+    private val pauseNative: () -> Unit = {
+        NativeLibrary.pauseEmulation()
+        NativeLibrary.playTimeManagerStop()
+    },
     private val run: (String, Int, Boolean) -> Unit = { path, index, frontend ->
         NativeLibrary.run(path, index, frontend)
     }
@@ -16,20 +20,29 @@ internal class EmulationSession(
     var worker: Thread? = null
         private set
     private var stopping = false
+    private var pendingProgram: Int? = null
+    val hasPendingProgram get() = pendingProgram != null
     var isPaused = false
         private set
-    val isRunning get() = worker != null && !isPaused && !stopping
+    val isRunning get() = worker?.isAlive == true && !isPaused && !stopping && !hasPendingProgram
 
     fun onSurfaceReady(bind: () -> Unit) {
         if (stopping || isPaused) return
+        val next = pendingProgram
+        if (next != null) {
+            worker?.join()
+            pendingProgram = null
+            bind()
+            start(next, false)
+            return
+        }
+        if (worker != null && !isRunning) return
         bind()
         if (worker == null) start(0, true)
     }
 
     fun changeProgram(programIndex: Int) {
-        if (stopping) return
-        worker?.join()
-        start(programIndex, false)
+        if (!stopping) pendingProgram = programIndex
     }
 
     private fun start(programIndex: Int, frontend: Boolean) {
@@ -40,13 +53,18 @@ internal class EmulationSession(
 
     fun pause() {
         if (!isRunning) return
-        NativeLibrary.pauseEmulation()
-        NativeLibrary.playTimeManagerStop()
+        pauseNative()
         isPaused = true
     }
 
     fun resume(bind: () -> Unit) {
         if (!isPaused || stopping) return
+        if (hasPendingProgram) {
+            isPaused = false
+            onSurfaceReady(bind)
+            return
+        }
+        if (worker?.isAlive != true) return
         bind()
         NativeLibrary.unpauseEmulation()
         NativeLibrary.playTimeManagerStart()
@@ -55,6 +73,6 @@ internal class EmulationSession(
 
     fun stop() {
         stopping = true
-        NativeLibrary.stopEmulation()
+        if (worker?.isAlive == true) NativeLibrary.stopEmulation()
     }
 }

@@ -974,6 +974,8 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 emulationState.changeProgram(emulationViewModel.programChanged.value)
                 emulationViewModel.setProgramChanged(-1)
                 emulationViewModel.setEmulationStopped(false)
+                bindSurfaceIfReady()
+                updatePlayMenu()
             }
         }
 
@@ -984,7 +986,9 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 }
 
                 updateScreenLayout()
-                if (emulationState.worker == null) bindSurfaceIfReady()
+                if (emulationState.worker == null || emulationState.hasPendingProgram) {
+                    bindSurfaceIfReady()
+                }
             }
         }
 
@@ -1038,9 +1042,11 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         menu.panoramaPlayConfirm.setOnClickListener {
             confirmingExit = false
             clearPausedFrame()
+            val betweenPrograms = emulationState.hasPendingProgram
             emulationState.stop()
             NativeConfig.reloadGlobalConfig()
             emulationViewModel.setIsEmulationStopping(true)
+            if (betweenPrograms) requireActivity().finish()
             updatePlayMenu()
         }
         menu.panoramaPlayMore.setOnClickListener {
@@ -1099,7 +1105,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         val quickVisible = drawer.isDrawerVisible(b.quickSettingsSheet)
         val drawerVisible = drawer.isDrawerVisible(b.inGameMenu) || quickVisible
         val editing = b.doneControlConfig.visibility == View.VISIBLE
-        val active = emulationViewModel.emulationStarted.value &&
+        val active = (emulationViewModel.emulationStarted.value || emulationState.hasPendingProgram) &&
             !emulationViewModel.isEmulationStopping.value && !isStoppingForRomSwap
         val paused = active && emulationState.isPaused && !editing
         val showMenu = paused && !drawerVisible && emulationActivity?.isInPictureInPictureMode != true
@@ -2043,26 +2049,6 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         } catch (_: Exception) {
             false
         }
-    }
-
-    // xbzk: called from EmulationActivity when a new game is loaded while this fragment is still active,
-    // to wait for the emulation thread to stop before allowing the ROM swap to proceed
-    fun notifyWhenEmulationThreadStops(onStopped: () -> Unit) {
-        if (!this::emulationState.isInitialized) {
-            onStopped()
-            return
-        }
-        val emuThread = emulationState.worker
-        if (emuThread == null || !emuThread.isAlive) {
-            onStopped()
-            return
-        }
-        Thread({
-            runCatching { emuThread.join() }
-            Handler(Looper.getMainLooper()).post {
-                onStopped()
-            }
-        }, "RomSwapWait").start()
     }
 
     // xbzk: called from EmulationActivity when a new game is loaded while this

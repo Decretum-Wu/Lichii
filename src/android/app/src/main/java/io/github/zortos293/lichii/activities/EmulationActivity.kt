@@ -42,6 +42,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.navigation.fragment.NavHostFragment
 import androidx.preference.PreferenceManager
 import io.github.zortos293.lichii.NativeLibrary
@@ -55,6 +56,7 @@ import io.github.zortos293.lichii.features.settings.model.IntSetting
 import io.github.zortos293.lichii.features.settings.model.Settings
 import io.github.zortos293.lichii.model.EmulationViewModel
 import io.github.zortos293.lichii.model.Game
+import io.github.zortos293.lichii.model.PendingRomSwap
 import io.github.zortos293.lichii.network.NetPlayManager
 import io.github.zortos293.lichii.utils.InputHandler
 import io.github.zortos293.lichii.utils.Log
@@ -91,16 +93,11 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
 
     private var foregroundService: Intent? = null
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var pendingRomSwapIntent: Intent? = null
-    private var isWaitingForRomSwapStop = false
-    private var romSwapNativeStopped = false
-    private var romSwapThreadStopped = false
-    private var romSwapGeneration = 0
     private var hasEmulationSession = processHasEmulationSession
     private val romSwapStopTimeoutRunnable = Runnable { onRomSwapStopTimeout() }
 
     private fun onRomSwapStopTimeout() {
-        if (!isWaitingForRomSwapStop) {
+        if (emulationViewModel.pendingSwap == null) {
             return
         }
         Log.warning("[EmulationActivity] ROM swap stop timed out; retrying native stop and continuing to wait")
@@ -158,7 +155,8 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
 
         val launchIntent = Intent(intent)
         val shouldDeferLaunchForSwap =
-            !restoringSession && hasEmulationSession && isSwapIntent(launchIntent)
+            !restoringSession && emulationViewModel.pendingSwap == null &&
+                hasEmulationSession && isSwapIntent(launchIntent)
         if (shouldDeferLaunchForSwap) {
             Log.info("[EmulationActivity] onCreate detected existing session; deferring new game setup for swap")
             emulationViewModel.setIsEmulationStopping(true)
@@ -297,80 +295,64 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
     }
 
     private fun handleSwapIntent(intent: Intent) {
-        if (!isSwapIntent(intent)) {
+        if (!isSwapIntent(intent)) return
+        val model = emulationViewModel
+        model.pendingSwap?.let {
+            it.target = Intent(intent)
             return
         }
 
-            pendingRomSwapIntent = Intent(intent)
+        val swap = PendingRomSwap(Intent(intent))
+        model.pendingSwap = swap
+        model.setIsEmulationStopping(true)
+        model.setEmulationStopped(false)
+        val host = supportFragmentManager.findFragmentById(R.id.fragment_container) as? NavHostFragment
+        val manager = host?.childFragmentManager
+        val fragment = manager?.primaryNavigationFragment as? EmulationFragment
+            ?: manager?.fragments?.filterIsInstance<EmulationFragment>()
+                ?.lastOrNull { it.isAdded && it.view != null && !it.isRemoving }
 
-            if (!isWaitingForRomSwapStop) {
-                Log.info("[EmulationActivity] Begin ROM swap: data=${intent.data}")
-                isWaitingForRomSwapStop = true
-                romSwapNativeStopped = false
-                romSwapThreadStopped = false
-                romSwapGeneration += 1
-                val thisSwapGeneration = romSwapGeneration
-                emulationViewModel.setIsEmulationStopping(true)
-                emulationViewModel.setEmulationStopped(false)
-                val navHostFragment =
-                    supportFragmentManager.findFragmentById(R.id.fragment_container) as? NavHostFragment
-                val childFragmentManager = navHostFragment?.childFragmentManager
-                val stoppingFragmentForSwap =
-                    (childFragmentManager?.primaryNavigationFragment as? EmulationFragment) ?:
-                    childFragmentManager
-                        ?.fragments
-                        ?.asReversed()
-                        ?.firstOrNull {
-                            it is EmulationFragment &&
-                                it.isAdded &&
-                            it.view != null &&
-                            !it.isRemoving
-                        } as? EmulationFragment
+        val worker = model.session?.worker
+        if (worker == null && !hasEmulationSession) {
+            swap.nativeStopped = true
+        }
+        if (fragment != null) {
+            fragment.stopForRomSwap()
+        } else if (!swap.nativeStopped) {
+            NativeLibrary.stopEmulation()
+        }
 
-                val hasSessionForSwap = hasEmulationSession || stoppingFragmentForSwap != null
-
-                if (!hasSessionForSwap) {
-                    romSwapNativeStopped = true
-                    romSwapThreadStopped = true
-                } else {
-                    if (stoppingFragmentForSwap != null) {
-                        stoppingFragmentForSwap.stopForRomSwap()
-                        stoppingFragmentForSwap.notifyWhenEmulationThreadStops {
-                            if (!isWaitingForRomSwapStop || romSwapGeneration != thisSwapGeneration) {
-                                return@notifyWhenEmulationThreadStops
-                            }
-                            romSwapThreadStopped = true
-                            Log.info("[EmulationActivity] ROM swap thread stop acknowledged")
-                            launchPendingRomSwap(force = false)
-                        }
-                    } else {
-                        Log.warning("[EmulationActivity] ROM swap stop target fragment not found; requesting native stop")
-                        romSwapThreadStopped = true
-                        NativeLibrary.stopEmulation()
-                    }
-
-                    scheduleRomSwapStopTimeout()
+        if (worker == null || !worker.isAlive) {
+            swap.workerStopped = true
+        } else {
+            Thread({
+                worker.join()
+                Handler(Looper.getMainLooper()).post {
+                    swap.workerStopped = true
+                    NativeLibrary.sEmulationActivity.get()?.launchPendingRomSwap()
                 }
-            }
-
-            launchPendingRomSwap(force = false)
+            }, "RomSwapWait").start()
+        }
+        scheduleRomSwapStopTimeout()
+        launchPendingRomSwap()
     }
 
-    private fun launchPendingRomSwap(force: Boolean) {
-        if (!isWaitingForRomSwapStop) {
-            return
+    override fun onPostResume() {
+        super.onPostResume()
+        if (emulationViewModel.pendingSwap != null) {
+            scheduleRomSwapStopTimeout()
+            launchPendingRomSwap()
         }
-        if (!force && (!romSwapNativeStopped || !romSwapThreadStopped)) {
-            return
-        }
-        val swapIntent = pendingRomSwapIntent ?: return
-        Log.info("[EmulationActivity] Launching pending ROM swap: data=${swapIntent.data}")
-        pendingRomSwapIntent = null
-        isWaitingForRomSwapStop = false
-        romSwapNativeStopped = false
-        romSwapThreadStopped = false
+    }
+
+    private fun launchPendingRomSwap() {
+        if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        ) return
+        val target = emulationViewModel.pendingSwap?.takeReady() ?: return
+        emulationViewModel.pendingSwap = null
         mainHandler.removeCallbacks(romSwapStopTimeoutRunnable)
-        applyGameLaunchIntent(swapIntent)
+        applyGameLaunchIntent(target)
     }
 
     private fun applyGameLaunchIntent(intent: Intent) {
@@ -784,6 +766,7 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
     }
 
     fun onEmulationStarted() {
+        if (emulationViewModel.isEmulationStopping.value || !NativeLibrary.isRunning()) return
         hasEmulationSession = true
         processHasEmulationSession = true
         emulationViewModel.setEmulationStarted(true)
@@ -794,17 +777,21 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
     fun onEmulationStopped(status: Int) {
         hasEmulationSession = false
         processHasEmulationSession = false
-        if (isWaitingForRomSwapStop) {
-            romSwapNativeStopped = true
-            Log.info("[EmulationActivity] ROM swap native stop acknowledged")
-            launchPendingRomSwap(force = false)
-        } else if (status == 0 && emulationViewModel.programChanged.value == -1) {
-            processSessionGame = null
-            finish()
-        } else if (!isWaitingForRomSwapStop) {
-            processSessionGame = null
-        }
+        val swap = emulationViewModel.pendingSwap
+        if (swap != null || status != 0) emulationViewModel.setProgramChanged(-1)
+        val changingProgram = emulationViewModel.programChanged.value != -1
         emulationViewModel.setEmulationStopped(true)
+        if (swap != null) {
+            swap.nativeStopped = true
+            launchPendingRomSwap()
+        } else if (!changingProgram) {
+            processSessionGame = null
+            emulationViewModel.session = null
+            if (status != 0) {
+                Toast.makeText(this, R.string.loader_error_video_core, Toast.LENGTH_LONG).show()
+            }
+            finish()
+        }
     }
 
     fun updateSessionGame(game: Game?) {
