@@ -3566,11 +3566,21 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
 
     const Shader::IR::Program* previous_stage{};
     // The last stage before rasterization applies the viewport fixup (viewport_fixup.h). Transform
-    // feedback would capture the moved positions, and a native passthrough geometry shader or a
-    // viewport mask sends one position to several viewports: those draws keep the clamp.
+    // feedback would capture the moved positions, a native passthrough geometry shader or a
+    // viewport mask sends one position to several viewports, and a native viewport swizzle would
+    // swizzle the fixup's offsets: those draws keep the clamp.
     const size_t viewport_fixup_stage = [&]() -> size_t {
         if (key.state.viewport_fixup == 0 || key.state.xfb_enabled != 0 || mesh_emulation) {
             return 0;
+        }
+        if (device.IsNvViewportSwizzleSupported()) {
+            // PositiveX, PositiveY, PositiveZ, PositiveW
+            constexpr u16 identity_swizzle = 0x6420;
+            for (size_t index = 0; index < NumViewportFixups; ++index) {
+                if (key.state.viewport_swizzles[index] != identity_swizzle) {
+                    return 0;
+                }
+            }
         }
         const bool has_geometry = key.unique_hashes[4] != 0 || layer_source_program != nullptr;
         const size_t last = has_geometry ? 4 : (key.unique_hashes[3] != 0 ? 3 : 1);

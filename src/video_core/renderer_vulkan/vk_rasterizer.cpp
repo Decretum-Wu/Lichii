@@ -218,15 +218,19 @@ void SanitizeViewport(const Device& device, VkViewport& viewport, size_t index) 
     const auto finite_or = [](float value, float fallback) {
         return std::isfinite(value) ? value : fallback;
     };
-    viewport.x = std::clamp(finite_or(viewport.x, 0.0f), bounds_min, bounds_max);
-    viewport.y = std::clamp(finite_or(viewport.y, 0.0f), bounds_min, bounds_max);
-    const float width = finite_or(viewport.width, 1.0f);
-    const float height = finite_or(viewport.height, 1.0f);
-    viewport.width = std::clamp(width == 0.0f ? 1.0f : width, 1.0f,
-                                static_cast<float>(max_width));
+    // A pixel of room on each side, so the width and height below can stay positive.
+    viewport.x = std::clamp(finite_or(viewport.x, 0.0f), bounds_min, bounds_max - 1.0f);
+    viewport.y = std::clamp(finite_or(viewport.y, 0.0f), bounds_min + 1.0f, bounds_max - 1.0f);
+    // A width must be positive; a fractional one is legal and kept.
+    const float width = viewport.width;
+    viewport.width = width > 0.0f && std::isfinite(width)
+                         ? (std::min)(width, static_cast<float>(max_width))
+                         : 1.0f;
     // A negative height flips y (VK_KHR_maintenance1): bound its size, keep its sign.
-    const float abs_height = std::clamp(std::abs(height == 0.0f ? 1.0f : height), 1.0f,
-                                        static_cast<float>(max_height));
+    const float height = viewport.height;
+    const float abs_height = height != 0.0f && std::isfinite(height)
+                                 ? (std::min)(std::abs(height), static_cast<float>(max_height))
+                                 : 1.0f;
     viewport.height = std::signbit(height) ? -abs_height : abs_height;
     // Both edges must stay within the bounds range.
     viewport.width = (std::min)(viewport.width, bounds_max - viewport.x);
@@ -7388,6 +7392,7 @@ void RasterizerVulkan::UpdateViewportsState(Tegra::Engines::Maxwell3D::Regs& reg
             .maxDepth = 1.0f,
         };
         viewport_fixups.fill({1.0f, 1.0f, 0.0f, 0.0f});
+        SanitizeViewport(device, viewport, 0);
         RecordDynamic([this, viewport](vk::CommandBuffer cmdbuf) {
             const u32 num_viewports = std::min<u32>(device.GetMaxViewports(), Maxwell::NumViewports);
             std::array<VkViewport, Maxwell::NumViewports> viewport_list{};
@@ -7450,9 +7455,9 @@ void RasterizerVulkan::FitViewports(std::span<VkViewport> viewports) {
                 viewport.width = rect.width;
                 viewport.height = rect.height;
                 viewport_fixups[index] = *transform;
-                continue;
             }
         }
+        // Whatever the guest sets, the driver gets a legal viewport.
         SanitizeViewport(device, viewport, index);
     }
 }
