@@ -484,11 +484,9 @@ object FileUtil {
         }
     }
 
-    fun getExtension(uri: Uri): String {
-        val fileName = getFilename(uri)
-        return fileName.substring(fileName.lastIndexOf(".") + 1)
-            .lowercase()
-    }
+    fun getExtension(uri: Uri): String = getExtension(getFilename(uri))
+
+    internal fun getExtension(filename: String): String = filename.substringAfterLast('.', "").lowercase()
 
     fun isTreeUriValid(uri: Uri): Boolean {
         val resolver = context.contentResolver
