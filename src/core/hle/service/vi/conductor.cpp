@@ -130,7 +130,7 @@ s64 Conductor::GetNextTicks() const {
 s64 Conductor::GetFramePeriodNs() const {
     if (const auto interval = Tegra::g_nx2_guest_frame_interval_ns.load(std::memory_order_relaxed);
         interval != 0) {
-        return std::clamp<u64>(interval, 1'000'000, 100'000'000);
+        return static_cast<s64>(interval);
     }
 
     const auto& settings = Settings::values;
