@@ -73,6 +73,7 @@ internal class EmulationSession(
 
     fun stop() {
         stopping = true
-        if (worker?.isAlive == true) NativeLibrary.stopEmulation()
+        if (!hasPendingProgram && worker?.isAlive == true) NativeLibrary.stopEmulation()
+        pendingProgram = null
     }
 }

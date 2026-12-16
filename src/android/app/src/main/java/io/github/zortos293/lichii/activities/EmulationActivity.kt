@@ -302,7 +302,7 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
             return
         }
 
-        val swap = PendingRomSwap(Intent(intent))
+        val swap = PendingRomSwap(Intent(intent), model.session)
         model.pendingSwap = swap
         model.setIsEmulationStopping(true)
         model.setEmulationStopped(false)
@@ -318,6 +318,8 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
         }
         if (fragment != null) {
             fragment.stopForRomSwap()
+        } else if (model.session != null) {
+            model.session?.stop()
         } else if (!swap.nativeStopped) {
             NativeLibrary.stopEmulation()
         }

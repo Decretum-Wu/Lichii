@@ -97,6 +97,23 @@ class EmulationSessionTest {
     }
 
     @Test
+    fun romSwapReusesTheStopAlreadyDeliveredForAPendingProgram() {
+        val session = EmulationSession(game, false) { _, _, _ -> }
+        session.onSurfaceReady {}
+        requireNotNull(session.worker).join()
+        session.changeProgram(1)
+
+        val swap = PendingRomSwap("B", session)
+        session.stop()
+        assertFalse(session.hasPendingProgram)
+        session.onSurfaceReady { error("The pending program was superseded") }
+        assertNull(swap.takeReady())
+        swap.workerStopped = true
+        assertEquals("B", swap.takeReady())
+        assertNull(swap.takeReady())
+    }
+
+    @Test
     fun retainedSwapConsumesTheLatestLaunchOnceInEitherStopOrder() {
         for (nativeFirst in listOf(false, true)) {
             val swap = PendingRomSwap("B")

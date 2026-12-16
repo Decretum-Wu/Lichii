@@ -9,8 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal class PendingRomSwap<T : Any>(var target: T?) {
-    var nativeStopped = false
+internal class PendingRomSwap<T : Any>(var target: T?, session: EmulationSession? = null) {
+    var nativeStopped = session?.hasPendingProgram == true
     var workerStopped = false
 
     fun takeReady(): T? {
