@@ -1049,6 +1049,16 @@ GraphicsPipeline* RasterizerVulkan::TakeReusableDraw(bool is_indexed, bool is_in
             (draw.pipeline->Key().state.attachment0_dual_source_blend != 0)) {
         return full(FullDraw::StateChanged);
     }
+    // Viewport writes are draw parameters, but whether a viewport needs the viewport fixup is in
+    // the pipeline key (FixedPipelineState::Refresh).
+    if (const auto& features = pipeline_cache.Features(); features.has_viewport_fixup) {
+        const bool needs_fixup =
+            NeedsViewportFixup(maxwell3d->regs, features.viewport_limits,
+                               (std::max)(1.0f, Settings::values.resolution_info.up_factor));
+        if (needs_fixup != (draw.pipeline->Key().state.viewport_fixup != 0)) {
+            return full(FullDraw::StateChanged);
+        }
+    }
     const auto& handles = draw.pipeline->HandleConstantBuffers();
     for (size_t stage = 0; stage < handles.size() && !delta.Empty(); ++stage) {
         if ((delta.binds[stage] & handles[stage]) != 0) {
