@@ -83,7 +83,7 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
         set(value) {
             if (field == value) return
             field = value
-            refreshControls()
+            if (!inEditMode) refreshControls()
         }
 
     // External listener for EmulationFragment joypad overlay auto-hide
