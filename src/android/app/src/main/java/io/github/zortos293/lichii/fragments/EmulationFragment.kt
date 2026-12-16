@@ -906,6 +906,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         }
 
         emulationViewModel.emulationStarted.collect(viewLifecycleOwner) {
+            emulationActivity?.buildPictureInPictureParams()
             if (it) {
                 updatePlayMenu()
                 ViewUtils.showView(binding.surfaceInputOverlay)
@@ -938,6 +939,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         }
         emulationViewModel.isEmulationStopping.collect(viewLifecycleOwner) {
             if (it) {
+                emulationActivity?.buildPictureInPictureParams()
                 updatePlayMenu()
                 binding.loadingText.setText(R.string.shutting_down)
                 ViewUtils.showView(binding.loadingIndicator)
@@ -1365,6 +1367,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
 
     private fun updatePauseMenuEntry(isPaused: Boolean) {
         val b = _binding ?: return
+        emulationActivity?.buildPictureInPictureParams()
         val pauseItem = b.inGameMenu.menu.findItem(R.id.menu_pause_emulation) ?: return
         if (isPaused) {
             pauseItem.title = getString(R.string.emulation_unpause)
