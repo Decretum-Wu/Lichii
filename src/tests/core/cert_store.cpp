@@ -113,3 +113,25 @@ TEST_CASE("CertStore: repeated IDs require space for every entry", "[core]") {
                                {CaCertificateId::NintendoCAG3, {0x11}},
                                {CaCertificateId::AmazonRootCA1, {0x33, 0x33, 0x33}}});
 }
+
+TEST_CASE("CertStore: sizing refuses totals past the u32 range", "[core]") {
+    ResetSettings();
+    SSL::CertStore store{{{CaCertificateId::AmazonRootCA1,
+                            {SSL::TrustedCertStatus::EnabledTrusted, std::vector<u8>(65536)}}}};
+    // One 64 KiB certificate repeated: each entry costs its DER bytes plus one
+    // BuiltInCertificateInfo (24 bytes), plus a terminator info. 65512 entries
+    // land just under the u32 range; one more must be refused.
+    std::vector<CaCertificateId> ids(65512, CaCertificateId::AmazonRootCA1);
+    u32 size{};
+    u32 count{};
+    REQUIRE(store.GetCertificateBufSize(&size, &count, ids).IsSuccess());
+    CHECK(count == 65512);
+    CHECK(size == 4294966744U);
+
+    ids.push_back(CaCertificateId::AmazonRootCA1);
+    size = 0xDEADBEEF;
+    count = 0x12345678;
+    CHECK(store.GetCertificateBufSize(&size, &count, ids) == ResultUnknown);
+    CHECK(size == 0xDEADBEEF);
+    CHECK(count == 0x12345678);
+}
