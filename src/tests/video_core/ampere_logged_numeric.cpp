@@ -102,6 +102,8 @@ u32 EvaluateShift(IR::Value value) {
         return arg(0) & arg(1);
     case IR::Opcode::BitwiseOr32:
         return arg(0) | arg(1);
+    case IR::Opcode::BitwiseXor32:
+        return arg(0) ^ arg(1);
     case IR::Opcode::ULessThan:
         return arg(0) < arg(1);
     case IR::Opcode::SelectU32:
@@ -167,7 +169,8 @@ TEST_CASE("Ampere register BMSK clamps start and width independently",
                     Instruction{{0x000b7802, start, 0xf00, 0}},
                     Instruction{{0x000c7802, width, 0xf00, 0}},
                     Instruction{{0x0b00721b | (dest << 16), 12, 0, 0}}, Exit};
-                auto lowered = LowerToMaxwell(native);
+                REQUIRE_FALSE(LowerToMaxwell(native));
+                auto lowered = LowerToMaxwell(native, {.bmsk_clamp = true});
                 INFO(lowered.error);
                 REQUIRE(lowered);
                 lowered.instructions.insert(lowered.instructions.end() - 1, Store(dest));
@@ -175,6 +178,32 @@ TEST_CASE("Ampere register BMSK clamps start and width independently",
             }
         }
     }
+}
+
+TEST_CASE("Ampere register BMSK preserves guards and rejects unsupported modes",
+          "[video_core][ampere][bmsk]") {
+    const Shader::Ampere::LoweringOptions options{.bmsk_clamp = true};
+    for (const u32 guard : {0U, 7U, 8U}) {
+        const Instruction mask{{0x0b0a021b | (guard << 12), 12, 0, 0}};
+        const auto lowered = LowerToMaxwell(std::array{mask, Exit}, options);
+        REQUIRE(lowered);
+        REQUIRE(lowered.instructions.size() == 5);
+        for (size_t i = 0; i < 4; ++i) {
+            CHECK(((lowered.instructions[i] >> 16) & 15) == guard);
+        }
+    }
+    for (u32 bit = 40; bit < 96; ++bit) {
+        Instruction mask{{0x0b0a721b, 12, 0, 0}};
+        mask.words[bit / 32] |= 1U << (bit % 32);
+        CHECK_FALSE(LowerToMaxwell(std::array{mask, Exit}, options));
+    }
+    for (const auto form : {0x0bff721bU, 0x0b0a781bU, 0x0b0a7a1bU, 0x0b0a7c1bU}) {
+        CHECK_FALSE(LowerToMaxwell(std::array{Instruction{{form, 12, 0, 0}}, Exit}, options));
+    }
+    const Instruction high{{0xfafa721b, 254, 0, 0}};
+    CHECK_FALSE(LowerToMaxwell(std::array{high, Exit}, options));
+    const Instruction uniform{{0x7882, 0x100, 0, 0}};
+    REQUIRE(LowerToMaxwell(std::array{uniform, high, Exit}, options));
 }
 
 TEST_CASE("Logged Pokopia absolute constant F2I retains U16 rounding and reaches SPIRV",

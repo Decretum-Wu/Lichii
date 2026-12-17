@@ -31,6 +31,7 @@ struct LoweringOptions {
     u64 native_code_address{};
     std::span<const u32> verified_traps{};
     TessellationStage tessellation_stage = TessellationStage::None;
+    bool bmsk_clamp{};
 };
 
 struct LoweredProgram {
@@ -117,7 +118,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
     std::vector<std::pair<u32, u32>> control_edges;
     bool bounded_control = !geometry_stage;
     control_entries[0] = true;
-    const auto write_count = [](const Instruction& instruction) -> std::optional<u32> {
+    const auto write_count = [&](const Instruction& instruction) -> std::optional<u32> {
         switch (instruction.Bits(0, 12)) {
         case 0x202: case 0x802: case 0x803: case 0x424: case 0x724: case 0x824: case 0xe24: case 0x227:
         // IMAD (0x224) and its uniform-guard form (0x8a4, lowered to 0x824), USHF (0x899,
@@ -136,6 +137,9 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
         case 0x225: case 0x625: case 0x825:
         case 0xa28: case 0x228: case 0x22b: case 0xa2b: case 0x62b: case 0x229: case 0x629:
             return 2;
+        case 0x21b:
+            if (!options.bmsk_clamp) return std::nullopt;
+            [[fallthrough]];
         case 0x21a:
             return instruction.Bits(16, 8) == 255 ? 0U : 1U;
         case 0x310: case 0x312:
@@ -3536,6 +3540,18 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             emit(0x3848000000000000ULL | predicate | 250 | (u64{250} << 8) | (u64{8} << 20));
             emit(base(0x5c00000000000000ULL) | (u64{insn.Bits(24, 8)} << 8) | (u64{250} << 20) |
                  (u64{insn.Bits(73, 1)} << 48));
+            break;
+        }
+        case 0x21b: {
+            if (!options.bmsk_clamp) return fail(index, "unsupported native opcode");
+            if (insn.words[1] > 0xffU || insn.words[2] != 0 || dest == 255)
+                return fail(index, "native bit mask mode");
+            const u64 start = insn.Bits(24, 8), width = insn.Bits(32, 8);
+            mov_imm(250, 0xffffffffU);
+            emit(0x5c48000000000000ULL | predicate | 250 | (u64{250} << 8) | (width << 20));
+            emit(0x0400000000000000ULL | predicate | 250 | (u64{250} << 8) |
+                 (u64{0xffffffffU} << 20) | (u64{2} << 53));
+            emit(base(0x5c48000000000000ULL) | (u64{250} << 8) | (start << 20));
             break;
         }
         case 0x81a: {

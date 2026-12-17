@@ -9,6 +9,7 @@
 #include "shader_recompiler/frontend/ampere/program_address_map.h"
 #include "shader_recompiler/frontend/ampere/program_override.h"
 #include "shader_recompiler/program_header.h"
+#include "video_core/lowering_config.h"
 #include "video_core/mkw_wave_workaround.h"
 #include "video_core/native_lowering.h"
 
@@ -37,7 +38,8 @@ Shader::Ampere::LoweredProgram LowerNativeProgram(std::span<const Instruction> n
                                                    .tensor = true,
                                                    .native_code_address = inputs.native_code_address,
                                                    .verified_traps = verified_traps,
-                                                   .tessellation_stage = inputs.tessellation_stage});
+                                                   .tessellation_stage = inputs.tessellation_stage,
+                                                   .bmsk_clamp = LICHII_EXPERIMENTAL_BMSK});
 }
 
 std::shared_ptr<LoweredNativeCode> MakeLoweredNativeCode(std::span<const Instruction> native,
