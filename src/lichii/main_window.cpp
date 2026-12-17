@@ -1564,11 +1564,14 @@ void MainWindow::InitializeWidgets() {
         connect(frame_gen, &QMenu::aboutToShow, action, [this, action, type] {
             action->setChecked(Settings::values.frame_gen.GetValue() &&
                                Settings::values.frame_gen_type.GetValue() == type);
-            action->setEnabled(!emulation_running);
+            action->setEnabled(!emulation_running && !PcTrial::SettingsLocked());
         });
 #ifdef HAS_FLYHIGH
         if (type == Settings::FrameGenType::FlyHigh) {
             frame_gen->SetGear(action, [this] {
+                if (PcTrial::SettingsLocked()) {
+                    return;
+                }
                 FlyHighDialog dialog(this);
                 if (dialog.exec() == QDialog::Accepted) {
                     dialog.Apply();
@@ -1608,6 +1611,9 @@ void MainWindow::InitializeWidgets() {
     slider_action->setDefaultWidget(volume_block);
     audio->addAction(slider_action);
     const auto set_volume = [this](int percentage) {
+        if (PcTrial::SettingsLocked()) {
+            return;
+        }
         Settings::values.audio_muted = false;
         Settings::values.volume.SetValue(static_cast<u8>(percentage));
         UpdateVolumeUI();
@@ -1650,6 +1656,12 @@ void MainWindow::InitializeWidgets() {
     show_hotkeys(speed, {{speed_limit_action, "Toggle Framerate Limit"},
                          {turbo_action, "Toggle Turbo Speed"},
                          {slow_action, "Toggle Slow Speed"}});
+    PcTrial::LockSettingsMenu(*speed);
+    PcTrial::LockSettingsMenu(*audio);
+    if (PcTrial::SettingsLocked()) {
+        ui->action_Show_Performance_Overlay->setEnabled(false);
+        ui->action_Enable_Overlay_Applet->setEnabled(false);
+    }
 
     quick_controls->addSeparator();
     refresh_action =
@@ -1738,6 +1750,7 @@ void MainWindow::InitializeWidgets() {
     for (QMenu* menu : {renderer, console, accuracy, filter, antialiasing,
                         static_cast<QMenu*>(frame_gen), effects}) {
         if (menu) {
+            PcTrial::LockSettingsMenu(*menu);
             graphics_menu->addMenu(menu);
         }
     }
@@ -1942,6 +1955,9 @@ void MainWindow::InitializeHotkeys() {
         }
     });
     connect_shortcut(QStringLiteral("Toggle Mouse Panning"), [&] {
+        if (PcTrial::SettingsLocked()) {
+            return;
+        }
         Settings::values.mouse_panning = !Settings::values.mouse_panning;
         if (Settings::values.mouse_panning) {
             render_window->installEventFilter(render_window);
@@ -2030,7 +2046,7 @@ void MainWindow::OnAppFocusStateChanged(Qt::ApplicationState state) {
             OnStartGame();
         }
     }
-    if (UISettings::values.mute_when_in_background) {
+    if (UISettings::values.mute_when_in_background && !PcTrial::SettingsLocked()) {
         if (!Settings::values.audio_muted &&
             (state & (Qt::ApplicationHidden | Qt::ApplicationInactive))) {
             Settings::values.audio_muted = true;
@@ -2399,7 +2415,8 @@ void MainWindow::UpdateMenuState() {
     for (QAction* action : running_actions) {
         action->setEnabled(emulation_running);
     }
-    const bool can_change_speed = emulation_running && !Settings::OnlineSpeedLocked();
+    const bool can_change_speed =
+        emulation_running && !Settings::OnlineSpeedLocked() && !PcTrial::SettingsLocked();
     speed_limit_action->setEnabled(can_change_speed);
     turbo_action->setEnabled(can_change_speed);
     slow_action->setEnabled(can_change_speed);
@@ -3578,8 +3595,9 @@ void MainWindow::OnEmulationStopped() {
     ingame_bar->Shaders()->SetProgress(0, 0);
     ingame_bar->SetStats(0, 0, 0, false, {});
     session_status_text.clear();
-    renderer_status_action->setEnabled(!UISettings::values.has_broken_vulkan);
-    frame_gen_status_action->setEnabled(true);
+    renderer_status_action->setEnabled(!UISettings::values.has_broken_vulkan &&
+                                       !PcTrial::SettingsLocked());
+    frame_gen_status_action->setEnabled(!PcTrial::SettingsLocked());
     refresh_action->setEnabled(true);
 
     current_game_path.clear();
@@ -4879,6 +4897,9 @@ void MainWindow::OnExit() {
 }
 
 void MainWindow::OnSaveConfig() {
+    if (PcTrial::SettingsLocked()) {
+        return;
+    }
     QtCommon::system->ApplySettings();
     config->SaveAllValues();
 }
@@ -5607,6 +5628,9 @@ void MainWindow::OnTasReset() {
 }
 
 void MainWindow::OnToggleDockedMode() {
+    if (PcTrial::SettingsLocked()) {
+        return;
+    }
     const bool is_docked = Settings::IsDockedMode();
     auto* player_1 =
         QtCommon::system->HIDCore().GetEmulatedController(Core::HID::NpadIdType::Player1);
@@ -5630,6 +5654,9 @@ void MainWindow::OnToggleDockedMode() {
 }
 
 void MainWindow::OnToggleGpuAccuracy() {
+    if (PcTrial::SettingsLocked()) {
+        return;
+    }
     switch (Settings::values.gpu_accuracy.GetValue()) {
     case Settings::GpuAccuracy::Low:
         Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::High);
@@ -5644,11 +5671,17 @@ void MainWindow::OnToggleGpuAccuracy() {
 }
 
 void MainWindow::OnMute() {
+    if (PcTrial::SettingsLocked()) {
+        return;
+    }
     Settings::values.audio_muted = !Settings::values.audio_muted;
     UpdateVolumeUI();
 }
 
 void MainWindow::OnDecreaseVolume() {
+    if (PcTrial::SettingsLocked()) {
+        return;
+    }
     Settings::values.audio_muted = false;
     const auto current_volume = static_cast<s32>(Settings::values.volume.GetValue());
     int step = 5;
@@ -5663,6 +5696,9 @@ void MainWindow::OnDecreaseVolume() {
 }
 
 void MainWindow::OnIncreaseVolume() {
+    if (PcTrial::SettingsLocked()) {
+        return;
+    }
     Settings::values.audio_muted = false;
     const auto current_volume = static_cast<s32>(Settings::values.volume.GetValue());
     int step = 5;
@@ -5677,6 +5713,9 @@ void MainWindow::OnIncreaseVolume() {
 }
 
 void MainWindow::OnToggleAdaptingFilter() {
+    if (PcTrial::SettingsLocked()) {
+        return;
+    }
     auto filter = Settings::values.scaling_filter.GetValue();
     filter = Settings::ScalingFilter(u32(filter) + 1);
     if (u32(filter) > u32(Settings::EnumMetadata<Settings::ScalingFilter>::GetLast()))
@@ -5686,6 +5725,9 @@ void MainWindow::OnToggleAdaptingFilter() {
 }
 
 void MainWindow::OnToggleGraphicsAPI() {
+    if (PcTrial::SettingsLocked()) {
+        return;
+    }
     auto api = Settings::values.renderer_backend.GetValue();
     switch (api) {
 #ifdef HAS_OPENGL
@@ -6376,6 +6418,9 @@ void MainWindow::OnTogglePerfOverlay() {
 
 #ifdef HAS_RESHADE
 void MainWindow::OnPostProcessingShaders() {
+    if (PcTrial::SettingsLocked()) {
+        return;
+    }
     if (post_processing_dialog == nullptr) {
         post_processing_dialog = new ConfigurePostProcessing(this);
         connect(post_processing_dialog, &QDialog::finished, post_processing_dialog, [this]() {
@@ -8304,7 +8349,7 @@ void MainWindow::SetFPSSuffix() {
 }
 
 bool MainWindow::ConfirmClose() {
-    if (QtCommon::emu_thread && std::getenv("LICHII_PC_TRIAL")) {
+    if (QtCommon::emu_thread && PcTrial::SettingsLocked()) {
         const auto title = QtCommon::system->GetApplicationProcessProgramID();
         if (const auto close = PcTrial::SupervisedClose(title)) {
             return *close;

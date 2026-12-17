@@ -4,14 +4,28 @@
 #include <QApplication>
 #include <QDialog>
 #include <QFile>
+#include <QMenu>
 #include <fcntl.h>
 #include <fmt/format.h>
 #include <unistd.h>
 #include "common/fs/path_util.h"
+#include "common/settings.h"
 #include "lichii/nx2_switches.h"
 #include "lichii/pc_trial.h"
 #include "qt_common/config/qt_config.h"
 #include "qt_common/config/uisettings.h"
+
+bool TestQuickControls(bool locked) {
+    QMenu controls;
+    QMenu shared;
+    int changes = 0;
+    auto* action = controls.addAction(QStringLiteral("Toggle"), [&] { ++changes; });
+    shared.addAction(action);
+    PcTrial::LockSettingsMenu(controls);
+    shared.actions().first()->trigger();
+    return controls.isEnabled() == !locked && action->isEnabled() == !locked &&
+           changes == (locked ? 0 : 1);
+}
 
 bool TestClose() {
     int ends[2];
@@ -40,6 +54,31 @@ bool TestClose() {
         return false;
     }
     other.hide();
+    const auto rejects_change = [&](auto& setting, auto value) {
+        const auto original = setting.GetValue();
+        setting.SetValue(value);
+        const bool rejected = original != setting.GetValue() && request(getpid(), 0) &&
+                              PcTrial::SupervisedClose(1) == false;
+        setting.SetValue(original);
+        return rejected;
+    };
+    auto& settings = Settings::values;
+    if (!rejects_change(settings.gpu_accuracy, Settings::GpuAccuracy::High) ||
+        !rejects_change(settings.use_docked_mode, Settings::ConsoleMode::Docked) ||
+        !rejects_change(settings.current_speed_mode, Settings::SpeedMode::Turbo) ||
+        !rejects_change(settings.volume, u8{37}) ||
+        !rejects_change(settings.frame_gen, true) ||
+        !rejects_change(settings.post_shader_enabled, !settings.post_shader_enabled.GetValue()) ||
+        !rejects_change(settings.vertex_input_dynamic_state, false) ||
+        !rejects_change(UISettings::values.check_for_updates, true)) {
+        return false;
+    }
+    Settings::SetCurrentProgramIsSwitch2(true);
+    settings.memory_layout_mode.SetGlobal(false);
+    settings.memory_layout_mode.SetValue(Settings::MemoryLayout::Memory_12Gb);
+    if (!rejects_change(settings.memory_layout_mode, Settings::MemoryLayout::Memory_4Gb)) {
+        return false;
+    }
     for (const auto& name :
          {"/trial/user/nand/write", "/trial/user/sdmc/write", "/trial/user/load/write"}) {
         QFile writing{QString::fromLatin1(name)};
@@ -68,7 +107,9 @@ bool TestClose() {
     close(ends[0]);
     close(ends[1]);
     qunsetenv("LICHII_PC_CLOSE_FD");
-    return !PcTrial::SupervisedClose(1).has_value();
+    return !PcTrial::SupervisedClose(1).has_value() && qunsetenv("LICHII_PC_TRIAL") &&
+           !PcTrial::SettingsLocked() && PcTrial::Check(PcTrial::Stage::BeforeLoad) &&
+           !PcTrial::SupervisedClose(1).has_value();
 }
 
 int main(int argc, char* argv[]) {
@@ -78,7 +119,8 @@ int main(int argc, char* argv[]) {
     }
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app{argc, argv};
-    if (!PcTrial::SettingsLocked() || !qunsetenv("LICHII_PC_TRIAL") ||
+    if (!PcTrial::SettingsLocked() || !TestQuickControls(true) || !qunsetenv("LICHII_PC_TRIAL") ||
+        !TestQuickControls(false) ||
         PcTrial::SettingsLocked() || !PcTrial::Check(PcTrial::Stage::Global) ||
         !qputenv("LICHII_PC_TRIAL", "0000000000000001")) {
         return 8;
@@ -108,6 +150,11 @@ int main(int argc, char* argv[]) {
         return 4;
     }
     Common::FS::SetEdenPath(Common::FS::EdenPath::ScreenshotsDir, "/trial/user/screenshots");
+    Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::High);
+    if (PcTrial::Check(PcTrial::Stage::BeforeLoad, "/game/title.nup")) {
+        return 9;
+    }
+    Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);
     if (!PcTrial::Check(PcTrial::Stage::BeforeLoad, "/game/title.nup")) {
         return 5;
     }

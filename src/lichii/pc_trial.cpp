@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <cstdlib>
+#include <QMenu>
 #include "lichii/pc_trial.h"
 
 #ifdef __linux__
@@ -8,6 +9,7 @@
 #include <charconv>
 #include <chrono>
 #include <filesystem>
+#include <vector>
 #include <QApplication>
 #include <QDialog>
 #include <QFile>
@@ -95,11 +97,36 @@ bool EnvEquals(const char* name, std::string_view expected) {
     return value && value == expected;
 }
 
-bool SettingsMatch() {
+using Snapshot = std::vector<std::pair<bool, std::string>>;
+std::optional<Snapshot> approved_settings;
+
+Snapshot OperationalSettings() {
+    const auto& settings = Settings::values;
+    Snapshot snapshot;
+    for (const auto& [category, entries] : settings.linkage.by_category) {
+        if (category == Settings::Category::WebService || category == Settings::Category::Network) {
+            continue;
+        }
+        for (const auto* entry : entries) {
+            if (entry == &settings.memory_layout_mode) {
+                snapshot.emplace_back(true, entry->ToStringGlobal());
+            } else {
+                snapshot.emplace_back(entry->UsingGlobal(), entry->ToString());
+            }
+        }
+    }
+    return snapshot;
+}
+
+bool SettingsMatch(bool running = false) {
     const auto& ui = UISettings::values;
     const auto& settings = Settings::values;
     const auto build = ui.last_seen_release.GetValue();
-    return build && fmt::format("build-{}", build) == Common::g_build_release_tag &&
+    const auto& layout = settings.memory_layout_mode;
+    const bool valid_layout = running && Settings::CurrentProgramIsSwitch2()
+                                  ? layout.GetValue() == Settings::MemoryLayout::Memory_12Gb
+                                  : layout.UsingGlobal();
+    return valid_layout && build && fmt::format("build-{}", build) == Common::g_build_release_tag &&
            !ui.first_start.GetValue() && !ui.check_for_updates.GetValue() &&
            ui.gui_hide_backend_warning.GetValue() && !ui.gui_force_x11.GetValue() &&
            !ui.enable_gamemode.GetValue() && !ui.enable_discord_presence.GetValue() &&
@@ -166,13 +193,20 @@ bool Verify(PcTrial::Stage stage, std::string_view requested, std::string_view f
         return false;
     }
     const auto paths = ResolvedPaths();
-    if (paths.isEmpty()) {
+    if (paths.isEmpty() ||
+        (stage == PcTrial::Stage::BeforeLoad && approved_settings != OperationalSettings())) {
         return false;
     }
     const auto data = QJsonDocument(paths).toJson(QJsonDocument::Compact);
     QFile record{QStringLiteral("/trial/user/log/paths-%1.json").arg(static_cast<int>(stage))};
-    return record.open(QIODevice::WriteOnly | QIODevice::NewOnly) &&
-           record.write(data) == data.size() && record.flush();
+    if (!record.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
+        record.write(data) != data.size() || !record.flush()) {
+        return false;
+    }
+    if (stage == PcTrial::Stage::PerGame) {
+        approved_settings = OperationalSettings();
+    }
+    return true;
 }
 
 } // namespace
@@ -180,6 +214,15 @@ bool Verify(PcTrial::Stage stage, std::string_view requested, std::string_view f
 
 bool PcTrial::SettingsLocked() {
     return std::getenv("LICHII_PC_TRIAL") != nullptr;
+}
+
+void PcTrial::LockSettingsMenu(QMenu& menu) {
+    if (SettingsLocked()) {
+        menu.setEnabled(false);
+        for (auto* action : menu.actions()) {
+            action->setEnabled(false);
+        }
+    }
 }
 
 bool PcTrial::Check(Stage stage, std::string_view filename, u64 title) {
@@ -230,6 +273,7 @@ std::optional<bool> PcTrial::SupervisedClose(u64 title) {
     if (error != std::errc{} || last != message + length || issued > now || issued < now - 5000 ||
         !title || !EnvEquals("LICHII_PC_TRIAL", fmt::format("{:016X}", title)) ||
         !ReadOnly("/game/title.nup") || !ReadOnly("/trial/user/keys") ||
+        !SettingsMatch(true) || approved_settings != OperationalSettings() ||
         !QFile::exists(QStringLiteral("/trial/user/log/paths-2.json")) || ResolvedPaths().isEmpty() ||
         QApplication::activeModalWidget() || QApplication::activePopupWidget() ||
         std::ranges::any_of(
