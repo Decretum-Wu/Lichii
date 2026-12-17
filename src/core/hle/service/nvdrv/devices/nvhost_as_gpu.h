@@ -21,6 +21,7 @@
 #include "common/swap.h"
 #include "core/hle/service/nvdrv/core/nvmap.h"
 #include "core/hle/service/nvdrv/devices/nvdevice.h"
+#include "video_core/cache_types.h"
 
 namespace Tegra {
 class MemoryManager;
@@ -44,6 +45,17 @@ enum class MappingFlags : u32 {
     Remap = 1 << 8,
 };
 DECLARE_ENUM_FLAG_OPERATORS(MappingFlags);
+
+inline void RemapSparseTile(auto& smmu, auto* writer, DAddr device, u64 cpu_address, u64 size,
+                            const auto& asid) {
+    if (writer) {
+        writer->FlushRegion(device, size, VideoCommon::CacheType::TextureCache);
+    }
+    smmu.Unmap(device, size);
+    if (cpu_address != 0) {
+        smmu.Map(device, cpu_address, size, asid, true);
+    }
+}
 
 class nvhost_as_gpu final : public nvdevice {
 public:

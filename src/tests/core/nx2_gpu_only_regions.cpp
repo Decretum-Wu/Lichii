@@ -26,6 +26,7 @@
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/svc.h"
 #include "core/hle/service/hle_ipc.h"
+#include "core/hle/service/nvdrv/devices/nvhost_as_gpu.h"
 #include "core/hle/service/nvdrv/devices/nx2_stub_device.h"
 #include "core/hle/service/nx2_gsv.h"
 #include "core/hle/service/server_manager.h"
@@ -255,11 +256,28 @@ constexpr u64 RegionStart = 0x81'a76a'0000ULL;
 constexpr u64 RegionSize = 0x20'0000ULL;
 
 struct MappingEvents {
+    enum class Step { Publish, Invalidate, Bind, Destroy };
+    std::vector<Step> steps;
     std::vector<std::tuple<u64, u64, u64>> maps;
     std::vector<std::pair<u64, u64>> unmaps;
     std::vector<std::tuple<u64, u64, u64, bool>> tiles;
     std::vector<size_t> tiles_at_destroy;
     std::mutex mutex;
+
+    void FlushRegion(DAddr device, u64 size, VideoCommon::CacheType type) {
+        CHECK(device == std::get<0>(tiles.back()));
+        CHECK(size == std::get<2>(tiles.back()));
+        CHECK(type == VideoCommon::CacheType::TextureCache);
+        steps.push_back(Step::Publish);
+    }
+    void Unmap(DAddr, u64) {
+        steps.push_back(Step::Invalidate);
+    }
+    void Map(DAddr, u64 cpu, u64, Core::Asid, bool track) {
+        CHECK(cpu == std::get<1>(tiles.back()));
+        CHECK(track);
+        steps.push_back(Step::Bind);
+    }
 };
 
 void WithGpuOnlyRegion(u64 program_id, const auto& exercise) {
@@ -351,6 +369,7 @@ void WithGpuOnlyRegion(u64 program_id, const auto& exercise) {
         [&](u64, u64, bool create) {
             if (!create) {
                 std::scoped_lock lk{events.mutex};
+                events.steps.push_back(MappingEvents::Step::Destroy);
                 events.tiles_at_destroy.push_back(events.tiles.size());
             }
         },
@@ -358,6 +377,8 @@ void WithGpuOnlyRegion(u64 program_id, const auto& exercise) {
         [&](u64 gpu, u64 cpu, u64 sz, bool publish) {
             std::scoped_lock lk{events.mutex};
             events.tiles.emplace_back(gpu, cpu, sz, publish);
+            Service::Nvidia::Devices::RemapSparseTile(events, publish ? &events : nullptr, gpu, cpu,
+                                                      sz, Core::Asid{});
         });
     SCOPE_EXIT {
         registry.RemoveListener(&events);
@@ -491,7 +512,8 @@ TEST_CASE("nx2:gpu 216 maps cacheable uncompressed 64 KiB tiles into lazily-back
 
 TEST_CASE("nx2:gpu 216 preserves a temporary world-map writer before its pages change",
           "[core][nx2_gsv]") {
-    WithGpuOnlyRegion(Settings::MarioKartWorldProgramId, [](const auto& send_216, MappingEvents& events, auto) {
+    WithGpuOnlyRegion(Settings::MarioKartWorldProgramId, [](const auto& send_216,
+                                                            MappingEvents& events, auto) {
         send_216({RegionStart, 0x10000, 0, 1, 0, 8, 6, 0, 0, 1, 0, 0});
         send_216({RegionStart, RegionSize, 0, 0, 0, 8, 6, 0, 0, 1, 0, 0});
         send_216({RegionStart, RegionSize, 1, 1, 0, 8, 6, 0, 0, 1, 0, 0});
@@ -507,30 +529,42 @@ TEST_CASE("nx2:gpu 216 preserves a temporary world-map writer before its pages c
         CHECK(events.tiles[0] == std::make_tuple(RegionStart, PoolBase + 0x10000, RegionSize, false));
         CHECK(events.tiles[1] == std::make_tuple(RegionStart, PoolBase + 0x30000, RegionSize, true));
         CHECK(events.tiles[2] == std::make_tuple(RegionStart, u64{0}, RegionSize, true));
+        using Step = MappingEvents::Step;
+        CHECK(events.steps == std::vector{Step::Invalidate, Step::Bind, Step::Publish,
+                                          Step::Invalidate, Step::Bind, Step::Publish,
+                                          Step::Invalidate});
     });
 }
 
 TEST_CASE("nx2:gpu retires a mapped world writer before destroying or replacing its region",
           "[core][nx2_gsv][world_map_retire]") {
-    WithGpuOnlyRegion(Settings::MarioKartWorldProgramId,
-                      [](const auto& send_216, MappingEvents& events, const auto& region_command) {
-        const auto attach = [&] {
-            send_216({RegionStart, RegionSize, 0, 1, 0, 8, 6, 0, 0, 1, 0, 0x10000});
-        };
-        attach();
-        region_command(214);
-        attach();
-        send_216({RegionStart, 0x10000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
-        region_command(215);
-        region_command(214);
-        attach();
-        send_216({RegionStart, RegionSize, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
-        region_command(215);
-        std::scoped_lock lk{events.mutex};
-        CHECK(events.tiles_at_destroy == std::vector<size_t>{2, 5, 7});
-        REQUIRE(events.tiles.size() == 7);
-        CHECK(events.tiles[1] == std::make_tuple(RegionStart, u64{0}, RegionSize, true));
-        CHECK(events.tiles[3] == std::make_tuple(RegionStart, u64{0}, u64{0x10000}, true));
-        CHECK(events.tiles[4] == std::make_tuple(RegionStart, u64{0}, RegionSize, true));
-    });
+    WithGpuOnlyRegion(
+        Settings::MarioKartWorldProgramId,
+        [](const auto& send_216, MappingEvents& events, const auto& region_command) {
+            const auto attach = [&] {
+                send_216({RegionStart, RegionSize, 0, 1, 0, 8, 6, 0, 0, 1, 0, 0x10000});
+            };
+            attach();
+            region_command(214);
+            attach();
+            send_216({RegionStart, 0x10000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+            region_command(215);
+            region_command(214);
+            attach();
+            send_216({RegionStart, RegionSize, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+            region_command(215);
+            std::scoped_lock lk{events.mutex};
+            CHECK(events.tiles_at_destroy == std::vector<size_t>{2, 5, 7});
+            REQUIRE(events.tiles.size() == 7);
+            CHECK(events.tiles[1] == std::make_tuple(RegionStart, u64{0}, RegionSize, true));
+            CHECK(events.tiles[3] == std::make_tuple(RegionStart, u64{0}, u64{0x10000}, true));
+            CHECK(events.tiles[4] == std::make_tuple(RegionStart, u64{0}, RegionSize, true));
+            using Step = MappingEvents::Step;
+            CHECK(events.steps == std::vector{Step::Invalidate, Step::Bind, Step::Publish,
+                                              Step::Invalidate, Step::Destroy, Step::Invalidate,
+                                              Step::Bind, Step::Publish, Step::Invalidate,
+                                              Step::Publish, Step::Invalidate, Step::Destroy,
+                                              Step::Invalidate, Step::Bind, Step::Publish,
+                                              Step::Invalidate, Step::Destroy});
+        });
 }

@@ -840,12 +840,16 @@ private:
         }
         if (last > first) {
             if (const auto region = m_sparse_regions.find(first); region != m_sparse_regions.end()) {
-                m_tile_bytes -= Core::Memory::LICHII_PAGESIZE *
-                                static_cast<u64>(std::count(region->second.tile_pages.begin(),
-                                                            region->second.tile_pages.end(), true));
+                auto& registry = Nvidia::Devices::Nx2GpuMemoryRegistry::Get();
+                const auto& pages = region->second.tile_pages;
+                const auto mapped = static_cast<u64>(std::count(pages.begin(), pages.end(), true));
+                if (region->second.gpu_only && mapped != 0) {
+                    registry.MapSparseTile(first, 0, region->second.size, true);
+                }
+                m_tile_bytes -= Core::Memory::LICHII_PAGESIZE * mapped;
                 m_sparse_regions.erase(region);
                 Tegra::Nx2SparseRegionDestroyed(first);
-                Nvidia::Devices::Nx2GpuMemoryRegistry::Get().DestroySparse(first, last - first + 1);
+                registry.DestroySparse(first, last - first + 1);
             } else {
                 Nvidia::Devices::Nx2GpuMemoryRegistry::Get().Unmap(first, last - first + 1);
             }

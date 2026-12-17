@@ -472,15 +472,8 @@ void nvhost_as_gpu::Nx2SparseTile(u64 gpu_address, u64 cpu_address, u64 size, bo
     system.GPU().MapInOrder(
         gpu_address, size, [&smmu, &gpu = system.GPU(), device, cpu_address, size, asid = *asid,
                             publish] {
-            if (publish) {
-                if (auto* rasterizer = gpu.Renderer().ReadRasterizer()) {
-                    rasterizer->FlushRegion(device, size, VideoCommon::CacheType::TextureCache);
-                }
-            }
-            smmu.Unmap(device, size);
-            if (cpu_address != 0) {
-                smmu.Map(device, cpu_address, size, asid, true);
-            }
+            auto* writer = publish ? gpu.Renderer().ReadRasterizer() : nullptr;
+            RemapSparseTile(smmu, writer, device, cpu_address, size, asid);
         });
 }
 
