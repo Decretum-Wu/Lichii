@@ -248,8 +248,20 @@ TEST_CASE("nx2:gpu 214 again on the same start does not make the GPU back wait f
     REQUIRE(space.WaitBacked(Start, 2, std::chrono::seconds{2}));
 }
 
-TEST_CASE("nx2:gpu 216 maps cacheable uncompressed 64 KiB tiles into lazily-backed GPU-only regions",
-          "[core][nx2_gsv]") {
+namespace {
+
+constexpr u64 PoolBase = 0x4000'0000ULL;
+constexpr u64 RegionStart = 0x81'a76a'0000ULL;
+constexpr u64 RegionSize = 0x20'0000ULL;
+
+struct MappingEvents {
+    std::vector<std::tuple<u64, u64, u64>> maps;
+    std::vector<std::pair<u64, u64>> unmaps;
+    std::vector<std::tuple<u64, u64, u64, bool>> tiles;
+    std::mutex mutex;
+};
+
+void WithGpuOnlyRegion(u64 program_id, const auto& exercise) {
     ScopedSystemTestContext environment;
     const auto previous_backend = Settings::values.renderer_backend.GetValue();
     const auto previous_async = Settings::values.use_asynchronous_gpu_emulation.GetValue();
@@ -292,7 +304,7 @@ TEST_CASE("nx2:gpu 216 maps cacheable uncompressed 64 KiB tiles into lazily-back
     };
     Kernel::Svc::CreateProcessParameter parameters{};
     parameters.flags = Kernel::Svc::CreateProcessFlag::AddressSpace64Bit;
-    parameters.program_id = 0x040019A01E2F2001ULL;
+    parameters.program_id = program_id;
     REQUIRE(
         process.Initialize(kernel, parameters, kernel.GetSystemResourceLimit(), false).IsSuccess());
     SCOPE_EXIT {
@@ -323,21 +335,24 @@ TEST_CASE("nx2:gpu 216 maps cacheable uncompressed 64 KiB tiles into lazily-back
     auto& registry = Registry::Get();
     registry.Reset();
     Tegra::Nx2ClearSparseRegions();
-    std::vector<std::tuple<u64, u64, u64>> maps;
-    std::vector<std::pair<u64, u64>> unmaps;
-    std::mutex event_mutex;
+    MappingEvents events;
     registry.AddListener(
-        &maps,
+        &events,
         [&](u64 gpu, u64 cpu, u64 sz) {
-            std::scoped_lock lk{event_mutex};
-            maps.emplace_back(gpu, cpu, sz);
+            std::scoped_lock lk{events.mutex};
+            events.maps.emplace_back(gpu, cpu, sz);
         },
         [&](u64 gpu, u64 sz) {
-            std::scoped_lock lk{event_mutex};
-            unmaps.emplace_back(gpu, sz);
+            std::scoped_lock lk{events.mutex};
+            events.unmaps.emplace_back(gpu, sz);
+        },
+        {}, {}, {},
+        [&](u64 gpu, u64 cpu, u64 sz, bool publish = false) {
+            std::scoped_lock lk{events.mutex};
+            events.tiles.emplace_back(gpu, cpu, sz, publish);
         });
     SCOPE_EXIT {
-        registry.RemoveListener(&maps);
+        registry.RemoveListener(&events);
         registry.Reset();
         Tegra::Nx2ClearSparseRegions();
     };
@@ -349,7 +364,6 @@ TEST_CASE("nx2:gpu 216 maps cacheable uncompressed 64 KiB tiles into lazily-back
     auto session = std::make_shared<Service::INx2GpuSession>(system);
 
     // 1. Register guest memory pool (sub 101) -> handle 1.
-    constexpr u64 PoolBase = 0x4000'0000ULL;
     constexpr u64 PoolSize = 0x100'0000ULL;
     {
         std::array<u32, IPC::COMMAND_BUFFER_LENGTH> words{};
@@ -370,8 +384,6 @@ TEST_CASE("nx2:gpu 216 maps cacheable uncompressed 64 KiB tiles into lazily-back
     }
 
     // 2. Create a non-sparse GPU-only region (sub 214, w[7] = 0xc -> lazily backed).
-    constexpr u64 RegionStart = 0x81'a76a'0000ULL;
-    constexpr u64 RegionSize = 0x20'0000ULL;
     {
         std::array<u32, IPC::COMMAND_BUFFER_LENGTH> words{};
         IPC::CommandHeader header{};
@@ -429,33 +441,62 @@ TEST_CASE("nx2:gpu 216 maps cacheable uncompressed 64 KiB tiles into lazily-back
     };
 
     {
-        std::scoped_lock lk{event_mutex};
-        maps.clear();
-        unmaps.clear();
+        std::scoped_lock lk{events.mutex};
+        events.maps.clear();
+        events.unmaps.clear();
     }
+    exercise(send_216, events);
+}
 
-    // Compressible, non-cacheable, or oversized requests remain kept out of MapAt.
-    send_216({RegionStart, 0x10000, 0, 1, 0, 0xfe, 0x6, 0, 0, 1, 0, 0x10000});
-    send_216({RegionStart, 0x10000, 0, 0, 0, 0x6, 0x6, 0, 0, 1, 0, 0x10000});
-    send_216({RegionStart, 0x20000, 0, 1, 0, 0x6, 0x6, 0, 0, 1, 0, 0x10000});
-    {
-        std::scoped_lock lk{event_mutex};
-        CHECK(maps.empty());
-    }
+}
 
-    // Cacheable uncompressed 64 KiB tile maps through to the pool and unmaps cleanly.
-    send_216({RegionStart + 0x10000, 0x10000, 0, 1, 0, 0x6, 0x6, 0, 0, 1, 0, 0x30000});
-    {
-        std::scoped_lock lk{event_mutex};
-        REQUIRE(maps.size() == 1);
-        CHECK(maps[0] ==
-              std::tuple<u64, u64, u64>{RegionStart + 0x10000, PoolBase + 0x30000, u64{0x10000}});
-    }
+TEST_CASE("nx2:gpu 216 maps cacheable uncompressed 64 KiB tiles into lazily-backed GPU-only regions",
+          "[core][nx2_gsv]") {
+    WithGpuOnlyRegion(0x040019A01E2F2001ULL, [](const auto& send_216, MappingEvents& events) {
+        // Compressible, non-cacheable, or oversized requests remain kept out of MapAt.
+        send_216({RegionStart, 0x10000, 0, 1, 0, 0xfe, 0x6, 0, 0, 1, 0, 0x10000});
+        send_216({RegionStart, 0x10000, 0, 0, 0, 0x6, 0x6, 0, 0, 1, 0, 0x10000});
+        send_216({RegionStart, 0x20000, 0, 1, 0, 0x6, 0x6, 0, 0, 1, 0, 0x10000});
+        send_216({RegionStart, RegionSize, 0, 1, 0, 8, 6, 0, 0, 1, 0, 0});
+        {
+            std::scoped_lock lk{events.mutex};
+            CHECK(events.maps.empty());
+        }
 
-    send_216({RegionStart + 0x10000, 0x10000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
-    {
-        std::scoped_lock lk{event_mutex};
-        REQUIRE(unmaps.size() == 1);
-        CHECK(unmaps[0] == std::pair<u64, u64>{RegionStart + 0x10000, u64{0x10000}});
-    }
+        // Cacheable uncompressed 64 KiB tile maps through to the pool and unmaps cleanly.
+        send_216({RegionStart + 0x10000, 0x10000, 0, 1, 0, 0x6, 0x6, 0, 0, 1, 0, 0x30000});
+        {
+            std::scoped_lock lk{events.mutex};
+            REQUIRE(events.maps.size() == 1);
+            CHECK(events.maps[0] ==
+                  std::tuple<u64, u64, u64>{RegionStart + 0x10000, PoolBase + 0x30000, u64{0x10000}});
+        }
+
+        send_216({RegionStart + 0x10000, 0x10000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+        std::scoped_lock lk{events.mutex};
+        REQUIRE(events.unmaps.size() == 1);
+        CHECK(events.unmaps[0] == std::pair<u64, u64>{RegionStart + 0x10000, u64{0x10000}});
+        CHECK(events.tiles.empty());
+    });
+}
+
+TEST_CASE("nx2:gpu 216 preserves a temporary world-map writer before its pages change",
+          "[core][nx2_gsv]") {
+    WithGpuOnlyRegion(Settings::MarioKartWorldProgramId, [](const auto& send_216, MappingEvents& events) {
+        send_216({RegionStart, 0x10000, 0, 1, 0, 8, 6, 0, 0, 1, 0, 0});
+        send_216({RegionStart, RegionSize, 0, 0, 0, 8, 6, 0, 0, 1, 0, 0});
+        send_216({RegionStart, RegionSize, 1, 1, 0, 8, 6, 0, 0, 1, 0, 0});
+        send_216({RegionStart, RegionSize, 0, 1, 0, 6, 6, 0, 0, 1, 0, 0});
+        send_216({RegionStart, RegionSize, 0, 1, 0, 8, 6, 0, 0, 1, 0, 0x100'0000});
+        send_216({RegionStart, RegionSize, 0, 1, 0, 8, 6, 0, 0, 1, 0, 0x10000});
+        send_216({RegionStart, RegionSize, 0, 1, 0, 8, 6, 0, 0, 1, 0, 0x30000});
+        send_216({RegionStart, RegionSize, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+        std::scoped_lock lk{events.mutex};
+        CHECK(events.maps.empty());
+        CHECK(events.unmaps.empty());
+        REQUIRE(events.tiles.size() == 3);
+        CHECK(events.tiles[0] == std::make_tuple(RegionStart, PoolBase + 0x10000, RegionSize, false));
+        CHECK(events.tiles[1] == std::make_tuple(RegionStart, PoolBase + 0x30000, RegionSize, true));
+        CHECK(events.tiles[2] == std::make_tuple(RegionStart, u64{0}, RegionSize, true));
+    });
 }
