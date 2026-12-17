@@ -48,6 +48,7 @@
 #include "lichii/game/game_list.h"
 #include "lichii/mod_store/mod_store_dialog.h"
 #include "lichii/nup_dialogs.h"
+#include "lichii/pc_trial.h"
 #include "lichii/recommended_settings_dialog.h"
 #include "lichii/settings_transfer_dialog.h"
 #include "lichii/util/settings_archive.h"
@@ -593,6 +594,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 
     Common::FS::CreateEdenPaths();
     this->config = std::make_unique<QtConfig>();
+    trial_ready = PcTrial::Check(PcTrial::Stage::Global);
     const bool first_start = UISettings::values.first_start.GetValue();
 
     Common::Log::Filter filter;
@@ -603,7 +605,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     SetupSigInterrupts();
 #endif
 
-    SetGamemodeEnabled(UISettings::values.enable_gamemode.GetValue());
+    SetGamemodeEnabled(trial_ready && UISettings::values.enable_gamemode.GetValue());
 
     UISettings::RestoreWindowState(config);
 
@@ -622,7 +624,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     Spotlight::SetBackgroundTone(UISettings::values.background_tone.GetValue());
     UpdateUITheme();
 
-    SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
+    SetDiscordEnabled(trial_ready && UISettings::values.enable_discord_presence.GetValue());
     discord_rpc->Update();
 
     play_time_manager = std::make_unique<PlayTime::PlayTimeManager>();
@@ -651,7 +653,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     if (ResolveUpdateChannel()) {
         config->SaveAllValues();
     }
-    if (UISettings::values.check_for_updates) {
+    if (trial_ready && UISettings::values.check_for_updates) {
         CheckForUpdates(false);
     }
 #endif
@@ -2709,6 +2711,9 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
     }
 
     /** Exec */
+    if (!PcTrial::Check(PcTrial::Stage::BeforeLoad, filename.toStdString())) {
+        return false;
+    }
     const Core::SystemResultStatus result{
         QtCommon::system->Load(*render_window, filename.toStdString(), params)};
 
@@ -2826,7 +2831,7 @@ bool MainWindow::ConfirmLowRamBoot(const QString& filename,
 
 void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
                           StartGameType type, BootScanWait scan_wait) {
-    if (shutdown_game_in_progress) {
+    if (!trial_ready || shutdown_game_in_progress) {
         return;
     }
 
@@ -2977,6 +2982,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         QtCommon::system->ApplySettings();
     }
 
+    if (!PcTrial::Check(PcTrial::Stage::PerGame, filename.toStdString(), title_id)) {
+        return;
+    }
     PrepareShaderPrecache(title_id, std::filesystem::path{filename.toStdU16String()});
     speed_limit_before_hotkeys.reset();
     Settings::LogSettings();

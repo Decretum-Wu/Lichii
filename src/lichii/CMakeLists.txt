@@ -214,6 +214,7 @@ add_executable(lichii
 
     main.cpp
     nx2_switches.h
+    pc_trial.h pc_trial.cpp
 
     multiplayer/chat_room.cpp
     multiplayer/chat_room.h
