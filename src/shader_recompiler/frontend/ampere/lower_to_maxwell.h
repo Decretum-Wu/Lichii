@@ -3544,7 +3544,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
         }
         case 0x21b: {
             if (!options.bmsk_clamp) return fail(index, "unsupported native opcode");
-            if (insn.words[1] > 0xffU || insn.words[2] != 0 || dest == 255)
+            if (insn.words[1] > 0xffU || insn.words[2] != 0 || (insn.words[3] & 0xc00001ffU) ||
+                dest == 255)
                 return fail(index, "native bit mask mode");
             const u64 start = insn.Bits(24, 8), width = insn.Bits(32, 8);
             mov_imm(250, 0xffffffffU);
