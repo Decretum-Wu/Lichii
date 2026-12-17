@@ -12,6 +12,7 @@
 #endif
 
 #include <algorithm>
+#include <stdexcept>
 #include <tuple>
 #include <utility>
 #include <QSysInfo>
@@ -594,7 +595,9 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 
     Common::FS::CreateEdenPaths();
     this->config = std::make_unique<QtConfig>();
-    trial_ready = PcTrial::Check(PcTrial::Stage::Global);
+    if (!PcTrial::Check(PcTrial::Stage::Global)) {
+        throw std::runtime_error("PC trial refused: check the isolated profile and package.");
+    }
     const bool first_start = UISettings::values.first_start.GetValue();
 
     Common::Log::Filter filter;
@@ -605,7 +608,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     SetupSigInterrupts();
 #endif
 
-    SetGamemodeEnabled(trial_ready && UISettings::values.enable_gamemode.GetValue());
+    SetGamemodeEnabled(UISettings::values.enable_gamemode.GetValue());
 
     UISettings::RestoreWindowState(config);
 
@@ -624,7 +627,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     Spotlight::SetBackgroundTone(UISettings::values.background_tone.GetValue());
     UpdateUITheme();
 
-    SetDiscordEnabled(trial_ready && UISettings::values.enable_discord_presence.GetValue());
+    SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
     discord_rpc->Update();
 
     play_time_manager = std::make_unique<PlayTime::PlayTimeManager>();
@@ -653,7 +656,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     if (ResolveUpdateChannel()) {
         config->SaveAllValues();
     }
-    if (trial_ready && UISettings::values.check_for_updates) {
+    if (UISettings::values.check_for_updates) {
         CheckForUpdates(false);
     }
 #endif
@@ -2831,7 +2834,7 @@ bool MainWindow::ConfirmLowRamBoot(const QString& filename,
 
 void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
                           StartGameType type, BootScanWait scan_wait) {
-    if (!trial_ready || shutdown_game_in_progress) {
+    if (shutdown_game_in_progress) {
         return;
     }
 

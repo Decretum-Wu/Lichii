@@ -110,7 +110,8 @@ def package_record(package, revision):
     if not re.fullmatch("[a-f0-9]{40}", revision) or not os.access(binary, os.X_OK):
         raise Hold("missing executable or revision")
     image = binary.read_bytes()
-    if (revision.encode() not in image or b"LICHII_PC_TRIAL\0" not in image
+    if (revision.encode() not in image or b"Lichii build-715 " not in image
+            or b"LICHII_PC_TRIAL\0" not in image
             or b"LICHII_TEST_FIXTURE\0" in image):
         raise Hold("expected the guarded Qt build at the pinned revision")
     return {"revision": revision, "binary": digest(binary), "package": entries,
@@ -166,8 +167,25 @@ def prepare(workspace, roots, run):
     return args
 
 
+def interactive():
+    return all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
+
+
+def await_owner(child):
+    interrupted = False
+    while True:
+        try:
+            status = child.wait()
+            break
+        except KeyboardInterrupt:
+            interrupted = True
+            print("Interrupted. Close the window normally; no signal sent.", flush=True)
+    if interrupted or status:
+        raise Hold("preflight interrupted or unsuccessful")
+
+
 def monitor(run_id, binary_hash):
-    if (os.getppid() != 1 or Path.cwd() != TRIAL or not sys.stdin.isatty()
+    if (os.getppid() != 1 or Path.cwd() != TRIAL or not interactive()
             or os.environ.get("LICHII_PC_TRIAL") != "preflight"
             or digest(EXECUTABLE) != binary_hash):
         raise Hold("not a supervised, isolated preflight")
@@ -176,7 +194,9 @@ def monitor(run_id, binary_hash):
     log = TRIAL / "user/log/eden_log.txt"
     if log.exists() or any((TRIAL / "driver").iterdir()):
         raise Hold("stale launch")
-    child = subprocess.Popen([str(EXECUTABLE)], stdin=subprocess.DEVNULL)
+    with (TRIAL / "console.log").open("xb") as console:
+        child = subprocess.Popen([str(EXECUTABLE)], stdin=subprocess.DEVNULL,
+                                 stdout=console, stderr=subprocess.STDOUT)
     try:
         identity = Identity.read(child, EXECUTABLE, TRIAL)
         if identity.binary != binary_hash:
@@ -200,12 +220,12 @@ def monitor(run_id, binary_hash):
     finally:
         if child.poll() is None:
             print("Trial held. The application remains yours to close.", flush=True)
-            child.wait()
+            await_owner(child)
 
 
 def owner_preflight(workspace):
     check_workspace(workspace)
-    if not sys.stdin.isatty():
+    if not interactive():
         raise Hold("requires the operator's interactive terminal")
     if input("Start the guarded Qt window without a game? Type start: ") != "start":
         raise Hold("operator declined")
@@ -215,7 +235,7 @@ def owner_preflight(workspace):
         run = Path(tempfile.mkdtemp(prefix="qt-", dir=workspace)) / "preflight"
         args = prepare(workspace, roots, run)
         check_roots(roots)
-        subprocess.run(args, env={}, check=True)
+        await_owner(subprocess.Popen(args, env={}))
         if json.loads((run / "exit.json").read_bytes())["status"] != 0:
             raise Hold("incomplete exit")
         check_roots(roots)

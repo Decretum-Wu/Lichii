@@ -151,6 +151,11 @@ class SessionTest(unittest.TestCase):
         pc.check_log(self.log, "preflight")
         with self.assertRaises(pc.Hold):
             pc.check_log(self.log, self.session.title)
+        for msg in ["SIGTERM: closing without confirmation",
+                    "SIGTERM: accepting the open close confirmation"]:
+            self.log.write_text(f"{msg}\n{CLOSE}")
+            with self.assertRaises(pc.Hold):
+                pc.check_log(self.log, "preflight")
 
     def test_abnormal_exit(self):
         self.flush(self.session)

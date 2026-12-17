@@ -7,7 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 if sys.platform == "linux":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -41,7 +41,7 @@ class PreflightTest(unittest.TestCase):
         shutil.copyfile(pc.HERE.parents[1] / "dist" / pc.SWITCHES, binary / pc.SWITCHES)
         self.revision = "1" * 40
         self.executable = binary / "lichii"
-        self.executable.write_bytes(self.revision.encode() + b"LICHII_PC_TRIAL\0")
+        self.executable.write_bytes(self.revision.encode() + b"LICHII_PC_TRIAL\0Lichii build-715 ")
         self.executable.chmod(0o700)
         for target, attr, value in [
                 (pc, "default_roots", lambda: self.roots), (pc, "device_args", lambda: []),
@@ -89,6 +89,9 @@ class PreflightTest(unittest.TestCase):
     def test_stock_and_wrong_sha_refused(self):
         with self.assertRaisesRegex(pc.Hold, "guarded"):
             pc.package_record(self.package, "2" * 40)
+        self.executable.write_bytes(self.revision.encode() + b"LICHII_PC_TRIAL\0")
+        with self.assertRaisesRegex(pc.Hold, "guarded"):
+            pc.package_record(self.package, self.revision)
         self.executable.write_bytes(self.revision.encode())
         with self.assertRaisesRegex(pc.Hold, "guarded"):
             pc.package_record(self.package, self.revision)
@@ -97,6 +100,16 @@ class PreflightTest(unittest.TestCase):
         with open(os.devnull) as devnull, patch.object(sys, "stdin", devnull):
             with self.assertRaisesRegex(pc.Hold, "interactive"):
                 pc.owner_preflight(self.workspace)
+
+    def test_interrupt_never_signals_wrapper(self):
+        child = Mock()
+        child.wait.side_effect = [KeyboardInterrupt, 0]
+        with self.assertRaisesRegex(pc.Hold, "interrupted"):
+            pc.await_owner(child)
+        self.assertEqual(child.wait.call_count, 2)
+        child.kill.assert_not_called()
+        child.terminate.assert_not_called()
+        child.send_signal.assert_not_called()
 
 
 if __name__ == "__main__":
