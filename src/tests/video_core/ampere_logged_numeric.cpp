@@ -150,6 +150,33 @@ u64 Store(u32 source) {
 }
 } // namespace
 
+TEST_CASE("Ampere register BMSK clamps start and width independently",
+          "[video_core][ampere][bmsk]") {
+    constexpr std::array values{0U, 1U, 5U, 31U, 32U, 33U, ~0U};
+    for (const u32 start : values) {
+        for (const u32 width : values) {
+            u32 expected = 0;
+            for (u32 bit = 0; bit < 32; ++bit) {
+                if (bit >= start && bit - start < width) {
+                    expected |= 1U << bit;
+                }
+            }
+            for (const u32 dest : {10U, 11U, 12U}) {
+                CAPTURE(start, width, dest);
+                const std::array native{
+                    Instruction{{0x000b7802, start, 0xf00, 0}},
+                    Instruction{{0x000c7802, width, 0xf00, 0}},
+                    Instruction{{0x0b00721b | (dest << 16), 12, 0, 0}}, Exit};
+                auto lowered = LowerToMaxwell(native);
+                INFO(lowered.error);
+                REQUIRE(lowered);
+                lowered.instructions.insert(lowered.instructions.end() - 1, Store(dest));
+                TranslateAndEmit(lowered.instructions, expected);
+            }
+        }
+    }
+}
+
 TEST_CASE("Logged Pokopia absolute constant F2I retains U16 rounding and reaches SPIRV",
           "[video_core][ampere][logged_numeric]") {
     const auto lowered = LowerToMaxwell(std::array{LoggedF2I, Exit});
