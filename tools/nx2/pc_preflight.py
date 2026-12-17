@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE))
 from pc_profile import (GIB, Hold, back_up, directory, inspect_tree, mount_id, private_directory,
                         protected_run, require_space, verify, write_record)
 from pc_sandbox import (EXECUTABLE, SWITCHES, TRIAL, boundary, check_effective_paths, check_fresh,
-                        check_loopback, check_switches, device_args, prepare_fresh)
+                        check_loopback, check_switches, device_args, prepare_fresh, release_number)
 from pc_session import Identity, Session, check_handles, check_idle, check_profile_locks, digest
 
 
@@ -110,11 +110,11 @@ def package_record(package, revision):
     if not re.fullmatch("[a-f0-9]{40}", revision) or not os.access(binary, os.X_OK):
         raise Hold("missing executable or revision")
     image = binary.read_bytes()
-    if (revision.encode() not in image or b"Lichii build-715 " not in image
-            or b"LICHII_PC_TRIAL\0" not in image
+    if (revision.encode() not in image or b"LICHII_PC_TRIAL\0" not in image
             or b"LICHII_TEST_FIXTURE\0" in image):
         raise Hold("expected the guarded Qt build at the pinned revision")
-    return {"revision": revision, "binary": digest(binary), "package": entries,
+    return {"revision": revision, "release": release_number(image),
+            "binary": digest(binary), "package": entries,
             "libraries": dependencies(binary), "tools": {name: digest(HERE / name) for name in TOOLS}}
 
 
@@ -145,8 +145,9 @@ def prepare(workspace, roots, run):
         raise Hold("package, dependencies or supervision changed")
     check_roots(roots)
     require_space(workspace, record["additional"])
-    prepare_fresh(run, 715)
-    check_fresh(run, 715)
+    build = record["build"]["release"]
+    prepare_fresh(run, build)
+    check_fresh(run, build)
     firmware = run / "user" / FIRMWARE
     firmware.parent.mkdir(mode=0o700, parents=True)
     firmware.parent.chmod(0o700)

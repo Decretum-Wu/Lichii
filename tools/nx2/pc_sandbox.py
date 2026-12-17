@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from pc_profile import Hold, inspect_tree, private_directory, require_space
 TRIAL = Path("/trial")
 EXECUTABLE = Path("/package/usr/bin/lichii")
 SWITCHES = "nx2_switches.txt"
+DUMMY_RELEASE = 1
 ENV = {
     "PATH": "/usr/bin",
     "PWD": "/trial",
@@ -45,8 +47,17 @@ PATHS = {
 EXPECTED = {name: str(TRIAL / "user" / subdir) for name, subdir in PATHS.items()}
 
 
+def release_number(image):
+    tags = set(re.findall(rb"Lichii build-([^\0 ]*) ", image))
+    if len(tags) == 1:
+        tag = tags.pop()
+        if re.fullmatch(rb"[1-9][0-9]{0,9}", tag) and int(tag) <= 0xFFFFFFFF:
+            return int(tag)
+    raise Hold("expected one numbered release in the guarded Qt build")
+
+
 def qt_config(build):
-    if type(build) is not int or build <= 0:
+    if type(build) is not int or not 0 < build <= 0xFFFFFFFF:
         raise Hold("missing release number")
     settings = {
         "UI": {
@@ -178,7 +189,7 @@ def probe():
     if Path.cwd() != TRIAL or os.environ != ENV:
         raise Hold("unexpected working directory or environment")
     check_loopback()
-    check_fresh(TRIAL, 715)
+    check_fresh(TRIAL, DUMMY_RELEASE)
     check_effective_paths(EXPECTED)
     for path in [Path("/protected/save"), EXECUTABLE, Path("/game/content")]:
         if not os.statvfs(path).f_flag & os.ST_RDONLY or path.read_bytes() != b"fixture":
@@ -202,8 +213,8 @@ def rehearse(workspace):
     with tempfile.TemporaryDirectory(dir=workspace) as tmp:
         root = Path(tmp)
         run, package = root / "run", root / "package"
-        prepare_fresh(run, 715)
-        check_fresh(run, 715)
+        prepare_fresh(run, DUMMY_RELEASE)
+        check_fresh(run, DUMMY_RELEASE)
         for path in ["protected/save", "game/content", "package/usr/bin/lichii"]:
             (root / path).parent.mkdir(parents=True)
             (root / path).write_bytes(b"fixture")
@@ -229,7 +240,7 @@ def probe_devices(workspace):
     with tempfile.TemporaryDirectory(dir=workspace) as tmp:
         root = Path(tmp)
         run = root / "run"
-        prepare_fresh(run, 715)
+        prepare_fresh(run, DUMMY_RELEASE)
         package = root / "package"
         package.mkdir()
         args = boundary(run, package) + device_args() + ["--remount-ro", "/"]
@@ -244,18 +255,21 @@ def probe_devices(workspace):
 
 
 def probe_qt(workspace, fixture):
-    if (fixture.name != "pc_trial_tests" or fixture.resolve(strict=True) != fixture
-            or b"LICHII_TEST_FIXTURE\0" not in fixture.read_bytes()):
+    if fixture.name != "pc_trial_tests" or fixture.resolve(strict=True) != fixture:
         raise Hold("expected the synthetic Qt test executable")
+    image = fixture.read_bytes()
+    if b"LICHII_TEST_FIXTURE\0" not in image:
+        raise Hold("expected the synthetic Qt test executable")
+    build = release_number(image)
     redirects = {f"{key}:{target}": (EXPECTED[key], target)
                  for key in ("DumpDir", "TASDir", "ScreenshotsDir")
                  for target in ("/protected", EXPECTED["CacheDir"])}
-    for scenario in ["clean", *redirects, "extra-switch", "missing-portable"]:
+    for scenario in ["clean", "wrong-release", *redirects, "extra-switch", "missing-portable"]:
         with tempfile.TemporaryDirectory(dir=workspace) as tmp:
             root = Path(tmp)
             run = root / "run"
-            prepare_fresh(run, 715)
-            check_fresh(run, 715)
+            prepare_fresh(run, build)
+            check_fresh(run, build)
             package = root / "package"
             binary = package / "usr/bin"
             binary.mkdir(parents=True)
@@ -266,7 +280,9 @@ def probe_qt(workspace, fixture):
             protected = root / "protected"
             protected.mkdir()
             (protected / "title.nup").write_bytes(b"not a game")
-            if scenario in redirects:
+            if scenario == "wrong-release":
+                (run / "user/config/qt-config.ini").write_bytes(qt_config(1 if build != 1 else 2))
+            elif scenario in redirects:
                 ini = run / "user/config/qt-config.ini"
                 source, target = redirects[scenario]
                 ini.write_bytes(ini.read_bytes().replace(source.encode(), target.encode()))

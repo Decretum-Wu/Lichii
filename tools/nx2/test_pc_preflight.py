@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -65,6 +66,29 @@ class PreflightTest(unittest.TestCase):
         keys_index = args.index("/trial/user/keys")
         self.assertEqual(args[keys_index - 2], "--ro-bind")
         self.assertEqual(args[keys_index - 1], str(self.workspace / "backup/0/keys"))
+
+    def test_profile_tracks_package_release(self):
+        self.executable.write_bytes(self.executable.read_bytes().replace(b"build-715", b"build-812"))
+        pc.plan(self.workspace, self.revision, 100 * pc.GIB)
+        plan = self.workspace / "plan.json"
+        record = json.loads(plan.read_bytes())
+        self.assertEqual(record["build"]["release"], 812)
+        run = self.workspace / "trial"
+        pc.prepare(self.workspace, self.roots, run)
+        ini = (run / "user/config/qt-config.ini").read_text().splitlines()
+        self.assertIn("last_seen_release=812", ini)
+        record["build"]["release"] = 715
+        plan.write_text(json.dumps(record))
+        with self.assertRaisesRegex(pc.Hold, "package"):
+            pc.prepare(self.workspace, self.roots, self.workspace / "mismatch")
+
+    def test_ambiguous_or_invalid_release_is_not_a_package(self):
+        original = self.executable.read_bytes()
+        for tag in (b"0", b"01", b"4294967296", b"715x", b"715 Lichii build-812"):
+            with self.subTest(tag=tag):
+                self.executable.write_bytes(original.replace(b"715", tag))
+                with self.assertRaises(pc.Hold):
+                    pc.package_record(self.package, self.revision)
 
     def test_external_per_title_root_blocks_backup(self):
         config = self.roots[1] / "custom"
