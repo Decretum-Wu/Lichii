@@ -258,6 +258,7 @@ struct MappingEvents {
     std::vector<std::tuple<u64, u64, u64>> maps;
     std::vector<std::pair<u64, u64>> unmaps;
     std::vector<std::tuple<u64, u64, u64, bool>> tiles;
+    std::vector<size_t> tiles_at_destroy;
     std::mutex mutex;
 };
 
@@ -346,7 +347,14 @@ void WithGpuOnlyRegion(u64 program_id, const auto& exercise) {
             std::scoped_lock lk{events.mutex};
             events.unmaps.emplace_back(gpu, sz);
         },
-        {}, {}, {},
+        {},
+        [&](u64, u64, bool create) {
+            if (!create) {
+                std::scoped_lock lk{events.mutex};
+                events.tiles_at_destroy.push_back(events.tiles.size());
+            }
+        },
+        {},
         [&](u64 gpu, u64 cpu, u64 sz, bool publish) {
             std::scoped_lock lk{events.mutex};
             events.tiles.emplace_back(gpu, cpu, sz, publish);
@@ -384,11 +392,11 @@ void WithGpuOnlyRegion(u64 program_id, const auto& exercise) {
     }
 
     // 2. Create a non-sparse GPU-only region (sub 214, w[7] = 0xc -> lazily backed).
-    {
+    const auto region_command = [&](u32 command) {
         std::array<u32, IPC::COMMAND_BUFFER_LENGTH> words{};
         IPC::CommandHeader header{};
         header.type.Assign(static_cast<IPC::CommandType>(
-            static_cast<u32>(IPC::CommandType::TIPC_CommandRegion) + 214));
+            static_cast<u32>(IPC::CommandType::TIPC_CommandRegion) + command));
         header.data_size.Assign(11);
         std::memcpy(words.data(), &header, sizeof(header));
         const u64 last = RegionStart + RegionSize - 1;
@@ -401,7 +409,8 @@ void WithGpuOnlyRegion(u64 program_id, const auto& exercise) {
         ctx.SetSessionRequestManager(manager);
         REQUIRE(ctx.PopulateFromIncomingCommandBuffer(words.data()).IsSuccess());
         session->InvokeRequestTipc(ctx);
-    }
+    };
+    region_command(214);
 
     struct SparseMapRequest {
         u64 gpu_address;
@@ -445,14 +454,14 @@ void WithGpuOnlyRegion(u64 program_id, const auto& exercise) {
         events.maps.clear();
         events.unmaps.clear();
     }
-    exercise(send_216, events);
+    exercise(send_216, events, region_command);
 }
 
 }
 
 TEST_CASE("nx2:gpu 216 maps cacheable uncompressed 64 KiB tiles into lazily-backed GPU-only regions",
           "[core][nx2_gsv]") {
-    WithGpuOnlyRegion(0x040019A01E2F2001ULL, [](const auto& send_216, MappingEvents& events) {
+    WithGpuOnlyRegion(0x040019A01E2F2001ULL, [](const auto& send_216, MappingEvents& events, auto) {
         // Compressible, non-cacheable, or oversized requests remain kept out of MapAt.
         send_216({RegionStart, 0x10000, 0, 1, 0, 0xfe, 0x6, 0, 0, 1, 0, 0x10000});
         send_216({RegionStart, 0x10000, 0, 0, 0, 0x6, 0x6, 0, 0, 1, 0, 0x10000});
@@ -482,7 +491,7 @@ TEST_CASE("nx2:gpu 216 maps cacheable uncompressed 64 KiB tiles into lazily-back
 
 TEST_CASE("nx2:gpu 216 preserves a temporary world-map writer before its pages change",
           "[core][nx2_gsv]") {
-    WithGpuOnlyRegion(Settings::MarioKartWorldProgramId, [](const auto& send_216, MappingEvents& events) {
+    WithGpuOnlyRegion(Settings::MarioKartWorldProgramId, [](const auto& send_216, MappingEvents& events, auto) {
         send_216({RegionStart, 0x10000, 0, 1, 0, 8, 6, 0, 0, 1, 0, 0});
         send_216({RegionStart, RegionSize, 0, 0, 0, 8, 6, 0, 0, 1, 0, 0});
         send_216({RegionStart, RegionSize, 1, 1, 0, 8, 6, 0, 0, 1, 0, 0});
@@ -498,5 +507,30 @@ TEST_CASE("nx2:gpu 216 preserves a temporary world-map writer before its pages c
         CHECK(events.tiles[0] == std::make_tuple(RegionStart, PoolBase + 0x10000, RegionSize, false));
         CHECK(events.tiles[1] == std::make_tuple(RegionStart, PoolBase + 0x30000, RegionSize, true));
         CHECK(events.tiles[2] == std::make_tuple(RegionStart, u64{0}, RegionSize, true));
+    });
+}
+
+TEST_CASE("nx2:gpu retires a mapped world writer before destroying or replacing its region",
+          "[core][nx2_gsv][world_map_retire]") {
+    WithGpuOnlyRegion(Settings::MarioKartWorldProgramId,
+                      [](const auto& send_216, MappingEvents& events, const auto& region_command) {
+        const auto attach = [&] {
+            send_216({RegionStart, RegionSize, 0, 1, 0, 8, 6, 0, 0, 1, 0, 0x10000});
+        };
+        attach();
+        region_command(214);
+        attach();
+        send_216({RegionStart, 0x10000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+        region_command(215);
+        region_command(214);
+        attach();
+        send_216({RegionStart, RegionSize, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+        region_command(215);
+        std::scoped_lock lk{events.mutex};
+        CHECK(events.tiles_at_destroy == std::vector<size_t>{2, 5, 7});
+        REQUIRE(events.tiles.size() == 7);
+        CHECK(events.tiles[1] == std::make_tuple(RegionStart, u64{0}, RegionSize, true));
+        CHECK(events.tiles[3] == std::make_tuple(RegionStart, u64{0}, u64{0x10000}, true));
+        CHECK(events.tiles[4] == std::make_tuple(RegionStart, u64{0}, RegionSize, true));
     });
 }
