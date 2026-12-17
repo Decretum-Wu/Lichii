@@ -592,9 +592,6 @@ target_link_libraries(video_core PRIVATE zstd::zstd ZLIB::ZLIB)
 # Shader cache v2: record checksums, and a hash of the native lowering sources made at build time,
 # so that a record lowered by another lowering is told apart (ShaderCacheV2::LoweringStamp).
 target_link_libraries(video_core PRIVATE xxhash)
-option(LICHII_EXPERIMENTAL_BMSK "Lower Ampere register BMSK in clamp mode" OFF)
-set(lowering_config "${CMAKE_CURRENT_BINARY_DIR}/generated/video_core/lowering_config.h")
-file(CONFIGURE OUTPUT "${lowering_config}" CONTENT "#cmakedefine01 LICHII_EXPERIMENTAL_BMSK\n")
 cmake_path(GET CMAKE_CURRENT_SOURCE_DIR PARENT_PATH lowering_source_dir)
 file(GLOB_RECURSE lowering_sources CONFIGURE_DEPENDS RELATIVE "${lowering_source_dir}"
      "${lowering_source_dir}/shader_recompiler/frontend/ampere/*")
@@ -607,10 +604,9 @@ set(lowering_stamp "${CMAKE_CURRENT_BINARY_DIR}/generated/video_core/shader_cach
 add_custom_command(
     OUTPUT "${lowering_stamp}"
     COMMAND ${CMAKE_COMMAND} "-DSOURCE_DIR=${lowering_source_dir}" "-DFILES=${lowering_list}"
-            "-DOUTPUT=${lowering_stamp}" "-DCONFIG_HEADER=${lowering_config}"
+            "-DOUTPUT=${lowering_stamp}"
             -P "${PROJECT_SOURCE_DIR}/CMakeModules/GenerateShaderLoweringStamp.cmake"
-    DEPENDS ${lowering_inputs} "${lowering_config}"
-            "${PROJECT_SOURCE_DIR}/CMakeModules/GenerateShaderLoweringStamp.cmake"
+    DEPENDS ${lowering_inputs} "${PROJECT_SOURCE_DIR}/CMakeModules/GenerateShaderLoweringStamp.cmake"
     VERBATIM)
 target_sources(video_core PRIVATE "${lowering_stamp}")
 # Shader precache marker: a hash of every source that shapes the SPIR-V built from guest code
@@ -638,9 +634,9 @@ add_custom_command(
     OUTPUT "${emission_stamp}"
     COMMAND ${CMAKE_COMMAND} "-DSOURCE_DIR=${lowering_source_dir}" "-DFILES_FROM=${emission_list}"
             "-DOUTPUT=${emission_stamp}" "-DNAMESPACE=VideoCommon::ShaderWarm"
-            "-DNAME=GeneratedEmissionStamp" "-DCONFIG_HEADER=${lowering_config}"
+            "-DNAME=GeneratedEmissionStamp"
             -P "${PROJECT_SOURCE_DIR}/CMakeModules/GenerateShaderLoweringStamp.cmake"
-    DEPENDS ${emission_inputs} "${emission_list}" "${lowering_config}"
+    DEPENDS ${emission_inputs} "${emission_list}"
             "${PROJECT_SOURCE_DIR}/CMakeModules/GenerateShaderLoweringStamp.cmake"
     VERBATIM)
 target_sources(video_core PRIVATE "${emission_stamp}")
