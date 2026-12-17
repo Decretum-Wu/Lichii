@@ -144,6 +144,14 @@ class SessionTest(unittest.TestCase):
             with self.assertRaises(pc.Hold):
                 pc.check_log(self.log, self.session.title)
 
+    def test_no_game_preflight_is_not_gameplay(self):
+        with self.assertRaises(pc.Hold):
+            pc.check_log(self.log, "preflight")
+        self.log.write_text(CLOSE)
+        pc.check_log(self.log, "preflight")
+        with self.assertRaises(pc.Hold):
+            pc.check_log(self.log, self.session.title)
+
     def test_abnormal_exit(self):
         self.flush(self.session)
         self.ready(self.session)

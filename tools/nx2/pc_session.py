@@ -104,11 +104,12 @@ def check_log(path, title):
             markers.append((function, message.split(" | ", 1)[0]))
         elif message in {"Emulation cleanup completed", "Closing frontend after emulation cleanup"}:
             markers.append((function, message))
-    if markers != [
+    expected = [
         ("BootGame", f"Booting game: {title}"),
         ("OnEmulationStopped", "Emulation cleanup completed"),
         ("closeEvent", "Closing frontend after emulation cleanup"),
-    ]:
+    ]
+    if markers != (expected[-1:] if title == "preflight" else expected):
         raise Hold("missing, duplicated or out-of-order boot and cleanup markers")
 
 

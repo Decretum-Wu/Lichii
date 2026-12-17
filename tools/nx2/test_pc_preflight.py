@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+if sys.platform == "linux":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import pc_preflight as pc
+    import pc_profile
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux preflight")
+class PreflightTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.workspace = self.base / "workspace"
+        self.workspace.mkdir(mode=0o700)
+        self.roots = [self.base / name for name in ["data", "config", "cache"]]
+        data, config, cache = self.roots
+        (data / "keys").mkdir(parents=True)
+        (data / "keys/test.keys").write_bytes(b"dummy")
+        (data / pc.FIRMWARE).mkdir(parents=True)
+        (data / pc.FIRMWARE / "firmware").write_bytes(b"fixture")
+        (data / "nand/user").mkdir()
+        (data / "nand/user/save").write_bytes(b"never staged")
+        config.mkdir()
+        self.ini = config / "qt-config.ini"
+        self.ini.write_text(f"[Data%20Storage]\nnand_directory={data / 'nand'}\n")
+        cache.mkdir()
+        self.package = self.workspace / "package"
+        binary = self.package / "usr/bin"
+        binary.mkdir(parents=True)
+        shutil.copyfile(pc.HERE.parents[1] / "dist" / pc.SWITCHES, binary / pc.SWITCHES)
+        self.revision = "1" * 40
+        self.executable = binary / "lichii"
+        self.executable.write_bytes(self.revision.encode() + b"LICHII_PC_TRIAL\0")
+        self.executable.chmod(0o700)
+        for target, attr, value in [
+                (pc, "default_roots", lambda: self.roots), (pc, "device_args", lambda: []),
+                (pc, "dependencies", lambda path: {}), (pc, "check_idle", lambda: None),
+                (pc, "check_workspace", pc_profile.private_directory),
+                (pc_profile, "RESERVE", 0), (pc, "GIB", 1024)]:
+            override = patch.object(target, attr, value)
+            override.start()
+            self.addCleanup(override.stop)
+
+    def test_dry_package_stages_only_firmware(self):
+        pc.plan(self.workspace, self.revision, 100 * pc.GIB)
+        run = self.workspace / "trial"
+        args = pc.prepare(self.workspace, self.roots, run)
+        self.assertIn("preflight", args)
+        self.assertNotIn("/game/title.nup", args)
+        self.assertTrue((run / "user" / pc.FIRMWARE / "firmware").is_file())
+        self.assertFalse((run / "user/nand/user").exists())
+        self.assertFalse(any((run / "user/keys").iterdir()))
+        self.assertTrue(all(str(p) not in args for p in self.roots))
+        keys_index = args.index("/trial/user/keys")
+        self.assertEqual(args[keys_index - 2], "--ro-bind")
+        self.assertEqual(args[keys_index - 1], str(self.workspace / "backup/0/keys"))
+
+    def test_external_per_title_root_blocks_backup(self):
+        config = self.roots[1] / "custom"
+        config.mkdir()
+        (config / "game.ini").write_text(f"[Data%20Storage]\nsave_directory={self.base}\n")
+        with self.assertRaisesRegex(pc.Hold, "external"):
+            pc.plan(self.workspace, self.revision, 100 * pc.GIB)
+        self.assertFalse((self.workspace / "backup").exists())
+
+    def test_changed_package_or_manifest_blocks_preparation(self):
+        pc.plan(self.workspace, self.revision, 100 * pc.GIB)
+        run = self.workspace / "trial"
+        with self.executable.open("ab") as exe:
+            exe.write(b"changed")
+        with self.assertRaisesRegex(pc.Hold, "package"):
+            pc.prepare(self.workspace, self.roots, run)
+        (self.workspace / "backup/manifest.json").write_bytes(b"{}")
+        with self.assertRaisesRegex(pc.Hold, "manifest"):
+            pc.prepare(self.workspace, self.roots, run)
+        self.assertFalse(run.exists())
+
+    def test_stock_and_wrong_sha_refused(self):
+        with self.assertRaisesRegex(pc.Hold, "guarded"):
+            pc.package_record(self.package, "2" * 40)
+        self.executable.write_bytes(self.revision.encode())
+        with self.assertRaisesRegex(pc.Hold, "guarded"):
+            pc.package_record(self.package, self.revision)
+
+    def test_no_noninteractive_start(self):
+        with open(os.devnull) as devnull, patch.object(sys, "stdin", devnull):
+            with self.assertRaisesRegex(pc.Hold, "interactive"):
+                pc.owner_preflight(self.workspace)
+
+
+if __name__ == "__main__":
+    unittest.main()
