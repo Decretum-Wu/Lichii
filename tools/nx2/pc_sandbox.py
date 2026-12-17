@@ -247,7 +247,10 @@ def probe_qt(workspace, fixture):
     if (fixture.name != "pc_trial_tests" or fixture.resolve(strict=True) != fixture
             or b"LICHII_TEST_FIXTURE\0" not in fixture.read_bytes()):
         raise Hold("expected the synthetic Qt test executable")
-    for scenario in ["clean", "redirect", "extra-switch", "missing-portable"]:
+    redirects = {f"{key}:{target}": (EXPECTED[key], target)
+                 for key in ("DumpDir", "TASDir", "ScreenshotsDir")
+                 for target in ("/protected", EXPECTED["CacheDir"])}
+    for scenario in ["clean", *redirects, "extra-switch", "missing-portable"]:
         with tempfile.TemporaryDirectory(dir=workspace) as tmp:
             root = Path(tmp)
             run = root / "run"
@@ -263,9 +266,10 @@ def probe_qt(workspace, fixture):
             protected = root / "protected"
             protected.mkdir()
             (protected / "title.nup").write_bytes(b"not a game")
-            if scenario == "redirect":
+            if scenario in redirects:
                 ini = run / "user/config/qt-config.ini"
-                ini.write_bytes(ini.read_bytes().replace(b"/trial/user/dump", b"/protected"))
+                source, target = redirects[scenario]
+                ini.write_bytes(ini.read_bytes().replace(source.encode(), target.encode()))
             elif scenario == "extra-switch":
                 (run / "config/lichii").mkdir()
                 (run / "config/lichii" / SWITCHES).write_bytes(b"EDEN_NX2_SPLIT=0\n")

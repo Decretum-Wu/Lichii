@@ -5322,6 +5322,9 @@ void MainWindow::OnConfigure() {
 }
 
 void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started) {
+    if (PcTrial::SettingsLocked()) {
+        return;
+    }
     const auto old_theme = UISettings::values.theme;
     const bool old_discord_presence = UISettings::values.enable_discord_presence.GetValue();
     const auto old_library = CaptureGameListScanSettings();
@@ -5540,6 +5543,9 @@ void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started) {
 }
 
 void MainWindow::OnConfigureTas() {
+    if (PcTrial::SettingsLocked()) {
+        return;
+    }
     ConfigureTasDialog dialog(this);
     const auto result = dialog.exec();
 
@@ -5866,6 +5872,9 @@ bool MainWindow::OpenModStore(QWidget* parent, u64 initial_title_id, const std::
 }
 
 void MainWindow::OpenPerGameConfiguration(u64 title_id, const std::string& file_name) {
+    if (PcTrial::SettingsLocked()) {
+        return;
+    }
     Settings::SetConfiguringGlobal(false);
     ConfigurePerGame dialog(this, title_id, file_name, vk_device_records, *QtCommon::system);
     dialog.LoadFromFile(Core::GetGameFileFromPath(QtCommon::vfs, file_name));
@@ -6156,7 +6165,7 @@ void MainWindow::OnEdenDependencies() {
 }
 
 void MainWindow::OnApplyRecommendedSettings() {
-    if (emulation_running) {
+    if (emulation_running || PcTrial::SettingsLocked()) {
         return;
     }
     // A game can start behind the question; leave its settings alone then.
@@ -6172,7 +6181,7 @@ void MainWindow::OnApplyRecommendedSettings() {
 }
 
 void MainWindow::OnRestorePreviousSettings() {
-    if (emulation_running) {
+    if (emulation_running || PcTrial::SettingsLocked()) {
         return;
     }
     const auto changes = FrontendCommon::RestorePreviousSettings(Settings::values);
@@ -6243,7 +6252,7 @@ void MainWindow::OnExportSettings() {
 
 void MainWindow::OnImportSettings() {
     namespace ST = FrontendCommon::SettingsTransfer;
-    if (emulation_running) {
+    if (emulation_running || PcTrial::SettingsLocked()) {
         return;
     }
     const QString path = QFileDialog::getOpenFileName(
@@ -6285,7 +6294,8 @@ void MainWindow::OnImportSettings() {
 }
 
 void MainWindow::OnUndoSettingsImport() {
-    if (emulation_running || !SettingsTransferDialog::AskUndo(this) || emulation_running) {
+    if (emulation_running || PcTrial::SettingsLocked() || !SettingsTransferDialog::AskUndo(this) ||
+        emulation_running) {
         return;
     }
     SettingsTransferDialog::ShowUndone(

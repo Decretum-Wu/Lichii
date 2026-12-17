@@ -48,6 +48,18 @@ bool TestClose() {
             return false;
         }
     }
+    using namespace Common::FS;
+    for (const auto path : {EdenPath::DumpDir, EdenPath::TASDir, EdenPath::ScreenshotsDir}) {
+        const auto expected = GetEdenPath(path);
+        for (const auto* redirect : {"/protected", "/trial/user/cache"}) {
+            SetEdenPath(path, redirect);
+            if (GetEdenPath(path) != redirect || !request(getpid(), 0) ||
+                PcTrial::SupervisedClose(1) != false) {
+                return false;
+            }
+            SetEdenPath(path, expected);
+        }
+    }
     QFile cache{QStringLiteral("/trial/user/cache/writable")};
     if (!cache.open(QIODevice::WriteOnly | QIODevice::NewOnly) || !request(getpid(), 0) ||
         PcTrial::SupervisedClose(1) != true || PcTrial::SupervisedClose(1).has_value()) {
@@ -66,6 +78,11 @@ int main(int argc, char* argv[]) {
     }
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app{argc, argv};
+    if (!PcTrial::SettingsLocked() || !qunsetenv("LICHII_PC_TRIAL") ||
+        PcTrial::SettingsLocked() || !PcTrial::Check(PcTrial::Stage::Global) ||
+        !qputenv("LICHII_PC_TRIAL", "0000000000000001")) {
+        return 8;
+    }
     LoadNx2Switches(argv[0]);
     Common::FS::CreateEdenPaths();
     QtConfig global;

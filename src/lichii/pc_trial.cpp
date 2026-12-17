@@ -118,6 +118,22 @@ bool SettingsMatch() {
            settings.vertex_input_dynamic_state.GetValue();
 }
 
+QJsonObject ResolvedPaths() {
+    QJsonObject paths;
+    const fs::path root{"/trial/user"};
+    for (const auto& [id, name, relative] : directories) {
+        const auto& path = Common::FS::GetEdenPath(id);
+        const auto expected = *relative ? root / relative : root;
+        std::error_code ec;
+        if (path != expected || fs::canonical(path, ec) != expected ||
+            !fs::is_directory(path, ec)) {
+            return {};
+        }
+        paths.insert(QString::fromLatin1(name), QString::fromStdString(path.string()));
+    }
+    return paths;
+}
+
 bool Verify(PcTrial::Stage stage, std::string_view requested, std::string_view filename,
             u64 title) {
     const bool startup = stage == PcTrial::Stage::Global;
@@ -149,16 +165,9 @@ bool Verify(PcTrial::Stage stage, std::string_view requested, std::string_view f
         !SettingsMatch()) {
         return false;
     }
-    QJsonObject paths;
-    const fs::path root{"/trial/user"};
-    for (const auto& [id, name, relative] : directories) {
-        const auto& path = Common::FS::GetEdenPath(id);
-        const auto expected = *relative ? root / relative : root;
-        if (path != expected || fs::canonical(path, ec) != expected ||
-            !fs::is_directory(path, ec)) {
-            return false;
-        }
-        paths.insert(QString::fromLatin1(name), QString::fromStdString(path.string()));
+    const auto paths = ResolvedPaths();
+    if (paths.isEmpty()) {
+        return false;
     }
     const auto data = QJsonDocument(paths).toJson(QJsonDocument::Compact);
     QFile record{QStringLiteral("/trial/user/log/paths-%1.json").arg(static_cast<int>(stage))};
@@ -168,6 +177,10 @@ bool Verify(PcTrial::Stage stage, std::string_view requested, std::string_view f
 
 } // namespace
 #endif
+
+bool PcTrial::SettingsLocked() {
+    return std::getenv("LICHII_PC_TRIAL") != nullptr;
+}
 
 bool PcTrial::Check(Stage stage, std::string_view filename, u64 title) {
     const char* requested = std::getenv("LICHII_PC_TRIAL");
@@ -190,7 +203,7 @@ bool PcTrial::Check(Stage stage, std::string_view filename, u64 title) {
 std::optional<bool> PcTrial::SupervisedClose(u64 title) {
 #ifdef __linux__
     const char* channel = std::getenv("LICHII_PC_CLOSE_FD");
-    if (!channel || !std::getenv("LICHII_PC_TRIAL")) {
+    if (!channel || !SettingsLocked()) {
         return std::nullopt;
     }
     const auto fd = QByteArray(channel).toInt();
@@ -217,7 +230,7 @@ std::optional<bool> PcTrial::SupervisedClose(u64 title) {
     if (error != std::errc{} || last != message + length || issued > now || issued < now - 5000 ||
         !title || !EnvEquals("LICHII_PC_TRIAL", fmt::format("{:016X}", title)) ||
         !ReadOnly("/game/title.nup") || !ReadOnly("/trial/user/keys") ||
-        !QFile::exists(QStringLiteral("/trial/user/log/paths-2.json")) ||
+        !QFile::exists(QStringLiteral("/trial/user/log/paths-2.json")) || ResolvedPaths().isEmpty() ||
         QApplication::activeModalWidget() || QApplication::activePopupWidget() ||
         std::ranges::any_of(
             QApplication::topLevelWidgets(),
