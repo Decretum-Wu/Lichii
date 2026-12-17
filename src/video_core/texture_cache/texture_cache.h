@@ -4749,23 +4749,28 @@ bool TextureCache<P>::UploadInChunks(Image& image) {
     // A whole upload of a very large image needs a staging buffer of its full size (rounded up to
     // a power of two: 1 GiB for 600 MiB of data), which can fail when memory is tight.
     constexpr u64 min_size = 64_MiB;
-    constexpr u64 chunk_size = 32_MiB;
     constexpr ImageFlagBits excluded = ImageFlagBits::Sparse | ImageFlagBits::Converted |
                                        ImageFlagBits::AcceleratedUpload | ImageFlagBits::Unbacked |
                                        ImageFlagBits::TrimmedLevels;
     if (True(image.flags & excluded) || image.info.type != ImageType::e2D ||
-        MapSizeBytes(image) < min_size) {
+        MapSizeBytes(image) < min_size || !UploadRows(image, 0, image.guest_size_bytes)) {
         return false;
     }
+    runtime.InsertUploadMemoryBarrier();
+    return true;
+}
+
+template <class P>
+bool TextureCache<P>::UploadRows(Image& image, u64 begin, u64 end) {
+    constexpr u64 chunk_size = 32_MiB;
     // A new image gets its layout as a whole first: each chunk's upload only transitions the
     // levels and layers it writes, and a chunk that fails would leave the rest without one.
     runtime.TransitionImageLayout(image);
-    for (u64 offset = 0; offset < image.guest_size_bytes; offset += chunk_size) {
-        const std::array range{
-            std::pair<u64, u64>{offset, std::min<u64>(offset + chunk_size, image.guest_size_bytes)}};
+    for (u64 offset = begin; offset < end; offset += chunk_size) {
+        const std::array range{std::pair{offset, std::min(offset + chunk_size, end)}};
         const auto plan = PlanUnswizzleImageRows(image.gpu_addr, image.info, range);
         if (!plan.layout_valid) {
-            if (offset == 0) {
+            if (offset == begin) {
                 return false; // layout not handled: one staging buffer after all
             }
             continue;
@@ -4785,7 +4790,6 @@ bool TextureCache<P>::UploadInChunks(Image& image) {
         ExecuteUnswizzlePlan(*gpu_memory, plan, staging.mapped_span);
         image.UploadMemory(staging, plan.copies);
     }
-    runtime.InsertUploadMemoryBarrier();
     return true;
 }
 
@@ -5054,6 +5058,19 @@ void TextureCache<P>::UploadLayers(Image& image, std::span<const u32> layers) {
                 host_info.resources.levels -= static_cast<s32>(first_level);
             }
             const size_t layer_size = CalculateUnswizzledSizeBytes(host_info);
+            if (layers.size() == 1 && layer_size >= 64_MiB && !compact &&
+                True(image.flags & ImageFlagBits::SparseLayers) &&
+                False(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::Converted |
+                                     ImageFlagBits::TrimmedLevels)) &&
+                upload_stride == CalculateLayerStride(image.info)) {
+                const u64 begin = u64{layers.front()} * upload_stride;
+                if (UploadRows(image, begin, begin + upload_stride)) {
+                    ++images_uploaded;
+                    uploaded_bytes += upload_stride;
+                    ++layer_uploads;
+                    return;
+                }
+            }
             auto staging = runtime.UploadStagingBuffer(layer_size * layers.size());
             std::vector<BufferImageCopy> copies;
             for (size_t i = 0; i < layers.size(); ++i) {
