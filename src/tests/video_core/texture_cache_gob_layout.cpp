@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <latch>
 #include <limits>
 #include <memory>
@@ -81,6 +82,9 @@ struct TestAsyncBuffer {
 struct TestImage;
 
 struct TestRuntime {
+    std::function<void(std::span<const u8>, std::span<const VideoCommon::BufferImageCopy>)>
+        inspect_upload;
+
     TestAsyncBuffer DownloadStagingBuffer(size_t size, bool deferred = false) {
         REQUIRE(deferred);
         ++downloads;
@@ -232,6 +236,9 @@ struct TestImage : VideoCommon::ImageBase {
         if (runtime == nullptr || !runtime->allow_cpu_uploads) {
             FAIL("Unexpected CPU decode upload");
         }
+        if (runtime->inspect_upload) {
+            runtime->inspect_upload(map.mapped_span, copies);
+        }
         if (True(flags & VideoCommon::ImageFlagBits::SparseTiles)) {
             constexpr u32 bytes_per_texel = 4;
             gpu_bytes.resize(info.size.width * info.size.height * bytes_per_texel);
@@ -372,6 +379,11 @@ VideoCommon::ImageInfo MakeInfo() {
 namespace VideoCommon {
 
 struct TextureCacheTestAccess {
+    template <class C, class I>
+    static void UploadLayer(C& cache, I& image, u32 layer) {
+        cache.UploadLayers(image, std::array{layer});
+    }
+
     template <class C>
     static constexpr auto FirstRecycledCase() {
         return C::RecycledCase::StaleSkip;
@@ -645,6 +657,77 @@ struct Fixture {
 };
 
 } // namespace
+
+TEST_CASE("A large bound BC6H layer uploads in bounded rows without changing its mip chain",
+          "[video_core][texture_cache][sparse_layer_rows]") {
+    using VideoCommon::ImageFlagBits;
+    Fixture f;
+    f.runtime.allow_cpu_uploads = true;
+    auto info = MakeInfo();
+    info.size = {8192, 8192, 1};
+    info.block = {0, 3, 0};
+    info.tile_width_spacing = 4;
+    info.is_sparse = true;
+    info.format = VideoCore::Surface::PixelFormat::BC6H_UFLOAT;
+    info.native_tiling = true;
+    info.resources = {12, 68};
+    info.layer_stride = VideoCommon::CalculateLayerStride(info);
+    constexpr GPUVAddr base = 0x200000;
+    constexpr u32 layer = 2;
+    constexpr u32 page_size = 0x10000;
+    REQUIRE(info.layer_stride == 0x5560000);
+    for (u32 i = 0; i < page_size; ++i) {
+        f.bytes[i] = static_cast<u8>((i * 47 + i / 163 + 17) % 251);
+    }
+    for (u64 off = 0; off < info.layer_stride; off += page_size) {
+        f.memory->Map(base + u64{layer} * info.layer_stride + off, 0x10000, page_size,
+                      Tegra::PTEKind::PITCH, true);
+    }
+    TestImage image{f.runtime, info, base, 0x10000};
+    image.flags = ImageFlagBits::StreamedLayers;
+    std::vector<u8> reference;
+    f.runtime.inspect_upload = [&](std::span<const u8> bytes, auto copies) {
+        REQUIRE(copies.size() == 12);
+        reference.assign(bytes.begin(), bytes.end());
+    };
+    Access::UploadLayer(*f.cache, image, layer);
+    REQUIRE(reference.size() == 89478480);
+
+    image.flags |= ImageFlagBits::SparseLayers | ImageFlagBits::Unbacked;
+    size_t consumed = 0;
+    s32 level = 0;
+    u32 y = 0;
+    f.runtime.inspect_upload = [&](std::span<const u8> bytes, auto copies) {
+        REQUIRE(bytes.size() <= 32 * 1024 * 1024);
+        for (const auto& copy : copies) {
+            REQUIRE(copy.image_subresource.base_layer == static_cast<s32>(layer));
+            REQUIRE(copy.image_subresource.num_layers == 1);
+            REQUIRE(copy.image_subresource.base_level == level);
+            REQUIRE(level < info.resources.levels);
+            const u32 width = info.size.width >> level;
+            REQUIRE(copy.image_offset.x == 0);
+            REQUIRE(copy.image_offset.y == static_cast<s32>(y));
+            REQUIRE(copy.image_extent.width == width);
+            const size_t row_bytes = (width / 4) * 16;
+            for (u32 row = 0; row < copy.image_extent.height / 4; ++row) {
+                const size_t offset = copy.buffer_offset + row * (copy.buffer_row_length / 4) * 16;
+                REQUIRE(offset + row_bytes <= bytes.size());
+                REQUIRE(consumed + row_bytes <= reference.size());
+                REQUIRE(std::memcmp(bytes.data() + offset, reference.data() + consumed,
+                                    row_bytes) == 0);
+                consumed += row_bytes;
+            }
+            y += copy.image_extent.height;
+            if (y == width) {
+                y = 0;
+                ++level;
+            }
+        }
+    };
+    Access::UploadLayer(*f.cache, image, layer);
+    CHECK(level == info.resources.levels);
+    CHECK(consumed == reference.size());
+}
 
 TEST_CASE("A refused sparse tile bind leaves the upload pending for read-only preparation",
           "[video_core][texture_cache][sparse_tile_retry]") {
