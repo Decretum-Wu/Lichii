@@ -173,3 +173,16 @@ class Session:
         write_record(self.directory / "exit.json", {
             "run": self.run_id, "status": status, "log": digest(log), "identity": ready["identity"],
         })
+
+    def authorize_disposable_close(self, child, executable, cwd, write_fd):
+        """Write one short-lived confirmation for the guarded child's normal Qt close only."""
+        ready = json.loads((self.directory / "close-ready.json").read_bytes())
+        if (not re.fullmatch("[0-9A-F]{16}", self.title) or self.title == "0000000000000000"
+                or ready["identity"] != asdict(self.identity) or ready["run"] != self.run_id
+                or ready["title"] != self.title or ready["route"] != self.route
+                or ready["end"] != digest(self.directory / "end.json")
+                or Identity.read(child, executable, cwd) != self.identity):
+            raise Hold("close authorization does not match the verified child")
+        ticket = f"{child.pid}:{self.title}:{time.monotonic_ns() // 1_000_000}".encode()
+        if os.write(write_fd, ticket) != len(ticket):
+            raise Hold("incomplete close authorization")

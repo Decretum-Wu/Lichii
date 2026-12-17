@@ -128,6 +128,21 @@ class SessionTest(unittest.TestCase):
         self.assertIsNone(self.child.poll())
         self.assertFalse((self.root / "exit.json").exists())
 
+    def test_disposable_close_bound_to_verified_identity(self):
+        self.flush(self.session)
+        self.ready(self.session)
+        read_fd, write_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        self.addCleanup(os.close, read_fd)
+        self.addCleanup(os.close, write_fd)
+        for wrong in [replace(self.session, title="preflight"), replace(self.session, run_id="old")]:
+            with self.assertRaises(pc.Hold):
+                wrong.authorize_disposable_close(self.child, self.exe, self.root, write_fd)
+        with self.assertRaises(BlockingIOError):
+            os.read(read_fd, 96)
+        self.session.authorize_disposable_close(self.child, self.exe, self.root, write_fd)
+        self.assertTrue(os.read(read_fd, 96).startswith(f"{self.child.pid}:{self.session.title}:".encode()))
+        self.assertIsNone(self.child.poll())
+
     def test_false_success_exit_zero(self):
         self.flush(self.session)
         self.ready(self.session)

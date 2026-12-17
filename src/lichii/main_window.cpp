@@ -8294,6 +8294,12 @@ void MainWindow::SetFPSSuffix() {
 }
 
 bool MainWindow::ConfirmClose() {
+    if (QtCommon::emu_thread && std::getenv("LICHII_PC_TRIAL")) {
+        const auto title = QtCommon::system->GetApplicationProcessProgramID();
+        if (const auto close = PcTrial::SupervisedClose(title)) {
+            return *close;
+        }
+    }
     if (QtCommon::emu_thread == nullptr ||
         UISettings::values.confirm_before_stopping.GetValue() == ConfirmStop::Ask_Never)
         return true;

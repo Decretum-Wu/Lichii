@@ -5,12 +5,19 @@
 
 #ifdef __linux__
 #include <algorithm>
+#include <charconv>
+#include <chrono>
 #include <filesystem>
+#include <QApplication>
+#include <QDialog>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <fcntl.h>
 #include <fmt/format.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <unistd.h>
 #include "common/fs/fs_paths.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
@@ -58,6 +65,29 @@ constexpr Directory directories[] = {
 bool ReadOnly(const char* path) {
     struct statvfs info{};
     return statvfs(path, &info) == 0 && (info.f_flag & ST_RDONLY) != 0;
+}
+
+bool GuestStorageIdle() {
+    std::error_code ec;
+    for (fs::directory_iterator it{"/proc/self/fd", ec}, end; it != end && !ec; it.increment(ec)) {
+        const auto path = fs::read_symlink(it->path(), ec);
+        if (ec == std::errc::no_such_file_or_directory) {
+            ec.clear();
+            continue;
+        }
+        if (ec) {
+            return false;
+        }
+        if (path.native().starts_with("/trial/user/nand/") ||
+            path.native().starts_with("/trial/user/sdmc/") ||
+            path.native().starts_with("/trial/user/load/")) {
+            const int flags = fcntl(std::atoi(it->path().filename().c_str()), F_GETFL);
+            if (flags == -1 || (flags & O_ACCMODE) != O_RDONLY) {
+                return false;
+            }
+        }
+    }
+    return !ec;
 }
 
 bool EnvEquals(const char* name, std::string_view expected) {
@@ -155,4 +185,51 @@ bool PcTrial::Check(Stage stage, std::string_view filename, u64 title) {
     static_cast<void>(title);
 #endif
     return false;
+}
+
+std::optional<bool> PcTrial::SupervisedClose(u64 title) {
+#ifdef __linux__
+    const char* channel = std::getenv("LICHII_PC_CLOSE_FD");
+    if (!channel || !std::getenv("LICHII_PC_TRIAL")) {
+        return std::nullopt;
+    }
+    const auto fd = QByteArray(channel).toInt();
+    struct stat info{};
+    const int flags = fcntl(fd, F_GETFL);
+    if (fd < 3 || flags == -1 || !(flags & O_NONBLOCK) || fstat(fd, &info) != 0 ||
+        !S_ISFIFO(info.st_mode)) {
+        return false;
+    }
+    char message[96];
+    const auto length = read(fd, message, sizeof(message));
+    if (length == 0 || (length < 0 && errno == EAGAIN)) {
+        return std::nullopt;
+    }
+    const auto prefix = fmt::format("{}:{:016X}:", getpid(), title);
+    if (length < 0 || !std::string_view{message, static_cast<size_t>(length)}.starts_with(prefix)) {
+        return false;
+    }
+    s64 issued{};
+    const auto [last, error] = std::from_chars(message + prefix.size(), message + length, issued);
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch())
+                         .count();
+    if (error != std::errc{} || last != message + length || issued > now || issued < now - 5000 ||
+        !title || !EnvEquals("LICHII_PC_TRIAL", fmt::format("{:016X}", title)) ||
+        !ReadOnly("/game/title.nup") || !ReadOnly("/trial/user/keys") ||
+        !QFile::exists(QStringLiteral("/trial/user/log/paths-2.json")) ||
+        QApplication::activeModalWidget() || QApplication::activePopupWidget() ||
+        std::ranges::any_of(
+            QApplication::topLevelWidgets(),
+            [](const QWidget* widget) {
+                return widget->isVisible() && qobject_cast<const QDialog*>(widget);
+            }) ||
+        !GuestStorageIdle()) {
+        return false;
+    }
+    return true;
+#else
+    static_cast<void>(title);
+    return std::nullopt;
+#endif
 }

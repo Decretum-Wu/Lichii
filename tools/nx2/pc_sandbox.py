@@ -276,6 +276,7 @@ def probe_qt(workspace, fixture):
                 args.extend(["--ro-bind", str(protected), "/trial/user/keys"])
             args.extend([
                 "--ro-bind", str(protected), "/protected", "--ro-bind", str(protected), "/game",
+                "--ro-bind", "/etc/fonts", "/etc/fonts",
                 "--ro-bind", str(fixture), str(EXECUTABLE), "--ro-bind", "/etc/ld.so.cache",
                 "/etc/ld.so.cache", "--setenv", "LICHII_PC_TRIAL", "0000000000000001",
                 "--setenv", "LICHII_TEST_FIXTURE", "pc-trial-synthetic-v1",
