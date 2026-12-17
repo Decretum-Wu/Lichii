@@ -1334,6 +1334,17 @@ private:
     u64 m_destroy_leftovers{}; ///< GPU ranges 102 unmapped besides the memory's own address
     u64 m_tile_bytes{}; ///< Sparse region pages a tile maps right now
 
+    bool IsWorldMapStaging(const SparseRegion& region, const SparseMapRequest& request) const {
+        if (!region.gpu_only || request.memory_handle == 0 || request.no_write ||
+            !request.cacheable || request.kind == request.fallback_kind ||
+            request.size != region.size || request.size % Tegra::Nx2SparseTileSize != 0 ||
+            region.blocks.size() != 1 || region.blocks.front() != BlockEmpty) {
+            return false;
+        }
+        const auto* const process = system.ApplicationProcess();
+        return process && process->GetProgramId() == Settings::MarioKartWorldProgramId;
+    }
+
     void ApplySparseMapRequest(const SparseMapRequest& request) {
         ++m_tile_requests;
         if (request.size == 0) {
@@ -1357,7 +1368,9 @@ private:
                 region = &it->second;
             }
         }
-        if (const auto gpu_only = GpuOnlyRegionOf(gpu_address, size)) {
+        const bool publish = region && region->gpu_only && region->tiles;
+        if (const auto gpu_only = GpuOnlyRegionOf(gpu_address, size);
+            gpu_only && !publish && (!region || !IsWorldMapStaging(*region, request))) {
             ApplyGpuOnlyRequest(*gpu_only, request);
             return;
         }
@@ -1366,7 +1379,7 @@ private:
             LOG_DEBUG(Service, "nx2:gpu 216 unmap [{:#x}, +{:#x}]", gpu_address, size);
             if (region != nullptr) {
                 Tegra::Nx2SparseTilesMapped(start, gpu_address - start, size, false);
-                registry.MapSparseTile(gpu_address, 0, size);
+                registry.MapSparseTile(gpu_address, 0, size, publish);
                 MarkTiles(*region, gpu_address - start, size, false);
             } else {
                 registry.Unmap(gpu_address, size);
@@ -1403,7 +1416,7 @@ private:
             Tegra::Nx2SparseBlockWritten(start, block);
         }
         Tegra::Nx2SparseTilesMapped(start, gpu_address - start, size, true);
-        registry.MapSparseTile(gpu_address, cpu_address, size);
+        registry.MapSparseTile(gpu_address, cpu_address, size, publish);
         MarkTiles(*region, gpu_address - start, size, true);
     }
 

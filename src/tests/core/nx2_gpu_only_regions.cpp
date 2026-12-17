@@ -347,7 +347,7 @@ void WithGpuOnlyRegion(u64 program_id, const auto& exercise) {
             events.unmaps.emplace_back(gpu, sz);
         },
         {}, {}, {},
-        [&](u64 gpu, u64 cpu, u64 sz, bool publish = false) {
+        [&](u64 gpu, u64 cpu, u64 sz, bool publish) {
             std::scoped_lock lk{events.mutex};
             events.tiles.emplace_back(gpu, cpu, sz, publish);
         });
