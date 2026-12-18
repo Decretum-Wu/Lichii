@@ -146,3 +146,36 @@ TEST_CASE("NX2 vsync timer steps in only when the display stops", "[core][nx2_pr
     REQUIRE_FALSE(TimerVsyncSignals(Start, 20, Start + 100ms, OneVblank));
     REQUIRE(TimerVsyncSignals(Start, 20, Start + 101ms, OneVblank));
 }
+
+TEST_CASE("NX2 display refresh rate follows 120 Hz capability and caps",
+          "[core][nx2_present_pacer]") {
+    using Service::Nx2DisplayRefreshRateHz;
+    using Service::Nx2DisplayRefreshRateWireMode;
+    using Service::Nx2EffectivePresentRefreshRate;
+
+    // Default 60 Hz until the game requests 120 Hz capability.
+    REQUIRE(Nx2DisplayRefreshRateHz(false, true, false, 0, 0) == 60);
+    REQUIRE(Nx2DisplayRefreshRateWireMode(60) == 1);
+
+    // Uncapped / Target_Auto / Target_120 honors 120 Hz capability.
+    REQUIRE(Nx2DisplayRefreshRateHz(true, true, false, 0, 0) == 120);
+    REQUIRE(Nx2DisplayRefreshRateHz(true, true, false, 0, 120) == 120);
+    REQUIRE(Nx2DisplayRefreshRateHz(true, true, false, 120, 0) == 120);
+    REQUIRE(Nx2DisplayRefreshRateHz(true, true, false, 240, 0) == 120);
+    REQUIRE(Nx2DisplayRefreshRateWireMode(120) == 2);
+
+    // Caps below 120 Hz, online lock, or EDEN_NX2_DISPLAY_120=0 keep 60 Hz.
+    REQUIRE(Nx2DisplayRefreshRateHz(true, false, false, 0, 0) == 60);
+    REQUIRE(Nx2DisplayRefreshRateHz(true, true, true, 0, 0) == 60);
+    REQUIRE(Nx2DisplayRefreshRateHz(true, true, false, 60, 0) == 60);
+    REQUIRE(Nx2DisplayRefreshRateHz(true, true, false, 90, 0) == 60);
+    REQUIRE(Nx2DisplayRefreshRateHz(true, true, false, 0, 30) == 60);
+    REQUIRE(Nx2DisplayRefreshRateHz(true, true, false, 0, 60) == 60);
+    REQUIRE(Nx2DisplayRefreshRateHz(true, true, false, 0, 90) == 60);
+
+    // PresentInterval never paces faster than the active display refresh rate.
+    REQUIRE(Nx2EffectivePresentRefreshRate(120, 60) == 60);
+    REQUIRE(Nx2EffectivePresentRefreshRate(60, 60) == 60);
+    REQUIRE(Nx2EffectivePresentRefreshRate(120, 120) == 120);
+    REQUIRE(Nx2EffectivePresentRefreshRate(60, 120) == 60);
+}

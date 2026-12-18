@@ -2196,7 +2196,7 @@ public:
             {232, &INx2Vi2Session::StubReplyZeroed, "Unknown232"},
             {251, &INx2Vi2Session::StubReplyZeroed, "Unknown251"},
             {252, &INx2Vi2Session::StubReplyZeroed, "Unknown252"},
-            {301, &INx2Vi2Session::StubReplyZeroed, "Unknown301"},
+            {301, &INx2Vi2Session::SetDisplayModeCapability, "SetDisplayModeCapability"},
             {302, &INx2Vi2Session::StubReplyZeroed, "Unknown302"},
             {351, &INx2Vi2Session::StubReplyZeroed, "Unknown351"},
             {352, &INx2Vi2Session::StubReplyZeroed, "Unknown352"},
@@ -2412,17 +2412,19 @@ private:
             }
             m_stats.last_present = entered;
             if (++m_stats.presents == 600) {
+                const u32 stats_hz = m_active_display_hz;
                 LOG_INFO(Service,
                          "nx2:vi2 last 600 presents: frame {} us (max {}, {} over 100 ms), "
                          "blocked on the GPU fence {} us (max {}), composite {} us, vblank "
                          "pacing {} us, {} ran a frame ahead, {} vblanks asked ({}% of real "
-                         "time at 60 Hz)",
+                         "time at {} Hz)",
                          m_stats.frame_us / 599, m_stats.max_frame_us, m_stats.hitches,
                          m_stats.fence_us / 600, m_stats.max_fence_us, m_stats.composite_us / 600,
                          m_stats.pace_us / 600, m_stats.ran_ahead, m_stats.vblanks,
-                         m_stats.frame_us > 0 ? m_stats.vblanks * 1'000'000 / 60 * 100 /
-                                                    m_stats.frame_us
-                                              : 0);
+                         m_stats.frame_us > 0
+                             ? m_stats.vblanks * 1'000'000 / stats_hz * 100 / m_stats.frame_us
+                             : 0,
+                         stats_hz);
                 m_stats = {.last_present = entered};
             }
         }
@@ -2517,7 +2519,7 @@ private:
     Nx2PresentPacer m_present_pacer;
     bool m_present_online_locked{};
     bool m_unpaced_cap_logged{};
-    u32 m_swap_word{};
+    u64 m_swap_word{};
 
     // Mario Kart World's 60 FPS mode with the 30 FPS fallback (loader/nso.cpp): the game reads its
     // frame mode from `address` each frame. Three frames in a row over 19 ms at 60 switch it to 30
@@ -2810,19 +2812,18 @@ private:
         if (forced_interval != 0 && !online_locked) {
             swap_interval = forced_interval;
         }
-        const u32 refresh_rate = (timing & 0xffff) >= 30 && (timing & 0xffff) <= 240 ? timing & 0xffff : 60;
+        const u32 configured_fps_limit = ConfiguredFpsLimit();
+        const u32 fps_limit = online_locked ? Settings::OnlineFrameRate : configured_fps_limit;
+        UpdateDisplayRefreshRate(fps_limit, online_locked);
+        const u32 requested_refresh =
+            (timing & 0xffff) >= 30 && (timing & 0xffff) <= 240 ? timing & 0xffff : 60;
+        const u32 refresh_rate =
+            Nx2EffectivePresentRefreshRate(requested_refresh, m_active_display_hz);
         if (trace) {
             m_frame_trace.interval = swap_interval;
             m_frame_trace.refresh = refresh_rate;
             m_frame_trace.forced = online_locked ? 0 : forced_interval;
         }
-        static const u32 forced_fps_limit = [] {
-            const char* value = std::getenv("EDEN_NX2_FPS_LIMIT");
-            return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 0U;
-        }();
-        const u32 configured_fps_limit =
-            forced_fps_limit != 0 ? forced_fps_limit : Settings::values.fps_limit.GetValue();
-        const u32 fps_limit = online_locked ? Settings::OnlineFrameRate : configured_fps_limit;
         // The display starts this session's frames (HostVsync) only for a game whose frame rate
         // is unlocked, no faster than the FPS limit. A locked game counts vsync events to time
         // itself, so it keeps the timer's fixed rate.
@@ -2851,10 +2852,13 @@ private:
             Tegra::g_nx2_guest_frame_interval_ns.store(0, std::memory_order_relaxed);
             return std::nullopt;
         }
-        if (timing != std::exchange(m_swap_word, timing)) {
+        const u64 swap_key = (u64{refresh_rate} << 32) | timing;
+        if (swap_key != std::exchange(m_swap_word, swap_key)) {
             LOG_INFO(Service,
-                     "nx2:vi2 present #{} swap interval {} at {} Hz, FPS limit {} (word 12 = {:#x})",
-                     m_presents, swap_interval, refresh_rate, fps_limit, timing);
+                     "nx2:vi2 present #{} swap interval {} at {} Hz (display {} Hz), FPS limit {} "
+                     "(word 12 = {:#x})",
+                     m_presents, swap_interval, refresh_rate, m_active_display_hz, fps_limit,
+                     timing);
         }
         const auto vblank_interval =
             event_rate    ? std::chrono::nanoseconds{1'000'000'000LL / Nx2VsyncRateHz(online_locked)}
@@ -3242,12 +3246,73 @@ private:
                              static_cast<u32>(AvailableSlots >> 32), 0, 0, 0, 0});
     }
 
-    // nn::vi2::QueryDisplayRefreshRate(display name): u32 refresh rate in Hz, then a bool (a u64
-    // in all). nn::vi::detail::DefaultDisplay::QueryRefreshRate takes only -1, 60 or 120 and fails
-    // on anything else; Minecraft polls it and never draws while it fails. A one-word reply left
-    // the bool to whatever the message buffer held.
+    static constexpr u64 DefaultDisplayName = 0x00746c7561666564ULL; // "default"
+
+    static bool Allow120HzDisplay() {
+        static const bool allow = [] {
+            const char* value = std::getenv("EDEN_NX2_DISPLAY_120");
+            return value == nullptr || value[0] != '0';
+        }();
+        return allow;
+    }
+
+    static u32 ConfiguredFpsLimit() {
+        static const u32 forced_fps_limit = [] {
+            const char* value = std::getenv("EDEN_NX2_FPS_LIMIT");
+            return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 0U;
+        }();
+        return forced_fps_limit != 0 ? forced_fps_limit : Settings::values.fps_limit.GetValue();
+    }
+
+    u32 ComputeDisplayRefreshRateHz(u32 fps_limit, bool online_locked) const {
+        const bool cap_120hz = (m_display_capabilities & Nx2DisplayCapability120Hz) != 0;
+        return Nx2DisplayRefreshRateHz(cap_120hz, Allow120HzDisplay(), online_locked, fps_limit,
+                                       Settings::HostFrameRateCap(true));
+    }
+
+    void UpdateDisplayRefreshRate(u32 fps_limit, bool online_locked) {
+        const u32 hz = ComputeDisplayRefreshRateHz(fps_limit, online_locked);
+        if (hz == m_active_display_hz) {
+            return;
+        }
+        const u32 previous = std::exchange(m_active_display_hz, hz);
+        m_vsync->display_refresh_hz.store(hz, std::memory_order_relaxed);
+        LOG_INFO(Service, "nx2:vi2 display refresh rate {} -> {} Hz (120 Hz capability: {})",
+                 previous, hz, (m_display_capabilities & Nx2DisplayCapability120Hz) != 0);
+        for (u32 index = 0; index < m_native_events.size(); ++index) {
+            if (((m_refresh_rate_slots >> index) & 1U) != 0 && m_native_events[index]) {
+                m_native_events[index]->Signal(system.Kernel());
+            }
+        }
+    }
+
+    void UpdateDisplayRefreshRate() {
+        const bool online_locked = Settings::OnlineSpeedLocked();
+        const u32 fps_limit =
+            online_locked ? Settings::OnlineFrameRate : ConfiguredFpsLimit();
+        UpdateDisplayRefreshRate(fps_limit, online_locked);
+    }
+
+    // 301(u64 display name, u64 value, u64 mask): updates display mode capability bits (bit 1 =
+    // 120 Hz capability, bit 63 = VRR). Signals bound refresh-rate events when the active rate
+    // changes between 60 and 120 Hz.
+    void SetDisplayModeCapability(HLERequestContext& ctx) {
+        const auto* w = ctx.CommandBuffer();
+        const u64 name = u64{w[2]} | (u64{w[3]} << 32);
+        const u64 value = u64{w[4]} | (u64{w[5]} << 32);
+        const u64 mask = u64{w[6]} | (u64{w[7]} << 32);
+        if (name == DefaultDisplayName) {
+            m_display_capabilities = (m_display_capabilities & ~mask) | (value & mask);
+            UpdateDisplayRefreshRate();
+        }
+        TipcReplyWords(ctx, {});
+    }
+
+    // nn::vi2::QueryDisplayRefreshRate(display name): u64 mode bit (1 = 60 Hz, 2 = 120 Hz,
+    // 1ULL << 63 = VRR). The SDK decodes 1 -> 60 Hz, 2 -> 120 Hz, (1 << 63) -> -1.
     void QueryDisplayRefreshRate(HLERequestContext& ctx) {
-        TipcReplyWords(ctx, {60, 0});
+        UpdateDisplayRefreshRate();
+        TipcReplyWords(ctx, {Nx2DisplayRefreshRateWireMode(m_active_display_hz), 0});
     }
 
     // The HDR output the guest is told about: the HDR settings combined with the state of the
@@ -3449,6 +3514,7 @@ private:
         LOG_INFO(Service, "nx2:vi2 261 native event {} -> vsync", index);
         if (index < m_native_events.size() && m_native_events[index]) {
             SetVsyncSlot(index, true);
+            m_refresh_rate_slots &= ~(1U << index);
             m_hdr_status_slots &= ~(1U << index);
             m_hdr_paper_white_slots &= ~(1U << index);
         }
@@ -3468,6 +3534,7 @@ private:
             SetVsyncSlot(index, false);
             const u32 command = ctx.GetCommand();
             const u32 bit = 1U << index;
+            m_refresh_rate_slots = (m_refresh_rate_slots & ~bit) | (command == 263 ? bit : 0);
             m_hdr_status_slots = (m_hdr_status_slots & ~bit) | (command == 265 ? bit : 0);
             m_hdr_paper_white_slots = (m_hdr_paper_white_slots & ~bit) | (command == 267 ? bit : 0);
             m_native_events[index]->Signal(system.Kernel());
@@ -3481,6 +3548,7 @@ private:
         LOG_INFO(Service, "nx2:vi2 {} native event {} unbound", ctx.GetCommand(), index);
         if (index < m_native_events.size() && m_native_events[index]) {
             SetVsyncSlot(index, false);
+            m_refresh_rate_slots &= ~(1U << index);
             m_hdr_status_slots &= ~(1U << index);
             m_hdr_paper_white_slots &= ~(1U << index);
         }
@@ -3515,7 +3583,10 @@ private:
     void StartVsyncTimer() {
         if (!m_vsync_timer) {
             // The game starts frames on this event, so its rate is the frame rate limit.
-            const u32 vsync_hz = Nx2VsyncRateHz(Settings::OnlineSpeedLocked());
+            const bool online_locked = Settings::OnlineSpeedLocked();
+            const u32 vsync_hz =
+                (std::max)(Nx2VsyncRateHz(online_locked),
+                           online_locked ? 60U : m_vsync->display_refresh_hz.load(std::memory_order_relaxed));
             const std::chrono::nanoseconds VblankInterval{1'000'000'000LL / vsync_hz};
             LOG_INFO(Service, "nx2:vi2 vsync rate: {} Hz", vsync_hz);
             m_vsync_timer = Core::Timing::CreateEvent(
@@ -3523,8 +3594,11 @@ private:
                 [vsync_state = m_vsync, &kernel = system.Kernel(), previous_interval = VblankInterval](
                     s64 scheduled,
                     std::chrono::nanoseconds late) mutable -> std::optional<std::chrono::nanoseconds> {
-                    const std::chrono::nanoseconds interval{
-                        1'000'000'000LL / Nx2VsyncRateHz(Settings::OnlineSpeedLocked())};
+                    const bool locked = Settings::OnlineSpeedLocked();
+                    const u32 rate_hz =
+                        (std::max)(Nx2VsyncRateHz(locked),
+                                   locked ? 60U : vsync_state->display_refresh_hz.load(std::memory_order_relaxed));
+                    const std::chrono::nanoseconds interval{1'000'000'000LL / rate_hz};
                     if (interval != std::exchange(previous_interval, interval)) {
                         return interval + late;
                     }
@@ -3597,6 +3671,7 @@ private:
         s64 trace_max_late{};
         u64 trace_callbacks{}, trace_late_callbacks{};
         std::atomic<u64> trace_present{};
+        std::atomic<u32> display_refresh_hz{60};
     };
     std::shared_ptr<VsyncState> m_vsync = std::make_shared<VsyncState>();
     std::shared_ptr<Core::Timing::EventType> m_vsync_timer;
@@ -3605,6 +3680,9 @@ private:
     u64 m_shown_layout{}; // image and crop size last logged
     u64 m_logged_hdr_output{~u64{}}; // HDR status last logged
     u64 m_hdr_generation{}; // DisplayHdrMonitor generation NotifyHdrChange last saw
+    u64 m_display_capabilities{};
+    u32 m_active_display_hz{60};
+    u32 m_refresh_rate_slots{};
     u32 m_hdr_status_slots{};
     u32 m_hdr_paper_white_slots{};
     Nx2HdrNotifications m_hdr_notifications;
