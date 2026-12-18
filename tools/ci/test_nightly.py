@@ -90,6 +90,8 @@ FAKE_GH = textwrap.dedent(
         }
 
     if args[0] == "api":
+        if "--slurp" in args and ("--jq" in args or "-q" in args):
+            fail(1, "the `--slurp` option is not supported with `--jq` or `--template`")
         endpoint = next(a for a in args[1:] if a.startswith("repos/"))
         method = option("--method", "GET")
 
@@ -109,6 +111,13 @@ FAKE_GH = textwrap.dedent(
             # Drafts appear before published releases, newest first.
             ordered = sorted(state["releases"], key=lambda r: (not r["draft"], -r["id"]))
             out([ordered] if "--slurp" in args else ordered)
+
+        elif method == "GET" and "/releases/" in endpoint and "/releases/tags/" not in endpoint:
+            rid = int(endpoint.rsplit("/", 1)[1])
+            rel = find_release_by_id(rid)
+            if not rel:
+                fail(1, "gh: Not Found (HTTP 404)")
+            out(rel)
 
         elif method == "DELETE" and "/releases/assets/" in endpoint:
             aid = int(endpoint.rsplit("/", 1)[1])
@@ -181,6 +190,9 @@ FAKE_GH = textwrap.dedent(
                 # GitHub sets published_at once, when a draft transitions to published.
                 rel["published_at"] = now_iso()
             rel["updated_at"] = now_iso()
+            if state.get("fail_after_publish_commit_times", 0) > 0 and not rel["draft"] and rel["tag_name"] == "nightly":
+                state["fail_after_publish_commit_times"] -= 1
+                fail(1, "gh: Gateway Timeout after commit (HTTP 504)")
             out(rel)
 
         elif method == "GET" and "/git/ref/tags/" in endpoint:
@@ -695,14 +707,26 @@ class NightlyScripts(unittest.TestCase):
         self.assertIn("/releases/download/nightly/a.zip", mid["releases"][0]["body"])
         self.assertEqual([a["name"] for a in mid["releases"][0]["assets"]], ["a.zip"])
 
-        # Exhausted retries on final tag move also roll back the archive cleanly.
+        # Exhausted retries on final tag move also roll back the archive cleanly even when ref
+        # writes keep failing, because refs/tags/nightly never moved away from OLD.
         old_rel3 = self.release_of(OLD, "a.zip", rid=44, built="2026-12-18 12:42 UTC")
-        self.save(head=NEW, tags={"nightly": OLD}, fail_move_nightly_times=3, releases=[old_rel3])
+        self.save(head=NEW, tags={"nightly": OLD}, fail_move_nightly_times=10, releases=[old_rel3])
         result_tag = self.publish(NEW, notes, "a.zip", title="Nightly · 19 Dec 2026 · 00:42 UTC")
         self.assertNotEqual(result_tag.returncode, 0)
         mid_tag = self.load()
         self.assertEqual(mid_tag["tags"], {"nightly": OLD})
         self.assertEqual([r["tag_name"] for r in mid_tag["releases"]], ["nightly"])
+
+        # If draft publication committed on GitHub before returning errors across retries, do NOT
+        # roll back the nightly ref away from the newly published release.
+        old_rel4 = self.release_of(OLD, "a.zip", rid=45, built="2026-12-18 12:42 UTC")
+        self.save(head=NEW, tags={"nightly": OLD}, fail_after_publish_commit_times=5, releases=[old_rel4])
+        result_commit = self.publish(NEW, notes, "a.zip", title="Nightly · 19 Dec 2026 · 00:42 UTC")
+        self.assertEqual(result_commit.returncode, 0, result_commit.stderr)
+        committed = self.load()
+        self.assertEqual(committed["tags"], {"nightly-2026-12-18": OLD, "nightly": NEW})
+        self.assertEqual({r["tag_name"] for r in committed["releases"]},
+                         {"nightly-2026-12-18", "nightly"})
 
         # Subsequent retry completes the rollover cleanly.
         mid["fail_publish_draft_times"] = 0
@@ -750,13 +774,18 @@ class NightlyScripts(unittest.TestCase):
         existing_archive = self.release_of(OLD, "old.zip", rid=10, tag="nightly-2026-12-18",
                                            built="2026-12-18 00:42 UTC")
         live = self.release_of(NEW, "a.zip", rid=42, tag="nightly", built="2026-12-18 12:42 UTC")
-        self.save(head=THIRD, tags={"nightly-2026-12-18": OLD, "nightly": NEW},
+        # Also test a bare git ref without a release occupying -2: must pick -3 without overwriting -2.
+        self.save(head=THIRD,
+                  tags={"nightly-2026-12-18": OLD, "nightly-2026-12-18-2": OLD, "nightly": NEW},
                   releases=[existing_archive, live])
         notes = make_notes(THIRD, built="2026-12-19 00:42 UTC", assets=("a.zip",))
         result = self.publish(THIRD, notes, "a.zip", title="Nightly · 19 Dec 2026 · 00:42 UTC")
         self.assertEqual(result.returncode, 0, result.stderr)
-        tags = {r["tag_name"] for r in self.load()["releases"]}
-        self.assertEqual(tags, {"nightly-2026-12-18", "nightly-2026-12-18-2", "nightly"})
+        state = self.load()
+        self.assertEqual({r["tag_name"] for r in state["releases"]},
+                         {"nightly-2026-12-18", "nightly-2026-12-18-3", "nightly"})
+        self.assertEqual(state["tags"]["nightly-2026-12-18-2"], OLD)
+        self.assertEqual(state["tags"]["nightly-2026-12-18-3"], NEW)
 
     def test_refuses_stale_older_day_retry(self):
         live = self.release_of(NEW, "a.zip", rid=42, built="2026-12-19 00:42 UTC")
@@ -766,6 +795,15 @@ class NightlyScripts(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.load()["releases"][0]["tag_name"], "nightly")
         self.assertIn(NEW, self.load()["releases"][0]["body"])
+
+    def test_refuses_stale_older_day_retry_when_nightly_missing_but_newer_archive_exists(self):
+        archived = self.release_of(NEW, "a.zip", rid=42, tag="nightly-2026-12-20",
+                                   built="2026-12-20 00:42 UTC")
+        self.save(head=OLD, tags={"nightly-2026-12-20": NEW}, releases=[archived])
+        stale_notes = make_notes(OLD, built="2026-12-19 23:55 UTC", assets=("a.zip",))
+        result = self.publish(OLD, stale_notes, "a.zip", title="Nightly · 19 Dec 2026 · 23:55 UTC")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([r["tag_name"] for r in self.load()["releases"]], ["nightly-2026-12-20"])
 
     def test_refuses_bad_sha_missing_commit_or_missing_built_timestamp(self):
         self.save(head=NEW, tags={"nightly": OLD})

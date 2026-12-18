@@ -1278,6 +1278,10 @@ jobs:
           set -euo pipefail
           if [ "$NIGHTLY" = true ]; then
             tag=nightly
+            if [[ -z "$BUILT" && "$GITHUB_RUN_ATTEMPT" -gt 1 ]]; then
+              echo "::error::The build time of this rerun is unknown; start a new nightly run."
+              exit 1
+            fi
             built="${BUILT:-$(date -u '+%Y-%m-%d %H:%M UTC')}"
             intro="Nightly build of \`${GITHUB_REF_NAME}\` at ${GITHUB_SHA}, built ${built}.
 

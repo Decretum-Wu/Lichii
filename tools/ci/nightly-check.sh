@@ -79,7 +79,7 @@ fi
 
 if [ "$nightly_missing" = true ]; then
     has_archived=$(gh api --paginate --slurp "repos/$repo/releases?per_page=100" \
-        --jq '[.[][] | select(.draft == false and ((.tag_name // "") | test("^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}")))] | length > 0')
+        | jq -r '[.[][] | select(.draft == false and ((.tag_name // "") | test("^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}")))] | length > 0')
     if [ "$has_archived" = true ]; then
         decision true "Recovery: nightly release is missing while archived nightly releases exist; rebuilding $branch at $head."
     fi
