@@ -4227,20 +4227,18 @@ ImageId TextureCache<P>::DmaImageId(const Tegra::DMA::ImageOperand& operand,
         // Don't accelerate 3D images.
         return NULL_IMAGE_ID;
     }
-    if (is_upload && operand.remap != Tegra::DMA::RemapKind::Identity) {
-        return NULL_IMAGE_ID;
-    }
-    if (!is_upload && !image.info.dma_downloaded) {
-        // Force a full sync.
-        image.info.dma_downloaded = true;
-        return NULL_IMAGE_ID;
-    }
     const auto base = image.TryFindBase(operand.address);
     if (!base) {
         return NULL_IMAGE_ID;
     }
     const Extent3D level_size = MipSize(image.info.size, base->level);
-    if (!IsDmaImageCopyValid(image.info.format, level_size, operand, copy_info, buffer_operand)) {
+    if (!IsDmaImageCopyValid(image.info.format, level_size, operand, copy_info, buffer_operand,
+                             is_upload)) {
+        return NULL_IMAGE_ID;
+    }
+    if (!is_upload && !image.info.dma_downloaded) {
+        // Force a full sync.
+        image.info.dma_downloaded = true;
         return NULL_IMAGE_ID;
     }
     return dst_id;

@@ -880,15 +880,17 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffe
     auto& split = VideoCommon::GpuSplit::Get();
     split.GuardStreamWrite(gpu_dest_addr, size);
     const bool check_downloads = VideoCore::g_read_downloads.load(std::memory_order_relaxed) != 0;
-    ForEachMappedDeviceRun(gpu_dest_addr, size, [&](DAddr dev_addr, std::size_t run_len) {
-        if (check_downloads) [[unlikely]] {
-            FinishReadsBefore(dev_addr, run_len, unsafe);
-        }
-        split.StampWrite(dev_addr, run_len, VideoCommon::GpuSplit::Writer::Block);
-        if (!unsafe) {
-            rasterizer->PrepareRegionWrite(dev_addr, run_len, which);
-        }
-    });
+    if (!unsafe || check_downloads || split.StampsWrites()) {
+        ForEachMappedDeviceRun(gpu_dest_addr, size, [&](DAddr dev_addr, std::size_t run_len) {
+            if (check_downloads) [[unlikely]] {
+                FinishReadsBefore(dev_addr, run_len, unsafe);
+            }
+            split.StampWrite(dev_addr, run_len, VideoCommon::GpuSplit::Writer::Block);
+            if (!unsafe) {
+                rasterizer->PrepareRegionWrite(dev_addr, run_len, which);
+            }
+        });
+    }
     auto just_advance = [&]([[maybe_unused]] std::size_t page_index, [[maybe_unused]] std::size_t offset, std::size_t copy_amount) {
         src_buffer = static_cast<const u8*>(src_buffer) + copy_amount;
     };

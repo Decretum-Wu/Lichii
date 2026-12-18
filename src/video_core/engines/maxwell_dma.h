@@ -328,6 +328,10 @@ public:
         return std::nullopt;
     }
 
+    /// Apply a 4-byte cyclic remap (RotateRight1 / RotateLeft1) in-place across linear rows.
+    static void ApplyAcceleratedRemapRows(std::span<u8> dst, u32 width_pixels, u32 height,
+                                          u32 pitch, DMA::RemapKind kind) noexcept;
+
     void BindRasterizer(VideoCore::RasterizerInterface* rasterizer);
 
     /// The methods of the register file (CallMethod ignores the ones past it).

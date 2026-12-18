@@ -265,26 +265,50 @@ void MaxwellDMA::Launch() {
     ReleaseSemaphore();
 }
 
+void MaxwellDMA::ApplyAcceleratedRemapRows(std::span<u8> dst, u32 width_pixels, u32 height,
+                                           u32 pitch, DMA::RemapKind kind) noexcept {
+    if (kind == DMA::RemapKind::Identity || width_pixels == 0 || height == 0) {
+        return;
+    }
+    const u64 row_bytes = u64{width_pixels} * sizeof(u32);
+    if (pitch < row_bytes) {
+        return;
+    }
+    const bool rotate_right = kind == DMA::RemapKind::RotateRight1;
+    for (u32 y = 0; y < height; ++y) {
+        const u64 row_offset = u64{y} * pitch;
+        if (row_offset + row_bytes > dst.size()) {
+            break;
+        }
+        u8* row = dst.data() + row_offset;
+        for (u32 x = 0; x < width_pixels; ++x) {
+            u32 word{};
+            std::memcpy(&word, row + u64{x} * sizeof(u32), sizeof(u32));
+            word = rotate_right ? std::rotl(word, 8) : std::rotr(word, 8);
+            std::memcpy(row + u64{x} * sizeof(u32), &word, sizeof(u32));
+        }
+    }
+}
+
 void MaxwellDMA::CopyBlockLinearToPitch() {
     const bool is_remapping = regs.launch_dma.remap_enable != 0;
-    const std::optional<AcceleratedRemap> accelerated =
+    const std::optional<AcceleratedRemap> remap_info =
         !is_remapping ? std::optional<AcceleratedRemap>{AcceleratedRemap{1U, DMA::RemapKind::Identity}}
-                      : (regs.pitch_out > 0 ? ClassifyAcceleratedRemap(regs.remap_const)
-                                            : std::nullopt);
+                      : ClassifyAcceleratedRemap(regs.remap_const);
 
-    u32 bytes_per_pixel = accelerated ? accelerated->bytes_per_pixel : 1U;
+    u32 bytes_per_pixel = remap_info ? remap_info->bytes_per_pixel : 1U;
     DMA::ImageOperand src_operand;
     src_operand.bytes_per_pixel = bytes_per_pixel;
     src_operand.params = regs.src_params;
     src_operand.address = regs.offset_in;
-    src_operand.remap = accelerated ? accelerated->kind : DMA::RemapKind::Identity;
+    src_operand.remap = remap_info ? remap_info->kind : DMA::RemapKind::Identity;
 
     DMA::BufferOperand dst_operand;
     dst_operand.pitch = static_cast<u32>(std::abs(regs.pitch_out));
     dst_operand.width = regs.line_length_in;
     dst_operand.height = regs.line_count;
     dst_operand.address = regs.offset_out;
-    if (accelerated) {
+    if (remap_info && regs.pitch_out > 0) {
         DMA::ImageCopy copy_info{};
         copy_info.length_x = regs.line_length_in;
         copy_info.length_y = regs.line_count;
@@ -339,6 +363,10 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     UnswizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
                      x_offset, src_params.origin.y, x_elements, regs.line_count, block_height,
                      block_depth, dst_operand.pitch, src_native);
+    if (remap_info && remap_info->kind != DMA::RemapKind::Identity) {
+        ApplyAcceleratedRemapRows(tmp_write_buffer, x_elements, regs.line_count, dst_operand.pitch,
+                                  remap_info->kind);
+    }
 }
 
 bool MaxwellDMA::NativeTilingAt(GPUVAddr address, size_t size) {
@@ -358,11 +386,10 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     const u32 remap_components_size = regs.remap_const.component_size_minus_one + 1;
     const std::optional<AcceleratedRemap> accelerated =
         !is_remapping ? std::optional<AcceleratedRemap>{AcceleratedRemap{1U, DMA::RemapKind::Identity}}
-                      : (regs.pitch_in > 0 ? ClassifyAcceleratedRemap(regs.remap_const)
-                                           : std::nullopt);
+                      : ClassifyAcceleratedRemap(regs.remap_const);
 
     u32 bytes_per_pixel = accelerated ? accelerated->bytes_per_pixel : 1U;
-    if (accelerated && accelerated->kind == DMA::RemapKind::Identity) {
+    if (accelerated && accelerated->kind == DMA::RemapKind::Identity && regs.pitch_in > 0) {
         DMA::ImageOperand dst_operand;
         dst_operand.bytes_per_pixel = bytes_per_pixel;
         dst_operand.params = regs.dst_params;
@@ -410,17 +437,26 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     GPUVAddr src_addr = regs.offset_in;
     GPUVAddr dst_addr = regs.offset_out;
     const bool dst_native = NativeTilingAt(dst_addr, dst_size);
+    const bool covers_full_surface = x_offset == 0 && dst_params.origin.y == 0 &&
+                                     x_elements >= width && regs.line_count >= height && depth <= 1;
     {
         Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead>
             tmp_read_buffer(memory_manager, src_addr, src_size, &read_buffer);
-        Tegra::Memory::GpuGuestMemoryScoped<u8,
-                                            Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
-            tmp_write_buffer(memory_manager, dst_addr, dst_size, &write_buffer);
-
-        //  If the input is linear and the output is tiled, swizzle the input and copy it over.
-        SwizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
-                       x_offset, dst_params.origin.y, x_elements, regs.line_count, block_height,
-                       block_depth, regs.pitch_in, dst_native);
+        if (covers_full_surface) {
+            Tegra::Memory::GpuGuestMemoryScoped<
+                u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
+                tmp_write_buffer(memory_manager, dst_addr, dst_size, &write_buffer);
+            SwizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
+                           x_offset, dst_params.origin.y, x_elements, regs.line_count, block_height,
+                           block_depth, regs.pitch_in, dst_native);
+        } else {
+            Tegra::Memory::GpuGuestMemoryScoped<
+                u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
+                tmp_write_buffer(memory_manager, dst_addr, dst_size, &write_buffer);
+            SwizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
+                           x_offset, dst_params.origin.y, x_elements, regs.line_count, block_height,
+                           block_depth, regs.pitch_in, dst_native);
+        }
     }
     if (dst_native) {
         memory_manager.FlushCaching();

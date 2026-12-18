@@ -474,6 +474,17 @@ struct TextureCacheTestAccess {
         cache.FinishAsyncOverlapDownloads(false);
     }
     template <class C>
+    static ImageId CallDmaImageId(C& cache, const Tegra::DMA::ImageOperand& operand,
+                                  const Tegra::DMA::ImageCopy& copy_info,
+                                  const Tegra::DMA::BufferOperand& buffer_operand,
+                                  bool is_upload) {
+        return cache.DmaImageId(operand, copy_info, buffer_operand, is_upload);
+    }
+    template <class C>
+    static bool IsDmaDownloaded(const C& cache, ImageId id) {
+        return cache.slot_images[id].info.dma_downloaded;
+    }
+    template <class C>
     static const ImageInfo& Info(C& cache, ImageId id) {
         return cache.slot_images[id].info;
     }
@@ -2160,4 +2171,63 @@ TEST_CASE("SoftwareBlitEngine reports native ranges only for complete nonempty b
         CHECK(written.first == 0x108000);
         CHECK(written.second == 2048);
     }
+}
+
+TEST_CASE("TextureCache DmaImageId validates before arming dma_downloaded",
+          "[video_core][texture_cache][d24s8_download]") {
+    Fixture f;
+    auto info = MakeInfo();
+    info.type = VideoCommon::ImageType::e2D;
+    info.format = VideoCore::Surface::PixelFormat::D24_UNORM_S8_UINT;
+    info.size = {64, 64, 1};
+    info.block = {0, 2, 0};
+    info.resources = {1, 1};
+    info.native_tiling = false;
+    const auto id = Access::Insert(*f.cache, info, 0x100000, 0x10000);
+    REQUIRE(id != VideoCommon::NULL_IMAGE_ID);
+    Access::WriteGpu(*f.cache, id, std::vector<u8>(64 * 64 * 4, 0x11));
+    REQUIRE_FALSE(Access::IsDmaDownloaded(*f.cache, id));
+
+    Tegra::DMA::ImageOperand op{};
+    op.address = 0x100000;
+    op.bytes_per_pixel = 4;
+    op.params.block_size.height.Assign(2);
+    op.params.width = 64;
+    op.params.height = 64;
+    op.params.depth = 1;
+    op.params.origin.x.Assign(0);
+    op.params.origin.y.Assign(0);
+
+    Tegra::DMA::ImageCopy copy_info{};
+    copy_info.length_x = 64;
+    copy_info.length_y = 64;
+    op.remap = Tegra::DMA::RemapKind::RotateRight1;
+
+    Tegra::DMA::BufferOperand buf{};
+    buf.address = 0x108000;
+    buf.pitch = 64 * 4;
+    buf.width = 64;
+    buf.height = 64;
+
+    // Rejected upload (DepthStencil / RotateRight1) must return null and not mutate dma_downloaded.
+    CHECK(Access::CallDmaImageId(*f.cache, op, copy_info, buf, true) == VideoCommon::NULL_IMAGE_ID);
+    CHECK_FALSE(Access::IsDmaDownloaded(*f.cache, id));
+
+    // Rejected download (unaligned byte-unit operand) must return null and keep dma_downloaded false.
+    auto bad_dl = op;
+    bad_dl.bytes_per_pixel = 1;
+    bad_dl.params.width = 64 * 4;
+    bad_dl.params.origin.x.Assign(2);
+    auto bad_copy = copy_info;
+    bad_copy.length_x = 64 * 4;
+    CHECK(Access::CallDmaImageId(*f.cache, bad_dl, bad_copy, buf, false) ==
+          VideoCommon::NULL_IMAGE_ID);
+    CHECK_FALSE(Access::IsDmaDownloaded(*f.cache, id));
+
+    // First valid RotateRight1 download arms dma_downloaded and returns null for CPU fallback;
+    // second call succeeds and returns the image id.
+    CHECK(Access::CallDmaImageId(*f.cache, op, copy_info, buf, false) ==
+          VideoCommon::NULL_IMAGE_ID);
+    CHECK(Access::IsDmaDownloaded(*f.cache, id));
+    CHECK(Access::CallDmaImageId(*f.cache, op, copy_info, buf, false) == id);
 }

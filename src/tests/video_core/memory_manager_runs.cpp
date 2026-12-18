@@ -623,4 +623,13 @@ TEST_CASE("MemoryManager coalesces contiguous device runs across Flush, Invalida
     REQUIRE(read_kept_byte(dev_base + 1 * small_page) == 0x11);
     REQUIRE(read_kept_byte(dev_base + 2 * small_page) == 0x33);
     REQUIRE(read_kept_byte(dev_base + 5 * small_page) == 0x55);
+
+    // WriteBlockUnsafe without render_unlend skips both PrepareRegionWrite and InvalidateRegion.
+    std::vector<u8> unsafe_write(2 * small_page, 0x6A);
+    rasterizer.ClearCalls();
+    memory.WriteBlockUnsafe(va_split, unsafe_write.data(), unsafe_write.size());
+    REQUIRE(rasterizer.prepares.empty());
+    REQUIRE(rasterizer.invalidations.empty());
+    REQUIRE(read_kept_byte(dev_base + 0 * small_page) == 0x6A);
+    REQUIRE(read_kept_byte(dev_base + 1 * small_page) == 0x6A);
 }

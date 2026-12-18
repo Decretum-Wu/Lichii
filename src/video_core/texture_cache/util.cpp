@@ -2510,30 +2510,42 @@ u32 MapSizeBytes(const ImageBase& image) {
 bool IsDmaImageCopyValid(VideoCore::Surface::PixelFormat format, Extent3D level_size,
                          const Tegra::DMA::ImageOperand& image_operand,
                          const Tegra::DMA::ImageCopy& copy_info,
-                         const Tegra::DMA::BufferOperand& buffer_operand) noexcept {
+                         const Tegra::DMA::BufferOperand& buffer_operand,
+                         bool is_upload) noexcept {
     const u64 bpp = VideoCore::Surface::BytesPerBlock(format);
-    if (bpp == 0) {
-        return false;
-    }
-    if (image_operand.remap == Tegra::DMA::RemapKind::RotateRight1 &&
-        format != VideoCore::Surface::PixelFormat::D24_UNORM_S8_UINT) {
-        return false;
-    }
-    if (image_operand.remap == Tegra::DMA::RemapKind::RotateLeft1 &&
-        format != VideoCore::Surface::PixelFormat::S8_UINT_D24_UNORM) {
-        return false;
-    }
     const u64 operand_bpp = image_operand.bytes_per_pixel;
-    const u64 origin_x_bytes = operand_bpp * image_operand.params.origin.x.Value();
-    const u64 width_bytes = operand_bpp * copy_info.length_x;
-    if (operand_bpp > 1) {
-        if (VideoCore::Surface::DefaultBlockWidth(format) > 1 ||
-            VideoCore::Surface::DefaultBlockHeight(format) > 1 || width_bytes == 0 ||
-            copy_info.length_y == 0 || origin_x_bytes % bpp != 0 || width_bytes % bpp != 0 ||
-            buffer_operand.pitch % bpp != 0 || buffer_operand.pitch < width_bytes ||
-            copy_info.length_y > buffer_operand.height) {
+    if (bpp == 0 || operand_bpp == 0) {
+        return false;
+    }
+    if (VideoCore::Surface::DefaultBlockWidth(format) > 1 ||
+        VideoCore::Surface::DefaultBlockHeight(format) > 1) {
+        return false;
+    }
+    if (is_upload) {
+        if (image_operand.remap != Tegra::DMA::RemapKind::Identity ||
+            VideoCore::Surface::GetFormatType(format) ==
+                VideoCore::Surface::SurfaceType::DepthStencil ||
+            format == VideoCore::Surface::PixelFormat::X8_D24_UNORM) {
             return false;
         }
+    } else {
+        if (image_operand.remap == Tegra::DMA::RemapKind::RotateRight1 &&
+            format != VideoCore::Surface::PixelFormat::D24_UNORM_S8_UINT) {
+            return false;
+        }
+        if (image_operand.remap == Tegra::DMA::RemapKind::RotateLeft1 &&
+            format != VideoCore::Surface::PixelFormat::S8_UINT_D24_UNORM) {
+            return false;
+        }
+    }
+    const u64 origin_x_bytes = operand_bpp * image_operand.params.origin.x.Value();
+    const u64 width_bytes = operand_bpp * copy_info.length_x;
+    const u64 buffer_size = u64{buffer_operand.pitch} * buffer_operand.height;
+    if (width_bytes == 0 || copy_info.length_y == 0 || buffer_size == 0 ||
+        buffer_size > (std::numeric_limits<u32>::max)() || origin_x_bytes % bpp != 0 ||
+        width_bytes % bpp != 0 || buffer_operand.pitch % bpp != 0 ||
+        buffer_operand.pitch < width_bytes || copy_info.length_y > buffer_operand.height) {
+        return false;
     }
     const u64 right = origin_x_bytes / bpp + width_bytes / bpp;
     const u64 bottom = u64{image_operand.params.origin.y.Value()} + copy_info.length_y;
@@ -2544,7 +2556,7 @@ BufferImageCopy MakeDmaBufferImageCopy(VideoCore::Surface::PixelFormat format, u
                                        u32 base_layer, const Tegra::DMA::ImageCopy& copy_info,
                                        const Tegra::DMA::BufferOperand& buffer_operand,
                                        const Tegra::DMA::ImageOperand& image_operand) noexcept {
-    const u32 buffer_size = static_cast<u32>(buffer_operand.pitch * buffer_operand.height);
+    const u32 buffer_size = static_cast<u32>(u64{buffer_operand.pitch} * buffer_operand.height);
     const u32 bpp = VideoCore::Surface::BytesPerBlock(format);
     const auto convert = [old_bpp = u64{image_operand.bytes_per_pixel}, bpp](u32 value) {
         return static_cast<u32>((old_bpp * value) / bpp);
