@@ -4231,6 +4231,9 @@ ImageId TextureCache<P>::DmaImageId(const Tegra::DMA::ImageOperand& operand,
     if (!base) {
         return NULL_IMAGE_ID;
     }
+    if (!IsDmaBlockLayoutCompatible(image.info, static_cast<u32>(base->level), operand)) {
+        return NULL_IMAGE_ID;
+    }
     const Extent3D level_size = MipSize(image.info.size, base->level);
     if (!IsDmaImageCopyValid(image.info.format, level_size, operand, copy_info, buffer_operand,
                              is_upload)) {

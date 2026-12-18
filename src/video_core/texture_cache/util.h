@@ -265,6 +265,9 @@ void DeduceBlitImages(ImageInfo& dst_info, ImageInfo& src_info, const ImageBase*
 
 [[nodiscard]] u32 MapSizeBytes(const ImageBase& image);
 
+[[nodiscard]] bool IsDmaBlockLayoutCompatible(const ImageInfo& existing, u32 level,
+                                              const Tegra::DMA::ImageOperand& operand) noexcept;
+
 [[nodiscard]] bool IsDmaImageCopyValid(VideoCore::Surface::PixelFormat format, Extent3D level_size,
                                        const Tegra::DMA::ImageOperand& image_operand,
                                        const Tegra::DMA::ImageCopy& copy_info,

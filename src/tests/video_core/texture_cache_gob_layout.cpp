@@ -2467,3 +2467,194 @@ TEST_CASE("DownloadImageIntoBuffer preserves guest row padding, final-row paddin
         CHECK(Access::IsStale(*f.cache, dst_cpu + 5 * page_size, page_size));
     }
 }
+
+TEST_CASE("TextureCache DmaImageId rejects rectangles exceeding operand height on both directions",
+          "[video_core][texture_cache][d24s8_download]") {
+    using VideoCore::Surface::PixelFormat;
+
+    Fixture f;
+    auto info = MakeInfo();
+    info.type = VideoCommon::ImageType::e2D;
+    info.format = PixelFormat::A8B8G8R8_UNORM;
+    info.size = {64, 8, 1};
+    info.block = {0, 0, 0};
+    info.resources = {1, 1};
+    info.native_tiling = false;
+
+    const auto id = Access::Insert(*f.cache, info, 0x100000, 0x10000);
+    REQUIRE(id != VideoCommon::NULL_IMAGE_ID);
+    Access::WriteGpu(*f.cache, id, std::vector<u8>(64 * 8 * 4, 0x33));
+
+    Tegra::DMA::ImageOperand op{};
+    op.address = 0x100000;
+    op.bytes_per_pixel = 4;
+    op.remap = Tegra::DMA::RemapKind::Identity;
+    op.params.block_size.height.Assign(0);
+    op.params.width = 64;
+    op.params.height = 4;
+    op.params.depth = 1;
+    op.params.origin.x.Assign(0);
+    op.params.origin.y.Assign(2);
+
+    Tegra::DMA::ImageCopy in_range_copy{.length_x = 64, .length_y = 2};
+    Tegra::DMA::BufferOperand in_range_buf{
+        .pitch = 64 * 4, .width = 64, .height = 2, .address = 0x108000};
+    // Arm dma_downloaded with an in-range download first, then confirm valid in-range copies work.
+    CHECK(Access::CallDmaImageId(*f.cache, op, in_range_copy, in_range_buf, false) ==
+          VideoCommon::NULL_IMAGE_ID);
+    REQUIRE(Access::IsDmaDownloaded(*f.cache, id));
+    CHECK(Access::CallDmaImageId(*f.cache, op, in_range_copy, in_range_buf, false) == id);
+    CHECK(Access::CallDmaImageId(*f.cache, op, in_range_copy, in_range_buf, true) == id);
+
+    // Confirm CPU fallback clamps height=4, origin_y=2, length_y=4 to 2 rows and leaves rows 2..3 intact.
+    std::vector<u8> linear_src(64 * 8 * 4);
+    for (u32 y = 0; y < 8; ++y) {
+        std::fill_n(linear_src.data() + y * 64 * 4, 64 * 4, static_cast<u8>(0x10 + y));
+    }
+    const size_t swizzled_size = Tegra::Texture::CalculateSize(true, 4, 64, 8, 1, 0, 0);
+    std::vector<u8> swizzled_src(swizzled_size);
+    Tegra::Texture::SwizzleTexture(swizzled_src, linear_src, 4, 64, 8, 1, 0, 0, 1, false);
+    std::vector<u8> cpu_dst(4 * 64 * 4, 0x5A);
+    Tegra::Texture::UnswizzleSubrect(cpu_dst, swizzled_src, 4, 64, 4, 1, 0, 2, 64, 4, 0, 0,
+                                     64 * 4, false);
+    CHECK(cpu_dst[0 * 64 * 4] == 0x12);
+    CHECK(cpu_dst[1 * 64 * 4] == 0x13);
+    CHECK(cpu_dst[2 * 64 * 4] == 0x5A);
+    CHECK(cpu_dst[3 * 64 * 4] == 0x5A);
+
+    // Bottom = origin_y (2) + length_y (4) = 6 <= cached height (8), but > operand height (4).
+    // Both download and upload must reject acceleration to match CPU fallback clamping.
+    Tegra::DMA::ImageCopy oob_copy{.length_x = 64, .length_y = 4};
+    Tegra::DMA::BufferOperand oob_buf{
+        .pitch = 64 * 4, .width = 64, .height = 4, .address = 0x108000};
+    CHECK(Access::CallDmaImageId(*f.cache, op, oob_copy, oob_buf, false) ==
+          VideoCommon::NULL_IMAGE_ID);
+    CHECK(Access::CallDmaImageId(*f.cache, op, oob_copy, oob_buf, true) ==
+          VideoCommon::NULL_IMAGE_ID);
+}
+
+TEST_CASE("TextureCache DmaImageId requires compatible effective GOB block layout including mips",
+          "[video_core][texture_cache][d24s8_download]") {
+    using VideoCore::Surface::PixelFormat;
+
+    SECTION("Cached 64x64 RGBA block.height=2 rejects DMA block.height=0 on download and upload") {
+        // Verify guest offset divergence: in block.height=2, texel (16,0) lives at offset 2048
+        // while offset 512 holds texel (0,8), which block.height=0 at origin (16,0) selects.
+        std::vector<u8> linear(64 * 64 * 4);
+        for (u32 y = 0; y < 64; ++y) {
+            for (u32 x = 0; x < 64; ++x) {
+                const u32 tag = 0xA0000000U | (y << 8) | x;
+                std::memcpy(linear.data() + (y * 64 + x) * 4, &tag, sizeof(tag));
+            }
+        }
+        const size_t swizzled_size = Tegra::Texture::CalculateSize(true, 4, 64, 64, 1, 2, 0);
+        std::vector<u8> swizzled(swizzled_size);
+        Tegra::Texture::SwizzleTexture(swizzled, linear, 4, 64, 64, 1, 2, 0, 1, false);
+        u32 word_at_512{};
+        u32 word_at_2048{};
+        std::memcpy(&word_at_512, swizzled.data() + 512, sizeof(word_at_512));
+        std::memcpy(&word_at_2048, swizzled.data() + 2048, sizeof(word_at_2048));
+        CHECK(word_at_512 == (0xA0000000U | (8U << 8) | 0U));
+        CHECK(word_at_2048 == (0xA0000000U | (0U << 8) | 16U));
+
+        std::vector<u8> cpu_out(16 * 4, 0);
+        Tegra::Texture::UnswizzleSubrect(cpu_out, swizzled, 4, 64, 64, 1, 16, 0, 16, 1, 0, 0, 64,
+                                         false);
+        u32 fallback_first{};
+        std::memcpy(&fallback_first, cpu_out.data(), sizeof(fallback_first));
+        CHECK(fallback_first == word_at_512);
+
+        Fixture f;
+        auto info = MakeInfo();
+        info.type = VideoCommon::ImageType::e2D;
+        info.format = PixelFormat::A8B8G8R8_UNORM;
+        info.size = {64, 64, 1};
+        info.block = {0, 2, 0};
+        info.resources = {1, 1};
+        info.native_tiling = false;
+
+        const auto id = Access::Insert(*f.cache, info, 0x100000, 0x10000);
+        REQUIRE(id != VideoCommon::NULL_IMAGE_ID);
+        Access::WriteGpu(*f.cache, id, linear);
+
+        Tegra::DMA::ImageOperand bad_op{};
+        bad_op.address = 0x100000;
+        bad_op.bytes_per_pixel = 4;
+        bad_op.remap = Tegra::DMA::RemapKind::Identity;
+        bad_op.params.block_size.height.Assign(0);
+        bad_op.params.width = 64;
+        bad_op.params.height = 64;
+        bad_op.params.depth = 1;
+        bad_op.params.origin.x.Assign(16);
+        bad_op.params.origin.y.Assign(0);
+        Tegra::DMA::ImageCopy copy{.length_x = 16, .length_y = 1};
+        Tegra::DMA::BufferOperand buf{.pitch = 64, .width = 16, .height = 1, .address = 0x108000};
+
+        // Incompatible block.height=0 must be rejected without arming dma_downloaded.
+        CHECK(Access::CallDmaImageId(*f.cache, bad_op, copy, buf, false) ==
+              VideoCommon::NULL_IMAGE_ID);
+        CHECK_FALSE(Access::IsDmaDownloaded(*f.cache, id));
+        CHECK(Access::CallDmaImageId(*f.cache, bad_op, copy, buf, true) ==
+              VideoCommon::NULL_IMAGE_ID);
+
+        // Matching block.height=2 arms on first download, accelerates on second, and accelerates uploads.
+        auto good_op = bad_op;
+        good_op.params.block_size.height.Assign(2);
+        CHECK(Access::CallDmaImageId(*f.cache, good_op, copy, buf, false) ==
+              VideoCommon::NULL_IMAGE_ID);
+        REQUIRE(Access::IsDmaDownloaded(*f.cache, id));
+        CHECK(Access::CallDmaImageId(*f.cache, good_op, copy, buf, false) == id);
+        CHECK(Access::CallDmaImageId(*f.cache, good_op, copy, buf, true) == id);
+
+        // Even once dma_downloaded is armed, incompatible block.height=0 must still be rejected.
+        CHECK(Access::CallDmaImageId(*f.cache, bad_op, copy, buf, false) ==
+              VideoCommon::NULL_IMAGE_ID);
+    }
+
+    SECTION("Mipmapped cached image accepts valid shrunk mip block layout and rejects mismatched") {
+        Fixture f;
+        auto info = MakeInfo();
+        info.type = VideoCommon::ImageType::e2D;
+        info.format = PixelFormat::A8B8G8R8_UNORM;
+        info.size = {64, 64, 1};
+        info.block = {0, 3, 0};
+        info.resources = {3, 1};
+        info.native_tiling = false;
+
+        const auto id = Access::Insert(*f.cache, info, 0x100000, 0x10000);
+        REQUIRE(id != VideoCommon::NULL_IMAGE_ID);
+        auto& image = Access::Image(*f.cache, id);
+        Access::WriteGpu(*f.cache, id, std::vector<u8>(image.unswizzled_size_bytes, 0x22));
+        const GPUVAddr mip1_addr = 0x100000 + image.mip_level_offsets[1];
+
+        // Mip 1 is 32x32 with effective block.height=2 (shrunk from base block.height=3).
+        Tegra::DMA::ImageOperand mip_op{};
+        mip_op.address = mip1_addr;
+        mip_op.bytes_per_pixel = 4;
+        mip_op.remap = Tegra::DMA::RemapKind::Identity;
+        mip_op.params.block_size.height.Assign(2);
+        mip_op.params.width = 32;
+        mip_op.params.height = 32;
+        mip_op.params.depth = 1;
+        mip_op.params.origin.x.Assign(0);
+        mip_op.params.origin.y.Assign(0);
+        Tegra::DMA::ImageCopy copy{.length_x = 32, .length_y = 32};
+        Tegra::DMA::BufferOperand buf{
+            .pitch = 32 * 4, .width = 32, .height = 32, .address = 0x108000};
+
+        CHECK(Access::CallDmaImageId(*f.cache, mip_op, copy, buf, false) ==
+              VideoCommon::NULL_IMAGE_ID);
+        REQUIRE(Access::IsDmaDownloaded(*f.cache, id));
+        CHECK(Access::CallDmaImageId(*f.cache, mip_op, copy, buf, false) == id);
+        CHECK(Access::CallDmaImageId(*f.cache, mip_op, copy, buf, true) == id);
+
+        for (u32 bad_bh : {0U, 1U, 3U}) {
+            auto bad_mip = mip_op;
+            bad_mip.params.block_size.height.Assign(bad_bh);
+            CHECK(Access::CallDmaImageId(*f.cache, bad_mip, copy, buf, false) ==
+                  VideoCommon::NULL_IMAGE_ID);
+            CHECK(Access::CallDmaImageId(*f.cache, bad_mip, copy, buf, true) ==
+                  VideoCommon::NULL_IMAGE_ID);
+        }
+    }
+}

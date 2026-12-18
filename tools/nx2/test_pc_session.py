@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from shutil import which
 
 if sys.platform == "linux":
@@ -123,8 +124,12 @@ class SessionTest(unittest.TestCase):
     def test_timeout_leaves_child_live(self):
         self.flush(self.session)
         self.ready(self.session)
-        with self.assertRaisesRegex(pc.Hold, "timed out"):
-            self.session.wait_for_close(self.child, time.monotonic() - 209.95, self.log, self.profile)
+        with (patch.object(pc.time, "monotonic", return_value=1000.0),
+              patch.object(self.child, "wait",
+                           side_effect=subprocess.TimeoutExpired(self.child.args, 200.0)) as wait):
+            with self.assertRaisesRegex(pc.Hold, "timed out"):
+                self.session.wait_for_close(self.child, 990.0, self.log, self.profile)
+            wait.assert_called_once_with(timeout=200.0)
         self.assertIsNone(self.child.poll())
         self.assertFalse((self.root / "exit.json").exists())
 

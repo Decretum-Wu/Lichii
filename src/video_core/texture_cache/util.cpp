@@ -2507,6 +2507,39 @@ u32 MapSizeBytes(const ImageBase& image) {
     }
 }
 
+bool IsDmaBlockLayoutCompatible(const ImageInfo& existing, u32 level,
+                                const Tegra::DMA::ImageOperand& operand) noexcept {
+    if (existing.type != ImageType::e2D || operand.params.depth != 1 ||
+        operand.params.block_size.width != 0 || operand.params.block_size.depth != 0 ||
+        DefaultBlockWidth(existing.format) > 1 || DefaultBlockHeight(existing.format) > 1) {
+        return false;
+    }
+    const u32 bpp = VideoCore::Surface::BytesPerBlock(existing.format);
+    if (bpp == 0 || operand.bytes_per_pixel == 0) {
+        return false;
+    }
+    if (!std::has_single_bit(bpp) && existing.tile_width_spacing != 0) {
+        return false;
+    }
+    const Extent3D level_size = AdjustMipSize(existing.size, level);
+    const u64 existing_gobs_x =
+        std::has_single_bit(bpp)
+            ? u64{NumGobs(MakeLevelInfo(existing), level).width}
+            : Common::DivCeilLog2(u64{level_size.width} * bpp, GOB_SIZE_X_SHIFT);
+    const u64 operand_width_bytes = u64{operand.params.width} * operand.bytes_per_pixel;
+    if (operand_width_bytes == 0 || operand_width_bytes > (std::numeric_limits<u32>::max)()) {
+        return false;
+    }
+    const u64 operand_gobs_x = Common::DivCeilLog2(operand_width_bytes, GOB_SIZE_X_SHIFT);
+    if (existing_gobs_x != operand_gobs_x) {
+        return false;
+    }
+    const Extent3D existing_block = MipBlockSize(existing, level);
+    return existing_block.width == operand.params.block_size.width &&
+           existing_block.height == operand.params.block_size.height &&
+           existing_block.depth == operand.params.block_size.depth;
+}
+
 bool IsDmaImageCopyValid(VideoCore::Surface::PixelFormat format, Extent3D level_size,
                          const Tegra::DMA::ImageOperand& image_operand,
                          const Tegra::DMA::ImageCopy& copy_info,
@@ -2549,7 +2582,8 @@ bool IsDmaImageCopyValid(VideoCore::Surface::PixelFormat format, Extent3D level_
     }
     const u64 right = origin_x_bytes / bpp + width_bytes / bpp;
     const u64 bottom = u64{image_operand.params.origin.y.Value()} + copy_info.length_y;
-    return right <= level_size.width && bottom <= level_size.height;
+    return right <= level_size.width && bottom <= level_size.height &&
+           bottom <= image_operand.params.height;
 }
 
 BufferImageCopy MakeDmaBufferImageCopy(VideoCore::Surface::PixelFormat format, u32 level,
