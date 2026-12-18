@@ -89,7 +89,7 @@ MaxwellDMA::LaunchWrites MaxwellDMA::WritesOfLaunch(std::span<const u32, Registe
         } else if (!src_pitch) {
             // Lines the pitch apart (CopyBlockLinearToPitch, or the cache's ImageToBuffer).
             const u64 pitch = static_cast<u64>(std::abs(s64{pitch_out}));
-            writes.destination = {out, (std::max)(pitch, u64{length}) * lines};
+            writes.destination = {out, (std::max)(pitch, u64{length} * base_bpp) * lines};
         } else if (lines != 0 && length != 0) {
             // Lines from the first to the last, whichever way the pitch goes.
             const s64 last = s64{lines - 1} * pitch_out;
@@ -266,9 +266,13 @@ void MaxwellDMA::Launch() {
 }
 
 void MaxwellDMA::CopyBlockLinearToPitch() {
-   
+    const bool is_remapping = regs.launch_dma.remap_enable != 0;
+    const std::optional<u32> accelerated_bpp =
+        !is_remapping ? std::optional<u32>{1U}
+                      : (regs.pitch_out > 0 ? IdentityRemapBytesPerPixel(regs.remap_const)
+                                            : std::nullopt);
 
-    u32 bytes_per_pixel = 1;
+    u32 bytes_per_pixel = accelerated_bpp.value_or(1U);
     DMA::ImageOperand src_operand;
     src_operand.bytes_per_pixel = bytes_per_pixel;
     src_operand.params = regs.src_params;
@@ -279,12 +283,14 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     dst_operand.width = regs.line_length_in;
     dst_operand.height = regs.line_count;
     dst_operand.address = regs.offset_out;
-    DMA::ImageCopy copy_info{};
-    copy_info.length_x = regs.line_length_in;
-    copy_info.length_y = regs.line_count;
-    auto& accelerate = rasterizer->AccessAccelerateDMA();
-    if (accelerate.ImageToBuffer(copy_info, src_operand, dst_operand)) {
-        return;
+    if (accelerated_bpp) {
+        DMA::ImageCopy copy_info{};
+        copy_info.length_x = regs.line_length_in;
+        copy_info.length_y = regs.line_count;
+        auto& accelerate = rasterizer->AccessAccelerateDMA();
+        if (accelerate.ImageToBuffer(copy_info, src_operand, dst_operand)) {
+            return;
+        }
     }
 
     UNIMPLEMENTED_IF(regs.src_params.block_size.width != 0);
@@ -293,8 +299,6 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
 
     // Deswizzle the input and copy it over.
     const DMA::Parameters& src_params = regs.src_params;
-
-    const bool is_remapping = regs.launch_dma.remap_enable != 0;
 
     const u32 num_remap_components = regs.remap_const.num_dst_components_minus_one + 1;
     const u32 remap_components_size = regs.remap_const.component_size_minus_one + 1;
@@ -351,23 +355,29 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     const bool is_remapping = regs.launch_dma.remap_enable != 0;
     const u32 num_remap_components = regs.remap_const.num_dst_components_minus_one + 1;
     const u32 remap_components_size = regs.remap_const.component_size_minus_one + 1;
+    const std::optional<u32> accelerated_bpp =
+        !is_remapping ? std::optional<u32>{1U}
+                      : (regs.pitch_in > 0 ? IdentityRemapBytesPerPixel(regs.remap_const)
+                                           : std::nullopt);
 
-    u32 bytes_per_pixel = 1;
-    DMA::ImageOperand dst_operand;
-    dst_operand.bytes_per_pixel = bytes_per_pixel;
-    dst_operand.params = regs.dst_params;
-    dst_operand.address = regs.offset_out;
-    DMA::BufferOperand src_operand;
-    src_operand.pitch = regs.pitch_in;
-    src_operand.width = regs.line_length_in;
-    src_operand.height = regs.line_count;
-    src_operand.address = regs.offset_in;
-    DMA::ImageCopy copy_info{};
-    copy_info.length_x = regs.line_length_in;
-    copy_info.length_y = regs.line_count;
-    auto& accelerate = rasterizer->AccessAccelerateDMA();
-    if (accelerate.BufferToImage(copy_info, src_operand, dst_operand)) {
-        return;
+    u32 bytes_per_pixel = accelerated_bpp.value_or(1U);
+    if (accelerated_bpp) {
+        DMA::ImageOperand dst_operand;
+        dst_operand.bytes_per_pixel = bytes_per_pixel;
+        dst_operand.params = regs.dst_params;
+        dst_operand.address = regs.offset_out;
+        DMA::BufferOperand src_operand;
+        src_operand.pitch = regs.pitch_in;
+        src_operand.width = regs.line_length_in;
+        src_operand.height = regs.line_count;
+        src_operand.address = regs.offset_in;
+        DMA::ImageCopy copy_info{};
+        copy_info.length_x = regs.line_length_in;
+        copy_info.length_y = regs.line_count;
+        auto& accelerate = rasterizer->AccessAccelerateDMA();
+        if (accelerate.BufferToImage(copy_info, src_operand, dst_operand)) {
+            return;
+        }
     }
 
     const auto& dst_params = regs.dst_params;

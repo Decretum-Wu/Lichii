@@ -7064,7 +7064,8 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
                                        const Tegra::DMA::ImageOperand& image_operand) {
     RENDER_LEND_RESULT(DmaBufferImageCopy<IS_IMAGE_UPLOAD>(copy_info, buffer_operand, image_operand))
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
-    const auto image_id = texture_cache.DmaImageId(image_operand, IS_IMAGE_UPLOAD);
+    const auto image_id =
+        texture_cache.DmaImageId(image_operand, copy_info, buffer_operand, IS_IMAGE_UPLOAD);
     if (image_id == VideoCommon::NULL_IMAGE_ID) {
         return false;
     }
@@ -7084,7 +7085,7 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
         if (image->CanPackDepthStencil()) {
             const u64 bpp = image_operand.bytes_per_pixel;
             const auto level = static_cast<u32>(copy.image_subresource.base_level);
-            if (!IsD24S8DmaLayout(bpp * copy_info.length_x, bpp * buffer_operand.pitch,
+            if (!IsD24S8DmaLayout(bpp * copy_info.length_x, buffer_operand.pitch,
                                   bpp * image_operand.params.origin.x.Value()) ||
                 buffer_operand.address % 4 != 0 || image->OutOfMemory() ||
                 level >= image->HostMipLevels() ||

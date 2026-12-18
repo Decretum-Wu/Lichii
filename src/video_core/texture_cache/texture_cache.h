@@ -4209,7 +4209,10 @@ void TextureCache<P>::PopAsyncFlushes() {
 }
 
 template <class P>
-ImageId TextureCache<P>::DmaImageId(const Tegra::DMA::ImageOperand& operand, bool is_upload) {
+ImageId TextureCache<P>::DmaImageId(const Tegra::DMA::ImageOperand& operand,
+                                    const Tegra::DMA::ImageCopy& copy_info,
+                                    const Tegra::DMA::BufferOperand& buffer_operand,
+                                    bool is_upload) {
     const ImageInfo dst_info(operand);
     const ImageId dst_id = FindDMAImage(dst_info, operand.address);
     if (!dst_id) {
@@ -4231,6 +4234,10 @@ ImageId TextureCache<P>::DmaImageId(const Tegra::DMA::ImageOperand& operand, boo
     }
     const auto base = image.TryFindBase(operand.address);
     if (!base) {
+        return NULL_IMAGE_ID;
+    }
+    const Extent3D level_size = MipSize(image.info.size, base->level);
+    if (!IsDmaImageCopyValid(image.info.format, level_size, operand, copy_info, buffer_operand)) {
         return NULL_IMAGE_ID;
     }
     return dst_id;
@@ -4333,40 +4340,8 @@ std::pair<typename TextureCache<P>::Image*, BufferImageCopy> TextureCache<P>::Dm
     const Tegra::DMA::ImageOperand& image_operand, ImageId image_id, bool modifies_image) {
     const auto [level, base] = PrepareDmaImage(image_id, image_operand.address, modifies_image);
     auto* image = &slot_images[image_id];
-    const u32 buffer_size = static_cast<u32>(buffer_operand.pitch * buffer_operand.height);
-    const u32 bpp = VideoCore::Surface::BytesPerBlock(image->info.format);
-    const auto convert = [old_bpp = image_operand.bytes_per_pixel, bpp](u32 value) {
-        return (old_bpp * value) / bpp;
-    };
-    const u32 base_x = convert(image_operand.params.origin.x.Value());
-    const u32 base_y = image_operand.params.origin.y.Value();
-    const u32 length_x = convert(copy_info.length_x);
-    const u32 length_y = copy_info.length_y;
-
-    const BufferImageCopy copy{
-        .buffer_offset = 0,
-        .buffer_size = buffer_size,
-        .buffer_row_length = convert(buffer_operand.pitch),
-        .buffer_image_height = buffer_operand.height,
-        .image_subresource =
-            {
-                .base_level = static_cast<s32>(level),
-                .base_layer = static_cast<s32>(base),
-                .num_layers = 1,
-            },
-        .image_offset =
-            {
-                .x = static_cast<s32>(base_x),
-                .y = static_cast<s32>(base_y),
-                .z = 0,
-            },
-        .image_extent =
-            {
-                .width = length_x,
-                .height = length_y,
-                .depth = 1,
-            },
-    };
+    const BufferImageCopy copy = MakeDmaBufferImageCopy(
+        image->info.format, level, base, copy_info, buffer_operand, image_operand);
     return {image, copy};
 }
 

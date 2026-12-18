@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -259,6 +260,39 @@ public:
         }
     };
     static_assert(sizeof(RemapConst) == 12);
+
+    /// Returns the per-element byte size when `remap` performs an identity component copy with a
+    /// supported image-copy texel size (1, 2, 4, 8, or 16 bytes), or nullopt otherwise.
+    [[nodiscard]] static constexpr std::optional<u32> IdentityRemapBytesPerPixel(
+        const RemapConst& remap) noexcept {
+        const u32 num_src = remap.num_src_components_minus_one + 1;
+        const u32 num_dst = remap.num_dst_components_minus_one + 1;
+        if (num_src != num_dst) {
+            return std::nullopt;
+        }
+        const std::array<RemapConst::Swizzle, 4> swizzles{
+            remap.dst_x,
+            remap.dst_y,
+            remap.dst_z,
+            remap.dst_w,
+        };
+        for (u32 i = 0; i < num_dst; ++i) {
+            if (static_cast<u32>(swizzles[i]) != i) {
+                return std::nullopt;
+            }
+        }
+        const u32 bpp = num_dst * (remap.component_size_minus_one + 1);
+        switch (bpp) {
+        case 1:
+        case 2:
+        case 4:
+        case 8:
+        case 16:
+            return bpp;
+        default:
+            return std::nullopt;
+        }
+    }
 
     void BindRasterizer(VideoCore::RasterizerInterface* rasterizer);
 

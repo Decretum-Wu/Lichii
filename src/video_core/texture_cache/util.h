@@ -265,4 +265,14 @@ void DeduceBlitImages(ImageInfo& dst_info, ImageInfo& src_info, const ImageBase*
 
 [[nodiscard]] u32 MapSizeBytes(const ImageBase& image);
 
+[[nodiscard]] bool IsDmaImageCopyValid(VideoCore::Surface::PixelFormat format, Extent3D level_size,
+                                       const Tegra::DMA::ImageOperand& image_operand,
+                                       const Tegra::DMA::ImageCopy& copy_info,
+                                       const Tegra::DMA::BufferOperand& buffer_operand) noexcept;
+
+[[nodiscard]] BufferImageCopy MakeDmaBufferImageCopy(
+    VideoCore::Surface::PixelFormat format, u32 level, u32 base_layer,
+    const Tegra::DMA::ImageCopy& copy_info, const Tegra::DMA::BufferOperand& buffer_operand,
+    const Tegra::DMA::ImageOperand& image_operand) noexcept;
+
 } // namespace VideoCommon

@@ -2507,6 +2507,71 @@ u32 MapSizeBytes(const ImageBase& image) {
     }
 }
 
+bool IsDmaImageCopyValid(VideoCore::Surface::PixelFormat format, Extent3D level_size,
+                         const Tegra::DMA::ImageOperand& image_operand,
+                         const Tegra::DMA::ImageCopy& copy_info,
+                         const Tegra::DMA::BufferOperand& buffer_operand) noexcept {
+    const u64 bpp = VideoCore::Surface::BytesPerBlock(format);
+    if (bpp == 0) {
+        return false;
+    }
+    const u64 operand_bpp = image_operand.bytes_per_pixel;
+    const u64 origin_x_bytes = operand_bpp * image_operand.params.origin.x.Value();
+    const u64 width_bytes = operand_bpp * copy_info.length_x;
+    if (operand_bpp > 1) {
+        if (VideoCore::Surface::DefaultBlockWidth(format) > 1 ||
+            VideoCore::Surface::DefaultBlockHeight(format) > 1 || width_bytes == 0 ||
+            copy_info.length_y == 0 || origin_x_bytes % bpp != 0 || width_bytes % bpp != 0 ||
+            buffer_operand.pitch % bpp != 0 || buffer_operand.pitch < width_bytes ||
+            copy_info.length_y > buffer_operand.height) {
+            return false;
+        }
+    }
+    const u64 right = origin_x_bytes / bpp + width_bytes / bpp;
+    const u64 bottom = u64{image_operand.params.origin.y.Value()} + copy_info.length_y;
+    return right <= level_size.width && bottom <= level_size.height;
+}
+
+BufferImageCopy MakeDmaBufferImageCopy(VideoCore::Surface::PixelFormat format, u32 level,
+                                       u32 base_layer, const Tegra::DMA::ImageCopy& copy_info,
+                                       const Tegra::DMA::BufferOperand& buffer_operand,
+                                       const Tegra::DMA::ImageOperand& image_operand) noexcept {
+    const u32 buffer_size = static_cast<u32>(buffer_operand.pitch * buffer_operand.height);
+    const u32 bpp = VideoCore::Surface::BytesPerBlock(format);
+    const auto convert = [old_bpp = u64{image_operand.bytes_per_pixel}, bpp](u32 value) {
+        return static_cast<u32>((old_bpp * value) / bpp);
+    };
+    const u32 base_x = convert(image_operand.params.origin.x.Value());
+    const u32 base_y = image_operand.params.origin.y.Value();
+    const u32 length_x = convert(copy_info.length_x);
+    const u32 length_y = copy_info.length_y;
+
+    return BufferImageCopy{
+        .buffer_offset = 0,
+        .buffer_size = buffer_size,
+        .buffer_row_length = buffer_operand.pitch / bpp,
+        .buffer_image_height = buffer_operand.height,
+        .image_subresource =
+            {
+                .base_level = static_cast<s32>(level),
+                .base_layer = static_cast<s32>(base_layer),
+                .num_layers = 1,
+            },
+        .image_offset =
+            {
+                .x = static_cast<s32>(base_x),
+                .y = static_cast<s32>(base_y),
+                .z = 0,
+            },
+        .image_extent =
+            {
+                .width = length_x,
+                .height = length_y,
+                .depth = 1,
+            },
+    };
+}
+
 static_assert(CalculateLevelSize(LevelInfo{{1920, 1080, 1}, {0, 2, 0}, {1, 1}, 2, 0, 1}, 0) ==
               0x7f8000);
 static_assert(CalculateLevelSize(LevelInfo{{32, 32, 1}, {0, 0, 4}, {1, 1}, 4, 0, 1}, 0) == 0x40000);
