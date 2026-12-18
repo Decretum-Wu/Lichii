@@ -248,6 +248,16 @@ TEST_CASE("A return from the entry function is refused", "[shader][recursion]") 
     CHECK(Translate(program).find("A return outside a called function") != std::string::npos);
 }
 
+TEST_CASE("A program refused while its tree is built counts no blocks", "[shader][recursion]") {
+    // The return is refused after the calls were checked and the entry's blocks were counted.
+    REQUIRE(TranslatesAsCounted(CallChain(3)));
+    const Program program{1, [](const std::vector<u32>&, std::size_t) -> u64 { return Ret; }};
+    REQUIRE(Translate(program).find("A return outside a called function") != std::string::npos);
+    const auto [checked, built] = Shader::Maxwell::LastStructuredBlocks();
+    CHECK(checked == 0);
+    CHECK(built == 0);
+}
+
 TEST_CASE("A function called shallow, then past the limit, is refused", "[shader][recursion]") {
     // Inlining builds each function's copies separately, so a function seen once must still be
     // checked where it is called deeper, with the calls nested in it.

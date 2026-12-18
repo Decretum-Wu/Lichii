@@ -1110,14 +1110,21 @@ private:
 IR::AbstractSyntaxList BuildASL(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Block>& block_pool,
                                 Environment& env, Flow::CFG& cfg,
                                 const HostTranslateInfo& host_info) {
-    ObjectPool<Statement> stmt_pool{64};
-    const Stage stage{env.ShaderStage()};
-    GotoPass goto_pass{cfg, stmt_pool, stage == Stage::Task || stage == Stage::Mesh};
-    Statement& root{goto_pass.RootStatement()};
-    IR::AbstractSyntaxList syntax_list;
-    TranslatePass{inst_pool, block_pool, stmt_pool, env, root, syntax_list, host_info};
-    stmt_pool.ReleaseContents();
-    return syntax_list;
+    try {
+        ObjectPool<Statement> stmt_pool{64};
+        const Stage stage{env.ShaderStage()};
+        GotoPass goto_pass{cfg, stmt_pool, stage == Stage::Task || stage == Stage::Mesh};
+        Statement& root{goto_pass.RootStatement()};
+        IR::AbstractSyntaxList syntax_list;
+        TranslatePass{inst_pool, block_pool, stmt_pool, env, root, syntax_list, host_info};
+        stmt_pool.ReleaseContents();
+        return syntax_list;
+    } catch (...) {
+        // A refused program has no tree, wherever building it stopped.
+        g_checked_blocks = 0;
+        g_structured_blocks = 0;
+        throw;
+    }
 }
 
 StructuredBlocks LastStructuredBlocks() {

@@ -18,7 +18,7 @@ namespace Maxwell {
                                               Flow::CFG& cfg, const HostTranslateInfo& host_info);
 
 /// The blocks the last BuildASL on this thread put into its tree, with every call inlined: as
-/// counted before inlining, 0 if the program was refused, and as inlined (for tests).
+/// counted before inlining and as inlined, both 0 if the program was refused (for tests).
 struct StructuredBlocks {
     u64 checked{};
     u64 built{};
