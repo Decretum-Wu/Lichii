@@ -3575,7 +3575,7 @@ void TextureCache<P>::UnmapGPUMemory(Tegra::GPU& gpu, size_t as_id, GPUVAddr gpu
     if (GpuSplit::OnGpuThread()) {
         GpuSplit::Get().Run([preserve] {
             if (GpuSplit::LendsToRender()) {
-                GpuSplit::Get().LendRender(preserve);
+                GpuSplit::Get().LendRender([&] { preserve(); });
             } else {
                 preserve();
             }

@@ -202,7 +202,7 @@ private:
     //!< Holds allocations created by AllocSpace from
     //!< which fixed buffers can be mapped into
     std::map<u64, Allocation> allocation_map;
-    std::mutex mutex; //!< Locks all AS operations
+    std::mutex mutex; //!< Address space ioctls and process device ranges
 
     struct VM {
         static constexpr u32 LICHII_PAGESIZE{0x1000};
@@ -258,6 +258,7 @@ private:
     void Nx2BackSparse(u64 gpu_address, u64 cpu_address, u64 size);
     // A tile of a sparse region (nx2:gpu 216): its device pages show process memory, or nothing.
     void Nx2SparseTile(u64 gpu_address, u64 cpu_address, u64 size, bool publish);
+    std::mutex sparse_mutex;
     std::map<u64, std::pair<u64, DAddr>> nx2_sparse_ranges; ///< GPU address -> (size, device)
 };
 
