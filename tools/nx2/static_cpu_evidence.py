@@ -99,15 +99,20 @@ def check_log(path, run, pid, result):
     modules = {}
     started = False
     loads = boots = versions = 0
+    expected = ("true", "1") if run["mode"] == "static" else ("false", "0")
+    mode_matches = True
+    booted = False
     with path.open("rb") as log:
         for raw in log:
             digest.update(raw)
             line = raw.decode(errors="replace").strip()
             require(not any(marker in line for marker in FAILURES), "failed session")
             if match := re.search(r"\bLoading .* \(([a-fA-F0-9]{16})\) \.\.\.$", line):
+                booted = True
                 loads += 1
                 require(loads == 1 and match[1].upper() == pid, "wrong or repeated core load")
             if "Booting game:" in line or "Now running:" in line:
+                booted = True
                 boots += int("Booting game:" in line)
                 parts = re.split(r"(?:Booting game|Now running):\s*", line)[-1].split(" | ")
                 require(boots <= 1 and parts[0].upper() == pid, "wrong or repeated boot")
@@ -115,14 +120,20 @@ def check_log(path, run, pid, result):
             if match := re.search(r"(?:for ProgramID 0x|Control data for )([a-fA-F0-9]{16})", line):
                 require(match[1].upper() == pid, "wrong loader program")
             if match := re.search(r"\bstatic_cpu[:=]\s*(\S+)", line):
-                expected = ("true", "1") if run["mode"] == "static" else ("false", "0")
-                require(match[1].lower() in expected, "wrong static CPU mode")
+                mode_matches = match[1].lower() in expected
             if "Lichii Version:" in line or ("Release: " in line and " | " in line):
                 versions += int("Lichii Version:" in line)
                 require(versions <= 1, "repeated build header")
-                for rev in re.findall(r"\b[0-9a-fA-F]{7,40}\b", line.split(" | ")[-1]):
-                    require(run["build_sha"].lower().startswith(rev.lower()), "wrong build")
+                label = line.rsplit(" | ", 1)[-1]
+                dev = re.fullmatch(r"(.+)-([0-9a-fA-F]{7,40})-\1", label)
+                if dev:
+                    label = dev[2]
+                elif "Release: " not in line and not re.search(r"-build-\d+$", label):
+                    label = label.rsplit("-", 1)[-1]
+                if re.fullmatch(r"[0-9a-fA-F]{7,40}", label):
+                    require(run["build_sha"].lower().startswith(label.lower()), "wrong build")
             if re.search(r"\bStaticCPU(?:\s|$)", line):
+                booted = True
                 require(run["mode"] == "static", "StaticCPU in baseline")
                 match = RECORD.fullmatch(line)
                 require(match, "malformed StaticCPU record")
@@ -131,6 +142,9 @@ def check_log(path, run, pid, result):
                 except (ValueError, RecursionError):
                     raise Gap("malformed StaticCPU record") from None
                 started = record_event(event, pid, modules, started)
+            if booted:
+                require(mode_matches, "wrong static CPU mode")
+    require(mode_matches, "wrong static CPU mode")
     require(path.stat().st_size and digest.hexdigest() == run["log_sha256"].lower(),
             "empty or changed log")
     if run["mode"] == "static":

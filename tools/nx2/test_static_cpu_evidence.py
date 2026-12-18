@@ -141,6 +141,31 @@ class StaticEvidenceTest(unittest.TestCase):
             self.write(row, *events, qt=False, extra=extra)
         self.assertEqual(self.report()["passing_games"], 1)
 
+    def test_version_uses_commit_not_hex_branch(self):
+        for label in ["20260101-abcde12345-20260101", "test-deadbeef-nightly-abcde12345",
+                      "20260101-build-12345678"]:
+            with self.subTest(label=label):
+                self.write(self.rows[0], qt=False, extra=f"Lichii Version: Lichii Development Build | {label}")
+                self.assertEqual(self.report()["passing_games"], 1)
+        self.write(self.rows[0], qt=False,
+                   extra="Lichii Version: Lichii Development Build | abcde12345-2026010100-abcde12345")
+        self.gap("wrong build")
+
+    def test_last_mode_before_boot_is_effective(self):
+        off = "-- Cpu.static_cpu: false\n"
+        on = "MC Cpu.static_cpu: true\n"
+        for boundary in [f"Booting game: {PID}\n", f"Loading private ({PID}) ...\n", ""]:
+            with self.subTest(boundary=boundary):
+                records = "".join(PREFIX + json.dumps({"program_id": PID, **event}) + "\n"
+                                  for event in (PREP, HIT))
+                self.write(self.rows[1], qt=False, extra=off + on + boundary + records)
+                self.assertEqual(self.report()["passing_games"], 1)
+                self.write(self.rows[1], qt=False, extra=on + off + boundary + records + on)
+                self.gap("wrong static CPU mode")
+        self.write(self.rows[1], PREP, HIT)
+        self.write(self.rows[0], qt=False, extra=on)
+        self.gap("wrong static CPU mode")
+
     def test_incomplete_or_incomparable_runs(self):
         for key, value in [
             ("game", "alt"), ("version", "2"), ("scene", "boot"), ("scene_verified", 1),
