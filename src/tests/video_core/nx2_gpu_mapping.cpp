@@ -46,6 +46,7 @@ TEST_CASE("Camera aliases reuse the parent's device range, including on replay",
         }
         registry.Register(Parent, 3 * Size);
         registry.MapAt(Alias, Parent + Size, Size, true);
+        registry.Register(Parent, 3 * Size);
         if (replay) {
             attach();
         }
@@ -58,6 +59,31 @@ TEST_CASE("Camera aliases reuse the parent's device range, including on replay",
         CHECK(ranges.size() == 1);
         registry.RemoveListener(&ranges);
     }
+}
+
+TEST_CASE("A camera can borrow only a complete identity mapping", "[video_core][nx2_mapping]") {
+    Service::Nvidia::Devices::Nx2GpuMemoryRegistry registry;
+    constexpr u64 Base = 0x2200003000;
+    constexpr u64 Size = 0x258000;
+    registry.Register(Base, 3 * Size);
+    registry.RecordDeviceRange(Base, 3 * Size, 0x1000000);
+    const u64 image = Base + Size;
+    REQUIRE(registry.HasImageIdentity(image, Size));
+    SECTION("interior gap") {
+        registry.Unmap(image + 0x1000, 0x1000);
+        REQUIRE(registry.DeviceAddressOfGpu(image + Size - 1));
+    }
+    SECTION("missing final page") {
+        registry.Unmap(image + Size - 0x1000, 0x1000);
+    }
+    SECTION("different memory in the middle") {
+        registry.MapAt(image + 0x1000, Base, 0x1000);
+    }
+    SECTION("device backing ends before the image") {
+        registry.RecordDeviceRange(Base, Size + 0x1000, 0x1000000);
+    }
+    CHECK(registry.DeviceAddressOfGpu(image));
+    CHECK_FALSE(registry.HasImageIdentity(image, Size));
 }
 
 TEST_CASE("NX2 presentation resolves parent handles and image offsets", "[video_core][nx2_mapping]") {

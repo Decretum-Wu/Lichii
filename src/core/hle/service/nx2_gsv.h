@@ -5470,7 +5470,7 @@ private:
                 Backing backing = Backing::None;
                 if (device) {
                     const bool identity =
-                        image->second.decoder || registry.DeviceAddressOfGpu(cpu_address) == device;
+                        image->second.decoder || registry.HasImageIdentity(cpu_address, size);
                     backing = identity ? Backing::Identity : Backing::Other;
                 }
                 const auto mapping =

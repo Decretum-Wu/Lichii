@@ -316,9 +316,14 @@ public:
                 }
             }
             if (registered.map) {
-                for (const auto& m : mappings) {
-                    replay.calls.push_back([fn = m.image_alias ? registered.alias : registered.map,
-                                            m] { fn(m.gpu_address, m.cpu_address, m.size); });
+                for (const bool alias : {false, true}) {
+                    const auto& fn = alias ? registered.alias : registered.map;
+                    for (const auto& m : mappings) {
+                        if (m.image_alias == alias) {
+                            replay.calls.push_back(
+                                [fn, m] { fn(m.gpu_address, m.cpu_address, m.size); });
+                        }
+                    }
                 }
             }
             Seal(replay);
@@ -406,6 +411,20 @@ public:
             return std::nullopt;
         }
         return range.second + (cpu_address - start);
+    }
+
+    bool HasImageIdentity(u64 address, u64 size) {
+        std::scoped_lock lk{mutex, device_mutex};
+        const auto next = device_ranges.upper_bound(address);
+        if (next == device_ranges.begin()) {
+            return false;
+        }
+        const auto& [start, range] = *std::prev(next);
+        return Nx2RangeInside(address, size, start, range.first) &&
+               std::ranges::any_of(mappings, [address, size](const auto& mapping) {
+                   return mapping.gpu_address == mapping.cpu_address &&
+                          Nx2RangeInside(address, size, mapping.gpu_address, mapping.size);
+               });
     }
 
     std::optional<u64> GpuAddressOf(u32 handle, u64 offset) {
