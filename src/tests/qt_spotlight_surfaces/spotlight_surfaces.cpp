@@ -132,7 +132,7 @@ private slots:
             "@accentFocusStroke@ @accentCustomStroke@");
         const QRegularExpression rgba_re(QStringLiteral("rgba\\((\\d+),(\\d+),(\\d+),(\\d+)\\)"));
 
-        for (const auto [light, tone] :
+        for (const auto& [light, tone] :
              {std::pair{false, 0}, std::pair{false, -25}, std::pair{true, 0}}) {
             Spotlight::SetLight(light);
             Spotlight::SetBackgroundTone(tone);
@@ -176,7 +176,7 @@ private slots:
     }
 
     void MenuCornersHaveNoSeamSpikes() {
-        for (const auto [light, tone] :
+        for (const auto& [light, tone] :
              {std::pair{false, 0}, std::pair{false, -25}, std::pair{true, 0}}) {
             ApplyTheme(light, tone);
             Spotlight::Menu menu;
@@ -215,7 +215,7 @@ private slots:
     }
 
     void LineEditCornersHaveNoSeamSpikes() {
-        for (const auto [light, tone] :
+        for (const auto& [light, tone] :
              {std::pair{false, 0}, std::pair{false, -25}, std::pair{true, 0}}) {
             ApplyTheme(light, tone);
             QWidget host;
@@ -282,7 +282,7 @@ private slots:
     }
 
     void LobbyRoomViewCornersScrollbarAndUnifiedSelection() {
-        for (const auto [light, tone] :
+        for (const auto& [light, tone] :
              {std::pair{false, 0}, std::pair{false, -25}, std::pair{true, 0}}) {
             ApplyTheme(light, tone);
 
