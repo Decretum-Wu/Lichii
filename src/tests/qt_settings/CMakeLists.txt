@@ -8,6 +8,7 @@ add_executable(qt_settings_tests
     ../../lichii/game/search_field.cpp
     ../../lichii/spotlight/dialog.cpp
     ../../lichii/spotlight/dither.cpp
+    ../../lichii/spotlight/fullscreen_hint.cpp
     ../../lichii/spotlight/menu.cpp
     ../../lichii/spotlight/quick_settings.cpp
     ../../lichii/spotlight/settings_page.cpp
@@ -19,7 +20,7 @@ add_executable(qt_settings_tests
 )
 target_include_directories(qt_settings_tests PRIVATE ../..)
 target_link_libraries(qt_settings_tests PRIVATE
-    common core qt_common frontend_common video_core Qt6::Widgets Qt6::Test ${PLATFORM_LIBRARIES}
+    common core qt_common frontend_common input_common video_core Qt6::Widgets Qt6::Test ${PLATFORM_LIBRARIES}
 )
 if(WIN32)
     target_link_libraries(qt_settings_tests PRIVATE dwmapi)
@@ -28,3 +29,10 @@ if(NOT MSVC)
     target_compile_options(qt_settings_tests PRIVATE -Wno-unused-variable -Wno-missing-field-initializers)
 endif()
 add_test(NAME qt_settings COMMAND qt_settings_tests -platform offscreen)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(pc_trial_tests EXCLUDE_FROM_ALL pc_trial.cpp ../../lichii/pc_trial.cpp)
+    target_include_directories(pc_trial_tests PRIVATE ../..)
+    target_link_libraries(pc_trial_tests PRIVATE common qt_common frontend_common input_common
+                          Qt6::Widgets ${PLATFORM_LIBRARIES})
+endif()
