@@ -3507,6 +3507,10 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
     }
     if (area) {
         ForgetReadTraps(area->start_address, area->end_address - area->start_address);
+    } else {
+        // The core already disarmed [page_begin, page_end) before calling GetFlushArea:
+        // forget it when every image on the page is clean so the next GPU write rearms it.
+        ForgetReadTraps(page_begin, page_end - page_begin);
     }
     return area;
 }
