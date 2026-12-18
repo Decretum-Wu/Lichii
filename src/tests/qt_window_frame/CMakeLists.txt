@@ -25,7 +25,7 @@ target_link_libraries(qt_window_frame_tests PRIVATE
 )
 if(WIN32)
     target_link_libraries(qt_window_frame_tests PRIVATE dwmapi)
-    add_test(NAME qt_window_frame COMMAND qt_window_frame_tests -v2 -o -,txt)
+    add_test(NAME qt_window_frame COMMAND qt_window_frame_tests)
 else()
     add_test(NAME qt_window_frame COMMAND qt_window_frame_tests -platform offscreen)
 endif()

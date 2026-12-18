@@ -5,13 +5,16 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QFile>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QPainter>
 #include <QPushButton>
+#include <QTemporaryDir>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QtTest/QtTest>
@@ -526,9 +529,40 @@ private slots:
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
+#ifdef Q_OS_WIN
+    qputenv("QT_FORCE_STDERR_LOGGING", "1");
+#endif
     UISettings::values.system_title_bar.SetValue(false);
     QApplication app(argc, argv);
     WindowFrameTests tests;
+#ifdef Q_OS_WIN
+    // QtTest routes default stdout logging to OutputDebugString when no console is attached
+    // (such as CTest on Windows CI). Mirror a plain-text log file to stdout when no -o flag
+    // is passed so test output is always visible in CTest.
+    bool has_output_arg = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "-o") == 0) {
+            has_output_arg = true;
+            break;
+        }
+    }
+    if (!has_output_arg) {
+        QTemporaryDir log_dir;
+        if (log_dir.isValid()) {
+            const QString log_path = log_dir.filePath(QStringLiteral("qtest.txt"));
+            QStringList args = QCoreApplication::arguments();
+            args << QStringLiteral("-o") << (log_path + QStringLiteral(",txt"));
+            const int rc = QTest::qExec(&tests, args);
+            QFile reader(log_path);
+            if (reader.open(QIODevice::ReadOnly)) {
+                const QByteArray bytes = reader.readAll();
+                std::fwrite(bytes.constData(), 1, static_cast<size_t>(bytes.size()), stdout);
+                std::fflush(stdout);
+            }
+            return rc;
+        }
+    }
+#endif
     return QTest::qExec(&tests, argc, argv);
 }
 
