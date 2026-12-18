@@ -364,7 +364,10 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
                      x_offset, src_params.origin.y, x_elements, regs.line_count, block_height,
                      block_depth, dst_operand.pitch, src_native);
     if (remap_info && remap_info->kind != DMA::RemapKind::Identity) {
-        ApplyAcceleratedRemapRows(tmp_write_buffer, x_elements, regs.line_count, dst_operand.pitch,
+        const u32 remap_lines =
+            height > src_params.origin.y ? (std::min)(regs.line_count, height - src_params.origin.y)
+                                         : 0U;
+        ApplyAcceleratedRemapRows(tmp_write_buffer, x_elements, remap_lines, dst_operand.pitch,
                                   remap_info->kind);
     }
 }

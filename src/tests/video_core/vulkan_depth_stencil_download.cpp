@@ -614,3 +614,111 @@ TEST_CASE("MaxwellDMA CopyPitchToBlockLinear partial fallback flushes GPU-modifi
     }
     CHECK_FALSE(flushed_dst_full);
 }
+
+TEST_CASE("CopyBlockLinearToPitch clamps CPU remap height to surface extent and preserves row "
+          "padding",
+          "[video_core][d24s8_download]") {
+    ScopedSystemTestContext context;
+    Core::System system;
+    Core::DeviceMemory physical;
+    Tegra::MaxwellDeviceMemoryManager device_memory{physical};
+    Tegra::MemoryManager memory_manager(system, device_memory, 40, 1ULL << 34, 16);
+    TrackingDmaRasterizer rasterizer;
+    memory_manager.BindRasterizer(&rasterizer);
+    Tegra::Engines::MaxwellDMA dma(memory_manager);
+    dma.BindRasterizer(&rasterizer);
+
+    constexpr GPUVAddr src_gpu = 0x500000ULL;
+    constexpr GPUVAddr dst_gpu = 0x600000ULL;
+    constexpr DAddr src_dev = 0x10080000ULL;
+    constexpr DAddr dst_dev = 0x100A0000ULL;
+    device_memory.KeepWrites(src_dev, 0x40000);
+    memory_manager.Map(src_gpu, src_dev, 0x20000, Tegra::PTEKind::PITCH, false);
+    memory_manager.Map(dst_gpu, dst_dev, 0x20000, Tegra::PTEKind::PITCH, false);
+
+    // 4x4 RGBA/D24S8 block-linear source (origin_y = 2 -> only 2 rows exist in source),
+    // but regs.line_count = 4 and dst pitch = 8 * 4 (4 texels of row padding).
+    constexpr u32 src_w = 4;
+    constexpr u32 src_h = 4;
+    constexpr u32 origin_y = 2;
+    constexpr u32 line_count = 4;
+    constexpr u32 copy_w = 4;
+    constexpr u32 dst_pitch = 8 * 4;
+    constexpr u32 src_word = 0x11223344U;
+    constexpr u32 sentinel_word = 0xAABBCCDDU;
+
+    std::vector<u8> src_linear(src_w * src_h * 4);
+    for (u32 i = 0; i < src_w * src_h; ++i) {
+        std::memcpy(src_linear.data() + i * 4, &src_word, 4);
+    }
+    const size_t bl_size = Tegra::Texture::CalculateSize(true, 4, src_w, src_h, 1, 0, 0);
+    std::vector<u8> src_bl(bl_size, 0);
+    Tegra::Texture::SwizzleSubrect(src_bl, src_linear, 4, src_w, src_h, 1, 0, 0, src_w, src_h, 0, 0,
+                                   src_w * 4, false);
+    memory_manager.WriteBlockUnsafe(src_gpu, src_bl.data(), src_bl.size());
+
+    std::vector<u8> dst_init(dst_pitch * line_count);
+    for (size_t off = 0; off < dst_init.size(); off += 4) {
+        std::memcpy(dst_init.data() + off, &sentinel_word, 4);
+    }
+    memory_manager.WriteBlockUnsafe(dst_gpu, dst_init.data(), dst_init.size());
+
+    auto call = [&](u32 byte_offset, u32 value) {
+        dma.CallMethod(system, byte_offset / 4, value, true);
+    };
+    call(0x400, static_cast<u32>(src_gpu >> 32));
+    call(0x404, static_cast<u32>(src_gpu));
+    call(0x408, static_cast<u32>(dst_gpu >> 32));
+    call(0x40C, static_cast<u32>(dst_gpu));
+    call(0x414, dst_pitch);
+    call(0x418, copy_w);
+    call(0x41C, line_count);
+
+    // 4x1B RotateRight1 remap (D24S8 -> S8D24): 0x11223344 -> 0x22334411.
+    using Swizzle = Tegra::Engines::MaxwellDMA::RemapConst::Swizzle;
+    Tegra::Engines::MaxwellDMA::RemapConst remap{};
+    remap.component_size_minus_one.Assign(0);
+    remap.num_src_components_minus_one.Assign(3);
+    remap.num_dst_components_minus_one.Assign(3);
+    remap.dst_x.Assign(Swizzle::SRC_W);
+    remap.dst_y.Assign(Swizzle::SRC_X);
+    remap.dst_z.Assign(Swizzle::SRC_Y);
+    remap.dst_w.Assign(Swizzle::SRC_Z);
+    std::array<u32, 3> remap_words{};
+    std::memcpy(remap_words.data(), &remap, sizeof(remap));
+    call(0x708, remap_words[2]);
+
+    // Source block-linear params: 0x728=block_size, 0x72C=width, 0x730=height, 0x734=depth,
+    // 0x738=layer, 0x73C=origin (y<<16 | x).
+    call(0x728, 0);
+    call(0x72C, src_w);
+    call(0x730, src_h);
+    call(0x734, 1);
+    call(0x738, 0);
+    call(0x73C, origin_y << 16);
+
+    Tegra::Engines::MaxwellDMA::LaunchDMA launch{};
+    launch.multi_line_enable.Assign(1);
+    launch.src_memory_layout.Assign(Tegra::Engines::MaxwellDMA::LaunchDMA::MemoryLayout::BLOCKLINEAR);
+    launch.dst_memory_layout.Assign(Tegra::Engines::MaxwellDMA::LaunchDMA::MemoryLayout::PITCH);
+    launch.remap_enable.Assign(1);
+    call(0x300, std::bit_cast<u32>(launch));
+
+    std::vector<u8> dst_after(dst_pitch * line_count);
+    memory_manager.ReadBlockUnsafe(dst_gpu, dst_after.data(), dst_after.size());
+    const u32 rotated_src = std::rotl(src_word, 8);
+    for (u32 y = 0; y < line_count; ++y) {
+        for (u32 x = 0; x < dst_pitch / 4; ++x) {
+            u32 got{};
+            std::memcpy(&got, dst_after.data() + y * dst_pitch + x * 4, 4);
+            if (y < src_h - origin_y && x < copy_w) {
+                CHECK(got == rotated_src);
+            } else {
+                // Both row padding (x >= copy_w, including final copied row) AND rows past the
+                // clamped source extent (y >= src_h - origin_y) must keep sentinel_word untouched.
+                CHECK(got == sentinel_word);
+            }
+        }
+    }
+
+}

@@ -74,9 +74,12 @@ TEST_CASE("Kept descriptor bytes detect in-place edits across page boundaries",
     CHECK_FALSE(table.MatchesSnapshot(memory, snapshot));
 }
 
+struct TestBufferType {};
+
 struct TestAsyncBuffer {
     std::span<u8> mapped_span;
     size_t offset{};
+    TestBufferType buffer{};
 };
 
 struct TestImage;
@@ -97,8 +100,8 @@ struct TestRuntime {
             ++reserved_downloads;
             return {download_buffers.emplace_back(size)};
         }
-        staging.resize(size);
-        return {staging};
+        staging.assign(download_staging_offset + size, download_staging_fill);
+        return {staging, download_staging_offset};
     }
     void FreeDeferredStagingBuffer(TestAsyncBuffer&) {
         if (separate_downloads) {
@@ -192,6 +195,8 @@ struct TestRuntime {
         FAIL("Unexpected image conversion");
     }
     std::vector<u8> staging;
+    u8 download_staging_fill{};
+    size_t download_staging_offset{};
     u64 current_tick{1};
     u64 completed_tick{};
     u64 freed_staging_tick{};
@@ -226,6 +231,29 @@ struct TestImage : VideoCommon::ImageBase {
         auto dest = map.mapped_span.subspan(map.offset);
         REQUIRE(dest.size() >= gpu_bytes.size());
         std::ranges::copy(gpu_bytes, dest.begin());
+    }
+    void DownloadMemory(std::span<TestBufferType> buffers, std::span<size_t> offsets,
+                        std::span<const VideoCommon::BufferImageCopy> copies) {
+        REQUIRE(buffers.size() == 2);
+        REQUIRE(offsets.size() == 2);
+        const size_t bpp = VideoCore::Surface::BytesPerBlock(info.format);
+        REQUIRE(bpp != 0);
+        for (const auto& copy : copies) {
+            const size_t row_bytes = size_t{copy.image_extent.width} * bpp;
+            const size_t row_pitch =
+                (copy.buffer_row_length != 0 ? size_t{copy.buffer_row_length}
+                                             : size_t{copy.image_extent.width}) *
+                bpp;
+            for (u32 y = 0; y < copy.image_extent.height; ++y) {
+                const size_t src_off = static_cast<size_t>(y) * row_bytes;
+                const size_t dst_off =
+                    offsets[1] + copy.buffer_offset + static_cast<size_t>(y) * row_pitch;
+                REQUIRE(src_off + row_bytes <= gpu_bytes.size());
+                REQUIRE(dst_off + row_bytes <= runtime->staging.size());
+                std::memcpy(runtime->staging.data() + dst_off, gpu_bytes.data() + src_off,
+                            row_bytes);
+            }
+        }
     }
     void UploadMemory(const TestAsyncBuffer& map,
                       std::span<const VideoCommon::BufferImageCopy> copies) {
@@ -326,7 +354,6 @@ struct TestFramebuffer {
         FAIL("Unexpected framebuffer");
     }
 };
-struct TestBufferType {};
 
 struct Policy {
     using Runtime = TestRuntime;
@@ -412,6 +439,10 @@ struct TextureCacheTestAccess {
     template <class C>
     static void MarkStale(C& cache, DAddr addr, u64 size) {
         cache.stale_pages.Mark(addr, size, [](DAddr, u64) {});
+    }
+    template <class C>
+    static bool IsStale(const C& cache, DAddr addr, u64 size) {
+        return cache.stale_pages.IsAll(addr, size);
     }
     template <class C>
     static void BackOffUploads(C& cache) {
@@ -2230,4 +2261,209 @@ TEST_CASE("TextureCache DmaImageId validates before arming dma_downloaded",
           VideoCommon::NULL_IMAGE_ID);
     CHECK(Access::IsDmaDownloaded(*f.cache, id));
     CHECK(Access::CallDmaImageId(*f.cache, op, copy_info, buf, false) == id);
+}
+
+TEST_CASE("DownloadImageIntoBuffer preserves guest row padding, final-row padding, and stale "
+          "page tracking across non-packed and packed formats",
+          "[video_core][texture_cache][d24s8_download]") {
+    using VideoCore::Surface::PixelFormat;
+
+    SECTION("Padded non-packed color and single-aspect depth downloads preserve row padding "
+            "including final row and trailing rows") {
+        struct FormatCase {
+            PixelFormat format;
+            u32 bpp;
+            u32 width_texels;
+            u32 row_length_texels;
+            u32 copy_rows;
+            u32 buffer_rows;
+            size_t copy_offset;
+            size_t staging_offset;
+        };
+        const std::array cases{
+            FormatCase{PixelFormat::A8B8G8R8_UNORM, 4, 5, 8, 3, 4, 0, 0},
+            FormatCase{PixelFormat::D16_UNORM, 2, 7, 16, 3, 3, 0, 0},
+            FormatCase{PixelFormat::R8_UNORM, 1, 9, 16, 4, 5, 0, 0},
+            FormatCase{PixelFormat::R16G16B16A16_FLOAT, 8, 3, 6, 2, 3, 16, 32},
+            FormatCase{PixelFormat::D24_UNORM_S8_UINT, 4, 5, 8, 3, 3, 0, 0},
+        };
+
+        for (const auto& tc : cases) {
+            Fixture f;
+            constexpr GPUVAddr src_gpu = 0x100000;
+            constexpr DAddr src_cpu = 0x10000;
+            constexpr GPUVAddr dst_gpu = 0x108000;
+            constexpr size_t dst_off_in_bytes = 0x8000;
+
+            auto info = MakeInfo();
+            info.type = VideoCommon::ImageType::e2D;
+            info.format = tc.format;
+            info.size = {64, 64, 1};
+            info.block = {0, 0, 0};
+            info.resources = {1, 1};
+            info.native_tiling = false;
+
+            const auto id = Access::Insert(*f.cache, info, src_gpu, src_cpu);
+            REQUIRE(id != VideoCommon::NULL_IMAGE_ID);
+
+            const size_t row_bytes = size_t{tc.width_texels} * tc.bpp;
+            const size_t row_pitch = size_t{tc.row_length_texels} * tc.bpp;
+            const size_t buffer_size = tc.copy_offset + row_pitch * tc.buffer_rows;
+            REQUIRE(dst_off_in_bytes + buffer_size <= 0x10000);
+
+            std::vector<u8> gpu_pixels(row_bytes * tc.copy_rows);
+            for (size_t i = 0; i < gpu_pixels.size(); ++i) {
+                gpu_pixels[i] = static_cast<u8>(0x20 + (i % 0x70));
+            }
+            Access::WriteGpu(*f.cache, id, gpu_pixels);
+
+            // Distinct known guest sentinel vs distinct recycled staging garbage.
+            constexpr u8 guest_sentinel = 0x5A;
+            constexpr u8 staging_garbage = 0xEE;
+            std::memset(f.bytes + dst_off_in_bytes, guest_sentinel, buffer_size);
+            f.runtime.download_staging_fill = staging_garbage;
+            f.runtime.download_staging_offset = tc.staging_offset;
+
+            VideoCommon::BufferImageCopy copy{};
+            copy.buffer_offset = tc.copy_offset;
+            copy.buffer_size = buffer_size - tc.copy_offset;
+            copy.buffer_row_length = tc.row_length_texels;
+            copy.buffer_image_height = tc.buffer_rows;
+            copy.image_subresource = {.base_level = 0, .base_layer = 0, .num_layers = 1};
+            copy.image_offset = {0, 0, 0};
+            copy.image_extent = {tc.width_texels, tc.copy_rows, 1};
+            const std::array copies{copy};
+
+            f.cache->DownloadImageIntoBuffer(&Access::Image(*f.cache, id), TestBufferType{}, 0,
+                                             copies, dst_gpu, buffer_size);
+            f.cache->CommitAsyncFlushes();
+            f.cache->PopAsyncFlushes();
+
+            // Leading bytes before copy_offset must remain untouched.
+            for (size_t i = 0; i < tc.copy_offset; ++i) {
+                CHECK(f.bytes[dst_off_in_bytes + i] == guest_sentinel);
+            }
+            // Copied rows: [0, row_bytes) gets GPU pixels, [row_bytes, row_pitch) stays sentinel
+            // including on the final row.
+            for (u32 y = 0; y < tc.copy_rows; ++y) {
+                const size_t row_base = dst_off_in_bytes + tc.copy_offset + size_t{y} * row_pitch;
+                for (size_t x = 0; x < row_bytes; ++x) {
+                    CHECK(f.bytes[row_base + x] == gpu_pixels[size_t{y} * row_bytes + x]);
+                }
+                for (size_t x = row_bytes; x < row_pitch; ++x) {
+                    CHECK(f.bytes[row_base + x] == guest_sentinel);
+                }
+            }
+            // Trailing rows [copy_rows, buffer_rows) must remain untouched.
+            for (size_t i = tc.copy_offset + size_t{tc.copy_rows} * row_pitch; i < buffer_size;
+                 ++i) {
+                CHECK(f.bytes[dst_off_in_bytes + i] == guest_sentinel);
+            }
+        }
+    }
+
+    SECTION("Tight rows (width == pitch and buffer_row_length == 0) write only copied rows") {
+        for (const u32 row_length : std::array{8U, 0U}) {
+            Fixture f;
+            auto info = MakeInfo();
+            info.type = VideoCommon::ImageType::e2D;
+            info.format = PixelFormat::A8B8G8R8_UNORM;
+            info.size = {64, 64, 1};
+            info.block = {0, 0, 0};
+            info.resources = {1, 1};
+            info.native_tiling = false;
+
+            const auto id = Access::Insert(*f.cache, info, 0x100000, 0x10000);
+            REQUIRE(id != VideoCommon::NULL_IMAGE_ID);
+
+            constexpr u32 width_texels = 8;
+            constexpr u32 copy_rows = 2;
+            constexpr u32 buffer_rows = 4;
+            constexpr size_t row_bytes = width_texels * 4;
+            constexpr size_t buffer_size = row_bytes * buffer_rows;
+
+            std::vector<u8> gpu_pixels(row_bytes * copy_rows, 0x3C);
+            Access::WriteGpu(*f.cache, id, gpu_pixels);
+
+            constexpr size_t dst_off = 0x8000;
+            std::memset(f.bytes + dst_off, 0x5A, buffer_size);
+            f.runtime.download_staging_fill = 0xEE;
+
+            VideoCommon::BufferImageCopy copy{};
+            copy.buffer_offset = 0;
+            copy.buffer_size = buffer_size;
+            copy.buffer_row_length = row_length;
+            copy.buffer_image_height = buffer_rows;
+            copy.image_subresource = {.base_level = 0, .base_layer = 0, .num_layers = 1};
+            copy.image_extent = {width_texels, copy_rows, 1};
+            const std::array copies{copy};
+
+            f.cache->DownloadImageIntoBuffer(&Access::Image(*f.cache, id), TestBufferType{}, 0,
+                                             copies, 0x108000, buffer_size);
+            f.cache->CommitAsyncFlushes();
+            f.cache->PopAsyncFlushes();
+
+            for (size_t i = 0; i < row_bytes * copy_rows; ++i) {
+                CHECK(f.bytes[dst_off + i] == 0x3C);
+            }
+            for (size_t i = row_bytes * copy_rows; i < buffer_size; ++i) {
+                CHECK(f.bytes[dst_off + i] == 0x5A);
+            }
+        }
+    }
+
+    SECTION("ClearStaleGpu only clears pages written by padded rows, keeping padding-only and "
+            "trailing pages stale") {
+        Fixture f;
+        auto info = MakeInfo();
+        info.type = VideoCommon::ImageType::e2D;
+        info.format = PixelFormat::A8B8G8R8_UNORM;
+        info.size = {64, 64, 1};
+        info.block = {0, 0, 0};
+        info.resources = {1, 1};
+        info.native_tiling = false;
+
+        const auto id = Access::Insert(*f.cache, info, 0x100000, 0x10000);
+        REQUIRE(id != VideoCommon::NULL_IMAGE_ID);
+
+        // 2-page pitch (8192 bytes = 2048 RGBA8 texels), 64-texel (256-byte) active row, 2 copied
+        // rows out of 3 buffer rows -> 6 pages total at GPU 0x108000 (CPU 0x18000..0x1DFFF).
+        constexpr u32 width_texels = 64;
+        constexpr u32 row_length_texels = 2048;
+        constexpr u32 copy_rows = 2;
+        constexpr u32 buffer_rows = 3;
+        constexpr size_t page_size = 0x1000;
+        constexpr size_t buffer_size = size_t{row_length_texels} * 4 * buffer_rows;
+        constexpr GPUVAddr dst_gpu = 0x108000;
+        constexpr DAddr dst_cpu = 0x18000;
+
+        Access::WriteGpu(*f.cache, id, std::vector<u8>(width_texels * 4 * copy_rows, 0x44));
+        std::memset(f.bytes + 0x8000, 0x5A, buffer_size);
+        f.runtime.download_staging_fill = 0xEE;
+        Access::MarkStale(*f.cache, dst_cpu, buffer_size);
+        REQUIRE(Access::IsStale(*f.cache, dst_cpu, buffer_size));
+
+        VideoCommon::BufferImageCopy copy{};
+        copy.buffer_offset = 0;
+        copy.buffer_size = buffer_size;
+        copy.buffer_row_length = row_length_texels;
+        copy.buffer_image_height = buffer_rows;
+        copy.image_subresource = {.base_level = 0, .base_layer = 0, .num_layers = 1};
+        copy.image_extent = {width_texels, copy_rows, 1};
+        const std::array copies{copy};
+
+        f.cache->DownloadImageIntoBuffer(&Access::Image(*f.cache, id), TestBufferType{}, 0, copies,
+                                         dst_gpu, buffer_size);
+        f.cache->CommitAsyncFlushes();
+        f.cache->PopAsyncFlushes();
+
+        // Pages 0 and 2 hold the written active rows; pages 1, 3 (padding, including final row),
+        // and 4, 5 (trailing unused row) were not written and must remain stale.
+        CHECK_FALSE(Access::IsStale(*f.cache, dst_cpu + 0 * page_size, page_size));
+        CHECK(Access::IsStale(*f.cache, dst_cpu + 1 * page_size, page_size));
+        CHECK_FALSE(Access::IsStale(*f.cache, dst_cpu + 2 * page_size, page_size));
+        CHECK(Access::IsStale(*f.cache, dst_cpu + 3 * page_size, page_size));
+        CHECK(Access::IsStale(*f.cache, dst_cpu + 4 * page_size, page_size));
+        CHECK(Access::IsStale(*f.cache, dst_cpu + 5 * page_size, page_size));
+    }
 }
