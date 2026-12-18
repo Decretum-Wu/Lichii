@@ -2381,6 +2381,150 @@ TEST_CASE("Xenoblade Switch 2 preserves native-order provenance across DMA, blit
         CHECK(Access::Info(*f.cache, post_h1).maxwell_gob_layout);
         CHECK_FALSE(Access::Info(*f.cache, post_h1).native_tiling);
     }
+
+    SECTION("CPU-replaced layer stays Maxwell-GOB across RefreshContents/UploadWrittenLayers and eviction") {
+        // Production path for #4982118523: flushed native array eligible for layer uploads
+        // (StreamedLayers -> UploadsByLayer -> MarkLayersWritten -> UploadWrittenLayers).
+        f.runtime.allow_cpu_uploads = true;
+        constexpr GPUVAddr array_gpu = 0x100000;
+        TICEntry layer0_tic = make_colour_tic(array_gpu, 64, 64, 0);
+        const VideoCommon::ImageInfo layer0_info{layer0_tic};
+        const size_t layer_size = VideoCommon::CalculateGuestSizeInBytes(layer0_info);
+        REQUIRE(layer_size == 16384);
+        TICEntry layer1_tic = make_colour_tic(array_gpu + layer_size, 64, 64, 0);
+        const DAddr array_cpu = *f.memory->GpuToCpuAddress(array_gpu);
+        const DAddr layer1_cpu = *f.memory->GpuToCpuAddress(array_gpu + layer_size);
+
+        VideoCommon::ImageInfo array_info = layer0_info;
+        array_info.type = VideoCommon::ImageType::e2D;
+        array_info.resources.layers = 2;
+        array_info.layer_stride = static_cast<u32>(layer_size);
+        array_info.maxwell_gob_layout = false;
+        array_info.native_tiling = true;
+
+        const auto array_id = Access::Insert(*f.cache, array_info, array_gpu, array_cpu);
+        REQUIRE(array_id);
+        auto& array_img = Access::Image(*f.cache, array_id);
+        array_img.flags |= VideoCommon::ImageFlagBits::StreamedLayers;
+        array_img.gpu_written = true;
+        array_img.flags &=
+            ~(VideoCommon::ImageFlagBits::CpuModified | VideoCommon::ImageFlagBits::GpuModified);
+
+        // Write known Maxwell-GOB bytes into layer 1 guest memory and notify via WriteMemory.
+        std::vector<u8> linear(layer_size);
+        for (size_t i = 0; i < linear.size(); ++i) {
+            linear[i] = static_cast<u8>((i * 37 + 11) & 0xFF);
+        }
+        std::vector<u8> maxwell_bytes(layer_size);
+        Tegra::Texture::SwizzleSubrect(maxwell_bytes, linear, 4, 64, 64, 1, 0, 0, 64, 64, 0, 0,
+                                       64 * 4, false);
+        std::memcpy(f.bytes + layer_size, maxwell_bytes.data(), layer_size);
+        f.cache->WriteMemory(layer1_cpu, layer_size);
+        REQUIRE(True(array_img.flags & VideoCommon::ImageFlagBits::CpuModified));
+        REQUIRE_FALSE(array_img.dirty_layers.empty());
+
+        // Complete RefreshContents -> UploadWrittenLayers so CpuModified and dirty_layers clear.
+        Access::RefreshContents(*f.cache, array_id);
+        REQUIRE(False(array_img.flags & VideoCommon::ImageFlagBits::CpuModified));
+        REQUIRE(array_img.dirty_layers.empty());
+
+        // Host native upload reads guest memory and does not rewrite guest bytes to native order.
+        CHECK(std::memcmp(f.bytes + layer_size, maxwell_bytes.data(), layer_size) == 0);
+
+        // While live after refresh, untouched layer 0 stays native and layer 1 stays Maxwell-GOB.
+        const auto live_l0 = Access::ImageForView(*f.cache, layer0_tic);
+        const auto live_l1 = Access::ImageForView(*f.cache, layer1_tic);
+        REQUIRE(live_l0);
+        REQUIRE(live_l1);
+        CHECK_FALSE(Access::Info(*f.cache, live_l0).maxwell_gob_layout);
+        CHECK(Access::Info(*f.cache, live_l0).native_tiling);
+        CHECK(Access::Info(*f.cache, live_l1).maxwell_gob_layout);
+        CHECK_FALSE(Access::Info(*f.cache, live_l1).native_tiling);
+
+        // Eviction must still keep layer 0 native and NOT restore native provenance over layer 1.
+        Access::Delete(*f.cache, array_id);
+        const auto post_l0 = Access::ImageForView(*f.cache, layer0_tic);
+        const auto post_l1 = Access::ImageForView(*f.cache, layer1_tic);
+        REQUIRE(post_l0);
+        REQUIRE(post_l1);
+        CHECK_FALSE(Access::Info(*f.cache, post_l0).maxwell_gob_layout);
+        CHECK(Access::Info(*f.cache, post_l0).native_tiling);
+        CHECK(Access::Info(*f.cache, post_l1).maxwell_gob_layout);
+        CHECK_FALSE(Access::Info(*f.cache, post_l1).native_tiling);
+
+        // Unswizzling layer 1 using the selected layout must recover the exact linear bytes.
+        std::vector<u8> decoded(layer_size);
+        Tegra::Texture::UnswizzleSubrect(
+            decoded, std::span<const u8>(f.bytes + layer_size, layer_size), 4, 64, 64, 1, 0, 0, 64,
+            64, 0, 0, 64 * 4, Access::Info(*f.cache, post_l1).native_tiling);
+        CHECK(decoded == linear);
+    }
+
+    SECTION("Two partial native targets evicted over a cached Maxwell atlas invalidate it only when complete") {
+        // Production path for #4982118513: cached Maxwell-GOB atlas overlapped by two half-sized
+        // native targets that individually do not cover the atlas.
+        constexpr GPUVAddr atlas_gpu = 0x100000;
+        constexpr GPUVAddr tic_table_gpu = 0x10C000;
+        const TICEntry atlas_tic = make_colour_tic(atlas_gpu, 64, 64, 0);
+        const size_t atlas_size =
+            VideoCommon::CalculateGuestSizeInBytes(VideoCommon::ImageInfo{atlas_tic});
+        REQUIRE(atlas_size == 16384);
+        const size_t half_size = atlas_size / 2;
+
+        std::memcpy(f.bytes + 0xC000, &atlas_tic, sizeof(atlas_tic));
+        Access::ImageTable(*f.cache).Refresh(tic_table_gpu, 4);
+        std::array views{
+            VideoCommon::ImageViewInOut{.index = 0, .id = VideoCommon::NULL_IMAGE_VIEW_ID}};
+        f.cache->FillImageViews(views, false, false);
+        REQUIRE(views[0].id != VideoCommon::NULL_IMAGE_VIEW_ID);
+        const auto atlas_gob_id = f.cache->GetImageView(views[0].id).image_id;
+        REQUIRE(atlas_gob_id);
+        CHECK(Access::Info(*f.cache, atlas_gob_id).maxwell_gob_layout);
+        CHECK(Access::HasCachedView(*f.cache, atlas_tic));
+
+        auto make_half_rt = [&](GPUVAddr gpu_addr) {
+            VideoCommon::ImageInfo info{make_colour_tic(gpu_addr, 64, 32, 0)};
+            info.maxwell_gob_layout = false;
+            info.native_tiling = true;
+            const DAddr cpu_addr = *f.memory->GpuToCpuAddress(gpu_addr);
+            const auto id = Access::Insert(*f.cache, info, gpu_addr, cpu_addr);
+            REQUIRE(id);
+            Access::LinkOverlap(*f.cache, id, atlas_gob_id);
+            Access::WriteGpu(*f.cache, id, {});
+            return id;
+        };
+        const auto rt0_id = make_half_rt(atlas_gpu);
+        const auto rt1_id = make_half_rt(atlas_gpu + half_size);
+
+        // Neither partial target alone covers the atlas, so the cached Maxwell atlas survives.
+        CHECK(Access::HasCachedView(*f.cache, atlas_tic));
+
+        // Flush both targets (GpuModified cleared, gpu_written retained).
+        Access::Image(*f.cache, rt0_id).flags &= ~VideoCommon::ImageFlagBits::GpuModified;
+        Access::Image(*f.cache, rt1_id).flags &= ~VideoCommon::ImageFlagBits::GpuModified;
+
+        // Evicting only the first target leaves half uncovered: cached atlas must stay cached.
+        Access::Delete(*f.cache, rt0_id);
+        CHECK(Access::HasCachedView(*f.cache, atlas_tic));
+        const auto partial_fresh = Access::ImageForView(*f.cache, atlas_tic);
+        CHECK(Access::Info(*f.cache, partial_fresh).maxwell_gob_layout);
+
+        // Evicting the second target completes full native coverage: cached and fresh lookups
+        // must agree on native order.
+        Access::Delete(*f.cache, rt1_id);
+        CHECK_FALSE(Access::HasCachedView(*f.cache, atlas_tic));
+
+        views[0].id = VideoCommon::NULL_IMAGE_VIEW_ID;
+        f.cache->FillImageViews(views, false, false);
+        REQUIRE(views[0].id != VideoCommon::NULL_IMAGE_VIEW_ID);
+        const auto cached_id = f.cache->GetImageView(views[0].id).image_id;
+        const auto fresh_id = Access::ImageForView(*f.cache, atlas_tic);
+        REQUIRE(cached_id);
+        REQUIRE(fresh_id);
+        CHECK(cached_id == fresh_id);
+        CHECK_FALSE(Access::Info(*f.cache, cached_id).maxwell_gob_layout);
+        CHECK(Access::Info(*f.cache, cached_id).native_tiling);
+    }
 }
 
 TEST_CASE("NativeOrderRanges::Covers distinguishes full coverage from partial coverage",

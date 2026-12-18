@@ -115,33 +115,49 @@ inline constexpr u64 PokemonScarletNs2ProgramId = 0x0400A3D008C5C000ULL;
         image.cpu_addr > range_addr || range_size > image.cpu_addr_end - range_addr) {
         return false;
     }
-    if (False(image.flags & ImageFlagBits::CpuModified)) {
+    const bool cpu_modified = True(image.flags & ImageFlagBits::CpuModified);
+    if (!cpu_modified && image.cpu_replaced_layers.empty() && image.cpu_replaced_ranges.empty()) {
         return true;
     }
     const u64 rel_begin = range_addr - image.cpu_addr;
     const u64 rel_end = rel_begin + range_size;
-    if (!image.dirty_layers.empty()) {
+    const auto layer_bitmap_overlaps = [&](const std::vector<u64>& bitmap) {
+        if (bitmap.empty()) {
+            return false;
+        }
         const u32 stride = image.info.layer_stride;
         const u32 layers = static_cast<u32>(image.info.resources.layers);
         if (stride == 0 || layers == 0) {
-            return false;
+            return true;
         }
         const u32 first = static_cast<u32>(rel_begin / stride);
         const u32 last = (std::min)(static_cast<u32>((rel_end - 1) / stride), layers - 1);
         for (u32 layer = first; layer <= last; ++layer) {
             const size_t word = layer / 64;
-            if (word < image.dirty_layers.size() &&
-                (image.dirty_layers[word] & (u64{1} << (layer % 64))) != 0) {
-                return false;
+            if (word < bitmap.size() && (bitmap[word] & (u64{1} << (layer % 64))) != 0) {
+                return true;
             }
         }
-    }
-    for (const auto& [off, len] : image.dirty_ranges) {
-        const u64 clamped_off = (std::min)(off, image.guest_size_bytes);
-        const u64 clamped_end = clamped_off + (std::min)(len, image.guest_size_bytes - clamped_off);
-        if (clamped_end > clamped_off && clamped_off < rel_end && clamped_end > rel_begin) {
-            return false;
+        return false;
+    };
+    const auto ranges_overlap = [&](const std::vector<std::pair<u64, u64>>& ranges) {
+        for (const auto& [off, len] : ranges) {
+            const u64 clamped_off = (std::min)(off, image.guest_size_bytes);
+            const u64 clamped_end =
+                clamped_off + (std::min)(len, image.guest_size_bytes - clamped_off);
+            if (clamped_end > clamped_off && clamped_off < rel_end && clamped_end > rel_begin) {
+                return true;
+            }
         }
+        return false;
+    };
+    if (layer_bitmap_overlaps(image.cpu_replaced_layers) ||
+        ranges_overlap(image.cpu_replaced_ranges)) {
+        return false;
+    }
+    if (cpu_modified &&
+        (layer_bitmap_overlaps(image.dirty_layers) || ranges_overlap(image.dirty_ranges))) {
+        return false;
     }
     return true;
 }
@@ -3310,10 +3326,14 @@ void TextureCache<P>::MarkImageWritten(ImageId image_id, Image& image, DAddr cpu
     }
     if (replaces_whole) {
         image.gpu_written = false;
+        image.cpu_replaced_layers.clear();
+        image.cpu_replaced_ranges.clear();
     }
     if (True(image.flags & ImageFlagBits::UnwrittenSparse)) {
         // Written at last: a backed image replaces it where it is used next.
         image.gpu_written = false;
+        image.cpu_replaced_layers.clear();
+        image.cpu_replaced_ranges.clear();
         image.flags |= ImageFlagBits::CpuModified | ImageFlagBits::Remapped;
         NoteSamplingChange();
         return;
@@ -3327,6 +3347,8 @@ void TextureCache<P>::MarkImageWritten(ImageId image_id, Image& image, DAddr cpu
         return;
     }
     image.gpu_written = false;
+    image.cpu_replaced_layers.clear();
+    image.cpu_replaced_ranges.clear();
     if (True(image.flags & ImageFlagBits::CpuModified)) {
         return;
     }
@@ -3578,6 +3600,8 @@ void TextureCache<P>::UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t siz
     for (const ImageId id : deleted_images) {
         Image& image = slot_images[id];
         image.gpu_written = false;
+        image.cpu_replaced_layers.clear();
+        image.cpu_replaced_ranges.clear();
         if (False(image.flags & ImageFlagBits::CpuModified)) {
             image.flags |= ImageFlagBits::CpuModified;
             NoteSamplingChange();
@@ -4947,13 +4971,16 @@ bool TextureCache<P>::UploadsByLayer(const ImageBase& image) noexcept {
 template <class P>
 void TextureCache<P>::MarkLayersWritten(Image& image, DAddr cpu_addr, size_t size) {
     if (True(image.flags & ImageFlagBits::CpuModified) && image.dirty_layers.empty()) {
+        image.gpu_written = false;
+        image.cpu_replaced_layers.clear();
         return; // all of it is dirty already
     }
     const u32 layers = static_cast<u32>(image.info.resources.layers);
+    const size_t words = Common::DivCeil(layers, 64U);
     if (False(image.flags & ImageFlagBits::CpuModified)) {
         image.flags |= ImageFlagBits::CpuModified;
         NoteSamplingChange();
-        image.dirty_layers.assign(Common::DivCeil(layers, 64U), 0);
+        image.dirty_layers.assign(words, 0);
     }
     const DAddr begin = (std::max<DAddr>)(cpu_addr, image.cpu_addr) - image.cpu_addr;
     const DAddr end = (std::min<DAddr>)(cpu_addr + size, image.cpu_addr + image.guest_size_bytes) -
@@ -4962,15 +4989,26 @@ void TextureCache<P>::MarkLayersWritten(Image& image, DAddr cpu_addr, size_t siz
     if (end <= begin || stride == 0) {
         return;
     }
+    const u32 first = static_cast<u32>(begin / stride);
     const u32 last = (std::min)(static_cast<u32>((end - 1) / stride), layers - 1);
-    for (u32 layer = static_cast<u32>(begin / stride); layer <= last; ++layer) {
+    for (u32 layer = first; layer <= last; ++layer) {
         image.dirty_layers[layer / 64] |= u64{1} << (layer % 64);
+    }
+    if (image.gpu_written) {
+        if (image.cpu_replaced_layers.size() < words) {
+            image.cpu_replaced_layers.resize(words, 0);
+        }
+        for (u32 layer = first; layer <= last; ++layer) {
+            image.cpu_replaced_layers[layer / 64] |= u64{1} << (layer % 64);
+        }
     }
 }
 
 template <class P>
 void TextureCache<P>::MarkRangeWritten(Image& image, DAddr cpu_addr, size_t size) {
     if (True(image.flags & ImageFlagBits::CpuModified) && image.dirty_ranges.empty()) {
+        image.gpu_written = false;
+        image.cpu_replaced_ranges.clear();
         return; // all of it is dirty already
     }
     const DAddr begin = (std::max<DAddr>)(cpu_addr, image.cpu_addr);
@@ -4981,6 +5019,9 @@ void TextureCache<P>::MarkRangeWritten(Image& image, DAddr cpu_addr, size_t size
     image.flags |= ImageFlagBits::CpuModified;
     NoteSamplingChange();
     image.dirty_ranges.emplace_back(begin - image.cpu_addr, end - begin);
+    if (image.gpu_written) {
+        image.cpu_replaced_ranges.emplace_back(begin - image.cpu_addr, end - begin);
+    }
 }
 
 template <class P>
@@ -7240,48 +7281,63 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
         trace_delete_downloaded = false;
     }
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
-    if (HasNativeGpuWrittenLayout(image) &&
+    if (const u64 current_program_id = Settings::GetCurrentProgramID();
+        HasNativeGpuWrittenLayout(image) &&
         False(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous)) &&
-        UsesHintedMaxwellGob(Settings::GetCurrentProgramID())) {
-        const auto mark_native = [this](DAddr addr, u64 size) {
+        UsesHintedMaxwellGob(current_program_id)) {
+        boost::container::small_vector<std::pair<DAddr, u64>, 8> marked_spans;
+        const auto mark_native = [this, &marked_spans](DAddr addr, u64 size) {
             if (size == 0) {
                 return;
             }
+            marked_spans.emplace_back(addr, size);
             native_order_pages.Mark(addr, size, [this](DAddr run_addr, u64 run_size) {
                 page_filter.Mark(run_addr, run_size);
                 device_memory.UpdatePagesCachedCount(run_addr, run_size, 1);
             });
         };
-        if (False(image.flags & ImageFlagBits::CpuModified)) {
+        const bool cpu_modified = True(image.flags & ImageFlagBits::CpuModified);
+        if (!cpu_modified && image.cpu_replaced_layers.empty() &&
+            image.cpu_replaced_ranges.empty()) {
             mark_native(image.cpu_addr, image.guest_size_bytes);
         } else {
             boost::container::small_vector<std::pair<u64, u64>, 16> excluded;
             const u64 total = image.guest_size_bytes;
-            if (!image.dirty_layers.empty()) {
+            const auto add_layer_exclusions = [&](const std::vector<u64>& bitmap) {
+                if (bitmap.empty()) {
+                    return;
+                }
                 const u32 stride = image.info.layer_stride;
                 const u32 layers = static_cast<u32>(image.info.resources.layers);
                 if (stride == 0 || layers == 0) {
                     excluded.emplace_back(0, total);
-                } else {
-                    for (u32 layer = 0; layer < layers; ++layer) {
-                        const size_t word = layer / 64;
-                        if (word < image.dirty_layers.size() &&
-                            (image.dirty_layers[word] & (u64{1} << (layer % 64))) != 0) {
-                            const u64 begin = (std::min)(u64{layer} * stride, total);
-                            const u64 end = (std::min)(u64{layer + 1} * stride, total);
-                            if (end > begin) {
-                                excluded.emplace_back(begin, end);
-                            }
+                    return;
+                }
+                for (u32 layer = 0; layer < layers; ++layer) {
+                    const size_t word = layer / 64;
+                    if (word < bitmap.size() && (bitmap[word] & (u64{1} << (layer % 64))) != 0) {
+                        const u64 begin = (std::min)(u64{layer} * stride, total);
+                        const u64 end = (std::min)(u64{layer + 1} * stride, total);
+                        if (end > begin) {
+                            excluded.emplace_back(begin, end);
                         }
                     }
                 }
-            }
-            for (const auto& [off, len] : image.dirty_ranges) {
-                const u64 begin = (std::min)(off, total);
-                const u64 end = begin + (std::min)(len, total - begin);
-                if (end > begin) {
-                    excluded.emplace_back(begin, end);
+            };
+            const auto add_range_exclusions = [&](const std::vector<std::pair<u64, u64>>& ranges) {
+                for (const auto& [off, len] : ranges) {
+                    const u64 begin = (std::min)(off, total);
+                    const u64 end = begin + (std::min)(len, total - begin);
+                    if (end > begin) {
+                        excluded.emplace_back(begin, end);
+                    }
                 }
+            };
+            add_layer_exclusions(image.cpu_replaced_layers);
+            add_range_exclusions(image.cpu_replaced_ranges);
+            if (cpu_modified) {
+                add_layer_exclusions(image.dirty_layers);
+                add_range_exclusions(image.dirty_ranges);
             }
             std::ranges::sort(excluded);
             u64 cursor = 0;
@@ -7293,6 +7349,70 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
             }
             if (cursor < total) {
                 mark_native(image.cpu_addr + cursor, total - cursor);
+            }
+        }
+        // For non-all-format hinted titles (Xenoblade), MarkModification preserves partial-overlap
+        // Maxwell atlases; if evicting this target completes full native-order coverage over a
+        // surviving Maxwell view, retire its cached descriptor so cached and fresh lookups agree.
+        if (!marked_spans.empty() && !UsesAllFormatHintedMaxwellGob(current_program_id)) {
+            const auto is_image_fully_native = [&](const ImageBase& other) -> bool {
+                if (False(other.flags & (ImageFlagBits::NonContiguous | ImageFlagBits::Sparse))) {
+                    return native_order_pages.Covers(other.cpu_addr, other.guest_size_bytes);
+                }
+                if (other.address_space != current_address_space) {
+                    return false;
+                }
+                const auto pieces =
+                    gpu_memory->GetSubmappedDeviceRange(other.gpu_addr, other.guest_size_bytes);
+                if (pieces.empty()) {
+                    return false;
+                }
+                for (const auto& [ip_addr, ip_size] : pieces) {
+                    if (!native_order_pages.Covers(ip_addr, ip_size)) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            for (const auto& [span_addr, span_size] : marked_spans) {
+                ForEachImageInRegion(span_addr, span_size, [&](ImageId, ImageBase& other) {
+                    if (!other.info.maxwell_gob_layout || !other.xenoblade_gob_view) {
+                        return false;
+                    }
+                    if (False(other.flags &
+                              (ImageFlagBits::NonContiguous | ImageFlagBits::Sparse)) &&
+                        (other.cpu_addr >= span_addr + span_size ||
+                         other.cpu_addr_end <= span_addr)) {
+                        return false;
+                    }
+                    if (other.info.type != ImageType::e3D && !is_image_fully_native(other)) {
+                        return false;
+                    }
+                    InvalidateXenobladeGobViews(other);
+                    return false;
+                });
+            }
+            if (channel_state && image.address_space == current_address_space &&
+                image.guest_size_bytes > 0) {
+                ForEachGPUPage(image.gpu_addr, image.guest_size_bytes, [&](u64 page) {
+                    const auto it = channel_state->gpu_page_table->find(page);
+                    if (it == channel_state->gpu_page_table->end()) {
+                        return;
+                    }
+                    for (const ImageId other_id : it->second) {
+                        ImageBase& other = slot_images[other_id];
+                        if (!other.info.maxwell_gob_layout || !other.xenoblade_gob_view ||
+                            False(other.flags & ImageFlagBits::NonContiguous) ||
+                            other.gpu_addr >= image.gpu_addr + image.guest_size_bytes ||
+                            other.gpu_addr + other.guest_size_bytes <= image.gpu_addr) {
+                            continue;
+                        }
+                        if (other.info.type != ImageType::e3D && !is_image_fully_native(other)) {
+                            continue;
+                        }
+                        InvalidateXenobladeGobViews(other);
+                    }
+                });
             }
         }
     }
@@ -7730,6 +7850,8 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     const bool was_modified = True(image.flags & ImageFlagBits::GpuModified);
     image.flags |= ImageFlagBits::GpuModified;
     image.gpu_written = true;
+    image.cpu_replaced_layers.clear();
+    image.cpu_replaced_ranges.clear();
     if (!was_modified || image.info.forced_flushed) {
         ArmImageReadTraps(image);
     }
