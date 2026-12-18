@@ -999,7 +999,7 @@ void TextureCache<P>::FinishAsyncOverlapDownloads(bool wait_all) {
 }
 
 template <class P>
-bool TextureCache<P>::GobViewBytesReady(DAddr cpu_addr, size_t size) {
+bool TextureCache<P>::GobViewBytesReady(DAddr cpu_addr, size_t size, bool native_piece) {
     if (WritebackPendingOver(cpu_addr, size)) {
         return false;
     }
@@ -1027,7 +1027,27 @@ bool TextureCache<P>::GobViewBytesReady(DAddr cpu_addr, size_t size) {
     if (!source_id) {
         return true;
     }
-    Image& source = slot_images[source_id];
+    Image& image = slot_images[source_id];
+    std::optional<ImageBase> layers;
+    s32 base_layer = 0;
+    const u32 stride = image.info.layer_stride;
+    if (native_piece && image.info.type == ImageType::e2D && image.info.resources.layers > 1 &&
+        stride != 0 && HasNativeGpuWrittenLayoutAt(image, cpu_addr, size)) {
+        const u64 offset = cpu_addr - image.cpu_addr;
+        base_layer = static_cast<s32>(offset / stride);
+        const s32 last_layer = static_cast<s32>((offset + size - 1) / stride);
+        const u64 begin = u64{stride} * base_layer;
+        ImageInfo info = image.info;
+        info.resources.layers = last_layer - base_layer + 1;
+        layers.emplace(info, image.gpu_addr + begin, image.cpu_addr + begin);
+        if (!HasNativeGpuWrittenLayoutAt(image, layers->cpu_addr, layers->guest_size_bytes)) {
+            return false;
+        }
+        layers->flags = image.flags & ~ImageFlagBits::CpuModified;
+        layers->address_space = image.address_space;
+        layers->modification_tick = image.modification_tick;
+    }
+    const ImageBase& source = layers ? *layers : static_cast<const ImageBase&>(image);
     constexpr size_t MaxGobReadbackBytes = 64_MiB;
     if (std::ranges::any_of(async_overlap_downloads, &AsyncOverlapDownload::gob_view) ||
         source.unswizzled_size_bytes > MaxGobReadbackBytes ||
@@ -1044,10 +1064,13 @@ bool TextureCache<P>::GobViewBytesReady(DAddr cpu_addr, size_t size) {
     KeepRanges keep;
     KeepNewerLanded(source, source.modification_tick, keep);
     auto copies = FullDownloadCopies(source.info);
+    for (auto& copy : copies) {
+        copy.image_subresource.base_layer = base_layer;
+    }
     if constexpr (requires { runtime.CurrentTick(); }) {
         const u64 gpu_tick = runtime.CurrentTick();
         auto map = runtime.DownloadStagingBuffer(source.unswizzled_size_bytes, true);
-        source.DownloadMemory(map, copies);
+        image.DownloadMemory(map, copies);
         device_memory.UpdatePagesCachedCount(source.cpu_addr, source.guest_size_bytes, 1);
         async_overlap_downloads.push_back(AsyncOverlapDownload{
             .gpu_tick = gpu_tick,
@@ -1068,7 +1091,7 @@ bool TextureCache<P>::GobViewBytesReady(DAddr cpu_addr, size_t size) {
         ++join_writeback_images;
     } else {
         auto map = runtime.DownloadStagingBuffer(source.unswizzled_size_bytes);
-        source.DownloadMemory(map, copies);
+        image.DownloadMemory(map, copies);
         const auto start = std::chrono::steady_clock::now();
         runtime.Finish();
         join_writeback_wait_us += static_cast<u64>(
@@ -5491,7 +5514,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
                                                                  CalculateGuestSizeInBytes(info));
         if (pieces.size() > 1) {
             for (const auto& [addr, length] : pieces) {
-                if (!GobViewBytesReady(addr, length)) {
+                if (!GobViewBytesReady(addr, length, true)) {
                     retry = true;
                     return NULL_IMAGE_VIEW_ID;
                 }

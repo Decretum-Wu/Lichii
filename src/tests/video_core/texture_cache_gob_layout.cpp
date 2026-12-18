@@ -2662,6 +2662,53 @@ TEST_CASE("Xenoblade Switch 2 preserves native-order provenance across DMA, blit
         }
     }
 
+    SECTION("A split atlas reads a native layer without overwriting its CPU-written sibling") {
+        using namespace VideoCommon;
+        constexpr GPUVAddr gpu = 0x300000;
+        constexpr GPUVAddr array_gpu = 0x400000;
+        constexpr size_t piece = 0x4000;
+        f.memory->Map(gpu, 0x20000, piece, Tegra::PTEKind::PITCH, false);
+        f.memory->Map(gpu + piece, 0x10000, piece, Tegra::PTEKind::PITCH, false);
+        f.memory->Map(array_gpu, 0x20000, 2048 * piece, Tegra::PTEKind::PITCH, true);
+        ImageInfo info{make_colour_tic(array_gpu, 64, 64)};
+        info.native_tiling = true;
+        info.maxwell_gob_layout = false;
+        info.resources.layers = 2048;
+        info.layer_stride = piece;
+        const auto target = Access::Insert(*f.cache, info, array_gpu, 0x20000);
+        auto& image = Access::Image(*f.cache, target);
+        REQUIRE(Access::UploadsByLayer<Policy>(image));
+        Access::WriteGpu(*f.cache, target, std::vector<u8>(piece, 0x31));
+        std::fill_n(f.bytes + 0x14000, piece, 0x99);
+        f.cache->WriteMemory(0x24000, piece);
+        REQUIRE(True(image.flags & ImageFlagBits::CpuModified));
+        REQUIRE(HasNativeGpuWrittenLayoutAt(image, 0x20000, piece));
+        REQUIRE_FALSE(HasNativeGpuWrittenLayoutAt(image, 0x24000, piece));
+        std::fill_n(f.bytes, piece, 0x62);
+        f.cache->MarkNativeOrderAt(gpu + piece, piece);
+
+        const auto tic = make_colour_tic(gpu, 64, 128);
+        std::memcpy(f.bytes + 0xC000, &tic, sizeof(tic));
+        Access::ImageTable(*f.cache).Refresh(0x10C000, 4);
+        std::array views{ImageViewInOut{.index = 0, .id = NULL_IMAGE_VIEW_ID}};
+        f.cache->FillImageViews(views, false, false);
+        REQUIRE(views[0].id == NULL_IMAGE_VIEW_ID);
+        REQUIRE(f.runtime.downloads == 1);
+        CHECK(f.runtime.staging.size() == piece);
+        f.runtime.completed_tick = f.runtime.current_tick;
+        Access::PollWritebacks(*f.cache);
+        CHECK(f.bytes[0x10000] == 0x31);
+        CHECK(std::all_of(f.bytes + 0x14000, f.bytes + 0x18000, [](u8 b) { return b == 0x99; }));
+        f.cache->FillImageViews(views, false, false);
+        REQUIRE(views[0].id != NULL_IMAGE_VIEW_ID);
+        const auto cached = f.cache->GetImageView(views[0].id).image_id;
+        CHECK(cached == Access::ImageForView(*f.cache, tic));
+        CHECK(Access::Info(*f.cache, cached).native_tiling);
+        REQUIRE(f.runtime.staging.size() == 2 * piece);
+        CHECK(f.runtime.staging[0] == 0x31);
+        CHECK(f.runtime.staging[piece] == 0x62);
+    }
+
     SECTION("Collector publishes native order only for targets written back to the guest") {
         using namespace VideoCommon;
         constexpr GPUVAddr gpu = 0x100000;
