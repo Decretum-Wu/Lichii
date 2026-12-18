@@ -4271,6 +4271,7 @@ bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
     if (!gpu_memory->UsesNativeTiling() || !UsesHintedMaxwellGob(current_program_id)) {
         return false;
     }
+    const bool all_format_gob = UsesAllFormatHintedMaxwellGob(current_program_id);
     bool maxwell = false;
     bool native = false;
     bool native_written = false;
@@ -4279,11 +4280,15 @@ bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
     for (const auto& [piece_addr, piece_size] :
          gpu_memory->GetSubmappedDeviceRange(gpu_addr, (std::max<size_t>)(size, 1))) {
         mapped = true;
-        native_written |= native_order_pages.Any(piece_addr, piece_size);
+        native_written |= all_format_gob ? native_order_pages.Any(piece_addr, piece_size)
+                                         : native_order_pages.Covers(piece_addr, piece_size);
         ForEachImageInRegion(piece_addr, piece_size, [&](ImageId, ImageBase& image) {
             if (image.info.maxwell_gob_layout) {
                 maxwell = true;
-            } else if (HasNativeGpuWrittenLayout(image)) {
+            } else if (HasNativeGpuWrittenLayout(image) &&
+                       (all_format_gob ||
+                        CoversGuestRange(image.cpu_addr, image.cpu_addr_end, piece_addr,
+                                         piece_size))) {
                 native = true;
                 native_written = true;
             } else if (False(image.flags & (ImageFlagBits::CpuModified | ImageFlagBits::Remapped |
@@ -4299,7 +4304,7 @@ bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
     if (mapped && !maxwell && !native) {
         // Titles whose hinted textures all take the Maxwell order write uncovered memory in the
         // order its first hinted upload will read.
-        return UsesAllFormatHintedMaxwellGob(current_program_id);
+        return all_format_gob;
     }
     return maxwell;
 }
@@ -4307,19 +4312,26 @@ bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
 template <class P>
 void TextureCache<P>::MarkNativeOrderAt(GPUVAddr gpu_addr, size_t size) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::MarkNativeOrderAt");
-    if (!gpu_memory->UsesNativeTiling() ||
-        !UsesAllFormatHintedMaxwellGob(Settings::GetCurrentProgramID())) {
+    const u64 current_program_id = Settings::GetCurrentProgramID();
+    if (!gpu_memory->UsesNativeTiling() || !UsesHintedMaxwellGob(current_program_id)) {
         return;
     }
-    for (const auto& [piece_addr, piece_size] :
-         gpu_memory->GetSubmappedDeviceRange(gpu_addr, (std::max<size_t>)(size, 1))) {
+    const bool all_format_gob = UsesAllFormatHintedMaxwellGob(current_program_id);
+    const auto pieces = gpu_memory->GetSubmappedDeviceRange(gpu_addr, (std::max<size_t>)(size, 1));
+    for (const auto& [piece_addr, piece_size] : pieces) {
         native_order_pages.Mark(piece_addr, piece_size, [this](DAddr addr, u64 run_size) {
             page_filter.Mark(addr, run_size);
             device_memory.UpdatePagesCachedCount(addr, run_size, 1);
         });
+    }
+    for (const auto& [piece_addr, piece_size] : pieces) {
         ForEachImageInRegion(piece_addr, piece_size, [&](ImageId, ImageBase& image) {
             if (image.info.maxwell_gob_layout &&
                 image.cpu_addr < piece_addr + piece_size && image.cpu_addr_end > piece_addr) {
+                if (!all_format_gob && image.info.type != ImageType::e3D &&
+                    !native_order_pages.Covers(image.cpu_addr, image.guest_size_bytes)) {
+                    return false;
+                }
                 InvalidateXenobladeGobViews(image);
             }
             return false;
@@ -5252,20 +5264,24 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     const bool any_format = UsesAllFormatHintedMaxwellGob(current_program_id);
     bool xenoblade_gob = native && UsesHintedMaxwellGob(current_program_id) &&
                          IsMaxwellGobUpload(info, config, any_format);
-    if (xenoblade_gob && any_format) {
-        // TotK and BotW NS2E sample their render targets (shadow cascades, lighting buffers)
-        // through hinted headers too, often in another format than they were drawn in. Memory a
-        // native image was GPU-written in holds that image's order, flushed or not: the regular
-        // lookup aliases it.
+    if (xenoblade_gob) {
         const size_t size = CalculateGuestSizeInBytes(info);
         if (const std::optional<DAddr> cpu_addr = ImageCpuAddress(image_gpu_addr, size)) {
-            xenoblade_gob = !native_order_pages.Any(*cpu_addr, size);
-            ForEachImageInRegion(*cpu_addr, size, [&](ImageId, ImageBase& existing) {
-                if (HasNativeGpuWrittenLayout(existing)) {
-                    xenoblade_gob = false;
-                }
-                return !xenoblade_gob;
-            });
+            if (any_format) {
+                // TotK and BotW NS2E sample their render targets (shadow cascades, lighting
+                // buffers) through hinted headers too, often in another format than they were
+                // drawn in. Memory a native image was GPU-written in holds that image's order,
+                // flushed or not: the regular lookup aliases it.
+                xenoblade_gob = !native_order_pages.Any(*cpu_addr, size);
+                ForEachImageInRegion(*cpu_addr, size, [&](ImageId, ImageBase& existing) {
+                    if (HasNativeGpuWrittenLayout(existing)) {
+                        xenoblade_gob = false;
+                    }
+                    return !xenoblade_gob;
+                });
+            } else if (native_order_pages.Covers(*cpu_addr, size)) {
+                xenoblade_gob = false;
+            }
             if (!xenoblade_gob) {
                 info.maxwell_gob_layout = false;
             }
@@ -5297,22 +5313,25 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     if (native && !image_id && !xenoblade_gob && info.type != ImageType::e3D &&
         config.load_store_hint != 0 && config.IsBlockLinear() && info.num_samples == 1 &&
         IsXenobladeColourGobFormat(info.format) &&
-        IsXenobladeSwitch2Title(Settings::GetCurrentProgramID())) {
+        IsXenobladeSwitch2Title(current_program_id)) {
         // The rest of these titles' hinted colour art is in the Maxwell order too. They hint their
-        // render targets as well, and a target the GPU drew is in the native layout, so keep the
-        // image native when a GPU-written one covers its whole range.
+        // render targets as well, and a target the GPU drew or a software DMA/2D blit wrote is in
+        // the native layout, so keep the image native when native-order provenance covers its
+        // whole range.
         info.maxwell_gob_layout = true;
         const size_t size = CalculateGuestSizeInBytes(info);
         if (const std::optional<DAddr> cpu_addr = ImageCpuAddress(image_gpu_addr, size)) {
-            ForEachImageInRegion(*cpu_addr, size, [&](ImageId, ImageBase& other) {
-                info.maxwell_gob_layout &=
-                    !(other.info.native_tiling &&
-                      True(other.flags & ImageFlagBits::GpuModified) &&
-                      False(other.flags &
-                            (ImageFlagBits::Remapped | ImageFlagBits::GuestReplacedContents)) &&
-                      other.IsSafeGpuCopy() &&
-                      CoversGuestRange(other.cpu_addr, other.cpu_addr_end, *cpu_addr, size));
-            });
+            if (native_order_pages.Covers(*cpu_addr, size)) {
+                info.maxwell_gob_layout = false;
+            }
+            if (info.maxwell_gob_layout) {
+                ForEachImageInRegion(*cpu_addr, size, [&](ImageId, ImageBase& other) {
+                    info.maxwell_gob_layout &=
+                        !(HasNativeGpuWrittenLayout(other) &&
+                          CoversGuestRange(other.cpu_addr, other.cpu_addr_end, *cpu_addr, size));
+                    return !info.maxwell_gob_layout;
+                });
+            }
         }
         xenoblade_gob_copy = info.maxwell_gob_layout;
     }
@@ -7095,9 +7114,10 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
     if (HasNativeGpuWrittenLayout(image) &&
         False(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous)) &&
-        UsesAllFormatHintedMaxwellGob(Settings::GetCurrentProgramID())) {
+        UsesHintedMaxwellGob(Settings::GetCurrentProgramID())) {
         native_order_pages.Mark(image.cpu_addr, image.guest_size_bytes,
                                 [this](DAddr addr, u64 size) {
+                                    page_filter.Mark(addr, size);
                                     device_memory.UpdatePagesCachedCount(addr, size, 1);
                                 });
     }
