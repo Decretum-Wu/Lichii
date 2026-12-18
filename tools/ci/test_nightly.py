@@ -191,9 +191,18 @@ FAKE_GH = textwrap.dedent(
 
         elif method == "PATCH" and "/git/refs/tags/" in endpoint:
             tag = endpoint.rsplit("/git/refs/tags/", 1)[1]
+            if tag == "nightly" and state.get("fail_move_nightly_times", 0) > 0:
+                state["fail_move_nightly_times"] -= 1
+                fail(1, "gh: Bad Gateway (HTTP 502)")
             f = fields()
             assert f["force"] == "true"
             state["tags"][tag] = f["sha"]
+
+        elif method == "DELETE" and "/git/refs/tags/" in endpoint:
+            tag = endpoint.rsplit("/git/refs/tags/", 1)[1]
+            if tag not in state["tags"]:
+                fail(1, "gh: Not Found (HTTP 404)")
+            del state["tags"][tag]
 
         elif method == "POST" and endpoint.endswith("/git/refs"):
             f = fields()
@@ -662,7 +671,7 @@ class NightlyScripts(unittest.TestCase):
         self.assertFalse(any(r["draft"] for r in state["releases"]))
         self.assertEqual({r["tag_name"] for r in state["releases"]}, {"nightly-2026-12-18", "nightly"})
 
-    def test_transient_publish_failure_retries_in_place_and_persistent_failure_recovers_on_rerun(self):
+    def test_transient_publish_failure_retries_in_place_and_persistent_failure_rolls_back(self):
         # Transient 1-time 502 on draft publish recovers within the same run.
         old_rel = self.release_of(OLD, "a.zip", rid=42, built="2026-12-18 12:42 UTC")
         self.save(head=NEW, tags={"nightly": OLD}, fail_publish_draft_times=1, releases=[old_rel])
@@ -672,19 +681,68 @@ class NightlyScripts(unittest.TestCase):
         self.assertEqual({r["tag_name"] for r in self.load()["releases"]},
                          {"nightly-2026-12-18", "nightly"})
 
-        # Exhausted retries leave nightly-2026-12-18 intact; next run recovers nightly cleanly.
+        # Exhausted retries on draft publish roll back the archive so /releases/tags/nightly stays live.
         old_rel2 = self.release_of(OLD, "a.zip", rid=43, built="2026-12-18 12:42 UTC")
         self.save(head=NEW, tags={"nightly": OLD}, fail_publish_draft_times=5, releases=[old_rel2])
         result = self.publish(NEW, notes, "a.zip", title="Nightly · 19 Dec 2026 · 00:42 UTC")
         self.assertNotEqual(result.returncode, 0)
         mid = self.load()
-        self.assertEqual({r["tag_name"] for r in mid["releases"]}, {"nightly-2026-12-18"})
+        self.assertEqual(mid["tags"], {"nightly": OLD})
+        self.assertEqual(len(mid["releases"]), 1)
+        self.assertEqual(mid["releases"][0]["id"], 43)
+        self.assertEqual(mid["releases"][0]["tag_name"], "nightly")
+        self.assertFalse(mid["releases"][0]["draft"])
+        self.assertIn("/releases/download/nightly/a.zip", mid["releases"][0]["body"])
+        self.assertEqual([a["name"] for a in mid["releases"][0]["assets"]], ["a.zip"])
 
+        # Exhausted retries on final tag move also roll back the archive cleanly.
+        old_rel3 = self.release_of(OLD, "a.zip", rid=44, built="2026-12-18 12:42 UTC")
+        self.save(head=NEW, tags={"nightly": OLD}, fail_move_nightly_times=3, releases=[old_rel3])
+        result_tag = self.publish(NEW, notes, "a.zip", title="Nightly · 19 Dec 2026 · 00:42 UTC")
+        self.assertNotEqual(result_tag.returncode, 0)
+        mid_tag = self.load()
+        self.assertEqual(mid_tag["tags"], {"nightly": OLD})
+        self.assertEqual([r["tag_name"] for r in mid_tag["releases"]], ["nightly"])
+
+        # Subsequent retry completes the rollover cleanly.
         mid["fail_publish_draft_times"] = 0
         self.state_path.write_text(json.dumps(mid))
         result2 = self.publish(NEW, notes, "a.zip", title="Nightly · 19 Dec 2026 · 00:42 UTC")
         self.assertEqual(result2.returncode, 0, result2.stderr)
         final = self.load()
+        self.assertEqual({r["tag_name"] for r in final["releases"]},
+                         {"nightly-2026-12-18", "nightly"})
+
+    def test_hard_kill_after_archive_triggers_same_day_automatic_recovery(self):
+        # Simulates a runner SIGKILL between archiving yesterday and publishing the staged draft:
+        # /releases/tags/nightly is 404 while nightly-2026-12-18 exists, and today's run failed.
+        archived = self.release_of(OLD, "a.zip", rid=42, tag="nightly-2026-12-18",
+                                   built="2026-12-18 12:42 UTC")
+        abandoned = self.release_of(NEW, "a.zip", rid=99, tag="nightly-staging", draft=True,
+                                    built="2026-12-19 00:42 UTC")
+        failed_today = self.run_of(NEW, status="completed", conclusion="failure",
+                                   created_at="2026-12-19T00:42:59Z")
+        self.save(head=NEW, tags={"nightly-2026-12-18": OLD, "nightly": OLD},
+                  releases=[archived, abandoned], runs=[failed_today])
+
+        # Unattended 4-hour check does NOT suppress the failed SHA when nightly is missing.
+        self.assertEqual(self.check(today="2026-12-19"), {"sha": NEW, "dispatch": "true"})
+        self.assertIn("Recovery:", self.summary.read_text())
+
+        # Still blocks if a recovery run is already queued or in progress.
+        active = self.run_of(NEW, status="in_progress", conclusion="",
+                             created_at="2026-12-19T04:42:59Z")
+        state = self.load()
+        state["runs"].insert(0, active)
+        self.state_path.write_text(json.dumps(state))
+        self.assertEqual(self.check(today="2026-12-19")["dispatch"], "false")
+
+        # When the recovery run publishes, it keeps nightly-2026-12-18 intact and restores nightly.
+        notes = make_notes(NEW, built="2026-12-19 04:42 UTC", assets=("a.zip",))
+        result = self.publish(NEW, notes, "a.zip", title="Nightly · 19 Dec 2026 · 04:42 UTC")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        final = self.load()
+        self.assertFalse(any(r["draft"] for r in final["releases"]))
         self.assertEqual({r["tag_name"] for r in final["releases"]},
                          {"nightly-2026-12-18", "nightly"})
 

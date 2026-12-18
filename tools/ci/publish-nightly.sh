@@ -6,7 +6,9 @@
 # - New UTC day (or first publish): stages the new release as a private draft with all assets first
 #   so a failed upload leaves the published nightly untouched, archives the previous day's release
 #   under nightly-YYYY-MM-DD (keeping its assets and rewriting its download links), then moves the
-#   "nightly" tag and publishes the staged draft as the new day's pre-release.
+#   "nightly" tag and publishes the staged draft as the new day's pre-release. If publishing the
+#   draft fails after archiving, rolls the previous release back to "nightly" so clients are not
+#   left with a persistent 404.
 # Never marks a nightly latest and never touches build-N stable releases.
 #
 # usage: publish-nightly.sh <commit> <title> <notes file> <file>...
@@ -43,6 +45,12 @@ fi
 tmp_dir=$(mktemp -d)
 staging_active=false
 published=false
+archived=false
+archive_tag=""
+archive_tag_existed=false
+prev_id=""
+prev_commit=""
+prev_body=""
 
 cleanup_staging_drafts() {
     local ids id
@@ -74,6 +82,18 @@ fetch_release_by_tag() {
     return 1
 }
 
+tag_exists() {
+    local target_tag=$1 err="$tmp_dir/tag-check.err"
+    if gh api "repos/$repo/git/ref/tags/$target_tag" > /dev/null 2>"$err"; then
+        return 0
+    fi
+    if grep -qE 'HTTP 404|Not Found' "$err"; then
+        return 44
+    fi
+    cat "$err" >&2
+    return 1
+}
+
 move_tag() {
     local target_tag=$1 target_sha=$2 err="$tmp_dir/tag.err"
     if gh api "repos/$repo/git/ref/tags/$target_tag" > /dev/null 2>"$err"; then
@@ -86,6 +106,11 @@ move_tag() {
         cat "$err" >&2
         return 1
     fi
+}
+
+patch_release() {
+    local id=$1 payload=$2
+    gh api --method PATCH "repos/$repo/releases/$id" --input - <<< "$payload" > /dev/null
 }
 
 retry() {
@@ -103,6 +128,20 @@ retry() {
             sleep "$retry_delay"
         fi
     done
+}
+
+rollback_archive() {
+    echo "::warning::Publishing new $tag release failed after archiving $prev_day; restoring $tag to release $prev_id" >&2
+    local restore_payload
+    restore_payload=$(jq -n \
+        --arg tag "$tag" \
+        --arg body "$prev_body" \
+        '{tag_name: $tag, body: $body, prerelease: true, make_latest: "false"}')
+    if retry 3 move_tag "$tag" "$prev_commit" && retry 3 patch_release "$prev_id" "$restore_payload"; then
+        if [ "$archive_tag_existed" != true ]; then
+            gh api --method DELETE "repos/$repo/git/refs/tags/$archive_tag" > /dev/null 2>&1 || true
+        fi
+    fi
 }
 
 extract_release_day() {
@@ -208,7 +247,7 @@ if [ -n "$existing_json" ]; then
             --arg name "$title" \
             --rawfile body "$notes" \
             '{name: $name, body: $body, prerelease: true, make_latest: "false"}')
-        gh api --method PATCH "repos/$repo/releases/$prev_id" --input - <<< "$edit_payload" > /dev/null
+        patch_release "$prev_id" "$edit_payload"
         echo "Updated the $tag pre-release for $build_day with $commit"
         exit 0
     fi
@@ -228,7 +267,6 @@ if [ -z "$draft_id" ]; then
     exit 1
 fi
 
-archive_tag=""
 if [ -n "$existing_json" ]; then
     prev_commit=$(extract_release_commit "$existing_json")
     prev_body=$(jq -r '.body // ""' <<< "$existing_json")
@@ -254,6 +292,14 @@ if [ -n "$existing_json" ]; then
         suffix=$((suffix + 1))
     done
 
+    rc=0
+    tag_exists "$archive_tag" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        archive_tag_existed=true
+    elif [ "$rc" -ne 44 ]; then
+        exit "$rc"
+    fi
+
     move_tag "$archive_tag" "$prev_commit"
     archived_payload=$(jq -n \
         --arg tag "$archive_tag" \
@@ -264,13 +310,9 @@ if [ -n "$existing_json" ]; then
             prerelease: true,
             make_latest: "false"
         }')
-    gh api --method PATCH "repos/$repo/releases/$prev_id" --input - <<< "$archived_payload" > /dev/null
+    patch_release "$prev_id" "$archived_payload"
+    archived=true
 fi
-
-publish_draft() {
-    local id=$1 payload=$2
-    gh api --method PATCH "repos/$repo/releases/$id" --input - <<< "$payload" > /dev/null
-}
 
 publish_payload=$(jq -n \
     --arg tag "$tag" \
@@ -287,8 +329,12 @@ publish_payload=$(jq -n \
         make_latest: "false"
     }')
 
-retry 3 move_tag "$tag" "$commit"
-retry 3 publish_draft "$draft_id" "$publish_payload"
+if ! retry 3 move_tag "$tag" "$commit" || ! retry 3 patch_release "$draft_id" "$publish_payload"; then
+    if [ "$archived" = true ]; then
+        rollback_archive
+    fi
+    exit 1
+fi
 published=true
 
 if [ -n "$archive_tag" ]; then
