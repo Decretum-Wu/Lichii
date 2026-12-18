@@ -5420,6 +5420,7 @@ private:
         u64 offset{};
         u32 dimensions{};
         bool register_mapping = false;
+        bool image_alias = false;
         u64 relayout_address{};
         Nx2DecoderImageLayout relayout_layout{};
         {
@@ -5481,10 +5482,12 @@ private:
                 }
                 gpu_address = mapping->address;
                 register_mapping = mapping->map;
+                image_alias = !image->second.decoder && !image->second.owns_backing;
             }
         }
         if (register_mapping) {
-            Nvidia::Devices::Nx2GpuMemoryRegistry::Get().MapAt(gpu_address, cpu_address, size);
+            Nvidia::Devices::Nx2GpuMemoryRegistry::Get().MapAt(gpu_address, cpu_address, size,
+                                                               image_alias);
         }
         // Frames decoded before the first 428/426 were written pitch-linear.
         if (relayout_address != 0) {

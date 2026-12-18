@@ -13,6 +13,53 @@
 
 #include "core/hle/service/nvdrv/devices/nx2_stub_device.h"
 
+TEST_CASE("Camera aliases reuse the parent's device range, including on replay",
+          "[video_core][nx2_mapping]") {
+    using Service::Nvidia::Devices::Nx2GpuMemoryRegistry;
+    using Service::Nvidia::Devices::Nx2ImageAliasAddress;
+    struct Range {
+        u64 address;
+    };
+    constexpr u64 Parent = 0x2200000000;
+    constexpr u64 Device = 0x100000;
+    constexpr u64 Alias = 0xB000000000;
+    constexpr u64 Size = 0x258000;
+    for (bool replay : {false, true}) {
+        Nx2GpuMemoryRegistry registry;
+        std::map<std::pair<u64, u64>, Range> ranges;
+        std::map<u64, u64> addresses;
+        const auto attach = [&] {
+            registry.AddListener(
+                &ranges,
+                [&](u64 gpu, u64 cpu, u64 size) {
+                    ranges[{cpu, size}] = {Device};
+                    registry.RecordDeviceRange(cpu, size, Device);
+                    addresses[gpu] = Device;
+                },
+                [&](u64 gpu, u64) { addresses.erase(gpu); }, {}, {}, {}, {},
+                [&](u64 gpu, u64 cpu, u64 size) {
+                    addresses[gpu] = Nx2ImageAliasAddress(ranges, cpu, size).value_or(0);
+                });
+        };
+        if (!replay) {
+            attach();
+        }
+        registry.Register(Parent, 3 * Size);
+        registry.MapAt(Alias, Parent + Size, Size, true);
+        if (replay) {
+            attach();
+        }
+        REQUIRE(addresses.at(Alias) == Device + Size);
+        CHECK(registry.DeviceAddressOfGpu(Alias) == addresses.at(Alias));
+        CHECK_FALSE(Nx2ImageAliasAddress(ranges, Parent + 2 * Size, Size + 1));
+        registry.Unmap(Alias, Size);
+        CHECK_FALSE(addresses.contains(Alias));
+        CHECK(addresses.at(Parent) == Device);
+        CHECK(ranges.size() == 1);
+        registry.RemoveListener(&ranges);
+    }
+}
+
 TEST_CASE("NX2 presentation resolves parent handles and image offsets", "[video_core][nx2_mapping]") {
     Service::Nvidia::Devices::Nx2GpuMemoryRegistry registry;
     registry.MapAt(7, 0x1000, 0x8000, 0x4000, 0x3000);

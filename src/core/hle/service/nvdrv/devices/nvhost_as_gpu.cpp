@@ -165,6 +165,9 @@ NvResult nvhost_as_gpu::Ioctl1(DeviceFD fd, Ioctl command, std::span<const u8> i
                     },
                     [this](u64 gpu_address, u64 cpu_address, u64 size, bool publish) {
                         Nx2SparseTile(gpu_address, cpu_address, size, publish);
+                    },
+                    [this](u64 gpu_address, u64 cpu_address, u64 size) {
+                        Nx2Map(gpu_address, cpu_address, size, true);
                     });
             }
             return result;
@@ -217,7 +220,7 @@ void nvhost_as_gpu::OnOpen(NvCore::SessionId session_id, DeviceFD fd) {
     nx2_session = session_id;
 }
 
-void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
+void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size, bool image_alias) {
     DAddr device_address{};
     bool fresh = false; ///< Mapped to the current pages just now
     std::optional<Core::Asid> asid{};
@@ -233,10 +236,15 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
         // The same CPU range is often mapped twice (at its own address and in a sparse region), so
         // reuse its SMMU mapping.
         Nx2DeviceRange range{};
-        if (const auto it = nx2_device_ranges.find({cpu_address, size});
-            it != nx2_device_ranges.end()) {
+        const auto parent =
+            image_alias ? Nx2ImageAliasAddress(nx2_device_ranges, cpu_address, size) : std::nullopt;
+        if (parent) {
+            range.address = *parent;
+        } else if (const auto it = nx2_device_ranges.find({cpu_address, size});
+                   it != nx2_device_ranges.end()) {
             range = it->second;
-        } else if (session->has_preallocated_area && session->mapper->IsInBounds(cpu_address, size)) {
+        } else if (session->has_preallocated_area &&
+                   session->mapper->IsInBounds(cpu_address, size)) {
             range = {session->mapper->Map(cpu_address, size), true};
         } else {
             const auto allocate = [&]() -> u64 {
@@ -267,8 +275,10 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
             }
         }
         device_address = range.address;
-        nx2_device_ranges[{cpu_address, size}] = range;
-        Nx2GpuMemoryRegistry::Get().RecordDeviceRange(cpu_address, size, device_address);
+        if (!parent) {
+            nx2_device_ranges[{cpu_address, size}] = range;
+            Nx2GpuMemoryRegistry::Get().RecordDeviceRange(cpu_address, size, device_address);
+        }
         asid = session->asid;
         process_owner = session->process; // used after the unlock; the session may be gone by then
     }
