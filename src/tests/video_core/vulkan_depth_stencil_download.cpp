@@ -101,34 +101,46 @@ TEST_CASE("MaxwellDMA identity remap extracts element bytes per pixel safely",
         return r;
     };
 
-    // 1x4, 2x2, 4x1 all yield 4-byte identity copies (ignoring unused trailing swizzles).
-    CHECK(Tegra::Engines::MaxwellDMA::IdentityRemapBytesPerPixel(
-              make_remap(4, 1, 1, Swizzle::SRC_X, Swizzle::NO_WRITE, Swizzle::NO_WRITE,
-                         Swizzle::NO_WRITE)) == 4U);
-    CHECK(Tegra::Engines::MaxwellDMA::IdentityRemapBytesPerPixel(
-              make_remap(2, 2, 2, Swizzle::SRC_X, Swizzle::SRC_Y, Swizzle::CONST_A,
-                         Swizzle::CONST_B)) == 4U);
-    CHECK(Tegra::Engines::MaxwellDMA::IdentityRemapBytesPerPixel(
-              make_remap(1, 4, 4, Swizzle::SRC_X, Swizzle::SRC_Y, Swizzle::SRC_Z,
-                         Swizzle::SRC_W)) == 4U);
-    CHECK(Tegra::Engines::MaxwellDMA::IdentityRemapBytesPerPixel(
-              make_remap(4, 4, 4, Swizzle::SRC_X, Swizzle::SRC_Y, Swizzle::SRC_Z,
-                         Swizzle::SRC_W)) == 16U);
+    using RemapKind = Tegra::DMA::RemapKind;
+    auto check_remap = [&](const Remap& r, u32 expected_bpp, RemapKind expected_kind) {
+        const auto res = Tegra::Engines::MaxwellDMA::ClassifyAcceleratedRemap(r);
+        REQUIRE(res.has_value());
+        CHECK(res->bytes_per_pixel == expected_bpp);
+        CHECK(res->kind == expected_kind);
+    };
 
-    // Non-identity swizzle, component count mismatch, constant fill, and 3-byte elements decline.
-    CHECK_FALSE(Tegra::Engines::MaxwellDMA::IdentityRemapBytesPerPixel(
+    // 1x4, 2x2, 4x1 all yield 4-byte identity copies (ignoring unused trailing swizzles).
+    check_remap(
+        make_remap(4, 1, 1, Swizzle::SRC_X, Swizzle::NO_WRITE, Swizzle::NO_WRITE, Swizzle::NO_WRITE),
+        4U, RemapKind::Identity);
+    check_remap(
+        make_remap(2, 2, 2, Swizzle::SRC_X, Swizzle::SRC_Y, Swizzle::CONST_A, Swizzle::CONST_B), 4U,
+        RemapKind::Identity);
+    check_remap(make_remap(1, 4, 4, Swizzle::SRC_X, Swizzle::SRC_Y, Swizzle::SRC_Z, Swizzle::SRC_W),
+                4U, RemapKind::Identity);
+    check_remap(make_remap(4, 4, 4, Swizzle::SRC_X, Swizzle::SRC_Y, Swizzle::SRC_Z, Swizzle::SRC_W),
+                16U, RemapKind::Identity);
+
+    // 4x1B byte rotations: D24S8 -> S8D24 (0x03302103) and S8D24 -> D24S8.
+    check_remap(make_remap(1, 4, 4, Swizzle::SRC_W, Swizzle::SRC_X, Swizzle::SRC_Y, Swizzle::SRC_Z),
+                4U, RemapKind::RotateRight1);
+    check_remap(make_remap(1, 4, 4, Swizzle::SRC_Y, Swizzle::SRC_Z, Swizzle::SRC_W, Swizzle::SRC_X),
+                4U, RemapKind::RotateLeft1);
+
+    // Other swizzles, component count mismatch, constant fill, and 3-byte elements decline.
+    CHECK_FALSE(Tegra::Engines::MaxwellDMA::ClassifyAcceleratedRemap(
                     make_remap(1, 4, 4, Swizzle::SRC_Z, Swizzle::SRC_Y, Swizzle::SRC_X,
                                Swizzle::SRC_W))
                     .has_value());
-    CHECK_FALSE(Tegra::Engines::MaxwellDMA::IdentityRemapBytesPerPixel(
+    CHECK_FALSE(Tegra::Engines::MaxwellDMA::ClassifyAcceleratedRemap(
                     make_remap(4, 1, 1, Swizzle::CONST_A, Swizzle::NO_WRITE, Swizzle::NO_WRITE,
                                Swizzle::NO_WRITE))
                     .has_value());
-    CHECK_FALSE(Tegra::Engines::MaxwellDMA::IdentityRemapBytesPerPixel(
+    CHECK_FALSE(Tegra::Engines::MaxwellDMA::ClassifyAcceleratedRemap(
                     make_remap(1, 3, 4, Swizzle::SRC_X, Swizzle::SRC_Y, Swizzle::SRC_Z,
                                Swizzle::CONST_A))
                     .has_value());
-    CHECK_FALSE(Tegra::Engines::MaxwellDMA::IdentityRemapBytesPerPixel(
+    CHECK_FALSE(Tegra::Engines::MaxwellDMA::ClassifyAcceleratedRemap(
                     make_remap(3, 1, 1, Swizzle::SRC_X, Swizzle::NO_WRITE, Swizzle::NO_WRITE,
                                Swizzle::NO_WRITE))
                     .has_value());
@@ -199,6 +211,23 @@ TEST_CASE("DMA image copy layout handles identity remap with byte-unit pitch and
     CHECK_FALSE(VideoCommon::IsDmaImageCopyValid(PixelFormat::D24_UNORM_S8_UINT, level, remap_img,
                                                  remap_copy, bad_pitch));
     CHECK_FALSE(VideoCommon::IsDmaImageCopyValid(PixelFormat::BC7_UNORM, level, remap_img,
+                                                 remap_copy, remap_buf));
+
+    // RotateRight1 only accepts D24_UNORM_S8_UINT; RotateLeft1 only accepts S8_UINT_D24_UNORM.
+    auto rot_r = remap_img;
+    rot_r.remap = Tegra::DMA::RemapKind::RotateRight1;
+    CHECK(VideoCommon::IsDmaImageCopyValid(PixelFormat::D24_UNORM_S8_UINT, level, rot_r,
+                                           remap_copy, remap_buf));
+    CHECK_FALSE(VideoCommon::IsDmaImageCopyValid(PixelFormat::S8_UINT_D24_UNORM, level, rot_r,
+                                                 remap_copy, remap_buf));
+    CHECK_FALSE(VideoCommon::IsDmaImageCopyValid(PixelFormat::A8B8G8R8_UNORM, level, rot_r,
+                                                 remap_copy, remap_buf));
+
+    auto rot_l = remap_img;
+    rot_l.remap = Tegra::DMA::RemapKind::RotateLeft1;
+    CHECK(VideoCommon::IsDmaImageCopyValid(PixelFormat::S8_UINT_D24_UNORM, level, rot_l,
+                                           remap_copy, remap_buf));
+    CHECK_FALSE(VideoCommon::IsDmaImageCopyValid(PixelFormat::D24_UNORM_S8_UINT, level, rot_l,
                                                  remap_copy, remap_buf));
 }
 

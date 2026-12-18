@@ -620,7 +620,8 @@ public:
 
     void DownloadImageIntoBuffer(Image* image, BufferType buffer, size_t buffer_offset,
                                  std::span<const VideoCommon::BufferImageCopy> copies,
-                                 GPUVAddr address = 0, size_t size = 0);
+                                 GPUVAddr address = 0, size_t size = 0,
+                                 std::optional<bool> stencil_low_override = std::nullopt);
 
     /// Return true when a CPU region is modified from the GPU
     [[nodiscard]] bool IsRegionGpuModified(DAddr addr, size_t size);

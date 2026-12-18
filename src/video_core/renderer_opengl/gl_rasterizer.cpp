@@ -1527,6 +1527,9 @@ template <bool IS_IMAGE_UPLOAD>
 bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
                                        const Tegra::DMA::BufferOperand& buffer_operand,
                                        const Tegra::DMA::ImageOperand& image_operand) {
+    if (image_operand.remap != Tegra::DMA::RemapKind::Identity) {
+        return false;
+    }
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     const auto image_id =
         texture_cache.DmaImageId(image_operand, copy_info, buffer_operand, IS_IMAGE_UPLOAD);

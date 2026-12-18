@@ -7082,6 +7082,10 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
     if constexpr (!IS_IMAGE_UPLOAD) {
         download = prepare_image();
         const auto& [image, copy] = download;
+        if (image_operand.remap != Tegra::DMA::RemapKind::Identity &&
+            !image->CanPackDepthStencil()) {
+            return false;
+        }
         if (image->CanPackDepthStencil()) {
             const u64 bpp = image_operand.bytes_per_pixel;
             const auto level = static_cast<u32>(copy.image_subresource.base_level);
@@ -7119,8 +7123,15 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
         if (offset % BytesPerBlock(image->info.format)) {
             return false;
         }
+        std::optional<bool> stencil_low_override;
+        if (image_operand.remap == Tegra::DMA::RemapKind::RotateRight1) {
+            stencil_low_override = true;
+        } else if (image_operand.remap == Tegra::DMA::RemapKind::RotateLeft1) {
+            stencil_low_override = false;
+        }
         texture_cache.DownloadImageIntoBuffer(image, buffer->Handle(), offset, copy_span,
-                                              buffer_operand.address, buffer_size);
+                                              buffer_operand.address, buffer_size,
+                                              stencil_low_override);
     }
     return true;
 }

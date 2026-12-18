@@ -267,23 +267,24 @@ void MaxwellDMA::Launch() {
 
 void MaxwellDMA::CopyBlockLinearToPitch() {
     const bool is_remapping = regs.launch_dma.remap_enable != 0;
-    const std::optional<u32> accelerated_bpp =
-        !is_remapping ? std::optional<u32>{1U}
-                      : (regs.pitch_out > 0 ? IdentityRemapBytesPerPixel(regs.remap_const)
+    const std::optional<AcceleratedRemap> accelerated =
+        !is_remapping ? std::optional<AcceleratedRemap>{AcceleratedRemap{1U, DMA::RemapKind::Identity}}
+                      : (regs.pitch_out > 0 ? ClassifyAcceleratedRemap(regs.remap_const)
                                             : std::nullopt);
 
-    u32 bytes_per_pixel = accelerated_bpp.value_or(1U);
+    u32 bytes_per_pixel = accelerated ? accelerated->bytes_per_pixel : 1U;
     DMA::ImageOperand src_operand;
     src_operand.bytes_per_pixel = bytes_per_pixel;
     src_operand.params = regs.src_params;
     src_operand.address = regs.offset_in;
+    src_operand.remap = accelerated ? accelerated->kind : DMA::RemapKind::Identity;
 
     DMA::BufferOperand dst_operand;
     dst_operand.pitch = static_cast<u32>(std::abs(regs.pitch_out));
     dst_operand.width = regs.line_length_in;
     dst_operand.height = regs.line_count;
     dst_operand.address = regs.offset_out;
-    if (accelerated_bpp) {
+    if (accelerated) {
         DMA::ImageCopy copy_info{};
         copy_info.length_x = regs.line_length_in;
         copy_info.length_y = regs.line_count;
@@ -355,13 +356,13 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     const bool is_remapping = regs.launch_dma.remap_enable != 0;
     const u32 num_remap_components = regs.remap_const.num_dst_components_minus_one + 1;
     const u32 remap_components_size = regs.remap_const.component_size_minus_one + 1;
-    const std::optional<u32> accelerated_bpp =
-        !is_remapping ? std::optional<u32>{1U}
-                      : (regs.pitch_in > 0 ? IdentityRemapBytesPerPixel(regs.remap_const)
+    const std::optional<AcceleratedRemap> accelerated =
+        !is_remapping ? std::optional<AcceleratedRemap>{AcceleratedRemap{1U, DMA::RemapKind::Identity}}
+                      : (regs.pitch_in > 0 ? ClassifyAcceleratedRemap(regs.remap_const)
                                            : std::nullopt);
 
-    u32 bytes_per_pixel = accelerated_bpp.value_or(1U);
-    if (accelerated_bpp) {
+    u32 bytes_per_pixel = accelerated ? accelerated->bytes_per_pixel : 1U;
+    if (accelerated && accelerated->kind == DMA::RemapKind::Identity) {
         DMA::ImageOperand dst_operand;
         dst_operand.bytes_per_pixel = bytes_per_pixel;
         dst_operand.params = regs.dst_params;
