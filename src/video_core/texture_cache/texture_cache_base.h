@@ -61,6 +61,7 @@
 #include "video_core/textures/unswizzle_worker.h"
 
 namespace Tegra {
+class GPU;
 namespace Control {
 struct ChannelState;
 }
@@ -562,7 +563,7 @@ public:
     void UnmapMemory(DAddr cpu_addr, size_t size);
 
     /// Remove images in a region
-    void UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size);
+    void UnmapGPUMemory(Tegra::GPU& gpu, size_t as_id, GPUVAddr gpu_addr, size_t size);
 
     /// Blit an image with the given parameters
     bool CopyVolumeSlice(const Tegra::Engines::Fermi2D::Surface& dst,
@@ -714,6 +715,11 @@ private:
 
     /// Refresh the contents (pixel data) of an image
     [[nodiscard]] bool IsDownloadable(const ImageBase& image) const noexcept;
+    [[nodiscard]] bool TryUnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size,
+                                         bool can_download);
+    void LandPendingDownloads(WritebackRanges::TickedRanges& landed);
+    void DownloadImages(std::span<ImageId> images,
+                        std::span<const WritebackRanges::TickedRange> landed);
 
     void RefreshContents(Image& image, ImageId image_id);
     void NoteHostOutOfMemory(std::string_view operation, const ImageBase& image);
@@ -980,6 +986,7 @@ private:
     [[nodiscard]] bool AsyncOverlapDownloadsEnabled();
     /// Device byte ranges [begin, end) of a write-back that newer data owns.
     using KeepRanges = boost::container::small_vector<std::pair<DAddr, DAddr>, 4>;
+    void KeepPendingCpuWrites(DAddr begin, DAddr end, KeepRanges& keep);
     /// Fills `keep` with the image's bytes that newer write-backs (or newer images dropped
     /// without one) cover, and `keep_ticks` (when given) with the modification tick of each;
     /// true when they cover all of it.
