@@ -2144,6 +2144,76 @@ TEST_CASE("Xenoblade Switch 2 preserves native-order provenance across DMA, blit
         CHECK(Access::Info(*f.cache, retired_id).maxwell_gob_layout);
         CHECK_FALSE(Access::Info(*f.cache, retired_id).native_tiling);
     }
+
+    SECTION("Provenance retirement invalidates cached native views through the descriptor table") {
+        constexpr GPUVAddr tex_gpu = 0x108000;
+        constexpr GPUVAddr tic_table_gpu = 0x10C000;
+        const TICEntry tic = make_colour_tic(tex_gpu, 64, 8, 0);
+        const size_t guest_size = VideoCommon::CalculateGuestSizeInBytes(VideoCommon::ImageInfo{tic});
+        REQUIRE(guest_size == 2048);
+        const DAddr tex_cpu = *f.memory->GpuToCpuAddress(tex_gpu);
+
+        std::memcpy(f.bytes + 0xC000, &tic, sizeof(tic));
+        Access::ImageTable(*f.cache).Refresh(tic_table_gpu, 4);
+
+        f.cache->MarkNativeOrderAt(tex_gpu, guest_size);
+        std::array views{
+            VideoCommon::ImageViewInOut{.index = 0, .id = VideoCommon::NULL_IMAGE_VIEW_ID}};
+        f.cache->FillImageViews(views, false, false);
+        REQUIRE(views[0].id != VideoCommon::NULL_IMAGE_VIEW_ID);
+        const auto native_id = f.cache->GetImageView(views[0].id).image_id;
+        REQUIRE(native_id);
+        CHECK_FALSE(Access::Info(*f.cache, native_id).maxwell_gob_layout);
+        CHECK(Access::Info(*f.cache, native_id).native_tiling);
+        CHECK(Access::HasCachedView(*f.cache, tic));
+
+        // Guest CPU replaces texture bytes without changing the TIC descriptor.
+        f.cache->WriteMemory(tex_cpu, guest_size);
+        CHECK_FALSE(Access::HasCachedView(*f.cache, tic));
+
+        views[0].id = VideoCommon::NULL_IMAGE_VIEW_ID;
+        f.cache->FillImageViews(views, false, false);
+        REQUIRE(views[0].id != VideoCommon::NULL_IMAGE_VIEW_ID);
+        const auto retired_id = f.cache->GetImageView(views[0].id).image_id;
+        REQUIRE(retired_id);
+        CHECK(retired_id != native_id);
+        CHECK(Access::Info(*f.cache, retired_id).maxwell_gob_layout);
+        CHECK_FALSE(Access::Info(*f.cache, retired_id).native_tiling);
+
+        // Same retirement through the descriptor table for the xenoblade_gob (R8) branch.
+        constexpr GPUVAddr r8_gpu = 0x109000;
+        TICEntry r8_tic = make_colour_tic(r8_gpu, 64, 8, 0);
+        r8_tic.format.Assign(TextureFormat::R8);
+        const size_t r8_size = VideoCommon::CalculateGuestSizeInBytes(VideoCommon::ImageInfo{r8_tic});
+        REQUIRE(r8_size == 512);
+        const DAddr r8_cpu = *f.memory->GpuToCpuAddress(r8_gpu);
+
+        std::memcpy(f.bytes + 0xC000 + sizeof(TICEntry), &r8_tic, sizeof(r8_tic));
+        Access::ImageTable(*f.cache).Refresh(tic_table_gpu, 4);
+
+        f.cache->MarkNativeOrderAt(r8_gpu, r8_size);
+        std::array r8_views{
+            VideoCommon::ImageViewInOut{.index = 1, .id = VideoCommon::NULL_IMAGE_VIEW_ID}};
+        f.cache->FillImageViews(r8_views, false, false);
+        REQUIRE(r8_views[0].id != VideoCommon::NULL_IMAGE_VIEW_ID);
+        const auto r8_native_id = f.cache->GetImageView(r8_views[0].id).image_id;
+        REQUIRE(r8_native_id);
+        CHECK_FALSE(Access::Info(*f.cache, r8_native_id).maxwell_gob_layout);
+        CHECK(Access::Info(*f.cache, r8_native_id).native_tiling);
+        CHECK(Access::HasCachedView(*f.cache, r8_tic));
+
+        f.cache->WriteMemory(r8_cpu, r8_size);
+        CHECK_FALSE(Access::HasCachedView(*f.cache, r8_tic));
+
+        r8_views[0].id = VideoCommon::NULL_IMAGE_VIEW_ID;
+        f.cache->FillImageViews(r8_views, false, false);
+        REQUIRE(r8_views[0].id != VideoCommon::NULL_IMAGE_VIEW_ID);
+        const auto r8_retired_id = f.cache->GetImageView(r8_views[0].id).image_id;
+        REQUIRE(r8_retired_id);
+        CHECK(r8_retired_id != r8_native_id);
+        CHECK(Access::Info(*f.cache, r8_retired_id).maxwell_gob_layout);
+        CHECK_FALSE(Access::Info(*f.cache, r8_retired_id).native_tiling);
+    }
 }
 
 TEST_CASE("NativeOrderRanges::Covers distinguishes full coverage from partial coverage",

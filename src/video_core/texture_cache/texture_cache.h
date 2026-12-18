@@ -5264,6 +5264,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     const bool any_format = UsesAllFormatHintedMaxwellGob(current_program_id);
     bool xenoblade_gob = native && UsesHintedMaxwellGob(current_program_id) &&
                          IsMaxwellGobUpload(info, config, any_format);
+    bool native_provenance_override = false;
     if (xenoblade_gob) {
         const size_t size = CalculateGuestSizeInBytes(info);
         if (const std::optional<DAddr> cpu_addr = ImageCpuAddress(image_gpu_addr, size)) {
@@ -5284,6 +5285,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
             }
             if (!xenoblade_gob) {
                 info.maxwell_gob_layout = false;
+                native_provenance_override = true;
             }
         }
     }
@@ -5310,9 +5312,9 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
         info.maxwell_gob_layout = !image_id;
     }
     bool xenoblade_gob_copy = false;
-    if (native && !image_id && !xenoblade_gob && info.type != ImageType::e3D &&
-        config.load_store_hint != 0 && config.IsBlockLinear() && info.num_samples == 1 &&
-        IsXenobladeColourGobFormat(info.format) &&
+    if (native && !image_id && !xenoblade_gob && !native_provenance_override &&
+        info.type != ImageType::e3D && config.load_store_hint != 0 && config.IsBlockLinear() &&
+        info.num_samples == 1 && IsXenobladeColourGobFormat(info.format) &&
         IsXenobladeSwitch2Title(current_program_id)) {
         // The rest of these titles' hinted colour art is in the Maxwell order too. They hint their
         // render targets as well, and a target the GPU drew or a software DMA/2D blit wrote is in
@@ -5334,6 +5336,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
             }
         }
         xenoblade_gob_copy = info.maxwell_gob_layout;
+        native_provenance_override = !info.maxwell_gob_layout;
     }
     if (!image_id) {
         image_id = FindOrInsertImage(info, image_gpu_addr, RelaxedOptions{}, &retry);
@@ -5357,9 +5360,11 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     image.flags |= ImageFlagBits::Strong;
     // A GOB-order view of an image no GPU write covered yet: once one does (a render target the
     // game sampled before drawing to it, as its title screen does on a fresh boot), drop the view
-    // so the next lookup takes the GPU-written image.
+    // so the next lookup takes the GPU-written image. Also mark hinted native-provenance views so
+    // a later guest CPU write retires the cached descriptor back to Maxwell-GOB order.
     image.xenoblade_gob_view |=
-        xenoblade_gob || (xenoblade_gob_copy && False(image.flags & ImageFlagBits::GpuModified));
+        xenoblade_gob || native_provenance_override ||
+        (xenoblade_gob_copy && False(image.flags & ImageFlagBits::GpuModified));
     return image_view_id;
 }
 
