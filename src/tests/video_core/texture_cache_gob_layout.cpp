@@ -315,6 +315,13 @@ struct TestImage : VideoCommon::ImageBase {
     bool ScaleDown(bool = false) {
         return false;
     }
+    bool CanPackDepthStencil() const noexcept {
+        if (!can_pack_depth_stencil || info.num_samples > 1) {
+            return false;
+        }
+        return info.format == VideoCore::Surface::PixelFormat::D24_UNORM_S8_UINT ||
+               info.format == VideoCore::Surface::PixelFormat::S8_UINT_D24_UNORM;
+    }
     TestRuntime* runtime{};
     u64 allocation_tick{};
     std::vector<u8> gpu_bytes;
@@ -322,6 +329,7 @@ struct TestImage : VideoCommon::ImageBase {
     u32 tile_bind_attempts{};
     bool refuse_next_tile_bind{};
     bool shares_zero_tile{};
+    bool can_pack_depth_stencil = true;
 };
 
 struct TestImageView : VideoCommon::ImageViewBase {
@@ -2655,6 +2663,132 @@ TEST_CASE("TextureCache DmaImageId requires compatible effective GOB block layou
                   VideoCommon::NULL_IMAGE_ID);
             CHECK(Access::CallDmaImageId(*f.cache, bad_mip, copy, buf, true) ==
                   VideoCommon::NULL_IMAGE_ID);
+        }
+    }
+}
+
+TEST_CASE("TextureCache DmaImageId rejects non-packable Vulkan depth-stencil downloads before arming",
+          "[video_core][texture_cache][d24s8_download]") {
+    using VideoCore::Surface::PixelFormat;
+
+    const auto make_op = [](u32 bpp, Tegra::DMA::RemapKind remap) {
+        Tegra::DMA::ImageOperand op{};
+        op.address = 0x100000;
+        op.bytes_per_pixel = bpp;
+        op.remap = remap;
+        op.params.block_size.height.Assign(2);
+        op.params.width = 64;
+        op.params.height = 64;
+        op.params.depth = 1;
+        return op;
+    };
+    const Tegra::DMA::ImageCopy copy{.length_x = 64, .length_y = 64};
+
+    SECTION("D32_FLOAT_S8_UINT Identity download is rejected without arming dma_downloaded") {
+        Fixture f;
+        auto info = MakeInfo();
+        info.type = VideoCommon::ImageType::e2D;
+        info.format = PixelFormat::D32_FLOAT_S8_UINT;
+        info.size = {64, 64, 1};
+        info.block = {0, 2, 0};
+        info.resources = {1, 1};
+        info.native_tiling = false;
+        const auto id = Access::Insert(*f.cache, info, 0x100000, 0x10000);
+        REQUIRE(id != VideoCommon::NULL_IMAGE_ID);
+        Access::WriteGpu(*f.cache, id, std::vector<u8>(64 * 64 * 8, 0x11));
+
+        const auto op = make_op(8, Tegra::DMA::RemapKind::Identity);
+        const Tegra::DMA::BufferOperand buf{
+            .pitch = 64 * 8, .width = 64, .height = 64, .address = 0x108000};
+        CHECK(Access::CallDmaImageId(*f.cache, op, copy, buf, false) == VideoCommon::NULL_IMAGE_ID);
+        CHECK_FALSE(Access::IsDmaDownloaded(*f.cache, id));
+        CHECK(Access::CallDmaImageId(*f.cache, op, copy, buf, false) == VideoCommon::NULL_IMAGE_ID);
+        CHECK_FALSE(Access::IsDmaDownloaded(*f.cache, id));
+    }
+
+    SECTION("MSAA D24_UNORM_S8_UINT Identity download is rejected without arming dma_downloaded") {
+        Fixture f;
+        auto info = MakeInfo();
+        info.type = VideoCommon::ImageType::e2D;
+        info.format = PixelFormat::D24_UNORM_S8_UINT;
+        info.size = {64, 64, 1};
+        info.block = {0, 2, 0};
+        info.resources = {1, 1};
+        info.num_samples = 4;
+        info.native_tiling = false;
+        const auto id = Access::Insert(*f.cache, info, 0x100000, 0x10000);
+        REQUIRE(id != VideoCommon::NULL_IMAGE_ID);
+        Access::WriteGpu(*f.cache, id, std::vector<u8>(64 * 64 * 4, 0x11));
+
+        const auto op = make_op(4, Tegra::DMA::RemapKind::Identity);
+        const Tegra::DMA::BufferOperand buf{
+            .pitch = 64 * 4, .width = 64, .height = 64, .address = 0x108000};
+        CHECK(Access::CallDmaImageId(*f.cache, op, copy, buf, false) == VideoCommon::NULL_IMAGE_ID);
+        CHECK_FALSE(Access::IsDmaDownloaded(*f.cache, id));
+        CHECK(Access::CallDmaImageId(*f.cache, op, copy, buf, false) == VideoCommon::NULL_IMAGE_ID);
+        CHECK_FALSE(Access::IsDmaDownloaded(*f.cache, id));
+    }
+
+    SECTION("Non-packable host fallback rejects D24S8 and S8D24 Identity and rotated downloads") {
+        for (const auto [format, rotated] :
+             std::array<std::pair<PixelFormat, Tegra::DMA::RemapKind>, 2>{{
+                 {PixelFormat::D24_UNORM_S8_UINT, Tegra::DMA::RemapKind::RotateRight1},
+                 {PixelFormat::S8_UINT_D24_UNORM, Tegra::DMA::RemapKind::RotateLeft1},
+             }}) {
+            Fixture f;
+            auto info = MakeInfo();
+            info.type = VideoCommon::ImageType::e2D;
+            info.format = format;
+            info.size = {64, 64, 1};
+            info.block = {0, 2, 0};
+            info.resources = {1, 1};
+            info.native_tiling = false;
+            const auto id = Access::Insert(*f.cache, info, 0x100000, 0x10000);
+            REQUIRE(id != VideoCommon::NULL_IMAGE_ID);
+            Access::Image(*f.cache, id).can_pack_depth_stencil = false;
+            Access::WriteGpu(*f.cache, id, std::vector<u8>(64 * 64 * 4, 0x11));
+
+            const Tegra::DMA::BufferOperand buf{
+                .pitch = 64 * 4, .width = 64, .height = 64, .address = 0x108000};
+            for (const auto remap : {Tegra::DMA::RemapKind::Identity, rotated}) {
+                const auto op = make_op(4, remap);
+                CHECK(Access::CallDmaImageId(*f.cache, op, copy, buf, false) ==
+                      VideoCommon::NULL_IMAGE_ID);
+                CHECK_FALSE(Access::IsDmaDownloaded(*f.cache, id));
+            }
+        }
+    }
+
+    SECTION("Supported single-sample D24S8/S8D24 and single-aspect depth/color downloads still "
+            "accelerate") {
+        for (const auto [format, remap] :
+             std::array<std::pair<PixelFormat, Tegra::DMA::RemapKind>, 6>{{
+                 {PixelFormat::D24_UNORM_S8_UINT, Tegra::DMA::RemapKind::Identity},
+                 {PixelFormat::D24_UNORM_S8_UINT, Tegra::DMA::RemapKind::RotateRight1},
+                 {PixelFormat::S8_UINT_D24_UNORM, Tegra::DMA::RemapKind::Identity},
+                 {PixelFormat::S8_UINT_D24_UNORM, Tegra::DMA::RemapKind::RotateLeft1},
+                 {PixelFormat::D32_FLOAT, Tegra::DMA::RemapKind::Identity},
+                 {PixelFormat::A8B8G8R8_UNORM, Tegra::DMA::RemapKind::Identity},
+             }}) {
+            Fixture f;
+            auto info = MakeInfo();
+            info.type = VideoCommon::ImageType::e2D;
+            info.format = format;
+            info.size = {64, 64, 1};
+            info.block = {0, 2, 0};
+            info.resources = {1, 1};
+            info.native_tiling = false;
+            const auto id = Access::Insert(*f.cache, info, 0x100000, 0x10000);
+            REQUIRE(id != VideoCommon::NULL_IMAGE_ID);
+            Access::WriteGpu(*f.cache, id, std::vector<u8>(64 * 64 * 4, 0x11));
+
+            const auto op = make_op(4, remap);
+            const Tegra::DMA::BufferOperand buf{
+                .pitch = 64 * 4, .width = 64, .height = 64, .address = 0x108000};
+            CHECK(Access::CallDmaImageId(*f.cache, op, copy, buf, false) ==
+                  VideoCommon::NULL_IMAGE_ID);
+            REQUIRE(Access::IsDmaDownloaded(*f.cache, id));
+            CHECK(Access::CallDmaImageId(*f.cache, op, copy, buf, false) == id);
         }
     }
 }
