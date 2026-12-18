@@ -2406,25 +2406,26 @@ private:
                 m_stats.frame_us += frame;
                 m_stats.max_frame_us = (std::max)(m_stats.max_frame_us, frame);
                 m_stats.hitches += frame > 100'000 ? 1 : 0;
-                // Vblanks the game asked for (its steps where it times by them, as Mario Kart
-                // World's dynamic mode does): against the frame time, its speed vs real time.
-                m_stats.vblanks += std::clamp<u32>(w[12] >> 16, 1, 4);
+                // Requested guest duration per present (handling mixed-rate and mid-window
+                // transitions): against actual frame time, its speed vs real time.
+                const u32 asked_vblanks = std::clamp<u32>(w[12] >> 16, 1, 4);
+                const u32 asked_refresh =
+                    (w[12] & 0xffff) >= 30 && (w[12] & 0xffff) <= 240 ? (w[12] & 0xffff) : 60U;
+                m_stats.vblanks += asked_vblanks;
+                m_stats.requested_us += Nx2RequestedFrameDurationUs(asked_vblanks, asked_refresh);
             }
             m_stats.last_present = entered;
             if (++m_stats.presents == 600) {
-                const u32 stats_hz = m_active_display_hz;
                 LOG_INFO(Service,
                          "nx2:vi2 last 600 presents: frame {} us (max {}, {} over 100 ms), "
                          "blocked on the GPU fence {} us (max {}), composite {} us, vblank "
                          "pacing {} us, {} ran a frame ahead, {} vblanks asked ({}% of real "
-                         "time at {} Hz)",
+                         "time, display {} Hz)",
                          m_stats.frame_us / 599, m_stats.max_frame_us, m_stats.hitches,
                          m_stats.fence_us / 600, m_stats.max_fence_us, m_stats.composite_us / 600,
                          m_stats.pace_us / 600, m_stats.ran_ahead, m_stats.vblanks,
-                         m_stats.frame_us > 0
-                             ? m_stats.vblanks * 1'000'000 / stats_hz * 100 / m_stats.frame_us
-                             : 0,
-                         stats_hz);
+                         Nx2RealTimeSpeedPercent(m_stats.requested_us, m_stats.frame_us),
+                         m_active_display_hz);
                 m_stats = {.last_present = entered};
             }
         }
@@ -2506,7 +2507,7 @@ private:
     u32 m_wait_timeouts{};
     struct PresentStats {
         long long frame_us{}, fence_us{}, composite_us{}, pace_us{}, max_fence_us{};
-        long long max_frame_us{}, hitches{}, vblanks{};
+        long long max_frame_us{}, hitches{}, vblanks{}, requested_us{};
         u32 presents{}, ran_ahead{};
         std::chrono::steady_clock::time_point last_present{};
     } m_stats{};
@@ -3267,7 +3268,8 @@ private:
     u32 ComputeDisplayRefreshRateHz(u32 fps_limit, bool online_locked) const {
         const bool cap_120hz = (m_display_capabilities & Nx2DisplayCapability120Hz) != 0;
         return Nx2DisplayRefreshRateHz(cap_120hz, Allow120HzDisplay(), online_locked, fps_limit,
-                                       Settings::HostFrameRateCap(true));
+                                       Settings::HostFrameRateCap(true),
+                                       Nx2VsyncRateHz(online_locked));
     }
 
     void UpdateDisplayRefreshRate(u32 fps_limit, bool online_locked) {

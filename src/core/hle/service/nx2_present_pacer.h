@@ -12,12 +12,13 @@ namespace Service {
 
 inline constexpr std::uint64_t Nx2DisplayCapability120Hz = 1ULL << 1;
 
-[[nodiscard]] constexpr std::uint32_t Nx2DisplayRefreshRateHz(bool capability_120hz,
-                                                              bool allow_120hz,
-                                                              bool online_locked,
-                                                              std::uint32_t fps_limit,
-                                                              std::uint32_t host_frame_rate_cap) {
+[[nodiscard]] constexpr std::uint32_t Nx2DisplayRefreshRateHz(
+    bool capability_120hz, bool allow_120hz, bool online_locked, std::uint32_t fps_limit,
+    std::uint32_t host_frame_rate_cap, std::uint32_t configured_vsync_hz = 60) {
     if (!capability_120hz || !allow_120hz || online_locked) {
+        return 60;
+    }
+    if (configured_vsync_hz != 60 && configured_vsync_hz < 120) {
         return 60;
     }
     if (fps_limit != 0 && fps_limit < 120) {
@@ -47,6 +48,16 @@ inline constexpr std::uint64_t Nx2DisplayCapability120Hz = 1ULL << 1;
     const std::int64_t display_floor_ns =
         100'000'000'000LL / display_refresh_hz / speed_percent;
     return std::chrono::nanoseconds{(std::max)(requested_ns, display_floor_ns)};
+}
+
+[[nodiscard]] constexpr std::int64_t Nx2RequestedFrameDurationUs(
+    std::uint32_t swap_interval, std::uint32_t requested_refresh_hz) {
+    return 1'000'000LL * swap_interval / requested_refresh_hz;
+}
+
+[[nodiscard]] constexpr std::int64_t Nx2RealTimeSpeedPercent(std::int64_t requested_us,
+                                                             std::int64_t actual_frame_us) {
+    return actual_frame_us > 0 ? requested_us * 100 / actual_frame_us : 0;
 }
 
 /**
