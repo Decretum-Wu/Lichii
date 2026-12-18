@@ -2563,7 +2563,7 @@ TEST_CASE("Xenoblade Switch 2 preserves native-order provenance across DMA, blit
             REQUIRE_FALSE(retry);
             REQUIRE(id != atlas);
             REQUIRE(Access::Image(*f.cache, id).guest_size_bytes == piece);
-            Access::WriteGpu(*f.cache, id, std::vector<u8>(piece));
+            Access::WriteGpu(*f.cache, id, std::vector<u8>(piece, addr == gpu ? 0x31 : 0x62));
             return id;
         };
         const auto flush = [&](VideoCommon::ImageId id) {
@@ -2597,12 +2597,26 @@ TEST_CASE("Xenoblade Switch 2 preserves native-order provenance across DMA, blit
             Access::Delete(*f.cache, first);
             REQUIRE(Access::HasCachedView(*f.cache, tic));
             write(gpu + piece);
+            REQUIRE_FALSE(lookup());
+            f.runtime.completed_tick = f.runtime.current_tick;
+            Access::PollWritebacks(*f.cache);
+            CHECK(f.bytes[0x8000] == 0x62);
             check(true);
         }
         SECTION("Two native targets") {
             const auto second = write(gpu + piece);
             REQUIRE(first != second);
             SECTION("Both GPU modified") {
+                f.runtime.separate_downloads = true;
+                REQUIRE_FALSE(lookup());
+                f.runtime.completed_tick = f.runtime.current_tick;
+                Access::PollWritebacks(*f.cache);
+                REQUIRE_FALSE(lookup());
+                Access::PollWritebacks(*f.cache);
+                CHECK(f.runtime.downloads == 2);
+                CHECK(f.bytes[0] == 0x31);
+                CHECK(f.bytes[0x8000] == 0x62);
+                CHECK(f.bytes[0x4000] == 0);
                 check(true);
             }
             SECTION("Both live after flush") {

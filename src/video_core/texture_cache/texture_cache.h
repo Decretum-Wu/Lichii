@@ -5486,6 +5486,18 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
         xenoblade_gob_copy = info.maxwell_gob_layout;
         native_provenance_override = !info.maxwell_gob_layout;
     }
+    if (native_provenance_override && !any_format) {
+        const auto pieces = gpu_memory->GetSubmappedDeviceRange(image_gpu_addr,
+                                                                 CalculateGuestSizeInBytes(info));
+        if (pieces.size() > 1) {
+            for (const auto& [addr, length] : pieces) {
+                if (!GobViewBytesReady(addr, length)) {
+                    retry = true;
+                    return NULL_IMAGE_VIEW_ID;
+                }
+            }
+        }
+    }
     if (!image_id) {
         image_id = FindOrInsertImage(info, image_gpu_addr, RelaxedOptions{}, &retry);
     }
