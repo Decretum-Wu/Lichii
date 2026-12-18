@@ -3472,7 +3472,6 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
         if (False(image.flags & ImageFlagBits::GpuModified)) {
             return;
         }
-        ensure_area();
         const bool is_sparse = True(image.flags & ImageFlagBits::Sparse);
         const bool overlaps_read =
             is_sparse || (image.cpu_addr < read_end && cpu_addr < image.cpu_addr_end);
@@ -3481,6 +3480,7 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
         if (!overlaps_read && image.guest_size_bytes > Core::DEVICE_PAGESIZE) {
             return;
         }
+        ensure_area();
         if (!is_sparse) {
             area->start_address = (std::min)(area->start_address, image.cpu_addr);
             area->end_address = (std::max)(area->end_address, image.cpu_addr_end);
