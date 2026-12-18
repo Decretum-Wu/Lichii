@@ -135,6 +135,62 @@ class PreflightTest(unittest.TestCase):
         child.terminate.assert_not_called()
         child.send_signal.assert_not_called()
 
+    def _run_owner_preflight(self, on_spawn=None):
+        def fake_popen(args, env=None):
+            run_id = args[-2]
+            binary_hash = args[-1]
+            run_dir = self.workspace / run_id / "preflight"
+            pc_profile.write_record(run_dir / "exit.json", {
+                "run": run_id, "status": 0, "log": "0" * 64,
+                "identity": {"pid": 123, "start_ticks": 1, "binary": binary_hash},
+            })
+            if on_spawn is not None:
+                on_spawn()
+            child = Mock()
+            child.wait.return_value = 0
+            return child
+
+        with (patch.object(pc, "interactive", return_value=True),
+              patch("builtins.input", return_value="start"),
+              patch.object(pc.subprocess, "Popen", side_effect=fake_popen)):
+            pc.owner_preflight(self.workspace)
+
+    def test_owner_preflight_accepts_unchanged_inputs_and_clears_pending(self):
+        pc.plan(self.workspace, self.revision, 100 * pc.GIB)
+        self._run_owner_preflight()
+        self.assertFalse((self.workspace / "pending").exists())
+
+    def test_owner_preflight_rejects_mid_run_package_dependency_and_plan_drift(self):
+        deps = {"/usr/lib/libvulkan.so.1": "a" * 64}
+        tool_override = {"changed": False}
+        real_digest = pc.digest
+
+        def fake_digest(path):
+            if tool_override["changed"] and Path(path) == pc.HERE / "pc_preflight.py":
+                return "f" * 64
+            return real_digest(path)
+
+        cases = [
+            ("package", lambda: self.executable.write_bytes(self.executable.read_bytes() + b"x"), "package"),
+            ("dependency", lambda: deps.__setitem__("/usr/lib/libvulkan.so.1", "b" * 64), "package"),
+            ("supervision", lambda: tool_override.__setitem__("changed", True), "package"),
+            ("plan", lambda: (self.workspace / "plan.json").write_text(
+                (self.workspace / "plan.json").read_text() + " "), "plan"),
+            ("manifest", lambda: (self.workspace / "backup/manifest.json").write_bytes(
+                (self.workspace / "backup/manifest.json").read_bytes() + b" "), "manifest"),
+        ]
+        for name, mutate, pattern in cases:
+            with self.subTest(drift=name):
+                self.setUp()
+                deps["/usr/lib/libvulkan.so.1"] = "a" * 64
+                tool_override["changed"] = False
+                with (patch.object(pc, "dependencies", side_effect=lambda path: dict(deps)),
+                      patch.object(pc, "digest", side_effect=fake_digest)):
+                    pc.plan(self.workspace, self.revision, 100 * pc.GIB)
+                    with self.assertRaisesRegex(pc.Hold, pattern):
+                        self._run_owner_preflight(on_spawn=mutate)
+                self.assertTrue((self.workspace / "pending").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

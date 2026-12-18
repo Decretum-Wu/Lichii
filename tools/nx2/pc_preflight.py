@@ -3,6 +3,7 @@
 """Prepare and supervise one owner-started, no-game Linux Qt preflight."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -135,14 +136,25 @@ def plan(workspace, revision, additional):
     })
 
 
-def prepare(workspace, roots, run):
-    record = json.loads((workspace / "plan.json").read_bytes())
+def verify_plan(workspace, expected_digest=None, expected_record=None):
+    plan_bytes = (workspace / "plan.json").read_bytes()
+    plan_digest = hashlib.sha256(plan_bytes).hexdigest()
+    record = json.loads(plan_bytes)
+    if expected_digest is not None and (plan_digest != expected_digest or record != expected_record):
+        raise Hold("plan changed")
     backup = workspace / "backup"
     if digest(backup / "manifest.json") != record["backup"]:
         raise Hold("backup manifest changed")
     package = workspace / "package"
     if package_record(package, record["build"]["revision"]) != record["build"]:
         raise Hold("package, dependencies or supervision changed")
+    return plan_digest, record
+
+
+def _prepare(workspace, roots, run):
+    plan_digest, record = verify_plan(workspace)
+    backup = workspace / "backup"
+    package = workspace / "package"
     check_roots(roots)
     require_space(workspace, record["additional"])
     build = record["build"]["release"]
@@ -165,7 +177,11 @@ def prepare(workspace, roots, run):
                  "/usr/bin/python3", "-IB", "/tools/pc_preflight.py", "monitor",
                  run.parent.name, record["build"]["binary"]])
     check_roots(roots)
-    return args
+    return args, plan_digest, record
+
+
+def prepare(workspace, roots, run):
+    return _prepare(workspace, roots, run)[0]
 
 
 def interactive():
@@ -234,11 +250,16 @@ def owner_preflight(workspace):
     check_roots(roots)
     with protected_run(workspace, roots):
         run = Path(tempfile.mkdtemp(prefix="qt-", dir=workspace)) / "preflight"
-        args = prepare(workspace, roots, run)
+        args, plan_digest, record = _prepare(workspace, roots, run)
         check_roots(roots)
         await_owner(subprocess.Popen(args, env={}))
-        if json.loads((run / "exit.json").read_bytes())["status"] != 0:
+        exit_record = json.loads((run / "exit.json").read_bytes())
+        identity = exit_record.get("identity")
+        if (exit_record.get("status") != 0 or exit_record.get("run") != run.parent.name
+                or not isinstance(identity, dict)
+                or identity.get("binary") != record["build"]["binary"]):
             raise Hold("incomplete exit")
+        verify_plan(workspace, plan_digest, record)
         check_roots(roots)
 
 
