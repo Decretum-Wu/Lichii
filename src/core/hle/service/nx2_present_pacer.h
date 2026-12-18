@@ -34,9 +34,19 @@ inline constexpr std::uint64_t Nx2DisplayCapability120Hz = 1ULL << 1;
     return display_refresh_hz == 120 ? 2U : 1U;
 }
 
-[[nodiscard]] constexpr std::uint32_t Nx2EffectivePresentRefreshRate(
-    std::uint32_t requested_refresh_hz, std::uint32_t display_refresh_hz) {
-    return (std::min)(requested_refresh_hz, display_refresh_hz);
+[[nodiscard]] constexpr std::uint32_t Nx2EffectiveVsyncRateHz(
+    std::uint32_t configured_vsync_hz, std::uint32_t display_refresh_hz, bool online_locked) {
+    return !online_locked && configured_vsync_hz == 60 ? display_refresh_hz : configured_vsync_hz;
+}
+
+[[nodiscard]] constexpr std::chrono::nanoseconds Nx2PacedVblankInterval(
+    std::uint32_t swap_interval, std::uint32_t requested_refresh_hz,
+    std::uint32_t display_refresh_hz, std::uint32_t speed_percent) {
+    const std::int64_t requested_ns =
+        100'000'000'000LL * swap_interval / requested_refresh_hz / speed_percent;
+    const std::int64_t display_floor_ns =
+        100'000'000'000LL / display_refresh_hz / speed_percent;
+    return std::chrono::nanoseconds{(std::max)(requested_ns, display_floor_ns)};
 }
 
 /**

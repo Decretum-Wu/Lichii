@@ -151,7 +151,8 @@ TEST_CASE("NX2 display refresh rate follows 120 Hz capability and caps",
           "[core][nx2_present_pacer]") {
     using Service::Nx2DisplayRefreshRateHz;
     using Service::Nx2DisplayRefreshRateWireMode;
-    using Service::Nx2EffectivePresentRefreshRate;
+    using Service::Nx2EffectiveVsyncRateHz;
+    using Service::Nx2PacedVblankInterval;
 
     // Default 60 Hz until the game requests 120 Hz capability.
     REQUIRE(Nx2DisplayRefreshRateHz(false, true, false, 0, 0) == 60);
@@ -173,9 +174,21 @@ TEST_CASE("NX2 display refresh rate follows 120 Hz capability and caps",
     REQUIRE(Nx2DisplayRefreshRateHz(true, true, false, 0, 60) == 60);
     REQUIRE(Nx2DisplayRefreshRateHz(true, true, false, 0, 90) == 60);
 
-    // PresentInterval never paces faster than the active display refresh rate.
-    REQUIRE(Nx2EffectivePresentRefreshRate(120, 60) == 60);
-    REQUIRE(Nx2EffectivePresentRefreshRate(60, 60) == 60);
-    REQUIRE(Nx2EffectivePresentRefreshRate(120, 120) == 120);
-    REQUIRE(Nx2EffectivePresentRefreshRate(60, 120) == 60);
+    // Sub-60 and above-60 user vsync limits stay untouched; only default 60 Hz follows 120 Hz display.
+    REQUIRE(Nx2EffectiveVsyncRateHz(30, 60, false) == 30);
+    REQUIRE(Nx2EffectiveVsyncRateHz(30, 120, false) == 30);
+    REQUIRE(Nx2EffectiveVsyncRateHz(45, 60, false) == 45);
+    REQUIRE(Nx2EffectiveVsyncRateHz(60, 60, false) == 60);
+    REQUIRE(Nx2EffectiveVsyncRateHz(60, 120, false) == 120);
+    REQUIRE(Nx2EffectiveVsyncRateHz(90, 60, false) == 90);
+    REQUIRE(Nx2EffectiveVsyncRateHz(60, 120, true) == 60);
+
+    // PresentInterval respects display refresh floor without halving multi-vblank 120 Hz timing words.
+    REQUIRE(Nx2PacedVblankInterval(1, 120, 60, 100) == 16'666'666ns);
+    REQUIRE(Nx2PacedVblankInterval(2, 120, 60, 100) == 16'666'666ns);
+    REQUIRE(Nx2PacedVblankInterval(4, 120, 60, 100) == 33'333'333ns);
+    REQUIRE(Nx2PacedVblankInterval(1, 120, 120, 100) == 8'333'333ns);
+    REQUIRE(Nx2PacedVblankInterval(2, 120, 120, 100) == 16'666'666ns);
+    REQUIRE(Nx2PacedVblankInterval(1, 60, 120, 100) == 16'666'666ns);
+    REQUIRE(Nx2PacedVblankInterval(2, 60, 60, 100) == 33'333'333ns);
 }

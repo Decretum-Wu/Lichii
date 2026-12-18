@@ -2817,11 +2817,11 @@ private:
         UpdateDisplayRefreshRate(fps_limit, online_locked);
         const u32 requested_refresh =
             (timing & 0xffff) >= 30 && (timing & 0xffff) <= 240 ? timing & 0xffff : 60;
-        const u32 refresh_rate =
-            Nx2EffectivePresentRefreshRate(requested_refresh, m_active_display_hz);
+        const u32 effective_rate =
+            (std::min)(requested_refresh / swap_interval, m_active_display_hz);
         if (trace) {
             m_frame_trace.interval = swap_interval;
-            m_frame_trace.refresh = refresh_rate;
+            m_frame_trace.refresh = requested_refresh;
             m_frame_trace.forced = online_locked ? 0 : forced_interval;
         }
         // The display starts this session's frames (HostVsync) only for a game whose frame rate
@@ -2852,20 +2852,20 @@ private:
             Tegra::g_nx2_guest_frame_interval_ns.store(0, std::memory_order_relaxed);
             return std::nullopt;
         }
-        const u64 swap_key = (u64{refresh_rate} << 32) | timing;
+        const u64 swap_key = (u64{m_active_display_hz} << 32) | timing;
         if (swap_key != std::exchange(m_swap_word, swap_key)) {
             LOG_INFO(Service,
-                     "nx2:vi2 present #{} swap interval {} at {} Hz (display {} Hz), FPS limit {} "
-                     "(word 12 = {:#x})",
-                     m_presents, swap_interval, refresh_rate, m_active_display_hz, fps_limit,
-                     timing);
+                     "nx2:vi2 present #{} swap interval {} at {} Hz (display {} Hz, target {} fps), "
+                     "FPS limit {} (word 12 = {:#x})",
+                     m_presents, swap_interval, requested_refresh, m_active_display_hz,
+                     effective_rate, fps_limit, timing);
         }
         const auto vblank_interval =
             event_rate    ? std::chrono::nanoseconds{1'000'000'000LL / Nx2VsyncRateHz(online_locked)}
             : timer_paced ? std::chrono::nanoseconds{0}
-                          : std::chrono::nanoseconds{100'000'000'000LL * swap_interval /
-                                                   refresh_rate /
-                                                   (speed_limited ? speed : 100)};
+                          : Nx2PacedVblankInterval(swap_interval, requested_refresh,
+                                                   m_active_display_hz,
+                                                   speed_limited ? speed : 100);
         const auto interval = unpaced_cap != 0
                                   ? std::chrono::nanoseconds{1'000'000'000LL / unpaced_cap}
                                   : PacedInterval(vblank_interval, fps_limit);
@@ -3584,9 +3584,9 @@ private:
         if (!m_vsync_timer) {
             // The game starts frames on this event, so its rate is the frame rate limit.
             const bool online_locked = Settings::OnlineSpeedLocked();
-            const u32 vsync_hz =
-                (std::max)(Nx2VsyncRateHz(online_locked),
-                           online_locked ? 60U : m_vsync->display_refresh_hz.load(std::memory_order_relaxed));
+            const u32 vsync_hz = Nx2EffectiveVsyncRateHz(
+                Nx2VsyncRateHz(online_locked),
+                m_vsync->display_refresh_hz.load(std::memory_order_relaxed), online_locked);
             const std::chrono::nanoseconds VblankInterval{1'000'000'000LL / vsync_hz};
             LOG_INFO(Service, "nx2:vi2 vsync rate: {} Hz", vsync_hz);
             m_vsync_timer = Core::Timing::CreateEvent(
@@ -3595,9 +3595,9 @@ private:
                     s64 scheduled,
                     std::chrono::nanoseconds late) mutable -> std::optional<std::chrono::nanoseconds> {
                     const bool locked = Settings::OnlineSpeedLocked();
-                    const u32 rate_hz =
-                        (std::max)(Nx2VsyncRateHz(locked),
-                                   locked ? 60U : vsync_state->display_refresh_hz.load(std::memory_order_relaxed));
+                    const u32 rate_hz = Nx2EffectiveVsyncRateHz(
+                        Nx2VsyncRateHz(locked),
+                        vsync_state->display_refresh_hz.load(std::memory_order_relaxed), locked);
                     const std::chrono::nanoseconds interval{1'000'000'000LL / rate_hz};
                     if (interval != std::exchange(previous_interval, interval)) {
                         return interval + late;
