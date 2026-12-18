@@ -864,7 +864,7 @@ TEST_CASE("Partial GMMU remaps preserve GPU-written texture tiles",
     if (last != 2 * tile) {
         CHECK(filled(2 * tile, 0));
     }
-    CHECK(f.runtime.downloads == (written ? 1 : 0) + (committed ? 1 : 0));
+    CHECK(f.runtime.downloads == (written ? 1u : 0u) + (committed ? 1u : 0u));
     CHECK(f.runtime.download_bytes == 3 * tile * f.runtime.downloads);
     CHECK(f.runtime.finishes == (written ? 1 : 0));
     CHECK(rasterizer.handoffs == (written ? 1 : 0));
