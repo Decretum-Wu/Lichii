@@ -974,7 +974,7 @@ private:
     /// tracked, so CPU writes, unmaps and write-backs clear them. An image made entirely on marked
     /// pages starts without an upload: the upload would only copy stale bytes the GPU overwrites.
     /// Switch 2 titles only: the buffer cache feeds Nx2MayBeGpuWritten for them alone.
-    void MarkStale(const ImageBase& image);
+    void MarkStale(ImageBase& image);
     [[nodiscard]] static u64 OverlapDownloadMaxBytes();
     [[nodiscard]] bool AsyncOverlapDownloadsEnabled();
     /// Device byte ranges [begin, end) of a write-back that newer data owns.

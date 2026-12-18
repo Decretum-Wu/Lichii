@@ -105,6 +105,12 @@ inline constexpr u64 PokemonScarletNs2ProgramId = 0x0400A3D008C5C000ULL;
     return !image.dirty_ranges.empty() || !image.dirty_layers.empty();
 }
 
+[[nodiscard]] inline bool IsNewerMaxwellWrite(const ImageBase& image, u64 tick) noexcept {
+    return !image.info.native_tiling && image.modification_tick > tick &&
+           True(image.flags & ImageFlagBits::GpuModified) &&
+           False(image.flags & (ImageFlagBits::Remapped | ImageFlagBits::GuestReplacedContents));
+}
+
 /// Whether `image` holds GPU-written native-order contents covering every byte of
 /// `[range_addr, range_addr + range_size)`, excluding layers or byte ranges already replaced by
 /// guest CPU writes.
@@ -1509,7 +1515,11 @@ u64 TextureCache<P>::OverlapDownloadMaxBytes() {
 }
 
 template <class P>
-void TextureCache<P>::MarkStale(const ImageBase& image) {
+void TextureCache<P>::MarkStale(ImageBase& image) {
+    if (True(image.flags & ImageFlagBits::GpuModified) && image.info.native_tiling &&
+        UsesXenobladeLutLayout(Settings::GetCurrentProgramID())) {
+        image.gpu_written = false;
+    }
     if (!Tegra::g_nx2_ampere.load(std::memory_order_relaxed) ||
         False(image.flags & ImageFlagBits::GpuModified) ||
         True(image.flags & (ImageFlagBits::CpuModified | ImageFlagBits::Sparse |
@@ -4424,12 +4434,7 @@ bool TextureCache<P>::HasFullNativeProvenance(GPUVAddr gpu_addr, size_t size) {
                 return false;
             }
             if (std::ranges::any_of(other.overlapping_images, [&](ImageId ov_id) {
-                    const ImageBase& ov = slot_images[ov_id];
-                    return !ov.info.native_tiling &&
-                           ov.modification_tick > other.modification_tick &&
-                           True(ov.flags & ImageFlagBits::GpuModified) &&
-                           False(ov.flags & (ImageFlagBits::Remapped |
-                                             ImageFlagBits::GuestReplacedContents));
+                    return IsNewerMaxwellWrite(slot_images[ov_id], other.modification_tick);
                 })) {
                 return false;
             }
@@ -5460,12 +5465,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
                 image.info.format == info.format && image.info.size == info.size &&
                 False(image.flags & ImageFlagBits::GuestReplacedContents) &&
                 std::ranges::none_of(image.overlapping_images, [&](ImageId other_id) {
-                    const ImageBase& other = slot_images[other_id];
-                    return !other.info.native_tiling &&
-                           other.modification_tick > image.modification_tick &&
-                           True(other.flags & ImageFlagBits::GpuModified) &&
-                           False(other.flags & (ImageFlagBits::Remapped |
-                                                ImageFlagBits::GuestReplacedContents));
+                    return IsNewerMaxwellWrite(slot_images[other_id], image.modification_tick);
                 })) {
                 image_id = native_id;
             }
@@ -7789,8 +7789,9 @@ template <class P>
 void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     const bool was_modified = True(image.flags & ImageFlagBits::GpuModified);
     image.flags |= ImageFlagBits::GpuModified;
-    const bool gains_coverage = !image.gpu_written || !image.cpu_replaced_layers.empty() ||
-                                !image.cpu_replaced_ranges.empty();
+    const u64 previous_tick = image.modification_tick;
+    bool gains_coverage = !image.gpu_written || !image.cpu_replaced_layers.empty() ||
+                          !image.cpu_replaced_ranges.empty();
     image.gpu_written = true;
     image.cpu_replaced_layers.clear();
     image.cpu_replaced_ranges.clear();
@@ -7800,12 +7801,8 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     image.storage_written_levels = 0;
     SetModificationTick(slot_images, image, ++modification_tick);
     const u64 current_program_id = Settings::GetCurrentProgramID();
-    if (gains_coverage && image.info.native_tiling && UsesXenobladeLutLayout(current_program_id) &&
-        image.address_space == current_address_space &&
-        False(image.flags & ImageFlagBits::NonContiguous)) {
-        InvalidateGobViewsForNativeWrite(image.gpu_addr, image.guest_size_bytes, {}, false);
-    }
-    if (image.overlapping_images.empty() || !UsesHintedMaxwellGob(current_program_id)) {
+    if ((!gains_coverage && image.overlapping_images.empty()) ||
+        !UsesHintedMaxwellGob(current_program_id)) {
         return;
     }
     const bool all_format_gob = UsesAllFormatHintedMaxwellGob(current_program_id);
@@ -7814,6 +7811,7 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
         if (image.info.native_tiling == other.info.native_tiling) {
             continue;
         }
+        gains_coverage |= IsNewerMaxwellWrite(other, previous_tick);
         // For Xenoblade titles, a 2D GOB-order copy is only dropped when this write's image covers
         // all of it: then its next lookup finds this image instead. A partly overlapping copy
         // would be looked up into the GOB order again and invalidated on every write, rebuilding
@@ -7824,6 +7822,11 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
             continue;
         }
         InvalidateXenobladeGobViews(other);
+    }
+    if (gains_coverage && image.info.native_tiling && !all_format_gob &&
+        image.address_space == current_address_space &&
+        False(image.flags & ImageFlagBits::NonContiguous)) {
+        InvalidateGobViewsForNativeWrite(image.gpu_addr, image.guest_size_bytes, {}, false);
     }
 }
 

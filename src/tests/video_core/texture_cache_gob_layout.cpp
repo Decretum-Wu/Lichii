@@ -2592,6 +2592,25 @@ TEST_CASE("Xenoblade Switch 2 preserves native-order provenance across DMA, blit
             f.cache->MarkNativeOrderAt(gpu + piece, piece);
             check(true);
         }
+        SECTION("A repeat native write supersedes the newer Maxwell atlas") {
+            flush(first);
+            Access::WriteGpu(*f.cache, atlas, std::vector<u8>(2 * piece, 0xA1));
+            std::fill_n(f.bytes + 0x8000, piece, 0x62);
+            f.cache->MarkNativeOrderAt(gpu + piece, piece);
+            REQUIRE(Access::HasCachedView(*f.cache, tic));
+            REQUIRE(Access::ImageForView(*f.cache, tic) == atlas);
+
+            Access::WriteGpu(*f.cache, first, std::vector<u8>(piece, 0xB2));
+            CHECK_FALSE(Access::HasCachedView(*f.cache, tic));
+            REQUIRE_FALSE(lookup());
+            f.runtime.completed_tick = f.runtime.current_tick;
+            Access::PollWritebacks(*f.cache);
+            flush(first);
+            check(true);
+            REQUIRE(f.runtime.staging.size() == 2 * piece);
+            CHECK(f.runtime.staging[0] == 0xB2);
+            CHECK(f.runtime.staging[piece] == 0x62);
+        }
         SECTION("A live write completes stored coverage") {
             flush(first);
             Access::Delete(*f.cache, first);
@@ -2618,6 +2637,9 @@ TEST_CASE("Xenoblade Switch 2 preserves native-order provenance across DMA, blit
                 CHECK(f.bytes[0x8000] == 0x62);
                 CHECK(f.bytes[0x4000] == 0);
                 check(true);
+                REQUIRE(f.runtime.staging.size() == 2 * piece);
+                CHECK(f.runtime.staging[0] == 0x31);
+                CHECK(f.runtime.staging[piece] == 0x62);
             }
             SECTION("Both live after flush") {
                 flush(first);
@@ -2638,6 +2660,52 @@ TEST_CASE("Xenoblade Switch 2 preserves native-order provenance across DMA, blit
                 check(true);
             }
         }
+    }
+
+    SECTION("Collector publishes native order only for targets written back to the guest") {
+        using namespace VideoCommon;
+        constexpr GPUVAddr gpu = 0x100000;
+        constexpr size_t size = 0x4000;
+        const bool discard = GENERATE(false, true);
+        CAPTURE(discard);
+        f.runtime.allow_finish = true;
+        f.runtime.separate_downloads = true;
+        const auto tic = make_colour_tic(gpu, 64, 64);
+        ImageInfo info{tic};
+        info.native_tiling = true;
+        info.maxwell_gob_layout = false;
+        f.bytes[0x20] = 0x51;
+        f.bytes[0x40] = 0x73;
+        bool retry = false;
+        const auto target = Access::FindOrInsert(*f.cache, info, gpu, retry);
+        REQUIRE(target);
+        REQUIRE_FALSE(retry);
+        if (discard) {
+            const auto left = Access::ImageForView(*f.cache, make_colour_tic(gpu, 64, 32));
+            const auto right =
+                Access::ImageForView(*f.cache, make_colour_tic(gpu + size / 2, 64, 32));
+            REQUIRE(left != right);
+        }
+        REQUIRE(True(Access::Image(*f.cache, target).flags & ImageFlagBits::BadOverlap) == discard);
+        std::vector<u8> pixels(size);
+        pixels[16] = 0xB7;
+        Access::WriteGpu(*f.cache, target, std::move(pixels));
+        Access::CollectOutOfMemory(*f.cache);
+        REQUIRE(Access::ImagesIn(*f.cache, 0x10000, size) == 0);
+        CHECK(f.runtime.downloads == (discard ? 0 : 1));
+        CHECK(f.bytes[0x20] == (discard ? 0x51 : 0));
+        CHECK(f.bytes[0x40] == (discard ? 0x73 : 0xB7));
+
+        std::memcpy(f.bytes + 0xC000, &tic, sizeof(tic));
+        Access::ImageTable(*f.cache).Refresh(0x10C000, 4);
+        std::array views{ImageViewInOut{.index = 0, .id = NULL_IMAGE_VIEW_ID}};
+        f.cache->FillImageViews(views, false, false);
+        REQUIRE(views[0].id != NULL_IMAGE_VIEW_ID);
+        const auto cached = f.cache->GetImageView(views[0].id).image_id;
+        CHECK(cached == Access::ImageForView(*f.cache, tic));
+        CHECK(Access::Info(*f.cache, cached).maxwell_gob_layout == discard);
+        REQUIRE(f.runtime.staging.size() == size);
+        CHECK(f.runtime.staging[16] == (discard ? 0x51 : 0xB7));
     }
 }
 
