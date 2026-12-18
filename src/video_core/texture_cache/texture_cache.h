@@ -105,6 +105,47 @@ inline constexpr u64 PokemonScarletNs2ProgramId = 0x0400A3D008C5C000ULL;
     return !image.dirty_ranges.empty() || !image.dirty_layers.empty();
 }
 
+/// Whether `image` holds GPU-written native-order contents covering every byte of
+/// `[range_addr, range_addr + range_size)`, excluding layers or byte ranges already replaced by
+/// guest CPU writes.
+[[nodiscard]] inline bool HasNativeGpuWrittenLayoutAt(const ImageBase& image, DAddr range_addr,
+                                                      u64 range_size) noexcept {
+    if (range_size == 0 || !HasNativeGpuWrittenLayout(image) ||
+        True(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous)) ||
+        image.cpu_addr > range_addr || range_size > image.cpu_addr_end - range_addr) {
+        return false;
+    }
+    if (False(image.flags & ImageFlagBits::CpuModified)) {
+        return true;
+    }
+    const u64 rel_begin = range_addr - image.cpu_addr;
+    const u64 rel_end = rel_begin + range_size;
+    if (!image.dirty_layers.empty()) {
+        const u32 stride = image.info.layer_stride;
+        const u32 layers = static_cast<u32>(image.info.resources.layers);
+        if (stride == 0 || layers == 0) {
+            return false;
+        }
+        const u32 first = static_cast<u32>(rel_begin / stride);
+        const u32 last = (std::min)(static_cast<u32>((rel_end - 1) / stride), layers - 1);
+        for (u32 layer = first; layer <= last; ++layer) {
+            const size_t word = layer / 64;
+            if (word < image.dirty_layers.size() &&
+                (image.dirty_layers[word] & (u64{1} << (layer % 64))) != 0) {
+                return false;
+            }
+        }
+    }
+    for (const auto& [off, len] : image.dirty_ranges) {
+        const u64 clamped_off = (std::min)(off, image.guest_size_bytes);
+        const u64 clamped_end = clamped_off + (std::min)(len, image.guest_size_bytes - clamped_off);
+        if (clamped_end > clamped_off && clamped_off < rel_end && clamped_end > rel_begin) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// The Monolith Switch 2 Editions that hint the Maxwell GOB order on their colour textures: DE,
 /// XC2 and XC3 (the LUT titles) and X.
 [[nodiscard]] inline bool IsXenobladeSwitch2Title(u64 program_id) {
@@ -4272,34 +4313,46 @@ bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
         return false;
     }
     const bool all_format_gob = UsesAllFormatHintedMaxwellGob(current_program_id);
+    const size_t req_size = (std::max<size_t>)(size, 1);
     bool maxwell = false;
     bool native = false;
     bool native_written = false;
+    bool all_pieces_native_written = true;
     bool mapped = false;
     // Each piece is contiguous in device memory; a GPU range can map to several.
     for (const auto& [piece_addr, piece_size] :
-         gpu_memory->GetSubmappedDeviceRange(gpu_addr, (std::max<size_t>)(size, 1))) {
+         gpu_memory->GetSubmappedDeviceRange(gpu_addr, req_size)) {
         mapped = true;
-        native_written |= all_format_gob ? native_order_pages.Any(piece_addr, piece_size)
-                                         : native_order_pages.Covers(piece_addr, piece_size);
+        bool piece_native_written = all_format_gob
+                                        ? native_order_pages.Any(piece_addr, piece_size)
+                                        : native_order_pages.Covers(piece_addr, piece_size);
+        if (all_format_gob) {
+            native_written |= piece_native_written;
+        }
         ForEachImageInRegion(piece_addr, piece_size, [&](ImageId, ImageBase& image) {
             if (image.info.maxwell_gob_layout) {
                 maxwell = true;
-            } else if (HasNativeGpuWrittenLayout(image) &&
-                       (all_format_gob ||
-                        CoversGuestRange(image.cpu_addr, image.cpu_addr_end, piece_addr,
-                                         piece_size))) {
+            } else if (all_format_gob ? HasNativeGpuWrittenLayout(image)
+                                      : HasNativeGpuWrittenLayoutAt(image, piece_addr,
+                                                                    piece_size)) {
                 native = true;
-                native_written = true;
+                piece_native_written = true;
+                if (all_format_gob) {
+                    native_written = true;
+                }
             } else if (False(image.flags & (ImageFlagBits::CpuModified | ImageFlagBits::Remapped |
                                             ImageFlagBits::GuestReplacedContents))) {
                 native = true;
             }
-            return native_written;
+            return all_format_gob && native_written;
         });
-        if (native_written) {
+        if (all_format_gob && native_written) {
             return false;
         }
+        all_pieces_native_written &= piece_native_written;
+    }
+    if (mapped && !all_format_gob && all_pieces_native_written) {
+        return false;
     }
     if (mapped && !maxwell && !native) {
         // Titles whose hinted textures all take the Maxwell order write uncovered memory in the
@@ -4317,24 +4370,70 @@ void TextureCache<P>::MarkNativeOrderAt(GPUVAddr gpu_addr, size_t size) {
         return;
     }
     const bool all_format_gob = UsesAllFormatHintedMaxwellGob(current_program_id);
-    const auto pieces = gpu_memory->GetSubmappedDeviceRange(gpu_addr, (std::max<size_t>)(size, 1));
+    const size_t req_size = (std::max<size_t>)(size, 1);
+    const auto pieces = gpu_memory->GetSubmappedDeviceRange(gpu_addr, req_size);
     for (const auto& [piece_addr, piece_size] : pieces) {
         native_order_pages.Mark(piece_addr, piece_size, [this](DAddr addr, u64 run_size) {
             page_filter.Mark(addr, run_size);
             device_memory.UpdatePagesCachedCount(addr, run_size, 1);
         });
     }
+    const auto is_image_fully_native = [&](const ImageBase& image) -> bool {
+        if (False(image.flags & (ImageFlagBits::NonContiguous | ImageFlagBits::Sparse))) {
+            return native_order_pages.Covers(image.cpu_addr, image.guest_size_bytes);
+        }
+        if (image.address_space != current_address_space) {
+            return false;
+        }
+        const auto img_pieces =
+            gpu_memory->GetSubmappedDeviceRange(image.gpu_addr, image.guest_size_bytes);
+        if (img_pieces.empty()) {
+            return false;
+        }
+        for (const auto& [ip_addr, ip_size] : img_pieces) {
+            if (!native_order_pages.Covers(ip_addr, ip_size)) {
+                return false;
+            }
+        }
+        return true;
+    };
     for (const auto& [piece_addr, piece_size] : pieces) {
         ForEachImageInRegion(piece_addr, piece_size, [&](ImageId, ImageBase& image) {
-            if (image.info.maxwell_gob_layout &&
-                image.cpu_addr < piece_addr + piece_size && image.cpu_addr_end > piece_addr) {
+            if (!image.info.maxwell_gob_layout) {
+                return false;
+            }
+            if (False(image.flags & (ImageFlagBits::NonContiguous | ImageFlagBits::Sparse)) &&
+                (image.cpu_addr >= piece_addr + piece_size || image.cpu_addr_end <= piece_addr)) {
+                return false;
+            }
+            if (!all_format_gob && image.info.type != ImageType::e3D &&
+                !is_image_fully_native(image)) {
+                return false;
+            }
+            InvalidateXenobladeGobViews(image);
+            return false;
+        });
+    }
+    if (channel_state) {
+        ForEachGPUPage(gpu_addr, req_size, [&](u64 page) {
+            const auto it = channel_state->gpu_page_table->find(page);
+            if (it == channel_state->gpu_page_table->end()) {
+                return;
+            }
+            for (const ImageId image_id : it->second) {
+                ImageBase& image = slot_images[image_id];
+                if (!image.info.maxwell_gob_layout || !image.xenoblade_gob_view ||
+                    False(image.flags & ImageFlagBits::NonContiguous) ||
+                    image.gpu_addr >= gpu_addr + req_size ||
+                    image.gpu_addr + image.guest_size_bytes <= gpu_addr) {
+                    continue;
+                }
                 if (!all_format_gob && image.info.type != ImageType::e3D &&
-                    !native_order_pages.Covers(image.cpu_addr, image.guest_size_bytes)) {
-                    return false;
+                    !is_image_fully_native(image)) {
+                    continue;
                 }
                 InvalidateXenobladeGobViews(image);
             }
-            return false;
         });
     }
 }
@@ -5262,13 +5361,50 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     ImageId image_id{};
     const u64 current_program_id = Settings::GetCurrentProgramID();
     const bool any_format = UsesAllFormatHintedMaxwellGob(current_program_id);
+    const auto has_full_native_provenance = [&](GPUVAddr range_gpu_addr,
+                                                size_t range_size) -> bool {
+        if (range_size == 0) {
+            return false;
+        }
+        const auto pieces = gpu_memory->GetSubmappedDeviceRange(range_gpu_addr, range_size);
+        if (pieces.empty()) {
+            return false;
+        }
+        for (const auto& [piece_addr, piece_size] : pieces) {
+            if (native_order_pages.Covers(piece_addr, piece_size)) {
+                continue;
+            }
+            bool piece_covered = false;
+            ForEachImageInRegion(piece_addr, piece_size, [&](ImageId, ImageBase& other) {
+                if (!HasNativeGpuWrittenLayoutAt(other, piece_addr, piece_size)) {
+                    return false;
+                }
+                if (std::ranges::any_of(other.overlapping_images, [&](ImageId ov_id) {
+                        const ImageBase& ov = slot_images[ov_id];
+                        return !ov.info.native_tiling &&
+                               ov.modification_tick > other.modification_tick &&
+                               True(ov.flags & ImageFlagBits::GpuModified) &&
+                               False(ov.flags & (ImageFlagBits::Remapped |
+                                                 ImageFlagBits::GuestReplacedContents));
+                    })) {
+                    return false;
+                }
+                piece_covered = true;
+                return true;
+            });
+            if (!piece_covered) {
+                return false;
+            }
+        }
+        return true;
+    };
     bool xenoblade_gob = native && UsesHintedMaxwellGob(current_program_id) &&
                          IsMaxwellGobUpload(info, config, any_format);
     bool native_provenance_override = false;
     if (xenoblade_gob) {
         const size_t size = CalculateGuestSizeInBytes(info);
-        if (const std::optional<DAddr> cpu_addr = ImageCpuAddress(image_gpu_addr, size)) {
-            if (any_format) {
+        if (any_format) {
+            if (const std::optional<DAddr> cpu_addr = ImageCpuAddress(image_gpu_addr, size)) {
                 // TotK and BotW NS2E sample their render targets (shadow cascades, lighting
                 // buffers) through hinted headers too, often in another format than they were
                 // drawn in. Memory a native image was GPU-written in holds that image's order,
@@ -5280,13 +5416,13 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
                     }
                     return !xenoblade_gob;
                 });
-            } else if (native_order_pages.Covers(*cpu_addr, size)) {
-                xenoblade_gob = false;
             }
-            if (!xenoblade_gob) {
-                info.maxwell_gob_layout = false;
-                native_provenance_override = true;
-            }
+        } else if (has_full_native_provenance(image_gpu_addr, size)) {
+            xenoblade_gob = false;
+        }
+        if (!xenoblade_gob) {
+            info.maxwell_gob_layout = false;
+            native_provenance_override = true;
         }
     }
     if (xenoblade_gob) {
@@ -5320,21 +5456,8 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
         // render targets as well, and a target the GPU drew or a software DMA/2D blit wrote is in
         // the native layout, so keep the image native when native-order provenance covers its
         // whole range.
-        info.maxwell_gob_layout = true;
         const size_t size = CalculateGuestSizeInBytes(info);
-        if (const std::optional<DAddr> cpu_addr = ImageCpuAddress(image_gpu_addr, size)) {
-            if (native_order_pages.Covers(*cpu_addr, size)) {
-                info.maxwell_gob_layout = false;
-            }
-            if (info.maxwell_gob_layout) {
-                ForEachImageInRegion(*cpu_addr, size, [&](ImageId, ImageBase& other) {
-                    info.maxwell_gob_layout &=
-                        !(HasNativeGpuWrittenLayout(other) &&
-                          CoversGuestRange(other.cpu_addr, other.cpu_addr_end, *cpu_addr, size));
-                    return !info.maxwell_gob_layout;
-                });
-            }
-        }
+        info.maxwell_gob_layout = !has_full_native_provenance(image_gpu_addr, size);
         xenoblade_gob_copy = info.maxwell_gob_layout;
         native_provenance_override = !info.maxwell_gob_layout;
     }
@@ -7120,11 +7243,58 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     if (HasNativeGpuWrittenLayout(image) &&
         False(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous)) &&
         UsesHintedMaxwellGob(Settings::GetCurrentProgramID())) {
-        native_order_pages.Mark(image.cpu_addr, image.guest_size_bytes,
-                                [this](DAddr addr, u64 size) {
-                                    page_filter.Mark(addr, size);
-                                    device_memory.UpdatePagesCachedCount(addr, size, 1);
-                                });
+        const auto mark_native = [this](DAddr addr, u64 size) {
+            if (size == 0) {
+                return;
+            }
+            native_order_pages.Mark(addr, size, [this](DAddr run_addr, u64 run_size) {
+                page_filter.Mark(run_addr, run_size);
+                device_memory.UpdatePagesCachedCount(run_addr, run_size, 1);
+            });
+        };
+        if (False(image.flags & ImageFlagBits::CpuModified)) {
+            mark_native(image.cpu_addr, image.guest_size_bytes);
+        } else {
+            boost::container::small_vector<std::pair<u64, u64>, 16> excluded;
+            const u64 total = image.guest_size_bytes;
+            if (!image.dirty_layers.empty()) {
+                const u32 stride = image.info.layer_stride;
+                const u32 layers = static_cast<u32>(image.info.resources.layers);
+                if (stride == 0 || layers == 0) {
+                    excluded.emplace_back(0, total);
+                } else {
+                    for (u32 layer = 0; layer < layers; ++layer) {
+                        const size_t word = layer / 64;
+                        if (word < image.dirty_layers.size() &&
+                            (image.dirty_layers[word] & (u64{1} << (layer % 64))) != 0) {
+                            const u64 begin = (std::min)(u64{layer} * stride, total);
+                            const u64 end = (std::min)(u64{layer + 1} * stride, total);
+                            if (end > begin) {
+                                excluded.emplace_back(begin, end);
+                            }
+                        }
+                    }
+                }
+            }
+            for (const auto& [off, len] : image.dirty_ranges) {
+                const u64 begin = (std::min)(off, total);
+                const u64 end = begin + (std::min)(len, total - begin);
+                if (end > begin) {
+                    excluded.emplace_back(begin, end);
+                }
+            }
+            std::ranges::sort(excluded);
+            u64 cursor = 0;
+            for (const auto& [ex_begin, ex_end] : excluded) {
+                if (ex_begin > cursor) {
+                    mark_native(image.cpu_addr + cursor, ex_begin - cursor);
+                }
+                cursor = (std::max)(cursor, ex_end);
+            }
+            if (cursor < total) {
+                mark_native(image.cpu_addr + cursor, total - cursor);
+            }
+        }
     }
     // Drop every decode still queued for it, whatever IsDecoding says: an image re-decoded while
     // a decode was in flight has two, and the first to finish clears the flag. A decode left

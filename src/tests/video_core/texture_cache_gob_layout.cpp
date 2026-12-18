@@ -2214,6 +2214,173 @@ TEST_CASE("Xenoblade Switch 2 preserves native-order provenance across DMA, blit
         CHECK(Access::Info(*f.cache, r8_retired_id).maxwell_gob_layout);
         CHECK_FALSE(Access::Info(*f.cache, r8_retired_id).native_tiling);
     }
+
+    SECTION("Split-mapped textures require coverage of every mapped device piece") {
+        // Map GPU 0x300000..0x308000 (32 KiB) across two non-contiguous 16 KiB device pieces
+        // separated by an unrelated 16 KiB gap at device 0x14000..0x18000.
+        constexpr GPUVAddr split_gpu = 0x300000;
+        constexpr GPUVAddr piece1_gpu = 0x304000;
+        constexpr GPUVAddr gap_gpu = 0x310000;
+        constexpr GPUVAddr tic_table_gpu = 0x10C000;
+        f.memory->Map(split_gpu, 0x10000, 0x4000, Tegra::PTEKind::PITCH, false);
+        f.memory->Map(piece1_gpu, 0x18000, 0x4000, Tegra::PTEKind::PITCH, false);
+        f.memory->Map(gap_gpu, 0x14000, 0x4000, Tegra::PTEKind::PITCH, false);
+
+        const TICEntry split_tic = make_colour_tic(split_gpu, 64, 128, 0);
+        const size_t guest_size =
+            VideoCommon::CalculateGuestSizeInBytes(VideoCommon::ImageInfo{split_tic});
+        REQUIRE(guest_size == 0x8000);
+
+        // Mark piece 0 (0x10000..0x14000) and the unrelated gap (0x14000..0x18000) native,
+        // leaving piece 1 (0x18000..0x1C000) unmarked.
+        f.cache->MarkNativeOrderAt(split_gpu, 0x4000);
+        f.cache->MarkNativeOrderAt(gap_gpu, 0x4000);
+
+        // Flat [0x10000, 0x18000) is marked, but piece 1 is not: the split texture stays Maxwell.
+        std::memcpy(f.bytes + 0xC000, &split_tic, sizeof(split_tic));
+        Access::ImageTable(*f.cache).Refresh(tic_table_gpu, 4);
+        std::array views{
+            VideoCommon::ImageViewInOut{.index = 0, .id = VideoCommon::NULL_IMAGE_VIEW_ID}};
+        f.cache->FillImageViews(views, false, false);
+        REQUIRE(views[0].id != VideoCommon::NULL_IMAGE_VIEW_ID);
+        const auto split_gob_id = f.cache->GetImageView(views[0].id).image_id;
+        REQUIRE(split_gob_id);
+        CHECK(Access::Info(*f.cache, split_gob_id).maxwell_gob_layout);
+        CHECK_FALSE(Access::Info(*f.cache, split_gob_id).native_tiling);
+        CHECK(f.cache->UsesMaxwellGobLayoutAt(split_gpu, guest_size));
+
+        // Re-marking only piece 0 must not falsely invalidate the split Maxwell-GOB view.
+        f.cache->MarkNativeOrderAt(split_gpu, 0x4000);
+        CHECK(Access::HasCachedView(*f.cache, split_tic));
+
+        // Clear the unrelated gap and mark piece 1 native: now both actual pieces are native while
+        // the gap between them is unmarked.
+        f.cache->WriteMemory(0x14000, 0x4000);
+        f.cache->MarkNativeOrderAt(piece1_gpu, 0x4000);
+        CHECK_FALSE(Access::HasCachedView(*f.cache, split_tic));
+        CHECK_FALSE(f.cache->UsesMaxwellGobLayoutAt(split_gpu, guest_size));
+
+        views[0].id = VideoCommon::NULL_IMAGE_VIEW_ID;
+        f.cache->FillImageViews(views, false, false);
+        REQUIRE(views[0].id != VideoCommon::NULL_IMAGE_VIEW_ID);
+        const auto split_native_id = f.cache->GetImageView(views[0].id).image_id;
+        REQUIRE(split_native_id);
+        CHECK(split_native_id != split_gob_id);
+        CHECK_FALSE(Access::Info(*f.cache, split_native_id).maxwell_gob_layout);
+        CHECK(Access::Info(*f.cache, split_native_id).native_tiling);
+    }
+
+    SECTION("Flushed live native R8 render target stays native for hinted lookups") {
+        constexpr GPUVAddr r8_gpu = 0x105000;
+        TICEntry r8_tic = make_colour_tic(r8_gpu, 64, 64, 0);
+        r8_tic.format.Assign(TextureFormat::R8);
+        const VideoCommon::ImageInfo r8_info{r8_tic};
+        const size_t guest_size = VideoCommon::CalculateGuestSizeInBytes(r8_info);
+        REQUIRE(guest_size == 4096);
+        const DAddr r8_cpu = *f.memory->GpuToCpuAddress(r8_gpu);
+
+        VideoCommon::ImageInfo native_r8_info = r8_info;
+        native_r8_info.maxwell_gob_layout = false;
+        native_r8_info.native_tiling = true;
+        const auto rt_id = Access::Insert(*f.cache, native_r8_info, r8_gpu, r8_cpu);
+        REQUIRE(rt_id);
+        Access::Image(*f.cache, rt_id).gpu_written = true;
+        Access::Image(*f.cache, rt_id).flags &=
+            ~(VideoCommon::ImageFlagBits::CpuModified | VideoCommon::ImageFlagBits::GpuModified);
+
+        const auto live_id = Access::ImageForView(*f.cache, r8_tic);
+        REQUIRE(live_id);
+        CHECK_FALSE(Access::Info(*f.cache, live_id).maxwell_gob_layout);
+        CHECK(Access::Info(*f.cache, live_id).native_tiling);
+
+        // Guest CPU write retires the flushed live R8 target back to Maxwell-GOB.
+        f.cache->WriteMemory(r8_cpu, guest_size);
+        const auto retired_id = Access::ImageForView(*f.cache, r8_tic);
+        REQUIRE(retired_id);
+        CHECK(Access::Info(*f.cache, retired_id).maxwell_gob_layout);
+        CHECK_FALSE(Access::Info(*f.cache, retired_id).native_tiling);
+    }
+
+    SECTION("Evicting a flushed native array with CPU-replaced layers preserves retirement") {
+        constexpr GPUVAddr array_gpu = 0x100000;
+        TICEntry layer0_tic = make_colour_tic(array_gpu, 64, 64, 0);
+        const size_t layer_size =
+            VideoCommon::CalculateGuestSizeInBytes(VideoCommon::ImageInfo{layer0_tic});
+        REQUIRE(layer_size == 16384);
+        TICEntry layer1_tic = make_colour_tic(array_gpu + layer_size, 64, 64, 0);
+
+        VideoCommon::ImageInfo array_info{layer0_tic};
+        array_info.type = VideoCommon::ImageType::e2D;
+        array_info.resources.layers = 2;
+        array_info.layer_stride = static_cast<u32>(layer_size);
+        array_info.maxwell_gob_layout = false;
+        array_info.native_tiling = true;
+
+        const DAddr array_cpu = *f.memory->GpuToCpuAddress(array_gpu);
+        const auto array_id = Access::Insert(*f.cache, array_info, array_gpu, array_cpu);
+        REQUIRE(array_id);
+        auto& array_img = Access::Image(*f.cache, array_id);
+        array_img.gpu_written = true;
+        array_img.flags &=
+            ~(VideoCommon::ImageFlagBits::CpuModified | VideoCommon::ImageFlagBits::GpuModified);
+
+        // Simulate guest CPU replacing layer 1 while layer 0 stays GPU-written native.
+        array_img.flags |= VideoCommon::ImageFlagBits::CpuModified;
+        array_img.dirty_layers.assign(1, u64{1} << 1);
+
+        // While live, layer 0 stays native and CPU-replaced layer 1 takes Maxwell-GOB.
+        const auto live_l0 = Access::ImageForView(*f.cache, layer0_tic);
+        const auto live_l1 = Access::ImageForView(*f.cache, layer1_tic);
+        REQUIRE(live_l0);
+        REQUIRE(live_l1);
+        CHECK_FALSE(Access::Info(*f.cache, live_l0).maxwell_gob_layout);
+        CHECK(Access::Info(*f.cache, live_l0).native_tiling);
+        CHECK(Access::Info(*f.cache, live_l1).maxwell_gob_layout);
+        CHECK_FALSE(Access::Info(*f.cache, live_l1).native_tiling);
+
+        // Evicting the array must preserve native provenance on layer 0 without restoring it over
+        // CPU-replaced layer 1.
+        Access::Delete(*f.cache, array_id);
+        const auto post_l0 = Access::ImageForView(*f.cache, layer0_tic);
+        const auto post_l1 = Access::ImageForView(*f.cache, layer1_tic);
+        REQUIRE(post_l0);
+        REQUIRE(post_l1);
+        CHECK_FALSE(Access::Info(*f.cache, post_l0).maxwell_gob_layout);
+        CHECK(Access::Info(*f.cache, post_l0).native_tiling);
+        CHECK(Access::Info(*f.cache, post_l1).maxwell_gob_layout);
+        CHECK_FALSE(Access::Info(*f.cache, post_l1).native_tiling);
+
+        // Same exclusion for pending dirty_ranges on eviction.
+        constexpr GPUVAddr range_gpu = 0x108000;
+        TICEntry half0_tic = make_colour_tic(range_gpu, 64, 32, 0);
+        const size_t half_size =
+            VideoCommon::CalculateGuestSizeInBytes(VideoCommon::ImageInfo{half0_tic});
+        REQUIRE(half_size == 8192);
+        TICEntry half1_tic = make_colour_tic(range_gpu + half_size, 64, 32, 0);
+
+        VideoCommon::ImageInfo range_info = VideoCommon::ImageInfo{make_colour_tic(range_gpu, 64, 64, 0)};
+        range_info.maxwell_gob_layout = false;
+        range_info.native_tiling = true;
+        const DAddr range_cpu = *f.memory->GpuToCpuAddress(range_gpu);
+        const auto range_id = Access::Insert(*f.cache, range_info, range_gpu, range_cpu);
+        REQUIRE(range_id);
+        auto& range_img = Access::Image(*f.cache, range_id);
+        range_img.gpu_written = true;
+        range_img.flags &=
+            ~(VideoCommon::ImageFlagBits::CpuModified | VideoCommon::ImageFlagBits::GpuModified);
+        range_img.flags |= VideoCommon::ImageFlagBits::CpuModified;
+        range_img.dirty_ranges.emplace_back(half_size, half_size);
+
+        Access::Delete(*f.cache, range_id);
+        const auto post_h0 = Access::ImageForView(*f.cache, half0_tic);
+        const auto post_h1 = Access::ImageForView(*f.cache, half1_tic);
+        REQUIRE(post_h0);
+        REQUIRE(post_h1);
+        CHECK_FALSE(Access::Info(*f.cache, post_h0).maxwell_gob_layout);
+        CHECK(Access::Info(*f.cache, post_h0).native_tiling);
+        CHECK(Access::Info(*f.cache, post_h1).maxwell_gob_layout);
+        CHECK_FALSE(Access::Info(*f.cache, post_h1).native_tiling);
+    }
 }
 
 TEST_CASE("NativeOrderRanges::Covers distinguishes full coverage from partial coverage",
