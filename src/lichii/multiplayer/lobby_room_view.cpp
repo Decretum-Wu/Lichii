@@ -5,7 +5,9 @@
 
 #include <QEvent>
 #include <QHeaderView>
+#include <QHoverEvent>
 #include <QLayout>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QScrollBar>
@@ -16,7 +18,10 @@ LobbyRoomView::LobbyRoomView(QWidget* parent) : QTreeView(parent) {
     setObjectName(QStringLiteral("LobbyRooms"));
     setFrameShape(QFrame::NoFrame);
     setAutoFillBackground(false);
+    setMouseTracking(true);
     viewport()->setAutoFillBackground(false);
+    viewport()->setMouseTracking(true);
+    viewport()->setAttribute(Qt::WA_Hover, true);
     header()->setAutoFillBackground(false);
     header()->viewport()->setAutoFillBackground(false);
 }
@@ -57,6 +62,44 @@ bool LobbyRoomView::event(QEvent* event) {
     return QTreeView::event(event);
 }
 
+bool LobbyRoomView::viewportEvent(QEvent* event) {
+    switch (event->type()) {
+    case QEvent::HoverMove:
+        SetHoveredRow(indexAt(static_cast<const QHoverEvent*>(event)->position().toPoint()));
+        break;
+    case QEvent::MouseMove:
+        SetHoveredRow(indexAt(static_cast<const QMouseEvent*>(event)->position().toPoint()));
+        break;
+    case QEvent::HoverLeave:
+    case QEvent::Leave:
+        SetHoveredRow({});
+        break;
+    default:
+        break;
+    }
+    return QTreeView::viewportEvent(event);
+}
+
+void LobbyRoomView::SetHoveredRow(const QModelIndex& index) {
+    const QModelIndex row = index.isValid() ? index.siblingAtColumn(0) : QModelIndex{};
+    if (hovered_row == row) {
+        return;
+    }
+    const QModelIndex previous = hovered_row;
+    hovered_row = row;
+    auto repaint_row = [this](const QModelIndex& target) {
+        if (!target.isValid()) {
+            return;
+        }
+        const QRect rect = visualRect(target);
+        if (!rect.isEmpty()) {
+            viewport()->update(QRect(0, rect.top(), viewport()->width(), rect.height()));
+        }
+    };
+    repaint_row(previous);
+    repaint_row(row);
+}
+
 void LobbyRoomView::updateGeometries() {
     QTreeView::updateGeometries();
     if (auto* vbar = verticalScrollBar()) {
@@ -75,7 +118,7 @@ void LobbyRoomView::updateGeometries() {
 void LobbyRoomView::drawRow(QPainter* painter, const QStyleOptionViewItem& option,
                             const QModelIndex& index) const {
     const bool selected = selectionModel() && selectionModel()->isSelected(index);
-    const bool hovered = (option.state & QStyle::State_MouseOver) != 0;
+    const bool hovered = hovered_row.isValid() && hovered_row == index.siblingAtColumn(0);
     if (selected || hovered) {
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing);

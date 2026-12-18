@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <QPersistentModelIndex>
 #include <QTreeView>
 
 class LobbyRoomView final : public QTreeView {
@@ -13,7 +14,13 @@ public:
 
 protected:
     bool event(QEvent* event) override;
+    bool viewportEvent(QEvent* event) override;
     void updateGeometries() override;
     void drawRow(QPainter* painter, const QStyleOptionViewItem& option,
                  const QModelIndex& index) const override;
+
+private:
+    void SetHoveredRow(const QModelIndex& index);
+
+    QPersistentModelIndex hovered_row;
 };

@@ -10,6 +10,7 @@
 #include <QComboBox>
 #include <QFile>
 #include <QHeaderView>
+#include <QHoverEvent>
 #include <QImage>
 #include <QLineEdit>
 #include <QPainter>
@@ -368,7 +369,40 @@ private slots:
                                     .arg(lum_left)
                                     .arg(lum_right)));
 
-            // 4. Interactive expand/collapse, sort, and scroll remain functional.
+            // 4. Hovering an unselected row paints a continuous rounded pill and clears on leave.
+            const QRect row1_vp = view.visualRect(model.index(1, 0));
+            const QPoint row1_hover_vp = row1_vp.center();
+            const QPoint row1_top = view.viewport()->mapTo(&view, row1_vp.topLeft());
+            const int hover_y = qRound((row1_top.y() + 4) * dpr);
+            const int hover_x = qRound((row1_top.x() + 1) * dpr);
+            const double idle_lum = Luminance(shot.pixel(hover_x, hover_y));
+
+            QHoverEvent hover_move(QEvent::HoverMove, QPointF(row1_hover_vp),
+                                   QPointF(view.viewport()->mapToGlobal(row1_hover_vp)),
+                                   QPointF(0, 0));
+            QApplication::sendEvent(view.viewport(), &hover_move);
+            QApplication::processEvents();
+            const QImage hovered_shot = RenderWidget(&view, Spotlight::Color::DialogSolid());
+            const double hover_branch_lum = Luminance(hovered_shot.pixel(branch_x, hover_y));
+            const double hover_col0_lum = Luminance(hovered_shot.pixel(hover_x, hover_y));
+            QVERIFY2(std::abs(hover_col0_lum - idle_lum) >= 5.0,
+                     qPrintable(QStringLiteral("Row hover pill did not paint: idle=%1 hover=%2")
+                                    .arg(idle_lum)
+                                    .arg(hover_col0_lum)));
+            QVERIFY2(std::abs(hover_branch_lum - hover_col0_lum) <= 2.0,
+                     qPrintable(QStringLiteral("Hovered row split seam: %1 vs %2")
+                                    .arg(hover_branch_lum)
+                                    .arg(hover_col0_lum)));
+
+            QHoverEvent hover_leave(QEvent::HoverLeave, QPointF(-1, -1), QPointF(-1, -1),
+                                    QPointF(row1_hover_vp));
+            QApplication::sendEvent(view.viewport(), &hover_leave);
+            QApplication::processEvents();
+            const QImage left_shot = RenderWidget(&view, Spotlight::Color::DialogSolid());
+            QVERIFY2(std::abs(Luminance(left_shot.pixel(hover_x, hover_y)) - idle_lum) <= 1.0,
+                     "Row hover pill did not clear on leave");
+
+            // 5. Interactive expand/collapse, sort, and scroll remain functional.
             view.expand(model.index(0, 0));
             QApplication::processEvents();
             QVERIFY(view.isExpanded(model.index(0, 0)));
