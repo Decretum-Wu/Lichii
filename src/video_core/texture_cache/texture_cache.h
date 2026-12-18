@@ -29,6 +29,7 @@
 #include "common/alignment.h"
 #include "common/memory_detect.h"
 #include "common/scope_exit.h"
+#include "video_core/gpu.h"
 #include "video_core/gpu_split.h"
 #include "common/settings.h"
 #include "common/dkb_frame_trace.h"
@@ -64,6 +65,14 @@ inline constexpr u64 TotkNs2eProgramId = 0x0400F2C0115B6001ULL;
 inline constexpr u64 BotwNs2eProgramId = 0x04007EF00011E001ULL;
 inline constexpr u64 Mp4Ns2eProgramId = 0x040019A01E2F2001ULL;
 inline constexpr u64 PokemonScarletNs2ProgramId = 0x0400A3D008C5C000ULL;
+
+// Sparse and disjoint images land in pieces, not just [cpu_addr, cpu_addr_end).
+[[nodiscard]] inline std::pair<DAddr, DAddr> LandingFor(const ImageBase& image) {
+    if (True(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous))) {
+        return {0, ~DAddr{0}};
+    }
+    return {image.cpu_addr, image.cpu_addr_end};
+}
 
 [[nodiscard]] inline bool UsesXenobladeLutLayout(u64 program_id) {
     return program_id == 0x0400E95004038001ULL || program_id == 0x0400FF500E34A001ULL ||
@@ -347,13 +356,6 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
         return std::ranges::any_of(pending_write_backs, [image_id](const PendingWriteBack& entry) {
             return entry.image_id == image_id;
         });
-    };
-    // The device range a write-back lands in. A sparse or otherwise non-contiguous image's guest
-    // range maps to device memory in pieces, not to [cpu_addr, cpu_addr_end): everything.
-    const auto LandingFor = [](const Image& image) {
-        return True(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous))
-                   ? std::pair<DAddr, DAddr>{0, ~DAddr{0}}
-                   : std::pair<DAddr, DAddr>{image.cpu_addr, image.cpu_addr_end};
     };
     const auto OverlapsPending = [&](const Image& image) {
         const auto [begin, end] = LandingFor(image);
@@ -901,6 +903,17 @@ std::shared_ptr<Tegra::MemoryManager> TextureCache<P>::AddressSpaceMemory(size_t
 }
 
 template <class P>
+void TextureCache<P>::KeepPendingCpuWrites(DAddr begin, DAddr end, KeepRanges& keep) {
+    if (pending_cpu_writes) {
+        pending_cpu_writes([&](DAddr addr, size_t size) {
+            if (addr < end && begin < addr + size) {
+                keep.emplace_back((std::max)(begin, addr), (std::min)(end, addr + size));
+            }
+        });
+    }
+}
+
+template <class P>
 void TextureCache<P>::FinishAsyncOverlapDownloads(bool wait_all) {
     if constexpr (requires { runtime.CurrentTick(); }) {
         if (async_overlap_downloads.empty()) {
@@ -920,6 +933,10 @@ void TextureCache<P>::FinishAsyncOverlapDownloads(bool wait_all) {
                 NoteWritebackLost(download.cpu_addr, download.size, download.tick);
             }
             if (!download.cancelled) {
+                const DAddr end = download.cpu_addr + download.size;
+                const VideoCore::DownloadLanding landing{
+                    download.cpu_addr, end, VideoCore::DownloadLanding::Source::TextureCache};
+                KeepPendingCpuWrites(download.cpu_addr, end, download.keep);
                 SwizzleKeeping(*memory, download.gpu_addr, download.info, download.copies,
                                download.map.mapped_span, download.keep);
                 if (download.gob_view) {
@@ -1363,7 +1380,7 @@ void TextureCache<P>::NoteFlushed(const ImageBase& image, u64 tick) {
         return;
     }
     KeepInWaitingWritebacks(image, tick);
-    if (HasGuestRange(image)) {
+    if (HasGuestRange(image) && False(image.flags & ImageFlagBits::NonContiguous)) {
         NoteOverlapWriteback(image, false, tick);
     }
 }
@@ -1416,7 +1433,7 @@ bool TextureCache<P>::OverlapWritebacksEnabled() {
 template <class P>
 template <typename Func>
 void TextureCache<P>::ForEachWrittenRange(const ImageBase& image, Func&& func) {
-    if (False(image.flags & ImageFlagBits::Sparse)) {
+    if (False(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous))) {
         if (HasGuestRange(image)) {
             func(image.cpu_addr, image.cpu_addr + image.guest_size_bytes);
         }
@@ -1489,6 +1506,9 @@ void TextureCache<P>::ClearStale(DAddr addr, size_t size, bool clear_native_orde
 
 template <class P>
 std::shared_ptr<Tegra::MemoryManager> TextureCache<P>::WriteBackMemory(const ImageBase& image) {
+    if (True(image.flags & ImageFlagBits::Remapped)) {
+        return nullptr;
+    }
     // The garbage collector and CPU-side downloads reach images of every address space, so the
     // bound channel's memory may map image.gpu_addr to other memory. The image's own address
     // space writes it; once nvdrv has closed that one, another address space that maps all of
@@ -1511,8 +1531,7 @@ std::shared_ptr<Tegra::MemoryManager> TextureCache<P>::WriteBackMemory(const Ima
             others.push_back(std::move(memory));
         }
     }
-    if (True(image.flags &
-             (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous | ImageFlagBits::Remapped))) {
+    if (True(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous))) {
         return nullptr;
     }
     for (std::shared_ptr<Tegra::MemoryManager>& memory : others) {
@@ -1537,7 +1556,7 @@ bool TextureCache<P>::WriteBackImage(const ImageBase& image,
     if (stale_pages.Count() == 0 && (!clear_native_order || native_order_pages.Empty())) {
         return true;
     }
-    if (False(image.flags & ImageFlagBits::Sparse)) {
+    if (False(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous))) {
         ClearStale(image.cpu_addr, image.guest_size_bytes, clear_native_order);
     } else {
         ClearStaleGpu(*memory, image.gpu_addr, image.guest_size_bytes, clear_native_order);
@@ -3361,24 +3380,26 @@ bool TextureCache<P>::IsDownloadable(const ImageBase& image) const noexcept {
 }
 
 template <class P>
-void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
-    VideoCommon::GpuSplit::RenderOwned("TextureCache::DownloadMemory");
-    VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::TextureCache};
+void TextureCache<P>::LandPendingDownloads(WritebackRanges::TickedRanges& landed) {
     // Write-backs landed for this read: an older image downloaded below leaves their ranges as
     // they are, newest data winning as between write-backs. A range a write-back left to newer
     // data (or to the guest's writes) holds that data, at its own tick.
-    using WritebackRanges::TickedRange;
-    boost::container::small_vector<TickedRange, 8> landed;
-    if (WritebackPendingOver(cpu_addr, size)) {
-        for (const AsyncOverlapDownload& download : async_overlap_downloads) {
-            if (!download.cancelled) {
-                WritebackRanges::AppendLanded(landed, download.cpu_addr, download.size,
-                                              download.tick, download.keep, download.keep_ticks);
-            }
+    for (const AsyncOverlapDownload& download : async_overlap_downloads) {
+        if (!download.cancelled) {
+            WritebackRanges::AppendLanded(landed, download.cpu_addr, download.size, download.tick,
+                                          download.keep, download.keep_ticks);
         }
-        // A write-back still on the GPU holds this memory's data: land it before the guest reads
-        // (waiting as the downloads below do, on the flushing thread with the cache's lock).
-        FinishAsyncOverlapDownloads(true);
+    }
+    FinishAsyncOverlapDownloads(true);
+}
+
+template <class P>
+void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
+    VideoCommon::GpuSplit::RenderOwned("TextureCache::DownloadMemory");
+    VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::TextureCache};
+    WritebackRanges::TickedRanges landed;
+    if (WritebackPendingOver(cpu_addr, size)) {
+        LandPendingDownloads(landed);
     }
     boost::container::small_vector<ImageId, 16> images;
     ForEachImageInRegion(cpu_addr, size, [this, &images](ImageId image_id, ImageBase& image) {
@@ -3391,6 +3412,12 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
         }
         images.push_back(image_id);
     });
+    DownloadImages(images, landed);
+}
+
+template <class P>
+void TextureCache<P>::DownloadImages(std::span<ImageId> images,
+                                     std::span<const WritebackRanges::TickedRange> landed) {
     if (images.empty()) {
         return;
     }
@@ -3420,9 +3447,19 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
             Image& image = slot_images[entry.image_id];
             KeepRanges keep;
             KeepNewerLanded(image, image.modification_tick, keep);
-            if (!landed.empty()) {
+            const auto [landing_begin, landing_end] = LandingFor(image);
+            const VideoCore::DownloadLanding landing{
+                landing_begin, landing_end, VideoCore::DownloadLanding::Source::TextureCache};
+            KeepRanges guest;
+            KeepPendingCpuWrites(landing_begin, landing_end, guest);
+            if (!guest.empty() || !landed.empty()) {
                 ForEachWrittenRange(image, [&](DAddr begin, DAddr end) {
-                    for (const TickedRange& range : landed) {
+                    for (const auto& [first, last] : guest) {
+                        if (first < end && begin < last) {
+                            keep.emplace_back((std::max)(first, begin), (std::min)(last, end));
+                        }
+                    }
+                    for (const auto& range : landed) {
                         if (range.tick > image.modification_tick && range.begin < end &&
                             begin < range.end) {
                             keep.emplace_back((std::max)(range.begin, begin),
@@ -3430,6 +3467,7 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
                         }
                     }
                 });
+                WritebackRanges::MergeRanges(keep);
             }
             if (WriteBackImage(image, entry.copies, entry.map.mapped_span, keep)) {
                 NoteFlushed(image);
@@ -3523,16 +3561,89 @@ void TextureCache<P>::UnmapMemory(DAddr cpu_addr, size_t size) {
 }
 
 template <class P>
-void TextureCache<P>::UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size) {
-    VideoCommon::GpuSplit::RenderOwned("TextureCache::UnmapGPUMemory");
-    if (!async_overlap_downloads.empty()) {
-        CancelAsyncOverlapDownloadsGpu(as_id, gpu_addr, size);
+void TextureCache<P>::UnmapGPUMemory(Tegra::GPU& gpu, size_t as_id, GPUVAddr gpu_addr, size_t size) {
+    {
+        std::scoped_lock lock{mutex};
+        if (TryUnmapGPUMemory(as_id, gpu_addr, size, GpuSplit::OwnsScheduler())) {
+            return;
+        }
     }
+    const auto preserve = [this, as_id, gpu_addr, size] {
+        std::scoped_lock lock{mutex};
+        (void)TryUnmapGPUMemory(as_id, gpu_addr, size, true);
+    };
+    if (GpuSplit::OnGpuThread()) {
+        GpuSplit::Get().Run([preserve] {
+            if (GpuSplit::LendsToRender()) {
+                GpuSplit::Get().LendRender([&] { preserve(); });
+            } else {
+                preserve();
+            }
+        }, DrainSite::Map);
+    } else {
+        (void)gpu.RunOnGpuThreadSync(preserve);
+    }
+}
+
+template <class P>
+bool TextureCache<P>::TryUnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size,
+                                        bool can_download) {
+    VideoCommon::GpuSplit::RenderOwned("TextureCache::UnmapGPUMemory");
+    const auto partial = [gpu_addr, size](GPUVAddr addr, u64 bytes) {
+        return addr < gpu_addr || addr + bytes > gpu_addr + size;
+    };
+    const bool pending = std::ranges::any_of(async_overlap_downloads, [&](const auto& download) {
+        return !download.cancelled && download.address_space == as_id &&
+               download.gpu_addr < gpu_addr + size && gpu_addr < download.gpu_addr + download.size &&
+               partial(download.gpu_addr, download.size);
+    });
     boost::container::small_vector<ImageId, 16> deleted_images;
-    ForEachImageInRegionGPU(as_id, gpu_addr, size,
-                            [&](ImageId id, Image&) { deleted_images.push_back(id); });
+    boost::container::small_vector<ImageId, 8> downloads;
+    ForEachImageInRegionGPU(as_id, gpu_addr, size, [&](ImageId id, Image& image) {
+        deleted_images.push_back(id);
+        if (partial(image.gpu_addr, image.guest_size_bytes) && IsDownloadable(image)) {
+            downloads.push_back(id);
+        }
+    });
+    if (!can_download && (pending || !downloads.empty())) {
+        return false;
+    }
     if (!deleted_images.empty()) {
         VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Map);
+    }
+    using Clock = std::chrono::steady_clock;
+    const bool trace = (pending || !downloads.empty()) && TextureCacheTrace();
+    const auto start = trace ? Clock::now() : Clock::time_point{};
+    WritebackRanges::TickedRanges landed;
+    if (pending) {
+        LandPendingDownloads(landed);
+    } else if (!async_overlap_downloads.empty()) {
+        CancelAsyncOverlapDownloadsGpu(as_id, gpu_addr, size);
+    }
+    if (!downloads.empty()) {
+        const auto end = std::remove_if(downloads.begin(), downloads.end(), [&](ImageId id) {
+            Image& image = slot_images[id];
+            image.flags &= ~ImageFlagBits::GpuModified;
+            if (False(image.flags & ImageFlagBits::Sparse)) {
+                ForgetReadTraps(image.cpu_addr, image.guest_size_bytes);
+            }
+            return HasGuestRange(image) && False(image.flags & ImageFlagBits::NonContiguous) &&
+                   WrittenBackAlready(image);
+        });
+        downloads.erase(end, downloads.end());
+        if (!downloads.empty()) {
+            runtime.FlushDeferredClear();
+            DownloadImages(downloads, landed);
+        }
+    }
+    if (trace) {
+        const auto ms = std::chrono::duration<double, std::milli>(Clock::now() - start);
+        size_t bytes = 0;
+        for (const ImageId id : downloads) {
+            bytes += slot_images[id].unswizzled_size_bytes;
+        }
+        LOG_INFO(HW_GPU, "TCTRACE remap gpu={:#x} size={} downloads={} bytes={} pending={} ms={:.3f}",
+                 gpu_addr, size, downloads.size(), bytes, pending, ms.count());
     }
     for (const ImageId id : deleted_images) {
         Image& image = slot_images[id];
@@ -3550,6 +3661,7 @@ void TextureCache<P>::UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t siz
         }
         image.flags |= ImageFlagBits::Remapped;
     }
+    return true;
 }
 
 // A 2D-engine copy between two 3D surfaces names one depth slice by its address inside the
