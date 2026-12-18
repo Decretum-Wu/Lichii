@@ -811,6 +811,10 @@ private:
 
     /// Remove image views references from the cache
     void RemoveImageViewReferences(std::span<const ImageViewId> removed_views);
+    [[nodiscard]] bool HasFullNativeProvenance(GPUVAddr gpu_addr, size_t size);
+    void InvalidateGobViewsForNativeWrite(GPUVAddr gpu_addr, size_t size,
+                                          std::span<const std::pair<DAddr, size_t>> marked,
+                                          bool all_format);
     void InvalidateXenobladeGobViews(ImageBase& image);
 
     /// Per image view, the (channel, descriptor) entries of the channels' image_views maps that

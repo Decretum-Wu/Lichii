@@ -2525,6 +2525,106 @@ TEST_CASE("Xenoblade Switch 2 preserves native-order provenance across DMA, blit
         CHECK_FALSE(Access::Info(*f.cache, cached_id).maxwell_gob_layout);
         CHECK(Access::Info(*f.cache, cached_id).native_tiling);
     }
+
+    SECTION("Split Maxwell atlas agrees across cached and fresh lookups") {
+        constexpr GPUVAddr gpu = 0x300000;
+        constexpr size_t piece = 0x4000;
+        f.memory->Map(gpu, 0x10000, piece, Tegra::PTEKind::PITCH, false);
+        f.memory->Map(gpu + piece, 0x18000, piece, Tegra::PTEKind::PITCH, false);
+        const TICEntry tic = make_colour_tic(gpu, 64, 128);
+        REQUIRE(VideoCommon::CalculateGuestSizeInBytes(VideoCommon::ImageInfo{tic}) == 2 * piece);
+        const auto pieces = f.memory->GetSubmappedDeviceRange(gpu, 2 * piece);
+        REQUIRE(pieces.size() == 2);
+        REQUIRE(pieces[0].first == 0x10000);
+        REQUIRE(pieces[1].first == 0x18000);
+        std::memcpy(f.bytes + 0xC000, &tic, sizeof(tic));
+        Access::ImageTable(*f.cache).Refresh(0x10C000, 4);
+        const auto lookup = [&] {
+            std::array views{
+                VideoCommon::ImageViewInOut{.index = 0, .id = VideoCommon::NULL_IMAGE_VIEW_ID}};
+            f.cache->FillImageViews(views, false, false);
+            return views[0].id != VideoCommon::NULL_IMAGE_VIEW_ID
+                       ? f.cache->GetImageView(views[0].id).image_id
+                       : VideoCommon::ImageId{};
+        };
+        const auto atlas = lookup();
+        REQUIRE(atlas);
+        REQUIRE(True(Access::Image(*f.cache, atlas).flags &
+                     VideoCommon::ImageFlagBits::NonContiguous));
+        REQUIRE(Access::Info(*f.cache, atlas).maxwell_gob_layout);
+        REQUIRE(Access::HasCachedView(*f.cache, tic));
+        const auto write = [&](GPUVAddr addr) {
+            VideoCommon::ImageInfo info{make_colour_tic(addr, 64, 64)};
+            info.maxwell_gob_layout = false;
+            info.native_tiling = true;
+            bool retry = false;
+            const auto id = Access::FindOrInsert(*f.cache, info, addr, retry);
+            REQUIRE(id);
+            REQUIRE_FALSE(retry);
+            REQUIRE(id != atlas);
+            REQUIRE(Access::Image(*f.cache, id).guest_size_bytes == piece);
+            Access::WriteGpu(*f.cache, id, std::vector<u8>(piece));
+            return id;
+        };
+        const auto flush = [&](VideoCommon::ImageId id) {
+            Access::Image(*f.cache, id).flags &= ~VideoCommon::ImageFlagBits::GpuModified;
+        };
+        const auto check = [&](bool native) {
+            CHECK(Access::HasCachedView(*f.cache, tic) == !native);
+            const auto cached = lookup();
+            const auto fresh = Access::ImageForView(*f.cache, tic);
+            REQUIRE(cached);
+            REQUIRE(fresh);
+            REQUIRE(fresh != VideoCommon::NULL_IMAGE_ID);
+            CHECK(cached == fresh);
+            CHECK(Access::Info(*f.cache, cached).native_tiling == native);
+            CHECK(Access::Info(*f.cache, fresh).maxwell_gob_layout == !native);
+        };
+
+        const auto first = write(gpu);
+        REQUIRE(Access::HasCachedView(*f.cache, tic));
+        SECTION("Incomplete coverage") {
+            flush(first);
+            check(false);
+        }
+        SECTION("A stored mark completes live coverage") {
+            flush(first);
+            f.cache->MarkNativeOrderAt(gpu + piece, piece);
+            check(true);
+        }
+        SECTION("A live write completes stored coverage") {
+            flush(first);
+            Access::Delete(*f.cache, first);
+            REQUIRE(Access::HasCachedView(*f.cache, tic));
+            write(gpu + piece);
+            check(true);
+        }
+        SECTION("Two native targets") {
+            const auto second = write(gpu + piece);
+            REQUIRE(first != second);
+            SECTION("Both GPU modified") {
+                check(true);
+            }
+            SECTION("Both live after flush") {
+                flush(first);
+                flush(second);
+                check(true);
+            }
+            SECTION("One evicted") {
+                flush(first);
+                flush(second);
+                Access::Delete(*f.cache, first);
+                check(true);
+            }
+            SECTION("Both evicted") {
+                flush(first);
+                flush(second);
+                Access::Delete(*f.cache, first);
+                Access::Delete(*f.cache, second);
+                check(true);
+            }
+        }
+    }
 }
 
 TEST_CASE("NativeOrderRanges::Covers distinguishes full coverage from partial coverage",

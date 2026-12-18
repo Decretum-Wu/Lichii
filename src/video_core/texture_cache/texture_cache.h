@@ -4402,63 +4402,84 @@ void TextureCache<P>::MarkNativeOrderAt(GPUVAddr gpu_addr, size_t size) {
             device_memory.UpdatePagesCachedCount(addr, run_size, 1);
         });
     }
-    const auto is_image_fully_native = [&](const ImageBase& image) -> bool {
-        if (False(image.flags & (ImageFlagBits::NonContiguous | ImageFlagBits::Sparse))) {
-            return native_order_pages.Covers(image.cpu_addr, image.guest_size_bytes);
-        }
-        if (image.address_space != current_address_space) {
-            return false;
-        }
-        const auto img_pieces =
-            gpu_memory->GetSubmappedDeviceRange(image.gpu_addr, image.guest_size_bytes);
-        if (img_pieces.empty()) {
-            return false;
-        }
-        for (const auto& [ip_addr, ip_size] : img_pieces) {
-            if (!native_order_pages.Covers(ip_addr, ip_size)) {
-                return false;
-            }
-        }
-        return true;
-    };
-    for (const auto& [piece_addr, piece_size] : pieces) {
-        ForEachImageInRegion(piece_addr, piece_size, [&](ImageId, ImageBase& image) {
-            if (!image.info.maxwell_gob_layout) {
-                return false;
-            }
-            if (False(image.flags & (ImageFlagBits::NonContiguous | ImageFlagBits::Sparse)) &&
-                (image.cpu_addr >= piece_addr + piece_size || image.cpu_addr_end <= piece_addr)) {
-                return false;
-            }
-            if (!all_format_gob && image.info.type != ImageType::e3D &&
-                !is_image_fully_native(image)) {
-                return false;
-            }
-            InvalidateXenobladeGobViews(image);
-            return false;
-        });
+    InvalidateGobViewsForNativeWrite(gpu_addr, req_size, pieces, all_format_gob);
+}
+
+template <class P>
+bool TextureCache<P>::HasFullNativeProvenance(GPUVAddr gpu_addr, size_t size) {
+    if (size == 0) {
+        return false;
     }
-    if (channel_state) {
-        ForEachGPUPage(gpu_addr, req_size, [&](u64 page) {
-            const auto it = channel_state->gpu_page_table->find(page);
-            if (it == channel_state->gpu_page_table->end()) {
-                return;
+    const auto pieces = gpu_memory->GetSubmappedDeviceRange(gpu_addr, size);
+    if (pieces.empty()) {
+        return false;
+    }
+    for (const auto& [piece_addr, piece_size] : pieces) {
+        if (native_order_pages.Covers(piece_addr, piece_size)) {
+            continue;
+        }
+        bool piece_covered = false;
+        ForEachImageInRegion(piece_addr, piece_size, [&](ImageId, ImageBase& other) {
+            if (!HasNativeGpuWrittenLayoutAt(other, piece_addr, piece_size)) {
+                return false;
             }
-            for (const ImageId image_id : it->second) {
-                ImageBase& image = slot_images[image_id];
-                if (!image.info.maxwell_gob_layout || !image.xenoblade_gob_view ||
-                    False(image.flags & ImageFlagBits::NonContiguous) ||
-                    image.gpu_addr >= gpu_addr + req_size ||
-                    image.gpu_addr + image.guest_size_bytes <= gpu_addr) {
-                    continue;
-                }
-                if (!all_format_gob && image.info.type != ImageType::e3D &&
-                    !is_image_fully_native(image)) {
-                    continue;
-                }
-                InvalidateXenobladeGobViews(image);
+            if (std::ranges::any_of(other.overlapping_images, [&](ImageId ov_id) {
+                    const ImageBase& ov = slot_images[ov_id];
+                    return !ov.info.native_tiling &&
+                           ov.modification_tick > other.modification_tick &&
+                           True(ov.flags & ImageFlagBits::GpuModified) &&
+                           False(ov.flags & (ImageFlagBits::Remapped |
+                                             ImageFlagBits::GuestReplacedContents));
+                })) {
+                return false;
             }
+            piece_covered = true;
+            return true;
         });
+        if (!piece_covered) {
+            return false;
+        }
+    }
+    return true;
+}
+
+template <class P>
+void TextureCache<P>::InvalidateGobViewsForNativeWrite(
+    GPUVAddr gpu_addr, size_t size, std::span<const std::pair<DAddr, size_t>> marked,
+    bool all_format) {
+    boost::container::small_vector<ImageId, 4> split_views;
+    const auto consider = [&](ImageId id, ImageBase& image) {
+        if (!image.xenoblade_gob_view || !image.info.maxwell_gob_layout) {
+            return;
+        }
+        if (all_format || image.info.type == ImageType::e3D) {
+            InvalidateXenobladeGobViews(image);
+        } else if (True(image.flags & ImageFlagBits::NonContiguous)) {
+            if (image.address_space == current_address_space &&
+                std::ranges::find(split_views, id) == split_views.end()) {
+                split_views.push_back(id);
+            }
+        } else if (native_order_pages.Covers(image.cpu_addr, image.guest_size_bytes)) {
+            InvalidateXenobladeGobViews(image);
+        }
+    };
+    for (const auto& [addr, length] : marked) {
+        ForEachImageInRegion(addr, length, consider);
+    }
+    if (size != 0 && channel_state) {
+        const auto consider_split = [&](ImageId id, Image& image) {
+            if (True(image.flags & ImageFlagBits::NonContiguous)) {
+                consider(id, image);
+            }
+        };
+        ForEachImageInRegionGPU(current_address_space, gpu_addr, size, consider_split);
+    }
+    for (const ImageId id : split_views) {
+        ImageBase& image = slot_images[id];
+        if (image.xenoblade_gob_view &&
+            HasFullNativeProvenance(image.gpu_addr, image.guest_size_bytes)) {
+            InvalidateXenobladeGobViews(image);
+        }
     }
 }
 
@@ -5402,43 +5423,6 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     ImageId image_id{};
     const u64 current_program_id = Settings::GetCurrentProgramID();
     const bool any_format = UsesAllFormatHintedMaxwellGob(current_program_id);
-    const auto has_full_native_provenance = [&](GPUVAddr range_gpu_addr,
-                                                size_t range_size) -> bool {
-        if (range_size == 0) {
-            return false;
-        }
-        const auto pieces = gpu_memory->GetSubmappedDeviceRange(range_gpu_addr, range_size);
-        if (pieces.empty()) {
-            return false;
-        }
-        for (const auto& [piece_addr, piece_size] : pieces) {
-            if (native_order_pages.Covers(piece_addr, piece_size)) {
-                continue;
-            }
-            bool piece_covered = false;
-            ForEachImageInRegion(piece_addr, piece_size, [&](ImageId, ImageBase& other) {
-                if (!HasNativeGpuWrittenLayoutAt(other, piece_addr, piece_size)) {
-                    return false;
-                }
-                if (std::ranges::any_of(other.overlapping_images, [&](ImageId ov_id) {
-                        const ImageBase& ov = slot_images[ov_id];
-                        return !ov.info.native_tiling &&
-                               ov.modification_tick > other.modification_tick &&
-                               True(ov.flags & ImageFlagBits::GpuModified) &&
-                               False(ov.flags & (ImageFlagBits::Remapped |
-                                                 ImageFlagBits::GuestReplacedContents));
-                    })) {
-                    return false;
-                }
-                piece_covered = true;
-                return true;
-            });
-            if (!piece_covered) {
-                return false;
-            }
-        }
-        return true;
-    };
     bool xenoblade_gob = native && UsesHintedMaxwellGob(current_program_id) &&
                          IsMaxwellGobUpload(info, config, any_format);
     bool native_provenance_override = false;
@@ -5458,7 +5442,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
                     return !xenoblade_gob;
                 });
             }
-        } else if (has_full_native_provenance(image_gpu_addr, size)) {
+        } else if (HasFullNativeProvenance(image_gpu_addr, size)) {
             xenoblade_gob = false;
         }
         if (!xenoblade_gob) {
@@ -5498,7 +5482,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
         // the native layout, so keep the image native when native-order provenance covers its
         // whole range.
         const size_t size = CalculateGuestSizeInBytes(info);
-        info.maxwell_gob_layout = !has_full_native_provenance(image_gpu_addr, size);
+        info.maxwell_gob_layout = !HasFullNativeProvenance(image_gpu_addr, size);
         xenoblade_gob_copy = info.maxwell_gob_layout;
         native_provenance_override = !info.maxwell_gob_layout;
     }
@@ -7285,7 +7269,7 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
         HasNativeGpuWrittenLayout(image) &&
         False(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous)) &&
         UsesHintedMaxwellGob(current_program_id)) {
-        boost::container::small_vector<std::pair<DAddr, u64>, 8> marked_spans;
+        boost::container::small_vector<std::pair<DAddr, size_t>, 8> marked_spans;
         const auto mark_native = [this, &marked_spans](DAddr addr, u64 size) {
             if (size == 0) {
                 return;
@@ -7355,65 +7339,9 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
         // Maxwell atlases; if evicting this target completes full native-order coverage over a
         // surviving Maxwell view, retire its cached descriptor so cached and fresh lookups agree.
         if (!marked_spans.empty() && !UsesAllFormatHintedMaxwellGob(current_program_id)) {
-            const auto is_image_fully_native = [&](const ImageBase& other) -> bool {
-                if (False(other.flags & (ImageFlagBits::NonContiguous | ImageFlagBits::Sparse))) {
-                    return native_order_pages.Covers(other.cpu_addr, other.guest_size_bytes);
-                }
-                if (other.address_space != current_address_space) {
-                    return false;
-                }
-                const auto pieces =
-                    gpu_memory->GetSubmappedDeviceRange(other.gpu_addr, other.guest_size_bytes);
-                if (pieces.empty()) {
-                    return false;
-                }
-                for (const auto& [ip_addr, ip_size] : pieces) {
-                    if (!native_order_pages.Covers(ip_addr, ip_size)) {
-                        return false;
-                    }
-                }
-                return true;
-            };
-            for (const auto& [span_addr, span_size] : marked_spans) {
-                ForEachImageInRegion(span_addr, span_size, [&](ImageId, ImageBase& other) {
-                    if (!other.info.maxwell_gob_layout || !other.xenoblade_gob_view) {
-                        return false;
-                    }
-                    if (False(other.flags &
-                              (ImageFlagBits::NonContiguous | ImageFlagBits::Sparse)) &&
-                        (other.cpu_addr >= span_addr + span_size ||
-                         other.cpu_addr_end <= span_addr)) {
-                        return false;
-                    }
-                    if (other.info.type != ImageType::e3D && !is_image_fully_native(other)) {
-                        return false;
-                    }
-                    InvalidateXenobladeGobViews(other);
-                    return false;
-                });
-            }
-            if (channel_state && image.address_space == current_address_space &&
-                image.guest_size_bytes > 0) {
-                ForEachGPUPage(image.gpu_addr, image.guest_size_bytes, [&](u64 page) {
-                    const auto it = channel_state->gpu_page_table->find(page);
-                    if (it == channel_state->gpu_page_table->end()) {
-                        return;
-                    }
-                    for (const ImageId other_id : it->second) {
-                        ImageBase& other = slot_images[other_id];
-                        if (!other.info.maxwell_gob_layout || !other.xenoblade_gob_view ||
-                            False(other.flags & ImageFlagBits::NonContiguous) ||
-                            other.gpu_addr >= image.gpu_addr + image.guest_size_bytes ||
-                            other.gpu_addr + other.guest_size_bytes <= image.gpu_addr) {
-                            continue;
-                        }
-                        if (other.info.type != ImageType::e3D && !is_image_fully_native(other)) {
-                            continue;
-                        }
-                        InvalidateXenobladeGobViews(other);
-                    }
-                });
-            }
+            const size_t size =
+                image.address_space == current_address_space ? image.guest_size_bytes : 0;
+            InvalidateGobViewsForNativeWrite(image.gpu_addr, size, marked_spans, false);
         }
     }
     // Drop every decode still queued for it, whatever IsDecoding says: an image re-decoded while
@@ -7849,6 +7777,8 @@ template <class P>
 void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     const bool was_modified = True(image.flags & ImageFlagBits::GpuModified);
     image.flags |= ImageFlagBits::GpuModified;
+    const bool gains_coverage = !image.gpu_written || !image.cpu_replaced_layers.empty() ||
+                                !image.cpu_replaced_ranges.empty();
     image.gpu_written = true;
     image.cpu_replaced_layers.clear();
     image.cpu_replaced_ranges.clear();
@@ -7858,6 +7788,11 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     image.storage_written_levels = 0;
     SetModificationTick(slot_images, image, ++modification_tick);
     const u64 current_program_id = Settings::GetCurrentProgramID();
+    if (gains_coverage && image.info.native_tiling && UsesXenobladeLutLayout(current_program_id) &&
+        image.address_space == current_address_space &&
+        False(image.flags & ImageFlagBits::NonContiguous)) {
+        InvalidateGobViewsForNativeWrite(image.gpu_addr, image.guest_size_bytes, {}, false);
+    }
     if (image.overlapping_images.empty() || !UsesHintedMaxwellGob(current_program_id)) {
         return;
     }
