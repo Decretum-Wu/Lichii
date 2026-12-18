@@ -26,6 +26,7 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
 #include "tests/core/system_test_context.h"
+#include "tests/video_core/null_rasterizer.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/engines/sw_blitter/blitter.h"
 #include "video_core/gpu.h"
@@ -89,8 +90,9 @@ struct TestRuntime {
         inspect_upload;
 
     TestAsyncBuffer DownloadStagingBuffer(size_t size, bool deferred = false) {
-        REQUIRE(deferred);
+        REQUIRE((deferred || immediate_downloads));
         ++downloads;
+        download_bytes += size;
         if (separate_downloads) {
             // Several held at once (the collector's write-back batch): one buffer each, as many
             // as max_reserved allows, as a staging pool out of memory would.
@@ -146,6 +148,7 @@ struct TestRuntime {
         return defines ? VideoCommon::RecycledFill::Zeroed : VideoCommon::RecycledFill::Left;
     }
     bool immediate_staging{};
+    bool immediate_downloads{};
     bool staging_throws{};
     u32 transitions{};
     u32 defined_calls{};
@@ -166,6 +169,9 @@ struct TestRuntime {
             FAIL("A texture lookup must not wait for the GPU");
         }
         ++finishes;
+        if (immediate_downloads) {
+            completed_tick = current_tick;
+        }
     }
 
     bool HasBrokenTextureViewFormats() const {
@@ -201,6 +207,7 @@ struct TestRuntime {
     u64 completed_tick{};
     u64 freed_staging_tick{};
     u32 downloads{};
+    size_t download_bytes{};
     u32 unswizzle_uploads{};
     /// Every image uploaded, by address. A CPU decode upload fails the test unless
     /// allow_cpu_uploads is set.
@@ -414,6 +421,10 @@ VideoCommon::ImageInfo MakeInfo() {
 namespace VideoCommon {
 
 struct TextureCacheTestAccess {
+    template <class C>
+    static bool TryUnmap(C& cache, size_t as_id, GPUVAddr addr, u64 size, bool can_download) {
+        return cache.TryUnmapGPUMemory(as_id, addr, size, can_download);
+    }
     template <class C, class I>
     static void UploadLayer(C& cache, I& image, u32 layer) {
         cache.UploadLayers(image, std::array{layer});
@@ -707,7 +718,176 @@ struct Fixture {
     }
 };
 
+struct RemapRasterizer final : NullRasterizer {
+    explicit RemapRasterizer(Cache& cache_) : cache{cache_} {}
+    void ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size) override {
+        if (!Access::TryUnmap(cache, as_id, addr, size, false)) {
+            ++handoffs;
+            REQUIRE(Access::TryUnmap(cache, as_id, addr, size, true));
+        }
+    }
+    void UnmapMemory(DAddr addr, u64 size) override {
+        cache.UnmapMemory(addr, size);
+    }
+    Cache& cache;
+    u32 handoffs{};
+};
+
 } // namespace
+
+TEST_CASE("Partial GMMU remaps preserve GPU-written texture tiles",
+          "[video_core][texture_cache][memory_manager][tile_remap]") {
+    using namespace VideoCommon;
+    const bool big = GENERATE(false, true);
+    CAPTURE(big);
+    constexpr u32 tile = 0x10000;
+    constexpr GPUVAddr base = 0x200000;
+    constexpr DAddr old = 0x10000;
+    DAddr replacement = old + 3 * tile;
+    Fixture f{5 * tile};
+    RemapRasterizer rasterizer{*f.cache};
+    f.memory->BindRasterizer(&rasterizer);
+    f.runtime.immediate_downloads = true;
+    f.runtime.allow_finish = true;
+    f.runtime.allow_cpu_uploads = true;
+    f.memory->Map(base, old, 3 * tile, Tegra::PTEKind::PITCH, big);
+    auto info = MakeInfo();
+    info.size = {128, 384, 1};
+    info.native_tiling = true;
+    REQUIRE(CalculateGuestSizeInBytes(info) == 3 * tile);
+    bool unmap = false;
+    bool written = true;
+    bool pending = false;
+    bool committed = false;
+    bool guest_write = false;
+    bool whole = false;
+    u32 last = 2 * tile;
+    SECTION("Replace a mapped tile") {}
+    SECTION("Only the middle tile changes in a contiguous mapping request") {
+        f.memory->Map(base + tile, replacement, tile, Tegra::PTEKind::PITCH, big);
+        replacement = old + tile;
+    }
+    SECTION("Fill a reserved tile") {
+        f.memory->MapSparse(base + tile, tile, big);
+        info.is_sparse = true;
+    }
+    SECTION("Remove a tile") {
+        unmap = true;
+    }
+    SECTION("A disjoint last tile is not adjacent in device memory") {
+        last = 4 * tile;
+        f.memory->Map(base + 2 * tile, old + last, tile, Tegra::PTEKind::PITCH, big);
+    }
+    SECTION("Read-only textures need no download") {
+        written = false;
+    }
+    SECTION("Replacing the whole texture needs no download") {
+        whole = true;
+    }
+    SECTION("An in-flight overlap write-back lands before the remap") {
+        pending = true;
+    }
+    SECTION("A committed fence snapshot cannot write through a new mapping") {
+        committed = true;
+        f.runtime.separate_downloads = true;
+    }
+    SECTION("A collected guest write in an unchanged tile is newer than the download") {
+        guest_write = true;
+    }
+    SECTION("A collected guest write survives landing an in-flight overlap") {
+        pending = true;
+        guest_write = true;
+    }
+    std::fill_n(f.bytes + (replacement - old), tile, 0xa7);
+    auto& cache = *f.cache;
+    bool retry = false;
+    const auto id = Access::FindOrInsert(cache, info, base, retry);
+    REQUIRE(id);
+    Access::PrepareRead(cache, id);
+    if (written) {
+        Access::WriteGpu(cache, id, std::vector<u8>(3 * tile, 0x5a));
+    }
+    f.memory->Map(base, old, tile, Tegra::PTEKind::PITCH, big);
+    CHECK(f.runtime.downloads == 0);
+    CHECK(rasterizer.handoffs == 0);
+    if (committed) {
+        Access::QueueDownload(cache, id);
+        cache.CommitAsyncFlushes();
+        REQUIRE(f.runtime.downloads == 1);
+    }
+    if (whole) {
+        f.memory->MapSparse(base, 3 * tile, big);
+        CHECK(f.runtime.downloads == 0);
+        CHECK(f.runtime.download_bytes == 0);
+        CHECK(f.runtime.finishes == 0);
+        CHECK(rasterizer.handoffs == 0);
+        CHECK_FALSE(Access::Find(cache, info, base));
+        return;
+    }
+    if (pending) {
+        auto gob = info;
+        gob.format = PixelFormat::BC7_UNORM;
+        gob.native_tiling = false;
+        gob.maxwell_gob_layout = true;
+        Access::Insert(cache, gob, base, old);
+        REQUIRE_FALSE(Access::Find(cache, gob, base));
+        REQUIRE(f.runtime.downloads == 1);
+    }
+    if (guest_write) {
+        f.bytes[42] = 0xb1;
+        cache.SetPendingCpuWrites([](const auto& visit) { visit(old + 42, 1); });
+    }
+    if (unmap) {
+        f.memory->Unmap(base + tile, tile);
+        CHECK_FALSE(f.memory->GpuToCpuAddress(base + tile));
+    }
+    if (replacement == old + tile) {
+        f.memory->Map(base, old, 3 * tile, Tegra::PTEKind::PITCH, big);
+    } else {
+        f.memory->Map(base + tile, replacement, tile, Tegra::PTEKind::PITCH, big);
+    }
+    if (committed) {
+        cache.PopAsyncFlushes();
+    }
+    const auto filled = [&](u32 offset, u8 value) {
+        return std::all_of(f.bytes + offset, f.bytes + offset + tile,
+                           [value](u8 byte) { return byte == value; });
+    };
+    if (guest_write) {
+        CHECK(f.bytes[42] == 0xb1);
+        CHECK(std::count(f.bytes, f.bytes + tile, 0x5a) == tile - 1);
+    } else {
+        CHECK(filled(0, written ? 0x5a : 0));
+    }
+    CHECK(filled(last, written ? 0x5a : 0));
+    CHECK(filled(replacement - old, 0xa7));
+    if (last != 2 * tile) {
+        CHECK(filled(2 * tile, 0));
+    }
+    CHECK(f.runtime.downloads == (written ? 1u : 0u) + (committed ? 1u : 0u));
+    CHECK(f.runtime.download_bytes == 3 * tile * f.runtime.downloads);
+    CHECK(f.runtime.finishes == (written ? 1 : 0));
+    CHECK(rasterizer.handoffs == (written ? 1 : 0));
+    REQUIRE_FALSE(Access::Find(cache, info, base));
+    bool inspected = false;
+    f.runtime.inspect_upload = [&](std::span<const u8> data, auto) {
+        inspected = true;
+        REQUIRE(data.size() == 3 * tile);
+        CHECK(std::ranges::count(data, 0xa7) == tile);
+        CHECK(std::ranges::count(data, written ? 0x5a : 0) == 2 * tile - guest_write);
+    };
+    const auto uploads = f.runtime.uploaded.size();
+    const auto reloaded = Access::FindOrInsert(cache, info, base, retry);
+    REQUIRE(reloaded);
+    Access::PrepareRead(cache, reloaded);
+    CHECK(inspected);
+    CHECK(f.runtime.uploaded.size() == uploads + 1);
+    const auto bytes = f.runtime.download_bytes;
+    f.memory->MapSparse(base + tile, tile, big);
+    f.memory->Map(base + tile, replacement, tile, Tegra::PTEKind::PITCH, big);
+    CHECK(f.runtime.download_bytes == bytes);
+    CHECK(f.runtime.finishes == (written ? 1 : 0));
+}
 
 TEST_CASE("A large bound BC6H layer uploads in bounded rows without changing its mip chain",
           "[video_core][texture_cache][sparse_layer_rows]") {
