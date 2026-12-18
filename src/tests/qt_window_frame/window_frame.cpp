@@ -342,7 +342,8 @@ private slots:
 
         RECT rgn_box{};
         if (!Spotlight::SystemRoundsWindows()) {
-            QVERIFY(GetWindowRgnBox(hwnd, &rgn_box) != ERROR);
+            QCOMPARE(GetWindowRgnBox(hwnd, &rgn_box), COMPLEXREGION);
+            QCOMPARE(window.property(Spotlight::WindowCornerRadiusProperty).toInt(), 8);
         }
 
         const UINT dpi = GetDpiForWindow(hwnd);
@@ -477,7 +478,10 @@ private slots:
         QApplication::processEvents();
         if (!Spotlight::SystemRoundsWindows()) {
             RECT rgn_box{};
-            QCOMPARE(GetWindowRgnBox(hwnd, &rgn_box), ERROR);
+            // Maximized windows may still carry a rectangular SIMPLEREGION from the system,
+            // never the rounded COMPLEXREGION applied for normal windows.
+            QTRY_VERIFY(GetWindowRgnBox(hwnd, &rgn_box) != COMPLEXREGION);
+            QCOMPARE(window.property(Spotlight::WindowCornerRadiusProperty).toInt(), 0);
         }
         const int body_y = qRound(100 * dpr);
         QCOMPARE(HitTestAtClient(hwnd, 1, body_y), static_cast<LRESULT>(HTCLIENT));
@@ -489,7 +493,8 @@ private slots:
         QApplication::processEvents();
         if (!Spotlight::SystemRoundsWindows()) {
             RECT rgn_box{};
-            QVERIFY(GetWindowRgnBox(hwnd, &rgn_box) != ERROR);
+            QTRY_COMPARE(GetWindowRgnBox(hwnd, &rgn_box), COMPLEXREGION);
+            QCOMPARE(window.property(Spotlight::WindowCornerRadiusProperty).toInt(), 8);
         }
         QVERIFY(window.Edges()->isVisible());
         QCOMPARE(HitTestAtClient(hwnd, 1, body_y), static_cast<LRESULT>(HTLEFT));
@@ -506,7 +511,8 @@ private slots:
         QCOMPARE(GetWindowLongPtrW(fs_hwnd, GWL_STYLE) & WS_CAPTION, static_cast<LONG_PTR>(0));
         if (!Spotlight::SystemRoundsWindows()) {
             RECT rgn_box{};
-            QCOMPARE(GetWindowRgnBox(fs_hwnd, &rgn_box), ERROR);
+            QTRY_VERIFY(GetWindowRgnBox(fs_hwnd, &rgn_box) != COMPLEXREGION);
+            QCOMPARE(window.property(Spotlight::WindowCornerRadiusProperty).toInt(), 0);
         }
 
         window.setProperty(Spotlight::BorderlessFullscreenProperty, false);
@@ -520,7 +526,8 @@ private slots:
                  static_cast<LONG_PTR>(WS_CAPTION | WS_THICKFRAME));
         if (!Spotlight::SystemRoundsWindows()) {
             RECT rgn_box{};
-            QVERIFY(GetWindowRgnBox(restored_hwnd, &rgn_box) != ERROR);
+            QTRY_COMPARE(GetWindowRgnBox(restored_hwnd, &rgn_box), COMPLEXREGION);
+            QCOMPARE(window.property(Spotlight::WindowCornerRadiusProperty).toInt(), 8);
         }
     }
 #endif
