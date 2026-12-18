@@ -2730,7 +2730,7 @@ TEST_CASE("TextureCache DmaImageId rejects non-packable Vulkan depth-stencil dow
     }
 
     SECTION("Non-packable host fallback rejects D24S8 and S8D24 Identity and rotated downloads") {
-        for (const auto [format, rotated] :
+        for (const auto& [format, rotated] :
              std::array<std::pair<PixelFormat, Tegra::DMA::RemapKind>, 2>{{
                  {PixelFormat::D24_UNORM_S8_UINT, Tegra::DMA::RemapKind::RotateRight1},
                  {PixelFormat::S8_UINT_D24_UNORM, Tegra::DMA::RemapKind::RotateLeft1},
@@ -2761,7 +2761,7 @@ TEST_CASE("TextureCache DmaImageId rejects non-packable Vulkan depth-stencil dow
 
     SECTION("Supported single-sample D24S8/S8D24 and single-aspect depth/color downloads still "
             "accelerate") {
-        for (const auto [format, remap] :
+        for (const auto& [format, remap] :
              std::array<std::pair<PixelFormat, Tegra::DMA::RemapKind>, 6>{{
                  {PixelFormat::D24_UNORM_S8_UINT, Tegra::DMA::RemapKind::Identity},
                  {PixelFormat::D24_UNORM_S8_UINT, Tegra::DMA::RemapKind::RotateRight1},
