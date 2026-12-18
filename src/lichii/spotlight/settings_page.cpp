@@ -1184,7 +1184,7 @@ private:
     void UpdateToolTip() {
         const int available = contentsRect().width();
         const bool elided = available > 0 && fontMetrics().horizontalAdvance(text()) > available;
-        setToolTip(elided ? text() : QString{});
+        setToolTip(elided ? QStringLiteral("<qt>%1</qt>").arg(text().toHtmlEscaped()) : QString{});
     }
 
     bool secondary;

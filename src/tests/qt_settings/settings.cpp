@@ -10,6 +10,7 @@
 #include <QFontDatabase>
 #include <QGlyphRun>
 #include <QHBoxLayout>
+#include <QHelpEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -20,6 +21,8 @@
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextDocument>
+#include <QToolTip>
 #include <QVBoxLayout>
 #include "common/fs/path_util.h"
 #include "common/fs/profile_migration.h"
@@ -355,7 +358,7 @@ private slots:
             QStringLiteral("a1b2c3d4e5f60718293a4b5c6d7e8f9000000000000000000000000000000000-"
                            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
         const QString long_detail =
-            QStringLiteral("Mod Store · %1 · by SurrogateAuthor").arg(long_version);
+            QStringLiteral("Mod Store · %1 · by <b>SurrogateAuthor</b> &amp; Co").arg(long_version);
         const QString short_detail = QStringLiteral("Mod Store · 1.0");
 
         QLabel* long_title_label = nullptr;
@@ -493,7 +496,26 @@ private slots:
         QCOMPARE(add_folder->mapTo(mod_actions, QPoint(0, 0)).y(),
                  browse->mapTo(mod_actions, QPoint(0, 0)).y());
         QCOMPARE(long_detail_label->text(), long_detail);
-        QCOMPARE(long_detail_label->toolTip(), long_detail);
+        QCOMPARE(long_detail_label->toolTip(),
+                 QStringLiteral("<qt>%1</qt>").arg(long_detail.toHtmlEscaped()));
+        // Exercise the real Qt tooltip path to verify literal markup is preserved.
+        const QPoint tip_local = long_detail_label->rect().center();
+        QHelpEvent tip_event(QEvent::ToolTip, tip_local,
+                             long_detail_label->mapToGlobal(tip_local));
+        QCoreApplication::sendEvent(long_detail_label, &tip_event);
+        QCoreApplication::processEvents();
+        QLabel* tip_label = nullptr;
+        for (auto* widget : QApplication::topLevelWidgets()) {
+            if (widget->inherits("QTipLabel")) {
+                tip_label = qobject_cast<QLabel*>(widget);
+                break;
+            }
+        }
+        QVERIFY(tip_label != nullptr);
+        QTextDocument rendered_tip;
+        rendered_tip.setHtml(tip_label->text());
+        QCOMPARE(rendered_tip.toPlainText(), long_detail);
+        QToolTip::hideText();
         QCOMPARE(short_detail_label->text(), short_detail);
         QVERIFY(short_detail_label->toolTip().isEmpty());
 
@@ -522,10 +544,14 @@ private slots:
         QCOMPARE(browse_clicks.count(), 1);
         QCOMPARE(more_clicks.count(), 1);
 
-        // Settings search still finds rows by the untruncated version ID.
+        // Settings search still finds rows by untruncated version ID and literal author text.
         auto* search = page.findChild<QLineEdit*>();
         QVERIFY(search != nullptr);
         search->setText(QStringLiteral("6d7e8f90000000"));
+        QCoreApplication::processEvents();
+        QVERIFY(long_title_label->isVisible());
+        QVERIFY(!short_detail_label->isVisible());
+        search->setText(QStringLiteral("<b>SurrogateAuthor</b>"));
         QCoreApplication::processEvents();
         QVERIFY(long_title_label->isVisible());
         QVERIFY(!short_detail_label->isVisible());
