@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -282,6 +283,12 @@ class WindowFrameTests final : public QObject {
 
 private slots:
     void TopBarAndRunningTitleBarClientFrameControls() {
+#ifdef Q_OS_MACOS
+        QVERIFY(!Spotlight::ClientFrame());
+        TestClientFrameWindow window;
+        QCOMPARE(window.WindowButtons().size(), 0);
+        QVERIFY(window.Edges() == nullptr);
+#else
         QVERIFY(Spotlight::ClientFrame());
 
         TestClientFrameWindow window;
@@ -300,6 +307,7 @@ private slots:
         host.show();
         QApplication::processEvents();
         QCOMPARE(running->findChildren<QAbstractButton*>().size(), 3);
+#endif
     }
 
 #ifdef Q_OS_WIN
@@ -516,6 +524,8 @@ private slots:
 };
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
     UISettings::values.system_title_bar.SetValue(false);
     QApplication app(argc, argv);
     WindowFrameTests tests;
