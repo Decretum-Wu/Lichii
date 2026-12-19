@@ -514,12 +514,12 @@ Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfo(GPUVAddr tic_addr, 
         throw DetachedShaderStateRequired{};
     }
     const auto handle{Tegra::Texture::TexturePair(raw, via_header_index)};
-    const bool uses_native_tiling =
-        detached_tex_pool ? detached_uses_native_tiling : gpu_memory->UsesNativeTiling();
-    const u32 index{Tegra::Texture::TextureHeaderIndex(
-        handle.first, tic_limit,
-        Tegra::Texture::UsesHeaderByteOffsetHandles(uses_native_tiling,
-                                                   Settings::GetCurrentProgramID()))};
+    const bool use_byte_offset_handles =
+        detached_tex_pool ? detached_uses_header_byte_offset_handles
+                          : Tegra::Texture::UsesHeaderByteOffsetHandles(
+                                gpu_memory->UsesNativeTiling(), Settings::GetCurrentProgramID());
+    const u32 index{
+        Tegra::Texture::TextureHeaderIndex(handle.first, tic_limit, use_byte_offset_handles)};
     Tegra::Texture::TICEntry entry;
     const auto null_2d_texture = [&entry] {
         entry.raw.fill(0);
@@ -1113,7 +1113,10 @@ bool GraphicsEnvironment::DetachFromLiveState(
         detached_replace_table = maxwell3d->replace_table;
     }
     detached_root_tables = maxwell3d->root_tables;
-    SetDetachedTexturePool(std::move(tex_pool_snapshot), gpu_memory->UsesNativeTiling());
+    SetDetachedTexturePool(
+        std::move(tex_pool_snapshot),
+        Tegra::Texture::UsesHeaderByteOffsetHandles(gpu_memory->UsesNativeTiling(),
+                                                    Settings::GetCurrentProgramID()));
 
     detached_cbuf_data.resize(total_cbuf_bytes);
     size_t cursor = 0;
@@ -1134,7 +1137,7 @@ bool GraphicsEnvironment::DetachFromLiveState(
         detached_mapped_pointers.clear();
         for (size_t index = 0; index < detached_cbufs.size(); ++index) {
             const auto& dst{detached_cbufs[index]};
-            if (dst.enabled && dst.size >= sizeof(u64)) {
+            if (dst.enabled && dst.size >= sizeof(u32)) {
                 for (u32 offset = 0; offset + sizeof(u64) <= dst.size; offset += sizeof(u64)) {
                     u64 address{};
                     std::memcpy(&address, detached_cbuf_data.data() + dst.offset + offset,
@@ -1143,6 +1146,19 @@ bool GraphicsEnvironment::DetachFromLiveState(
                         gpu_memory->IsFullyMappedRange(address, 1)) {
                         detached_mapped_pointers.insert(
                             MakeCbufKey(static_cast<u32>(index), offset));
+                    }
+                }
+                const u32 tail_offset =
+                    static_cast<u32>((dst.size / sizeof(u64)) * sizeof(u64));
+                if (dst.size - tail_offset == sizeof(u32)) {
+                    u32 low_word{};
+                    std::memcpy(&low_word, detached_cbuf_data.data() + dst.offset + tail_offset,
+                                sizeof(low_word));
+                    const u64 address = u64{low_word};
+                    if (address != 0 && gpu_memory->IsWithinGPUAddressRange(address) &&
+                        gpu_memory->IsFullyMappedRange(address, 1)) {
+                        detached_mapped_pointers.insert(
+                            MakeCbufKey(static_cast<u32>(index), tail_offset));
                     }
                 }
             }
@@ -1211,12 +1227,11 @@ u32 GraphicsEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
         ASSERT(cbuf.enabled);
         u32 value{};
         if (cbuf_offset < cbuf.size) {
-            const size_t available =
-                (std::min)(sizeof(u32), static_cast<size_t>(cbuf.size - cbuf_offset));
-            if (cbuf.offset + cbuf_offset + available > detached_cbuf_data.size()) {
+            if (cbuf.size - cbuf_offset < sizeof(u32) ||
+                cbuf.offset + cbuf_offset + sizeof(u32) > detached_cbuf_data.size()) {
                 throw DetachedShaderStateRequired{};
             }
-            std::memcpy(&value, detached_cbuf_data.data() + cbuf.offset + cbuf_offset, available);
+            std::memcpy(&value, detached_cbuf_data.data() + cbuf.offset + cbuf_offset, sizeof(u32));
         }
         cbuf_values.emplace(key, value);
         return value;

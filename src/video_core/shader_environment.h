@@ -121,12 +121,13 @@ public:
         texture_pool_flushed = true;
     }
 
-    /// Sets an immutable descriptor pool snapshot and host tiling mode captured on the GPU thread
-    /// so detached background translation reads descriptors without touching live guest memory.
+    /// Sets an immutable descriptor pool snapshot and capture-time handle-indexing mode on the GPU
+    /// thread so detached background translation reads descriptors without touching live guest
+    /// memory or reading global settings.
     void SetDetachedTexturePool(std::shared_ptr<const std::vector<u8>> snapshot,
-                                bool uses_native_tiling) noexcept {
+                                bool uses_header_byte_offset_handles) noexcept {
         detached_tex_pool = std::move(snapshot);
-        detached_uses_native_tiling = uses_native_tiling;
+        detached_uses_header_byte_offset_handles = uses_header_byte_offset_handles;
         texture_pool_flushed = true;
     }
 
@@ -208,7 +209,7 @@ protected:
     bool has_hle_engine_state = false;
     bool texture_pool_flushed = false;
     std::shared_ptr<const std::vector<u8>> detached_tex_pool;
-    bool detached_uses_native_tiling = false;
+    bool detached_uses_header_byte_offset_handles = false;
 };
 
 class GraphicsEnvironment final : public GenericEnvironment {

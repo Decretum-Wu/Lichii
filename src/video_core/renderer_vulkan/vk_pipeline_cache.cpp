@@ -1394,8 +1394,8 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
         const bool nonblocking_async =
             use_asynchronous_shaders && NativeMode() != NativePendingMode::Wait;
         if (nonblocking_async) {
-            if (auto ready = scheduled_compute_prebuild->TryTakeReady(key); ready && *ready) {
-                for (auto& [stored_lookup, stored_entry] : (*ready)->entries) {
+            if (auto ready = scheduled_compute_prebuild->TakeIfReadyOrCancel(key)) {
+                for (auto& [stored_lookup, stored_entry] : ready->entries) {
                     CacheBuiltComputePipeline(compute_cache, stored_lookup,
                                               std::move(stored_entry));
                 }
@@ -3617,7 +3617,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     ShaderPools& pools, const GraphicsPipelineCacheKey& key,
     std::span<Shader::Environment* const> envs, PipelineStatistics* statistics,
     bool build_in_parallel, std::shared_ptr<ShaderPools> emit_pools,
-    ParallelTranslation* parallel) {
+    ParallelTranslation* parallel, bool* retryable_failure) {
     // Kept outside `try` so `pools` (*owned_emit_pools) stays alive through `catch` diagnostics
     // and is returned to `spare_pools` only after unwinding finishes.
     std::shared_ptr<ShaderPools> owned_emit_pools = std::move(emit_pools);
@@ -4388,6 +4388,10 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     }
     return nullptr;
 } catch (const Shader::Exception& exception) {
+    if (retryable_failure != nullptr) {
+        *retryable_failure = true;
+        return nullptr;
+    }
     auto hash = key.Hash();
     size_t env_index{0};
     for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
@@ -4684,6 +4688,34 @@ PipelineCache::AsyncSubmitResult PipelineCache::StartAsyncGraphicsPipeline(
         pending_async_snapshot_bytes >= MaxPendingSnapshotBytes) {
         return AsyncSubmitResult::DeferredQueueFull;
     }
+    const auto& tex_header = maxwell3d->regs.tex_header;
+    const u64 incoming_pool_bytes = VideoCommon::TexturePoolBytes(tex_header.limit);
+    const std::optional<u64> pool_last =
+        VideoCommon::TexturePoolLastAddress(tex_header.Address(), tex_header.limit);
+    if (!VideoCommon::CanFlushTexturePool(tex_header.limit) || !pool_last ||
+        !gpu_memory->IsWithinGPUAddressRange(*pool_last)) {
+        return AsyncSubmitResult::Unsupported;
+    }
+    size_t incoming_snapshot_bytes = static_cast<size_t>(incoming_pool_bytes);
+    for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
+        if (graphics_key.unique_hashes[index] == 0) {
+            continue;
+        }
+        const size_t stage_index = index == 0 ? 0 : index - 1;
+        for (const auto& cbuf : maxwell3d->state.shader_stages[stage_index].const_buffers) {
+            if (!cbuf.enabled || cbuf.size == 0) {
+                continue;
+            }
+            if (cbuf.size > Tegra::Engines::Maxwell3D::Regs::MaxConstBufferSize) {
+                return AsyncSubmitResult::Unsupported;
+            }
+            incoming_snapshot_bytes += cbuf.size;
+        }
+    }
+    if (incoming_snapshot_bytes > MaxPendingSnapshotBytes ||
+        pending_async_snapshot_bytes > MaxPendingSnapshotBytes - incoming_snapshot_bytes) {
+        return AsyncSubmitResult::DeferredQueueFull;
+    }
     const auto setup_begin = std::chrono::steady_clock::now();
     // Heap-allocate before filling so `environments->env_ptrs` never dangles when moved.
     auto environments = std::make_unique<GraphicsEnvironments>();
@@ -4769,11 +4801,11 @@ PipelineCache::AsyncSubmitResult PipelineCache::StartAsyncGraphicsPipeline(
                 if (use_emit_pools) {
                     raw_entry->pipeline = CreateGraphicsPipeline(
                         pools, raw_entry->key, raw_entry->environments->Span(), nullptr, true,
-                        std::move(emit_pools), nullptr);
+                        std::move(emit_pools), nullptr, &raw_entry->requires_synchronous_retry);
                 } else {
-                    raw_entry->pipeline = CreateGraphicsPipeline(pools, raw_entry->key,
-                                                                 raw_entry->environments->Span(),
-                                                                 nullptr, true, nullptr, nullptr);
+                    raw_entry->pipeline = CreateGraphicsPipeline(
+                        pools, raw_entry->key, raw_entry->environments->Span(), nullptr, true,
+                        nullptr, nullptr, &raw_entry->requires_synchronous_retry);
                 }
             } catch (const VideoCommon::DetachedShaderStateRequired&) {
                 // Discard this attempt. The next draw requesting the key translates on the

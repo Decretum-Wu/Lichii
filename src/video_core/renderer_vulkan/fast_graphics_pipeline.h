@@ -100,22 +100,48 @@ inline void HashStageCreateInfo(GplKeyWriter& writer, const VkPipelineShaderStag
     writer.Add(raster.depthBiasClamp);
     writer.Add(raster.depthBiasSlopeFactor);
     writer.Add(raster.lineWidth);
+    bool dynamic_conservative_mode = false;
+    bool dynamic_line_rasterization_mode = false;
+    bool dynamic_line_stipple_enable = false;
+    bool dynamic_line_stipple = false;
+    if (whole.pDynamicState) {
+        for (u32 i = 0; i < whole.pDynamicState->dynamicStateCount; ++i) {
+            switch (whole.pDynamicState->pDynamicStates[i]) {
+            case VK_DYNAMIC_STATE_CONSERVATIVE_RASTERIZATION_MODE_EXT:
+                dynamic_conservative_mode = true;
+                break;
+            case VK_DYNAMIC_STATE_LINE_RASTERIZATION_MODE_EXT:
+                dynamic_line_rasterization_mode = true;
+                break;
+            case VK_DYNAMIC_STATE_LINE_STIPPLE_ENABLE_EXT:
+                dynamic_line_stipple_enable = true;
+                break;
+            case VK_DYNAMIC_STATE_LINE_STIPPLE_EXT:
+                dynamic_line_stipple = true;
+                break;
+            default:
+                break;
+            }
+        }
+    }
     for (const auto* next = static_cast<const VkBaseInStructure*>(raster.pNext); next != nullptr;
          next = next->pNext) {
         writer.Add(next->sType);
         if (next->sType == VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_EXT) {
             const auto* line =
                 reinterpret_cast<const VkPipelineRasterizationLineStateCreateInfoEXT*>(next);
-            writer.Add(line->lineRasterizationMode);
-            writer.Add(line->stippledLineEnable);
-            writer.Add(line->lineStippleFactor);
-            writer.Add(line->lineStipplePattern);
+            writer.Add(dynamic_line_rasterization_mode ? VK_LINE_RASTERIZATION_MODE_DEFAULT_EXT
+                                                       : line->lineRasterizationMode);
+            writer.Add(dynamic_line_stipple_enable ? VkBool32{VK_FALSE} : line->stippledLineEnable);
+            writer.Add(dynamic_line_stipple ? u32{0} : line->lineStippleFactor);
+            writer.Add(dynamic_line_stipple ? u16{0} : line->lineStipplePattern);
         } else if (next->sType ==
                    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_CONSERVATIVE_STATE_CREATE_INFO_EXT) {
             const auto* cons =
                 reinterpret_cast<const VkPipelineRasterizationConservativeStateCreateInfoEXT*>(
                     next);
-            writer.Add(cons->conservativeRasterizationMode);
+            writer.Add(dynamic_conservative_mode ? VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT
+                                                 : cons->conservativeRasterizationMode);
             writer.Add(cons->extraPrimitiveOverestimationSize);
         } else if (next->sType ==
                    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT) {
@@ -300,9 +326,6 @@ inline void HashStageCreateInfo(GplKeyWriter& writer, const VkPipelineShaderStag
     result.shader_libraries[0] = get_pre_raster();
     result.shader_libraries[1] = fragment.valid() ? fragment.get() : get_fragment();
     if (!result.shader_libraries[0] || !result.shader_libraries[1]) {
-        if (library_cache) {
-            library_cache->RecordFallback();
-        }
         throw vk::Exception{VK_ERROR_INITIALIZATION_FAILED};
     }
     result.interface_libraries[1] =

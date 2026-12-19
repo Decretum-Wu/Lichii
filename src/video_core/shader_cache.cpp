@@ -194,6 +194,8 @@ void ShaderCache::WaitForInvalidatedAsyncTranslations(
         if (cancel) {
             cancel();
         }
+    }
+    for (const auto& activity : matches) {
         std::unique_lock lock{activity->mutex};
         activity->cv.wait(lock, [&] { return activity->cpu_done; });
     }

@@ -4559,6 +4559,9 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, Common::ThreadWork
             if (exception.GetResult() == VK_ERROR_DEVICE_LOST) {
                 throw;
             }
+            if (library_cache) {
+                library_cache->RecordFallback();
+            }
             LOG_WARNING(Render_Vulkan,
                         "Fast-linking graphics pipeline {:016x} failed ({}); building it whole",
                         key.Hash(), exception.what());
