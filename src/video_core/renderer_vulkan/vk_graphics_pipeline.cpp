@@ -21,6 +21,7 @@
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 
 #include "common/bit_field.h"
+#include "common/cityhash.h"
 #include "common/zstd_compression.h"
 #include "video_core/renderer_vulkan/fast_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
@@ -665,6 +666,7 @@ GraphicsPipeline::GraphicsPipeline(
     GuestDescriptorQueue& guest_descriptor_queue_, DescriptorBufferRing& descriptor_buffer_ring_,
     const PipelineBuildQueue& build_queue,
     Common::ThreadWorker* fragment_workers,
+    GraphicsPipelineLibraryCache* library_cache_,
     PipelineStatistics* pipeline_statistics, RenderPassCache& render_pass_cache,
     const GraphicsPipelineCacheKey& key_, std::array<std::vector<u32>, NUM_STAGES> stages,
     const std::array<const Shader::Info*, NUM_STAGES>& infos,
@@ -674,6 +676,7 @@ GraphicsPipeline::GraphicsPipeline(
       pipeline_cache(pipeline_cache_), binaries{binaries_}, scheduler{scheduler_},
       guest_descriptor_queue{guest_descriptor_queue_},
       descriptor_buffer_ring{descriptor_buffer_ring_}, spirv{std::move(stages)},
+      library_cache{library_cache_},
       worker_only_build{build_queue.jobs && static_cast<bool>(emit_stages)},
       mesh_emulation{std::move(mesh_emulation_)} {
     for (size_t i = 0; i < key.state.color_formats.size(); ++i) {
@@ -1131,6 +1134,11 @@ GraphicsPipeline::GraphicsPipeline(
             for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
                 if (spirv[stage].empty()) {
                     continue;
+                }
+                if (library_cache) {
+                    spirv_hashes[stage] =
+                        Common::CityHash128(reinterpret_cast<const char*>(spirv[stage].data()),
+                                            spirv[stage].size() * sizeof(u32));
                 }
                 spv_modules[stage] =
                     BuildGuestShader(device, spirv[stage], key.unique_hashes[stage + 1]);
@@ -4537,9 +4545,15 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, Common::ThreadWork
         shader_stages.size() == 2 && shader_stages[0].stage == VK_SHADER_STAGE_VERTEX_BIT &&
         shader_stages[1].stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
         try {
+            const std::array<u128, 2> stage_spirv_hashes{spirv_hashes[0],
+                                                         spirv_hashes[NUM_STAGES - 1]};
+            const std::array<u64, 2> stage_shader_names{key.unique_hashes[1],
+                                                        key.unique_hashes[5]};
             auto linked = BuildFastLinkedGraphicsPipeline(logical, *pipeline_cache, pipeline_ci,
-                                                          *fragment_workers);
-            linked_libraries = std::move(linked.libraries);
+                                                          *fragment_workers, library_cache,
+                                                          stage_spirv_hashes, stage_shader_names);
+            interface_libraries = std::move(linked.interface_libraries);
+            shader_libraries = std::move(linked.shader_libraries);
             pipeline = std::move(linked.pipeline);
         } catch (const vk::Exception& exception) {
             if (exception.GetResult() == VK_ERROR_DEVICE_LOST) {

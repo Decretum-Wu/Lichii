@@ -3223,6 +3223,9 @@ void PipelineCache::TickFrame(bool allow_evict) {
     ++frame_count;
     native_wait_budget_us =
         static_cast<s64>(Settings::values.native_pipeline_wait_ms.GetValue()) * 1000;
+    if (fragment_library_workers) {
+        graphics_libraries.Report();
+    }
     if (!async_runtime_builds.empty()) {
         std::vector<GraphicsPipelineCacheKey> ready_keys;
         for (const auto& [key, entry] : async_runtime_builds) {
@@ -3253,6 +3256,9 @@ void PipelineCache::TickFrame(bool allow_evict) {
     constexpr u64 EvictCheckFrames = 600;
     if (allow_evict && frame_count % EvictCheckFrames == 0) {
         EvictUnusedPipelines();
+        if (fragment_library_workers) {
+            graphics_libraries.PruneUnused();
+        }
     }
     constexpr u64 PrebuildCheckFrames = 60;
     if (prebuild_load_begin && scheduled_prebuild && frame_count % PrebuildCheckFrames == 0) {
@@ -3567,7 +3573,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::RebuildGraphicsPipeline(KeptGra
     auto pipeline = std::make_unique<GraphicsPipeline>(
         scheduler, buffer_cache, texture_cache, vulkan_pipeline_cache, pipeline_binaries.get(),
         &shader_notify, device, descriptor_pool, guest_descriptor_queue, descriptor_buffer_ring,
-        BuildQueue(true, bytes), fragment_library_workers.get(), nullptr, render_pass_cache,
+        BuildQueue(true, bytes), fragment_library_workers.get(),
+        fragment_library_workers ? &graphics_libraries : nullptr, nullptr, render_pass_cache,
         graphics_key,
         std::array<std::vector<u32>, Maxwell::MaxShaderStage>{}, infos, std::move(emit),
         std::move(kept.mesh_emulation));
@@ -4326,7 +4333,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         scheduler, buffer_cache, texture_cache, vulkan_pipeline_cache, pipeline_binaries.get(),
         &shader_notify, device, descriptor_pool, guest_descriptor_queue, descriptor_buffer_ring,
         BuildQueue(build_in_parallel, defer_emission ? deferred_ir_bytes : 0),
-        fragment_library_workers.get(), statistics, render_pass_cache, key, std::move(stage_spirv),
+        fragment_library_workers.get(),
+        fragment_library_workers ? &graphics_libraries : nullptr, statistics, render_pass_cache,
+        key, std::move(stage_spirv),
         infos, std::move(emit_stages),
         std::move(mesh_emulation));
     pipeline->SetMappedPointers(std::move(mapped_pointers));

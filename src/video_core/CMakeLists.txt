@@ -223,6 +223,8 @@ add_library(video_core STATIC
     renderer_vulkan/nx2_list_slots.h
     renderer_vulkan/pipeline_build.h
     renderer_vulkan/fast_graphics_pipeline.h
+    renderer_vulkan/vk_pipeline_library.cpp
+    renderer_vulkan/vk_pipeline_library.h
     renderer_vulkan/pipeline_build_failure.cpp
     renderer_vulkan/pipeline_build_failure.h
     renderer_vulkan/pipeline_build_trace.h
@@ -252,6 +254,7 @@ add_library(video_core STATIC
     renderer_vulkan/vk_fsr4_upscaler.h
     vulkan_common/descriptor_limits.h
     vulkan_common/device_buffer_pool.h
+    vulkan_common/graphics_pipeline_library_policy.h
     vulkan_common/integrated_vram_cap.h
     vulkan_common/ffx_files.h
     vulkan_common/ffx_runtime.cpp
