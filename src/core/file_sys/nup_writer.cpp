@@ -2328,7 +2328,8 @@ Metadata ProbeNupMetadata(const fs::path& archive) {
     if (!file) {
         return out;
     }
-    FileSys::NupContainer nup{file};
+    FileSys::NupContainer nup{file, NupContainer::DefaultCacheCap, {},
+                              NupContainer::MetadataMode::AsStored};
     if (nup.GetStatus() != Loader::ResultStatus::Success || nup.GetPackages().empty()) {
         return out;
     }
@@ -2389,7 +2390,8 @@ EditResult EditNupMetadata(const fs::path& archive, const MetadataEdit& edit,
         if (!file) {
             return fail(EditResult::IoError, "cannot open " + ToUtf8(archive));
         }
-        FileSys::NupContainer nup{file};
+        FileSys::NupContainer nup{file, NupContainer::DefaultCacheCap, {},
+                                  NupContainer::MetadataMode::AsStored};
         if (nup.GetStatus() != Loader::ResultStatus::Success || nup.GetPackages().empty()) {
             return fail(EditResult::InvalidSource, "not a valid NUP file: " + ToUtf8(archive));
         }

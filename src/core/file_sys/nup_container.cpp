@@ -227,10 +227,54 @@ enum MetaType : u16 {
     MetaDisplayVersion = 0x0004,
     MetaTitleName = 0x0005,
     MetaPublisher = 0x0006,
+    MetaBuildId = 0x0007,
     MetaSourceDump = 0x0008,
     MetaLocalizedTitles = 0x0009,
     MetaLocalizedIcons = 0x000A,
 };
+
+bool HasShiftedMetadata(std::span<const u8> block) {
+    std::array<std::string_view, MetaIcon + 1> fields{};
+    bool marked = false;
+    while (block.size() >= TlvHeaderSize) {
+        TlvHeader header;
+        std::memcpy(&header, block.data(), sizeof(header));
+        block = block.subspan(TlvHeaderSize);
+        if (header.size > block.size()) {
+            return false;
+        }
+        if (header.type == 0 || (header.type == MetaBuildId && header.size != 32)) {
+            marked = true;
+        }
+        if (header.type < fields.size()) {
+            fields[header.type] = {reinterpret_cast<const char*>(block.data()), header.size};
+        }
+        block = block.subspan(header.size);
+    }
+
+    const auto is_icon = [](std::string_view data) {
+        return data.starts_with("\xFF\xD8") || data.starts_with("\x89PNG") ||
+               (data.starts_with("RIFF") && data.size() >= 12 && data.substr(8, 4) == "WEBP");
+    };
+    const auto is_nacp = [&](std::string_view data) {
+        if (data.size() != sizeof(RawNACP) || is_icon(data)) {
+            return false;
+        }
+        if (!data.starts_with("META")) {
+            return true;
+        }
+        u32_le aci_offset;
+        std::memcpy(&aci_offset, data.data() + 0x70, sizeof(aci_offset));
+        return aci_offset > data.size() - 4 || data.substr(aci_offset, 4) != "ACI0";
+    };
+    if (is_nacp(fields[MetaNpdm]) != is_nacp(fields[MetaNacp])) {
+        return is_nacp(fields[MetaNpdm]);
+    }
+    if (is_icon(fields[MetaNacp]) != is_icon(fields[MetaIcon])) {
+        return is_icon(fields[MetaNacp]);
+    }
+    return marked;
+}
 
 bool Sha256(const u8* data, std::size_t size, std::array<u8, 0x20>& out) {
     unsigned int length = 0;
@@ -749,7 +793,7 @@ bool NupContainer::IsNupFile(const VirtualFile& file) {
 }
 
 NupContainer::NupContainer(VirtualFile file_, std::size_t memory_cache_cap,
-                           std::filesystem::path spill_dir_)
+                           std::filesystem::path spill_dir_, MetadataMode metadata_mode)
     : file(std::move(file_)), cache(std::make_shared<NupDecompressCache>()) {
     cache->cap = memory_cache_cap;
     cache->spill_budget = SpillBudget(file != nullptr ? file->GetSize() : 0);
@@ -761,7 +805,7 @@ NupContainer::NupContainer(VirtualFile file_, std::size_t memory_cache_cap,
     if (file == nullptr) {
         return;
     }
-    if (Parse()) {
+    if (Parse(metadata_mode)) {
         status = Loader::ResultStatus::Success;
     } else if (status == Loader::ResultStatus::ErrorNullFile) {
         status = Loader::ResultStatus::ErrorNUPBadFormat;
@@ -770,7 +814,7 @@ NupContainer::NupContainer(VirtualFile file_, std::size_t memory_cache_cap,
 
 NupContainer::~NupContainer() = default;
 
-bool NupContainer::Parse() {
+bool NupContainer::Parse(MetadataMode metadata_mode) {
     if (file->GetSize() < SuperblockSize) {
         status = Loader::ResultStatus::ErrorNUPBadFormat;
         return false;
@@ -926,7 +970,7 @@ bool NupContainer::Parse() {
     }
 
     for (auto& package : packages) {
-        if (!ParseMeta(package)) {
+        if (!ParseMeta(package, metadata_mode)) {
             status = Loader::ResultStatus::ErrorNUPBadFormat;
             return false;
         }
@@ -985,7 +1029,7 @@ bool NupContainer::ValidateDirTree() const {
     return true;
 }
 
-bool NupContainer::ParseMeta(PackageInfo& package) {
+bool NupContainer::ParseMeta(PackageInfo& package, MetadataMode metadata_mode) {
     if (package.meta_offset == 0) {
         return true;
     }
@@ -994,6 +1038,7 @@ bool NupContainer::ParseMeta(PackageInfo& package) {
     if (block.size() != package.meta_size) {
         return false;
     }
+    const bool shifted = metadata_mode == MetadataMode::AutoDetect && HasShiftedMetadata(block);
     std::size_t pos = 0;
     while (pos + TlvHeaderSize <= block.size()) {
         TlvHeader header{};
@@ -1004,6 +1049,9 @@ bool NupContainer::ParseMeta(PackageInfo& package) {
         }
         const u8* payload = block.data() + pos;
         pos += header.size;
+        if (shifted && header.type < MetaLocalizedIcons) {
+            ++header.type;
+        }
         switch (header.type) {
         case MetaNpdm:
             package.npdm.assign(payload, payload + header.size);
