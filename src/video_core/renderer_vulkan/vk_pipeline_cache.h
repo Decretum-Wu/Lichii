@@ -232,6 +232,13 @@ struct ComputePipelineCacheEntry {
                                        const ComputePipelineCacheKey& key) const;
 };
 
+struct ComputePrebuildBatch {
+    std::vector<std::pair<ComputePipelineLookupKey, ComputePipelineCacheEntry>> entries;
+
+    void Build();
+    [[nodiscard]] bool Failed() const noexcept;
+};
+
 class PipelineCache : public VideoCommon::ShaderCache {
 public:
     explicit PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, const Device& device,
@@ -483,6 +490,8 @@ private:
     /// IR of the pipelines whose job emits their SPIR-V
     QueuedIrBudget queued_ir{VideoCommon::DefaultShaderJobBudget()};
     std::optional<ScheduledPrebuild<GraphicsPipelineCacheKey, GraphicsPipeline>> scheduled_prebuild;
+    std::optional<ScheduledPrebuild<ComputePipelineCacheKey, ComputePrebuildBatch>>
+        scheduled_compute_prebuild;
     /// When the boot load that started the background prebuild began, until the prebuild is done
     std::optional<std::chrono::steady_clock::time_point> prebuild_load_begin;
 
@@ -542,7 +551,9 @@ private:
     std::unordered_set<u64> incomplete_prebuilds;
     std::mutex incomplete_prebuilds_mutex;
     std::unordered_map<u64, u8> used_pipelines; ///< Key hash -> sessions since it was last used
+    std::unordered_map<u64, u8> used_compute_pipelines; ///< Compute key hash -> sessions since used
     std::unordered_set<const GraphicsPipeline*> used_this_session;
+    std::unordered_set<u64> used_compute_this_session;
     std::chrono::steady_clock::time_point used_pipelines_saved{};
     void SaveUsedPipelines();
 

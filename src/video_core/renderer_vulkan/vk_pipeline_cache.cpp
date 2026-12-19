@@ -1108,14 +1108,18 @@ u8 MaxUsedPipelineAge(const Device& device) {
 // memory built before the game started; the list is only saved at exit or after two minutes, so a
 // boot that ran out of memory never saved one and the next boot did the same.
 constexpr size_t MaxPipelinesWithoutUsedList = 3000;
+// Without a compute used list (first boot on an older cache), build at most the newest 512
+// compute pipelines synchronously at boot and move the rest to background prebuild.
+constexpr size_t MaxComputeWithoutUsedList = 512;
 
 // Shader cache v2: bytes a job's stage is taken to hold for the scheduler's budget. EGLA-80
 // measured ~100 MiB of commit per driver compile in flight (24 at once held ~2.5 GB more than
-// idle). A translation's IR pools grow with the program; first guesses until measured.
+// idle). A translation's IR pools grow with the program; calibrated so large caches saturate
+// multi-core CPUs without exceeding the scheduler memory budget.
 constexpr u64 DriverCompileBytes = u64{96} << 20;
 
 u64 TranslationBytes(u64 record_bytes) {
-    return std::clamp<u64>(record_bytes * 512, u64{8} << 20, u64{512} << 20);
+    return std::clamp<u64>(record_bytes * 64, u64{4} << 20, u64{128} << 20);
 }
 
 u64 IrBytes(std::span<const Shader::IR::Program> programs) {
@@ -1204,11 +1208,30 @@ PipelineCache::~PipelineCache() {
     }
 }
 
+void ComputePrebuildBatch::Build() {
+    for (auto& [lookup, entry] : entries) {
+        if (entry.pipeline) {
+            entry.pipeline->Build();
+        }
+    }
+}
+
+bool ComputePrebuildBatch::Failed() const noexcept {
+    for (const auto& [lookup, entry] : entries) {
+        if (entry.pipeline && entry.pipeline->IsBound()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void PipelineCache::SaveUsedPipelines() {
     used_pipelines_saved = std::chrono::steady_clock::now();
     // A session too short to say what the game uses (a boot to the menu) keeps the old list.
     constexpr size_t MinimumUsed = 64;
-    if (!cache_v2 || used_this_session.size() + used_and_evicted.size() < MinimumUsed) {
+    constexpr size_t MinimumUsedCompute = 16;
+    if (!cache_v2 || (used_this_session.size() + used_and_evicted.size() < MinimumUsed &&
+                      used_compute_this_session.size() < MinimumUsedCompute)) {
         return;
     }
     // This session's record, written by the cache's thread; older sessions keep theirs.
@@ -1222,6 +1245,9 @@ void PipelineCache::SaveUsedPipelines() {
                             used_and_evicted.end());
     std::ranges::sort(record.pipelines);
     record.pipelines.erase(std::ranges::unique(record.pipelines).begin(), record.pipelines.end());
+    record.compute_pipelines.assign(used_compute_this_session.begin(),
+                                    used_compute_this_session.end());
+    std::ranges::sort(record.compute_pipelines);
     cache_v2->Writer().Append(VideoCommon::ShaderCacheV2::RecordKind::Used, used_session_key,
                               VideoCommon::ShaderCacheV2::EncodeUsed(record));
 }
@@ -1364,6 +1390,18 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
     };
     const ComputePipelineLookupKey lookup{DispatchLookupKey(key)};
     auto it{FindComputePipeline(compute_cache, lookup)};
+    if (it == compute_cache.end() && scheduled_compute_prebuild) {
+        std::optional<std::chrono::steady_clock::duration> waited;
+        if (auto prebuilt = scheduled_compute_prebuild->Take(key, &waited)) {
+            if (waited) {
+                ReportRuntimePipeline(RuntimeBuild::Prebuild, *waited);
+            }
+            for (auto& [stored_lookup, stored_entry] : prebuilt->entries) {
+                CacheBuiltComputePipeline(compute_cache, stored_lookup, std::move(stored_entry));
+            }
+            it = FindComputePipeline(compute_cache, lookup);
+        }
+    }
     const bool is_new{it == compute_cache.end()};
     if (is_new) {
         auto created{CreateComputePipeline(key, shader)};
@@ -1448,6 +1486,13 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
     ComputePipeline* const result =
         entry->Get(kepler_compute->IsNativeMode(),
                    kepler_compute->regs.code_loc.Address() + qmd.program_start, key);
+    if (result != nullptr) {
+        constexpr auto save_interval = std::chrono::seconds{15};
+        if (used_compute_this_session.insert(key.Hash()).second &&
+            std::chrono::steady_clock::now() - used_pipelines_saved > save_interval) {
+            SaveUsedPipelines();
+        }
+    }
     if (result != nullptr && kepler_compute->IsNativeMode()) {
         const u64 schema_gen = VideoCommon::Nx2ComputeWrites::Generation();
         const u64 code_addr = kepler_compute->regs.code_loc.Address() + qmd.program_start;
@@ -1492,6 +1537,9 @@ ComputePipeline* PipelineCache::UnlentComputePipeline(u64& native_key) {
         VideoCommon::StutterTrace::CountLookup(VideoCommon::StutterTrace::Lookup::ComputePrebuilt);
     }
     ComputePipeline* const result = entry.pipeline.get();
+    if (result != nullptr) {
+        used_compute_this_session.insert(key.Hash());
+    }
     if (result != nullptr && kepler_compute->IsNativeMode()) {
         const u64 schema_gen = VideoCommon::Nx2ComputeWrites::Generation();
         const u64 code_addr = kepler_compute->regs.code_loc.Address() + qmd.program_start;
@@ -1592,6 +1640,8 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     std::vector<u64> expired_sessions;
     used_pipelines =
         UsedPipelinesFromLog(log_v2->parsed.live, MaxUsedPipelineAge(device), expired_sessions);
+    used_compute_pipelines =
+        UsedComputePipelinesFromLog(log_v2->parsed.live, MaxUsedPipelineAge(device));
     for (const u64 session : expired_sessions) {
         cache_v2->Writer().Append(CacheV2::RecordKind::Tombstone, session,
                                   CacheV2::TombstonePayload(CacheV2::RecordKind::Used));
@@ -1687,6 +1737,7 @@ void PipelineCache::ReturnPools(std::shared_ptr<ShaderPools> pools) {
 
 void PipelineCache::StopBackgroundJobs() {
     scheduled_prebuild.reset();
+    scheduled_compute_prebuild.reset();
     DrainAsyncRuntimeBuilds();
 }
 
@@ -1711,7 +1762,10 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::TranslateCachedGraphics(
             envs = std::move(read);
         }};
     VideoCommon::ReadPipelinePayload(payload, read_compute, read_graphics);
-    ShaderPools pools;
+    auto pools = TakeSparePools();
+    SCOPE_EXIT {
+        ReturnPools(std::move(pools));
+    };
     boost::container::static_vector<Shader::Environment*, Maxwell::MaxShaderProgram> env_ptrs;
     for (auto& env : envs) {
         env_ptrs.push_back(&env);
@@ -1721,7 +1775,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::TranslateCachedGraphics(
     SCOPE_EXIT {
         t_dropped_unmapped_pointer_word = nullptr;
     };
-    auto pipeline{CreateGraphicsPipeline(pools, key, MakeSpan(env_ptrs), statistics, false)};
+    auto pipeline{CreateGraphicsPipeline(*pools, key, MakeSpan(env_ptrs), statistics, false)};
     if (dropped) {
         // The record froze a storage pointer the capture saw null (graphics translations aren't
         // rebuilt when it fills, compute ones are): captured again when the game draws it.
@@ -1758,11 +1812,15 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
     // stopped load cancels both; the workers stay for the game.
     const VideoCommon::ShaderJobBatch boot = jobs.CreateBatch();
     scheduled_prebuild.emplace(jobs);
+    scheduled_compute_prebuild.emplace(jobs);
     prebuild_load_begin.reset();
     const std::stop_callback cancel_load{
-        stop_loading, [&jobs, boot, prebuild = scheduled_prebuild->Batch()] {
+        stop_loading,
+        [&jobs, boot, prebuild = scheduled_prebuild->Batch(),
+         compute_prebuild = scheduled_compute_prebuild->Batch()] {
             jobs.Cancel(boot);
             jobs.Cancel(prebuild);
+            jobs.Cancel(compute_prebuild);
         }};
 
     struct {
@@ -2014,7 +2072,93 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
         prebuild.push_back(prebuild_record(index, key));
     }
 
-    for (auto& [key, indices] : compute_keys) {
+    struct ComputePrebuildEntry {
+        ComputePipelineCacheKey key;
+        struct RecordRef {
+            u64 record_key;
+            u64 offset;
+            u64 payload_size;
+            std::vector<u8> payload;
+        };
+        std::vector<RecordRef> records;
+        u64 largest_payload{};
+        u64 total_payload{};
+        bool older_used{};
+        u8 age{};
+    };
+    std::vector<std::pair<ComputePipelineCacheKey, std::vector<size_t>>> boot_compute;
+    std::vector<ComputePrebuildEntry> deferred_compute;
+    const auto make_compute_prebuild = [&records](const ComputePipelineCacheKey& key,
+                                                  const std::vector<size_t>& indices,
+                                                  bool older_used, u8 age) {
+        ComputePrebuildEntry entry{.key = key, .older_used = older_used, .age = age};
+        entry.records.reserve(indices.size());
+        for (const size_t index : indices) {
+            const CacheV2::LogRecord& record = *records[index];
+            const u64 sz = record.payload.size();
+            entry.largest_payload = std::max(entry.largest_payload, sz);
+            entry.total_payload += sz;
+            entry.records.push_back({
+                .record_key = record.key,
+                .offset = record.offset,
+                .payload_size = sz,
+                .payload = record.offset == 0 ? std::vector<u8>(record.payload.begin(),
+                                                                record.payload.end())
+                                              : std::vector<u8>{},
+            });
+        }
+        return entry;
+    };
+    if (build_all) {
+        for (auto& [key, indices] : compute_keys) {
+            boot_compute.emplace_back(key, std::move(indices));
+        }
+    } else if (used_compute_pipelines.empty()) {
+        // Without a compute used list (first boot on an existing cache), boot the newest compute
+        // keys synchronously and move older ones to background prebuild.
+        std::vector<std::pair<size_t, ComputePipelineCacheKey>> ordered;
+        ordered.reserve(compute_keys.size());
+        for (const auto& [key, indices] : compute_keys) {
+            ordered.emplace_back(indices.back(), key);
+        }
+        std::ranges::sort(ordered, std::ranges::greater{},
+                          [](const auto& item) { return item.first; });
+        for (size_t i = 0; i < ordered.size(); ++i) {
+            auto& indices = compute_keys.at(ordered[i].second);
+            if (i < MaxComputeWithoutUsedList) {
+                boot_compute.emplace_back(ordered[i].second, std::move(indices));
+            } else {
+                deferred_compute.push_back(
+                    make_compute_prebuild(ordered[i].second, indices, false, 0));
+            }
+        }
+    } else {
+        std::vector<ComputePrebuildEntry> older_compute;
+        std::vector<ComputePrebuildEntry> unused_compute;
+        for (auto& [key, indices] : compute_keys) {
+            const auto used_age = used_compute_pipelines.find(key.Hash());
+            if (used_age != used_compute_pipelines.end() &&
+                used_age->second < AwaitedUsedSessions) {
+                boot_compute.emplace_back(key, std::move(indices));
+            } else if (used_age != used_compute_pipelines.end()) {
+                older_compute.push_back(
+                    make_compute_prebuild(key, indices, true, used_age->second));
+            } else {
+                unused_compute.push_back(make_compute_prebuild(key, indices, false, 0));
+            }
+        }
+        std::ranges::stable_sort(older_compute, {}, &ComputePrebuildEntry::age);
+        deferred_compute.reserve(older_compute.size() + unused_compute.size());
+        for (auto& entry : older_compute) {
+            deferred_compute.push_back(std::move(entry));
+        }
+        for (auto& entry : unused_compute) {
+            deferred_compute.push_back(std::move(entry));
+        }
+    }
+    const size_t deferred_compute_count = deferred_compute.size();
+
+    for (auto& [key, indices] : boot_compute) {
         ++state.total;
         u64 largest_payload = 0;
         u64 payload_bytes = 0;
@@ -2043,7 +2187,10 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
                             unreadable(record, e.what());
                         }
                     }
-                    ShaderPools pools;
+                    auto pools = TakeSparePools();
+                    SCOPE_EXIT {
+                        ReturnPools(std::move(pools));
+                    };
                     std::vector<std::pair<ComputePipelineLookupKey, ComputePipelineCacheEntry>> entries;
                     auto load = RestoreCachedComputeLayouts(
                         key, std::move(candidates), read_properties,
@@ -2052,9 +2199,9 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
                             if (context.StopRequested()) {
                                 return CachedComputeResult::Cancelled;
                             }
-                            pools.ReleaseContents();
+                            pools->ReleaseContents();
                             const bool probe = scope == CachedComputeScope::AnyLayoutOnly;
-                            auto entry = CreateComputePipeline(pools, lookup, env,
+                            auto entry = CreateComputePipeline(*pools, lookup, env,
                                                                state.statistics.get(), false,
                                                                nullptr, probe);
                             if (!entry.pipeline) {
@@ -2101,6 +2248,7 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
             },
             &boot);
     }
+    boot_compute.clear();
     compute_keys.clear();
     for (const auto& [index, key] : boot_graphics) {
         ++state.total;
@@ -2181,6 +2329,71 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
             },
             job);
     };
+    const auto add_compute_to_prebuild = [this, read_properties](
+                                             ComputePrebuildEntry& entry,
+                                             VideoCommon::ShaderJobHandle* job = nullptr) {
+        const ComputePipelineCacheKey key = entry.key;
+        const u64 cpu_bytes = TranslationBytes(entry.largest_payload) + entry.total_payload;
+        scheduled_compute_prebuild->Add(
+            key, cpu_bytes, DriverCompileBytes,
+            [this, read_properties, entry = std::move(entry)]() mutable {
+                std::vector<CachedComputeTranslation> candidates;
+                candidates.reserve(entry.records.size());
+                for (size_t i = 0; i < entry.records.size(); ++i) {
+                    auto& rec = entry.records[i];
+                    if (rec.payload.empty()) {
+                        auto read = CacheV2::ReadRecordPayload(
+                            cache_v2->Writer().File(), RecordKind::Compute, rec.record_key,
+                            rec.offset, rec.payload_size);
+                        if (!read) {
+                            continue;
+                        }
+                        rec.payload = std::move(*read);
+                    }
+                    try {
+                        candidates.push_back(ReadCachedComputeTranslation(
+                            rec.payload,
+                            VideoCommon::PipelineRecord{.begin = i, .end = i + 1, .hash = rec.record_key},
+                            entry.key));
+                    } catch (const std::ios_base::failure&) {
+                    }
+                }
+                if (candidates.empty()) {
+                    return std::unique_ptr<ComputePrebuildBatch>{};
+                }
+                auto pools = TakeSparePools();
+                SCOPE_EXIT {
+                    ReturnPools(std::move(pools));
+                };
+                auto batch_result = std::make_unique<ComputePrebuildBatch>();
+                (void)RestoreCachedComputeLayouts(
+                    entry.key, std::move(candidates), read_properties,
+                    [&](const ComputePipelineLookupKey& lookup, FileEnvironment& env,
+                        CachedComputeScope scope) {
+                        pools->ReleaseContents();
+                        const bool probe = scope == CachedComputeScope::AnyLayoutOnly;
+                        auto built =
+                            CreateComputePipeline(*pools, lookup, env, nullptr, false, nullptr,
+                                                  probe);
+                        if (!built.pipeline) {
+                            return built.depends_on_local_memory_layout
+                                       ? CachedComputeResult::ExactLayout
+                                       : CachedComputeResult::Failed;
+                        }
+                        const bool layout_dependent = scope == CachedComputeScope::ExactLayoutOnly ||
+                                                      built.depends_on_local_memory_layout;
+                        batch_result->entries.emplace_back(
+                            TranslatedComputeKey(lookup, layout_dependent), std::move(built));
+                        return layout_dependent ? CachedComputeResult::ExactLayout
+                                                : CachedComputeResult::AnyLayout;
+                    });
+                if (batch_result->entries.empty()) {
+                    return std::unique_ptr<ComputePrebuildBatch>{};
+                }
+                return batch_result;
+            },
+            job);
+    };
     // See PrebuildStartsWithBootBuilds. The older sessions' pipelines come first.
     const bool prebuild_with_boot = PrebuildStartsWithBootBuilds(
         precache, use_vulkan_pipeline_cache && !device.CanReadPipelineCacheDuringBuilds());
@@ -2195,7 +2408,16 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
             }
         }
         prebuild.clear();
-        if (deferred_pipelines != 0) {
+        for (auto& entry : deferred_compute) {
+            VideoCommon::ShaderJobHandle job;
+            const bool is_older = entry.older_used;
+            add_compute_to_prebuild(entry, is_older ? &job : nullptr);
+            if (job) {
+                older_jobs.push_back(std::move(job));
+            }
+        }
+        deferred_compute.clear();
+        if (deferred_pipelines != 0 || deferred_compute_count != 0) {
             prebuild_load_begin = load_begin;
         }
     };
@@ -2258,15 +2480,15 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
                                                  used_pipelines.size(), used_sessions);
         LOG_INFO(
             Render_Vulkan,
-            "Shader cache v2 boot load{}: {:.1f} s, {} of {} compute and {} of {} graphics "
-            "pipelines built ({}{}), {} only older sessions used and {} more cached graphics "
-            "pipelines skipped at boot, {} admitted for background prebuild (older sessions' "
-            "first, then newest first), {} left for their first draw (prebuild limit {}); driver "
-            "build times: {}",
+            "Shader cache v2 boot load{}: {:.1f} s, {} of {} compute ({} deferred to background) "
+            "and {} of {} graphics pipelines built ({}{}), {} only older sessions used and {} more "
+            "cached graphics pipelines skipped at boot, {} admitted for background prebuild (older "
+            "sessions' first, then newest first), {} left for their first draw (prebuild limit {}); "
+            "driver build times: {}",
             stop_loading.stop_requested() ? " stopped" : "",
             std::chrono::duration<double>(std::chrono::steady_clock::now() - load_begin).count(),
-            state.compute_built, state.compute_layouts, state.graphics_built,
-            queued_graphics, chosen,
+            state.compute_built, state.compute_layouts, deferred_compute_count,
+            state.graphics_built, queued_graphics, chosen,
             build_all ? fmt::format(", {} more by build_all_cached_shaders", queued_spare) : "",
             older_admitted + older_left, skipped_pipelines, deferred_pipelines,
             older_left + skipped_pipelines - (deferred_pipelines - older_admitted),
@@ -2334,6 +2556,7 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
     }
     if (stop_loading.stop_requested()) {
         scheduled_prebuild.reset();
+        scheduled_compute_prebuild.reset();
         return;
     }
     if (!prebuild_with_boot) {
@@ -2341,7 +2564,14 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
         await_older();
     }
     if (compact) {
-        scheduled_prebuild->AfterTranslations([this] { cache_v2->Writer().Compact(); });
+        auto remaining = std::make_shared<std::atomic<int>>(2);
+        const auto on_done = [this, remaining] {
+            if (remaining->fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                cache_v2->Writer().Compact();
+            }
+        };
+        scheduled_prebuild->AfterTranslations(on_done);
+        scheduled_compute_prebuild->AfterTranslations(on_done);
     }
 }
 
@@ -3026,16 +3256,25 @@ void PipelineCache::TickFrame(bool allow_evict) {
     }
     constexpr u64 PrebuildCheckFrames = 60;
     if (prebuild_load_begin && scheduled_prebuild && frame_count % PrebuildCheckFrames == 0) {
-        if (const auto outcome = scheduled_prebuild->Finished()) {
+        const auto graphics_outcome = scheduled_prebuild->Finished();
+        const auto compute_outcome =
+            scheduled_compute_prebuild ? scheduled_compute_prebuild->Finished() : std::nullopt;
+        if (graphics_outcome && (!scheduled_compute_prebuild || compute_outcome)) {
+            const double elapsed_s = std::chrono::duration<double>(
+                                         std::chrono::steady_clock::now() - *prebuild_load_begin)
+                                         .count();
             LOG_INFO(Render_Vulkan,
-                     "Background prebuild done {:.1f} s after the boot load began: {} built, {} "
-                     "failed, {} taken by draws before they finished, {} built ones no draw has "
-                     "taken yet; driver build times: {}",
-                     std::chrono::duration<double>(std::chrono::steady_clock::now() -
-                                                   *prebuild_load_begin)
-                         .count(),
-                     outcome->built, outcome->failed, outcome->taken_unfinished,
-                     outcome->unclaimed, outcome->driver_builds.Summary());
+                     "Background prebuild done {:.1f} s after the boot load began: graphics {} "
+                     "built, {} failed, {} taken unfinished, {} unclaimed (driver: {}); compute "
+                     "{} built, {} failed, {} taken unfinished, {} unclaimed (driver: {})",
+                     elapsed_s, graphics_outcome->built, graphics_outcome->failed,
+                     graphics_outcome->taken_unfinished, graphics_outcome->unclaimed,
+                     graphics_outcome->driver_builds.Summary(),
+                     compute_outcome ? compute_outcome->built : 0,
+                     compute_outcome ? compute_outcome->failed : 0,
+                     compute_outcome ? compute_outcome->taken_unfinished : 0,
+                     compute_outcome ? compute_outcome->unclaimed : 0,
+                     compute_outcome ? compute_outcome->driver_builds.Summary() : "none");
             prebuild_load_begin.reset();
         }
     }

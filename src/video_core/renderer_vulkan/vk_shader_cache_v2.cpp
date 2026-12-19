@@ -497,6 +497,19 @@ std::unordered_map<u64, u8> UsedPipelinesFromLog(std::span<const ShaderCacheV2::
     return pipelines;
 }
 
+std::unordered_map<u64, u8> UsedComputePipelinesFromLog(
+    std::span<const ShaderCacheV2::LogRecord> live, u8 max_age) {
+    const std::vector<UsedSession> sessions = UsedSessions(live);
+    std::unordered_map<u64, u8> pipelines;
+    const size_t limit = std::min<size_t>(sessions.size(), max_age);
+    for (size_t age = 0; age < limit; ++age) {
+        for (const u64 hash : sessions[age].used.compute_pipelines) {
+            pipelines.try_emplace(hash, static_cast<u8>(age));
+        }
+    }
+    return pipelines;
+}
+
 std::vector<ShaderCacheV2::LogAppend> RelinkUsedPipelines(
     std::span<const ShaderCacheV2::LogRecord> live,
     std::span<const ShaderCacheV2::LogAppend> appends, u8 max_age,
