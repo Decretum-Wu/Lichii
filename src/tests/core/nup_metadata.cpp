@@ -464,6 +464,47 @@ TEST_CASE("NUP metadata selects the latest update without a base", "[nup][metada
     CheckContainer(archive, "Latest update", {'i', 'c', 'o', 'n', ' ', '2'}, 2);
 }
 
+TEST_CASE("NUP metadata edits use the numbering of each package", "[nup][metadata]") {
+    TempDir temp;
+    const auto archive = temp.path / "mixed.nup";
+    auto bytes = Fixture();
+    const std::string id(32, '\xFF');
+    const auto shifted = Tlv(0, "META") + Tlv(3, "1.2.3") + Tlv(4, "Game") +
+                         Tlv(5, "Developer") + Tlv(6, id);
+    std::size_t index{};
+    SECTION("shifted base") {
+        index = 0;
+    }
+    SECTION("shifted newest update") {
+        index = 2;
+    }
+    AppendMeta(bytes, index, shifted);
+    Write(archive, bytes);
+
+    const auto before = FileSys::Nup::ProbeNupMetadata(archive);
+    CHECK(before.title_name == (index == 0 ? "Game" : "title 0"));
+    CHECK(before.display_version == (index == 2 ? "1.2.3" : "version 2"));
+    REQUIRE(UpdateMetadata(archive, {.title_name = "Renamed"}) == PackResult::Success);
+    FileSys::Nup::MetadataEdit edit;
+    edit.display_version = "4.5.6";
+    edit.icon = std::vector<u8>{0xFF, 0xD8};
+    edit.localized_titles.emplace().emplace_back("nl", "Titel");
+    REQUIRE(FileSys::Nup::EditNupMetadata(archive, edit) == FileSys::Nup::EditResult::Success);
+
+    FileSys::RealVfsFilesystem real;
+    NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    const auto& packages = nup.GetPackages();
+    CHECK(packages[0].title_name == "Renamed");
+    CHECK(packages[0].icon == *edit.icon);
+    CHECK(packages[0].localized_titles == *edit.localized_titles);
+    CHECK(packages[0].display_version == "4.5.6");
+    CHECK(packages[1].display_version == "version 1");
+    CHECK(packages[2].display_version == "4.5.6");
+    CHECK(packages[index].publisher == "Developer");
+    CHECK(Meta(Read(archive), index).find(id) != std::string::npos);
+}
+
 TEST_CASE("NUP metadata accepts an EOF boundary and absent package metadata", "[nup][metadata]") {
     TempDir temp;
     const auto archive = temp.path / "archive.nup";

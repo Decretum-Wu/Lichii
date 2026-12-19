@@ -233,7 +233,9 @@ enum MetaType : u16 {
     MetaLocalizedIcons = 0x000A,
 };
 
-bool HasShiftedMetadata(std::span<const u8> block) {
+} // namespace
+
+bool NupContainer::HasShiftedMetadata(std::span<const u8> block) {
     std::array<std::string_view, MetaIcon + 1> fields{};
     bool marked = false;
     while (block.size() >= TlvHeaderSize) {
@@ -275,6 +277,8 @@ bool HasShiftedMetadata(std::span<const u8> block) {
     }
     return marked;
 }
+
+namespace {
 
 bool Sha256(const u8* data, std::size_t size, std::array<u8, 0x20>& out) {
     unsigned int length = 0;
@@ -793,7 +797,7 @@ bool NupContainer::IsNupFile(const VirtualFile& file) {
 }
 
 NupContainer::NupContainer(VirtualFile file_, std::size_t memory_cache_cap,
-                           std::filesystem::path spill_dir_, MetadataMode metadata_mode)
+                           std::filesystem::path spill_dir_)
     : file(std::move(file_)), cache(std::make_shared<NupDecompressCache>()) {
     cache->cap = memory_cache_cap;
     cache->spill_budget = SpillBudget(file != nullptr ? file->GetSize() : 0);
@@ -805,7 +809,7 @@ NupContainer::NupContainer(VirtualFile file_, std::size_t memory_cache_cap,
     if (file == nullptr) {
         return;
     }
-    if (Parse(metadata_mode)) {
+    if (Parse()) {
         status = Loader::ResultStatus::Success;
     } else if (status == Loader::ResultStatus::ErrorNullFile) {
         status = Loader::ResultStatus::ErrorNUPBadFormat;
@@ -814,7 +818,7 @@ NupContainer::NupContainer(VirtualFile file_, std::size_t memory_cache_cap,
 
 NupContainer::~NupContainer() = default;
 
-bool NupContainer::Parse(MetadataMode metadata_mode) {
+bool NupContainer::Parse() {
     if (file->GetSize() < SuperblockSize) {
         status = Loader::ResultStatus::ErrorNUPBadFormat;
         return false;
@@ -970,7 +974,7 @@ bool NupContainer::Parse(MetadataMode metadata_mode) {
     }
 
     for (auto& package : packages) {
-        if (!ParseMeta(package, metadata_mode)) {
+        if (!ParseMeta(package)) {
             status = Loader::ResultStatus::ErrorNUPBadFormat;
             return false;
         }
@@ -1029,7 +1033,7 @@ bool NupContainer::ValidateDirTree() const {
     return true;
 }
 
-bool NupContainer::ParseMeta(PackageInfo& package, MetadataMode metadata_mode) {
+bool NupContainer::ParseMeta(PackageInfo& package) {
     if (package.meta_offset == 0) {
         return true;
     }
@@ -1038,7 +1042,7 @@ bool NupContainer::ParseMeta(PackageInfo& package, MetadataMode metadata_mode) {
     if (block.size() != package.meta_size) {
         return false;
     }
-    const bool shifted = metadata_mode == MetadataMode::AutoDetect && HasShiftedMetadata(block);
+    const bool shifted = HasShiftedMetadata(block);
     std::size_t pos = 0;
     while (pos + TlvHeaderSize <= block.size()) {
         TlvHeader header{};
@@ -1069,6 +1073,11 @@ bool NupContainer::ParseMeta(PackageInfo& package, MetadataMode metadata_mode) {
             break;
         case MetaPublisher:
             package.publisher = std::string(reinterpret_cast<const char*>(payload), header.size);
+            break;
+        case MetaBuildId:
+            if (shifted && header.size == 32) {
+                std::memcpy(package.legacy_build_id.emplace().data(), payload, header.size);
+            }
             break;
         case MetaSourceDump:
             package.source_dump = std::string(reinterpret_cast<const char*>(payload), header.size);

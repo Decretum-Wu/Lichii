@@ -63,10 +63,7 @@ public:
         Addon = 2,
     };
 
-    enum class MetadataMode {
-        AutoDetect,
-        AsStored,
-    };
+    static bool HasShiftedMetadata(std::span<const u8> block);
 
     struct PackageInfo {
         u64 title_id{};
@@ -81,6 +78,7 @@ public:
 
         std::vector<u8> npdm;
         std::vector<u8> nacp;
+        std::optional<std::array<u8, 32>> legacy_build_id;
         std::string title_name;
         std::string publisher;
         std::string source_dump;
@@ -139,8 +137,7 @@ public:
     /// its decoded size from the container's spill budget when it starts, and one that would go
     /// past it, or leave less than SpillFreeSpaceMargin free on the disk, fails to read.
     explicit NupContainer(VirtualFile file_, std::size_t memory_cache_cap = DefaultCacheCap,
-                          std::filesystem::path spill_dir_ = {},
-                          MetadataMode metadata_mode = MetadataMode::AutoDetect);
+                          std::filesystem::path spill_dir_ = {});
     ~NupContainer();
 
     Loader::ResultStatus GetStatus() const {
@@ -202,8 +199,8 @@ private:
     };
 
     struct ZstdProbeScratch;
-    bool Parse(MetadataMode metadata_mode);
-    bool ParseMeta(PackageInfo& package, MetadataMode metadata_mode);
+    bool Parse();
+    bool ParseMeta(PackageInfo& package);
     bool ValidateDirTree() const;
     /// With serve_stand_ins, a .zs member with no zstd header is served from a sound sibling.
     void BuildDirTree(u32 dir_index, VectorVfsDirectory& out, bool serve_stand_ins,

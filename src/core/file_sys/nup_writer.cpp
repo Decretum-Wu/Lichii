@@ -75,6 +75,10 @@ constexpr u16 TlvBuildId = 0x0007;
 constexpr u16 TlvSourceDump = 0x0008;
 constexpr u16 TlvLocalizedTitles = 0x0009;
 
+u16 StoredTag(u16 tag, bool shifted) {
+    return static_cast<u16>(tag - shifted);
+}
+
 constexpr int JournalVersion = 1;
 constexpr u64 ProgressStep = 64ULL * 1024 * 1024;
 constexpr size_t MaxChunkFiles = 4096;
@@ -1865,6 +1869,7 @@ PackResult UpdateMetadata(const fs::path& archive, const MetadataUpdate& update,
     }
     const u32 target_index = target.value_or(0);
     std::vector<u8> replacement;
+    bool shifted = false;
     for (u32 i = 0; i < package_count; ++i) {
         const size_t pos = static_cast<size_t>(TocHeaderSize + u64{i} * PackageRecordSize);
         const u64 offset = read_le(toc, pos + 0x20, 8);
@@ -1873,6 +1878,9 @@ PackResult UpdateMetadata(const fs::path& archive, const MetadataUpdate& update,
         if (size && (!file.Seek(static_cast<s64>(offset)) ||
                      file.ReadSpan(std::span{metadata}) != size)) {
             return fail(PackResult::IoError, "cannot read NUP package metadata");
+        }
+        if (i == target_index) {
+            shifted = NupContainer::HasShiftedMetadata(metadata);
         }
         size_t cursor = 0;
         while (cursor < metadata.size()) {
@@ -1885,8 +1893,8 @@ PackResult UpdateMetadata(const fs::path& archive, const MetadataUpdate& update,
                 return fail(PackResult::InvalidSource, "truncated NUP metadata payload");
             }
             const size_t next = cursor + 8 + static_cast<size_t>(length);
-            if (i == target_index && !(update.title_name && type == TlvTitleName) &&
-                !(update.icon && type == TlvIcon)) {
+            if (i == target_index && !(update.title_name && type == StoredTag(TlvTitleName, shifted)) &&
+                !(update.icon && type == StoredTag(TlvIcon, shifted))) {
                 replacement.insert(replacement.end(), metadata.begin() + cursor,
                                    metadata.begin() + next);
             }
@@ -1908,10 +1916,13 @@ PackResult UpdateMetadata(const fs::path& archive, const MetadataUpdate& update,
         replacement.insert(replacement.end(), bytes.begin(), bytes.end());
     };
     if (update.title_name && !update.title_name->empty()) {
-        append_tlv(TlvTitleName, StringBytes(*update.title_name));
+        append_tlv(StoredTag(TlvTitleName, shifted), StringBytes(*update.title_name));
     }
     if (update.icon && !update.icon->empty()) {
-        append_tlv(TlvIcon, *update.icon);
+        append_tlv(StoredTag(TlvIcon, shifted), *update.icon);
+    }
+    if (!replacement.empty() && NupContainer::HasShiftedMetadata(replacement) != shifted) {
+        return fail(PackResult::InvalidSource, "edit would change NUP metadata numbering");
     }
     const size_t target_pos = static_cast<size_t>(TocHeaderSize + u64{target_index} * PackageRecordSize);
     const u64 old_metadata_size = read_le(toc, target_pos + 0x28, 4);
@@ -2318,6 +2329,14 @@ size_t NupEditTargetIndex(const std::vector<FileSys::NupContainer::PackageInfo>&
     return 0;
 }
 
+std::string EditorPublisher(const NupContainer::PackageInfo& package) {
+    if (package.publisher.empty() && package.legacy_build_id) {
+        const auto& id = *package.legacy_build_id;
+        return {reinterpret_cast<const char*>(id.data()), id.size()};
+    }
+    return package.publisher;
+}
+
 } // namespace
 
 Metadata ProbeNupMetadata(const fs::path& archive) {
@@ -2328,8 +2347,7 @@ Metadata ProbeNupMetadata(const fs::path& archive) {
     if (!file) {
         return out;
     }
-    FileSys::NupContainer nup{file, NupContainer::DefaultCacheCap, {},
-                              NupContainer::MetadataMode::AsStored};
+    FileSys::NupContainer nup{file};
     if (nup.GetStatus() != Loader::ResultStatus::Success || nup.GetPackages().empty()) {
         return out;
     }
@@ -2338,7 +2356,7 @@ Metadata ProbeNupMetadata(const fs::path& archive) {
     const auto& package = packages[target];
     out.title_name = package.title_name;
     out.icon = package.icon;
-    out.publisher = package.publisher;
+    out.publisher = EditorPublisher(package);
     out.localized_titles = package.localized_titles;
     // Prefill the version the loader actually displays: the newest update's when one exists.
     if (const auto update = NewestUpdateIndex(packages);
@@ -2390,8 +2408,7 @@ EditResult EditNupMetadata(const fs::path& archive, const MetadataEdit& edit,
         if (!file) {
             return fail(EditResult::IoError, "cannot open " + ToUtf8(archive));
         }
-        FileSys::NupContainer nup{file, NupContainer::DefaultCacheCap, {},
-                                  NupContainer::MetadataMode::AsStored};
+        FileSys::NupContainer nup{file};
         if (nup.GetStatus() != Loader::ResultStatus::Success || nup.GetPackages().empty()) {
             return fail(EditResult::InvalidSource, "not a valid NUP file: " + ToUtf8(archive));
         }
@@ -2405,7 +2422,7 @@ EditResult EditNupMetadata(const fs::path& archive, const MetadataEdit& edit,
         const auto& current = packages[target];
         cur_title = current.title_name;
         cur_version = current.display_version;
-        cur_publisher = current.publisher;
+        cur_publisher = EditorPublisher(current);
         constexpr size_t ModuleIdOffset = 0x40;
         constexpr size_t ModuleIdSize = 0x20;
         if (edit.publisher && *edit.publisher != cur_publisher &&
@@ -2518,10 +2535,12 @@ EditResult EditNupMetadata(const fs::path& archive, const MetadataEdit& edit,
             }
         }
         if (i == target || (edit.display_version && update != NoUpdate && i == update)) {
+            const bool shifted = NupContainer::HasShiftedMetadata(block);
             auto tlvs = ParseTlvs(block);
             if (i == target) {
                 if (edit.title_name) {
-                    SetOrRemoveTlv(tlvs, TlvTitleName, StringBytes(*edit.title_name));
+                    SetOrRemoveTlv(tlvs, StoredTag(TlvTitleName, shifted),
+                                   StringBytes(*edit.title_name));
                 }
                 if (edit.publisher) {
                     if (publisher_matches_module_id &&
@@ -2535,20 +2554,25 @@ EditResult EditNupMetadata(const fs::path& archive, const MetadataEdit& edit,
                                     "cannot edit Publisher: this NUP stores its Build ID in the "
                                     "Publisher record");
                     }
-                    SetOrRemoveTlv(tlvs, TlvPublisher, StringBytes(*edit.publisher));
+                    SetOrRemoveTlv(tlvs, StoredTag(TlvPublisher, shifted),
+                                   StringBytes(*edit.publisher));
                 }
                 if (edit.icon) {
-                    SetOrRemoveTlv(tlvs, TlvIcon, *edit.icon);
+                    SetOrRemoveTlv(tlvs, StoredTag(TlvIcon, shifted), *edit.icon);
                 }
                 if (edit.localized_titles) {
-                    SetOrRemoveTlv(tlvs, TlvLocalizedTitles,
+                    SetOrRemoveTlv(tlvs, StoredTag(TlvLocalizedTitles, shifted),
                                    SerializeLocalizedTitles(*edit.localized_titles));
                 }
             }
             if (edit.display_version) {
-                SetOrRemoveTlv(tlvs, TlvDisplayVersion, StringBytes(*edit.display_version));
+                SetOrRemoveTlv(tlvs, StoredTag(TlvDisplayVersion, shifted),
+                               StringBytes(*edit.display_version));
             }
             block = SerializeTlvs(std::move(tlvs));
+            if (!block.empty() && NupContainer::HasShiftedMetadata(block) != shifted) {
+                return fail(EditResult::InvalidSource, "edit would change NUP metadata numbering");
+            }
         }
         new_metas[i] = std::move(block);
     }
