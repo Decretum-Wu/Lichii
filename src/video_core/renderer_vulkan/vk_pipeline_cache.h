@@ -279,13 +279,58 @@ public:
                            const VideoCore::DiskResourceLoadCallback& callback);
 
 private:
+    /// In-flight asynchronous runtime graphics pipeline translation submitted from the GPU thread
+    /// when the current draw may be skipped or timed-wait while unbuilt.
+    struct AsyncRuntimeBuild {
+        GraphicsPipelineCacheKey key{};
+        std::unique_ptr<GraphicsEnvironments> environments;
+        std::shared_ptr<AsyncTranslationActivity> activity;
+        VideoCommon::ShaderJobHandle job;
+        std::unique_ptr<GraphicsPipeline> pipeline;
+        std::chrono::microseconds gpu_setup_us{0};
+        std::chrono::microseconds stage_translate_worker_us{0};
+        std::chrono::steady_clock::duration translate_wait{};
+        VideoCommon::EvictedPointerSlots::Slots keep_pointers;
+        VideoCommon::DepthFeedback depth_feedback{VideoCommon::DepthFeedback::None};
+        size_t snapshot_bytes{};
+        bool requires_synchronous_retry{false};
+        bool evicted{false};
+    };
+
     [[nodiscard]] GraphicsPipeline* CurrentGraphicsPipelineSlowPath();
 
     [[nodiscard]] bool SkipPendingMeshDraw() const;
 
+    /// Evaluates whether the current draw waits, timed-waits, or skips when its pipeline is
+    /// unbuilt. Pass `nullptr` before translation when mesh storage-write metadata is unknown.
+    [[nodiscard]] NativeDrawAction EvaluatePendingDrawAction(
+        const GraphicsPipeline* pipeline) noexcept;
+
     /// Returns `pipeline` when it is built or its draw must wait for it, nullptr when the draw
     /// may be skipped while it builds (asynchronous shaders, CanDiscardPendingDraw).
     [[nodiscard]] GraphicsPipeline* BuiltPipeline(GraphicsPipeline* pipeline) noexcept;
+
+    /// Queues translation and creation of `graphics_key` onto `shader_jobs` after snapshotting
+    /// live Maxwell3D/cbuf state on the GPU thread. Returns false if synchronous build is required.
+    bool StartAsyncGraphicsPipeline(const VideoCommon::EvictedPointerSlots::Slots* keep_pointers,
+                                    bool evicted = false);
+
+    /// Finalizes a ready `AsyncRuntimeBuild` into `graphics_cache` and queues disk serialization.
+    GraphicsPipeline* HarvestAsyncRuntimeBuild(AsyncRuntimeBuild& entry);
+
+    /// Completes and harvests all pending async runtime builds before shutting down `shader_jobs`.
+    void DrainAsyncRuntimeBuilds();
+
+    void ApplyKeepPointers(GraphicsEnvironments& environments, const GraphicsPipelineCacheKey& key,
+                           const VideoCommon::EvictedPointerSlots::Slots* keep_pointers) const;
+
+    [[nodiscard]] bool TryFlushTexturePoolForWorkers(
+        GraphicsEnvironments& environments, const GraphicsPipelineCacheKey& key,
+        std::shared_ptr<const std::vector<u8>>* tex_pool_snapshot = nullptr) const;
+
+    void FinalizeGraphicsSerialization(const GraphicsPipelineCacheKey& key,
+                                       const GraphicsPipeline* pipeline,
+                                       GraphicsEnvironments& environments);
 
     /// How native work with an unbuilt pipeline is handled: native_async_draws, or Skip with
     /// EDEN_NX2_ASYNC_DISCARD=1.
@@ -461,6 +506,7 @@ private:
     std::deque<std::pair<u64, std::unique_ptr<GraphicsPipeline>>> evicted_pipelines; ///< (tick, pipeline)
     std::unordered_set<u64> used_and_evicted; ///< Key hashes of pipelines used this session, evicted since
     std::unordered_set<u64> evicted_hashes;   ///< Key hashes of evicted pipelines not created again
+    std::unordered_set<u64> synchronous_runtime_retries;
     VideoCommon::EvictedPointerSlots evicted_pointer_slots;
     /// The SPIR-V and stage infos of evicted pipelines, which build them again when used again
     VideoCommon::BoundedStore<GraphicsPipelineCacheKey, KeptGraphicsStages> kept_stages{0};
@@ -472,6 +518,9 @@ private:
     /// them (tick, pipeline)
     std::deque<std::pair<u64, std::unique_ptr<ComputePipeline>>> retired_compute_pipelines;
     ::Common::unordered_map<GraphicsPipelineCacheKey, std::unique_ptr<GraphicsPipeline>> graphics_cache;
+    ::Common::unordered_map<GraphicsPipelineCacheKey, std::unique_ptr<AsyncRuntimeBuild>>
+        async_runtime_builds;
+    size_t pending_async_snapshot_bytes{};
 
     ShaderPools main_pools;
     std::mutex spare_pools_mutex;
