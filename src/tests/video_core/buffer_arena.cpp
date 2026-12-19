@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -73,6 +74,22 @@ TEST_CASE("Command arena plays mixed records in order", "[buffer_arena]") {
         played.Clear();
         REQUIRE(played.Empty());
         REQUIRE(played.Records() == 0);
+    }
+}
+
+TEST_CASE("Command arena rejects malformed headers before dispatch", "[buffer_arena]") {
+    using Arena = VideoCommon::CommandArena;
+    Arena arena;
+    arena.Push(0, u64{0x100000006});
+    const u8* first{};
+    arena.ForEach([&](u16, const u8* record) { first = record; });
+    REQUIRE(first != nullptr);
+
+    for (const u32 bytes : {0U, 8U, 15U, 24U}) {
+        CAPTURE(bytes);
+        const Arena::Header header{0, 0, bytes};
+        std::memcpy(const_cast<u8*>(first), &header, sizeof(header));
+        REQUIRE_FALSE(arena.ForEach([](u16, const u8*) { FAIL("Invalid command dispatched"); }));
     }
 }
 

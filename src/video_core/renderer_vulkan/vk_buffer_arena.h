@@ -131,7 +131,7 @@ public:
     /// GPURender: plays what the back collected for a draw, stamped `stamp`.
     /// When `ensure_vertex_mask` is non-zero, any enabled vertex buffer binding not yet bound in
     /// the current Vulkan command buffer epoch is rebound from GPURender's shadow cache.
-    void PlayCollected(const VideoCommon::CommandArena& commands, u64 stamp,
+    bool PlayCollected(const VideoCommon::CommandArena& commands, u64 stamp,
                        u32 ensure_vertex_mask = 0);
     void RebindVerticesIfNewCommandBuffer(u32 enabled_mask);
     /// Once a frame: frees the stamp of commands that ran without the arena.
@@ -270,7 +270,7 @@ private:
     void Exec(const VertexReads& body, std::span<const u8>);
     void NoteVerticesBound(u32 first, size_t count);
 
-    void PlayRecords(const VideoCommon::CommandArena& commands,
+    bool PlayRecords(const VideoCommon::CommandArena& commands,
                      std::optional<VertexReads>* deferred_vertex_reads = nullptr);
 
     static inline thread_local BufferArena* pending{};

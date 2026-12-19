@@ -349,12 +349,13 @@ void BufferArena::Play() {
     play.Clear();
 }
 
-void BufferArena::PlayCollected(const VideoCommon::CommandArena& commands, u64 stamp,
+bool BufferArena::PlayCollected(const VideoCommon::CommandArena& commands, u64 stamp,
                                 u32 ensure_vertex_mask) {
     clock.Map(stamp, scheduler.CurrentTick());
     std::optional<VertexReads> deferred_reads;
-    if (!commands.Empty()) {
-        PlayRecords(commands, ensure_vertex_mask != 0 ? &deferred_reads : nullptr);
+    if (!commands.Empty() &&
+        !PlayRecords(commands, ensure_vertex_mask != 0 ? &deferred_reads : nullptr)) {
+        return false;
     }
     if (ensure_vertex_mask != 0) {
         RebindVerticesIfNewCommandBuffer(ensure_vertex_mask);
@@ -362,6 +363,7 @@ void BufferArena::PlayCollected(const VideoCommon::CommandArena& commands, u64 s
     if (deferred_reads) {
         Exec(*deferred_reads, {});
     }
+    return true;
 }
 
 void BufferArena::RebindVerticesIfNewCommandBuffer(u32 enabled_mask) {
@@ -415,13 +417,13 @@ void BufferArena::RebindVerticesIfNewCommandBuffer(u32 enabled_mask) {
     flush_run();
 }
 
-void BufferArena::PlayRecords(const VideoCommon::CommandArena& commands,
+bool BufferArena::PlayRecords(const VideoCommon::CommandArena& commands,
                               std::optional<VertexReads>* deferred_vertex_reads) {
     ++plays;
     played_records += commands.Records();
     playing = true;
     using Arena = VideoCommon::CommandArena;
-    commands.ForEach([this, deferred_vertex_reads](u16 kind, const u8* record) {
+    const bool valid = commands.ForEach([this, deferred_vertex_reads](u16 kind, const u8* record) {
         switch (static_cast<Op>(kind)) {
         case Op::OutsideRenderPass:
             Exec(Arena::Body<OutsideBody>(record), {});
@@ -465,6 +467,11 @@ void BufferArena::PlayRecords(const VideoCommon::CommandArena& commands,
         }
     });
     playing = false;
+    if (!valid) {
+        LOG_ERROR(Render_Vulkan, "Malformed buffer command in arena of {} bytes ({} records)",
+                  commands.Bytes(), commands.Records());
+    }
+    return valid;
 }
 
 void BufferArena::TickFrame() {

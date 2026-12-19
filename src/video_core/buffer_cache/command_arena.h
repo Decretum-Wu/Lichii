@@ -56,14 +56,22 @@ public:
 
     /// Calls visit(kind, record) in recording order; Body and Array read a record.
     template <typename Visit>
-    void ForEach(Visit&& visit) const {
+    bool ForEach(Visit&& visit) const {
+        if (data.size() % Align != 0) {
+            return false;
+        }
         for (size_t offset = 0; offset < data.size();) {
             const u8* const record = data.data() + offset;
             Header header;
             std::memcpy(&header, record, sizeof(header));
+            if (header.bytes <= sizeof(Header) || header.bytes % Align != 0 ||
+                header.bytes > data.size() - offset) {
+                return false;
+            }
             visit(header.kind, record);
             offset += header.bytes;
         }
+        return true;
     }
 
     template <typename T>
