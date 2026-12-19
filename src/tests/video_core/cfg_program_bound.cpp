@@ -125,6 +125,10 @@ public:
 
     u32 exit_address{};
 
+    void Put(u32 address, u64 word) {
+        code[address / sizeof(u64)] = word;
+    }
+
     u32 ReadCbufValue(u32, u32) override {
         return 0;
     }
@@ -237,4 +241,28 @@ TEST_CASE("A disk cache record is analyzed past a guest memory program's limit",
     HeldProgram native{LongProgram, true};
     VideoCommon::FileEnvironment record = Recorded(native);
     CHECK_NOTHROW(Analyze(record, 0));
+}
+
+TEST_CASE("Control flow analysis refuses a branch to before the program's start at any limit",
+          "[shader][control_flow]") {
+    // As above, in environments that raise the limit to the largest size: 0x8 is 0xffffff00 bytes
+    // from the start (0x108, after its scheduling word) through the subtraction's wrap, inside
+    // that limit, and each of them can read it.
+    SECTION("an environment with the largest limit") {
+        NopMemory env;
+        env.limit = ~0U;
+        env.words[0] = {0x108u, Branch(0x108, 0x8)};
+        env.words[1] = {0x8u, Exit};
+        CHECK_THROWS_AS(Analyze(env, 0x100), Shader::RuntimeError);
+        CHECK(env.reads < 16);
+    }
+    HeldProgram native{0x1000, true};
+    native.Put(0x108, Branch(0x108, 0x8));
+    SECTION("a lowered native program, which holds its code from address 0") {
+        CHECK_THROWS_AS(Analyze(native, 0x100), Shader::RuntimeError);
+    }
+    SECTION("its disk cache record") {
+        VideoCommon::FileEnvironment record = Recorded(native);
+        CHECK_THROWS_AS(Analyze(record, 0x100), Shader::RuntimeError);
+    }
 }
