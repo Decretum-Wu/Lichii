@@ -505,6 +505,51 @@ TEST_CASE("NUP metadata edits use the numbering of each package", "[nup][metadat
     CHECK(Meta(Read(archive), index).find(id) != std::string::npos);
 }
 
+TEST_CASE("NUP metadata distinguishes control and icon records before editing", "[nup][metadata]") {
+    TempDir temp;
+    const auto archive = temp.path / "records.nup";
+    auto bytes = Fixture();
+    const std::string control(0x4000, '\0');
+    std::string icon;
+    SECTION("standard control with a vendor tag and 32-byte publisher") {
+        AppendMeta(bytes, 0, Tlv(0, "META vendor") + Tlv(2, control) + Tlv(4, "1.2.3") +
+                                 Tlv(5, "Game") + Tlv(6, std::string(32, 'P')));
+    }
+    SECTION("shifted control and an equally sized opaque icon") {
+        icon.assign(0x4000, 'I');
+        AppendMeta(bytes, 0, Tlv(0, "META") + Tlv(1, control) + Tlv(2, icon) + Tlv(3, "1.2.3") +
+                                 Tlv(4, "Game"));
+    }
+    SECTION("mixed control with a valid ACI0 offset but no source name") {
+        std::string npdm(0xC0, '\0');
+        npdm.replace(0, 4, "META");
+        SetLe(npdm, 0x70, 0x80, 4);
+        npdm.replace(0x80, 4, "ACI0");
+        AppendMeta(bytes, 0, Tlv(0, npdm) + Tlv(2, control) + Tlv(3, "1.2.3") + Tlv(4, "Game") +
+                                 Tlv(6, std::string(32, '\x91')));
+    }
+    Write(archive, bytes);
+    const auto check = [&](std::string_view title) {
+        FileSys::RealVfsFilesystem real;
+        NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+        const auto& base = nup.GetPackages().front();
+        CHECK(base.title_name == title);
+        CHECK(base.display_version == "1.2.3");
+        CHECK(std::ranges::equal(base.nacp, control));
+        CHECK(std::ranges::equal(base.icon, icon));
+    };
+    check("Game");
+    REQUIRE(UpdateMetadata(archive, {.title_name = "Renamed"}) == PackResult::Success);
+    check("Renamed");
+    FileSys::Nup::MetadataEdit edit;
+    edit.title_name = "Edited";
+    edit.icon.emplace();
+    REQUIRE(FileSys::Nup::EditNupMetadata(archive, edit) == FileSys::Nup::EditResult::Success);
+    icon.clear();
+    check("Edited");
+}
+
 TEST_CASE("NUP loads shifted application fields with a standard control record",
           "[nup][metadata]") {
     TempDir temp;

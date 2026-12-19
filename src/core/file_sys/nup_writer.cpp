@@ -75,8 +75,10 @@ constexpr u16 TlvBuildId = 0x0007;
 constexpr u16 TlvSourceDump = 0x0008;
 constexpr u16 TlvLocalizedTitles = 0x0009;
 
-u16 StoredTag(u16 tag, bool shifted) {
-    return static_cast<u16>(tag - shifted);
+using MetadataLayout = NupContainer::MetadataLayout;
+
+u16 StoredTag(u16 tag, MetadataLayout layout) {
+    return layout == MetadataLayout::Standard ? tag : static_cast<u16>(tag - 1);
 }
 
 constexpr int JournalVersion = 1;
@@ -1869,7 +1871,7 @@ PackResult UpdateMetadata(const fs::path& archive, const MetadataUpdate& update,
     }
     const u32 target_index = target.value_or(0);
     std::vector<u8> replacement;
-    bool shifted = false;
+    auto layout = MetadataLayout::Standard;
     for (u32 i = 0; i < package_count; ++i) {
         const size_t pos = static_cast<size_t>(TocHeaderSize + u64{i} * PackageRecordSize);
         const u64 offset = read_le(toc, pos + 0x20, 8);
@@ -1880,7 +1882,7 @@ PackResult UpdateMetadata(const fs::path& archive, const MetadataUpdate& update,
             return fail(PackResult::IoError, "cannot read NUP package metadata");
         }
         if (i == target_index) {
-            shifted = NupContainer::HasShiftedMetadata(metadata);
+            layout = NupContainer::DetectMetadataLayout(metadata);
         }
         size_t cursor = 0;
         while (cursor < metadata.size()) {
@@ -1894,7 +1896,7 @@ PackResult UpdateMetadata(const fs::path& archive, const MetadataUpdate& update,
             }
             const size_t next = cursor + 8 + static_cast<size_t>(length);
             const auto tag = NupContainer::MetadataTag(
-                type, std::span{metadata}.subspan(cursor + 8, static_cast<size_t>(length)), shifted);
+                type, std::span{metadata}.subspan(cursor + 8, static_cast<size_t>(length)), layout);
             if (i == target_index && !(update.title_name && tag == TlvTitleName) &&
                 !(update.icon && tag == TlvIcon)) {
                 replacement.insert(replacement.end(), metadata.begin() + cursor,
@@ -1918,12 +1920,12 @@ PackResult UpdateMetadata(const fs::path& archive, const MetadataUpdate& update,
         replacement.insert(replacement.end(), bytes.begin(), bytes.end());
     };
     if (update.title_name && !update.title_name->empty()) {
-        append_tlv(StoredTag(TlvTitleName, shifted), StringBytes(*update.title_name));
+        append_tlv(StoredTag(TlvTitleName, layout), StringBytes(*update.title_name));
     }
     if (update.icon && !update.icon->empty()) {
-        append_tlv(StoredTag(TlvIcon, shifted), *update.icon);
+        append_tlv(StoredTag(TlvIcon, layout), *update.icon);
     }
-    if (!replacement.empty() && NupContainer::HasShiftedMetadata(replacement) != shifted) {
+    if (!replacement.empty() && NupContainer::DetectMetadataLayout(replacement) != layout) {
         return fail(PackResult::InvalidSource, "edit would change NUP metadata numbering");
     }
     const size_t target_pos = static_cast<size_t>(TocHeaderSize + u64{target_index} * PackageRecordSize);
@@ -2276,16 +2278,16 @@ std::vector<std::pair<u16, std::vector<u8>>> ParseTlvs(const std::vector<u8>& bl
     return out;
 }
 
-void SetOrRemoveTlv(std::vector<std::pair<u16, std::vector<u8>>>& tlvs, bool shifted, u16 type,
-                    const std::optional<std::vector<u8>>& value) {
+void SetOrRemoveTlv(std::vector<std::pair<u16, std::vector<u8>>>& tlvs, MetadataLayout layout,
+                    u16 type, const std::optional<std::vector<u8>>& value) {
     if (!value) {
         return;
     }
-    std::erase_if(tlvs, [type, shifted](const auto& tlv) {
-        return NupContainer::MetadataTag(tlv.first, tlv.second, shifted) == type;
+    std::erase_if(tlvs, [type, layout](const auto& tlv) {
+        return NupContainer::MetadataTag(tlv.first, tlv.second, layout) == type;
     });
     if (!value->empty()) {
-        tlvs.emplace_back(StoredTag(type, shifted), *value);
+        tlvs.emplace_back(StoredTag(type, layout), *value);
     }
 }
 
@@ -2534,11 +2536,11 @@ EditResult EditNupMetadata(const fs::path& archive, const MetadataEdit& edit,
             }
         }
         if (i == target || (edit.display_version && update != NoUpdate && i == update)) {
-            const bool shifted = NupContainer::HasShiftedMetadata(block);
+            const auto layout = NupContainer::DetectMetadataLayout(block);
             auto tlvs = ParseTlvs(block);
             if (i == target) {
                 if (edit.title_name) {
-                    SetOrRemoveTlv(tlvs, shifted, TlvTitleName, StringBytes(*edit.title_name));
+                    SetOrRemoveTlv(tlvs, layout, TlvTitleName, StringBytes(*edit.title_name));
                 }
                 if (edit.publisher) {
                     if (publisher_matches_module_id &&
@@ -2552,21 +2554,21 @@ EditResult EditNupMetadata(const fs::path& archive, const MetadataEdit& edit,
                                     "cannot edit Publisher: this NUP stores its Build ID in the "
                                     "Publisher record");
                     }
-                    SetOrRemoveTlv(tlvs, shifted, TlvPublisher, StringBytes(*edit.publisher));
+                    SetOrRemoveTlv(tlvs, layout, TlvPublisher, StringBytes(*edit.publisher));
                 }
                 if (edit.icon) {
-                    SetOrRemoveTlv(tlvs, shifted, TlvIcon, *edit.icon);
+                    SetOrRemoveTlv(tlvs, layout, TlvIcon, *edit.icon);
                 }
                 if (edit.localized_titles) {
-                    SetOrRemoveTlv(tlvs, shifted, TlvLocalizedTitles,
+                    SetOrRemoveTlv(tlvs, layout, TlvLocalizedTitles,
                                    SerializeLocalizedTitles(*edit.localized_titles));
                 }
             }
             if (edit.display_version) {
-                SetOrRemoveTlv(tlvs, shifted, TlvDisplayVersion, StringBytes(*edit.display_version));
+                SetOrRemoveTlv(tlvs, layout, TlvDisplayVersion, StringBytes(*edit.display_version));
             }
             block = SerializeTlvs(std::move(tlvs));
-            if (!block.empty() && NupContainer::HasShiftedMetadata(block) != shifted) {
+            if (!block.empty() && NupContainer::DetectMetadataLayout(block) != layout) {
                 return fail(EditResult::InvalidSource, "edit would change NUP metadata numbering");
             }
         }

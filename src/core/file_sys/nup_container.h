@@ -63,8 +63,9 @@ public:
         Addon = 2,
     };
 
-    static bool HasShiftedMetadata(std::span<const u8> block);
-    static u16 MetadataTag(u16 stored, std::span<const u8> value, bool shifted);
+    enum class MetadataLayout { Standard, Shifted, ShiftedWithStandardControl };
+    static MetadataLayout DetectMetadataLayout(std::span<const u8> block);
+    static u16 MetadataTag(u16 stored, std::span<const u8> value, MetadataLayout layout);
 
     struct PackageInfo {
         u64 title_id{};
