@@ -81,6 +81,11 @@ u16 StoredTag(u16 tag, MetadataLayout layout) {
     return layout == MetadataLayout::Standard ? tag : static_cast<u16>(tag - 1);
 }
 
+bool IconWouldReplaceControl(std::span<const u8> icon, MetadataLayout layout) {
+    return !icon.empty() &&
+           NupContainer::MetadataTag(StoredTag(TlvIcon, layout), icon, layout) == TlvNacp;
+}
+
 constexpr int JournalVersion = 1;
 constexpr u64 ProgressStep = 64ULL * 1024 * 1024;
 constexpr size_t MaxChunkFiles = 4096;
@@ -1923,6 +1928,9 @@ PackResult UpdateMetadata(const fs::path& archive, const MetadataUpdate& update,
         append_tlv(StoredTag(TlvTitleName, layout), StringBytes(*update.title_name));
     }
     if (update.icon && !update.icon->empty()) {
+        if (IconWouldReplaceControl(*update.icon, layout)) {
+            return fail(PackResult::InvalidSource, "icon would be read as NUP control data");
+        }
         append_tlv(StoredTag(TlvIcon, layout), *update.icon);
     }
     if (!replacement.empty() && NupContainer::DetectMetadataLayout(replacement) != layout) {
@@ -2557,6 +2565,9 @@ EditResult EditNupMetadata(const fs::path& archive, const MetadataEdit& edit,
                     SetOrRemoveTlv(tlvs, layout, TlvPublisher, StringBytes(*edit.publisher));
                 }
                 if (edit.icon) {
+                    if (IconWouldReplaceControl(*edit.icon, layout)) {
+                        return fail(EditResult::InvalidSource, "icon would be read as NUP control data");
+                    }
                     SetOrRemoveTlv(tlvs, layout, TlvIcon, *edit.icon);
                 }
                 if (edit.localized_titles) {

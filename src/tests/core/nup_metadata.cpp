@@ -601,7 +601,15 @@ TEST_CASE("NUP loads shifted application fields with a standard control record",
         CHECK(metadata.find(id) != std::string::npos);
     };
     check(title, "1.2.1");
-    const auto icon = std::vector<u8>{0xFF, 0xD8};
+    const std::vector<u8> ambiguous_icon(0x4000, 'I');
+    CHECK(UpdateMetadata(archive, {.icon = ambiguous_icon}) == PackResult::InvalidSource);
+    CHECK((Read(archive) == bytes));
+    CHECK(FileSys::Nup::EditNupMetadata(archive, {.icon = ambiguous_icon}) ==
+          FileSys::Nup::EditResult::InvalidSource);
+    REQUIRE((Read(archive) == bytes));
+    auto icon = ambiguous_icon;
+    icon[0] = 0xFF;
+    icon[1] = 0xD8;
     REQUIRE(UpdateMetadata(archive, {.title_name = "New title", .icon = icon}) ==
             PackResult::Success);
     check("New title", "1.2.1");
