@@ -533,7 +533,29 @@ struct DeferredStages {
     std::array<Shader::IR::Program, Maxwell::MaxShaderProgram> programs;
     std::array<std::optional<Shader::RuntimeInfo>, Maxwell::MaxShaderStage> runtime_infos;
     std::array<std::vector<u32>, Maxwell::MaxShaderStage> reference_spirv;
+    /// Translations of the stages whose SPIR-V goes into the stage cache once emitted
+    std::array<std::shared_ptr<const VideoCommon::StageCache::Translation>, Maxwell::MaxShaderStage>
+        translations;
 };
+
+[[nodiscard]] bool PipelineTexturesFit(std::span<const Shader::IR::Program* const> stages,
+                                       const Shader::HostTranslateInfo& host_info) noexcept {
+    u32 arrays{};
+    u32 samplers{};
+    u32 texel_buffers{};
+    for (const Shader::IR::Program* const program : stages) {
+        for (const auto& desc : program->info.texture_descriptors) {
+            samplers += desc.count;
+            if (desc.count > 1) {
+                ++arrays;
+            }
+        }
+        texel_buffers += Shader::NumDescriptors(program->info.texture_buffer_descriptors);
+    }
+    const u32 sampled_images = samplers + texel_buffers;
+    return arrays == 0 || (samplers <= host_info.max_descriptor_set_samplers &&
+                           sampled_images <= host_info.max_descriptor_set_sampled_images);
+}
 
 size_t GetTotalPipelineWorkers() {
     const size_t max_core_threads =
@@ -3321,51 +3343,155 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     ParallelTranslation* parallel) try {
     auto hash = key.Hash();
     LOG_DEBUG(Render_Vulkan, "{:#016x}", hash);
-    // Declared before the programs, whose IR they hold
+    // Declared before `programs` so pools are returned only after IR referencing them is destroyed.
+    std::shared_ptr<ShaderPools> owned_emit_pools = std::move(emit_pools);
+    SCOPE_EXIT {
+        if (owned_emit_pools) {
+            ReturnPools(std::move(owned_emit_pools));
+        }
+    };
     std::vector<std::shared_ptr<ShaderPools>> stage_pools;
     SCOPE_EXIT {
         for (std::shared_ptr<ShaderPools>& stage : stage_pools) {
             ReturnPools(std::move(stage));
         }
     };
-    std::vector<VideoCommon::StageTranslation> translations;
-    std::array<VideoCommon::StageTranslation*, Maxwell::MaxShaderProgram> translated{};
-    if (parallel) {
-        translations.reserve(envs.size());
-        size_t stage_env{};
+    // Native stages translated and emitted before for other pipelines (VideoCommon::StageCache):
+    // when every stage hits, the pipeline is built without translating or emitting; when only some
+    // stages hit (e.g. a heavy fragment shader paired with a new vertex shader), cached stages
+    // skip translation and reuse SPIR-V whenever their runtime info and incoming bindings match.
+    using StageCache = VideoCommon::StageCache;
+    const bool uses_vertex_a{key.unique_hashes[0] != 0};
+    const bool uses_vertex_b{key.unique_hashes[1] != 0};
+    std::array<Shader::IR::Program, Maxwell::MaxShaderProgram> programs;
+    std::array<Shader::Environment*, Maxwell::MaxShaderProgram> stage_envs{};
+    std::array<std::vector<u8>, Maxwell::MaxShaderProgram> signatures;
+    std::array<std::shared_ptr<const StageCache::Translation>, Maxwell::MaxShaderProgram> found;
+    bool all_found{!uses_vertex_a};
+    for (size_t index = 0, stage_env = 0; index < Maxwell::MaxShaderProgram; ++index) {
+        if (key.unique_hashes[index] == 0) {
+            continue;
+        }
+        Shader::Environment& env{*envs[stage_env++]};
+        stage_envs[index] = &env;
+        if (uses_vertex_a) {
+            continue;
+        }
+        const bool mesh_stage{env.ShaderStage() == Shader::Stage::Task ||
+                              env.ShaderStage() == Shader::Stage::Mesh};
+        const bool is_geometry{index == static_cast<size_t>(Maxwell::ShaderType::Geometry)};
+        if (!env.IsNativeProgram() || is_geometry ||
+            (mesh_stage && !device.IsExtMeshShaderSupported())) {
+            all_found = false;
+            continue;
+        }
+        signatures[index] = StageCache::Signature(env, key.unique_hashes[index], index);
+        found[index] = stage_cache.Find(signatures[index], env);
+        if (found[index] && found[index]->program.info.requires_layer_emulation) {
+            // A layer emulation source is needed with its IR (GenerateGeometryPassthrough).
+            found[index].reset();
+        }
+        if (!found[index]) {
+            all_found = false;
+        }
+    }
+    // Check full-pipeline reuse when every active stage has a cached translation.
+    std::array<std::shared_ptr<const StageCache::Emitted>, Maxwell::MaxShaderProgram> reused;
+    bool reuse_all{all_found};
+    if (reuse_all) {
+        std::array<const Shader::IR::Program*, Maxwell::MaxShaderProgram> found_stages{};
+        size_t num_found_stages{};
         for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
-            if (key.unique_hashes[index] == 0) {
+            if (found[index]) {
+                programs[index] = found[index]->program;
+                found_stages[num_found_stages++] = &programs[index];
+            }
+        }
+        reuse_all = PipelineTexturesFit(std::span{found_stages.data(), num_found_stages},
+                                        host_info);
+        const Shader::IR::Program* previous{};
+        Shader::Backend::Bindings bindings;
+        for (size_t index = 0; index < Maxwell::MaxShaderProgram && reuse_all; ++index) {
+            if (!found[index]) {
                 continue;
             }
-            Shader::Environment& env{*envs[stage_env++]};
+            reused[index] = stage_cache.FindEmitted(
+                *found[index], MakeRuntimeInfo(programs, key, programs[index], previous, device),
+                bindings);
+            reuse_all = reused[index] != nullptr;
+            if (reuse_all) {
+                programs[index] = reused[index]->program;
+                bindings = reused[index]->bindings_out;
+                previous = &programs[index];
+            }
+        }
+        if (!reuse_all) {
+            reused = {};
+        }
+    }
+    // EDEN_NX2_PERF_VERIFY: translated and emitted anyway, and compared below
+    const bool verify{VideoCommon::Nx2Perf::Verify()};
+    const bool from_cache{reuse_all && !verify};
+    std::array<std::optional<StageCache::Recorder>, Maxwell::MaxShaderProgram> recorders;
+    std::array<std::shared_ptr<const StageCache::Translation>, Maxwell::MaxShaderProgram> recorded;
+    const auto needs_initial_translate = [&](size_t index) {
+        return !from_cache && (verify || !found[index]);
+    };
+    if (!from_cache) {
+        for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
+            if (!signatures[index].empty() && needs_initial_translate(index)) {
+                recorders[index].emplace(*stage_envs[index]);
+            }
+        }
+    }
+
+    std::vector<VideoCommon::StageTranslation> translations;
+    std::array<VideoCommon::StageTranslation*, Maxwell::MaxShaderProgram> translated{};
+    if (parallel && !from_cache) {
+        translations.reserve(envs.size());
+        for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
+            if (key.unique_hashes[index] == 0 || !needs_initial_translate(index)) {
+                continue;
+            }
+            Shader::Environment& env{*stage_envs[index]};
             if (index == static_cast<size_t>(Maxwell::ShaderType::Geometry) &&
                 !device.IsGeometryShaderSupported() && env.IsNativeProgram()) {
                 continue; // The pipeline is skipped below before this stage is needed
             }
             translations.push_back({
-                .env = &env,
+                .env = recorders[index] ? &*recorders[index] : &env,
                 .pools = stage_pools.emplace_back(TakeSparePools()).get(),
                 .cfg_offset = static_cast<u32>(env.StartAddress() + sizeof(Shader::ProgramHeader)),
                 .exits_to_dispatcher = index == 0,
             });
             translated[index] = &translations.back();
         }
-        const auto begin = std::chrono::steady_clock::now();
-        VideoCommon::TranslateStages(*shader_jobs, translations, host_info);
-        parallel->wait += std::chrono::steady_clock::now() - begin;
-        for (const VideoCommon::StageTranslation& translation : translations) {
-            parallel->stages += translation.time;
+        if (translations.size() >= 2) {
+            const auto begin = std::chrono::steady_clock::now();
+            VideoCommon::TranslateStages(*shader_jobs, translations, host_info);
+            parallel->wait += std::chrono::steady_clock::now() - begin;
+            for (const VideoCommon::StageTranslation& translation : translations) {
+                parallel->stages += translation.time;
+            }
+            parallel->count = translations.size();
+        } else {
+            translations.clear();
+            translated = {};
         }
-        parallel->count = translations.size();
     }
-    size_t env_index{0};
-    std::array<Shader::IR::Program, Maxwell::MaxShaderProgram> programs;
-    const bool uses_vertex_a{key.unique_hashes[0] != 0};
-    const bool uses_vertex_b{key.unique_hashes[1] != 0};
 
     // Layer passthrough generation for devices without VK_EXT_shader_viewport_index_layer
     Shader::IR::Program* layer_source_program{};
     bool mesh_unsupported{};
+
+    const auto translate_stage_direct = [&](size_t index) {
+        Shader::Environment& env{*stage_envs[index]};
+        Shader::Environment& source{recorders[index] ? *recorders[index] : env};
+        const u32 cfg_offset{
+            static_cast<u32>(env.StartAddress() + sizeof(Shader::ProgramHeader))};
+        Shader::Maxwell::Flow::CFG cfg(source, pools.flow_block, cfg_offset, index == 0);
+        return TranslateProgram(pools.inst, pools.block, source, cfg, host_info);
+    };
 
     for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
         const bool is_emulated_stage = layer_source_program != nullptr &&
@@ -3379,8 +3505,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         if (key.unique_hashes[index] == 0) {
             continue;
         }
-        Shader::Environment& env{*envs[env_index]};
-        ++env_index;
+        Shader::Environment& env{*stage_envs[index]};
         if (index == static_cast<size_t>(Maxwell::ShaderType::Geometry) &&
             !device.IsGeometryShaderSupported() && env.IsNativeProgram()) {
             // A native (Switch 2) geometry program on a device without geometry shaders: the
@@ -3412,12 +3537,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             if (translated[index]) {
                 return translated[index]->Take();
             }
-            const u32 cfg_offset{
-                static_cast<u32>(env.StartAddress() + sizeof(Shader::ProgramHeader))};
-            Shader::Maxwell::Flow::CFG cfg(env, pools.flow_block, cfg_offset, index == 0);
-            return TranslateProgram(pools.inst, pools.block, env, cfg, host_info);
+            return translate_stage_direct(index);
         };
-        if (!uses_vertex_a || index != 1) {
+        if (from_cache) {
+            // programs[index] is already the stage's emitted summary
+        } else if (!verify && found[index]) {
+            programs[index] = found[index]->program;
+        } else if (!uses_vertex_a || index != 1) {
             // Normal path
             programs[index] = translate();
         } else {
@@ -3428,6 +3554,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             // Each half fit its texture arrays to the stage limits on its own; joined, they are
             // one stage.
             Shader::Optimization::LimitSampledTextureArrays(programs[index], host_info);
+        }
+        if (recorders[index]) {
+            auto translation = std::make_shared<StageCache::Translation>();
+            translation->signature = signatures[index];
+            translation->reads = recorders[index]->TakeReads();
+            translation->program = StageCache::Summary(programs[index]);
+            recorded[index] = std::move(translation);
         }
 
         if (device.GetDriverID() != VK_DRIVER_ID_NVIDIA_PROPRIETARY && Shader::Optimization::HasBrokenPattern(programs[index])) {
@@ -3443,9 +3576,38 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             layer_source_program = &programs[index];
         }
     }
-    {
+    if (!from_cache) {
         // Fit the set before mesh fallback chooses its auxiliary buffer bindings: cutting arrays
         // can merge descriptors, so both their element counts and their binding counts can change.
+        std::array<const Shader::IR::Program*, Maxwell::MaxShaderProgram> check_stages{};
+        size_t num_check_stages{};
+        for (size_t index = uses_vertex_a && uses_vertex_b ? 1 : 0;
+             index < Maxwell::MaxShaderProgram; ++index) {
+            const bool is_emulated_stage = layer_source_program != nullptr &&
+                                           index == static_cast<u32>(Maxwell::ShaderType::Geometry);
+            if (key.unique_hashes[index] != 0 || is_emulated_stage) {
+                check_stages[num_check_stages++] = &programs[index];
+            }
+        }
+        const bool textures_fit =
+            PipelineTexturesFit(std::span{check_stages.data(), num_check_stages}, host_info);
+        if (!textures_fit || layer_source_program != nullptr || mesh_unsupported) {
+            // Translate any stage skipped via StageCache so array capping / emulation has full IR,
+            // and avoid polluting StageCache with pipeline-specifically capped stages.
+            for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
+                if (found[index] && !verify) {
+                    found[index].reset();
+                    programs[index] = translate_stage_direct(index);
+                    if (device.GetDriverID() != VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
+                        Shader::Optimization::HasBrokenPattern(programs[index])) {
+                        LOG_WARNING(Render_Vulkan, "0x{:016x}: Skipping shader with known issues",
+                                    key.unique_hashes[index]);
+                        return nullptr;
+                    }
+                }
+                recorded[index].reset();
+            }
+        }
         std::array<Shader::IR::Program*, Maxwell::MaxShaderProgram> stages{};
         size_t num_stages{};
         for (size_t index = uses_vertex_a && uses_vertex_b ? 1 : 0;
@@ -3696,9 +3858,12 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
                 storage_buffers + auxiliary_buffers, auxiliary_buffers, set_limit);
         }
     }
+    const bool has_partial_found{
+        !from_cache && !verify &&
+        std::ranges::any_of(found, [](const auto& item) { return item != nullptr; })};
     u64 deferred_ir_bytes = 0;
     std::unique_ptr<QueuedIrBudget::Reservation> ir_reservation;
-    if (emit_pools) {
+    if (owned_emit_pools && !from_cache && !has_partial_found) {
         deferred_ir_bytes = IrBytes(programs);
         ir_reservation = queued_ir.TryReserve(deferred_ir_bytes);
     }
@@ -3707,6 +3872,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     std::array<std::vector<u32>, Maxwell::MaxShaderStage> stage_spirv;
     std::array<std::optional<Shader::RuntimeInfo>, Maxwell::MaxShaderStage> deferred_runtime_infos;
     std::array<std::vector<u32>, Maxwell::MaxShaderStage> reference_spirv;
+    std::array<std::shared_ptr<const StageCache::Translation>, Maxwell::MaxShaderStage>
+        deferred_translations;
+    size_t partial_reused_stages{};
 
     const Shader::IR::Program* previous_stage{};
     Shader::Backend::Bindings binding;
@@ -3727,6 +3895,14 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             *t_dropped_unmapped_pointer_word = true;
             return nullptr;
         }
+        if (from_cache) {
+            const StageCache::Emitted& emitted{*reused[index]};
+            binding = emitted.bindings_out;
+            device.SaveShader(emitted.spirv);
+            stage_spirv[stage_index] = emitted.spirv;
+            previous_stage = &program;
+            continue;
+        }
 
         if (program.is_geometry_passthrough && previous_stage != nullptr &&
             !host_info.support_geometry_shader_passthrough) {
@@ -3737,6 +3913,39 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             Shader::Maxwell::TrimGeometryPassthrough(program, previous_stage->info.stores);
         }
         auto runtime_info{MakeRuntimeInfo(programs, key, program, previous_stage, device)};
+        if (!verify && found[index]) {
+            if (auto cached = stage_cache.FindEmitted(*found[index], runtime_info, binding)) {
+                program = cached->program;
+                infos[stage_index] = &program.info;
+                binding = cached->bindings_out;
+                device.SaveShader(cached->spirv);
+                stage_spirv[stage_index] = cached->spirv;
+                ++partial_reused_stages;
+                previous_stage = &program;
+                continue;
+            }
+            // Cached translation had no emitted SPIR-V for this (runtime_info, binding): translate
+            // this stage on demand so its IR can be emitted and recorded for future pipelines.
+            recorders[index].emplace(*stage_envs[index]);
+            program = translate_stage_direct(index);
+            auto translation = std::make_shared<StageCache::Translation>();
+            translation->signature = signatures[index];
+            translation->reads = recorders[index]->TakeReads();
+            translation->program = StageCache::Summary(program);
+            recorded[index] = std::move(translation);
+            infos[stage_index] = &program.info;
+            if (t_dropped_unmapped_pointer_word != nullptr &&
+                program.info.binds_unmapped_pointer_word) {
+                *t_dropped_unmapped_pointer_word = true;
+                return nullptr;
+            }
+            if (device.GetDriverID() != VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
+                Shader::Optimization::HasBrokenPattern(program)) {
+                LOG_WARNING(Render_Vulkan, "0x{:016x}: Skipping shader with known issues",
+                            key.unique_hashes[index]);
+                return nullptr;
+            }
+        }
         if (mesh_emulation && (program.stage == Shader::Stage::Mesh ||
                                program.stage == Shader::Stage::Task)) {
             runtime_info.mesh_as_compute = true;
@@ -3781,30 +3990,54 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         }
         if (defer_emission) {
             deferred_runtime_infos[stage_index] = runtime_info;
-            if (VideoCommon::Nx2Perf::Verify()) {
+            deferred_translations[stage_index] = recorded[index];
+            if (verify) {
                 reference_spirv[stage_index] = EmitSPIRV(profile, runtime_info, program, binding);
             }
         } else {
             const auto begin = std::chrono::steady_clock::now();
+            const Shader::Backend::Bindings bindings_in{binding};
             stage_spirv[stage_index] = EmitStageSpirv(device, profile, runtime_info, program,
                                                       binding, key.unique_hashes[index],
                                                       stage_index);
             if (build_in_parallel) {
                 AddRuntimeSpirvTime(0, begin);
             }
+            if (recorded[index]) {
+                stage_cache.Add(recorded[index],
+                                std::make_shared<const StageCache::Emitted>(StageCache::Emitted{
+                                    runtime_info, bindings_in, stage_spirv[stage_index],
+                                    StageCache::Summary(program), binding}));
+            }
+        }
+        if (reused[index]) {
+            // Verifying: what the cache would have given against the fresh build
+            const std::vector<u32>& code{defer_emission ? reference_spirv[stage_index]
+                                                        : stage_spirv[stage_index]};
+            if (code != reused[index]->spirv || binding != reused[index]->bindings_out ||
+                !StageCache::SameSummary(program, reused[index]->program)) {
+                stage_cache.CountVerifyMismatch(key.unique_hashes[index]);
+            }
         }
         previous_stage = &program;
+    }
+    if (from_cache) {
+        stage_cache.CountReusedPipeline(static_cast<size_t>(
+            std::ranges::count_if(reused, [](const auto& emitted) { return emitted != nullptr; })));
+    } else if (partial_reused_stages > 0) {
+        stage_cache.CountReusedStages(partial_reused_stages);
     }
     std::function<std::array<std::vector<u32>, Maxwell::MaxShaderStage>()> emit_stages;
     if (defer_emission) {
         auto job = std::make_shared<DeferredStages>();
         job->reservation = std::move(ir_reservation);
-        job->pools = emit_pools;
+        job->pools = std::move(owned_emit_pools);
         job->stage_pools = std::move(stage_pools);
         stage_pools.clear();
         job->programs = std::move(programs);
         job->runtime_infos = std::move(deferred_runtime_infos);
         job->reference_spirv = std::move(reference_spirv);
+        job->translations = std::move(deferred_translations);
         for (size_t stage = 0; stage < infos.size(); ++stage) {
             if (infos[stage]) {
                 infos[stage] = &job->programs[stage + 1].info;
@@ -3816,10 +4049,20 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             Shader::Backend::Bindings stage_binding;
             for (size_t stage = 0; stage < spirv.size(); ++stage) {
                 if (job->runtime_infos[stage]) {
+                    const Shader::Backend::Bindings bindings_in{stage_binding};
                     spirv[stage] =
                         EmitStageSpirv(device, profile, *job->runtime_infos[stage],
                                        job->programs[stage + 1], stage_binding, hashes[stage + 1],
                                        stage, job->reference_spirv[stage]);
+                    if (job->translations[stage]) {
+                        stage_cache.Add(job->translations[stage],
+                                        std::make_shared<const StageCache::Emitted>(
+                                            StageCache::Emitted{
+                                                *job->runtime_infos[stage], bindings_in,
+                                                spirv[stage],
+                                                StageCache::Summary(job->programs[stage + 1]),
+                                                stage_binding}));
+                    }
                 }
             }
             auto completed_pools = std::move(job->pools);
