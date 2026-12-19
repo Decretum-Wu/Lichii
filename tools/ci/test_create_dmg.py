@@ -7,6 +7,7 @@
 import json
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -106,14 +107,21 @@ class CreateDmgTest(unittest.TestCase):
         state = {"calls": [], "sleeps": [], "plan": plan or []}
         self.state_path.write_text(json.dumps(state), encoding="utf-8")
 
-        bin_dir = self.bin_dir
-        if not include_hdiutil:
-            bin_dir = self.root / "bin-no-hdiutil"
-            bin_dir.mkdir(exist_ok=True)
-            write_executable(bin_dir / "sleep", FAKE_SLEEP)
-
         env = os.environ.copy()
-        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        if include_hdiutil:
+            env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
+        else:
+            # Isolate PATH so macOS hosts with /usr/bin/hdiutil cannot invoke the real binary.
+            isolated = self.root / "bin-no-hdiutil"
+            isolated.mkdir(exist_ok=True)
+            write_executable(isolated / "sleep", FAKE_SLEEP)
+            for cmd in ("env", "bash", "basename", "dirname", "rm", "mktemp", "mkdir", "cat", "grep", "mv", "python3"):
+                resolved = shutil.which(cmd)
+                self.assertIsNotNone(resolved, f"Required utility {cmd!r} not found on PATH")
+                link = isolated / cmd
+                if not link.exists():
+                    link.symlink_to(resolved)
+            env["PATH"] = str(isolated)
         env["FAKE_HDIUTIL_STATE"] = str(self.state_path)
         env.pop("DMG_CREATE_MAX_ATTEMPTS", None)
         env.pop("DMG_CREATE_RETRY_DELAY", None)
@@ -322,8 +330,12 @@ class CreateDmgTest(unittest.TestCase):
             (["Lichii", str(self.src_dir), str(self.out_dir / ".dmg")], None),
             (["Lichii", str(self.src_dir), str(self.root / "missing-dir" / "a.dmg")], None),
             (["Lichii", str(self.src_dir), str(out_dmg)], {"DMG_CREATE_MAX_ATTEMPTS": "0"}),
+            (["Lichii", str(self.src_dir), str(out_dmg)], {"DMG_CREATE_MAX_ATTEMPTS": "101"}),
+            (["Lichii", str(self.src_dir), str(out_dmg)], {"DMG_CREATE_MAX_ATTEMPTS": "99999999999999999999999"}),
             (["Lichii", str(self.src_dir), str(out_dmg)], {"DMG_CREATE_MAX_ATTEMPTS": "abc"}),
             (["Lichii", str(self.src_dir), str(out_dmg)], {"DMG_CREATE_RETRY_DELAY": "-1"}),
+            (["Lichii", str(self.src_dir), str(out_dmg)], {"DMG_CREATE_RETRY_DELAY": "3601"}),
+            (["Lichii", str(self.src_dir), str(out_dmg)], {"DMG_CREATE_RETRY_DELAY": "99999999999999999999999"}),
             (["Lichii", str(self.src_dir), str(out_dmg)], {"DMG_CREATE_RETRY_DELAY": "abc"}),
         ]
         for args, env in bad_cases:
@@ -346,6 +358,20 @@ class CreateDmgTest(unittest.TestCase):
         self.assertEqual(len(state["calls"]), 2)
         self.assertEqual(state["sleeps"], [])
         self.assertEqual(out_dmg.read_text(encoding="utf-8"), "OK-ZERO-DELAY")
+
+        # Exponential backoff caps at 3600s without integer overflow.
+        proc, state = self.run_script(
+            ["Lichii", str(self.src_dir), str(out_dmg)],
+            plan=[
+                {"exit_code": 1, "stderr": "hdiutil: create failed - Resource busy\n"},
+                {"exit_code": 1, "stderr": "hdiutil: create failed - Resource busy\n"},
+                {"exit_code": 0, "write_bytes": "OK-CAPPED"},
+            ],
+            extra_env={"DMG_CREATE_MAX_ATTEMPTS": "3", "DMG_CREATE_RETRY_DELAY": "2000"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(state["sleeps"], [["2000"], ["3600"]])
+        self.assertEqual(out_dmg.read_text(encoding="utf-8"), "OK-CAPPED")
 
         # Single attempt disables retries and preserves exit code.
         proc, state = self.run_script(

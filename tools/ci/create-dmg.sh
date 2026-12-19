@@ -38,12 +38,12 @@ if [ -d "$output" ] && [ ! -L "$output" ]; then
     echo "::error::Output path '$output' is an existing directory" >&2
     exit 2
 fi
-if [[ ! "$max_attempts" =~ ^[1-9][0-9]*$ ]]; then
-    echo "::error::DMG_CREATE_MAX_ATTEMPTS must be a positive integer, got '$max_attempts'" >&2
+if [[ ! "$max_attempts" =~ ^[1-9][0-9]{0,2}$ ]] || [ "$max_attempts" -gt 100 ]; then
+    echo "::error::DMG_CREATE_MAX_ATTEMPTS must be an integer between 1 and 100, got '$max_attempts'" >&2
     exit 2
 fi
-if [[ ! "$delay" =~ ^(0|[1-9][0-9]*)$ ]]; then
-    echo "::error::DMG_CREATE_RETRY_DELAY must be a non-negative integer, got '$delay'" >&2
+if [[ ! "$delay" =~ ^(0|[1-9][0-9]{0,3})$ ]] || [ "$delay" -gt 3600 ]; then
+    echo "::error::DMG_CREATE_RETRY_DELAY must be an integer between 0 and 3600, got '$delay'" >&2
     exit 2
 fi
 
@@ -110,6 +110,10 @@ while true; do
     if [ "$delay" -gt 0 ]; then
         sleep "$delay"
     fi
-    delay=$((delay * 2))
+    if [ "$delay" -gt 1800 ]; then
+        delay=3600
+    else
+        delay=$((delay * 2))
+    fi
     attempt=$((attempt + 1))
 done
