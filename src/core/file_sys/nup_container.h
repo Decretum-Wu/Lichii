@@ -64,6 +64,7 @@ public:
     };
 
     static bool HasShiftedMetadata(std::span<const u8> block);
+    static u16 MetadataTag(u16 stored, std::span<const u8> value, bool shifted);
 
     struct PackageInfo {
         u64 title_id{};
@@ -86,6 +87,8 @@ public:
         std::vector<u8> icon;
         std::vector<std::pair<std::string, std::vector<u8>>> localized_icons;
         std::string display_version;
+
+        std::string DisplayVersion() const;
     };
 
     struct ProgramSelection {

@@ -1893,8 +1893,10 @@ PackResult UpdateMetadata(const fs::path& archive, const MetadataUpdate& update,
                 return fail(PackResult::InvalidSource, "truncated NUP metadata payload");
             }
             const size_t next = cursor + 8 + static_cast<size_t>(length);
-            if (i == target_index && !(update.title_name && type == StoredTag(TlvTitleName, shifted)) &&
-                !(update.icon && type == StoredTag(TlvIcon, shifted))) {
+            const auto tag = NupContainer::MetadataTag(
+                type, std::span{metadata}.subspan(cursor + 8, static_cast<size_t>(length)), shifted);
+            if (i == target_index && !(update.title_name && tag == TlvTitleName) &&
+                !(update.icon && tag == TlvIcon)) {
                 replacement.insert(replacement.end(), metadata.begin() + cursor,
                                    metadata.begin() + next);
             }
@@ -2274,14 +2276,16 @@ std::vector<std::pair<u16, std::vector<u8>>> ParseTlvs(const std::vector<u8>& bl
     return out;
 }
 
-void SetOrRemoveTlv(std::vector<std::pair<u16, std::vector<u8>>>& tlvs, u16 type,
+void SetOrRemoveTlv(std::vector<std::pair<u16, std::vector<u8>>>& tlvs, bool shifted, u16 type,
                     const std::optional<std::vector<u8>>& value) {
     if (!value) {
         return;
     }
-    std::erase_if(tlvs, [type](const auto& tlv) { return tlv.first == type; });
+    std::erase_if(tlvs, [type, shifted](const auto& tlv) {
+        return NupContainer::MetadataTag(tlv.first, tlv.second, shifted) == type;
+    });
     if (!value->empty()) {
-        tlvs.emplace_back(type, *value);
+        tlvs.emplace_back(StoredTag(type, shifted), *value);
     }
 }
 
@@ -2330,7 +2334,7 @@ size_t NupEditTargetIndex(const std::vector<FileSys::NupContainer::PackageInfo>&
 }
 
 std::string EditorPublisher(const NupContainer::PackageInfo& package) {
-    if (package.publisher.empty() && package.legacy_build_id) {
+    if (package.publisher.empty() && package.nacp.empty() && package.legacy_build_id) {
         const auto& id = *package.legacy_build_id;
         return {reinterpret_cast<const char*>(id.data()), id.size()};
     }
@@ -2359,12 +2363,7 @@ Metadata ProbeNupMetadata(const fs::path& archive) {
     out.publisher = EditorPublisher(package);
     out.localized_titles = package.localized_titles;
     // Prefill the version the loader actually displays: the newest update's when one exists.
-    if (const auto update = NewestUpdateIndex(packages);
-        update && !packages[*update].display_version.empty()) {
-        out.display_version = packages[*update].display_version;
-    } else {
-        out.display_version = package.display_version;
-    }
+    out.display_version = packages[NewestUpdateIndex(packages).value_or(target)].DisplayVersion();
     out.version_source = "NUP";
     return out;
 }
@@ -2539,8 +2538,7 @@ EditResult EditNupMetadata(const fs::path& archive, const MetadataEdit& edit,
             auto tlvs = ParseTlvs(block);
             if (i == target) {
                 if (edit.title_name) {
-                    SetOrRemoveTlv(tlvs, StoredTag(TlvTitleName, shifted),
-                                   StringBytes(*edit.title_name));
+                    SetOrRemoveTlv(tlvs, shifted, TlvTitleName, StringBytes(*edit.title_name));
                 }
                 if (edit.publisher) {
                     if (publisher_matches_module_id &&
@@ -2554,20 +2552,18 @@ EditResult EditNupMetadata(const fs::path& archive, const MetadataEdit& edit,
                                     "cannot edit Publisher: this NUP stores its Build ID in the "
                                     "Publisher record");
                     }
-                    SetOrRemoveTlv(tlvs, StoredTag(TlvPublisher, shifted),
-                                   StringBytes(*edit.publisher));
+                    SetOrRemoveTlv(tlvs, shifted, TlvPublisher, StringBytes(*edit.publisher));
                 }
                 if (edit.icon) {
-                    SetOrRemoveTlv(tlvs, StoredTag(TlvIcon, shifted), *edit.icon);
+                    SetOrRemoveTlv(tlvs, shifted, TlvIcon, *edit.icon);
                 }
                 if (edit.localized_titles) {
-                    SetOrRemoveTlv(tlvs, StoredTag(TlvLocalizedTitles, shifted),
+                    SetOrRemoveTlv(tlvs, shifted, TlvLocalizedTitles,
                                    SerializeLocalizedTitles(*edit.localized_titles));
                 }
             }
             if (edit.display_version) {
-                SetOrRemoveTlv(tlvs, StoredTag(TlvDisplayVersion, shifted),
-                               StringBytes(*edit.display_version));
+                SetOrRemoveTlv(tlvs, shifted, TlvDisplayVersion, StringBytes(*edit.display_version));
             }
             block = SerializeTlvs(std::move(tlvs));
             if (!block.empty() && NupContainer::HasShiftedMetadata(block) != shifted) {

@@ -233,11 +233,54 @@ enum MetaType : u16 {
     MetaLocalizedIcons = 0x000A,
 };
 
+bool IsIcon(std::string_view data) {
+    return data.starts_with("\xFF\xD8") || data.starts_with("\x89PNG") ||
+           (data.starts_with("RIFF") && data.size() >= 12 && data.substr(8, 4) == "WEBP");
+}
+
+bool IsNacp(std::string_view data) {
+    if (data.size() != sizeof(RawNACP) || IsIcon(data)) {
+        return false;
+    }
+    if (!data.starts_with("META")) {
+        return true;
+    }
+    u32_le aci_offset;
+    std::memcpy(&aci_offset, data.data() + 0x70, sizeof(aci_offset));
+    return aci_offset > data.size() - 4 || data.substr(aci_offset, 4) != "ACI0";
+}
+
 } // namespace
 
+std::string NupContainer::PackageInfo::DisplayVersion() const {
+    if (!display_version.empty()) {
+        return display_version;
+    }
+    constexpr auto offset = offsetof(RawNACP, version_string);
+    constexpr auto size = sizeof(RawNACP::version_string);
+    if (nacp.size() >= offset + size) {
+        auto label = Common::StringFromFixedZeroTerminatedBuffer(
+            reinterpret_cast<const char*>(nacp.data() + offset), size);
+        if (!label.empty()) {
+            return label;
+        }
+    }
+    if (version == 0) {
+        return {};
+    }
+    return fmt::format("{}.{}.{}", version >> 16, (version >> 8) & 0xFF, version & 0xFF);
+}
+
+u16 NupContainer::MetadataTag(u16 stored, std::span<const u8> value, bool shifted) {
+    if (!shifted || stored >= MetaLocalizedIcons ||
+        (stored == MetaNacp && IsNacp({reinterpret_cast<const char*>(value.data()), value.size()}))) {
+        return stored;
+    }
+    return stored + 1;
+}
+
 bool NupContainer::HasShiftedMetadata(std::span<const u8> block) {
-    std::array<std::string_view, MetaIcon + 1> fields{};
-    bool marked = false;
+    std::array<std::string_view, MetaBuildId + 1> fields{};
     while (block.size() >= TlvHeaderSize) {
         TlvHeader header;
         std::memcpy(&header, block.data(), sizeof(header));
@@ -246,39 +289,28 @@ bool NupContainer::HasShiftedMetadata(std::span<const u8> block) {
             return false;
         }
         const std::string_view payload{reinterpret_cast<const char*>(block.data()), header.size};
-        if ((header.type == 0 && payload.starts_with("META")) ||
-            (header.type == MetaBuildId && header.size != 32 && !payload.empty() &&
-             payload.find('\0') == std::string_view::npos && Common::IsValidUTF8(payload))) {
-            marked = true;
-        }
         if (header.type < fields.size()) {
             fields[header.type] = payload;
         }
         block = block.subspan(header.size);
     }
 
-    const auto is_icon = [](std::string_view data) {
-        return data.starts_with("\xFF\xD8") || data.starts_with("\x89PNG") ||
-               (data.starts_with("RIFF") && data.size() >= 12 && data.substr(8, 4) == "WEBP");
-    };
-    const auto is_nacp = [&](std::string_view data) {
-        if (data.size() != sizeof(RawNACP) || is_icon(data)) {
-            return false;
-        }
-        if (!data.starts_with("META")) {
-            return true;
-        }
-        u32_le aci_offset;
-        std::memcpy(&aci_offset, data.data() + 0x70, sizeof(aci_offset));
-        return aci_offset > data.size() - 4 || data.substr(aci_offset, 4) != "ACI0";
-    };
-    if (is_nacp(fields[MetaNpdm]) != is_nacp(fields[MetaNacp])) {
-        return is_nacp(fields[MetaNpdm]);
+    const bool shifted_npdm = fields[0].starts_with("META");
+    const auto source = fields[MetaBuildId];
+    const bool shifted_source = source.size() != 32 && !source.empty() &&
+                                source.find('\0') == std::string_view::npos &&
+                                Common::IsValidUTF8(source);
+    if (shifted_npdm && fields[MetaPublisher].size() == 32 &&
+        !fields[MetaNpdm].starts_with("META") && !IsIcon(fields[MetaIcon])) {
+        return true;
     }
-    if (is_icon(fields[MetaNacp]) != is_icon(fields[MetaIcon])) {
-        return is_icon(fields[MetaNacp]);
+    if (IsNacp(fields[MetaNpdm]) != IsNacp(fields[MetaNacp])) {
+        return IsNacp(fields[MetaNpdm]);
     }
-    return marked;
+    if (IsIcon(fields[MetaNacp]) != IsIcon(fields[MetaIcon])) {
+        return IsIcon(fields[MetaNacp]);
+    }
+    return shifted_npdm || shifted_source;
 }
 
 namespace {
@@ -1056,9 +1088,7 @@ bool NupContainer::ParseMeta(PackageInfo& package) {
         }
         const u8* payload = block.data() + pos;
         pos += header.size;
-        if (shifted && header.type < MetaLocalizedIcons) {
-            ++header.type;
-        }
+        header.type = MetadataTag(header.type, {payload, header.size}, shifted);
         switch (header.type) {
         case MetaNpdm:
             package.npdm.assign(payload, payload + header.size);
