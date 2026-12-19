@@ -169,6 +169,16 @@ TEST_CASE("NUP metadata keeps display versions separate from titles", "[nup][nup
         record(5, title);
         record(7, "0123456789abcdef0123456789abcdef");
     }
+    SECTION("unknown tag zero without control data") {
+        record(0, "vendor data");
+        record(4, "1.2.3");
+        record(5, title);
+    }
+    SECTION("a truncated binary build ID is not a source name") {
+        record(4, "1.2.3");
+        record(5, title);
+        record(7, std::string(20, '\xFF'));
+    }
     SECTION("shifted control without a marker") {
         record(1, std::string(0x4000, '\0'));
         record(3, "1.2.3");

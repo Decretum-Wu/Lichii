@@ -245,11 +245,14 @@ bool NupContainer::HasShiftedMetadata(std::span<const u8> block) {
         if (header.size > block.size()) {
             return false;
         }
-        if (header.type == 0 || (header.type == MetaBuildId && header.size != 32)) {
+        const std::string_view payload{reinterpret_cast<const char*>(block.data()), header.size};
+        if ((header.type == 0 && payload.starts_with("META")) ||
+            (header.type == MetaBuildId && header.size != 32 && !payload.empty() &&
+             payload.find('\0') == std::string_view::npos && Common::IsValidUTF8(payload))) {
             marked = true;
         }
         if (header.type < fields.size()) {
-            fields[header.type] = {reinterpret_cast<const char*>(block.data()), header.size};
+            fields[header.type] = payload;
         }
         block = block.subspan(header.size);
     }
