@@ -187,7 +187,9 @@ std::vector<u8> StageCache::Signature(Shader::Environment& env, u64 unique_hash,
     writer.Put(env.TextureBoundBuffer());
     writer.Put(EncodeOptionalBool(env.TextureBoundBufferIsRegister()));
     writer.Put(env.LocalMemorySize());
-    writer.Put(env.LocalMemoryHighSize());
+    if (env.ShaderStage() == Shader::Stage::Compute) {
+        writer.Put(env.LocalMemoryHighSize());
+    }
     writer.Put(env.SharedMemorySize());
     writer.Put(env.WorkgroupSize());
     writer.Put(env.HasHLEMacroState());

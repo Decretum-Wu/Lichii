@@ -318,10 +318,16 @@ private:
     /// may be skipped while it builds (asynchronous shaders, CanDiscardPendingDraw).
     [[nodiscard]] GraphicsPipeline* BuiltPipeline(GraphicsPipeline* pipeline) noexcept;
 
+    enum class AsyncSubmitResult {
+        Submitted,
+        DeferredQueueFull,
+        Unsupported,
+    };
+
     /// Queues translation and creation of `graphics_key` onto `shader_jobs` after snapshotting
-    /// live Maxwell3D/cbuf state on the GPU thread. Returns false if synchronous build is required.
-    bool StartAsyncGraphicsPipeline(const VideoCommon::EvictedPointerSlots::Slots* keep_pointers,
-                                    bool evicted = false);
+    /// live Maxwell3D/cbuf state on the GPU thread.
+    AsyncSubmitResult StartAsyncGraphicsPipeline(
+        const VideoCommon::EvictedPointerSlots::Slots* keep_pointers, bool evicted = false);
 
     /// Finalizes a ready `AsyncRuntimeBuild` into `graphics_cache` and queues disk serialization.
     GraphicsPipeline* HarvestAsyncRuntimeBuild(AsyncRuntimeBuild& entry);

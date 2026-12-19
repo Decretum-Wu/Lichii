@@ -132,6 +132,7 @@ struct RekeyedRecord {
 [[nodiscard]] std::vector<VideoCommon::ShaderCacheV2::LogAppend> RelinkUsedPipelines(
     std::span<const VideoCommon::ShaderCacheV2::LogRecord> live,
     std::span<const VideoCommon::ShaderCacheV2::LogAppend> appends, u8 max_age,
-    std::unordered_map<u64, u8>& used);
+    std::unordered_map<u64, u8>& used,
+    std::unordered_map<u64, u8>* used_compute = nullptr);
 
 } // namespace Vulkan

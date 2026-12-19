@@ -1391,15 +1391,28 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
     const ComputePipelineLookupKey lookup{DispatchLookupKey(key)};
     auto it{FindComputePipeline(compute_cache, lookup)};
     if (it == compute_cache.end() && scheduled_compute_prebuild) {
-        std::optional<std::chrono::steady_clock::duration> waited;
-        if (auto prebuilt = scheduled_compute_prebuild->Take(key, &waited)) {
-            if (waited) {
-                ReportRuntimePipeline(RuntimeBuild::Prebuild, *waited);
+        const bool nonblocking_async =
+            use_asynchronous_shaders && NativeMode() != NativePendingMode::Wait;
+        if (nonblocking_async) {
+            if (auto ready = scheduled_compute_prebuild->TryTakeReady(key); ready && *ready) {
+                for (auto& [stored_lookup, stored_entry] : (*ready)->entries) {
+                    CacheBuiltComputePipeline(compute_cache, stored_lookup,
+                                              std::move(stored_entry));
+                }
+                it = FindComputePipeline(compute_cache, lookup);
             }
-            for (auto& [stored_lookup, stored_entry] : prebuilt->entries) {
-                CacheBuiltComputePipeline(compute_cache, stored_lookup, std::move(stored_entry));
+        } else {
+            std::optional<std::chrono::steady_clock::duration> waited;
+            if (auto prebuilt = scheduled_compute_prebuild->Take(key, &waited)) {
+                if (waited) {
+                    ReportRuntimePipeline(RuntimeBuild::Prebuild, *waited);
+                }
+                for (auto& [stored_lookup, stored_entry] : prebuilt->entries) {
+                    CacheBuiltComputePipeline(compute_cache, stored_lookup,
+                                              std::move(stored_entry));
+                }
+                it = FindComputePipeline(compute_cache, lookup);
             }
-            it = FindComputePipeline(compute_cache, lookup);
         }
     }
     const bool is_new{it == compute_cache.end()};
@@ -1924,7 +1937,7 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
             }
             for (const CacheV2::LogAppend& append :
                  RelinkUsedPipelines(log->parsed.live, relinked_appends, MaxUsedPipelineAge(device),
-                                     used_pipelines)) {
+                                     used_pipelines, &used_compute_pipelines)) {
                 cache_v2->Writer().Append(append.kind, append.key, append.payload);
             }
             for (const CacheV2::ProgramRecord& program : revalidated.unchanged) {
@@ -3098,10 +3111,11 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
         }
         auto entry = take_async_entry(async_it);
         const bool invalidated = entry->activity && entry->activity->IsInvalidated();
-        synchronous_retry |= entry->requires_synchronous_retry || invalidated;
+        const bool failed_exception = entry->job.Exception() != nullptr;
+        synchronous_retry |= entry->requires_synchronous_retry || invalidated || failed_exception;
         GraphicsPipeline* const pipeline = HarvestAsyncRuntimeBuild(*entry);
         synchronous_runtime_retries.erase(graphics_key.Hash());
-        if (!invalidated && !entry->requires_synchronous_retry) {
+        if (!invalidated && !entry->requires_synchronous_retry && !failed_exception) {
             return bind_pipeline(pipeline);
         }
         if (invalidated && !RefreshStages(graphics_key.unique_hashes)) {
@@ -3145,9 +3159,25 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
         } else {
             const NativeDrawAction pending_action =
                 synchronous_retry ? NativeDrawAction::Wait : EvaluatePendingDrawAction(nullptr);
-            if ((pending_action == NativeDrawAction::Skip ||
-                 pending_action == NativeDrawAction::WaitTimed) &&
-                StartAsyncGraphicsPipeline(keep ? &*keep : nullptr, evicted)) {
+            const AsyncSubmitResult async_result =
+                (pending_action == NativeDrawAction::Skip ||
+                 pending_action == NativeDrawAction::WaitTimed)
+                    ? StartAsyncGraphicsPipeline(keep ? &*keep : nullptr, evicted)
+                    : AsyncSubmitResult::Unsupported;
+            if (async_result == AsyncSubmitResult::DeferredQueueFull &&
+                pending_action == NativeDrawAction::Skip) {
+                // Frame budget is already exhausted and async queue is saturated: defer without
+                // stalling the GPU thread, preserving eviction/pointer metadata for the retry.
+                if (keep) {
+                    evicted_pointer_slots.Remember(graphics_key.Hash(), *keep);
+                }
+                if (evicted) {
+                    evicted_hashes.insert(graphics_key.Hash());
+                }
+                LogSkippedPipelineLookup(maxwell3d->regs.IsMeshEnabled());
+                return nullptr;
+            }
+            if (async_result == AsyncSubmitResult::Submitted) {
                 translated_again += evicted ? 1 : 0;
                 if (pending_action == NativeDrawAction::Skip) {
                     LogSkippedPipelineLookup(maxwell3d->regs.IsMeshEnabled());
@@ -3167,9 +3197,10 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
                 }
                 auto entry = take_async_entry(async_it);
                 const bool invalidated = entry->activity && entry->activity->IsInvalidated();
+                const bool failed_exception = entry->job.Exception() != nullptr;
                 GraphicsPipeline* const pipeline = HarvestAsyncRuntimeBuild(*entry);
                 synchronous_runtime_retries.erase(graphics_key.Hash());
-                if (!invalidated && !entry->requires_synchronous_retry) {
+                if (!invalidated && !entry->requires_synchronous_retry && !failed_exception) {
                     return bind_pipeline(pipeline);
                 }
                 if (invalidated && !RefreshStages(graphics_key.unique_hashes)) {
@@ -3586,16 +3617,18 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     ShaderPools& pools, const GraphicsPipelineCacheKey& key,
     std::span<Shader::Environment* const> envs, PipelineStatistics* statistics,
     bool build_in_parallel, std::shared_ptr<ShaderPools> emit_pools,
-    ParallelTranslation* parallel) try {
-    auto hash = key.Hash();
-    LOG_DEBUG(Render_Vulkan, "{:#016x}", hash);
-    // Declared before `programs` so pools are returned only after IR referencing them is destroyed.
+    ParallelTranslation* parallel) {
+    // Kept outside `try` so `pools` (*owned_emit_pools) stays alive through `catch` diagnostics
+    // and is returned to `spare_pools` only after unwinding finishes.
     std::shared_ptr<ShaderPools> owned_emit_pools = std::move(emit_pools);
     SCOPE_EXIT {
         if (owned_emit_pools) {
             ReturnPools(std::move(owned_emit_pools));
         }
     };
+    try {
+    auto hash = key.Hash();
+    LOG_DEBUG(Render_Vulkan, "{:#016x}", hash);
     std::vector<std::shared_ptr<ShaderPools>> stage_pools;
     SCOPE_EXIT {
         for (std::shared_ptr<ShaderPools>& stage : stage_pools) {
@@ -4375,6 +4408,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     }
     LOG_ERROR(Render_Vulkan, "{}", exception.what());
     return nullptr;
+    }
 }
 
 namespace {
@@ -4638,14 +4672,17 @@ void PipelineCache::FinalizeGraphicsSerialization(const GraphicsPipelineCacheKey
     QueueVulkanPipelineCacheFlush();
 }
 
-bool PipelineCache::StartAsyncGraphicsPipeline(
+PipelineCache::AsyncSubmitResult PipelineCache::StartAsyncGraphicsPipeline(
     const VideoCommon::EvictedPointerSlots::Slots* keep_pointers, bool evicted) {
     // Bound queued snapshots as well as running jobs, before allocating environments or pools.
     constexpr size_t MaxPendingBuilds = 32;
     constexpr size_t MaxPendingSnapshotBytes = 32ULL << 20;
-    if (!shader_jobs || async_runtime_builds.size() >= MaxPendingBuilds ||
+    if (!shader_jobs) {
+        return AsyncSubmitResult::Unsupported;
+    }
+    if (async_runtime_builds.size() >= MaxPendingBuilds ||
         pending_async_snapshot_bytes >= MaxPendingSnapshotBytes) {
-        return false;
+        return AsyncSubmitResult::DeferredQueueFull;
     }
     const auto setup_begin = std::chrono::steady_clock::now();
     // Heap-allocate before filling so `environments->env_ptrs` never dangles when moved.
@@ -4654,7 +4691,7 @@ bool PipelineCache::StartAsyncGraphicsPipeline(
     ApplyKeepPointers(*environments, graphics_key, keep_pointers);
     std::shared_ptr<const std::vector<u8>> tex_pool_snapshot;
     if (!TryFlushTexturePoolForWorkers(*environments, graphics_key, &tex_pool_snapshot)) {
-        return false;
+        return AsyncSubmitResult::Unsupported;
     }
     size_t snapshot_bytes = tex_pool_snapshot ? tex_pool_snapshot->size() : 0;
     std::vector<AsyncRange> tracked_ranges;
@@ -4665,7 +4702,7 @@ bool PipelineCache::StartAsyncGraphicsPipeline(
         }
         auto& env = environments->envs[index];
         if (!env.DetachFromLiveState(tex_pool_snapshot)) {
-            return false;
+            return AsyncSubmitResult::Unsupported;
         }
         snapshot_bytes += env.DetachedCbufBytes();
         if (env.HasUnboundInstructions()) {
@@ -4758,7 +4795,7 @@ bool PipelineCache::StartAsyncGraphicsPipeline(
         [scheduler_ptr, job_handle] { scheduler_ptr->Cancel(job_handle); });
     pending_async_snapshot_bytes += entry->snapshot_bytes;
     async_runtime_builds.emplace(graphics_key, std::move(entry));
-    return true;
+    return AsyncSubmitResult::Submitted;
 }
 
 GraphicsPipeline* PipelineCache::HarvestAsyncRuntimeBuild(AsyncRuntimeBuild& entry) {
@@ -4773,7 +4810,9 @@ GraphicsPipeline* PipelineCache::HarvestAsyncRuntimeBuild(AsyncRuntimeBuild& ent
         kind, entry.gpu_setup_us + entry.translate_wait, shaders,
         std::chrono::duration_cast<std::chrono::nanoseconds>(entry.translate_wait),
         entry.stage_translate_worker_us);
-    if (entry.requires_synchronous_retry || (entry.activity && entry.activity->IsInvalidated())) {
+    const bool job_failed = entry.job.Exception() != nullptr;
+    if (entry.requires_synchronous_retry || job_failed ||
+        (entry.activity && entry.activity->IsInvalidated())) {
         if (entry.pipeline) {
             evicted_pipelines.emplace_back(scheduler.CurrentTick(), std::move(entry.pipeline));
         }
@@ -4781,7 +4820,7 @@ GraphicsPipeline* PipelineCache::HarvestAsyncRuntimeBuild(AsyncRuntimeBuild& ent
         if (entry.evicted) {
             evicted_hashes.insert(entry.key.Hash());
         }
-        if (entry.requires_synchronous_retry) {
+        if (entry.requires_synchronous_retry || job_failed) {
             constexpr size_t MaxRetryKeys = 8192;
             if (synchronous_runtime_retries.size() >= MaxRetryKeys) {
                 synchronous_runtime_retries.erase(synchronous_runtime_retries.begin());
