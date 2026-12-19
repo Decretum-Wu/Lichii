@@ -1933,17 +1933,18 @@ struct Nx2NativeObjects {
     }
 
     // Whether binding memory `id` at `address`+`size` (parent, parent_offset) would move it while
-    // one of its decoder images is mapped by 426. The release of those maps (the last 427, 112 or
-    // 912) is taken from the memory's address then, so a new address would release the wrong
-    // range: the mapping at the old address would stay, and one at the new address could go. A
-    // new size, parent or parent offset at the same address counts as a move too: the parent and
-    // its offset give the mapped image's GPU address (composite and WriteImage read it there), and
-    // the size bounds what WriteImage writes (Holds). A rebind to the same range moves nothing.
-    // The 427 of the primary map also finds it by the memory's address. Any of 426's state
-    // counts, as in DestroyNativeMemory: `gpu_maps`, the primary map (`mapped_here`,
-    // `primary_mapped`), an alias map, or the backing 426 took (`owns_backing`, which stays
-    // while an alias outlives the primary), so a count that wrapped to 0 still counts as mapped.
-    // Call with `mutex` held.
+    // one of its images (a decoder image, 911, or a camera image, 1211) is mapped by 426. The
+    // release of those maps (the last 427, 112, 912 or 1212) is taken from the memory's address
+    // then, so a new address would release the wrong range: the mapping at the old address would
+    // stay, and one at the new address could go. A new size, parent or parent offset at the same
+    // address counts as a move too: the parent and its offset give the mapped image's GPU address
+    // (composite and WriteImage read it there), and the size bounds what WriteImage writes
+    // (Holds). A rebind to the same range moves nothing. The 427 of the primary map also finds it
+    // by the memory's address, owned or borrowed. Any of 426's state counts: the primary map, an
+    // alias map (the only map when the image is backed at another GPU address, and it can outlive
+    // the primary), or the backing 426 took. 426 and 427 never leave that backing without a map
+    // (the 427 that ends the last map releases it), but if one did, its release would still be
+    // taken from the memory's address. Call with `mutex` held.
     bool RebindMovesMappedImages(u32 id, u64 address, u64 size, u32 parent,
                                  u64 parent_offset) const {
         const auto memory = memories.find(id);
@@ -1957,14 +1958,13 @@ struct Nx2NativeObjects {
         }
         return std::ranges::any_of(images, [id](const auto& entry) {
             const Image& image = entry.second;
-            return image.memory == id &&
-                   (image.gpu_maps != 0 || image.mapped_here || image.primary_mapped ||
-                    image.owns_backing || !image.alias_gpu_vas.empty());
+            return image.memory == id && (image.primary != Image::Primary::None ||
+                                          !image.alias_gpu_vas.empty() || image.owns_backing);
         });
     }
 
-    // The mutexes of the decoder images memory `id` backs, in image id order. Call with `mutex`
-    // held.
+    // The mutexes of the images memory `id` backs that have one (decoder and camera images), in
+    // image id order. Call with `mutex` held.
     std::vector<std::shared_ptr<std::mutex>> DecoderMutexesOf(u32 id) const {
         std::vector<std::shared_ptr<std::mutex>> found;
         for (const auto& [image_id, image] : images) {
@@ -5377,7 +5377,7 @@ private:
     }
 
     // Binds a memory 111 created; an id 111 never returned is refused, not created. So is a
-    // rebind that moves a memory whose decoder images are mapped (RebindMovesMappedImages); a
+    // rebind that moves a memory whose images are mapped (RebindMovesMappedImages); a
     // rebind to the same range is accepted.
     Result BindMemory(u32 id, u64 address, u64 size, const char* command, u32 parent = 0,
                       u64 parent_offset = 0) {
@@ -5418,7 +5418,7 @@ private:
         if (m_objects->RebindMovesMappedImages(id, address, size, parent, parent_offset)) {
             const auto& bound = found->second;
             LOG_WARNING(Service,
-                        "nx2:gsv {} refused: native memory {} has mapped decoder images and would "
+                        "nx2:gsv {} refused: native memory {} has mapped images and would "
                         "move from {:#x}+{:#x} (parent {}, offset {:#x}) to {:#x}+{:#x} (parent "
                         "{}, offset {:#x})",
                         command, id, bound.address, bound.bound_size, bound.parent,
