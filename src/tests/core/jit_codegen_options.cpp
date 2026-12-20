@@ -215,6 +215,44 @@ bool BranchesIntoBlock(u32 inst, u64 pc, u64 start, u64 end) {
 
 } // namespace
 
+TEST_CASE("JIT compares 64-bit constants near the signed imm32 limits", "[jit_codegen_options][jit_cmp_imm]") {
+    RandomBlockEnv env;
+    ExclusiveMonitor monitor{1};
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.global_monitor = &monitor;
+    config.enable_cycle_counting = false;
+    A64::Jit jit{config};
+    env.jit = &jit;
+
+    // MOV X1, #rhs followed by CMP X0, X1. The two outer values cannot be sign-extended from imm32.
+    struct Compare {
+        u32 mov;
+        u64 rhs;
+    };
+    constexpr Compare cases[]{
+        {0x92B00001, 0xFFFF'FFFF'7FFF'FFFF},
+        {0xB26183E1, 0xFFFF'FFFF'8000'0000},
+        {0xB2407BE1, 0x7FFF'FFFF},
+        {0xD2B00001, 0x8000'0000},
+    };
+    for (const auto& [mov, rhs] : cases) {
+        env.code = {mov, 0xEB01001F};
+        for (const u64 lhs : {rhs - 1, rhs, rhs + 1, u64{0}}) {
+            CAPTURE(lhs, rhs);
+            jit.SetPC(env.code_start);
+            jit.SetRegister(0, lhs);
+            jit.Run();
+            const u64 result = lhs - rhs;
+            const u32 overflow = u32(((lhs ^ rhs) & (lhs ^ result)) >> 63);
+            const u32 nzcv = (u32(result >> 63) << 31) | (u32(lhs == rhs) << 30) |
+                             (u32(lhs >= rhs) << 29) | (overflow << 28);
+            REQUIRE((jit.GetPstate() & 0xF000'0000) == nzcv);
+        }
+        env.code_start += 16;
+    }
+}
+
 // Codegen options under test are x64-only (see A64::UserConfig). On arm64 the backend also
 // UNREACHABLE()s some encodings the random fuzzer hits (e.g. FPHalfToFixedS64), so gate like
 // the fastmem case below rather than Apple-only.
