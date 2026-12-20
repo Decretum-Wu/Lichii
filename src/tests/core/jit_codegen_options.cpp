@@ -175,6 +175,46 @@ std::vector<Encoding> TestableEncodings() {
     return result;
 }
 
+TEST_CASE("Scalar square root and rounding ignore signaling NaNs outside lane zero",
+          "[jit_codegen_options][scalar_nan]") {
+    RandomBlockEnv env;
+    ExclusiveMonitor monitor{1};
+    A64::UserConfig cfg{};
+    cfg.callbacks = &env;
+    cfg.global_monitor = &monitor;
+    cfg.enable_cycle_counting = false;
+    A64::Jit jit{cfg};
+    env.jit = &jit;
+    for (const bool wide : {false, true}) {
+        const u64 one = wide ? 0x3ff0000000000000ULL : 0x3f800000ULL;
+        const u64 snan = wide ? 0x7ff0000000000001ULL : 0x7f800001ULL;
+        const u64 quiet = wide ? 1ULL << 51 : 1ULL << 22;
+        for (const bool round : {false, true}) {
+            env.code_start += 0x100;
+            // FSQRT or FRINTZ, S1,S0 or D1,D0.
+            env.code = {(round ? 0x1e25c001U : 0x1e21c001U) | (u32(wide) << 22), Svc0};
+            for (const bool low_nan : {false, true}) {
+                for (const bool high_nan : {false, true}) {
+                    CAPTURE(wide, round, low_nan, high_nan);
+                    const u64 high = high_nan ? snan : 0;
+                    const u64 low = (low_nan ? snan : one) | (wide ? 0 : high << 32);
+                    jit.SetVector(0, Vector{low, high});
+                    jit.SetVector(1, Vector{~u64{0}, ~u64{0}});
+                    jit.SetPC(env.code_start);
+                    jit.SetFpcr(0);
+                    jit.SetFpsr(0);
+                    jit.Run();
+                    CHECK((jit.GetFpsr() & 1) == u32(low_nan));
+                    CHECK(jit.GetVector(1)[0] == (low_nan ? (snan | quiet) : one));
+                    CHECK(jit.GetVector(1)[1] == 0);
+                    CHECK(jit.GetVector(0)[0] == low);
+                    CHECK(jit.GetVector(0)[1] == high);
+                }
+            }
+        }
+    }
+}
+
 bool ShouldTest(u32 instruction, u64 pc, bool is_last) {
     const A64::LocationDescriptor location{pc, {}};
     IR::Block block{location};
