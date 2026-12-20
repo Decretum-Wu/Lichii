@@ -56,6 +56,8 @@ public:
 
     Step CurrentStep() const { return current_step; }
     JoyCon2HeroWidget* HeroWidget() const { return hero; }
+    bool CanContinueToReady() const;
+    bool IsButtonsOnlyConsented() const { return buttons_only_consented; }
 
     /// Public trigger helpers (also invoked by UI buttons) so tests can drive exact user actions.
     void RefreshFromBackend();
@@ -63,6 +65,9 @@ public:
     void ConfirmPendingCandidate();
     void RejectPendingCandidate();
     void ContinueSingleHand();
+    void RetryUnverifiedMotion();
+    void AcceptButtonsOnly();
+    void AcceptSkipTilt();
     void GoToCheck();
     void GoToReady();
     void ApplyAssignment();
@@ -76,7 +81,7 @@ private:
         QWidget* card{};
         QLabel* title{};
         QLabel* status{};
-        QLabel* motion_badge{};
+        QLabel* detail{};
         Spotlight::PillButton* action_btn{};
     };
 
@@ -106,6 +111,7 @@ private:
     void UpdateConnectPane(const InputCommon::JoyCon2BleSnapshot& snap);
     void UpdateCheckPane(const InputCommon::JoyCon2BleSnapshot& snap);
     void UpdateReadyPane(const InputCommon::JoyCon2BleSnapshot& snap);
+    bool CanContinueFromCheck(const InputCommon::JoyCon2BleSnapshot& snap) const;
     int ActivePadMode(const InputCommon::JoyCon2BleSnapshot& snap) const;
     static QString SignalProximityText(s16 rssi);
     static QString OsBluetoothGuidance(const QString& platform,
@@ -116,6 +122,8 @@ private:
     int target_player{0};
     Step current_step{Step::GetReady};
     bool single_hand_chosen{};
+    bool buttons_only_consented{};
+    bool skip_tilt_consented{};
     std::string pending_candidate_handle;
     bool auto_advanced_to_check{};
 
@@ -132,6 +140,7 @@ private:
     Spotlight::PillButton* ready_cancel_btn{};
 
     // Step 2: Connect
+    QLabel* connect_heading{};
     QLabel* connect_instruction{};
     QWidget* candidate_card{};
     QLabel* candidate_title{};
@@ -140,15 +149,25 @@ private:
     Spotlight::PillButton* candidate_reject_btn{};
     HandCardWidgets left_card{};
     HandCardWidgets right_card{};
+    QLabel* connect_hint{};
+    Spotlight::PillButton* rescan_btn{};
     Spotlight::PillButton* single_hand_btn{};
     Spotlight::PillButton* to_check_btn{};
     Spotlight::PillButton* connect_cancel_btn{};
 
     // Step 3: Check
+    QLabel* check_heading{};
+    QLabel* check_instruction{};
     Spotlight::StatusBanner* global_motion_banner{};
+    QWidget* global_motion_actions{};
     Spotlight::PillButton* enable_motion_btn{};
+    Spotlight::PillButton* skip_tilt_btn{};
     CheckRowWidgets left_check{};
     CheckRowWidgets right_check{};
+    QWidget* motion_fallback_bar{};
+    QLabel* motion_fallback_label{};
+    Spotlight::PillButton* retry_motion_btn{};
+    Spotlight::PillButton* use_buttons_only_btn{};
     Spotlight::PillButton* back_to_connect_btn{};
     Spotlight::PillButton* to_ready_btn{};
 

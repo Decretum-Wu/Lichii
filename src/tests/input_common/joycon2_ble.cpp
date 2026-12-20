@@ -290,6 +290,21 @@ TEST_CASE("JoyCon2Ble: independent buttons, right stick slot, motion, wrap and d
     REQUIRE(driver.GetButton(JoyCon2Ble::IdentifierForSide(JoyCon2Side::Right),
                              JoyCon2Ble::ButtonCId));
 
+    // RetryMotion re-runs SetFeatureMask (0x0C/0x02) -> EnableFeatures (0x0C/0x04) -> SetPlayerLed
+    // (0x09) and resets motion to Waiting on that hand only without disturbing the other hand.
+    const auto writes_before_retry = mock->writes.size();
+    REQUIRE(driver.RetryMotion(JoyCon2Side::Right));
+    REQUIRE(mock->writes.size() == writes_before_retry + 3);
+    REQUIRE(mock->writes[writes_before_retry].first == "right-1");
+    REQUIRE(mock->writes[writes_before_retry].second[0] == 0x0C);
+    REQUIRE(mock->writes[writes_before_retry].second[3] == 0x02);
+    REQUIRE(mock->writes[writes_before_retry + 1].second[0] == 0x0C);
+    REQUIRE(mock->writes[writes_before_retry + 1].second[3] == 0x04);
+    REQUIRE(mock->writes[writes_before_retry + 2].second[0] == 0x09);
+    snap = driver.GetSnapshot();
+    REQUIRE(snap.right.motion_status == JoyCon2MotionStatus::Waiting);
+    REQUIRE(snap.left.motion_status == JoyCon2MotionStatus::Verified);
+
     // Disconnect Right -> Right neutralizes cleanly while Left stays live!
     mock->cb.on_disconnected("right-1", "Link lost");
     snap = driver.GetSnapshot();

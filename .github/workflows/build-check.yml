@@ -26,6 +26,7 @@ jobs:
     outputs:
       build: ${{ steps.files.outputs.build }}
       arm: ${{ steps.files.outputs.arm }}
+      macos: ${{ steps.files.outputs.macos }}
     steps:
       - name: Skip builds for documentation-only pull requests
         id: files
@@ -36,6 +37,7 @@ jobs:
         run: |
           build=true
           arm=false
+          macos=false
           if [ -n "$PR" ]; then
             files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
             if ! printf '%s\n' "$files" | grep -qvE '^(docs/.*|.*\.md)$'; then
@@ -44,6 +46,9 @@ jobs:
             if printf '%s\n' "$files" | grep -qE '^(src/core/arm/|src/core/memory\.(cpp|h)$|src/tests/core/arm_cpu_guest)'; then
               arm=true
             fi
+            if printf '%s\n' "$files" | grep -qE '(\.mm$|src/input_common/drivers/.*macos|src/lichii/Info\.plist)'; then
+              macos=true
+            fi
           elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
             files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename')
             # GitHub's compare API caps the returned file list at 300 entries; fall back to
@@ -51,9 +56,13 @@ jobs:
             if [ "$(printf '%s\n' "$files" | wc -l)" -ge 300 ] || printf '%s\n' "$files" | grep -qE '^(src/core/arm/|src/core/memory\.(cpp|h)$|src/tests/core/arm_cpu_guest)'; then
               arm=true
             fi
+            if [ "$(printf '%s\n' "$files" | wc -l)" -ge 300 ] || printf '%s\n' "$files" | grep -qE '(\.mm$|src/input_common/drivers/.*macos|src/lichii/Info\.plist)'; then
+              macos=true
+            fi
           fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "arm=$arm" >> "$GITHUB_OUTPUT"
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
 
   linux-gcc:
     name: Linux GCC 13 production build and tests
@@ -410,7 +419,7 @@ jobs:
   macos-arm64-hypervisor:
     name: Apple Silicon Hypervisor build and signing
     needs: changes
-    if: needs.changes.outputs.build == 'true' && (startsWith(github.head_ref, 'capy/nce-macos') || needs.changes.outputs.arm == 'true')
+    if: needs.changes.outputs.build == 'true' && (startsWith(github.head_ref, 'capy/nce-macos') || needs.changes.outputs.arm == 'true' || needs.changes.outputs.macos == 'true')
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -445,7 +454,7 @@ jobs:
 
       - name: Build and verify both executable signatures
         run: |
-          cmake --build build --parallel 3 --target arm_cpu_guest_tests lichii-cmd
+          cmake --build build --parallel 3 --target arm_cpu_guest_tests lichii-cmd tests
           for binary in build/bin/arm_cpu_guest_tests build/bin/eden-cli; do
             codesign --verify --strict "$binary"
             codesign -d --entitlements - "$binary" | grep -F com.apple.security.hypervisor
@@ -454,6 +463,7 @@ jobs:
             fi
           done
           ctest --test-dir build --output-on-failure --no-tests=error -R '^arm_cpu_guest_dynarmic$'
+          ./build/bin/tests "[input_common]"
 
   windows-clang-cl:
     name: Windows clang-cl production build and tests

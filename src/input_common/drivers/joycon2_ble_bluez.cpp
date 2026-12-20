@@ -276,6 +276,12 @@ public:
     }
 
     BluetoothAvailability CheckAvailability() override {
+        if (std::this_thread::get_id() == worker.get_id()) {
+            std::string detail;
+            const auto avail = ProbeAdapterOnWorker(detail);
+            EmitAvailability(avail, std::move(detail));
+            return avail;
+        }
         auto promise = std::make_shared<std::promise<BluetoothAvailability>>();
         auto future = promise->get_future();
         Enqueue([this, promise]() {
@@ -291,6 +297,9 @@ public:
     }
 
     bool StartScan() override {
+        if (std::this_thread::get_id() == worker.get_id()) {
+            return StartScanOnWorker();
+        }
         auto promise = std::make_shared<std::promise<bool>>();
         auto future = promise->get_future();
         Enqueue([this, promise]() { promise->set_value(StartScanOnWorker()); });
@@ -301,10 +310,17 @@ public:
     }
 
     void StopScan() override {
+        if (std::this_thread::get_id() == worker.get_id()) {
+            StopScanOnWorker();
+            return;
+        }
         Enqueue([this]() { StopScanOnWorker(); });
     }
 
     bool Connect(const std::string& handle, Switch2::JoyCon2Side side) override {
+        if (std::this_thread::get_id() == worker.get_id()) {
+            return StartConnectOnWorker(handle, side);
+        }
         auto promise = std::make_shared<std::promise<bool>>();
         auto future = promise->get_future();
         Enqueue([this, handle, side, promise]() {
@@ -317,10 +333,17 @@ public:
     }
 
     void Disconnect(const std::string& handle) override {
+        if (std::this_thread::get_id() == worker.get_id()) {
+            DisconnectOnWorker(handle);
+            return;
+        }
         Enqueue([this, handle]() { DisconnectOnWorker(handle); });
     }
 
     bool WriteCommand(const std::string& handle, std::span<const u8> data) override {
+        if (std::this_thread::get_id() == worker.get_id()) {
+            return WriteCommandOnWorker(handle, data);
+        }
         std::vector<u8> payload(data.begin(), data.end());
         auto promise = std::make_shared<std::promise<bool>>();
         auto future = promise->get_future();
@@ -919,7 +942,7 @@ private:
         DisconnectDevicePath(link->device_path);
     }
 
-    bool WriteCommandOnWorker(const std::string& handle, const std::vector<u8>& payload) {
+    bool WriteCommandOnWorker(const std::string& handle, std::span<const u8> payload) {
         if (!bus) {
             return false;
         }

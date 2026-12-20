@@ -104,6 +104,7 @@ public:
     void DisconnectHand(Switch2::JoyCon2Side side);
     void DisconnectAll();
     void ResetChecks();
+    bool RetryMotion(Switch2::JoyCon2Side side);
     void SetPlayerLedIndex(int player_index);
     bool OpenOsBluetoothSettings();
 

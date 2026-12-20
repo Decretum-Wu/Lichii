@@ -1996,11 +1996,13 @@ int ConfigureInputPlayer::BleJoyConDeviceIndex(int pad) const {
 bool ConfigureInputPlayer::SelectBleJoyCon(int pad) {
     UpdateInputDeviceCombobox();
     const int dev_index = BleJoyConDeviceIndex(pad);
-    const int style_index = GetIndexFromControllerType(DirectJoyConStyle(pad));
+    int style_index = GetIndexFromControllerType(DirectJoyConStyle(pad));
+    if (pad == 2 && style_index < 0) {
+        style_index = GetIndexFromControllerType(Core::HID::NpadStyleIndex::Fullkey);
+    }
     if (dev_index < 0 || style_index < 0) {
         return false;
     }
-    ui->comboControllerType->setCurrentIndex(style_index);
     ui->comboDevices->setCurrentIndex(dev_index);
     UpdateMappingWithDefaults();
     ConnectPlayer(true);
@@ -2062,7 +2064,8 @@ void ConfigureInputPlayer::UpdateMappingWithDefaults() {
     // A copy: changing the controller type below runs signal handlers that may refresh
     // input_devices.
     const auto device = input_devices[ui->comboDevices->currentIndex()];
-    if (device.Get("engine", "") == "joycon2link") {
+    const auto engine = device.Get("engine", "");
+    if (engine == "joycon2link" || engine == "joycon2ble") {
         const int pad = device.Get("pad", -1);
         if (pad < 0 || pad > 2) {
             UpdateUI();

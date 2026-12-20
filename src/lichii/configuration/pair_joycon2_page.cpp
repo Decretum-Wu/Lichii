@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "lichii/configuration/pair_joycon2_page.h"
+
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QMetaObject>
-#include <QPainter>
-#include <QSignalBlocker>
+#include <QPointer>
 #include <QVBoxLayout>
 
-#include "lichii/configuration/pair_joycon2_page.h"
 #include "lichii/spotlight/settings_page.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/widgets.h"
@@ -22,66 +22,20 @@ using InputCommon::JoyCon2HandStatus;
 using InputCommon::JoyCon2MotionStatus;
 using InputCommon::Switch2::JoyCon2Side;
 
-class SurfaceCard : public QFrame {
-public:
-    explicit SurfaceCard(QWidget* parent = nullptr) : QFrame(parent) {
-        setAttribute(Qt::WA_StyledBackground, false);
-        setProperty("spotlightTransparent", true);
-    }
-
-    void SetAccentBorder(bool active) {
-        if (accent_border != active) {
-            accent_border = active;
-            update();
-        }
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-        p.setPen(QPen(accent_border ? Spotlight::Color::Accent() : Spotlight::Color::Stroke(),
-                      accent_border ? 1.5 : 1.0));
-        p.setBrush(accent_border ? Spotlight::Color::AccentSoft() : Spotlight::Color::Fill());
-        p.drawRoundedRect(r, 12, 12);
-    }
-
-private:
-    bool accent_border{false};
-};
-
 bool HandIsLive(JoyCon2HandStatus status) {
-    return status == JoyCon2HandStatus::Connected || status == JoyCon2HandStatus::Configuring;
+    return status == JoyCon2HandStatus::Connected;
 }
 
-QString HandStatusLabel(const InputCommon::JoyCon2HandSnapshot& hand, bool is_candidate) {
-    switch (hand.status) {
-    case JoyCon2HandStatus::NotConnected:
-        return is_candidate ? QObject::tr("Found nearby — waiting for confirmation")
-                            : QObject::tr("Not connected");
-    case JoyCon2HandStatus::Connecting:
-        return QObject::tr("Connecting over Bluetooth…");
-    case JoyCon2HandStatus::Configuring:
-        return QObject::tr("Connected · Finishing setup…");
-    case JoyCon2HandStatus::Connected:
-        switch (hand.motion_status) {
-        case JoyCon2MotionStatus::Verified:
-            return QObject::tr("Connected · Buttons & motion verified");
-        case JoyCon2MotionStatus::Live:
-            return QObject::tr("Connected · Buttons & motion live");
-        case JoyCon2MotionStatus::ButtonsOnly:
-            return QObject::tr("Connected · Buttons & stick live (motion unavailable)");
-        case JoyCon2MotionStatus::Waiting:
-        case JoyCon2MotionStatus::Unavailable:
-        default:
-            return QObject::tr("Connected · Buttons & stick live");
-        }
-    case JoyCon2HandStatus::Error:
-        return hand.error_message.empty() ? QObject::tr("Connection lost")
-                                          : QString::fromStdString(hand.error_message);
-    }
-    return QObject::tr("Not connected");
+void StyleCardFrame(QWidget* frame, bool accent_border = false) {
+    frame->setObjectName(QStringLiteral("jc2Card"));
+    const QColor bg = accent_border ? Spotlight::Color::AccentSoft() : Spotlight::Color::Fill();
+    const QColor border = accent_border ? Spotlight::Color::Accent() : Spotlight::Color::StrokeSubtle();
+    frame->setStyleSheet(QStringLiteral("QWidget#jc2Card {"
+                                        "  background-color: %1;"
+                                        "  border: 1px solid %2;"
+                                        "  border-radius: 14px;"
+                                        "}")
+                             .arg(Spotlight::CssColor(bg), Spotlight::CssColor(border)));
 }
 
 } // namespace
@@ -92,45 +46,28 @@ PairJoyCon2Page::PairJoyCon2Page(InputCommon::JoyCon2Ble* driver_, PairJoyCon2Ca
     setProperty("spotlightTransparent", true);
     BuildUi();
 
-    live_poll_timer.setInterval(33);
-    connect(&live_poll_timer, &QTimer::timeout, this, &PairJoyCon2Page::RefreshFromBackend);
-    SetStep(Step::GetReady);
-}
-
-PairJoyCon2Page::~PairJoyCon2Page() {
-    OnPageDeactivated();
-}
-
-void PairJoyCon2Page::SetTargetPlayer(int player_index) {
-    target_player = std::clamp(player_index, 0, 7);
-    if (player_combo) {
-        const QSignalBlocker blocker(player_combo);
-        player_combo->setCurrentIndex(target_player);
-    }
-    RefreshFromBackend();
-}
-
-void PairJoyCon2Page::OnPageActivated() {
-    auto_advanced_to_check = false;
-    single_hand_chosen = false;
     if (driver) {
         QPointer<PairJoyCon2Page> self(this);
-        driver->SetStateCallback([self] {
+        driver->SetStateCallback([self]() {
             if (!self) {
                 return;
             }
-            QMetaObject::invokeMethod(self.data(), &PairJoyCon2Page::RefreshFromBackend,
-                                      Qt::QueuedConnection);
+            QMetaObject::invokeMethod(
+                self,
+                [self]() {
+                    if (self) {
+                        self->RefreshFromBackend();
+                    }
+                },
+                Qt::QueuedConnection);
         });
-        driver->RefreshBluetoothAvailability();
     }
-    const auto snap = driver ? driver->GetSnapshot() : InputCommon::JoyCon2BleSnapshot{};
-    const bool any_live = HandIsLive(snap.left.status) || HandIsLive(snap.right.status);
-    SetStep(any_live ? Step::Connect : Step::GetReady);
-    RefreshFromBackend();
+
+    live_poll_timer.setInterval(50);
+    connect(&live_poll_timer, &QTimer::timeout, this, &PairJoyCon2Page::RefreshFromBackend);
 }
 
-void PairJoyCon2Page::OnPageDeactivated() {
+PairJoyCon2Page::~PairJoyCon2Page() {
     live_poll_timer.stop();
     if (driver) {
         driver->SetStateCallback({});
@@ -138,12 +75,59 @@ void PairJoyCon2Page::OnPageDeactivated() {
     }
 }
 
-void PairJoyCon2Page::hideEvent(QHideEvent* event) {
+void PairJoyCon2Page::SetTargetPlayer(int player_index) {
+    target_player = std::clamp(player_index, 0, 7);
+    if (player_combo && player_combo->currentIndex() != target_player) {
+        player_combo->blockSignals(true);
+        player_combo->setCurrentIndex(target_player);
+        player_combo->blockSignals(false);
+    }
+    RefreshFromBackend();
+}
+
+void PairJoyCon2Page::OnPageActivated() {
+    single_hand_chosen = false;
+    buttons_only_consented = false;
+    skip_tilt_consented = false;
+    auto_advanced_to_check = false;
+    if (driver) {
+        const auto avail = driver->RefreshBluetoothAvailability();
+        const auto snap = driver->GetSnapshot();
+        const bool left_live = HandIsLive(snap.left.status);
+        const bool right_live = HandIsLive(snap.right.status);
+        if (left_live && right_live) {
+            SetStep(Step::Check);
+        } else if (left_live || right_live) {
+            SetStep(Step::Connect);
+            if (!snap.direct_conflict && avail == BluetoothAvailability::Ready) {
+                driver->ClearIgnoredCandidates();
+                driver->StartDiscovery();
+            }
+        } else {
+            SetStep(Step::GetReady);
+        }
+    } else {
+        SetStep(Step::GetReady);
+    }
+    live_poll_timer.start();
+    RefreshFromBackend();
+}
+
+void PairJoyCon2Page::OnPageDeactivated() {
     live_poll_timer.stop();
     if (driver) {
         driver->StopDiscovery();
     }
+}
+
+void PairJoyCon2Page::hideEvent(QHideEvent* event) {
+    OnPageDeactivated();
     QWidget::hideEvent(event);
+}
+
+bool PairJoyCon2Page::CanContinueToReady() const {
+    const auto snap = driver ? driver->GetSnapshot() : InputCommon::JoyCon2BleSnapshot{};
+    return CanContinueFromCheck(snap);
 }
 
 void PairJoyCon2Page::BuildUi() {
@@ -153,41 +137,47 @@ void PairJoyCon2Page::BuildUi() {
 
     root->addWidget(BuildStepStrip());
 
-    recovery_banner = new Spotlight::StatusBanner;
+    hero = new JoyCon2HeroWidget(this);
+    root->addWidget(hero);
+
+    recovery_banner = new Spotlight::StatusBanner();
     root->addWidget(recovery_banner);
 
     recovery_actions_bar = new QWidget(this);
     recovery_actions_bar->setProperty("spotlightTransparent", true);
-    auto* rec_layout = new QHBoxLayout(recovery_actions_bar);
-    rec_layout->setContentsMargins(0, 0, 0, 0);
-    rec_layout->setSpacing(8);
+    auto* rec_row = new QHBoxLayout(recovery_actions_bar);
+    rec_row->setContentsMargins(0, 0, 0, 0);
+    rec_row->setSpacing(10);
+
     open_bt_settings_btn = new Spotlight::PillButton(
-        tr("Open Bluetooth settings"), {}, Spotlight::PillButton::Kind::Accent, 34, this);
-    recheck_bt_btn = new Spotlight::PillButton(
-        tr("Check again"), QStringLiteral("arrow-clockwise"), Spotlight::PillButton::Kind::Control,
-        34, this);
+        tr("Open Bluetooth settings"), QStringLiteral("arrow-square-out"),
+        Spotlight::PillButton::Kind::Control, 34, recovery_actions_bar);
     connect(open_bt_settings_btn, &QAbstractButton::clicked, this, [this] {
         if (driver) {
             driver->OpenOsBluetoothSettings();
         }
     });
+
+    recheck_bt_btn = new Spotlight::PillButton(
+        tr("Check again"), QStringLiteral("arrow-clockwise"),
+        Spotlight::PillButton::Kind::Accent, 34, recovery_actions_bar);
     connect(recheck_bt_btn, &QAbstractButton::clicked, this, [this] {
         if (driver) {
-            driver->RefreshBluetoothAvailability();
-            if (current_step == Step::Connect) {
+            const auto avail = driver->RefreshBluetoothAvailability();
+            const auto snap = driver->GetSnapshot();
+            if (current_step == Step::Connect && !snap.direct_conflict &&
+                avail == BluetoothAvailability::Ready) {
                 driver->StartDiscovery();
             }
+            RefreshFromBackend();
         }
-        RefreshFromBackend();
     });
-    rec_layout->addWidget(open_bt_settings_btn);
-    rec_layout->addWidget(recheck_bt_btn);
-    rec_layout->addStretch();
+
+    rec_row->addWidget(open_bt_settings_btn);
+    rec_row->addWidget(recheck_bt_btn);
+    rec_row->addStretch(1);
     recovery_actions_bar->hide();
     root->addWidget(recovery_actions_bar);
-
-    hero = new JoyCon2HeroWidget(this);
-    root->addWidget(hero);
 
     panes = new QStackedWidget(this);
     panes->setProperty("spotlightTransparent", true);
@@ -195,57 +185,64 @@ void PairJoyCon2Page::BuildUi() {
     panes->addWidget(BuildConnectPane());
     panes->addWidget(BuildCheckPane());
     panes->addWidget(BuildReadyPane());
-    root->addWidget(panes);
-    root->addStretch();
+    root->addWidget(panes, 1);
+
+    UpdateStepStrip();
 }
 
 QWidget* PairJoyCon2Page::BuildStepStrip() {
-    auto* bar = new QWidget(this);
-    bar->setProperty("spotlightTransparent", true);
-    auto* layout = new QHBoxLayout(bar);
-    layout->setContentsMargins(0, 0, 0, 2);
-    layout->setSpacing(14);
+    auto* strip = new QWidget(this);
+    strip->setProperty("spotlightTransparent", true);
+    auto* row = new QHBoxLayout(strip);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(16);
 
-    const std::array<QString, 4> names{
+    const std::array<QString, 4> names{{
         tr("1. Get ready"),
         tr("2. Connect"),
         tr("3. Check"),
         tr("4. Ready"),
-    };
+    }};
+
     for (std::size_t i = 0; i < names.size(); ++i) {
-        auto* label = Spotlight::SettingsPage::Text(names[i], 12, 600);
-        step_labels[i] = label;
-        layout->addWidget(label);
+        auto* lbl = Spotlight::SettingsPage::Text(names[i], 12, 600);
+        step_labels[i] = lbl;
+        row->addWidget(lbl);
     }
-    layout->addStretch();
-    return bar;
+    row->addStretch(1);
+    return strip;
 }
 
 PairJoyCon2Page::HandCardWidgets PairJoyCon2Page::BuildHandCard(const QString& side_title,
                                                                 JoyCon2Side side) {
-    auto* card = new SurfaceCard(this);
-    auto* layout = new QVBoxLayout(card);
-    layout->setContentsMargins(14, 12, 14, 12);
-    layout->setSpacing(6);
+    HandCardWidgets out{};
+    out.card = new QWidget(this);
+    StyleCardFrame(out.card, false);
+    auto* box = new QVBoxLayout(out.card);
+    box->setContentsMargins(14, 12, 14, 12);
+    box->setSpacing(6);
 
-    auto* header = new QHBoxLayout;
-    header->setSpacing(8);
-    auto* title = Spotlight::SettingsPage::Text(side_title, 13, 600);
-    auto* motion_badge = Spotlight::SettingsPage::Text({}, 11, 600);
-    header->addWidget(title);
-    header->addStretch();
-    header->addWidget(motion_badge);
-    layout->addLayout(header);
+    auto* top_row = new QHBoxLayout();
+    top_row->setContentsMargins(0, 0, 0, 0);
+    top_row->setSpacing(8);
 
-    auto* status = Spotlight::SettingsPage::Text(tr("Not connected"), 12, 400);
-    status->setWordWrap(true);
-    Spotlight::SetTextColor(status, Spotlight::Color::TextSecondary());
-    layout->addWidget(status);
+    out.title = Spotlight::SettingsPage::Text(side_title, 13, 600);
+    out.status = Spotlight::SettingsPage::Text(tr("Waiting"), 12, 600);
+    top_row->addWidget(out.title);
+    top_row->addStretch(1);
+    top_row->addWidget(out.status);
+    box->addLayout(top_row);
 
-    auto* action_btn =
-        new Spotlight::PillButton(tr("Disconnect"), {}, Spotlight::PillButton::Kind::Control, 30);
-    action_btn->hide();
-    connect(action_btn, &QAbstractButton::clicked, this, [this, side] {
+    out.detail = Spotlight::SettingsPage::Text(tr("Not connected"), 12, 400);
+    Spotlight::SetTextColor(out.detail, Spotlight::Color::TextSecondary());
+    out.detail->setWordWrap(true);
+    box->addWidget(out.detail);
+
+    auto* btn_row = new QHBoxLayout();
+    btn_row->setContentsMargins(0, 2, 0, 0);
+    out.action_btn = new Spotlight::PillButton(
+        tr("Disconnect"), QString(), Spotlight::PillButton::Kind::Control, 30, out.card);
+    connect(out.action_btn, &QAbstractButton::clicked, this, [this, side] {
         if (!driver) {
             return;
         }
@@ -259,45 +256,42 @@ PairJoyCon2Page::HandCardWidgets PairJoyCon2Page::BuildHandCard(const QString& s
         }
         RefreshFromBackend();
     });
-    layout->addWidget(action_btn, 0, Qt::AlignLeft);
+    out.action_btn->hide();
+    btn_row->addWidget(out.action_btn);
+    btn_row->addStretch(1);
+    box->addLayout(btn_row);
 
-    return HandCardWidgets{
-        .card = card,
-        .title = title,
-        .status = status,
-        .motion_badge = motion_badge,
-        .action_btn = action_btn,
-    };
+    return out;
 }
 
 PairJoyCon2Page::CheckRowWidgets PairJoyCon2Page::BuildCheckRow(const QString& side_title,
                                                                 JoyCon2Side side) {
-    auto* card = new SurfaceCard(this);
-    auto* layout = new QHBoxLayout(card);
-    layout->setContentsMargins(14, 12, 14, 12);
-    layout->setSpacing(12);
+    CheckRowWidgets out{};
+    out.row = new QWidget(this);
+    StyleCardFrame(out.row, false);
+    auto* h = new QHBoxLayout(out.row);
+    h->setContentsMargins(14, 12, 14, 12);
+    h->setSpacing(14);
 
-    auto* dial = new JoyCon2TiltDial(side, card);
-    layout->addWidget(dial, 0, Qt::AlignVCenter);
+    out.dial = new JoyCon2TiltDial(side, out.row);
+    h->addWidget(out.dial, 0, Qt::AlignVCenter);
 
-    auto* text_col = new QVBoxLayout;
+    auto* text_col = new QVBoxLayout();
+    text_col->setContentsMargins(0, 0, 0, 0);
     text_col->setSpacing(4);
-    auto* title = Spotlight::SettingsPage::Text(side_title, 13, 600);
-    auto* btn_status = Spotlight::SettingsPage::Text({}, 12, 500);
-    auto* mot_status = Spotlight::SettingsPage::Text({}, 12, 400);
-    mot_status->setWordWrap(true);
-    text_col->addWidget(title);
-    text_col->addWidget(btn_status);
-    text_col->addWidget(mot_status);
-    layout->addLayout(text_col, 1);
 
-    return CheckRowWidgets{
-        .row = card,
-        .title = title,
-        .button_status = btn_status,
-        .motion_status = mot_status,
-        .dial = dial,
-    };
+    out.title = Spotlight::SettingsPage::Text(side_title, 13, 600);
+    out.button_status = Spotlight::SettingsPage::Text({}, 12, 500);
+    out.button_status->setWordWrap(true);
+    out.motion_status = Spotlight::SettingsPage::Text({}, 12, 500);
+    out.motion_status->setWordWrap(true);
+
+    text_col->addWidget(out.title);
+    text_col->addWidget(out.button_status);
+    text_col->addWidget(out.motion_status);
+    h->addLayout(text_col, 1);
+
+    return out;
 }
 
 QWidget* PairJoyCon2Page::BuildGetReadyPane() {
@@ -305,40 +299,44 @@ QWidget* PairJoyCon2Page::BuildGetReadyPane() {
     pane->setProperty("spotlightTransparent", true);
     auto* layout = new QVBoxLayout(pane);
     layout->setContentsMargins(0, 4, 0, 0);
-    layout->setSpacing(10);
+    layout->setSpacing(12);
 
-    auto* heading = Spotlight::SettingsPage::Text(
-        tr("Connect Joy-Con 2 directly over Bluetooth"), 16, 600);
+    auto* heading = Spotlight::SettingsPage::Text(tr("Get both Joy-Con ready"), 16, 600);
     auto* body = Spotlight::SettingsPage::Text(
-        tr("Connect one Joy-Con 2 or both in any order. You confirm each controller before Lichii "
-           "connects to it, and nothing is assigned to a player until the final step."),
+        tr("Lichii connects to them directly while it runs. Skip system Bluetooth pairing; "
+           "detach both controllers from the console, grip, or straps, and close other apps using "
+           "them. You confirm each controller before Lichii connects."),
         13, 400);
     body->setWordWrap(true);
-    Spotlight::SetTextColor(body, Spotlight::Color::TextSecondary());
+    Spotlight::SetTextColor(body, Spotlight::Color::TextSoft());
 
     auto* session_note = Spotlight::SettingsPage::Note(
         tr("Direct session connection: controllers stay connected while Lichii stays open and do "
-           "not change your system Bluetooth pairings."));
+           "not change your system Bluetooth pairings or other players."));
 
     layout->addWidget(heading);
     layout->addWidget(body);
     layout->addWidget(session_note);
 
+    auto* actions = new QHBoxLayout();
+    actions->setContentsMargins(0, 6, 0, 0);
+    actions->setSpacing(10);
+
     start_search_btn = new Spotlight::PillButton(
-        tr("Start searching"), QStringLiteral("game-controller"),
+        tr("Start search"), QStringLiteral("game-controller"),
         Spotlight::PillButton::Kind::Accent, 38, pane);
-    ready_cancel_btn = new Spotlight::PillButton(
-        tr("Cancel"), {}, Spotlight::PillButton::Kind::Control, 38, pane);
     connect(start_search_btn, &QAbstractButton::clicked, this, &PairJoyCon2Page::StartSearching);
+
+    ready_cancel_btn = new Spotlight::PillButton(
+        tr("Cancel"), QString(), Spotlight::PillButton::Kind::Control, 38, pane);
     connect(ready_cancel_btn, &QAbstractButton::clicked, this, &PairJoyCon2Page::CancelFlow);
 
-    auto* actions = new QHBoxLayout;
-    actions->setSpacing(10);
     actions->addWidget(start_search_btn);
     actions->addWidget(ready_cancel_btn);
-    actions->addStretch();
-    layout->addSpacing(4);
+    actions->addStretch(1);
     layout->addLayout(actions);
+    layout->addStretch(1);
+
     return pane;
 }
 
@@ -347,75 +345,101 @@ QWidget* PairJoyCon2Page::BuildConnectPane() {
     pane->setProperty("spotlightTransparent", true);
     auto* layout = new QVBoxLayout(pane);
     layout->setContentsMargins(0, 4, 0, 0);
-    layout->setSpacing(12);
+    layout->setSpacing(10);
+
+    connect_heading =
+        Spotlight::SettingsPage::Text(tr("Hold SYNC on the left Joy-Con"), 15, 600);
+    connect_heading->setWordWrap(true);
+    layout->addWidget(connect_heading);
 
     connect_instruction = Spotlight::SettingsPage::Text(
-        tr("Hold the small SYNC button on the inner rail until the side lights sweep."), 14, 600);
+        tr("Find the tiny round button just below the black magnet on the flat edge. Hold it "
+           "until the four lights flash in sequence."),
+        13, 400);
     connect_instruction->setWordWrap(true);
+    Spotlight::SetTextColor(connect_instruction, Spotlight::Color::TextSoft());
     layout->addWidget(connect_instruction);
 
-    // Explicit confirmation card when a pairing-mode Joy-Con 2 advertisement is found
-    auto* cand_surface = new SurfaceCard(pane);
-    cand_surface->SetAccentBorder(true);
-    candidate_card = cand_surface;
-    auto* cand_layout = new QHBoxLayout(candidate_card);
-    cand_layout->setContentsMargins(14, 12, 14, 12);
-    cand_layout->setSpacing(12);
+    // Explicit confirmation card shown whenever a nearby Joy-Con 2 pairing offer is detected
+    candidate_card = new QWidget(pane);
+    StyleCardFrame(candidate_card, true);
+    auto* cand_row = new QHBoxLayout(candidate_card);
+    cand_row->setContentsMargins(14, 12, 14, 12);
+    cand_row->setSpacing(10);
 
-    auto* cand_text = new QVBoxLayout;
+    auto* cand_text = new QVBoxLayout();
+    cand_text->setContentsMargins(0, 0, 0, 0);
     cand_text->setSpacing(2);
     candidate_title = Spotlight::SettingsPage::Text({}, 14, 600);
     candidate_detail = Spotlight::SettingsPage::Text({}, 12, 400);
-    Spotlight::SetTextColor(candidate_detail, Spotlight::Color::TextSecondary());
+    Spotlight::SetTextColor(candidate_detail, Spotlight::Color::TextSoft());
     cand_text->addWidget(candidate_title);
     cand_text->addWidget(candidate_detail);
-    cand_layout->addLayout(cand_text, 1);
 
     candidate_confirm_btn = new Spotlight::PillButton(
-        tr("Connect"), QStringLiteral("check"), Spotlight::PillButton::Kind::Accent, 34, pane);
-    candidate_reject_btn = new Spotlight::PillButton(
-        tr("Not mine"), QStringLiteral("x"), Spotlight::PillButton::Kind::Control, 34, pane);
+        tr("Connect"), QStringLiteral("check"), Spotlight::PillButton::Kind::Accent, 34,
+        candidate_card);
     connect(candidate_confirm_btn, &QAbstractButton::clicked, this,
             &PairJoyCon2Page::ConfirmPendingCandidate);
+
+    candidate_reject_btn = new Spotlight::PillButton(
+        tr("Not mine, scan again"), QStringLiteral("x"), Spotlight::PillButton::Kind::Control, 34,
+        candidate_card);
     connect(candidate_reject_btn, &QAbstractButton::clicked, this,
             &PairJoyCon2Page::RejectPendingCandidate);
-    cand_layout->addWidget(candidate_confirm_btn);
-    cand_layout->addWidget(candidate_reject_btn);
+
+    cand_row->addLayout(cand_text, 1);
+    cand_row->addWidget(candidate_confirm_btn);
+    cand_row->addWidget(candidate_reject_btn);
     candidate_card->hide();
     layout->addWidget(candidate_card);
 
-    // Independent Left & Right live status cards
-    auto* cards_row = new QHBoxLayout;
-    cards_row->setSpacing(10);
+    auto* cards_row = new QHBoxLayout();
+    cards_row->setContentsMargins(0, 0, 0, 0);
+    cards_row->setSpacing(12);
     left_card = BuildHandCard(tr("Left Joy-Con 2"), JoyCon2Side::Left);
     right_card = BuildHandCard(tr("Right Joy-Con 2"), JoyCon2Side::Right);
     cards_row->addWidget(left_card.card, 1);
     cards_row->addWidget(right_card.card, 1);
     layout->addLayout(cards_row);
 
-    // Bottom navigation actions
-    single_hand_btn = new Spotlight::PillButton(
-        tr("Use one hand only"), {}, Spotlight::PillButton::Kind::Control, 36, pane);
-    single_hand_btn->hide();
-    to_check_btn = new Spotlight::PillButton(
-        tr("Continue to check"), QStringLiteral("caret-right"),
-        Spotlight::PillButton::Kind::Accent, 36, pane);
-    to_check_btn->hide();
-    connect_cancel_btn = new Spotlight::PillButton(
-        tr("Cancel"), {}, Spotlight::PillButton::Kind::Control, 36, pane);
+    auto* actions = new QHBoxLayout();
+    actions->setContentsMargins(0, 4, 0, 0);
+    actions->setSpacing(10);
 
-    connect(single_hand_btn, &QAbstractButton::clicked, this,
-            &PairJoyCon2Page::ContinueSingleHand);
+    connect_hint = Spotlight::SettingsPage::Text(tr("Either hand can go first"), 12, 500);
+    Spotlight::SetTextColor(connect_hint, Spotlight::Color::TextMuted());
+
+    rescan_btn = new Spotlight::PillButton(
+        tr("Search again"), QStringLiteral("arrow-clockwise"),
+        Spotlight::PillButton::Kind::Control, 36, pane);
+    connect(rescan_btn, &QAbstractButton::clicked, this, &PairJoyCon2Page::StartSearching);
+    rescan_btn->hide();
+
+    single_hand_btn = new Spotlight::PillButton(
+        tr("Use Left only"), QString(), Spotlight::PillButton::Kind::Control, 36, pane);
+    connect(single_hand_btn, &QAbstractButton::clicked, this, &PairJoyCon2Page::ContinueSingleHand);
+    single_hand_btn->hide();
+
+    to_check_btn = new Spotlight::PillButton(
+        tr("Continue to Check"), QStringLiteral("caret-right"),
+        Spotlight::PillButton::Kind::Accent, 36, pane);
     connect(to_check_btn, &QAbstractButton::clicked, this, &PairJoyCon2Page::GoToCheck);
+    to_check_btn->hide();
+
+    connect_cancel_btn = new Spotlight::PillButton(
+        tr("Cancel"), QString(), Spotlight::PillButton::Kind::Control, 36, pane);
     connect(connect_cancel_btn, &QAbstractButton::clicked, this, &PairJoyCon2Page::CancelFlow);
 
-    auto* footer = new QHBoxLayout;
-    footer->setSpacing(10);
-    footer->addWidget(to_check_btn);
-    footer->addWidget(single_hand_btn);
-    footer->addStretch();
-    footer->addWidget(connect_cancel_btn);
-    layout->addLayout(footer);
+    actions->addWidget(connect_hint);
+    actions->addWidget(rescan_btn);
+    actions->addWidget(single_hand_btn);
+    actions->addWidget(to_check_btn);
+    actions->addStretch(1);
+    actions->addWidget(connect_cancel_btn);
+    layout->addLayout(actions);
+    layout->addStretch(1);
+
     return pane;
 }
 
@@ -424,61 +448,121 @@ QWidget* PairJoyCon2Page::BuildCheckPane() {
     pane->setProperty("spotlightTransparent", true);
     auto* layout = new QVBoxLayout(pane);
     layout->setContentsMargins(0, 4, 0, 0);
-    layout->setSpacing(12);
+    layout->setSpacing(10);
 
-    auto* heading = Spotlight::SettingsPage::Text(
-        tr("Verify buttons and motion on each hand"), 14, 600);
-    layout->addWidget(heading);
+    check_heading = Spotlight::SettingsPage::Text(tr("Check each hand"), 15, 600);
+    check_heading->setWordWrap(true);
+    layout->addWidget(check_heading);
 
-    // Inline recovery if global Motion controls are disabled in Settings
-    auto* motion_warn_row = new QHBoxLayout;
-    motion_warn_row->setSpacing(8);
-    global_motion_banner = new Spotlight::StatusBanner;
+    check_instruction = Spotlight::SettingsPage::Text(
+        tr("Press L on the left and R on the right, then tilt each hand on its own."), 13, 400);
+    check_instruction->setWordWrap(true);
+    Spotlight::SetTextColor(check_instruction, Spotlight::Color::TextSoft());
+    layout->addWidget(check_instruction);
+
+    global_motion_banner = new Spotlight::StatusBanner();
+    layout->addWidget(global_motion_banner);
+
+    global_motion_actions = new QWidget(pane);
+    global_motion_actions->setProperty("spotlightTransparent", true);
+    auto* gm_row = new QHBoxLayout(global_motion_actions);
+    gm_row->setContentsMargins(0, 0, 0, 0);
+    gm_row->setSpacing(10);
+
     enable_motion_btn = new Spotlight::PillButton(
-        tr("Turn on motion"), {}, Spotlight::PillButton::Kind::Accent, 32, pane);
-    enable_motion_btn->hide();
+        tr("Turn on Motion"), QStringLiteral("check-circle"), Spotlight::PillButton::Kind::Accent,
+        34, global_motion_actions);
     connect(enable_motion_btn, &QAbstractButton::clicked, this, [this] {
         if (callbacks.enable_global_motion) {
             callbacks.enable_global_motion();
         }
+        skip_tilt_consented = false;
         RefreshFromBackend();
     });
-    motion_warn_row->addWidget(global_motion_banner, 1);
-    motion_warn_row->addWidget(enable_motion_btn);
-    layout->addLayout(motion_warn_row);
 
-    auto* rows = new QHBoxLayout;
-    rows->setSpacing(10);
+    skip_tilt_btn = new Spotlight::PillButton(
+        tr("Skip tilt"), QString(), Spotlight::PillButton::Kind::Control, 34,
+        global_motion_actions);
+    connect(skip_tilt_btn, &QAbstractButton::clicked, this, &PairJoyCon2Page::AcceptSkipTilt);
+
+    gm_row->addWidget(enable_motion_btn);
+    gm_row->addWidget(skip_tilt_btn);
+    gm_row->addStretch(1);
+    global_motion_actions->hide();
+    layout->addWidget(global_motion_actions);
+
+    auto* rows = new QHBoxLayout();
+    rows->setContentsMargins(0, 0, 0, 0);
+    rows->setSpacing(12);
     left_check = BuildCheckRow(tr("Left Joy-Con 2"), JoyCon2Side::Left);
     right_check = BuildCheckRow(tr("Right Joy-Con 2"), JoyCon2Side::Right);
     rows->addWidget(left_check.row, 1);
     rows->addWidget(right_check.row, 1);
     layout->addLayout(rows);
 
-    back_to_connect_btn = new Spotlight::PillButton(
-        tr("Back to Connect"), QStringLiteral("arrow-left"),
-        Spotlight::PillButton::Kind::Control, 36, pane);
-    to_ready_btn = new Spotlight::PillButton(
-        tr("Continue"), QStringLiteral("caret-right"), Spotlight::PillButton::Kind::Accent, 36,
-        pane);
+    // Independent motion fallback bar (Retry motion / explicit Use buttons only consent)
+    motion_fallback_bar = new QWidget(pane);
+    StyleCardFrame(motion_fallback_bar, false);
+    auto* fb_row = new QHBoxLayout(motion_fallback_bar);
+    fb_row->setContentsMargins(12, 8, 12, 8);
+    fb_row->setSpacing(10);
 
+    motion_fallback_label =
+        Spotlight::SettingsPage::Text(tr("Motion not responding?"), 12, 600);
+    motion_fallback_label->setWordWrap(true);
+    Spotlight::SetTextColor(motion_fallback_label, Spotlight::Color::TextSecondary());
+
+    retry_motion_btn = new Spotlight::PillButton(
+        tr("Retry motion"), QStringLiteral("arrow-clockwise"),
+        Spotlight::PillButton::Kind::Control, 32, motion_fallback_bar);
+    connect(retry_motion_btn, &QAbstractButton::clicked, this,
+            &PairJoyCon2Page::RetryUnverifiedMotion);
+
+    use_buttons_only_btn = new Spotlight::PillButton(
+        tr("Use buttons only"), QString(), Spotlight::PillButton::Kind::Control, 32,
+        motion_fallback_bar);
+    connect(use_buttons_only_btn, &QAbstractButton::clicked, this,
+            &PairJoyCon2Page::AcceptButtonsOnly);
+
+    fb_row->addWidget(motion_fallback_label, 1);
+    fb_row->addWidget(retry_motion_btn);
+    fb_row->addWidget(use_buttons_only_btn);
+    motion_fallback_bar->hide();
+    layout->addWidget(motion_fallback_bar);
+
+    auto* actions = new QHBoxLayout();
+    actions->setContentsMargins(0, 4, 0, 0);
+    actions->setSpacing(10);
+
+    back_to_connect_btn = new Spotlight::PillButton(
+        tr("Back to Connect"), QStringLiteral("arrow-left"), Spotlight::PillButton::Kind::Control,
+        36, pane);
     connect(back_to_connect_btn, &QAbstractButton::clicked, this, [this] {
         single_hand_chosen = false;
-        auto_advanced_to_check = false;
+        buttons_only_consented = false;
+        skip_tilt_consented = false;
         SetStep(Step::Connect);
         if (driver) {
-            driver->StartDiscovery();
+            const auto snap = driver->GetSnapshot();
+            if (!snap.direct_conflict && snap.availability == BluetoothAvailability::Ready &&
+                !(HandIsLive(snap.left.status) && HandIsLive(snap.right.status))) {
+                driver->StartDiscovery();
+            }
         }
         RefreshFromBackend();
     });
+
+    to_ready_btn = new Spotlight::PillButton(
+        tr("Continue"), QStringLiteral("caret-right"), Spotlight::PillButton::Kind::Accent, 36,
+        pane);
     connect(to_ready_btn, &QAbstractButton::clicked, this, &PairJoyCon2Page::GoToReady);
 
-    auto* footer = new QHBoxLayout;
-    footer->setSpacing(10);
-    footer->addWidget(back_to_connect_btn);
-    footer->addStretch();
-    footer->addWidget(to_ready_btn);
-    layout->addLayout(footer);
+    actions->addWidget(back_to_connect_btn);
+    actions->addStretch(1);
+    actions->addWidget(to_ready_btn);
+    layout->addLayout(actions);
+    layout->addStretch(1);
+
     return pane;
 }
 
@@ -489,21 +573,21 @@ QWidget* PairJoyCon2Page::BuildReadyPane() {
     layout->setContentsMargins(0, 4, 0, 0);
     layout->setSpacing(12);
 
-    auto* summary_card = new SurfaceCard(pane);
-    auto* sum_layout = new QVBoxLayout(summary_card);
-    sum_layout->setContentsMargins(16, 14, 16, 14);
-    sum_layout->setSpacing(8);
+    auto* summary_card = new QWidget(pane);
+    StyleCardFrame(summary_card, false);
+    auto* box = new QVBoxLayout(summary_card);
+    box->setContentsMargins(16, 14, 16, 14);
+    box->setSpacing(8);
 
-    ready_title = Spotlight::SettingsPage::Text(tr("Joy-Con 2 ready"), 16, 600);
-    ready_capabilities = Spotlight::SettingsPage::Text({}, 13, 400);
-    ready_capabilities->setWordWrap(true);
+    ready_title = Spotlight::SettingsPage::Text(tr("Ready to assign"), 15, 600);
+    ready_capabilities = Spotlight::SettingsPage::Text({}, 12, 500);
     Spotlight::SetTextColor(ready_capabilities, Spotlight::Color::TextSecondary());
-    sum_layout->addWidget(ready_title);
-    sum_layout->addWidget(ready_capabilities);
+    ready_capabilities->setWordWrap(true);
 
-    auto* slot_row = new QHBoxLayout;
+    auto* slot_row = new QHBoxLayout();
+    slot_row->setContentsMargins(0, 4, 0, 0);
     slot_row->setSpacing(10);
-    auto* slot_label = Spotlight::SettingsPage::Text(tr("Assign to player"), 13, 600);
+    auto* slot_lbl = Spotlight::SettingsPage::Text(tr("Assign to player"), 13, 600);
     player_combo = new QComboBox(summary_card);
     for (int i = 0; i < 8; ++i) {
         player_combo->addItem(tr("Player %1").arg(i + 1));
@@ -513,42 +597,52 @@ QWidget* PairJoyCon2Page::BuildReadyPane() {
         target_player = std::clamp(idx, 0, 7);
         RefreshFromBackend();
     });
-    slot_row->addWidget(slot_label);
+    slot_row->addWidget(slot_lbl);
     slot_row->addWidget(player_combo);
-    slot_row->addStretch();
-    sum_layout->addLayout(slot_row);
+    slot_row->addStretch(1);
 
-    replacement_preview = Spotlight::SettingsPage::Text({}, 12, 500);
+    replacement_preview = Spotlight::SettingsPage::Text({}, 12, 400);
     replacement_preview->setWordWrap(true);
     Spotlight::SetTextColor(replacement_preview, Spotlight::Color::TextSoft());
-    sum_layout->addWidget(replacement_preview);
 
+    box->addWidget(ready_title);
+    box->addWidget(ready_capabilities);
+    box->addLayout(slot_row);
+    box->addWidget(replacement_preview);
     layout->addWidget(summary_card);
 
-    auto* note = Spotlight::SettingsPage::Note(
+    auto* session_hint = Spotlight::SettingsPage::Note(
         tr("Other players, saved controller profiles, and system Bluetooth settings are not "
-           "changed. Reconnect here on your next session."));
-    layout->addWidget(note);
+           "changed. Cancel keeps this player as it is."));
+    layout->addWidget(session_hint);
 
-    back_to_check_btn = new Spotlight::PillButton(
-        tr("Back"), QStringLiteral("arrow-left"), Spotlight::PillButton::Kind::Control, 36, pane);
+    auto* actions = new QHBoxLayout();
+    actions->setContentsMargins(0, 4, 0, 0);
+    actions->setSpacing(10);
+
     assign_btn = new Spotlight::PillButton(
         tr("Use for Player 1"), QStringLiteral("check-circle"),
         Spotlight::PillButton::Kind::Accent, 38, pane);
-    final_cancel_btn = new Spotlight::PillButton(
-        tr("Cancel"), {}, Spotlight::PillButton::Kind::Control, 36, pane);
-
-    connect(back_to_check_btn, &QAbstractButton::clicked, this, &PairJoyCon2Page::GoToCheck);
     connect(assign_btn, &QAbstractButton::clicked, this, &PairJoyCon2Page::ApplyAssignment);
+
+    back_to_check_btn = new Spotlight::PillButton(
+        tr("Back"), QStringLiteral("arrow-left"), Spotlight::PillButton::Kind::Control, 38, pane);
+    connect(back_to_check_btn, &QAbstractButton::clicked, this, [this] {
+        SetStep(Step::Check);
+        RefreshFromBackend();
+    });
+
+    final_cancel_btn = new Spotlight::PillButton(
+        tr("Cancel"), QString(), Spotlight::PillButton::Kind::Control, 38, pane);
     connect(final_cancel_btn, &QAbstractButton::clicked, this, &PairJoyCon2Page::CancelFlow);
 
-    auto* footer = new QHBoxLayout;
-    footer->setSpacing(10);
-    footer->addWidget(assign_btn);
-    footer->addWidget(back_to_check_btn);
-    footer->addStretch();
-    footer->addWidget(final_cancel_btn);
-    layout->addLayout(footer);
+    actions->addWidget(assign_btn);
+    actions->addWidget(back_to_check_btn);
+    actions->addStretch(1);
+    actions->addWidget(final_cancel_btn);
+    layout->addLayout(actions);
+    layout->addStretch(1);
+
     return pane;
 }
 
@@ -557,19 +651,12 @@ void PairJoyCon2Page::SetStep(Step step) {
     if (panes) {
         panes->setCurrentIndex(static_cast<int>(step));
     }
-    if (step == Step::Check) {
-        if (!live_poll_timer.isActive()) {
-            live_poll_timer.start();
-        }
-    } else {
-        live_poll_timer.stop();
-    }
     UpdateStepStrip();
 }
 
 void PairJoyCon2Page::UpdateStepStrip() {
     const int active = static_cast<int>(current_step);
-    for (int i = 0; i < static_cast<int>(step_labels.size()); ++i) {
+    for (int i = 0; i < 4; ++i) {
         if (!step_labels[static_cast<std::size_t>(i)]) {
             continue;
         }
@@ -626,7 +713,37 @@ void PairJoyCon2Page::ContinueSingleHand() {
     GoToCheck();
 }
 
+void PairJoyCon2Page::RetryUnverifiedMotion() {
+    if (!driver) {
+        return;
+    }
+    buttons_only_consented = false;
+    const auto snap = driver->GetSnapshot();
+    const int mode = ActivePadMode(snap);
+    if ((mode == 2 || mode == 0) && HandIsLive(snap.left.status) &&
+        snap.left.motion_status != JoyCon2MotionStatus::Verified) {
+        driver->RetryMotion(JoyCon2Side::Left);
+    }
+    if ((mode == 2 || mode == 1) && HandIsLive(snap.right.status) &&
+        snap.right.motion_status != JoyCon2MotionStatus::Verified) {
+        driver->RetryMotion(JoyCon2Side::Right);
+    }
+    RefreshFromBackend();
+}
+
+void PairJoyCon2Page::AcceptButtonsOnly() {
+    buttons_only_consented = true;
+    RefreshFromBackend();
+}
+
+void PairJoyCon2Page::AcceptSkipTilt() {
+    skip_tilt_consented = true;
+    RefreshFromBackend();
+}
+
 void PairJoyCon2Page::GoToCheck() {
+    buttons_only_consented = false;
+    skip_tilt_consented = false;
     if (driver) {
         driver->StopDiscovery();
         driver->ResetChecks();
@@ -636,6 +753,10 @@ void PairJoyCon2Page::GoToCheck() {
 }
 
 void PairJoyCon2Page::GoToReady() {
+    const auto snap = driver ? driver->GetSnapshot() : InputCommon::JoyCon2BleSnapshot{};
+    if (!CanContinueFromCheck(snap)) {
+        return;
+    }
     if (driver) {
         driver->StopDiscovery();
     }
@@ -686,6 +807,41 @@ int PairJoyCon2Page::ActivePadMode(const InputCommon::JoyCon2BleSnapshot& snap) 
     return -1;
 }
 
+bool PairJoyCon2Page::CanContinueFromCheck(const InputCommon::JoyCon2BleSnapshot& snap) const {
+    const int mode = ActivePadMode(snap);
+    if (mode < 0) {
+        return false;
+    }
+    const bool global_motion =
+        callbacks.is_global_motion_enabled ? callbacks.is_global_motion_enabled() : true;
+    const bool sideways = (mode == 0 || mode == 1);
+
+    const auto hand_ready = [&](const InputCommon::JoyCon2HandSnapshot& hand) {
+        if (!HandIsLive(hand.status)) {
+            return false;
+        }
+        const bool btn_ok = sideways ? hand.sl_sr_check_passed : hand.button_check_passed;
+        if (!btn_ok) {
+            return false;
+        }
+        if (!global_motion) {
+            return skip_tilt_consented;
+        }
+        if (hand.motion_status == JoyCon2MotionStatus::Verified) {
+            return true;
+        }
+        return buttons_only_consented;
+    };
+
+    if (mode == 2) {
+        return hand_ready(snap.left) && hand_ready(snap.right);
+    }
+    if (mode == 0) {
+        return hand_ready(snap.left);
+    }
+    return hand_ready(snap.right);
+}
+
 QString PairJoyCon2Page::SignalProximityText(s16 rssi) {
     if (rssi >= -55) {
         return tr("Very close");
@@ -700,26 +856,26 @@ QString PairJoyCon2Page::OsBluetoothGuidance(const QString& platform,
                                              BluetoothAvailability avail) {
     if (avail == BluetoothAvailability::PoweredOff) {
         if (platform == QLatin1String("Windows")) {
-            return tr("Bluetooth is turned off. Turn it on in Windows Settings > Bluetooth & "
-                      "devices, then select Check again.");
+            return tr("Bluetooth is off. Turn it on in Windows Settings > Bluetooth & devices, "
+                      "then select Check again.");
         }
         if (platform == QLatin1String("macOS")) {
-            return tr("Bluetooth is turned off. Turn it on in System Settings > Bluetooth, then "
-                      "select Check again.");
+            return tr("Bluetooth is off. Turn it on in System Settings > Bluetooth, then select "
+                      "Check again.");
         }
-        return tr("Bluetooth is turned off. Turn on your Bluetooth adapter in system settings "
+        return tr("Bluetooth is off. Turn on your Bluetooth adapter in system settings "
                   "(or bluetoothctl power on), then select Check again.");
     }
     if (avail == BluetoothAvailability::PermissionDenied) {
         if (platform == QLatin1String("macOS")) {
-            return tr("macOS denied Bluetooth access. Enable Lichii in System Settings > Privacy "
-                      "& Security > Bluetooth, then select Check again.");
+            return tr("Lichii can't use Bluetooth. Enable Lichii in System Settings > Privacy & "
+                      "Security > Bluetooth, then select Check again.");
         }
         if (platform == QLatin1String("Linux")) {
-            return tr("Linux BlueZ denied Bluetooth access over D-Bus. Check your desktop or "
-                      "Flatpak Bluetooth permissions, then select Check again.");
+            return tr("Lichii can't use Bluetooth over BlueZ D-Bus. Check your desktop or Flatpak "
+                      "Bluetooth permissions, then select Check again.");
         }
-        return tr("Windows denied Bluetooth access. Allow Lichii in Privacy & security > "
+        return tr("Lichii can't use Bluetooth. Allow Lichii in Windows Privacy & security > "
                   "Bluetooth, then select Check again.");
     }
     return tr("No usable Bluetooth Low Energy adapter was detected on this machine. Other "
@@ -794,6 +950,7 @@ void PairJoyCon2Page::UpdateHeroVisuals(const InputCommon::JoyCon2BleSnapshot& s
         .buttons_mask = snap.left.buttons_mask,
         .stick_x = snap.left.stick_x,
         .stick_y = snap.left.stick_y,
+        .tilt_roll_deg = snap.left.tilt_roll_deg,
     };
     HeroHandVisual rvis{
         .status = snap.right.status,
@@ -803,20 +960,24 @@ void PairJoyCon2Page::UpdateHeroVisuals(const InputCommon::JoyCon2BleSnapshot& s
         .buttons_mask = snap.right.buttons_mask,
         .stick_x = snap.right.stick_x,
         .stick_y = snap.right.stick_y,
+        .tilt_roll_deg = snap.right.tilt_roll_deg,
     };
 
     if (current_step == Step::Connect) {
         if (snap.pending_candidate) {
-            lvis.emphasized = left_cand || left_live;
-            rvis.emphasized = right_cand || right_live;
-            hero->SetPose(HeroPose::FrontPair, false);
-            hero->SetSearchCueActive(false);
+            // Keep the front + enlarged edge view visible so the player can compare the flashing
+            // lip lights in their hand, while settling the SYNC press pulse.
+            hero->SetPose(left_cand ? HeroPose::EdgeLeft : HeroPose::EdgeRight, false);
+            hero->SetSearchCueActive(true);
+            hero->SetSyncPulseActive(false);
         } else if (snap.scanning && !(left_live && right_live)) {
             hero->SetPose(left_live ? HeroPose::EdgeRight : HeroPose::EdgeLeft, true);
             hero->SetSearchCueActive(true);
+            hero->SetSyncPulseActive(true);
         } else {
             hero->SetPose(HeroPose::FrontPair, false);
             hero->SetSearchCueActive(false);
+            hero->SetSyncPulseActive(false);
         }
     } else if (current_step == Step::Check) {
         const int mode = ActivePadMode(snap);
@@ -828,11 +989,13 @@ void PairJoyCon2Page::UpdateHeroVisuals(const InputCommon::JoyCon2BleSnapshot& s
             hero->SetPose(HeroPose::FrontPair, false);
         }
         hero->SetSearchCueActive(false);
+        hero->SetSyncPulseActive(false);
     } else {
         lvis.emphasized = (current_step == Step::GetReady) || left_live;
         rvis.emphasized = (current_step == Step::GetReady) || right_live;
         hero->SetPose(HeroPose::FrontPair, false);
         hero->SetSearchCueActive(false);
+        hero->SetSyncPulseActive(false);
     }
 
     hero->SetHands(lvis, rvis);
@@ -845,79 +1008,120 @@ void PairJoyCon2Page::UpdateConnectPane(const InputCommon::JoyCon2BleSnapshot& s
         snap.pending_candidate && snap.pending_candidate->side == JoyCon2Side::Left;
     const bool right_cand =
         snap.pending_candidate && snap.pending_candidate->side == JoyCon2Side::Right;
+    const bool bt_ready =
+        !snap.direct_conflict && snap.availability == BluetoothAvailability::Ready;
 
     if (snap.pending_candidate) {
         pending_candidate_handle = snap.pending_candidate->handle;
         const bool is_left = snap.pending_candidate->side == JoyCon2Side::Left;
-        candidate_title->setText(is_left ? tr("Found a Left Joy-Con 2")
-                                         : tr("Found a Right Joy-Con 2"));
+        connect_heading->setText(is_left ? tr("Is this your left Joy-Con?")
+                                         : tr("Is this your right Joy-Con?"));
+        connect_instruction->setText(
+            is_left
+                ? tr("Lichii found a left Joy-Con 2 nearby. Connect it if its lights are flashing "
+                     "in your hand.")
+                : tr("Lichii found a right Joy-Con 2 nearby. Connect it if its lights are flashing "
+                     "in your hand."));
+        candidate_title->setText(is_left ? tr("Joy-Con 2 (L)") : tr("Joy-Con 2 (R)"));
         candidate_detail->setText(
-            tr("%1 · Confirm before connecting").arg(SignalProximityText(snap.pending_candidate->rssi)));
-        candidate_confirm_btn->setText(is_left ? tr("Connect Left") : tr("Connect Right"));
+            tr("%1 · check the lights · not connected yet")
+                .arg(SignalProximityText(snap.pending_candidate->rssi)));
+        candidate_confirm_btn->setText(tr("Connect"));
         candidate_card->show();
     } else {
         pending_candidate_handle.clear();
         candidate_card->hide();
+
+        if (left_live && right_live) {
+            connect_heading->setText(tr("Both Joy-Con 2 controllers are connected"));
+            connect_instruction->setText(
+                tr("Continue to check buttons and independent motion on each hand."));
+        } else if (left_live) {
+            connect_heading->setText(tr("Now hold SYNC on the right Joy-Con"));
+            connect_instruction->setText(
+                tr("Same tiny button below the black magnet, this time above SL. Your left "
+                   "Joy-Con stays connected meanwhile."));
+        } else if (right_live) {
+            connect_heading->setText(tr("Now hold SYNC on the left Joy-Con"));
+            connect_instruction->setText(
+                tr("Same tiny button below the black magnet, this time above SR. Your right "
+                   "Joy-Con stays connected meanwhile."));
+        } else {
+            connect_heading->setText(tr("Hold SYNC on the left Joy-Con"));
+            connect_instruction->setText(
+                tr("Find the tiny round button just below the black magnet on the flat edge. Hold "
+                   "it until the four lights flash in sequence."));
+        }
     }
 
-    if (left_live && right_live) {
-        connect_instruction->setText(tr("Both Joy-Con 2 controllers are connected."));
-    } else if (left_live) {
-        connect_instruction->setText(
-            tr("Left Joy-Con 2 is connected. Hold SYNC on your Right Joy-Con 2 to pair both, or "
-               "continue with Left only."));
-    } else if (right_live) {
-        connect_instruction->setText(
-            tr("Right Joy-Con 2 is connected. Hold SYNC on your Left Joy-Con 2 to pair both, or "
-               "continue with Right only."));
-    } else {
-        connect_instruction->setText(
-            tr("Hold the small SYNC button on the inner rail until the side lights sweep."));
-    }
+    // Determine which unconnected hand is the primary active search target
+    const bool searching_left = snap.scanning && !left_live && !left_cand && !right_cand;
+    const bool searching_right = snap.scanning && left_live && !right_live && !right_cand;
 
-    const auto update_card = [](HandCardWidgets& widgets,
-                                const InputCommon::JoyCon2HandSnapshot& hand, bool is_cand) {
-        widgets.status->setText(HandStatusLabel(hand, is_cand));
+    const auto update_card = [&](HandCardWidgets& widgets,
+                                 const InputCommon::JoyCon2HandSnapshot& hand, bool is_cand,
+                                 bool is_primary_target, bool other_is_cand) {
         const bool live = HandIsLive(hand.status);
         const bool err = hand.status == JoyCon2HandStatus::Error;
         if (live) {
-            Spotlight::SetTextColor(widgets.status, Spotlight::Color::Success());
-            widgets.motion_badge->setText(
-                hand.motion_status == JoyCon2MotionStatus::ButtonsOnly ? tr("Buttons only")
-                                                                       : tr("Live"));
+            const bool btn_only = hand.motion_status == JoyCon2MotionStatus::ButtonsOnly;
+            widgets.status->setText(btn_only ? tr("Buttons only") : tr("Receiving input"));
             Spotlight::SetTextColor(
-                widgets.motion_badge,
-                hand.motion_status == JoyCon2MotionStatus::ButtonsOnly
-                    ? Spotlight::Color::Warning()
-                    : Spotlight::Color::Success());
+                widgets.status,
+                btn_only ? Spotlight::Color::Warning() : Spotlight::Color::Success());
+            widgets.detail->setText(btn_only ? tr("Connected · buttons & stick live")
+                                             : tr("Connected · receiving input"));
             widgets.action_btn->setText(tr("Disconnect"));
             widgets.action_btn->show();
-        } else if (err) {
-            Spotlight::SetTextColor(widgets.status, Spotlight::Color::Warning());
-            widgets.motion_badge->setText(tr("Needs retry"));
-            Spotlight::SetTextColor(widgets.motion_badge, Spotlight::Color::Warning());
-            widgets.action_btn->setText(tr("Try again"));
-            widgets.action_btn->show();
-        } else if (hand.status == JoyCon2HandStatus::Connecting) {
+        } else if (is_cand) {
+            widgets.status->setText(tr("Found"));
             Spotlight::SetTextColor(widgets.status, Spotlight::Color::Info());
-            widgets.motion_badge->setText(tr("Connecting"));
-            Spotlight::SetTextColor(widgets.motion_badge, Spotlight::Color::Info());
+            widgets.detail->setText(tr("Found · not connected yet"));
+            widgets.action_btn->hide();
+        } else if (hand.status == JoyCon2HandStatus::Connecting) {
+            widgets.status->setText(tr("Connecting…"));
+            Spotlight::SetTextColor(widgets.status, Spotlight::Color::Info());
+            widgets.detail->setText(tr("Setting up direct Bluetooth session"));
             widgets.action_btn->setText(tr("Cancel"));
             widgets.action_btn->show();
+        } else if (err) {
+            widgets.status->setText(tr("Lost"));
+            Spotlight::SetTextColor(widgets.status, Spotlight::Color::Warning());
+            widgets.detail->setText(hand.error_message.empty()
+                                        ? tr("Connection lost · buttons were released")
+                                        : QString::fromStdString(hand.error_message));
+            widgets.action_btn->setText(tr("Try again"));
+            widgets.action_btn->show();
+        } else if (is_primary_target) {
+            widgets.status->setText(tr("Searching"));
+            Spotlight::SetTextColor(widgets.status, Spotlight::Color::Info());
+            widgets.detail->setText(tr("Looking for nearby controllers"));
+            widgets.action_btn->hide();
+        } else if (snap.scanning || other_is_cand) {
+            widgets.status->setText(tr("Up next"));
+            Spotlight::SetTextColor(widgets.status, Spotlight::Color::TextMuted());
+            widgets.detail->setText(other_is_cand ? tr("Next")
+                                                  : tr("Next, or start with this one"));
+            widgets.action_btn->hide();
         } else {
-            Spotlight::SetTextColor(widgets.status, Spotlight::Color::TextSecondary());
-            widgets.motion_badge->setText({});
+            widgets.status->setText(tr("Paused"));
+            Spotlight::SetTextColor(widgets.status, Spotlight::Color::TextMuted());
+            widgets.detail->setText(bt_ready ? tr("Select Search again to scan")
+                                             : tr("Waiting for Bluetooth"));
             widgets.action_btn->hide();
         }
     };
 
-    update_card(left_card, snap.left, left_cand);
-    update_card(right_card, snap.right, right_cand);
+    update_card(left_card, snap.left, left_cand, searching_left, right_cand);
+    update_card(right_card, snap.right, right_cand, searching_right, left_cand);
 
     const bool exactly_one_live = (left_live != right_live);
-    single_hand_btn->setVisible(exactly_one_live);
+    const bool missing_a_hand = !(left_live && right_live);
+    connect_hint->setVisible(!left_live && !right_live && snap.scanning && !snap.pending_candidate);
+    rescan_btn->setVisible(bt_ready && missing_a_hand && !snap.scanning && !snap.pending_candidate);
+    single_hand_btn->setVisible(exactly_one_live && !snap.pending_candidate);
     if (exactly_one_live) {
-        single_hand_btn->setText(left_live ? tr("Use Left only") : tr("Use Right only"));
+        single_hand_btn->setText(left_live ? tr("Use left only") : tr("Use right only"));
     }
     to_check_btn->setVisible(left_live && right_live);
 }
@@ -926,33 +1130,51 @@ void PairJoyCon2Page::UpdateCheckPane(const InputCommon::JoyCon2BleSnapshot& sna
     const int mode = ActivePadMode(snap);
     const bool global_motion =
         callbacks.is_global_motion_enabled ? callbacks.is_global_motion_enabled() : true;
+    const bool sideways = (mode == 0 || mode == 1);
+
+    if (mode == 0) {
+        check_heading->setText(tr("Left only: turn it sideways"));
+        check_instruction->setText(
+            tr("Press SL or SR on the top edge, then tilt it to verify motion. Some games need "
+               "both hands."));
+    } else if (mode == 1) {
+        check_heading->setText(tr("Right only: turn it sideways"));
+        check_instruction->setText(
+            tr("Press SL or SR on the top edge, then tilt it to verify motion. Some games need "
+               "both hands."));
+    } else {
+        check_heading->setText(tr("Check each hand"));
+        check_instruction->setText(
+            tr("Press L on the left and R on the right, then tilt each hand on its own."));
+    }
 
     if (!global_motion) {
         global_motion_banner->Set(
-            tr("Motion controls are turned off in Controls settings. Turn on motion to test and "
-               "use gyro aiming."),
+            tr("Motion is off in Lichii. Tilt can't be checked while Motion is off. Your Joy-Con "
+               "aren't at fault."),
             Spotlight::StatusBanner::Tone::Warning);
-        enable_motion_btn->show();
+        global_motion_actions->show();
+        skip_tilt_btn->setEnabled(!skip_tilt_consented);
+        skip_tilt_btn->setText(skip_tilt_consented ? tr("Tilt skipped") : tr("Skip tilt"));
     } else {
         global_motion_banner->Set({}, Spotlight::StatusBanner::Tone::Info);
-        enable_motion_btn->hide();
+        global_motion_actions->hide();
     }
 
     const bool show_left = (mode == 2 || mode == 0);
     const bool show_right = (mode == 2 || mode == 1);
-    const bool sideways = (mode == 0 || mode == 1);
 
     left_check.row->setVisible(show_left);
     right_check.row->setVisible(show_right);
 
     const auto update_row = [&](CheckRowWidgets& widgets,
                                 const InputCommon::JoyCon2HandSnapshot& hand,
-                                const QString& pair_prompt) {
+                                const QString& pair_prompt, const QString& pair_verified) {
         const bool btn_ok = sideways ? hand.sl_sr_check_passed : hand.button_check_passed;
         if (!HandIsLive(hand.status)) {
             widgets.button_status->setText(tr("Disconnected — return to Connect to retry"));
             Spotlight::SetTextColor(widgets.button_status, Spotlight::Color::Warning());
-            widgets.motion_status->setText(tr("Input paused for this hand"));
+            widgets.motion_status->setText(tr("Its buttons were released"));
             Spotlight::SetTextColor(widgets.motion_status, Spotlight::Color::TextMuted());
             widgets.dial->SetMotionState(JoyCon2MotionStatus::Unavailable, 0.0f, 0.0f, 0.0f,
                                          global_motion);
@@ -960,38 +1182,46 @@ void PairJoyCon2Page::UpdateCheckPane(const InputCommon::JoyCon2BleSnapshot& sna
         }
 
         if (btn_ok) {
-            widgets.button_status->setText(sideways ? tr("✓ SL / SR button verified")
-                                                    : tr("✓ Shoulder button verified"));
+            widgets.button_status->setText(sideways ? tr("✓ SL / SR verified") : pair_verified);
             Spotlight::SetTextColor(widgets.button_status, Spotlight::Color::Success());
         } else {
-            widgets.button_status->setText(sideways ? tr("Press SL or SR on the inner edge")
+            widgets.button_status->setText(sideways ? tr("Press SL or SR on the top edge")
                                                     : pair_prompt);
             Spotlight::SetTextColor(widgets.button_status, Spotlight::Color::TextSoft());
         }
 
         if (!global_motion) {
-            widgets.motion_status->setText(tr("Motion off globally"));
+            widgets.motion_status->setText(
+                skip_tilt_consented ? tr("Tilt skipped (Motion off in Lichii)")
+                                    : tr("Motion is off in Lichii"));
             Spotlight::SetTextColor(widgets.motion_status, Spotlight::Color::Warning());
         } else {
             switch (hand.motion_status) {
             case JoyCon2MotionStatus::Verified:
-                widgets.motion_status->setText(tr("✓ Independent tilt verified"));
+                widgets.motion_status->setText(tr("✓ Verified by movement"));
                 Spotlight::SetTextColor(widgets.motion_status, Spotlight::Color::Success());
                 break;
             case JoyCon2MotionStatus::Live:
-                widgets.motion_status->setText(tr("Tilt this hand to verify motion"));
-                Spotlight::SetTextColor(widgets.motion_status, Spotlight::Color::Info());
+                widgets.motion_status->setText(
+                    buttons_only_consented ? tr("Receiving · using buttons only")
+                                           : tr("Receiving · tilt it"));
+                Spotlight::SetTextColor(widgets.motion_status,
+                                        buttons_only_consented ? Spotlight::Color::Warning()
+                                                               : Spotlight::Color::Info());
                 break;
             case JoyCon2MotionStatus::ButtonsOnly:
                 widgets.motion_status->setText(
-                    tr("Buttons & stick live · Motion unavailable on this controller"));
+                    tr("Tilt isn't changing · buttons only available"));
                 Spotlight::SetTextColor(widgets.motion_status, Spotlight::Color::Warning());
                 break;
             case JoyCon2MotionStatus::Waiting:
             case JoyCon2MotionStatus::Unavailable:
             default:
-                widgets.motion_status->setText(tr("Waiting for motion sensor…"));
-                Spotlight::SetTextColor(widgets.motion_status, Spotlight::Color::TextMuted());
+                widgets.motion_status->setText(
+                    buttons_only_consented ? tr("No motion · using buttons only") : tr("Waiting"));
+                Spotlight::SetTextColor(widgets.motion_status,
+                                        buttons_only_consented ? Spotlight::Color::Warning()
+                                                               : Spotlight::Color::TextMuted());
                 break;
             }
         }
@@ -1000,13 +1230,58 @@ void PairJoyCon2Page::UpdateCheckPane(const InputCommon::JoyCon2BleSnapshot& sna
     };
 
     if (show_left) {
-        update_row(left_check, snap.left, tr("Press L or ZL"));
+        update_row(left_check, snap.left, tr("Press L on the left"), tr("✓ L shoulder verified"));
     }
     if (show_right) {
-        update_row(right_check, snap.right, tr("Press R or ZR"));
+        update_row(right_check, snap.right, tr("Press R on the right"),
+                   tr("✓ R shoulder verified"));
     }
 
-    to_ready_btn->setEnabled(mode >= 0);
+    // Show independent motion fallback bar whenever global motion is on and any active hand's
+    // tilt is not yet verified.
+    const bool left_unverified =
+        show_left && HandIsLive(snap.left.status) &&
+        snap.left.motion_status != JoyCon2MotionStatus::Verified;
+    const bool right_unverified =
+        show_right && HandIsLive(snap.right.status) &&
+        snap.right.motion_status != JoyCon2MotionStatus::Verified;
+    const bool any_unverified = global_motion && (left_unverified || right_unverified);
+
+    motion_fallback_bar->setVisible(any_unverified);
+    if (any_unverified) {
+        const bool any_stuck =
+            (left_unverified && snap.left.motion_status == JoyCon2MotionStatus::ButtonsOnly) ||
+            (right_unverified && snap.right.motion_status == JoyCon2MotionStatus::ButtonsOnly);
+        if (buttons_only_consented) {
+            if (left_unverified && right_unverified) {
+                motion_fallback_label->setText(
+                    tr("NO MOTION · BOTH HANDS — Some games need motion to play."));
+            } else if (left_unverified) {
+                motion_fallback_label->setText(
+                    tr("NO MOTION · LEFT HAND — Some games need motion on both hands."));
+            } else {
+                motion_fallback_label->setText(
+                    tr("NO MOTION · RIGHT HAND — Some games need motion on both hands."));
+            }
+            Spotlight::SetTextColor(motion_fallback_label, Spotlight::Color::Warning());
+            use_buttons_only_btn->setEnabled(false);
+            use_buttons_only_btn->setText(tr("Using buttons only"));
+        } else {
+            if (any_stuck) {
+                motion_fallback_label->setText(
+                    tr("Tilt isn't changing. Retry motion, or explicitly choose Use buttons only."));
+                Spotlight::SetTextColor(motion_fallback_label, Spotlight::Color::Warning());
+            } else {
+                motion_fallback_label->setText(
+                    tr("Motion not responding? Tilt each hand, retry motion, or use buttons only."));
+                Spotlight::SetTextColor(motion_fallback_label, Spotlight::Color::TextSecondary());
+            }
+            use_buttons_only_btn->setEnabled(true);
+            use_buttons_only_btn->setText(tr("Use buttons only"));
+        }
+    }
+
+    to_ready_btn->setEnabled(CanContinueFromCheck(snap));
 }
 
 void PairJoyCon2Page::UpdateReadyPane(const InputCommon::JoyCon2BleSnapshot& snap) {
@@ -1018,50 +1293,47 @@ void PairJoyCon2Page::UpdateReadyPane(const InputCommon::JoyCon2BleSnapshot& sna
     QStringList caps;
     caps.append(tr("Buttons & sticks"));
 
+    const bool l_verified = snap.left.motion_status == JoyCon2MotionStatus::Verified;
+    const bool r_verified = snap.right.motion_status == JoyCon2MotionStatus::Verified;
+
     if (mode == 2) {
-        ready_title->setText(tr("Joy-Con 2 Pair (L + R) ready"));
-        target_layout = tr("Dual Joy-Con · Joy-Con 2 Pair (L + R) (Bluetooth)");
-        const bool l_mot = snap.left.motion_status == JoyCon2MotionStatus::Live ||
-                           snap.left.motion_status == JoyCon2MotionStatus::Verified;
-        const bool r_mot = snap.right.motion_status == JoyCon2MotionStatus::Live ||
-                           snap.right.motion_status == JoyCon2MotionStatus::Verified;
+        ready_title->setText(tr("Ready for Player %1").arg(target_player + 1));
+        target_layout = tr("Dual Joy-Con · Joy-Con 2 pair (L + R) (Bluetooth)");
         if (!global_motion) {
             caps.append(tr("Motion off in Controls"));
-        } else if (l_mot && r_mot) {
+        } else if (l_verified && r_verified) {
             caps.append(tr("Independent Left + Right motion"));
-        } else if (l_mot || r_mot) {
-            caps.append(tr("Motion on one hand only"));
+        } else if (l_verified && !r_verified) {
+            caps.append(tr("No motion · right hand"));
+        } else if (!l_verified && r_verified) {
+            caps.append(tr("No motion · left hand"));
         } else {
-            caps.append(tr("Buttons & sticks only (motion unavailable)"));
+            caps.append(tr("Buttons & sticks only (no motion)"));
         }
     } else if (mode == 0) {
-        ready_title->setText(tr("Left Joy-Con 2 (sideways) ready"));
+        ready_title->setText(tr("Ready for Player %1 (Left sideways)").arg(target_player + 1));
         target_layout = tr("Left Joy-Con · Joy-Con 2 (L) (Bluetooth)");
-        const bool l_mot = snap.left.motion_status == JoyCon2MotionStatus::Live ||
-                           snap.left.motion_status == JoyCon2MotionStatus::Verified;
         caps.append(!global_motion ? tr("Motion off in Controls")
-                    : l_mot        ? tr("Single-hand motion")
-                                   : tr("Buttons & stick only"));
+                    : l_verified   ? tr("Single-hand motion")
+                                   : tr("Buttons & stick only (no motion)"));
     } else if (mode == 1) {
-        ready_title->setText(tr("Right Joy-Con 2 (sideways) ready"));
+        ready_title->setText(tr("Ready for Player %1 (Right sideways)").arg(target_player + 1));
         target_layout = tr("Right Joy-Con · Joy-Con 2 (R) (Bluetooth)");
-        const bool r_mot = snap.right.motion_status == JoyCon2MotionStatus::Live ||
-                           snap.right.motion_status == JoyCon2MotionStatus::Verified;
         caps.append(!global_motion ? tr("Motion off in Controls")
-                    : r_mot        ? tr("Single-hand motion")
-                                   : tr("Buttons & stick only"));
+                    : r_verified   ? tr("Single-hand motion")
+                                   : tr("Buttons & stick only (no motion)"));
     } else {
         ready_title->setText(tr("No Joy-Con 2 connected"));
         target_layout = tr("Reconnect at least one controller");
     }
-    caps.append(tr("This session only"));
+    caps.append(tr("Connected to Lichii for this session"));
     ready_capabilities->setText(caps.join(QStringLiteral(" · ")));
 
     const QString current = callbacks.current_player_summary
                                 ? callbacks.current_player_summary(target_player)
                                 : tr("Current assignment");
     replacement_preview->setText(
-        tr("Player %1 currently uses: %2\nWill switch to: %3")
+        tr("Now (Player %1): %2\nAfter: %3")
             .arg(target_player + 1)
             .arg(current, target_layout));
     assign_btn->setText(tr("Use for Player %1").arg(target_player + 1));
@@ -1084,7 +1356,7 @@ JoyCon2EntryControl::JoyCon2EntryControl(InputCommon::JoyCon2Ble* driver_,
     Spotlight::SetTextColor(status_label, Spotlight::Color::TextMuted());
 
     open_btn = new Spotlight::PillButton(
-        tr("Set up Joy-Con 2"), QStringLiteral("game-controller"),
+        tr("Pair Joy-Con 2"), QStringLiteral("game-controller"),
         Spotlight::PillButton::Kind::Control, 34, this);
     connect(open_btn, &QAbstractButton::clicked, this, [cb = std::move(on_open)] {
         if (cb) {
@@ -1127,7 +1399,7 @@ void JoyCon2EntryControl::Refresh() {
     } else {
         status_label->setText(tr("Not connected"));
         Spotlight::SetTextColor(status_label, Spotlight::Color::TextMuted());
-        open_btn->setText(tr("Set up Joy-Con 2"));
+        open_btn->setText(tr("Pair Joy-Con 2"));
     }
 }
 

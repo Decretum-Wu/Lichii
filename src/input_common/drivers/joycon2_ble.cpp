@@ -450,6 +450,35 @@ void JoyCon2Ble::ResetChecks() {
     NotifyStateChanged();
 }
 
+bool JoyCon2Ble::RetryMotion(Switch2::JoyCon2Side side) {
+    std::optional<PendingWrite> write;
+    {
+        std::scoped_lock lock{state_mutex};
+        auto& hand = hands[SideIndex(side)];
+        if (hand.status != JoyCon2HandStatus::Connected || hand.handle.empty()) {
+            return false;
+        }
+        hand.zero_imu_reports = 0;
+        hand.nonzero_imu_reports = 0;
+        hand.has_last_imu_timestamp = false;
+        hand.imu_measure_ticks = 0;
+        hand.imu_timebase_measured = false;
+        hand.has_baseline_accel = false;
+        hand.accumulated_gyro_deg = 0.0f;
+        hand.motion_progress = 0.0f;
+        hand.motion_status = JoyCon2MotionStatus::Waiting;
+        hand.handshake = HandshakeStage::SetFeatureMask;
+        hand.stage_retries = 0;
+        write = BuildStageCommandLocked(hand, Clock::now());
+    }
+    bool ok = false;
+    if (transport && write) {
+        ok = transport->WriteCommand(write->handle, write->payload);
+    }
+    NotifyStateChanged();
+    return ok;
+}
+
 void JoyCon2Ble::SetPlayerLedIndex(int player_index) {
     std::vector<PendingWrite> writes;
     {

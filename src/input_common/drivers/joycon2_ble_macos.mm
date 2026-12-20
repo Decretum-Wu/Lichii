@@ -100,6 +100,7 @@ class CoreBluetoothJoyCon2BleTransport final : public JoyCon2BleTransport {
 public:
     CoreBluetoothJoyCon2BleTransport() {
         queue = dispatch_queue_create("io.github.zortos293.lichii.joycon2ble", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_set_specific(queue, QueueSpecificKey(), this, nullptr);
         peripherals_by_handle = [NSMutableDictionary new];
         handle_by_uuid = [NSMutableDictionary new];
         links_by_uuid = [NSMutableDictionary new];
@@ -108,7 +109,7 @@ public:
 
     ~CoreBluetoothJoyCon2BleTransport() override {
         [delegate invalidateOwner];
-        dispatch_sync(queue, ^{
+        RunOnQueueSync([this]() {
             scanning = false;
             if (central) {
                 [central stopScan];
@@ -176,9 +177,9 @@ public:
 
     bool Connect(const std::string& handle, Switch2::JoyCon2Side side) override {
         EnsureCentralCreated();
-        __block bool started = false;
+        bool started = false;
         NSString* ns_handle = [NSString stringWithUTF8String:handle.c_str()];
-        dispatch_sync(queue, ^{
+        RunOnQueueSync([&]() {
             if (!central || central.state != CBManagerStatePoweredOn) {
                 return;
             }
@@ -224,8 +225,8 @@ public:
         }
         NSString* ns_handle = [NSString stringWithUTF8String:handle.c_str()];
         NSData* payload = [NSData dataWithBytes:data.data() length:data.size()];
-        __block bool ok = false;
-        dispatch_sync(queue, ^{
+        bool ok = false;
+        RunOnQueueSync([&]() {
             CBPeripheral* peripheral = peripherals_by_handle[ns_handle];
             if (!peripheral) {
                 return;
@@ -283,7 +284,7 @@ public:
             return;
         }
         const auto parsed = Switch2::ParseBleManufacturerData(
-            {static_cast<const u8*>(mfg_data.bytes), mfg_data.length});
+            {static_cast<const u8*>(mfg_data.bytes), static_cast<std::size_t>(mfg_data.length)});
         if (!parsed || !parsed->is_pairing_offer) {
             return;
         }
@@ -454,7 +455,8 @@ public:
             return;
         }
         const std::string handle{link.handle.UTF8String};
-        const std::span<const u8> bytes{static_cast<const u8*>(ch.value.bytes), ch.value.length};
+        const std::span<const u8> bytes{static_cast<const u8*>(ch.value.bytes),
+                                        static_cast<std::size_t>(ch.value.length)};
         JoyCon2BleTransportCallbacks cb;
         {
             std::scoped_lock lock{cb_mutex};
@@ -472,8 +474,28 @@ public:
     }
 
 private:
-    void EnsureCentralCreated() {
+    static const void* QueueSpecificKey() {
+        static const int key = 0;
+        return &key;
+    }
+
+    bool IsOnTransportQueue() const {
+        return dispatch_get_specific(QueueSpecificKey()) == this;
+    }
+
+    template <typename Fn>
+    void RunOnQueueSync(Fn&& fn) {
+        if (IsOnTransportQueue()) {
+            fn();
+            return;
+        }
         dispatch_sync(queue, ^{
+            fn();
+        });
+    }
+
+    void EnsureCentralCreated() {
+        RunOnQueueSync([this]() {
             if (!central) {
                 central = [[CBCentralManager alloc]
                     initWithDelegate:delegate

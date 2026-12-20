@@ -28,11 +28,17 @@ struct HeroHandVisual {
     u32 buttons_mask{};
     f32 stick_x{};
     f32 stick_y{};
+    f32 tilt_roll_deg{};
 };
 
-/// Original vector Joy-Con 2 artwork rendered via QPainter using Lichii Spotlight tokens.
-/// Supports front pair, animated turn-to-edge SYNC reveal (with 120 ms LED sweep and 1200 ms SYNC
-/// pulse), sideways single-hand view, live button/stick highlights, and reduced-motion mode.
+/// Original vector Joy-Con 2 artwork rendered via QPainter following the EGLA-774 geometry:
+/// - Front pair (200x560) with coloured inner rail strip and 4 front-lip player lights.
+/// - Front + projected enlarged attachment edge (84x560): high-contrast coloured edge face,
+///   SL/SR long buttons, black mouse sensor above the long black magnet connector, 4 player
+///   lights on the front lip, and small round SYNC button directly below the magnet.
+/// - Sideways single-hand view with SL/SR on the top rail.
+/// - 120 ms LED sweep, 1200 ms SYNC pulse, turn-to-edge transition, live button/stick/tilt
+///   highlights, and reduced-motion support.
 class JoyCon2HeroWidget final : public QWidget {
     Q_OBJECT
 
@@ -43,7 +49,10 @@ public:
     HeroPose Pose() const { return current_pose; }
 
     void SetHands(const HeroHandVisual& left, const HeroHandVisual& right);
+    /// Controls the animated LED sweep cue on the edge/lip lights.
     void SetSearchCueActive(bool active);
+    /// Controls the concentric SYNC pulse cue (active while searching; settled once found).
+    void SetSyncPulseActive(bool active);
     void SetReducedMotion(bool reduced);
     void SetAnimationPhaseForTest(qreal led_step_index, qreal pulse_phase);
 
@@ -59,14 +68,21 @@ private:
     void UpdateAnimationTimer();
     void PaintFrontPair(QPainter& p, const QRectF& bounds);
     void PaintFrontController(QPainter& p, const QRectF& rect, bool is_left,
-                              const HeroHandVisual& vis);
+                              const HeroHandVisual& vis, const std::array<qreal, 4>& led_levels,
+                              bool show_shoulder_badge);
+    void PaintAttachmentEdge(QPainter& p, const QRectF& rect, bool is_left,
+                             const std::array<qreal, 4>& led_levels, qreal pulse_phase,
+                             bool show_sync_pulse);
     void PaintEdgeReveal(QPainter& p, const QRectF& bounds, bool is_left);
     void PaintSideways(QPainter& p, const QRectF& bounds, bool is_left);
+    std::array<qreal, 4> CurrentLedLevels(bool active_cue) const;
+    qreal CurrentPulsePhase() const;
 
     HeroPose current_pose{HeroPose::FrontPair};
     HeroHandVisual left_vis{};
     HeroHandVisual right_vis{};
     bool search_cue_active{};
+    bool sync_pulse_active{};
     bool reduced_motion{};
     bool use_fixed_phase{};
     qreal fixed_led_step{0.0};
@@ -78,8 +94,8 @@ private:
     QElapsedTimer clock;
 };
 
-/// Independent circular tilt dial for a single Joy-Con 2 hand.
-/// Reflects real decoded roll/pitch orientation and motion verification progress.
+/// Independent semicircular tilt dial for a single Joy-Con 2 hand.
+/// Reflects real decoded roll orientation and motion verification state.
 class JoyCon2TiltDial final : public QWidget {
     Q_OBJECT
 

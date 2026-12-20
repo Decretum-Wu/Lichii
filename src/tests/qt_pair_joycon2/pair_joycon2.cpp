@@ -179,7 +179,7 @@ private slots:
         QCOMPARE(page.CurrentStep(), PairJoyCon2Page::Step::GetReady);
         MaybeRender(page, QStringLiteral("01-get-ready-dark.png"));
 
-        // Start searching -> Edge SYNC cue
+        // Start searching -> Front + enlarged edge SYNC cue; statuses reflect searching, not idle
         page.StartSearching();
         QCOMPARE(page.CurrentStep(), PairJoyCon2Page::Step::Connect);
         QVERIFY(mock->scanning);
@@ -194,9 +194,17 @@ private slots:
 
         mock->cb.on_candidate({"left-ok", JoyCon2Side::Left, -48});
         page.RefreshFromBackend();
+        QCOMPARE(page.HeroWidget()->Pose(), HeroPose::EdgeLeft);
         MaybeRender(page, QStringLiteral("03-candidate-found-dark.png"));
         page.ConfirmPendingCandidate();
         QCOMPARE(driver.GetSnapshot().left.status, JoyCon2HandStatus::Connected);
+
+        // Reopening Manage Joy-Con 2 with only one hand connected resumes discovery automatically
+        page.OnPageDeactivated();
+        QVERIFY(!mock->scanning);
+        page.OnPageActivated();
+        QCOMPARE(page.CurrentStep(), PairJoyCon2Page::Step::Connect);
+        QVERIFY(mock->scanning);
 
         // Right appears and connects -> auto-advances to Check step
         mock->cb.on_candidate({"right-ok", JoyCon2Side::Right, -50});
@@ -205,23 +213,32 @@ private slots:
         QCOMPARE(page.CurrentStep(), PairJoyCon2Page::Step::Check);
         QVERIFY(!mock->scanning);
 
-        // Global motion starts off -> enable inline, verify live buttons + independent tilt
+        // Continue stays disabled until BOTH shoulders and BOTH independent tilts pass
         global_motion = true;
+        QVERIFY(!page.CanContinueToReady());
         mock->cb.on_input_report(
             "left-ok", MakeBleReport(JoyCon2Side::Left, Button::L, 0xB00, 0x900, 1000,
                                      {0, 0, 4096}, {0, 0, 0}));
+        page.RefreshFromBackend();
+        QVERIFY(!page.CanContinueToReady());
+
         mock->cb.on_input_report(
             "left-ok", MakeBleReport(JoyCon2Side::Left, Button::L, 0xB00, 0x900, 9000,
                                      {2100, 0, 3500}, {500, 0, 0}));
         mock->cb.on_input_report(
             "right-ok", MakeBleReport(JoyCon2Side::Right, Button::R | Button::A, 0x600, 0xA00, 1000,
                                       {0, 0, 4096}, {0, 0, 0}));
+        page.RefreshFromBackend();
+        QCOMPARE(driver.GetSnapshot().left.motion_status, JoyCon2MotionStatus::Verified);
+        QVERIFY(!page.CanContinueToReady());
+
         mock->cb.on_input_report(
             "right-ok", MakeBleReport(JoyCon2Side::Right, Button::R | Button::A, 0x600, 0xA00, 9000,
                                       {-2100, 0, 3500}, {-500, 0, 0}));
         page.RefreshFromBackend();
         QCOMPARE(driver.GetSnapshot().left.motion_status, JoyCon2MotionStatus::Verified);
         QCOMPARE(driver.GetSnapshot().right.motion_status, JoyCon2MotionStatus::Verified);
+        QVERIFY(page.CanContinueToReady());
         MaybeRender(page, QStringLiteral("04-check-live-dark.png"));
 
         // Ready step with explicit player slot & replacement preview
@@ -285,9 +302,23 @@ private slots:
                                        {0, 0, 4096}, {0, 0, 0}));
         page.RefreshFromBackend();
         QVERIFY(driver.GetSnapshot().left.sl_sr_check_passed);
+        // Tilt is still pending (Receiving · tilt it) -> Continue MUST stay disabled without
+        // explicit buttons-only consent!
+        QVERIFY(!page.CanContinueToReady());
+        page.GoToReady();
+        QCOMPARE(page.CurrentStep(), PairJoyCon2Page::Step::Check);
         MaybeRender(page, QStringLiteral("07-single-hand-sideways-light.png"));
 
+        // Retry motion keeps Continue disabled; explicit Use buttons only unlocks Continue
+        page.RetryUnverifiedMotion();
+        QVERIFY(!page.CanContinueToReady());
+        page.AcceptButtonsOnly();
+        QVERIFY(page.IsButtonsOnlyConsented());
+        QVERIFY(page.CanContinueToReady());
+        MaybeRender(page, QStringLiteral("08-buttons-only-consent-light.png"));
+
         page.GoToReady();
+        QCOMPARE(page.CurrentStep(), PairJoyCon2Page::Step::Ready);
         page.ApplyAssignment();
         QCOMPARE(assigned_mode, 0);
         Spotlight::SetLight(false);
