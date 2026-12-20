@@ -19,6 +19,7 @@
 #include "shader_recompiler/frontend/maxwell/opcodes.h"
 #include "shader_recompiler/object_pool.h"
 #include "video_core/shader_environment.h"
+#include "video_core/stage_cache.h"
 
 namespace {
 
@@ -264,5 +265,42 @@ TEST_CASE("Control flow analysis refuses a branch to before the program's start 
     SECTION("its disk cache record") {
         VideoCommon::FileEnvironment record = Recorded(native);
         CHECK_THROWS_AS(Analyze(record, 0x100), Shader::RuntimeError);
+    }
+}
+
+TEST_CASE("A stage cache Recorder reports its environment's program size limit",
+          "[shader][control_flow][stage_cache]") {
+    NopMemory env;
+    VideoCommon::StageCache::Recorder recorder{env};
+    for (const u32 limit : {MAX_PROGRAM_SIZE, 2 * MAX_PROGRAM_SIZE, ~0U}) {
+        env.limit = limit;
+        CHECK(recorder.ProgramSizeLimit() == limit);
+    }
+    for (const bool native : {false, true}) {
+        HeldProgram program{0x1000, native};
+        VideoCommon::StageCache::Recorder held{program};
+        CHECK(held.ProgramSizeLimit() == program.ProgramSizeLimit());
+    }
+}
+
+TEST_CASE("A lowered native program recorded by the stage cache is analyzed past a guest memory "
+          "program's limit",
+          "[shader][control_flow][stage_cache]") {
+    // The pipeline cache analyzes a stage through a Recorder when it records the stage for reuse,
+    // over the shader cache's environment or, at boot, over the disk cache record.
+    HeldProgram native{LongProgram, true};
+    SECTION("the shader cache's environment") {
+        VideoCommon::StageCache::Recorder recorder{native};
+        CHECK_NOTHROW(Analyze(recorder, 0));
+    }
+    SECTION("its disk cache record") {
+        VideoCommon::FileEnvironment record = Recorded(native);
+        VideoCommon::StageCache::Recorder recorder{record};
+        CHECK_NOTHROW(Analyze(recorder, 0));
+    }
+    SECTION("the same code, held but not lowered, is still refused at the limit") {
+        HeldProgram guest{LongProgram, false};
+        VideoCommon::StageCache::Recorder recorder{guest};
+        CHECK_THROWS_AS(Analyze(recorder, 0), Shader::RuntimeError);
     }
 }
