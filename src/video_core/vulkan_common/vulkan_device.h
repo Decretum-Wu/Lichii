@@ -261,6 +261,38 @@ constexpr u32 MoltenVKMaxPushDescriptors = 16;
     return reported;
 }
 
+struct QueueFamilies {
+    std::optional<u32> graphics;
+    std::optional<u32> present;
+};
+
+// Draws and compute dispatches share the main command pool. Prefer a family that can also
+// present, but allow a separate presentation queue when the surface requires it.
+template <typename SupportsPresent>
+[[nodiscard]] QueueFamilies SelectQueueFamilies(std::span<const VkQueueFamilyProperties> families,
+                                                bool has_surface, SupportsPresent supports_present) {
+    QueueFamilies result;
+    constexpr VkQueueFlags required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+    for (u32 index = 0; index < families.size(); ++index) {
+        const auto& family = families[index];
+        if (family.queueCount == 0) {
+            continue;
+        }
+        const bool main = (family.queueFlags & required) == required;
+        const bool present = has_surface && supports_present(index);
+        if (main && (!has_surface || present)) {
+            return {index, index};
+        }
+        if (main && !result.graphics) {
+            result.graphics = index;
+        }
+        if (present && !result.present) {
+            result.present = index;
+        }
+    }
+    return result;
+}
+
 enum class NvidiaArchitecture {
     Arch_KeplerOrOlder,
     Arch_Maxwell,

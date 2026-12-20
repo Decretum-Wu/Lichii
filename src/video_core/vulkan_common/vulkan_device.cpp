@@ -2510,39 +2510,21 @@ void Device::RemoveUnsuitableExtensions() {
 
 void Device::SetupFamilies(VkSurfaceKHR surface) {
     const std::vector queue_family_properties = physical.GetQueueFamilyProperties();
-    std::optional<u32> graphics;
-    std::optional<u32> present;
-    for (u32 index = 0; index < static_cast<u32>(queue_family_properties.size()); ++index) {
-        if (graphics && (present || !surface)) {
-            break;
-        }
-        const VkQueueFamilyProperties& queue_family = queue_family_properties[index];
-        if (queue_family.queueCount == 0) {
-            continue;
-        }
-        if (queue_family.queueFlags & VK_QUEUE_GRAPHICS_BIT) {
-            graphics = index;
-        }
-        if (surface && physical.GetSurfaceSupportKHR(index, surface)) {
-            present = index;
-        }
-    }
+    const auto [graphics, present] = SelectQueueFamilies(
+        queue_family_properties, surface != VK_NULL_HANDLE,
+        [&](u32 index) { return physical.GetSurfaceSupportKHR(index, surface); });
     if (!graphics) {
-        LOG_ERROR(Render_Vulkan, "Device lacks a graphics queue");
+        LOG_ERROR(Render_Vulkan, "Device lacks a queue supporting both graphics and compute");
         throw vk::Exception(VK_ERROR_FEATURE_NOT_PRESENT);
     }
     if (surface && !present) {
         LOG_ERROR(Render_Vulkan, "Device lacks a present queue");
         throw vk::Exception(VK_ERROR_FEATURE_NOT_PRESENT);
     }
-    if (graphics) {
-        graphics_family = *graphics;
-        graphics_family_sparse_binding =
-            (queue_family_properties[*graphics].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0;
-    }
-    if (present) {
-        present_family = *present;
-    }
+    graphics_family = *graphics;
+    graphics_family_sparse_binding =
+        (queue_family_properties[*graphics].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0;
+    present_family = *present;
 }
 
 bool Device::TryReserveCustomBorderColorSamplers(size_t count) const {
