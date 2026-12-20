@@ -820,7 +820,8 @@ bool PairJoyCon2Page::CanContinueFromCheck(const InputCommon::JoyCon2BleSnapshot
         if (!HandIsLive(hand.status)) {
             return false;
         }
-        const bool btn_ok = sideways ? hand.sl_sr_check_passed : hand.button_check_passed;
+        const bool btn_ok =
+            sideways ? (hand.sl_check_passed && hand.sr_check_passed) : hand.button_check_passed;
         if (!btn_ok) {
             return false;
         }
@@ -1135,12 +1136,12 @@ void PairJoyCon2Page::UpdateCheckPane(const InputCommon::JoyCon2BleSnapshot& sna
     if (mode == 0) {
         check_heading->setText(tr("Left only: turn it sideways"));
         check_instruction->setText(
-            tr("Press SL or SR on the top edge, then tilt it to verify motion. Some games need "
+            tr("Press SL and SR on the top edge, then tilt it to verify motion. Some games need "
                "both hands."));
     } else if (mode == 1) {
         check_heading->setText(tr("Right only: turn it sideways"));
         check_instruction->setText(
-            tr("Press SL or SR on the top edge, then tilt it to verify motion. Some games need "
+            tr("Press SL and SR on the top edge, then tilt it to verify motion. Some games need "
                "both hands."));
     } else {
         check_heading->setText(tr("Check each hand"));
@@ -1170,7 +1171,8 @@ void PairJoyCon2Page::UpdateCheckPane(const InputCommon::JoyCon2BleSnapshot& sna
     const auto update_row = [&](CheckRowWidgets& widgets,
                                 const InputCommon::JoyCon2HandSnapshot& hand,
                                 const QString& pair_prompt, const QString& pair_verified) {
-        const bool btn_ok = sideways ? hand.sl_sr_check_passed : hand.button_check_passed;
+        const bool btn_ok =
+            sideways ? (hand.sl_check_passed && hand.sr_check_passed) : hand.button_check_passed;
         if (!HandIsLive(hand.status)) {
             widgets.button_status->setText(tr("Disconnected — return to Connect to retry"));
             Spotlight::SetTextColor(widgets.button_status, Spotlight::Color::Warning());
@@ -1181,12 +1183,25 @@ void PairJoyCon2Page::UpdateCheckPane(const InputCommon::JoyCon2BleSnapshot& sna
             return;
         }
 
-        if (btn_ok) {
-            widgets.button_status->setText(sideways ? tr("✓ SL / SR verified") : pair_verified);
+        if (sideways) {
+            if (hand.sl_check_passed && hand.sr_check_passed) {
+                widgets.button_status->setText(tr("✓ SL and SR verified"));
+                Spotlight::SetTextColor(widgets.button_status, Spotlight::Color::Success());
+            } else if (hand.sl_check_passed) {
+                widgets.button_status->setText(tr("✓ SL verified · Press SR on the top edge"));
+                Spotlight::SetTextColor(widgets.button_status, Spotlight::Color::Info());
+            } else if (hand.sr_check_passed) {
+                widgets.button_status->setText(tr("✓ SR verified · Press SL on the top edge"));
+                Spotlight::SetTextColor(widgets.button_status, Spotlight::Color::Info());
+            } else {
+                widgets.button_status->setText(tr("Press SL and SR on the top edge"));
+                Spotlight::SetTextColor(widgets.button_status, Spotlight::Color::TextSoft());
+            }
+        } else if (btn_ok) {
+            widgets.button_status->setText(pair_verified);
             Spotlight::SetTextColor(widgets.button_status, Spotlight::Color::Success());
         } else {
-            widgets.button_status->setText(sideways ? tr("Press SL or SR on the top edge")
-                                                    : pair_prompt);
+            widgets.button_status->setText(pair_prompt);
             Spotlight::SetTextColor(widgets.button_status, Spotlight::Color::TextSoft());
         }
 

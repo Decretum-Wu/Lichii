@@ -269,8 +269,17 @@ TEST_CASE("JoyCon2Ble: independent buttons, right stick slot, motion, wrap and d
                                 {2048, 0, 3547}, {400, 0, 0}));
     snap = driver.GetSnapshot();
     REQUIRE(snap.left.motion_status == JoyCon2MotionStatus::Verified);
-    REQUIRE(snap.left.sl_sr_check_passed);
+    REQUIRE(snap.left.sl_check_passed);
+    REQUIRE_FALSE(snap.left.sr_check_passed);
     REQUIRE(snap.right.motion_status == JoyCon2MotionStatus::Waiting);
+
+    // Non-simultaneous SR press verifies SR independently while preserving SL.
+    mock->cb.on_input_report(
+        "left-1", MakeBleReport(JoyCon2Side::Left, Button::SR_L, 0x800, 0x800, 0x00003000U,
+                                {2048, 0, 3547}, {0, 0, 0}));
+    snap = driver.GetSnapshot();
+    REQUIRE(snap.left.sl_check_passed);
+    REQUIRE(snap.left.sr_check_passed);
 
     const auto left_motion = driver.GetMotion(JoyCon2Ble::IdentifierForSide(JoyCon2Side::Left), 0);
     REQUIRE(left_motion.delta_timestamp == 8192);
@@ -314,7 +323,7 @@ TEST_CASE("JoyCon2Ble: independent buttons, right stick slot, motion, wrap and d
                                    static_cast<int>(Settings::NativeButton::A)));
     REQUIRE(driver.GetAxis(JoyCon2Ble::IdentifierForSide(JoyCon2Side::Right), 0) == 0.0f);
     REQUIRE(driver.GetButton(JoyCon2Ble::IdentifierForSide(JoyCon2Side::Left),
-                             static_cast<int>(Settings::NativeButton::SLLeft)));
+                             static_cast<int>(Settings::NativeButton::SRLeft)));
 
     // Stale watchdog timeout neutralizes Left when reports stop arriving.
     std::this_thread::sleep_for(std::chrono::milliseconds{120});
@@ -322,5 +331,5 @@ TEST_CASE("JoyCon2Ble: independent buttons, right stick slot, motion, wrap and d
     snap = driver.GetSnapshot();
     REQUIRE(snap.left.status == JoyCon2HandStatus::Error);
     REQUIRE_FALSE(driver.GetButton(JoyCon2Ble::IdentifierForSide(JoyCon2Side::Left),
-                                   static_cast<int>(Settings::NativeButton::SLLeft)));
+                                   static_cast<int>(Settings::NativeButton::SRLeft)));
 }

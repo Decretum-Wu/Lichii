@@ -438,7 +438,8 @@ void JoyCon2Ble::ResetChecks() {
         std::scoped_lock lock{state_mutex};
         for (auto& hand : hands) {
             hand.button_check_passed = false;
-            hand.sl_sr_check_passed = false;
+            hand.sl_check_passed = false;
+            hand.sr_check_passed = false;
             hand.has_baseline_accel = false;
             hand.accumulated_gyro_deg = 0.0f;
             hand.motion_progress = 0.0f;
@@ -545,7 +546,8 @@ JoyCon2BleSnapshot JoyCon2Ble::GetSnapshot() const {
             .tilt_pitch_deg = src.tilt_pitch_deg,
             .motion_progress = src.motion_progress,
             .button_check_passed = src.button_check_passed,
-            .sl_sr_check_passed = src.sl_sr_check_passed,
+            .sl_check_passed = src.sl_check_passed,
+            .sr_check_passed = src.sr_check_passed,
             .report_count = src.report_count,
             .battery_mv = src.battery_mv,
         };
@@ -929,9 +931,12 @@ void JoyCon2Ble::OnInputReport(const std::string& handle, std::span<const u8> da
                 target->button_check_passed = true;
                 state_notable = true;
             }
-            if ((buttons & (Switch2::Button::SL_L | Switch2::Button::SR_L)) != 0 &&
-                !target->sl_sr_check_passed) {
-                target->sl_sr_check_passed = true;
+            if ((buttons & Switch2::Button::SL_L) != 0 && !target->sl_check_passed) {
+                target->sl_check_passed = true;
+                state_notable = true;
+            }
+            if ((buttons & Switch2::Button::SR_L) != 0 && !target->sr_check_passed) {
+                target->sr_check_passed = true;
                 state_notable = true;
             }
         } else {
@@ -940,9 +945,12 @@ void JoyCon2Ble::OnInputReport(const std::string& handle, std::span<const u8> da
                 target->button_check_passed = true;
                 state_notable = true;
             }
-            if ((buttons & (Switch2::Button::SL_R | Switch2::Button::SR_R)) != 0 &&
-                !target->sl_sr_check_passed) {
-                target->sl_sr_check_passed = true;
+            if ((buttons & Switch2::Button::SL_R) != 0 && !target->sl_check_passed) {
+                target->sl_check_passed = true;
+                state_notable = true;
+            }
+            if ((buttons & Switch2::Button::SR_R) != 0 && !target->sr_check_passed) {
+                target->sr_check_passed = true;
                 state_notable = true;
             }
         }

@@ -297,13 +297,24 @@ private slots:
         QCOMPARE(page.CurrentStep(), PairJoyCon2Page::Step::Check);
         QCOMPARE(page.HeroWidget()->Pose(), HeroPose::SidewaysLeft);
 
+        // Pressing SL alone checks ONLY SL; SR remains required (no simultaneity needed).
         mock->cb.on_input_report(
             "left-solo", MakeBleReport(JoyCon2Side::Left, Button::SL_L, 0x800, 0x800, 1000,
                                        {0, 0, 4096}, {0, 0, 0}));
         page.RefreshFromBackend();
-        QVERIFY(driver.GetSnapshot().left.sl_sr_check_passed);
-        // Tilt is still pending (Receiving · tilt it) -> Continue MUST stay disabled without
-        // explicit buttons-only consent!
+        QVERIFY(driver.GetSnapshot().left.sl_check_passed);
+        QVERIFY(!driver.GetSnapshot().left.sr_check_passed);
+        QVERIFY(!page.CanContinueToReady());
+        MaybeRender(page, QStringLiteral("07a-single-hand-sl-only-light.png"));
+
+        // Releasing SL and pressing SR verifies both rail buttons independently; Continue MUST
+        // still stay disabled while tilt is pending without explicit buttons-only consent.
+        mock->cb.on_input_report(
+            "left-solo", MakeBleReport(JoyCon2Side::Left, Button::SR_L, 0x800, 0x800, 9000,
+                                       {0, 0, 4096}, {0, 0, 0}));
+        page.RefreshFromBackend();
+        QVERIFY(driver.GetSnapshot().left.sl_check_passed);
+        QVERIFY(driver.GetSnapshot().left.sr_check_passed);
         QVERIFY(!page.CanContinueToReady());
         page.GoToReady();
         QCOMPARE(page.CurrentStep(), PairJoyCon2Page::Step::Check);

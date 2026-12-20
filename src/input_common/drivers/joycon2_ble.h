@@ -55,7 +55,8 @@ struct JoyCon2HandSnapshot {
     f32 tilt_pitch_deg{};
     f32 motion_progress{};
     bool button_check_passed{};
-    bool sl_sr_check_passed{};
+    bool sl_check_passed{};
+    bool sr_check_passed{};
     u64 report_count{};
     u16 battery_mv{};
 };
@@ -169,7 +170,8 @@ private:
         f32 stick_x{};
         f32 stick_y{};
         bool button_check_passed{};
-        bool sl_sr_check_passed{};
+        bool sl_check_passed{};
+        bool sr_check_passed{};
         u64 report_count{};
         u16 battery_mv{};
     };
