@@ -963,7 +963,10 @@ static void EmitAdd(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, size_t 
     const Xbyak::Reg8 carry = DoCarry(code, ctx.reg_alloc, carry_in, carry_inst);
     const Xbyak::Reg8 overflow = overflow_inst ? ctx.reg_alloc.ScratchGpr(code).cvt8() : Xbyak::Reg8{-1};
 
-    if (args[1].IsImmediate() && args[1].GetType() == IR::Type::U32) {
+    if (bitsize == 64 && carry_in.IsImmediate() && !carry_in.GetImmediateU1() &&
+        args[1].FitsInImmediateS32()) {
+        code.add(result, static_cast<u32>(args[1].GetImmediateS32()));
+    } else if (args[1].IsImmediate() && args[1].GetType() == IR::Type::U32) {
         const u64 op_arg = args[1].GetImmediateU64();
         if (carry_in.IsImmediate()) {
             if (carry_in.GetImmediateU1()) {
@@ -1065,6 +1068,9 @@ static void EmitSub(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, int bit
             op_arg.setBit(bitsize);
             code.cmp(result, *op_arg);
         }
+    } else if (bitsize == 64 && carry_in.IsImmediate() && carry_in.GetImmediateU1() &&
+               args[1].FitsInImmediateS32()) {
+        code.sub(result, static_cast<u32>(args[1].GetImmediateS32()));
     } else if (args[1].IsImmediate() && args[1].GetType() == IR::Type::U32) {
         const u32 op_arg = args[1].GetImmediateU32();
         if (carry_in.IsImmediate()) {

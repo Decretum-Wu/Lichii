@@ -138,6 +138,65 @@ private:
     }
 };
 
+TEST_CASE("64-bit adds and subtracts preserve results and NZCV with constants",
+          "[jit_codegen_options][arith_imm]") {
+    constexpr u64 sign = u64{1} << 63;
+    constexpr u64 operands[] = {0, 1, 127, 128, 4095, 4095 << 12, 0x7fff'ffff, 0x8000'0000,
+                                0xffff'ffff'7fff'ffff, 0xffff'ffff'8000'0000, ~u64{0}};
+    constexpr u64 inputs[] = {0, 1, sign - 1, sign, sign + 1, ~u64{0}};
+    for (const bool options : {false, true}) {
+        RandomBlockEnv env;
+        ExclusiveMonitor monitor{1};
+        A64::UserConfig cfg{};
+        cfg.callbacks = &env;
+        cfg.global_monitor = &monitor;
+        cfg.enable_cycle_counting = false;
+        if (options) {
+            EnableCodegenOptions(cfg);
+        }
+        A64::Jit jit{cfg};
+        env.jit = &jit;
+        for (const bool sub : {false, true}) {
+            for (const u64 rhs : operands) {
+                env.code_start += 0x100;
+                const u32 op = sub ? 0xf1000020U : 0xb1000020U;
+                if (rhs <= 4095) {
+                    // ADDS/SUBS X0, X1, #imm12
+                    env.code = {op | (u32(rhs) << 10), Svc0};
+                } else if (rhs == (4095 << 12)) {
+                    env.code = {op | (1U << 22) | (4095U << 10), Svc0};
+                } else {
+                    // MOVZ/MOVK X2, then ADDS/SUBS X0, X1, X2 for wider constants.
+                    env.code.clear();
+                    for (u32 i = 0; i < 4; ++i) {
+                        const u32 part = u32(rhs >> (16 * i)) & 0xffff;
+                        const u32 mov = i == 0 ? 0xd2800002U : 0xf2800002U;
+                        env.code.push_back(mov | (i << 21) | (part << 5));
+                    }
+                    env.code.push_back(sub ? 0xeb020020U : 0xab020020U);
+                    env.code.push_back(Svc0);
+                }
+                for (const u64 lhs : inputs) {
+                    CAPTURE(options, sub, lhs, rhs);
+                    jit.SetPC(env.code_start);
+                    jit.SetRegister(1, lhs);
+                    jit.SetPstate(0xf0000000);
+                    jit.Run();
+                    const u64 result = sub ? lhs - rhs : lhs + rhs;
+                    const bool carry = sub ? lhs >= rhs : result < lhs;
+                    const u64 diff = lhs ^ rhs;
+                    const bool overflow = ((sub ? diff : ~diff) & (lhs ^ result) & sign) != 0;
+                    const u32 flags = (u32(result >> 63) << 3) | (u32(result == 0) << 2) |
+                                      (u32(carry) << 1) | u32(overflow);
+                    REQUIRE(jit.GetRegister(0) == result);
+                    REQUIRE(jit.GetRegister(1) == lhs);
+                    REQUIRE((jit.GetPstate() >> 28) == flags);
+                }
+            }
+        }
+    }
+}
+
 /// One A64 encoding class from the decoder table: fixed bits and the bits that may vary.
 struct Encoding {
     u32 bits = 0;
