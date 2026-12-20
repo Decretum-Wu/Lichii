@@ -751,6 +751,7 @@ add_library(core STATIC
     hle/service/hle_ipc.cpp
     hle/service/hle_ipc.h
     hle/service/ipc_helpers.h
+    hle/service/ipc_latency.h
     hle/service/kernel_helpers.cpp
     hle/service/kernel_helpers.h
     hle/service/lbl/lbl.cpp

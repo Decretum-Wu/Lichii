@@ -77,6 +77,7 @@ add_executable(tests
     core/ldn_lan_protocol.cpp
     core/perf_stats.cpp
     core/service_auto_stub.cpp
+    core/ipc_latency.cpp
     core/key_derivation.cpp
     core/profile_manager_reset.cpp
     core/eticket_title_key.cpp
