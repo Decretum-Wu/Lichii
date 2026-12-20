@@ -15,10 +15,14 @@
 
 namespace InputCommon::Switch2 {
 
+constexpr u16 NintendoCompanyId = 0x0553;
 constexpr u16 NintendoVendorId = 0x057E;
+constexpr u16 JoyCon2RightProductId = 0x2066;
+constexpr u16 JoyCon2LeftProductId = 0x2067;
 constexpr u16 ProControllerProductId = 0x2069;
 
 constexpr std::size_t InputReportSize = 63;
+constexpr std::size_t MaxBleInputReportSize = 80;
 constexpr u8 UsbInputReportId = 0x05;
 
 constexpr u8 FlashBlockSize = 0x40;
@@ -30,6 +34,27 @@ constexpr u32 UserRightStickAddress = 0x1FC080;
 
 constexpr u8 FeatureImu = 0x04;
 constexpr u8 FeatureBleDefault = 0x2F;
+// Buttons, sticks, IMU, battery current and magnetometer (avoids mouse sensor bit 0x10 and
+// all-bits phantom ZL/ZR on Joy-Con 2, per nxnative switch2_proto.h, MIT).
+constexpr u8 FeatureJoyCon2Ble = 0x01 | 0x02 | 0x04 | 0x20 | 0x80;
+
+constexpr const char* InputReportUuidStr = "ab7de9be-89fe-49ad-828f-118f09df7fd2";
+constexpr const char* CommandUuidStr = "649d4ac9-8eb7-4e6c-af44-1ea54fe5f005";
+constexpr const char* CommandResponseUuidStr = "c765a961-d9d8-4d36-a20a-5315b111836a";
+constexpr const char* VibrationProUuidStr = "cc483f51-9258-427d-a939-630c31f72b05";
+constexpr const char* VibrationJoyConLUuidStr = "289326cb-a471-485d-a8f4-240c14f18241";
+constexpr const char* VibrationJoyConRUuidStr = "fa19b0fb-cd1f-46a7-84a1-bbb09e00c149";
+
+enum class JoyCon2Side : u8 {
+    Left = 0,
+    Right = 1,
+};
+
+struct BleAdvertisement {
+    u16 vendor_id{};
+    u16 product_id{};
+    bool is_pairing_offer{};
+};
 
 constexpr f32 GyroCoefficientUs = 34.8f;
 constexpr f32 GyroCoefficientOther = 40.0f;
@@ -45,6 +70,8 @@ enum Button : u32 {
     X = 1U << 1,
     B = 1U << 2,
     A = 1U << 3,
+    SR_R = 1U << 4,
+    SL_R = 1U << 5,
     R = 1U << 6,
     ZR = 1U << 7,
     Minus = 1U << 8,
@@ -58,6 +85,8 @@ enum Button : u32 {
     Up = 1U << 17,
     Right = 1U << 18,
     Left = 1U << 19,
+    SR_L = 1U << 20,
+    SL_L = 1U << 21,
     L = 1U << 22,
     ZL = 1U << 23,
     GR = 1U << 24,
@@ -97,6 +126,13 @@ struct MotionSample {
     std::array<f32, 3> gyro{};
 };
 
+// Native InputEngine body frame: accelerometer in g (face up at rest = {0, 0, -1}),
+// gyroscope in turns/s right-handed about X/Y/Z.
+struct BodyMotion {
+    std::array<f32, 3> accel_g{};
+    std::array<f32, 3> gyro_turns_per_sec{};
+};
+
 struct ImuTimebase {
     u64 tenth_ns_per_tick{10000};
     f32 gyro_coefficient{GyroCoefficientUs};
@@ -108,8 +144,24 @@ struct CommandResponse {
     std::span<const u8> data;
 };
 
+// Parses Nintendo BLE manufacturer data (company ID 0x0553 + payload >= 16 bytes).
+// is_pairing_offer is true only when bytes 10..15 (target host address) are all zero.
+std::optional<BleAdvertisement> ParseBleAdvertisement(u16 company_id,
+                                                      std::span<const u8> manufacturer_payload);
+
+// Same as ParseBleAdvertisement for buffers prefixed with the 2-byte little-endian company ID
+// (as CoreBluetooth CBAdvertisementDataManufacturerDataKey delivers).
+std::optional<BleAdvertisement> ParseBleManufacturerData(std::span<const u8> company_prefixed_data);
+
+std::optional<JoyCon2Side> JoyCon2SideFromProductId(u16 product_id);
+
 // Input report 0x05: a BLE notification is the bare payload, a USB report has the report ID first.
+// Rejects short packets (< 63 bytes) and unrelated longer BLE packets (> MaxBleInputReportSize).
 std::optional<InputReport> ParseInputReport(std::span<const u8> report, Transport transport);
+
+RawStick JoyCon2StickForSide(const InputReport& report, JoyCon2Side side);
+bool HasNonZeroImuReading(const InputReport& report);
+bool IsGyroBiasUsableForProduct(u16 product_id, const std::array<f32, 3>& bias);
 
 StickCalibration ParseStickCalibration(std::span<const u8> data);
 StickCalibration ParseFactoryStickCalibration(std::span<const u8> block);
@@ -119,8 +171,14 @@ std::array<f32, 3> ParseGyroBias(std::span<const u8> block);
 // Maps a 12-bit stick value to SDL's axis range as SDL's driver does; Y axes are inverted.
 s16 MapStickAxis(u16 raw, const AxisCalibration& calibration, bool invert);
 
+// Maps a 12-bit stick value to [-1.0f, 1.0f] for native InputEngine axes (positive right / up).
+f32 MapStickAxisFloat(u16 raw, const AxisCalibration& calibration);
+
 MotionSample ConvertMotion(const InputReport& report, const std::array<f32, 3>& gyro_bias,
                            f32 gyro_coefficient);
+
+BodyMotion ConvertMotionToBodyFrame(const InputReport& report, const std::array<f32, 3>& gyro_bias,
+                                    f32 gyro_coefficient);
 
 // Some pads count the IMU timestamp in units other than microseconds, and SDL then uses another
 // gyro scale. Decided from the ticks counted over a measured host interval.

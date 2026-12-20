@@ -90,6 +90,7 @@ public:
     bool CanSelectDirectJoyCon(int pad) const;
     void SelectDirectJoyCon(int pad);
     bool UsesDirectJoyCon() const;
+    bool SelectBleJoyCon(int pad);
 
     /// For a JoyCon2Link Direct Join or Split: this player's bindings, the default bindings of
     /// the Direct device for its current layout, and keeping the bindings of 'previous' that read
@@ -171,6 +172,7 @@ private:
     /// Update UI to reflect current configuration.
     void UpdateUI();
     int DirectJoyConDeviceIndex(int pad) const;
+    int BleJoyConDeviceIndex(int pad) const;
 
     /// Puts the right column beside the controller, or under the left one when the page is narrow.
     void ArrangeColumns();

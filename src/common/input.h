@@ -309,9 +309,10 @@ enum class ButtonNames {
     ButtonTask,
     ButtonExtra,
 
-    // Joy-Con 2 charging grip
+    // Joy-Con 2 charging grip and C button
     ButtonGL,
     ButtonGR,
+    ButtonC,
 };
 
 // Callback data consisting of an input type and the equivalent data status

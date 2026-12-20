@@ -8,6 +8,7 @@
 #include "common/input.h"
 #include "common/param_package.h"
 #include "input_common/drivers/camera.h"
+#include "input_common/drivers/joycon2_ble.h"
 #include "input_common/drivers/joycon2link.h"
 #include "input_common/drivers/keyboard.h"
 #include "input_common/drivers/mouse.h"
@@ -85,6 +86,7 @@ struct InputSubsystem::Impl {
 #endif
         RegisterEngine("cemuhookudp", udp_client);
         RegisterEngine("joycon2link", joycon2link);
+        RegisterEngine("joycon2ble", joycon2ble);
         RegisterEngine("tas", tas_input);
         RegisterEngine("camera", camera);
 #ifdef __ANDROID__
@@ -118,6 +120,7 @@ struct InputSubsystem::Impl {
 #ifdef ENABLE_LIBUSB
         UnregisterEngine(gcadapter);
 #endif
+        UnregisterEngine(joycon2ble);
         UnregisterEngine(joycon2link);
         UnregisterEngine(udp_client);
         UnregisterEngine(tas_input);
@@ -155,6 +158,8 @@ struct InputSubsystem::Impl {
         auto gcadapter_devices = gcadapter->GetInputDevices();
         devices.insert(devices.end(), gcadapter_devices.begin(), gcadapter_devices.end());
 #endif
+        auto joycon2ble_devices = joycon2ble->GetInputDevices();
+        devices.insert(devices.end(), joycon2ble_devices.begin(), joycon2ble_devices.end());
         auto direct_devices = joycon2link->GetInputDevices();
         devices.insert(devices.end(), direct_devices.begin(), direct_devices.end());
         auto udp_devices = udp_client->GetInputDevices();
@@ -193,6 +198,9 @@ struct InputSubsystem::Impl {
 #endif
         if (engine == udp_client->GetEngineName()) {
             return udp_client;
+        }
+        if (engine == joycon2ble->GetEngineName()) {
+            return joycon2ble;
         }
         if (engine == joycon2link->GetEngineName()) {
             return joycon2link;
@@ -266,6 +274,9 @@ struct InputSubsystem::Impl {
 
     bool IsController(const Common::ParamPackage& params) {
         const std::string engine = params.Get("engine", "");
+        if (engine == joycon2ble->GetEngineName()) {
+            return true;
+        }
         if (engine == joycon2link->GetEngineName()) {
             return true;
         }
@@ -321,6 +332,7 @@ struct InputSubsystem::Impl {
         gcadapter->BeginConfiguration();
 #endif
         udp_client->BeginConfiguration();
+        joycon2ble->BeginConfiguration();
         joycon2link->BeginConfiguration();
 #ifdef HAVE_SDL3
         sdl->BeginConfiguration();
@@ -338,6 +350,7 @@ struct InputSubsystem::Impl {
         gcadapter->EndConfiguration();
 #endif
         udp_client->EndConfiguration();
+        joycon2ble->EndConfiguration();
         joycon2link->EndConfiguration();
 #ifdef HAVE_SDL3
         sdl->EndConfiguration();
@@ -364,6 +377,7 @@ struct InputSubsystem::Impl {
     std::shared_ptr<TouchScreen> touch_screen;
     std::shared_ptr<TasInput::Tas> tas_input;
     std::shared_ptr<CemuhookUDP::UDPClient> udp_client;
+    std::shared_ptr<JoyCon2Ble> joycon2ble;
     std::shared_ptr<JoyCon2Link> joycon2link;
     std::shared_ptr<Camera> camera;
     std::shared_ptr<VirtualAmiibo> virtual_amiibo;
@@ -459,6 +473,14 @@ VirtualGamepad* InputSubsystem::GetVirtualGamepad() {
 
 const VirtualGamepad* InputSubsystem::GetVirtualGamepad() const {
     return impl->virtual_gamepad.get();
+}
+
+JoyCon2Ble* InputSubsystem::GetJoyCon2Ble() {
+    return impl->joycon2ble.get();
+}
+
+const JoyCon2Ble* InputSubsystem::GetJoyCon2Ble() const {
+    return impl->joycon2ble.get();
 }
 
 std::vector<Common::ParamPackage> InputSubsystem::GetInputDevices() const {

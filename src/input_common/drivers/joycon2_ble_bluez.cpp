@@ -1,0 +1,1240 @@
+// SPDX-FileCopyrightText: Copyright 2026 Lichii Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Direct Joy-Con 2 Bluetooth LE transport for Linux via BlueZ system D-Bus (libdbus-1).
+// Runs all D-Bus traffic on a dedicated worker thread with a private system-bus connection so
+// discovery, connection and GATT notifications never block the Qt GUI thread or stall the other
+// connected hand.
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <condition_variable>
+#include <cstdlib>
+#include <deque>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <dbus/dbus.h>
+#include <unistd.h>
+
+#include <fmt/format.h>
+
+#include "common/logging.h"
+#include "input_common/drivers/joycon2_ble_transport.h"
+
+namespace InputCommon {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+constexpr const char* BluezService = "org.bluez";
+constexpr const char* ObjectManagerIface = "org.freedesktop.DBus.ObjectManager";
+constexpr const char* PropertiesIface = "org.freedesktop.DBus.Properties";
+constexpr const char* AdapterIface = "org.bluez.Adapter1";
+constexpr const char* DeviceIface = "org.bluez.Device1";
+constexpr const char* GattCharIface = "org.bluez.GattCharacteristic1";
+
+constexpr auto ServiceResolveTimeout = std::chrono::seconds{12};
+
+struct DBusMsgDeleter {
+    void operator()(DBusMessage* msg) const noexcept {
+        if (msg) {
+            dbus_message_unref(msg);
+        }
+    }
+};
+using DBusMsgPtr = std::unique_ptr<DBusMessage, DBusMsgDeleter>;
+
+std::string ToLowerAscii(std::string_view input) {
+    std::string out(input);
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+
+BluetoothAvailability ClassifyDBusError(const DBusError& err, std::string& detail_out) {
+    const std::string_view name = err.name ? std::string_view{err.name} : std::string_view{};
+    const std::string_view msg = err.message ? std::string_view{err.message} : std::string_view{};
+    if (name == "org.freedesktop.DBus.Error.AccessDenied" ||
+        name == "org.bluez.Error.NotAuthorized" || name == "org.bluez.Error.NotPermitted") {
+        detail_out =
+            "Bluetooth access was denied by D-Bus/BlueZ policy or sandbox permissions.";
+        return BluetoothAvailability::PermissionDenied;
+    }
+    if (name == "org.bluez.Error.NotReady") {
+        detail_out = "Bluetooth adapter is turned off.";
+        return BluetoothAvailability::PoweredOff;
+    }
+    if (name == "org.freedesktop.DBus.Error.ServiceUnknown" ||
+        name == "org.freedesktop.DBus.Error.NameHasNoOwner" ||
+        name == "org.freedesktop.DBus.Error.FileNotFound") {
+        detail_out = "BlueZ Bluetooth daemon (org.bluez) is not running on the system bus.";
+        return BluetoothAvailability::Unavailable;
+    }
+    detail_out = msg.empty() ? std::string{name} : std::string{msg};
+    return BluetoothAvailability::Unavailable;
+}
+
+bool ExtractFixedBytes(DBusMessageIter* iter, std::vector<u8>& out) {
+    if (dbus_message_iter_get_arg_type(iter) != DBUS_TYPE_ARRAY ||
+        dbus_message_iter_get_element_type(iter) != DBUS_TYPE_BYTE) {
+        return false;
+    }
+    DBusMessageIter arr;
+    dbus_message_iter_recurse(iter, &arr);
+    const u8* ptr = nullptr;
+    int len = 0;
+    dbus_message_iter_get_fixed_array(&arr, &ptr, &len);
+    if (len < 0) {
+        return false;
+    }
+    out.assign(ptr, ptr + static_cast<std::size_t>(len));
+    return true;
+}
+
+void AppendDictStringVariant(DBusMessageIter* dict, const char* key, const char* value) {
+    DBusMessageIter entry;
+    DBusMessageIter variant;
+    dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, nullptr, &entry);
+    dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "s", &variant);
+    dbus_message_iter_append_basic(&variant, DBUS_TYPE_STRING, &value);
+    dbus_message_iter_close_container(&entry, &variant);
+    dbus_message_iter_close_container(dict, &entry);
+}
+
+void AppendDictBoolVariant(DBusMessageIter* dict, const char* key, dbus_bool_t value) {
+    DBusMessageIter entry;
+    DBusMessageIter variant;
+    dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, nullptr, &entry);
+    dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "b", &variant);
+    dbus_message_iter_append_basic(&variant, DBUS_TYPE_BOOLEAN, &value);
+    dbus_message_iter_close_container(&entry, &variant);
+    dbus_message_iter_close_container(dict, &entry);
+}
+
+struct DeviceProps {
+    std::optional<Switch2::JoyCon2Side> pairing_side;
+    std::optional<s16> rssi;
+    std::optional<bool> connected;
+    std::optional<bool> services_resolved;
+};
+
+DeviceProps ParseDeviceProperties(DBusMessageIter* props_dict) {
+    DeviceProps result;
+    if (dbus_message_iter_get_arg_type(props_dict) != DBUS_TYPE_ARRAY) {
+        return result;
+    }
+    DBusMessageIter entry;
+    dbus_message_iter_recurse(props_dict, &entry);
+    while (dbus_message_iter_get_arg_type(&entry) == DBUS_TYPE_DICT_ENTRY) {
+        DBusMessageIter kv;
+        dbus_message_iter_recurse(&entry, &kv);
+        if (dbus_message_iter_get_arg_type(&kv) == DBUS_TYPE_STRING) {
+            const char* key_c = nullptr;
+            dbus_message_iter_get_basic(&kv, &key_c);
+            const std::string_view key = key_c ? std::string_view{key_c} : std::string_view{};
+            if (dbus_message_iter_next(&kv) &&
+                dbus_message_iter_get_arg_type(&kv) == DBUS_TYPE_VARIANT) {
+                DBusMessageIter val;
+                dbus_message_iter_recurse(&kv, &val);
+                const int val_type = dbus_message_iter_get_arg_type(&val);
+                if (key == "RSSI" && val_type == DBUS_TYPE_INT16) {
+                    dbus_int16_t rssi = 0;
+                    dbus_message_iter_get_basic(&val, &rssi);
+                    result.rssi = static_cast<s16>(rssi);
+                } else if (key == "Connected" && val_type == DBUS_TYPE_BOOLEAN) {
+                    dbus_bool_t flag = FALSE;
+                    dbus_message_iter_get_basic(&val, &flag);
+                    result.connected = (flag != FALSE);
+                } else if (key == "ServicesResolved" && val_type == DBUS_TYPE_BOOLEAN) {
+                    dbus_bool_t flag = FALSE;
+                    dbus_message_iter_get_basic(&val, &flag);
+                    result.services_resolved = (flag != FALSE);
+                } else if (key == "ManufacturerData" && val_type == DBUS_TYPE_ARRAY) {
+                    DBusMessageIter mfg_entry;
+                    dbus_message_iter_recurse(&val, &mfg_entry);
+                    while (dbus_message_iter_get_arg_type(&mfg_entry) == DBUS_TYPE_DICT_ENTRY) {
+                        DBusMessageIter mkv;
+                        dbus_message_iter_recurse(&mfg_entry, &mkv);
+                        if (dbus_message_iter_get_arg_type(&mkv) == DBUS_TYPE_UINT16) {
+                            dbus_uint16_t company_id = 0;
+                            dbus_message_iter_get_basic(&mkv, &company_id);
+                            if (dbus_message_iter_next(&mkv) &&
+                                dbus_message_iter_get_arg_type(&mkv) == DBUS_TYPE_VARIANT) {
+                                DBusMessageIter mval;
+                                dbus_message_iter_recurse(&mkv, &mval);
+                                std::vector<u8> payload;
+                                if (ExtractFixedBytes(&mval, payload)) {
+                                    const auto parsed =
+                                        Switch2::ParseBleAdvertisement(company_id, payload);
+                                    if (parsed && parsed->is_pairing_offer) {
+                                        const auto side =
+                                            Switch2::JoyCon2SideFromProductId(parsed->product_id);
+                                        if (side) {
+                                            result.pairing_side = *side;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        dbus_message_iter_next(&mfg_entry);
+                    }
+                }
+            }
+        }
+        dbus_message_iter_next(&entry);
+    }
+    return result;
+}
+
+struct GattCharInfo {
+    std::string uuid_lower;
+    bool write_without_response{false};
+};
+
+GattCharInfo ParseGattCharProperties(DBusMessageIter* props_dict) {
+    GattCharInfo info;
+    if (dbus_message_iter_get_arg_type(props_dict) != DBUS_TYPE_ARRAY) {
+        return info;
+    }
+    DBusMessageIter entry;
+    dbus_message_iter_recurse(props_dict, &entry);
+    while (dbus_message_iter_get_arg_type(&entry) == DBUS_TYPE_DICT_ENTRY) {
+        DBusMessageIter kv;
+        dbus_message_iter_recurse(&entry, &kv);
+        if (dbus_message_iter_get_arg_type(&kv) == DBUS_TYPE_STRING) {
+            const char* key_c = nullptr;
+            dbus_message_iter_get_basic(&kv, &key_c);
+            const std::string_view key = key_c ? std::string_view{key_c} : std::string_view{};
+            if (dbus_message_iter_next(&kv) &&
+                dbus_message_iter_get_arg_type(&kv) == DBUS_TYPE_VARIANT) {
+                DBusMessageIter val;
+                dbus_message_iter_recurse(&kv, &val);
+                if (key == "UUID" && dbus_message_iter_get_arg_type(&val) == DBUS_TYPE_STRING) {
+                    const char* uuid_c = nullptr;
+                    dbus_message_iter_get_basic(&val, &uuid_c);
+                    if (uuid_c) {
+                        info.uuid_lower = ToLowerAscii(uuid_c);
+                    }
+                } else if (key == "Flags" &&
+                           dbus_message_iter_get_arg_type(&val) == DBUS_TYPE_ARRAY) {
+                    DBusMessageIter flag_it;
+                    dbus_message_iter_recurse(&val, &flag_it);
+                    while (dbus_message_iter_get_arg_type(&flag_it) == DBUS_TYPE_STRING) {
+                        const char* flag_c = nullptr;
+                        dbus_message_iter_get_basic(&flag_it, &flag_c);
+                        if (flag_c && std::string_view{flag_c} == "write-without-response") {
+                            info.write_without_response = true;
+                        }
+                        dbus_message_iter_next(&flag_it);
+                    }
+                }
+            }
+        }
+        dbus_message_iter_next(&entry);
+    }
+    return info;
+}
+
+class BluezJoyCon2BleTransport final : public JoyCon2BleTransport {
+public:
+    BluezJoyCon2BleTransport() {
+        dbus_threads_init_default();
+        worker = std::thread([this] { WorkerLoop(); });
+    }
+
+    ~BluezJoyCon2BleTransport() override {
+        {
+            std::scoped_lock lock{task_mutex};
+            stopping = true;
+        }
+        task_cv.notify_all();
+        if (worker.joinable()) {
+            worker.join();
+        }
+    }
+
+    void SetCallbacks(JoyCon2BleTransportCallbacks callbacks_) override {
+        std::scoped_lock lock{cb_mutex};
+        callbacks = std::move(callbacks_);
+    }
+
+    BluetoothAvailability CheckAvailability() override {
+        auto promise = std::make_shared<std::promise<BluetoothAvailability>>();
+        auto future = promise->get_future();
+        Enqueue([this, promise]() {
+            std::string detail;
+            const auto avail = ProbeAdapterOnWorker(detail);
+            EmitAvailability(avail, std::move(detail));
+            promise->set_value(avail);
+        });
+        if (future.wait_for(std::chrono::seconds{3}) == std::future_status::ready) {
+            return future.get();
+        }
+        return BluetoothAvailability::Unavailable;
+    }
+
+    bool StartScan() override {
+        auto promise = std::make_shared<std::promise<bool>>();
+        auto future = promise->get_future();
+        Enqueue([this, promise]() { promise->set_value(StartScanOnWorker()); });
+        if (future.wait_for(std::chrono::seconds{3}) == std::future_status::ready) {
+            return future.get();
+        }
+        return false;
+    }
+
+    void StopScan() override {
+        Enqueue([this]() { StopScanOnWorker(); });
+    }
+
+    bool Connect(const std::string& handle, Switch2::JoyCon2Side side) override {
+        auto promise = std::make_shared<std::promise<bool>>();
+        auto future = promise->get_future();
+        Enqueue([this, handle, side, promise]() {
+            promise->set_value(StartConnectOnWorker(handle, side));
+        });
+        if (future.wait_for(std::chrono::seconds{3}) == std::future_status::ready) {
+            return future.get();
+        }
+        return false;
+    }
+
+    void Disconnect(const std::string& handle) override {
+        Enqueue([this, handle]() { DisconnectOnWorker(handle); });
+    }
+
+    bool WriteCommand(const std::string& handle, std::span<const u8> data) override {
+        std::vector<u8> payload(data.begin(), data.end());
+        auto promise = std::make_shared<std::promise<bool>>();
+        auto future = promise->get_future();
+        Enqueue([this, handle, payload = std::move(payload), promise]() {
+            promise->set_value(WriteCommandOnWorker(handle, payload));
+        });
+        if (future.wait_for(std::chrono::seconds{2}) == std::future_status::ready) {
+            return future.get();
+        }
+        return false;
+    }
+
+    bool OpenOsBluetoothSettings() override {
+        constexpr std::array<std::pair<const char*, const char*>, 3> launchers{{
+            {"gnome-control-center", "bluetooth"},
+            {"systemsettings", "kcm_bluetooth"},
+            {"blueman-manager", nullptr},
+        }};
+        for (const auto& [exe, arg] : launchers) {
+            const std::string probe = std::string{"command -v "} + exe + " >/dev/null 2>&1";
+            if (std::system(probe.c_str()) != 0) {
+                continue;
+            }
+            const pid_t pid = fork();
+            if (pid == 0) {
+                if (arg != nullptr) {
+                    execlp(exe, exe, arg, static_cast<char*>(nullptr));
+                } else {
+                    execlp(exe, exe, static_cast<char*>(nullptr));
+                }
+                _exit(127);
+            }
+            if (pid > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::string PlatformName() const override {
+        return "Linux";
+    }
+
+private:
+    enum class LinkPhase {
+        Connecting,
+        ResolvingServices,
+        Ready,
+    };
+
+    struct Link {
+        std::string handle;
+        std::string device_path;
+        Switch2::JoyCon2Side side{Switch2::JoyCon2Side::Left};
+        LinkPhase phase{LinkPhase::Connecting};
+        Clock::time_point deadline{};
+        DBusPendingCall* pending_connect{nullptr};
+        std::string input_path;
+        std::string command_path;
+        std::string response_path;
+        bool command_write_without_response{false};
+        bool input_notifying{false};
+        bool response_notifying{false};
+    };
+
+    struct PendingConnectContext {
+        BluezJoyCon2BleTransport* self;
+        std::string handle;
+    };
+
+    void Enqueue(std::function<void()> fn) {
+        {
+            std::scoped_lock lock{task_mutex};
+            if (stopping) {
+                return;
+            }
+            tasks.push_back(std::move(fn));
+        }
+        task_cv.notify_all();
+    }
+
+    bool EnsureBusConnected(std::string& detail_out) {
+        if (bus && dbus_connection_get_is_connected(bus)) {
+            return true;
+        }
+        CloseBus();
+        DBusError err;
+        dbus_error_init(&err);
+        bus = dbus_bus_get_private(DBUS_BUS_SYSTEM, &err);
+        if (!bus || dbus_error_is_set(&err)) {
+            ClassifyDBusError(err, detail_out);
+            dbus_error_free(&err);
+            CloseBus();
+            return false;
+        }
+        dbus_connection_set_exit_on_disconnect(bus, FALSE);
+        dbus_connection_add_filter(bus, &StaticDBusFilter, this, nullptr);
+        dbus_bus_add_match(
+            bus,
+            "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager'",
+            &err);
+        dbus_error_free(&err);
+        dbus_bus_add_match(
+            bus,
+            "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',"
+            "member='PropertiesChanged'",
+            &err);
+        dbus_error_free(&err);
+        dbus_connection_flush(bus);
+        return true;
+    }
+
+    void CloseBus() {
+        if (!bus) {
+            return;
+        }
+        dbus_connection_remove_filter(bus, &StaticDBusFilter, this);
+        dbus_connection_close(bus);
+        dbus_connection_unref(bus);
+        bus = nullptr;
+    }
+
+    std::string TokenForPath(const std::string& device_path) {
+        const auto it = path_to_handle.find(device_path);
+        if (it != path_to_handle.end()) {
+            return it->second;
+        }
+        const std::string token = fmt::format("bluez-{}", ++next_token);
+        path_to_handle.emplace(device_path, token);
+        handle_to_path.emplace(token, device_path);
+        return token;
+    }
+
+    DBusMsgPtr CallSync(const char* path, const char* iface, const char* method,
+                        const std::function<void(DBusMessageIter*)>& build_args,
+                        DBusError& err, int timeout_ms = 2500) {
+        DBusMsgPtr msg{dbus_message_new_method_call(BluezService, path, iface, method)};
+        if (!msg) {
+            return nullptr;
+        }
+        if (build_args) {
+            DBusMessageIter iter;
+            dbus_message_iter_init_append(msg.get(), &iter);
+            build_args(&iter);
+        }
+        return DBusMsgPtr{dbus_connection_send_with_reply_and_block(bus, msg.get(), timeout_ms, &err)};
+    }
+
+    BluetoothAvailability ProbeAdapterOnWorker(std::string& detail_out) {
+        if (!EnsureBusConnected(detail_out)) {
+            if (detail_out.empty()) {
+                detail_out = "Could not connect to the Linux system D-Bus for BlueZ.";
+            }
+            return BluetoothAvailability::Unavailable;
+        }
+        DBusError err;
+        dbus_error_init(&err);
+        auto reply = CallSync("/", ObjectManagerIface, "GetManagedObjects", nullptr, err, 2500);
+        if (!reply || dbus_error_is_set(&err)) {
+            const auto avail = ClassifyDBusError(err, detail_out);
+            dbus_error_free(&err);
+            return avail;
+        }
+
+        adapter_path.clear();
+        bool found_adapter = false;
+        bool powered = false;
+
+        DBusMessageIter root;
+        if (dbus_message_iter_init(reply.get(), &root) &&
+            dbus_message_iter_get_arg_type(&root) == DBUS_TYPE_ARRAY) {
+            DBusMessageIter obj_entry;
+            dbus_message_iter_recurse(&root, &obj_entry);
+            while (dbus_message_iter_get_arg_type(&obj_entry) == DBUS_TYPE_DICT_ENTRY) {
+                DBusMessageIter okv;
+                dbus_message_iter_recurse(&obj_entry, &okv);
+                if (dbus_message_iter_get_arg_type(&okv) == DBUS_TYPE_OBJECT_PATH) {
+                    const char* obj_path_c = nullptr;
+                    dbus_message_iter_get_basic(&okv, &obj_path_c);
+                    const std::string obj_path = obj_path_c ? obj_path_c : "";
+                    if (dbus_message_iter_next(&okv) &&
+                        dbus_message_iter_get_arg_type(&okv) == DBUS_TYPE_ARRAY) {
+                        DBusMessageIter iface_entry;
+                        dbus_message_iter_recurse(&okv, &iface_entry);
+                        while (dbus_message_iter_get_arg_type(&iface_entry) ==
+                               DBUS_TYPE_DICT_ENTRY) {
+                            DBusMessageIter ikv;
+                            dbus_message_iter_recurse(&iface_entry, &ikv);
+                            if (dbus_message_iter_get_arg_type(&ikv) == DBUS_TYPE_STRING) {
+                                const char* iface_c = nullptr;
+                                dbus_message_iter_get_basic(&ikv, &iface_c);
+                                if (iface_c && std::string_view{iface_c} == AdapterIface &&
+                                    dbus_message_iter_next(&ikv) &&
+                                    dbus_message_iter_get_arg_type(&ikv) == DBUS_TYPE_ARRAY) {
+                                    bool this_powered = false;
+                                    DBusMessageIter prop_entry;
+                                    dbus_message_iter_recurse(&ikv, &prop_entry);
+                                    while (dbus_message_iter_get_arg_type(&prop_entry) ==
+                                           DBUS_TYPE_DICT_ENTRY) {
+                                        DBusMessageIter pkv;
+                                        dbus_message_iter_recurse(&prop_entry, &pkv);
+                                        if (dbus_message_iter_get_arg_type(&pkv) ==
+                                            DBUS_TYPE_STRING) {
+                                            const char* key_c = nullptr;
+                                            dbus_message_iter_get_basic(&pkv, &key_c);
+                                            if (key_c && std::string_view{key_c} == "Powered" &&
+                                                dbus_message_iter_next(&pkv) &&
+                                                dbus_message_iter_get_arg_type(&pkv) ==
+                                                    DBUS_TYPE_VARIANT) {
+                                                DBusMessageIter pval;
+                                                dbus_message_iter_recurse(&pkv, &pval);
+                                                if (dbus_message_iter_get_arg_type(&pval) ==
+                                                    DBUS_TYPE_BOOLEAN) {
+                                                    dbus_bool_t p = FALSE;
+                                                    dbus_message_iter_get_basic(&pval, &p);
+                                                    this_powered = (p != FALSE);
+                                                }
+                                            }
+                                        }
+                                        dbus_message_iter_next(&prop_entry);
+                                    }
+                                    if (!found_adapter || (this_powered && !powered)) {
+                                        found_adapter = true;
+                                        powered = this_powered;
+                                        adapter_path = obj_path;
+                                    }
+                                }
+                            }
+                            dbus_message_iter_next(&iface_entry);
+                        }
+                    }
+                }
+                dbus_message_iter_next(&obj_entry);
+            }
+        }
+
+        if (!found_adapter) {
+            detail_out = "No Bluetooth adapter was found in BlueZ.";
+            return BluetoothAvailability::Unavailable;
+        }
+        if (!powered) {
+            detail_out = "Bluetooth is turned off on this Linux machine.";
+            return BluetoothAvailability::PoweredOff;
+        }
+        return BluetoothAvailability::Ready;
+    }
+
+    bool StartScanOnWorker() {
+        std::string detail;
+        const auto avail = ProbeAdapterOnWorker(detail);
+        EmitAvailability(avail, detail);
+        if (avail != BluetoothAvailability::Ready || adapter_path.empty()) {
+            return false;
+        }
+
+        DBusError err;
+        dbus_error_init(&err);
+        CallSync(
+            adapter_path.c_str(), AdapterIface, "SetDiscoveryFilter",
+            [](DBusMessageIter* iter) {
+                DBusMessageIter dict;
+                dbus_message_iter_open_container(iter, DBUS_TYPE_ARRAY, "{sv}", &dict);
+                AppendDictStringVariant(&dict, "Transport", "le");
+                AppendDictBoolVariant(&dict, "DuplicateData", TRUE);
+                dbus_message_iter_close_container(iter, &dict);
+            },
+            err, 2000);
+        dbus_error_free(&err);
+
+        dbus_error_init(&err);
+        auto reply =
+            CallSync(adapter_path.c_str(), AdapterIface, "StartDiscovery", nullptr, err, 2500);
+        if (!reply && dbus_error_is_set(&err)) {
+            const std::string_view name = err.name ? std::string_view{err.name} : "";
+            if (name != "org.bluez.Error.InProgress") {
+                std::string err_detail;
+                const auto err_avail = ClassifyDBusError(err, err_detail);
+                dbus_error_free(&err);
+                EmitAvailability(err_avail, std::move(err_detail));
+                return false;
+            }
+            dbus_error_free(&err);
+        } else {
+            dbus_error_free(&err);
+            started_discovery = true;
+        }
+
+        scanning = true;
+        ScanExistingObjectsOnWorker();
+        return true;
+    }
+
+    void StopScanOnWorker() {
+        scanning = false;
+        if (!bus || !started_discovery || adapter_path.empty()) {
+            started_discovery = false;
+            return;
+        }
+        started_discovery = false;
+        DBusError err;
+        dbus_error_init(&err);
+        CallSync(adapter_path.c_str(), AdapterIface, "StopDiscovery", nullptr, err, 1500);
+        dbus_error_free(&err);
+    }
+
+    void ScanExistingObjectsOnWorker() {
+        if (!bus || !scanning) {
+            return;
+        }
+        DBusError err;
+        dbus_error_init(&err);
+        auto reply = CallSync("/", ObjectManagerIface, "GetManagedObjects", nullptr, err, 2000);
+        if (!reply || dbus_error_is_set(&err)) {
+            dbus_error_free(&err);
+            return;
+        }
+        DBusMessageIter root;
+        if (!dbus_message_iter_init(reply.get(), &root) ||
+            dbus_message_iter_get_arg_type(&root) != DBUS_TYPE_ARRAY) {
+            return;
+        }
+        DBusMessageIter obj_entry;
+        dbus_message_iter_recurse(&root, &obj_entry);
+        while (dbus_message_iter_get_arg_type(&obj_entry) == DBUS_TYPE_DICT_ENTRY) {
+            DBusMessageIter okv;
+            dbus_message_iter_recurse(&obj_entry, &okv);
+            if (dbus_message_iter_get_arg_type(&okv) == DBUS_TYPE_OBJECT_PATH) {
+                const char* obj_path_c = nullptr;
+                dbus_message_iter_get_basic(&okv, &obj_path_c);
+                const std::string obj_path = obj_path_c ? obj_path_c : "";
+                if (dbus_message_iter_next(&okv) &&
+                    dbus_message_iter_get_arg_type(&okv) == DBUS_TYPE_ARRAY) {
+                    InspectObjectInterfaces(obj_path, &okv);
+                }
+            }
+            dbus_message_iter_next(&obj_entry);
+        }
+    }
+
+    bool StartConnectOnWorker(const std::string& handle, Switch2::JoyCon2Side side) {
+        if (!bus) {
+            return false;
+        }
+        const auto path_it = handle_to_path.find(handle);
+        if (path_it == handle_to_path.end() || links.contains(handle)) {
+            return false;
+        }
+        auto link = std::make_shared<Link>();
+        link->handle = handle;
+        link->device_path = path_it->second;
+        link->side = side;
+        link->phase = LinkPhase::Connecting;
+        link->deadline = Clock::now() + ServiceResolveTimeout;
+
+        DBusMsgPtr msg{dbus_message_new_method_call(BluezService, link->device_path.c_str(),
+                                                    DeviceIface, "Connect")};
+        if (!msg) {
+            return false;
+        }
+        DBusPendingCall* pending = nullptr;
+        if (!dbus_connection_send_with_reply(bus, msg.get(), &pending, 10000) || !pending) {
+            return false;
+        }
+        auto* ctx = new PendingConnectContext{this, handle};
+        dbus_pending_call_set_notify(
+            pending, &StaticConnectReply, ctx,
+            [](void* data) { delete static_cast<PendingConnectContext*>(data); });
+        link->pending_connect = pending;
+        links.emplace(handle, link);
+        dbus_connection_flush(bus);
+        return true;
+    }
+
+    static void StaticConnectReply(DBusPendingCall* pending, void* user_data) {
+        auto* ctx = static_cast<PendingConnectContext*>(user_data);
+        ctx->self->OnConnectReply(ctx->handle, pending);
+    }
+
+    void OnConnectReply(const std::string& handle, DBusPendingCall* pending) {
+        const auto it = links.find(handle);
+        if (it == links.end()) {
+            dbus_pending_call_unref(pending);
+            return;
+        }
+        auto link = it->second;
+        if (link->pending_connect == pending) {
+            link->pending_connect = nullptr;
+        }
+        DBusMsgPtr reply{dbus_pending_call_steal_reply(pending)};
+        dbus_pending_call_unref(pending);
+
+        if (!reply || dbus_message_get_type(reply.get()) == DBUS_MESSAGE_TYPE_ERROR) {
+            std::string reason = "Could not connect to the Joy-Con 2 over BlueZ.";
+            if (reply) {
+                DBusError err;
+                dbus_error_init(&err);
+                if (dbus_set_error_from_message(&err, reply.get()) && err.message) {
+                    reason = err.message;
+                }
+                dbus_error_free(&err);
+            }
+            links.erase(handle);
+            EmitConnectFailed(handle, std::move(reason));
+            return;
+        }
+
+        link->phase = LinkPhase::ResolvingServices;
+        link->deadline = Clock::now() + ServiceResolveTimeout;
+        TryResolveAndSubscribe(link);
+    }
+
+    void TryResolveAndSubscribe(const std::shared_ptr<Link>& link) {
+        if (!bus || link->phase != LinkPhase::ResolvingServices) {
+            return;
+        }
+        DBusError err;
+        dbus_error_init(&err);
+        auto reply = CallSync("/", ObjectManagerIface, "GetManagedObjects", nullptr, err, 2500);
+        if (!reply || dbus_error_is_set(&err)) {
+            dbus_error_free(&err);
+            return;
+        }
+
+        const std::string prefix = link->device_path + "/";
+        bool resolved = false;
+        std::string input_path;
+        std::string command_path;
+        std::string response_path;
+        bool write_no_resp = false;
+
+        DBusMessageIter root;
+        if (dbus_message_iter_init(reply.get(), &root) &&
+            dbus_message_iter_get_arg_type(&root) == DBUS_TYPE_ARRAY) {
+            DBusMessageIter obj_entry;
+            dbus_message_iter_recurse(&root, &obj_entry);
+            while (dbus_message_iter_get_arg_type(&obj_entry) == DBUS_TYPE_DICT_ENTRY) {
+                DBusMessageIter okv;
+                dbus_message_iter_recurse(&obj_entry, &okv);
+                if (dbus_message_iter_get_arg_type(&okv) == DBUS_TYPE_OBJECT_PATH) {
+                    const char* obj_path_c = nullptr;
+                    dbus_message_iter_get_basic(&okv, &obj_path_c);
+                    const std::string obj_path = obj_path_c ? obj_path_c : "";
+                    if (dbus_message_iter_next(&okv) &&
+                        dbus_message_iter_get_arg_type(&okv) == DBUS_TYPE_ARRAY) {
+                        if (obj_path == link->device_path) {
+                            DBusMessageIter iface_entry;
+                            dbus_message_iter_recurse(&okv, &iface_entry);
+                            while (dbus_message_iter_get_arg_type(&iface_entry) ==
+                                   DBUS_TYPE_DICT_ENTRY) {
+                                DBusMessageIter ikv;
+                                dbus_message_iter_recurse(&iface_entry, &ikv);
+                                const char* iface_c = nullptr;
+                                dbus_message_iter_get_basic(&ikv, &iface_c);
+                                if (iface_c && std::string_view{iface_c} == DeviceIface &&
+                                    dbus_message_iter_next(&ikv)) {
+                                    const auto props = ParseDeviceProperties(&ikv);
+                                    if (props.services_resolved.value_or(false)) {
+                                        resolved = true;
+                                    }
+                                }
+                                dbus_message_iter_next(&iface_entry);
+                            }
+                        } else if (obj_path.starts_with(prefix)) {
+                            DBusMessageIter iface_entry;
+                            dbus_message_iter_recurse(&okv, &iface_entry);
+                            while (dbus_message_iter_get_arg_type(&iface_entry) ==
+                                   DBUS_TYPE_DICT_ENTRY) {
+                                DBusMessageIter ikv;
+                                dbus_message_iter_recurse(&iface_entry, &ikv);
+                                const char* iface_c = nullptr;
+                                dbus_message_iter_get_basic(&ikv, &iface_c);
+                                if (iface_c && std::string_view{iface_c} == GattCharIface &&
+                                    dbus_message_iter_next(&ikv)) {
+                                    const auto info = ParseGattCharProperties(&ikv);
+                                    if (info.uuid_lower == Switch2::InputReportUuidStr) {
+                                        input_path = obj_path;
+                                    } else if (info.uuid_lower == Switch2::CommandUuidStr) {
+                                        command_path = obj_path;
+                                        write_no_resp = info.write_without_response;
+                                    } else if (info.uuid_lower == Switch2::CommandResponseUuidStr) {
+                                        response_path = obj_path;
+                                    }
+                                }
+                                dbus_message_iter_next(&iface_entry);
+                            }
+                        }
+                    }
+                }
+                dbus_message_iter_next(&obj_entry);
+            }
+        }
+
+        if (!resolved && (input_path.empty() || command_path.empty() || response_path.empty())) {
+            return;
+        }
+        if (input_path.empty() || command_path.empty() || response_path.empty()) {
+            DisconnectDevicePath(link->device_path);
+            links.erase(link->handle);
+            EmitConnectFailed(link->handle,
+                              "Joy-Con 2 GATT characteristics were not exposed by BlueZ.");
+            return;
+        }
+
+        link->input_path = std::move(input_path);
+        link->command_path = std::move(command_path);
+        link->response_path = std::move(response_path);
+        link->command_write_without_response = write_no_resp;
+
+        dbus_error_init(&err);
+        auto rsp_reply =
+            CallSync(link->response_path.c_str(), GattCharIface, "StartNotify", nullptr, err, 2500);
+        if (!rsp_reply || dbus_error_is_set(&err)) {
+            const std::string reason =
+                err.message ? err.message : "Could not subscribe to Joy-Con 2 command replies.";
+            dbus_error_free(&err);
+            DisconnectDevicePath(link->device_path);
+            links.erase(link->handle);
+            EmitConnectFailed(link->handle, reason);
+            return;
+        }
+        link->response_notifying = true;
+
+        dbus_error_init(&err);
+        auto inp_reply =
+            CallSync(link->input_path.c_str(), GattCharIface, "StartNotify", nullptr, err, 2500);
+        if (!inp_reply || dbus_error_is_set(&err)) {
+            const std::string reason =
+                err.message ? err.message : "Could not subscribe to Joy-Con 2 input reports.";
+            dbus_error_free(&err);
+            StopNotifyPath(link->response_path);
+            DisconnectDevicePath(link->device_path);
+            links.erase(link->handle);
+            EmitConnectFailed(link->handle, reason);
+            return;
+        }
+        link->input_notifying = true;
+
+        link->phase = LinkPhase::Ready;
+        char_path_to_link[link->input_path] = {link->handle, true};
+        char_path_to_link[link->response_path] = {link->handle, false};
+
+        JoyCon2BleTransportCallbacks cb;
+        {
+            std::scoped_lock lock{cb_mutex};
+            cb = callbacks;
+        }
+        if (cb.on_connected) {
+            cb.on_connected(link->handle, link->side);
+        }
+    }
+
+    void StopNotifyPath(const std::string& path) {
+        if (!bus || path.empty()) {
+            return;
+        }
+        DBusError err;
+        dbus_error_init(&err);
+        CallSync(path.c_str(), GattCharIface, "StopNotify", nullptr, err, 1000);
+        dbus_error_free(&err);
+    }
+
+    void DisconnectDevicePath(const std::string& device_path) {
+        if (!bus || device_path.empty()) {
+            return;
+        }
+        DBusError err;
+        dbus_error_init(&err);
+        CallSync(device_path.c_str(), DeviceIface, "Disconnect", nullptr, err, 1500);
+        dbus_error_free(&err);
+    }
+
+    void DisconnectOnWorker(const std::string& handle) {
+        const auto it = links.find(handle);
+        if (it == links.end()) {
+            return;
+        }
+        auto link = std::move(it->second);
+        links.erase(it);
+        if (link->pending_connect) {
+            dbus_pending_call_cancel(link->pending_connect);
+            dbus_pending_call_unref(link->pending_connect);
+            link->pending_connect = nullptr;
+        }
+        if (!link->input_path.empty()) {
+            char_path_to_link.erase(link->input_path);
+        }
+        if (!link->response_path.empty()) {
+            char_path_to_link.erase(link->response_path);
+        }
+        if (link->input_notifying) {
+            StopNotifyPath(link->input_path);
+        }
+        if (link->response_notifying) {
+            StopNotifyPath(link->response_path);
+        }
+        DisconnectDevicePath(link->device_path);
+    }
+
+    bool WriteCommandOnWorker(const std::string& handle, const std::vector<u8>& payload) {
+        if (!bus) {
+            return false;
+        }
+        const auto it = links.find(handle);
+        if (it == links.end() || it->second->phase != LinkPhase::Ready ||
+            it->second->command_path.empty()) {
+            return false;
+        }
+        const auto& link = it->second;
+        DBusError err;
+        dbus_error_init(&err);
+        auto reply = CallSync(
+            link->command_path.c_str(), GattCharIface, "WriteValue",
+            [&](DBusMessageIter* iter) {
+                DBusMessageIter arr;
+                dbus_message_iter_open_container(iter, DBUS_TYPE_ARRAY, "y", &arr);
+                const u8* data_ptr = payload.data();
+                dbus_message_iter_append_fixed_array(&arr, DBUS_TYPE_BYTE, &data_ptr,
+                                                     static_cast<int>(payload.size()));
+                dbus_message_iter_close_container(iter, &arr);
+
+                DBusMessageIter opts;
+                dbus_message_iter_open_container(iter, DBUS_TYPE_ARRAY, "{sv}", &opts);
+                if (link->command_write_without_response) {
+                    AppendDictStringVariant(&opts, "type", "command");
+                }
+                dbus_message_iter_close_container(iter, &opts);
+            },
+            err, 1500);
+        const bool ok = reply != nullptr && !dbus_error_is_set(&err);
+        dbus_error_free(&err);
+        return ok;
+    }
+
+    void InspectObjectInterfaces(const std::string& obj_path, DBusMessageIter* ifaces_dict) {
+        DBusMessageIter iface_entry;
+        dbus_message_iter_recurse(ifaces_dict, &iface_entry);
+        while (dbus_message_iter_get_arg_type(&iface_entry) == DBUS_TYPE_DICT_ENTRY) {
+            DBusMessageIter ikv;
+            dbus_message_iter_recurse(&iface_entry, &ikv);
+            if (dbus_message_iter_get_arg_type(&ikv) == DBUS_TYPE_STRING) {
+                const char* iface_c = nullptr;
+                dbus_message_iter_get_basic(&ikv, &iface_c);
+                if (iface_c && std::string_view{iface_c} == DeviceIface &&
+                    dbus_message_iter_next(&ikv)) {
+                    HandleDeviceProps(obj_path, ParseDeviceProperties(&ikv));
+                }
+            }
+            dbus_message_iter_next(&iface_entry);
+        }
+    }
+
+    void HandleDeviceProps(const std::string& device_path, const DeviceProps& props) {
+        if (scanning && props.pairing_side.has_value()) {
+            JoyCon2BleCandidate candidate{
+                .handle = TokenForPath(device_path),
+                .side = *props.pairing_side,
+                .rssi = props.rssi.value_or(-60),
+            };
+            JoyCon2BleTransportCallbacks cb;
+            {
+                std::scoped_lock lock{cb_mutex};
+                cb = callbacks;
+            }
+            if (cb.on_candidate) {
+                cb.on_candidate(candidate);
+            }
+        }
+
+        const auto hit = path_to_handle.find(device_path);
+        if (hit == path_to_handle.end()) {
+            return;
+        }
+        const auto lit = links.find(hit->second);
+        if (lit == links.end()) {
+            return;
+        }
+        auto link = lit->second;
+        if (props.services_resolved.value_or(false) &&
+            link->phase == LinkPhase::ResolvingServices) {
+            TryResolveAndSubscribe(link);
+            return;
+        }
+        if (props.connected.has_value() && !*props.connected && link->phase == LinkPhase::Ready) {
+            const std::string lost_handle = link->handle;
+            if (!link->input_path.empty()) {
+                char_path_to_link.erase(link->input_path);
+            }
+            if (!link->response_path.empty()) {
+                char_path_to_link.erase(link->response_path);
+            }
+            links.erase(lost_handle);
+            JoyCon2BleTransportCallbacks cb;
+            {
+                std::scoped_lock lock{cb_mutex};
+                cb = callbacks;
+            }
+            if (cb.on_disconnected) {
+                cb.on_disconnected(lost_handle, "Bluetooth connection lost.");
+            }
+        }
+    }
+
+    static DBusHandlerResult StaticDBusFilter(DBusConnection*, DBusMessage* msg, void* data) {
+        return static_cast<BluezJoyCon2BleTransport*>(data)->HandleDBusMessage(msg);
+    }
+
+    DBusHandlerResult HandleDBusMessage(DBusMessage* msg) {
+        if (dbus_message_is_signal(msg, ObjectManagerIface, "InterfacesAdded")) {
+            DBusMessageIter iter;
+            if (dbus_message_iter_init(msg, &iter) &&
+                dbus_message_iter_get_arg_type(&iter) == DBUS_TYPE_OBJECT_PATH) {
+                const char* obj_path_c = nullptr;
+                dbus_message_iter_get_basic(&iter, &obj_path_c);
+                const std::string obj_path = obj_path_c ? obj_path_c : "";
+                if (dbus_message_iter_next(&iter) &&
+                    dbus_message_iter_get_arg_type(&iter) == DBUS_TYPE_ARRAY) {
+                    InspectObjectInterfaces(obj_path, &iter);
+                }
+            }
+            return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+        }
+
+        if (!dbus_message_is_signal(msg, PropertiesIface, "PropertiesChanged")) {
+            return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+        }
+
+        const char* path_c = dbus_message_get_path(msg);
+        if (!path_c) {
+            return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+        }
+        const std::string obj_path{path_c};
+
+        DBusMessageIter iter;
+        if (!dbus_message_iter_init(msg, &iter) ||
+            dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+            return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+        }
+        const char* iface_c = nullptr;
+        dbus_message_iter_get_basic(&iter, &iface_c);
+        const std::string_view iface = iface_c ? std::string_view{iface_c} : std::string_view{};
+        if (!dbus_message_iter_next(&iter) ||
+            dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_ARRAY) {
+            return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+        }
+
+        if (iface == DeviceIface) {
+            HandleDeviceProps(obj_path, ParseDeviceProperties(&iter));
+        } else if (iface == GattCharIface) {
+            const auto cit = char_path_to_link.find(obj_path);
+            if (cit != char_path_to_link.end()) {
+                DBusMessageIter entry;
+                dbus_message_iter_recurse(&iter, &entry);
+                while (dbus_message_iter_get_arg_type(&entry) == DBUS_TYPE_DICT_ENTRY) {
+                    DBusMessageIter kv;
+                    dbus_message_iter_recurse(&entry, &kv);
+                    if (dbus_message_iter_get_arg_type(&kv) == DBUS_TYPE_STRING) {
+                        const char* key_c = nullptr;
+                        dbus_message_iter_get_basic(&kv, &key_c);
+                        if (key_c && std::string_view{key_c} == "Value" &&
+                            dbus_message_iter_next(&kv) &&
+                            dbus_message_iter_get_arg_type(&kv) == DBUS_TYPE_VARIANT) {
+                            DBusMessageIter val;
+                            dbus_message_iter_recurse(&kv, &val);
+                            std::vector<u8> bytes;
+                            if (ExtractFixedBytes(&val, bytes)) {
+                                JoyCon2BleTransportCallbacks cb;
+                                {
+                                    std::scoped_lock lock{cb_mutex};
+                                    cb = callbacks;
+                                }
+                                if (cit->second.second) {
+                                    if (cb.on_input_report) {
+                                        cb.on_input_report(cit->second.first, bytes);
+                                    }
+                                } else {
+                                    if (cb.on_command_response) {
+                                        cb.on_command_response(cit->second.first, bytes);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    dbus_message_iter_next(&entry);
+                }
+            }
+        } else if (iface == AdapterIface && obj_path == adapter_path) {
+            DBusMessageIter entry;
+            dbus_message_iter_recurse(&iter, &entry);
+            while (dbus_message_iter_get_arg_type(&entry) == DBUS_TYPE_DICT_ENTRY) {
+                DBusMessageIter kv;
+                dbus_message_iter_recurse(&entry, &kv);
+                const char* key_c = nullptr;
+                dbus_message_iter_get_basic(&kv, &key_c);
+                if (key_c && std::string_view{key_c} == "Powered" && dbus_message_iter_next(&kv) &&
+                    dbus_message_iter_get_arg_type(&kv) == DBUS_TYPE_VARIANT) {
+                    DBusMessageIter val;
+                    dbus_message_iter_recurse(&kv, &val);
+                    if (dbus_message_iter_get_arg_type(&val) == DBUS_TYPE_BOOLEAN) {
+                        dbus_bool_t powered = FALSE;
+                        dbus_message_iter_get_basic(&val, &powered);
+                        EmitAvailability(powered ? BluetoothAvailability::Ready
+                                                 : BluetoothAvailability::PoweredOff,
+                                         powered ? "" : "Bluetooth is turned off.");
+                    }
+                }
+                dbus_message_iter_next(&entry);
+            }
+        }
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
+
+    void CheckResolveTimeouts() {
+        const auto now = Clock::now();
+        std::vector<std::string> timed_out;
+        for (const auto& [handle, link] : links) {
+            if (link->phase == LinkPhase::ResolvingServices && now >= link->deadline) {
+                timed_out.push_back(handle);
+            }
+        }
+        for (const auto& handle : timed_out) {
+            const auto it = links.find(handle);
+            if (it == links.end()) {
+                continue;
+            }
+            const std::string dev_path = it->second->device_path;
+            links.erase(it);
+            DisconnectDevicePath(dev_path);
+            EmitConnectFailed(handle, "Timed out waiting for BlueZ GATT service discovery.");
+        }
+    }
+
+    void WorkerLoop() {
+        while (true) {
+            std::deque<std::function<void()>> batch;
+            {
+                std::unique_lock lock{task_mutex};
+                if (!bus && tasks.empty() && !stopping) {
+                    task_cv.wait(lock, [&] { return stopping || !tasks.empty(); });
+                }
+                if (stopping) {
+                    break;
+                }
+                batch.swap(tasks);
+            }
+            for (auto& fn : batch) {
+                fn();
+            }
+            if (bus) {
+                if (!dbus_connection_read_write_dispatch(bus, 20)) {
+                    CloseBus();
+                } else {
+                    CheckResolveTimeouts();
+                }
+            }
+        }
+
+        StopScanOnWorker();
+        std::vector<std::string> active_handles;
+        for (const auto& [handle, link] : links) {
+            active_handles.push_back(handle);
+        }
+        for (const auto& handle : active_handles) {
+            DisconnectOnWorker(handle);
+        }
+        CloseBus();
+    }
+
+    void EmitAvailability(BluetoothAvailability avail, std::string detail) {
+        JoyCon2BleTransportCallbacks cb;
+        {
+            std::scoped_lock lock{cb_mutex};
+            cb = callbacks;
+        }
+        if (cb.on_availability) {
+            cb.on_availability(avail, std::move(detail));
+        }
+    }
+
+    void EmitConnectFailed(const std::string& handle, std::string reason) {
+        JoyCon2BleTransportCallbacks cb;
+        {
+            std::scoped_lock lock{cb_mutex};
+            cb = callbacks;
+        }
+        if (cb.on_connect_failed) {
+            cb.on_connect_failed(handle, std::move(reason));
+        }
+    }
+
+    std::mutex cb_mutex;
+    JoyCon2BleTransportCallbacks callbacks;
+
+    std::mutex task_mutex;
+    std::condition_variable task_cv;
+    bool stopping{false};
+    std::deque<std::function<void()>> tasks;
+    std::thread worker;
+
+    // Accessed exclusively on worker thread:
+    DBusConnection* bus{nullptr};
+    std::string adapter_path;
+    bool scanning{false};
+    bool started_discovery{false};
+    u64 next_token{0};
+    std::unordered_map<std::string, std::string> path_to_handle;
+    std::unordered_map<std::string, std::string> handle_to_path;
+    std::unordered_map<std::string, std::shared_ptr<Link>> links;
+    std::unordered_map<std::string, std::pair<std::string, bool>> char_path_to_link;
+};
+
+} // namespace
+
+std::unique_ptr<JoyCon2BleTransport> CreateNativeJoyCon2BleTransport() {
+    return std::make_unique<BluezJoyCon2BleTransport>();
+}
+
+} // namespace InputCommon

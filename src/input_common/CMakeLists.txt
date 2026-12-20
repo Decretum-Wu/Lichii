@@ -6,6 +6,9 @@
 add_library(input_common STATIC
     drivers/camera.cpp
     drivers/camera.h
+    drivers/joycon2_ble.cpp
+    drivers/joycon2_ble.h
+    drivers/joycon2_ble_transport.h
     drivers/joycon2link.cpp
     drivers/joycon2link.h
     drivers/keyboard.cpp
@@ -23,6 +26,8 @@ add_library(input_common STATIC
     drivers/virtual_gamepad.cpp
     drivers/virtual_gamepad.h
     helpers/joycon2link_wire.h
+    helpers/switch2_protocol.cpp
+    helpers/switch2_protocol.h
     helpers/stick_from_buttons.cpp
     helpers/stick_from_buttons.h
     helpers/touch_from_buttons.cpp
@@ -67,8 +72,6 @@ else()
         helpers/joycon_driver.h
         helpers/rumble_mapping.cpp
         helpers/rumble_mapping.h
-        helpers/switch2_protocol.cpp
-        helpers/switch2_protocol.h
         helpers/joycon_protocol/calibration.cpp
         helpers/joycon_protocol/calibration.h
         helpers/joycon_protocol/common_protocol.cpp
@@ -117,6 +120,32 @@ else()
         target_link_libraries(input_common PRIVATE WindowsApp)
         target_compile_definitions(input_common PRIVATE HAVE_SWITCH2_BLE)
     endif()
+endif()
+
+if (WIN32 AND MSVC)
+    target_sources(input_common PRIVATE drivers/joycon2_ble_winrt.cpp)
+    target_link_libraries(input_common PRIVATE WindowsApp shell32)
+    target_compile_definitions(input_common PRIVATE HAVE_JOYCON2_BLE_NATIVE)
+elseif (APPLE)
+    target_sources(input_common PRIVATE drivers/joycon2_ble_macos.mm)
+    set_source_files_properties(drivers/joycon2_ble_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    find_library(COREBLUETOOTH_LIBRARY CoreBluetooth REQUIRED)
+    target_link_libraries(input_common PRIVATE ${COREBLUETOOTH_LIBRARY})
+    target_compile_definitions(input_common PRIVATE HAVE_JOYCON2_BLE_NATIVE)
+elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(PkgConfig QUIET)
+    if (PkgConfig_FOUND)
+        pkg_check_modules(DBUS1 QUIET IMPORTED_TARGET dbus-1)
+    endif()
+    if (TARGET PkgConfig::DBUS1)
+        target_sources(input_common PRIVATE drivers/joycon2_ble_bluez.cpp)
+        target_link_libraries(input_common PRIVATE PkgConfig::DBUS1)
+        target_compile_definitions(input_common PRIVATE HAVE_JOYCON2_BLE_NATIVE)
+    else()
+        target_sources(input_common PRIVATE drivers/joycon2_ble_stub.cpp)
+    endif()
+else()
+    target_sources(input_common PRIVATE drivers/joycon2_ble_stub.cpp)
 endif()
 
 if (ENABLE_LIBUSB)

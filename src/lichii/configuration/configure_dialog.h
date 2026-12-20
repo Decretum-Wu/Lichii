@@ -68,6 +68,10 @@ namespace InputCommon {
 class InputSubsystem;
 }
 
+namespace JoyCon2UI {
+class PairJoyCon2Page;
+}
+
 namespace Ui {
 class ConfigureDialog;
 }
@@ -162,6 +166,8 @@ private:
     const std::vector<VkDeviceInfo::Record>& devices;
     InputCommon::InputSubsystem* input_subsystem;
     int mapping_page = -1;
+    int pair_joycon2_page_id = -1;
+    JoyCon2UI::PairJoyCon2Page* pair_joycon2_page = nullptr;
     int system_category = -1;
     int controls_category = -1;
     int general_category = -1;

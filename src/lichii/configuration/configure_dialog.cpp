@@ -60,6 +60,7 @@
 #include "lichii/configuration/configure_hotkeys.h"
 #include "lichii/configuration/configure_input.h"
 #include "lichii/configuration/configure_input_player.h"
+#include "lichii/configuration/pair_joycon2_page.h"
 #include "lichii/configuration/configure_microphone.h"
 #include "lichii/configuration/configure_network.h"
 #include "lichii/configuration/configure_profile_manager.h"
@@ -920,8 +921,8 @@ void ConfigureDialog::SetupControls(int controls) {
         };
         sections.append({{},
                          {},
-                         {key("connected"), key("type"), key("device"), key("direct_joycons"),
-                          key("profile"), key("map")},
+                         {key("connected"), key("type"), key("device"), key("joycon2_ble"),
+                          key("direct_joycons"), key("profile"), key("map")},
                          chip});
         sections.append({tr("Vibration"),
                          {},
@@ -2085,6 +2086,10 @@ void ConfigureDialog::BuildControls(int category) {
     const int mapping = settings_page->AddSubPage(
         category, tr("Map buttons"), tr("Click a binding, then press the button on your controller"));
     mapping_page = mapping;
+    const int pair_jc2 = settings_page->AddSubPage(
+        category, tr("Pair Joy-Con 2"),
+        tr("Connect left and right Joy-Con 2 directly over Bluetooth for this session"));
+    pair_joycon2_page_id = pair_jc2;
     const auto& players = Settings::values.players.GetValue();
     vibration_strength.clear();
     vibration_touched.clear();
@@ -2131,6 +2136,18 @@ void ConfigureDialog::BuildControls(int category) {
             SettingsPage::BindCombo(device, {}, {}, [player = input_tab->Player(i)] {
                 emit player->RefreshInputDevices();
             }));
+        settings_page->AddAdvancedRow(
+            category, key("joycon2_ble"), tr("Joy-Con 2 (Bluetooth)"),
+            tr("Connect one or both Joy-Con 2 directly over Bluetooth"),
+            new JoyCon2UI::JoyCon2EntryControl(
+                input_subsystem ? input_subsystem->GetJoyCon2Ble() : nullptr,
+                [this, i, pair_jc2] {
+                    settings_page->SetCategory(pair_jc2);
+                    if (pair_joycon2_page) {
+                        pair_joycon2_page->SetTargetPlayer(i);
+                        pair_joycon2_page->OnPageActivated();
+                    }
+                }));
         if (i == 0) {
             if (auto* actions = input_tab->DirectJoyConActions()) {
                 settings_page->AddAdvancedRow(category, key("direct_joycons"), tr("JoyCon2Link Direct"),
@@ -2219,6 +2236,57 @@ void ConfigureDialog::BuildControls(int category) {
 
     settings_page->SetBuilder(mapping, [this, mapping] {
         settings_page->AddBlock(mapping, input_tab->MappingPage(), tr("Map buttons"));
+    });
+    settings_page->SetBuilder(pair_jc2, [this, category, pair_jc2, motion_group] {
+        JoyCon2UI::PairJoyCon2Callbacks cbs{
+            .current_player_summary =
+                [this](int player_idx) -> QString {
+                    if (auto* p = input_tab->Player(static_cast<std::size_t>(player_idx))) {
+                        auto* connected = input_tab->PlayerConnected(static_cast<std::size_t>(player_idx));
+                        if (connected && !connected->isChecked()) {
+                            return tr("Not connected");
+                        }
+                        return QStringLiteral("%1 · %2").arg(p->ControllerName(), p->DeviceName());
+                    }
+                    return tr("Not connected");
+                },
+            .is_global_motion_enabled =
+                [motion_group]() -> bool {
+                    return motion_group ? motion_group->isChecked()
+                                        : Settings::values.motion_enabled.GetValue();
+                },
+            .enable_global_motion =
+                [motion_group]() {
+                    if (motion_group) {
+                        motion_group->setChecked(true);
+                    }
+                    Settings::values.motion_enabled.SetValue(true);
+                },
+            .assign_to_player =
+                [this](int player_idx, int pad_mode) -> bool {
+                    if (auto* p = input_tab->Player(static_cast<std::size_t>(player_idx))) {
+                        if (p->SelectBleJoyCon(pad_mode)) {
+                            for (std::size_t k = 0; k < 8; ++k) {
+                                if (auto* other = input_tab->Player(k)) {
+                                    other->UpdateInputDeviceCombobox();
+                                }
+                            }
+                            return true;
+                        }
+                    }
+                    return false;
+                },
+            .close_page =
+                [this, category]() {
+                    if (pair_joycon2_page) {
+                        pair_joycon2_page->OnPageDeactivated();
+                    }
+                    settings_page->SetCategory(category);
+                },
+        };
+        pair_joycon2_page = new JoyCon2UI::PairJoyCon2Page(
+            input_subsystem ? input_subsystem->GetJoyCon2Ble() : nullptr, std::move(cbs));
+        settings_page->AddBlock(pair_jc2, pair_joycon2_page, tr("Pair Joy-Con 2"));
     });
     connect(input_tab.get(), &ConfigureInput::AdvancedRequested, this,
             [this, category] { settings_page->SetTab(category, tr("Advanced")); });

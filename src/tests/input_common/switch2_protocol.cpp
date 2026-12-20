@@ -194,3 +194,101 @@ TEST_CASE("Switch2: rumble encoding", "[input_common]") {
     REQUIRE(full[5] == ((29000 & 0xC0) | (0x112 >> 4)));
     REQUIRE(full[6] == (29000 >> 8));
 }
+
+TEST_CASE("Switch2: Joy-Con 2 BLE advertisements and pairing offer detection", "[input_common]") {
+    // 16-byte Nintendo manufacturer payload: vendor 0x057E at offset 3..4, PID at offset 5..6,
+    // paired host address at offset 10..15 (all zero = pairing offer).
+    std::array<u8, 16> left_pairing{
+        0x01, 0x00, 0x03, 0x7e, 0x05, 0x67, 0x20, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    const auto left = ParseBleAdvertisement(NintendoCompanyId, left_pairing);
+    REQUIRE(left.has_value());
+    REQUIRE(left->vendor_id == NintendoVendorId);
+    REQUIRE(left->product_id == JoyCon2LeftProductId);
+    REQUIRE(left->is_pairing_offer);
+    REQUIRE(JoyCon2SideFromProductId(left->product_id) == JoyCon2Side::Left);
+
+    // Paired-to-console host (non-zero bytes 10..15) must NOT be treated as a pairing offer.
+    auto paired_host = left_pairing;
+    paired_host[10] = 0xAA;
+    const auto paired = ParseBleAdvertisement(NintendoCompanyId, paired_host);
+    REQUIRE(paired.has_value());
+    REQUIRE_FALSE(paired->is_pairing_offer);
+
+    // CoreBluetooth company-prefixed buffer for Right Joy-Con 2 (0x2066).
+    std::array<u8, 18> right_prefixed{
+        0x53, 0x05, 0x01, 0x00, 0x03, 0x7e, 0x05, 0x66, 0x20, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    const auto right = ParseBleManufacturerData(right_prefixed);
+    REQUIRE(right.has_value());
+    REQUIRE(right->product_id == JoyCon2RightProductId);
+    REQUIRE(right->is_pairing_offer);
+    REQUIRE(JoyCon2SideFromProductId(right->product_id) == JoyCon2Side::Right);
+
+    // Pro Controller 2 (0x2069) is not a Joy-Con 2 side.
+    REQUIRE_FALSE(JoyCon2SideFromProductId(ProControllerProductId).has_value());
+
+    // Wrong company ID or truncated payload is rejected.
+    REQUIRE_FALSE(ParseBleAdvertisement(0x004C, left_pairing).has_value());
+    REQUIRE_FALSE(
+        ParseBleAdvertisement(NintendoCompanyId, std::span{left_pairing}.first(12)).has_value());
+}
+
+TEST_CASE("Switch2: Joy-Con 2 63-byte public fixtures, right stick slot and zero IMU",
+          "[input_common]") {
+    // Public 63-byte Joy-Con 2 BLE captures verified from seedds/nxnative (MIT, t_switch2.c):
+    // 1. Left Joy-Con 2 Down pressed with non-zero IMU readings.
+    std::vector<u8> left_down(63, 0);
+    left_down[0] = 0x10;
+    left_down[6] = 0x01; // Button::Down (1 << 16)
+    // Stick slot 1 at offset 10..12: x = 0x800, y = 0x800 -> {0x00, 0x08, 0x80}
+    left_down[10] = 0x00;
+    left_down[11] = 0x08;
+    left_down[12] = 0x80;
+    // Non-zero accel_z = +4096 at offset 52..53 (offset 48 + 4)
+    left_down[42] = 0x40;
+    left_down[43] = 0x1F; // imu_timestamp = 8000 us
+    left_down[52] = 0x00;
+    left_down[53] = 0x10;
+    const auto parsed_left = ParseInputReport(left_down, Transport::Ble);
+    REQUIRE(parsed_left.has_value());
+    REQUIRE((parsed_left->buttons & Button::Down) != 0);
+    REQUIRE(JoyCon2StickForSide(*parsed_left, JoyCon2Side::Left).x == 0x800);
+    REQUIRE(HasNonZeroImuReading(*parsed_left));
+
+    const auto body = ConvertMotionToBodyFrame(*parsed_left, {}, GyroCoefficientUs);
+    REQUIRE(body.accel_g[2] == Catch::Approx(-4096.0f * 8.0f / 32767.0f));
+
+    // 2. Right Joy-Con 2 A pressed with right stick in slot 2 (offset 13..15) and zero IMU readings
+    //    despite non-zero IMU timestamp.
+    std::vector<u8> right_a(63, 0);
+    right_a[0] = 0x11;
+    right_a[4] = 0x08; // Button::A (1 << 3)
+    // Slot 1 left empty; slot 2 (offset 13..15) carries right stick x = 0xC00, y = 0x800.
+    right_a[13] = 0x00;
+    right_a[14] = 0x0C;
+    right_a[15] = 0x80;
+    right_a[42] = 0x80;
+    right_a[43] = 0x3E; // non-zero timestamp, all accel/gyro bytes still zero
+    const auto parsed_right = ParseInputReport(right_a, Transport::Ble);
+    REQUIRE(parsed_right.has_value());
+    REQUIRE((parsed_right->buttons & Button::A) != 0);
+    const auto right_stick = JoyCon2StickForSide(*parsed_right, JoyCon2Side::Right);
+    REQUIRE(right_stick.x == 0xC00);
+    REQUIRE(right_stick.y == 0x800);
+    REQUIRE_FALSE(HasNonZeroImuReading(*parsed_right));
+
+    // Oversized (> 80 byte) and undersized (< 63 byte) BLE packets are rejected.
+    std::vector<u8> oversized(96, 0);
+    REQUIRE_FALSE(ParseInputReport(oversized, Transport::Ble).has_value());
+    std::vector<u8> undersized(62, 0);
+    REQUIRE_FALSE(ParseInputReport(undersized, Transport::Ble).has_value());
+
+    // Left Joy-Con 2 factory gyro bias is inverted and must not be used; Right is usable.
+    REQUIRE_FALSE(IsGyroBiasUsableForProduct(JoyCon2LeftProductId, {0.01f, -0.02f, 0.01f}));
+    REQUIRE(IsGyroBiasUsableForProduct(JoyCon2RightProductId, {0.01f, -0.02f, 0.01f}));
+    REQUIRE_FALSE(IsGyroBiasUsableForProduct(JoyCon2RightProductId, {5.0f, 0.0f, 0.0f}));
+    REQUIRE(FeatureJoyCon2Ble == 0xA7);
+}

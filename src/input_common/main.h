@@ -34,6 +34,7 @@ enum Values : int;
 namespace InputCommon {
 class Android;
 class Camera;
+class JoyCon2Ble;
 class Keyboard;
 class Mouse;
 class TouchScreen;
@@ -124,6 +125,12 @@ public:
 
     /// Retrieves the underlying virtual gamepad input device.
     [[nodiscard]] const VirtualGamepad* GetVirtualGamepad() const;
+
+    /// Retrieves the native Joy-Con 2 Bluetooth LE input device.
+    [[nodiscard]] JoyCon2Ble* GetJoyCon2Ble();
+
+    /// Retrieves the native Joy-Con 2 Bluetooth LE input device.
+    [[nodiscard]] const JoyCon2Ble* GetJoyCon2Ble() const;
 
     /**
      * Returns all available input devices that this Factory can create a new device with.

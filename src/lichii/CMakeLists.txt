@@ -26,6 +26,7 @@ if(LICHII_TESTS)
         add_subdirectory(../tests/qt_nup ${CMAKE_BINARY_DIR}/qt_nup_tests)
         add_subdirectory(../tests/qt_sgdb ${CMAKE_BINARY_DIR}/qt_sgdb_tests)
         add_subdirectory(../tests/qt_settings ${CMAKE_BINARY_DIR}/qt_settings_tests)
+        add_subdirectory(../tests/qt_pair_joycon2 ${CMAKE_BINARY_DIR}/qt_pair_joycon2_tests)
         add_subdirectory(../tests/qt_settings_transfer ${CMAKE_BINARY_DIR}/qt_settings_transfer_tests)
         add_subdirectory(../tests/qt_spotlight_surfaces ${CMAKE_BINARY_DIR}/qt_spotlight_surfaces_tests)
         add_subdirectory(../tests/qt_whats_new ${CMAKE_BINARY_DIR}/qt_whats_new_tests)
@@ -127,6 +128,10 @@ add_executable(lichii
     configuration/configure_input_per_game.ui
     configuration/configure_input_player.cpp
     configuration/configure_input_player.h
+    configuration/joycon2_artwork.cpp
+    configuration/joycon2_artwork.h
+    configuration/pair_joycon2_page.cpp
+    configuration/pair_joycon2_page.h
     configuration/configure_input_player.ui
     configuration/configure_input_player_widget.cpp
     configuration/configure_input_player_widget.h

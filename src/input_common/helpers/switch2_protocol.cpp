@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
+#include <numbers>
 
 #include "input_common/helpers/switch2_protocol.h"
 
@@ -56,6 +58,49 @@ std::vector<u8> BuildFeatureCommand(u8 subcommand, u8 features, Transport transp
 }
 } // Anonymous namespace
 
+std::optional<BleAdvertisement> ParseBleAdvertisement(u16 company_id,
+                                                      std::span<const u8> manufacturer_payload) {
+    if (company_id != NintendoCompanyId || manufacturer_payload.size() < 16) {
+        return std::nullopt;
+    }
+    const u16 vendor_id = ReadU16(manufacturer_payload, 3);
+    if (vendor_id != NintendoVendorId) {
+        return std::nullopt;
+    }
+    const u16 product_id = ReadU16(manufacturer_payload, 5);
+    if (product_id != ProControllerProductId && product_id != JoyCon2LeftProductId &&
+        product_id != JoyCon2RightProductId) {
+        return std::nullopt;
+    }
+    const bool is_pairing_offer =
+        std::all_of(manufacturer_payload.begin() + 10, manufacturer_payload.begin() + 16,
+                    [](u8 value) { return value == 0; });
+    return BleAdvertisement{
+        .vendor_id = vendor_id,
+        .product_id = product_id,
+        .is_pairing_offer = is_pairing_offer,
+    };
+}
+
+std::optional<BleAdvertisement> ParseBleManufacturerData(
+    std::span<const u8> company_prefixed_data) {
+    if (company_prefixed_data.size() < 2) {
+        return std::nullopt;
+    }
+    const u16 company_id = ReadU16(company_prefixed_data, 0);
+    return ParseBleAdvertisement(company_id, company_prefixed_data.subspan(2));
+}
+
+std::optional<JoyCon2Side> JoyCon2SideFromProductId(u16 product_id) {
+    if (product_id == JoyCon2LeftProductId) {
+        return JoyCon2Side::Left;
+    }
+    if (product_id == JoyCon2RightProductId) {
+        return JoyCon2Side::Right;
+    }
+    return std::nullopt;
+}
+
 std::optional<InputReport> ParseInputReport(std::span<const u8> report, Transport transport) {
     if (transport == Transport::Usb) {
         if (report.empty() || report[0] != UsbInputReportId) {
@@ -63,7 +108,8 @@ std::optional<InputReport> ParseInputReport(std::span<const u8> report, Transpor
         }
         report = report.subspan(1);
     }
-    if (report.size() < InputReportSize) {
+    if (report.size() < InputReportSize ||
+        (transport == Transport::Ble && report.size() > MaxBleInputReportSize)) {
         return std::nullopt;
     }
     return InputReport{
@@ -76,6 +122,25 @@ std::optional<InputReport> ParseInputReport(std::span<const u8> report, Transpor
         .accel = ReadVector(report, 0x30),
         .gyro = ReadVector(report, 0x36),
     };
+}
+
+RawStick JoyCon2StickForSide(const InputReport& report, JoyCon2Side side) {
+    return side == JoyCon2Side::Left ? report.left_stick : report.right_stick;
+}
+
+bool HasNonZeroImuReading(const InputReport& report) {
+    return std::any_of(report.accel.begin(), report.accel.end(), [](s16 v) { return v != 0; }) ||
+           std::any_of(report.gyro.begin(), report.gyro.end(), [](s16 v) { return v != 0; });
+}
+
+bool IsGyroBiasUsableForProduct(u16 product_id, const std::array<f32, 3>& bias) {
+    if (product_id != JoyCon2RightProductId) {
+        return false;
+    }
+    constexpr f32 MaxReasonableBiasRadPerSec = 0.1f; // ~5.7 deg/s
+    return std::all_of(bias.begin(), bias.end(), [](f32 value) {
+        return std::isfinite(value) && std::abs(value) <= MaxReasonableBiasRadPerSec;
+    });
 }
 
 StickCalibration ParseStickCalibration(std::span<const u8> data) {
@@ -120,6 +185,22 @@ s16 MapStickAxis(u16 raw, const AxisCalibration& calibration, bool invert) {
     return invert ? static_cast<s16>(~mapped) : mapped;
 }
 
+f32 MapStickAxisFloat(u16 raw, const AxisCalibration& calibration) {
+    f32 value = static_cast<f32>(raw);
+    const bool valid_cal = calibration.neutral > 100 && calibration.neutral < 0xF00 &&
+                           calibration.min > 100 && calibration.min < 0xE00 &&
+                           calibration.max > 100 && calibration.max < 0xE00;
+    if (valid_cal) {
+        value -= static_cast<f32>(calibration.neutral);
+        value /= static_cast<f32>(value < 0.0f ? calibration.min : calibration.max);
+    } else {
+        constexpr f32 DefaultCenter = 2048.0f;
+        constexpr f32 DefaultTravel = 1200.0f;
+        value = (value - DefaultCenter) / DefaultTravel;
+    }
+    return std::clamp(value, -1.0f, 1.0f);
+}
+
 MotionSample ConvertMotion(const InputReport& report, const std::array<f32, 3>& gyro_bias,
                            f32 gyro_coefficient) {
     constexpr f32 accel_scale = 9.80665f * 8.0f / 32767;
@@ -131,6 +212,23 @@ MotionSample ConvertMotion(const InputReport& report, const std::array<f32, 3>& 
                   static_cast<f32>(report.accel[2]) * accel_scale,
                   static_cast<f32>(report.accel[1]) * -accel_scale},
         .gyro = {gyro(0) - gyro_bias[0], gyro(2) - gyro_bias[2], -gyro(1) + gyro_bias[1]},
+    };
+}
+
+BodyMotion ConvertMotionToBodyFrame(const InputReport& report, const std::array<f32, 3>& gyro_bias,
+                                    f32 gyro_coefficient) {
+    constexpr f32 AccelScaleG = 8.0f / 32767.0f;
+    constexpr f32 RadToTurns = 1.0f / (2.0f * std::numbers::pi_v<f32>);
+    const auto gyro = [&](std::size_t axis) {
+        const f32 rad_s =
+            static_cast<f32>(report.gyro[axis]) * gyro_coefficient / 32767.0f - gyro_bias[axis];
+        return rad_s * RadToTurns;
+    };
+    return {
+        .accel_g = {-static_cast<f32>(report.accel[0]) * AccelScaleG,
+                    -static_cast<f32>(report.accel[1]) * AccelScaleG,
+                    -static_cast<f32>(report.accel[2]) * AccelScaleG},
+        .gyro_turns_per_sec = {gyro(0), gyro(1), gyro(2)},
     };
 }
 

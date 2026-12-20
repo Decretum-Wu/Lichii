@@ -101,6 +101,8 @@ SPDX-License-Identifier: GPL-2.0-or-later
     <!-- NS -->
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Lichii uses Bluetooth to find and connect Joy-Con 2 controllers directly inside Controls settings.</string>
     <key>NSHighResolutionCapable</key>
     <string>True</string>
     <key>NSUserActivityTypes</key>
