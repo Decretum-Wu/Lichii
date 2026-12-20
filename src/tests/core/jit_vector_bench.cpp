@@ -76,28 +76,35 @@ private:
     std::array<u32, Ops + 3> words{};
 };
 
+enum class Input { Finite, Subnormal, QuietNaN };
+
 struct Pattern {
     const char* name;
     u32 opcode;
     u32 fpcr;
-    enum Result { Zero, Mask, One, Two, Three, NaN } expected;
+    enum Result { Zero, Mask, One, Two, Three, NaN, DefaultNaN } expected;
+    Input input = Input::Finite;
 };
 
-// Inputs are 2.0 and 1.0, except for the quiet NaN stress cases.
+// Use identical operands in each pair so only the FPCR setting changes.
 constexpr Pattern Patterns[] = {
     {"fcmeq", 0x4E20E400, FZ, Pattern::Zero},
+    {"fcmeq_subnormal", 0x4E20E400, 0, Pattern::Zero, Input::Subnormal},
+    {"fcmeq_subnormal", 0x4E20E400, FZ, Pattern::Mask, Input::Subnormal},
     {"fcmgt", 0x6EA0E400, FZ, Pattern::Mask},
     {"fcmge", 0x6E20E400, FZ, Pattern::Mask},
     {"fcmge", 0x6E20E400, 0, Pattern::Mask},
     {"fmax", 0x4E20F400, FZ, Pattern::Two},
     {"fmin", 0x4EA0F400, FZ, Pattern::One},
     {"fmax", 0x4E20F400, FZ | DN, Pattern::Two},
-    {"fmax_nan", 0x4E20F400, FZ, Pattern::NaN},
+    {"fmax_nan", 0x4E20F400, FZ, Pattern::NaN, Input::QuietNaN},
+    {"fmax_nan", 0x4E20F400, FZ | DN, Pattern::DefaultNaN, Input::QuietNaN},
     {"fadd", 0x4E20D400, FZ, Pattern::Three},
     {"fsub", 0x4EA0D400, FZ, Pattern::One},
     {"fmul", 0x6E20DC00, FZ, Pattern::Two},
     {"fdiv", 0x6E20FC00, FZ, Pattern::Two},
-    {"fadd_nan", 0x4E20D400, FZ, Pattern::NaN},
+    {"fadd_nan", 0x4E20D400, FZ, Pattern::NaN, Input::QuietNaN},
+    {"fadd_nan", 0x4E20D400, FZ | DN, Pattern::DefaultNaN, Input::QuietNaN},
 };
 
 void Measure(const Pattern& pattern, bool wide) {
@@ -132,9 +139,19 @@ void Measure(const Pattern& pattern, bool wide) {
                     : std::bit_cast<u32>(static_cast<float>(value)) * 0x100000001ULL;
     };
     const u64 nan = wide ? 0x7FF8000000001234ULL : 0x7FC000217FC00021ULL;
-    const u64 expected[] = {0, ~u64{0}, broadcast(1), broadcast(2), broadcast(3), nan};
+    const u64 default_nan = wide ? 0x7FF8000000000000ULL : 0x7FC000007FC00000ULL;
+    const u64 expected[] = {0, ~u64{0}, broadcast(1), broadcast(2), broadcast(3), nan, default_nan};
     const u64 result = expected[pattern.expected];
-    const u64 rhs = pattern.expected == Pattern::NaN ? nan : broadcast(1);
+    u64 lhs = broadcast(2);
+    u64 rhs = broadcast(1);
+    if (pattern.input == Input::Subnormal) {
+        // Compare the smallest positive subnormal in each lane with +0.0.
+        lhs = wide ? 1ULL : 0x0000000100000001ULL;
+        rhs = 0;
+    } else if (pattern.input == Input::QuietNaN) {
+        rhs = nan;
+    }
+
     const auto run = [&](u32 rounds) {
         env.finished = false;
         jit.SetPC(Base);
@@ -142,7 +159,7 @@ void Measure(const Pattern& pattern, bool wide) {
         jit.SetFpcr(pattern.fpcr);
         jit.SetFpsr(0);
         for (u32 i = 0; i < 32; ++i) {
-            const u64 bits = i < 8 ? broadcast(2) : i < 16 ? rhs : ~result;
+            const u64 bits = i < 8 ? lhs : i < 16 ? rhs : ~result;
             jit.SetVector(i, {bits, bits});
         }
         const auto start = Clock::now();
