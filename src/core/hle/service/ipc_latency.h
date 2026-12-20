@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <optional>
@@ -26,6 +27,30 @@ inline Microseconds Threshold(const char* setting) {
     }
     return Microseconds{value};
 }
+
+// Bound the contribution of latency tracing to the shared log, even with a low threshold.
+class TraceBudget {
+public:
+    static constexpr unsigned Limit = 4096;
+
+    bool HasSpace() const {
+        return remaining.load(std::memory_order_relaxed) != 0;
+    }
+
+    // Return the number of slots left after this record, or nullopt if already full.
+    std::optional<unsigned> TryReserve() {
+        auto slots = remaining.load(std::memory_order_relaxed);
+        while (slots != 0) {
+            if (remaining.compare_exchange_weak(slots, slots - 1, std::memory_order_relaxed)) {
+                return slots - 1;
+            }
+        }
+        return std::nullopt;
+    }
+
+private:
+    std::atomic<unsigned> remaining{Limit};
+};
 
 struct Sample {
     Microseconds lock;

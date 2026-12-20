@@ -36,4 +36,15 @@ TEST_CASE("Service latency separates lock acquisition from dispatch", "[ipc_late
     CHECK(unlocked->dispatch == 2ms);
 }
 
+TEST_CASE("IPC latency tracing stops at the shared record limit", "[ipc_latency]") {
+    TraceBudget budget;
+    REQUIRE(budget.HasSpace());
+    for (unsigned n = TraceBudget::Limit; n > 0; --n) {
+        REQUIRE(budget.TryReserve() == n - 1);
+    }
+    CHECK_FALSE(budget.HasSpace());
+    CHECK_FALSE(budget.TryReserve());
+    CHECK_FALSE(budget.TryReserve());
+}
+
 } // Anonymous namespace

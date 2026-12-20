@@ -276,15 +276,21 @@ void CountRequest(const std::string& service, u32 command, u32 type, u32 result)
 Result ServiceFrameworkBase::HandleSyncRequest(Kernel::KServerSession& session,
                                                HLERequestContext& ctx) {
     static const auto threshold = IpcLatency::Threshold(std::getenv("EDEN_NX2_IPC_LATENCY_US"));
-    const bool trace = threshold.count() != 0;
+    static IpcLatency::TraceBudget budget;
+    const bool trace = threshold.count() != 0 && budget.HasSpace() &&
+                       Common::Log::IsLevelEnabled(Common::Log::Class::Service, Common::Log::Level::Info);
     std::optional<IpcLatency::Sample> slow;
     // Log after releasing the service lock. Exclude the separate IPC summary from the sample.
     SCOPE_EXIT {
-        if (slow) {
-            LOG_INFO(Service, "ipc latency {}::{} type={} lock_us={} dispatch_us={} total_us={}",
+        if (!slow) {
+            return;
+        }
+        if (const auto remaining = budget.TryReserve()) {
+            LOG_INFO(Service, "ipc latency {}::{} type={} lock_us={} dispatch_us={} total_us={}{}",
                      service_name, ctx.GetCommand(), static_cast<u32>(ctx.GetCommandType()),
                      slow->lock.count(), slow->dispatch.count(),
-                     (slow->lock + slow->dispatch).count());
+                     (slow->lock + slow->dispatch).count(),
+                     *remaining == 0 ? " (IPC latency trace limit reached)" : "");
         }
     };
     using Clock = IpcLatency::Clock;
