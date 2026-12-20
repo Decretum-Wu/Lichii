@@ -300,11 +300,20 @@ public:
         if (std::this_thread::get_id() == worker.get_id()) {
             return StartScanOnWorker();
         }
+        auto gate = std::make_shared<TaskGate>();
         auto promise = std::make_shared<std::promise<bool>>();
         auto future = promise->get_future();
-        Enqueue([this, promise]() { promise->set_value(StartScanOnWorker()); });
+        Enqueue([this, gate, promise]() {
+            if (!gate->TryStart()) {
+                return;
+            }
+            promise->set_value(StartScanOnWorker());
+        });
         if (future.wait_for(std::chrono::seconds{3}) == std::future_status::ready) {
             return future.get();
+        }
+        if (!gate->CancelBeforeStart()) {
+            Enqueue([this]() { StopScanOnWorker(); });
         }
         return false;
     }
@@ -321,13 +330,20 @@ public:
         if (std::this_thread::get_id() == worker.get_id()) {
             return StartConnectOnWorker(handle, side);
         }
+        auto gate = std::make_shared<TaskGate>();
         auto promise = std::make_shared<std::promise<bool>>();
         auto future = promise->get_future();
-        Enqueue([this, handle, side, promise]() {
+        Enqueue([this, gate, handle, side, promise]() {
+            if (!gate->TryStart()) {
+                return;
+            }
             promise->set_value(StartConnectOnWorker(handle, side));
         });
         if (future.wait_for(std::chrono::seconds{3}) == std::future_status::ready) {
             return future.get();
+        }
+        if (!gate->CancelBeforeStart()) {
+            Enqueue([this, handle]() { DisconnectOnWorker(handle); });
         }
         return false;
     }
@@ -344,15 +360,20 @@ public:
         if (std::this_thread::get_id() == worker.get_id()) {
             return WriteCommandOnWorker(handle, data);
         }
+        auto gate = std::make_shared<TaskGate>();
         std::vector<u8> payload(data.begin(), data.end());
         auto promise = std::make_shared<std::promise<bool>>();
         auto future = promise->get_future();
-        Enqueue([this, handle, payload = std::move(payload), promise]() {
+        Enqueue([this, gate, handle, payload = std::move(payload), promise]() {
+            if (!gate->TryStart()) {
+                return;
+            }
             promise->set_value(WriteCommandOnWorker(handle, payload));
         });
         if (future.wait_for(std::chrono::seconds{2}) == std::future_status::ready) {
             return future.get();
         }
+        gate->CancelBeforeStart();
         return false;
     }
 
@@ -388,6 +409,31 @@ public:
     }
 
 private:
+    struct TaskGate {
+        std::mutex mutex;
+        bool started{};
+        bool cancelled{};
+
+        bool TryStart() {
+            std::scoped_lock lock{mutex};
+            if (cancelled) {
+                return false;
+            }
+            started = true;
+            return true;
+        }
+
+        // Returns true if the task was cancelled before starting; false if it already started.
+        bool CancelBeforeStart() {
+            std::scoped_lock lock{mutex};
+            if (started) {
+                return false;
+            }
+            cancelled = true;
+            return true;
+        }
+    };
+
     enum class LinkPhase {
         Connecting,
         ResolvingServices,

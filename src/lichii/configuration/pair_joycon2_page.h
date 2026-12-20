@@ -68,6 +68,7 @@ public:
     void RetryUnverifiedMotion();
     void AcceptButtonsOnly();
     void AcceptSkipTilt();
+    void GoBackToConnect();
     void GoToCheck();
     void GoToReady();
     void ApplyAssignment();
@@ -126,6 +127,7 @@ private:
     bool skip_tilt_consented{};
     std::string pending_candidate_handle;
     bool auto_advanced_to_check{};
+    QString assignment_error;
 
     std::array<QLabel*, 4> step_labels{};
     JoyCon2HeroWidget* hero{};

@@ -188,6 +188,7 @@ public:
     }
 
     bool StartScan() override {
+        ReapRetiredConnections(false);
         StopScan();
         std::promise<std::pair<bool, std::pair<BluetoothAvailability, std::string>>> promise;
         auto future = promise.get_future();
@@ -239,6 +240,7 @@ public:
     }
 
     void StopScan() override {
+        ReapRetiredConnections(false);
         scanning.store(false);
         BluetoothLEAdvertisementWatcher to_stop{nullptr};
         BluetoothLEAdvertisementWatcher::Received_revoker revoker;
@@ -513,26 +515,35 @@ private:
 
         const auto fail = [&](std::string reason) {
             const bool stopped = conn->IsStopping();
-            conn->CloseHandles();
+            bool owned_by_worker = false;
             {
                 std::scoped_lock lock{mutex};
                 const auto it = connections.find(conn->handle);
                 if (it != connections.end() && it->second == conn) {
+                    owned_by_worker = true;
                     retired_connections.push_back(std::move(it->second));
                     connections.erase(it);
-                } else {
-                    retired_connections.push_back(conn);
                 }
             }
+            // Only close handles here when this worker still owned the active map entry.
+            // If Disconnect(), the destructor, or ConnectionStatusChanged already removed it,
+            // that sole owner joins this thread first and closes handles afterwards.
+            if (owned_by_worker) {
+                conn->CloseHandles();
+            }
             winrt::uninit_apartment();
-            if (!stopped) {
-                JoyCon2BleTransportCallbacks cb;
-                {
-                    std::scoped_lock lock{cb_mutex};
-                    cb = callbacks;
-                }
-                if (cb.on_connect_failed) {
-                    cb.on_connect_failed(conn->handle, std::move(reason));
+            if (!stopped || owned_by_worker) {
+                if (!stopped || !reason.empty()) {
+                    JoyCon2BleTransportCallbacks cb;
+                    {
+                        std::scoped_lock lock{cb_mutex};
+                        cb = callbacks;
+                    }
+                    if (cb.on_connect_failed) {
+                        cb.on_connect_failed(
+                            conn->handle,
+                            reason.empty() ? "Bluetooth connection lost." : std::move(reason));
+                    }
                 }
             }
         };
@@ -594,35 +605,6 @@ private:
             if (!EnableNotify(*conn, conn->input)) {
                 return fail("Could not subscribe to Joy-Con 2 input notifications.");
             }
-            conn->status_revoker = conn->device.ConnectionStatusChanged(
-                winrt::auto_revoke,
-                [this, weak](const BluetoothLEDevice& device, const IInspectable&) {
-                    if (device.ConnectionStatus() != BluetoothConnectionStatus::Disconnected) {
-                        return;
-                    }
-                    const auto locked = weak.lock();
-                    if (!locked || locked->IsStopping()) {
-                        return;
-                    }
-                    locked->RequestStop();
-                    {
-                        std::scoped_lock lock{mutex};
-                        const auto it = connections.find(locked->handle);
-                        if (it != connections.end() && it->second == locked) {
-                            retired_connections.push_back(std::move(it->second));
-                            connections.erase(it);
-                        }
-                    }
-                    locked->CloseHandles();
-                    JoyCon2BleTransportCallbacks cb;
-                    {
-                        std::scoped_lock lock{cb_mutex};
-                        cb = callbacks;
-                    }
-                    if (cb.on_disconnected) {
-                        cb.on_disconnected(locked->handle, "Bluetooth connection lost.");
-                    }
-                });
             if (ApiInformation::IsMethodPresent(L"Windows.Devices.Bluetooth.BluetoothLEDevice",
                                                 L"RequestPreferredConnectionParameters")) {
                 conn->connection_request = conn->device.RequestPreferredConnectionParameters(
@@ -631,8 +613,60 @@ private:
             if (conn->IsStopping()) {
                 return fail({});
             }
+            // Register status callback only after the final device use in RunConnect so the
+            // callback never races against handle setup. Handles are closed only after this
+            // worker exits and is joined by the sole reaping owner.
+            conn->status_revoker = conn->device.ConnectionStatusChanged(
+                winrt::auto_revoke,
+                [this, weak](const BluetoothLEDevice& device, const IInspectable&) {
+                    if (device.ConnectionStatus() != BluetoothConnectionStatus::Disconnected) {
+                        return;
+                    }
+                    const auto locked = weak.lock();
+                    if (!locked) {
+                        return;
+                    }
+                    bool was_connected = false;
+                    {
+                        std::scoped_lock lock{locked->mutex};
+                        if (locked->stopping) {
+                            return;
+                        }
+                        was_connected = locked->connected;
+                        locked->stopping = true;
+                    }
+                    locked->cv.notify_all();
+                    bool removed_active = false;
+                    {
+                        std::scoped_lock lock{mutex};
+                        const auto it = connections.find(locked->handle);
+                        if (it != connections.end() && it->second == locked) {
+                            removed_active = true;
+                            retired_connections.push_back(std::move(it->second));
+                            connections.erase(it);
+                        }
+                    }
+                    if (!removed_active) {
+                        return;
+                    }
+                    JoyCon2BleTransportCallbacks cb;
+                    {
+                        std::scoped_lock lock{cb_mutex};
+                        cb = callbacks;
+                    }
+                    if (was_connected) {
+                        if (cb.on_disconnected) {
+                            cb.on_disconnected(locked->handle, "Bluetooth connection lost.");
+                        }
+                    } else if (cb.on_connect_failed) {
+                        cb.on_connect_failed(locked->handle, "Bluetooth connection lost.");
+                    }
+                });
             {
                 std::scoped_lock lock{conn->mutex};
+                if (conn->stopping) {
+                    return fail({});
+                }
                 conn->connected = true;
             }
             JoyCon2BleTransportCallbacks cb;

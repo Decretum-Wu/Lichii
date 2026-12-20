@@ -148,7 +148,10 @@ private:
         HandshakeStage handshake{HandshakeStage::None};
         Clock::time_point stage_sent_at{};
         int stage_retries{};
+        u64 session_generation{};
         Clock::time_point connected_at{};
+        Clock::time_point ready_at{};
+        Clock::time_point motion_attempt_at{};
         Clock::time_point last_report_at{};
         bool received_any_report{};
 
@@ -215,6 +218,8 @@ private:
     std::chrono::milliseconds candidate_ttl;
     std::chrono::milliseconds imu_fallback_timeout;
 
+    // Lock ordering: publish_mutex[side] -> state_mutex (never reversed).
+    std::array<std::mutex, 2> publish_mutex;
     mutable std::mutex state_mutex;
     BluetoothAvailability availability{BluetoothAvailability::Unknown};
     std::string availability_detail;

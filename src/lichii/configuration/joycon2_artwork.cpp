@@ -110,9 +110,11 @@ JoyCon2HeroWidget::JoyCon2HeroWidget(QWidget* parent) : QWidget(parent) {
 }
 
 void JoyCon2HeroWidget::SetPose(HeroPose pose, bool animate) {
-    const bool changed = current_pose != pose;
+    if (current_pose == pose) {
+        return;
+    }
     current_pose = pose;
-    if (changed && animate && !reduced_motion &&
+    if (animate && !reduced_motion &&
         (pose == HeroPose::EdgeLeft || pose == HeroPose::EdgeRight)) {
         turn_anim.stop();
         turn_anim.setStartValue(0.0);

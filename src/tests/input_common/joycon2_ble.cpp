@@ -223,7 +223,7 @@ TEST_CASE("JoyCon2Ble: independent buttons, right stick slot, motion, wrap and d
           "[input_common]") {
     auto mock_ptr = std::make_unique<MockJoyCon2Transport>();
     auto* mock = mock_ptr.get();
-    JoyCon2Ble driver{"joycon2ble", std::move(mock_ptr), std::chrono::milliseconds{80},
+    JoyCon2Ble driver{"joycon2ble", std::move(mock_ptr), std::chrono::milliseconds{5000},
                       std::chrono::milliseconds{8000}, std::chrono::milliseconds{500}};
 
     REQUIRE(driver.StartDiscovery());
@@ -325,11 +325,72 @@ TEST_CASE("JoyCon2Ble: independent buttons, right stick slot, motion, wrap and d
     REQUIRE(driver.GetButton(JoyCon2Ble::IdentifierForSide(JoyCon2Side::Left),
                              static_cast<int>(Settings::NativeButton::SRLeft)));
 
-    // Stale watchdog timeout neutralizes Left when reports stop arriving.
-    std::this_thread::sleep_for(std::chrono::milliseconds{120});
+    REQUIRE(driver.GetButton(JoyCon2Ble::IdentifierForSide(JoyCon2Side::Left),
+                             static_cast<int>(Settings::NativeButton::SRLeft)));
+}
+
+TEST_CASE("JoyCon2Ble: stale report watchdog and no-first-report deadline", "[input_common]") {
+    auto mock_ptr = std::make_unique<MockJoyCon2Transport>();
+    auto* mock = mock_ptr.get();
+    JoyCon2Ble driver{"joycon2ble", std::move(mock_ptr), std::chrono::milliseconds{60},
+                      std::chrono::milliseconds{8000}, std::chrono::milliseconds{500}};
+
+    REQUIRE(driver.StartDiscovery());
+    mock->cb.on_candidate({"left-silent", JoyCon2Side::Left, -50});
+    REQUIRE(driver.ConfirmCandidate("left-silent"));
+    mock->cb.on_candidate({"right-drop", JoyCon2Side::Right, -50});
+    REQUIRE(driver.ConfirmCandidate("right-drop"));
+
+    // Right receives one valid report with A pressed, then goes silent -> stale_timeout (60ms).
+    // Left never receives any input report -> first_report_timeout (120ms).
+    mock->cb.on_input_report(
+        "right-drop",
+        MakeBleReport(JoyCon2Side::Right, Button::A, 0x800, 0x800, 1000, {0, 0, 4096}, {0, 0, 0}));
+    REQUIRE(driver.GetButton(JoyCon2Ble::IdentifierForSide(JoyCon2Side::Right),
+                             static_cast<int>(Settings::NativeButton::A)));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds{170});
     driver.Tick();
-    snap = driver.GetSnapshot();
+    const auto snap = driver.GetSnapshot();
+    REQUIRE(snap.right.status == JoyCon2HandStatus::Error);
+    REQUIRE_FALSE(driver.GetButton(JoyCon2Ble::IdentifierForSide(JoyCon2Side::Right),
+                                   static_cast<int>(Settings::NativeButton::A)));
     REQUIRE(snap.left.status == JoyCon2HandStatus::Error);
-    REQUIRE_FALSE(driver.GetButton(JoyCon2Ble::IdentifierForSide(JoyCon2Side::Left),
-                                   static_cast<int>(Settings::NativeButton::SRLeft)));
+}
+
+TEST_CASE("JoyCon2Ble: RetryMotion starts fresh fallback window and keeps hand connected",
+          "[input_common]") {
+    auto mock_ptr = std::make_unique<MockJoyCon2Transport>();
+    auto* mock = mock_ptr.get();
+    JoyCon2Ble driver{"joycon2ble", std::move(mock_ptr), std::chrono::milliseconds{5000},
+                      std::chrono::milliseconds{8000}, std::chrono::milliseconds{120}};
+
+    REQUIRE(driver.StartDiscovery());
+    mock->cb.on_candidate({"left-imu", JoyCon2Side::Left, -50});
+    REQUIRE(driver.ConfirmCandidate("left-imu"));
+    mock->cb.on_input_report(
+        "left-imu",
+        MakeBleReport(JoyCon2Side::Left, Button::L, 0x800, 0x800, 1000, {0, 0, 0}, {0, 0, 0}));
+
+    // Wait past initial imu_fallback_timeout so Left falls back to ButtonsOnly.
+    std::this_thread::sleep_for(std::chrono::milliseconds{160});
+    driver.Tick();
+    REQUIRE(driver.GetSnapshot().left.motion_status == JoyCon2MotionStatus::ButtonsOnly);
+
+    // RetryMotion must start a FRESH fallback window (not snap back to ButtonsOnly immediately).
+    REQUIRE(driver.RetryMotion(JoyCon2Side::Left));
+    driver.Tick();
+    REQUIRE(driver.GetSnapshot().left.status == JoyCon2HandStatus::Connected);
+    REQUIRE(driver.GetSnapshot().left.motion_status == JoyCon2MotionStatus::Waiting);
+
+    // A zero-IMU report inside the fresh window stays Waiting, and after the fresh window
+    // expires it cleanly falls back to ButtonsOnly again.
+    mock->cb.on_input_report(
+        "left-imu",
+        MakeBleReport(JoyCon2Side::Left, Button::L, 0x800, 0x800, 9000, {0, 0, 0}, {0, 0, 0}));
+    REQUIRE(driver.GetSnapshot().left.motion_status == JoyCon2MotionStatus::Waiting);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds{160});
+    driver.Tick();
+    REQUIRE(driver.GetSnapshot().left.motion_status == JoyCon2MotionStatus::ButtonsOnly);
 }

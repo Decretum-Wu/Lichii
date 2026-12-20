@@ -459,6 +459,7 @@ bool JoyCon2Ble::RetryMotion(Switch2::JoyCon2Side side) {
         if (hand.status != JoyCon2HandStatus::Connected || hand.handle.empty()) {
             return false;
         }
+        const auto now = Clock::now();
         hand.zero_imu_reports = 0;
         hand.nonzero_imu_reports = 0;
         hand.has_last_imu_timestamp = false;
@@ -468,9 +469,10 @@ bool JoyCon2Ble::RetryMotion(Switch2::JoyCon2Side side) {
         hand.accumulated_gyro_deg = 0.0f;
         hand.motion_progress = 0.0f;
         hand.motion_status = JoyCon2MotionStatus::Waiting;
+        hand.motion_attempt_at = now;
         hand.handshake = HandshakeStage::SetFeatureMask;
         hand.stage_retries = 0;
-        write = BuildStageCommandLocked(hand, Clock::now());
+        write = BuildStageCommandLocked(hand, now);
     }
     bool ok = false;
     if (transport && write) {
@@ -574,14 +576,17 @@ void JoyCon2Ble::NotifyStateChanged() {
 }
 
 void JoyCon2Ble::NeutralizeHand(Switch2::JoyCon2Side side) {
+    std::scoped_lock pub_lock{publish_mutex[SideIndex(side)]};
     ResetControllerInput(IdentifierForSide(side));
 }
 
 void JoyCon2Ble::ResetHandStateLocked(HandSession& hand, JoyCon2HandStatus new_status,
                                       std::string error_msg) {
     const auto side = hand.side;
+    const u64 next_generation = hand.session_generation + 1;
     hand = HandSession{};
     hand.side = side;
+    hand.session_generation = next_generation;
     hand.status = new_status;
     hand.motion_status = JoyCon2MotionStatus::Unavailable;
     hand.error_message = std::move(error_msg);
@@ -646,6 +651,8 @@ void JoyCon2Ble::OnConnected(const std::string& handle, Switch2::JoyCon2Side sid
         hand.status = JoyCon2HandStatus::Configuring;
         hand.motion_status = JoyCon2MotionStatus::Waiting;
         hand.connected_at = now;
+        hand.ready_at = now;
+        hand.motion_attempt_at = now;
         hand.last_report_at = now;
         hand.handshake = HandshakeStage::ReadFactoryStick;
         hand.stage_retries = 0;
@@ -778,6 +785,7 @@ void JoyCon2Ble::AdvanceHandshakeLocked(HandSession& hand, std::vector<PendingWr
         hand.handshake = HandshakeStage::Done;
         if (hand.status == JoyCon2HandStatus::Configuring) {
             hand.status = JoyCon2HandStatus::Connected;
+            hand.ready_at = now;
         }
         return;
     case HandshakeStage::None:
@@ -883,6 +891,7 @@ void JoyCon2Ble::OnInputReport(const std::string& handle, std::span<const u8> da
     }
 
     Switch2::JoyCon2Side side{};
+    u64 published_generation{};
     f32 stick_x{};
     f32 stick_y{};
     u32 buttons{};
@@ -1062,27 +1071,44 @@ void JoyCon2Ble::OnInputReport(const std::string& handle, std::span<const u8> da
             if (target->motion_status == JoyCon2MotionStatus::Waiting &&
                 target->handshake == HandshakeStage::Done &&
                 (target->zero_imu_reports >= 25 ||
-                 now - target->connected_at >= imu_fallback_timeout)) {
+                 now - target->motion_attempt_at >= imu_fallback_timeout)) {
                 target->motion_status = JoyCon2MotionStatus::ButtonsOnly;
                 state_notable = true;
             }
         }
+        published_generation = target->session_generation;
     }
 
-    const auto id = IdentifierForSide(side);
-    for (const auto& binding : ButtonsForSide(side)) {
-        SetButton(id, static_cast<int>(binding.button), (buttons & binding.mask) != 0);
-    }
-    if (side == Switch2::JoyCon2Side::Left) {
-        SetButton(id, GripLeftButtonId, (buttons & Switch2::Button::GL) != 0);
-    } else {
-        SetButton(id, GripRightButtonId, (buttons & Switch2::Button::GR) != 0);
-        SetButton(id, ButtonCId, (buttons & Switch2::Button::C) != 0);
-    }
-    SetAxis(id, 0, stick_x);
-    SetAxis(id, 1, stick_y);
-    if (motion_out) {
-        SetMotion(id, 0, *motion_out);
+    {
+        // Serialize report publication with NeutralizeHand() and re-verify session generation so
+        // a report parsed right before a disconnect can never restore input after neutralization.
+        std::scoped_lock pub_lock{publish_mutex[SideIndex(side)]};
+        bool still_active = false;
+        {
+            std::scoped_lock lock{state_mutex};
+            const auto& hand = hands[SideIndex(side)];
+            still_active =
+                hand.session_generation == published_generation &&
+                (hand.status == JoyCon2HandStatus::Configuring ||
+                 hand.status == JoyCon2HandStatus::Connected);
+        }
+        if (still_active) {
+            const auto id = IdentifierForSide(side);
+            for (const auto& binding : ButtonsForSide(side)) {
+                SetButton(id, static_cast<int>(binding.button), (buttons & binding.mask) != 0);
+            }
+            if (side == Switch2::JoyCon2Side::Left) {
+                SetButton(id, GripLeftButtonId, (buttons & Switch2::Button::GL) != 0);
+            } else {
+                SetButton(id, GripRightButtonId, (buttons & Switch2::Button::GR) != 0);
+                SetButton(id, ButtonCId, (buttons & Switch2::Button::C) != 0);
+            }
+            SetAxis(id, 0, stick_x);
+            SetAxis(id, 1, stick_y);
+            if (motion_out) {
+                SetMotion(id, 0, *motion_out);
+            }
+        }
     }
 
     if (state_notable) {
@@ -1109,8 +1135,10 @@ void JoyCon2Ble::Tick() {
             }
         }
 
+        const auto first_report_timeout = stale_timeout * 2;
         for (auto& hand : hands) {
-            if (hand.status == JoyCon2HandStatus::Configuring &&
+            if ((hand.status == JoyCon2HandStatus::Configuring ||
+                 hand.status == JoyCon2HandStatus::Connected) &&
                 hand.handshake != HandshakeStage::None && hand.handshake != HandshakeStage::Done &&
                 now - hand.stage_sent_at >= StageTimeout) {
                 if (hand.stage_retries < MaxStageRetries) {
@@ -1136,7 +1164,7 @@ void JoyCon2Ble::Tick() {
                  hand.status == JoyCon2HandStatus::Connected) &&
                 hand.motion_status == JoyCon2MotionStatus::Waiting &&
                 hand.handshake == HandshakeStage::Done &&
-                now - hand.connected_at >= imu_fallback_timeout) {
+                now - hand.motion_attempt_at >= imu_fallback_timeout) {
                 hand.motion_status = JoyCon2MotionStatus::ButtonsOnly;
                 notify = true;
             }
@@ -1148,6 +1176,13 @@ void JoyCon2Ble::Tick() {
                 neutralized.push_back(hand.side);
                 ResetHandStateLocked(hand, JoyCon2HandStatus::Error,
                                      "Stopped receiving input from this controller.");
+                notify = true;
+            } else if (hand.status == JoyCon2HandStatus::Connected && !hand.received_any_report &&
+                       now - hand.ready_at > first_report_timeout) {
+                disconnects.push_back(hand.handle);
+                neutralized.push_back(hand.side);
+                ResetHandStateLocked(hand, JoyCon2HandStatus::Error,
+                                     "Controller connected but did not send input reports.");
                 notify = true;
             }
         }

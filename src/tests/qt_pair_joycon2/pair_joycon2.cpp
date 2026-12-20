@@ -154,6 +154,7 @@ private slots:
         bool global_motion = false;
         int assigned_player = -1;
         int assigned_mode = -1;
+        bool assign_should_succeed = true;
         bool closed = false;
 
         PairJoyCon2Page page{
@@ -167,6 +168,9 @@ private slots:
                 .enable_global_motion = [&] { global_motion = true; },
                 .assign_to_player =
                     [&](int p, int mode) {
+                        if (!assign_should_succeed) {
+                            return false;
+                        }
                         assigned_player = p;
                         assigned_mode = mode;
                         return true;
@@ -241,11 +245,40 @@ private slots:
         QVERIFY(page.CanContinueToReady());
         MaybeRender(page, QStringLiteral("04-check-live-dark.png"));
 
+        // Explicit Back to Connect with both hands live must NOT auto-advance back to Check
+        page.GoBackToConnect();
+        QCOMPARE(page.CurrentStep(), PairJoyCon2Page::Step::Connect);
+        page.RefreshFromBackend();
+        QCOMPARE(page.CurrentStep(), PairJoyCon2Page::Step::Connect);
+        page.GoToCheck();
+        // Re-verify shoulder + tilt after ResetChecks so Ready stays strictly gated
+        mock->cb.on_input_report(
+            "left-ok", MakeBleReport(JoyCon2Side::Left, Button::L, 0xB00, 0x900, 17000,
+                                     {0, 0, 4096}, {0, 0, 0}));
+        mock->cb.on_input_report(
+            "left-ok", MakeBleReport(JoyCon2Side::Left, Button::L, 0xB00, 0x900, 25000,
+                                     {2100, 0, 3500}, {500, 0, 0}));
+        mock->cb.on_input_report(
+            "right-ok", MakeBleReport(JoyCon2Side::Right, Button::R | Button::A, 0x600, 0xA00,
+                                      17000, {0, 0, 4096}, {0, 0, 0}));
+        mock->cb.on_input_report(
+            "right-ok", MakeBleReport(JoyCon2Side::Right, Button::R | Button::A, 0x600, 0xA00,
+                                      25000, {-2100, 0, 3500}, {-500, 0, 0}));
+        page.RefreshFromBackend();
+
         // Ready step with explicit player slot & replacement preview
         page.GoToReady();
         QCOMPARE(page.CurrentStep(), PairJoyCon2Page::Step::Ready);
         page.SetTargetPlayer(1); // Player 2
         MaybeRender(page, QStringLiteral("05-ready-assign-dark.png"));
+
+        // Failed assignment keeps the setup page open instead of silently closing
+        assign_should_succeed = false;
+        page.ApplyAssignment();
+        QCOMPARE(assigned_player, -1);
+        QVERIFY(!closed);
+        QCOMPARE(page.CurrentStep(), PairJoyCon2Page::Step::Ready);
+        assign_should_succeed = true;
 
         // Cancel leaves assignment untouched
         page.CancelFlow();

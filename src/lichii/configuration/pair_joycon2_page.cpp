@@ -77,6 +77,7 @@ PairJoyCon2Page::~PairJoyCon2Page() {
 
 void PairJoyCon2Page::SetTargetPlayer(int player_index) {
     target_player = std::clamp(player_index, 0, 7);
+    assignment_error.clear();
     if (player_combo && player_combo->currentIndex() != target_player) {
         player_combo->blockSignals(true);
         player_combo->setCurrentIndex(target_player);
@@ -90,6 +91,7 @@ void PairJoyCon2Page::OnPageActivated() {
     buttons_only_consented = false;
     skip_tilt_consented = false;
     auto_advanced_to_check = false;
+    assignment_error.clear();
     if (driver) {
         const auto avail = driver->RefreshBluetoothAvailability();
         const auto snap = driver->GetSnapshot();
@@ -537,20 +539,8 @@ QWidget* PairJoyCon2Page::BuildCheckPane() {
     back_to_connect_btn = new Spotlight::PillButton(
         tr("Back to Connect"), QStringLiteral("arrow-left"), Spotlight::PillButton::Kind::Control,
         36, pane);
-    connect(back_to_connect_btn, &QAbstractButton::clicked, this, [this] {
-        single_hand_chosen = false;
-        buttons_only_consented = false;
-        skip_tilt_consented = false;
-        SetStep(Step::Connect);
-        if (driver) {
-            const auto snap = driver->GetSnapshot();
-            if (!snap.direct_conflict && snap.availability == BluetoothAvailability::Ready &&
-                !(HandIsLive(snap.left.status) && HandIsLive(snap.right.status))) {
-                driver->StartDiscovery();
-            }
-        }
-        RefreshFromBackend();
-    });
+    connect(back_to_connect_btn, &QAbstractButton::clicked, this,
+            &PairJoyCon2Page::GoBackToConnect);
 
     to_ready_btn = new Spotlight::PillButton(
         tr("Continue"), QStringLiteral("caret-right"), Spotlight::PillButton::Kind::Accent, 36,
@@ -612,8 +602,9 @@ QWidget* PairJoyCon2Page::BuildReadyPane() {
     layout->addWidget(summary_card);
 
     auto* session_hint = Spotlight::SettingsPage::Note(
-        tr("Other players, saved controller profiles, and system Bluetooth settings are not "
-           "changed. Cancel keeps this player as it is."));
+        tr("Saved controller profiles and system Bluetooth settings are not changed (assigning a "
+           "later player slot may also connect preceding slots). Cancel keeps this player as it "
+           "is."));
     layout->addWidget(session_hint);
 
     auto* actions = new QHBoxLayout();
@@ -628,6 +619,7 @@ QWidget* PairJoyCon2Page::BuildReadyPane() {
     back_to_check_btn = new Spotlight::PillButton(
         tr("Back"), QStringLiteral("arrow-left"), Spotlight::PillButton::Kind::Control, 38, pane);
     connect(back_to_check_btn, &QAbstractButton::clicked, this, [this] {
+        assignment_error.clear();
         SetStep(Step::Check);
         RefreshFromBackend();
     });
@@ -741,6 +733,24 @@ void PairJoyCon2Page::AcceptSkipTilt() {
     RefreshFromBackend();
 }
 
+void PairJoyCon2Page::GoBackToConnect() {
+    single_hand_chosen = false;
+    buttons_only_consented = false;
+    skip_tilt_consented = false;
+    assignment_error.clear();
+    // Suppress automatic return to Check so users can reach per-hand Disconnect actions.
+    auto_advanced_to_check = true;
+    SetStep(Step::Connect);
+    if (driver) {
+        const auto snap = driver->GetSnapshot();
+        if (!snap.direct_conflict && snap.availability == BluetoothAvailability::Ready &&
+            !(HandIsLive(snap.left.status) && HandIsLive(snap.right.status))) {
+            driver->StartDiscovery();
+        }
+    }
+    RefreshFromBackend();
+}
+
 void PairJoyCon2Page::GoToCheck() {
     buttons_only_consented = false;
     skip_tilt_consented = false;
@@ -774,10 +784,18 @@ void PairJoyCon2Page::ApplyAssignment() {
         return;
     }
     driver->StopDiscovery();
-    driver->SetPlayerLedIndex(target_player);
-    if (callbacks.assign_to_player) {
-        callbacks.assign_to_player(target_player, pad_mode);
+    const bool assigned =
+        !callbacks.assign_to_player || callbacks.assign_to_player(target_player, pad_mode);
+    if (!assigned) {
+        assignment_error =
+            tr("Could not assign Joy-Con 2 to Player %1. Choose another player slot or verify "
+               "the controller style in Controls.")
+                .arg(target_player + 1);
+        RefreshFromBackend();
+        return;
     }
+    assignment_error.clear();
+    driver->SetPlayerLedIndex(target_player);
     if (callbacks.close_page) {
         callbacks.close_page();
     }
@@ -888,7 +906,11 @@ void PairJoyCon2Page::RefreshFromBackend() {
     const bool left_live = HandIsLive(snap.left.status);
     const bool right_live = HandIsLive(snap.right.status);
 
-    // Auto-advance smoothly from Connect to Check once both hands are connected and ready
+    // Re-arm auto-advance whenever fewer than two hands are connected so a newly completed
+    // pair still advances smoothly, while an explicit Back to Connect stays on Connect.
+    if (!(left_live && right_live)) {
+        auto_advanced_to_check = false;
+    }
     if (current_step == Step::Connect && left_live && right_live && !auto_advanced_to_check) {
         auto_advanced_to_check = true;
         if (driver) {
@@ -927,6 +949,13 @@ void PairJoyCon2Page::UpdateRecoveryBanner(const InputCommon::JoyCon2BleSnapshot
         open_bt_settings_btn->setVisible(snap.availability != BluetoothAvailability::Unavailable);
         recovery_actions_bar->show();
         start_search_btn->setEnabled(false);
+        return;
+    }
+
+    if (!assignment_error.isEmpty()) {
+        recovery_banner->Set(assignment_error, Spotlight::StatusBanner::Tone::Warning);
+        recovery_actions_bar->hide();
+        start_search_btn->setEnabled(true);
         return;
     }
 
@@ -1056,8 +1085,14 @@ void PairJoyCon2Page::UpdateConnectPane(const InputCommon::JoyCon2BleSnapshot& s
     }
 
     // Determine which unconnected hand is the primary active search target
-    const bool searching_left = snap.scanning && !left_live && !left_cand && !right_cand;
-    const bool searching_right = snap.scanning && left_live && !right_live && !right_cand;
+    const bool left_busy = snap.left.status == JoyCon2HandStatus::Connecting ||
+                           snap.left.status == JoyCon2HandStatus::Configuring;
+    const bool right_busy = snap.right.status == JoyCon2HandStatus::Connecting ||
+                            snap.right.status == JoyCon2HandStatus::Configuring;
+    const bool searching_left =
+        snap.scanning && !left_live && !left_busy && !left_cand && !right_cand;
+    const bool searching_right =
+        snap.scanning && left_live && !right_live && !right_busy && !right_cand;
 
     const auto update_card = [&](HandCardWidgets& widgets,
                                  const InputCommon::JoyCon2HandSnapshot& hand, bool is_cand,
@@ -1083,6 +1118,12 @@ void PairJoyCon2Page::UpdateConnectPane(const InputCommon::JoyCon2BleSnapshot& s
             widgets.status->setText(tr("Connecting…"));
             Spotlight::SetTextColor(widgets.status, Spotlight::Color::Info());
             widgets.detail->setText(tr("Setting up direct Bluetooth session"));
+            widgets.action_btn->setText(tr("Cancel"));
+            widgets.action_btn->show();
+        } else if (hand.status == JoyCon2HandStatus::Configuring) {
+            widgets.status->setText(tr("Setting up…"));
+            Spotlight::SetTextColor(widgets.status, Spotlight::Color::Info());
+            widgets.detail->setText(tr("Finishing controller setup"));
             widgets.action_btn->setText(tr("Cancel"));
             widgets.action_btn->show();
         } else if (err) {
