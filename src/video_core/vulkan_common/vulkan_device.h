@@ -283,7 +283,8 @@ template <typename SupportsPresent>
         if (main && (!has_surface || present)) {
             return {index, index};
         }
-        if (main && !result.graphics) {
+        // With separate presentation, leave room for extra queues such as Streamline's.
+        if (main && (!result.graphics || family.queueCount > families[*result.graphics].queueCount)) {
             result.graphics = index;
         }
         if (present && !result.present) {

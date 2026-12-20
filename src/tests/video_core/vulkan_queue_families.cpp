@@ -39,6 +39,21 @@ TEST_CASE("Vulkan permits a separate present family in either order", "[queue_fa
     }
 }
 
+TEST_CASE("Vulkan prefers the largest main family for split presentation", "[queue_families]") {
+    const std::array families{Family(Both), Family(Both, 16), Family(Both, 16), Family(Graphics, 32)};
+    const auto split = Vulkan::SelectQueueFamilies(families, true, [](u32 i) { return i == 3; });
+    REQUIRE(split.graphics == 1);
+    REQUIRE(split.present == 3);
+
+    const auto unified = Vulkan::SelectQueueFamilies(families, true, [](u32 i) { return i == 0; });
+    REQUIRE(unified.graphics == 0);
+    REQUIRE(unified.present == 0);
+
+    const auto headless = Vulkan::SelectQueueFamilies(families, false, [](u32) { return false; });
+    REQUIRE(headless.graphics == 0);
+    REQUIRE(headless.present == 0);
+}
+
 TEST_CASE("Vulkan rejects empty and incomplete main families", "[queue_families]") {
     const std::array families{Family(Both, 0), Family(Compute), Family(Graphics)};
     const auto selected = Vulkan::SelectQueueFamilies(families, true, [](u32 i) {
