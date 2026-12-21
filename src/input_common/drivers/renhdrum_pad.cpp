@@ -224,8 +224,6 @@ private:
         constexpr int size = RENHDRUM_VALVE_GRIP_MODE_REPORT_SIZE;
         const int left = SDL_hid_write(hid, reports.data(), size);
         const int right = SDL_hid_write(hid, reports.data() + size, size);
-        // Windows HIDAPI pads each 4-byte mode command to the device's output report
-        // length (64 bytes on the receiver) and returns the padded count.
         return left >= size && right >= size;
     }
 
