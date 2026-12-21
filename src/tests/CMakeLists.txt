@@ -506,6 +506,7 @@ if (TARGET dynarmic::dynarmic)
             set_property(SOURCE core/jit_shared_cache.cpp APPEND PROPERTY
                 COMPILE_DEFINITIONS DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT)
         endif()
+        target_sources(tests PRIVATE core/jit_fdiv_2s.cpp)
 
         # The shared code cache test on its own for ThreadSanitizer: configure a separate build with
         # -DCMAKE_C_FLAGS=-fsanitize=thread -DCMAKE_CXX_FLAGS=-fsanitize=thread (dynarmic must be
