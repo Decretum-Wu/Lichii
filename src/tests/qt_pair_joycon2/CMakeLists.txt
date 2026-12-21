@@ -40,5 +40,8 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND DBUS1_FOUND AND TARGET Qt6::DBus)
         add_executable(qt_joycon2_bluez_tests bluez.cpp)
         target_link_libraries(qt_joycon2_bluez_tests PRIVATE input_common Qt6::DBus Qt6::Test)
         add_test(NAME qt_joycon2_bluez COMMAND qt_joycon2_bluez_tests ${DBUS_DAEMON})
+        add_test(NAME qt_joycon2_bluez_pause COMMAND qt_joycon2_bluez_tests ${DBUS_DAEMON})
+        set_tests_properties(qt_joycon2_bluez_pause PROPERTIES
+            ENVIRONMENT "LICHII_JOYCON2_BLUEZ_PAUSE_SCAN=1")
     endif()
 endif()

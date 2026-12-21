@@ -456,10 +456,29 @@ private:
     };
 
     enum class LinkPhase {
+        WaitingForScan,
         Connecting,
         ResolvingServices,
         Ready,
     };
+
+    enum class ScanState {
+        Inactive,
+        Active,
+        Pausing,
+        Paused,
+        Resuming,
+    };
+
+    const char* DiscoveryStatus() const {
+        if (scan_state == ScanState::Pausing) {
+            return "pausing";
+        }
+        if (scan_state == ScanState::Resuming) {
+            return "resuming";
+        }
+        return scan_state == ScanState::Active ? "true" : "false";
+    }
 
     struct Link {
         std::string handle;
@@ -545,6 +564,12 @@ private:
         if (!bus) {
             return;
         }
+        if (scan_change) {
+            dbus_pending_call_cancel(scan_change);
+            dbus_pending_call_unref(scan_change);
+            scan_change = nullptr;
+        }
+        scan_state = ScanState::Inactive;
         dbus_connection_remove_filter(bus, &StaticDBusFilter, this);
         dbus_connection_close(bus);
         dbus_connection_unref(bus);
@@ -685,14 +710,20 @@ private:
     }
 
     bool StartScanOnWorker() {
+        if (scan_state == ScanState::Pausing || scan_state == ScanState::Paused ||
+            scan_state == ScanState::Resuming) {
+            scanning = true;
+            return true;
+        }
         std::string detail;
         const auto avail = ProbeAdapterOnWorker(detail);
         EmitAvailability(avail, detail);
         if (avail != BluetoothAvailability::Ready || adapter_path.empty()) {
             return false;
         }
-        LOG_INFO(Input, "Joy-Con 2 BlueZ search: own discovery={}, adapter Discovering={}",
-                 started_discovery, StateText(adapter_discovering));
+        LOG_INFO(Input, "Joy-Con 2 BlueZ search: own discovery={}, adapter Discovering={}, "
+                        "pause scan during setup={}",
+                 DiscoveryStatus(), StateText(adapter_discovering), pause_scan);
         DBusError err;
         dbus_error_init(&err);
         CallSync(
@@ -722,7 +753,7 @@ private:
             dbus_error_free(&err);
         } else {
             dbus_error_free(&err);
-            started_discovery = true;
+            scan_state = ScanState::Active;
         }
 
         scanning = true;
@@ -732,11 +763,13 @@ private:
 
     void StopScanOnWorker() {
         scanning = false;
-        if (!bus || !started_discovery || adapter_path.empty()) {
-            started_discovery = false;
+        if (scan_state != ScanState::Active) {
             return;
         }
-        started_discovery = false;
+        scan_state = ScanState::Inactive;
+        if (!bus || adapter_path.empty()) {
+            return;
+        }
         DBusError err;
         dbus_error_init(&err);
         CallSync(adapter_path.c_str(), AdapterIface, "StopDiscovery", nullptr, err, 1500);
@@ -789,8 +822,21 @@ private:
         link->handle = handle;
         link->device_path = path_it->second;
         link->side = side;
-        link->phase = LinkPhase::Connecting;
+        links.emplace(handle, link);
+        if (pause_scan && scan_state != ScanState::Inactive) {
+            link->phase = LinkPhase::WaitingForScan;
+            return true;
+        }
+        if (!BeginConnect(link)) {
+            links.erase(handle);
+            return false;
+        }
+        return true;
+    }
 
+    bool BeginConnect(const std::shared_ptr<Link>& link) {
+        link->phase = LinkPhase::Connecting;
+        link->started = Clock::now();
         DBusMsgPtr msg{dbus_message_new_method_call(BluezService, link->device_path.c_str(),
                                                     DeviceIface, "Connect")};
         if (!msg) {
@@ -800,14 +846,13 @@ private:
         if (!dbus_connection_send_with_reply(bus, msg.get(), &pending, 10000) || !pending) {
             return false;
         }
-        auto* ctx = new PendingConnectContext{this, handle};
+        auto* ctx = new PendingConnectContext{this, link->handle};
         dbus_pending_call_set_notify(
             pending, &StaticConnectReply, ctx,
             [](void* data) { delete static_cast<PendingConnectContext*>(data); });
         link->pending_connect = pending;
-        links.emplace(handle, link);
         LOG_INFO(Input, "Joy-Con 2 BlueZ {} Connect: own discovery={}, adapter Discovering={}",
-                 link->Hand(), started_discovery, StateText(adapter_discovering));
+                 link->Hand(), DiscoveryStatus(), StateText(adapter_discovering));
         dbus_connection_flush(bus);
         return true;
     }
@@ -1041,6 +1086,9 @@ private:
         }
         auto link = std::move(it->second);
         links.erase(it);
+        if (link->phase == LinkPhase::WaitingForScan) {
+            return;
+        }
         if (link->pending_connect) {
             dbus_pending_call_cancel(link->pending_connect);
             dbus_pending_call_unref(link->pending_connect);
@@ -1308,7 +1356,7 @@ private:
                         if (key == "Discovering") {
                             adapter_discovering = flag != FALSE;
                             LOG_INFO(Input, "Joy-Con 2 BlueZ own discovery={}, adapter Discovering={}",
-                                     started_discovery, StateText(adapter_discovering));
+                                     DiscoveryStatus(), StateText(adapter_discovering));
                         } else {
                             EmitAvailability(flag ? BluetoothAvailability::Ready
                                                   : BluetoothAvailability::PoweredOff,
@@ -1332,8 +1380,8 @@ private:
             if (now >= link->deadline) {
                 LOG_WARNING(Input, "Joy-Con 2 BlueZ {} +{} ms GATT timeout: {}; own discovery={}, "
                                    "adapter Discovering={}",
-                            link->Hand(), link->ElapsedMs(), link->last_probe, started_discovery,
-                            StateText(adapter_discovering));
+                            link->Hand(), link->ElapsedMs(), link->last_probe,
+                            DiscoveryStatus(), StateText(adapter_discovering));
                 links.erase(link->handle);
                 DisconnectDevicePath(link->device_path);
                 const auto* reason = link->resolved.value_or(false)
@@ -1342,6 +1390,90 @@ private:
                 EmitConnectFailed(link->handle, reason);
             } else if (now >= link->next_probe) {
                 TryResolveAndSubscribe(link);
+            }
+        }
+    }
+
+    bool ChangeScanForSetup(ScanState change) {
+        const auto* method = change == ScanState::Pausing ? "StopDiscovery" : "StartDiscovery";
+        DBusMsgPtr msg{dbus_message_new_method_call(BluezService, adapter_path.c_str(),
+                                                    AdapterIface, method)};
+        if (!msg || !dbus_connection_send_with_reply(bus, msg.get(), &scan_change, 2500) ||
+            !scan_change) {
+            return false;
+        }
+        scan_state = change;
+        return true;
+    }
+
+    void ScanResumeFailed() {
+        scan_state = ScanState::Inactive;
+        if (scanning) {
+            scanning = false;
+            EmitAvailability(BluetoothAvailability::Unavailable,
+                             "BlueZ could not resume controller discovery.");
+        }
+    }
+
+    void CheckScanForSetup() {
+        if (scan_change) {
+            if (!dbus_pending_call_get_completed(scan_change)) {
+                return;
+            }
+            DBusMsgPtr reply{dbus_pending_call_steal_reply(scan_change)};
+            dbus_pending_call_unref(scan_change);
+            scan_change = nullptr;
+            const bool ok =
+                reply && dbus_message_get_type(reply.get()) == DBUS_MESSAGE_TYPE_METHOD_RETURN;
+            const bool pausing = scan_state == ScanState::Pausing;
+            LOG_INFO(Input, "Joy-Con 2 BlueZ {} own discovery: {}", pausing ? "pause" : "resume",
+                     ok ? "success" : "failed");
+            if (pausing) {
+                scan_state = ok ? ScanState::Paused : ScanState::Active;
+            } else if (ok) {
+                scan_state = ScanState::Active;
+            } else {
+                ScanResumeFailed();
+            }
+            if (!scanning && scan_state == ScanState::Active) {
+                StopScanOnWorker();
+            }
+            if (pausing && !ok) {
+                StartWaitingLinks();
+                return;
+            }
+        }
+
+        const bool waiting = std::ranges::any_of(links, [](const auto& entry) {
+            return entry.second->phase == LinkPhase::WaitingForScan;
+        });
+        if (waiting) {
+            if (scan_state == ScanState::Active && ChangeScanForSetup(ScanState::Pausing)) {
+                return;
+            }
+            StartWaitingLinks();
+        }
+        if (scan_state != ScanState::Paused) {
+            return;
+        }
+        if (std::ranges::any_of(links, [](const auto& entry) {
+                return entry.second->phase != LinkPhase::Ready;
+            })) {
+            return;
+        }
+        if (!scanning) {
+            scan_state = ScanState::Inactive;
+        } else if (!ChangeScanForSetup(ScanState::Resuming)) {
+            ScanResumeFailed();
+        }
+    }
+
+    void StartWaitingLinks() {
+        for (auto it = links.begin(); it != links.end();) {
+            auto link = (it++)->second;
+            if (link->phase == LinkPhase::WaitingForScan && !BeginConnect(link)) {
+                links.erase(link->handle);
+                EmitConnectFailed(link->handle, "Could not start a Bluetooth connection.");
             }
         }
     }
@@ -1363,6 +1495,9 @@ private:
                 fn();
             }
             if (bus) {
+                if (pause_scan) {
+                    CheckScanForSetup();
+                }
                 if (!dbus_connection_read_write_dispatch(bus, 20)) {
                     CloseBus();
                 } else {
@@ -1418,7 +1553,12 @@ private:
     std::string adapter_path;
     std::optional<bool> adapter_discovering;
     bool scanning{false};
-    bool started_discovery{false};
+    const bool pause_scan = [] {
+        const char* value = std::getenv("LICHII_JOYCON2_BLUEZ_PAUSE_SCAN");
+        return value && std::string_view{value} == "1";
+    }();
+    ScanState scan_state{ScanState::Inactive};
+    DBusPendingCall* scan_change{};
     u64 next_token{0};
     std::unordered_map<std::string, std::string> path_to_handle;
     std::unordered_map<std::string, std::string> handle_to_path;

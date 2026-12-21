@@ -63,14 +63,25 @@ public:
                 }
             }
             reply << QVariant::fromValue(objects);
+        } else if (call.member() == "StartDiscovery") {
+            ++starts;
+            discovering = true;
         } else if (call.member() == "Connect") {
+            ++connects;
+            scanning_at_connect = discovering;
             connected = true;
         } else if (call.member() == "StartNotify") {
+            scanning_at_notify = discovering;
             ++subscriptions;
         } else if (call.member() == "Disconnect") {
             connected = false;
         } else if (call.member() == "StopDiscovery") {
-            stopped = true;
+            ++stops;
+            if (hold_stop) {
+                pending_stop = reply;
+                return true;
+            }
+            discovering = false;
         }
         return bus.send(reply);
     }
@@ -80,7 +91,14 @@ public:
     bool drop{};
     bool early_resolved{};
     bool exposed{};
-    bool stopped{};
+    bool discovering{};
+    bool scanning_at_connect{};
+    bool scanning_at_notify{};
+    bool hold_stop{};
+    QDBusMessage pending_stop;
+    int starts{};
+    int stops{};
+    int connects{};
     int subscriptions{};
 };
 
@@ -90,14 +108,20 @@ private slots:
     void ServiceDiscovery_data() {
         QTest::addColumn<bool>("drop");
         QTest::addColumn<bool>("early_resolved");
-        QTest::newRow("late characteristics without resolved signal") << false << false;
-        QTest::newRow("resolved before characteristics are exported") << false << true;
-        QTest::newRow("disconnect while resolving") << true << false;
+        QTest::addColumn<bool>("cancel");
+        QTest::newRow("late characteristics without resolved signal") << false << false << false;
+        QTest::newRow("resolved before characteristics are exported") << false << true << false;
+        QTest::newRow("disconnect while resolving") << true << false << false;
+        if (qEnvironmentVariable("LICHII_JOYCON2_BLUEZ_PAUSE_SCAN") == "1") {
+            QTest::newRow("cancel while pausing") << false << false << true;
+        }
     }
 
     void ServiceDiscovery() {
         QFETCH(bool, drop);
         QFETCH(bool, early_resolved);
+        QFETCH(bool, cancel);
+        const bool pause = qEnvironmentVariable("LICHII_JOYCON2_BLUEZ_PAUSE_SCAN") == "1";
         FakeBluez bluez;
         bluez.drop = drop;
         bluez.early_resolved = early_resolved;
@@ -117,13 +141,33 @@ private slots:
         QTRY_VERIFY(driver.GetSnapshot().pending_candidate.has_value());
         const auto candidate = driver.GetSnapshot().pending_candidate;
         QVERIFY(candidate);
+        bluez.hold_stop = pause;
         QVERIFY(driver.ConfirmCandidate(candidate->handle));
-        const auto expected = drop ? JoyCon2HandStatus::Error : JoyCon2HandStatus::Configuring;
-        QTRY_COMPARE_WITH_TIMEOUT(driver.GetSnapshot().left.status, expected, 2500);
-        QVERIFY(bluez.initial_snapshot);
-        QCOMPARE(bluez.subscriptions, drop ? 0 : 2);
+        if (pause) {
+            QTRY_COMPARE(bluez.stops, 1);
+            QVERIFY(!bluez.connected);
+            if (cancel) {
+                driver.DisconnectHand(Switch2::JoyCon2Side::Left);
+            }
+            bluez.hold_stop = false;
+            bluez.discovering = false;
+            QVERIFY(bus.send(bluez.pending_stop));
+        }
+        if (!cancel) {
+            const auto expected = drop ? JoyCon2HandStatus::Error : JoyCon2HandStatus::Configuring;
+            QTRY_COMPARE_WITH_TIMEOUT(driver.GetSnapshot().left.status, expected, 2500);
+            QVERIFY(bluez.initial_snapshot);
+            QCOMPARE(bluez.scanning_at_connect, !pause);
+            QCOMPARE(bluez.subscriptions, drop ? 0 : 2);
+            if (!drop) {
+                QCOMPARE(bluez.scanning_at_notify, !pause);
+            }
+        }
+        QTRY_COMPARE(bluez.starts, pause ? 2 : 1);
+        QCOMPARE(bluez.connects, cancel ? 0 : 1);
+        QVERIFY(bluez.discovering);
         driver.DisconnectAll();
-        QTRY_VERIFY(bluez.stopped && !bluez.connected);
+        QTRY_VERIFY(bluez.stops == bluez.starts && !bluez.connected && !bluez.discovering);
         bus.unregisterObject("/");
     }
 };
