@@ -151,6 +151,7 @@ private:
     QLabel* wordmark = nullptr;
     SegmentedControl* platforms;
     PillButton* multiplayer_button = nullptr;
+    CircleButton* add_button = nullptr;
     PillButton* settings_button = nullptr;
     PillButton* more_button = nullptr;
     GameListSearchField* search_field;
@@ -158,6 +159,7 @@ private:
     int wide_minimum = 0;
     int compact_minimum = 0;
     bool compact = false;
+    bool compact_phone_layout = false;
 };
 
 class RunningTitleBar final : public WindowDragBar {

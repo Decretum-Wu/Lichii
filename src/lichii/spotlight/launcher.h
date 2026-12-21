@@ -136,6 +136,8 @@ private:
     QLineEdit* bp_search_input = nullptr;
     QWidget* edges = nullptr;
     QAction* pin_menu;
+    QAction* bp_exit_separator = nullptr;
+    QAction* bp_exit_action = nullptr;
     bool library_available = false;
     int library_count = 0;
     bool showing_game = false;

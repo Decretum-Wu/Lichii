@@ -673,8 +673,11 @@ bool BigPictureNav::HandleFocusedWidgetAction(QWidget* root, QWidget* focused,
     }
     if (auto* segments = qobject_cast<SegmentedControl*>(focused)) {
         if (action == ControllerNavAction::Left || action == ControllerNavAction::Right) {
-            SendSyntheticKey(segments, KeyFromAction(action));
-            return true;
+            const int step = action == ControllerNavAction::Right ? 1 : -1;
+            if (segments->CanStep(step)) {
+                SendSyntheticKey(segments, KeyFromAction(action));
+                return true;
+            }
         }
     }
     if (auto* combo = qobject_cast<QComboBox*>(focused)) {

@@ -679,7 +679,8 @@ void WindowDragBar::SetWindowControlsVisible(bool visible) {
 }
 
 void WindowDragBar::mousePressEvent(QMouseEvent* event) {
-    if (ClientFrame() && event->button() == Qt::LeftButton) {
+    if (ClientFrame() && !IsBigPictureActive() && !window()->isFullScreen() &&
+        event->button() == Qt::LeftButton) {
         drag_origin = event->position().toPoint();
         drag_pending = true;
         manual_drag = false;
@@ -729,7 +730,8 @@ void WindowDragBar::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void WindowDragBar::mouseDoubleClickEvent(QMouseEvent* event) {
-    if (ClientFrame() && event->button() == Qt::LeftButton) {
+    if (ClientFrame() && !IsBigPictureActive() && !window()->isFullScreen() &&
+        event->button() == Qt::LeftButton) {
         drag_pending = false;
         manual_drag = false;
         ToggleMaximized(window());
@@ -809,11 +811,11 @@ TopBar::TopBar(GameListSearchField* search, QMenu* multiplayer, QMenu* add, QAct
     row->addStretch();
     row->addWidget(search);
 
-    auto* add_game = new CircleButton(QStringLiteral("plus"), 38, this);
-    add_game->setToolTip(tr("Add or load games"));
-    add_game->setAccessibleName(add_game->toolTip());
-    row->addWidget(add_game);
-    link_menu(add_game, add);
+    add_button = new CircleButton(QStringLiteral("plus"), 38, this);
+    add_button->setToolTip(tr("Add or load games"));
+    add_button->setAccessibleName(add_button->toolTip());
+    row->addWidget(add_button);
+    link_menu(add_button, add);
 
     const auto action_button = [this](const QString& text, const QString& icon) {
         auto* button = new PillButton(text, icon, PillButton::Kind::Control, 40, this);
@@ -923,84 +925,65 @@ void TopBar::UpdateResponsiveLayout(int width) {
     const bool bp = form_factor != BigPictureFormFactor::Desktop;
     const bool tv = form_factor == BigPictureFormFactor::TV;
     const bool phone = form_factor == BigPictureFormFactor::Phone;
-    if (!bp) {
-        const bool needs_compact = width < wide_minimum;
-        if (needs_compact != compact) {
-            compact = needs_compact;
-            if (compact) {
-                compact_row->addWidget(platforms);
-                if (multiplayer_button != nullptr) {
-                    compact_row->addWidget(multiplayer_button);
-                }
-                compact_row->addWidget(search_field, 1);
-            } else {
-                row->insertWidget(3, platforms);
-                if (multiplayer_button != nullptr) {
-                    row->insertWidget(4, multiplayer_button);
-                    row->insertWidget(6, search_field);
-                } else {
-                    row->insertWidget(5, search_field);
-                }
-            }
-        }
-        const int target_h = compact ? 108 : 64;
-        if (height() != target_h) {
-            setFixedHeight(target_h);
-        }
-        return;
-    }
+
     if (tv) {
         const int side = width >= 1440 ? 96 : 40;
         row->setContentsMargins(side, 16, side, 0);
         compact_row->setContentsMargins(side, 0, side, 8);
     }
+
     const int live_wide_min =
-        std::max(wide_minimum,
-                 row->contentsMargins().left() + row->contentsMargins().right() +
-                     logo->sizeHint().width() + wordmark->sizeHint().width() +
-                     platforms->sizeHint().width() +
-                     (multiplayer_button != nullptr ? multiplayer_button->sizeHint().width() : 0) +
-                     search_field->minimumWidth() +
-                     (settings_button != nullptr ? settings_button->sizeHint().width() : 0) +
-                     (more_button != nullptr ? more_button->sizeHint().width() : 0) + 180);
+        bp ? std::max(wide_minimum,
+                      row->contentsMargins().left() + row->contentsMargins().right() +
+                          logo->sizeHint().width() + wordmark->sizeHint().width() +
+                          platforms->sizeHint().width() +
+                          (multiplayer_button != nullptr ? multiplayer_button->sizeHint().width()
+                                                         : 0) +
+                          search_field->minimumWidth() +
+                          (settings_button != nullptr ? settings_button->sizeHint().width() : 0) +
+                          (more_button != nullptr ? more_button->sizeHint().width() : 0) + 180)
+           : wide_minimum;
     const bool needs_compact =
-        phone || form_factor == BigPictureFormFactor::Tablet || width < live_wide_min;
-    if (needs_compact != compact || (compact && multiplayer_button != nullptr)) {
+        bp ? (phone || form_factor == BigPictureFormFactor::Tablet || width < live_wide_min)
+           : (width < wide_minimum);
+    const bool want_phone_layout = needs_compact && phone;
+
+    if (needs_compact != compact || want_phone_layout != compact_phone_layout) {
         compact = needs_compact;
+        compact_phone_layout = want_phone_layout;
+        row->removeWidget(platforms);
+        compact_row->removeWidget(platforms);
+        if (multiplayer_button != nullptr) {
+            row->removeWidget(multiplayer_button);
+            compact_row->removeWidget(multiplayer_button);
+        }
+        row->removeWidget(search_field);
+        compact_row->removeWidget(search_field);
+
         if (compact) {
-            compact_row->removeWidget(platforms);
-            if (multiplayer_button != nullptr) {
-                compact_row->removeWidget(multiplayer_button);
-                row->removeWidget(multiplayer_button);
-            }
-            compact_row->removeWidget(search_field);
             compact_row->addWidget(platforms);
             if (multiplayer_button != nullptr) {
-                if (phone) {
-                    const int insert_pos = std::max(0, row->count() - 3);
-                    row->insertWidget(insert_pos, multiplayer_button);
+                if (want_phone_layout) {
+                    const int add_index = add_button != nullptr ? row->indexOf(add_button) : -1;
+                    row->insertWidget(add_index >= 0 ? add_index : row->count(),
+                                      multiplayer_button);
                 } else {
                     compact_row->addWidget(multiplayer_button);
                 }
             }
             compact_row->addWidget(search_field, 1);
         } else {
-            compact_row->removeWidget(platforms);
-            if (multiplayer_button != nullptr) {
-                compact_row->removeWidget(multiplayer_button);
-                row->removeWidget(multiplayer_button);
-            }
-            compact_row->removeWidget(search_field);
             row->insertWidget(3, platforms);
             if (multiplayer_button != nullptr) {
                 row->insertWidget(4, multiplayer_button);
-                row->insertWidget(6, search_field);
-            } else {
-                row->insertWidget(5, search_field);
             }
+            const int add_index = add_button != nullptr ? row->indexOf(add_button) : -1;
+            row->insertWidget(add_index >= 0 ? add_index : row->count(), search_field);
         }
     }
-    const int target_h = compact ? (phone ? 104 : 112) : (tv ? 84 : 64);
+
+    const int target_h = bp ? (compact ? (phone ? 104 : 112) : (tv ? 84 : 64))
+                            : (compact ? 108 : 64);
     if (height() != target_h) {
         setFixedHeight(target_h);
     }

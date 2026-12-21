@@ -348,6 +348,19 @@ void SegmentedControl::SetOptions(QStringList options_) {
     update();
 }
 
+bool SegmentedControl::CanStep(int delta) const {
+    if (delta == 0) {
+        return false;
+    }
+    const int step = delta > 0 ? 1 : -1;
+    for (int i = current + step; i >= 0 && i < options.size(); i += step) {
+        if (enabled[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void SegmentedControl::SetCurrentIndex(int index) {
     if (index < -1 || index >= options.size() || index == current) {
         return;

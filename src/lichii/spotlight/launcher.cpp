@@ -514,6 +514,12 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
         }
         qApp->installEventFilter(this);
     }
+    bp_exit_separator = more->addSeparator();
+    bp_exit_action =
+        more->addAction(Icon(u"monitor", Color::MenuInk, 16), tr("Exit Big Picture Mode"), this,
+                        &Launcher::ExitBigPictureRequested);
+    bp_exit_separator->setVisible(false);
+    bp_exit_action->setVisible(false);
 
     auto* search = games->SearchField();
     connect(actions.search, &QAction::changed, search, [action = actions.search, search] {
@@ -704,7 +710,16 @@ void Launcher::SetBigPictureMode(bool enabled) {
         }
     }
     if (top != nullptr) {
-        top->setVisible(!big_picture);
+        top->setVisible(true);
+    }
+    if constexpr (HiddenMenuBar) {
+        pin_menu->setVisible(!big_picture);
+    }
+    if (bp_exit_separator != nullptr) {
+        bp_exit_separator->setVisible(big_picture);
+    }
+    if (bp_exit_action != nullptr) {
+        bp_exit_action->setVisible(big_picture);
     }
     if (nextendo_bar != nullptr) {
         nextendo_bar->setVisible(!big_picture);
@@ -747,7 +762,7 @@ void Launcher::UpdateFormFactor() {
 void Launcher::LayoutBigPictureOverlays() {
     if (bp_menu_trigger != nullptr) {
         const bool show_touch_trigger =
-            big_picture && !inline_emulation &&
+            big_picture && !inline_emulation && (top == nullptr || top->isHidden()) &&
             (form_factor == BigPictureFormFactor::Phone ||
              form_factor == BigPictureFormFactor::Tablet);
         bp_menu_trigger->setVisible(show_touch_trigger);
@@ -805,11 +820,21 @@ bool Launcher::IsBigPictureMenuOpen() const {
 }
 
 void Launcher::OpenBigPictureSearch() {
-    if (!big_picture || bp_search_pill == nullptr || bp_search_input == nullptr) {
+    if (!big_picture) {
         return;
     }
     if (bp_menu != nullptr && bp_menu->isVisible()) {
         bp_menu->hide();
+    }
+    if (top != nullptr && !top->isHidden()) {
+        if (auto* search = games->SearchField(); search != nullptr) {
+            search->setFocus(Qt::TabFocusReason);
+            search->selectAll();
+            return;
+        }
+    }
+    if (bp_search_pill == nullptr || bp_search_input == nullptr) {
+        return;
     }
     bp_search_pill->show();
     LayoutBigPictureOverlays();
@@ -864,9 +889,16 @@ void Launcher::PlayBigPictureBoot() {
     for (const auto& item : list) {
         entries.push_back({item.title, item.icon});
     }
-    boot_overlay->SetChromelessLanding(true);
+    const bool has_top_bar = top != nullptr && !top->isHidden();
+    boot_overlay->SetChromelessLanding(!has_top_bar);
     boot_overlay->SetGames(std::move(entries));
     boot_overlay->setGeometry(rect());
+    if (has_top_bar) {
+        if (layout() != nullptr) {
+            layout()->activate();
+        }
+        SyncBootDock();
+    }
     boot_overlay->show();
     boot_overlay->raise();
     boot_overlay->setFocus(Qt::OtherFocusReason);
