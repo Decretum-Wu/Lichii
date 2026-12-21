@@ -27,6 +27,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTabBar>
+#include <QTableView>
 #include <QTextEdit>
 #include <QTimer>
 #include <QTreeView>
@@ -217,6 +218,71 @@ QWidget* NextSettingsRow(QWidget* panel, QWidget* focused, ControllerNavAction d
     return best;
 }
 
+/// The control Left and Right adjust once Confirm opened it: several choices count as one.
+QWidget* AdjustableControl(QWidget* focused) {
+    if (auto* parent = focused->parentWidget();
+        parent != nullptr && parent->property("quickPresets").toBool()) {
+        return parent;
+    }
+    return qobject_cast<QAbstractSlider*>(focused) != nullptr ||
+                   qobject_cast<SegmentedControl*>(focused) != nullptr
+               ? focused
+               : nullptr;
+}
+
+QWidget* CheckedChoice(QWidget* choices) {
+    for (auto* button : choices->findChildren<QAbstractButton*>(Qt::FindDirectChildrenOnly)) {
+        if (button->isChecked() && button->isEnabled()) {
+            return button;
+        }
+    }
+    return nullptr;
+}
+
+/// The closest control beside this one, never one of a row above or below.
+QWidget* ControlBeside(QWidget* root, QWidget* focused, ControllerNavAction direction,
+                       const QWidget* skip = nullptr) {
+    const QRect source = RectInGlobal(focused);
+    QWidget* best = nullptr;
+    int nearest = std::numeric_limits<int>::max();
+    for (auto* candidate : BigPictureNav::CollectFocusableWidgets(root)) {
+        const QRect target = RectInGlobal(candidate);
+        const int distance = direction == ControllerNavAction::Left
+                                 ? source.center().x() - target.center().x()
+                                 : target.center().x() - source.center().x();
+        if (candidate == focused || distance <= 2 || target.bottom() < source.top() ||
+            target.top() > source.bottom() || (skip != nullptr && skip->isAncestorOf(candidate))) {
+            continue;
+        }
+        const int score = distance + 2 * std::abs(target.center().y() - source.center().y());
+        if (score < nearest) {
+            nearest = score;
+            best = candidate;
+        }
+    }
+    if (best != nullptr && best->parentWidget()->property("quickPresets").toBool() &&
+        best->parentWidget() != focused->parentWidget()) {
+        if (auto* choice = CheckedChoice(best->parentWidget())) {
+            return choice;
+        }
+    }
+    return best;
+}
+
+bool IsCategoryButton(const QWidget* widget) {
+    return widget->property("bigPictureCategoryButton").toBool();
+}
+
+/// The open category, or null while search results replace it.
+QAbstractButton* OpenCategoryButton(const SettingsPage* page) {
+    for (auto* button : page->findChildren<QAbstractButton*>()) {
+        if (IsCategoryButton(button) && button->isVisible() && button->isChecked()) {
+            return button;
+        }
+    }
+    return nullptr;
+}
+
 } // namespace
 
 BigPictureNav::BigPictureNav(QWidget* root, QObject* parent)
@@ -237,6 +303,7 @@ void BigPictureNav::SetEnabled(bool on) {
     } else {
         qApp->removeEventFilter(this);
         focus_stack.clear();
+        StopAdjusting();
     }
 }
 
@@ -321,6 +388,80 @@ void BigPictureNav::FocusWidget(QWidget* widget) {
         }
     }
     RefreshCues();
+}
+
+void BigPictureNav::StartAdjusting(QWidget* control) {
+    StopAdjusting();
+    adjusting = control;
+    control->setProperty("controllerAdjusting", true);
+    control->update();
+}
+
+void BigPictureNav::StopAdjusting() {
+    if (adjusting != nullptr) {
+        adjusting->setProperty("controllerAdjusting", false);
+        adjusting->update();
+        adjusting = nullptr;
+    }
+}
+
+bool BigPictureNav::MoveInSettings(SettingsPage* page, QWidget* focused,
+                                   ControllerNavAction action) {
+    auto* control = AdjustableControl(focused);
+    if (control != nullptr && control == adjusting) {
+        if (control != focused) {
+            if (auto* choice = ControlBeside(control, focused, action)) {
+                FocusWidget(choice);
+            }
+        } else if (auto* slider = qobject_cast<QAbstractSlider*>(focused)) {
+            StepSlider(slider, action);
+        } else {
+            SendSyntheticKey(focused, KeyFromAction(action));
+        }
+        return true;
+    }
+    const bool in_row = page->Rows()->isAncestorOf(focused);
+    if (auto* next = ControlBeside(in_row ? page->Rows() : page, focused, action, control);
+        next != nullptr && IsCategoryButton(next) == IsCategoryButton(focused)) {
+        FocusWidget(next);
+        return true;
+    }
+    if (action == ControllerNavAction::Left && !IsCategoryButton(focused)) {
+        QWidget* category = OpenCategoryButton(page);
+        if (category == nullptr) {
+            const auto controls = CollectFocusableWidgets(page);
+            const auto first = std::ranges::find_if(controls, IsCategoryButton);
+            category = first != controls.end() ? *first : nullptr;
+        }
+        if (category != nullptr) {
+            settings_row = in_row ? focused : nullptr;
+            FocusWidget(category);
+        }
+    }
+    return true;
+}
+
+bool BigPictureNav::EnterSettingsRows(SettingsPage* page, QWidget* category) {
+    if (auto* open = OpenCategoryButton(page); open != nullptr && open != category) {
+        static_cast<QAbstractButton*>(category)->click();
+    }
+    QWidget* target = settings_row;
+    if (target == nullptr || !IsFocusableControl(target) || !page->Rows()->isAncestorOf(target)) {
+        target = FindBestFocusableInside(page->CurrentPanel());
+    }
+    if (target == nullptr) {
+        target = FindBestFocusableInside(page->Rows());
+    }
+    if (target == nullptr) {
+        return false;
+    }
+    FocusWidget(target);
+    return true;
+}
+
+void BigPictureNav::StepSlider(QAbstractSlider* slider, ControllerNavAction action) {
+    const int step = std::max(slider->singleStep(), (slider->maximum() - slider->minimum()) / 20);
+    slider->setValue(slider->value() + (action == ControllerNavAction::Right ? step : -step));
 }
 
 void BigPictureNav::PushFocusRestore(QWidget* widget) {
@@ -523,6 +664,17 @@ bool BigPictureNav::IsItemViewAtBoundary(QWidget* view_widget, ControllerNavActi
         default:
             return true;
         }
+    }
+    if (qobject_cast<QTableView*>(view) != nullptr &&
+        (direction == ControllerNavAction::Left || direction == ControllerNavAction::Right)) {
+        const int step = direction == ControllerNavAction::Left ? -1 : 1;
+        for (int column = current.column() + step;
+             column >= 0 && column < view->model()->columnCount(); column += step) {
+            if (view->visualRect(current.siblingAtColumn(column)).isValid()) {
+                return false;
+            }
+        }
+        return true;
     }
     if (auto* list_view = qobject_cast<QListView*>(view)) {
         if (!list_view->isWrapping() && list_view->flow() == QListView::TopToBottom &&
@@ -765,8 +917,11 @@ bool BigPictureNav::HandleFocusedWidgetAction(QWidget* root, QWidget* focused,
     }
     if (auto* tabs = qobject_cast<QTabBar*>(focused);
         tabs && (action == ControllerNavAction::Left || action == ControllerNavAction::Right)) {
+        const int tab = tabs->currentIndex();
         SendSyntheticKey(tabs, KeyFromAction(action));
-        return true;
+        if (tabs->currentIndex() != tab || root->findChild<SettingsPage*>() == nullptr) {
+            return true;
+        }
     }
     if (auto* group = qobject_cast<QGroupBox*>(focused);
         group && group->isCheckable() && action == ControllerNavAction::Confirm) {
@@ -787,8 +942,27 @@ bool BigPictureNav::HandleFocusedWidgetAction(QWidget* root, QWidget* focused,
     if (focused->property("bigPictureCategoryButton").toBool() &&
         action == (phone_category ? ControllerNavAction::Down : ControllerNavAction::Right)) {
         if (auto* page = root->findChild<SettingsPage*>()) {
-            if (auto* target = FindBestFocusableInside(page->CurrentPanel())) {
-                FocusWidget(target);
+            if (EnterSettingsRows(page, focused)) {
+                return true;
+            }
+        }
+    }
+    if (auto* page = root->findChild<SettingsPage*>();
+        page != nullptr && page->isVisible() && page->isAncestorOf(focused)) {
+        if (action == ControllerNavAction::Left || action == ControllerNavAction::Right) {
+            return (qobject_cast<QAbstractItemView*>(focused) != nullptr &&
+                    HandleItemViewAction(focused, action)) ||
+                   MoveInSettings(page, focused, action);
+        }
+        if (auto* control = AdjustableControl(focused); control != nullptr &&
+                                                        action == ControllerNavAction::Confirm &&
+                                                        page->Rows()->isAncestorOf(focused)) {
+            if (control != adjusting) {
+                StartAdjusting(control);
+                return true;
+            }
+            StopAdjusting();
+            if (control == focused) {
                 return true;
             }
         }
@@ -801,11 +975,7 @@ bool BigPictureNav::HandleFocusedWidgetAction(QWidget* root, QWidget* focused,
     }
     if (auto* slider = qobject_cast<QAbstractSlider*>(focused)) {
         if (action == ControllerNavAction::Left || action == ControllerNavAction::Right) {
-            const int step = std::max(slider->singleStep(),
-                                      (slider->maximum() - slider->minimum()) / 20);
-            const int delta = action == ControllerNavAction::Right ? step : -step;
-            slider->setValue(std::clamp(slider->value() + delta, slider->minimum(),
-                                        slider->maximum()));
+            StepSlider(slider, action);
             return true;
         }
     }
@@ -848,17 +1018,26 @@ bool BigPictureNav::HandleFocusedWidgetAction(QWidget* root, QWidget* focused,
         if (HandleItemViewAction(focused, action)) {
             return true;
         }
+        if (root == main_window && default_target != nullptr &&
+            (focused == default_target || default_target->isAncestorOf(focused)) &&
+            (action == ControllerNavAction::Left || action == ControllerNavAction::Right)) {
+            // The ends of the shelf hold: Up reaches the buttons above it.
+            return true;
+        }
     }
     if (IsDirectional(action)) {
         if (action == ControllerNavAction::Up || action == ControllerNavAction::Down) {
-            if (auto* page = root->findChild<SettingsPage*>(); page && page->isVisible()) {
-                auto* panel = page->CurrentPanel();
-                if (panel && panel->isAncestorOf(focused)) {
-                    if (auto* next = NextSettingsRow(panel, focused, action)) {
-                        FocusWidget(next);
-                        return true;
-                    }
+            StopAdjusting();
+            if (auto* page = root->findChild<SettingsPage*>();
+                page != nullptr && page->isVisible() && page->isAncestorOf(focused)) {
+                QWidget* next = page->Rows()->isAncestorOf(focused)
+                                    ? NextSettingsRow(page->Rows(), focused, action)
+                                    : nullptr;
+                if (next == nullptr) {
+                    next = FindSpatialNeighbor(page->PaneOf(focused), focused, action);
                 }
+                FocusWidget(next);
+                return true;
             }
         }
         if (QWidget* next = FindSpatialNeighbor(root, focused, action)) {
@@ -980,6 +1159,15 @@ bool BigPictureNav::HandleAction(ControllerNavAction action) {
         emit ExitBigPictureRequested();
         return true;
     }
+    if (action == ControllerNavAction::Back && adjusting != nullptr) {
+        const QPointer<QWidget> control = adjusting;
+        StopAdjusting();
+        if (auto* choice = CheckedChoice(control)) {
+            FocusWidget(choice);
+        }
+        RefreshCues();
+        return true;
+    }
     if (action == ControllerNavAction::Back) {
         const bool handled = HandleBack(root, focused);
         RefreshCues();
@@ -1001,6 +1189,7 @@ bool BigPictureNav::HandleAction(ControllerNavAction action) {
 
 void BigPictureNav::RefreshCues() {
     QList<ControllerCue> cues;
+    SettingsPage* page = nullptr;
     if (!enabled) {
         return;
     }
@@ -1013,6 +1202,7 @@ void BigPictureNav::RefreshCues() {
     } else {
         QWidget* root = ActiveRoot();
         QWidget* focused = QApplication::focusWidget();
+        page = root != nullptr ? root->findChild<SettingsPage*>() : nullptr;
         if (root != nullptr && root->objectName() == QStringLiteral("spotlightInGameMenu")) {
             cues = {
                 {ControllerGlyph::Dpad, tr("Navigate")},
@@ -1026,10 +1216,19 @@ void BigPictureNav::RefreshCues() {
                 {ControllerGlyph::A, tr("Select")},
                 {ControllerGlyph::B, tr("Close")},
             };
+        } else if (adjusting != nullptr) {
+            cues = {
+                {ControllerGlyph::Dpad, tr("Adjust")},
+                {ControllerGlyph::A, tr("Done")},
+            };
         } else if (IsSettingsSurface(root)) {
             cues = {
                 {ControllerGlyph::Dpad, tr("Navigate")},
-                {ControllerGlyph::A, tr("Select")},
+                {ControllerGlyph::A, page != nullptr && focused != nullptr &&
+                                             page->Rows()->isAncestorOf(focused) &&
+                                             AdjustableControl(focused) != nullptr
+                                         ? tr("Change")
+                                         : tr("Select")},
                 {ControllerGlyph::L, tr("Prev")},
                 {ControllerGlyph::R, tr("Next")},
                 {ControllerGlyph::B, tr("Back")},
@@ -1066,6 +1265,9 @@ void BigPictureNav::RefreshCues() {
         if (cue_bar != nullptr) {
             cue_bar->SetCues(cues);
         }
+        if (page != nullptr) {
+            page->SetCues(cues);
+        }
         emit CuesChanged(cues);
     }
 }
@@ -1081,6 +1283,10 @@ bool BigPictureNav::eventFilter(QObject* watched, QEvent* event) {
     }
     if (event->type() == QEvent::FocusIn || event->type() == QEvent::Show ||
         event->type() == QEvent::Hide) {
+        if (auto* focused = QApplication::focusWidget();
+            adjusting != nullptr && focused != adjusting && !adjusting->isAncestorOf(focused)) {
+            StopAdjusting();
+        }
         if (event->type() == QEvent::Show) {
             if (auto* widget = qobject_cast<QWidget*>(watched);
                 widget && widget->isWindow() && (widget->isModal() || widget->windowType() == Qt::Popup)) {

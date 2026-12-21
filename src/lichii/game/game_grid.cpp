@@ -138,10 +138,13 @@ void GameGrid::SetFormFactor(Spotlight::BigPictureFormFactor factor, qreal next_
         const int side = factor == Spotlight::BigPictureFormFactor::TV
                              ? qRound(96.0 * tv_scale)
                              : 48;
-        const int inset = mode == Mode::Carousel
-                              ? std::max(0, side - m_gameCard->BigPictureCarouselGlowPad())
-                              : std::max(0, side - GameCard::TileOffset);
-        setViewportMargins(inset, 0, inset, 0);
+        if (mode == Mode::Carousel) {
+            shelf_inset = std::max(0, side - m_gameCard->BigPictureCarouselGlowPad());
+            setViewportMargins(0, 0, 0, 0);
+        } else {
+            const int inset = std::max(0, side - GameCard::TileOffset);
+            setViewportMargins(inset, 0, inset, 0);
+        }
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     } else {
         setViewportMargins(0, 0, 32, 0);
@@ -169,6 +172,13 @@ QModelIndex GameGrid::indexAt(const QPoint& point) const {
 // A tile reaches HitShift past the bottom of its cell, so the view scrolls to the tile instead of
 // the cell, and lines rows up with the top edge so the row above is not cut off.
 void GameGrid::scrollTo(const QModelIndex& index, ScrollHint hint) {
+    if (IsBigPictureCarousel() && hint == EnsureVisible && index.isValid()) {
+        const QRect cell = rectForIndex(index);
+        auto* bar = horizontalScrollBar();
+        const int last = cell.right() + 1 + shelf_inset - viewport()->width();
+        bar->setValue(std::min(std::max(bar->value(), last), cell.left() - shelf_inset));
+        return;
+    }
     const int row = gridSize().height();
     if (mode != Mode::Grid || form_factor != Spotlight::BigPictureFormFactor::Desktop ||
         hint != EnsureVisible || !index.isValid() || row <= 0) {
@@ -189,7 +199,17 @@ void GameGrid::scrollTo(const QModelIndex& index, ScrollHint hint) {
 }
 
 void GameGrid::updateGeometries() {
+    auto* shelf = horizontalScrollBar();
+    const bool at_start = shelf->value() <= shelf->minimum();
+    const int scrolled = shelf->value();
     QListView::updateGeometries();
+    if (IsBigPictureCarousel()) {
+        // The shelf runs off both edges of the screen; its ends stop at the page margin.
+        const int reach = contentsSize().width() + shelf_inset - viewport()->width();
+        shelf->setRange(-shelf_inset, std::max(-shelf_inset, reach));
+        shelf->setValue(at_start ? -shelf_inset : scrolled);
+        return;
+    }
     if (mode == Mode::Grid && form_factor == Spotlight::BigPictureFormFactor::Desktop) {
         const int reach = contentsSize().height() + GameCard::HitShift - viewport()->height();
         verticalScrollBar()->setRange(0, std::max(0, reach));

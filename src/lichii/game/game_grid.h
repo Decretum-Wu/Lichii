@@ -72,4 +72,6 @@ private:
     Mode mode;
     Spotlight::BigPictureFormFactor form_factor = Spotlight::BigPictureFormFactor::Desktop;
     qreal tv_scale = 1.0;
+    /// Space before the first and after the last tile of the Big Picture shelf.
+    int shelf_inset = 0;
 };

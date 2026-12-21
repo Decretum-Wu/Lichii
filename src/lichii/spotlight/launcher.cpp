@@ -466,7 +466,10 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     : QWidget(parent), owner(window), games(games_), running_title(running_title_),
       playtime(playtime_), hero(new Hero(this)),
       library(new LibraryHeader(actions.grid, actions.list, actions.artwork_size, this)),
-      library_stack(new QStackedLayout), pin_menu(new QAction(tr("Show menu bar\tAlt"), this)) {
+      library_stack(new QStackedLayout), pin_menu(new QAction(tr("Show menu bar\tAlt"), this)),
+      banner([this](const QImage& image, const QPixmap& icon, bool box_art) {
+          ShowArt(image, HeroArt::Tint(icon), box_art ? icon : QPixmap{});
+      }) {
     setObjectName(QStringLiteral("spotlightLauncher"));
     setAttribute(Qt::WA_OpaquePaintEvent);
     backdrop_pool.setMaxThreadCount(1);
@@ -643,7 +646,7 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     connect(&HeroArt::Instance(), &HeroArt::Ready, this, [this](u64 program_id) {
         if (program_id == art_id &&
             (big_picture || UISettings::values.show_library_banner.GetValue())) {
-            ShowArt(HeroArt::Instance().Image(program_id), tint);
+            RefreshArt();
         }
     });
     connect(&NextendoLive::Instance(), &NextendoLive::Changed, this, [this] {
@@ -1159,8 +1162,8 @@ void Launcher::UpdateSelection(const QModelIndex& game, int count) {
             !fallback_art.isNull()) {
             art_id = 0;
             art_key = 0;
-            fallback_art = {};
-            ShowArt({}, {});
+            selected_icon = {};
+            RefreshArt();
         }
         return;
     }
@@ -1171,15 +1174,21 @@ void Launcher::UpdateSelection(const QModelIndex& game, int count) {
     if (id != art_id || icon.cacheKey() != art_key) {
         art_id = id;
         art_key = icon.cacheKey();
-        fallback_art = icon;
+        selected_icon = icon;
         HeroArt::Instance().Request(id, title);
-        ShowArt(HeroArt::Instance().Image(id), HeroArt::Tint(fallback_art));
+        RefreshArt();
     }
 }
 
-void Launcher::ShowArt(const QImage& image, const QColor& color) {
+void Launcher::RefreshArt() {
+    const auto& hero_art = HeroArt::Instance();
+    banner.Update(hero_art.Image(art_id), hero_art.IsPending(art_id), selected_icon);
+}
+
+void Launcher::ShowArt(const QImage& image, const QColor& color, const QPixmap& icon) {
     art = image;
     tint = color;
+    fallback_art = icon;
     ++scene;
     // A hidden launcher renders when it paints again, with the hero laid out.
     if (!backdrop.isNull() && isVisible()) {
@@ -1239,7 +1248,15 @@ void Launcher::RequestBackdrop() {
                     return;
                 }
                 if (rendered != backdrop_scene) {
-                    previous_backdrop = backdrop;
+                    if (fade.state() == QAbstractAnimation::Running &&
+                        previous_backdrop.size() == backdrop.size()) {
+                        // Fade on from what is on screen, not from the end of the last fade.
+                        QPainter painter(&previous_backdrop);
+                        painter.setOpacity(fade.currentValue().toReal());
+                        painter.drawImage(0, 0, backdrop);
+                    } else {
+                        previous_backdrop = backdrop;
+                    }
                     fade.stop();
                     fade.start();
                 }

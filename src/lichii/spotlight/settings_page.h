@@ -39,6 +39,7 @@ class Widget;
 namespace Spotlight {
 
 class BigPictureCueBar;
+struct ControllerCue;
 
 namespace SettingsColor {
 QColor Green();
@@ -164,6 +165,11 @@ public:
     QSize minimumSizeHint() const override;
     void SetCategory(int category);
     QWidget* CurrentPanel() const;
+    /// Holds the rows of the open category, or of every category a search matches.
+    QWidget* Rows() const;
+    /// The category rail or the column beside it, whichever holds this control.
+    QWidget* PaneOf(const QWidget* control) const;
+    void SetCues(const QList<ControllerCue>& cues);
     bool NavigateBack();
     void SetTab(int category, const QString& tab);
     void SetSearchAliases(const QString& key, const QStringList& aliases);

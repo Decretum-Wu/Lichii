@@ -163,9 +163,13 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(IsBigPictureActive() ? QPen(Color::Stroke()) : QPen(Qt::NoPen));
+        const bool adjusting = property("controllerAdjusting").toBool();
+        painter.setPen(adjusting              ? QPen(Color::Accent(), 2)
+                       : IsBigPictureActive() ? QPen(Color::Stroke())
+                                              : QPen(Qt::NoPen));
         painter.setBrush(Color::Fill());
-        painter.drawRoundedRect(rect(), Radius::Pill(height()), Radius::Pill(height()));
+        const QRectF frame = adjusting ? QRectF(rect()).adjusted(1, 1, -1, -1) : QRectF(rect());
+        painter.drawRoundedRect(frame, Radius::Pill(height()), Radius::Pill(height()));
     }
 
 private:

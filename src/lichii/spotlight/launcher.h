@@ -13,6 +13,7 @@
 #include <QWidget>
 
 #include "lichii/game/common.h"
+#include "lichii/spotlight/banner_switch.h"
 #include "lichii/spotlight/big_picture.h"
 #include "lichii/spotlight/big_picture_boot.h"
 
@@ -117,7 +118,8 @@ private:
     int BannerLimit() const;
     void SetBannerHeight(int height);
     void UpdateSelection(const QModelIndex& game, int count);
-    void ShowArt(const QImage& image, const QColor& color);
+    void RefreshArt();
+    void ShowArt(const QImage& image, const QColor& color, const QPixmap& icon);
     struct BackdropScene;
     QRect HeroArea() const;
     BackdropScene Scene(QSize pixels, qreal ratio) const;
@@ -162,6 +164,7 @@ private:
 
     QImage art;
     QPixmap fallback_art;
+    QPixmap selected_icon;
     QColor tint;
     // Rendered off the GUI thread in device pixels; scene counts art, tint and theme changes.
     QImage backdrop;
@@ -175,6 +178,7 @@ private:
     u64 art_id = 0;
     qint64 art_key = 0;
     QVariantAnimation fade;
+    BannerSwitch banner;
 };
 
 } // namespace Spotlight

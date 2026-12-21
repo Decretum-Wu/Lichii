@@ -13,9 +13,12 @@
 #include "lichii/spotlight/big_picture.h"
 #include "lichii/util/controller_navigation.h"
 
+class QAbstractSlider;
 class QMenu;
 
 namespace Spotlight {
+
+class SettingsPage;
 
 /// Unified controller and keyboard focus router for Big Picture mode.
 /// Handles Home zones, menus, Settings, In-Game Menu, dialogs, scrolling, and focus restoration
@@ -85,6 +88,15 @@ private:
     bool HandleFocusedWidgetAction(QWidget* root, QWidget* focused, ControllerNavAction action);
     bool HandleBack(QWidget* root, QWidget* focused);
     bool HandlePageStep(QWidget* root, int delta);
+    /// Left and Right inside a settings page: along the row, then out to its category. They change
+    /// a value only after Confirm on it.
+    bool MoveInSettings(SettingsPage* page, QWidget* focused, ControllerNavAction action);
+    /// Opens this category when it is not open yet, then focuses the row Left came from or the
+    /// first.
+    bool EnterSettingsRows(SettingsPage* page, QWidget* category);
+    void StartAdjusting(QWidget* control);
+    void StopAdjusting();
+    static void StepSlider(QAbstractSlider* slider, ControllerNavAction action);
     void SendSyntheticKey(QWidget* target, Qt::Key key);
     void FocusWidget(QWidget* widget);
     static void MarkKeyboardFocus(QWidget* widget);
@@ -93,6 +105,9 @@ private:
     QPointer<QWidget> main_window;
     QPointer<BigPictureCueBar> cue_bar;
     QPointer<QWidget> default_target;
+    QPointer<QWidget> adjusting;
+    /// The settings row Left came from, for Right to go back to.
+    QPointer<QWidget> settings_row;
     bool enabled = false;
     bool gameplay_active = false;
     std::function<bool()> gameplay_active_fn;

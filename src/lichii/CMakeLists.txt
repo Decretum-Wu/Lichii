@@ -292,6 +292,7 @@ add_executable(lichii
     deps_dialog.cpp deps_dialog.h
 
     spotlight/theme.cpp spotlight/theme.h
+    spotlight/banner_switch.h
     spotlight/big_picture.cpp spotlight/big_picture.h
     spotlight/big_picture_boot.cpp spotlight/big_picture_boot.h
     spotlight/big_picture_nav.cpp spotlight/big_picture_nav.h

@@ -487,6 +487,12 @@ void SegmentedControl::paintEvent(QPaintEvent*) {
     } else {
         FillRounded(painter, frame, height / 2.0, Color::SegmentFrame());
     }
+    if (property("controllerAdjusting").toBool()) {
+        painter.setPen(QPen(Color::Accent(), 2));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(QRectF(frame).adjusted(1, 1, -1, -1), height / 2.0 - 1,
+                                height / 2.0 - 1);
+    }
     if (const QRectF selection = SelectionRect(); !selection.isEmpty()) {
         FillRounded(painter, selection, selection.height() / 2.0,
                     kind == Kind::Light ? Color::Text() : Color::Accent());

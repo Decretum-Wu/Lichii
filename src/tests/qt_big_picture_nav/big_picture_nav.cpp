@@ -20,10 +20,11 @@
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QScrollArea>
-#include <QScroller>
 #include <QScrollBar>
+#include <QScroller>
 #include <QShortcut>
 #include <QSignalSpy>
+#include <QSlider>
 #include <QStandardItemModel>
 #include <QTableWidget>
 #include <QTest>
@@ -34,6 +35,7 @@
 #include "lichii/game/game_card.h"
 #include "lichii/game/game_grid.h"
 #include "lichii/game/search_field.h"
+#include "lichii/spotlight/banner_switch.h"
 #include "lichii/spotlight/big_picture_boot.h"
 #include "lichii/spotlight/big_picture_nav.h"
 #include "lichii/spotlight/confirm.h"
@@ -1002,6 +1004,160 @@ private slots:
         QVERIFY(nav.HandleAction(NavAction::Back));
         QCOMPARE(closed.count(), 1);
         QVERIFY(!prefs.isVisible());
+    }
+
+    void settingsValueRows() {
+        QWidget host;
+        BigPictureNav nav(&host);
+        nav.SetEnabled(true);
+        Preferences prefs({1400, 860});
+        auto* category = Button(prefs.page, u"Graphics");
+        QVERIFY(category);
+        category->click();
+        auto* choices = new QWidget;
+        choices->setProperty("quickPresets", true);
+        auto* row = new QHBoxLayout(choices);
+        QList<QPushButton*> speeds;
+        for (const auto& text : {u"Auto"_s, u"30"_s, u"60"_s, u"120"_s}) {
+            auto* button = new QPushButton(text);
+            button->setCheckable(true);
+            button->setAutoExclusive(true);
+            button->setFocusPolicy(Qt::StrongFocus);
+            row->addWidget(button);
+            speeds.append(button);
+        }
+        speeds[2]->setChecked(true);
+        auto* slider = new QSlider(Qt::Horizontal);
+        slider->setFocusPolicy(Qt::StrongFocus);
+        slider->setRange(0, 100);
+        slider->setValue(50);
+        auto* segments = new SegmentedControl({u"One"_s, u"Two"_s, u"Three"_s});
+        segments->SetCurrentIndex(1);
+        auto* combo = new QComboBox;
+        combo->addItems({u"First"_s, u"Second"_s, u"Third"_s});
+        combo->setCurrentIndex(1);
+        auto* group = prefs.page.AddSection(1, u"Values"_s);
+        for (QWidget* control : std::initializer_list<QWidget*>{choices, slider, segments, combo}) {
+            SettingsPage::AddRow(group, u"Value"_s, {}, {}, Color::Info(), control);
+        }
+        prefs.page.SetCategory(1);
+        QApplication::processEvents();
+
+        // One Left leaves any value for the open category without changing it; Right comes back.
+        for (QWidget* control :
+             std::initializer_list<QWidget*>{speeds[2], slider, segments, combo}) {
+            control->setFocus(Qt::TabFocusReason);
+            QVERIFY(nav.HandleAction(NavAction::Left));
+            QCOMPARE(QApplication::focusWidget(), category);
+            QVERIFY(nav.HandleAction(NavAction::Right));
+            QCOMPARE(QApplication::focusWidget(), control);
+            QVERIFY(nav.HandleAction(NavAction::Right));
+            QCOMPARE(QApplication::focusWidget(), control);
+        }
+        QVERIFY(speeds[2]->isChecked());
+        QCOMPARE(slider->value(), 50);
+        QCOMPARE(segments->CurrentIndex(), 1);
+        QCOMPARE(combo->currentIndex(), 1);
+        QVERIFY(nav.HandleAction(NavAction::Down));
+        QCOMPARE(QApplication::focusWidget(), combo);
+
+        // Confirm opens a value for Left and Right.
+        speeds[2]->setFocus(Qt::TabFocusReason);
+        QVERIFY(nav.HandleAction(NavAction::Confirm));
+        QVERIFY(nav.HandleAction(NavAction::Right));
+        QCOMPARE(QApplication::focusWidget(), speeds[3]);
+        QVERIFY(speeds[2]->isChecked());
+        QVERIFY(nav.HandleAction(NavAction::Confirm));
+        QVERIFY(speeds[3]->isChecked());
+        QVERIFY(nav.HandleAction(NavAction::Left));
+        QCOMPARE(QApplication::focusWidget(), category);
+
+        slider->setFocus(Qt::TabFocusReason);
+        QVERIFY(nav.HandleAction(NavAction::Confirm));
+        QVERIFY(nav.HandleAction(NavAction::Right));
+        const int value = slider->value();
+        QVERIFY(value > 50);
+        QVERIFY(nav.HandleAction(NavAction::Back));
+        QVERIFY(prefs.isVisible());
+        QVERIFY(nav.HandleAction(NavAction::Left));
+        QCOMPARE(QApplication::focusWidget(), category);
+        QCOMPARE(slider->value(), value);
+
+        segments->setFocus(Qt::TabFocusReason);
+        QVERIFY(nav.HandleAction(NavAction::Confirm));
+        QVERIFY(nav.HandleAction(NavAction::Left));
+        QCOMPARE(segments->CurrentIndex(), 0);
+        QVERIFY(nav.HandleAction(NavAction::Down));
+        QCOMPARE(QApplication::focusWidget(), combo);
+        QVERIFY(nav.HandleAction(NavAction::Up));
+        QCOMPARE(QApplication::focusWidget(), segments);
+        QVERIFY(nav.HandleAction(NavAction::Left));
+        QCOMPARE(QApplication::focusWidget(), category);
+        QCOMPARE(segments->CurrentIndex(), 0);
+
+        // Another category opens on the way in instead of leading back to the old page.
+        QVERIFY(nav.HandleAction(NavAction::Up));
+        QVERIFY(nav.HandleAction(NavAction::Right));
+        QVERIFY(Button(prefs.page, u"General")->isChecked());
+        QCOMPARE(QApplication::focusWidget(), prefs.switches.first());
+    }
+
+    void shelfEnds() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        const int last = home.grid.model()->rowCount() - 1;
+        for (const auto& [row, action] :
+             {std::pair{0, NavAction::Left}, std::pair{last, NavAction::Right}}) {
+            home.grid.setCurrentIndex(home.grid.model()->index(row, 0));
+            home.grid.setFocus();
+            QVERIFY(home.nav.HandleAction(action));
+            QCOMPARE(QApplication::focusWidget(), &home.grid);
+            QCOMPARE(home.grid.currentIndex().row(), row);
+        }
+        // Tiles run off the screen edges, and the last one stops at the page margin.
+        auto* shelf = home.grid.viewport();
+        QCOMPARE(shelf->mapTo(&home, QPoint{}).x(), 0);
+        QCOMPARE(shelf->width(), home.width());
+        auto* card = qobject_cast<GameCard*>(home.grid.itemDelegate());
+        QVERIFY(card);
+        const QModelIndex index = home.grid.currentIndex();
+        QCOMPARE(card->CardRect(home.grid.visualRect(index), index).right() + 1, home.width() - 96);
+    }
+
+    void bannerSwitch() {
+        struct Frame {
+            QSize banner;
+            bool box_art;
+        };
+        QList<Frame> shown;
+        BannerSwitch banner([&shown](const QImage& image, const QPixmap&, bool box_art) {
+            shown.append({image.size(), box_art});
+        });
+        const QImage first(32, 10, QImage::Format_RGB32);
+        const QImage second(64, 20, QImage::Format_RGB32);
+        const QPixmap icon(8, 8);
+
+        // A banner that loads in time replaces the previous one directly.
+        banner.Update(first, false, icon);
+        banner.Update({}, true, icon);
+        QCOMPARE(shown.size(), 1);
+        banner.Update(second, false, icon);
+        QTest::qWait(static_cast<int>(BannerSwitch::Hold.count()) + 100);
+        QCOMPARE(shown.size(), 2);
+        QCOMPARE(shown.last().banner, second.size());
+
+        // A slow one waits on the game's colour, never on its box art.
+        banner.Update({}, true, icon);
+        QTRY_COMPARE(shown.size(), 3);
+        QVERIFY(shown.last().banner.isEmpty() && !shown.last().box_art);
+        banner.Update(first, false, icon);
+        QCOMPARE(shown.last().banner, first.size());
+        QVERIFY(!shown.last().box_art);
+
+        // Only a game without a banner shows its box art.
+        banner.Update({}, true, icon);
+        banner.Update({}, false, icon);
+        QCOMPARE(shown.size(), 5);
+        QVERIFY(shown.last().banner.isEmpty() && shown.last().box_art);
     }
 
     void homeNavigation() {

@@ -137,12 +137,17 @@ namespace Tints = Spotlight::SettingsColor;
 
 class BindingButton final : public QAbstractButton {
 public:
-    BindingButton(QString icon_, int width) : icon{std::move(icon_)} {
+    BindingButton(QString icon_, int width_) : icon{std::move(icon_)}, base_width{width_} {
+        setProperty("bindingButton", true);
         setCursor(Qt::PointingHandCursor);
         setFocusPolicy(Qt::StrongFocus);
         setAttribute(Qt::WA_Hover);
         setFont(Spotlight::Font(11, 600));
-        setFixedSize(width, 28);
+        setFixedSize(sizeHint());
+    }
+
+    QSize sizeHint() const override {
+        return {Scaled(base_width), Scaled(28)};
     }
 
     void SetBinding(QStringList keys_, bool set_) {
@@ -166,22 +171,23 @@ protected:
         painter.setFont(font());
         int x = 0;
         if (!icon.isEmpty()) {
-            painter.drawPixmap(
-                0, (height() - 14) / 2,
-                Spotlight::IconPixmap(icon, 14, Color::TextSecondary(), devicePixelRatioF()));
-            x = 19;
+            painter.drawPixmap(0, (height() - Scaled(14)) / 2,
+                               Spotlight::IconPixmap(icon, Scaled(14), Color::TextSecondary(),
+                                                     devicePixelRatioF()));
+            x = Scaled(19);
         }
         const int start = x;
         const QColor fill = underMouse() ? Color::ControlHover() : Color::Control();
         for (const QString& key : keys) {
-            const int cap = std::min(fontMetrics().horizontalAdvance(key) + 16, width() - x);
-            const QRectF rect(x + 0.5, 2.5, cap - 1, 23);
+            const int cap =
+                std::min(fontMetrics().horizontalAdvance(key) + Scaled(16), width() - x);
+            const QRectF rect(x + 0.5, 2.5, cap - 1, height() - 5);
             painter.setPen(QPen(Color::Stroke(), 1));
             painter.setBrush(fill);
             painter.drawRoundedRect(rect, 7, 7);
             painter.setPen(set ? Color::Text() : Color::TextSecondary());
             painter.drawText(rect, Qt::AlignCenter,
-                             fontMetrics().elidedText(key, Qt::ElideRight, cap - 12));
+                             fontMetrics().elidedText(key, Qt::ElideRight, cap - Scaled(12)));
             x += cap + 4;
         }
         if (hasFocus()) {
@@ -193,7 +199,12 @@ protected:
     }
 
 private:
+    int Scaled(int px) const {
+        return qRound(px * font().pixelSize() / 11.0);
+    }
+
     QString icon;
+    int base_width;
     QStringList keys;
     bool set = false;
 };
@@ -1753,6 +1764,7 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
     background_tone->setPageStep(25);
     background_tone->setValue(UISettings::values.background_tone.GetValue() * tone_sign);
     auto* tone_value = SettingsPage::Text({}, 13, 600);
+    tone_value->setProperty("sliderValue", true);
     tone_value->setMinimumWidth(52);
     tone_value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     const auto show_tone = [tone_value](int value) {
