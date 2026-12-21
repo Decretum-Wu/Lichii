@@ -97,7 +97,6 @@ struct WinRtConnection {
     GattCharacteristic::ValueChanged_revoker input_revoker;
     GattCharacteristic::ValueChanged_revoker response_revoker;
     std::thread connect_thread;
-    std::atomic<bool> worker_exited{false};
 
     void RequestStop() {
         {
@@ -144,27 +143,25 @@ struct WinRtConnection {
 
 class WinRtJoyCon2BleTransport final : public JoyCon2BleTransport {
 public:
-    WinRtJoyCon2BleTransport() = default;
+    WinRtJoyCon2BleTransport() {
+        reaper_thread = std::thread([this] { ReaperLoop(); });
+    }
 
     ~WinRtJoyCon2BleTransport() override {
         StopScan();
-        std::vector<std::shared_ptr<WinRtConnection>> active;
         {
             std::scoped_lock lock{mutex};
             destroying = true;
             for (auto& [key, conn] : connections) {
-                active.push_back(std::move(conn));
+                conn->RequestStop();
+                retired_connections.push_back(std::move(conn));
             }
             connections.clear();
         }
-        for (const auto& conn : active) {
-            conn->RequestStop();
-            if (conn->connect_thread.joinable()) {
-                conn->connect_thread.join();
-            }
-            conn->CloseHandles();
+        reaper_cv.notify_all();
+        if (reaper_thread.joinable()) {
+            reaper_thread.join();
         }
-        ReapRetiredConnections(true);
     }
 
     void SetCallbacks(JoyCon2BleTransportCallbacks callbacks_) override {
@@ -188,7 +185,6 @@ public:
     }
 
     bool StartScan() override {
-        ReapRetiredConnections(false);
         StopScan();
         std::promise<std::pair<bool, std::pair<BluetoothAvailability, std::string>>> promise;
         auto future = promise.get_future();
@@ -240,7 +236,6 @@ public:
     }
 
     void StopScan() override {
-        ReapRetiredConnections(false);
         scanning.store(false);
         BluetoothLEAdvertisementWatcher to_stop{nullptr};
         BluetoothLEAdvertisementWatcher::Received_revoker revoker;
@@ -260,58 +255,43 @@ public:
     }
 
     bool Connect(const std::string& handle, Switch2::JoyCon2Side side) override {
-        ReapRetiredConnections(false);
-        u64 address{};
-        std::shared_ptr<WinRtConnection> conn;
-        {
-            std::scoped_lock lock{mutex};
-            if (destroying) {
-                return false;
-            }
-            const auto it = handle_to_address.find(handle);
-            if (it == handle_to_address.end()) {
-                return false;
-            }
-            address = it->second;
-            if (connections.contains(handle)) {
-                return false;
-            }
-            conn = std::make_shared<WinRtConnection>();
-            conn->handle = handle;
-            conn->address = address;
-            conn->side = side;
-            connections.emplace(handle, conn);
+        std::scoped_lock lock{mutex};
+        if (destroying) {
+            return false;
         }
-
-        conn->connect_thread =
-            std::thread([this, conn]() { RunConnect(conn); });
+        const auto it = handle_to_address.find(handle);
+        if (it == handle_to_address.end()) {
+            return false;
+        }
+        if (connections.contains(handle)) {
+            return false;
+        }
+        auto conn = std::make_shared<WinRtConnection>();
+        conn->handle = handle;
+        conn->address = it->second;
+        conn->side = side;
+        // Construct connect_thread while holding mutex so no observer can ever remove and join
+        // conn before connect_thread is initialized.
+        conn->connect_thread = std::thread([this, conn]() { RunConnect(conn); });
+        connections.emplace(handle, std::move(conn));
         return true;
     }
 
     void Disconnect(const std::string& handle) override {
-        ReapRetiredConnections(false);
-        std::shared_ptr<WinRtConnection> conn;
+        bool retired = false;
         {
             std::scoped_lock lock{mutex};
             const auto it = connections.find(handle);
-            if (it == connections.end()) {
-                return;
+            if (it != connections.end()) {
+                it->second->RequestStop();
+                retired_connections.push_back(std::move(it->second));
+                connections.erase(it);
+                retired = true;
             }
-            conn = std::move(it->second);
-            connections.erase(it);
         }
-        conn->RequestStop();
-        if (conn->connect_thread.joinable() &&
-            conn->connect_thread.get_id() == std::this_thread::get_id()) {
-            conn->CloseHandles();
-            std::scoped_lock lock{mutex};
-            retired_connections.push_back(std::move(conn));
-            return;
+        if (retired) {
+            reaper_cv.notify_all();
         }
-        if (conn->connect_thread.joinable()) {
-            conn->connect_thread.join();
-        }
-        conn->CloseHandles();
     }
 
     bool WriteCommand(const std::string& handle, std::span<const u8> data) override {
@@ -375,34 +355,27 @@ private:
         }
     }
 
-    void ReapRetiredConnections(bool force_all) {
-        std::vector<std::shared_ptr<WinRtConnection>> to_reap;
-        {
-            std::scoped_lock lock{mutex};
-            if (force_all) {
-                to_reap.swap(retired_connections);
-            } else {
-                auto it = retired_connections.begin();
-                while (it != retired_connections.end()) {
-                    const auto& c = *it;
-                    if (c->worker_exited.load(std::memory_order_acquire) &&
-                        c->connect_thread.get_id() != std::this_thread::get_id()) {
-                        to_reap.push_back(std::move(*it));
-                        it = retired_connections.erase(it);
-                    } else {
-                        ++it;
-                    }
+    void ReaperLoop() {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        for (;;) {
+            std::vector<std::shared_ptr<WinRtConnection>> batch;
+            {
+                std::unique_lock lock{mutex};
+                reaper_cv.wait(lock, [this] { return destroying || !retired_connections.empty(); });
+                if (retired_connections.empty() && destroying) {
+                    break;
                 }
+                batch.swap(retired_connections);
+            }
+            for (const auto& c : batch) {
+                c->RequestStop();
+                if (c->connect_thread.joinable()) {
+                    c->connect_thread.join();
+                }
+                c->CloseHandles();
             }
         }
-        for (const auto& c : to_reap) {
-            c->RequestStop();
-            if (c->connect_thread.joinable() &&
-                c->connect_thread.get_id() != std::this_thread::get_id()) {
-                c->connect_thread.join();
-            }
-            c->CloseHandles();
-        }
+        winrt::uninit_apartment();
     }
 
     std::string TokenForAddress(u64 address) {
@@ -503,13 +476,6 @@ private:
     }
 
     void RunConnect(const std::shared_ptr<WinRtConnection>& conn) {
-        struct WorkerExitGuard {
-            std::shared_ptr<WinRtConnection> connection;
-            ~WorkerExitGuard() {
-                connection->worker_exited.store(true, std::memory_order_release);
-            }
-        } exit_guard{conn};
-
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         const std::weak_ptr<WinRtConnection> weak = conn;
 
@@ -525,25 +491,21 @@ private:
                     connections.erase(it);
                 }
             }
-            // Only close handles here when this worker still owned the active map entry.
-            // If Disconnect(), the destructor, or ConnectionStatusChanged already removed it,
-            // that sole owner joins this thread first and closes handles afterwards.
+            // reaper_thread is the sole owner that joins connect_thread and closes WinRT handles.
             if (owned_by_worker) {
-                conn->CloseHandles();
+                reaper_cv.notify_all();
             }
             winrt::uninit_apartment();
-            if (!stopped || owned_by_worker) {
-                if (!stopped || !reason.empty()) {
-                    JoyCon2BleTransportCallbacks cb;
-                    {
-                        std::scoped_lock lock{cb_mutex};
-                        cb = callbacks;
-                    }
-                    if (cb.on_connect_failed) {
-                        cb.on_connect_failed(
-                            conn->handle,
-                            reason.empty() ? "Bluetooth connection lost." : std::move(reason));
-                    }
+            if (owned_by_worker && !stopped) {
+                JoyCon2BleTransportCallbacks cb;
+                {
+                    std::scoped_lock lock{cb_mutex};
+                    cb = callbacks;
+                }
+                if (cb.on_connect_failed) {
+                    cb.on_connect_failed(
+                        conn->handle,
+                        reason.empty() ? "Bluetooth connection lost." : std::move(reason));
                 }
             }
         };
@@ -649,6 +611,7 @@ private:
                     if (!removed_active) {
                         return;
                     }
+                    reaper_cv.notify_all();
                     JoyCon2BleTransportCallbacks cb;
                     {
                         std::scoped_lock lock{cb_mutex};
@@ -662,12 +625,21 @@ private:
                         cb.on_connect_failed(locked->handle, "Bluetooth connection lost.");
                     }
                 });
+            // Re-check link state after registering ConnectionStatusChanged so a drop between
+            // notification subscription and callback registration cannot proceed to on_connected.
+            if (conn->device.ConnectionStatus() == BluetoothConnectionStatus::Disconnected) {
+                return fail("Bluetooth connection lost.");
+            }
+            bool stopping_now = false;
             {
                 std::scoped_lock lock{conn->mutex};
-                if (conn->stopping) {
-                    return fail({});
+                stopping_now = conn->stopping;
+                if (!stopping_now) {
+                    conn->connected = true;
                 }
-                conn->connected = true;
+            }
+            if (stopping_now) {
+                return fail({});
             }
             JoyCon2BleTransportCallbacks cb;
             {
@@ -705,6 +677,8 @@ private:
     std::unordered_map<std::string, u64> handle_to_address;
     std::unordered_map<std::string, std::shared_ptr<WinRtConnection>> connections;
     std::vector<std::shared_ptr<WinRtConnection>> retired_connections;
+    std::condition_variable reaper_cv;
+    std::thread reaper_thread;
     BluetoothLEAdvertisementWatcher watcher{nullptr};
     BluetoothLEAdvertisementWatcher::Received_revoker watcher_revoker;
 };
