@@ -33,6 +33,7 @@ constexpr u32 UserLeftStickAddress = 0x1FC040;
 constexpr u32 UserRightStickAddress = 0x1FC080;
 
 constexpr u8 FeatureImu = 0x04;
+constexpr u8 FeatureMouse = 0x10;
 constexpr u8 FeatureBleDefault = 0x2F;
 // Buttons, sticks, IMU, battery current and magnetometer (avoids mouse sensor bit 0x10 and
 // all-bits phantom ZL/ZR on Joy-Con 2, per nxnative switch2_proto.h, MIT).
@@ -98,11 +99,18 @@ struct RawStick {
     u16 y{};
 };
 
+struct OpticalReport {
+    u16 x{};
+    u16 y{};
+    bool on_surface{};
+};
+
 struct InputReport {
     u32 counter{};
     u32 buttons{};
     RawStick left_stick{};
     RawStick right_stick{};
+    OpticalReport optical{};
     u16 battery_mv{};
     u32 imu_timestamp{};
     std::array<s16, 3> accel{};
@@ -189,6 +197,7 @@ std::vector<u8> BuildCommand(u8 command, u8 subcommand, std::span<const u8> data
 std::vector<u8> BuildFlashReadCommand(u32 address, u8 size, Transport transport);
 std::vector<u8> BuildSetFeatureMaskCommand(u8 features, Transport transport);
 std::vector<u8> BuildEnableFeaturesCommand(u8 features, Transport transport);
+std::vector<u8> BuildDisableFeaturesCommand(u8 features, Transport transport);
 std::vector<u8> BuildPlayerLedCommand(int player_index, Transport transport);
 
 // A response starts with its header, or with 14 zero bytes before it on the second BLE response

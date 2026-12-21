@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/joycon2link_optical.h"
 #include "common/logging.h"
 #include "common/settings_input.h"
 #include "input_common/drivers/joycon2_ble.h"
@@ -18,6 +19,8 @@
 namespace InputCommon {
 
 namespace {
+
+namespace Optical = Common::JoyCon2LinkOptical;
 
 using Settings::NativeButton::Values;
 
@@ -184,6 +187,9 @@ JoyCon2Ble::~JoyCon2Ble() {
             }
         }
         transport.reset();
+    }
+    for (const auto& hand : hands) {
+        Optical::Clear(SideIndex(hand.side), Optical::Source::Native);
     }
 }
 
@@ -583,6 +589,7 @@ void JoyCon2Ble::NeutralizeHand(Switch2::JoyCon2Side side) {
 void JoyCon2Ble::ResetHandStateLocked(HandSession& hand, JoyCon2HandStatus new_status,
                                       std::string error_msg) {
     const auto side = hand.side;
+    Optical::Clear(SideIndex(side), Optical::Source::Native);
     const u64 next_generation = hand.session_generation + 1;
     hand = HandSession{};
     hand.side = side;
@@ -717,6 +724,8 @@ void JoyCon2Ble::OnDisconnected(const std::string& handle, std::string reason) {
 std::optional<JoyCon2Ble::PendingWrite> JoyCon2Ble::BuildStageCommandLocked(
     HandSession& hand, Clock::time_point now) {
     hand.stage_sent_at = now;
+    const u8 features =
+        Switch2::FeatureJoyCon2Ble | (hand.mouse_enabled ? Switch2::FeatureMouse : 0);
     switch (hand.handshake) {
     case HandshakeStage::ReadFactoryStick:
         return PendingWrite{
@@ -737,16 +746,16 @@ std::optional<JoyCon2Ble::PendingWrite> JoyCon2Ble::BuildStageCommandLocked(
                 Switch2::GyroBiasAddress, Switch2::FlashBlockSize, Switch2::Transport::Ble),
         };
     case HandshakeStage::SetFeatureMask:
+    case HandshakeStage::SetMouseMask:
         return PendingWrite{
             .handle = hand.handle,
-            .payload = Switch2::BuildSetFeatureMaskCommand(Switch2::FeatureJoyCon2Ble,
-                                                           Switch2::Transport::Ble),
+            .payload = Switch2::BuildSetFeatureMaskCommand(features, Switch2::Transport::Ble),
         };
     case HandshakeStage::EnableFeatures:
+    case HandshakeStage::EnableMouse:
         return PendingWrite{
             .handle = hand.handle,
-            .payload = Switch2::BuildEnableFeaturesCommand(Switch2::FeatureJoyCon2Ble,
-                                                           Switch2::Transport::Ble),
+            .payload = Switch2::BuildEnableFeaturesCommand(features, Switch2::Transport::Ble),
         };
     case HandshakeStage::SetPlayerLed:
         return PendingWrite{
@@ -781,6 +790,12 @@ void JoyCon2Ble::AdvanceHandshakeLocked(HandSession& hand, std::vector<PendingWr
     case HandshakeStage::EnableFeatures:
         hand.handshake = HandshakeStage::SetPlayerLed;
         break;
+    case HandshakeStage::SetMouseMask:
+        hand.handshake = HandshakeStage::EnableMouse;
+        break;
+    case HandshakeStage::EnableMouse:
+        hand.handshake = HandshakeStage::Done;
+        return;
     case HandshakeStage::SetPlayerLed:
         hand.handshake = HandshakeStage::Done;
         if (hand.status == JoyCon2HandStatus::Configuring) {
@@ -849,11 +864,13 @@ void JoyCon2Ble::OnCommandResponse(const std::string& handle, std::span<const u8
             }
             break;
         case HandshakeStage::SetFeatureMask:
+        case HandshakeStage::SetMouseMask:
             if (parsed->command == 0x0C && parsed->subcommand == 0x02) {
                 matched = true;
             }
             break;
         case HandshakeStage::EnableFeatures:
+        case HandshakeStage::EnableMouse:
             if (parsed->command == 0x0C && parsed->subcommand == 0x04) {
                 matched = true;
             }
@@ -918,6 +935,11 @@ void JoyCon2Ble::OnInputReport(const std::string& handle, std::span<const u8> da
         target->received_any_report = true;
         target->report_count++;
         target->battery_mv = parsed->battery_mv;
+        if (target->mouse_enabled) {
+            const auto& optical = parsed->optical;
+            Optical::Publish(Optical::Source::Native, SideIndex(side), optical.x, optical.y,
+                             optical.on_surface);
+        }
         if (target->status == JoyCon2HandStatus::Configuring &&
             target->handshake == HandshakeStage::Done) {
             target->status = JoyCon2HandStatus::Connected;
@@ -1136,6 +1158,7 @@ void JoyCon2Ble::Tick() {
         }
 
         const auto first_report_timeout = stale_timeout * 2;
+        const auto mouse_requests = Optical::Requested(Optical::Source::Native);
         for (auto& hand : hands) {
             if ((hand.status == JoyCon2HandStatus::Configuring ||
                  hand.status == JoyCon2HandStatus::Connected) &&
@@ -1184,6 +1207,28 @@ void JoyCon2Ble::Tick() {
                 ResetHandStateLocked(hand, JoyCon2HandStatus::Error,
                                      "Controller connected but did not send input reports.");
                 notify = true;
+            }
+            if (hand.status != JoyCon2HandStatus::Connected ||
+                hand.handshake != HandshakeStage::Done) {
+                continue;
+            }
+            const auto index = SideIndex(hand.side);
+            const bool requested = (mouse_requests & (1u << index)) != 0;
+            if (requested == hand.mouse_enabled) {
+                continue;
+            }
+            LOG_INFO(Input, "Joy-Con 2 optical request: hand={} enabled={}", index, requested);
+            hand.mouse_enabled = requested;
+            if (requested) {
+                hand.handshake = HandshakeStage::SetMouseMask;
+                if (auto write = BuildStageCommandLocked(hand, now)) {
+                    writes.push_back(std::move(*write));
+                }
+            } else {
+                Optical::Clear(index, Optical::Source::Native);
+                writes.push_back({.handle = hand.handle,
+                                  .payload = Switch2::BuildDisableFeaturesCommand(
+                                      Switch2::FeatureMouse, Switch2::Transport::Ble)});
             }
         }
     }

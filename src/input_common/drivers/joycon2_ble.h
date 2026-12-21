@@ -130,6 +130,8 @@ private:
         ReadGyroBias,
         SetFeatureMask,
         EnableFeatures,
+        SetMouseMask,
+        EnableMouse,
         SetPlayerLed,
         Done,
     };
@@ -146,6 +148,7 @@ private:
         Switch2::ImuTimebase timebase{};
 
         HandshakeStage handshake{HandshakeStage::None};
+        bool mouse_enabled{};
         Clock::time_point stage_sent_at{};
         int stage_retries{};
         u64 session_generation{};

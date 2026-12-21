@@ -12,6 +12,7 @@
 #endif
 
 #include <QtCore/qglobal.h>
+#include "common/joycon2link_optical.h"
 #include "common/settings_enums.h"
 
 #include "qt_common/config/uisettings.h"
@@ -733,6 +734,13 @@ void GRenderWindow::OnCameraCapture(int requestId, const QImage& img) {
 }
 
 bool GRenderWindow::event(QEvent* event) {
+    if (event->type() == QEvent::WindowActivate || event->type() == QEvent::FocusIn ||
+        event->type() == QEvent::Show) {
+        Common::JoyCon2LinkOptical::SetNativeFocus(isVisible() && isActiveWindow());
+    } else if (event->type() == QEvent::WindowDeactivate || event->type() == QEvent::FocusOut ||
+               event->type() == QEvent::Hide) {
+        Common::JoyCon2LinkOptical::SetNativeFocus(false);
+    }
     if ((event->type() == QEvent::Leave || event->type() == QEvent::WindowDeactivate) &&
         QtCommon::system) {
         QtCommon::system->HIDCore().SetNmouseHostActive(false);

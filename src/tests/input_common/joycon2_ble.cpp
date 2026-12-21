@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -13,7 +15,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/input.h"
+#include "common/joycon2link_optical.h"
+#include "common/scope_exit.h"
 #include "common/settings_input.h"
+#include "hid_core/frontend/emulated_controller.h"
+#include "hid_core/resources/mouse/nmouse.h"
 #include "input_common/drivers/joycon2_ble.h"
 #include "input_common/drivers/joycon2_ble_winrt_lifecycle.h"
 #include "input_common/helpers/switch2_protocol.h"
@@ -86,6 +92,7 @@ public:
     int open_settings_calls{};
     std::vector<std::string> connect_calls;
     std::vector<std::string> disconnect_calls;
+    std::mutex writes_mutex;
     std::vector<std::pair<std::string, std::vector<u8>>> writes;
     JoyCon2BleTransportCallbacks cb;
 
@@ -125,7 +132,10 @@ public:
     }
 
     bool WriteCommand(const std::string& handle, std::span<const u8> data) override {
-        writes.emplace_back(handle, std::vector<u8>(data.begin(), data.end()));
+        {
+            std::scoped_lock lock{writes_mutex};
+            writes.emplace_back(handle, std::vector<u8>(data.begin(), data.end()));
+        }
         if (!auto_reply_handshake || !cb.on_command_response || data.size() < 4) {
             return true;
         }
@@ -218,6 +228,131 @@ TEST_CASE("JoyCon2Ble: candidate confirmation, reject, duplicate refusal and bot
     const auto devices = driver.GetInputDevices();
     REQUIRE(devices.size() == 3);
     REQUIRE(devices[0].Get("pad", -1) == 2);
+}
+
+TEST_CASE("JoyCon2Ble: enable the optical rails only when the guest requests each hand",
+          "[input_common][optical]") {
+    namespace Optical = Common::JoyCon2LinkOptical;
+    auto transport = std::make_unique<MockJoyCon2Transport>();
+    auto* mock = transport.get();
+    JoyCon2Ble driver{"joycon2ble", std::move(transport)};
+    REQUIRE(driver.StartDiscovery());
+    mock->cb.on_candidate({"left", JoyCon2Side::Left, -48});
+    REQUIRE(driver.ConfirmCandidate("left"));
+    mock->cb.on_candidate({"right", JoyCon2Side::Right, -48});
+    REQUIRE(driver.ConfirmCandidate("right"));
+
+    const auto features_sent = [&](const char* hand, u8 subcommand, u8 features) {
+        std::scoped_lock lock{mock->writes_mutex};
+        return std::ranges::any_of(mock->writes, [&](const auto& write) {
+            const auto& bytes = write.second;
+            return write.first == hand && bytes.size() == 12 && bytes[0] == 0x0C &&
+                   bytes[3] == subcommand && bytes[8] == features;
+        });
+    };
+    REQUIRE(features_sent("left", 4, 0xA7));
+    REQUIRE_FALSE(features_sent("right", 4, 0xB7));
+    Core::HID::EmulatedController p1{Core::HID::NpadIdType::Player1};
+    Core::HID::EmulatedController p2{Core::HID::NpadIdType::Player2};
+    SCOPE_EXIT {
+        Optical::SetNativeFocus(false);
+        p1.UnloadInput();
+        p2.UnloadInput();
+    };
+    const auto mappings = driver.GetMotionMappingForDevice(driver.DeviceParamForPair());
+    for (const auto& [hand, binding] : mappings) {
+        p2.SetMotionParam(hand, binding);
+    }
+    Optical::SetNativeFocus(true);
+    Optical::Request(0, false);
+    driver.Tick();
+    REQUIRE_FALSE(features_sent("left", 2, 0xB7));
+    Optical::SetNativeFocus(false);
+    for (const auto& [hand, binding] : mappings) {
+        p1.SetMotionParam(hand, binding);
+    }
+    Optical::Request(0, true);
+    driver.Tick();
+    REQUIRE_FALSE(features_sent("left", 2, 0xB7));
+    Optical::SetNativeFocus(true);
+    Optical::Request(0, false);
+    driver.Tick();
+    REQUIRE(features_sent("left", 2, 0xB7));
+    REQUIRE(features_sent("left", 4, 0xB7));
+    REQUIRE_FALSE(features_sent("right", 4, 0xB7));
+    Optical::Request(1, false);
+    driver.Tick();
+    REQUIRE(features_sent("right", 4, 0xB7));
+    REQUIRE(Optical::Requested() == 0);
+
+    const auto report = [&](JoyCon2Side hand, u16 x, u16 y, u16 distance, u16 quality = 0x113D) {
+        auto data =
+            MakeBleReport(hand, Button::L | Button::R, 0x800, 0x800, 1000, {0, 0, 4096}, {});
+        WriteLe16(data, 0x10, x);
+        WriteLe16(data, 0x12, y);
+        WriteLe16(data, 0x14, quality);
+        WriteLe16(data, 0x16, distance);
+        mock->cb.on_input_report(hand == JoyCon2Side::Left ? "left" : "right", data);
+    };
+    const auto sample = [](std::size_t hand, u64& cursor) {
+        const auto movement = Optical::Read(hand, cursor, false);
+        REQUIRE(movement);
+        cursor = movement->sequence;
+        return *movement;
+    };
+    u64 left{}, right{}, pointer{};
+    report(JoyCon2Side::Left, 0, 0, 0, 0);
+    REQUIRE_FALSE(sample(0, left).on_surface);
+    report(JoyCon2Side::Left, 65532, 90, 0x0080);
+    report(JoyCon2Side::Right, 100, 4, 0x0091);
+    REQUIRE(sample(0, left).on_surface);
+    REQUIRE(sample(1, right).on_surface);
+    REQUIRE(sample(1, pointer).dx == 0);
+    report(JoyCon2Side::Left, 4, 86, 0x07B2);
+    report(JoyCon2Side::Right, 95, 65534, 0x00FF);
+    const auto l = sample(0, left);
+    const auto r = sample(1, right);
+    REQUIRE(l.dx == 8);
+    REQUIRE(l.dy == -4);
+    REQUIRE(r.dx == -5);
+    REQUIRE(r.dy == -6);
+    REQUIRE(sample(1, right).dy == 0);
+    const auto delta = sample(1, pointer);
+    Service::HID::NmouseWire::Pointer mouse;
+    mouse.SetRange(1280, 720);
+    mouse.MoveRelative(delta.dx, delta.dy);
+    const auto position = mouse.Sample(0, 0, false, false, delta.on_surface);
+    REQUIRE(position.x == 635);
+    REQUIRE(position.y == 354);
+    REQUIRE(sample(1, pointer).dx == 0);
+
+    report(JoyCon2Side::Left, 900, 800, 0x0C0F);
+    report(JoyCon2Side::Left, 300, 400, 0x0080);
+    report(JoyCon2Side::Left, 303, 409, 0x0080);
+    REQUIRE_FALSE(sample(0, left).on_surface);
+    REQUIRE(sample(0, left).dy == 0);
+    REQUIRE(sample(0, left).dy == 9);
+    REQUIRE(sample(1, right).on_surface);
+    REQUIRE_FALSE(Optical::Publish(Optical::Source::Direct, 1, 200, 100, false));
+    Optical::Clear(1);
+    REQUIRE(sample(1, right).on_surface);
+    report(JoyCon2Side::Right, 0, 0, 0x00FF, 0);
+    REQUIRE_FALSE(sample(1, right).on_surface);
+    Optical::SetNativeFocus(false);
+    driver.Tick();
+    REQUIRE(features_sent("left", 5, 0x10));
+    REQUIRE_FALSE(sample(0, left).on_surface);
+    Optical::SetNativeFocus(true);
+    Optical::Request(0, false);
+    driver.Tick();
+    report(JoyCon2Side::Left, 4000, 5000, 0x0080);
+    const auto resumed = sample(0, left);
+    REQUIRE(resumed.on_surface);
+    REQUIRE(resumed.dx == 0);
+    driver.DisconnectHand(JoyCon2Side::Left);
+    REQUIRE_FALSE(sample(0, left).on_surface);
+    p1.SetMotionParam(0, {});
+    REQUIRE_FALSE(Optical::Read(0, left, true));
 }
 
 TEST_CASE("JoyCon2Ble: independent buttons, right stick slot, motion, wrap and dropout",

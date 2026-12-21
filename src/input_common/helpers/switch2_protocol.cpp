@@ -23,6 +23,8 @@ constexpr u8 SubcommandPlayerLed = 0x07;
 constexpr u8 CommandFeature = 0x0C;
 constexpr u8 SubcommandFeatureMask = 0x02;
 constexpr u8 SubcommandFeatureEnable = 0x04;
+constexpr u8 SubcommandFeatureDisable = 0x05;
+constexpr u16 OpticalLiftDistance = 0x0C00;
 
 constexpr u16 RumbleHighFrequency = 0x187;
 constexpr u16 RumbleLowFrequency = 0x112;
@@ -112,11 +114,16 @@ std::optional<InputReport> ParseInputReport(std::span<const u8> report, Transpor
         (transport == Transport::Ble && report.size() > MaxBleInputReportSize)) {
         return std::nullopt;
     }
+    const u16 quality = ReadU16(report, 0x14);
+    const u16 distance = ReadU16(report, 0x16);
+    const bool no_tracking = quality == 0 && (distance == 0 || distance == 0x00FF);
+    const bool on_surface = !no_tracking && distance < OpticalLiftDistance;
     return InputReport{
         .counter = ReadU32(report, 0x00),
         .buttons = ReadU32(report, 0x04),
         .left_stick = ReadPacked12(report, 0x0A),
         .right_stick = ReadPacked12(report, 0x0D),
+        .optical = {ReadU16(report, 0x10), ReadU16(report, 0x12), on_surface},
         .battery_mv = ReadU16(report, 0x1F),
         .imu_timestamp = ReadU32(report, 0x2A),
         .accel = ReadVector(report, 0x30),
@@ -283,6 +290,10 @@ std::vector<u8> BuildSetFeatureMaskCommand(u8 features, Transport transport) {
 
 std::vector<u8> BuildEnableFeaturesCommand(u8 features, Transport transport) {
     return BuildFeatureCommand(SubcommandFeatureEnable, features, transport);
+}
+
+std::vector<u8> BuildDisableFeaturesCommand(u8 features, Transport transport) {
+    return BuildFeatureCommand(SubcommandFeatureDisable, features, transport);
 }
 
 std::vector<u8> BuildPlayerLedCommand(int player_index, Transport transport) {

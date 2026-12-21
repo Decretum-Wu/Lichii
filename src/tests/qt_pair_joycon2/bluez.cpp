@@ -14,8 +14,11 @@
 #include <QDBusMetaType>
 #include <QDBusVirtualObject>
 #include <QProcess>
+#include <QTimer>
 #include <QtTest/QtTest>
 
+#include "common/joycon2link_optical.h"
+#include "common/scope_exit.h"
 #include "input_common/drivers/joycon2_ble.h"
 
 using namespace InputCommon;
@@ -304,6 +307,47 @@ private slots:
         if (fault == "cancel" || fault == "owned" || fault == "blocked") {
             QCOMPARE(socket_count.load(), 0);
         }
+    }
+
+    void OpticalAfterPairing() {
+        namespace Optical = Common::JoyCon2LinkOptical;
+        Peer left;
+        Confirm(false);
+        left.Discover();
+        left.Configure(false);
+        QTRY_COMPARE(driver->GetSnapshot().left.status, JoyCon2HandStatus::Connected);
+        Optical::SetSource(0, Optical::Source::Native);
+        Optical::SetNativeFocus(true);
+        SCOPE_EXIT {
+            Optical::SetNativeFocus(false);
+            Optical::SetSource(0, Optical::Source::Direct);
+        };
+        QTimer renew;
+        connect(&renew, &QTimer::timeout, [] { Optical::Request(0, false); });
+        renew.start(30);
+        left.Exchange("5218000c91010200040000b7000000",
+                      QByteArray::fromHex("1b1b000c01010210780000"));
+        left.Exchange("5218000c91010400040000b7000000",
+                      QByteArray::fromHex("1b1b000c01010410780000"));
+        QByteArray report = QByteArray::fromHex("1b1200") + QByteArray(63, 0);
+        report.replace(3 + 0x10, 8, QByteArray::fromHex("ff7f34063d118200"));
+        left.Send(report);
+        QVERIFY(QTest::qWaitFor([&] { return driver->GetSnapshot().left.report_count == 1; }));
+        const auto first = Optical::Read(0, 0, false);
+        QVERIFY(first && first->on_surface);
+        report.replace(3 + 0x10, 4, QByteArray::fromHex("02803006"));
+        left.Send(report);
+        QVERIFY(QTest::qWaitFor([&] { return driver->GetSnapshot().left.report_count == 2; }));
+        const auto moved = Optical::Read(0, first->sequence, false);
+        QVERIFY(moved);
+        QCOMPARE(moved->dx, 3);
+        QCOMPARE(moved->dy, -4);
+        renew.stop();
+        left.Exchange("5218000c9101050004000010000000",
+                      QByteArray::fromHex("1b1b000c01010510780000"));
+        const auto stopped = Optical::Read(0, moved->sequence, true);
+        QVERIFY(stopped && !stopped->on_surface);
+        QCOMPARE(driver->GetSnapshot().left.status, JoyCon2HandStatus::Connected);
     }
 
     void BothHands() {

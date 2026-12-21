@@ -240,13 +240,13 @@ std::optional<Core::HID::NpadButton> Nmouse::Update(u64 aruid, bool pair_active)
     const auto now_ns = hid_core.kernel.System().CoreTiming().GetGlobalTimeNs().count();
     const bool host_active = hid_core.IsNmouseHostActive();
     const std::size_t hand = session.use_left ? 0 : 1;
-    const bool active = pair_active && host_active;
-    if (active) {
-        Common::JoyCon2LinkOptical::Request(hand);
+    if (pair_active) {
+        Common::JoyCon2LinkOptical::Request(hand, host_active);
     }
-    const auto optical = active ? Common::JoyCon2LinkOptical::Read(hand, session.optical_cursor)
-                                : std::nullopt;
-    const bool enabled = pair_active && host_active && (!optical || optical->on_surface);
+    const auto optical =
+        pair_active ? Common::JoyCon2LinkOptical::Read(hand, session.optical_cursor, host_active)
+                    : std::nullopt;
+    const bool enabled = pair_active && (optical ? optical->on_surface : host_active);
     const auto* devices = hid_core.GetEmulatedDevices();
     const auto buttons = devices->GetMouseButtons();
     const bool right_click =

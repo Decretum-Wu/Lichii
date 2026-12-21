@@ -27,22 +27,65 @@ inline std::mutex mutex;
 inline std::array<std::deque<Sample>, 2> samples;
 inline std::uint64_t serial{};
 inline std::array<Clock::time_point, 2> requested{};
+enum class Source { Direct, Native };
+inline std::array<Source, 2> sources{};
+inline bool native_focused{};
 
-// A short lease covers both mouse services and expires on stop, focus loss or exit.
-inline void Request(std::size_t side) {
+inline void SetSource(std::size_t side, Source source) {
     std::scoped_lock lock{mutex};
-    requested[side] = Clock::now() + std::chrono::milliseconds{160};
+    if (sources[side] != source) {
+        sources[side] = source;
+        requested[side] = {};
+        samples[side].clear();
+    }
 }
 
-inline std::uint8_t Requested() {
+inline void SetNativeFocus(bool focused) {
+    std::scoped_lock lock{mutex};
+    native_focused = focused;
+    if (!focused) {
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            if (sources[i] == Source::Native) {
+                requested[i] = {};
+                samples[i].clear();
+            }
+        }
+    }
+}
+
+// A short lease covers both mouse services and expires on stop, focus loss or exit.
+inline void Request(std::size_t side, bool desktop_active = true) {
+    std::scoped_lock lock{mutex};
+    if (sources[side] == Source::Native ? native_focused : desktop_active) {
+        requested[side] = Clock::now() + std::chrono::milliseconds{160};
+    }
+}
+
+inline std::uint8_t Requested(Source source = Source::Direct) {
     std::scoped_lock lock{mutex};
     const auto now = Clock::now();
-    return static_cast<std::uint8_t>((requested[0] > now ? 1 : 0) | (requested[1] > now ? 2 : 0));
+    const auto active = [&](std::size_t i) { return sources[i] == source && requested[i] > now; };
+    return static_cast<std::uint8_t>((active(0) ? 1 : 0) | (active(1) ? 2 : 0));
 }
 
 inline int Delta(std::uint16_t previous, std::uint16_t current) {
     const auto wrapped = static_cast<std::uint16_t>(current - previous);
     return wrapped >= 0x8000u ? static_cast<int>(wrapped) - 0x10000 : wrapped;
+}
+
+inline bool Publish(Source source, std::size_t side, std::uint16_t x, std::uint16_t y,
+                    bool on_surface) {
+    std::scoped_lock lock{mutex};
+    const auto now = Clock::now();
+    if (sources[side] != source || requested[side] <= now) {
+        return false;
+    }
+    auto& history = samples[side];
+    if (history.size() == 64) {
+        history.pop_front();
+    }
+    history.push_back({x, y, on_surface, now, ++serial});
+    return true;
 }
 
 // Returns true for an optical packet. Its sample is only stored for a hand in 'live_hands' (bit 0
@@ -61,21 +104,15 @@ inline bool Receive(std::span<const std::uint8_t> packet, std::uint8_t live_hand
     const auto word = [&](std::size_t offset) {
         return static_cast<std::uint16_t>(packet[offset] | (packet[offset + 1] << 8));
     };
-    std::scoped_lock lock{mutex};
-    if (requested[side] <= Clock::now()) {
-        return true;
-    }
-    auto& history = samples[side];
-    if (history.size() == 64) {
-        history.pop_front();
-    }
-    history.push_back({word(8), word(10), packet[6] != 0, Clock::now(), ++serial});
+    Publish(Source::Direct, side, word(8), word(10), packet[6] != 0);
     return true;
 }
 
-inline void Clear(std::size_t side) {
+inline void Clear(std::size_t side, Source source = Source::Direct) {
     std::scoped_lock lock{mutex};
-    samples[side].clear();
+    if (sources[side] == source) {
+        samples[side].clear();
+    }
 }
 
 struct Movement {
@@ -90,14 +127,16 @@ struct Movement {
 
 // Peek without consuming. Each guest advances its cursor only when publishing.
 // A stale, disconnected or evicted baseline cannot be used to measure a swipe.
-inline std::optional<Movement> Read(std::size_t side, std::uint64_t cursor) {
+inline std::optional<Movement> Read(std::size_t side, std::uint64_t cursor, bool desktop_active) {
     using namespace std::chrono;
     std::scoped_lock lock{mutex};
     const auto& history = samples[side];
     const auto now = Clock::now();
+    const bool native = sources[side] == Source::Native;
     constexpr auto freshness = milliseconds{100};
-    if (history.empty() || now - history.back().received >= freshness) {
-        return std::nullopt;
+    if (!(native ? native_focused : desktop_active) || history.empty() ||
+        now - history.back().received >= freshness) {
+        return native ? std::optional{Movement{}} : std::nullopt;
     }
     const auto& latest = history.back();
     const auto previous = std::find_if(history.rbegin(), history.rend(), [cursor](const Sample& s) {

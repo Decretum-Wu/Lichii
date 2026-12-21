@@ -11,8 +11,9 @@
 #include <ranges>
 #include <thread>
 #include <utility>
-#include "common/thread.h"
 #include "common/assert.h"
+#include "common/joycon2link_optical.h"
+#include "common/thread.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/frontend/input_converter.h"
 #include "hid_core/hid_util.h"
@@ -235,6 +236,15 @@ void EmulatedController::ReloadColorsFromSettings() {
 }
 
 void EmulatedController::LoadDevices() {
+    if (npad_id_type == NpadIdType::Player1) {
+        using Common::JoyCon2LinkOptical::Source;
+        for (std::size_t hand = 0; hand < motion_params.size(); ++hand) {
+            const auto& binding = motion_params[hand];
+            const bool native = binding.Get("engine", "") == "joycon2ble" &&
+                                binding.Get("pad", -1) == static_cast<int>(hand);
+            Common::JoyCon2LinkOptical::SetSource(hand, native ? Source::Native : Source::Direct);
+        }
+    }
     // TODO(german77): Use more buttons to detect the correct device
     const auto& left_joycon = button_params[Settings::NativeButton::DRight];
     const auto& right_joycon = button_params[Settings::NativeButton::A];
@@ -680,6 +690,11 @@ void EmulatedController::ReloadInputLocked() {
 
 void EmulatedController::UnloadInput() {
     std::scoped_lock load_lock{load_mutex};
+    if (npad_id_type == NpadIdType::Player1) {
+        for (std::size_t hand = 0; hand < motion_params.size(); ++hand) {
+            Common::JoyCon2LinkOptical::SetSource(hand, Common::JoyCon2LinkOptical::Source::Direct);
+        }
+    }
     is_initialized = false;
     for (auto& button : button_devices) {
         button.reset();
