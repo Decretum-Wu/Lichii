@@ -43,6 +43,9 @@ struct InGameControls {
     QAction* rescan;
     QAction* performance_overlay;
     QAction* flyhigh_settings = nullptr;
+    QAction* amiibo = nullptr;
+    QAction* report_bug = nullptr;
+    QAction* tas_record = nullptr;
 };
 
 /// What the in-game panels show, refreshed by MainWindow.

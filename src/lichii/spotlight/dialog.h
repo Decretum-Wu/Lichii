@@ -24,6 +24,7 @@ class Dialog : public QDialog {
     Q_OBJECT
 public:
     explicit Dialog(QWidget* parent = nullptr, Qt::WindowFlags flags = {});
+    void ShowWithControllerFocus();
 
     /// Content chrome draws only the card: the contents bring their own header and buttons.
     enum class Chrome { Content, Message };

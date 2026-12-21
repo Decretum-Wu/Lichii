@@ -78,7 +78,7 @@ struct GameDialogLayout {
         }
         const int height = primary_row ? ButtonHeight() : Px(54, phone ? 40 : 36);
         if (auto* pill = qobject_cast<PillButton*>(button)) {
-            pill->SetButtonHeight(height);
+            pill->SetButtonHeight(height, ButtonText());
         } else {
             button->setStyleSheet(
                 QStringLiteral("QPushButton { font-size: %1px; border-radius: %2px; "

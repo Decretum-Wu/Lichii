@@ -135,6 +135,7 @@ public:
     [[nodiscard]] std::vector<Common::ParamPackage> GetInputDevices() const;
 
     [[nodiscard]] Common::ParamPackage GetGamepadDevice(std::uint32_t instance) const;
+    [[nodiscard]] std::vector<Settings::NativeButton::Values> GetPressedGamepadButtons() const;
     [[nodiscard]] static bool IsDispatchingGamepadInput();
 
     /// Retrieves the analog mappings for the given device.

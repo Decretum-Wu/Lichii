@@ -9,11 +9,11 @@ class QWidget;
 
 namespace QtCommon::FilePicker {
 
-QString GetOpenFileName(QWidget* parent, const QString& title, const QString& dir,
+QString ChooseOpenFile(QWidget* parent, const QString& title, const QString& dir,
                         const QString& filter, QString* selected_filter = nullptr);
 QStringList GetOpenFileNames(QWidget* parent, const QString& title, const QString& dir,
                              const QString& filter, QString* selected_filter = nullptr);
-QString GetSaveFileName(QWidget* parent, const QString& title, const QString& dir,
+QString ChooseSaveFile(QWidget* parent, const QString& title, const QString& dir,
                         const QString& filter = {}, QString* selected_filter = nullptr);
 QString GetExistingDirectory(QWidget* parent, const QString& title, const QString& dir = {});
 

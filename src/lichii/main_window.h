@@ -641,6 +641,8 @@ private:
     Spotlight::RunningTitleBar* running_title_bar = nullptr;
     QAction* big_picture_action = nullptr;
     bool big_picture_active = false;
+    QElapsedTimer guide_dismissed;
+    bool reopen_guide = false;
     struct DesktopWindowSnapshot {
         QByteArray geometry;
         bool maximized = false;

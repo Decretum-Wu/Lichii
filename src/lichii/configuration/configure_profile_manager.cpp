@@ -355,8 +355,7 @@ QWidget* ConfigureProfileManager::CreateSwitcher(std::function<void()> manage) {
         });
         auto* profiles = SettingsPage::SectionLink(tr("Manage profiles"));
         if (bp) {
-            add->SetButtonHeight(px(50, phone ? 38 : 34));
-            add->setFont(Font(px(21, 14), 600));
+            add->SetButtonHeight(px(50, phone ? 38 : 34), px(21, 14));
             profiles->setFont(Font(px(20, 14), 600));
         }
         connect(profiles, &QAbstractButton::clicked, this, [popup, manage] {
@@ -492,7 +491,7 @@ void ConfigureProfileManager::AddUser() {
 
     connect(dialog, &QDialog::rejected, dialog, &QObject::deleteLater);
 
-    dialog->show();
+    dialog->ShowWithControllerFocus();
 }
 
 void ConfigureProfileManager::EditUser() {
@@ -540,7 +539,7 @@ void ConfigureProfileManager::EditUser() {
 
     connect(dialog, &QDialog::rejected, dialog, &QObject::deleteLater);
 
-    dialog->show();
+    dialog->ShowWithControllerFocus();
 }
 
 void ConfigureProfileManager::ConfirmDeleteUser() {
@@ -550,7 +549,7 @@ void ConfigureProfileManager::ConfirmDeleteUser() {
     const auto username = GetAccountUsername(profile_manager, *uuid);
 
     confirm_dialog->SetInfo(username, index);
-    confirm_dialog->show();
+    confirm_dialog->ShowWithControllerFocus();
 }
 
 void ConfigureProfileManager::DeleteUser(const int index) {

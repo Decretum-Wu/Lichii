@@ -83,7 +83,10 @@ public:
                         int height = 36, QWidget* parent = nullptr);
     void SetKind(Kind kind);
     void SetIcon(QString icon);
-    void SetButtonHeight(int height);
+    void SetButtonHeight(int height, int picture_font_px = 0);
+    void SetExternalFocusRing(bool external) {
+        external_focus_ring = external;
+    }
     void SetTrailingGlyph(std::optional<ControllerGlyph> glyph);
     void SetForegroundColor(const QColor& color);
     QSize sizeHint() const override;
@@ -98,6 +101,7 @@ private:
     Kind kind;
     QColor foreground;
     std::optional<ControllerGlyph> trailing_glyph;
+    bool external_focus_ring = false;
     int height;
     HoverFade hover{this};
 };

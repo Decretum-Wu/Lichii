@@ -870,20 +870,21 @@ void TopBar::SetFormFactor(BigPictureFormFactor factor, qreal next_scale) {
     wordmark->setFont(DisplayFont(tv ? qRound(27.0 * tv_scale) : tablet ? 20 : 18));
 
     const int ctrl_h = tv ? qRound(60.0 * tv_scale) : phone ? 38 : 40;
+    const int action_px = tv ? qRound(21.0 * tv_scale) : bp ? 14 : 0;
     platforms->SetControlHeight(ctrl_h);
     if (add_button != nullptr) {
         add_button->SetDiameter(tv ? ctrl_h : bp ? ctrl_h : 38);
     }
     if (multiplayer_button != nullptr) {
-        multiplayer_button->SetButtonHeight(ctrl_h);
+        multiplayer_button->SetButtonHeight(ctrl_h, action_px);
         multiplayer_button->setText(phone ? QString{} : tr("Multiplayer"));
     }
     if (settings_button != nullptr) {
-        settings_button->SetButtonHeight(ctrl_h);
+        settings_button->SetButtonHeight(ctrl_h, action_px);
         settings_button->setText(phone ? QString{} : tr("Settings"));
     }
     if (more_button != nullptr) {
-        more_button->SetButtonHeight(ctrl_h);
+        more_button->SetButtonHeight(ctrl_h, action_px);
         more_button->setText(phone ? QString{} : tr("Tools & help"));
     }
 

@@ -382,7 +382,7 @@ ConfigureDialog::ConfigureDialog(QWidget* parent, HotkeyRegistry& registry_,
           },
           nullptr, *builder, this)},
       hotkeys_tab{[this] {
-          auto tab = std::make_unique<ConfigureHotkeys>(system.HIDCore(), this);
+          auto tab = std::make_unique<ConfigureHotkeys>(system.HIDCore(), input_subsystem, this);
           tab->Populate(registry);
           tab->hide();
           return tab;

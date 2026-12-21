@@ -239,16 +239,21 @@ void PillButton::SetIcon(QString icon) {
     update();
 }
 
-void PillButton::SetButtonHeight(int next_height) {
-    if (height == next_height) {
+void PillButton::SetButtonHeight(int next_height, int picture_font_px) {
+    const int font_px = picture_font_px ? picture_font_px
+                        : next_height >= 58 ? qRound(next_height * 0.34)
+                        : next_height >= 52 ? 17
+                        : next_height >= 44 ? 15
+                        : next_height >= 38 ? 14
+                                            : 13;
+    const QString style = IsBigPictureActive()
+                              ? QStringLiteral("font-size: %1px; font-weight: 600;").arg(font_px)
+                              : QString{};
+    if (height == next_height && styleSheet() == style) {
         return;
     }
     height = next_height;
-    const int font_px = height >= 58 ? qRound(height * 0.34)
-                        : height >= 52 ? 17
-                        : height >= 44 ? 15
-                        : height >= 38 ? 14
-                                       : 13;
+    setStyleSheet(style);
     setFont(Font(font_px, 600));
     setFixedHeight(height);
     updateGeometry();
@@ -313,11 +318,11 @@ void PillButton::paintEvent(QPaintEvent*) {
         fill.setAlphaF(fill.alphaF() * 0.4f);
         ink.setAlphaF(0.45f);
     }
-    if (HasKeyboardFocus(this)) {
+    if (HasKeyboardFocus(this) && !external_focus_ring) {
         stroke = Color::Text();
     }
     FillRounded(painter, rect(), height / 2.0, fill, stroke);
-    if (IsBigPictureActive() && HasKeyboardFocus(this)) {
+    if (IsBigPictureActive() && !external_focus_ring && HasKeyboardFocus(this)) {
         PaintBigPictureFocusRing(painter, QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0),
                                  height / 2.0);
     }

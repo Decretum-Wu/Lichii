@@ -149,6 +149,9 @@ StartupPrompt::StartupPrompt(QWidget* parent, Tone tone, const QString& title, c
         return {u"warning-circle", Color::Warning()};
     }();
     if (IsBigPictureActive()) {
+        if (QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
+            setWindowState(Qt::WindowFullScreen);
+        }
         prompt = new PromptCard(this, title, text, icon, tint, false);
         return;
     }

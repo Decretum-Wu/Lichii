@@ -337,7 +337,7 @@ private:
 
 namespace QtCommon::FilePicker {
 
-QString GetOpenFileName(QWidget* parent, const QString& title, const QString& dir,
+QString ChooseOpenFile(QWidget* parent, const QString& title, const QString& dir,
                         const QString& filter, QString* selected_filter) {
     if (!Spotlight::IsBigPictureActive()) {
         return QFileDialog::getOpenFileName(parent, title, dir, filter, selected_filter);
@@ -356,7 +356,7 @@ QStringList GetOpenFileNames(QWidget* parent, const QString& title, const QStrin
         .Choose(dir, filter, selected_filter);
 }
 
-QString GetSaveFileName(QWidget* parent, const QString& title, const QString& dir,
+QString ChooseSaveFile(QWidget* parent, const QString& title, const QString& dir,
                         const QString& filter, QString* selected_filter) {
     if (!Spotlight::IsBigPictureActive()) {
         return QFileDialog::getSaveFileName(parent, title, dir, filter, selected_filter);

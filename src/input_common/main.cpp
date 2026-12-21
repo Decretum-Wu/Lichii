@@ -473,6 +473,14 @@ Common::ParamPackage InputSubsystem::GetGamepadDevice([[maybe_unused]] std::uint
 #endif
 }
 
+std::vector<Settings::NativeButton::Values> InputSubsystem::GetPressedGamepadButtons() const {
+#ifdef HAVE_SDL3
+    return impl->sdl->GetPressedGamepadButtons();
+#else
+    return {};
+#endif
+}
+
 bool InputSubsystem::IsDispatchingGamepadInput() {
 #ifdef HAVE_SDL3
     return SDLDriver::IsDispatchingGamepadInput();

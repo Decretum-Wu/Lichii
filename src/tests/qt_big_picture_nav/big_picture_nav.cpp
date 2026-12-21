@@ -43,6 +43,7 @@
 #include "lichii/spotlight/top_bar.h"
 #include "lichii/spotlight/widgets.h"
 #include "lichii/util/controller_navigation.h"
+#include "lichii/util/sequence_dialog/sequence_dialog.h"
 
 namespace ConfigurationShared {
 Widget::~Widget() = default;
@@ -1381,6 +1382,38 @@ private slots:
         }
     }
 
+    void nestedMenuRestoresGuideBeforeLibrary() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        home.nav.FocusInitial();
+        QVERIFY(home.grid.hasFocus());
+        QVERIFY(home.nav.HandleAction(NavAction::Guide));
+        auto* tools = Button(home.menu, u"Tools");
+        QVERIFY(tools);
+        tools->setFocus(Qt::TabFocusReason);
+        home.nav.PushFocusRestore();
+        home.nav.RestoreFocus();
+        home.nav.RestoreFocus();
+        QCOMPARE(QApplication::focusWidget(), tools);
+        QVERIFY(home.nav.HandleAction(NavAction::Back));
+        QTRY_VERIFY(home.grid.hasFocus());
+    }
+
+    void chooseKeyboardShortcut() {
+        Home home({1194, 834}, GameGrid::Mode::Carousel);
+        SequenceDialog dialog(&home, u"Toggle speed"_s);
+        dialog.open();
+        QTRY_COMPARE(QApplication::activeModalWidget(), &dialog);
+        QTRY_VERIFY(qobject_cast<QComboBox*>(QApplication::focusWidget()));
+        QVERIFY(dialog.GetSequence().isEmpty());
+        QVERIFY(home.nav.HandleAction(NavAction::Right));
+        QCOMPARE(dialog.GetSequence(), QKeySequence(Qt::Key_F1));
+        QVERIFY(home.nav.HandleAction(NavAction::Down));
+        QVERIFY(home.nav.HandleAction(NavAction::Confirm));
+        QVERIFY(dialog.GetSequence()[0].keyboardModifiers() != Qt::NoModifier);
+        QVERIFY(home.nav.HandleAction(NavAction::Back));
+        QCOMPARE(dialog.result(), QDialog::Rejected);
+    }
+
     void modalOwnsControllerNavigation() {
         Home home({1920, 1080}, GameGrid::Mode::Carousel);
         QDialog dialog(&home);
@@ -1462,6 +1495,93 @@ private slots:
         QCOMPARE(dismissed.count(), 0);
         QVERIFY(nav.HandleAction(NavAction::Back));
         QCOMPARE(dismissed.count(), 1);
+        QVERIFY(!session.menu->isVisible());
+    }
+
+    void actionTextSurvivesFocus() {
+        Home home({2560, 1440}, GameGrid::Mode::Carousel);
+        for (const auto name : {u"Play", u"Multiplayer", u"Settings", u"Tools & help"}) {
+            auto* button = Button(home, name);
+            QVERIFY(button);
+            button->setFocus(Qt::TabFocusReason);
+            button->style()->unpolish(button);
+            button->style()->polish(button);
+            QCOMPARE(button->font().pixelSize(), 28);
+            button->clearFocus();
+            QCOMPARE(button->font().pixelSize(), 28);
+        }
+    }
+
+    void guidePerformanceToggle() {
+        Session session;
+        auto* action = session.actions.controls.performance_overlay;
+        action->setCheckable(true);
+        BigPictureNav nav(&session);
+        nav.SetEnabled(true);
+        for (const auto size : {QSize(2560, 1440), QSize(1920, 1080), QSize(1194, 834),
+                                QSize(700, 560), QSize(390, 844)}) {
+            session.resize(size);
+            for (const bool enable : {true, false}) {
+                session.Open();
+                auto* button = Button(*session.menu, u"Performance overlay");
+                QVERIFY(button);
+                auto* scroll = ScrollParent(button);
+                QVERIFY(scroll && InView(button, scroll));
+                QCOMPARE(button->isChecked(), !enable);
+                QVERIFY(nav.HandleAction(NavAction::Down));
+                QVERIFY(button->hasFocus());
+                QCOMPARE(scroll->verticalScrollBar()->value(), 0);
+                QVERIFY(nav.HandleAction(NavAction::Confirm));
+                QCOMPARE(button->isChecked(), enable);
+                QCOMPARE(action->isChecked(), enable);
+                QVERIFY(nav.HandleAction(enable ? NavAction::Back : NavAction::Guide));
+                QVERIFY(!session.menu->isVisible());
+            }
+        }
+    }
+
+    void compactGuideRoundTrip() {
+        Session session;
+        session.resize(700, 560);
+        BigPictureNav nav(&session);
+        nav.SetEnabled(true);
+        session.Open();
+        auto* resume = Button(*session.menu, u"Resume");
+        auto* exit = session.menu->findChild<QAbstractButton*>(u"spotlightInGameExitBigPicture"_s);
+        auto* cues = session.menu->findChild<BigPictureCueBar*>();
+        QVERIFY(resume && exit && cues && cues->isVisible());
+        auto* scroll = ScrollParent(resume);
+        QVERIFY(scroll);
+        QVERIFY(scroll->verticalScrollBar()->maximum() > 0);
+        QVERIFY(cues->y() > scroll->mapTo(session.menu, scroll->rect().bottomLeft()).y());
+        for (int i = 0; i < 12 && !exit->hasFocus(); ++i) {
+            QVERIFY(nav.HandleAction(NavAction::Down));
+            QVERIFY(InView(QApplication::focusWidget(), scroll));
+        }
+        QVERIFY(exit->hasFocus());
+        for (int i = 0; i < 12 && scroll->verticalScrollBar()->value() != 0; ++i) {
+            QVERIFY(nav.HandleAction(NavAction::Up));
+            QVERIFY(InView(QApplication::focusWidget(), scroll));
+        }
+        QCOMPARE(scroll->verticalScrollBar()->value(), 0);
+        for (int i = 0; i < 5 && !resume->hasFocus(); ++i) {
+            nav.HandleAction(NavAction::Up);
+            nav.HandleAction(NavAction::Left);
+        }
+        QVERIFY(resume->hasFocus());
+        auto* more = Button(*session.menu, u"More controls");
+        QVERIFY(more);
+        for (int i = 0; i < 12 && !more->hasFocus(); ++i) {
+            QVERIFY(nav.HandleAction(NavAction::Down));
+        }
+        QVERIFY(more->hasFocus());
+        QVERIFY(nav.HandleAction(NavAction::Confirm));
+        QVERIFY(nav.HandleAction(NavAction::Guide));
+        QVERIFY(!session.menu->isVisible());
+        session.Open();
+        QVERIFY(resume->hasFocus());
+        QCOMPARE(scroll->verticalScrollBar()->value(), 0);
+        QVERIFY(nav.HandleAction(NavAction::Back));
         QVERIFY(!session.menu->isVisible());
     }
 

@@ -14,6 +14,7 @@
 #include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QDialog>
+#include <QGroupBox>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QListView>
@@ -61,6 +62,9 @@ bool IsFocusableControl(const QWidget* widget) {
     if (const auto* parent_scroll = qobject_cast<const QScrollArea*>(widget->parentWidget());
         parent_scroll != nullptr && parent_scroll->viewport() == widget) {
         return false;
+    }
+    if (const auto* group = qobject_cast<const QGroupBox*>(widget)) {
+        return group->isCheckable();
     }
     return qobject_cast<const QAbstractButton*>(widget) != nullptr ||
            qobject_cast<const QLineEdit*>(widget) != nullptr ||
@@ -320,12 +324,22 @@ void BigPictureNav::PushFocusRestore(QWidget* widget) {
 }
 
 void BigPictureNav::RestoreFocus() {
+    QWidget* root = ActiveRoot();
     while (!focus_stack.isEmpty()) {
-        QPointer<QWidget> candidate = focus_stack.takeLast();
-        if (candidate != nullptr && candidate->isVisible() && candidate->isEnabled()) {
-            FocusWidget(candidate);
-            return;
+        const auto target = focus_stack.last();
+        if (!target || !target->isVisible() || !target->isEnabled()) {
+            focus_stack.removeLast();
+            continue;
         }
+        if (root && target != root && !root->isAncestorOf(target)) {
+            if (root->isAncestorOf(QApplication::focusWidget())) {
+                return;
+            }
+            break;
+        }
+        focus_stack.removeLast();
+        FocusWidget(target);
+        return;
     }
     FocusInitial();
 }
@@ -407,6 +421,9 @@ QWidget* BigPictureNav::FindSpatialNeighbor(QWidget* root, QWidget* current,
     QWidget* best = nullptr;
     double best_score = std::numeric_limits<double>::max();
 
+    const bool menu_row = root->objectName() == QStringLiteral("spotlightInGameMenu") &&
+                          (direction == ControllerNavAction::Up ||
+                           direction == ControllerNavAction::Down);
     for (QWidget* candidate : candidates) {
         if (candidate == current) {
             continue;
@@ -458,7 +475,8 @@ QWidget* BigPictureNav::FindSpatialNeighbor(QWidget* root, QWidget* current,
         }
 
         const double weight = overlaps_cross_axis ? 1.15 : 2.6;
-        const double score = primary + secondary * weight;
+        const double score = menu_row ? primary * (root->width() + 1) + secondary
+                                      : primary + secondary * weight;
         if (score < best_score) {
             best_score = score;
             best = candidate;
@@ -698,6 +716,11 @@ bool BigPictureNav::HandleFocusedWidgetAction(QWidget* root, QWidget* focused,
     if (action == ControllerNavAction::Confirm && OpenControllerKeyboard(focused)) {
         return true;
     }
+    if (auto* group = qobject_cast<QGroupBox*>(focused);
+        group && group->isCheckable() && action == ControllerNavAction::Confirm) {
+        SendSyntheticKey(group, Qt::Key_Space);
+        return true;
+    }
     if ((action == ControllerNavAction::Up || action == ControllerNavAction::Down) &&
         (qobject_cast<QTextEdit*>(focused) || qobject_cast<QPlainTextEdit*>(focused))) {
         auto* scroll = static_cast<QAbstractScrollArea*>(focused)->verticalScrollBar();
@@ -784,6 +807,17 @@ bool BigPictureNav::HandleFocusedWidgetAction(QWidget* root, QWidget* focused,
             FocusWidget(next);
             return true;
         }
+        if (action == ControllerNavAction::Down &&
+            root->objectName() == QStringLiteral("spotlightInGameMenu")) {
+            for (auto* parent = focused->parentWidget(); parent && parent != root;
+                 parent = parent->parentWidget()) {
+                if (auto* area = qobject_cast<QScrollArea*>(parent)) {
+                    auto* bar = area->verticalScrollBar();
+                    bar->setValue(bar->maximum());
+                    return true;
+                }
+            }
+        }
     }
     return false;
 }
@@ -794,6 +828,11 @@ bool BigPictureNav::HandleAction(ControllerNavAction action) {
     }
 
     if (action == ControllerNavAction::Guide) {
+        if (auto* popup = QApplication::activePopupWidget();
+            popup && popup->objectName() == QStringLiteral("spotlightInGameMenu")) {
+            popup->hide();
+            return true;
+        }
         if (auto* modal = QApplication::activeModalWidget();
             modal != nullptr && modal->isVisible() && HasLocalControllerNav(modal)) {
             return false;

@@ -956,6 +956,32 @@ Common::ParamPackage SDLDriver::GetGamepadDevice(SDL_JoystickID id) {
     return {};
 }
 
+std::vector<Settings::NativeButton::Values> SDLDriver::GetPressedGamepadButtons() {
+    std::vector<Settings::NativeButton::Values> buttons;
+    int count{};
+    auto* ids = SDL_GetGamepads(&count);
+    for (int i = 0; i < count && buttons.empty(); ++i) {
+        const auto joystick = GetSDLJoystickBySDLID(ids[i]);
+        auto* pad = joystick ? joystick->GetSDLGameController() : nullptr;
+        if (!pad) {
+            continue;
+        }
+        for (const auto& [native, button] : GetDefaultButtonBinding(joystick)) {
+            if (SDL_GetGamepadButton(pad, button)) {
+                buttons.push_back(native);
+            }
+        }
+        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16384) {
+            buttons.push_back(Settings::NativeButton::ZL);
+        }
+        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16384) {
+            buttons.push_back(Settings::NativeButton::ZR);
+        }
+    }
+    SDL_free(ids);
+    return buttons;
+}
+
 std::shared_ptr<SDLJoystick> SDLDriver::GetSDLJoystickByGamepadID(SDL_JoystickID sdl_id) {
     auto* const sdl_gamepad = SDL_GetGamepadFromID(sdl_id);
     if (sdl_gamepad == nullptr) {

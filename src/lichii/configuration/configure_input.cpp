@@ -84,8 +84,7 @@ protected:
         ShowSelection();
         strip->setFixedHeight(height);
         for (auto* button : {view, reset}) {
-            button->SetButtonHeight(height);
-            button->setFont(Font(tv ? qRound(height * 0.42) : phone ? 14 : 15, 600));
+            button->SetButtonHeight(height, tv ? qRound(height * 0.42) : phone ? 14 : 15);
         }
         const bool stacked = width() < players->width() + view->sizeHint().width() +
                                            reset->sizeHint().width() + 18;

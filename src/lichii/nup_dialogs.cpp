@@ -1226,7 +1226,7 @@ std::vector<bool> ArchiveConvertDialog::IncludedPackages() const {
 void ArchiveConvertDialog::ChooseTarget() {
     const bool nup = format == Format::Nup;
     const QString extension = nup ? QStringLiteral(".nup") : QStringLiteral(".nx");
-    QString chosen = QtCommon::FilePicker::GetSaveFileName(
+    QString chosen = QtCommon::FilePicker::ChooseSaveFile(
         this, nup ? tr("Save the NUP as") : tr("Save the NX archive as"), ToQString(archive),
         nup ? tr("NUP archive (*.nup)") : tr("NX archive (*.nx)"));
     if (chosen.isEmpty()) {
@@ -1425,7 +1425,7 @@ QPixmap NupConvertDialog::CurrentIcon() const {
 }
 
 void NupConvertDialog::ChooseIcon() {
-    const auto path = QtCommon::FilePicker::GetOpenFileName(
+    const auto path = QtCommon::FilePicker::ChooseOpenFile(
         this, tr("Choose Icon"), {}, tr("Images (*.png *.jpg *.jpeg *.bmp *.webp);;All Files (*)"));
     if (!path.isEmpty()) {
         SetIconFromFile(path);
@@ -1748,7 +1748,7 @@ QPixmap ArchiveEditDialog::CurrentIcon() const {
 }
 
 void ArchiveEditDialog::ChooseIcon() {
-    const auto path = QtCommon::FilePicker::GetOpenFileName(
+    const auto path = QtCommon::FilePicker::ChooseOpenFile(
         this, tr("Choose Icon"), {}, tr("Images (*.png *.jpg *.jpeg *.bmp *.webp);;All Files (*)"));
     if (!path.isEmpty()) {
         SetIconFromFile(path);
@@ -2214,7 +2214,7 @@ std::filesystem::path NupExtractDialog::Target() const {
 
 void NupExtractDialog::ChooseTarget() {
     const QString chosen =
-        QtCommon::FilePicker::GetSaveFileName(this, tr("Extract to"), ToQString(target));
+        QtCommon::FilePicker::ChooseSaveFile(this, tr("Extract to"), ToQString(target));
     if (chosen.isEmpty()) {
         return;
     }

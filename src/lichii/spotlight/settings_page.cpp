@@ -1597,8 +1597,7 @@ void SettingsRow::FitContent() {
             segments->setFont(control_font);
             segments->setFixedWidth(segments->sizeHint().width());
         } else if (auto* button = qobject_cast<PillButton*>(child)) {
-            button->SetButtonHeight(m.Px(54, 34, 34));
-            button->setFont(Font(m.Px(21, 15, 14), 600));
+            button->SetButtonHeight(m.Px(54, 34, 34), m.Px(21, 15, 14));
             if (button->property("spotlightManageRow").toBool()) {
                 button->SetKind(PillButton::Kind::Control);
             }
@@ -1613,6 +1612,12 @@ void SettingsRow::FitContent() {
             combo->Refresh();
         } else if (child->property("settingsField").toBool()) {
             child->setFixedHeight(m.Px(54, 36, 38));
+            const auto style = QStringLiteral("QAbstractSpinBox, QLineEdit { font-size: %1px; "
+                                              "font-weight: 500; padding: 0; }")
+                                   .arg(control_font.pixelSize());
+            if (child->styleSheet() != style) {
+                child->setStyleSheet(style);
+            }
             if (auto* spin = child->findChild<QAbstractSpinBox*>()) {
                 spin->setFont(control_font);
                 FitNumberField(child, spin);

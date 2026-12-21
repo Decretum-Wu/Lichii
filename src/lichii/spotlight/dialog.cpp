@@ -85,7 +85,7 @@ struct DialogMetrics {
         while (host->parentWidget()) {
             host = host->parentWidget()->window();
         }
-        if (host != dialog && host->isVisible()) {
+        if (host != dialog && host->isVisible() && !dialog->isFullScreen()) {
             area = host->geometry();
         } else {
             area = dialog->screen() ? dialog->screen()->geometry() : dialog->geometry();
@@ -558,7 +558,11 @@ private:
         }
         if (picture) {
             const QRect card = Card();
-            const QRect area = picture->area;
+            QRect area = picture->area;
+            if (dialog->windowType() == Qt::ToolTip && dialog->parentWidget()) {
+                const auto* parent = dialog->parentWidget()->window();
+                area = QRect(parent->mapToGlobal(QPoint{}), parent->size());
+            }
             dialog->move(Phone() ? area.bottomLeft() - card.bottomLeft()
                                  : area.center() - card.center());
             return;
@@ -666,8 +670,10 @@ private:
                 "border-color:%5; }"
                 "QMessageBox QLabel#qt_msgbox_label, QMessageBox QLabel#qt_msgbox_informativelabel,"
                 "QInputDialog QLabel {font-size:%6px; color:%7; }"
-                "QLineEdit, QComboBox, QPlainTextEdit, QCheckBox, QRadioButton {font-size:%8px;}"
-                "QLineEdit, QComboBox {min-height:%9px;}")
+                "QLineEdit, QComboBox, QAbstractSpinBox, QPlainTextEdit, QCheckBox, QRadioButton,"
+                "QLabel[field=\"true\"], QPushButton[pill=\"true\"] {font-size:%8px;}"
+                "QLineEdit[frame=\"true\"], QComboBox, QAbstractSpinBox, QPushButton[pill=\"true\"] "
+                "{min-height:%9px;}")
                 .arg(font)
                 .arg(action - 6)
                 .arg(pad - 3)
@@ -706,8 +712,7 @@ private:
         }
         for (auto* button : dialog->findChildren<PillButton*>()) {
             if (button->window() == dialog) {
-                button->SetButtonHeight(action);
-                button->setFont(Font(font, 600));
+                button->SetButtonHeight(action, font);
                 if (Phone() && IsMessage()) {
                     button->setMinimumWidth(0);
                     button->setMaximumWidth(QWIDGETSIZE_MAX);
@@ -1447,7 +1452,9 @@ PromptCard::PromptCard(QDialog* dialog, const QString& title, const QString& tex
     button_height = metrics.Px(60, 40, 50);
     button_font = metrics.Px(21, 15, 15);
     glyphs = controller_cues && metrics.factor == BigPictureFormFactor::TV;
-    dialog->setGeometry(metrics.area);
+    if (!dialog->isFullScreen()) {
+        dialog->setGeometry(metrics.area);
+    }
     auto* overlay = new QVBoxLayout(dialog);
     overlay->setContentsMargins(0, 0, 0, 0);
     overlay->addWidget(this, 0, sheet ? Qt::AlignBottom : Qt::AlignCenter);
@@ -1509,7 +1516,7 @@ PromptCard::PromptCard(QDialog* dialog, const QString& title, const QString& tex
 QAbstractButton* PromptCard::AddButton(const QString& label, bool accent) {
     auto* button = new PillButton(
         label, {}, accent ? PillButton::Kind::Accent : PillButton::Kind::Control, button_height);
-    button->setFont(Font(button_font, 600));
+    button->SetButtonHeight(button_height, button_font);
     if (glyphs) {
         button->SetTrailingGlyph(accent ? ControllerGlyph::A : ControllerGlyph::B);
     }
@@ -1555,6 +1562,14 @@ void RoundWindowCorners(QWidget* window) {
     auto* corners = new WindowCorners(window);
 #endif
     corners->setObjectName(QStringLiteral("windowCorners"));
+}
+
+void Dialog::ShowWithControllerFocus() {
+    if (IsBigPictureActive()) {
+        open();
+    } else {
+        show();
+    }
 }
 
 Dialog::Dialog(QWidget* parent, Qt::WindowFlags flags) : QDialog(parent, flags) {

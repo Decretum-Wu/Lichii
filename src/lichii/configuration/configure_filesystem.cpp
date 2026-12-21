@@ -124,7 +124,7 @@ void ConfigureFilesystem::SetDirectory(DirectoryTarget target, QLineEdit* edit) 
 
     QString str;
     if (target == DirectoryTarget::Gamecard) {
-        str = QtCommon::FilePicker::GetOpenFileName(this, caption,
+        str = QtCommon::FilePicker::ChooseOpenFile(this, caption,
                                                     QFileInfo(edit->text()).dir().path(),
                                                     QStringLiteral("NX Gamecard;*.xci"));
     } else {

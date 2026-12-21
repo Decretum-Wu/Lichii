@@ -53,6 +53,7 @@ public:
     std::shared_ptr<SDLJoystick> GetSDLJoystickBySDLID(SDL_JoystickID sdl_id);
     std::shared_ptr<SDLJoystick> GetSDLJoystickByGamepadID(SDL_JoystickID sdl_id);
     Common::ParamPackage GetGamepadDevice(SDL_JoystickID id);
+    std::vector<Settings::NativeButton::Values> GetPressedGamepadButtons();
 
     /**
      * Check how many identical joysticks (by guid) were connected before the one with sdl_id and so

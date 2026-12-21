@@ -40,6 +40,7 @@ signals:
     void HeightReset();
 
 protected:
+    void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
 
 private:

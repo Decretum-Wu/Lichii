@@ -7,6 +7,7 @@
 #include <iterator>
 #include <QAbstractSlider>
 #include <QAction>
+#include <QApplication>
 #include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -647,17 +648,24 @@ void PaintRowHover(QPainter& painter, const QAbstractButton& button, const QRect
 /// that toggles, its hotkey, and a caret when it opens a dialog.
 class MoreRow final : public HoverButton {
 public:
-    MoreRow(QAction* action_, bool caret_, QWidget* parent)
-        : HoverButton(parent), action(action_), caret(caret_) {
+    enum class Surface { Both, Desktop, Picture, PicturePerformance };
+
+    MoreRow(QAction* action_, bool caret_, Surface surface_, QWidget* parent)
+        : HoverButton(parent), action(action_), caret(caret_), surface(surface_) {
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         connect(action, &QAction::changed, this, &MoreRow::Sync);
         Sync();
     }
 
     void Sync() {
-        setVisible(action->isVisible());
+        setVisible(action->isVisible() && (surface == Surface::Both ||
+                                           (surface != Surface::Desktop) == IsBigPictureActive()));
         setEnabled(action->isEnabled());
         setAccessibleName(Name());
+        if (surface == Surface::PicturePerformance) {
+            setCheckable(true);
+            setChecked(action->isChecked());
+        }
         setFixedHeight(IsBigPictureActive() ? qRound(44 * scale)
                                             : (action->isCheckable() ? 26
                                                : !Key().isEmpty()    ? 24
@@ -696,7 +704,7 @@ protected:
                                           devicePixelRatioF() * scale));
             right -= 12;
         }
-        const QFont font = Font(13);
+        const QFont font = surface == Surface::PicturePerformance ? Font(14, 600) : Font(13);
         painter.setFont(font);
         painter.setPen(isEnabled() ? Color::Text() : Color::TextMuted());
         const int width = std::max(0, right - RowInset);
@@ -710,6 +718,9 @@ private:
     }
 
     QString Key() const {
+        if (surface == Surface::PicturePerformance) {
+            return action->isChecked() ? InGameMenu::tr("On") : InGameMenu::tr("Off");
+        }
         if (IsBigPictureActive()) {
             return {};
         }
@@ -719,6 +730,7 @@ private:
 
     QAction* action;
     bool caret;
+    Surface surface;
 };
 
 /// Opens More controls from the first page, or leads back to it.
@@ -977,6 +989,11 @@ InGameMenu::InGameMenu(const Actions& actions, QWidget* parent)
     tiles->setSpacing(0);
     const auto tile = [&](QAction* action, QString icon, const QString& name) {
         auto* button = new ActionTile(action, std::move(icon), name, content);
+        connect(qApp, &QApplication::focusChanged, button, [this, button](QWidget*, QWidget* to) {
+            if (to == button && IsBigPictureActive()) {
+                scroll->verticalScrollBar()->setValue(0);
+            }
+        });
         const auto sync = [button, action] {
             button->setEnabled(action->isEnabled());
             button->setToolTip(action->toolTip());
@@ -1001,6 +1018,12 @@ InGameMenu::InGameMenu(const Actions& actions, QWidget* parent)
     tile(actions.fullscreen, QStringLiteral("monitor"), tr("Fullscreen"));
     layout->addLayout(tiles);
     layout->addWidget(new Hairline(content));
+
+    auto* performance = new MoreRow(controls.performance_overlay, false,
+                                    MoreRow::Surface::PicturePerformance, content);
+    connect(this, &InGameMenu::LayoutChanged, performance, &MoreRow::Sync);
+    connect(performance, &QAbstractButton::clicked, controls.performance_overlay, &QAction::trigger);
+    layout->addWidget(performance);
 
     auto* features = new QVBoxLayout;
     features->setSpacing(8);
@@ -1163,6 +1186,7 @@ void InGameMenu::Open(QWidget* anchor, const QKeySequence& shortcut, const QPixm
         preset->setGraphicsEffect(nullptr);
     }
     menu_shortcut = shortcut;
+    close_hint->setFocusPolicy(IsBigPictureActive() ? Qt::NoFocus : Qt::TabFocus);
     static_cast<CloseHint*>(close_hint)->SetKey(ShortcutText(shortcut));
     art->SetImage(icon);
     title->setText(name);
@@ -1183,9 +1207,12 @@ void InGameMenu::Open(QWidget* anchor, const QKeySequence& shortcut, const QPixm
                         : margin;
     exit_big_picture_row->setVisible(IsBigPictureActive());
     panel_limit = std::max(anchor->height() - top - margin, 0);
+    UpdateCues();
+    if (IsBigPictureActive() && cue_bar->geometry().right() >= left) {
+        panel_limit = std::max(0, panel_limit - cue_bar->height() - margin / 2);
+    }
     panel->setGeometry(left, top, panel_width,
                        std::min(PageHeight(*pages, panel_width - 2) + 2, panel_limit));
-    UpdateCues();
     scroll->verticalScrollBar()->setValue(0);
     show();
     raise();
@@ -1237,14 +1264,14 @@ void InGameMenu::UpdateCues() {
         {ControllerGlyph::A, tr("Select")},
         {ControllerGlyph::B, nested ? tr("Back") : tr("Close")},
     });
-    cue_bar->SetFormFactor(factor);
+    cue_bar->SetFormFactor(factor == BigPictureFormFactor::Phone ? BigPictureFormFactor::Tablet
+                                                                : factor);
     cue_bar->SetScale(BigPictureTvScale(size()));
     const QSize cue_size = cue_bar->sizeHint();
     cue_bar->setGeometry(margin, height() - margin - cue_size.height(), cue_size.width(),
                          cue_size.height());
-    cue_bar->setVisible(factor != BigPictureFormFactor::Desktop &&
-                        factor != BigPictureFormFactor::Phone &&
-                        cue_bar->geometry().right() < panel->x());
+    cue_bar->setVisible(factor != BigPictureFormFactor::Desktop);
+    cue_bar->raise();
 }
 
 void InGameMenu::hideEvent(QHideEvent* event) {
@@ -1344,8 +1371,10 @@ void InGameMenu::BuildMoreControls() {
     more_accuracy->SetValue(summary.accuracy);
     more_anti_aliasing->SetValue(summary.anti_aliasing);
 
-    const auto add_row = [&](QAction* action, bool keep_open, bool caret) {
-        auto* row = new MoreRow(action, caret, more_page);
+    using Surface = MoreRow::Surface;
+    const auto add_row = [&](QAction* action, bool keep_open, bool caret,
+                             Surface surface = Surface::Both) {
+        auto* row = new MoreRow(action, caret, surface, more_page);
         more_rows.push_back(row);
         connect(row, &QAbstractButton::clicked, this, [this, action, keep_open] {
             if (!keep_open || action->text().endsWith(QChar(0x2026))) {
@@ -1381,7 +1410,12 @@ void InGameMenu::BuildMoreControls() {
     section(tr("Audio"), controls.audio, true);
     section(tr("Emulation speed"), controls.speed, true);
     add_row(controls.rescan, false, true);
-    add_row(controls.performance_overlay, true, false);
+    add_row(controls.performance_overlay, true, false, Surface::Desktop);
+    for (auto* action : {controls.amiibo, controls.report_bug, controls.tas_record}) {
+        if (action) {
+            add_row(action, false, true, Surface::Picture);
+        }
+    }
     section(tr("Session status"), controls.session, false);
 }
 
@@ -1404,7 +1438,9 @@ void InGameMenu::OpenChoices(QMenu* menu, ValueButton* button) {
     const int sheet_width = phone ? width() : tv ? qRound(680 * scale) : 420;
     const int side = phone ? 12 : tv ? qRound(40 * scale) : 24;
     const int top = phone ? 23 : tv ? qRound(44 * scale) : 28;
-    const int bottom = phone ? 34 : 24;
+    const int bottom = cue_bar->geometry().right() >= width() - sheet_width
+                           ? height() - cue_bar->y() + 8
+                           : 24;
     const int row_height = tv ? qRound(56 * scale) : 46;
     const int pixels = tv ? qRound(22 * scale) : 16;
     overlay->phone = phone;
@@ -1492,9 +1528,6 @@ void InGameMenu::OpenChoices(QMenu* menu, ValueButton* button) {
                 controls.flyhigh_settings->trigger();
             });
             grid->addWidget(gear, index, 1);
-            if (gear->isEnabled()) {
-                focus = gear;
-            }
         }
     }
     grid->setColumnStretch(0, 1);

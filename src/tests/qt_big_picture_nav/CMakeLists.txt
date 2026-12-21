@@ -131,6 +131,8 @@ add_executable(qt_big_picture_nav_tests
     ../../lichii/spotlight/top_bar.h
     ../../lichii/spotlight/widgets.cpp
     ../../lichii/spotlight/widgets.h
+    ../../lichii/util/sequence_dialog/sequence_dialog.cpp
+    ../../lichii/util/sequence_dialog/sequence_dialog.h
     ../../lichii/lichii.qrc
     ../../../dist/qt_themes/lichii/spotlight.qrc
     ../../../dist/qt_themes/lichii/style.qrc

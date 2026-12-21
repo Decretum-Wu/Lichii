@@ -19,6 +19,7 @@
 #include "lichii/multiplayer/lobby.h"
 #include "lichii/multiplayer/message.h"
 #include "lichii/multiplayer/state.h"
+#include "lichii/spotlight/dialog.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/util/clickable_label.h"
 
@@ -238,8 +239,8 @@ void MultiplayerState::UpdateThemedIcons() {
         client_room->UpdateIconDisplay();
 }
 
-static void BringWidgetToFront(QWidget* widget) {
-    widget->show();
+static void BringWidgetToFront(Spotlight::Dialog* widget) {
+    widget->ShowWithControllerFocus();
     widget->activateWindow();
     widget->raise();
 }

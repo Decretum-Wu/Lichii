@@ -3,6 +3,7 @@
 
 #include <algorithm>
 
+#include <QApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
@@ -130,6 +131,11 @@ Hero::Hero(QWidget* parent)
     buttons_row->setSpacing(10);
     play->setFixedWidth(play->fontMetrics().horizontalAdvance(play->text()) + 67);
     buttons_row->addWidget(play);
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget* from, QWidget* to) {
+        if (from == play || to == play) {
+            update();
+        }
+    });
     buttons_row->addWidget(menu);
     buttons_row->addWidget(add);
     version->setFont(Font(14));
@@ -229,10 +235,12 @@ void Hero::SetFormFactor(BigPictureFormFactor factor, qreal next_scale) {
     title->setFixedHeight(tv ? qRound(79.0 * tv_scale) : tablet ? 48 : phone ? 42 : 50);
 
     const int button_h = tv ? qRound(66.0 * tv_scale) : phone ? 48 : 44;
-    play->SetButtonHeight(button_h);
+    const int action_px = tv ? qRound(21.0 * tv_scale) : bp ? 15 : 0;
+    play->SetButtonHeight(button_h, action_px);
+    play->SetExternalFocusRing(bp);
     play->SetTrailingGlyph(tv ? std::optional<ControllerGlyph>{ControllerGlyph::A} : std::nullopt);
     menu->SetDiameter(button_h);
-    add->SetButtonHeight(button_h);
+    add->SetButtonHeight(button_h, action_px);
     buttons_row->setSpacing(tv ? qRound(15.0 * tv_scale) : 10);
 
     if (phone) {
@@ -298,6 +306,26 @@ void Hero::SetFormFactor(BigPictureFormFactor factor, qreal next_scale) {
 
 void Hero::UpdateDetails() {
     details->setVisible(has_game && (!compact || form_factor != BigPictureFormFactor::Desktop));
+}
+
+void Hero::paintEvent(QPaintEvent*) {
+    if (form_factor == BigPictureFormFactor::Desktop || !HasKeyboardFocus(play)) {
+        return;
+    }
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    const QRectF pill = play->geometry();
+    const qreal scale = pill.height() / 66.0;
+    const auto surround = [&](qreal spread, QColor color) {
+        const qreal radius = pill.height() / 2 + spread;
+        painter.setBrush(color);
+        painter.drawRoundedRect(pill.adjusted(-spread, -spread, spread, spread), radius, radius);
+    };
+    for (int i = 24; i > 0; --i) {
+        surround((3 + i) * scale, Color::WithAlpha(Color::Accent(), 16 - i * 2 / 3));
+    }
+    surround(std::max(2.0, 3.0 * scale), Qt::white);
 }
 
 void Hero::resizeEvent(QResizeEvent* event) {

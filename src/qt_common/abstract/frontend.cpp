@@ -8,7 +8,7 @@ namespace QtCommon::Frontend {
 
 const QString GetOpenFileName(const QString& title, const QString& dir, const QString& filter,
                               QString* selectedFilter) {
-    return FilePicker::GetOpenFileName(rootObject, title, dir, filter, selectedFilter);
+    return FilePicker::ChooseOpenFile(rootObject, title, dir, filter, selectedFilter);
 }
 
 const QStringList GetOpenFileNames(const QString& title, const QString& dir, const QString& filter,
@@ -18,7 +18,7 @@ const QStringList GetOpenFileNames(const QString& title, const QString& dir, con
 
 const QString GetSaveFileName(const QString& title, const QString& dir, const QString& filter,
                               QString* selectedFilter) {
-    return FilePicker::GetSaveFileName(rootObject, title, dir, filter, selectedFilter);
+    return FilePicker::ChooseSaveFile(rootObject, title, dir, filter, selectedFilter);
 }
 
 const QString GetExistingDirectory(const QString& caption, const QString& dir) {
