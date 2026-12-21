@@ -837,6 +837,14 @@ private slots:
         QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
         QVERIFY(!home.menu.isVisible());
         QVERIFY(home.grid.hasFocus());
+
+        // Empty-library case: when the default game list is hidden, Escape still opens the Guide menu.
+        home.grid.hide();
+        play->setFocus(Qt::TabFocusReason);
+        QTest::keyClick(play, Qt::Key_Escape);
+        QVERIFY(home.menu.isVisible());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+        QVERIFY(!home.menu.isVisible());
     }
 
     void libraryTiles() {

@@ -340,12 +340,12 @@ void ControllerNavigation::ControllerUpdateStick() {
                 }
                 if (stick.down) {
                     active_stick = ControllerNavAction::Down;
-                } else if (stick.up) {
-                    active_stick = ControllerNavAction::Up;
                 } else if (stick.left) {
                     active_stick = ControllerNavAction::Left;
                 } else if (stick.right) {
                     active_stick = ControllerNavAction::Right;
+                } else if (stick.up) {
+                    active_stick = ControllerNavAction::Up;
                 }
                 break;
             case Core::HID::NpadStyleIndex::JoyconLeft:
@@ -358,14 +358,14 @@ void ControllerNavigation::ControllerUpdateStick() {
                 } else if (stick_values[i].right) {
                     emit_dir(Qt::Key_Up, ControllerNavAction::Up);
                 }
-                if (stick.down) {
-                    active_stick = ControllerNavAction::Right;
-                } else if (stick.left) {
+                if (stick.left) {
                     active_stick = ControllerNavAction::Down;
-                } else if (stick.right) {
-                    active_stick = ControllerNavAction::Up;
                 } else if (stick.up) {
                     active_stick = ControllerNavAction::Left;
+                } else if (stick.down) {
+                    active_stick = ControllerNavAction::Right;
+                } else if (stick.right) {
+                    active_stick = ControllerNavAction::Up;
                 }
                 break;
             default:
@@ -384,14 +384,14 @@ void ControllerNavigation::ControllerUpdateStick() {
             } else if (stick_values[i].left) {
                 emit_dir(Qt::Key_Up, ControllerNavAction::Up);
             }
-            if (stick.down) {
-                active_stick = ControllerNavAction::Left;
-            } else if (stick.left) {
-                active_stick = ControllerNavAction::Up;
-            } else if (stick.right) {
+            if (stick.right) {
                 active_stick = ControllerNavAction::Down;
+            } else if (stick.down) {
+                active_stick = ControllerNavAction::Left;
             } else if (stick.up) {
                 active_stick = ControllerNavAction::Right;
+            } else if (stick.left) {
+                active_stick = ControllerNavAction::Up;
             }
         }
         stick_values[i] = stick;

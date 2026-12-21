@@ -648,7 +648,7 @@ bool BigPictureNav::HandleBack(QWidget* root, QWidget* focused) {
         SendSyntheticKey(root, Qt::Key_Escape);
         return true;
     }
-    if (default_target != nullptr && focused != default_target &&
+    if (default_target != nullptr && default_target->isVisible() && focused != default_target &&
         !default_target->isAncestorOf(focused)) {
         FocusInitial();
         return true;
