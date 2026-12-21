@@ -474,6 +474,9 @@ public:
             stats.guest_instructions += ir_block.CycleCount();
             stats.native_bytes += block.size;
         }
+        if (conf.counters && stats.compiled != 0) {
+            conf.counters->code_bytes = code.CodeBytesUsed();
+        }
         return stats;
     }
 
