@@ -35,6 +35,26 @@ enum class ControllerGlyph {
     Home,
 };
 
+class ControllerHints final : public QObject {
+    Q_OBJECT
+public:
+    enum class Layout { Nintendo, Xbox, PlayStation };
+
+    static ControllerHints& Instance();
+    void SetLayout(Layout layout);
+    Layout CurrentLayout() const {
+        return layout;
+    }
+
+signals:
+    void Changed();
+
+private:
+    Layout layout = Layout::Nintendo;
+};
+
+QString ControllerGlyphLabel(ControllerGlyph glyph);
+
 struct ControllerCue {
     ControllerGlyph glyph;
     QString label;

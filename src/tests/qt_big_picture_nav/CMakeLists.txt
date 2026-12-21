@@ -105,6 +105,8 @@ add_executable(qt_big_picture_nav_tests
     ../../lichii/spotlight/big_picture_boot.h
     ../../lichii/spotlight/big_picture_nav.cpp
     ../../lichii/spotlight/big_picture_nav.h
+    ../../lichii/spotlight/controller_keyboard.cpp
+    ../../lichii/spotlight/controller_keyboard.h
     ../../lichii/spotlight/confirm.cpp
     ../../lichii/spotlight/confirm.h
     ../../lichii/spotlight/dialog.cpp

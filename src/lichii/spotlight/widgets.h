@@ -165,7 +165,8 @@ private:
 class KeyCap : public QWidget {
     Q_OBJECT
 public:
-    explicit KeyCap(QString text, QWidget* parent = nullptr);
+    explicit KeyCap(QString text, QWidget* parent = nullptr,
+                    std::optional<ControllerGlyph> glyph = {});
     void SetText(QString text);
     void SetScale(int font_px, int height_px, int pad_x = 8);
     QSize sizeHint() const override;
@@ -175,6 +176,7 @@ protected:
 
 private:
     QString text;
+    std::optional<ControllerGlyph> glyph;
     int cap_height = 24;
     int pad_x = 8;
 };

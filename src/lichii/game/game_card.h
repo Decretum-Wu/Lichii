@@ -48,6 +48,8 @@ public:
     int BigPictureCarouselRestingTileSize() const;
     int BigPictureCarouselGap() const;
     int BigPictureCarouselBadgeRow() const;
+    int GridGap() const;
+    int GridInset() const;
     void SetConsoleBadges(bool shown);
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     QSize UpdateSize(QSize available, bool carousel);
@@ -60,6 +62,8 @@ private:
     static constexpr int BadgeCell = 124;
 
     bool BadgeBelow() const;
+    bool IsBigPictureGrid() const;
+    int GridCaptionHeight() const;
     int ContentHeight() const;
     bool IsActiveCarouselItem(const QModelIndex& index) const;
     /// Whether an artwork-less tile shows its title at the bottom, so badges go above it.

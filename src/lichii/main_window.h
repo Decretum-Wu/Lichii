@@ -463,6 +463,7 @@ private slots:
     void SetBigPictureMode(bool enabled, bool play_boot = true);
     void OnBigPictureGuidePressed();
     void RestoreDesktopFromBigPicture();
+    bool IsBigPictureGameplay() const;
     void UpdateBigPictureGameplayGuard();
     void ToggleFullscreen();
     bool UsingExclusiveFullscreen();

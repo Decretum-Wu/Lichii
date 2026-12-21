@@ -24,6 +24,7 @@ public:
     void SetCount(int games);
     void SetSortLabel(const QString& column_name);
     void SetFormFactor(BigPictureFormFactor factor, qreal tv_scale = 1.0);
+    QWidget* ViewButtonsForPhone() const { return view_buttons; }
 
 signals:
     void SortChanged(Lichii::LibrarySort sort);

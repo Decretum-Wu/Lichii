@@ -295,6 +295,8 @@ add_executable(lichii
     spotlight/big_picture.cpp spotlight/big_picture.h
     spotlight/big_picture_boot.cpp spotlight/big_picture_boot.h
     spotlight/big_picture_nav.cpp spotlight/big_picture_nav.h
+    spotlight/controller_keyboard.cpp spotlight/controller_keyboard.h
+    spotlight/file_picker.cpp
     spotlight/hero.cpp spotlight/hero.h
     spotlight/dither.cpp spotlight/dither.h
     spotlight/hero_art.cpp spotlight/hero_art.h

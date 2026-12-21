@@ -260,6 +260,10 @@ void PillButton::SetTrailingGlyph(std::optional<ControllerGlyph> glyph) {
         return;
     }
     trailing_glyph = glyph;
+    if (glyph) {
+        connect(&ControllerHints::Instance(), &ControllerHints::Changed, this,
+                qOverload<>(&QWidget::update), Qt::UniqueConnection);
+    }
     updateGeometry();
     update();
 }
@@ -581,7 +585,12 @@ void ToggleSwitch::paintEvent(QPaintEvent*) {
     painter.drawEllipse(QRectF(x, 3, diameter, diameter));
 }
 
-KeyCap::KeyCap(QString text_, QWidget* parent) : QWidget(parent), text(std::move(text_)) {
+KeyCap::KeyCap(QString text_, QWidget* parent, std::optional<ControllerGlyph> glyph_)
+    : QWidget(parent), text(std::move(text_)), glyph(glyph_) {
+    if (glyph) {
+        connect(&ControllerHints::Instance(), &ControllerHints::Changed, this,
+                qOverload<>(&QWidget::update));
+    }
     setFont(Font(11, 600));
     setFixedSize(sizeHint());
 }
@@ -601,12 +610,19 @@ void KeyCap::SetScale(int font_px, int height_px, int next_pad_x) {
 }
 
 QSize KeyCap::sizeHint() const {
+    if (glyph && IsBigPictureActive()) {
+        return {cap_height, cap_height};
+    }
     return {fontMetrics().horizontalAdvance(text) + pad_x * 2, cap_height};
 }
 
 void KeyCap::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
+    if (glyph && IsBigPictureActive()) {
+        PaintControllerGlyph(painter, rect(), *glyph, Color::Text(), Color::InverseInk());
+        return;
+    }
     FillRounded(painter, rect(), Radius::KeyCap, Color::Control(), Color::Stroke());
     painter.setPen(Color::Text());
     painter.setFont(font());

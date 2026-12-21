@@ -15,7 +15,8 @@
 #include "lichii/spotlight/widgets.h"
 
 GameListSearchField::GameListSearchField(QWidget* parent)
-    : QLineEdit(parent), keycap(new Spotlight::KeyCap(QStringLiteral("Ctrl F"), this)),
+    : QLineEdit(parent),
+      keycap(new Spotlight::KeyCap(QStringLiteral("Ctrl F"), this, Spotlight::ControllerGlyph::Y)),
       clear_button(new QToolButton(this)) {
     setFixedHeight(40);
     setMinimumWidth(145);
@@ -78,7 +79,8 @@ void GameListSearchField::UpdateAffordances() {
     keycap->move(width() - keycap->width() - pad, (height() - keycap->height()) / 2);
     clear_button->move(width() - clear_button->width() - pad,
                        (height() - clear_button->height()) / 2);
-    const bool show_hint = has_shortcut && !hasFocus() && text().isEmpty() && width() >= 170;
+    const bool show_hint = (Spotlight::IsBigPictureActive() || has_shortcut) && !hasFocus() &&
+                           text().isEmpty() && width() >= 170;
     keycap->setVisible(show_hint);
     clear_button->setVisible(!text().isEmpty());
     setTextMargins(left_margin, 0,

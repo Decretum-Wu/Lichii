@@ -21,6 +21,7 @@
 #include <QList>
 #include <QListView>
 #include <QMenu>
+#include <QPainter>
 #include <QScrollBar>
 #include <QScroller>
 #include <QScrollerProperties>
@@ -431,8 +432,17 @@ void GameList::ShowSelectedGameMenu(const QPoint& position) {
     }
     Spotlight::Menu menu(this);
     menu.setMinimumWidth(270);
-    AddGamePopup(menu, game.data(GameListItemPath::ProgramIdRole).toULongLong(),
-                 game.data(GameListItemPath::FullPathRole).toString().toStdString());
+    const auto program_id = game.data(GameListItemPath::ProgramIdRole).toULongLong();
+    QString subtitle = game.data(GameListItemPath::TitleRole).toString();
+    if (program_id != 0) {
+        if (!subtitle.isEmpty()) {
+            subtitle += QStringLiteral(" · ");
+        }
+        subtitle += QStringLiteral("%1").arg(program_id, 16, 16, QLatin1Char('0')).toUpper();
+    }
+    menu.setTitle(tr("Game actions"));
+    menu.setProperty("spotlightSubtitle", subtitle);
+    AddGamePopup(menu, program_id, game.data(GameListItemPath::FullPathRole).toString().toStdString());
     menu.exec(position);
 }
 
@@ -502,6 +512,11 @@ void GameList::UnloadController() {
 void GameList::SetFormFactor(Spotlight::BigPictureFormFactor factor, qreal tv_scale) {
     grid_view->SetFormFactor(factor, tv_scale);
     carousel_view->SetFormFactor(factor, tv_scale);
+    tree_view->SetFormFactor(factor, tv_scale);
+    if (m_currentView == tree_view && Spotlight::IsBigPictureActive()) {
+        const int side = tree_view->SideMargin();
+        layout->setContentsMargins(side, 0, side, 0);
+    }
 }
 
 int GameList::BigPictureCarouselGlowPad() const {
@@ -599,9 +614,10 @@ void GameList::ResetViewMode() {
 
     m_currentView->setVisible(true);
     Spotlight::FadeIn(m_currentView);
-    const int side_margin = newTreeMode ? 36 : 0;
-    layout->setContentsMargins(side_margin, newTreeMode ? GameGrid::HeaderOverlap : 0, side_margin,
-                               0);
+    const int side_margin = newTreeMode ? tree_view->SideMargin() : 0;
+    const int overlap =
+        newTreeMode && !Spotlight::IsBigPictureActive() ? GameGrid::HeaderOverlap : 0;
+    layout->setContentsMargins(side_margin, overlap, side_margin, 0);
     // MainWindow switches the view right after starting the first populate; keep it disabled
     // until that finishes, as OnPopulate does for every other populate.
     m_currentView->setEnabled(!m_populating);
@@ -1511,6 +1527,66 @@ bool GameList::eventFilter(QObject* obj, QEvent* event) {
     return QWidget::eventFilter(obj, event);
 }
 
+namespace {
+
+class EmptyLibraryOutline final : public QWidget {
+public:
+    EmptyLibraryOutline(QLabel* icon_, QLabel* message_, GameListPlaceholder* parent)
+        : QWidget(parent), icon(icon_), message(message_) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setStyleSheet(QStringLiteral("background: transparent;"));
+        lower();
+        hide();
+        parent->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (event->type() == QEvent::Resize || event->type() == QEvent::Show ||
+            event->type() == QEvent::StyleChange) {
+            auto* owner = parentWidget();
+            const auto size = owner->window()->size();
+            const auto factor = Spotlight::FormFactorForSize(size);
+            const bool bp = Spotlight::IsBigPictureActive();
+            if (!bp && isHidden()) {
+                return false;
+            }
+            const bool tv = factor == Spotlight::BigPictureFormFactor::TV;
+            const bool phone = factor == Spotlight::BigPictureFormFactor::Phone;
+            const auto scale = Spotlight::BigPictureTvScale(size);
+            const int side = tv ? qRound(96 * scale) : phone ? 20 : 48;
+            radius = tv ? qRound(30 * scale) : phone ? 18 : 20;
+            setGeometry(owner->rect().adjusted(side, 0, -side, 0));
+            setVisible(bp);
+            owner->setContentsMargins(0, bp ? 0 : GameGrid::HeaderOverlap, 0, 0);
+            owner->layout()->setSpacing(bp ? (tv ? qRound(17 * scale) : phone ? 10 : 11) : -1);
+            const int pixels = bp ? (tv ? qRound(62 * scale) : phone ? 39 : 42) : 40;
+            icon->setPixmap(Spotlight::IconPixmap(
+                u"folder-open", pixels, Spotlight::Color::TextMuted(), devicePixelRatioF()));
+            message->setFont(bp ? Spotlight::Font(tv      ? qRound(24 * scale)
+                                                  : phone ? 15
+                                                          : 16,
+                                                  500)
+                                : Spotlight::Font(13));
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(Spotlight::Color::Stroke(), 2, Qt::DashLine));
+        painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), radius, radius);
+    }
+
+private:
+    QLabel* icon;
+    QLabel* message;
+    int radius = 0;
+};
+
+} // namespace
+
 GameListPlaceholder::GameListPlaceholder(MainWindow* parent) : QWidget{parent} {
     setObjectName(QStringLiteral("spotlightGameListPlaceholder"));
     layout = new QVBoxLayout;
@@ -1529,6 +1605,7 @@ GameListPlaceholder::GameListPlaceholder(MainWindow* parent) : QWidget{parent} {
     layout->addWidget(image);
     layout->addWidget(text);
     setLayout(layout);
+    new EmptyLibraryOutline(image, text, this);
 }
 
 GameListPlaceholder::~GameListPlaceholder() = default;
@@ -1540,7 +1617,7 @@ void GameListPlaceholder::mouseDoubleClickEvent(QMouseEvent* event) {
 void GameListPlaceholder::changeEvent(QEvent* event) {
     if (event->type() == QEvent::LanguageChange) {
         RetranslateUI();
-    } else if (event->type() == QEvent::StyleChange) {
+    } else if (event->type() == QEvent::StyleChange && !Spotlight::IsBigPictureActive()) {
         image->setPixmap(Spotlight::IconPixmap(u"folder-open", 40, Spotlight::Color::TextMuted(),
                                                devicePixelRatioF()));
     }

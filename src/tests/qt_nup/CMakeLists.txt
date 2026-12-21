@@ -11,6 +11,7 @@ add_executable(nup_dialog_tests
     ../../lichii/util/steamgriddb.cpp
     ../../lichii/util/steamgriddb.h
     ../../lichii/spotlight/dialog.cpp
+    ../../lichii/spotlight/file_picker.cpp
     ../../lichii/spotlight/menu.cpp
     ../../lichii/spotlight/notice.cpp
     ../../lichii/spotlight/style.cpp

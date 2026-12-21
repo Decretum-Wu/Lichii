@@ -196,6 +196,9 @@ LibraryHeader::LibraryHeader(QAction* grid, QAction* list, QMenu* artwork_size, 
     row->addWidget(sort);
 
     auto* menu = new Menu(this);
+    menu->setTitle(sort->toolTip());
+    connect(menu, &QMenu::aboutToShow, this,
+            [this, menu] { menu->setProperty("spotlightSubtitle", sort->text()); });
     menu->setMinimumWidth(260);
     menu->AddHeading(tr("Sort by"), Menu::Heading::Label);
     using enum Lichii::LibrarySort;
@@ -218,6 +221,7 @@ LibraryHeader::LibraryHeader(QAction* grid, QAction* list, QMenu* artwork_size, 
     size_button->setText(tr("Artwork size"));
     size_button->setAccessibleName(tr("Artwork size"));
     size_button->setToolTip(tr("Change artwork size for this library view"));
+    artwork_size->setProperty("spotlightSubtitle", size_button->toolTip());
     AttachMenu(static_cast<LibraryMenuButton*>(size_button), artwork_size);
     row->addWidget(size_button);
     row->addWidget(view_buttons);
@@ -267,7 +271,10 @@ void LibraryHeader::SetFormFactor(BigPictureFormFactor factor, qreal next_scale)
     sort->setVisible(true);
     size_button->setVisible(true);
     size_button->setMaximumWidth(phone ? 58 : QWIDGETSIZE_MAX);
-    view_buttons->setVisible(!phone);
+    if (!phone && view_buttons->parentWidget() != this) {
+        row->addWidget(view_buttons);
+    }
+    view_buttons->setVisible(!phone || view_buttons->parentWidget() != this);
 }
 
 void LibraryHeader::SetCount(int games) {

@@ -202,8 +202,11 @@ void ControllerShortcut::ControllerUpdateEvent(Core::HID::ControllerTriggerType 
         emulated_controller->GetNpadButtons().raw & button_sequence.npad.raw;
     const u64 player_capture_buttons =
         emulated_controller->GetCaptureButtons().raw & button_sequence.capture.raw;
-    const u64 player_home_buttons =
-        emulated_controller->GetHomeButtons().raw & button_sequence.home.raw;
+    const bool chord = button_sequence.npad.raw != Core::HID::NpadButton::None ||
+                       button_sequence.capture.raw != 0;
+    const auto home = chord ? emulated_controller->GetHomeButtonsForChord()
+                            : emulated_controller->GetHomeButtons();
+    const u64 player_home_buttons = home.raw & button_sequence.home.raw;
 
     const bool matches = player_npad_buttons == button_sequence.npad.raw &&
                          player_capture_buttons == button_sequence.capture.raw &&

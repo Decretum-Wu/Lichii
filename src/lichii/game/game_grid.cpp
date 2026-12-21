@@ -74,9 +74,7 @@ void GameGrid::setModel(QAbstractItemModel* next_model) {
 }
 
 void GameGrid::UpdateIconSize() {
-    const bool carousel_row =
-        mode == Mode::Carousel && form_factor != Spotlight::BigPictureFormFactor::Phone;
-    const QSize cell = m_gameCard->UpdateSize(viewport()->size(), carousel_row);
+    const QSize cell = m_gameCard->UpdateSize(viewport()->size(), mode == Mode::Carousel);
     if (IsBigPictureCarousel()) {
         setUniformItemSizes(false);
         setSpacing(0);
@@ -121,7 +119,15 @@ void GameGrid::SetFormFactor(Spotlight::BigPictureFormFactor factor, qreal next_
     const bool phone_wrap = mode == Mode::Carousel && factor == Spotlight::BigPictureFormFactor::Phone;
     const bool wrap = mode == Mode::Grid || phone_wrap;
     setWrapping(wrap);
-    if (factor == Spotlight::BigPictureFormFactor::Phone) {
+    if (mode == Mode::Grid && Spotlight::IsBigPictureActive() &&
+        factor != Spotlight::BigPictureFormFactor::Desktop) {
+        const int side = factor == Spotlight::BigPictureFormFactor::TV ? qRound(96.0 * tv_scale)
+                         : factor == Spotlight::BigPictureFormFactor::Phone ? 20
+                                                                            : 48;
+        const int pad = m_gameCard->GridInset();
+        setViewportMargins(side - pad, 0, side - m_gameCard->GridGap() + pad, 0);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    } else if (factor == Spotlight::BigPictureFormFactor::Phone) {
         setViewportMargins(8, 0, 8, 0);
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     } else if (factor != Spotlight::BigPictureFormFactor::Desktop) {
@@ -148,12 +154,9 @@ void GameGrid::SetConsoleBadges(bool shown) {
 }
 
 QModelIndex GameGrid::indexAt(const QPoint& point) const {
-    const bool bp_carousel =
-        mode == Mode::Carousel && form_factor != Spotlight::BigPictureFormFactor::Desktop;
-    const QPoint query =
-        (form_factor == Spotlight::BigPictureFormFactor::Phone || bp_carousel)
-            ? point
-            : point - QPoint(GameCard::HitShift, GameCard::HitShift);
+    const QPoint query = form_factor != Spotlight::BigPictureFormFactor::Desktop
+                             ? point
+                             : point - QPoint(GameCard::HitShift, GameCard::HitShift);
     const QModelIndex index = QListView::indexAt(query);
     return index.isValid() && m_gameCard->HitTest(point, visualRect(index), index) ? index
                                                                                    : QModelIndex{};
@@ -163,7 +166,8 @@ QModelIndex GameGrid::indexAt(const QPoint& point) const {
 // the cell, and lines rows up with the top edge so the row above is not cut off.
 void GameGrid::scrollTo(const QModelIndex& index, ScrollHint hint) {
     const int row = gridSize().height();
-    if (mode != Mode::Grid || hint != EnsureVisible || !index.isValid() || row <= 0) {
+    if (mode != Mode::Grid || form_factor != Spotlight::BigPictureFormFactor::Desktop ||
+        hint != EnsureVisible || !index.isValid() || row <= 0) {
         QListView::scrollTo(index, hint);
         return;
     }
@@ -182,7 +186,7 @@ void GameGrid::scrollTo(const QModelIndex& index, ScrollHint hint) {
 
 void GameGrid::updateGeometries() {
     QListView::updateGeometries();
-    if (mode == Mode::Grid) {
+    if (mode == Mode::Grid && form_factor == Spotlight::BigPictureFormFactor::Desktop) {
         const int reach = contentsSize().height() + GameCard::HitShift - viewport()->height();
         verticalScrollBar()->setRange(0, std::max(0, reach));
     }

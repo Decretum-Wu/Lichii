@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <QApplication>
+#include <QButtonGroup>
 #include <QComboBox>
 #include <QDialog>
 #include <QDir>
@@ -1155,6 +1156,33 @@ private slots:
         QCOMPARE(activated.count(), 1);
     }
 
+    void movePastSubmenu() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QMenu menu(&home);
+        auto* first = menu.addAction(u"Play"_s);
+        auto* child = menu.addMenu(u"Custom setup"_s);
+        auto* play = child->addAction(u"Play with defaults"_s);
+        auto* settings = menu.addAction(u"Game settings"_s);
+        QSignalSpy launched(play, &QAction::triggered);
+        QSignalSpy configured(settings, &QAction::triggered);
+        menu.popup(home.mapToGlobal(QPoint{50, 50}));
+        menu.setActiveAction(first);
+        QVERIFY(home.nav.HandleAction(NavAction::Down));
+        QCOMPARE(menu.activeAction(), child->menuAction());
+        QTest::qWait(350);
+        QVERIFY(!child->isVisible());
+        QVERIFY(home.nav.HandleAction(NavAction::Confirm));
+        QVERIFY(child->isVisible());
+        QVERIFY(home.nav.HandleAction(NavAction::Back));
+        QVERIFY(home.nav.HandleAction(NavAction::Down));
+        QTest::qWait(350);
+        QCOMPARE(menu.activeAction(), settings);
+        QVERIFY(!child->isVisible());
+        QVERIFY(home.nav.HandleAction(NavAction::Confirm));
+        QCOMPARE(configured.count(), 1);
+        QCOMPARE(launched.count(), 0);
+    }
+
     void comboPopup() {
         Home home({1920, 1080}, GameGrid::Mode::Carousel);
         QComboBox combo(&home);
@@ -1296,6 +1324,60 @@ private slots:
             QCOMPARE(dismissed.count(), 1);
             dismissed.clear();
             QCOMPARE(exit.count(), method == Dismiss::ExitButton ? 1 : 0);
+        }
+    }
+
+    void presetChoices() {
+        Home home({1194, 834}, GameGrid::Mode::Carousel);
+        QDialog dialog(&home);
+        auto* layout = new QHBoxLayout(&dialog);
+        QButtonGroup choices;
+        choices.setExclusive(false);
+        PillButton first(u"1×"_s);
+        PillButton second(u"2×"_s);
+        PillButton more(u"More"_s);
+        for (auto* button : {&first, &second}) {
+            button->setCheckable(true);
+            button->setFocusPolicy(Qt::StrongFocus);
+            choices.addButton(button);
+            layout->addWidget(button);
+        }
+        layout->addWidget(&more);
+        first.setChecked(true);
+        dialog.setModal(true);
+        Show(dialog, {360, 100});
+        first.setFocus(Qt::TabFocusReason);
+        QVERIFY(home.nav.HandleAction(NavAction::Right));
+        QCOMPARE(QApplication::focusWidget(), &second);
+        QVERIFY(home.nav.HandleAction(NavAction::Confirm));
+        QVERIFY(second.isChecked());
+    }
+
+    void controllerTextEntry() {
+        Home home({1194, 834}, GameGrid::Mode::Carousel);
+        auto& nav = home.nav;
+        QVERIFY(nav.HandleAction(NavAction::Search));
+        QCOMPARE(QApplication::focusWidget(), home.search);
+        for (const bool save : {false, true}) {
+            QVERIFY(nav.HandleAction(NavAction::Confirm));
+            QTRY_VERIFY(QApplication::activeModalWidget());
+            auto* keyboard = QApplication::activeModalWidget();
+            QCOMPARE(keyboard->objectName(), u"spotlightControllerKeyboard"_s);
+            QTRY_COMPARE(QApplication::focusWidget(), Button(*keyboard, u"q"));
+            QVERIFY(nav.HandleAction(NavAction::Confirm));
+            QVERIFY(home.search->text().isEmpty());
+            if (save) {
+                QVERIFY(nav.HandleAction(NavAction::Down));
+                for (int step = 0; step < 11; ++step) {
+                    QVERIFY(nav.HandleAction(NavAction::Right));
+                }
+                QCOMPARE(QApplication::focusWidget(), Button(*keyboard, u"OK"));
+                QVERIFY(nav.HandleAction(NavAction::Confirm));
+            } else {
+                QVERIFY(nav.HandleAction(NavAction::Back));
+            }
+            QTRY_COMPARE(QApplication::focusWidget(), home.search);
+            QCOMPARE(home.search->text(), save ? u"q"_s : QString{});
         }
     }
 

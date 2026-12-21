@@ -12,11 +12,11 @@
 #include "core/file_sys/romfs.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "new_user_dialog.h"
+#include "qt_common/abstract/file_picker.h"
 #include "qt_common/qt_common.h"
 #include "ui_new_user_dialog.h"
 #include "lichii/spotlight/theme.h"
 
-#include <QFileDialog>
 #include <QFontDatabase>
 #include <QLayout>
 #include <QMessageBox>
@@ -184,8 +184,8 @@ void NewUserDialog::setIsDefaultAvatar(bool newIsDefaultAvatar) {
 }
 
 void NewUserDialog::selectImage() {
-    const auto file = QFileDialog::getOpenFileName(this, tr("Select User Image"), QString(),
-                                                   tr("Image Formats (*.jpg *.jpeg *.png *.bmp)"));
+    const auto file = QtCommon::FilePicker::GetOpenFileName(
+        this, tr("Select User Image"), QString(), tr("Image Formats (*.jpg *.jpeg *.png *.bmp)"));
     if (file.isEmpty()) {
         return;
     }

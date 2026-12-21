@@ -23,6 +23,7 @@
 #include "common/logging.h"
 #include "common/math_util.h"
 #include "common/param_package.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "common/vector_math.h"
@@ -41,6 +42,7 @@
 namespace InputCommon {
 
 namespace {
+thread_local bool dispatching_gamepad_input{};
 #ifdef _WIN32
 bool HasXInput360UsbDevice() {
     constexpr wchar_t enumerator[] = L"USB";
@@ -1167,38 +1169,35 @@ void SDLDriver::PumpEvents() {
     }
 }
 
+bool SDLDriver::IsDispatchingGamepadInput() {
+    return dispatching_gamepad_input;
+}
+
 void SDLDriver::HandleGameControllerEvent(const SDL_Event& event) {
     switch (event.type) {
-    case SDL_EVENT_JOYSTICK_BUTTON_UP: {
-        if (const auto joystick = GetSDLJoystickBySDLID(event.jbutton.which)) {
-            joystick->MarkInput();
-            const PadIdentifier identifier = joystick->GetPadIdentifier();
-            SetButton(identifier, event.jbutton.button, false);
-        }
-        break;
-    }
-    case SDL_EVENT_JOYSTICK_BUTTON_DOWN: {
-        if (const auto joystick = GetSDLJoystickBySDLID(event.jbutton.which)) {
-            joystick->MarkInput();
-            const PadIdentifier identifier = joystick->GetPadIdentifier();
-            SetButton(identifier, event.jbutton.button, true);
-        }
-        break;
-    }
-    case SDL_EVENT_JOYSTICK_HAT_MOTION: {
-        if (const auto joystick = GetSDLJoystickBySDLID(event.jhat.which)) {
-            joystick->MarkInput();
-            const PadIdentifier identifier = joystick->GetPadIdentifier();
-            SetHatButton(identifier, event.jhat.hat, event.jhat.value);
-        }
-        break;
-    }
+    case SDL_EVENT_JOYSTICK_BUTTON_UP:
+    case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+    case SDL_EVENT_JOYSTICK_HAT_MOTION:
     case SDL_EVENT_JOYSTICK_AXIS_MOTION: {
-        if (const auto joystick = GetSDLJoystickBySDLID(event.jaxis.which)) {
-            joystick->MarkInput();
-            const PadIdentifier identifier = joystick->GetPadIdentifier();
+        const auto id = event.type == SDL_EVENT_JOYSTICK_AXIS_MOTION ? event.jaxis.which
+                      : event.type == SDL_EVENT_JOYSTICK_HAT_MOTION  ? event.jhat.which
+                                                                     : event.jbutton.which;
+        const auto joystick = GetSDLJoystickBySDLID(id);
+        if (!joystick) {
+            break;
+        }
+        const bool previous = dispatching_gamepad_input;
+        dispatching_gamepad_input = joystick->GetSDLGameController() != nullptr;
+        SCOPE_EXIT { dispatching_gamepad_input = previous; };
+        joystick->MarkInput();
+        const PadIdentifier identifier = joystick->GetPadIdentifier();
+        if (event.type == SDL_EVENT_JOYSTICK_AXIS_MOTION) {
             SetAxis(identifier, event.jaxis.axis,
                     joystick->GetAxisValue(event.jaxis.axis, event.jaxis.value));
+        } else if (event.type == SDL_EVENT_JOYSTICK_HAT_MOTION) {
+            SetHatButton(identifier, event.jhat.hat, event.jhat.value);
+        } else {
+            SetButton(identifier, event.jbutton.button, event.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN);
         }
         break;
     }

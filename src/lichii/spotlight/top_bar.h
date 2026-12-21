@@ -132,6 +132,7 @@ public:
     void SetFormFactor(BigPictureFormFactor factor, qreal tv_scale = 1.0);
     void SetPlatform(Lichii::LibraryPlatform platform);
     void CyclePlatform(int delta);
+    void SetPhoneViews(QWidget* views, QAction* search);
     QRect BrandMarkRectIn(const QWidget* target) const;
     QRect BrandWordmarkRectIn(const QWidget* target) const;
     int BrandWordmarkPixelSize() const;
@@ -155,6 +156,8 @@ private:
     PillButton* settings_button = nullptr;
     PillButton* more_button = nullptr;
     GameListSearchField* search_field;
+    QWidget* phone_views = nullptr;
+    CircleButton* phone_search = nullptr;
     BigPictureFormFactor form_factor = BigPictureFormFactor::Desktop;
     qreal tv_scale = 1.0;
     int wide_minimum = 0;

@@ -27,10 +27,28 @@ public:
     Gamepads(ControllerNavigation& owner_, InputCommon::InputSubsystem& input_)
         : owner{owner_}, input{input_} {
         SDL_AddEventWatch(Watch, this);
+        SelectSoleGamepad();
     }
 
     ~Gamepads() override {
         SDL_RemoveEventWatch(Watch, this);
+        SelectGamepad(0);
+    }
+
+    static void ObserveBinding(ControllerNavigation& nav, auto read_binding) {
+        QMetaObject::invokeMethod(
+            &nav,
+            [&nav, read_binding] {
+                if (!nav.gamepads || !nav.gamepads->active) {
+                    return;
+                }
+                const auto binding = read_binding();
+                if (binding.Has("guid") && binding.Get("engine", "") != "sdl" &&
+                    !binding.Has("alt")) {
+                    nav.gamepads->SelectGamepad(0);
+                }
+            },
+            Qt::QueuedConnection);
     }
 
 private:
@@ -89,28 +107,58 @@ private:
                 });
             }
             break;
+        case SDL_EVENT_GAMEPAD_ADDED:
+            post([self] {
+                if (!self->active) {
+                    self->SelectSoleGamepad();
+                }
+            });
+            break;
         case SDL_EVENT_GAMEPAD_REMOVED:
             post([self, id = event->gdevice.which] {
                 self->pads.erase(id);
                 self->Release(id);
+                if (self->active == id) {
+                    self->SelectSoleGamepad();
+                }
             });
             break;
         }
         return true;
     }
 
-    bool Unassigned(SDL_JoystickID id) const {
-        const auto device = input.GetGamepadDevice(id);
-        if (!device.Has("guid")) {
-            return false;
+    void SelectSoleGamepad() {
+        int count{};
+        auto* ids = SDL_GetGamepads(&count);
+        SelectGamepad(count == 1 ? ids[0] : 0);
+        SDL_free(ids);
+    }
+
+    void SelectGamepad(SDL_JoystickID id) {
+        if (active == id) {
+            return;
         }
-        const auto matches = [&device](const Common::ParamPackage& other) {
-            return other.Get("engine", "") == "sdl" &&
-                   other.Get("guid", "") == device.Get("guid", "") &&
-                   other.Get("port", 0) == device.Get("port", 0);
-        };
-        return !std::ranges::any_of(owner.player1_controller->GetMappedDevices(), matches) &&
-               !std::ranges::any_of(owner.handheld_controller->GetMappedDevices(), matches);
+        active = id;
+        using Layout = Spotlight::ControllerHints::Layout;
+        auto layout = Layout::Nintendo;
+        switch (id ? SDL_GetGamepadTypeForID(id) : SDL_GAMEPAD_TYPE_UNKNOWN) {
+        case SDL_GAMEPAD_TYPE_PS3:
+        case SDL_GAMEPAD_TYPE_PS4:
+        case SDL_GAMEPAD_TYPE_PS5:
+            layout = Layout::PlayStation;
+            break;
+        case SDL_GAMEPAD_TYPE_XBOX360:
+        case SDL_GAMEPAD_TYPE_XBOXONE:
+            layout = Layout::Xbox;
+            break;
+        default:
+            break;
+        }
+        Spotlight::ControllerHints::Instance().SetLayout(layout);
+    }
+
+    bool IsAvailable(SDL_JoystickID id) const {
+        return input.GetGamepadDevice(id).Has("guid");
     }
 
     void Release(SDL_JoystickID id) {
@@ -128,7 +176,10 @@ private:
             return;
         }
         pad.direction = next;
-        if (!next || !Unassigned(id)) {
+        if (next) {
+            SelectGamepad(id);
+        }
+        if (!next || !IsAvailable(id)) {
             Release(id);
             return;
         }
@@ -145,6 +196,9 @@ private:
             return;
         }
         pad.buttons[event.button] = event.down;
+        if (event.down) {
+            SelectGamepad(event.which);
+        }
         Move(event.which, pad);
         if (event.button == SDL_GAMEPAD_BUTTON_GUIDE) {
             const auto now = std::chrono::steady_clock::now();
@@ -152,7 +206,7 @@ private:
                 pad.guide_down = now;
                 pad.chord = pad.buttons.count() > 1;
             } else if (!pad.chord && now - pad.guide_down <= GuideMaxTapDuration &&
-                       Unassigned(event.which)) {
+                       IsAvailable(event.which)) {
                 owner.QueueAction(ControllerNavAction::Guide);
             }
             return;
@@ -161,7 +215,7 @@ private:
             pad.chord = true;
             return;
         }
-        if (!event.down || !Unassigned(event.which)) {
+        if (!event.down || !IsAvailable(event.which)) {
             return;
         }
         switch (event.button) {
@@ -192,6 +246,7 @@ private:
     ControllerNavigation& owner;
     InputCommon::InputSubsystem& input;
     std::map<SDL_JoystickID, Pad> pads;
+    SDL_JoystickID active{};
     SDL_JoystickID repeating{};
 };
 
@@ -263,9 +318,9 @@ void ControllerNavigation::SetBigPictureEnabled(bool enabled, InputCommon::Input
         home_pressed = false;
         home_chord_used = false;
     }
-    if (enabled) {
+    if (enabled && !gamepads) {
         gamepads = std::make_unique<Gamepads>(*this, input);
-    } else {
+    } else if (!enabled) {
         gamepads.reset();
         StopRepeat();
     }
@@ -383,6 +438,9 @@ void ControllerNavigation::ControllerUpdateEvent(Core::HID::ControllerTriggerTyp
     if (!Settings::values.controller_navigation && !big_picture_enabled) {
         return;
     }
+    if (big_picture_enabled && InputCommon::InputSubsystem::IsDispatchingGamepadInput()) {
+        return;
+    }
     if (type == Core::HID::ControllerTriggerType::Button) {
         ControllerUpdateButton();
         return;
@@ -405,6 +463,11 @@ void ControllerNavigation::ControllerUpdateButton() {
         // Trigger only once
         button_values[i].locked = button == button_values[i].value;
         button_values[i].value = button;
+        if (big_picture_enabled && button && !button_values[i].locked) {
+            const auto* source =
+                player1_buttons[i].value ? player1_controller : handheld_controller;
+            Gamepads::ObserveBinding(*this, [source, i] { return source->GetButtonParam(i); });
+        }
         if (button && i != Settings::NativeButton::Home) {
             any_other_button_held = true;
         }
@@ -502,17 +565,18 @@ void ControllerNavigation::ControllerUpdateStick() {
     std::optional<ControllerNavAction> active_stick{};
 
     for (std::size_t i = 0; i < player1_sticks.size(); ++i) {
-        const auto& stick = player1_sticks[i].down || player1_sticks[i].left ||
-                                    player1_sticks[i].right || player1_sticks[i].up
-                                ? player1_sticks[i]
-                                : handheld_sticks[i];
+        const bool player1 = player1_sticks[i].down || player1_sticks[i].left ||
+                             player1_sticks[i].right || player1_sticks[i].up;
+        const auto& stick = player1 ? player1_sticks[i] : handheld_sticks[i];
         stick_values[i].down = stick.down && !stick_values[i].down;
         stick_values[i].left = stick.left && !stick_values[i].left;
         stick_values[i].right = stick.right && !stick_values[i].right;
         stick_values[i].up = stick.up && !stick_values[i].up;
 
-        const auto emit_dir = [this](Qt::Key key, ControllerNavAction action) {
+        const auto emit_dir = [this, player1, i](Qt::Key key, ControllerNavAction action) {
             if (big_picture_enabled) {
+                const auto* source = player1 ? player1_controller : handheld_controller;
+                Gamepads::ObserveBinding(*this, [source, i] { return source->GetStickParam(i); });
                 QueueAction(action);
             } else {
                 QueueKeyboardEvent(key);

@@ -249,6 +249,9 @@ void MultiplayerState::OnViewLobby() {
         lobby = new Lobby(this, game_list_model, announce_multiplayer_session, system);
         connect(lobby, &Lobby::SaveConfig, this, &MultiplayerState::OnSaveConfig);
     }
+    if (!lobby->isVisible()) {
+        lobby->PrepareForShow();
+    }
     lobby->RefreshLobby();
     BringWidgetToFront(lobby);
 }
@@ -257,6 +260,9 @@ void MultiplayerState::OnCreateRoom() {
     if (host_room == nullptr) {
         host_room = new HostRoomWindow(this, game_list_model, announce_multiplayer_session, system);
         connect(host_room, &HostRoomWindow::SaveConfig, this, &MultiplayerState::OnSaveConfig);
+    }
+    if (!host_room->isVisible()) {
+        host_room->PrepareForShow();
     }
     BringWidgetToFront(host_room);
 }
@@ -307,6 +313,9 @@ void MultiplayerState::OnOpenNetworkRoom() {
                 connect(client_room, &ClientRoomWindow::ShowNotification, this,
                         &MultiplayerState::ShowNotification);
             }
+            if (!client_room->isVisible()) {
+                client_room->PrepareForShow();
+            }
             BringWidgetToFront(client_room);
             return;
         }
@@ -321,6 +330,9 @@ void MultiplayerState::OnDirectConnectToRoom() {
         direct_connect = new DirectConnectWindow(system, this);
         connect(direct_connect, &DirectConnectWindow::SaveConfig, this,
                 &MultiplayerState::OnSaveConfig);
+    }
+    if (!direct_connect->isVisible()) {
+        direct_connect->PrepareForShow();
     }
     BringWidgetToFront(direct_connect);
 }

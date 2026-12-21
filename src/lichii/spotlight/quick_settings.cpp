@@ -18,6 +18,7 @@
 #include "lichii/spotlight/dialog.h"
 #include "lichii/spotlight/menu.h"
 #include "lichii/spotlight/quick_settings.h"
+#include "lichii/spotlight/settings_metrics.h"
 #include "lichii/spotlight/settings_page.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/widgets.h"
@@ -31,6 +32,7 @@ public:
 
     Choice(Kind kind_, const QString& label) : kind{kind_} {
         setText(label);
+        setProperty("quickChoice", true);
         setCheckable(kind != Kind::Speed);
         setCursor(Qt::PointingHandCursor);
         setFocusPolicy(Qt::StrongFocus);
@@ -38,6 +40,14 @@ public:
     }
 
     QSize sizeHint() const override {
+        if (IsBigPictureActive()) {
+            const SettingsMetrics m(this);
+            const int width = QFontMetrics(Font(m.Px(20, 14, 13), 600)).horizontalAdvance(text());
+            if (kind == Kind::Speed) {
+                return {width + m.Px(68, 50, 44), m.Px(54, 36, 34)};
+            }
+            return {width + m.Px(38, 28, 26), m.Px(46, 28, 26)};
+        }
         const int text_width = QFontMetrics(Font(14, 600)).horizontalAdvance(text());
         if (kind == Kind::Speed) {
             return {qMax(96, text_width + 56), 35};
@@ -46,6 +56,9 @@ public:
     }
 
     QSize minimumSizeHint() const override {
+        if (IsBigPictureActive()) {
+            return {sizeHint().width() - SettingsMetrics(this).Px(18, 12, 14), sizeHint().height()};
+        }
         return {QFontMetrics(Font(14, 600)).horizontalAdvance(text()) +
                     (kind == Kind::Preset ? 12 : 30),
                 sizeHint().height()};
@@ -59,6 +72,32 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         const bool active = isEnabled() && isChecked();
         const bool hover = isEnabled() && (underMouse() || isDown());
+        if (IsBigPictureActive()) {
+            const SettingsMetrics m(this);
+            const bool speed = kind == Kind::Speed;
+            const auto color = !isEnabled() ? Color::TextFaint()
+                               : active     ? Color::InverseInk()
+                                            : Color::Text();
+            painter.setBrush(active  ? Color::Text()
+                             : hover ? Color::ControlHover()
+                             : speed ? Color::Control()
+                                     : QColor(Qt::transparent));
+            painter.setPen(HasKeyboardFocus(this) ? QPen(Color::Accent(), 2)
+                           : speed                ? QPen(Color::Stroke())
+                                                  : QPen(Qt::NoPen));
+            painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), height() / 2.,
+                                    height() / 2.);
+            painter.setPen(color);
+            painter.setFont(Font(m.Px(20, 14, 13), active ? 600 : 500));
+            const int arrow = m.Px(17, 12, 12);
+            painter.drawText(rect().adjusted(0, 0, speed ? -arrow * 3 / 2 : 0, 0), Qt::AlignCenter,
+                             text());
+            if (speed) {
+                painter.drawPixmap(width() - arrow * 2, (height() - arrow) / 2,
+                                   IconPixmap(u"caret-down", arrow, color, devicePixelRatioF()));
+            }
+            return;
+        }
         const auto fill = active                ? Color::Accent()
                           : isChecked()         ? Color::AccentSoft()
                           : hover               ? Color::ControlHover()
@@ -93,9 +132,11 @@ public:
     Presets(const QList<QPair<int, QString>>& options, const QString& label)
         : more{new Choice(Choice::Kind::More, label)}, more_label{label} {
         setProperty("spotlightTransparent", true);
+        setProperty("quickPresets", true);
         setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         auto* row = new QHBoxLayout(this);
-        row->setContentsMargins(3, 3, 3, 3);
+        const int inset = IsBigPictureActive() ? 4 : 3;
+        row->setContentsMargins(inset, inset, inset, inset);
         row->setSpacing(2);
         choices.setExclusive(false);
         for (const auto& [value, name] : options) {
@@ -122,7 +163,7 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
+        painter.setPen(IsBigPictureActive() ? QPen(Color::Stroke()) : QPen(Qt::NoPen));
         painter.setBrush(Color::Fill());
         painter.drawRoundedRect(rect(), Radius::Pill(height()), Radius::Pill(height()));
     }

@@ -8,8 +8,10 @@
 #include <QAbstractButton>
 #include <QAbstractItemView>
 #include <QAbstractSlider>
+#include <QAbstractSpinBox>
 #include <QApplication>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QKeyEvent>
@@ -21,10 +23,13 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTextEdit>
+#include <QTimer>
 #include <QTreeView>
 
 #include "lichii/spotlight/big_picture_boot.h"
 #include "lichii/spotlight/big_picture_nav.h"
+#include "lichii/spotlight/controller_keyboard.h"
+#include "lichii/spotlight/settings_page.h"
 #include "lichii/spotlight/widgets.h"
 
 namespace Spotlight {
@@ -35,14 +40,18 @@ bool IsFocusableControl(const QWidget* widget) {
     if (widget == nullptr || !widget->isVisible() || !widget->isEnabled()) {
         return false;
     }
-    if ((widget->focusPolicy() & Qt::TabFocus) == 0 &&
-        widget->focusPolicy() != Qt::StrongFocus) {
-        return false;
+    if (!(widget->focusPolicy() & Qt::TabFocus)) {
+        const auto* button = qobject_cast<const QAbstractButton*>(widget);
+        if (!button || widget->focusPolicy() == Qt::NoFocus ||
+            (!button->group() && !button->autoExclusive())) {
+            return false;
+        }
     }
     if (widget->width() <= 0 || widget->height() <= 0) {
         return false;
     }
-    if (qobject_cast<const QScrollBar*>(widget) != nullptr) {
+    if (qobject_cast<const QScrollBar*>(widget) != nullptr ||
+        qobject_cast<const QAbstractSpinBox*>(widget->parentWidget()) != nullptr) {
         return false;
     }
     if (const auto* parent_view = qobject_cast<const QAbstractItemView*>(widget->parentWidget());
@@ -56,6 +65,7 @@ bool IsFocusableControl(const QWidget* widget) {
     return qobject_cast<const QAbstractButton*>(widget) != nullptr ||
            qobject_cast<const QLineEdit*>(widget) != nullptr ||
            qobject_cast<const QComboBox*>(widget) != nullptr ||
+           qobject_cast<const QAbstractSpinBox*>(widget) != nullptr ||
            qobject_cast<const QAbstractSlider*>(widget) != nullptr ||
            qobject_cast<const QAbstractItemView*>(widget) != nullptr ||
            qobject_cast<const SegmentedControl*>(widget) != nullptr ||
@@ -172,6 +182,29 @@ QWidget* FindBestFocusableInside(QWidget* container) {
     }
     const auto controls = BigPictureNav::CollectFocusableWidgets(container);
     return controls.isEmpty() ? nullptr : controls.first();
+}
+
+QWidget* NextSettingsRow(QWidget* panel, QWidget* focused, ControllerNavAction direction) {
+    const QPoint origin = CenterInWindow(focused);
+    QWidget* best = nullptr;
+    int nearest = std::numeric_limits<int>::max();
+    int offset = std::numeric_limits<int>::max();
+    for (auto* candidate : BigPictureNav::CollectFocusableWidgets(panel)) {
+        const QPoint center = CenterInWindow(candidate);
+        const int dy = direction == ControllerNavAction::Down ? center.y() - origin.y()
+                                                               : origin.y() - center.y();
+        if (dy < 10) {
+            continue;
+        }
+        const auto* button = qobject_cast<QAbstractButton*>(candidate);
+        const int dx = button && button->isChecked() ? 0 : std::abs(center.x() - origin.x());
+        if (dy < nearest - 6 || (std::abs(dy - nearest) <= 6 && dx < offset)) {
+            best = candidate;
+            nearest = dy;
+            offset = dx;
+        }
+    }
+    return best;
 }
 
 } // namespace
@@ -445,6 +478,10 @@ bool BigPictureNav::IsItemViewAtBoundary(QWidget* view_widget, ControllerNavActi
     }
 
     if (auto* list_view = qobject_cast<QListView*>(view)) {
+        if (!list_view->isWrapping() && list_view->flow() == QListView::TopToBottom &&
+            (direction == ControllerNavAction::Left || direction == ControllerNavAction::Right)) {
+            return true;
+        }
         const bool single_row_carousel =
             !list_view->isWrapping() && list_view->flow() == QListView::LeftToRight;
         if (single_row_carousel) {
@@ -496,26 +533,11 @@ bool BigPictureNav::HandleMenuAction(QMenu* menu, ControllerNavAction action) {
     if (menu == nullptr) {
         return false;
     }
-    const auto actions = menu->actions();
-    QList<QAction*> enabled_actions;
-    for (QAction* act : actions) {
-        if (act != nullptr && act->isVisible() && act->isEnabled() && !act->isSeparator()) {
-            enabled_actions.push_back(act);
-        }
-    }
     switch (action) {
     case ControllerNavAction::Up:
-    case ControllerNavAction::Down: {
-        if (enabled_actions.isEmpty()) {
-            return true;
-        }
-        const int idx = enabled_actions.indexOf(menu->activeAction());
-        const int delta = action == ControllerNavAction::Down ? 1 : -1;
-        const int next = idx < 0 ? (delta > 0 ? 0 : enabled_actions.size() - 1)
-                                 : (idx + delta + enabled_actions.size()) % enabled_actions.size();
-        menu->setActiveAction(enabled_actions[next]);
+    case ControllerNavAction::Down:
+        SendSyntheticKey(menu, KeyFromAction(action));
         return true;
-    }
     case ControllerNavAction::Right:
         SendSyntheticKey(menu, Qt::Key_Right);
         return true;
@@ -528,12 +550,10 @@ bool BigPictureNav::HandleMenuAction(QMenu* menu, ControllerNavAction action) {
         return true;
     }
     case ControllerNavAction::Confirm: {
-        QAction* active = menu->activeAction();
-        if (active == nullptr && !enabled_actions.isEmpty()) {
-            active = enabled_actions.first();
-            menu->setActiveAction(active);
+        if (!menu->activeAction()) {
+            SendSyntheticKey(menu, Qt::Key_Down);
         }
-        if (active != nullptr) {
+        if (auto* active = menu->activeAction()) {
             SendSyntheticKey(menu, active->menu() ? Qt::Key_Right : Qt::Key_Return);
             if (!QApplication::activePopupWidget() && !QApplication::activeModalWidget()) {
                 RestoreFocus();
@@ -621,12 +641,17 @@ bool BigPictureNav::HandlePageStep(QWidget* root, int delta) {
 }
 
 bool BigPictureNav::HandleBack(QWidget* root, QWidget* focused) {
+    if (auto* page = root->findChild<SettingsPage*>(); page && page->isVisible() &&
+        page->NavigateBack()) {
+        RestoreFocus();
+        return true;
+    }
     if (auto* combo = qobject_cast<QComboBox*>(focused);
         combo != nullptr && combo->view() != nullptr && combo->view()->isVisible()) {
         combo->hidePopup();
         return true;
     }
-    if (auto* edit = qobject_cast<QLineEdit*>(focused)) {
+    if (auto* edit = qobject_cast<QLineEdit*>(focused); edit && root == main_window) {
         if (!edit->text().isEmpty()) {
             edit->clear();
             return true;
@@ -646,8 +671,11 @@ bool BigPictureNav::HandleBack(QWidget* root, QWidget* focused) {
         return true;
     }
     if (auto* dialog = qobject_cast<QDialog*>(root)) {
+        const bool keyboard = root->objectName() == QStringLiteral("spotlightControllerKeyboard");
         dialog->reject();
-        RestoreFocus();
+        if (!keyboard) {
+            RestoreFocus();
+        }
         return true;
     }
     if (root != nullptr && root != main_window) {
@@ -666,6 +694,35 @@ bool BigPictureNav::HandleFocusedWidgetAction(QWidget* root, QWidget* focused,
                                               ControllerNavAction action) {
     if (focused == nullptr) {
         return false;
+    }
+    if (action == ControllerNavAction::Confirm && OpenControllerKeyboard(focused)) {
+        return true;
+    }
+    if ((action == ControllerNavAction::Up || action == ControllerNavAction::Down) &&
+        (qobject_cast<QTextEdit*>(focused) || qobject_cast<QPlainTextEdit*>(focused))) {
+        auto* scroll = static_cast<QAbstractScrollArea*>(focused)->verticalScrollBar();
+        const bool down = action == ControllerNavAction::Down;
+        if (down ? scroll->value() < scroll->maximum() : scroll->value() > scroll->minimum()) {
+            scroll->triggerAction(down ? QAbstractSlider::SliderSingleStepAdd
+                                       : QAbstractSlider::SliderSingleStepSub);
+            return true;
+        }
+    }
+    const bool phone_category = qobject_cast<PillButton*>(focused) != nullptr;
+    if (focused->property("bigPictureCategoryButton").toBool() &&
+        action == (phone_category ? ControllerNavAction::Down : ControllerNavAction::Right)) {
+        if (auto* page = root->findChild<SettingsPage*>()) {
+            if (auto* target = FindBestFocusableInside(page->CurrentPanel())) {
+                FocusWidget(target);
+                return true;
+            }
+        }
+    }
+    if (auto* spin = qobject_cast<QAbstractSpinBox*>(focused)) {
+        if (action == ControllerNavAction::Left || action == ControllerNavAction::Right) {
+            spin->stepBy(action == ControllerNavAction::Right ? 1 : -1);
+            return true;
+        }
     }
     if (auto* slider = qobject_cast<QAbstractSlider*>(focused)) {
         if (action == ControllerNavAction::Left || action == ControllerNavAction::Right) {
@@ -692,19 +749,16 @@ bool BigPictureNav::HandleFocusedWidgetAction(QWidget* root, QWidget* focused,
             return true;
         }
         if (action == ControllerNavAction::Left || action == ControllerNavAction::Right) {
-            if (combo->count() > 0) {
-                const int next =
-                    (combo->currentIndex() + (action == ControllerNavAction::Right ? 1 : -1) +
-                     combo->count()) %
-                    combo->count();
-                combo->setCurrentIndex(next);
-            }
+            SendSyntheticKey(combo, action == ControllerNavAction::Right ? Qt::Key_Down
+                                                                        : Qt::Key_Up);
             return true;
         }
     }
     if (auto* button = qobject_cast<QAbstractButton*>(focused)) {
         if (action == ControllerNavAction::Confirm) {
-            PushFocusRestore(button);
+            if (root->objectName() != QStringLiteral("spotlightControllerKeyboard")) {
+                PushFocusRestore(button);
+            }
             button->click();
             return true;
         }
@@ -715,6 +769,17 @@ bool BigPictureNav::HandleFocusedWidgetAction(QWidget* root, QWidget* focused,
         }
     }
     if (IsDirectional(action)) {
+        if (action == ControllerNavAction::Up || action == ControllerNavAction::Down) {
+            if (auto* page = root->findChild<SettingsPage*>(); page && page->isVisible()) {
+                auto* panel = page->CurrentPanel();
+                if (panel && panel->isAncestorOf(focused)) {
+                    if (auto* next = NextSettingsRow(panel, focused, action)) {
+                        FocusWidget(next);
+                        return true;
+                    }
+                }
+            }
+        }
         if (QWidget* next = FindSpatialNeighbor(root, focused, action)) {
             FocusWidget(next);
             return true;
@@ -732,6 +797,9 @@ bool BigPictureNav::HandleAction(ControllerNavAction action) {
         if (auto* modal = QApplication::activeModalWidget();
             modal != nullptr && modal->isVisible() && HasLocalControllerNav(modal)) {
             return false;
+        }
+        if (QApplication::activePopupWidget() || QApplication::activeModalWidget()) {
+            return HandleAction(ControllerNavAction::Back);
         }
         emit GuideRequested();
         RefreshCues();
@@ -787,10 +855,24 @@ bool BigPictureNav::HandleAction(ControllerNavAction action) {
         RefreshCues();
         return true;
     }
+    if (action == ControllerNavAction::Search) {
+        if (auto* search = root->findChild<QLineEdit*>(QStringLiteral("spotlightSettingsSearch"));
+            search && search->isVisible()) {
+            FocusWidget(search);
+            return OpenControllerKeyboard(search);
+        }
+    }
     if (action == ControllerNavAction::ContextMenu && root == main_window) {
         PushFocusRestore(focused);
         emit ContextMenuRequested();
         return true;
+    }
+    if (action == ControllerNavAction::ContextMenu && focused) {
+        PushFocusRestore(focused);
+        const auto pos = focused->rect().center();
+        QContextMenuEvent context(QContextMenuEvent::Keyboard, pos, focused->mapToGlobal(pos));
+        QCoreApplication::sendEvent(focused, &context);
+        return context.isAccepted();
     }
     if (action == ControllerNavAction::Settings && root == main_window) {
         PushFocusRestore(focused);
@@ -895,15 +977,32 @@ bool BigPictureNav::eventFilter(QObject* watched, QEvent* event) {
         event->accept();
         return true;
     }
-    if (!enabled || dispatching_synthetic) {
-        return QObject::eventFilter(watched, event);
-    }
-    if (IsGameplayActive()) {
+    if (!enabled) {
         return QObject::eventFilter(watched, event);
     }
     if (event->type() == QEvent::FocusIn || event->type() == QEvent::Show ||
         event->type() == QEvent::Hide) {
-        RefreshCues();
+        if (event->type() == QEvent::Show) {
+            if (auto* widget = qobject_cast<QWidget*>(watched);
+                widget && widget->isWindow() && (widget->isModal() || widget->windowType() == Qt::Popup)) {
+                emit OverlayChanged();
+            }
+        }
+        if (!refresh_pending) {
+            refresh_pending = true;
+            QTimer::singleShot(0, this, [this] {
+                refresh_pending = false;
+                if (enabled) {
+                    emit OverlayChanged();
+                    if (!IsGameplayActive()) {
+                        RefreshCues();
+                    }
+                }
+            });
+        }
+        return QObject::eventFilter(watched, event);
+    }
+    if (dispatching_synthetic || QWidget::keyboardGrabber() || IsGameplayActive()) {
         return QObject::eventFilter(watched, event);
     }
     if (event->type() == QEvent::ShortcutOverride) {

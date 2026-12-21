@@ -167,7 +167,7 @@ public:
         title_col->addWidget(subtitle);
         header->addLayout(title_col, 1);
 
-        auto* close_hint = new KeyCap(QStringLiteral("Esc"), panel);
+        auto* close_hint = new KeyCap(QStringLiteral("Esc"), panel, ControllerGlyph::B);
         header->addWidget(close_hint);
         panel_layout->addLayout(header);
 
@@ -473,6 +473,7 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     InstallMenuStyle(*qApp);
     QPixmapCache::setCacheLimit(std::max(QPixmapCache::cacheLimit(), 64 * 1024));
     auto* add = new Menu(this);
+    add->setTitle(tr("Add or load games"));
     add->addAction(Icon(u"folder-open", Color::MenuInk, 16), tr("Add game folder…"), games,
                    &GameList::AddDirectory);
     const auto mirror = [add](QAction* source, QStringView icon, const QString& label) {
@@ -495,6 +496,7 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
                    &Launcher::RescanRequested);
 
     auto* more = new Menu(this);
+    more->setTitle(tr("Tools & help"));
     more->AddSharedMenu(actions.tools, Icon(u"wrench", Color::MenuInk, 16));
     more->AddSharedMenu(actions.help, Icon(u"question", Color::MenuInk, 16));
     if constexpr (HiddenMenuBar) {
@@ -530,11 +532,13 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
                                      .replace(QLatin1Char('+'), QLatin1Char(' ')));
     });
     top = new TopBar(search, actions.multiplayer, add, actions.settings, more, this);
+    top->SetPhoneViews(library->ViewButtonsForPhone(), actions.search);
     root_column = new QVBoxLayout(this);
     root_column->setContentsMargins(0, 0, 0, 0);
     root_column->setSpacing(0);
     root_column->addWidget(top);
     root_column->addWidget(hero, 1);
+    root_column->addStretch(0);
     library_container = new QWidget(this);
     library_container->setStyleSheet(QStringLiteral("background: transparent;"));
     library_stack->addWidget(placeholder);
@@ -665,8 +669,12 @@ Launcher::~Launcher() {
 }
 
 void Launcher::SetLibraryAvailable(bool available) {
+    const bool changed = library_available != available;
     library_available = available;
     library_stack->setCurrentIndex(available ? 1 : 0);
+    if (changed && big_picture) {
+        UpdateFormFactor();
+    }
     library->raise();
     if (boot_overlay != nullptr && boot_overlay->isVisible()) {
         boot_overlay->raise();
@@ -790,7 +798,7 @@ void Launcher::UpdateFormFactor() {
     const bool tv = next_factor == BigPictureFormFactor::TV;
     const bool tablet = next_factor == BigPictureFormFactor::Tablet;
     const bool phone = next_factor == BigPictureFormFactor::Phone;
-    const bool bp_carousel = big_picture && !phone && games->IsCarouselMode();
+    const bool bp_carousel = big_picture && library_available && !phone && games->IsCarouselMode();
 
     if (cue_bar != nullptr) {
         cue_bar->SetScale(tv_scale);
@@ -814,7 +822,18 @@ void Launcher::UpdateFormFactor() {
     }
 
     if (library_container != nullptr && library_body != nullptr && root_column != nullptr) {
-        if (bp_carousel) {
+        const bool browse = big_picture && library_available && !games->IsCarouselMode();
+        root_column->setStretch(root_column->indexOf(hero) + 1, browse ? 1 : 0);
+        library_stack->widget(0)->setContentsMargins(0, big_picture ? 0 : GameGrid::HeaderOverlap,
+                                                    0, 0);
+        if (big_picture && !library_available) {
+            const int gap = tv ? qRound(24 * tv_scale) : tablet ? 16 : 12;
+            const int body = tv ? qRound(286 * tv_scale) : tablet ? 184 : 200;
+            library_body->setContentsMargins(0, library->height() + gap, 0, 0);
+            library_container->setFixedHeight(library->height() + gap + body);
+            root_column->setStretchFactor(hero, 1);
+            root_column->setStretchFactor(library_container, 0);
+        } else if (bp_carousel) {
             // One bottom-anchored Paper stack: fixed Library (50 + 24 + 264 + 16 = 354 at 1080p)
             // so extra vertical space always sits above the game info in Hero.
             const int header_h = library->height();
@@ -825,6 +844,18 @@ void Launcher::UpdateFormFactor() {
             const int badge_row = games->BigPictureCarouselBadgeRow();
             library_body->setContentsMargins(0, std::max(0, header_h + gap - glow), 0, 0);
             library_container->setFixedHeight(header_h + gap + tile + badge_row + bottom_pad);
+            root_column->setStretchFactor(hero, 1);
+            root_column->setStretchFactor(library_container, 0);
+        } else if (browse) {
+            const bool grid = games->EffectiveViewMode() == Settings::GameListMode::GridView;
+            const int y = tv ? qRound((grid ? 314 : 161) * tv_scale)
+                             : tablet ? (grid ? 292 : 208) : (grid ? 158 : 298);
+            const int gap = tv ? qRound((grid ? 18 : 12) * tv_scale)
+                               : tablet ? (grid ? 12 : 8) : (grid ? 8 : 6);
+            const int footer = bp_footer->isHidden() ? 0 : bp_footer->height();
+            library_container->setFixedHeight(std::max(library->height() + gap,
+                                                       height() - footer - y));
+            library_body->setContentsMargins(0, library->height() + gap, 0, 0);
             root_column->setStretchFactor(hero, 1);
             root_column->setStretchFactor(library_container, 0);
         } else if (big_picture) {
@@ -918,7 +949,7 @@ void Launcher::OpenBigPictureSearch() {
     if (bp_menu != nullptr && bp_menu->isVisible()) {
         bp_menu->hide();
     }
-    if (top != nullptr && !top->isHidden()) {
+    if (top != nullptr && !top->isHidden() && form_factor != BigPictureFormFactor::Phone) {
         if (auto* search = games->SearchField(); search != nullptr) {
             search->setFocus(Qt::TabFocusReason);
             search->selectAll();
@@ -1325,9 +1356,10 @@ void Launcher::UpdateBannerVisibility() {
 
 void Launcher::LayoutHero() {
     if (big_picture) {
-        hero->setVisible(true);
+        hero->setVisible(!library_available || games->IsCarouselMode());
         hero->setMinimumHeight(0);
-        if (form_factor != BigPictureFormFactor::Phone && games->IsCarouselMode()) {
+        if (!library_available || !games->IsCarouselMode() ||
+            form_factor != BigPictureFormFactor::Phone) {
             // Carousel mode lets Hero absorb all spare vertical height above the bottom-anchored info.
             hero->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Ignored);
             hero->setMaximumHeight(QWIDGETSIZE_MAX);
@@ -1392,6 +1424,10 @@ void Launcher::paintEvent(QPaintEvent*) {
         previous_backdrop = {};
     }
     draw(backdrop);
+    if (big_picture && library_available && !games->IsCarouselMode()) {
+        painter.setOpacity(1);
+        painter.fillRect(QRect(QPoint{}, pixels), QColor(11, 12, 16, 209));
+    }
 }
 
 } // namespace Spotlight

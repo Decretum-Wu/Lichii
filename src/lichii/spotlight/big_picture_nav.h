@@ -72,6 +72,7 @@ signals:
     void CyclePlatformRequested(int delta);
     void ExitBigPictureRequested();
     void ContextMenuRequested();
+    void OverlayChanged();
     void CuesChanged(QList<ControllerCue> cues);
 
 protected:
@@ -96,6 +97,7 @@ private:
     bool gameplay_active = false;
     std::function<bool()> gameplay_active_fn;
     bool dispatching_synthetic = false;
+    bool refresh_pending = false;
     QList<QPointer<QWidget>> focus_stack;
     QList<ControllerCue> last_cues;
 };

@@ -163,6 +163,8 @@ public:
                          const QAbstractButton* toggle = nullptr);
     QSize minimumSizeHint() const override;
     void SetCategory(int category);
+    QWidget* CurrentPanel() const;
+    bool NavigateBack();
     void SetTab(int category, const QString& tab);
     void SetSearchAliases(const QString& key, const QStringList& aliases);
     void SetProfileWidget(QWidget* widget);
@@ -270,6 +272,7 @@ private:
         QList<QWidget*> section_widgets;
         QList<QVBoxLayout*> section_rows;
         QWidget* chips = nullptr;
+        QScrollArea* tab_scroll = nullptr;
         QWidget* sections_area = nullptr;
         int more_section = -1;
         int advanced_rows = 0;
@@ -288,6 +291,8 @@ private:
     void UpdateSearch();
     void SyncFrameEdges();
     void UpdateInsets();
+    void UpdateBigPictureLayout();
+    void PaintProfile();
 
     const bool per_game;
     QWidget* navigation;
@@ -296,6 +301,11 @@ private:
     QScrollArea* phone_pill_scroll = nullptr;
     QHBoxLayout* phone_pills = nullptr;
     QAbstractButton* phone_back = nullptr;
+    QHBoxLayout* phone_top = nullptr;
+    QVBoxLayout* sidebar_header = nullptr;
+    QLabel* settings_title = nullptr;
+    QLabel* magnifier = nullptr;
+    QAbstractButton* profile_button = nullptr;
     BigPictureCueBar* cue_bar = nullptr;
     QWidget* edges = nullptr;
     QWidget* watched_window = nullptr;

@@ -840,6 +840,15 @@ TopBar::TopBar(GameListSearchField* search, QMenu* multiplayer, QMenu* add, QAct
                                    row->contentsMargins().right());
 }
 
+void TopBar::SetPhoneViews(QWidget* views, QAction* search) {
+    phone_views = views;
+    phone_search = new CircleButton(QStringLiteral("magnifying-glass"), 38, this);
+    phone_search->setAccessibleName(tr("Search games"));
+    phone_search->hide();
+    row->insertWidget(row->indexOf(add_button), phone_search);
+    connect(phone_search, &QAbstractButton::clicked, search, &QAction::trigger);
+}
+
 void TopBar::SetFormFactor(BigPictureFormFactor factor, qreal next_scale) {
     const qreal clamped = std::clamp(next_scale, 0.72, 2.0);
     if (form_factor == factor && qFuzzyCompare(tv_scale, clamped)) {
@@ -962,6 +971,10 @@ void TopBar::UpdateResponsiveLayout(int width) {
     if (needs_compact != compact || want_phone_layout != compact_phone_layout) {
         compact = needs_compact;
         compact_phone_layout = want_phone_layout;
+        if (phone_search) {
+            phone_search->setVisible(want_phone_layout);
+            search_field->setVisible(!want_phone_layout);
+        }
         row->removeWidget(platforms);
         compact_row->removeWidget(platforms);
         if (multiplayer_button != nullptr) {
@@ -988,7 +1001,12 @@ void TopBar::UpdateResponsiveLayout(int width) {
             if (!want_phone_layout) {
                 compact_row->addStretch(1);
             }
-            compact_row->addWidget(search_field, 1);
+            if (want_phone_layout && phone_views) {
+                compact_row->addStretch();
+                compact_row->addWidget(phone_views);
+            } else {
+                compact_row->addWidget(search_field, 1);
+            }
         } else {
             row->insertWidget(3, platforms);
             if (multiplayer_button != nullptr) {

@@ -42,6 +42,7 @@ struct InGameControls {
     QMenu* session;
     QAction* rescan;
     QAction* performance_overlay;
+    QAction* flyhigh_settings = nullptr;
 };
 
 /// What the in-game panels show, refreshed by MainWindow.
@@ -100,6 +101,7 @@ signals:
     void DockedChanged(bool docked);
     void VolumeChanged(int volume);
     void ExitBigPictureRequested();
+    void LayoutChanged(qreal scale);
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -113,6 +115,9 @@ private:
     QAction* ActionForKey(const QKeyEvent& event) const;
     void ShowMoreControls(bool show);
     void BuildMoreControls();
+    void OpenChoices(QMenu* menu, ValueButton* button);
+    void CloseChoices();
+    void UpdateCues();
 
     QKeySequence menu_shortcut;
     std::array<QAction*, 6> popup_actions;
@@ -125,11 +130,14 @@ private:
     QWidget* more_entry;
     QWidget* more_page = nullptr;
     QWidget* more_back = nullptr;
+    QWidget* choices = nullptr;
+    ValueButton* choice_origin = nullptr;
     std::vector<QWidget*> more_rows;
     ValueButton* more_accuracy = nullptr;
     ValueButton* more_anti_aliasing = nullptr;
     InGameControls controls;
     InGameSummary summary;
+    qreal menu_scale = 1.0;
     int panel_limit = 0;
     QLabel* title;
     QLabel* play_time;

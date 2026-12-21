@@ -473,6 +473,14 @@ Common::ParamPackage InputSubsystem::GetGamepadDevice([[maybe_unused]] std::uint
 #endif
 }
 
+bool InputSubsystem::IsDispatchingGamepadInput() {
+#ifdef HAVE_SDL3
+    return SDLDriver::IsDispatchingGamepadInput();
+#else
+    return false;
+#endif
+}
+
 AnalogMapping InputSubsystem::GetAnalogMappingForDevice(const Common::ParamPackage& device) const {
     return impl->GetAnalogMappingForDevice(device);
 }

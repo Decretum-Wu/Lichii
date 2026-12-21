@@ -5,6 +5,7 @@
 
 #include <QPainter>
 #include <QPixmapCache>
+#include <QTextLayout>
 
 #include "lichii/game/artwork_image.h"
 #include "lichii/game/console_badge.h"
@@ -112,11 +113,47 @@ int GameCard::BigPictureCarouselBadgeRow() const {
     return BadgeBelow() ? BadgeRow : 0;
 }
 
+bool GameCard::IsBigPictureGrid() const {
+    return !carousel_mode && form_factor != BigPictureFormFactor::Desktop && IsBigPictureActive();
+}
+
+int GameCard::GridGap() const {
+    return form_factor == BigPictureFormFactor::TV      ? qRound(28 * tv_scale)
+           : form_factor == BigPictureFormFactor::Phone ? 12
+                                                        : 18;
+}
+
+int GameCard::GridInset() const {
+    return form_factor == BigPictureFormFactor::TV ? qRound(6 * tv_scale) : 4;
+}
+
+int GameCard::GridCaptionHeight() const {
+    return form_factor == BigPictureFormFactor::TV      ? qRound(60 * tv_scale)
+           : form_factor == BigPictureFormFactor::Phone ? 38
+                                                        : 40;
+}
+
 QSize GameCard::UpdateSize(QSize available, bool carousel) {
     carousel_mode = carousel;
     const auto setting = UISettings::values.game_cover_size.GetValue();
     show_name = UISettings::values.show_game_name.GetValue();
     const bool big_picture = form_factor != BigPictureFormFactor::Desktop;
+    if (IsBigPictureGrid()) {
+        const bool tv = form_factor == BigPictureFormFactor::TV;
+        const bool phone = form_factor == BigPictureFormFactor::Phone;
+        const int gap = GridGap();
+        const int automatic = tv      ? qRound(214 * tv_scale)
+                              : phone ? std::max(1, available.width() / 3 - gap)
+                                      : 158;
+        const int preferred =
+            setting == UISettings::AutomaticGameIconSize ? automatic : static_cast<int>(setting);
+        icon_size = std::clamp(preferred, 0, std::max(0, available.width() - gap));
+        tile_size = icon_size == 0 ? (phone ? automatic : 132) : icon_size;
+        const int row_gap = tv ? qRound(34 * tv_scale) : phone ? 18 : 24;
+        const int content = icon_size == 0 ? 48 : tile_size + (show_name ? GridCaptionHeight() : 0);
+        cell_size = {tile_size + gap, content + row_gap + (BadgeBelow() ? BadgeRow : 0)};
+        return cell_size;
+    }
     if (big_picture && form_factor == BigPictureFormFactor::Phone) {
         // Phone portrait adapts into a clean 3-column square grid matching R10.01 Phone.
         const int usable = std::max(240, available.width() - 24);
@@ -140,11 +177,7 @@ QSize GameCard::UpdateSize(QSize available, bool carousel) {
     }
     // Automatic artwork keeps one size, like the chrome around it, so a larger window shows more
     // games instead of larger ones.
-    const int auto_preferred = !big_picture
-                                   ? (carousel ? 240 : 192)
-                                   : (form_factor == BigPictureFormFactor::TV
-                                          ? qRound(210.0 * tv_scale)
-                                          : 164);
+    const int auto_preferred = carousel ? 240 : 192;
     const int preferred = setting == UISettings::AutomaticGameIconSize ? auto_preferred
                                                                        : static_cast<int>(setting);
     const int max_width = available.width() - TileOffset - 8;
@@ -209,6 +242,9 @@ QSize GameCard::sizeHint(const QStyleOptionViewItem&, const QModelIndex& index) 
 
 QRect GameCard::CardRect(const QRect& cell, const QModelIndex& index) const {
     const int height = icon_size == 0 ? 48 : tile_size;
+    if (IsBigPictureGrid()) {
+        return {cell.x() + GridInset(), cell.y() + GridInset(), tile_size, height};
+    }
     if (form_factor == BigPictureFormFactor::Phone) {
         return {cell.x() + (cell.width() - tile_size) / 2, cell.y() + 8, tile_size, height};
     }
@@ -271,7 +307,8 @@ QRect GameCard::FolderBadgeRect(const QRect& cell, const QModelIndex& index, boo
     const QRect tile = CardRect(cell, index);
     if (BadgeBelow()) {
         const int width = FolderBadge::Width(name, cell_size.width() - 8);
-        const int top = tile.y() + tile.height() + (show_name && icon_size > 0 ? 26 : 6);
+        const int caption = IsBigPictureGrid() ? GridCaptionHeight() + 6 : 26;
+        const int top = tile.y() + tile.height() + (show_name && icon_size > 0 ? caption : 6);
         return {tile.center().x() + 1 - width / 2, top, width, FolderBadge::Height};
     }
     const QRect play = hover ? PlayRect(cell, index) : QRect{};
@@ -300,7 +337,7 @@ QString GameCard::ToolTip(const QPoint& point, const QRect& cell, const QModelIn
 bool GameCard::HitTest(const QPoint& point, const QRect& cell, const QModelIndex& index) const {
     QRect target = CardRect(cell, index);
     if (show_name && icon_size > 0) {
-        target.adjust(0, 0, 0, 22);
+        target.adjust(0, 0, 0, IsBigPictureGrid() ? GridCaptionHeight() : 22);
     }
     if (BadgeBelow()) {
         const int below = target.bottom() + 1;
@@ -369,15 +406,17 @@ void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
     const bool show_caption =
         (!big_picture || !carousel_mode || form_factor == BigPictureFormFactor::Phone) &&
         (show_name || icon_size == 0);
-    const QString title = index.data(Qt::DisplayRole).toString();
+    const bool grid = IsBigPictureGrid();
+    const QString title =
+        grid ? index.data().toString().section(QLatin1Char('\n'), 0, 0) : index.data().toString();
     if (icon_size > 0) {
         const int inset = selected && big_picture && form_factor == BigPictureFormFactor::TV
                               ? std::max(4, qRound(6.0 * tv_scale))
                               : 4;
-        const QRect art = (big_picture && carousel_mode && !selected)
+        const QRect art = ((IsBigPictureCarousel() || grid) && !selected)
                               ? tile
                               : tile.adjusted(inset, inset, -inset, -inset);
-        const int art_radius = IsBigPictureCarousel()
+        const int art_radius = IsBigPictureCarousel() || grid
                                    ? std::max(8, qRound(selected ? radius - inset : radius))
                                    : Radius::Tile;
         if (index.data(GameListItemPath::HasIconRole).toBool()) {
@@ -413,7 +452,33 @@ void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
     FolderBadge::Paint(*painter, FolderBadgeRect(option.rect, index, hover),
                        FolderBadge::Name(index));
     painter->setFont(Font(12));
-    if (show_caption) {
+    if (show_caption && grid && icon_size > 0) {
+        const bool tv = form_factor == BigPictureFormFactor::TV;
+        const int gap = tv ? qRound(10 * tv_scale) : 6;
+        const int line_height = (GridCaptionHeight() - gap) / 2;
+        painter->setFont(Font(tv                                           ? qRound(19 * tv_scale)
+                              : form_factor == BigPictureFormFactor::Phone ? 12
+                                                                           : 13,
+                              500));
+        painter->setPen(selected ? Color::Text() : Color::TextSoft());
+        QTextLayout layout(title, painter->font());
+        layout.setTextOption(QTextOption(Qt::AlignLeft));
+        layout.beginLayout();
+        auto first = layout.createLine();
+        if (first.isValid()) {
+            first.setLineWidth(tile.width());
+            QRect line(tile.x(), tile.bottom() + 1 + gap, tile.width(), line_height);
+            const auto draw = [&](const QString& text) {
+                painter->drawText(
+                    line, Qt::AlignLeft | Qt::AlignVCenter,
+                    painter->fontMetrics().elidedText(text, Qt::ElideRight, line.width()));
+            };
+            draw(title.left(first.textLength()).trimmed());
+            line.translate(0, line_height);
+            draw(title.mid(first.textLength()).trimmed());
+        }
+        layout.endLayout();
+    } else if (show_caption) {
         QRect name = icon_size > 0 ? QRect(tile.x(), tile.bottom() + 4, tile.width(), 20)
                                    : tile.adjusted(4, 0, -4, 0);
         if (icon_size == 0 && !console.isEmpty()) {

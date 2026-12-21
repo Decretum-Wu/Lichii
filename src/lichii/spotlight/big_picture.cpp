@@ -54,7 +54,7 @@ void PaintShoulder(QPainter& painter, const QRectF& rect, const QString& label, 
     painter.drawText(pill, Qt::AlignCenter, label);
 }
 
-void PaintCircleBadge(QPainter& painter, const QRectF& rect, const QString& label,
+void PaintCircleBadge(QPainter& painter, const QRectF& rect, ControllerGlyph glyph,
                       const QColor& fill, const QColor& ink) {
     const qreal d = std::min(rect.width(), rect.height()) * 0.88;
     const QRectF circle(rect.center().x() - d / 2.0, rect.center().y() - d / 2.0, d, d);
@@ -62,12 +62,106 @@ void PaintCircleBadge(QPainter& painter, const QRectF& rect, const QString& labe
     painter.setBrush(fill);
     painter.drawEllipse(circle);
 
+    using Layout = ControllerHints::Layout;
+    const auto layout = ControllerHints::Instance().CurrentLayout();
+    if (glyph == ControllerGlyph::Home && layout == Layout::Nintendo) {
+        const int size = std::max(10, qRound(d * 0.56));
+        painter.drawPixmap(circle.center() - QPointF(size / 2.0, size / 2.0),
+                           IconPixmap(u"house", size, ink, painter.device()->devicePixelRatioF()));
+        return;
+    }
+
+    painter.translate(circle.center());
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(ink, d * 0.085, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    const qreal r = d * 0.22;
+    if (layout == Layout::PlayStation) {
+        switch (glyph) {
+        case ControllerGlyph::A:
+            painter.drawEllipse(QPointF{}, r * 1.15, r * 1.15);
+            return;
+        case ControllerGlyph::B:
+            painter.drawLine(QPointF(-r, -r), QPointF(r, r));
+            painter.drawLine(QPointF(-r, r), QPointF(r, -r));
+            return;
+        case ControllerGlyph::X:
+            painter.drawPolygon(QPolygonF{{0, -1.3 * r}, {-1.3 * r, r}, {1.3 * r, r}});
+            return;
+        case ControllerGlyph::Y:
+            painter.drawRect(QRectF(-r, -r, 2 * r, 2 * r));
+            return;
+        case ControllerGlyph::Minus:
+            painter.drawLine(QPointF(-r, -r), QPointF(-r / 2, 0));
+            painter.drawLine(QPointF(0, -r), QPointF(0, 0));
+            painter.drawLine(QPointF(r, -r), QPointF(r / 2, 0));
+            return;
+        default:
+            break;
+        }
+    }
+    if (layout != Layout::Nintendo && glyph == ControllerGlyph::Plus) {
+        for (int i = -1; i <= 1; ++i) {
+            painter.drawLine(QPointF(-r, i * r * 0.85), QPointF(r, i * r * 0.85));
+        }
+        return;
+    }
+    if (layout == Layout::Xbox && glyph == ControllerGlyph::Minus) {
+        painter.drawRect(QRectF(-r, -r, 1.5 * r, 1.5 * r));
+        painter.setBrush(fill);
+        painter.drawRect(QRectF(-r / 2, -r / 2, 1.5 * r, 1.5 * r));
+        return;
+    }
+    const QString label = ControllerGlyphLabel(glyph);
+    const qreal scale = label.size() > 2 ? 0.31 : label.size() == 2 ? 0.44 : 0.58;
     painter.setPen(ink);
-    painter.setFont(Font(std::max(10, qRound(d * 0.58)), 700));
-    painter.drawText(circle, Qt::AlignCenter, label);
+    painter.setFont(Font(qRound(d * scale), 700));
+    painter.drawText(QRectF(-d / 2, -d / 2, d, d), Qt::AlignCenter, label);
 }
 
 } // namespace
+
+ControllerHints& ControllerHints::Instance() {
+    static ControllerHints hints;
+    return hints;
+}
+
+void ControllerHints::SetLayout(Layout next) {
+    if (layout == next) {
+        return;
+    }
+    layout = next;
+    emit Changed();
+}
+
+QString ControllerGlyphLabel(ControllerGlyph glyph) {
+    using Layout = ControllerHints::Layout;
+    const auto layout = ControllerHints::Instance().CurrentLayout();
+    const bool ps = layout == Layout::PlayStation;
+    const bool xbox = layout == Layout::Xbox;
+    switch (glyph) {
+    case ControllerGlyph::Dpad:
+        return ControllerHints::tr("D-pad");
+    case ControllerGlyph::A:
+        return ps ? QStringLiteral("○") : xbox ? QStringLiteral("B") : QStringLiteral("A");
+    case ControllerGlyph::B:
+        return ps ? QStringLiteral("×") : xbox ? QStringLiteral("A") : QStringLiteral("B");
+    case ControllerGlyph::X:
+        return ps ? QStringLiteral("△") : xbox ? QStringLiteral("Y") : QStringLiteral("X");
+    case ControllerGlyph::Y:
+        return ps ? QStringLiteral("□") : xbox ? QStringLiteral("X") : QStringLiteral("Y");
+    case ControllerGlyph::Plus:
+        return ps ? QStringLiteral("Options") : xbox ? QStringLiteral("Menu") : QStringLiteral("+");
+    case ControllerGlyph::Minus:
+        return ps ? QStringLiteral("Create") : xbox ? QStringLiteral("View") : QStringLiteral("−");
+    case ControllerGlyph::L:
+        return ps ? QStringLiteral("L1") : xbox ? QStringLiteral("LB") : QStringLiteral("L");
+    case ControllerGlyph::R:
+        return ps ? QStringLiteral("R1") : xbox ? QStringLiteral("RB") : QStringLiteral("R");
+    case ControllerGlyph::Home:
+        return ps ? QStringLiteral("PS") : xbox ? QStringLiteral("Xbox") : QStringLiteral("Home");
+    }
+    return {};
+}
 
 bool IsBigPictureActive() {
     return big_picture_active.load(std::memory_order_relaxed);
@@ -107,56 +201,26 @@ void PaintControllerGlyph(QPainter& painter, const QRectF& rect, ControllerGlyph
     case ControllerGlyph::Dpad:
         PaintDpad(painter, rect, badge_fill, badge_ink);
         break;
-    case ControllerGlyph::A:
-        PaintCircleBadge(painter, rect, QStringLiteral("A"), badge_fill, badge_ink);
-        break;
-    case ControllerGlyph::B:
-        PaintCircleBadge(painter, rect, QStringLiteral("B"), badge_fill, badge_ink);
-        break;
-    case ControllerGlyph::X:
-        PaintCircleBadge(painter, rect, QStringLiteral("X"), badge_fill, badge_ink);
-        break;
-    case ControllerGlyph::Y:
-        PaintCircleBadge(painter, rect, QStringLiteral("Y"), badge_fill, badge_ink);
-        break;
-    case ControllerGlyph::Plus:
-        PaintCircleBadge(painter, rect, QStringLiteral("+"), badge_fill, badge_ink);
-        break;
-    case ControllerGlyph::Minus:
-        PaintCircleBadge(painter, rect, QStringLiteral("−"), badge_fill, badge_ink);
-        break;
     case ControllerGlyph::L:
-        PaintShoulder(painter, rect, QStringLiteral("L"), badge_fill, badge_ink);
-        break;
     case ControllerGlyph::R:
-        PaintShoulder(painter, rect, QStringLiteral("R"), badge_fill, badge_ink);
+        PaintShoulder(painter, rect, ControllerGlyphLabel(glyph), badge_fill, badge_ink);
         break;
-    case ControllerGlyph::Home: {
-        const qreal d = std::min(rect.width(), rect.height()) * 0.88;
-        const QRectF circle(rect.center().x() - d / 2.0, rect.center().y() - d / 2.0, d, d);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(badge_fill);
-        painter.drawEllipse(circle);
-        const int icon_size = std::max(10, qRound(d * 0.56));
-        const QPixmap house =
-            IconPixmap(u"house", icon_size, badge_ink, painter.device()->devicePixelRatioF());
-        painter.drawPixmap(QPointF(circle.center().x() - icon_size / 2.0,
-                                   circle.center().y() - icon_size / 2.0),
-                           house);
+    default:
+        PaintCircleBadge(painter, rect, glyph, badge_fill, badge_ink);
         break;
-    }
     }
     painter.restore();
 }
 
 QPixmap ControllerGlyphPixmap(ControllerGlyph glyph, int size, const QColor& badge_fill,
                               const QColor& badge_ink, qreal device_pixel_ratio) {
-    const QString key = QStringLiteral("bp-glyph:%1:%2:%3:%4:%5")
+    const QString key = QStringLiteral("bp-glyph:%1:%2:%3:%4:%5:%6")
                             .arg(static_cast<int>(glyph))
                             .arg(size)
                             .arg(badge_fill.rgba(), 0, 16)
                             .arg(badge_ink.rgba(), 0, 16)
-                            .arg(device_pixel_ratio);
+                            .arg(device_pixel_ratio)
+                            .arg(static_cast<int>(ControllerHints::Instance().CurrentLayout()));
     if (QPixmap cached; QPixmapCache::find(key, &cached)) {
         return cached;
     }
@@ -186,6 +250,8 @@ void PaintBigPictureFocusRing(QPainter& painter, const QRectF& rect, qreal radiu
 }
 
 BigPictureCueBar::BigPictureCueBar(QWidget* parent) : QWidget(parent) {
+    connect(&ControllerHints::Instance(), &ControllerHints::Changed, this,
+            qOverload<>(&QWidget::update));
     setObjectName(QStringLiteral("spotlightBigPictureCueBar"));
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setStyleSheet(QStringLiteral("background: transparent;"));
