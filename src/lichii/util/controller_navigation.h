@@ -60,6 +60,8 @@ signals:
     void TriggerAction(ControllerNavAction action);
 
 private:
+    void QueueAction(ControllerNavAction action);
+    void QueueKeyboardEvent(Qt::Key key);
     void TriggerButton(Settings::NativeButton::Values native_button, Qt::Key key,
                        ControllerNavAction action);
     void TriggerExtraButton(Settings::NativeButton::Values native_button,

@@ -311,7 +311,7 @@ public:
         body->setContentsMargins(0, header.minimumHeight() - overlap, 0, 0);
         switch (factor) {
         case Factor::Phone:
-            hero.setMaximumHeight(std::clamp(height() * 30 / 100, 168, 232));
+            hero.setMaximumHeight(std::clamp(height() * 30 / 100, 196, 232));
             break;
         case Factor::Tablet:
             hero.setMaximumHeight(std::clamp(height() * 38 / 100, 210, 340));
@@ -651,6 +651,28 @@ private slots:
             QCOMPARE(focused, resting);
         } else {
             QVERIFY(focused > resting);
+        }
+    }
+
+    void phoneHeroOnlineNoClipping() {
+        for (const QSize size : {QSize(390, 844), QSize(390, 640)}) {
+            Home home(size, GameGrid::Mode::Grid);
+            auto* online = home.hero.findChild<NextendoGameLine*>();
+            QVERIFY(online);
+            online->show();
+            home.hero.layout()->activate();
+            QApplication::processEvents();
+            auto* play = Button(home.hero, u"Play");
+            auto* menu = Button(home.hero, u"Selected game actions");
+            QVERIFY(play && menu);
+            QVERIFY2(play->geometry().bottom() < home.hero.height(),
+                     qPrintable(QStringLiteral("size=%1x%2 play.bottom=%3 hero.h=%4")
+                                    .arg(size.width())
+                                    .arg(size.height())
+                                    .arg(play->geometry().bottom())
+                                    .arg(home.hero.height())));
+            QVERIFY(menu->geometry().bottom() < home.hero.height());
+            QVERIFY(online->geometry().bottom() < play->geometry().top());
         }
     }
 

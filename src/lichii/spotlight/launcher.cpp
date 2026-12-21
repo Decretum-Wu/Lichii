@@ -836,6 +836,7 @@ void Launcher::OpenBigPictureSearch() {
     if (bp_search_pill == nullptr || bp_search_input == nullptr) {
         return;
     }
+    games->SetFilterText(bp_search_input->text());
     bp_search_pill->show();
     LayoutBigPictureOverlays();
     bp_search_input->setFocus(Qt::TabFocusReason);
@@ -1232,7 +1233,7 @@ void Launcher::LayoutHero() {
         hero->setMinimumHeight(0);
         switch (form_factor) {
         case BigPictureFormFactor::Phone:
-            hero->setMaximumHeight(std::clamp(height() * 30 / 100, 168, 232));
+            hero->setMaximumHeight(std::clamp(height() * 30 / 100, 196, 232));
             break;
         case BigPictureFormFactor::Tablet:
             hero->setMaximumHeight(std::clamp(height() * 38 / 100, 210, 340));

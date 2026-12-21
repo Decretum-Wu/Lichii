@@ -161,13 +161,23 @@ void ControllerNavigation::SyncHeldDirection() {
         Qt::QueuedConnection);
 }
 
+void ControllerNavigation::QueueAction(ControllerNavAction action) {
+    QMetaObject::invokeMethod(
+        this, [this, action] { emit TriggerAction(action); }, Qt::QueuedConnection);
+}
+
+void ControllerNavigation::QueueKeyboardEvent(Qt::Key key) {
+    QMetaObject::invokeMethod(
+        this, [this, key] { emit TriggerKeyboardEvent(key); }, Qt::QueuedConnection);
+}
+
 void ControllerNavigation::TriggerButton(Settings::NativeButton::Values native_button, Qt::Key key,
                                          ControllerNavAction action) {
     if (button_values[native_button].value && !button_values[native_button].locked) {
         if (big_picture_enabled) {
-            emit TriggerAction(action);
+            QueueAction(action);
         } else {
-            emit TriggerKeyboardEvent(key);
+            QueueKeyboardEvent(key);
         }
     }
 }
@@ -176,7 +186,7 @@ void ControllerNavigation::TriggerExtraButton(Settings::NativeButton::Values nat
                                               ControllerNavAction action) {
     if (big_picture_enabled && button_values[native_button].value &&
         !button_values[native_button].locked) {
-        emit TriggerAction(action);
+        QueueAction(action);
     }
 }
 
@@ -234,7 +244,7 @@ void ControllerNavigation::ControllerUpdateButton() {
         home_pressed = false;
         home_chord_used = false;
         if (big_picture_enabled && solo_tap) {
-            emit TriggerAction(ControllerNavAction::Guide);
+            QueueAction(ControllerNavAction::Guide);
             return;
         }
     }
@@ -317,9 +327,9 @@ void ControllerNavigation::ControllerUpdateStick() {
 
         const auto emit_dir = [this](Qt::Key key, ControllerNavAction action) {
             if (big_picture_enabled) {
-                emit TriggerAction(action);
+                QueueAction(action);
             } else {
-                emit TriggerKeyboardEvent(key);
+                QueueKeyboardEvent(key);
             }
         };
 

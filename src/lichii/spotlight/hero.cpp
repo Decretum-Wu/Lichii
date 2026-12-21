@@ -264,23 +264,30 @@ void Hero::UpdateDetails() {
 
 void Hero::resizeEvent(QResizeEvent* event) {
     constexpr int min_margin = 8;
+    const bool phone = form_factor == BigPictureFormFactor::Phone;
     compact = form_factor == BigPictureFormFactor::Desktop && height() < FullContent + min_margin;
+    const int spacing = compact                                      ? 8
+                        : form_factor == BigPictureFormFactor::TV    ? 16
+                        : phone                                      ? (height() < 220 ? 6 : 8)
+                                                                     : 12;
+    const int bottom_margin =
+        form_factor == BigPictureFormFactor::Desktop ? 0 : (phone && height() < 210 ? 8 : 12);
+    // Phone full content: details(24) + title(46) + online(20) + gap(8) + buttons(48) + 5 gaps.
+    const int phone_content = 146 + 5 * spacing;
     const int top_margin =
         form_factor == BigPictureFormFactor::Desktop
             ? std::clamp((height() - FullContent - min_margin) / 3, min_margin, 24)
             : form_factor == BigPictureFormFactor::TV
                   ? std::max(28, height() - 250)
-                  : form_factor == BigPictureFormFactor::Phone
-                        ? std::max(12, height() - 186)
-                        : std::max(20, height() - 210);
+                  : phone ? std::max(8, height() - phone_content - bottom_margin)
+                          : std::max(20, height() - 210);
     auto* column = static_cast<QVBoxLayout*>(layout());
     const int side = form_factor == BigPictureFormFactor::TV       ? 96
-                     : form_factor == BigPictureFormFactor::Phone  ? 20
+                     : phone                                       ? 20
                      : form_factor == BigPictureFormFactor::Tablet ? 36
                                                                    : 40;
-    column->setContentsMargins(side, top_margin, side,
-                               form_factor == BigPictureFormFactor::Desktop ? 0 : 12);
-    column->setSpacing(compact ? 8 : form_factor == BigPictureFormFactor::TV ? 16 : 12);
+    column->setContentsMargins(side, top_margin, side, bottom_margin);
+    column->setSpacing(spacing);
     UpdateDetails();
     constexpr int grip_height = 10;
     grip->setGeometry(0, height() - grip_height, width(), grip_height);
