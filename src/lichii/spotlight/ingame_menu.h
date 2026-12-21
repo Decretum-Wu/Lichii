@@ -99,6 +99,7 @@ signals:
     void Dismissed();
     void DockedChanged(bool docked);
     void VolumeChanged(int volume);
+    void ExitBigPictureRequested();
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -139,6 +140,7 @@ private:
     ValueButton* frame_gen;
     SegmentedControl* console_mode;
     VolumeControl* volume;
+    QWidget* exit_big_picture_row = nullptr;
     BigPictureCueBar* cue_bar = nullptr;
 };
 

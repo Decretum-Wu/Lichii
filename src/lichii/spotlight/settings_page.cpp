@@ -1968,28 +1968,36 @@ void SettingsPage::resizeEvent(QResizeEvent* event) {
 }
 
 void SettingsPage::UpdateInsets() {
-    const bool phone = IsBigPictureActive() && width() > 0 && width() < 600;
+    const bool bp = IsBigPictureActive();
+    const bool phone = bp && width() > 0 && width() < 600;
     const bool compact = width() < 1000;
     const bool wide_subpage =
         current_category >= 0 && current_category < categories.size() &&
         categories[current_category].wide;
     navigation->setVisible(!wide_subpage && !phone);
-    navigation->setMinimumWidth(phone ? 0 : (compact ? 216 : 258));
-    navigation->setMaximumWidth(phone ? 0 : (compact ? 216 : 258));
+    if (bp) {
+        navigation->setMinimumWidth(phone ? 0 : (compact ? 216 : 258));
+        navigation->setMaximumWidth(phone ? 0 : (compact ? 216 : 258));
+        if (scroll != nullptr) {
+            scroll->setMinimumWidth(0);
+        }
+        if (heading != nullptr) {
+            heading->setMinimumWidth(0);
+        }
+        if (scope_button != nullptr) {
+            scope_button->setVisible(!phone);
+        }
+    } else {
+        navigation->setFixedWidth(compact ? 216 : 258);
+        if (scope_button != nullptr) {
+            scope_button->setVisible(true);
+        }
+    }
     if (phone_strip != nullptr) {
         phone_strip->setVisible(!wide_subpage && phone);
     }
     if (cue_bar != nullptr) {
         cue_bar->SetFormFactor(FormFactorForSize(size()));
-    }
-    if (scroll != nullptr) {
-        scroll->setMinimumWidth(0);
-    }
-    if (heading != nullptr) {
-        heading->setMinimumWidth(0);
-    }
-    if (scope_button != nullptr) {
-        scope_button->setVisible(!phone);
     }
     search_shortcut->setVisible(!compact && search->text().isEmpty());
     reset_button->setMaximumWidth(width() < 920 ? 32 : QWIDGETSIZE_MAX);

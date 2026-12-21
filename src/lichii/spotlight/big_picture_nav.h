@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include <QList>
 #include <QObject>
 #include <QPointer>
@@ -31,9 +33,8 @@ public:
     }
 
     void SetGameplayActive(bool active);
-    [[nodiscard]] bool IsGameplayActive() const {
-        return gameplay_active;
-    }
+    void SetGameplayActiveCallback(std::function<bool()> callback);
+    [[nodiscard]] bool IsGameplayActive() const;
 
     void SetCueBar(BigPictureCueBar* bar);
     void SetDefaultFocusTarget(QWidget* target);
@@ -65,6 +66,7 @@ public:
     static void EnsureWidgetVisible(QWidget* widget);
 
 signals:
+    void GuideRequested();
     void OpenSettingsRequested();
     void OpenSearchRequested();
     void CyclePlatformRequested(int delta);
@@ -92,6 +94,7 @@ private:
     QPointer<QWidget> default_target;
     bool enabled = false;
     bool gameplay_active = false;
+    std::function<bool()> gameplay_active_fn;
     bool dispatching_synthetic = false;
     QList<QPointer<QWidget>> focus_stack;
     QList<ControllerCue> last_cues;

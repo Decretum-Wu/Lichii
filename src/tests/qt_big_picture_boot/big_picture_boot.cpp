@@ -7,6 +7,7 @@
 #include "lichii/spotlight/big_picture_boot.h"
 #include "lichii/spotlight/theme.h"
 
+#include <QDir>
 #include <QFontInfo>
 #include <QPainter>
 #include <QSignalSpy>
@@ -286,6 +287,52 @@ private slots:
             QVERIFY(InkBounds(home, home.rect()).isEmpty());
             QCOMPARE(home.pixel(0, 0), 0u);
         }
+    }
+
+    void chromelessLanding() {
+        BigPictureBootOverlay overlay;
+        overlay.resize(1920, 1080);
+        overlay.SetMarkImage(mark);
+        overlay.SetDockTarget({49, 47}, 36, {140, 47}, 24);
+        overlay.SetChromelessLanding(true);
+        overlay.SetGames(Library(10));
+        QSignalSpy finished(&overlay, &BigPictureBootOverlay::Finished);
+        QSignalSpy skipped(&overlay, &BigPictureBootOverlay::Skipped);
+        overlay.Start();
+        const auto gathered = Frame(overlay, 2.38);
+        CheckCorners(gathered);
+        QVERIFY(InkBounds(gathered, gathered.rect()).width() > gathered.width() / 2);
+        const QString path = qEnvironmentVariable("LICHII_BP_BOOT_RENDER_DIR");
+        if (!path.isEmpty()) {
+            const QDir output(path);
+            QVERIFY(output.mkpath(QStringLiteral(".")));
+            const auto file = output.filePath(QStringLiteral("boot-current-v4.png"));
+            QVERIFY2(gathered.save(file), qPrintable(file));
+            QCOMPARE(QImage(file).size(), overlay.size());
+        }
+
+        const auto lock = Frame(overlay, 6.85);
+        const QRect centered = InkBounds(lock, lock.rect());
+        QVERIFY(centered.contains(lock.rect().center()));
+        QVERIFY(std::abs(centered.center().x() - lock.rect().center().x()) <= 5);
+        const auto fade = Frame(overlay, 7.38);
+        QVERIFY(std::abs(qAlpha(fade.pixel(0, 0)) - 128) <= 2);
+        const auto bounds = InkBounds(fade, fade.rect());
+        QVERIFY((bounds.center() - centered.center()).manhattanLength() <= 2);
+        QVERIFY(std::abs(bounds.height() - centered.height()) <= 2);
+        QVERIFY(InkBounds(fade, QRect(0, 0, 200, 100)).isEmpty());
+        const auto home = Frame(overlay, 7.81);
+        QCOMPARE(home.pixel(0, 0), 0u);
+        QVERIFY(InkBounds(home, home.rect()).isEmpty());
+        overlay.Seek(overlay.TotalDuration());
+        QVERIFY(overlay.IsFinished() && !overlay.IsRunning() && overlay.isHidden());
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(skipped.count(), 0);
+        overlay.Start();
+        overlay.Skip();
+        QVERIFY(overlay.IsFinished() && !overlay.IsRunning() && overlay.isHidden());
+        QCOMPARE(finished.count(), 2);
+        QCOMPARE(skipped.count(), 1);
     }
 
     void revealLiveHome() {

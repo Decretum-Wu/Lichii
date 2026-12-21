@@ -79,6 +79,7 @@ public:
     void SetMarkImage(const QImage& mark_image);
     void SetDockTarget(QPointF mark_center, qreal mark_height, QPointF wordmark_center,
                        qreal wordmark_pixel_size);
+    void SetChromelessLanding(bool chromeless);
     void Start();
     void Stop();
     void Skip();
@@ -116,6 +117,7 @@ private:
     CurrentBootMath::Profile profile = CurrentBootMath::Profile::TV;
     QPixmap mark;
     std::optional<Dock> dock;
+    bool chromeless_landing = false;
     QTimer timer;
     QElapsedTimer elapsed;
     double start_time = 0;

@@ -39,7 +39,7 @@ public:
         setText(text);
         setFixedHeight(42);
         setCursor(Qt::PointingHandCursor);
-        setFocusPolicy(Qt::StrongFocus);
+        setFocusPolicy(IsBigPictureActive() ? Qt::StrongFocus : Qt::TabFocus);
     }
 
     void SetHint(QString text) {
@@ -68,9 +68,12 @@ protected:
             fill.setAlphaF(fill.alphaF() * 0.4f);
             ink.setAlphaF(0.45f);
         }
-        painter.setPen(hasFocus() ? QPen(Color::Text(), 2.0) : Qt::NoPen);
+        const bool bp = IsBigPictureActive();
+        painter.setPen(hasFocus() ? (bp ? QPen(Color::Text(), 2.0) : QPen(Color::Text()))
+                                  : Qt::NoPen);
         painter.setBrush(fill);
-        painter.drawRoundedRect(QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0), 21, 21);
+        const qreal inset = bp ? 1.0 : 0.5;
+        painter.drawRoundedRect(QRectF(rect()).adjusted(inset, inset, -inset, -inset), 21, 21);
         painter.drawPixmap(18, 13, IconPixmap(icon_name, 16, ink, devicePixelRatioF()));
         painter.setFont(Font(14, 600));
         painter.setPen(ink);
@@ -264,7 +267,7 @@ void LoadingScreen::OnLoadProgress(LoadCallbackStage next, std::size_t value, st
 }
 
 QRect LoadingScreen::ContentRect() const {
-    if (width() < 600) {
+    if (IsBigPictureActive() && width() < 600) {
         const int margin = 20;
         const int art_size = 96;
         const int top = std::clamp(height() * 96 / 844, 24, std::max(24, height() - 380));
@@ -359,12 +362,13 @@ void LoadingScreen::paintEvent(QPaintEvent*) {
     }
 
     const QRect content = ContentRect();
-    const int margin = width() < 600 ? 20 : std::min(64, width() / 18);
+    const bool phone = IsBigPictureActive() && width() < 600;
+    const int margin = phone ? 20 : std::min(64, width() / 18);
     const int art_size = content.height();
-    const QRect art_rect =
-        width() < 600 ? QRect{margin, content.top() - art_size - 16, art_size, art_size}
-                      : QRect{margin, content.top(), art_size, art_size};
-    PaintWholeIcon(painter, art_rect, art, width() < 600 ? 16 : 22);
+    const QRect art_rect = phone
+                               ? QRect{margin, content.top() - art_size - 16, art_size, art_size}
+                               : QRect{margin, content.top(), art_size, art_size};
+    PaintWholeIcon(painter, art_rect, art, phone ? 16 : 22);
 
     painter.translate(content.topLeft());
     const int available = content.width();

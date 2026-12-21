@@ -175,6 +175,7 @@ QtProfileSelectionDialog::QtProfileSelectionDialog(
     tree_view = new QTreeView;
     item_model = new QStandardItemModel(tree_view);
     tree_view->setModel(item_model);
+    setProperty("ownsControllerNavigation", true);
     controller_navigation = new ControllerNavigation(system.HIDCore(), this);
 
     tree_view->setHeaderHidden(true);

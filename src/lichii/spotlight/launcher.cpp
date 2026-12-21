@@ -5,15 +5,23 @@
 
 #include <QApplication>
 #include <QFileInfo>
+#include <QAbstractButton>
+#include <QFrame>
 #include <QFutureWatcher>
 #include <QGridLayout>
+#include <QHBoxLayout>
+#include <QIcon>
 #include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPixmapCache>
 #include <QResizeEvent>
+#include <QScrollArea>
 #include <QStackedLayout>
 #include <QVBoxLayout>
 #include <QWindow>
@@ -34,9 +42,396 @@
 #include "lichii/spotlight/nextendo_live.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/top_bar.h"
+#include "lichii/spotlight/widgets.h"
 #include "qt_common/config/uisettings.h"
 
 namespace Spotlight {
+
+namespace {
+
+class OverlayActionRow final : public QAbstractButton {
+public:
+    OverlayActionRow(const QString& label, QString icon_name_, bool primary_, QWidget* parent)
+        : QAbstractButton(parent), icon_name(std::move(icon_name_)), primary(primary_) {
+        setText(label);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::StrongFocus);
+        setFixedHeight(44);
+    }
+
+    QSize sizeHint() const override {
+        return {280, 44};
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QColor base = primary ? Color::AccentSoft() : Color::Fill();
+        const QColor hover_color = primary ? Color::Accent() : Color::ControlHover();
+        const QColor fill = isDown() ? Color::Control() : Mix(base, hover_color, hover.Value());
+        painter.setBrush(fill);
+        painter.setPen(HasKeyboardFocus(this) ? QPen(Color::Text(), 2.0)
+                                              : QPen(Color::StrokeSubtle(), 1.0));
+        painter.drawRoundedRect(QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0), Radius::Row,
+                                Radius::Row);
+
+        const QColor ink = primary && hover.Value() > 0.5 ? Color::OnAccent() : Color::Text();
+        int text_left = 16;
+        if (!icon_name.isEmpty()) {
+            const QPixmap pm = IconPixmap(icon_name, 18, ink, devicePixelRatioF());
+            painter.drawPixmap(QRect(16, (height() - 18) / 2, 18, 18), pm);
+            text_left = 44;
+        }
+        painter.setFont(Font(14, 500));
+        painter.setPen(ink);
+        painter.drawText(QRect(text_left, 0, width() - text_left - 16, height()),
+                         Qt::AlignVCenter | Qt::AlignLeft, text());
+    }
+
+    void enterEvent(QEnterEvent*) override {
+        hover.SetHovered(true);
+    }
+
+    void leaveEvent(QEvent*) override {
+        hover.SetHovered(false);
+    }
+
+private:
+    QString icon_name;
+    bool primary = false;
+    HoverFade hover{this};
+};
+
+class FloatingSearchPill final : public QWidget {
+public:
+    explicit FloatingSearchPill(QWidget* parent) : QWidget(parent) {
+        setObjectName(QStringLiteral("spotlightBigPictureSearch"));
+        setFixedHeight(48);
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setBrush(Color::MenuPanel());
+        painter.setPen(QPen(Color::MenuStroke(), 1.0));
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 24, 24);
+    }
+};
+
+} // namespace
+
+class BigPictureMenuOverlay final : public QWidget {
+public:
+    struct Callbacks {
+        std::function<void(Lichii::LibraryPlatform)> set_platform;
+        std::function<void(Lichii::LibrarySort)> set_sort;
+        std::function<void()> open_search;
+        std::function<void()> add_folder;
+        std::function<void()> rescan;
+        std::function<void()> exit_big_picture;
+        std::function<void()> dismissed;
+    };
+
+    BigPictureMenuOverlay(LauncherActions actions, Callbacks callbacks_, QWidget* parent)
+        : QWidget(parent), callbacks(std::move(callbacks_)) {
+        setObjectName(QStringLiteral("spotlightBigPictureMenu"));
+        setFocusPolicy(Qt::StrongFocus);
+        hide();
+
+        panel = new QWidget(this);
+        panel->setObjectName(QStringLiteral("spotlightBigPictureMenuPanel"));
+        auto* panel_layout = new QVBoxLayout(panel);
+        panel_layout->setContentsMargins(20, 18, 20, 14);
+        panel_layout->setSpacing(12);
+
+        auto* header = new QHBoxLayout;
+        header->setSpacing(10);
+        auto* brand_icon = new QLabel(panel);
+        brand_icon->setFixedSize(26, 26);
+        brand_icon->setPixmap(QIcon(QStringLiteral(":/img/lichii.ico"))
+                                  .pixmap({26, 26}, devicePixelRatioF()));
+        header->addWidget(brand_icon);
+
+        auto* title_col = new QVBoxLayout;
+        title_col->setContentsMargins(0, 0, 0, 0);
+        title_col->setSpacing(1);
+        auto* title = new QLabel(tr("Lichii"), panel);
+        title->setFont(DisplayFont(17));
+        SetTextColor(title, Color::Text());
+        auto* subtitle = new QLabel(tr("Big Picture Menu"), panel);
+        subtitle->setFont(Font(11, 500));
+        SetTextColor(subtitle, Color::TextMuted());
+        title_col->addWidget(title);
+        title_col->addWidget(subtitle);
+        header->addLayout(title_col, 1);
+
+        auto* close_hint = new KeyCap(QStringLiteral("Esc"), panel);
+        header->addWidget(close_hint);
+        panel_layout->addLayout(header);
+
+        scroll = new QScrollArea(panel);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scroll->viewport()->setAutoFillBackground(false);
+        scroll->setAutoFillBackground(false);
+
+        auto* body = new QWidget(scroll);
+        body->setAutoFillBackground(false);
+        auto* body_layout = new QVBoxLayout(body);
+        body_layout->setContentsMargins(0, 2, 0, 4);
+        body_layout->setSpacing(8);
+
+        const auto add_section_label = [body, body_layout](const QString& text) {
+            auto* label = new QLabel(text, body);
+            label->setFont(Font(11, 600));
+            SetTextColor(label, Color::TextMuted());
+            body_layout->addWidget(label);
+        };
+
+        add_section_label(tr("Console"));
+        platform_control = new SegmentedControl(
+            {tr("All"), tr("Switch 2"), tr("Switch 1")}, SegmentedControl::Kind::Accent, 36, body);
+        platform_control->setObjectName(QStringLiteral("spotlightBigPicturePlatform"));
+        connect(platform_control, &SegmentedControl::CurrentChanged, this, [this](int idx) {
+            if (syncing) {
+                return;
+            }
+            if (callbacks.set_platform) {
+                callbacks.set_platform(static_cast<Lichii::LibraryPlatform>(idx));
+            }
+        });
+        body_layout->addWidget(platform_control);
+
+        add_section_label(tr("Sort By"));
+        sort_control = new SegmentedControl(
+            {tr("Recent"), tr("Name"), tr("Play Time")}, SegmentedControl::Kind::Accent, 36, body);
+        sort_control->setObjectName(QStringLiteral("spotlightBigPictureSort"));
+        connect(sort_control, &SegmentedControl::CurrentChanged, this, [this](int idx) {
+            if (syncing) {
+                return;
+            }
+            if (callbacks.set_sort) {
+                const auto sort = idx == 0 ? Lichii::LibrarySort::Recent
+                                  : idx == 1 ? Lichii::LibrarySort::Name
+                                             : Lichii::LibrarySort::PlayTime;
+                callbacks.set_sort(sort);
+            }
+        });
+        body_layout->addWidget(sort_control);
+
+        add_section_label(tr("Library"));
+        const auto add_row = [body, body_layout, this](const QString& label, const QString& icon,
+                                                       const QString& obj_name, bool primary,
+                                                       std::function<void()> on_click) {
+            auto* row = new OverlayActionRow(label, icon, primary, body);
+            row->setObjectName(obj_name);
+            connect(row, &QAbstractButton::clicked, this, [this, fn = std::move(on_click)] {
+                if (fn) {
+                    fn();
+                }
+            });
+            body_layout->addWidget(row);
+            return row;
+        };
+
+        auto* search_row = add_row(tr("Search Library"), QStringLiteral("magnifying-glass"),
+                                   QStringLiteral("spotlightBigPictureSearchAction"), false, [this] {
+                                       Close();
+                                       if (callbacks.open_search) {
+                                           callbacks.open_search();
+                                       }
+                                   });
+        first_focus_widget = search_row;
+
+        add_row(tr("Add Game Folder…"), QStringLiteral("folder-open"),
+                QStringLiteral("spotlightBigPictureAddFolder"), false, [this] {
+                    Close();
+                    if (callbacks.add_folder) {
+                        callbacks.add_folder();
+                    }
+                });
+
+        if (actions.load_file != nullptr) {
+            add_row(tr("Load File…"), QStringLiteral("file"),
+                    QStringLiteral("spotlightBigPictureLoadFile"), false,
+                    [this, act = actions.load_file] {
+                        Close();
+                        act->trigger();
+                    });
+        }
+        if (actions.load_folder != nullptr) {
+            add_row(tr("Load Folder…"), QStringLiteral("folder"),
+                    QStringLiteral("spotlightBigPictureLoadFolder"), false,
+                    [this, act = actions.load_folder] {
+                        Close();
+                        act->trigger();
+                    });
+        }
+        if (actions.install != nullptr) {
+            add_row(tr("Install Files to NAND…"), QStringLiteral("download-simple"),
+                    QStringLiteral("spotlightBigPictureInstall"), false,
+                    [this, act = actions.install] {
+                        Close();
+                        act->trigger();
+                    });
+        }
+        add_row(tr("Rescan Library"), QStringLiteral("arrow-clockwise"),
+                QStringLiteral("spotlightBigPictureRescan"), false, [this] {
+                    Close();
+                    if (callbacks.rescan) {
+                        callbacks.rescan();
+                    }
+                });
+
+        add_section_label(tr("System"));
+        const auto add_menu_row = [&](const QString& label, const QString& icon,
+                                      const QString& obj_name, QMenu* menu) {
+            if (menu == nullptr) {
+                return;
+            }
+            auto* row = add_row(label, icon, obj_name, false, {});
+            connect(row, &QAbstractButton::clicked, this, [row, menu] {
+                menu->popup(row->mapToGlobal(QPoint(0, row->height() + 4)));
+                for (QAction* act : menu->actions()) {
+                    if (act != nullptr && act->isVisible() && act->isEnabled() &&
+                        !act->isSeparator()) {
+                        menu->setActiveAction(act);
+                        break;
+                    }
+                }
+            });
+        };
+
+        add_menu_row(tr("Multiplayer"), QStringLiteral("users"),
+                     QStringLiteral("spotlightBigPictureMultiplayer"), actions.multiplayer);
+
+        if (actions.settings != nullptr) {
+            add_row(tr("Settings"), QStringLiteral("gear-six"),
+                    QStringLiteral("spotlightBigPictureSettings"), false,
+                    [this, act = actions.settings] {
+                        Close();
+                        act->trigger();
+                    });
+        }
+        add_menu_row(tr("Tools"), QStringLiteral("wrench"),
+                     QStringLiteral("spotlightBigPictureTools"), actions.tools);
+        add_menu_row(tr("Help"), QStringLiteral("question"),
+                     QStringLiteral("spotlightBigPictureHelp"), actions.help);
+
+        body_layout->addSpacing(4);
+        add_row(tr("Exit Big Picture Mode"), QStringLiteral("desktop"),
+                QStringLiteral("spotlightBigPictureExit"), true, [this] {
+                    Close();
+                    if (callbacks.exit_big_picture) {
+                        callbacks.exit_big_picture();
+                    }
+                });
+
+        body_layout->addStretch();
+        scroll->setWidget(body);
+        panel_layout->addWidget(scroll, 1);
+
+        cue_bar = new BigPictureCueBar(panel);
+        cue_bar->SetCues({
+            {ControllerGlyph::Dpad, tr("Navigate")},
+            {ControllerGlyph::A, tr("Select")},
+            {ControllerGlyph::B, tr("Close")},
+        });
+        panel_layout->addWidget(cue_bar);
+    }
+
+    void Open(Lichii::LibraryPlatform current_platform, BigPictureFormFactor factor) {
+        syncing = true;
+        if (platform_control != nullptr) {
+            platform_control->SetCurrentIndex(static_cast<int>(current_platform));
+        }
+        syncing = false;
+        if (cue_bar != nullptr) {
+            cue_bar->SetFormFactor(factor);
+        }
+        LayoutPanel();
+        show();
+        raise();
+        if (first_focus_widget != nullptr) {
+            first_focus_widget->setFocus(Qt::TabFocusReason);
+        } else {
+            setFocus(Qt::TabFocusReason);
+        }
+    }
+
+    void Close() {
+        if (!isVisible()) {
+            return;
+        }
+        hide();
+        if (callbacks.dismissed) {
+            callbacks.dismissed();
+        }
+    }
+
+    void LayoutPanel() {
+        if (parentWidget() == nullptr || panel == nullptr) {
+            return;
+        }
+        setGeometry(parentWidget()->rect());
+        const int margin = width() < 600 ? 12 : 28;
+        const int panel_w =
+            width() < 600 ? std::max(260, width() - margin * 2) : std::min(420, width() - margin * 2);
+        const int panel_h = std::min(height() - margin * 2, 680);
+        const int x = width() < 600 ? (width() - panel_w) / 2 : width() - panel_w - margin;
+        const int y = std::max(margin, (height() - panel_h) / 2);
+        panel->setGeometry(x, y, panel_w, panel_h);
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.fillRect(rect(), Color::DialogScrim());
+        if (panel != nullptr) {
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setBrush(Color::MenuPanel());
+            painter.setPen(QPen(Color::MenuStroke(), 1.0));
+            painter.drawRoundedRect(QRectF(panel->geometry()).adjusted(0.5, 0.5, -0.5, -0.5), 20,
+                                    20);
+        }
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (panel != nullptr && !panel->geometry().contains(event->pos())) {
+            Close();
+            event->accept();
+            return;
+        }
+        QWidget::mousePressEvent(event);
+    }
+
+    void keyPressEvent(QKeyEvent* event) override {
+        if (event->key() == Qt::Key_Escape || event->key() == Qt::Key_Backspace) {
+            Close();
+            event->accept();
+            return;
+        }
+        QWidget::keyPressEvent(event);
+    }
+
+    void resizeEvent(QResizeEvent* event) override {
+        QWidget::resizeEvent(event);
+        LayoutPanel();
+    }
+
+private:
+    Callbacks callbacks;
+    QWidget* panel = nullptr;
+    QScrollArea* scroll = nullptr;
+    SegmentedControl* platform_control = nullptr;
+    SegmentedControl* sort_control = nullptr;
+    QWidget* first_focus_widget = nullptr;
+    BigPictureCueBar* cue_bar = nullptr;
+    bool syncing = false;
+};
 
 // Everything a backdrop shows, captured on the GUI thread so it can be painted on another.
 struct Launcher::BackdropScene {
@@ -116,8 +511,7 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
                                      .toString(QKeySequence::NativeText)
                                      .replace(QLatin1Char('+'), QLatin1Char(' ')));
     });
-    top = new TopBar(search, actions.multiplayer, add, actions.settings, more, this,
-                     actions.big_picture);
+    top = new TopBar(search, actions.multiplayer, add, actions.settings, more, this);
     auto* column = new QVBoxLayout(this);
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(0);
@@ -133,20 +527,65 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     library_area->addLayout(library_body, 0, 0);
     library_area->addWidget(library, 0, 0, Qt::AlignTop);
     column->addLayout(library_area, 1);
-    column->addWidget(new NextendoBar(games, this));
+    nextendo_bar = new NextendoBar(games, this);
+    column->addWidget(nextendo_bar);
     cue_bar = new BigPictureCueBar(this);
     cue_bar->setVisible(false);
-    cue_bar->SetCues({
-        {ControllerGlyph::Dpad, tr("Move")},
-        {ControllerGlyph::A, tr("Play")},
-        {ControllerGlyph::X, tr("Actions")},
-        {ControllerGlyph::L, tr("Prev")},
-        {ControllerGlyph::R, tr("Next")},
-        {ControllerGlyph::Y, tr("Search")},
-        {ControllerGlyph::Plus, tr("Settings")},
-        {ControllerGlyph::Home, tr("Desktop")},
-    });
     column->addWidget(cue_bar);
+
+    bp_menu_trigger = new CircleButton(QStringLiteral("list"), 40, this);
+    bp_menu_trigger->setObjectName(QStringLiteral("spotlightBigPictureMenuTrigger"));
+    bp_menu_trigger->setToolTip(tr("Big Picture Menu"));
+    bp_menu_trigger->setAccessibleName(tr("Big Picture Menu"));
+    bp_menu_trigger->setFocusPolicy(Qt::NoFocus);
+    bp_menu_trigger->hide();
+    connect(bp_menu_trigger, &QAbstractButton::clicked, this, &Launcher::ToggleBigPictureMenu);
+
+    bp_search_pill = new FloatingSearchPill(this);
+    auto* search_row = new QHBoxLayout(bp_search_pill);
+    search_row->setContentsMargins(16, 4, 10, 4);
+    search_row->setSpacing(8);
+    auto* search_icon = new QLabel(bp_search_pill);
+    search_icon->setPixmap(IconPixmap(u"magnifying-glass", 16, Color::TextMuted(), devicePixelRatioF()));
+    search_row->addWidget(search_icon);
+    bp_search_input = new QLineEdit(bp_search_pill);
+    bp_search_input->setObjectName(QStringLiteral("spotlightBigPictureSearchInput"));
+    bp_search_input->setPlaceholderText(tr("Search games…"));
+    bp_search_input->setFrame(false);
+    bp_search_input->setFont(Font(14, 500));
+    bp_search_input->setStyleSheet(QStringLiteral("QLineEdit { background: transparent; border: none; }"));
+    search_row->addWidget(bp_search_input, 1);
+    auto* clear_search = new CircleButton(QStringLiteral("x"), 30, bp_search_pill);
+    clear_search->setFocusPolicy(Qt::NoFocus);
+    connect(clear_search, &QAbstractButton::clicked, this, [this] { CloseBigPictureSearch(true); });
+    search_row->addWidget(clear_search);
+    bp_search_pill->hide();
+    connect(bp_search_input, &QLineEdit::textChanged, this, [this](const QString& text) {
+        if (big_picture) {
+            games->SetFilterText(text);
+        }
+    });
+    connect(bp_search_input, &QLineEdit::returnPressed, this, [this] {
+        games->PlaySingleResult();
+    });
+    bp_search_input->installEventFilter(this);
+
+    bp_menu = new BigPictureMenuOverlay(
+        actions,
+        {.set_platform =
+             [this](Lichii::LibraryPlatform platform) {
+                 SetPlatform(platform);
+             },
+         .set_sort =
+             [this](Lichii::LibrarySort sort) {
+                 games->SetLibrarySort(sort);
+             },
+         .open_search = [this] { OpenBigPictureSearch(); },
+         .add_folder = [this] { games->AddDirectory(); },
+         .rescan = [this] { emit RescanRequested(); },
+         .exit_big_picture = [this] { emit ExitBigPictureRequested(); },
+         .dismissed = [this] { emit BigPictureMenuDismissed(); }},
+        this);
 
     connect(top, &TopBar::PlatformChanged, games, &GameList::SetPlatform);
     connect(hero, &Hero::PlayRequested, games, &GameList::PlaySelected);
@@ -193,10 +632,17 @@ void Launcher::SetLibraryAvailable(bool available) {
 void Launcher::SetInlineEmulation(bool running) {
     inline_emulation = running;
     temporary_menu = false;
-    if (running && isAncestorOf(owner->focusWidget())) {
-        owner->focusWidget()->clearFocus();
+    if (running) {
+        if (bp_menu != nullptr) {
+            bp_menu->hide();
+        }
+        CloseBigPictureSearch(false);
+        if (isAncestorOf(owner->focusWidget())) {
+            owner->focusWidget()->clearFocus();
+        }
     }
     setVisible(!running);
+    LayoutBigPictureOverlays();
     UpdateChrome();
 }
 
@@ -208,12 +654,12 @@ void Launcher::SetInlineFullscreen(bool fullscreen) {
 
 void Launcher::UpdateChrome() {
     if constexpr (HiddenMenuBar) {
-        running_title->setVisible(inline_emulation && !inline_fullscreen);
+        running_title->setVisible(inline_emulation && !inline_fullscreen && !big_picture);
         owner->menuBar()->setVisible(!inline_fullscreen && !big_picture &&
                                      (pin_menu->isChecked() || temporary_menu));
         if (edges) {
             edges->setGeometry(owner->rect());
-            edges->setVisible(!inline_fullscreen && !owner->isFullScreen() &&
+            edges->setVisible(!inline_fullscreen && !big_picture && !owner->isFullScreen() &&
                               !owner->isMaximized());
             edges->raise();
         }
@@ -227,9 +673,28 @@ void Launcher::SetBigPictureMode(bool enabled) {
     }
     big_picture = enabled;
     SetBigPictureActive(enabled);
-    if (!big_picture && boot_overlay != nullptr) {
-        boot_overlay->Stop();
-        boot_overlay->hide();
+    if (!big_picture) {
+        if (boot_overlay != nullptr) {
+            boot_overlay->Stop();
+            boot_overlay->hide();
+        }
+        if (bp_menu != nullptr) {
+            bp_menu->hide();
+        }
+        CloseBigPictureSearch(false);
+        if (bp_search_input != nullptr) {
+            const QSignalBlocker blocker(bp_search_input);
+            bp_search_input->clear();
+        }
+    }
+    if (top != nullptr) {
+        top->setVisible(!big_picture);
+    }
+    if (nextendo_bar != nullptr) {
+        nextendo_bar->setVisible(!big_picture);
+    }
+    if (cue_bar != nullptr) {
+        cue_bar->setVisible(false);
     }
     UpdateFormFactor();
     UpdateChrome();
@@ -248,7 +713,7 @@ void Launcher::UpdateFormFactor() {
     games->SetFormFactor(next_factor);
 
     if (cue_bar != nullptr) {
-        cue_bar->SetFormFactor(next_factor);
+        cue_bar->setVisible(false);
     }
     if (library_body != nullptr) {
         const int top_margin =
@@ -257,8 +722,43 @@ void Launcher::UpdateFormFactor() {
         library_body->setContentsMargins(0, top_margin, 0, 0);
     }
     LayoutHero();
+    LayoutBigPictureOverlays();
     if (changed) {
         emit FormFactorChanged(next_factor);
+    }
+}
+
+void Launcher::LayoutBigPictureOverlays() {
+    if (bp_menu_trigger != nullptr) {
+        const bool show_touch_trigger =
+            big_picture && !inline_emulation &&
+            (form_factor == BigPictureFormFactor::Phone ||
+             form_factor == BigPictureFormFactor::Tablet);
+        bp_menu_trigger->setVisible(show_touch_trigger);
+        if (show_touch_trigger) {
+            const int margin = form_factor == BigPictureFormFactor::Phone ? 14 : 20;
+            bp_menu_trigger->move(std::max(margin, width() - bp_menu_trigger->width() - margin),
+                                  margin);
+            bp_menu_trigger->raise();
+        }
+    }
+    if (bp_search_pill != nullptr && bp_search_pill->isVisible()) {
+        const int margin = form_factor == BigPictureFormFactor::Phone ? 16 : 32;
+        const int pill_w = std::clamp(width() - margin * 2, 240, 460);
+        bp_search_pill->setGeometry((width() - pill_w) / 2, 18, pill_w, 48);
+        bp_search_pill->raise();
+    }
+    if (bp_menu != nullptr && bp_menu->isVisible()) {
+        bp_menu->LayoutPanel();
+        bp_menu->raise();
+    }
+}
+
+void Launcher::SetPlatform(Lichii::LibraryPlatform platform) {
+    if (top != nullptr) {
+        top->SetPlatform(platform);
+    } else {
+        games->SetPlatform(platform);
     }
 }
 
@@ -266,6 +766,55 @@ void Launcher::CyclePlatform(int delta) {
     if (top != nullptr) {
         top->CyclePlatform(delta);
     }
+}
+
+void Launcher::ToggleBigPictureMenu() {
+    ShowBigPictureMenu(!IsBigPictureMenuOpen());
+}
+
+void Launcher::ShowBigPictureMenu(bool show) {
+    if (!big_picture || bp_menu == nullptr) {
+        return;
+    }
+    if (show) {
+        CloseBigPictureSearch(false);
+        bp_menu->Open(games->CurrentPlatform(), form_factor);
+    } else {
+        bp_menu->Close();
+    }
+}
+
+bool Launcher::IsBigPictureMenuOpen() const {
+    return bp_menu != nullptr && bp_menu->isVisible();
+}
+
+void Launcher::OpenBigPictureSearch() {
+    if (!big_picture || bp_search_pill == nullptr || bp_search_input == nullptr) {
+        return;
+    }
+    if (bp_menu != nullptr && bp_menu->isVisible()) {
+        bp_menu->hide();
+    }
+    bp_search_pill->show();
+    LayoutBigPictureOverlays();
+    bp_search_input->setFocus(Qt::TabFocusReason);
+    bp_search_input->selectAll();
+}
+
+void Launcher::CloseBigPictureSearch(bool clear_filter) {
+    if (bp_search_input != nullptr && clear_filter) {
+        bp_search_input->clear();
+        if (big_picture) {
+            games->SetFilterText({});
+        }
+    }
+    if (bp_search_pill != nullptr) {
+        bp_search_pill->hide();
+    }
+}
+
+bool Launcher::IsBigPictureSearchOpen() const {
+    return bp_search_pill != nullptr && bp_search_pill->isVisible();
 }
 
 void Launcher::SyncBootDock() {
@@ -299,9 +848,9 @@ void Launcher::PlayBigPictureBoot() {
     for (const auto& item : list) {
         entries.push_back({item.title, item.icon});
     }
+    boot_overlay->SetChromelessLanding(true);
     boot_overlay->SetGames(std::move(entries));
     boot_overlay->setGeometry(rect());
-    SyncBootDock();
     boot_overlay->show();
     boot_overlay->raise();
     boot_overlay->setFocus(Qt::OtherFocusReason);
@@ -321,6 +870,18 @@ bool Launcher::IsBigPictureBootRunning() const {
 }
 
 bool Launcher::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == bp_search_input && event->type() == QEvent::KeyPress) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        if (key->key() == Qt::Key_Escape) {
+            if (!bp_search_input->text().isEmpty()) {
+                bp_search_input->clear();
+            } else {
+                CloseBigPictureSearch(false);
+                emit BigPictureMenuDismissed();
+            }
+            return true;
+        }
+    }
     if (watched == owner) {
         switch (event->type()) {
         case QEvent::Resize:
@@ -585,9 +1146,12 @@ void Launcher::resizeEvent(QResizeEvent* event) {
     } else {
         LayoutHero();
     }
+    LayoutBigPictureOverlays();
     if (boot_overlay != nullptr && boot_overlay->isVisible()) {
         boot_overlay->setGeometry(rect());
-        SyncBootDock();
+        if (top != nullptr && top->isVisible()) {
+            SyncBootDock();
+        }
     }
     QWidget::resizeEvent(event);
 }
@@ -627,7 +1191,7 @@ void Launcher::LayoutHero() {
             break;
         case BigPictureFormFactor::TV:
         case BigPictureFormFactor::Desktop:
-            hero->setMaximumHeight(std::clamp(height() * 44 / 100, 250, 440));
+            hero->setMaximumHeight(std::clamp(height() * 45 / 100, 260, 480));
             break;
         }
         return;

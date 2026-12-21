@@ -113,7 +113,11 @@ public:
     void UnloadController();
 
     void ResetViewMode();
+    void SetBigPictureViewOverride(bool enabled);
     void SetFormFactor(Spotlight::BigPictureFormFactor factor);
+    [[nodiscard]] Lichii::LibraryPlatform CurrentPlatform() const {
+        return platform;
+    }
     QAbstractItemView* CurrentView() const {
         return m_currentView;
     }
@@ -228,6 +232,7 @@ private:
     GameListModel* item_model = nullptr;
     GameListViewModel* library_model = nullptr;
     Settings::GameListMode game_list_mode;
+    bool big_picture_view_override = false;
 
     ControllerNavigation* controller_navigation = nullptr;
 

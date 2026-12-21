@@ -7,7 +7,9 @@
 #include <QDir>
 #include <QFile>
 #include <QGridLayout>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPainter>
 #include <QPainterPath>
 #include <QRandomGenerator>
@@ -22,6 +24,7 @@
 #include "lichii/game/game_card.h"
 #include "lichii/game/game_grid.h"
 #include "lichii/game/search_field.h"
+#include "lichii/spotlight/big_picture_boot.h"
 #include "lichii/spotlight/big_picture_nav.h"
 #include "lichii/spotlight/confirm.h"
 #include "lichii/spotlight/hero.h"
@@ -209,7 +212,6 @@ class Home final : public QWidget {
 public:
     Home(QSize size, GameGrid::Mode mode) : grid(this, mode) {
         setObjectName(u"spotlightLauncher"_s);
-        big_picture.setCheckable(true);
         grid_action.setCheckable(true);
         grid_action.setChecked(true);
         for (int i = 0; i < Titles.size(); ++i) {
@@ -235,6 +237,45 @@ public:
         column->addWidget(&cues);
         nav.SetCueBar(&cues);
         nav.SetDefaultFocusTarget(&grid);
+
+        trigger.setObjectName(u"spotlightBigPictureMenuTrigger"_s);
+        trigger.setAccessibleName(u"Big Picture Menu"_s);
+        trigger.setFocusPolicy(Qt::NoFocus);
+        menu.setWindowFlags(Qt::Widget);
+        menu.setObjectName(u"spotlightBigPictureMenu"_s);
+        menu.hide();
+        auto* menu_layout = new QVBoxLayout(&menu);
+        menu_layout->addWidget(&platforms);
+        auto* preferences = new PillButton(u"Settings"_s);
+        auto* tools = new PillButton(u"Tools"_s);
+        menu_layout->addWidget(preferences);
+        menu_layout->addWidget(tools);
+        const auto toggle_menu = [this] {
+            if (menu.isVisible()) {
+                menu.reject();
+                return;
+            }
+            nav.PushFocusRestore();
+            menu.adjustSize();
+            menu.move(width() - menu.width() - 12, 12);
+            menu.show();
+            menu.raise();
+            platforms.setFocus(Qt::TabFocusReason);
+        };
+        connect(&trigger, &QAbstractButton::clicked, this, toggle_menu);
+        connect(&nav, &BigPictureNav::GuideRequested, this, toggle_menu);
+        connect(&menu, &QDialog::finished, &nav, &BigPictureNav::RestoreFocus);
+        connect(preferences, &QAbstractButton::clicked, &menu, &QDialog::accept);
+        connect(preferences, &QAbstractButton::clicked, &settings, &QAction::trigger);
+        connect(tools, &QAbstractButton::clicked, this,
+                [this, tools] { more.popup(tools->mapToGlobal(tools->rect().bottomLeft())); });
+        search_input.setObjectName(u"spotlightBigPictureSearchInput"_s);
+        search_input.hide();
+        connect(&nav, &BigPictureNav::OpenSearchRequested, this, [this] {
+            search_input.show();
+            search_input.raise();
+            search_input.setFocus(Qt::TabFocusReason);
+        });
         resize(size);
         SetMode(IsBigPictureActive());
         Show(*this, size);
@@ -245,13 +286,19 @@ public:
 
     void SetMode(bool enabled) {
         SetBigPictureActive(enabled);
-        big_picture.setChecked(enabled);
         const auto factor = FormFactorForSize(size());
+        top.setVisible(!enabled);
         top.SetFormFactor(factor);
         hero.SetFormFactor(factor);
         header.SetFormFactor(factor);
         grid.SetFormFactor(factor);
-        cues.SetFormFactor(factor);
+        cues.hide();
+        trigger.setVisible(factor == Factor::Phone || factor == Factor::Tablet);
+        const int margin = factor == Factor::Phone ? 14 : 20;
+        trigger.move(width() - trigger.width() - margin, margin);
+        trigger.raise();
+        menu.hide();
+        search_input.hide();
         nav.SetEnabled(enabled);
         const int overlap = enabled ? 0 : GameGrid::HeaderOverlap;
         body->setContentsMargins(0, header.minimumHeight() - overlap, 0, 0);
@@ -263,7 +310,7 @@ public:
             hero.setMaximumHeight(std::clamp(height() * 38 / 100, 210, 340));
             break;
         case Factor::TV:
-            hero.setMaximumHeight(std::clamp(height() * 44 / 100, 250, 440));
+            hero.setMaximumHeight(std::clamp(height() * 45 / 100, 260, 480));
             break;
         case Factor::Desktop:
             const int budget = 186 + (height() - 800) * 45 / 100;
@@ -288,15 +335,20 @@ public:
     }
 
     QStandardItemModel model;
-    QAction grid_action, list_action, settings, big_picture;
+    QAction grid_action, list_action, settings;
     Menu multiplayer, add, more, artwork;
     GameListSearchField* search = new GameListSearchField;
-    TopBar top{search, &multiplayer, &add, &settings, &more, this, &big_picture};
+    TopBar top{search, &multiplayer, &add, &settings, &more, this};
     Hero hero{this};
     LibraryHeader header{&grid_action, &list_action, &artwork, this};
     GameGrid grid;
     QVBoxLayout* body = new QVBoxLayout;
     BigPictureCueBar cues{this};
+    CircleButton trigger{u"list"_s, 40, this};
+    QLineEdit search_input{this};
+    QDialog menu{this};
+    SegmentedControl platforms{{u"All"_s, u"Switch 2"_s, u"Switch 1"_s},
+                               SegmentedControl::Kind::Accent, 36, &menu};
     BigPictureNav nav{this};
 };
 
@@ -396,6 +448,27 @@ public:
 class BigPictureNavTest final : public QObject {
     Q_OBJECT
 
+    static void CheckChrome(Home& home, bool desktop) {
+        QCOMPARE(home.top.isVisible(), desktop);
+        QCOMPARE(home.search->isVisible(), desktop);
+        QVERIFY(!home.top.findChild<QAbstractButton*>(u"spotlightBigPictureToggle"_s));
+        for (auto* button : home.top.findChildren<QAbstractButton*>()) {
+            QVERIFY(!button->accessibleName().contains(u"Big Picture"_s));
+        }
+        for (const auto* name :
+             {u"Multiplayer", u"Settings", u"Tools & help", u"Add or load games"}) {
+            QCOMPARE(Button(home.top, name) != nullptr, desktop);
+        }
+        QVERIFY(home.header.isVisible());
+        for (const auto* name :
+             {u"Recently played", u"Artwork size", u"Grid view", u"List view"}) {
+            QCOMPARE(Button(home.header, name) != nullptr, desktop);
+        }
+        QVERIFY(!home.cues.isVisible());
+        QVERIFY(!home.menu.isVisible());
+        QVERIFY(!home.search_input.isVisible());
+    }
+
 private slots:
     void initTestCase() {
         LoadFonts();
@@ -437,6 +510,8 @@ private slots:
         SetBigPictureActive(false);
         for (auto mode : {GameGrid::Mode::Grid, GameGrid::Mode::Carousel}) {
             Home home({1440, 900}, mode);
+            CheckChrome(home, true);
+            QVERIFY(!home.trigger.isVisible());
             QCOMPARE(home.top.height(), 64);
             QCOMPARE(home.top.BrandMarkRectIn(&home).size(), QSize(26, 26));
             QCOMPARE(home.top.BrandWordmarkPixelSize(), 18);
@@ -462,21 +537,107 @@ private slots:
             const auto original_grid = home.grid.gridSize();
             home.SetMode(true);
             QApplication::processEvents();
+            CheckChrome(home, false);
             QCOMPARE(home.top.BrandWordmarkPixelSize(), 26);
             QCOMPARE(play->height(), 54);
             home.SetMode(false);
             QApplication::processEvents();
+            CheckChrome(home, true);
             QCOMPARE(home.top.height(), 64);
             QCOMPARE(play->height(), 44);
             QCOMPARE(title->size(), original_title);
             QCOMPARE(home.header.layout()->contentsMargins(), original_header);
             QCOMPARE(home.grid.gridSize(), original_grid);
+            home.resize(800, 800);
+            QApplication::processEvents();
+            CheckChrome(home, true);
+            QCOMPARE(home.top.height(), 108);
+            home.SetMode(true);
+            QApplication::processEvents();
+            CheckChrome(home, false);
+            QVERIFY(home.trigger.isVisible());
+            home.SetMode(false);
+            QApplication::processEvents();
+            CheckChrome(home, true);
+            QVERIFY(!home.trigger.isVisible());
+            QCOMPARE(home.top.height(), 108);
         }
         Preferences prefs({1440, 900});
         auto* category = Button(prefs.page, u"General");
         QVERIFY(category && category->property("bigPictureCategoryButton").toBool());
         auto* cues = prefs.findChild<BigPictureCueBar*>();
         QVERIFY(cues && !cues->isVisible());
+    }
+
+    void desktopInGameMenu() {
+        SetBigPictureActive(false);
+        Session session;
+        auto* exit = session.menu->findChild<QAbstractButton*>(u"spotlightInGameExitBigPicture"_s);
+        QVERIFY(exit);
+        for (bool enabled : {false, true, false}) {
+            SetBigPictureActive(enabled);
+            session.Open();
+            QVERIFY(session.menu->isVisible());
+            QCOMPARE(exit->isVisible(), enabled);
+            session.menu->hide();
+        }
+    }
+
+    void chromelessHome_data() {
+        QTest::addColumn<QSize>("size");
+        QTest::addColumn<bool>("touch");
+        QTest::newRow("TV") << QSize(1920, 1080) << false;
+        QTest::newRow("tablet-landscape") << QSize(1194, 834) << false;
+        QTest::newRow("tablet-portrait") << QSize(834, 1194) << true;
+        QTest::newRow("phone") << QSize(390, 844) << true;
+    }
+
+    void chromelessHome() {
+        QFETCH(QSize, size);
+        QFETCH(bool, touch);
+        Home home(size, GameGrid::Mode::Carousel);
+        QCOMPARE(home.size(), size);
+        CheckChrome(home, false);
+        QCOMPARE(home.trigger.isVisible(), touch);
+        if (touch) {
+            QCOMPARE(home.trigger.focusPolicy(), Qt::NoFocus);
+            QCOMPARE(home.trigger.size(), QSize(40, 40));
+            QVERIFY(home.rect().contains(home.trigger.geometry()));
+            QTest::mouseClick(&home.trigger, Qt::LeftButton);
+            QVERIFY(home.menu.isVisible());
+            QVERIFY(home.nav.HandleAction(NavAction::Back));
+            QVERIFY(!home.menu.isVisible());
+        }
+
+        auto* card = qobject_cast<GameCard*>(home.grid.itemDelegate());
+        QVERIFY(card);
+        QPixmap icon(128, 128);
+        icon.fill(Qt::green);
+        const auto index = home.model.index(0, 0);
+        home.model.setData(index, icon, Qt::DecorationRole);
+        QStyleOptionViewItem option;
+        option.rect = QRect(QPoint{}, home.grid.gridSize());
+        const auto tile = card->CardRect(option.rect);
+        const auto artwork_width = [&](QStyle::State state) {
+            QImage image(tile.right() + 1, tile.bottom() + 1, QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::transparent);
+            QPainter painter(&image);
+            option.state = state;
+            card->paint(&painter, option, index);
+            painter.end();
+            const auto* line =
+                reinterpret_cast<const QRgb*>(image.constScanLine(tile.center().y()));
+            return std::count(line, line + image.width(), qRgb(0, 255, 0));
+        };
+        const auto resting = artwork_width(QStyle::State_Enabled);
+        const auto focused = artwork_width(QStyle::State_Enabled | QStyle::State_Selected |
+                                           QStyle::State_HasFocus);
+        QVERIFY(resting > 0);
+        if (FormFactorForSize(size) == Factor::Phone) {
+            QCOMPARE(focused, resting);
+        } else {
+            QVERIFY(focused > resting);
+        }
     }
 
     void phoneGrid() {
@@ -503,11 +664,14 @@ private slots:
     void consoleFilters() {
         for (const QSize size : {QSize(390, 844), QSize(1194, 834), QSize(1920, 1080)}) {
             Home home(size, GameGrid::Mode::Carousel);
-            auto* filters = home.top.findChild<SegmentedControl*>();
+            QVERIFY(home.nav.HandleAction(NavAction::Guide));
+            QVERIFY(home.menu.isVisible());
+            auto* filters = home.menu.findChild<SegmentedControl*>();
             QVERIFY(filters && filters->isVisible());
             QVERIFY(filters->width() >= filters->sizeHint().width());
-            QVERIFY(home.top.rect().contains(filters->geometry()));
-            QVERIFY(!filters->geometry().intersects(home.search->geometry()));
+            QVERIFY(home.menu.rect().contains(filters->geometry()));
+            QVERIFY(home.rect().contains(home.menu.geometry()));
+            QVERIFY(!home.search_input.isVisible());
             filters->setFocus(Qt::TabFocusReason);
             QVERIFY(home.nav.HandleAction(NavAction::Right));
             QCOMPARE(filters->CurrentIndex(), 1);
@@ -638,21 +802,29 @@ private slots:
         QCOMPARE(more.count(), 1);
         QVERIFY(nav.HandleAction(NavAction::Left));
         QCOMPARE(QApplication::focusWidget(), play);
-        QVERIFY(nav.HandleAction(NavAction::Up));
-        QVERIFY(home.top.isAncestorOf(QApplication::focusWidget()));
-        QVERIFY(nav.HandleAction(NavAction::Down));
-        QVERIFY(home.hero.isAncestorOf(QApplication::focusWidget()));
+        QVERIFY(!nav.HandleAction(NavAction::Up));
+        QCOMPARE(QApplication::focusWidget(), play);
         QVERIFY(nav.HandleAction(NavAction::Down));
         QVERIFY(home.grid.hasFocus());
         QVERIFY(nav.HandleAction(NavAction::Up));
-        QVERIFY(home.header.isAncestorOf(QApplication::focusWidget()) ||
-                home.hero.isAncestorOf(QApplication::focusWidget()));
-        auto* settings = Button(home.top, u"Settings");
+        QVERIFY(home.hero.isAncestorOf(QApplication::focusWidget()));
+        auto* before_menu = QApplication::focusWidget();
+        QVERIFY(nav.HandleAction(NavAction::Guide));
+        auto* settings = Button(home.menu, u"Settings");
         QVERIFY(settings);
         settings->setFocus(Qt::TabFocusReason);
         QSignalSpy opened(&home.settings, &QAction::triggered);
         QVERIFY(nav.HandleAction(NavAction::Confirm));
         QCOMPARE(opened.count(), 1);
+        QVERIFY(!home.menu.isVisible());
+        QCOMPARE(QApplication::focusWidget(), before_menu);
+        QVERIFY(nav.HandleAction(NavAction::Back));
+        QVERIFY(home.grid.hasFocus());
+        QTest::keyClick(&home.grid, Qt::Key_Escape);
+        QVERIFY(home.menu.isVisible());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+        QVERIFY(!home.menu.isVisible());
+        QVERIFY(home.grid.hasFocus());
     }
 
     void libraryTiles() {
@@ -660,7 +832,10 @@ private slots:
             const bool grid = mode == GameGrid::Mode::Grid;
             Home home(grid ? QSize(390, 844) : QSize(1920, 1080), mode);
             auto& nav = home.nav;
-            home.search->setFocus(Qt::TabFocusReason);
+            auto* play = Button(home.hero, u"Play");
+            QVERIFY(play);
+            play->setFocus(Qt::TabFocusReason);
+            QVERIFY(play->hasFocus());
             nav.FocusInitial();
             QVERIFY(home.grid.hasFocus());
             QCOMPARE(home.grid.currentIndex().row(), 0);
@@ -686,7 +861,8 @@ private slots:
     void popupMenu() {
         Home home({1920, 1080}, GameGrid::Mode::Carousel);
         auto& nav = home.nav;
-        auto* tools = Button(home.top, u"Tools & help");
+        QVERIFY(nav.HandleAction(NavAction::Guide));
+        auto* tools = Button(home.menu, u"Tools");
         QVERIFY(tools);
         auto* first = home.more.addAction(u"Tools"_s);
         home.more.addSeparator();
@@ -724,8 +900,6 @@ private slots:
         Home home({1920, 1080}, GameGrid::Mode::Carousel);
         auto& nav = home.nav;
         nav.SetEnabled(false);
-        connect(&nav, &BigPictureNav::OpenSearchRequested, home.search,
-                [&] { home.search->setFocus(Qt::TabFocusReason); });
         QSignalSpy context(&nav, &BigPictureNav::ContextMenuRequested);
         QSignalSpy search(&nav, &BigPictureNav::OpenSearchRequested);
         QSignalSpy cycle(&nav, &BigPictureNav::CyclePlatformRequested);
@@ -738,12 +912,14 @@ private slots:
         QCOMPARE(context.count(), 1);
         QVERIFY(nav.HandleAction(NavAction::Search));
         QCOMPARE(search.count(), 1);
-        QCOMPARE(QApplication::focusWidget(), home.search);
+        QCOMPARE(QApplication::focusWidget(), &home.search_input);
+        QVERIFY(!home.top.isVisible());
+        QVERIFY(!home.cues.isVisible());
         QCOMPARE(home.cues.Cues().size(), 1);
         QCOMPARE(home.cues.Cues().first().glyph, ControllerGlyph::B);
-        home.search->setText(u"Drift"_s);
+        home.search_input.setText(u"Drift"_s);
         QVERIFY(nav.HandleAction(NavAction::Back));
-        QVERIFY(home.search->text().isEmpty() && home.search->hasFocus());
+        QVERIFY(home.search_input.text().isEmpty() && home.search_input.hasFocus());
         QVERIFY(nav.HandleAction(NavAction::Back));
         QVERIFY(home.grid.hasFocus());
         QVERIFY(nav.HandleAction(NavAction::PagePrev));
@@ -761,7 +937,8 @@ private slots:
     void gameplayDoesNotStealInput() {
         Home home({1920, 1080}, GameGrid::Mode::Carousel);
         auto& nav = home.nav;
-        nav.SetGameplayActive(true);
+        nav.SetGameplayActiveCallback([&] { return !home.menu.isVisible(); });
+        QVERIFY(nav.IsGameplayActive());
         QSignalSpy context(&nav, &BigPictureNav::ContextMenuRequested);
         QSignalSpy search(&nav, &BigPictureNav::OpenSearchRequested);
         QSignalSpy cycle(&nav, &BigPictureNav::CyclePlatformRequested);
@@ -788,6 +965,97 @@ private slots:
         QCOMPARE(cycle.count(), 0);
         QCOMPARE(settings.count(), 0);
         QCOMPARE(exit.count(), 0);
+    }
+
+    void guideAndLiveGameplayGuard() {
+        Session session;
+        BigPictureNav nav(&session);
+        nav.SetGameplayActiveCallback([&] { return !session.menu->isVisible(); });
+        nav.SetEnabled(true);
+        connect(&nav, &BigPictureNav::GuideRequested, &session, &Session::Open);
+        QSignalSpy guide(&nav, &BigPictureNav::GuideRequested);
+        QSignalSpy exit(session.menu, &InGameMenu::ExitBigPictureRequested);
+        QSignalSpy dismissed(session.menu, &InGameMenu::Dismissed);
+        auto* row = session.menu->findChild<QAbstractButton*>(u"spotlightInGameExitBigPicture"_s);
+        QVERIFY(row);
+        enum class Dismiss { Escape, OutsideClick, ExitButton };
+        for (auto method : {Dismiss::Escape, Dismiss::OutsideClick, Dismiss::ExitButton}) {
+            QVERIFY(nav.IsGameplayActive());
+            QVERIFY(!nav.HandleAction(NavAction::Confirm));
+            QVERIFY(nav.HandleAction(NavAction::Guide));
+            QCOMPARE(guide.count(), 1);
+            guide.clear();
+            QVERIFY(!nav.IsGameplayActive());
+            QVERIFY(row->isVisible());
+            QCOMPARE(QApplication::focusWidget(), Button(*session.menu, u"Resume"));
+            QVERIFY(nav.HandleAction(NavAction::Right));
+            QCOMPARE(QApplication::focusWidget(), Button(*session.menu, u"Restart"));
+            switch (method) {
+            case Dismiss::Escape:
+                QTest::keyClick(session.menu, Qt::Key_Escape);
+                break;
+            case Dismiss::OutsideClick:
+                QTest::mouseClick(session.menu, Qt::LeftButton, Qt::NoModifier, {10, 10});
+                break;
+            case Dismiss::ExitButton:
+                QTest::mouseClick(row, Qt::LeftButton);
+                break;
+            }
+            QVERIFY(nav.IsGameplayActive());
+            QVERIFY(!nav.HandleAction(NavAction::Right));
+            QVERIFY(!session.menu->isVisible());
+            QCOMPARE(dismissed.count(), 1);
+            dismissed.clear();
+            QCOMPARE(exit.count(), method == Dismiss::ExitButton ? 1 : 0);
+        }
+    }
+
+    void modalOwnsControllerNavigation() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QDialog dialog(&home);
+        dialog.setProperty("ownsControllerNavigation", true);
+        auto* layout = new QVBoxLayout(&dialog);
+        PillButton first(u"First"_s);
+        PillButton second(u"Second"_s);
+        layout->addWidget(&first);
+        layout->addWidget(&second);
+        dialog.setModal(true);
+        Show(dialog, {320, 200});
+        first.setFocus(Qt::TabFocusReason);
+        QCOMPARE(QApplication::activeModalWidget(), &dialog);
+        QSignalSpy guide(&home.nav, &BigPictureNav::GuideRequested);
+        QSignalSpy clicked(&first, &QAbstractButton::clicked);
+        for (auto action :
+             {NavAction::Down, NavAction::Confirm, NavAction::Back, NavAction::Guide}) {
+            QVERIFY(!home.nav.HandleAction(action));
+            QVERIFY(first.hasFocus());
+            QVERIFY(dialog.isVisible());
+        }
+        QCOMPARE(guide.count(), 0);
+        QCOMPARE(clicked.count(), 0);
+    }
+
+    void bootEscapeGuard() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        BigPictureBootOverlay boot(&home);
+        boot.setGeometry(home.rect());
+        boot.SetChromelessLanding(true);
+        boot.Start();
+        QCOMPARE(boot.objectName(), u"spotlightBigPictureBoot"_s);
+        QVERIFY(boot.isVisible() && boot.IsRunning());
+        QVERIFY(boot.hasFocus());
+        boot.clearFocus();
+        QVERIFY(!QApplication::focusWidget());
+        QSignalSpy focus(qApp, &QApplication::focusChanged);
+        QSignalSpy guide(&home.nav, &BigPictureNav::GuideRequested);
+        QSignalSpy skipped(&boot, &BigPictureBootOverlay::Skipped);
+        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QVERIFY(QApplication::sendEvent(qApp, &escape));
+        QCOMPARE(skipped.count(), 1);
+        QVERIFY(boot.IsFinished() && !boot.IsRunning() && boot.isHidden());
+        QCOMPARE(focus.count(), 0);
+        QCOMPARE(guide.count(), 0);
+        QVERIFY(!QApplication::focusWidget());
     }
 
     void gameplayAndOverlay() {
@@ -861,8 +1129,7 @@ private slots:
                 QCOMPARE(overlay->size(), size);
                 overlay->render(&image, {}, {}, QWidget::DrawChildren);
             }
-            const QString file =
-                output.filePath(name + u"_%1x%2.png"_s.arg(size.width()).arg(size.height()));
+            const QString file = output.filePath(name + u".png"_s);
             QVERIFY2(image.save(file), qPrintable(file));
             QCOMPARE(QImage(file).size(), size);
         };
@@ -871,27 +1138,26 @@ private slots:
             QVERIFY(view.grid.hasFocus());
             save(view, name, size);
         };
-        home(u"home_tv"_s, {1920, 1080}, GameGrid::Mode::Carousel);
-        home(u"home_tablet"_s, {1194, 834}, GameGrid::Mode::Carousel);
-        home(u"home_tablet_portrait"_s, {834, 1194}, GameGrid::Mode::Grid);
-        home(u"home_phone"_s, {390, 844}, GameGrid::Mode::Grid);
+        home(u"bp-tv-chromeless-home"_s, {1920, 1080}, GameGrid::Mode::Carousel);
+        home(u"bp-tablet-chromeless-home"_s, {1194, 834}, GameGrid::Mode::Carousel);
+        home(u"bp-phone-chromeless-home"_s, {390, 844}, GameGrid::Mode::Grid);
         const auto settings = [&](QString name, QSize size) {
             Preferences prefs(size);
             prefs.switches.first()->setFocus(Qt::TabFocusReason);
             QVERIFY(prefs.switches.first()->hasFocus());
             save(prefs, name, size);
         };
-        settings(u"settings_tv"_s, {1920, 1080});
-        settings(u"settings_phone"_s, {390, 844});
+        settings(u"bp-settings-tv"_s, {1920, 1080});
+        settings(u"bp-settings-phone"_s, {390, 844});
         {
             Session session;
             session.Open();
             QTRY_VERIFY(session.menu->graphicsEffect() == nullptr);
             QCOMPARE(QApplication::focusWidget(), Button(*session.menu, u"Resume"));
-            save(session, u"ingame_menu"_s, {1920, 1080}, session.menu);
+            save(session, u"bp-ingame-menu"_s, {1920, 1080}, session.menu);
         }
         SetBigPictureActive(false);
-        home(u"desktop_regression"_s, {1440, 900}, GameGrid::Mode::Grid);
+        home(u"desktop-home"_s, {1280, 800}, GameGrid::Mode::Grid);
     }
 };
 } // namespace

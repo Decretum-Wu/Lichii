@@ -153,6 +153,7 @@ QtControllerSelectorDialog::QtControllerSelectorDialog(
 
     LoadConfiguration();
 
+    setProperty("ownsControllerNavigation", true);
     controller_navigation = new ControllerNavigation(system.HIDCore(), this);
 
     for (std::size_t i = 0; i < NUM_PLAYERS; ++i) {

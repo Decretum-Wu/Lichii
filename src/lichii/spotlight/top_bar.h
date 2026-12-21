@@ -126,10 +126,11 @@ class TopBar final : public WindowDragBar {
 
 public:
     TopBar(GameListSearchField* search, QMenu* multiplayer, QMenu* add, QAction* settings,
-           QMenu* more, QWidget* parent = nullptr, QAction* big_picture = nullptr);
+           QMenu* more, QWidget* parent = nullptr);
 
     QSize minimumSizeHint() const override;
     void SetFormFactor(BigPictureFormFactor factor);
+    void SetPlatform(Lichii::LibraryPlatform platform);
     void CyclePlatform(int delta);
     QRect BrandMarkRectIn(const QWidget* target) const;
     QRect BrandWordmarkRectIn(const QWidget* target) const;
@@ -150,7 +151,6 @@ private:
     QLabel* wordmark = nullptr;
     SegmentedControl* platforms;
     PillButton* multiplayer_button = nullptr;
-    CircleButton* big_picture_button = nullptr;
     PillButton* settings_button = nullptr;
     PillButton* more_button = nullptr;
     GameListSearchField* search_field;

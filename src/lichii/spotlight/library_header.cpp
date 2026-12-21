@@ -200,8 +200,11 @@ void LibraryHeader::SetFormFactor(BigPictureFormFactor factor) {
     row->setSpacing(phone ? 6 : 10);
     heading->setFont(DisplayFont(tv ? 26 : phone ? 18 : 20));
     count->setFont(Font(tv ? 16 : 13));
+    const bool bp = factor != BigPictureFormFactor::Desktop;
+    sort->setVisible(!bp);
+    size_button->setVisible(!bp);
     size_button->setMaximumWidth(phone ? 52 : QWIDGETSIZE_MAX);
-    view_buttons->setVisible(!phone);
+    view_buttons->setVisible(!bp);
 }
 
 void LibraryHeader::SetCount(int games) {

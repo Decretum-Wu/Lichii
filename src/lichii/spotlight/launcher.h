@@ -9,11 +9,13 @@
 #include <QVariantAnimation>
 #include <QWidget>
 
+#include "lichii/game/common.h"
 #include "lichii/spotlight/big_picture.h"
 
 class QAction;
 class GameList;
 class GameListPlaceholder;
+class QLineEdit;
 class QMainWindow;
 class QMenu;
 class QModelIndex;
@@ -28,6 +30,8 @@ namespace Spotlight {
 
 class BigPictureBootOverlay;
 class BigPictureCueBar;
+class BigPictureMenuOverlay;
+class CircleButton;
 class Hero;
 class LibraryHeader;
 class RunningTitleBar;
@@ -72,7 +76,14 @@ public:
     [[nodiscard]] BigPictureCueBar* CueBar() const {
         return cue_bar;
     }
+    void SetPlatform(Lichii::LibraryPlatform platform);
     void CyclePlatform(int delta);
+    void ToggleBigPictureMenu();
+    void ShowBigPictureMenu(bool show);
+    [[nodiscard]] bool IsBigPictureMenuOpen() const;
+    void OpenBigPictureSearch();
+    void CloseBigPictureSearch(bool clear_filter = false);
+    [[nodiscard]] bool IsBigPictureSearchOpen() const;
     void PlayBigPictureBoot();
     bool SkipBigPictureBoot();
     [[nodiscard]] bool IsBigPictureBootRunning() const;
@@ -80,6 +91,8 @@ public:
 signals:
     void RescanRequested();
     void BigPictureBootFinished();
+    void BigPictureMenuDismissed();
+    void ExitBigPictureRequested();
     void FormFactorChanged(Spotlight::BigPictureFormFactor factor);
 
 protected:
@@ -92,6 +105,7 @@ protected:
 private:
     void UpdateChrome();
     void UpdateFormFactor();
+    void LayoutBigPictureOverlays();
     void SyncBootDock();
     void LayoutHero();
     int BannerLimit() const;
@@ -113,8 +127,13 @@ private:
     LibraryHeader* library;
     QStackedLayout* library_stack;
     QVBoxLayout* library_body = nullptr;
+    QWidget* nextendo_bar = nullptr;
     BigPictureCueBar* cue_bar = nullptr;
     BigPictureBootOverlay* boot_overlay = nullptr;
+    BigPictureMenuOverlay* bp_menu = nullptr;
+    CircleButton* bp_menu_trigger = nullptr;
+    QWidget* bp_search_pill = nullptr;
+    QLineEdit* bp_search_input = nullptr;
     QWidget* edges = nullptr;
     QAction* pin_menu;
     bool library_available = false;

@@ -339,6 +339,7 @@ QPixmap MakeTile(const BigPictureBootOverlay::GameEntry& game, QRgb color, const
 } // namespace
 
 BigPictureBootOverlay::BigPictureBootOverlay(QWidget* parent) : QWidget(parent) {
+    setObjectName(QStringLiteral("spotlightBigPictureBoot"));
     hide();
     setFocusPolicy(Qt::StrongFocus);
     QImage image(QStringLiteral(":/img/lichii_mark.png"));
@@ -397,6 +398,14 @@ void BigPictureBootOverlay::SetMarkImage(const QImage& mark_image) {
 void BigPictureBootOverlay::SetDockTarget(QPointF mark_center, qreal mark_height,
                                           QPointF wordmark_center, qreal wordmark_pixel_size) {
     dock = Dock{mark_center, mark_height, wordmark_center, wordmark_pixel_size};
+    update();
+}
+
+void BigPictureBootOverlay::SetChromelessLanding(bool chromeless) {
+    chromeless_landing = chromeless;
+    if (chromeless_landing) {
+        dock.reset();
+    }
     update();
 }
 
@@ -537,15 +546,17 @@ void BigPictureBootOverlay::paintEvent(QPaintEvent*) {
                                     dock->wordmark_pixel_size / scale}
                              : Dock{layout.mark_center, layout.mark_height, layout.name_center,
                                     layout.dock_name_size};
-    const auto pose = CurrentBootMath::EvaluateMark(t, !games.empty(), profile, target.mark_center,
-                                                    target.mark_height);
+    const double pose_t = chromeless_landing ? std::min(t, 6.85) : t;
+    const auto pose = CurrentBootMath::EvaluateMark(pose_t, !games.empty(), profile,
+                                                    target.mark_center, target.mark_height);
     QPainter painter(this);
-    painter.setOpacity(1 - Ease(t, 7.17, 7.81));
+    const double chromeless_fade = 1 - Ease(t, 6.95, 7.81);
+    painter.setOpacity(chromeless_landing ? chromeless_fade : (1 - Ease(t, 7.17, 7.81)));
     painter.fillRect(rect(), QColor::fromRgb(0x0b0c10));
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
     painter.translate(offset);
     painter.scale(scale, scale);
-    const double opacity = 1 - Ease(t, 7.73, 7.81);
+    const double opacity = chromeless_landing ? chromeless_fade : (1 - Ease(t, 7.73, 7.81));
     const double show = games.empty() ? Ease(t, MarkOnlyOffset, 5.64) : pose.show;
     if (show > 0 && !mark.isNull()) {
         const double v = Segment(t, MarkOnlyOffset, 5.91) - 1;

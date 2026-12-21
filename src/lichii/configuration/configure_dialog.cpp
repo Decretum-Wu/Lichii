@@ -1782,7 +1782,7 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
     start_big_picture->setChecked(UISettings::values.big_picture_mode.GetValue());
     settings_page->AddAdvancedRow(
         general, QStringLiteral("big_picture_mode"), tr("Start in Big Picture mode"),
-        tr("Open the couch and controller-friendly library view on launch (toggle anytime with F12 or Home+A)"),
+        tr("Open the fullscreen couch and controller library view on launch (or toggle from View → Big Picture Mode or Hotkeys)"),
         start_big_picture);
     big_picture_boot_animation = new Spotlight::ToggleSwitch;
     big_picture_boot_animation->setChecked(UISettings::values.big_picture_boot_animation.GetValue());

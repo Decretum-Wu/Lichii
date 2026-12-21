@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <filesystem>
 #include <system_error>
 #include <QCheckBox>
@@ -53,6 +54,20 @@ class SettingsTests final : public QObject {
     Q_OBJECT
 
 private slots:
+    void BigPictureDefaults() {
+        QVERIFY(!UISettings::values.big_picture_mode.GetDefault());
+        const auto& hotkeys = UISettings::default_hotkeys;
+        const auto menu = std::ranges::find(hotkeys, "In-game Menu", &UISettings::Shortcut::name);
+        QVERIFY(menu != hotkeys.end());
+        QCOMPARE(menu->shortcut.keyseq, std::string("Ctrl+G"));
+        QVERIFY(menu->shortcut.controller_keyseq.empty());
+        const auto toggle =
+            std::ranges::find(hotkeys, "Toggle Big Picture Mode", &UISettings::Shortcut::name);
+        QVERIFY(toggle != hotkeys.end());
+        QVERIFY(toggle->shortcut.keyseq.empty());
+        QVERIFY(toggle->shortcut.controller_keyseq.empty());
+    }
+
     void PresetsAndInheritance() {
         Settings::SetConfiguringGlobal(false);
         QWidget source;

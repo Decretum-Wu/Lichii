@@ -861,6 +861,16 @@ InGameMenu::InGameMenu(const Actions& actions, QWidget* parent)
     });
     layout->addWidget(settings);
 
+    auto* exit_bp = new PageButton(tr("Exit Big Picture Mode"), false, content);
+    exit_bp->setObjectName(QStringLiteral("spotlightInGameExitBigPicture"));
+    connect(exit_bp, &QAbstractButton::clicked, this, [this] {
+        hide();
+        emit ExitBigPictureRequested();
+    });
+    exit_bp->hide();
+    exit_big_picture_row = exit_bp;
+    layout->addWidget(exit_bp);
+
     cue_bar = new BigPictureCueBar(panel);
     cue_bar->SetCues({
         {ControllerGlyph::Dpad, tr("Move")},
@@ -895,6 +905,9 @@ void InGameMenu::Open(QWidget* anchor, const QKeySequence& shortcut, const QPixm
     const int left = anchor->width() - panel_width - margin;
     const int top =
         left < close_hint->width() + 2 * margin ? close_hint->height() + 2 * margin : margin;
+    if (exit_big_picture_row != nullptr) {
+        exit_big_picture_row->setVisible(IsBigPictureActive());
+    }
     if (cue_bar != nullptr) {
         cue_bar->SetFormFactor(FormFactorForSize(anchor->size()));
     }
@@ -1076,8 +1089,9 @@ void InGameMenu::keyPressEvent(QKeyEvent* event) {
             return;
         }
     }
-    if ((event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Escape) && more_page &&
-        more_page->isVisible()) {
+    if ((event->key() == Qt::Key_Backspace ||
+         (IsBigPictureActive() && event->key() == Qt::Key_Escape)) &&
+        more_page && more_page->isVisible()) {
         event->accept();
         ShowMoreControls(false);
         return;

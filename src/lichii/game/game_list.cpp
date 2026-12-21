@@ -514,8 +514,17 @@ QList<GameList::BootGameItem> GameList::BootGames(int max_items) const {
     return result;
 }
 
+void GameList::SetBigPictureViewOverride(bool enabled) {
+    if (big_picture_view_override == enabled) {
+        return;
+    }
+    big_picture_view_override = enabled;
+    ResetViewMode();
+}
+
 void GameList::ResetViewMode() {
-    const auto mode = UISettings::values.game_list_mode.GetValue();
+    const auto mode = big_picture_view_override ? Settings::GameListMode::CarouselView
+                                                : UISettings::values.game_list_mode.GetValue();
     game_list_mode = mode;
     const bool view_focused = m_currentView && m_currentView->hasFocus();
     const QModelIndex selected = SelectedGame();

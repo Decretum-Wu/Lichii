@@ -23,6 +23,7 @@
 #include <QTextEdit>
 #include <QTreeView>
 
+#include "lichii/spotlight/big_picture_boot.h"
 #include "lichii/spotlight/big_picture_nav.h"
 #include "lichii/spotlight/widgets.h"
 
@@ -104,13 +105,36 @@ QWidget* FindVisibleOverlay(QWidget* root) {
     if (root == nullptr) {
         return nullptr;
     }
-    const auto overlays = root->findChildren<QWidget*>(QStringLiteral("spotlightInGameMenu"));
-    for (auto* overlay : overlays) {
-        if (overlay != nullptr && overlay->isVisible()) {
-            return overlay;
+    for (const auto& name :
+         {QStringLiteral("spotlightInGameMenu"), QStringLiteral("spotlightBigPictureMenu")}) {
+        const auto overlays = root->findChildren<QWidget*>(name);
+        for (auto* overlay : overlays) {
+            if (overlay != nullptr && overlay->isVisible()) {
+                return overlay;
+            }
         }
     }
     return nullptr;
+}
+
+BigPictureBootOverlay* FindVisibleBootOverlay(QWidget* root) {
+    if (root == nullptr) {
+        return nullptr;
+    }
+    auto* boot = root->findChild<BigPictureBootOverlay*>(QStringLiteral("spotlightBigPictureBoot"));
+    if (boot != nullptr && boot->isVisible() && boot->IsRunning()) {
+        return boot;
+    }
+    return nullptr;
+}
+
+bool HasLocalControllerNav(const QWidget* widget) {
+    for (const QWidget* cur = widget; cur != nullptr; cur = cur->parentWidget()) {
+        if (cur->property("ownsControllerNavigation").toBool()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool IsSettingsSurface(const QWidget* root) {
@@ -159,6 +183,14 @@ void BigPictureNav::SetEnabled(bool on) {
 
 void BigPictureNav::SetGameplayActive(bool active) {
     gameplay_active = active;
+}
+
+void BigPictureNav::SetGameplayActiveCallback(std::function<bool()> callback) {
+    gameplay_active_fn = std::move(callback);
+}
+
+bool BigPictureNav::IsGameplayActive() const {
+    return gameplay_active_fn ? gameplay_active_fn() : gameplay_active;
 }
 
 void BigPictureNav::SetCueBar(BigPictureCueBar* bar) {
@@ -597,7 +629,9 @@ bool BigPictureNav::HandleBack(QWidget* root, QWidget* focused) {
         RestoreFocus();
         return true;
     }
-    if (root != nullptr && root->objectName() == QStringLiteral("spotlightInGameMenu")) {
+    if (root != nullptr &&
+        (root->objectName() == QStringLiteral("spotlightInGameMenu") ||
+         root->objectName() == QStringLiteral("spotlightBigPictureMenu"))) {
         SendSyntheticKey(root, Qt::Key_Escape);
         return true;
     }
@@ -677,8 +711,38 @@ bool BigPictureNav::HandleFocusedWidgetAction(QWidget* root, QWidget* focused,
 }
 
 bool BigPictureNav::HandleAction(ControllerNavAction action) {
-    if (!enabled || gameplay_active) {
+    if (!enabled) {
         return false;
+    }
+
+    if (action == ControllerNavAction::Guide) {
+        if (auto* modal = QApplication::activeModalWidget();
+            modal != nullptr && modal->isVisible() && HasLocalControllerNav(modal)) {
+            return false;
+        }
+        emit GuideRequested();
+        RefreshCues();
+        return true;
+    }
+
+    if (IsGameplayActive()) {
+        return false;
+    }
+
+    if (auto* boot = FindVisibleBootOverlay(main_window)) {
+        switch (action) {
+        case ControllerNavAction::Confirm:
+        case ControllerNavAction::Back:
+        case ControllerNavAction::ContextMenu:
+        case ControllerNavAction::Search:
+        case ControllerNavAction::Settings:
+        case ControllerNavAction::ExitBigPicture:
+            boot->Skip();
+            break;
+        default:
+            break;
+        }
+        return true;
     }
 
     if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
@@ -687,7 +751,7 @@ bool BigPictureNav::HandleAction(ControllerNavAction action) {
     }
 
     QWidget* root = ActiveRoot();
-    if (root == nullptr) {
+    if (root == nullptr || HasLocalControllerNav(root)) {
         return false;
     }
 
@@ -763,6 +827,13 @@ void BigPictureNav::RefreshCues() {
                 {ControllerGlyph::A, tr("Select")},
                 {ControllerGlyph::B, tr("Resume")},
             };
+        } else if (root != nullptr &&
+                   root->objectName() == QStringLiteral("spotlightBigPictureMenu")) {
+            cues = {
+                {ControllerGlyph::Dpad, tr("Navigate")},
+                {ControllerGlyph::A, tr("Select")},
+                {ControllerGlyph::B, tr("Close")},
+            };
         } else if (IsSettingsSurface(root)) {
             cues = {
                 {ControllerGlyph::Dpad, tr("Navigate")},
@@ -790,7 +861,7 @@ void BigPictureNav::RefreshCues() {
                 {ControllerGlyph::R, tr("Next")},
                 {ControllerGlyph::Y, tr("Search")},
                 {ControllerGlyph::Plus, tr("Settings")},
-                {ControllerGlyph::Home, tr("Desktop")},
+                {ControllerGlyph::Home, tr("Menu")},
             };
         }
     }
@@ -805,7 +876,10 @@ void BigPictureNav::RefreshCues() {
 }
 
 bool BigPictureNav::eventFilter(QObject* watched, QEvent* event) {
-    if (!enabled || dispatching_synthetic || gameplay_active) {
+    if (!enabled || dispatching_synthetic) {
+        return QObject::eventFilter(watched, event);
+    }
+    if (IsGameplayActive()) {
         return QObject::eventFilter(watched, event);
     }
     if (event->type() == QEvent::FocusIn || event->type() == QEvent::Show ||
@@ -818,8 +892,28 @@ bool BigPictureNav::eventFilter(QObject* watched, QEvent* event) {
     }
 
     auto* key_event = static_cast<QKeyEvent*>(event);
+    if (auto* boot = FindVisibleBootOverlay(main_window)) {
+        if (!key_event->isAutoRepeat()) {
+            switch (key_event->key()) {
+            case Qt::Key_Escape:
+            case Qt::Key_Return:
+            case Qt::Key_Enter:
+            case Qt::Key_Space:
+                boot->Skip();
+                return true;
+            default:
+                break;
+            }
+        }
+        return true;
+    }
+
     if (key_event->modifiers() != Qt::NoModifier) {
         return QObject::eventFilter(watched, event);
+    }
+
+    if (key_event->key() == Qt::Key_Menu && !key_event->isAutoRepeat()) {
+        return HandleAction(ControllerNavAction::Guide);
     }
 
     QWidget* focused = QApplication::focusWidget();
@@ -845,7 +939,13 @@ bool BigPictureNav::eventFilter(QObject* watched, QEvent* event) {
         }
         return HandleAction(ControllerNavAction::Confirm);
     case Qt::Key_Escape:
-        return HandleAction(ControllerNavAction::Back);
+        if (HandleAction(ControllerNavAction::Back)) {
+            return true;
+        }
+        if (!key_event->isAutoRepeat()) {
+            return HandleAction(ControllerNavAction::Guide);
+        }
+        return false;
     default:
         break;
     }

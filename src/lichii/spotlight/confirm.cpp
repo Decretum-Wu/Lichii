@@ -80,7 +80,7 @@ ConfirmDialog::ConfirmDialog(QWidget* parent, const QString& title, const QStrin
 void ConfirmDialog::FitParent() {
     auto* window = parentWidget() ? parentWidget()->window() : nullptr;
     QRect target = window ? window->geometry() : geometry();
-    if (card != nullptr && target.width() > 0) {
+    if (IsBigPictureActive() && card != nullptr && target.width() > 0) {
         card->setFixedWidth(std::clamp(target.width() - 32, 260, 420));
     }
     target.setSize(target.size().expandedTo(minimumSizeHint()));

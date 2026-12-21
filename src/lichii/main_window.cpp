@@ -47,6 +47,7 @@
 #include "bootmanager.h"
 #include "lichii/bug_report_dialog.h"
 #include "lichii/game/game_list.h"
+#include "lichii/game/search_field.h"
 #include "lichii/mod_store/mod_store_dialog.h"
 #include "lichii/nup_dialogs.h"
 #include "lichii/pc_trial.h"
@@ -1376,10 +1377,30 @@ void MainWindow::InitializeWidgets() {
             big_picture_nav->FocusInitial();
         }
     });
+    connect(launcher, &Spotlight::Launcher::BigPictureMenuDismissed, this, [this] {
+        if (big_picture_active && !emulation_running && big_picture_nav != nullptr) {
+            big_picture_nav->RestoreFocus();
+        }
+    });
+    connect(launcher, &Spotlight::Launcher::ExitBigPictureRequested, this, [this] {
+        if (big_picture_active) {
+            SetBigPictureMode(false, false);
+        }
+    });
 
     big_picture_nav = new Spotlight::BigPictureNav(this, this);
     big_picture_nav->SetCueBar(launcher->CueBar());
     big_picture_nav->SetDefaultFocusTarget(game_list);
+    big_picture_nav->SetGameplayActiveCallback([this] {
+        const bool ui_overlay_open =
+            (ingame_menu != nullptr && ingame_menu->isVisible()) ||
+            (launcher != nullptr && launcher->IsBigPictureMenuOpen()) ||
+            QApplication::activeModalWidget() != nullptr ||
+            QApplication::activePopupWidget() != nullptr;
+        return emulation_running && !ui_overlay_open;
+    });
+    connect(big_picture_nav, &Spotlight::BigPictureNav::GuideRequested, this,
+            &MainWindow::OnBigPictureGuidePressed);
     connect(big_picture_nav, &Spotlight::BigPictureNav::OpenSettingsRequested, this,
             &MainWindow::OnConfigure);
     connect(big_picture_nav, &Spotlight::BigPictureNav::OpenSearchRequested, this,
@@ -1418,6 +1439,7 @@ void MainWindow::InitializeWidgets() {
                         case ControllerNavAction::Search:
                         case ControllerNavAction::Settings:
                         case ControllerNavAction::ExitBigPicture:
+                        case ControllerNavAction::Guide:
                             launcher->SkipBigPictureBoot();
                             break;
                         default:
@@ -1809,6 +1831,17 @@ void MainWindow::InitializeWidgets() {
     };
     connect(ingame_menu, &Spotlight::InGameMenu::DockedChanged, this, set_docked);
     connect(ingame_menu, &Spotlight::InGameMenu::VolumeChanged, this, set_volume);
+    connect(ingame_menu, &Spotlight::InGameMenu::ExitBigPictureRequested, this, [this] {
+        if (big_picture_active) {
+            SetBigPictureMode(false, false);
+        }
+    });
+    connect(ingame_menu, &Spotlight::InGameMenu::Dismissed, this, [this] {
+        UpdateBigPictureGameplayGuard();
+        if (emulation_running && render_window != nullptr && render_window->isVisible()) {
+            render_window->setFocus();
+        }
+    });
 
     auto* emulation_menu = new Spotlight::Menu(this);
     emulation_menu->addActions({ui->action_Pause, ui->action_Restart, ui->action_Stop});
@@ -3560,7 +3593,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     emulation_running = true;
     fullscreen_hint_shown = false;
     update_input_timer.setInterval(default_input_update_timeout);
-    if (ui->action_Fullscreen->isChecked()) {
+    if (ui->action_Fullscreen->isChecked() || big_picture_active) {
         ShowFullscreen();
     } else if (!UISettings::values.preserve_window_size &&
                !(ui->action_Single_Window_Mode->isChecked() ? isMaximized()
@@ -3609,7 +3642,7 @@ bool MainWindow::OnShutdownBegin() {
     }
 
     // Closing Lichii itself (e.g. Alt+F4) leaves from fullscreen; only Stop returns to the list.
-    if (ui->action_Fullscreen->isChecked() && !close_pending) {
+    if ((ui->action_Fullscreen->isChecked() || ingame_fullscreen) && !close_pending) {
         HideFullscreen();
     }
     ingame_bar->hide();
@@ -3872,7 +3905,9 @@ void MainWindow::OnEmulationStopped() {
     } else if (!boot_in_progress) {
         game_list->SetScanEnabled(true);
         game_list->PopulateAsync(UISettings::values.game_dirs);
-        if (big_picture_active && big_picture_nav != nullptr) {
+        if (restore_desktop_after_emulation && !big_picture_active) {
+            RestoreDesktopFromBigPicture();
+        } else if (big_picture_active && big_picture_nav != nullptr) {
             if (!isFullScreen()) {
                 showFullScreen();
             }
@@ -5321,7 +5356,9 @@ void MainWindow::ShowFullscreen() {
     };
 
     if (ui->action_Single_Window_Mode->isChecked()) {
-        UISettings::values.geometry = saveGeometry();
+        if (!big_picture_active) {
+            UISettings::values.geometry = saveGeometry();
+        }
 
         launcher->SetInlineFullscreen(true);
         if constexpr (!Spotlight::HiddenMenuBar) {
@@ -5330,7 +5367,9 @@ void MainWindow::ShowFullscreen() {
 
         show_fullscreen(this);
     } else {
-        UISettings::values.renderwindow_geometry = render_window->saveGeometry();
+        if (!big_picture_active) {
+            UISettings::values.renderwindow_geometry = render_window->saveGeometry();
+        }
         show_fullscreen(render_window);
     }
     if (fullscreen_hint && !fullscreen_hint_shown &&
@@ -5339,7 +5378,8 @@ void MainWindow::ShowFullscreen() {
         fullscreen_hint->ShowControls(
             ui->action_Single_Window_Mode->isChecked() ? static_cast<QWidget*>(this)
                                                        : render_window,
-            Spotlight::KeyText(ingame_menu_action->shortcut()), ControllerKeys("In-game Menu"),
+            Spotlight::KeyText(ingame_menu_action->shortcut()),
+            big_picture_active ? tr("Guide") : ControllerKeys("In-game Menu"),
             Spotlight::KeyText(ui->action_Fullscreen->shortcut()));
     }
 }
@@ -5348,12 +5388,60 @@ void MainWindow::ToggleBigPictureMode() {
     SetBigPictureMode(!big_picture_active, true);
 }
 
+void MainWindow::OnBigPictureGuidePressed() {
+    if (!big_picture_active) {
+        return;
+    }
+    if (launcher != nullptr && launcher->IsBigPictureBootRunning()) {
+        launcher->SkipBigPictureBoot();
+        return;
+    }
+    if (emulation_running) {
+        ToggleInGameMenu();
+        return;
+    }
+    if (launcher != nullptr) {
+        if (!launcher->IsBigPictureMenuOpen() && big_picture_nav != nullptr) {
+            big_picture_nav->PushFocusRestore();
+        }
+        launcher->ToggleBigPictureMenu();
+    }
+}
+
+void MainWindow::RestoreDesktopFromBigPicture() {
+    if (!desktop_before_big_picture.valid) {
+        return;
+    }
+    const auto saved = desktop_before_big_picture;
+    desktop_before_big_picture.valid = false;
+    restore_desktop_after_emulation = false;
+    if (isFullScreen() && !saved.fullscreen) {
+        showNormal();
+    }
+    if (!saved.geometry.isEmpty()) {
+        restoreGeometry(saved.geometry);
+    }
+    if (saved.maximized && !isMaximized()) {
+        showMaximized();
+    }
+    if (launcher != nullptr) {
+        launcher->SetPlatform(saved.platform);
+    }
+    if (game_list != nullptr) {
+        if (auto* search = game_list->SearchField()) {
+            search->setText(saved.search_text);
+        }
+        game_list->SetFilterText(saved.search_text);
+    }
+}
+
 void MainWindow::UpdateBigPictureGameplayGuard() {
     if (big_picture_nav == nullptr) {
         return;
     }
     const bool ui_overlay_open =
         (ingame_menu != nullptr && ingame_menu->isVisible()) ||
+        (launcher != nullptr && launcher->IsBigPictureMenuOpen()) ||
         QApplication::activeModalWidget() != nullptr ||
         QApplication::activePopupWidget() != nullptr;
     big_picture_nav->SetGameplayActive(emulation_running && !ui_overlay_open);
@@ -5370,28 +5458,40 @@ void MainWindow::SetBigPictureMode(bool enabled, bool play_boot) {
     big_picture_active = enabled;
 
     if (auto* nav = game_list->Navigation()) {
-        nav->SetRepeatEnabled(enabled);
+        nav->SetBigPictureEnabled(enabled);
     }
 
     if (enabled) {
-        if (!emulation_running && !desktop_before_big_picture.valid) {
+        restore_desktop_after_emulation = false;
+        if (!desktop_before_big_picture.valid) {
             desktop_before_big_picture = {
                 .geometry = saveGeometry(),
                 .maximized = isMaximized(),
                 .fullscreen = isFullScreen(),
+                .platform = game_list->CurrentPlatform(),
+                .search_text = game_list->SearchField() ? game_list->SearchField()->text()
+                                                        : QString{},
                 .valid = true,
             };
         }
+        game_list->SetBigPictureViewOverride(true);
         launcher->SetBigPictureMode(true);
         if (big_picture_nav != nullptr) {
             big_picture_nav->SetEnabled(true);
             UpdateBigPictureGameplayGuard();
         }
-        if (!emulation_running && !isFullScreen()) {
+        if (emulation_running) {
+            if (!ingame_fullscreen) {
+                ShowFullscreen();
+            } else {
+                OnToggleStatusBar();
+            }
+            return;
+        }
+        if (!isFullScreen()) {
             showFullScreen();
         }
-        if (play_boot && !emulation_running &&
-            UISettings::values.big_picture_boot_animation.GetValue()) {
+        if (play_boot && UISettings::values.big_picture_boot_animation.GetValue()) {
             if (game_list->IsPopulating()) {
                 auto started = std::make_shared<bool>(false);
                 auto launch_boot = [this, started] {
@@ -5407,29 +5507,35 @@ void MainWindow::SetBigPictureMode(bool enabled, bool play_boot) {
             } else {
                 launcher->PlayBigPictureBoot();
             }
-        } else if (!emulation_running && big_picture_nav != nullptr) {
+        } else if (big_picture_nav != nullptr) {
             big_picture_nav->FocusInitial();
         }
         return;
     }
 
     launcher->SetBigPictureMode(false);
+    game_list->SetBigPictureViewOverride(false);
     if (big_picture_nav != nullptr) {
         big_picture_nav->SetEnabled(false);
     }
-    if (!emulation_running && desktop_before_big_picture.valid) {
-        const auto saved = desktop_before_big_picture;
-        desktop_before_big_picture.valid = false;
-        if (isFullScreen() && !saved.fullscreen) {
-            showNormal();
+    if (emulation_running) {
+        if (ingame_fullscreen && !ui->action_Fullscreen->isChecked()) {
+            HideFullscreen();
+            RestoreDesktopFromBigPicture();
+        } else {
+            restore_desktop_after_emulation = true;
+            if (desktop_before_big_picture.valid) {
+                launcher->SetPlatform(desktop_before_big_picture.platform);
+                if (auto* search = game_list->SearchField()) {
+                    search->setText(desktop_before_big_picture.search_text);
+                }
+                game_list->SetFilterText(desktop_before_big_picture.search_text);
+            }
+            OnToggleStatusBar();
         }
-        if (!saved.geometry.isEmpty()) {
-            restoreGeometry(saved.geometry);
-        }
-        if (saved.maximized && !isMaximized()) {
-            showMaximized();
-        }
+        return;
     }
+    RestoreDesktopFromBigPicture();
 }
 
 void MainWindow::HideFullscreen() {
@@ -6737,12 +6843,17 @@ bool MainWindow::ReplaceSettingsFiles(const std::function<bool()>& replace) {
 }
 
 void MainWindow::OnFocusLibrarySearch() {
+    if (big_picture_active && launcher != nullptr) {
+        launcher->OpenBigPictureSearch();
+        return;
+    }
     game_list->SetFilterFocus();
 }
 
 void MainWindow::OnToggleStatusBar() {
     ingame_bar->SetCollapsed(!ui->action_Show_Status_Bar->isChecked());
-    ingame_bar->setVisible(emulation_running && !ingame_fullscreen && !loading_screen->isVisible());
+    ingame_bar->setVisible(emulation_running && !ingame_fullscreen && !big_picture_active &&
+                           !loading_screen->isVisible());
     UpdateLetterboxBars();
 }
 
@@ -8392,7 +8503,7 @@ void MainWindow::UpdateStatusButtons() {
 
 // TODO(crueter): Use this for game list stuff
 void MainWindow::UpdateUISettings() {
-    if (big_picture_active) {
+    if (big_picture_active || restore_desktop_after_emulation) {
         if (desktop_before_big_picture.valid && !desktop_before_big_picture.geometry.isEmpty()) {
             UISettings::values.geometry = desktop_before_big_picture.geometry;
         }

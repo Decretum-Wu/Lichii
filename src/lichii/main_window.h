@@ -36,6 +36,7 @@
 #include "qt_common/qt_common.h"
 #include "qt_common/util/game.h"
 #include "lichii/compatibility_report.h"
+#include "lichii/game/common.h"
 #include "lichii/hotkeys.h"
 #include "lichii/user_data_migration.h"
 
@@ -460,6 +461,8 @@ private slots:
     void InitializeHotkeys();
     void ToggleBigPictureMode();
     void SetBigPictureMode(bool enabled, bool play_boot = true);
+    void OnBigPictureGuidePressed();
+    void RestoreDesktopFromBigPicture();
     void UpdateBigPictureGameplayGuard();
     void ToggleFullscreen();
     bool UsingExclusiveFullscreen();
@@ -641,8 +644,11 @@ private:
         QByteArray geometry;
         bool maximized = false;
         bool fullscreen = false;
+        Lichii::LibraryPlatform platform = Lichii::LibraryPlatform::All;
+        QString search_text;
         bool valid = false;
     } desktop_before_big_picture;
+    bool restore_desktop_after_emulation = false;
     LoadingScreen* loading_screen = nullptr;
     QTimer shutdown_timer;
     QTimer emu_terminate_timer;

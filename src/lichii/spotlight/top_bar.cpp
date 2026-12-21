@@ -740,7 +740,7 @@ void WindowDragBar::mouseDoubleClickEvent(QMouseEvent* event) {
 }
 
 TopBar::TopBar(GameListSearchField* search, QMenu* multiplayer, QMenu* add, QAction* settings,
-               QMenu* more, QWidget* parent, QAction* big_picture)
+               QMenu* more, QWidget* parent)
     : WindowDragBar(parent), row(new QHBoxLayout), compact_row(new QHBoxLayout),
       platforms(new SegmentedControl({tr("All"), tr("Switch 2"), tr("Switch 1")},
                                      SegmentedControl::Kind::Light, 40, this)),
@@ -772,7 +772,6 @@ TopBar::TopBar(GameListSearchField* search, QMenu* multiplayer, QMenu* add, QAct
 
     platforms->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     platforms->setAccessibleName(tr("Filter by console"));
-    platforms->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     connect(platforms, &SegmentedControl::CurrentChanged, this, [this](int index) {
         emit PlatformChanged(static_cast<Lichii::LibraryPlatform>(index));
     });
@@ -787,7 +786,7 @@ TopBar::TopBar(GameListSearchField* search, QMenu* multiplayer, QMenu* add, QAct
         };
         connect(button, &QAbstractButton::pressed, this, open_menu);
         connect(button, &QAbstractButton::clicked, this, [menu, open_menu] {
-            if (!menu->isVisible()) {
+            if (IsBigPictureActive() && !menu->isVisible()) {
                 open_menu();
             }
         });
@@ -815,23 +814,6 @@ TopBar::TopBar(GameListSearchField* search, QMenu* multiplayer, QMenu* add, QAct
     add_game->setAccessibleName(add_game->toolTip());
     row->addWidget(add_game);
     link_menu(add_game, add);
-
-    if (big_picture != nullptr) {
-        big_picture_button = new CircleButton(QStringLiteral("monitor"), 38, this);
-        big_picture_button->setObjectName(QStringLiteral("spotlightBigPictureToggle"));
-        const auto sync_bp = [btn = big_picture_button, big_picture] {
-            const bool on = big_picture->isChecked();
-            btn->SetIcon(on ? QStringLiteral("arrows-in") : QStringLiteral("monitor"));
-            const QString label = on ? tr("Exit Big Picture Mode") : tr("Enter Big Picture Mode");
-            btn->setToolTip(label);
-            btn->setAccessibleName(label);
-            btn->setEnabled(big_picture->isEnabled());
-        };
-        sync_bp();
-        connect(big_picture, &QAction::changed, big_picture_button, sync_bp);
-        connect(big_picture_button, &QAbstractButton::clicked, big_picture, &QAction::trigger);
-        row->addWidget(big_picture_button);
-    }
 
     const auto action_button = [this](const QString& text, const QString& icon) {
         auto* button = new PillButton(text, icon, PillButton::Kind::Control, 40, this);
@@ -900,6 +882,12 @@ void TopBar::SetFormFactor(BigPictureFormFactor factor) {
     UpdateResponsiveLayout(width());
 }
 
+void TopBar::SetPlatform(Lichii::LibraryPlatform platform) {
+    if (platforms != nullptr) {
+        platforms->SetCurrentIndex(static_cast<int>(platform));
+    }
+}
+
 void TopBar::CyclePlatform(int delta) {
     constexpr int Count = 3;
     const int next = (platforms->CurrentIndex() + delta + Count) % Count;
@@ -932,8 +920,35 @@ QSize TopBar::minimumSizeHint() const {
 }
 
 void TopBar::UpdateResponsiveLayout(int width) {
+    const bool bp = form_factor != BigPictureFormFactor::Desktop;
     const bool tv = form_factor == BigPictureFormFactor::TV;
     const bool phone = form_factor == BigPictureFormFactor::Phone;
+    if (!bp) {
+        const bool needs_compact = width < wide_minimum;
+        if (needs_compact != compact) {
+            compact = needs_compact;
+            if (compact) {
+                compact_row->addWidget(platforms);
+                if (multiplayer_button != nullptr) {
+                    compact_row->addWidget(multiplayer_button);
+                }
+                compact_row->addWidget(search_field, 1);
+            } else {
+                row->insertWidget(3, platforms);
+                if (multiplayer_button != nullptr) {
+                    row->insertWidget(4, multiplayer_button);
+                    row->insertWidget(6, search_field);
+                } else {
+                    row->insertWidget(5, search_field);
+                }
+            }
+        }
+        const int target_h = compact ? 108 : 64;
+        if (height() != target_h) {
+            setFixedHeight(target_h);
+        }
+        return;
+    }
     if (tv) {
         const int side = width >= 1440 ? 96 : 40;
         row->setContentsMargins(side, 16, side, 0);

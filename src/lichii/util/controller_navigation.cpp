@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
-// SPDX-FileCopyrightText: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <QMetaObject>
 #include <QWidget>
@@ -12,6 +12,7 @@
 namespace {
 constexpr int RepeatInitialDelayMs = 360;
 constexpr int RepeatIntervalMs = 110;
+constexpr auto GuideMaxTapDuration = std::chrono::milliseconds(800);
 } // namespace
 
 ControllerNavigation::ControllerNavigation(Core::HID::HIDCore& hid_core, QWidget* parent)
@@ -21,23 +22,27 @@ ControllerNavigation::ControllerNavigation(Core::HID::HIDCore& hid_core, QWidget
     repeat_interval_timer.setInterval(RepeatIntervalMs);
     connect(&repeat_delay_timer, &QTimer::timeout, this, [this] {
         std::optional<ControllerNavAction> dir;
+        bool bp = false;
         {
             std::scoped_lock lock{mutex};
             dir = held_direction;
+            bp = big_picture_enabled;
         }
-        if (dir.has_value() && Settings::values.controller_navigation) {
-            DispatchAction(*dir);
+        if (bp && dir.has_value() && Settings::values.controller_navigation) {
+            emit TriggerAction(*dir);
             repeat_interval_timer.start();
         }
     });
     connect(&repeat_interval_timer, &QTimer::timeout, this, [this] {
         std::optional<ControllerNavAction> dir;
+        bool bp = false;
         {
             std::scoped_lock lock{mutex};
             dir = held_direction;
+            bp = big_picture_enabled;
         }
-        if (dir.has_value() && Settings::values.controller_navigation) {
-            DispatchAction(*dir);
+        if (bp && dir.has_value() && Settings::values.controller_navigation) {
+            emit TriggerAction(*dir);
         } else {
             repeat_interval_timer.stop();
         }
@@ -67,10 +72,12 @@ void ControllerNavigation::UnloadController() {
     }
 }
 
-void ControllerNavigation::SetRepeatEnabled(bool enabled) {
+void ControllerNavigation::SetBigPictureEnabled(bool enabled) {
     {
         std::scoped_lock lock{mutex};
-        repeat_enabled = enabled;
+        big_picture_enabled = enabled;
+        home_pressed = false;
+        home_chord_used = false;
     }
     if (!enabled) {
         StopRepeat();
@@ -97,8 +104,11 @@ std::optional<Qt::Key> ControllerNavigation::KeyForAction(ControllerNavAction ac
 }
 
 void ControllerNavigation::DispatchAction(ControllerNavAction action) {
-    if (const auto key = KeyForAction(action); key.has_value()) {
-        emit TriggerKeyboardEvent(*key);
+    if (!big_picture_enabled) {
+        if (const auto key = KeyForAction(action); key.has_value()) {
+            emit TriggerKeyboardEvent(*key);
+        }
+        return;
     }
     emit TriggerAction(action);
 }
@@ -118,7 +128,7 @@ void ControllerNavigation::StopRepeat() {
 }
 
 void ControllerNavigation::UpdateHeldDirection(std::optional<ControllerNavAction> direction) {
-    if (!repeat_enabled) {
+    if (!big_picture_enabled) {
         return;
     }
     if (held_direction == direction) {
@@ -127,9 +137,9 @@ void ControllerNavigation::UpdateHeldDirection(std::optional<ControllerNavAction
     held_direction = direction;
     QMetaObject::invokeMethod(
         this,
-        [this, has_dir = direction.has_value()] {
+        [this, active = direction.has_value()] {
             repeat_interval_timer.stop();
-            if (has_dir) {
+            if (active) {
                 repeat_delay_timer.start();
             } else {
                 repeat_delay_timer.stop();
@@ -141,21 +151,25 @@ void ControllerNavigation::UpdateHeldDirection(std::optional<ControllerNavAction
 void ControllerNavigation::TriggerButton(Settings::NativeButton::Values native_button, Qt::Key key,
                                          ControllerNavAction action) {
     if (button_values[native_button].value && !button_values[native_button].locked) {
-        emit TriggerKeyboardEvent(key);
-        emit TriggerAction(action);
+        if (big_picture_enabled) {
+            emit TriggerAction(action);
+        } else {
+            emit TriggerKeyboardEvent(key);
+        }
     }
 }
 
 void ControllerNavigation::TriggerExtraButton(Settings::NativeButton::Values native_button,
                                               ControllerNavAction action) {
-    if (button_values[native_button].value && !button_values[native_button].locked) {
+    if (big_picture_enabled && button_values[native_button].value &&
+        !button_values[native_button].locked) {
         emit TriggerAction(action);
     }
 }
 
 void ControllerNavigation::ControllerUpdateEvent(Core::HID::ControllerTriggerType type) {
     std::scoped_lock lock{mutex};
-    if (!Settings::values.controller_navigation) {
+    if (!Settings::values.controller_navigation && !big_picture_enabled) {
         return;
     }
     if (type == Core::HID::ControllerTriggerType::Button) {
@@ -174,11 +188,45 @@ void ControllerNavigation::ControllerUpdateButton() {
     const auto& player1_buttons = player1_controller->GetButtonsValues();
     const auto& handheld_buttons = handheld_controller->GetButtonsValues();
 
+    bool any_other_button_held = false;
     for (std::size_t i = 0; i < player1_buttons.size(); ++i) {
         const bool button = player1_buttons[i].value || handheld_buttons[i].value;
         // Trigger only once
         button_values[i].locked = button == button_values[i].value;
         button_values[i].value = button;
+        if (button && i != Settings::NativeButton::Home) {
+            any_other_button_held = true;
+        }
+    }
+
+    const bool home_now = button_values[Settings::NativeButton::Home].value;
+    if (home_now) {
+        if (!home_pressed) {
+            home_pressed = true;
+            home_chord_used = any_other_button_held;
+            home_press_time = std::chrono::steady_clock::now();
+        } else if (any_other_button_held) {
+            home_chord_used = true;
+        }
+        // Never emit ordinary navigation while Home/Guide is held (reserves Home+button chords).
+        UpdateHeldDirection(std::nullopt);
+        return;
+    }
+    if (home_pressed) {
+        const bool solo_tap =
+            !home_chord_used &&
+            (std::chrono::steady_clock::now() - home_press_time) <= GuideMaxTapDuration;
+        home_pressed = false;
+        home_chord_used = false;
+        if (big_picture_enabled && solo_tap) {
+            emit TriggerAction(ControllerNavAction::Guide);
+            return;
+        }
+    }
+
+    if (!Settings::values.controller_navigation) {
+        UpdateHeldDirection(std::nullopt);
+        return;
     }
 
     std::optional<ControllerNavAction> active_dpad{};
@@ -212,7 +260,7 @@ void ControllerNavigation::ControllerUpdateButton() {
         TriggerButton(Settings::NativeButton::DDown, Qt::Key_Enter, ControllerNavAction::Confirm);
         TriggerButton(Settings::NativeButton::DLeft, Qt::Key_Escape, ControllerNavAction::Back);
         TriggerExtraButton(Settings::NativeButton::DUp, ControllerNavAction::ContextMenu);
-        TriggerExtraButton(Settings::NativeButton::Minus, ControllerNavAction::Search);
+        TriggerExtraButton(Settings::NativeButton::Minus, ControllerNavAction::Settings);
         TriggerExtraButton(Settings::NativeButton::SLLeft, ControllerNavAction::PagePrev);
         TriggerExtraButton(Settings::NativeButton::SRLeft, ControllerNavAction::PageNext);
         break;
@@ -220,7 +268,7 @@ void ControllerNavigation::ControllerUpdateButton() {
         TriggerButton(Settings::NativeButton::X, Qt::Key_Enter, ControllerNavAction::Confirm);
         TriggerButton(Settings::NativeButton::A, Qt::Key_Escape, ControllerNavAction::Back);
         TriggerExtraButton(Settings::NativeButton::Y, ControllerNavAction::ContextMenu);
-        TriggerExtraButton(Settings::NativeButton::Plus, ControllerNavAction::Search);
+        TriggerExtraButton(Settings::NativeButton::Plus, ControllerNavAction::Settings);
         TriggerExtraButton(Settings::NativeButton::SLRight, ControllerNavAction::PagePrev);
         TriggerExtraButton(Settings::NativeButton::SRRight, ControllerNavAction::PageNext);
         break;
@@ -228,81 +276,99 @@ void ControllerNavigation::ControllerUpdateButton() {
         break;
     }
 
-    const auto& lstick = stick_values[Settings::NativeAnalog::LStick];
-    if (!lstick.down && !lstick.up && !lstick.left && !lstick.right) {
-        UpdateHeldDirection(active_dpad);
-    }
+    UpdateHeldDirection(active_dpad);
 }
 
 void ControllerNavigation::ControllerUpdateStick() {
+    if (!Settings::values.controller_navigation || home_pressed) {
+        return;
+    }
     const auto controller_type = player1_controller->GetNpadStyleIndex();
     const auto& player1_sticks = player1_controller->GetSticksValues();
     const auto& handheld_sticks = handheld_controller->GetSticksValues();
-    bool update = false;
 
     for (std::size_t i = 0; i < player1_sticks.size(); ++i) {
-        const Common::Input::StickStatus stick{
-            .left = player1_sticks[i].left || handheld_sticks[i].left,
-            .right = player1_sticks[i].right || handheld_sticks[i].right,
-            .up = player1_sticks[i].up || handheld_sticks[i].up,
-            .down = player1_sticks[i].down || handheld_sticks[i].down,
+        const auto& stick = player1_sticks[i].down || player1_sticks[i].left ||
+                                    player1_sticks[i].right || player1_sticks[i].up
+                                ? player1_sticks[i]
+                                : handheld_sticks[i];
+        stick_values[i].down = stick.down && !stick_values[i].down;
+        stick_values[i].left = stick.left && !stick_values[i].left;
+        stick_values[i].right = stick.right && !stick_values[i].right;
+        stick_values[i].up = stick.up && !stick_values[i].up;
+
+        const auto emit_dir = [this](Qt::Key key, ControllerNavAction action) {
+            if (big_picture_enabled) {
+                emit TriggerAction(action);
+            } else {
+                emit TriggerKeyboardEvent(key);
+            }
         };
-        // Trigger only once
-        if (stick.down != stick_values[i].down || stick.left != stick_values[i].left ||
-            stick.right != stick_values[i].right || stick.up != stick_values[i].up) {
-            update = true;
+
+        std::optional<ControllerNavAction> active_stick{};
+        if (i == Settings::NativeAnalog::LStick) {
+            switch (controller_type) {
+            case Core::HID::NpadStyleIndex::Fullkey:
+            case Core::HID::NpadStyleIndex::JoyconDual:
+            case Core::HID::NpadStyleIndex::Handheld:
+            case Core::HID::NpadStyleIndex::GameCube:
+                if (stick_values[i].down) {
+                    emit_dir(Qt::Key_Down, ControllerNavAction::Down);
+                }
+                if (stick_values[i].left) {
+                    emit_dir(Qt::Key_Left, ControllerNavAction::Left);
+                }
+                if (stick_values[i].right) {
+                    emit_dir(Qt::Key_Right, ControllerNavAction::Right);
+                }
+                if (stick_values[i].up) {
+                    emit_dir(Qt::Key_Up, ControllerNavAction::Up);
+                }
+                if (stick.down) {
+                    active_stick = ControllerNavAction::Down;
+                } else if (stick.up) {
+                    active_stick = ControllerNavAction::Up;
+                } else if (stick.left) {
+                    active_stick = ControllerNavAction::Left;
+                } else if (stick.right) {
+                    active_stick = ControllerNavAction::Right;
+                }
+                break;
+            case Core::HID::NpadStyleIndex::JoyconLeft:
+                if (stick_values[i].down) {
+                    emit_dir(Qt::Key_Right, ControllerNavAction::Right);
+                }
+                if (stick_values[i].left) {
+                    emit_dir(Qt::Key_Down, ControllerNavAction::Down);
+                }
+                if (stick_values[i].right) {
+                    emit_dir(Qt::Key_Up, ControllerNavAction::Up);
+                }
+                if (stick_values[i].up) {
+                    emit_dir(Qt::Key_Left, ControllerNavAction::Left);
+                }
+                break;
+            default:
+                break;
+            }
+            UpdateHeldDirection(active_stick);
+        }
+
+        if (i == Settings::NativeAnalog::RStick &&
+            controller_type == Core::HID::NpadStyleIndex::JoyconRight) {
+            if (stick_values[i].down) {
+                emit_dir(Qt::Key_Left, ControllerNavAction::Left);
+            }
+            if (stick_values[i].left) {
+                emit_dir(Qt::Key_Up, ControllerNavAction::Up);
+            }
+            if (stick_values[i].right) {
+                emit_dir(Qt::Key_Down, ControllerNavAction::Down);
+            }
+            if (stick_values[i].up) {
+                emit_dir(Qt::Key_Right, ControllerNavAction::Right);
+            }
         }
         stick_values[i] = stick;
-    }
-
-    if (!update) {
-        return;
-    }
-
-    std::optional<ControllerNavAction> direction{};
-    switch (controller_type) {
-    case Core::HID::NpadStyleIndex::Fullkey:
-    case Core::HID::NpadStyleIndex::JoyconDual:
-    case Core::HID::NpadStyleIndex::Handheld:
-    case Core::HID::NpadStyleIndex::GameCube:
-        if (stick_values[Settings::NativeAnalog::LStick].down) {
-            direction = ControllerNavAction::Down;
-        } else if (stick_values[Settings::NativeAnalog::LStick].left) {
-            direction = ControllerNavAction::Left;
-        } else if (stick_values[Settings::NativeAnalog::LStick].right) {
-            direction = ControllerNavAction::Right;
-        } else if (stick_values[Settings::NativeAnalog::LStick].up) {
-            direction = ControllerNavAction::Up;
-        }
-        break;
-    case Core::HID::NpadStyleIndex::JoyconLeft:
-        if (stick_values[Settings::NativeAnalog::LStick].left) {
-            direction = ControllerNavAction::Down;
-        } else if (stick_values[Settings::NativeAnalog::LStick].up) {
-            direction = ControllerNavAction::Left;
-        } else if (stick_values[Settings::NativeAnalog::LStick].down) {
-            direction = ControllerNavAction::Right;
-        } else if (stick_values[Settings::NativeAnalog::LStick].right) {
-            direction = ControllerNavAction::Up;
-        }
-        break;
-    case Core::HID::NpadStyleIndex::JoyconRight:
-        if (stick_values[Settings::NativeAnalog::RStick].right) {
-            direction = ControllerNavAction::Down;
-        } else if (stick_values[Settings::NativeAnalog::RStick].down) {
-            direction = ControllerNavAction::Left;
-        } else if (stick_values[Settings::NativeAnalog::RStick].up) {
-            direction = ControllerNavAction::Right;
-        } else if (stick_values[Settings::NativeAnalog::RStick].left) {
-            direction = ControllerNavAction::Up;
-        }
-        break;
-    default:
-        break;
-    }
-
-    UpdateHeldDirection(direction);
-    if (direction.has_value()) {
-        DispatchAction(*direction);
     }
 }
