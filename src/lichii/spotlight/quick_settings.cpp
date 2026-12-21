@@ -227,14 +227,22 @@ void EditNumber(QWidget* parent, QSpinBox* source, QCheckBox* speed_limit = null
         dialog->accept();
     };
     if (speed_limit) {
-        auto* shortcuts = new QHBoxLayout;
+        QList<QWidget*> shortcuts;
         for (const int speed : {50, 100, 200, -1}) {
             auto* button = new PillButton(SpeedLabel(speed >= 0, speed));
-            shortcuts->addWidget(button);
+            shortcuts.append(button);
             QObject::connect(button, &QAbstractButton::clicked, source,
                              [apply, speed] { apply(speed); });
         }
-        layout->addLayout(shortcuts);
+        if (dialog->IsPhoneDialog()) {
+            layout->addWidget(SettingsPage::ActionBar(shortcuts));
+        } else {
+            auto* row = new QHBoxLayout;
+            for (auto* button : shortcuts) {
+                row->addWidget(button);
+            }
+            layout->addLayout(row);
+        }
     }
     const auto field =
         speed_limit ? SettingsPage::tr("Game speed (%)") : SettingsPage::tr("Custom FPS");
@@ -255,6 +263,11 @@ void EditNumber(QWidget* parent, QSpinBox* source, QCheckBox* speed_limit = null
         SettingsPage::tr("Enter a whole number from %1 to %2.").arg(minimum).arg(maximum), 13);
     error->setWordWrap(true);
     SetTextColor(error, Color::Accent());
+    if (IsBigPictureActive()) {
+        auto policy = error->sizePolicy();
+        policy.setRetainSizeWhenHidden(true);
+        error->setSizePolicy(policy);
+    }
     error->hide();
     layout->addWidget(error);
     layout->addWidget(SettingsPage::Text(
