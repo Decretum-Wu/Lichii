@@ -141,7 +141,11 @@ elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         pkg_check_modules(DBUS1 QUIET IMPORTED_TARGET dbus-1)
     endif()
     if (TARGET PkgConfig::DBUS1)
-        target_sources(input_common PRIVATE drivers/joycon2_ble_bluez.cpp)
+        target_sources(input_common PRIVATE
+            drivers/joycon2_ble_bluez.cpp
+            drivers/joycon2_ble_att.cpp
+            drivers/joycon2_ble_att.h
+        )
         target_link_libraries(input_common PRIVATE PkgConfig::DBUS1)
         target_compile_definitions(input_common PRIVATE HAVE_JOYCON2_BLE_NATIVE)
     else()

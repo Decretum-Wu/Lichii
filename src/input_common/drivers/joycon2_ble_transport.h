@@ -40,7 +40,7 @@ struct JoyCon2BleTransportCallbacks {
 
 /// Abstract OS Bluetooth Low Energy central transport for direct session Joy-Con 2 pairing.
 /// Platform implementations live in joycon2_ble_winrt.cpp (Windows WinRT),
-/// joycon2_ble_bluez.cpp (Linux BlueZ D-Bus), and joycon2_ble_macos.mm (macOS CoreBluetooth).
+/// joycon2_ble_bluez.cpp (Linux BlueZ discovery and ATT sockets), and joycon2_ble_macos.mm (macOS CoreBluetooth).
 class JoyCon2BleTransport {
 public:
     virtual ~JoyCon2BleTransport() = default;
