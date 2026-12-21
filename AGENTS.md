@@ -103,7 +103,9 @@ Methods: `status`, `frame_times` (`seconds`, `refresh_hz`), `screenshot`, `log_t
 - Try a live experiment (screenshot, `reject_shaders` A/B, `capture_frame`, `log_tail`) before asking the owner for a new build or shortcut.
 - Use full 16-hex-digit hashes; shorter ones are refused.
 - Restore every hash you reject before you finish.
-- Never start or stop the emulator. If nothing listens, ask the owner to launch the game.
+- Never start or stop the emulator, except under the isolated-test exception below. If nothing listens, ask the owner to launch the game.
+- Isolated-test exception: for a game investigation the owner has authorized on Desktop-pc, the one assigned operator may start and stop their own test instance. The PC must be idle, and the instance must be fully isolated from the host session's D-Bus, display, input and audio. A virtual display alone is not isolation. If you can't confirm all of this, don't launch.
+- The exception never covers the owner's live session. Don't start, stop, send input to or otherwise touch it as part of an isolated test.
 - Keep sessions light while the owner plays: one request at a time, no capture loops, `sampled` only when you need pass inputs.
 
 ## RenderDoc and the live server
@@ -111,7 +113,7 @@ Methods: `status`, `frame_times` (`seconds`, `refresh_hz`), `screenshot`, `log_t
 Use both for graphics investigations. The live server provides emulator state, native shader hashes, logs and reversible shader A/B tests. [RenderDoc](https://github.com/baldurk/renderdoc) inspects the translated Vulkan frame: draw and dispatch state, resource contents, pixel history and shader debugging where supported. Prefer it over extending our dumps when it already exposes the missing evidence.
 
 - Use the live server to identify the failing scene and programs, then capture one affected frame with RenderDoc. Find the first incorrect output and inspect its inputs, bindings, blend/depth state and resource dependencies. Record the build, settings, event IDs and shader hashes so the two views can be correlated.
-- The existing integration is `src/core/tools/renderdoc.cpp`, gated by `enable_renderdoc_hotkey`. It requires RenderDoc to be loaded into the process; enabling the hotkey alone does not load it. Ask the owner to launch the capture-enabled package. Never start or stop the emulator, and never inject into it without the owner's approval.
+- The existing integration is `src/core/tools/renderdoc.cpp`, gated by `enable_renderdoc_hotkey`. It requires RenderDoc to be loaded into the process; enabling the hotkey alone does not load it. Ask the owner to launch the capture-enabled package. The start and stop rule and its isolated-test exception under "Live debug server" apply here too. Never inject into a running emulator without the owner's approval.
 - [renderdoc-mcp](https://github.com/Linkingooo/renderdoc-mcp) is a third-party replay adapter, not part of RenderDoc. Pin and inspect its version, use a compatible RenderDoc Python module, and verify a real capture opens before relying on it. If an extension, pixel-history query or shader debug operation is unsupported, report that limit rather than treating missing data as a clean result.
 - Keep `.rdc` captures on the owner's PC: they can contain game shaders, textures and buffers. Do not upload them to public issues or services. Share only the specific permitted evidence needed for the investigation.
 - Capture and replay can alter timing or hide races. Compare with an uncaptured live run before ruling out a synchronization bug. Distinguish measured GPU counters from adapter estimates; use CPU/thread and frame traces for emulator performance.
