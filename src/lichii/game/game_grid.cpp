@@ -106,6 +106,10 @@ int GameGrid::BigPictureCarouselTileSize() const {
     return m_gameCard->BigPictureCarouselTileSize();
 }
 
+int GameGrid::BigPictureCarouselBadgeRow() const {
+    return m_gameCard->BigPictureCarouselBadgeRow();
+}
+
 void GameGrid::SetFormFactor(Spotlight::BigPictureFormFactor factor, qreal next_scale) {
     const qreal clamped = std::clamp(next_scale, 0.72, 2.0);
     if (form_factor == factor && qFuzzyCompare(tv_scale, clamped)) {

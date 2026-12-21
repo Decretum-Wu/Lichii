@@ -512,6 +512,10 @@ int GameList::BigPictureCarouselTileSize() const {
     return carousel_view->BigPictureCarouselTileSize();
 }
 
+int GameList::BigPictureCarouselBadgeRow() const {
+    return carousel_view->BigPictureCarouselBadgeRow();
+}
+
 QList<GameList::BootGameItem> GameList::BootGames(int max_items) const {
     QList<BootGameItem> result;
     if (library_model == nullptr || max_items <= 0) {

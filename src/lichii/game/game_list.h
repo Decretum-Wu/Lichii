@@ -115,11 +115,15 @@ public:
     void ResetViewMode();
     void SetBigPictureViewOverride(bool enabled);
     void SetBigPictureViewMode(Settings::GameListMode mode);
+    [[nodiscard]] Settings::GameListMode EffectiveViewMode() const {
+        return game_list_mode;
+    }
     [[nodiscard]] bool IsCarouselMode() const {
         return game_list_mode == Settings::GameListMode::CarouselView;
     }
     [[nodiscard]] int BigPictureCarouselGlowPad() const;
     [[nodiscard]] int BigPictureCarouselTileSize() const;
+    [[nodiscard]] int BigPictureCarouselBadgeRow() const;
     void SetFormFactor(Spotlight::BigPictureFormFactor factor, qreal tv_scale = 1.0);
     [[nodiscard]] Lichii::LibraryPlatform CurrentPlatform() const {
         return platform;

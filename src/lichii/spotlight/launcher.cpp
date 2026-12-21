@@ -642,6 +642,18 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
             ShowArt(HeroArt::Instance().Image(program_id), tint);
         }
     });
+    connect(&NextendoLive::Instance(), &NextendoLive::Changed, this, [this] {
+        const bool live_available = NextendoLive::Instance().Available();
+        if (nextendo_bar != nullptr) {
+            nextendo_bar->setVisible(live_available);
+        }
+        if (bp_footer != nullptr) {
+            bp_footer->setVisible(
+                big_picture &&
+                (form_factor == BigPictureFormFactor::TV ||
+                 form_factor == BigPictureFormFactor::Tablet || live_available));
+        }
+    });
     SetLibraryAvailable(false);
     UpdateChrome();
 }
@@ -810,8 +822,9 @@ void Launcher::UpdateFormFactor() {
             const int glow = games->BigPictureCarouselGlowPad();
             const int tile = games->BigPictureCarouselTileSize();
             const int bottom_pad = tv ? qRound(16.0 * tv_scale) : 14;
+            const int badge_row = games->BigPictureCarouselBadgeRow();
             library_body->setContentsMargins(0, std::max(0, header_h + gap - glow), 0, 0);
-            library_container->setFixedHeight(header_h + gap + tile + bottom_pad);
+            library_container->setFixedHeight(header_h + gap + tile + badge_row + bottom_pad);
             root_column->setStretchFactor(hero, 1);
             root_column->setStretchFactor(library_container, 0);
         } else if (big_picture) {

@@ -2497,7 +2497,13 @@ void MainWindow::ConnectMenuEvents() {
 
         connect(action, &QAction::triggered, this, [this, size](bool checked) {
             if (checked) {
-                UISettings::CurrentGameIconSize().SetValue(size);
+                const auto effective_mode = game_list != nullptr
+                                                ? game_list->EffectiveViewMode()
+                                                : UISettings::values.game_list_mode.GetValue();
+                auto& icon_setting = effective_mode == Settings::GameListMode::TreeView
+                                         ? UISettings::values.game_icon_size
+                                         : UISettings::values.game_cover_size;
+                icon_setting.SetValue(size);
                 CheckIconSize();
 
                 game_list->UpdateIconSizes();
@@ -5501,6 +5507,7 @@ void MainWindow::SetBigPictureMode(bool enabled, bool play_boot) {
         ui->action_Grid_View->setChecked(true);
         ui->action_Tree_View->setChecked(false);
         ui->action_Carousel_View->setChecked(true);
+        CheckIconSize();
         launcher->SetBigPictureMode(true);
         if (big_picture_nav != nullptr) {
             big_picture_nav->SetEnabled(true);
@@ -5552,6 +5559,7 @@ void MainWindow::SetBigPictureMode(bool enabled, bool play_boot) {
     ui->action_Grid_View->setChecked(desktop_mode == Settings::GameListMode::GridView);
     ui->action_Tree_View->setChecked(desktop_mode == Settings::GameListMode::TreeView);
     ui->action_Carousel_View->setChecked(desktop_mode == Settings::GameListMode::CarouselView);
+    CheckIconSize();
     if (big_picture_nav != nullptr) {
         big_picture_nav->SetEnabled(false);
     }
@@ -5722,6 +5730,7 @@ void MainWindow::SetGameListMode(Settings::GameListMode mode) {
         ui->action_Tree_View->setChecked(next == Settings::GameListMode::TreeView);
         ui->action_Carousel_View->setChecked(next == Settings::GameListMode::CarouselView);
         game_list->SetBigPictureViewMode(next);
+        CheckIconSize();
         if (launcher != nullptr) {
             launcher->UpdateLibraryLayout();
         }
@@ -5751,13 +5760,17 @@ void MainWindow::SetCarouselView() {
 }
 
 void MainWindow::CheckIconSize() {
-    auto& setting = UISettings::CurrentGameIconSize();
+    const auto effective_mode = game_list != nullptr
+                                    ? game_list->EffectiveViewMode()
+                                    : UISettings::values.game_list_mode.GetValue();
+    auto& setting = effective_mode == Settings::GameListMode::TreeView
+                        ? UISettings::values.game_icon_size
+                        : UISettings::values.game_cover_size;
 
     // When in grid/carousel view mode, with text off
     // there is no point in having icons turned off
-    const bool icons_required =
-        UISettings::values.game_list_mode.GetValue() != Settings::GameListMode::TreeView &&
-        !UISettings::values.show_game_name.GetValue();
+    const bool icons_required = effective_mode != Settings::GameListMode::TreeView &&
+                                !UISettings::values.show_game_name.GetValue();
     if (icons_required && setting.GetValue() == 0) {
         setting.SetValue(setting.GetDefault());
     }
