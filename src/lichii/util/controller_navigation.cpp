@@ -116,6 +116,8 @@ void ControllerNavigation::DispatchAction(ControllerNavAction action) {
 void ControllerNavigation::StopRepeat() {
     {
         std::scoped_lock lock{mutex};
+        held_dpad.reset();
+        held_stick.reset();
         held_direction.reset();
     }
     QMetaObject::invokeMethod(
@@ -127,17 +129,28 @@ void ControllerNavigation::StopRepeat() {
         Qt::QueuedConnection);
 }
 
-void ControllerNavigation::UpdateHeldDirection(std::optional<ControllerNavAction> direction) {
+void ControllerNavigation::UpdateHeldDpad(std::optional<ControllerNavAction> direction) {
+    held_dpad = direction;
+    SyncHeldDirection();
+}
+
+void ControllerNavigation::UpdateHeldStick(std::optional<ControllerNavAction> direction) {
+    held_stick = direction;
+    SyncHeldDirection();
+}
+
+void ControllerNavigation::SyncHeldDirection() {
     if (!big_picture_enabled) {
         return;
     }
-    if (held_direction == direction) {
+    const auto combined = held_dpad.has_value() ? held_dpad : held_stick;
+    if (held_direction == combined) {
         return;
     }
-    held_direction = direction;
+    held_direction = combined;
     QMetaObject::invokeMethod(
         this,
-        [this, active = direction.has_value()] {
+        [this, active = combined.has_value()] {
             repeat_interval_timer.stop();
             if (active) {
                 repeat_delay_timer.start();
@@ -209,7 +222,9 @@ void ControllerNavigation::ControllerUpdateButton() {
             home_chord_used = true;
         }
         // Never emit ordinary navigation while Home/Guide is held (reserves Home+button chords).
-        UpdateHeldDirection(std::nullopt);
+        held_dpad.reset();
+        held_stick.reset();
+        SyncHeldDirection();
         return;
     }
     if (home_pressed) {
@@ -225,7 +240,9 @@ void ControllerNavigation::ControllerUpdateButton() {
     }
 
     if (!Settings::values.controller_navigation) {
-        UpdateHeldDirection(std::nullopt);
+        held_dpad.reset();
+        held_stick.reset();
+        SyncHeldDirection();
         return;
     }
 
@@ -276,7 +293,7 @@ void ControllerNavigation::ControllerUpdateButton() {
         break;
     }
 
-    UpdateHeldDirection(active_dpad);
+    UpdateHeldDpad(active_dpad);
 }
 
 void ControllerNavigation::ControllerUpdateStick() {
@@ -286,6 +303,7 @@ void ControllerNavigation::ControllerUpdateStick() {
     const auto controller_type = player1_controller->GetNpadStyleIndex();
     const auto& player1_sticks = player1_controller->GetSticksValues();
     const auto& handheld_sticks = handheld_controller->GetSticksValues();
+    std::optional<ControllerNavAction> active_stick{};
 
     for (std::size_t i = 0; i < player1_sticks.size(); ++i) {
         const auto& stick = player1_sticks[i].down || player1_sticks[i].left ||
@@ -305,7 +323,6 @@ void ControllerNavigation::ControllerUpdateStick() {
             }
         };
 
-        std::optional<ControllerNavAction> active_stick{};
         if (i == Settings::NativeAnalog::LStick) {
             switch (controller_type) {
             case Core::HID::NpadStyleIndex::Fullkey:
@@ -347,11 +364,19 @@ void ControllerNavigation::ControllerUpdateStick() {
                 if (stick_values[i].up) {
                     emit_dir(Qt::Key_Left, ControllerNavAction::Left);
                 }
+                if (stick.down) {
+                    active_stick = ControllerNavAction::Right;
+                } else if (stick.left) {
+                    active_stick = ControllerNavAction::Down;
+                } else if (stick.right) {
+                    active_stick = ControllerNavAction::Up;
+                } else if (stick.up) {
+                    active_stick = ControllerNavAction::Left;
+                }
                 break;
             default:
                 break;
             }
-            UpdateHeldDirection(active_stick);
         }
 
         if (i == Settings::NativeAnalog::RStick &&
@@ -368,7 +393,17 @@ void ControllerNavigation::ControllerUpdateStick() {
             if (stick_values[i].up) {
                 emit_dir(Qt::Key_Right, ControllerNavAction::Right);
             }
+            if (stick.down) {
+                active_stick = ControllerNavAction::Left;
+            } else if (stick.left) {
+                active_stick = ControllerNavAction::Up;
+            } else if (stick.right) {
+                active_stick = ControllerNavAction::Down;
+            } else if (stick.up) {
+                active_stick = ControllerNavAction::Right;
+            }
         }
         stick_values[i] = stick;
     }
+    UpdateHeldStick(active_stick);
 }

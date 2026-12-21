@@ -1797,6 +1797,7 @@ SettingsPage::SettingsPage(QWidget* parent, bool per_game_) : QWidget(parent), p
     phone_top->addStretch();
     phone_strip_layout->addLayout(phone_top);
     auto* pill_scroll = new QScrollArea(phone_strip);
+    phone_pill_scroll = pill_scroll;
     pill_scroll->setWidgetResizable(true);
     pill_scroll->setFrameShape(QFrame::NoFrame);
     pill_scroll->setFixedHeight(42);
@@ -1894,6 +1895,7 @@ int SettingsPage::AddCategory(const QString& title, const QString& subtitle_, co
     connect(button, &QAbstractButton::clicked, this, [this, index] { SetCategory(index); });
 
     auto* phone_pill = new PillButton(title, {}, PillButton::Kind::Control, 34, phone_strip);
+    phone_pill->setProperty("bigPictureCategoryButton", true);
     phone_pill->setCheckable(true);
     phone_pill->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     connect(phone_pill, &QAbstractButton::clicked, this, [this, index] { SetCategory(index); });
@@ -2792,6 +2794,9 @@ void SettingsPage::SetCategory(int category) {
     if (auto* pill = qobject_cast<PillButton*>(categories[active_top].phone_button)) {
         pill->setChecked(true);
         pill->SetKind(PillButton::Kind::Accent);
+        if (phone_pill_scroll != nullptr) {
+            phone_pill_scroll->ensureWidgetVisible(pill, 24, 0);
+        }
     }
     parent_link->setVisible(entry.parent != -1);
     UpdateInsets();

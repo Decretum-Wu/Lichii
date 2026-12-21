@@ -984,8 +984,11 @@ void InGameMenu::ShowMoreControls(bool show) {
     }
     content->setVisible(!show);
     more_page->setVisible(show);
+    const int cue_h = (cue_bar != nullptr && !cue_bar->isHidden())
+                          ? cue_bar->sizeHint().height() + 14
+                          : 0;
     panel->resize(panel->width(),
-                  std::min(PageHeight(*pages, panel->width() - 2) + 2, panel_limit));
+                  std::min(PageHeight(*pages, panel->width() - 2) + 2 + cue_h, panel_limit));
     scroll->verticalScrollBar()->setValue(0);
     if (keyboard) {
         (show ? more_back : more_entry)->setFocus(Qt::TabFocusReason);

@@ -67,7 +67,9 @@ private:
     void ControllerUpdateEvent(Core::HID::ControllerTriggerType type);
     void ControllerUpdateButton();
     void ControllerUpdateStick();
-    void UpdateHeldDirection(std::optional<ControllerNavAction> direction);
+    void UpdateHeldDpad(std::optional<ControllerNavAction> direction);
+    void UpdateHeldStick(std::optional<ControllerNavAction> direction);
+    void SyncHeldDirection();
     void StopRepeat();
     static std::optional<Qt::Key> KeyForAction(ControllerNavAction action);
 
@@ -85,6 +87,8 @@ private:
     bool home_pressed{};
     bool home_chord_used{};
     std::chrono::steady_clock::time_point home_press_time{};
+    std::optional<ControllerNavAction> held_dpad{};
+    std::optional<ControllerNavAction> held_stick{};
     std::optional<ControllerNavAction> held_direction{};
     QTimer repeat_delay_timer;
     QTimer repeat_interval_timer;

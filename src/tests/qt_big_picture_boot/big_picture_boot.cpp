@@ -187,9 +187,9 @@ private slots:
         overlay.resize(1920, 1080);
         overlay.SetMarkImage(mark);
         overlay.SetGames({});
-        QCOMPARE(overlay.TotalDuration(), 3.75);
-        QCOMPARE(SkipTarget(0), 1.94);
-        QCOMPARE(SkipTarget(0, 2.0), 3.75);
+        QVERIFY(std::abs(overlay.TotalDuration() - 2.76) < 1e-6);
+        QVERIFY(std::abs(SkipTarget(0) - 1.94) < 1e-6);
+        QVERIFY(std::abs(SkipTarget(0, 2.0) - 2.76) < 1e-6);
         const auto blank = Frame(overlay, 0);
         CheckCorners(blank);
         QVERIFY(InkBounds(blank, blank.rect()).isEmpty());
@@ -258,10 +258,10 @@ private slots:
         painter.end();
         overlay.SetMarkImage(padded);
         overlay.SetGames(Library(10));
-        QCOMPARE(overlay.TotalDuration(), 8.8);
-        QCOMPARE(SkipTarget(10), 6.99);
-        QCOMPARE(SkipTarget(10, 6.99), 8.8);
-        QCOMPARE(SkipTarget(10, 7.0), 8.8);
+        QVERIFY(std::abs(overlay.TotalDuration() - 7.81) < 1e-6);
+        QVERIFY(std::abs(SkipTarget(10) - 6.99) < 1e-6);
+        QVERIFY(std::abs(SkipTarget(10, 6.99) - 7.81) < 1e-6);
+        QVERIFY(std::abs(SkipTarget(10, 7.0) - 7.81) < 1e-6);
         const QPointF mark_target(49, 47);
         const QPointF name_target(140, 47);
         overlay.SetDockTarget(mark_target, 36, name_target, 24);
@@ -383,7 +383,7 @@ private slots:
         overlay.Skip();
         QCOMPARE(skipped.count(), 6);
         QCOMPARE(finished.count(), 6);
-        QCOMPARE(overlay.CurrentTime(), 8.8);
+        QVERIFY(std::abs(overlay.CurrentTime() - 7.81) < 1e-6);
     }
 
     void wallClock() {
@@ -398,11 +398,11 @@ private slots:
         QVERIFY(!overlay.IsRunning());
         QCOMPARE(finished.count(), 0);
         overlay.Start();
-        overlay.Seek(3.71);
+        overlay.Seek(overlay.TotalDuration() - 0.04);
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 500);
         QVERIFY(overlay.IsFinished());
         QVERIFY(!overlay.IsRunning());
-        QCOMPARE(overlay.CurrentTime(), 3.75);
+        QCOMPARE(overlay.CurrentTime(), overlay.TotalDuration());
         QCOMPARE(skipped.count(), 0);
     }
 

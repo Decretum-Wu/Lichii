@@ -293,6 +293,7 @@ private:
     QWidget* navigation;
     QScrollArea* rail_scroll;
     QWidget* phone_strip = nullptr;
+    QScrollArea* phone_pill_scroll = nullptr;
     QHBoxLayout* phone_pills = nullptr;
     QAbstractButton* phone_back = nullptr;
     BigPictureCueBar* cue_bar = nullptr;

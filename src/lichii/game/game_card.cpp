@@ -72,7 +72,8 @@ QSize GameCard::UpdateSize(QSize available, bool carousel) {
         const int cell_w = std::max(96, usable / 3);
         icon_size = std::clamp(cell_w - 20, 72, 128);
         tile_size = icon_size + 8;
-        cell_size = {cell_w, tile_size + (show_name ? 22 : 0) + 16};
+        cell_size = {cell_w,
+                     tile_size + (show_name ? 22 : 0) + (BadgeBelow() ? BadgeRow : 0) + 16};
         return cell_size;
     }
     // Automatic artwork keeps one size, like the chrome around it, so a larger window shows more

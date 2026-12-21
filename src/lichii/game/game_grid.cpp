@@ -198,7 +198,8 @@ void GameGrid::scrollContentsBy(int dx, int dy) {
 // Once scrolled, tiles stop at the header's bottom edge instead of sliding under its text; at the
 // top the first row's glow still reaches up under the header.
 void GameGrid::ClipUnderHeader() {
-    if (mode != Mode::Grid) {
+    if (mode != Mode::Grid || form_factor != Spotlight::BigPictureFormFactor::Desktop) {
+        viewport()->clearMask();
         return;
     }
     const int top = std::min(verticalOffset(), HeaderOverlap);

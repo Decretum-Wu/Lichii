@@ -729,6 +729,16 @@ private slots:
         QApplication::processEvents();
         QCOMPARE(prefs.size(), QSize(390, 844));
         QVERIFY(second->isVisible() && !graphics->isVisible());
+        QVERIFY(second->isChecked());
+        QVERIFY(nav.HandleAction(NavAction::PagePrev));
+        QVERIFY(first->isChecked() && !prefs.vsync.isVisible());
+        QVERIFY(InView(first, area));
+        QVERIFY(nav.HandleAction(NavAction::PageNext));
+        QVERIFY(second->isChecked() && prefs.vsync.isVisible());
+        for (int i = 0; i < 4; ++i) {
+            QVERIFY(nav.HandleAction(NavAction::PageNext));
+        }
+        QVERIFY(last->isChecked() && InView(last, area));
     }
 
     void settingsNavigation() {

@@ -271,7 +271,7 @@ void Hero::resizeEvent(QResizeEvent* event) {
             : form_factor == BigPictureFormFactor::TV
                   ? std::max(28, height() - 250)
                   : form_factor == BigPictureFormFactor::Phone
-                        ? std::max(16, height() - 176)
+                        ? std::max(12, height() - 186)
                         : std::max(20, height() - 210);
     auto* column = static_cast<QVBoxLayout*>(layout());
     const int side = form_factor == BigPictureFormFactor::TV       ? 96

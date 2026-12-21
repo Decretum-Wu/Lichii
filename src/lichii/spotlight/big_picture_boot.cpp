@@ -233,12 +233,13 @@ TilePose EvaluateTile(const Track& track, double t, const MarkPose& mark, Profil
 }
 
 double Duration(int game_count) {
-    return game_count > 0 ? 8.8 : 3.75;
+    return game_count > 0 ? 7.81 : 7.81 - MarkOnlyOffset;
 }
 
 double SkipTarget(int game_count, double current) {
     const double duration = Duration(game_count);
-    return current + 1.81 < duration ? duration - 1.81 : duration;
+    constexpr double DissolveLead = 0.82;
+    return current + DissolveLead < duration ? duration - DissolveLead : duration;
 }
 
 } // namespace CurrentBootMath

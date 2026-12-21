@@ -1404,8 +1404,10 @@ bool GameList::eventFilter(QObject* obj, QEvent* event) {
     if (obj == m_currentView->viewport() && event->type() == QEvent::Wheel) {
         QWheelEvent* wheelEvent = static_cast<QWheelEvent*>(event);
 
-        const bool horizontal = game_list_mode == Settings::GameListMode::CarouselView ||
-                                (wheelEvent->modifiers() & Qt::ShiftModifier);
+        const bool wrapping_carousel = carousel_view != nullptr && carousel_view->isWrapping();
+        const bool horizontal =
+            (game_list_mode == Settings::GameListMode::CarouselView && !wrapping_carousel) ||
+            (wheelEvent->modifiers() & Qt::ShiftModifier);
 
         const QPoint pixels = wheelEvent->pixelDelta();
         const QPoint delta = pixels.isNull() ? wheelEvent->angleDelta() : pixels;

@@ -624,6 +624,12 @@ void Launcher::SetLibraryAvailable(bool available) {
     library_available = available;
     library_stack->setCurrentIndex(available ? 1 : 0);
     library->raise();
+    if (boot_overlay != nullptr && boot_overlay->isVisible()) {
+        boot_overlay->raise();
+    }
+    if (bp_menu != nullptr && bp_menu->isVisible()) {
+        bp_menu->raise();
+    }
     if (!available) {
         UpdateSelection({}, 0);
     }

@@ -1431,6 +1431,15 @@ void MainWindow::InitializeWidgets() {
                     if (!big_picture_active || big_picture_nav == nullptr) {
                         return;
                     }
+                    const bool app_active =
+                        isActiveWindow() ||
+                        (render_window != nullptr && render_window->isActiveWindow()) ||
+                        QApplication::activeWindow() != nullptr ||
+                        QApplication::activeModalWidget() != nullptr ||
+                        QApplication::activePopupWidget() != nullptr;
+                    if (!app_active) {
+                        return;
+                    }
                     if (launcher->IsBigPictureBootRunning()) {
                         switch (action) {
                         case ControllerNavAction::Confirm:
@@ -5456,6 +5465,7 @@ void MainWindow::SetBigPictureMode(bool enabled, bool play_boot) {
         return;
     }
     big_picture_active = enabled;
+    const u64 boot_generation = ++big_picture_boot_generation;
 
     if (auto* nav = game_list->Navigation()) {
         nav->SetBigPictureEnabled(enabled);
@@ -5497,8 +5507,9 @@ void MainWindow::SetBigPictureMode(bool enabled, bool play_boot) {
         if (play_boot && UISettings::values.big_picture_boot_animation.GetValue()) {
             if (game_list->IsPopulating()) {
                 auto started = std::make_shared<bool>(false);
-                auto launch_boot = [this, started] {
-                    if (*started || !big_picture_active || emulation_running) {
+                auto launch_boot = [this, started, boot_generation] {
+                    if (*started || !big_picture_active || emulation_running ||
+                        boot_generation != big_picture_boot_generation) {
                         return;
                     }
                     *started = true;

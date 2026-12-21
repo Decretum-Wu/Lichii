@@ -649,6 +649,7 @@ private:
         bool valid = false;
     } desktop_before_big_picture;
     bool restore_desktop_after_emulation = false;
+    u64 big_picture_boot_generation = 0;
     LoadingScreen* loading_screen = nullptr;
     QTimer shutdown_timer;
     QTimer emu_terminate_timer;
