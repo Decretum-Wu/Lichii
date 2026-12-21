@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <QApplication>
+#include <QComboBox>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
@@ -10,12 +11,14 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
 #include <QRandomGenerator>
 #include <QScrollArea>
 #include <QScroller>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QSignalSpy>
 #include <QStandardItemModel>
 #include <QTest>
@@ -1134,6 +1137,52 @@ private slots:
         QVERIFY(nav.HandleAction(NavAction::Confirm));
         QCOMPARE(selected.count(), 1);
         QVERIFY(!home.more.isVisible());
+    }
+
+    void menuExecReturnsSelection() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QMenu menu(&home);
+        auto* child = menu.addMenu(u"Options"_s);
+        auto* choice = child->addAction(u"Apply"_s);
+        QSignalSpy activated(choice, &QAction::triggered);
+        QTimer::singleShot(0, &menu, [&] {
+            home.nav.HandleAction(NavAction::Down);
+            home.nav.HandleAction(NavAction::Confirm);
+            home.nav.HandleAction(NavAction::Confirm);
+        });
+        QTimer::singleShot(1000, &menu, &QMenu::close);
+        QCOMPARE(menu.exec(home.mapToGlobal(QPoint{50, 50})), choice);
+        QCOMPARE(activated.count(), 1);
+    }
+
+    void comboPopup() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QComboBox combo(&home);
+        combo.addItems({u"First"_s, u"Second"_s});
+        combo.show();
+        combo.setFocus();
+        QVERIFY(home.nav.HandleAction(NavAction::Confirm));
+        QVERIFY(combo.view()->isVisible());
+        QVERIFY(home.nav.HandleAction(NavAction::Down));
+        QVERIFY(home.nav.HandleAction(NavAction::Confirm));
+        QCOMPARE(combo.currentIndex(), 1);
+        QVERIFY(!combo.view()->isVisible());
+        QVERIFY(home.nav.HandleAction(NavAction::Confirm));
+        QVERIFY(home.nav.HandleAction(NavAction::Up));
+        QVERIFY(home.nav.HandleAction(NavAction::Back));
+        QVERIFY(!combo.view()->isVisible());
+        QCOMPARE(combo.currentIndex(), 1);
+    }
+
+    void overlayBackWithEscapeShortcut() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QShortcut shortcut(QKeySequence(Qt::Key_Escape), &home.menu);
+        QSignalSpy triggered(&shortcut, &QShortcut::activated);
+        QVERIFY(home.nav.HandleAction(NavAction::Guide));
+        QVERIFY(home.menu.isVisible());
+        QVERIFY(home.nav.HandleAction(NavAction::Back));
+        QVERIFY(!home.menu.isVisible());
+        QCOMPARE(triggered.count(), 0);
     }
 
     void homeShortcuts() {

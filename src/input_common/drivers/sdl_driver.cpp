@@ -945,6 +945,15 @@ std::shared_ptr<SDLJoystick> SDLDriver::GetSDLJoystickBySDLID(SDL_JoystickID sdl
     return *vec_it;
 }
 
+Common::ParamPackage SDLDriver::GetGamepadDevice(SDL_JoystickID id) {
+    if (const auto joystick = GetSDLJoystickBySDLID(id)) {
+        return Common::ParamPackage{{"engine", GetEngineName()},
+                                    {"guid", joystick->GetGUID().RawString()},
+                                    {"port", std::to_string(joystick->GetPort())}};
+    }
+    return {};
+}
+
 std::shared_ptr<SDLJoystick> SDLDriver::GetSDLJoystickByGamepadID(SDL_JoystickID sdl_id) {
     auto* const sdl_gamepad = SDL_GetGamepadFromID(sdl_id);
     if (sdl_gamepad == nullptr) {

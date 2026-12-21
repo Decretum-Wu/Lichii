@@ -4,6 +4,7 @@
 #pragma once
 
 #include <chrono>
+#include <memory>
 #include <mutex>
 #include <optional>
 
@@ -13,6 +14,10 @@
 
 #include "common/input.h"
 #include "common/settings_input.h"
+
+namespace InputCommon {
+class InputSubsystem;
+}
 
 namespace Core::HID {
 using ButtonValues = std::array<Common::Input::ButtonStatus, Settings::NativeButton::NumButtons>;
@@ -50,7 +55,7 @@ public:
 
     /// Enables Big Picture semantic actions, solo Guide overlay press, and held-direction repeat.
     /// Off by default so desktop controller navigation remains identical to ordinary desktop mode.
-    void SetBigPictureEnabled(bool enabled);
+    void SetBigPictureEnabled(bool enabled, InputCommon::InputSubsystem& input);
 
     /// Emits a navigation action directly (used for virtual controller input and tests).
     void DispatchAction(ControllerNavAction action);
@@ -60,6 +65,8 @@ signals:
     void TriggerAction(ControllerNavAction action);
 
 private:
+    class Gamepads;
+    std::unique_ptr<Gamepads> gamepads;
     void QueueAction(ControllerNavAction action);
     void QueueKeyboardEvent(Qt::Key key);
     void TriggerButton(Settings::NativeButton::Values native_button, Qt::Key key,
@@ -77,8 +84,8 @@ private:
 
     std::mutex mutex;
 
-    Core::HID::EmulatedController* player1_controller;
-    Core::HID::EmulatedController* handheld_controller;
+    Core::HID::EmulatedController* player1_controller{};
+    Core::HID::EmulatedController* handheld_controller{};
     Core::HID::ButtonValues button_values{};
     Core::HID::SticksValues stick_values{};
 
@@ -92,6 +99,7 @@ private:
     std::optional<ControllerNavAction> held_dpad{};
     std::optional<ControllerNavAction> held_stick{};
     std::optional<ControllerNavAction> held_direction{};
+    std::optional<ControllerNavAction> gamepad_direction{};
     QTimer repeat_delay_timer;
     QTimer repeat_interval_timer;
 };

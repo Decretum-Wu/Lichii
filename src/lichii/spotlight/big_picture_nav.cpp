@@ -121,7 +121,8 @@ QWidget* FindVisibleOverlay(QWidget* root) {
         return nullptr;
     }
     for (const auto& name :
-         {QStringLiteral("spotlightInGameMenu"), QStringLiteral("spotlightBigPictureMenu")}) {
+         {QStringLiteral("spotlightInGameMenu"), QStringLiteral("spotlightBigPictureMenu"),
+          QStringLiteral("spotlightModStore")}) {
         const auto overlays = root->findChildren<QWidget*>(name);
         for (auto* overlay : overlays) {
             if (overlay != nullptr && overlay->isVisible()) {
@@ -224,10 +225,13 @@ void BigPictureNav::SendSyntheticKey(QWidget* target, Qt::Key key) {
         return;
     }
     QScopedValueRollback<bool> guard(dispatching_synthetic, true);
+    QPointer<QWidget> receiver{target};
     QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
     QCoreApplication::sendEvent(target, &press);
-    QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
-    QCoreApplication::sendEvent(target, &release);
+    if (receiver) {
+        QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+        QCoreApplication::sendEvent(receiver, &release);
+    }
 }
 
 void BigPictureNav::MarkKeyboardFocus(QWidget* widget) {
@@ -512,27 +516,15 @@ bool BigPictureNav::HandleMenuAction(QMenu* menu, ControllerNavAction action) {
         menu->setActiveAction(enabled_actions[next]);
         return true;
     }
-    case ControllerNavAction::Right: {
-        QAction* active = menu->activeAction();
-        if (active != nullptr && active->menu() != nullptr) {
-            QMenu* sub = active->menu();
-            const QRect act_rect = menu->actionGeometry(active);
-            sub->popup(menu->mapToGlobal(act_rect.topRight()));
-            const auto sub_actions = sub->actions();
-            for (QAction* sub_act : sub_actions) {
-                if (sub_act != nullptr && sub_act->isVisible() && sub_act->isEnabled() &&
-                    !sub_act->isSeparator()) {
-                    sub->setActiveAction(sub_act);
-                    break;
-                }
-            }
-        }
+    case ControllerNavAction::Right:
+        SendSyntheticKey(menu, Qt::Key_Right);
         return true;
-    }
     case ControllerNavAction::Left:
     case ControllerNavAction::Back: {
-        menu->close();
-        RestoreFocus();
+        SendSyntheticKey(menu, Qt::Key_Escape);
+        if (!QApplication::activePopupWidget()) {
+            RestoreFocus();
+        }
         return true;
     }
     case ControllerNavAction::Confirm: {
@@ -542,12 +534,10 @@ bool BigPictureNav::HandleMenuAction(QMenu* menu, ControllerNavAction action) {
             menu->setActiveAction(active);
         }
         if (active != nullptr) {
-            if (active->menu() != nullptr) {
-                return HandleMenuAction(menu, ControllerNavAction::Right);
+            SendSyntheticKey(menu, active->menu() ? Qt::Key_Right : Qt::Key_Return);
+            if (!QApplication::activePopupWidget() && !QApplication::activeModalWidget()) {
+                RestoreFocus();
             }
-            menu->close();
-            active->trigger();
-            RestoreFocus();
         }
         return true;
     }
@@ -650,7 +640,8 @@ bool BigPictureNav::HandleBack(QWidget* root, QWidget* focused) {
     }
     if (root != nullptr &&
         (root->objectName() == QStringLiteral("spotlightInGameMenu") ||
-         root->objectName() == QStringLiteral("spotlightBigPictureMenu"))) {
+         root->objectName() == QStringLiteral("spotlightBigPictureMenu") ||
+         root->objectName() == QStringLiteral("spotlightModStore"))) {
         SendSyntheticKey(root, Qt::Key_Escape);
         return true;
     }
@@ -899,6 +890,11 @@ void BigPictureNav::RefreshCues() {
 }
 
 bool BigPictureNav::eventFilter(QObject* watched, QEvent* event) {
+    if (dispatching_synthetic && event->type() == QEvent::ShortcutOverride &&
+        static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+        event->accept();
+        return true;
+    }
     if (!enabled || dispatching_synthetic) {
         return QObject::eventFilter(watched, event);
     }

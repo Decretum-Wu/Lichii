@@ -51,6 +51,7 @@ public:
     /// Get the nth joystick with the corresponding GUID
     std::shared_ptr<SDLJoystick> GetSDLJoystickBySDLID(SDL_JoystickID sdl_id);
     std::shared_ptr<SDLJoystick> GetSDLJoystickByGamepadID(SDL_JoystickID sdl_id);
+    Common::ParamPackage GetGamepadDevice(SDL_JoystickID id);
 
     /**
      * Check how many identical joysticks (by guid) were connected before the one with sdl_id and so

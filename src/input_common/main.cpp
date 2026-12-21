@@ -465,6 +465,14 @@ std::vector<Common::ParamPackage> InputSubsystem::GetInputDevices() const {
     return impl->GetInputDevices();
 }
 
+Common::ParamPackage InputSubsystem::GetGamepadDevice([[maybe_unused]] std::uint32_t instance) const {
+#ifdef HAVE_SDL3
+    return impl->sdl->GetGamepadDevice(instance);
+#else
+    return {};
+#endif
+}
+
 AnalogMapping InputSubsystem::GetAnalogMappingForDevice(const Common::ParamPackage& device) const {
     return impl->GetAnalogMappingForDevice(device);
 }

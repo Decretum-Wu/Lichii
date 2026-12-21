@@ -624,7 +624,7 @@ ConfigurePerGame::ConfigurePerGame(QWidget* parent, u64 title_id_, const std::st
     ui->footer->setVisible(system.IsPoweredOn());
     BuildSettings();
     UpdateIconPreview({});
-    ConfigurationShared::FitToScreen(this, QSize(1280, 800));
+    ConfigurationShared::FitSettingsToScreen(this);
 }
 
 void ConfigurePerGame::BuildSettings() {

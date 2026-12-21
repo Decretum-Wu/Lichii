@@ -428,7 +428,7 @@ ConfigureDialog::ConfigureDialog(QWidget* parent, HotkeyRegistry& registry_,
         sync();
     }
     BuildSettings();
-    ConfigurationShared::FitToScreen(this, QSize(1280, 800));
+    ConfigurationShared::FitSettingsToScreen(this);
 }
 
 ConfigureDialog::~ConfigureDialog() = default;
@@ -2474,6 +2474,9 @@ bool ConfigureDialog::OpenGetStarted(int controls, const QList<PresetCard*>& pre
                                          input_tab->PlayerConnected(0)->isChecked(),
                                      .presets = presets,
                                  });
+    if (isFullScreen()) {
+        ConfigurationShared::FitSettingsToScreen(&wizard);
+    }
     wizard.exec();
     if (wizard.MapButtonsRequested()) {
         settings_page->SetCategory(controls);

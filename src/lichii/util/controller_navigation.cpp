@@ -1,12 +1,19 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+#include <bitset>
+#include <map>
+#include <QDialog>
 #include <QMetaObject>
 #include <QWidget>
+#include <SDL3/SDL.h>
 
 #include "common/settings_input.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
+#include "input_common/main.h"
+#include "lichii/spotlight/big_picture.h"
 #include "lichii/util/controller_navigation.h"
 
 namespace {
@@ -15,8 +22,184 @@ constexpr int RepeatIntervalMs = 110;
 constexpr auto GuideMaxTapDuration = std::chrono::milliseconds(800);
 } // namespace
 
+class ControllerNavigation::Gamepads final : public QObject {
+public:
+    Gamepads(ControllerNavigation& owner_, InputCommon::InputSubsystem& input_)
+        : owner{owner_}, input{input_} {
+        SDL_AddEventWatch(Watch, this);
+    }
+
+    ~Gamepads() override {
+        SDL_RemoveEventWatch(Watch, this);
+    }
+
+private:
+    struct Pad {
+        std::bitset<SDL_GAMEPAD_BUTTON_COUNT> buttons;
+        int x{};
+        int y{};
+        bool chord{};
+        std::chrono::steady_clock::time_point guide_down{};
+        std::optional<ControllerNavAction> direction;
+
+        std::optional<ControllerNavAction> Direction() const {
+            if (buttons[SDL_GAMEPAD_BUTTON_GUIDE]) {
+                return {};
+            }
+            if (buttons[SDL_GAMEPAD_BUTTON_DPAD_DOWN]) {
+                return ControllerNavAction::Down;
+            }
+            if (buttons[SDL_GAMEPAD_BUTTON_DPAD_UP]) {
+                return ControllerNavAction::Up;
+            }
+            if (buttons[SDL_GAMEPAD_BUTTON_DPAD_LEFT]) {
+                return ControllerNavAction::Left;
+            }
+            if (buttons[SDL_GAMEPAD_BUTTON_DPAD_RIGHT]) {
+                return ControllerNavAction::Right;
+            }
+            const int threshold = direction ? 12000 : 18000;
+            if (std::max(std::abs(x), std::abs(y)) < threshold) {
+                return {};
+            }
+            if (std::abs(x) > std::abs(y)) {
+                return x > 0 ? ControllerNavAction::Right : ControllerNavAction::Left;
+            }
+            return y > 0 ? ControllerNavAction::Down : ControllerNavAction::Up;
+        }
+    };
+
+    static bool SDLCALL Watch(void* data, SDL_Event* event) {
+        auto* self = static_cast<Gamepads*>(data);
+        const auto post = [self](auto fn) {
+            QMetaObject::invokeMethod(self, fn, Qt::QueuedConnection);
+        };
+        switch (event->type) {
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        case SDL_EVENT_GAMEPAD_BUTTON_UP:
+            post([self, button = event->gbutton] { self->Button(button); });
+            break;
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+            if (event->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX ||
+                event->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
+                post([self, axis = event->gaxis] {
+                    auto& pad = self->pads[axis.which];
+                    (axis.axis == SDL_GAMEPAD_AXIS_LEFTX ? pad.x : pad.y) = axis.value;
+                    self->Move(axis.which, pad);
+                });
+            }
+            break;
+        case SDL_EVENT_GAMEPAD_REMOVED:
+            post([self, id = event->gdevice.which] {
+                self->pads.erase(id);
+                self->Release(id);
+            });
+            break;
+        }
+        return true;
+    }
+
+    bool Unassigned(SDL_JoystickID id) const {
+        const auto device = input.GetGamepadDevice(id);
+        if (!device.Has("guid")) {
+            return false;
+        }
+        const auto matches = [&device](const Common::ParamPackage& other) {
+            return other.Get("engine", "") == "sdl" &&
+                   other.Get("guid", "") == device.Get("guid", "") &&
+                   other.Get("port", 0) == device.Get("port", 0);
+        };
+        return !std::ranges::any_of(owner.player1_controller->GetMappedDevices(), matches) &&
+               !std::ranges::any_of(owner.handheld_controller->GetMappedDevices(), matches);
+    }
+
+    void Release(SDL_JoystickID id) {
+        if (repeating == id) {
+            repeating = 0;
+            std::scoped_lock lock{owner.mutex};
+            owner.gamepad_direction.reset();
+            owner.SyncHeldDirection();
+        }
+    }
+
+    void Move(SDL_JoystickID id, Pad& pad) {
+        const auto next = pad.Direction();
+        if (pad.direction == next) {
+            return;
+        }
+        pad.direction = next;
+        if (!next || !Unassigned(id)) {
+            Release(id);
+            return;
+        }
+        repeating = id;
+        std::scoped_lock lock{owner.mutex};
+        owner.gamepad_direction = next;
+        owner.SyncHeldDirection();
+        owner.QueueAction(*next);
+    }
+
+    void Button(SDL_GamepadButtonEvent event) {
+        auto& pad = pads[event.which];
+        if (event.button >= pad.buttons.size() || pad.buttons[event.button] == event.down) {
+            return;
+        }
+        pad.buttons[event.button] = event.down;
+        Move(event.which, pad);
+        if (event.button == SDL_GAMEPAD_BUTTON_GUIDE) {
+            const auto now = std::chrono::steady_clock::now();
+            if (event.down) {
+                pad.guide_down = now;
+                pad.chord = pad.buttons.count() > 1;
+            } else if (!pad.chord && now - pad.guide_down <= GuideMaxTapDuration &&
+                       Unassigned(event.which)) {
+                owner.QueueAction(ControllerNavAction::Guide);
+            }
+            return;
+        }
+        if (pad.buttons[SDL_GAMEPAD_BUTTON_GUIDE]) {
+            pad.chord = true;
+            return;
+        }
+        if (!event.down || !Unassigned(event.which)) {
+            return;
+        }
+        switch (event.button) {
+        case SDL_GAMEPAD_BUTTON_EAST:
+            owner.QueueAction(ControllerNavAction::Confirm);
+            break;
+        case SDL_GAMEPAD_BUTTON_SOUTH:
+            owner.QueueAction(ControllerNavAction::Back);
+            break;
+        case SDL_GAMEPAD_BUTTON_NORTH:
+            owner.QueueAction(ControllerNavAction::ContextMenu);
+            break;
+        case SDL_GAMEPAD_BUTTON_WEST:
+            owner.QueueAction(ControllerNavAction::Search);
+            break;
+        case SDL_GAMEPAD_BUTTON_START:
+            owner.QueueAction(ControllerNavAction::Settings);
+            break;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+            owner.QueueAction(ControllerNavAction::PagePrev);
+            break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+            owner.QueueAction(ControllerNavAction::PageNext);
+            break;
+        }
+    }
+
+    ControllerNavigation& owner;
+    InputCommon::InputSubsystem& input;
+    std::map<SDL_JoystickID, Pad> pads;
+    SDL_JoystickID repeating{};
+};
+
 ControllerNavigation::ControllerNavigation(Core::HID::HIDCore& hid_core, QWidget* parent)
     : QObject(parent) {
+    if (Spotlight::IsBigPictureActive() && qobject_cast<QDialog*>(parent)) {
+        return;
+    }
     repeat_delay_timer.setSingleShot(true);
     repeat_delay_timer.setInterval(RepeatInitialDelayMs);
     repeat_interval_timer.setInterval(RepeatIntervalMs);
@@ -28,7 +211,7 @@ ControllerNavigation::ControllerNavigation(Core::HID::HIDCore& hid_core, QWidget
             dir = held_direction;
             bp = big_picture_enabled;
         }
-        if (bp && dir.has_value() && Settings::values.controller_navigation) {
+        if (bp && dir.has_value()) {
             emit TriggerAction(*dir);
             repeat_interval_timer.start();
         }
@@ -41,7 +224,7 @@ ControllerNavigation::ControllerNavigation(Core::HID::HIDCore& hid_core, QWidget
             dir = held_direction;
             bp = big_picture_enabled;
         }
-        if (bp && dir.has_value() && Settings::values.controller_navigation) {
+        if (bp && dir.has_value()) {
             emit TriggerAction(*dir);
         } else {
             repeat_interval_timer.stop();
@@ -64,6 +247,7 @@ ControllerNavigation::~ControllerNavigation() {
 }
 
 void ControllerNavigation::UnloadController() {
+    gamepads.reset();
     StopRepeat();
     if (is_controller_set) {
         player1_controller->DeleteCallback(player1_callback_key);
@@ -72,14 +256,17 @@ void ControllerNavigation::UnloadController() {
     }
 }
 
-void ControllerNavigation::SetBigPictureEnabled(bool enabled) {
+void ControllerNavigation::SetBigPictureEnabled(bool enabled, InputCommon::InputSubsystem& input) {
     {
         std::scoped_lock lock{mutex};
         big_picture_enabled = enabled;
         home_pressed = false;
         home_chord_used = false;
     }
-    if (!enabled) {
+    if (enabled) {
+        gamepads = std::make_unique<Gamepads>(*this, input);
+    } else {
+        gamepads.reset();
         StopRepeat();
     }
 }
@@ -118,6 +305,7 @@ void ControllerNavigation::StopRepeat() {
         std::scoped_lock lock{mutex};
         held_dpad.reset();
         held_stick.reset();
+        gamepad_direction.reset();
         held_direction.reset();
     }
     QMetaObject::invokeMethod(
@@ -143,7 +331,7 @@ void ControllerNavigation::SyncHeldDirection() {
     if (!big_picture_enabled) {
         return;
     }
-    const auto combined = held_dpad.has_value() ? held_dpad : held_stick;
+    const auto combined = gamepad_direction ? gamepad_direction : (held_dpad ? held_dpad : held_stick);
     if (held_direction == combined) {
         return;
     }
@@ -254,13 +442,6 @@ void ControllerNavigation::ControllerUpdateButton() {
         home_chord_used = false;
     }
 
-    if (!Settings::values.controller_navigation) {
-        held_dpad.reset();
-        held_stick.reset();
-        SyncHeldDirection();
-        return;
-    }
-
     std::optional<ControllerNavAction> active_dpad{};
     switch (controller_type) {
     case Core::HID::NpadStyleIndex::Fullkey:
@@ -312,7 +493,7 @@ void ControllerNavigation::ControllerUpdateButton() {
 }
 
 void ControllerNavigation::ControllerUpdateStick() {
-    if (!Settings::values.controller_navigation || home_pressed) {
+    if (home_pressed) {
         return;
     }
     const auto controller_type = player1_controller->GetNpadStyleIndex();

@@ -1428,7 +1428,8 @@ void MainWindow::InitializeWidgets() {
     if (auto* nav = game_list->Navigation()) {
         connect(nav, &ControllerNavigation::TriggerAction, this,
                 [this](ControllerNavAction action) {
-                    if (!big_picture_active || big_picture_nav == nullptr) {
+                    if (!big_picture_active || big_picture_nav == nullptr ||
+                        QWidget::keyboardGrabber() != nullptr) {
                         return;
                     }
                     const bool app_active =
@@ -1438,6 +1439,13 @@ void MainWindow::InitializeWidgets() {
                         QApplication::activeModalWidget() != nullptr ||
                         QApplication::activePopupWidget() != nullptr;
                     if (!app_active) {
+                        return;
+                    }
+                    if (auto* modal = QApplication::activeModalWidget();
+                        modal && modal->property("ownsControllerNavigation").toBool()) {
+                        if (auto* local = modal->findChild<ControllerNavigation*>()) {
+                            local->DispatchAction(action);
+                        }
                         return;
                     }
                     if (launcher->IsBigPictureBootRunning()) {
@@ -5477,7 +5485,7 @@ void MainWindow::SetBigPictureMode(bool enabled, bool play_boot) {
     const u64 boot_generation = ++big_picture_boot_generation;
 
     if (auto* nav = game_list->Navigation()) {
-        nav->SetBigPictureEnabled(enabled);
+        nav->SetBigPictureEnabled(enabled, *input_subsystem);
     }
 
     if (enabled) {
@@ -8591,7 +8599,9 @@ void MainWindow::UpdateInputDrivers() {
     if (!input_subsystem)
         return;
     input_subsystem->PumpEvents();
-    AutoAssignSingleController();
+    if (!big_picture_active) {
+        AutoAssignSingleController();
+    }
 }
 
 void MainWindow::AutoAssignSingleController() {
