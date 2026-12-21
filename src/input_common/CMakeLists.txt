@@ -9,6 +9,7 @@ add_library(input_common STATIC
     drivers/joycon2_ble.cpp
     drivers/joycon2_ble.h
     drivers/joycon2_ble_transport.h
+    drivers/joycon2_ble_winrt_lifecycle.h
     drivers/joycon2link.cpp
     drivers/joycon2link.h
     drivers/keyboard.cpp

@@ -36,6 +36,7 @@
 
 #include "common/logging.h"
 #include "input_common/drivers/joycon2_ble_transport.h"
+#include "input_common/drivers/joycon2_ble_winrt_lifecycle.h"
 
 namespace InputCommon {
 
@@ -85,7 +86,7 @@ struct WinRtConnection {
     std::mutex mutex;
     std::condition_variable cv;
     bool stopping{false};
-    bool connected{false};
+    WinRtConnectionLifecycle lifecycle; // Guarded by transport->mutex
 
     BluetoothLEDevice device{nullptr};
     GattSession session{nullptr};
@@ -153,6 +154,7 @@ public:
             std::scoped_lock lock{mutex};
             destroying = true;
             for (auto& [key, conn] : connections) {
+                conn->lifecycle.ExplicitCancel();
                 conn->RequestStop();
                 retired_connections.push_back(std::move(conn));
             }
@@ -283,6 +285,7 @@ public:
             std::scoped_lock lock{mutex};
             const auto it = connections.find(handle);
             if (it != connections.end()) {
+                it->second->lifecycle.ExplicitCancel();
                 it->second->RequestStop();
                 retired_connections.push_back(std::move(it->second));
                 connections.erase(it);
@@ -480,15 +483,19 @@ private:
         const std::weak_ptr<WinRtConnection> weak = conn;
 
         const auto fail = [&](std::string reason) {
-            const bool stopped = conn->IsStopping();
+            WinRtNotification notification = WinRtNotification::None;
             bool owned_by_worker = false;
             {
                 std::scoped_lock lock{mutex};
                 const auto it = connections.find(conn->handle);
                 if (it != connections.end() && it->second == conn) {
-                    owned_by_worker = true;
-                    retired_connections.push_back(std::move(it->second));
-                    connections.erase(it);
+                    notification = conn->lifecycle.WorkerFail();
+                    if (notification != WinRtNotification::None) {
+                        owned_by_worker = true;
+                        conn->RequestStop();
+                        retired_connections.push_back(std::move(it->second));
+                        connections.erase(it);
+                    }
                 }
             }
             // reaper_thread is the sole owner that joins connect_thread and closes WinRT handles.
@@ -496,7 +503,7 @@ private:
                 reaper_cv.notify_all();
             }
             winrt::uninit_apartment();
-            if (owned_by_worker && !stopped) {
+            if (notification == WinRtNotification::ConnectFailed) {
                 JoyCon2BleTransportCallbacks cb;
                 {
                     std::scoped_lock lock{cb_mutex};
@@ -588,40 +595,37 @@ private:
                     if (!locked) {
                         return;
                     }
-                    bool was_connected = false;
-                    {
-                        std::scoped_lock lock{locked->mutex};
-                        if (locked->stopping) {
-                            return;
-                        }
-                        was_connected = locked->connected;
-                        locked->stopping = true;
-                    }
-                    locked->cv.notify_all();
-                    bool removed_active = false;
+                    WinRtDisconnectResult result{};
                     {
                         std::scoped_lock lock{mutex};
                         const auto it = connections.find(locked->handle);
                         if (it != connections.end() && it->second == locked) {
-                            removed_active = true;
-                            retired_connections.push_back(std::move(it->second));
-                            connections.erase(it);
+                            result = locked->lifecycle.StatusDisconnected();
+                            if (result.retired) {
+                                locked->RequestStop();
+                                retired_connections.push_back(std::move(it->second));
+                                connections.erase(it);
+                            }
                         }
                     }
-                    if (!removed_active) {
+                    if (!result.retired) {
                         return;
                     }
                     reaper_cv.notify_all();
+                    if (result.notification == WinRtNotification::None) {
+                        return;
+                    }
                     JoyCon2BleTransportCallbacks cb;
                     {
                         std::scoped_lock lock{cb_mutex};
                         cb = callbacks;
                     }
-                    if (was_connected) {
+                    if (result.notification == WinRtNotification::Disconnected) {
                         if (cb.on_disconnected) {
                             cb.on_disconnected(locked->handle, "Bluetooth connection lost.");
                         }
-                    } else if (cb.on_connect_failed) {
+                    } else if (result.notification == WinRtNotification::ConnectFailed &&
+                               cb.on_connect_failed) {
                         cb.on_connect_failed(locked->handle, "Bluetooth connection lost.");
                     }
                 });
@@ -630,27 +634,45 @@ private:
             if (conn->device.ConnectionStatus() == BluetoothConnectionStatus::Disconnected) {
                 return fail("Bluetooth connection lost.");
             }
-            bool stopping_now = false;
-            {
-                std::scoped_lock lock{conn->mutex};
-                stopping_now = conn->stopping;
-                if (!stopping_now) {
-                    conn->connected = true;
-                }
+        } catch (const winrt::hresult_error& err) {
+            return fail(winrt::to_string(err.message()));
+        }
+        bool begin_connected = false;
+        {
+            std::scoped_lock lock{mutex};
+            const auto it = connections.find(conn->handle);
+            if (it != connections.end() && it->second == conn) {
+                begin_connected = conn->lifecycle.BeginConnectedNotification();
             }
-            if (stopping_now) {
-                return fail({});
-            }
-            JoyCon2BleTransportCallbacks cb;
+        }
+        if (!begin_connected) {
+            // Already retired by explicit Disconnect() or ConnectionStatusChanged().
+            winrt::uninit_apartment();
+            return;
+        }
+        JoyCon2BleTransportCallbacks cb;
+        {
+            std::scoped_lock lock{cb_mutex};
+            cb = callbacks;
+        }
+        if (cb.on_connected) {
+            cb.on_connected(conn->handle, conn->side);
+        }
+        WinRtNotification deferred = WinRtNotification::None;
+        {
+            std::scoped_lock lock{mutex};
+            const auto it = connections.find(conn->handle);
+            const bool replaced = it != connections.end() && it->second != conn;
+            deferred = conn->lifecycle.FinishConnectedNotification(destroying || replaced);
+        }
+        if (deferred == WinRtNotification::Disconnected) {
             {
                 std::scoped_lock lock{cb_mutex};
                 cb = callbacks;
             }
-            if (cb.on_connected) {
-                cb.on_connected(conn->handle, conn->side);
+            if (cb.on_disconnected) {
+                cb.on_disconnected(conn->handle, "Bluetooth connection lost.");
             }
-        } catch (const winrt::hresult_error& err) {
-            return fail(winrt::to_string(err.message()));
         }
         winrt::uninit_apartment();
     }

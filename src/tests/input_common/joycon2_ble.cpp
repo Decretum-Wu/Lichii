@@ -15,6 +15,7 @@
 #include "common/input.h"
 #include "common/settings_input.h"
 #include "input_common/drivers/joycon2_ble.h"
+#include "input_common/drivers/joycon2_ble_winrt_lifecycle.h"
 #include "input_common/helpers/switch2_protocol.h"
 
 namespace {
@@ -393,4 +394,90 @@ TEST_CASE("JoyCon2Ble: RetryMotion starts fresh fallback window and keeps hand c
     std::this_thread::sleep_for(std::chrono::milliseconds{160});
     driver.Tick();
     REQUIRE(driver.GetSnapshot().left.motion_status == JoyCon2MotionStatus::ButtonsOnly);
+}
+
+TEST_CASE("WinRtConnectionLifecycle: competing setup, disconnect, and cancel orders",
+          "[input_common]") {
+    SECTION("Worker fail wins retirement before status disconnect during setup") {
+        WinRtConnectionLifecycle life;
+        REQUIRE(life.WorkerFail() == WinRtNotification::ConnectFailed);
+        REQUIRE(life.Phase() == WinRtConnectionPhase::Retired);
+        const auto status = life.StatusDisconnected();
+        REQUIRE_FALSE(status.retired);
+        REQUIRE(status.notification == WinRtNotification::None);
+        REQUIRE_FALSE(life.ExplicitCancel());
+    }
+
+    SECTION("Status disconnect wins retirement before worker fail or connected transition") {
+        WinRtConnectionLifecycle life;
+        const auto status = life.StatusDisconnected();
+        REQUIRE(status.retired);
+        REQUIRE(status.notification == WinRtNotification::ConnectFailed);
+        REQUIRE(life.Phase() == WinRtConnectionPhase::Retired);
+        REQUIRE(life.WorkerFail() == WinRtNotification::None);
+        REQUIRE_FALSE(life.BeginConnectedNotification());
+        REQUIRE_FALSE(life.ExplicitCancel());
+    }
+
+    SECTION("Explicit cancel during setup stays silent across racing fail and status callbacks") {
+        WinRtConnectionLifecycle life;
+        REQUIRE(life.ExplicitCancel());
+        REQUIRE(life.Phase() == WinRtConnectionPhase::Retired);
+        REQUIRE(life.WorkerFail() == WinRtNotification::None);
+        const auto status = life.StatusDisconnected();
+        REQUIRE_FALSE(status.retired);
+        REQUIRE(status.notification == WinRtNotification::None);
+        REQUIRE_FALSE(life.BeginConnectedNotification());
+    }
+
+    SECTION("Status disconnect during on_connected defers Disconnected until callback returns") {
+        WinRtConnectionLifecycle life;
+        REQUIRE(life.BeginConnectedNotification());
+        REQUIRE(life.Phase() == WinRtConnectionPhase::NotifyingConnected);
+        const auto status = life.StatusDisconnected();
+        REQUIRE(status.retired);
+        REQUIRE(status.notification == WinRtNotification::None);
+        REQUIRE(life.FinishConnectedNotification(/*suppress_deferred=*/false) ==
+                WinRtNotification::Disconnected);
+        REQUIRE(life.FinishConnectedNotification(/*suppress_deferred=*/false) ==
+                WinRtNotification::None);
+    }
+
+    SECTION("Deferred disconnect is suppressed when destroying or handle replaced") {
+        WinRtConnectionLifecycle life;
+        REQUIRE(life.BeginConnectedNotification());
+        const auto status = life.StatusDisconnected();
+        REQUIRE(status.retired);
+        REQUIRE(status.notification == WinRtNotification::None);
+        REQUIRE(life.FinishConnectedNotification(/*suppress_deferred=*/true) ==
+                WinRtNotification::None);
+    }
+
+    SECTION("Explicit cancel during on_connected stays silent") {
+        WinRtConnectionLifecycle life;
+        REQUIRE(life.BeginConnectedNotification());
+        REQUIRE(life.ExplicitCancel());
+        const auto status = life.StatusDisconnected();
+        REQUIRE_FALSE(status.retired);
+        REQUIRE(status.notification == WinRtNotification::None);
+        REQUIRE(life.FinishConnectedNotification(/*suppress_deferred=*/false) ==
+                WinRtNotification::None);
+    }
+
+    SECTION("Normal connect then remote disconnect emits Disconnected once") {
+        WinRtConnectionLifecycle life;
+        REQUIRE(life.BeginConnectedNotification());
+        REQUIRE(life.FinishConnectedNotification(/*suppress_deferred=*/false) ==
+                WinRtNotification::None);
+        REQUIRE(life.Phase() == WinRtConnectionPhase::Connected);
+
+        const auto first = life.StatusDisconnected();
+        REQUIRE(first.retired);
+        REQUIRE(first.notification == WinRtNotification::Disconnected);
+
+        const auto second = life.StatusDisconnected();
+        REQUIRE_FALSE(second.retired);
+        REQUIRE(second.notification == WinRtNotification::None);
+        REQUIRE_FALSE(life.ExplicitCancel());
+    }
 }
