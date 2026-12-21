@@ -36,12 +36,60 @@ GameGrid::GameGrid(QWidget* parent, Mode mode_)
             qOverload<>(&QWidget::update));
 }
 
+bool GameGrid::IsBigPictureCarousel() const {
+    return mode == Mode::Carousel && form_factor != Spotlight::BigPictureFormFactor::Desktop &&
+           form_factor != Spotlight::BigPictureFormFactor::Phone;
+}
+
+void GameGrid::SyncActiveCarouselItem(const QModelIndex& index, bool ensure_visible) {
+    m_gameCard->SetActiveIndex(index);
+    if (!IsBigPictureCarousel()) {
+        return;
+    }
+    doItemsLayout();
+    if (ensure_visible && index.isValid()) {
+        scrollTo(index, QAbstractItemView::EnsureVisible);
+    }
+    viewport()->update();
+}
+
+void GameGrid::setModel(QAbstractItemModel* next_model) {
+    for (auto& conn : model_connections) {
+        disconnect(conn);
+    }
+    QListView::setModel(next_model);
+    if (next_model != nullptr) {
+        model_connections = {
+            connect(next_model, &QAbstractItemModel::modelReset, this,
+                    [this] { SyncActiveCarouselItem(currentIndex(), false); }),
+            connect(next_model, &QAbstractItemModel::layoutChanged, this,
+                    [this] { SyncActiveCarouselItem(currentIndex(), false); }),
+            connect(next_model, &QAbstractItemModel::rowsInserted, this,
+                    [this] { SyncActiveCarouselItem(currentIndex(), false); }),
+            connect(next_model, &QAbstractItemModel::rowsRemoved, this,
+                    [this] { SyncActiveCarouselItem(currentIndex(), false); }),
+        };
+    }
+    SyncActiveCarouselItem(currentIndex(), false);
+}
+
 void GameGrid::UpdateIconSize() {
     const bool carousel_row =
         mode == Mode::Carousel && form_factor != Spotlight::BigPictureFormFactor::Phone;
     const QSize cell = m_gameCard->UpdateSize(viewport()->size(), carousel_row);
-    if (gridSize() != cell) {
-        setGridSize(cell);
+    if (IsBigPictureCarousel()) {
+        setUniformItemSizes(false);
+        setSpacing(0);
+        if (gridSize().isValid()) {
+            setGridSize({});
+        }
+        m_gameCard->SetActiveIndex(currentIndex());
+        doItemsLayout();
+    } else {
+        setUniformItemSizes(true);
+        if (gridSize() != cell) {
+            setGridSize(cell);
+        }
     }
     viewport()->update();
 }
@@ -103,7 +151,8 @@ QModelIndex GameGrid::indexAt(const QPoint& point) const {
             ? point
             : point - QPoint(GameCard::HitShift, GameCard::HitShift);
     const QModelIndex index = QListView::indexAt(query);
-    return index.isValid() && m_gameCard->HitTest(point, visualRect(index)) ? index : QModelIndex{};
+    return index.isValid() && m_gameCard->HitTest(point, visualRect(index), index) ? index
+                                                                                   : QModelIndex{};
 }
 
 // A tile reaches HitShift past the bottom of its cell, so the view scrolls to the tile instead of
@@ -157,8 +206,23 @@ void GameGrid::dataChanged(const QModelIndex& top_left, const QModelIndex& botto
 
 void GameGrid::currentChanged(const QModelIndex& current, const QModelIndex& previous) {
     QListView::currentChanged(current, previous);
+    if (IsBigPictureCarousel()) {
+        SyncActiveCarouselItem(current, true);
+        return;
+    }
     UpdateEffects(previous);
     UpdateEffects(current);
+}
+
+void GameGrid::selectionChanged(const QItemSelection& selected, const QItemSelection& deselected) {
+    QListView::selectionChanged(selected, deselected);
+    if (IsBigPictureCarousel()) {
+        const QModelIndex active =
+            currentIndex().isValid()
+                ? currentIndex()
+                : (!selected.indexes().isEmpty() ? selected.indexes().first() : QModelIndex{});
+        SyncActiveCarouselItem(active, false);
+    }
 }
 
 bool GameGrid::viewportEvent(QEvent* event) {
@@ -198,7 +262,12 @@ bool GameGrid::viewportEvent(QEvent* event) {
 }
 
 void GameGrid::paintEvent(QPaintEvent* event) {
-    QPaintEvent reach(event->rect().adjusted(-GameCard::HitShift, -GameCard::HitShift, 0, 0));
+    const QRect area =
+        IsBigPictureCarousel()
+            ? event->rect().adjusted(-GameCard::EffectMargin, -GameCard::EffectMargin,
+                                     GameCard::EffectMargin, GameCard::EffectMargin)
+            : event->rect().adjusted(-GameCard::HitShift, -GameCard::HitShift, 0, 0);
+    QPaintEvent reach(area);
     QListView::paintEvent(&reach);
 }
 
@@ -227,7 +296,7 @@ void GameGrid::ClipUnderHeader() {
 void GameGrid::mousePressEvent(QMouseEvent* event) {
     const auto index = indexAt(event->pos());
     if (event->button() == Qt::LeftButton && index.isValid() &&
-        m_gameCard->PlayRect(visualRect(index)).contains(event->pos())) {
+        m_gameCard->PlayRect(visualRect(index), index).contains(event->pos())) {
         pending_play = index;
     }
     QListView::mousePressEvent(event);

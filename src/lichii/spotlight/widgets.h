@@ -167,6 +167,7 @@ class KeyCap : public QWidget {
 public:
     explicit KeyCap(QString text, QWidget* parent = nullptr);
     void SetText(QString text);
+    void SetScale(int font_px, int height_px, int pad_x = 8);
     QSize sizeHint() const override;
 
 protected:
@@ -174,6 +175,8 @@ protected:
 
 private:
     QString text;
+    int cap_height = 24;
+    int pad_x = 8;
 };
 
 } // namespace Spotlight

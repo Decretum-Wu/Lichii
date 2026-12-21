@@ -69,6 +69,20 @@ int GameCard::BigPictureCarouselGlowPad() const {
     return 14;
 }
 
+bool GameCard::IsBigPictureCarousel() const {
+    return carousel_mode && form_factor != BigPictureFormFactor::Desktop &&
+           form_factor != BigPictureFormFactor::Phone;
+}
+
+void GameCard::SetActiveIndex(const QModelIndex& index) {
+    active_index = index;
+}
+
+bool GameCard::IsActiveCarouselItem(const QModelIndex& index) const {
+    return index.isValid() &&
+           (index == active_index || (!active_index.isValid() && index.row() == 0));
+}
+
 int GameCard::BigPictureCarouselTileSize() const {
     const auto setting = UISettings::values.game_cover_size.GetValue();
     const bool tv = form_factor == BigPictureFormFactor::TV;
@@ -78,6 +92,20 @@ int GameCard::BigPictureCarouselTileSize() const {
     }
     const int pad = tv ? qRound(12.0 * tv_scale) : 8;
     return std::clamp(static_cast<int>(setting) + pad, 96, qRound(320.0 * tv_scale));
+}
+
+int GameCard::BigPictureCarouselRestingTileSize() const {
+    const auto setting = UISettings::values.game_cover_size.GetValue();
+    const bool tv = form_factor == BigPictureFormFactor::TV;
+    if (setting == UISettings::AutomaticGameIconSize) {
+        return tv ? qRound(204.0 * tv_scale) : 136;
+    }
+    const qreal ratio = tv ? (204.0 / 264.0) : (136.0 / 176.0);
+    return std::max(72, qRound(BigPictureCarouselTileSize() * ratio));
+}
+
+int GameCard::BigPictureCarouselGap() const {
+    return form_factor == BigPictureFormFactor::TV ? qRound(30.0 * tv_scale) : 20;
 }
 
 QSize GameCard::UpdateSize(QSize available, bool carousel) {
@@ -102,8 +130,7 @@ QSize GameCard::UpdateSize(QSize available, bool carousel) {
         const int frame_pad = tv ? qRound(12.0 * tv_scale) : 8;
         tile_size = BigPictureCarouselTileSize();
         icon_size = std::max(48, tile_size - frame_pad);
-        const int cell_gap = tv ? qRound(12.0 * tv_scale) : 8;
-        cell_size = {tile_size + cell_gap, tile_size + glow * 2};
+        cell_size = {tile_size + BigPictureCarouselGap(), tile_size + glow * 2};
         return cell_size;
     }
     // Automatic artwork keeps one size, like the chrome around it, so a larger window shows more
@@ -157,32 +184,49 @@ int GameCard::ContentHeight() const {
 }
 
 bool GameCard::TitleOnTile(const QModelIndex& index) const {
-    return !show_name && !index.data(GameListItemPath::HasIconRole).toBool();
+    return (!show_name || IsBigPictureCarousel()) &&
+           !index.data(GameListItemPath::HasIconRole).toBool();
 }
 
-QSize GameCard::sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const {
+QSize GameCard::sizeHint(const QStyleOptionViewItem&, const QModelIndex& index) const {
+    if (IsBigPictureCarousel()) {
+        const int focused = BigPictureCarouselTileSize();
+        const int side = IsActiveCarouselItem(index) ? focused : BigPictureCarouselRestingTileSize();
+        const int gap = BigPictureCarouselGap();
+        const int glow = BigPictureCarouselGlowPad();
+        const bool is_last = index.isValid() && index.model() != nullptr &&
+                             index.row() + 1 == index.model()->rowCount(index.parent());
+        const int tail_glow = is_last ? std::max(0, glow * 2 - gap) : 0;
+        return {side + gap + tail_glow, focused + glow * 2};
+    }
     return cell_size;
 }
 
-QRect GameCard::CardRect(const QRect& cell) const {
+QRect GameCard::CardRect(const QRect& cell, const QModelIndex& index) const {
     const int height = icon_size == 0 ? 48 : tile_size;
     if (form_factor == BigPictureFormFactor::Phone) {
         return {cell.x() + (cell.width() - tile_size) / 2, cell.y() + 8, tile_size, height};
     }
-    if (form_factor != BigPictureFormFactor::Desktop && carousel_mode) {
+    if (IsBigPictureCarousel()) {
         const int glow = BigPictureCarouselGlowPad();
-        return {cell.x() + glow, cell.y() + glow, tile_size, height};
+        const int focused = BigPictureCarouselTileSize();
+        const int resting = BigPictureCarouselRestingTileSize();
+        const bool active =
+            index.isValid() ? IsActiveCarouselItem(index) : (cell.width() >= focused);
+        const int side = active ? focused : resting;
+        const int y_offset = (focused - side) / 2;
+        return {cell.x() + glow, cell.y() + glow + y_offset, side, side};
     }
     return {cell.x() + TileOffset + (cell_size.width() - tile_size - 20) / 2,
             cell.y() + TileOffset + std::max(0, (cell.height() - ContentHeight() - TileOffset) / 2),
             tile_size, height};
 }
 
-QRect GameCard::PlayRect(const QRect& cell) const {
+QRect GameCard::PlayRect(const QRect& cell, const QModelIndex& index) const {
     if (icon_size < 60) {
         return {};
     }
-    const QRect tile = CardRect(cell);
+    const QRect tile = CardRect(cell, index);
     const int side = std::min(34, tile.height() - 12);
     return {tile.right() - 7 - side, tile.bottom() - 7 - side, side, side};
 }
@@ -200,7 +244,7 @@ QRect GameCard::ConsoleBadgeRect(const QRect& cell, const QModelIndex& index) co
     if (!console_badges || console == Lichii::LibraryPlatform::All) {
         return {};
     }
-    const QRect tile = CardRect(cell);
+    const QRect tile = CardRect(cell, index);
     const QSize size = ConsoleBadge::Size(console, icon_size < BadgeOnArt);
     if (icon_size == 0) {
         return {{tile.x() + 8, tile.center().y() + 1 - size.height() / 2}, size};
@@ -219,13 +263,13 @@ QRect GameCard::FolderBadgeRect(const QRect& cell, const QModelIndex& index, boo
     if (name.isEmpty()) {
         return {};
     }
-    const QRect tile = CardRect(cell);
+    const QRect tile = CardRect(cell, index);
     if (BadgeBelow()) {
         const int width = FolderBadge::Width(name, cell_size.width() - 8);
         const int top = tile.y() + tile.height() + (show_name && icon_size > 0 ? 26 : 6);
         return {tile.center().x() + 1 - width / 2, top, width, FolderBadge::Height};
     }
-    const QRect play = hover ? PlayRect(cell) : QRect{};
+    const QRect play = hover ? PlayRect(cell, index) : QRect{};
     const QRect console = ConsoleBadgeRect(cell, index);
     const int left = console.isEmpty() ? tile.x() + 10 : console.right() + 7;
     const int right = play.isEmpty() ? tile.right() - 10 : play.left() - 6;
@@ -236,7 +280,7 @@ QRect GameCard::FolderBadgeRect(const QRect& cell, const QModelIndex& index, boo
 QString GameCard::ToolTip(const QPoint& point, const QRect& cell, const QModelIndex& index) const {
     const auto program_id = index.data(GameListItemPath::ProgramIdRole).toULongLong();
     const bool favorite = program_id != 0 && UISettings::values.favorited_ids.contains(program_id);
-    if (OnlineBadgeRect(CardRect(cell), program_id, favorite).contains(point)) {
+    if (OnlineBadgeRect(CardRect(cell, index), program_id, favorite).contains(point)) {
         return Spotlight::OnlineBadgeToolTip(program_id);
     }
     if (ConsoleBadgeRect(cell, index).contains(point)) {
@@ -248,8 +292,8 @@ QString GameCard::ToolTip(const QPoint& point, const QRect& cell, const QModelIn
     return {};
 }
 
-bool GameCard::HitTest(const QPoint& point, const QRect& cell) const {
-    QRect target = CardRect(cell);
+bool GameCard::HitTest(const QPoint& point, const QRect& cell, const QModelIndex& index) const {
+    QRect target = CardRect(cell, index);
     if (show_name && icon_size > 0) {
         target.adjust(0, 0, 0, 22);
     }
@@ -267,16 +311,27 @@ void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
     const bool hover = option.state & QStyle::State_MouseOver;
     const bool focused = option.state & QStyle::State_HasFocus;
     const bool big_picture = form_factor != BigPictureFormFactor::Desktop;
-    QRect tile = CardRect(option.rect);
-    // Big Picture bottom row enlarges the focused/selected tile over unfocused neighbours
-    // (Paper R10.01: ~252 px focused vs ~204 px resting on TV, straight baseline).
-    if (big_picture && carousel_mode && form_factor != BigPictureFormFactor::Phone && !selected &&
-        icon_size >= 96) {
-        const int shrink = std::max(16, qRound(tile.width() * 0.1136));
-        tile = tile.adjusted(shrink, shrink, -shrink, -shrink);
+    QRect tile = CardRect(option.rect, index);
+    if (IsBigPictureCarousel()) {
+        const int glow = BigPictureCarouselGlowPad();
+        const int focused_side = BigPictureCarouselTileSize();
+        const int resting_side = BigPictureCarouselRestingTileSize();
+        const int side = selected ? focused_side : resting_side;
+        if (!selected && option.rect.width() >= focused_side + BigPictureCarouselGap()) {
+            const int dx = (focused_side - resting_side) / 2;
+            tile = QRect(option.rect.x() + glow + dx, option.rect.y() + glow + dx, resting_side,
+                         resting_side);
+        } else {
+            tile = QRect(option.rect.x() + glow, option.rect.y() + glow + (focused_side - side) / 2,
+                         side, side);
+        }
     }
-    const qreal radius = big_picture ? std::max<qreal>(10.0, tile.height() * 0.102)
-                                     : std::min<qreal>(22, tile.height() / 4.0);
+    const qreal radius = IsBigPictureCarousel()
+                             ? (form_factor == BigPictureFormFactor::TV
+                                    ? (selected ? 27.0 : 21.0) * tv_scale
+                                    : (selected ? 18.0 : 14.0))
+                         : big_picture ? std::max<qreal>(10.0, tile.height() * 0.102)
+                                       : std::min<qreal>(22, tile.height() / 4.0);
     auto light = Color::Text();
     light.setAlpha(0xf2);
     auto shade = Color::Text();
@@ -314,11 +369,14 @@ void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
         const QRect art = (big_picture && carousel_mode && !selected)
                               ? tile
                               : tile.adjusted(inset, inset, -inset, -inset);
+        const int art_radius = IsBigPictureCarousel()
+                                   ? std::max(8, qRound(selected ? radius - inset : radius))
+                                   : Radius::Tile;
         if (index.data(GameListItemPath::HasIconRole).toBool()) {
             ArtworkImage::PaintIcon(*painter, art, index.data(Qt::DecorationRole).value<QPixmap>(),
-                                    Radius::Tile);
+                                    art_radius);
         } else {
-            ArtworkImage::PaintMissingArt(*painter, art, Radius::Tile);
+            ArtworkImage::PaintMissingArt(*painter, art, art_radius);
             if (!show_name && !hover) {
                 painter->setFont(Font(12, 600));
                 painter->setPen(Color::TextSecondary());
@@ -374,7 +432,7 @@ void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
         painter->setPen(Color::InverseInk());
         painter->drawText(title_pill, Qt::AlignCenter, label);
 
-        const QRect play = PlayRect(option.rect);
+        const QRect play = PlayRect(option.rect, index);
         PaintShadow(*painter, play, play.width() / 2.0, 12, 4,
                     Color::WithAlpha(Color::Shadow(), IsLight() ? 0x40 : 0x59));
         painter->setPen(Qt::NoPen);

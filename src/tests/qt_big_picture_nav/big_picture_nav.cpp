@@ -673,6 +673,63 @@ private slots:
                      qPrintable(QStringLiteral("header.top=%1 play_bottom=%2")
                                     .arg(header_rect.top())
                                     .arg(play_bottom)));
+            // TV Search font scales to Paper 21 px (not desktop 14 px).
+            QCOMPARE(home.search->font().pixelSize(), 21);
+            // Exact 30 px horizontal gaps between focused/resting and resting/resting tiles,
+            // matching Paper R10.03 (x=96..359, 390..593, 624..827) and 7 full tiles in R10.01.
+            const auto tile_in = [&](int row) {
+                const QModelIndex idx = home.model.index(row, 0);
+                const QRect r = card->CardRect(home.grid.visualRect(idx), idx);
+                return QRect(home.grid.viewport()->mapTo(&home, r.topLeft()), r.size());
+            };
+            QCOMPARE(tile_in(0), QRect(96, 716, 264, 264));
+            QCOMPARE(tile_in(1), QRect(390, 746, 204, 204));
+            QCOMPARE(tile_in(2), QRect(624, 746, 204, 204));
+            QCOMPARE(tile_in(1).left() - (tile_in(0).right() + 1), 30);
+            QCOMPARE(tile_in(2).left() - (tile_in(1).right() + 1), 30);
+            QVERIFY(tile_in(6).right() <= home.width() - 96);
+            // Moving selection Right keeps exact 30 px gaps on both sides of the focused tile.
+            QVERIFY(home.nav.HandleAction(NavAction::Right));
+            QApplication::processEvents();
+            QCOMPARE(home.grid.currentIndex(), home.model.index(1, 0));
+            QCOMPARE(tile_in(0), QRect(96, 746, 204, 204));
+            QCOMPARE(tile_in(1), QRect(330, 716, 264, 264));
+            QCOMPARE(tile_in(2), QRect(624, 746, 204, 204));
+            QCOMPARE(tile_in(1).left() - (tile_in(0).right() + 1), 30);
+            QCOMPARE(tile_in(2).left() - (tile_in(1).right() + 1), 30);
+            // Scrolling all the way to the last tile keeps it fully inside the viewport,
+            // and returning to index 0 restores x=96.
+            for (int i = 1; i < Titles.size() - 1; ++i) {
+                QVERIFY(home.nav.HandleAction(NavAction::Right));
+            }
+            QApplication::processEvents();
+            const QModelIndex last = home.model.index(Titles.size() - 1, 0);
+            QCOMPARE(home.grid.currentIndex(), last);
+            const QRect last_card = card->CardRect(home.grid.visualRect(last), last);
+            QVERIFY(home.grid.horizontalScrollBar()->value() > 0);
+            QVERIFY(home.grid.viewport()->rect().contains(last_card));
+            for (int i = 0; i < Titles.size() - 1; ++i) {
+                QVERIFY(home.nav.HandleAction(NavAction::Left));
+            }
+            QApplication::processEvents();
+            QCOMPARE(home.grid.currentIndex(), home.model.index(0, 0));
+            QCOMPARE(tile_in(0).left(), 96);
+        }
+        // Tablet landscape (1194x834) exact Paper R10.01 (a12FN) 20 px carousel gaps.
+        {
+            Home home({1194, 834}, GameGrid::Mode::Carousel);
+            auto* card = qobject_cast<GameCard*>(home.grid.itemDelegate());
+            QVERIFY(card);
+            const auto tile_in = [&](int row) {
+                const QModelIndex idx = home.model.index(row, 0);
+                const QRect r = card->CardRect(home.grid.visualRect(idx), idx);
+                return QRect(home.grid.viewport()->mapTo(&home, r.topLeft()), r.size());
+            };
+            QCOMPARE(tile_in(0).left(), 48);
+            QCOMPARE(tile_in(0).size(), QSize(176, 176));
+            QCOMPARE(tile_in(1).size(), QSize(136, 136));
+            QCOMPARE(tile_in(1).left() - (tile_in(0).right() + 1), 20);
+            QCOMPARE(tile_in(2).left() - (tile_in(1).right() + 1), 20);
         }
         // Proportional TV scaling at 2560x1440 (1.333x): no runaway gap between header and tiles.
         {
@@ -680,13 +737,21 @@ private slots:
             auto* card = qobject_cast<GameCard*>(home.grid.itemDelegate());
             QVERIFY(card);
             const QRect header_rect(home.header.mapTo(&home, QPoint(0, 0)), home.header.size());
-            const QRect tile = card->CardRect(home.grid.visualRect(home.model.index(0, 0)));
-            const QPoint tile_in_home = home.grid.viewport()->mapTo(&home, tile.topLeft());
+            const auto tile_in = [&](int row) {
+                const QModelIndex idx = home.model.index(row, 0);
+                const QRect r = card->CardRect(home.grid.visualRect(idx), idx);
+                return QRect(home.grid.viewport()->mapTo(&home, r.topLeft()), r.size());
+            };
+            const QRect tile = tile_in(0);
             const qreal s = BigPictureTvScale({2560, 1440});
             QCOMPARE(home.top.height(), qRound(120.0 * s));
             QCOMPARE(header_rect.height(), qRound(50.0 * s));
             QCOMPARE(tile.width(), qRound(264.0 * s));
-            QCOMPARE(tile_in_home.y() - (header_rect.bottom() + 1), qRound(24.0 * s));
+            QCOMPARE(tile.y() - (header_rect.bottom() + 1), qRound(24.0 * s));
+            QCOMPARE(tile_in(1).width(), qRound(204.0 * s));
+            QCOMPARE(tile_in(1).left() - (tile.right() + 1), qRound(30.0 * s));
+            QCOMPARE(tile_in(2).left() - (tile_in(1).right() + 1), qRound(30.0 * s));
+            QCOMPARE(home.search->font().pixelSize(), qRound(21.0 * s));
         }
     }
 
@@ -721,8 +786,8 @@ private slots:
         const auto index = home.model.index(0, 0);
         home.model.setData(index, icon, Qt::DecorationRole);
         QStyleOptionViewItem option;
-        option.rect = QRect(QPoint{}, home.grid.gridSize());
-        const auto tile = card->CardRect(option.rect);
+        option.rect = QRect(QPoint{}, home.grid.visualRect(index).size());
+        const auto tile = card->CardRect(option.rect, index);
         const auto artwork_width = [&](QStyle::State state) {
             QImage image(tile.right() + 1, tile.bottom() + 1, QImage::Format_ARGB32_Premultiplied);
             image.fill(Qt::transparent);

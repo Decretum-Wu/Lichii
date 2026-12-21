@@ -592,8 +592,16 @@ void KeyCap::SetText(QString text_) {
     update();
 }
 
+void KeyCap::SetScale(int font_px, int height_px, int next_pad_x) {
+    cap_height = height_px;
+    pad_x = next_pad_x;
+    setFont(Font(font_px, font_px >= 15 ? 500 : 600));
+    setFixedSize(sizeHint());
+    update();
+}
+
 QSize KeyCap::sizeHint() const {
-    return {fontMetrics().horizontalAdvance(text) + 16, 24};
+    return {fontMetrics().horizontalAdvance(text) + pad_x * 2, cap_height};
 }
 
 void KeyCap::paintEvent(QPaintEvent*) {

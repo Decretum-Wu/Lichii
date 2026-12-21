@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include <array>
 #include <QListView>
+#include <QMetaObject>
 #include <QPersistentModelIndex>
 
 #include "lichii/spotlight/big_picture.h"
@@ -31,6 +33,7 @@ public:
     [[nodiscard]] int BigPictureCarouselTileSize() const;
     void SetConsoleBadges(bool shown);
 
+    void setModel(QAbstractItemModel* model) override;
     QModelIndex indexAt(const QPoint& point) const override;
     void scrollTo(const QModelIndex& index, ScrollHint hint = EnsureVisible) override;
 
@@ -47,14 +50,19 @@ protected:
     void scrollContentsBy(int dx, int dy) override;
     void setSelection(const QRect& rect, QItemSelectionModel::SelectionFlags command) override;
     void currentChanged(const QModelIndex& current, const QModelIndex& previous) override;
+    void selectionChanged(const QItemSelection& selected,
+                          const QItemSelection& deselected) override;
     void dataChanged(const QModelIndex& top_left, const QModelIndex& bottom_right,
                      const QList<int>& roles = QList<int>()) override;
 
 private:
+    bool IsBigPictureCarousel() const;
+    void SyncActiveCarouselItem(const QModelIndex& index, bool ensure_visible);
     void UpdateEffects(const QModelIndex& index);
     void ClipUnderHeader();
 
     GameCard* m_gameCard = nullptr;
+    std::array<QMetaObject::Connection, 4> model_connections;
     QPersistentModelIndex pending_play;
     QPersistentModelIndex hovered;
     Mode mode;

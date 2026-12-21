@@ -44,7 +44,21 @@ QSize GameListSearchField::sizeHint() const {
 void GameListSearchField::SetFieldHeight(int next_height, int max_width) {
     setFixedHeight(next_height);
     setMaximumWidth(max_width);
-    setFont(Spotlight::Font(next_height >= 54 ? qRound(next_height * 0.35) : 14));
+    const bool tv_size = next_height >= 54;
+    const qreal scale = tv_size ? next_height / 60.0 : 1.0;
+    const int font_px = tv_size ? qRound(21.0 * scale) : 14;
+    const int font_weight = tv_size ? 500 : 400;
+    setFont(Spotlight::Font(font_px, font_weight));
+    setStyleSheet(QStringLiteral("QLineEdit { background: transparent; border: none; padding: 0; "
+                                 "font-size: %1px; font-weight: %2; } "
+                                 "QToolButton { background: transparent; border: none; padding: 0; }")
+                      .arg(font_px)
+                      .arg(font_weight));
+    if (tv_size) {
+        keycap->SetScale(qRound(17.0 * scale), qRound(30.0 * scale), qRound(10.0 * scale));
+    } else {
+        keycap->SetScale(11, 24, 8);
+    }
     UpdateAffordances();
     updateGeometry();
 }
@@ -56,8 +70,10 @@ void GameListSearchField::SetShortcutLabel(const QString& label) {
 }
 
 void GameListSearchField::UpdateAffordances() {
-    const int pad = height() >= 54 ? 14 : 8;
-    const int left_margin = height() >= 54 ? 52 : 38;
+    const bool tv_size = height() >= 54;
+    const qreal scale = tv_size ? height() / 60.0 : 1.0;
+    const int pad = tv_size ? qRound(18.0 * scale) : 8;
+    const int left_margin = tv_size ? qRound(58.0 * scale) : 38;
     keycap->adjustSize();
     keycap->move(width() - keycap->width() - pad, (height() - keycap->height()) / 2);
     clear_button->move(width() - clear_button->width() - pad,
@@ -115,8 +131,10 @@ void GameListSearchField::paintEvent(QPaintEvent* event) {
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
         auto ink = Spotlight::Color::Text();
         ink.setAlphaF(0.72f);
-        const int icon_size = height() >= 54 ? 22 : 16;
-        const int icon_x = height() >= 54 ? 20 : 14;
+        const bool tv_size = height() >= 54;
+        const qreal scale = tv_size ? height() / 60.0 : 1.0;
+        const int icon_size = tv_size ? qRound(23.0 * scale) : 16;
+        const int icon_x = tv_size ? qRound(22.0 * scale) : 14;
         painter.drawPixmap(
             icon_x, (height() - icon_size) / 2,
             Spotlight::IconPixmap(u"magnifying-glass", icon_size, ink, devicePixelRatioF()));
