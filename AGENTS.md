@@ -104,7 +104,7 @@ Methods: `status`, `frame_times` (`seconds`, `refresh_hz`), `screenshot`, `log_t
 - Use full 16-hex-digit hashes; shorter ones are refused.
 - Restore every hash you reject before you finish.
 - Never start or stop the emulator, except under the isolated-test exception below. If nothing listens, ask the owner to launch the game.
-- Isolated-test exception: for a game investigation the owner has authorized on Desktop-pc, the one assigned operator may start and stop their own test instance. The PC must be idle, and the instance must be fully isolated from the host session's D-Bus, display, input and audio. A virtual display alone is not isolation. If you can't confirm all of this, don't launch.
+- Isolated-test exception: for a game investigation the owner has authorized on Desktop-pc, the one assigned operator may start and stop their own test instance. The PC must be idle, and the instance must be fully isolated from the host session's D-Bus, display, input and audio. A virtual display alone is not isolation. It must also have its own data directory and debug server endpoint, so it can't change the owner's saves, settings or caches, or send commands to the owner's game. If you can't confirm all of this, don't launch.
 - The exception never covers the owner's live session. Don't start, stop, send input to or otherwise touch it as part of an isolated test.
 - Keep sessions light while the owner plays: one request at a time, no capture loops, `sampled` only when you need pass inputs.
 
