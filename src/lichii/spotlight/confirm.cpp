@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include "lichii/spotlight/big_picture.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/widgets.h"
 
@@ -51,6 +52,17 @@ ConfirmDialog::ConfirmDialog(QWidget* parent, const QString& title, const QStrin
     buttons->addWidget(cancel_button);
     buttons->addWidget(action_button);
     layout->addLayout(buttons);
+    if (IsBigPictureActive()) {
+        layout->addSpacing(12);
+        auto* cue = new BigPictureCueBar(card);
+        cue->SetFormFactor(BigPictureFormFactor::Tablet);
+        cue->SetCues({
+            {ControllerGlyph::Dpad, tr("Choose")},
+            {ControllerGlyph::A, tr("Confirm")},
+            {ControllerGlyph::B, tr("Cancel")},
+        });
+        layout->addWidget(cue, 0, Qt::AlignRight);
+    }
     connect(cancel_button, &QAbstractButton::clicked, this, &QDialog::reject);
     connect(action_button, &QAbstractButton::clicked, this, &QDialog::accept);
 
@@ -68,6 +80,9 @@ ConfirmDialog::ConfirmDialog(QWidget* parent, const QString& title, const QStrin
 void ConfirmDialog::FitParent() {
     auto* window = parentWidget() ? parentWidget()->window() : nullptr;
     QRect target = window ? window->geometry() : geometry();
+    if (card != nullptr && target.width() > 0) {
+        card->setFixedWidth(std::clamp(target.width() - 32, 260, 420));
+    }
     target.setSize(target.size().expandedTo(minimumSizeHint()));
     if (geometry() != target) {
         setGeometry(target);

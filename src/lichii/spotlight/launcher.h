@@ -9,6 +9,8 @@
 #include <QVariantAnimation>
 #include <QWidget>
 
+#include "lichii/spotlight/big_picture.h"
+
 class QAction;
 class GameList;
 class GameListPlaceholder;
@@ -16,6 +18,7 @@ class QMainWindow;
 class QMenu;
 class QModelIndex;
 class QStackedLayout;
+class QVBoxLayout;
 
 namespace PlayTime {
 class PlayTimeManager;
@@ -23,9 +26,12 @@ class PlayTimeManager;
 
 namespace Spotlight {
 
+class BigPictureBootOverlay;
+class BigPictureCueBar;
 class Hero;
 class LibraryHeader;
 class RunningTitleBar;
+class TopBar;
 
 struct LauncherActions {
     QAction* load_file;
@@ -39,6 +45,7 @@ struct LauncherActions {
     QMenu* tools;
     QMenu* multiplayer;
     QMenu* help;
+    QAction* big_picture = nullptr;
 };
 
 class Launcher final : public QWidget {
@@ -55,8 +62,25 @@ public:
     void SetInlineFullscreen(bool fullscreen);
     void UpdateBannerVisibility();
 
+    void SetBigPictureMode(bool enabled);
+    [[nodiscard]] bool IsBigPictureMode() const {
+        return big_picture;
+    }
+    [[nodiscard]] BigPictureFormFactor FormFactor() const {
+        return form_factor;
+    }
+    [[nodiscard]] BigPictureCueBar* CueBar() const {
+        return cue_bar;
+    }
+    void CyclePlatform(int delta);
+    void PlayBigPictureBoot();
+    bool SkipBigPictureBoot();
+    [[nodiscard]] bool IsBigPictureBootRunning() const;
+
 signals:
     void RescanRequested();
+    void BigPictureBootFinished();
+    void FormFactorChanged(Spotlight::BigPictureFormFactor factor);
 
 protected:
     void changeEvent(QEvent* event) override;
@@ -67,6 +91,8 @@ protected:
 
 private:
     void UpdateChrome();
+    void UpdateFormFactor();
+    void SyncBootDock();
     void LayoutHero();
     int BannerLimit() const;
     void SetBannerHeight(int height);
@@ -82,9 +108,13 @@ private:
     GameList* games;
     RunningTitleBar* running_title;
     const PlayTime::PlayTimeManager& playtime;
+    TopBar* top = nullptr;
     Hero* hero;
     LibraryHeader* library;
     QStackedLayout* library_stack;
+    QVBoxLayout* library_body = nullptr;
+    BigPictureCueBar* cue_bar = nullptr;
+    BigPictureBootOverlay* boot_overlay = nullptr;
     QWidget* edges = nullptr;
     QAction* pin_menu;
     bool library_available = false;
@@ -92,6 +122,8 @@ private:
     bool showing_game = false;
     bool inline_emulation = false;
     bool inline_fullscreen = false;
+    bool big_picture = false;
+    BigPictureFormFactor form_factor = BigPictureFormFactor::Desktop;
     bool alt_pressed = false;
     bool temporary_menu = false;
 

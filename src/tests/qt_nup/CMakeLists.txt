@@ -14,6 +14,7 @@ add_executable(nup_dialog_tests
     ../../lichii/spotlight/menu.cpp
     ../../lichii/spotlight/notice.cpp
     ../../lichii/spotlight/style.cpp
+    ../../lichii/spotlight/big_picture.cpp
     ../../lichii/spotlight/theme.cpp
     ../../lichii/spotlight/widgets.cpp
     ../../../dist/qt_themes/lichii/spotlight.qrc

@@ -24,6 +24,7 @@
 #include "lichii/game/game_grid.h"
 #include "lichii/game/game_list.h"
 #include "lichii/game/search_field.h"
+#include "lichii/spotlight/big_picture_boot.h"
 #include "lichii/spotlight/dither.h"
 #include "lichii/spotlight/hero.h"
 #include "lichii/spotlight/hero_art.h"
@@ -115,7 +116,8 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
                                      .toString(QKeySequence::NativeText)
                                      .replace(QLatin1Char('+'), QLatin1Char(' ')));
     });
-    auto* top = new TopBar(search, actions.multiplayer, add, actions.settings, more, this);
+    top = new TopBar(search, actions.multiplayer, add, actions.settings, more, this,
+                     actions.big_picture);
     auto* column = new QVBoxLayout(this);
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(0);
@@ -124,7 +126,7 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     library_stack->addWidget(placeholder);
     library_stack->addWidget(games);
     placeholder->setContentsMargins(0, GameGrid::HeaderOverlap, 0, 0);
-    auto* library_body = new QVBoxLayout;
+    library_body = new QVBoxLayout;
     library_body->setContentsMargins(0, library->minimumHeight() - GameGrid::HeaderOverlap, 0, 0);
     library_body->addLayout(library_stack);
     auto* library_area = new QGridLayout;
@@ -132,6 +134,19 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     library_area->addWidget(library, 0, 0, Qt::AlignTop);
     column->addLayout(library_area, 1);
     column->addWidget(new NextendoBar(games, this));
+    cue_bar = new BigPictureCueBar(this);
+    cue_bar->setVisible(false);
+    cue_bar->SetCues({
+        {ControllerGlyph::Dpad, tr("Move")},
+        {ControllerGlyph::A, tr("Play")},
+        {ControllerGlyph::X, tr("Actions")},
+        {ControllerGlyph::L, tr("Prev")},
+        {ControllerGlyph::R, tr("Next")},
+        {ControllerGlyph::Y, tr("Search")},
+        {ControllerGlyph::Plus, tr("Settings")},
+        {ControllerGlyph::Home, tr("Desktop")},
+    });
+    column->addWidget(cue_bar);
 
     connect(top, &TopBar::PlatformChanged, games, &GameList::SetPlatform);
     connect(hero, &Hero::PlayRequested, games, &GameList::PlaySelected);
@@ -151,7 +166,8 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     fade.setDuration(150);
     connect(&fade, &QVariantAnimation::valueChanged, this, qOverload<>(&QWidget::update));
     connect(&HeroArt::Instance(), &HeroArt::Ready, this, [this](u64 program_id) {
-        if (program_id == art_id && UISettings::values.show_library_banner.GetValue()) {
+        if (program_id == art_id &&
+            (big_picture || UISettings::values.show_library_banner.GetValue())) {
             ShowArt(HeroArt::Instance().Image(program_id), tint);
         }
     });
@@ -193,7 +209,7 @@ void Launcher::SetInlineFullscreen(bool fullscreen) {
 void Launcher::UpdateChrome() {
     if constexpr (HiddenMenuBar) {
         running_title->setVisible(inline_emulation && !inline_fullscreen);
-        owner->menuBar()->setVisible(!inline_fullscreen &&
+        owner->menuBar()->setVisible(!inline_fullscreen && !big_picture &&
                                      (pin_menu->isChecked() || temporary_menu));
         if (edges) {
             edges->setGeometry(owner->rect());
@@ -202,6 +218,106 @@ void Launcher::UpdateChrome() {
             edges->raise();
         }
     }
+}
+
+void Launcher::SetBigPictureMode(bool enabled) {
+    if (big_picture == enabled) {
+        UpdateFormFactor();
+        return;
+    }
+    big_picture = enabled;
+    SetBigPictureActive(enabled);
+    if (!big_picture && boot_overlay != nullptr) {
+        boot_overlay->Stop();
+        boot_overlay->hide();
+    }
+    UpdateFormFactor();
+    UpdateChrome();
+    UpdateBannerVisibility();
+}
+
+void Launcher::UpdateFormFactor() {
+    const auto next_factor =
+        big_picture ? FormFactorForSize(size()) : BigPictureFormFactor::Desktop;
+    const bool changed = form_factor != next_factor;
+    form_factor = next_factor;
+
+    top->SetFormFactor(next_factor);
+    hero->SetFormFactor(next_factor);
+    library->SetFormFactor(next_factor);
+    games->SetFormFactor(next_factor);
+
+    if (cue_bar != nullptr) {
+        cue_bar->SetFormFactor(next_factor);
+    }
+    if (library_body != nullptr) {
+        const int top_margin =
+            big_picture ? library->minimumHeight()
+                        : std::max(0, library->minimumHeight() - GameGrid::HeaderOverlap);
+        library_body->setContentsMargins(0, top_margin, 0, 0);
+    }
+    LayoutHero();
+    if (changed) {
+        emit FormFactorChanged(next_factor);
+    }
+}
+
+void Launcher::CyclePlatform(int delta) {
+    if (top != nullptr) {
+        top->CyclePlatform(delta);
+    }
+}
+
+void Launcher::SyncBootDock() {
+    if (boot_overlay == nullptr || top == nullptr) {
+        return;
+    }
+    const QRect mark_rect = top->BrandMarkRectIn(this);
+    const QRect word_rect = top->BrandWordmarkRectIn(this);
+    if (mark_rect.isValid() && word_rect.isValid()) {
+        boot_overlay->SetDockTarget(mark_rect.center(), mark_rect.height(), word_rect.center(),
+                                    top->BrandWordmarkPixelSize());
+    }
+}
+
+void Launcher::PlayBigPictureBoot() {
+    if (!big_picture) {
+        return;
+    }
+    if (boot_overlay == nullptr) {
+        boot_overlay = new BigPictureBootOverlay(this);
+        connect(boot_overlay, &BigPictureBootOverlay::Finished, this, [this] {
+            if (boot_overlay != nullptr) {
+                boot_overlay->hide();
+            }
+            emit BigPictureBootFinished();
+        });
+    }
+    std::vector<BigPictureBootOverlay::GameEntry> entries;
+    const auto list = games->BootGames(4096);
+    entries.reserve(static_cast<std::size_t>(list.size()));
+    for (const auto& item : list) {
+        entries.push_back({item.title, item.icon});
+    }
+    boot_overlay->SetGames(std::move(entries));
+    boot_overlay->setGeometry(rect());
+    SyncBootDock();
+    boot_overlay->show();
+    boot_overlay->raise();
+    boot_overlay->setFocus(Qt::OtherFocusReason);
+    boot_overlay->Start();
+}
+
+bool Launcher::SkipBigPictureBoot() {
+    if (boot_overlay != nullptr && boot_overlay->IsRunning()) {
+        boot_overlay->Skip();
+        return true;
+    }
+    return false;
+}
+
+bool Launcher::IsBigPictureBootRunning() const {
+    return boot_overlay != nullptr && boot_overlay->IsRunning();
 }
 
 bool Launcher::eventFilter(QObject* watched, QEvent* event) {
@@ -287,7 +403,7 @@ void Launcher::UpdateSelection(const QModelIndex& game, int count) {
         hero->SetEmpty(library_available, count == 0 && !games->IsPopulating());
     }
 
-    if (!UISettings::values.show_library_banner.GetValue()) {
+    if (!big_picture && !UISettings::values.show_library_banner.GetValue()) {
         if (art_id != 0 || art_key != 0 || !art.isNull() || tint.isValid() ||
             !fallback_art.isNull()) {
             art_id = 0;
@@ -325,7 +441,7 @@ QRect Launcher::HeroArea() const {
 }
 
 Launcher::BackdropScene Launcher::Scene(QSize pixels, qreal ratio) const {
-    const bool show_banner = UISettings::values.show_library_banner.GetValue();
+    const bool show_banner = big_picture || UISettings::values.show_library_banner.GetValue();
     BackdropScene out{
         .pixels = pixels,
         .ratio = ratio,
@@ -464,7 +580,15 @@ bool Launcher::event(QEvent* event) {
 }
 
 void Launcher::resizeEvent(QResizeEvent* event) {
-    LayoutHero();
+    if (big_picture) {
+        UpdateFormFactor();
+    } else {
+        LayoutHero();
+    }
+    if (boot_overlay != nullptr && boot_overlay->isVisible()) {
+        boot_overlay->setGeometry(rect());
+        SyncBootDock();
+    }
     QWidget::resizeEvent(event);
 }
 
@@ -491,6 +615,23 @@ void Launcher::UpdateBannerVisibility() {
 }
 
 void Launcher::LayoutHero() {
+    if (big_picture) {
+        hero->setVisible(true);
+        hero->setMinimumHeight(0);
+        switch (form_factor) {
+        case BigPictureFormFactor::Phone:
+            hero->setMaximumHeight(std::clamp(height() * 30 / 100, 168, 232));
+            break;
+        case BigPictureFormFactor::Tablet:
+            hero->setMaximumHeight(std::clamp(height() * 38 / 100, 210, 340));
+            break;
+        case BigPictureFormFactor::TV:
+        case BigPictureFormFactor::Desktop:
+            hero->setMaximumHeight(std::clamp(height() * 44 / 100, 250, 440));
+            break;
+        }
+        return;
+    }
     hero->setVisible(UISettings::values.show_library_banner.GetValue() && height() >= 560);
     const int chosen = UISettings::values.banner_height.GetValue();
     if (chosen != 0) {

@@ -135,16 +135,17 @@ protected:
 } // namespace
 
 LibraryHeader::LibraryHeader(QAction* grid, QAction* list, QMenu* artwork_size, QWidget* parent)
-    : QWidget(parent), count(new QLabel(this)), sort(new LibraryMenuButton(u"sort-ascending", this)),
-      sort_choices(new QActionGroup(this)) {
+    : QWidget(parent), heading(new QLabel(tr("Library"), this)), count(new QLabel(this)),
+      sort(new LibraryMenuButton(u"sort-ascending", this)),
+      size_button(new LibraryMenuButton(u"image", this)),
+      view_buttons(new ViewButtons(grid, list, this)), sort_choices(new QActionGroup(this)) {
     setObjectName(QStringLiteral("spotlightLibraryHeader"));
     auto* row = new QHBoxLayout(this);
     setFixedHeight(48);
     row->setContentsMargins(40, 0, 40, 14);
     row->setSpacing(10);
-    auto* label = new QLabel(tr("Library"), this);
-    label->setFont(DisplayFont(20));
-    row->addWidget(label);
+    heading->setFont(DisplayFont(20));
+    row->addWidget(heading);
     count->setFont(Font(13));
     count->setProperty("spotlightInk", QStringLiteral("soft"));
     row->addWidget(count);
@@ -174,14 +175,33 @@ LibraryHeader::LibraryHeader(QAction* grid, QAction* list, QMenu* artwork_size, 
         connect(choice, &QAction::triggered, this, [this, key] { emit SortChanged(key); });
     }
     AttachMenu(static_cast<LibraryMenuButton*>(sort), menu);
-    auto* size_button = new LibraryMenuButton(u"image", this);
     size_button->setObjectName(QStringLiteral("spotlightArtworkSize"));
     size_button->setText(tr("Artwork size"));
     size_button->setAccessibleName(tr("Artwork size"));
     size_button->setToolTip(tr("Change artwork size for this library view"));
-    AttachMenu(size_button, artwork_size);
+    AttachMenu(static_cast<LibraryMenuButton*>(size_button), artwork_size);
     row->addWidget(size_button);
-    row->addWidget(new ViewButtons(grid, list, this));
+    row->addWidget(view_buttons);
+}
+
+void LibraryHeader::SetFormFactor(BigPictureFormFactor factor) {
+    if (form_factor == factor) {
+        return;
+    }
+    form_factor = factor;
+    const bool tv = factor == BigPictureFormFactor::TV;
+    const bool phone = factor == BigPictureFormFactor::Phone;
+    const bool tablet = factor == BigPictureFormFactor::Tablet;
+    auto* row = static_cast<QHBoxLayout*>(layout());
+    const int side = tv ? 96 : phone ? 20 : tablet ? 36 : 40;
+    setFixedHeight(tv ? 56 : phone ? 44 : 48);
+    row->setContentsMargins(side, 0, side,
+                            tv ? 16 : factor == BigPictureFormFactor::Desktop ? 14 : 12);
+    row->setSpacing(phone ? 6 : 10);
+    heading->setFont(DisplayFont(tv ? 26 : phone ? 18 : 20));
+    count->setFont(Font(tv ? 16 : 13));
+    size_button->setMaximumWidth(phone ? 52 : QWIDGETSIZE_MAX);
+    view_buttons->setVisible(!phone);
 }
 
 void LibraryHeader::SetCount(int games) {

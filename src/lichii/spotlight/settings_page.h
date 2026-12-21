@@ -38,6 +38,8 @@ class Widget;
 
 namespace Spotlight {
 
+class BigPictureCueBar;
+
 namespace SettingsColor {
 QColor Green();
 QColor Gold();
@@ -159,6 +161,7 @@ public:
                            const QString& search_text);
     void AddAdvancedNote(int category, const QString& key, const QString& text,
                          const QAbstractButton* toggle = nullptr);
+    QSize minimumSizeHint() const override;
     void SetCategory(int category);
     void SetTab(int category, const QString& tab);
     void SetSearchAliases(const QString& key, const QStringList& aliases);
@@ -248,6 +251,7 @@ private:
         QString icon;
         QColor color;
         QAbstractButton* button = nullptr;
+        QAbstractButton* phone_button = nullptr;
         QWidget* panel = nullptr;
         int parent = -1;
         bool wide = false;
@@ -288,6 +292,10 @@ private:
     const bool per_game;
     QWidget* navigation;
     QScrollArea* rail_scroll;
+    QWidget* phone_strip = nullptr;
+    QHBoxLayout* phone_pills = nullptr;
+    QAbstractButton* phone_back = nullptr;
+    BigPictureCueBar* cue_bar = nullptr;
     QWidget* edges = nullptr;
     QWidget* watched_window = nullptr;
     QVBoxLayout* sidebar;

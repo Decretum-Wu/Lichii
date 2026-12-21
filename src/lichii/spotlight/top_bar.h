@@ -10,6 +10,7 @@
 #endif
 
 #include "lichii/game/common.h"
+#include "lichii/spotlight/big_picture.h"
 
 class QAction;
 class GameListSearchField;
@@ -19,6 +20,7 @@ class QMenu;
 
 namespace Spotlight {
 
+class CircleButton;
 class PillButton;
 class SegmentedControl;
 
@@ -103,6 +105,7 @@ class WindowDragBar : public QWidget {
 public:
     explicit WindowDragBar(QWidget* parent);
     void AddWindowControls(QHBoxLayout* row);
+    void SetWindowControlsVisible(bool visible);
 
 protected:
     void mousePressEvent(QMouseEvent* event) override;
@@ -111,6 +114,7 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent* event) override;
 
 private:
+    QWidget* window_controls = nullptr;
     QPoint drag_origin;
     QPoint manual_drag_offset;
     bool drag_pending = false;
@@ -122,9 +126,14 @@ class TopBar final : public WindowDragBar {
 
 public:
     TopBar(GameListSearchField* search, QMenu* multiplayer, QMenu* add, QAction* settings,
-           QMenu* more, QWidget* parent = nullptr);
+           QMenu* more, QWidget* parent = nullptr, QAction* big_picture = nullptr);
 
     QSize minimumSizeHint() const override;
+    void SetFormFactor(BigPictureFormFactor factor);
+    void CyclePlatform(int delta);
+    QRect BrandMarkRectIn(const QWidget* target) const;
+    QRect BrandWordmarkRectIn(const QWidget* target) const;
+    int BrandWordmarkPixelSize() const;
 
 signals:
     void PlatformChanged(Lichii::LibraryPlatform platform);
@@ -133,11 +142,19 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 
 private:
+    void UpdateResponsiveLayout(int width);
+
     QHBoxLayout* row;
     QHBoxLayout* compact_row;
+    QLabel* logo = nullptr;
+    QLabel* wordmark = nullptr;
     SegmentedControl* platforms;
     PillButton* multiplayer_button = nullptr;
+    CircleButton* big_picture_button = nullptr;
+    PillButton* settings_button = nullptr;
+    PillButton* more_button = nullptr;
     GameListSearchField* search_field;
+    BigPictureFormFactor form_factor = BigPictureFormFactor::Desktop;
     int wide_minimum = 0;
     int compact_minimum = 0;
     bool compact = false;

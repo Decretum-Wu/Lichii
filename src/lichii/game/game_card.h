@@ -6,6 +6,7 @@
 #include <QStyledItemDelegate>
 
 #include "common/common_types.h"
+#include "lichii/spotlight/big_picture.h"
 
 class GameCard : public QStyledItemDelegate {
     Q_OBJECT
@@ -38,6 +39,7 @@ public:
     /// Whether any game shows its library folder, so tiles too small for the badge on their
     /// artwork keep a row for it.
     void SetFolderRow(bool shown);
+    void SetFormFactor(Spotlight::BigPictureFormFactor factor);
     void SetConsoleBadges(bool shown);
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     QSize UpdateSize(QSize available, bool carousel);
@@ -59,5 +61,6 @@ private:
     int icon_size = 0;
     bool show_name = false;
     bool folder_row = false;
+    Spotlight::BigPictureFormFactor form_factor = Spotlight::BigPictureFormFactor::Desktop;
     bool console_badges = false;
 };

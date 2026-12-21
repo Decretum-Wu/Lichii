@@ -158,6 +158,7 @@ class MainWindow;
 }
 
 namespace Spotlight {
+class BigPictureNav;
 class Launcher;
 class RunningTitleBar;
 } // namespace Spotlight
@@ -457,6 +458,9 @@ private slots:
 #endif
     void OnGameListRefresh();
     void InitializeHotkeys();
+    void ToggleBigPictureMode();
+    void SetBigPictureMode(bool enabled, bool play_boot = true);
+    void UpdateBigPictureGameplayGuard();
     void ToggleFullscreen();
     bool UsingExclusiveFullscreen();
     void ShowFullscreen();
@@ -629,7 +633,16 @@ private:
     GRenderWindow* render_window = nullptr;
     GameList* game_list = nullptr;
     Spotlight::Launcher* launcher = nullptr;
+    Spotlight::BigPictureNav* big_picture_nav = nullptr;
     Spotlight::RunningTitleBar* running_title_bar = nullptr;
+    QAction* big_picture_action = nullptr;
+    bool big_picture_active = false;
+    struct DesktopWindowSnapshot {
+        QByteArray geometry;
+        bool maximized = false;
+        bool fullscreen = false;
+        bool valid = false;
+    } desktop_before_big_picture;
     LoadingScreen* loading_screen = nullptr;
     QTimer shutdown_timer;
     QTimer emu_terminate_timer;

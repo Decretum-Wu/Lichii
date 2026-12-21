@@ -3,12 +3,16 @@
 
 #pragma once
 
+#include <optional>
+
 #include <QAbstractButton>
 #include <QColor>
 #include <QKeySequence>
 #include <QStringList>
 #include <QVariantAnimation>
 #include <QWidget>
+
+#include "lichii/spotlight/big_picture.h"
 
 // Controls shared by the Spotlight screens. Each paints itself from Spotlight's tokens.
 namespace Spotlight {
@@ -78,6 +82,8 @@ public:
                         int height = 36, QWidget* parent = nullptr);
     void SetKind(Kind kind);
     void SetIcon(QString icon);
+    void SetButtonHeight(int height);
+    void SetTrailingGlyph(std::optional<ControllerGlyph> glyph);
     void SetForegroundColor(const QColor& color);
     QSize sizeHint() const override;
 
@@ -90,6 +96,7 @@ private:
     QString icon_name;
     Kind kind;
     QColor foreground;
+    std::optional<ControllerGlyph> trailing_glyph;
     int height;
     HoverFade hover{this};
 };

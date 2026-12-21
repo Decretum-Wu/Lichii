@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "lichii/spotlight/big_picture.h"
 #include "lichii/spotlight/ingame_menu.h"
 
 #include <algorithm>
@@ -690,6 +691,7 @@ InGameMenu::InGameMenu(const Actions& actions, QWidget* parent)
       popup_actions{actions.pause,   actions.restart,    actions.stop,
                     actions.capture, actions.fullscreen, actions.controls.settings},
       controls(actions.controls) {
+    setObjectName(QStringLiteral("spotlightInGameMenu"));
     setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_NoMouseReplay);
     setStyleSheet(QStringLiteral("QWidget { background: transparent; }"));
@@ -858,6 +860,15 @@ InGameMenu::InGameMenu(const Actions& actions, QWidget* parent)
         action->trigger();
     });
     layout->addWidget(settings);
+
+    cue_bar = new BigPictureCueBar(panel);
+    cue_bar->SetCues({
+        {ControllerGlyph::Dpad, tr("Move")},
+        {ControllerGlyph::A, tr("Select")},
+        {ControllerGlyph::B, tr("Close")},
+    });
+    cue_bar->setContentsMargins(16, 4, 16, 10);
+    frame->addWidget(cue_bar);
 }
 
 void InGameMenu::Open(QWidget* anchor, const QKeySequence& shortcut, const QPixmap& icon,
@@ -884,14 +895,25 @@ void InGameMenu::Open(QWidget* anchor, const QKeySequence& shortcut, const QPixm
     const int left = anchor->width() - panel_width - margin;
     const int top =
         left < close_hint->width() + 2 * margin ? close_hint->height() + 2 * margin : margin;
+    if (cue_bar != nullptr) {
+        cue_bar->SetFormFactor(FormFactorForSize(anchor->size()));
+    }
+    const int cue_h = (cue_bar != nullptr && !cue_bar->isHidden())
+                          ? cue_bar->sizeHint().height() + 14
+                          : 0;
     panel_limit = std::max(anchor->height() - top - margin, 0);
     panel->setGeometry(left, top, panel_width,
-                       std::min(PageHeight(*pages, panel_width - 2) + 2, panel_limit));
+                       std::min(PageHeight(*pages, panel_width - 2) + 2 + cue_h, panel_limit));
     setGeometry(QRect{anchor->mapToGlobal(QPoint{}), anchor->size()});
     show();
     raise();
     activateWindow();
-    setFocus(Qt::PopupFocusReason);
+    if (IsBigPictureActive() && pause_tile != nullptr) {
+        setAttribute(Qt::WA_KeyboardFocusChange, true);
+        pause_tile->setFocus(Qt::TabFocusReason);
+    } else {
+        setFocus(Qt::PopupFocusReason);
+    }
 }
 
 void InGameMenu::SetSummary(const InGameSummary& summary_) {
@@ -1054,7 +1076,8 @@ void InGameMenu::keyPressEvent(QKeyEvent* event) {
             return;
         }
     }
-    if (event->key() == Qt::Key_Backspace && more_page && more_page->isVisible()) {
+    if ((event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Escape) && more_page &&
+        more_page->isVisible()) {
         event->accept();
         ShowMoreControls(false);
         return;

@@ -439,6 +439,12 @@ void ConfigureDialog::ApplyConfiguration() {
     if (background_tone != nullptr) {
         UISettings::values.background_tone = Spotlight::BackgroundTone();
     }
+    if (start_big_picture != nullptr) {
+        UISettings::values.big_picture_mode = start_big_picture->isChecked();
+    }
+    if (big_picture_boot_animation != nullptr) {
+        UISettings::values.big_picture_boot_animation = big_picture_boot_animation->isChecked();
+    }
     if (auto* tab = system_tab.Built()) {
         tab->ApplyConfiguration();
     }
@@ -1547,6 +1553,8 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
             AdvancedSection{tr("General"),
                             {},
                             {QStringLiteral("theme_look"), QStringLiteral("background_tone"),
+                             QStringLiteral("big_picture_mode"),
+                             QStringLiteral("big_picture_boot_animation"),
                              QStringLiteral("language_combobox")},
                             ui_tab_name},
             AdvancedSection{tr("Screenshots"),
@@ -1770,6 +1778,18 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
     settings_page->AddAdvancedRow(
         general, QStringLiteral("background_tone"), tr("Background brightness"),
         tr("Lift the dark look towards grey, or soften the light look's white"), tone_control);
+    start_big_picture = new Spotlight::ToggleSwitch;
+    start_big_picture->setChecked(UISettings::values.big_picture_mode.GetValue());
+    settings_page->AddAdvancedRow(
+        general, QStringLiteral("big_picture_mode"), tr("Start in Big Picture mode"),
+        tr("Open the couch and controller-friendly library view on launch (toggle anytime with F12 or Home+A)"),
+        start_big_picture);
+    big_picture_boot_animation = new Spotlight::ToggleSwitch;
+    big_picture_boot_animation->setChecked(UISettings::values.big_picture_boot_animation.GetValue());
+    settings_page->AddAdvancedRow(
+        general, QStringLiteral("big_picture_boot_animation"), tr("Big Picture boot animation"),
+        tr("Play the Lichii intro animation when entering Big Picture mode"),
+        big_picture_boot_animation);
     auto* language = view->findChild<QComboBox*>(QStringLiteral("language_combobox"));
     auto* language_combo =
         SettingsPage::BindCombo(language, {}, [](const QComboBox& combo, int index) {

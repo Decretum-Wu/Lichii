@@ -13,6 +13,7 @@ add_executable(qt_settings_tests
     ../../lichii/spotlight/quick_settings.cpp
     ../../lichii/spotlight/settings_page.cpp
     ../../lichii/spotlight/style.cpp
+    ../../lichii/spotlight/big_picture.cpp
     ../../lichii/spotlight/theme.cpp
     ../../lichii/spotlight/top_bar.cpp
     ../../lichii/spotlight/widgets.cpp

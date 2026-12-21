@@ -65,9 +65,24 @@ GameCard::GameCard(QObject* parent) : QStyledItemDelegate(parent) {}
 QSize GameCard::UpdateSize(QSize available, bool carousel) {
     const auto setting = UISettings::values.game_cover_size.GetValue();
     show_name = UISettings::values.show_game_name.GetValue();
+    const bool big_picture = form_factor != BigPictureFormFactor::Desktop;
+    if (big_picture && form_factor == BigPictureFormFactor::Phone) {
+        // Phone portrait adapts into a clean 3-column square grid matching R10.01 Phone.
+        const int usable = std::max(240, available.width() - 24);
+        const int cell_w = std::max(96, usable / 3);
+        icon_size = std::clamp(cell_w - 20, 72, 128);
+        tile_size = icon_size + 8;
+        cell_size = {cell_w, tile_size + (show_name ? 22 : 0) + 16};
+        return cell_size;
+    }
     // Automatic artwork keeps one size, like the chrome around it, so a larger window shows more
     // games instead of larger ones.
-    const int preferred = setting == UISettings::AutomaticGameIconSize ? (carousel ? 240 : 192)
+    const int auto_preferred = !big_picture
+                                   ? (carousel ? 240 : 192)
+                                   : (form_factor == BigPictureFormFactor::TV
+                                          ? (carousel ? 252 : 210)
+                                          : (carousel ? 204 : 172));
+    const int preferred = setting == UISettings::AutomaticGameIconSize ? auto_preferred
                                                                        : static_cast<int>(setting);
     const int max_width = available.width() - TileOffset - 8;
     const auto fit = [&](int badge_row) {
@@ -81,7 +96,8 @@ QSize GameCard::UpdateSize(QSize available, bool carousel) {
         icon_size = fit(BadgeRow);
     }
     tile_size = icon_size == 0 ? 132 : icon_size + 8;
-    const int width = tile_size + 20;
+    const int gap = big_picture && carousel ? 26 : 20;
+    const int width = tile_size + gap;
     cell_size = {BadgeBelow() ? std::max(width, BadgeCell) : width,
                  std::max(carousel ? available.height() : 0, ContentHeight())};
     return cell_size;
@@ -89,6 +105,10 @@ QSize GameCard::UpdateSize(QSize available, bool carousel) {
 
 void GameCard::SetFolderRow(bool shown) {
     folder_row = shown;
+}
+
+void GameCard::SetFormFactor(BigPictureFormFactor factor) {
+    form_factor = factor;
 }
 
 void GameCard::SetConsoleBadges(bool shown) {
@@ -114,6 +134,9 @@ QSize GameCard::sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const 
 
 QRect GameCard::CardRect(const QRect& cell) const {
     const int height = icon_size == 0 ? 48 : tile_size;
+    if (form_factor == BigPictureFormFactor::Phone) {
+        return {cell.x() + (cell.width() - tile_size) / 2, cell.y() + 8, tile_size, height};
+    }
     return {cell.x() + TileOffset + (cell_size.width() - tile_size - 20) / 2,
             cell.y() + TileOffset + std::max(0, (cell.height() - ContentHeight() - TileOffset) / 2),
             tile_size, height};
@@ -207,8 +230,16 @@ void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
     const bool selected = option.state & QStyle::State_Selected;
     const bool hover = option.state & QStyle::State_MouseOver;
     const bool focused = option.state & QStyle::State_HasFocus;
-    const QRect tile = CardRect(option.rect);
-    const qreal radius = std::min<qreal>(22, tile.height() / 4.0);
+    const bool big_picture = form_factor != BigPictureFormFactor::Desktop;
+    QRect tile = CardRect(option.rect);
+    // Big Picture bottom row enlarges the focused/selected tile over unfocused neighbours
+    // (Paper R10.01: ~252 px focused vs ~204 px resting on TV, straight baseline).
+    if (big_picture && form_factor != BigPictureFormFactor::Phone && !selected && icon_size >= 96) {
+        const int shrink = std::max(10, qRound(tile.width() * 0.095));
+        tile = tile.adjusted(shrink, shrink, -shrink, -shrink);
+    }
+    const qreal radius = big_picture ? std::max<qreal>(10.0, tile.height() * 0.103)
+                                     : std::min<qreal>(22, tile.height() / 4.0);
     auto light = Color::Text();
     light.setAlpha(0xf2);
     auto shade = Color::Text();

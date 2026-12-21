@@ -188,6 +188,10 @@ void CircleButton::paintEvent(QPaintEvent*) {
                           : outlined             ? Color::Stroke()
                                                  : QColor();
     FillRounded(painter, rect(), diameter / 2.0, fill, stroke);
+    if (IsBigPictureActive() && HasKeyboardFocus(this)) {
+        PaintBigPictureFocusRing(painter, QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0),
+                                 diameter / 2.0);
+    }
     const int icon = diameter >= 36 ? 20 : 15;
     const QColor ink = !isEnabled()     ? Color::TextFaint()
                        : tint.isValid() ? tint
@@ -225,6 +229,26 @@ void PillButton::SetIcon(QString icon) {
     update();
 }
 
+void PillButton::SetButtonHeight(int next_height) {
+    if (height == next_height) {
+        return;
+    }
+    height = next_height;
+    setFont(Font(height >= 52 ? 17 : height >= 44 ? 15 : height >= 38 ? 14 : 13, 600));
+    setFixedHeight(height);
+    updateGeometry();
+    update();
+}
+
+void PillButton::SetTrailingGlyph(std::optional<ControllerGlyph> glyph) {
+    if (trailing_glyph == glyph) {
+        return;
+    }
+    trailing_glyph = glyph;
+    updateGeometry();
+    update();
+}
+
 void PillButton::SetForegroundColor(const QColor& color) {
     foreground = color;
     update();
@@ -232,8 +256,9 @@ void PillButton::SetForegroundColor(const QColor& color) {
 
 QSize PillButton::sizeHint() const {
     const int icon = icon_name.isEmpty() ? 0 : height == 26 ? 20 : 23;
-    const int padding = height >= 44 ? 22 : height >= 38 ? 18 : height == 26 ? 11 : 14;
-    return {fontMetrics().horizontalAdvance(text()) + icon + padding * 2, height};
+    const int glyph = trailing_glyph.has_value() ? (height >= 52 ? 32 : 26) : 0;
+    const int padding = height >= 52 ? 26 : height >= 44 ? 22 : height >= 38 ? 18 : height == 26 ? 11 : 14;
+    return {fontMetrics().horizontalAdvance(text()) + icon + glyph + padding * 2, height};
 }
 
 void PillButton::paintEvent(QPaintEvent*) {
@@ -265,10 +290,17 @@ void PillButton::paintEvent(QPaintEvent*) {
         stroke = Color::Text();
     }
     FillRounded(painter, rect(), height / 2.0, fill, stroke);
+    if (IsBigPictureActive() && HasKeyboardFocus(this)) {
+        PaintBigPictureFocusRing(painter, QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0),
+                                 height / 2.0);
+    }
 
-    const int icon = icon_name.isEmpty() ? 0 : height == 26 ? 14 : 15;
+    const int icon = icon_name.isEmpty() ? 0 : height >= 52 ? 18 : height == 26 ? 14 : 15;
     const int gap = icon ? (height == 26 ? 6 : 8) : 0;
-    const int content = icon + gap + fontMetrics().horizontalAdvance(text());
+    const int glyph_size = trailing_glyph.has_value() ? (height >= 52 ? 24 : 20) : 0;
+    const int glyph_gap = trailing_glyph.has_value() ? 10 : 0;
+    const int text_w = fontMetrics().horizontalAdvance(text());
+    const int content = icon + gap + text_w + glyph_gap + glyph_size;
     int x = (width() - content) / 2;
     if (icon) {
         painter.drawPixmap(x, (height - icon) / 2, IconPixmap(icon_name, icon, ink, devicePixelRatioF()));
@@ -276,7 +308,15 @@ void PillButton::paintEvent(QPaintEvent*) {
     }
     painter.setPen(ink);
     painter.setFont(font());
-    painter.drawText(QRect(x, 0, width() - x, height), Qt::AlignVCenter | Qt::AlignLeft, text());
+    painter.drawText(QRect(x, 0, text_w + 2, height), Qt::AlignVCenter | Qt::AlignLeft, text());
+    if (trailing_glyph.has_value()) {
+        const QColor glyph_fill = kind == Kind::Accent ? Color::OnAccent() : Color::Text();
+        const QColor glyph_ink = kind == Kind::Accent ? Color::Accent() : Color::InverseInk();
+        PaintControllerGlyph(painter,
+                             QRectF(x + text_w + glyph_gap, (height - glyph_size) / 2.0,
+                                    glyph_size, glyph_size),
+                             *trailing_glyph, glyph_fill, glyph_ink);
+    }
 }
 
 void PillButton::enterEvent(QEnterEvent*) {

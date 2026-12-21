@@ -103,18 +103,18 @@ Hero::Hero(QWidget* parent)
 
     details->setObjectName(QStringLiteral("spotlightHeroDetails"));
     details->setStyleSheet(QStringLiteral("#spotlightHeroDetails { background: transparent; }"));
-    auto* metadata = new QHBoxLayout(details);
-    metadata->setContentsMargins(0, 0, 0, 0);
-    metadata->setSpacing(12);
+    metadata_row = new QHBoxLayout(details);
+    metadata_row->setContentsMargins(0, 0, 0, 0);
+    metadata_row->setSpacing(12);
     platform->setFont(Font(12, 600));
     platform->setAlignment(Qt::AlignCenter);
     platform->setFixedHeight(24);
     platform->setProperty("spotlightPlatform", true);
-    metadata->addWidget(platform);
+    metadata_row->addWidget(platform);
     playtime->setFont(Font(14));
     playtime->setProperty("spotlightInk", QStringLiteral("soft"));
-    metadata->addWidget(playtime);
-    metadata->addStretch();
+    metadata_row->addWidget(playtime);
+    metadata_row->addStretch();
     column->addWidget(details);
 
     title->setFont(DisplayFont(42));
@@ -125,18 +125,18 @@ Hero::Hero(QWidget* parent)
     column->addWidget(online);
     column->addSpacing(8);
 
-    auto* buttons = new QHBoxLayout;
-    buttons->setSpacing(10);
+    buttons_row = new QHBoxLayout;
+    buttons_row->setSpacing(10);
     play->setFixedWidth(play->fontMetrics().horizontalAdvance(play->text()) + 67);
-    buttons->addWidget(play);
-    buttons->addWidget(menu);
-    buttons->addWidget(add);
+    buttons_row->addWidget(play);
+    buttons_row->addWidget(menu);
+    buttons_row->addWidget(add);
     version->setFont(Font(14));
     version->setTextFormat(Qt::PlainText);
     version->setProperty("spotlightInk", QStringLiteral("soft"));
-    buttons->addWidget(version);
-    buttons->addStretch();
-    column->addLayout(buttons);
+    buttons_row->addWidget(version);
+    buttons_row->addStretch();
+    column->addLayout(buttons_row);
     column->addStretch();
 
     menu->setAccessibleName(tr("Selected game actions"));
@@ -201,17 +201,86 @@ void Hero::UpdateTitle() {
     title->setToolTip(elided == title_text ? QString{} : title_text.toHtmlEscaped());
 }
 
+void Hero::SetFormFactor(BigPictureFormFactor factor) {
+    if (form_factor == factor) {
+        return;
+    }
+    form_factor = factor;
+    const bool bp = factor != BigPictureFormFactor::Desktop;
+    const bool tv = factor == BigPictureFormFactor::TV;
+    const bool phone = factor == BigPictureFormFactor::Phone;
+
+    grip->setVisible(!bp);
+    setMaximumHeight(bp ? QWIDGETSIZE_MAX : MaximumHeight);
+
+    const int title_px = tv ? 58 : phone ? 34 : bp ? 46 : 42;
+    title->setFont(DisplayFont(title_px));
+    title->setFixedHeight(bp ? title_px + 12 : 50);
+
+    const int button_h = tv ? 54 : bp ? 48 : 44;
+    play->SetButtonHeight(button_h);
+    play->SetTrailingGlyph(tv ? std::optional<ControllerGlyph>{ControllerGlyph::A} : std::nullopt);
+    menu->setFixedSize(button_h, button_h);
+    add->SetButtonHeight(button_h);
+
+    if (phone) {
+        play->setMinimumWidth(0);
+        play->setMaximumWidth(QWIDGETSIZE_MAX);
+        play->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        buttons_row->setStretchFactor(play, 1);
+    } else {
+        play->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        buttons_row->setStretchFactor(play, 0);
+        play->setFixedWidth(bp ? std::max(play->sizeHint().width(), tv ? 176 : 148)
+                               : play->fontMetrics().horizontalAdvance(play->text()) + 67);
+    }
+
+    // In Big Picture, move Version next to Platform in the metadata row (Paper R10.01).
+    buttons_row->removeWidget(version);
+    metadata_row->removeWidget(version);
+    if (bp) {
+        metadata_row->insertWidget(1, version);
+    } else {
+        buttons_row->insertWidget(3, version);
+    }
+
+    const int meta_px = tv ? 16 : phone ? 13 : 14;
+    playtime->setFont(Font(meta_px));
+    version->setFont(Font(meta_px));
+    platform->setFont(Font(tv ? 14 : 12, 600));
+    platform->setFixedHeight(tv ? 30 : 24);
+
+    auto* column = static_cast<QVBoxLayout*>(layout());
+    const int side = tv ? 96 : phone ? 20 : bp ? 36 : 40;
+    column->setContentsMargins(side, bp ? (tv ? 48 : 20) : 8, side, bp ? 16 : 0);
+    UpdateDetails();
+    UpdateTitle();
+    updateGeometry();
+}
+
 void Hero::UpdateDetails() {
-    details->setVisible(has_game && !compact);
+    details->setVisible(has_game && (!compact || form_factor != BigPictureFormFactor::Desktop));
 }
 
 void Hero::resizeEvent(QResizeEvent* event) {
     constexpr int min_margin = 8;
-    compact = height() < FullContent + min_margin;
-    const int top_margin = std::clamp((height() - FullContent - min_margin) / 3, min_margin, 24);
+    compact = form_factor == BigPictureFormFactor::Desktop && height() < FullContent + min_margin;
+    const int top_margin =
+        form_factor == BigPictureFormFactor::Desktop
+            ? std::clamp((height() - FullContent - min_margin) / 3, min_margin, 24)
+            : form_factor == BigPictureFormFactor::TV
+                  ? std::max(28, height() - 250)
+                  : form_factor == BigPictureFormFactor::Phone
+                        ? std::max(16, height() - 176)
+                        : std::max(20, height() - 210);
     auto* column = static_cast<QVBoxLayout*>(layout());
-    column->setContentsMargins(40, top_margin, 40, 0);
-    column->setSpacing(compact ? 8 : 12);
+    const int side = form_factor == BigPictureFormFactor::TV       ? 96
+                     : form_factor == BigPictureFormFactor::Phone  ? 20
+                     : form_factor == BigPictureFormFactor::Tablet ? 36
+                                                                   : 40;
+    column->setContentsMargins(side, top_margin, side,
+                               form_factor == BigPictureFormFactor::Desktop ? 0 : 12);
+    column->setSpacing(compact ? 8 : form_factor == BigPictureFormFactor::TV ? 16 : 12);
     UpdateDetails();
     constexpr int grip_height = 10;
     grip->setGeometry(0, height() - grip_height, width(), grip_height);

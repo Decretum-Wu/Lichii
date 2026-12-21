@@ -14,6 +14,7 @@
 #include "common/settings.h"
 #include "core/frontend/framebuffer_layout.h"
 #include "core/loader/loader.h"
+#include "lichii/spotlight/big_picture.h"
 #include "lichii/spotlight/dither.h"
 #include "lichii/spotlight/hero_art.h"
 #include "lichii/spotlight/theme.h"
@@ -38,7 +39,7 @@ public:
         setText(text);
         setFixedHeight(42);
         setCursor(Qt::PointingHandCursor);
-        setFocusPolicy(Qt::TabFocus);
+        setFocusPolicy(Qt::StrongFocus);
     }
 
     void SetHint(QString text) {
@@ -67,9 +68,9 @@ protected:
             fill.setAlphaF(fill.alphaF() * 0.4f);
             ink.setAlphaF(0.45f);
         }
-        painter.setPen(hasFocus() ? QPen(Color::Text()) : Qt::NoPen);
+        painter.setPen(hasFocus() ? QPen(Color::Text(), 2.0) : Qt::NoPen);
         painter.setBrush(fill);
-        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 21, 21);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0), 21, 21);
         painter.drawPixmap(18, 13, IconPixmap(icon_name, 16, ink, devicePixelRatioF()));
         painter.setFont(Font(14, 600));
         painter.setPen(ink);
@@ -263,6 +264,12 @@ void LoadingScreen::OnLoadProgress(LoadCallbackStage next, std::size_t value, st
 }
 
 QRect LoadingScreen::ContentRect() const {
+    if (width() < 600) {
+        const int margin = 20;
+        const int art_size = 96;
+        const int top = std::clamp(height() * 96 / 844, 24, std::max(24, height() - 380));
+        return QRect{margin, top + art_size + 16, std::max(160, width() - 2 * margin), art_size};
+    }
     const int margin = std::min(64, width() / 18);
     const int art_size = std::min(200, width() / 4);
     const int gap = std::min(40, width() / 24);
@@ -352,9 +359,12 @@ void LoadingScreen::paintEvent(QPaintEvent*) {
     }
 
     const QRect content = ContentRect();
-    const int margin = std::min(64, width() / 18);
+    const int margin = width() < 600 ? 20 : std::min(64, width() / 18);
     const int art_size = content.height();
-    PaintWholeIcon(painter, QRect{margin, content.top(), art_size, art_size}, art, 22);
+    const QRect art_rect =
+        width() < 600 ? QRect{margin, content.top() - art_size - 16, art_size, art_size}
+                      : QRect{margin, content.top(), art_size, art_size};
+    PaintWholeIcon(painter, art_rect, art, width() < 600 ? 16 : 22);
 
     painter.translate(content.topLeft());
     const int available = content.width();

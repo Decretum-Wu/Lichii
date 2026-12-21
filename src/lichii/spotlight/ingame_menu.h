@@ -17,6 +17,7 @@ class QScrollArea;
 
 namespace Spotlight {
 
+class BigPictureCueBar;
 class GameArt;
 class SegmentedControl;
 class ValueButton;
@@ -138,6 +139,7 @@ private:
     ValueButton* frame_gen;
     SegmentedControl* console_mode;
     VolumeControl* volume;
+    BigPictureCueBar* cue_bar = nullptr;
 };
 
 } // namespace Spotlight

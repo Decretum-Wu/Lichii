@@ -44,6 +44,7 @@
 #include "lichii/configuration/configuration_shared.h"
 #include "lichii/configuration/shared_widget.h"
 #include "lichii/spotlight/dither.h"
+#include "lichii/spotlight/big_picture.h"
 #include "lichii/spotlight/settings_page.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/top_bar.h"
@@ -1663,6 +1664,7 @@ void PresetCard::paintEvent(QPaintEvent*) {
 }
 
 SettingsPage::SettingsPage(QWidget* parent, bool per_game_) : QWidget(parent), per_game{per_game_} {
+    setObjectName(QStringLiteral("spotlightSettingsPage"));
     setStyleSheet(
         QStringLiteral("QWidget[spotlightTransparent=true] { background: transparent; }"));
     setProperty("spotlightTransparent", true);
@@ -1781,6 +1783,49 @@ SettingsPage::SettingsPage(QWidget* parent, bool per_game_) : QWidget(parent), p
         edges = new FrameEdges(this);
     }
     main_column->insertWidget(0, header_bar);
+
+    phone_strip = new QWidget(background);
+    phone_strip->setProperty("spotlightTransparent", true);
+    auto* phone_strip_layout = new QVBoxLayout(phone_strip);
+    phone_strip_layout->setContentsMargins(16, 4, 16, 8);
+    phone_strip_layout->setSpacing(8);
+    auto* phone_top = new QHBoxLayout;
+    phone_top->setContentsMargins(0, 0, 0, 0);
+    phone_back = new HeaderAction(tr("Library"), HeaderAction::Kind::Library);
+    connect(phone_back, &QAbstractButton::clicked, this, &SettingsPage::BackRequested);
+    phone_top->addWidget(phone_back);
+    phone_top->addStretch();
+    phone_strip_layout->addLayout(phone_top);
+    auto* pill_scroll = new QScrollArea(phone_strip);
+    pill_scroll->setWidgetResizable(true);
+    pill_scroll->setFrameShape(QFrame::NoFrame);
+    pill_scroll->setFixedHeight(42);
+    pill_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    pill_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    pill_scroll->setStyleSheet(
+        QStringLiteral("QScrollArea { background: transparent; border: none; }"));
+    auto* pill_host = new QWidget;
+    pill_host->setProperty("spotlightTransparent", true);
+    phone_pills = new QHBoxLayout(pill_host);
+    phone_pills->setContentsMargins(0, 2, 0, 2);
+    phone_pills->setSpacing(8);
+    phone_pills->addStretch();
+    pill_scroll->setWidget(pill_host);
+    pill_scroll->viewport()->setAutoFillBackground(false);
+    pill_scroll->viewport()->setProperty("spotlightTransparent", true);
+    phone_strip_layout->addWidget(pill_scroll);
+    phone_strip->hide();
+    main_column->insertWidget(0, phone_strip);
+
+    cue_bar = new BigPictureCueBar(background);
+    cue_bar->SetCues({
+        {ControllerGlyph::Dpad, tr("Navigate")},
+        {ControllerGlyph::A, tr("Select")},
+        {ControllerGlyph::L, tr("Prev")},
+        {ControllerGlyph::R, tr("Next")},
+        {ControllerGlyph::B, tr("Back")},
+    });
+    main_column->addWidget(cue_bar);
     UpdateInsets();
 
     empty = new QWidget;
@@ -1840,12 +1885,19 @@ int SettingsPage::AddCategory(const QString& title, const QString& subtitle_, co
                               const QColor& color) {
     const int index = static_cast<int>(categories.size());
     auto* button = new NavigationButton(title, icon, color);
+    button->setProperty("bigPictureCategoryButton", true);
     button->setToolTip(subtitle_.isEmpty() ? title : subtitle_);
     button->setFixedHeight(per_game ? 37 : 40);
     sidebar->addWidget(button);
     QWidget::setTabOrder(
         categories.isEmpty() ? static_cast<QWidget*>(search) : categories.back().button, button);
     connect(button, &QAbstractButton::clicked, this, [this, index] { SetCategory(index); });
+
+    auto* phone_pill = new PillButton(title, {}, PillButton::Kind::Control, 34, phone_strip);
+    phone_pill->setCheckable(true);
+    phone_pill->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    connect(phone_pill, &QAbstractButton::clicked, this, [this, index] { SetCategory(index); });
+    phone_pills->insertWidget(phone_pills->count() - 1, phone_pill);
 
     auto* panel = new QWidget;
     panel->setProperty("spotlightTransparent", true);
@@ -1859,6 +1911,7 @@ int SettingsPage::AddCategory(const QString& title, const QString& subtitle_, co
     entry.icon = icon;
     entry.color = color;
     entry.button = button;
+    entry.phone_button = phone_pill;
     entry.panel = panel;
     categories.push_back(std::move(entry));
     return index;
@@ -1871,6 +1924,9 @@ int SettingsPage::AddSubPage(int parent, const QString& title, const QString& su
     categories[index].parent = parent;
     categories[index].wide = wide;
     categories[index].button->hide();
+    if (categories[index].phone_button != nullptr) {
+        categories[index].phone_button->hide();
+    }
     return index;
 }
 
@@ -1898,6 +1954,13 @@ void SettingsPage::showEvent(QShowEvent* event) {
     }
 }
 
+QSize SettingsPage::minimumSizeHint() const {
+    if (IsBigPictureActive()) {
+        return {320, 480};
+    }
+    return QWidget::minimumSizeHint();
+}
+
 void SettingsPage::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     UpdateInsets();
@@ -1905,11 +1968,32 @@ void SettingsPage::resizeEvent(QResizeEvent* event) {
 }
 
 void SettingsPage::UpdateInsets() {
+    const bool phone = IsBigPictureActive() && width() > 0 && width() < 600;
     const bool compact = width() < 1000;
+    const bool wide_subpage =
+        current_category >= 0 && current_category < categories.size() &&
+        categories[current_category].wide;
+    navigation->setVisible(!wide_subpage && !phone);
+    navigation->setMinimumWidth(phone ? 0 : (compact ? 216 : 258));
+    navigation->setMaximumWidth(phone ? 0 : (compact ? 216 : 258));
+    if (phone_strip != nullptr) {
+        phone_strip->setVisible(!wide_subpage && phone);
+    }
+    if (cue_bar != nullptr) {
+        cue_bar->SetFormFactor(FormFactorForSize(size()));
+    }
+    if (scroll != nullptr) {
+        scroll->setMinimumWidth(0);
+    }
+    if (heading != nullptr) {
+        heading->setMinimumWidth(0);
+    }
+    if (scope_button != nullptr) {
+        scope_button->setVisible(!phone);
+    }
     search_shortcut->setVisible(!compact && search->text().isEmpty());
     reset_button->setMaximumWidth(width() < 920 ? 32 : QWIDGETSIZE_MAX);
-    navigation->setFixedWidth(compact ? 216 : 258);
-    const int inset = navigation->isHidden() ? 24 : compact ? 16 : 40;
+    const int inset = phone ? 16 : navigation->isHidden() ? 24 : compact ? 16 : 40;
     content->setContentsMargins(inset, 8, inset + 4, 28);
     header_row->setContentsMargins(inset, 0, ClientFrame() ? 12 : inset, 0);
     header_row->setSpacing(compact ? 10 : 20);
@@ -2684,16 +2768,24 @@ void SettingsPage::SetCategory(int category) {
     if (current_category != -1 && current_category != category) {
         categories[current_category].panel->hide();
         const int previous_parent = categories[current_category].parent;
-        categories[previous_parent == -1 ? current_category : previous_parent].button->setChecked(
-            false);
+        const int prev_top = previous_parent == -1 ? current_category : previous_parent;
+        categories[prev_top].button->setChecked(false);
+        if (auto* pill = qobject_cast<PillButton*>(categories[prev_top].phone_button)) {
+            pill->setChecked(false);
+            pill->SetKind(PillButton::Kind::Control);
+        }
     }
     current_category = category;
     const auto& entry = categories[category];
     entry.panel->show();
-    auto* button = categories[entry.parent == -1 ? category : entry.parent].button;
+    const int active_top = entry.parent == -1 ? category : entry.parent;
+    auto* button = categories[active_top].button;
     button->setChecked(true);
+    if (auto* pill = qobject_cast<PillButton*>(categories[active_top].phone_button)) {
+        pill->setChecked(true);
+        pill->SetKind(PillButton::Kind::Accent);
+    }
     parent_link->setVisible(entry.parent != -1);
-    navigation->setVisible(!entry.wide);
     UpdateInsets();
     rail_scroll->ensureWidgetVisible(button, 0, 0);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
