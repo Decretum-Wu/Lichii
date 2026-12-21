@@ -228,7 +228,7 @@ public:
                                                        std::function<void()> on_click) {
             auto* row = new OverlayActionRow(label, icon, primary, body);
             row->setObjectName(obj_name);
-            connect(row, &QAbstractButton::clicked, this, [this, fn = std::move(on_click)] {
+            connect(row, &QAbstractButton::clicked, this, [fn = std::move(on_click)] {
                 if (fn) {
                     fn();
                 }
