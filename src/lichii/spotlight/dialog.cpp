@@ -24,6 +24,7 @@
 #include <QProgressBar>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QScreen>
 #include <QScrollArea>
 #include <QStyle>
@@ -654,7 +655,19 @@ private:
                 connect(back, &QAbstractButton::clicked, dialog, &QDialog::reject);
             }
         }
+        const auto choice_focus =
+            QStringLiteral("QCheckBox:focus, QRadioButton:focus { background-color: %1; color: %2; "
+                           "border-radius: 6px; }"
+                           "QCheckBox::indicator:focus:unchecked { background-color: %2; "
+                           "border-radius: 5px; }"
+                           "QRadioButton::indicator:focus:unchecked { background-color: %2; "
+                           "border-radius: 10px; }")
+                .arg(CssColor(Color::Text()), CssColor(Color::Window()));
         if (managed_size) {
+            if (dialog->findChild<QCheckBox*>() || dialog->findChild<QRadioButton*>()) {
+                old_style = dialog->styleSheet();
+                dialog->setStyleSheet(*old_style + choice_focus);
+            }
             return;
         }
         const int action = metrics.Px(60, 40, IsMessage() ? 50 : 48);
@@ -683,7 +696,7 @@ private:
                 .arg(CssColor(Color::Ink(0xb8)))
                 .arg(metrics.Px(19, 14, 14))
                 .arg(metrics.Px(46, 34, 40));
-        dialog->setStyleSheet(dialog->styleSheet() + css);
+        dialog->setStyleSheet(dialog->styleSheet() + css + choice_focus);
         if (qobject_cast<QInputDialog*>(dialog)) {
             title->setStyleSheet(QStringLiteral("font-size:%1px; color:%2;")
                                      .arg(metrics.Px(40, 26, 24))
@@ -734,6 +747,10 @@ private:
     void RestorePicture() {
         picture.reset();
         managed_size = false;
+        if (old_style) {
+            dialog->setStyleSheet(*old_style);
+            old_style.reset();
+        }
         shown = old_shown;
         icon_gap = HeaderIconGap;
         icon->setFixedSize(HeaderIconSize, HeaderIconSize);
@@ -1273,6 +1290,7 @@ private:
     std::optional<DialogMetrics> picture;
     int icon_gap = HeaderIconGap;
     bool managed_size = false;
+    std::optional<QString> old_style;
     bool old_shown = false;
     bool old_moved = false;
     bool old_resized = false;

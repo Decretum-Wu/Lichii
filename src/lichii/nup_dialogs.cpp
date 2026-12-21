@@ -706,7 +706,8 @@ public:
     CropDialog(const QImage& image, QWidget* parent)
         : ArchiveCardDialog(tr("Crop icon"), 520, parent) {
         SetHeader(QStringLiteral("crop"),
-                  tr("Drag the square to pick the part that becomes the icon."));
+                  metrics.active ? tr("Move the square with the D-pad. Confirm to adjust zoom.")
+                                 : tr("Drag the square to pick the part that becomes the icon."));
         area = new CropArea(image, card);
         body->addWidget(area, 0, Qt::AlignHCenter);
 
@@ -727,6 +728,7 @@ public:
             out->setAccessibleName(out->toolTip());
             in->setAccessibleName(in->toolTip());
             area->setAccessibleName(tr("Crop icon"));
+            area->setProperty("controllerPan", true);
         }
         percent->setFixedWidth(metrics.Px(72, 44));
         percent->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -1626,11 +1628,6 @@ ArchiveEditDialog::ArchiveEditDialog(Format format_, const std::filesystem::path
         auto* languages = new DisclosureRow(QStringLiteral("translate"),
                                             tr("Names in other languages"), card);
         fields->addWidget(languages);
-        auto* scroll = new QScrollArea(card);
-        localized_panel = scroll;
-        scroll->setWidgetResizable(true);
-        scroll->setFrameShape(QFrame::NoFrame);
-        scroll->setFixedHeight(200);
         auto* inner = new QWidget;
         auto* inner_layout = new QVBoxLayout(inner);
         inner_layout->setContentsMargins(0, 0, 8, 0);
@@ -1655,7 +1652,16 @@ ArchiveEditDialog::ArchiveEditDialog(Format format_, const std::filesystem::path
             inner_layout->addLayout(row);
             localized_edits.emplace_back(language.tag, field);
         }
-        scroll->setWidget(inner);
+        if (metrics.active) {
+            localized_panel = inner;
+        } else {
+            auto* scroll = new QScrollArea(card);
+            scroll->setWidgetResizable(true);
+            scroll->setFrameShape(QFrame::NoFrame);
+            scroll->setFixedHeight(200);
+            scroll->setWidget(inner);
+            localized_panel = scroll;
+        }
         fields->addWidget(localized_panel);
         localized_panel->setVisible(false);
         connect(languages, &QAbstractButton::toggled, this, [this](bool shown) {

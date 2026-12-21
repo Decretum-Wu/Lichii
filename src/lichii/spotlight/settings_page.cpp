@@ -632,6 +632,13 @@ public:
     }
 
 protected:
+    void changeEvent(QEvent* event) override {
+        QComboBox::changeEvent(event);
+        if (event->type() == QEvent::FontChange && IsBigPictureActive()) {
+            Refresh();
+        }
+    }
+
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
@@ -3400,6 +3407,11 @@ void SettingsPage::SetProfileWidget(QWidget* widget) {
 
 void SettingsPage::SetFooter(QWidget* widget) {
     widget->setProperty("spotlightTransparent", true);
+    if (IsBigPictureActive()) {
+        for (auto* label : widget->findChildren<QLabel*>()) {
+            label->setWordWrap(true);
+        }
+    }
     main_column->addWidget(widget);
 }
 

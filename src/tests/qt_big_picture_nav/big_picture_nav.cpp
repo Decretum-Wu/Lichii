@@ -9,12 +9,15 @@
 #include <QDir>
 #include <QFile>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
+#include <QProgressDialog>
+#include <QPushButton>
 #include <QRandomGenerator>
 #include <QScrollArea>
 #include <QScroller>
@@ -23,6 +26,7 @@
 #include <QSignalSpy>
 #include <QStandardItemModel>
 #include <QTest>
+#include <QTreeView>
 #include <QVBoxLayout>
 
 #include "lichii/configuration/shared_widget.h"
@@ -1182,6 +1186,93 @@ private slots:
         QVERIFY(home.nav.HandleAction(NavAction::Confirm));
         QCOMPARE(configured.count(), 1);
         QCOMPARE(launched.count(), 0);
+    }
+
+    void controllerProfileActions() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QWidget row(&home);
+        QHBoxLayout layout(&row);
+        QPushButton create(u"New profile"_s);
+        QPushButton save(u"Save profile"_s);
+        QComboBox profiles;
+        layout.addWidget(&create);
+        layout.addWidget(&save);
+        layout.addWidget(&profiles);
+        row.show();
+        profiles.setFocus();
+        QVERIFY(home.nav.HandleAction(NavAction::Left));
+        QCOMPARE(QApplication::focusWidget(), &save);
+        QVERIFY(home.nav.HandleAction(NavAction::Left));
+        QCOMPARE(QApplication::focusWidget(), &create);
+        profiles.addItems({u"First"_s, u"Second"_s});
+        profiles.setCurrentIndex(1);
+        profiles.setFocus();
+        QVERIFY(home.nav.HandleAction(NavAction::Left));
+        QCOMPARE(QApplication::focusWidget(), &save);
+        QCOMPARE(profiles.currentIndex(), 1);
+    }
+
+    void controllerRoomTree() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QTreeView tree(&home);
+        QStandardItemModel model;
+        auto* room = new QStandardItem(u"Room"_s);
+        room->appendRow(new QStandardItem(u"Members"_s));
+        model.appendRow(room);
+        tree.setModel(&model);
+        tree.show();
+        tree.setCurrentIndex(room->index());
+        tree.setFocus();
+        QVERIFY(home.nav.HandleAction(NavAction::Right));
+        QVERIFY(tree.isExpanded(room->index()));
+        QVERIFY(home.nav.HandleAction(NavAction::Down));
+        QCOMPARE(tree.currentIndex(), room->child(0)->index());
+        QVERIFY(home.nav.HandleAction(NavAction::Up));
+        QVERIFY(home.nav.HandleAction(NavAction::Left));
+        QVERIFY(!tree.isExpanded(room->index()));
+        QDialog prompt(&home);
+        connect(&tree, &QTreeView::activated, &prompt, &QDialog::open);
+        QVERIFY(home.nav.HandleAction(NavAction::Confirm));
+        QTRY_VERIFY(prompt.isVisible());
+        QVERIFY(home.nav.HandleAction(NavAction::Back));
+        QTRY_COMPARE(QApplication::focusWidget(), &tree);
+    }
+
+    void progressBackRespectsCancellation() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QProgressDialog progress(&home);
+        progress.setWindowModality(Qt::ApplicationModal);
+        progress.setCancelButton(nullptr);
+        progress.show();
+        QVERIFY(home.nav.HandleAction(NavAction::Back));
+        QVERIFY(progress.isVisible());
+        QVERIFY(!progress.wasCanceled());
+        progress.setCancelButtonText(u"Cancel"_s);
+        QSignalSpy canceled(&progress, &QProgressDialog::canceled);
+        QCoreApplication::processEvents();
+        QVERIFY(home.nav.HandleAction(NavAction::Back));
+        QCOMPARE(canceled.count(), 1);
+        QVERIFY(progress.wasCanceled());
+    }
+
+    void modStoreOwnsNestedFocus() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QVERIFY(home.nav.HandleAction(NavAction::Guide));
+        QDialog settings(&home);
+        for (QWidget* host : {static_cast<QWidget*>(&home), static_cast<QWidget*>(&settings)}) {
+            if (host == &settings) {
+                settings.open();
+            }
+            QWidget store(host);
+            store.setObjectName(u"spotlightModStore"_s);
+            QPushButton card(u"Example"_s, &store);
+            QSignalSpy selected(&card, &QPushButton::clicked);
+            store.show();
+            card.setFocus();
+            QTRY_COMPARE(QApplication::focusWidget(), &card);
+            QVERIFY(home.nav.HandleAction(NavAction::Confirm));
+            QCOMPARE(selected.count(), 1);
+        }
     }
 
     void comboPopup() {

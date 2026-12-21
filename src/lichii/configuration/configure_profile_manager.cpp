@@ -591,6 +591,11 @@ ConfigureProfileManagerDeleteDialog::ConfigureProfileManagerDeleteDialog(QWidget
 ConfigureProfileManagerDeleteDialog::~ConfigureProfileManagerDeleteDialog() = default;
 
 void ConfigureProfileManagerDeleteDialog::SetInfo(const QString& username, int index) {
+    if (Spotlight::IsBigPictureActive()) {
+        auto* cancel = findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Cancel);
+        cancel->setDefault(true);
+        cancel->setFocus();
+    }
     setWindowTitle(tr("Delete %1?").arg(username));
     m_index = index;
 }

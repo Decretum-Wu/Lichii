@@ -808,7 +808,9 @@ int IconSearch::ChooseIcon(const std::vector<std::vector<u8>>& choices) {
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(list, &QListWidget::itemDoubleClicked, &dialog, &QDialog::accept);
     layout->addWidget(list, 1);
-    layout->addWidget(SecondaryLabel(tr("Double-click an icon to accept it."), &dialog));
+    layout->addWidget(SecondaryLabel(metrics.active ? tr("Select an icon, then choose OK.")
+                                                    : tr("Double-click an icon to accept it."),
+                                     &dialog));
     layout->addSpacing(6);
     layout->addWidget(buttons);
     if (metrics.active) {
