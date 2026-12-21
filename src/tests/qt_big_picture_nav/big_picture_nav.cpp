@@ -25,6 +25,7 @@
 #include <QShortcut>
 #include <QSignalSpy>
 #include <QStandardItemModel>
+#include <QTableWidget>
 #include <QTest>
 #include <QTreeView>
 #include <QVBoxLayout>
@@ -1210,6 +1211,22 @@ private slots:
         QVERIFY(home.nav.HandleAction(NavAction::Left));
         QCOMPARE(QApplication::focusWidget(), &save);
         QCOMPARE(profiles.currentIndex(), 1);
+    }
+
+    void controllerTableRows() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QTableWidget table(3, 2, &home);
+        table.setSelectionBehavior(QAbstractItemView::SelectRows);
+        table.setSelectionMode(QAbstractItemView::SingleSelection);
+        table.show();
+        table.setCurrentCell(0, 0);
+        table.setFocus();
+        QVERIFY(home.nav.HandleAction(NavAction::Right));
+        QCOMPARE(table.currentColumn(), 1);
+        QVERIFY(home.nav.HandleAction(NavAction::Down));
+        QCOMPARE(table.currentRow(), 1);
+        QCOMPARE(table.currentColumn(), 1);
+        QCOMPARE(QApplication::focusWidget(), &table);
     }
 
     void controllerRoomTree() {

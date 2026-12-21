@@ -560,7 +560,7 @@ bool BigPictureNav::IsItemViewAtBoundary(QWidget* view_widget, ControllerNavActi
     }
     if (direction == ControllerNavAction::Down) {
         for (int r = 0; r < rows; ++r) {
-            const QRect other = view->visualRect(view->model()->index(r, 0));
+            const QRect other = view->visualRect(view->model()->index(r, current.column()));
             if (other.isValid() && other.center().y() > rect.bottom() + 4 &&
                 other.left() <= rect.right() && other.right() >= rect.left()) {
                 return false;
