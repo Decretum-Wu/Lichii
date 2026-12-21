@@ -304,10 +304,11 @@ void EmulatedController::LoadDevices() {
         if (!new_motion_devices[index]) {
             continue;
         }
+        const bool native_ble = motion_params[index].Get("engine", "") == "joycon2ble";
         new_motion_devices[index]->SetCallback({
             .on_change =
-                [this, index](const Common::Input::CallbackStatus& callback) {
-                    SetMotion(callback, index);
+                [this, index, native_ble](const Common::Input::CallbackStatus& callback) {
+                    SetMotion(callback, index, native_ble);
                 },
         });
     }
@@ -1201,8 +1202,8 @@ void EmulatedController::SetTrigger(const Common::Input::CallbackStatus& callbac
     }
 }
 
-void EmulatedController::SetMotion(const Common::Input::CallbackStatus& callback,
-                                   std::size_t index) {
+void EmulatedController::SetMotion(const Common::Input::CallbackStatus& callback, std::size_t index,
+                                   bool native_ble) {
     if (index >= controller.motion_values.size()) {
         return;
     }
@@ -1224,8 +1225,13 @@ void EmulatedController::SetMotion(const Common::Input::CallbackStatus& callback
         raw_status.gyro.z.value,
     });
     emulated.SetUserGyroThreshold(raw_status.gyro.x.properties.threshold);
-    emulated.UpdateRotation(raw_status.delta_timestamp);
-    emulated.UpdateOrientation(raw_status.delta_timestamp);
+    auto remaining = raw_status.delta_timestamp;
+    do {
+        const auto step = native_ble ? std::min<u64>(remaining, 100'000) : remaining;
+        emulated.UpdateRotation(step);
+        emulated.UpdateOrientation(step);
+        remaining -= step;
+    } while (remaining != 0);
 
     auto& motion = controller.motion_state[index];
     motion.accel = emulated.GetAcceleration();

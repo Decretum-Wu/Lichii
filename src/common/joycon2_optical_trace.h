@@ -30,6 +30,8 @@ class JoyCon2OpticalTrace {
         u16 min_distance{0xffff};
         u16 max_distance{};
         s64 max_gap_ms{};
+        u64 max_imu_us{};
+        u32 slow_imu{};
         u32 fresh{};
         u32 down{};
     };
@@ -77,7 +79,7 @@ public:
     }
 
     void Report(std::size_t side, u16 x, u16 y, u16 quality, u16 distance, bool on_surface,
-                bool accepted, bool trigger) {
+                bool accepted, bool trigger, u64 imu_us) {
         std::scoped_lock lock{mutex};
         auto& hand = hands[side];
         auto& w = hand.window;
@@ -91,6 +93,8 @@ public:
         hand.x = x;
         hand.y = y;
         ++w.reports;
+        w.max_imu_us = std::max(w.max_imu_us, imu_us);
+        w.slow_imu += imu_us > 100'000;
         w.accepted += accepted;
         w.contact += on_surface;
         w.blank += quality == 0 && distance == 0;
@@ -137,11 +141,12 @@ public:
                 Input,
                 "Joy-Con 2 optical trace #{} hand={} requested={} mask_reply={} enable_reply={} "
                 "reports={} accepted={} contact={} blank={} sentinel={} moved={} trigger={} "
-                "quality={}-{} distance={}-{} max_gap_ms={} fresh={} down={}",
+                "quality={}-{} distance={}-{} max_gap_ms={} fresh={} down={} "
+                "max_imu_us={} slow_imu={}",
                 windows, i, h.requested, h.mask_reply, h.enable_reply, w.reports, w.accepted,
                 w.contact, w.blank, w.sentinel, w.moved, w.trigger, w.reports ? w.min_quality : 0,
                 w.max_quality, w.reports ? w.min_distance : 0, w.max_distance, w.max_gap_ms,
-                w.fresh, w.down);
+                w.fresh, w.down, w.max_imu_us, w.slow_imu);
             w = {};
         }
         LOG_INFO(Input,

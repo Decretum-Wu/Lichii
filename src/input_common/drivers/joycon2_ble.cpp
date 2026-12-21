@@ -60,7 +60,7 @@ constexpr std::array RightButtons{
 
 constexpr std::chrono::milliseconds StageTimeout{450};
 constexpr int MaxStageRetries = 2;
-constexpr u64 MaxMotionDeltaUs = 100000;
+constexpr u64 MaxMotionDeltaUs = 250'000;
 constexpr f32 RadToDeg = 180.0f / std::numbers::pi_v<f32>;
 
 std::span<const ButtonBinding> ButtonsForSide(Switch2::JoyCon2Side side) {
@@ -946,18 +946,6 @@ void JoyCon2Ble::OnInputReport(const std::string& handle, std::span<const u8> da
         target->received_any_report = true;
         target->report_count++;
         target->battery_mv = parsed->battery_mv;
-        if (target->mouse_enabled) {
-            const auto& optical = parsed->optical;
-            const bool accepted = Optical::Publish(Optical::Source::Native, SideIndex(side),
-                                                   optical.x, optical.y, optical.on_surface);
-            if (auto* trace = Common::JoyCon2OpticalTrace::Get()) {
-                const auto trigger =
-                    side == Switch2::JoyCon2Side::Left ? Switch2::Button::ZL : Switch2::Button::ZR;
-                trace->Report(SideIndex(side), optical.x, optical.y, optical.quality,
-                              optical.distance, optical.on_surface, accepted,
-                              (parsed->buttons & trigger) != 0);
-            }
-        }
         if (target->status == JoyCon2HandStatus::Configuring &&
             target->handshake == HandshakeStage::Done) {
             target->status = JoyCon2HandStatus::Connected;
@@ -1014,9 +1002,6 @@ void JoyCon2Ble::OnInputReport(const std::string& handle, std::span<const u8> da
                 // Unsigned 32-bit difference wraps cleanly across 0xFFFFFFFF -> 0.
                 const u32 delta_ticks = parsed->imu_timestamp - target->last_imu_timestamp;
                 if (!target->imu_timebase_measured) {
-                    if (target->imu_measure_ticks == 0) {
-                        target->imu_measure_start = now;
-                    }
                     target->imu_measure_ticks += delta_ticks;
                     const auto elapsed_ns = static_cast<u64>(
                         std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1032,7 +1017,9 @@ void JoyCon2Ble::OnInputReport(const std::string& handle, std::span<const u8> da
                 }
                 const u64 computed_us =
                     (static_cast<u64>(delta_ticks) * target->timebase.tenth_ns_per_tick) / 10000ULL;
-                delta_us = computed_us <= MaxMotionDeltaUs ? computed_us : 0;
+                delta_us = computed_us < MaxMotionDeltaUs ? computed_us : 0;
+            } else {
+                target->imu_measure_start = now;
             }
             target->has_last_imu_timestamp = true;
             target->last_imu_timestamp = parsed->imu_timestamp;
@@ -1114,6 +1101,19 @@ void JoyCon2Ble::OnInputReport(const std::string& handle, std::span<const u8> da
                  now - target->motion_attempt_at >= imu_fallback_timeout)) {
                 target->motion_status = JoyCon2MotionStatus::ButtonsOnly;
                 state_notable = true;
+            }
+        }
+        if (target->mouse_enabled) {
+            const auto& optical = parsed->optical;
+            const bool accepted = Optical::Publish(Optical::Source::Native, SideIndex(side),
+                                                   optical.x, optical.y, optical.on_surface);
+            if (auto* trace = Common::JoyCon2OpticalTrace::Get()) {
+                const auto trigger =
+                    side == Switch2::JoyCon2Side::Left ? Switch2::Button::ZL : Switch2::Button::ZR;
+                trace->Report(SideIndex(side), optical.x, optical.y, optical.quality,
+                              optical.distance, optical.on_surface, accepted,
+                              (buttons & trigger) != 0,
+                              motion_out ? motion_out->delta_timestamp : 0);
             }
         }
         published_generation = target->session_generation;

@@ -56,8 +56,13 @@ inline void SetNativeFocus(bool focused) {
 // A short lease covers both mouse services and expires on stop, focus loss or exit.
 inline void Request(std::size_t side, bool desktop_active = true) {
     std::scoped_lock lock{mutex};
-    if (sources[side] == Source::Native ? native_focused : desktop_active) {
-        requested[side] = Clock::now() + std::chrono::milliseconds{160};
+    const bool native = sources[side] == Source::Native;
+    if (native ? native_focused : desktop_active) {
+        const auto now = Clock::now();
+        if (native && requested[side] <= now) {
+            samples[side].clear();
+        }
+        requested[side] = now + std::chrono::milliseconds{160};
     }
 }
 
@@ -133,7 +138,7 @@ inline std::optional<Movement> Read(std::size_t side, std::uint64_t cursor, bool
     const auto& history = samples[side];
     const auto now = Clock::now();
     const bool native = sources[side] == Source::Native;
-    constexpr auto freshness = milliseconds{100};
+    const auto freshness = native ? milliseconds{250} : milliseconds{100};
     if (!(native ? native_focused : desktop_active) || history.empty() ||
         now - history.back().received >= freshness) {
         return native ? std::optional{Movement{}} : std::nullopt;

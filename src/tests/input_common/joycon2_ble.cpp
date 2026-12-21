@@ -23,6 +23,7 @@
 #include "input_common/drivers/joycon2_ble.h"
 #include "input_common/drivers/joycon2_ble_winrt_lifecycle.h"
 #include "input_common/helpers/switch2_protocol.h"
+#include "input_common/input_poller.h"
 
 namespace {
 
@@ -353,6 +354,119 @@ TEST_CASE("JoyCon2Ble: enable the optical rails only when the guest requests eac
     REQUIRE_FALSE(sample(0, left).on_surface);
     p1.SetMotionParam(0, {});
     REQUIRE_FALSE(Optical::Read(0, left, true));
+}
+
+TEST_CASE("JoyCon2Ble: a slow rail stays down and moves independently between reports",
+          "[input_common][optical]") {
+    using namespace std::chrono_literals;
+    namespace Optical = Common::JoyCon2LinkOptical;
+    using Optical::Source;
+    Optical::SetNativeFocus(true);
+    SCOPE_EXIT {
+        Optical::SetNativeFocus(false);
+        std::scoped_lock lock{Optical::mutex};
+        Optical::sources.fill(Source::Direct);
+        Optical::samples = {};
+        Optical::requested = {};
+    };
+    const auto age = [](std::size_t side, std::chrono::milliseconds dt) {
+        std::scoped_lock lock{Optical::mutex};
+        for (auto& report : Optical::samples[side]) {
+            report.received -= dt;
+        }
+    };
+    for (const std::size_t slow : {0, 1}) {
+        std::array<u64, 2> cursor{};
+        for (std::size_t hand = 0; hand < 2; ++hand) {
+            Optical::SetSource(hand, Source::Native);
+            Optical::Clear(hand, Source::Native);
+        }
+        int both{};
+        int distance{};
+        for (int ms = 0; ms < 3000; ms += 5) {
+            bool down = true;
+            for (std::size_t hand = 0; hand < 2; ++hand) {
+                Optical::Request(hand, false);
+                age(hand, 5ms);
+                if (ms % (hand == slow ? 150 : 10) == 0) {
+                    Optical::Publish(Source::Native, hand, static_cast<u16>(ms), 0, true);
+                }
+                const auto sample = Optical::Read(hand, cursor[hand], false).value();
+                cursor[hand] = sample.sequence;
+                down &= sample.on_surface;
+                if (hand == slow) {
+                    distance += sample.dx;
+                }
+            }
+            both += down;
+        }
+        CAPTURE(slow);
+        CHECK(both == 600);
+        CHECK(distance == 2850);
+        age(slow, 55ms);
+        CHECK(Optical::Read(slow, cursor[slow], false)->on_surface);
+        REQUIRE(Optical::Publish(Source::Native, slow, 3000, 0, false));
+        const auto lift = Optical::Read(slow, cursor[slow], false).value();
+        CHECK_FALSE(lift.on_surface);
+        REQUIRE(Optical::Publish(Source::Native, slow, 4000, 0, true));
+        const auto landing = Optical::Read(slow, lift.sequence, false).value();
+        CHECK(landing.on_surface);
+        CHECK(landing.dx == 0);
+        age(slow, 250ms);
+        CHECK_FALSE(Optical::Read(slow, landing.sequence, false)->on_surface);
+        CHECK(Optical::Read(1 - slow, cursor[1 - slow], false)->on_surface);
+        REQUIRE(Optical::Publish(Source::Native, slow, 5000, 0, true));
+        CHECK(Optical::Read(slow, landing.sequence, false)->dx == 0);
+        {
+            std::scoped_lock lock{Optical::mutex};
+            Optical::requested[slow] = {};
+        }
+        Optical::Request(slow, false);
+        CHECK_FALSE(Optical::Read(slow, 0, false)->on_surface);
+        Optical::SetSource(slow, Source::Direct);
+        Optical::Request(slow);
+        REQUIRE(Optical::Publish(Source::Direct, slow, 0, 0, true));
+        age(slow, 100ms);
+        CHECK_FALSE(Optical::Read(slow, 0, true));
+    }
+}
+
+TEST_CASE("JoyCon2Ble: sparse motion reports still orient the physical rail",
+          "[input_common][optical]") {
+    auto transport = std::make_unique<MockJoyCon2Transport>();
+    auto* mock = transport.get();
+    auto driver = std::make_shared<JoyCon2Ble>("joycon2ble", std::move(transport));
+    REQUIRE(driver->StartDiscovery());
+    mock->cb.on_candidate({"left", JoyCon2Side::Left, -48});
+    REQUIRE(driver->ConfirmCandidate("left"));
+    Common::Input::RegisterInputFactory("joycon2ble", std::make_shared<InputFactory>(driver));
+    SCOPE_EXIT {
+        Common::Input::UnregisterInputFactory("joycon2ble");
+    };
+    Core::HID::EmulatedController p1{Core::HID::NpadIdType::Player1};
+    SCOPE_EXIT {
+        p1.UnloadInput();
+    };
+    const auto mappings = driver->GetMotionMappingForDevice(driver->DeviceParamForPair());
+    p1.SetMotionParam(0, mappings.at(Settings::NativeMotion::MotionLeft));
+    for (u32 i = 0; i <= 60; ++i) {
+        mock->cb.on_input_report(
+            "left", MakeBleReport(JoyCon2Side::Left, 0, 2048, 2048, 150000 * i, {-4096, 0, 0}, {}));
+    }
+    const auto id = JoyCon2Ble::IdentifierForSide(JoyCon2Side::Left);
+    CHECK(driver->GetMotion(id, 0).delta_timestamp == 150000);
+    const auto pose = p1.GetMotions()[0];
+    CHECK(pose.accel[0] == Catch::Approx(1.0).margin(0.01));
+    CHECK(pose.orientation[2][0] > 0.95f);
+    mock->cb.on_input_report(
+        "left", MakeBleReport(JoyCon2Side::Left, 0, 2048, 2048, 9500000, {0, 0, 4096}, {}));
+    CHECK(driver->GetMotion(id, 0).delta_timestamp == 0);
+    CHECK(p1.GetMotions()[0].orientation[2][0] == pose.orientation[2][0]);
+    mock->cb.on_input_report("left", MakeBleReport(JoyCon2Side::Left, 0, 2048, 2048, 9700000,
+                                                   {-4096, 0, 0}, {2048, 0, 0}));
+    const auto turn = p1.GetMotions()[0];
+    REQUIRE(turn.gyro[0] > 0.1f);
+    CHECK(turn.rotation[0] - pose.rotation[0] == Catch::Approx(turn.gyro[0] * 0.2f));
 }
 
 TEST_CASE("JoyCon2Ble: independent buttons, right stick slot, motion, wrap and dropout",

@@ -583,7 +583,8 @@ private:
      * @param callback A CallbackStatus containing gyro and accelerometer data
      * @param index motion ID of the to be updated
      */
-    void SetMotion(const Common::Input::CallbackStatus& callback, std::size_t index);
+    void SetMotion(const Common::Input::CallbackStatus& callback, std::size_t index,
+                   bool native_ble = false);
 
     /**
      * Updates the color status of the controller
