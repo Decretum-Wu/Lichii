@@ -891,6 +891,15 @@ bool BigPictureNav::eventFilter(QObject* watched, QEvent* event) {
         RefreshCues();
         return QObject::eventFilter(watched, event);
     }
+    if (event->type() == QEvent::ShortcutOverride) {
+        auto* key_event = static_cast<QKeyEvent*>(event);
+        if (key_event->modifiers() == Qt::NoModifier &&
+            (key_event->key() == Qt::Key_Escape || key_event->key() == Qt::Key_Menu)) {
+            key_event->accept();
+            return true;
+        }
+        return QObject::eventFilter(watched, event);
+    }
     if (event->type() != QEvent::KeyPress) {
         return QObject::eventFilter(watched, event);
     }

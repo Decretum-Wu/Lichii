@@ -2051,7 +2051,7 @@ void MainWindow::InitializeHotkeys() {
                 Qt::QueuedConnection);
     };
     connect_shortcut(QStringLiteral("Exit Fullscreen"), [&] {
-        if (emulation_running && ui->action_Fullscreen->isChecked()) {
+        if (!big_picture_active && emulation_running && ui->action_Fullscreen->isChecked()) {
             ui->action_Fullscreen->setChecked(false);
             ToggleFullscreen();
         }
