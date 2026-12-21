@@ -1045,7 +1045,9 @@ void BigPictureNav::RefreshCues() {
                 {ControllerGlyph::B, tr("Done")},
             };
         } else if (qobject_cast<QAbstractItemView*>(focused) != nullptr ||
-                   focused == default_target) {
+                   focused == default_target ||
+                   (FindVisibleBootOverlay(main_window) != nullptr && default_target != nullptr &&
+                    default_target->isVisible())) {
             cues = {
                 {ControllerGlyph::Dpad, tr("Choose a game")},
                 {ControllerGlyph::A, tr("Play")},

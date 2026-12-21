@@ -34,6 +34,9 @@ public:
     [[nodiscard]] int BigPictureCarouselBadgeRow() const;
     void SetConsoleBadges(bool shown);
 
+    /// The game's artwork in the viewport.
+    [[nodiscard]] QRect ArtworkRect(const QModelIndex& index) const;
+
     void setModel(QAbstractItemModel* model) override;
     QModelIndex indexAt(const QPoint& point) const override;
     void scrollTo(const QModelIndex& index, ScrollHint hint = EnsureVisible) override;

@@ -10,8 +10,10 @@
 #include <QLineEdit>
 #include <QHash>
 #include <QList>
-#include <QSet>
+#include <QPersistentModelIndex>
+#include <QPixmap>
 #include <QPushButton>
+#include <QSet>
 #include <QStandardItemModel>
 #include <QString>
 #include <QThreadPool>
@@ -19,6 +21,7 @@
 #include <QVector>
 #include <atomic>
 #include <memory>
+#include <vector>
 #include <QWidget>
 
 #include "common/common_types.h"
@@ -136,10 +139,13 @@ public:
         return controller_navigation;
     }
     struct BootGameItem {
-        QString title;
-        QPixmap icon;
+        QPersistentModelIndex index;
+        QPixmap artwork;
     };
-    QList<BootGameItem> BootGames(int max_items = 4096) const;
+    /// The games the Big Picture boot shows: those on screen in Home, then the ones around them.
+    std::vector<BootGameItem> BootGames(int max_games) const;
+    /// A game's artwork in the current view's viewport, or an empty rectangle in the list.
+    QRect ArtworkRect(const QModelIndex& game) const;
 
 public slots:
     void SetNupConversionRunning(bool running);

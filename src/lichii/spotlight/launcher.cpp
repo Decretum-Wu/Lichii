@@ -32,7 +32,6 @@
 #include "lichii/game/game_grid.h"
 #include "lichii/game/game_list.h"
 #include "lichii/game/search_field.h"
-#include "lichii/spotlight/big_picture_boot.h"
 #include "lichii/spotlight/dither.h"
 #include "lichii/spotlight/hero.h"
 #include "lichii/spotlight/hero_art.h"
@@ -40,6 +39,7 @@
 #include "lichii/spotlight/library_header.h"
 #include "lichii/spotlight/menu.h"
 #include "lichii/spotlight/nextendo_live.h"
+#include "lichii/spotlight/reduced_motion.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/top_bar.h"
 #include "lichii/spotlight/widgets.h"
@@ -734,7 +734,6 @@ void Launcher::SetBigPictureMode(bool enabled) {
     if (!big_picture) {
         if (boot_overlay != nullptr) {
             boot_overlay->Stop();
-            boot_overlay->hide();
         }
         if (bp_menu != nullptr) {
             bp_menu->hide();
@@ -983,15 +982,39 @@ bool Launcher::IsBigPictureSearchOpen() const {
 }
 
 void Launcher::SyncBootDock() {
-    if (boot_overlay == nullptr || top == nullptr) {
-        return;
-    }
     const QRect mark_rect = top->BrandMarkRectIn(this);
     const QRect word_rect = top->BrandWordmarkRectIn(this);
     if (mark_rect.isValid() && word_rect.isValid()) {
-        boot_overlay->SetDockTarget(mark_rect.center(), mark_rect.height(), word_rect.center(),
-                                    top->BrandWordmarkPixelSize());
+        boot_overlay->SetDockTarget(mark_rect, word_rect, top->BrandWordmarkPixelSize(),
+                                    top->IsCompact());
     }
+}
+
+BigPictureBootOverlay::Landing Launcher::BootLanding() {
+    const auto* shelf = games->CurrentView()->viewport();
+    const QPoint origin = shelf->mapTo(this, QPoint());
+    BigPictureBootOverlay::Landing landing;
+    landing.home = grab();
+    landing.shelf_area = shelf->rect().translated(origin);
+    landing.shelf.reserve(boot_games.size());
+    for (const auto& game : boot_games) {
+        landing.shelf.push_back(games->ArtworkRect(game).translated(origin));
+    }
+
+    QRegion arriving(top->BrandMarkRectIn(this));
+    arriving += top->BrandWordmarkRectIn(this);
+    if (library_available) {
+        arriving += landing.shelf_area.toRect();
+    }
+    landing.empty = landing.home;
+    QPainter painter(&landing.empty);
+    render(&painter, arriving.boundingRect().topLeft(), arriving, RenderFlags{});
+    const QRegion header = arriving & QRect(library->mapTo(this, QPoint()), library->size());
+    if (library_available && !header.isEmpty()) {
+        library->render(&painter, header.boundingRect().topLeft(),
+                        header.translated(-library->mapTo(this, QPoint())), DrawChildren);
+    }
+    return landing;
 }
 
 void Launcher::PlayBigPictureBoot() {
@@ -1000,32 +1023,27 @@ void Launcher::PlayBigPictureBoot() {
     }
     if (boot_overlay == nullptr) {
         boot_overlay = new BigPictureBootOverlay(this);
-        connect(boot_overlay, &BigPictureBootOverlay::Finished, this, [this] {
-            if (boot_overlay != nullptr) {
-                boot_overlay->hide();
-            }
-            emit BigPictureBootFinished();
-        });
+        boot_overlay->SetLandingSource([this] { return BootLanding(); });
+        connect(boot_overlay, &BigPictureBootOverlay::Finished, this,
+                &Launcher::BigPictureBootFinished);
     }
-    std::vector<BigPictureBootOverlay::GameEntry> entries;
-    const auto list = games->BootGames(4096);
-    entries.reserve(static_cast<std::size_t>(list.size()));
-    for (const auto& item : list) {
-        entries.push_back({item.title, item.icon});
+    if (layout() != nullptr) {
+        layout()->activate();
+    }
+    boot_games.clear();
+    std::vector<QPixmap> artwork;
+    for (const auto& game : games->BootGames(BootMotion::MaxTiles)) {
+        boot_games.push_back(game.index);
+        artwork.push_back(game.artwork);
     }
     const bool has_top_bar = top != nullptr && !top->isHidden();
+    boot_overlay->SetReducedMotion(PrefersReducedMotion());
     boot_overlay->SetChromelessLanding(!has_top_bar);
-    boot_overlay->SetGames(std::move(entries));
     boot_overlay->setGeometry(rect());
+    boot_overlay->SetGames(artwork);
     if (has_top_bar) {
-        if (layout() != nullptr) {
-            layout()->activate();
-        }
         SyncBootDock();
     }
-    boot_overlay->show();
-    boot_overlay->raise();
-    boot_overlay->setFocus(Qt::OtherFocusReason);
     boot_overlay->Start();
 }
 

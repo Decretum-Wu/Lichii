@@ -3,7 +3,10 @@
 
 #pragma once
 
+#include <vector>
+
 #include <QImage>
+#include <QPersistentModelIndex>
 #include <QPixmap>
 #include <QThreadPool>
 #include <QVariantAnimation>
@@ -11,6 +14,7 @@
 
 #include "lichii/game/common.h"
 #include "lichii/spotlight/big_picture.h"
+#include "lichii/spotlight/big_picture_boot.h"
 
 class QAction;
 class GameList;
@@ -29,7 +33,6 @@ class PlayTimeManager;
 
 namespace Spotlight {
 
-class BigPictureBootOverlay;
 class BigPictureCueBar;
 class BigPictureMenuOverlay;
 class CircleButton;
@@ -109,6 +112,7 @@ private:
     void UpdateFormFactor();
     void LayoutBigPictureOverlays();
     void SyncBootDock();
+    BigPictureBootOverlay::Landing BootLanding();
     void LayoutHero();
     int BannerLimit() const;
     void SetBannerHeight(int height);
@@ -136,6 +140,7 @@ private:
     QHBoxLayout* bp_footer_row = nullptr;
     BigPictureCueBar* cue_bar = nullptr;
     BigPictureBootOverlay* boot_overlay = nullptr;
+    std::vector<QPersistentModelIndex> boot_games;
     BigPictureMenuOverlay* bp_menu = nullptr;
     CircleButton* bp_menu_trigger = nullptr;
     QWidget* bp_search_pill = nullptr;

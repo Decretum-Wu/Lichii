@@ -136,6 +136,10 @@ public:
     QRect BrandMarkRectIn(const QWidget* target) const;
     QRect BrandWordmarkRectIn(const QWidget* target) const;
     int BrandWordmarkPixelSize() const;
+    /// Whether controls wrapped to a row below the brand.
+    bool IsCompact() const {
+        return compact;
+    }
 
 signals:
     void PlatformChanged(Lichii::LibraryPlatform platform);

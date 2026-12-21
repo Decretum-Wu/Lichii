@@ -1570,6 +1570,20 @@ private slots:
         QVERIFY(!QApplication::focusWidget());
     }
 
+    void bootKeepsHomeCues() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QSignalSpy cues(&home.nav, &BigPictureNav::CuesChanged);
+        BigPictureBootOverlay boot(&home);
+        boot.setGeometry(home.rect());
+        boot.SetChromelessLanding(true);
+        boot.Start();
+        QVERIFY(boot.hasFocus());
+        QApplication::processEvents();
+        home.nav.RefreshCues();
+        QCOMPARE(cues.count(), 0);
+        boot.Skip();
+    }
+
     void gameplayAndOverlay() {
         Session session;
         BigPictureNav nav(&session);

@@ -263,6 +263,20 @@ QRect GameCard::CardRect(const QRect& cell, const QModelIndex& index) const {
             tile_size, height};
 }
 
+QRect GameCard::ArtworkRect(const QRect& cell, const QModelIndex& index) const {
+    const QRect tile = CardRect(cell, index);
+    const bool selected = IsBigPictureCarousel() && IsActiveCarouselItem(index);
+    if (icon_size == 0 || (!selected && (IsBigPictureCarousel() || IsBigPictureGrid()))) {
+        return tile;
+    }
+    const int inset = SelectedInset();
+    return tile.adjusted(inset, inset, -inset, -inset);
+}
+
+int GameCard::SelectedInset() const {
+    return form_factor == BigPictureFormFactor::TV ? std::max(4, qRound(6.0 * tv_scale)) : 4;
+}
+
 QRect GameCard::PlayRect(const QRect& cell, const QModelIndex& index) const {
     if (icon_size < 60) {
         return {};
@@ -410,9 +424,7 @@ void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
     const QString title =
         grid ? index.data().toString().section(QLatin1Char('\n'), 0, 0) : index.data().toString();
     if (icon_size > 0) {
-        const int inset = selected && big_picture && form_factor == BigPictureFormFactor::TV
-                              ? std::max(4, qRound(6.0 * tv_scale))
-                              : 4;
+        const int inset = selected ? SelectedInset() : 4;
         const QRect art = ((IsBigPictureCarousel() || grid) && !selected)
                               ? tile
                               : tile.adjusted(inset, inset, -inset, -inset);

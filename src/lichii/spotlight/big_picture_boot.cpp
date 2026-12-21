@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <utility>
@@ -12,62 +13,23 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QtMath>
 
 namespace Spotlight {
 namespace {
 
-using CurrentBootMath::Profile;
 using std::numbers::pi;
 
-constexpr int MaxGames = 4096;
-constexpr double MarkHeight = 1235;
-constexpr double MarkOnlyOffset = 5.05;
-constexpr QRgb Palette[]{0xff6b95, 0xffd37a, 0x7ee2a8, 0xff8fae, 0xffffff, 0x22232e};
-
-struct Anchor {
-    double x;
-    double y;
-    double side;
-};
-
-struct Layout {
-    double width;
-    double height;
-    QPointF source;
-    double source_scale;
-    double lock_scale;
-    double lock_y;
-    double name_y;
-    double name_size;
-    double arc;
-    QPointF mark_center;
-    double mark_height;
-    QPointF name_center;
-    double dock_name_size;
-    Anchor single;
-    Anchor anchors[10];
-};
-
-constexpr Layout Layouts[]{
-    {1920, 1080, {1590, 522}, 0.393, 0.314, 446, 713, 134, 74, {115, 78}, 39, {180, 78}, 27,
-     {725, 481, 314},
-     {{1182, 658, 184}, {1069, 473, 124}, {872, 482, 143}, {929, 299, 107}, {703, 274, 186},
-      {566, 474, 105}, {405, 337, 134}, {373, 587, 150}, {221, 646, 107}, {127, 836, 102}}},
-    {834, 1194, {369, 930}, 0.248, 0.248, 515, 727, 98, 63, {50, 50}, 29, {98, 50}, 20,
-     {415, 394, 293},
-     {{252, 702, 149}, {422, 684, 91}, {593, 613, 121}, {391, 492, 121}, {705, 444, 108},
-      {518, 296, 140}, {700, 215, 90}, {316, 316, 131}, {180, 239, 99}, {111, 105, 98}}},
-    {390, 844, {175, 636}, 0.144, 0.148, 369, 496, 61, 29, {32.5, 82}, 26, {76, 82}, 18,
-     {205, 291, 170},
-     {{110, 485, 83}, {224, 464, 67}, {290, 375, 79}, {165, 365, 61}, {320, 266, 62},
-      {223, 224, 84}, {308, 122, 49}, {114, 251, 71}, {63, 155, 54}, {109, 72, 55}}},
-};
-
-const Layout& LayoutFor(Profile profile) {
-    return Layouts[static_cast<int>(profile)];
-}
+constexpr QColor StageColor(0x0b, 0x0c, 0x10);
+constexpr double Settled = 0.16;
+constexpr double LandingLead = 0.04;
+constexpr double ReducedHold = 0.8;
+constexpr double ReducedEnd = 1.15;
+constexpr double DiveTime = 0.62;
+constexpr double CrouchTime = 0.3;
+constexpr double InnerSpeed = 1.7;
 
 double Segment(double t, double start, double end) {
     return std::clamp((t - start) / (end - start), 0.0, 1.0);
@@ -75,266 +37,395 @@ double Segment(double t, double start, double end) {
 
 double Ease(double t, double start, double end) {
     const double u = Segment(t, start, end);
-    return u * u * (3 - 2 * u);
+    return u * u * u * (u * (u * 6 - 15) + 10);
 }
 
-double Slow(double t, double start, double end) {
-    const double u = Segment(t, start, end);
-    return u * u * u * (u * (u * 6 - 15) + 10);
+/// A damped spring's distance from rest, let go at a distance and with a velocity.
+double Spring(double distance, double velocity, double frequency, double damping, double t) {
+    if (t <= 0) {
+        return distance;
+    }
+    if (damping >= 1) {
+        return (distance + (velocity + frequency * distance) * t) * std::exp(-frequency * t);
+    }
+    const double wave = frequency * std::sqrt(1 - damping * damping);
+    return std::exp(-damping * frequency * t) *
+           (distance * std::cos(wave * t) +
+            (velocity + damping * frequency * distance) / wave * std::sin(wave * t));
+}
+
+/// A repeatable number from 0 to 1, so no two games move alike but every boot is the same.
+double Vary(int index, int salt) {
+    const double value = std::sin(index * 12.9898 + salt * 78.233) * 43758.5453;
+    return value - std::floor(value);
+}
+
+QPointF Rotated(double x, double y, double angle) {
+    return {x * std::cos(angle) - y * std::sin(angle), x * std::sin(angle) + y * std::cos(angle)};
+}
+
+/// A point on the lychee, from its center and in its heights.
+QPointF OnMark(const BootMotion::MarkPose& mark, QPointF point) {
+    return mark.center + Rotated(point.x() * mark.height * (1 + mark.stretch),
+                                 point.y() * mark.height * (1 - 0.9 * mark.stretch), mark.angle);
 }
 
 } // namespace
 
-namespace CurrentBootMath {
+namespace BootMotion {
 
-Profile ProfileForSize(QSize size) {
-    if (size.width() > size.height() && size.width() >= 960) {
-        return Profile::TV;
+Plan::Plan(Stage stage_) : stage(std::move(stage_)) {
+    const double width = stage.size.width();
+    const double height = stage.size.height();
+    const bool wide = width > height;
+    mark_height = wide ? std::min(height * 0.5, width * 0.42) : std::min(width * 0.6, height * 0.4);
+    center = {width / 2, height * (wide ? 0.435 : 0.42)};
+    orbit_x = wide ? mark_height * 1.22 : width * 0.56;
+    orbit_y = orbit_x * (wide ? 0.3 : 0.42);
+    orbit_tilt = wide ? -0.26 : -0.49;
+    word_size = wide ? std::min(height * 0.125, width * 0.1) : mark_height * 0.26;
+
+    const int count = std::min(stage.tiles, MaxTiles);
+    pace = count > 0 ? 0.6 : 1;
+    // A few games circle the lychee once more in the time a whole library takes to stream in.
+    const bool lap = count < 4;
+    const double gap = count > 1 ? (lap ? 0.45 : 2.6) / (count - 1) : 0;
+    const double crowd = count > 14 ? std::pow(14.0 / count, 0.42) : 1;
+    double launch = 0.2;
+    double last = 0;
+    for (int k = 0; k < count; ++k) {
+        Track track{};
+        track.drift = Vary(k, 1) - 0.5;
+        track.lean = Vary(k, 2) - 0.5;
+        const double scale = Vary(k, 3) - 0.5;
+        track.launch = launch;
+        launch += gap * (0.55 + 0.9 * Vary(k, 6));
+        track.speed = 4.9 * pace * (1 + 0.1 * track.lean);
+        track.start = -0.55 + 0.25 * scale - (lap ? 2 * pi : 0);
+        track.radius = 1 + (count > 14 ? 0.42 : 0.18) * track.drift;
+        track.side = mark_height * 0.27 * crowd * (1 + 0.22 * scale);
+        track.dive = track.launch + (pi - track.start) / track.speed;
+        track.inner_radius = 0.62 + 0.38 * Vary(k, 4);
+        last = std::max(last, track.dive + DiveTime / pace * 0.6);
+        tracks.push_back(track);
     }
-    return size.width() < 600 ? Profile::Phone : Profile::Tablet;
+    // Inside, the first games run ahead of the rest until the library fills the whole turn.
+    for (int k = 0; k < count; ++k) {
+        tracks[k].inner_angle = pi - InnerSpeed * pace * (last - DiveTime / pace * 0.6) +
+                                2 * pi * (count - 1 - k) / count + 0.5 * tracks[k].drift;
+    }
+    word = count > 0 ? std::max(0.9, last - 0.42 / pace) : 0.4;
+    release = count > 0 ? last + 0.8 / pace : 1.35;
+    land = release + (count > 0 ? 1.16 : 0.85) / pace;
+    for (int k = 0; k < count; ++k) {
+        tracks[k].release = release + (0.028 * std::min(k, 9) + 0.02 * tracks[k].lean) / pace;
+    }
 }
 
-std::vector<Track> Compose(int count, Profile profile) {
-    struct Voice {
-        double launch;
-        double land;
-        double turn;
-        double end;
-        double angle;
-        double bend;
+double Plan::End() const {
+    return land + Settled;
+}
+
+double Plan::Rested() const {
+    return release - CrouchTime / pace;
+}
+
+double Plan::Home(double t) const {
+    return Ease((t - release) * pace, 0.06, 0.66);
+}
+
+double Plan::Travel(double t) const {
+    return 1 - Ease(t, land - 0.2 / pace, land);
+}
+
+/// The lychee before it leaves: it hops in, takes each game with a gulp and drifts.
+MarkPose Plan::Rest(double t) const {
+    MarkPose mark{center, mark_height, 0, 0, Segment(t * pace, 0, 0.1)};
+    mark.center.ry() += Spring(stage.size.height() * 0.42, 0, 9.5, 0.62, t * pace) +
+                        mark_height * 0.01 * std::sin(2.3 * t);
+    mark.height *= 1 - Spring(0.62, 0, 10.5, 0.6, t * pace);
+    mark.angle = Spring(-0.55, 0, 8, 0.5, t * pace) + 0.018 * std::sin(1.7 * t);
+    double gulp = 0;
+    double nudge = 0;
+    double fill = 0;
+    for (const Track& track : tracks) {
+        const double u = (t - track.dive) * pace - DiveTime * 0.6;
+        if (u > 0) {
+            const double decay = std::exp(-6.5 * u);
+            gulp += decay * std::sin(19 * u);
+            nudge += decay * std::sin(13 * u) * (track.drift > 0 ? 1 : -0.6);
+            fill += 1 - std::exp(-5 * u);
+        }
+    }
+    if (!tracks.empty()) {
+        const double count = static_cast<double>(tracks.size());
+        mark.stretch = 0.12 * gulp / std::sqrt(count);
+        mark.angle += 0.05 * nudge / std::sqrt(count);
+        mark.height *= 1 + 0.06 * fill / count;
+    }
+    const double crouch = Ease((t - release) * pace, -CrouchTime, -0.02);
+    mark.stretch += 0.1 * crouch;
+    mark.center.ry() += mark.height * 0.045 * crouch;
+    return mark;
+}
+
+MarkPose Plan::Mark(double t) const {
+    if (t <= release) {
+        return Rest(t);
+    }
+    const double u = (t - release) * pace;
+    const MarkPose from = Rest(release);
+    const double travel = Travel(t);
+    MarkPose mark = from;
+    mark.stretch = Spring(from.stretch, 0, 17, 0.42, u) * travel;
+    if (stage.dock_mark.isNull()) {
+        mark.center.ry() -= mark.height * 0.045 * Ease(u, 0, 0.2);
+        mark.show = 1 - Ease(t, release + 0.1 / pace, land - 0.3 / pace);
+        return mark;
+    }
+    const QSizeF& size = stage.size;
+    const QPointF dock = stage.dock_mark.center();
+    mark.height = stage.dock_mark.height() * std::pow(from.height / stage.dock_mark.height(),
+                                                      Spring(1, 0.6, 7.2, 1, u) * travel);
+    const bool along = stage.dock_along_row;
+    mark.center = dock + QPointF(Spring(from.center.x() - dock.x(), size.width() * 0.12,
+                                        along ? 6.8 : 9.5, 0.95, u),
+                                 Spring(from.center.y() - dock.y(), -size.height() * 0.9,
+                                        along ? 11 : 7.2, 0.95, u)) *
+                             travel;
+    mark.angle =
+        (from.angle * std::exp(-4 * u) - 0.3 * std::sin(std::min(1.0, u / 0.75) * pi)) * travel;
+    return mark;
+}
+
+/// A tile before the release: around the lychee on a tilted orbit, then in behind its skin.
+TilePose Plan::Flow(int index, double t) const {
+    const Track& track = tracks[index];
+    const double width = stage.size.width();
+    const double height = stage.size.height();
+    const MarkPose mark = Rest(t);
+    const double u = t - track.launch;
+
+    const double angle = track.start + track.speed * u;
+    const double tilt = orbit_tilt + 0.1 * track.lean;
+    const auto orbit = [&](double at) {
+        const double closeness = 1 / (1 - 0.3 * std::sin(at));
+        return Rotated(-std::cos(at) * track.radius * orbit_x,
+                       std::sin(at) * track.radius * orbit_y, tilt) *
+               closeness;
     };
-    static constexpr Voice voices[]{
-        {0, 1.77, 2.16, 3.62, 0.087, 1},       {0.115, 1.95, 2.38, 3.79, 0.064, -0.28},
-        {0.24, 2.08, 2.45, 4.02, -0.08, 0.63}, {0.3, 2.01, 2.65, 3.96, 0.11, -0.9},
-        {0.37, 2.02, 2.77, 4.34, 0.038, -0.42}, {0.45, 2.19, 2.74, 4.27, -0.047, 0.75},
-        {0.54, 2.07, 2.89, 4.62, -0.095, -1}, {0.55, 2.27, 2.88, 4.74, -0.101, 0.11},
-        {0.6, 2.53, 3.14, 4.7, -0.055, 0.43}, {0.7, 2.76, 3.1, 4.98, -0.147, 0.88},
-    };
-    static constexpr int casting[]{0, 5, 2, 9, 1, 6, 3, 7, 4, 8};
-    if (count <= 0) {
+    const QPointF entrance =
+        width > height ? QPointF(-0.1 * width - track.side, height * (0.86 + 0.3 * track.lean))
+                       : QPointF(width * (0.02 + 0.3 * track.lean), height + track.side * 1.5);
+    const QPointF orbit_center(0, mark_height * 0.04);
+    const double approach = Spring(1, 0, 6.2, 1, u * pace);
+    const QPointF outside = mark.center + orbit_center + orbit(angle) +
+                            (entrance - center - orbit_center - orbit(track.start)) * approach;
+    const double outside_side = track.side / (1 - 0.3 * std::sin(angle)) * (1 + 1.3 * approach);
+
+    const double inside_time = std::max(0.0, t - track.dive) * pace;
+    const double swirl =
+        track.inner_angle + InnerSpeed * pace * t +
+        (pi - track.inner_angle - InnerSpeed * pace * track.dive) * std::exp(-1.9 * inside_time);
+    const QPointF inside = OnMark(
+        mark, QPointF(-0.045, -0.055) +
+                  Rotated(-std::cos(swirl) * 0.25 * track.inner_radius,
+                          std::sin(swirl) * 0.1 * track.inner_radius + 0.09 * track.drift, -0.4));
+    const double crowd = tracks.size() > 14 ? std::pow(14.0 / tracks.size(), 0.38) : 1;
+    const double inside_side =
+        0.2 * crowd * mark.height * (1 + 0.28 * std::sin(swirl)) * (1 + 0.25 * track.lean);
+
+    const double dive = Ease(inside_time, 0, DiveTime);
+    TilePose tile;
+    tile.center = outside * (1 - dive) + inside * dive;
+    tile.side = outside_side * std::pow(inside_side / outside_side, dive);
+    tile.depth = std::lerp(std::sin(angle), std::sin(swirl), dive);
+    tile.angle = (0.22 * track.drift - 0.16 * std::cos(angle) - 0.35 * approach) * (1 - dive) +
+                 (0.2 * std::cos(swirl) + 0.3 * track.lean) * dive;
+    const bool around = angle > track.start + pi && std::sin(angle) < 0;
+    tile.layer = t > track.dive ? TilePose::Layer::Inside
+                 : around       ? TilePose::Layer::Behind
+                                : TilePose::Layer::Front;
+    return tile;
+}
+
+TilePose Plan::Tile(int index, double t) const {
+    const Track& track = tracks[index];
+    if (t < track.launch) {
         return {};
     }
-    count = std::min(count, MaxGames);
-    const Layout& layout = LayoutFor(profile);
-    const bool tv = profile == Profile::TV;
-    const int lanes = static_cast<int>(std::ceil(std::sqrt(count / 7.0)));
-    const int columns = (count + lanes - 1) / lanes;
-    std::vector<Track> tracks;
-    tracks.reserve(count);
-    for (int k = 0; k < count; ++k) {
-        const int index = count == 10 ? casting[k] : k;
-        const double rank = count == 1 ? 0.43 : static_cast<double>(k) / (count - 1);
-        const int slot = qRound(rank * 9);
-        auto [x, y, side] = count == 1 ? layout.single : layout.anchors[slot];
-        auto [launch, land, turn, end, angle, bend] = voices[slot];
-        if (count == 1) {
-            bend = 0.66;
-        } else if (count > 10) {
-            const double u = 1 - (k / lanes + 0.5) / columns;
-            const double v = (k % lanes + 0.5) / lanes - 0.5;
-            const double crest = 4 * u * (1 - u);
-            const double along = tv ? layout.width * 0.66 : layout.height * 0.6;
-            const double across = tv ? layout.height * 0.49 : layout.width * 0.55;
-            const double main = (tv ? layout.width * 0.04 : layout.height * 0.064) + u * along;
-            const double cross = (tv ? layout.height * (0.65 - 0.29 * crest)
-                                     : layout.width * (0.36 + 0.28 * crest)) +
-                                 across * v;
-            x = tv ? main : cross;
-            y = tv ? cross : main;
-            side = std::min(along / columns, across / lanes) * 0.7;
-            angle *= 0.38;
-            launch = 0.63 * rank + 0.1 * v;
-            land = 1.79 + 0.87 * rank + 0.06 * v;
-            turn = 2.45 + 0.86 * rank + 0.073 * v;
-            end = 3.51 + 1.34 * rank + 0.25 * v;
-            bend = 1.6 * v;
-        }
-        tracks.push_back({index, k, count, rank, x, y, side, launch, land, turn, end, angle, bend});
+    if (t <= track.release) {
+        return Flow(index, t);
     }
-    return tracks;
+    const double width = stage.size.width();
+    const double height = stage.size.height();
+    const QRectF screen({}, stage.size);
+    const TilePose from = Flow(index, track.release);
+    QRectF target = index < static_cast<int>(stage.shelf.size()) ? stage.shelf[index] : QRectF();
+    if (target.isEmpty()) {
+        target = QRectF(0, 0, track.side, track.side);
+        target.moveCenter({width * (0.5 + track.drift), height + track.side * 2});
+    } else if (!target.intersects(screen)) {
+        // Games further along the shelf head for it without crossing the whole library.
+        const double reach = target.width() * (0.9 + 0.8 * Vary(index, 7));
+        target.moveCenter({std::clamp(target.center().x(), -reach, width + reach),
+                           std::clamp(target.center().y(), -reach, height + reach)});
+    }
+
+    const double u = (t - track.release) * pace;
+    const double travel = Travel(t);
+    const QPointF away = from.center - target.center();
+    TilePose tile;
+    tile.center = target.center() +
+                  QPointF(Spring(away.x(), -1.1 * away.x(), 7.6 + 0.8 * track.drift, 0.92, u),
+                          Spring(away.y(), -height * (2.1 + 0.6 * track.lean),
+                                 8 + 0.8 * track.drift, 0.8, u)) *
+                      travel;
+    tile.side = target.width() *
+                std::exp(Spring(std::log(from.side / target.width()), 1.5, 9.5, 0.86, u) * travel);
+    tile.angle = Spring(from.angle, away.x() < 0 ? 2.6 : -2.6, 8.5, 0.6, u) * travel;
+    tile.depth = -index;
+    tile.layer = u < 0.05 ? TilePose::Layer::Inside : TilePose::Layer::Front;
+    return tile;
 }
 
-MarkPose EvaluateMark(double t, bool has_games, Profile profile,
-                      const std::optional<QPointF>& dock_mark_center,
-                      std::optional<double> dock_mark_height) {
-    const Layout& layout = LayoutFor(profile);
-    const bool tv = profile == Profile::TV;
-    const QPointF center = dock_mark_center.value_or(layout.mark_center);
-    const double height = dock_mark_height.value_or(layout.mark_height);
-    const double show = Slow(t, 1.2, 2.53);
-    const double dock = Slow(t, 6.85, 7.81);
-    const double gather = has_games ? Slow(t, 2.63, 5.32) : 1;
-    const double close = has_games ? Slow(t, 4.76, 5.94) : 1;
-    const double swell = 4 * gather * (1 - gather);
-    const double x = std::lerp(layout.source.x(), layout.width / 2, gather) +
-                     (tv ? 0.015 : -0.058) * layout.width * swell +
-                     (1 - show) * layout.width * 0.035;
-    const double y = std::lerp(layout.source.y(), tv ? 540 : layout.lock_y, gather) +
-                     (tv ? -0.072 : 0.012) * layout.height * swell +
-                     (1 - show) * layout.height * 0.022;
-    const double size = layout.source_scale * std::lerp(0.85 + 0.15 * show, 1.1, gather);
-    const double flex = Slow(t, 4.41, 5.16) - Slow(t, 5.16, 5.99);
-    const double scale = std::lerp(size, layout.lock_scale, close) * (1 + 0.037 * flex);
-    return {std::lerp(x, center.x(), dock),
-            std::lerp(std::lerp(y, layout.lock_y, close), center.y(), dock) -
-                layout.arc * std::sin(pi * dock),
-            std::lerp(scale, height / MarkHeight, dock),
-            -0.105 * (1 - gather) - 0.061 * swell + 0.028 * flex,
-            show,
-            dock};
+WordPose Plan::Word(double t) const {
+    const QPointF rest(center.x(), center.y() + mark_height * 0.5 + word_size * 0.95);
+    const double u = (t - release) * pace - 0.03;
+    if (u <= 0 || stage.dock_mark.isNull()) {
+        return {rest, word_size};
+    }
+    const double travel = Travel(t);
+    const QPointF away = rest - stage.dock_word;
+    const bool along = stage.dock_along_row;
+    return {stage.dock_word +
+                QPointF(Spring(away.x(), 0, along ? 6.8 : 9.5, 1, u),
+                        Spring(away.y(), -stage.size.height() * 0.9, along ? 11.5 : 7.6, 1, u)) *
+                    travel,
+            stage.dock_word_size *
+                std::pow(word_size / stage.dock_word_size, Spring(1, 0, 8.4, 1, u) * travel)};
 }
 
-QPointF ContactPoint(const MarkPose& mark) {
-    return {mark.x - 42 * mark.scale, mark.y - 56 * mark.scale};
+double Plan::LetterDrop(int letter, double t) const {
+    return Spring(0.6, 0, 13, 0.62, (t - word) * pace - 0.045 * letter);
 }
 
-TilePose EvaluateTile(const Track& track, double t, const MarkPose& mark, Profile profile) {
-    const Layout& layout = LayoutFor(profile);
-    const bool tv = profile == Profile::TV;
-    const double length = tv ? layout.width : layout.height;
-    const double width = tv ? layout.height : layout.width;
-    const double main = tv ? track.x : track.y;
-    const double cross = tv ? track.y : track.x;
-    const double rank = track.rank;
-    const double bend = track.bend;
-    const double lead = Segment(t, track.launch, track.land);
-    const double approach = std::pow(1 - lead, 2.48);
-    const double travel = t - 2.38;
-    const double depth = track.count > 10 ? 0.13 : 1;
-    const double lift = 4 * lead * (1 - lead) * (1 - 0.47 * rank);
-    const double carry = (0.029 + 0.013 * bend * depth) * travel;
-    const double entry = rank == 0 ? 0.025 : 0.116 + 0.105 * rank;
-    const double along = main - (main + length * entry) * approach + length * carry;
-    const double sweep = tv ? 0.292 + 0.102 * bend - 0.101 * rank
-                            : 0.116 + 0.089 * bend - 0.053 * rank;
-    const double start = width * (tv ? 0.83 - 0.16 * bend : 0.19 + 0.16 * bend);
-    const double drift = width * (0.043 - 0.099 * rank + 0.012 * bend) * travel * depth;
-    const double curve = (0.335 - cross / width) * width * lift * lift * 0.36 -
-                         width * sweep * lift * lift * (tv ? 0.53 : 0.83);
-    const double across = std::lerp(cross, start, approach) + (tv ? 1 : -1) * (drift + curve);
-    const QPointF aim = ContactPoint(mark);
-    const double u = Segment(t, track.turn, track.end);
-    const double enter = u * u * (2.54 - 1.54 * u);
-    const double arc = 4 * enter * (1 - enter);
-    const double curl = width * (0.012 + 0.067 * bend - 0.12 * rank * rank * rank) * arc;
-    const double glide = length * (-0.005 + 0.021 * bend + 0.018 * rank) * arc;
-    const double size = track.side *
-                        (1 + 1.44 * approach + 0.16 * lift * lift + 0.043 * bend * travel * depth) *
-                        std::pow(1 - std::pow(enter, 1.76 + 0.42 * bend + 0.25 * rank), 1.22);
-    const double x = std::lerp(tv ? along : across, aim.x(), enter) + (tv ? glide : -curl);
-    const double y = std::lerp(tv ? across : along, aim.y(), enter) + (tv ? curl : glide);
-    const double tilt = (track.angle * (1 + travel * 0.31) + (tv ? -1 : 1) * 0.29 * approach +
-                         0.09 * bend * lift * lift + 0.143 * bend * arc) *
-                        (1 - enter);
-    const double fade = Ease(t, track.launch, track.launch + 0.26);
-    const bool visible = fade > 0 && enter < 0.989 && x + size >= 0 && x - size <= layout.width &&
-                         y + size >= 0 && y - size <= layout.height;
-    return {x, y, size, tilt, fade, enter, visible};
+double Plan::LetterShow(int letter, double t) const {
+    const double show = Segment((t - word) * pace - 0.045 * letter, 0, 0.12);
+    return stage.dock_mark.isNull() ? show * (1 - Ease(t, release + 0.1 / pace, land - 0.3 / pace))
+                                    : show;
 }
 
-double Duration(int game_count) {
-    return game_count > 0 ? 7.81 : 7.81 - MarkOnlyOffset;
-}
-
-double SkipTarget(int game_count, double current) {
-    const double duration = Duration(game_count);
-    constexpr double DissolveLead = 0.82;
-    return current + DissolveLead < duration ? duration - DissolveLead : duration;
-}
-
-} // namespace CurrentBootMath
+} // namespace BootMotion
 
 namespace {
 
-int TileResolution(std::size_t count) {
-    if (count <= 36) {
-        return 256;
-    }
-    if (count <= 180) {
-        return 144;
-    }
-    if (count <= 540) {
-        return 96;
-    }
-    return count <= 1800 ? 64 : 48;
+/// The peeled half of the lychee, in the pixels of its 1254 pixel wide artwork.
+QPainterPath PeeledHalf() {
+    QPainterPath path(QPointF(238, 700));
+    path.cubicTo(250, 600, 300, 480, 420, 405);
+    path.cubicTo(520, 340, 690, 325, 790, 385);
+    path.cubicTo(850, 420, 890, 470, 897, 515);
+    path.cubicTo(890, 600, 800, 690, 690, 735);
+    path.cubicTo(560, 790, 420, 812, 340, 808);
+    path.cubicTo(270, 800, 238, 760, 238, 700);
+    path.closeSubpath();
+    return path;
 }
 
-void DrawTitle(QPainter& painter, const QString& title, double side) {
-    const QStringList words = title.simplified().split(QLatin1Char(' '));
-    const double width = side * 0.82;
-    double size = side * (title.size() < 18 ? 0.15 : title.size() < 26 ? 0.125 : 0.108);
-    QStringList lines;
-    for (;;) {
-        painter.setFont(DisplayFont(qRound(size)));
-        const QFontMetricsF metrics(painter.font());
-        lines.clear();
-        QString line;
-        for (const QString& word : words) {
-            const QString next = line.isEmpty() ? word : line + QLatin1Char(' ') + word;
-            if (!line.isEmpty() && metrics.horizontalAdvance(next) > width) {
-                lines.append(line);
-                line = word;
-                if (lines.size() == 16) {
-                    break;
-                }
-            } else {
-                line = next;
+/// The mark with its peeled half turned to glass: clearest in the middle, with its highlights.
+QImage MakeGlass(const QImage& mark) {
+    const double scale = mark.width() / 1254.0;
+    QImage half(mark.size(), QImage::Format_ARGB32_Premultiplied);
+    half.fill(Qt::black);
+    QPainter painter(&half);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.scale(scale, scale);
+    painter.fillPath(PeeledHalf(), Qt::white);
+    painter.end();
+    const auto blurred = [scale](const QImage& image, double radius) {
+        return image
+            .scaled((image.size() / (radius * scale)).expandedTo({1, 1}), Qt::IgnoreAspectRatio,
+                    Qt::SmoothTransformation)
+            .scaled(image.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    };
+    const QImage soft = blurred(half, 24);
+    // The artwork is grainy, which would speckle the edges of its highlights.
+    QImage highlights(mark.size(), QImage::Format_Grayscale8);
+    for (int y = 0; y < mark.height(); ++y) {
+        const auto* pixels = reinterpret_cast<const QRgb*>(mark.constScanLine(y));
+        std::transform(pixels, pixels + mark.width(), highlights.scanLine(y), [](QRgb pixel) {
+            const int white = std::min({qRed(pixel), qGreen(pixel), qBlue(pixel)});
+            return static_cast<uchar>(qRound(255 * Segment(white, 236, 251)));
+        });
+    }
+    highlights = blurred(blurred(highlights, 4), 7).convertToFormat(QImage::Format_Grayscale8);
+    QImage glass = mark;
+    for (int y = 0; y < glass.height(); ++y) {
+        auto* pixels = reinterpret_cast<QRgb*>(glass.scanLine(y));
+        const auto* half_line = reinterpret_cast<const QRgb*>(half.constScanLine(y));
+        const auto* soft_line = reinterpret_cast<const QRgb*>(soft.constScanLine(y));
+        const uchar* highlight_line = highlights.constScanLine(y);
+        for (int x = 0; x < glass.width(); ++x) {
+            const double inside = qRed(half_line[x]) / 255.0;
+            if (inside <= 0) {
+                continue;
             }
+            const QRgb pixel = pixels[x];
+            const double middle = std::clamp((qRed(soft_line[x]) / 255.0 - 0.5) * 2, 0.0, 1.0);
+            const double highlight = Ease(highlight_line[x] / 255.0, 0.2, 0.85);
+            const double skin = std::max(std::lerp(0.8, 0.26, middle), highlight * 0.92);
+            const double keep = 1 - (1 - skin) * inside;
+            pixels[x] = qRgba(qRound(qRed(pixel) * keep), qRound(qGreen(pixel) * keep),
+                              qRound(qBlue(pixel) * keep), qRound(qAlpha(pixel) * keep));
         }
-        if (lines.size() < 16) {
-            lines.append(line);
-        }
-        if (lines.size() * size * 1.02 < width || size <= side * 0.045) {
-            break;
-        }
-        size *= 0.9;
     }
-    const QFontMetricsF metrics(painter.font());
-    double y = side * 0.91 - metrics.descent();
-    for (auto it = lines.crbegin(); it != lines.crend(); ++it) {
-        painter.save();
-        painter.translate(side * 0.09, y);
-        painter.scale(width / std::max(width, metrics.horizontalAdvance(*it)), 1);
-        painter.drawText(QPointF(), *it);
-        painter.restore();
-        y -= size * 1.02;
-    }
+    return glass;
 }
 
-QRectF CenterSquare(const QPixmap& icon) {
-    const int side = std::min(icon.width(), icon.height());
-    return {(icon.width() - side) / 2.0, (icon.height() - side) / 2.0, qreal(side), qreal(side)};
+/// What is not faint enough to be a leftover of the artwork's export.
+QRect VisibleBounds(const QImage& image) {
+    constexpr int Faint = 8;
+    QRect bounds;
+    for (int y = 0; y < image.height(); ++y) {
+        const auto* row = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+        const auto visible = [](QRgb pixel) { return qAlpha(pixel) > Faint; };
+        const auto* first = std::find_if(row, row + image.width(), visible);
+        if (first == row + image.width()) {
+            continue;
+        }
+        int last = image.width() - 1;
+        while (!visible(row[last])) {
+            --last;
+        }
+        bounds |= QRect(QPoint(static_cast<int>(first - row), y), QPoint(last, y));
+    }
+    return bounds;
 }
 
-QPixmap TileMask(int side) {
-    QPixmap mask(side, side);
-    mask.fill(Qt::transparent);
-    QPainter painter(&mask);
+QPixmap MakeTile(const QPixmap& artwork) {
+    constexpr int Side = 384;
+    QPixmap tile(Side, Side);
+    tile.fill(Qt::transparent);
+    if (artwork.isNull()) {
+        return tile;
+    }
+    const int crop = std::min(artwork.width(), artwork.height());
+    const QImage square =
+        artwork.toImage()
+            .copy((artwork.width() - crop) / 2, (artwork.height() - crop) / 2, crop, crop)
+            .scaled(Side, Side, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    QPainter painter(&tile);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(Qt::white);
-    painter.drawRoundedRect(mask.rect(), side * 0.103, side * 0.103);
-    return mask;
+    painter.setBrush(square);
+    painter.drawRoundedRect(tile.rect(), Side * 0.103, Side * 0.103);
+    return tile;
 }
 
-QPixmap MakeTile(const BigPictureBootOverlay::GameEntry& game, QRgb color, const QPixmap& mask) {
-    QPixmap tile(mask.size());
-    tile.fill(Qt::transparent);
-    QPainter painter(&tile);
-    if (game.icon.isNull()) {
-        painter.fillRect(tile.rect(), QColor::fromRgb(color));
-        painter.setPen(QColor::fromRgb(color == 0x22232e ? 0xffffff : 0x150c14));
-        DrawTitle(painter, game.title, tile.width());
-    } else {
-        if (game.icon.hasAlphaChannel()) {
-            painter.fillRect(tile.rect(), QColor::fromRgb(0x12131a));
-        }
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawPixmap(tile.rect(), game.icon, CenterSquare(game.icon));
-    }
-    painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
-    painter.drawPixmap(0, 0, mask);
-    return tile;
+const QString& BrandName() {
+    static const QString name = QStringLiteral("Lichii");
+    return name;
 }
 
 } // namespace
@@ -354,76 +445,155 @@ BigPictureBootOverlay::BigPictureBootOverlay(QWidget* parent) : QWidget(parent) 
         const double seconds = start_time + elapsed.nsecsElapsed() / 1.0e9;
         if (seconds >= TotalDuration()) {
             Finish(false);
-        } else {
-            current = seconds;
-            update();
+            return;
         }
+        current = seconds;
+        Advance();
     });
 }
 
-void BigPictureBootOverlay::SetGames(std::vector<GameEntry> entries) {
-    if (entries.size() > MaxGames) {
-        entries.resize(MaxGames);
+BigPictureBootOverlay::Mipmaps BigPictureBootOverlay::MakeMipmaps(QPixmap image, int smallest) {
+    Mipmaps mipmaps;
+    while (!image.isNull()) {
+        mipmaps.push_back(image);
+        if (image.height() / 2 < smallest) {
+            break;
+        }
+        image = image.scaled(image.size() / 2, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     }
-    games = std::move(entries);
+    return mipmaps;
+}
+
+const QPixmap& BigPictureBootOverlay::Pick(const Mipmaps& mipmaps, double pixels) {
+    std::size_t level = 0;
+    while (level + 1 < mipmaps.size() && mipmaps[level + 1].height() >= pixels) {
+        ++level;
+    }
+    return mipmaps[level];
+}
+
+void BigPictureBootOverlay::SetGames(const std::vector<QPixmap>& artwork) {
     tiles.clear();
-    tiles.resize(games.size());
-    tile_mask = games.empty() ? QPixmap() : TileMask(TileResolution(games.size()));
-    tracks.clear();
-    next_tile = 0;
+    const std::size_t count =
+        std::min(artwork.size(), static_cast<std::size_t>(BootMotion::MaxTiles));
+    for (std::size_t i = 0; i < count; ++i) {
+        tiles.push_back(MakeMipmaps(MakeTile(artwork[i]), 48));
+    }
+    stage.shelf.clear();
+    landing = {};
+    landing_ready = false;
+    UpdatePlan();
     Seek(0);
 }
 
 void BigPictureBootOverlay::SetMarkImage(const QImage& mark_image) {
     const QImage image = mark_image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-    QRect bounds;
-    for (int y = 0; y < image.height(); ++y) {
-        const auto* row = reinterpret_cast<const QRgb*>(image.constScanLine(y));
-        int left = 0;
-        int right = image.width() - 1;
-        while (left <= right && !qAlpha(row[left])) {
-            ++left;
-        }
-        if (left > right) {
-            continue;
-        }
-        while (!qAlpha(row[right])) {
-            --right;
-        }
-        bounds |= QRect(left, y, right - left + 1, 1);
+    const QRect bounds = VisibleBounds(image);
+    mark.clear();
+    glass.clear();
+    if (!bounds.isEmpty()) {
+        mark = MakeMipmaps(QPixmap::fromImage(image.copy(bounds)), 24);
+        glass = MakeMipmaps(QPixmap::fromImage(MakeGlass(image).copy(bounds)), 24);
+        mark_ink = QRectF(double(bounds.x()) / image.width(), double(bounds.y()) / image.height(),
+                          double(bounds.width()) / image.width(),
+                          double(bounds.height()) / image.height());
     }
-    mark = bounds.isEmpty() ? QPixmap() : QPixmap::fromImage(image.copy(bounds));
     update();
 }
 
-void BigPictureBootOverlay::SetDockTarget(QPointF mark_center, qreal mark_height,
-                                          QPointF wordmark_center, qreal wordmark_pixel_size) {
-    dock = Dock{mark_center, mark_height, wordmark_center, wordmark_pixel_size};
-    update();
+void BigPictureBootOverlay::SetDockTarget(const QRectF& mark_rect, const QRectF& wordmark,
+                                          int wordmark_pixel_size, bool along_row) {
+    stage.dock_mark =
+        QRectF(mark_rect.x() + mark_ink.x() * mark_rect.width(),
+               mark_rect.y() + mark_ink.y() * mark_rect.height(),
+               mark_ink.width() * mark_rect.width(), mark_ink.height() * mark_rect.height());
+    const QFontMetricsF metrics(DisplayFont(wordmark_pixel_size));
+    const QPointF baseline(wordmark.x(),
+                           wordmark.center().y() + (metrics.ascent() - metrics.descent()) / 2);
+    stage.dock_word = baseline + metrics.tightBoundingRect(BrandName()).center();
+    stage.dock_word_size = wordmark_pixel_size;
+    stage.dock_along_row = along_row;
+    UpdatePlan();
 }
 
 void BigPictureBootOverlay::SetChromelessLanding(bool chromeless) {
-    chromeless_landing = chromeless;
-    if (chromeless_landing) {
-        dock.reset();
+    if (chromeless) {
+        stage.dock_mark = {};
+        UpdatePlan();
     }
+}
+
+void BigPictureBootOverlay::SetReducedMotion(bool reduced) {
+    reduced_motion = reduced;
     update();
 }
 
+void BigPictureBootOverlay::SetLandingSource(std::function<Landing()> source) {
+    landing_source = std::move(source);
+}
+
+void BigPictureBootOverlay::UpdatePlan() {
+    stage.size = size();
+    stage.tiles = static_cast<int>(tiles.size());
+    plan = BootMotion::Plan(stage);
+    update();
+}
+
+BigPictureBootOverlay::Landing BigPictureBootOverlay::CaptureLanding() {
+    // Home is drawn from behind the overlay, which therefore steps aside for a moment.
+    capturing = true;
+    setAttribute(Qt::WA_OpaquePaintEvent, false);
+    Landing captured = landing_source();
+    capturing = false;
+    return captured;
+}
+
+void BigPictureBootOverlay::PrepareLanding() {
+    const double start = (reduced_motion ? ReducedHold : plan.Release()) - LandingLead;
+    if (landing_ready || !landing_source || current < start) {
+        return;
+    }
+    landing_ready = true;
+    landing = CaptureLanding();
+    if (IsRunning()) {
+        // The lychee holds its crouch for as long as this took instead of skipping ahead.
+        start_time = current;
+        elapsed.restart();
+    }
+    stage.shelf = landing.shelf;
+    UpdatePlan();
+}
+
+void BigPictureBootOverlay::Advance() {
+    PrepareLanding();
+    // Nothing behind the overlay repaints while it covers every pixel.
+    setAttribute(Qt::WA_OpaquePaintEvent, !landing.home.isNull() || Revealed() <= 0);
+    update();
+}
+
+double BigPictureBootOverlay::Revealed() const {
+    return reduced_motion ? Ease(current, ReducedHold, ReducedEnd) : plan.Home(current);
+}
+
 void BigPictureBootOverlay::Start() {
+    if (landing_source) {
+        CaptureLanding();
+    }
     Seek(0);
+    elapsed.start();
+    timer.start();
     show();
     if (parentWidget()) {
         raise();
     }
     setFocus();
-    elapsed.start();
-    timer.start();
 }
 
 void BigPictureBootOverlay::Stop() {
     timer.stop();
     hide();
+    landing = {};
+    landing_ready = false;
 }
 
 void BigPictureBootOverlay::Skip() {
@@ -455,7 +625,7 @@ void BigPictureBootOverlay::Seek(double seconds) {
     if (IsRunning()) {
         elapsed.restart();
     }
-    update();
+    Advance();
 }
 
 double BigPictureBootOverlay::CurrentTime() const {
@@ -463,7 +633,7 @@ double BigPictureBootOverlay::CurrentTime() const {
 }
 
 double BigPictureBootOverlay::TotalDuration() const {
-    return CurrentBootMath::Duration(static_cast<int>(games.size()));
+    return reduced_motion ? ReducedEnd : plan.End();
 }
 
 bool BigPictureBootOverlay::IsRunning() const {
@@ -484,113 +654,125 @@ void BigPictureBootOverlay::mousePressEvent(QMouseEvent* event) {
     Skip();
 }
 
-void BigPictureBootOverlay::DrawTiles(QPainter& painter, double t,
-                                      const CurrentBootMath::MarkPose& pose) {
-    const auto prepare = [this](std::size_t index) {
-        auto& game = games[index];
-        tiles[index] = MakeTile(game, Palette[index % std::size(Palette)], tile_mask);
-        game = {};
-    };
-    const auto limit = games.size() <= 180 ? games.size() : std::min(games.size(), next_tile + 96);
-    for (; next_tile < limit; ++next_tile) {
-        if (tiles[next_tile].isNull()) {
-            prepare(next_tile);
+void BigPictureBootOverlay::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    landing = {};
+    landing_ready = false;
+    UpdatePlan();
+}
+
+void BigPictureBootOverlay::DrawMark(QPainter& painter, const Mipmaps& image,
+                                     const BootMotion::MarkPose& pose) const {
+    if (image.empty() || pose.show <= 0) {
+        return;
+    }
+    const double width = pose.height * image.front().width() / image.front().height();
+    painter.save();
+    painter.setOpacity(pose.show);
+    painter.translate(pose.center);
+    painter.rotate(qRadiansToDegrees(pose.angle));
+    painter.scale(1 + pose.stretch, 1 - 0.9 * pose.stretch);
+    const QPixmap& pixmap = Pick(image, pose.height * devicePixelRatioF());
+    painter.drawPixmap(QRectF(-width / 2, -pose.height / 2, width, pose.height), pixmap,
+                       pixmap.rect());
+    painter.restore();
+}
+
+void BigPictureBootOverlay::DrawWord(QPainter& painter, double t, double opacity) const {
+    constexpr int DrawnSize = 200;
+    QFont font = DisplayFont(DrawnSize);
+    font.setHintingPreference(QFont::PreferNoHinting);
+    const QFontMetricsF metrics(font);
+    const QPointF middle = metrics.tightBoundingRect(BrandName()).center();
+    const auto pose = plan.Word(t);
+    painter.save();
+    painter.translate(pose.center);
+    painter.scale(pose.size / DrawnSize, pose.size / DrawnSize);
+    painter.setFont(font);
+    painter.setPen(Qt::white);
+    for (int i = 0; i < BrandName().size(); ++i) {
+        const double show = opacity * plan.LetterShow(i, t);
+        if (show > 0) {
+            painter.setOpacity(show);
+            painter.drawText(QPointF(metrics.horizontalAdvance(BrandName().left(i)),
+                                     plan.LetterDrop(i, t) * DrawnSize) -
+                                 middle,
+                             BrandName().mid(i, 1));
         }
     }
-    const Layout& layout = LayoutFor(profile);
-    painter.setClipRect(QRectF(0, 0, layout.width, layout.height));
-    for (auto it = tracks.crbegin(); it != tracks.crend(); ++it) {
-        if (t <= it->launch || t >= it->end) {
-            continue;
-        }
-        const auto tile = CurrentBootMath::EvaluateTile(*it, t, pose, profile);
-        if (!tile.visible) {
-            continue;
-        }
-        const auto index = static_cast<std::size_t>(it->index);
-        if (!games[index].icon.isNull()) {
-            prepare(index);
-        }
-        const double side = tile.size;
-        const QRectF box(-side / 2, -side / 2, side, side);
-        painter.save();
-        painter.setOpacity(tile.fade * (1 - Ease(tile.enter, 0.81, 0.989)));
-        painter.translate(tile.x, tile.y);
-        painter.rotate(qRadiansToDegrees(tile.tilt));
-        if (!tiles[index].isNull()) {
-            painter.drawPixmap(box, tiles[index], tiles[index].rect());
-        } else {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor::fromRgb(Palette[index % std::size(Palette)]));
-            painter.drawRoundedRect(box, side * 0.103, side * 0.103);
-        }
-        painter.restore();
-    }
+    painter.restore();
 }
 
 void BigPictureBootOverlay::paintEvent(QPaintEvent*) {
-    const double t = current + (games.empty() ? MarkOnlyOffset : 0);
-    if (t >= 7.81 || size().isEmpty()) {
+    if (capturing || IsFinished() || size().isEmpty()) {
         return;
     }
-    const auto next_profile = CurrentBootMath::ProfileForSize(size());
-    if (profile != next_profile || tracks.size() != games.size()) {
-        profile = next_profile;
-        tracks = CurrentBootMath::Compose(static_cast<int>(games.size()), profile);
-    }
-    const Layout& layout = LayoutFor(profile);
-    const double scale = std::min(width() / layout.width, height() / layout.height);
-    const QPointF offset((width() - layout.width * scale) / 2,
-                         (height() - layout.height * scale) / 2);
-    const Dock target = dock ? Dock{(dock->mark_center - offset) / scale, dock->mark_height / scale,
-                                    (dock->wordmark_center - offset) / scale,
-                                    dock->wordmark_pixel_size / scale}
-                             : Dock{layout.mark_center, layout.mark_height, layout.name_center,
-                                    layout.dock_name_size};
-    const double pose_t = chromeless_landing ? std::min(t, 6.85) : t;
-    const auto pose = CurrentBootMath::EvaluateMark(pose_t, !games.empty(), profile,
-                                                    target.mark_center, target.mark_height);
+    using Layer = BootMotion::TilePose::Layer;
+    const double t = current;
     QPainter painter(this);
-    const double chromeless_fade = 1 - Ease(t, 6.95, 7.81);
-    painter.setOpacity(chromeless_landing ? chromeless_fade : (1 - Ease(t, 7.17, 7.81)));
-    painter.fillRect(rect(), QColor::fromRgb(0x0b0c10));
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-    painter.translate(offset);
-    painter.scale(scale, scale);
-    const double opacity = chromeless_landing ? chromeless_fade : (1 - Ease(t, 7.73, 7.81));
-    const double show = games.empty() ? Ease(t, MarkOnlyOffset, 5.64) : pose.show;
-    if (show > 0 && !mark.isNull()) {
-        const double v = Segment(t, MarkOnlyOffset, 5.91) - 1;
-        const double pop = games.empty() ? 1 + v * v * (1.7 * v + 0.7) : 1;
-        const double height = MarkHeight * pose.scale * pop;
-        const double width = height * mark.width() / mark.height();
+    const double revealed = Revealed();
+    const QPixmap& backdrop = reduced_motion ? landing.home : landing.empty;
+    if (revealed > 0 && !backdrop.isNull()) {
+        painter.drawPixmap(rect(), backdrop);
+    }
+    if (revealed < 1) {
+        painter.setOpacity(1 - revealed);
+        painter.fillRect(rect(), StageColor);
+        painter.setOpacity(1);
+    }
+
+    if (reduced_motion) {
+        const double rest = plan.Rested();
+        const double show = Ease(t, 0, 0.3) * (1 - revealed);
+        auto pose = plan.Mark(rest);
+        pose = {{pose.center.x(), pose.center.y()}, pose.height, 0, 0, show};
+        DrawMark(painter, mark, pose);
+        DrawWord(painter, rest, show);
+        return;
+    }
+
+    std::array<std::vector<std::pair<BootMotion::TilePose, std::size_t>>, 3> layers;
+    for (std::size_t i = 0; i < tiles.size(); ++i) {
+        const auto pose = plan.Tile(static_cast<int>(i), t);
+        if (pose.layer != Layer::Hidden) {
+            layers[static_cast<std::size_t>(pose.layer) - 1].emplace_back(pose, i);
+        }
+    }
+    const double travel = plan.Travel(t);
+    const auto draw_tiles = [&](auto& layer) {
+        std::ranges::stable_sort(layer, {}, [](const auto& tile) { return tile.first.depth; });
         painter.save();
-        painter.setOpacity(opacity * show);
-        painter.translate(pose.x, pose.y);
-        painter.rotate(qRadiansToDegrees(pose.angle));
-        painter.drawPixmap(QRectF(-width / 2, -height / 2, width, height), mark, mark.rect());
+        if (t > plan.Release() && !landing.shelf_area.isEmpty()) {
+            const double loose = travel * std::max(width(), height());
+            painter.setClipRect(landing.shelf_area.adjusted(-loose, -loose, loose, loose));
+        }
+        for (const auto& [pose, index] : layer) {
+            painter.save();
+            painter.translate(pose.center);
+            painter.rotate(qRadiansToDegrees(pose.angle));
+            const QPixmap& pixmap = Pick(tiles[index], pose.side * devicePixelRatioF());
+            painter.drawPixmap(QRectF(-pose.side / 2, -pose.side / 2, pose.side, pose.side), pixmap,
+                               pixmap.rect());
+            painter.restore();
+        }
         painter.restore();
+    };
+    auto& [behind, inside, front] = layers;
+    const auto pose = plan.Mark(t);
+    draw_tiles(behind);
+    DrawMark(painter, mark, pose);
+    if (!inside.empty()) {
+        draw_tiles(inside);
+        DrawMark(painter, glass, pose);
     }
-    if (t < 5.1 && !games.empty()) {
-        DrawTiles(painter, t, pose);
-    }
-    if (t > 5.44) {
-        const bool tv = profile == Profile::TV;
-        const double d = pose.dock;
-        const double rise = std::pow(1 - Segment(t, 5.44, 6.19), 2.4);
-        const double name_y = layout.name_y + (tv ? 50 : layout.name_size * 0.37) * rise;
-        const double x = std::lerp(layout.width / 2, target.wordmark_center.x(), d) +
-                         (tv ? 91 : layout.arc) * std::sin(pi * d);
-        const double y = std::lerp(name_y, target.wordmark_center.y(), d) -
-                         (tv ? 38 : layout.arc * 0.42) * std::sin(pi * d);
-        const double size = std::lerp(layout.name_size, target.wordmark_pixel_size, d);
-        const QString name = QStringLiteral("Lichii");
-        painter.setOpacity(opacity * Ease(t, 5.44, 5.94));
-        painter.setPen(Qt::white);
-        painter.setFont(DisplayFont(134));
-        painter.translate(x, y);
-        painter.scale(size / 134, size / 134);
-        painter.drawText(-QFontMetricsF(painter.font()).tightBoundingRect(name).center(), name);
+    DrawWord(painter, t, 1);
+    draw_tiles(front);
+
+    if (const double settled = Segment(t, plan.Land(), plan.End());
+        settled > 0 && !landing.home.isNull()) {
+        painter.setOpacity(settled);
+        painter.drawPixmap(rect(), landing.home);
     }
 }
 

@@ -26,6 +26,8 @@ public:
                const QModelIndex& index) const override;
 
     QRect CardRect(const QRect& cell, const QModelIndex& index = {}) const;
+    /// The game's artwork inside its tile.
+    QRect ArtworkRect(const QRect& cell, const QModelIndex& index) const;
     QRect PlayRect(const QRect& cell, const QModelIndex& index = {}) const;
     bool HitTest(const QPoint& point, const QRect& cell, const QModelIndex& index = {}) const;
     /// The Nextendo player pill in the tile's top-right corner; empty when it shows none.
@@ -64,6 +66,7 @@ private:
     bool BadgeBelow() const;
     bool IsBigPictureGrid() const;
     int GridCaptionHeight() const;
+    int SelectedInset() const;
     int ContentHeight() const;
     bool IsActiveCarouselItem(const QModelIndex& index) const;
     /// Whether an artwork-less tile shows its title at the bottom, so badges go above it.

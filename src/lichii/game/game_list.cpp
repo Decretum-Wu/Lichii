@@ -44,6 +44,7 @@
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/registered_cache.h"
 #include "frontend_common/content_manager.h"
+#include "lichii/game/artwork_image.h"
 #include "lichii/game/carousel.h"
 #include "lichii/game/console_badge.h"
 #include "lichii/game/game_grid.h"
@@ -531,28 +532,43 @@ int GameList::BigPictureCarouselBadgeRow() const {
     return carousel_view->BigPictureCarouselBadgeRow();
 }
 
-QList<GameList::BootGameItem> GameList::BootGames(int max_items) const {
-    QList<BootGameItem> result;
-    if (library_model == nullptr || max_items <= 0) {
-        return result;
+std::vector<GameList::BootGameItem> GameList::BootGames(int max_games) const {
+    std::vector<BootGameItem> result;
+    const auto* grid = qobject_cast<const GameGrid*>(m_currentView);
+    const QRect screen = m_currentView->viewport()->rect();
+    int first = 0;
+    int games = 0;
+    for (const int rows = library_model->rowCount(); games < rows; ++games) {
+        const auto index = library_model->index(games, 0);
+        if (index.data(GameListItem::TypeRole).value<GameListItemType>() !=
+            GameListItemType::Game) {
+            break;
+        }
+        if (first == games && grid != nullptr && !grid->ArtworkRect(index).intersects(screen)) {
+            ++first;
+        }
     }
-    const int count = std::min(library_model->rowCount(), max_items);
+    const int count = std::min(games, max_games);
+    first = std::min(first, games - count);
     result.reserve(count);
-    for (int row = 0; row < count; ++row) {
-        const QModelIndex idx = library_model->index(row, 0);
-        if (idx.data(GameListItem::TypeRole).value<GameListItemType>() != GameListItemType::Game) {
-            continue;
+    for (int row = first; row < first + count; ++row) {
+        const auto index = library_model->index(row, 0);
+        QPixmap artwork = index.data(Qt::DecorationRole).value<QPixmap>();
+        if (!index.data(GameListItemPath::HasIconRole).toBool() || artwork.isNull()) {
+            artwork = QPixmap(256, 256);
+            artwork.fill(Qt::transparent);
+            QPainter painter(&artwork);
+            painter.setRenderHint(QPainter::Antialiasing);
+            ArtworkImage::PaintMissingArt(painter, artwork.rect(), 0);
         }
-        QString title = idx.data(GameListItemPath::TitleRole).toString();
-        if (title.isEmpty()) {
-            title = QFileInfo(idx.data(GameListItemPath::FullPathRole).toString()).completeBaseName();
-        }
-        const QPixmap icon = idx.data(GameListItemPath::HasIconRole).toBool()
-                                 ? idx.data(Qt::DecorationRole).value<QPixmap>()
-                                 : QPixmap{};
-        result.push_back({std::move(title), icon});
+        result.push_back({index, artwork});
     }
     return result;
+}
+
+QRect GameList::ArtworkRect(const QModelIndex& game) const {
+    const auto* grid = qobject_cast<const GameGrid*>(m_currentView);
+    return grid != nullptr && game.isValid() ? grid->ArtworkRect(game) : QRect{};
 }
 
 void GameList::SetBigPictureViewOverride(bool enabled) {
