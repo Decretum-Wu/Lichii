@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include <QAbstractButton>
 #include <QDir>
 #include <QPainter>
 #include <QPixmap>
@@ -62,6 +63,7 @@ public:
     BluetoothAvailability availability{BluetoothAvailability::Ready};
     std::string platform{"Linux"};
     bool scanning{};
+    bool delay_connect{};
     JoyCon2BleTransportCallbacks cb;
 
     void SetCallbacks(JoyCon2BleTransportCallbacks callbacks_) override {
@@ -84,7 +86,7 @@ public:
         scanning = false;
     }
     bool Connect(const std::string& handle, JoyCon2Side side) override {
-        if (cb.on_connected) {
+        if (!delay_connect && cb.on_connected) {
             cb.on_connected(handle, side);
         }
         return true;
@@ -145,6 +147,43 @@ class PairJoyCon2Test final : public QObject {
     Q_OBJECT
 
 private slots:
+    void ConnectionFailureAndRetry() {
+        auto transport = std::make_unique<UiMockTransport>();
+        auto* mock = transport.get();
+        mock->delay_connect = true;
+        JoyCon2Ble driver{"joycon2ble", std::move(transport)};
+        PairJoyCon2Page page{&driver, {}};
+        const auto has_label = [&](const QString& text) {
+            for (const auto* label : page.findChildren<QLabel*>()) {
+                if (label->text() == text && label->isVisibleTo(&page)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        page.OnPageActivated();
+        page.StartSearching();
+        mock->cb.on_candidate({"left", JoyCon2Side::Left, -48});
+        page.RefreshFromBackend();
+        page.ConfirmPendingCandidate();
+        QVERIFY(has_label(QStringLiteral("Connecting the left Joy-Con")));
+        QCOMPARE(page.HeroWidget()->Pose(), HeroPose::FrontPair);
+        mock->cb.on_connect_failed("left", "Bluetooth connection lost during setup.");
+        page.RefreshFromBackend();
+        QVERIFY(has_label(QStringLiteral("Left Joy-Con connection failed")));
+        QVERIFY(has_label(QStringLiteral("Bluetooth connection lost during setup.")));
+        QVERIFY(!has_label(QStringLiteral("Hold SYNC on the left Joy-Con")));
+        for (auto* button : page.findChildren<QAbstractButton*>()) {
+            if (button->text() == QStringLiteral("Try again") && button->isVisibleTo(&page)) {
+                button->click();
+                break;
+            }
+        }
+        QCOMPARE(driver.GetSnapshot().left.status, JoyCon2HandStatus::NotConnected);
+        QVERIFY(has_label(QStringLiteral("Hold SYNC on the left Joy-Con")));
+        QCOMPARE(page.HeroWidget()->Pose(), HeroPose::EdgeLeft);
+    }
+
     void FullPairFlowAndExplicitAssignment() {
         Spotlight::SetLight(false);
         auto mock_ptr = std::make_unique<UiMockTransport>();

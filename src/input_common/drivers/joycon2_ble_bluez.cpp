@@ -46,9 +46,30 @@ constexpr const char* ObjectManagerIface = "org.freedesktop.DBus.ObjectManager";
 constexpr const char* PropertiesIface = "org.freedesktop.DBus.Properties";
 constexpr const char* AdapterIface = "org.bluez.Adapter1";
 constexpr const char* DeviceIface = "org.bluez.Device1";
+constexpr const char* GattServiceIface = "org.bluez.GattService1";
 constexpr const char* GattCharIface = "org.bluez.GattCharacteristic1";
+constexpr std::string_view ReportServiceUuid = "ab7de9be-89fe-49ad-828f-118f09df7fd0";
 
 constexpr auto ServiceResolveTimeout = std::chrono::seconds{12};
+constexpr auto ServiceProbeInterval = std::chrono::seconds{1};
+constexpr auto CharacteristicBatchDelay = std::chrono::milliseconds{50};
+
+const char* StateText(std::optional<bool> value) {
+    return !value ? "unknown" : *value ? "yes" : "no";
+}
+
+std::string_view DisconnectReason(std::string_view name) {
+    constexpr std::string_view prefix = "org.bluez.Reason.";
+    if (name.starts_with(prefix)) {
+        name.remove_prefix(prefix.size());
+        for (const auto reason : {"Timeout", "Local", "Remote", "Authentication", "Suspend"}) {
+            if (name == reason) {
+                return reason;
+            }
+        }
+    }
+    return "Unknown";
+}
 
 struct DBusMsgDeleter {
     void operator()(DBusMessage* msg) const noexcept {
@@ -203,13 +224,13 @@ DeviceProps ParseDeviceProperties(DBusMessageIter* props_dict) {
     return result;
 }
 
-struct GattCharInfo {
+struct GattInfo {
     std::string uuid_lower;
     bool write_without_response{false};
 };
 
-GattCharInfo ParseGattCharProperties(DBusMessageIter* props_dict) {
-    GattCharInfo info;
+GattInfo ParseGattProperties(DBusMessageIter* props_dict) {
+    GattInfo info;
     if (dbus_message_iter_get_arg_type(props_dict) != DBUS_TYPE_ARRAY) {
         return info;
     }
@@ -445,7 +466,11 @@ private:
         std::string device_path;
         Switch2::JoyCon2Side side{Switch2::JoyCon2Side::Left};
         LinkPhase phase{LinkPhase::Connecting};
+        Clock::time_point started{Clock::now()};
+        Clock::time_point next_probe{};
         Clock::time_point deadline{};
+        std::optional<bool> resolved;
+        std::string last_probe;
         DBusPendingCall* pending_connect{nullptr};
         std::string input_path;
         std::string command_path;
@@ -453,6 +478,15 @@ private:
         bool command_write_without_response{false};
         bool input_notifying{false};
         bool response_notifying{false};
+
+        const char* Hand() const {
+            return side == Switch2::JoyCon2Side::Left ? "left" : "right";
+        }
+
+        auto ElapsedMs() const {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started)
+                .count();
+        }
     };
 
     struct PendingConnectContext {
@@ -497,6 +531,11 @@ private:
             "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',"
             "member='PropertiesChanged'",
             &err);
+        dbus_error_free(&err);
+        dbus_bus_add_match(bus,
+                           "type='signal',sender='org.bluez',interface='org.bluez.Device1',"
+                           "member='Disconnected'",
+                           &err);
         dbus_error_free(&err);
         dbus_connection_flush(bus);
         return true;
@@ -555,6 +594,7 @@ private:
         }
 
         adapter_path.clear();
+        adapter_discovering.reset();
         bool found_adapter = false;
         bool powered = false;
 
@@ -585,6 +625,7 @@ private:
                                     dbus_message_iter_next(&ikv) &&
                                     dbus_message_iter_get_arg_type(&ikv) == DBUS_TYPE_ARRAY) {
                                     bool this_powered = false;
+                                    std::optional<bool> discovering;
                                     DBusMessageIter prop_entry;
                                     dbus_message_iter_recurse(&ikv, &prop_entry);
                                     while (dbus_message_iter_get_arg_type(&prop_entry) ==
@@ -595,7 +636,8 @@ private:
                                             DBUS_TYPE_STRING) {
                                             const char* key_c = nullptr;
                                             dbus_message_iter_get_basic(&pkv, &key_c);
-                                            if (key_c && std::string_view{key_c} == "Powered" &&
+                                            const std::string_view key{key_c ? key_c : ""};
+                                            if ((key == "Powered" || key == "Discovering") &&
                                                 dbus_message_iter_next(&pkv) &&
                                                 dbus_message_iter_get_arg_type(&pkv) ==
                                                     DBUS_TYPE_VARIANT) {
@@ -605,7 +647,11 @@ private:
                                                     DBUS_TYPE_BOOLEAN) {
                                                     dbus_bool_t p = FALSE;
                                                     dbus_message_iter_get_basic(&pval, &p);
-                                                    this_powered = (p != FALSE);
+                                                    if (key == "Powered") {
+                                                        this_powered = (p != FALSE);
+                                                    } else {
+                                                        discovering = (p != FALSE);
+                                                    }
                                                 }
                                             }
                                         }
@@ -615,6 +661,7 @@ private:
                                         found_adapter = true;
                                         powered = this_powered;
                                         adapter_path = obj_path;
+                                        adapter_discovering = discovering;
                                     }
                                 }
                             }
@@ -644,7 +691,8 @@ private:
         if (avail != BluetoothAvailability::Ready || adapter_path.empty()) {
             return false;
         }
-
+        LOG_INFO(Input, "Joy-Con 2 BlueZ search: own discovery={}, adapter Discovering={}",
+                 started_discovery, StateText(adapter_discovering));
         DBusError err;
         dbus_error_init(&err);
         CallSync(
@@ -742,7 +790,6 @@ private:
         link->device_path = path_it->second;
         link->side = side;
         link->phase = LinkPhase::Connecting;
-        link->deadline = Clock::now() + ServiceResolveTimeout;
 
         DBusMsgPtr msg{dbus_message_new_method_call(BluezService, link->device_path.c_str(),
                                                     DeviceIface, "Connect")};
@@ -759,6 +806,8 @@ private:
             [](void* data) { delete static_cast<PendingConnectContext*>(data); });
         link->pending_connect = pending;
         links.emplace(handle, link);
+        LOG_INFO(Input, "Joy-Con 2 BlueZ {} Connect: own discovery={}, adapter Discovering={}",
+                 link->Hand(), started_discovery, StateText(adapter_discovering));
         dbus_connection_flush(bus);
         return true;
     }
@@ -768,7 +817,7 @@ private:
         ctx->self->OnConnectReply(ctx->handle, pending);
     }
 
-    void OnConnectReply(const std::string& handle, DBusPendingCall* pending) {
+    void OnConnectReply(std::string handle, DBusPendingCall* pending) {
         const auto it = links.find(handle);
         if (it == links.end()) {
             dbus_pending_call_unref(pending);
@@ -782,20 +831,24 @@ private:
         dbus_pending_call_unref(pending);
 
         if (!reply || dbus_message_get_type(reply.get()) == DBUS_MESSAGE_TYPE_ERROR) {
-            std::string reason = "Could not connect to the Joy-Con 2 over BlueZ.";
-            if (reply) {
-                DBusError err;
-                dbus_error_init(&err);
-                if (dbus_set_error_from_message(&err, reply.get()) && err.message) {
-                    reason = err.message;
-                }
-                dbus_error_free(&err);
+            const char* error = "failed";
+            if (!reply || dbus_message_is_error(reply.get(), DBUS_ERROR_NO_REPLY)) {
+                error = "no reply";
+            } else if (dbus_message_is_error(reply.get(), "org.bluez.Error.InProgress")) {
+                error = "already in progress";
+            } else if (dbus_message_is_error(reply.get(), DBUS_ERROR_ACCESS_DENIED) ||
+                       dbus_message_is_error(reply.get(), "org.bluez.Error.NotAuthorized")) {
+                error = "access denied";
             }
+            LOG_WARNING(Input, "Joy-Con 2 BlueZ {} +{} ms Connect reply: {}",
+                        link->Hand(), link->ElapsedMs(), error);
             links.erase(handle);
-            EmitConnectFailed(handle, std::move(reason));
+            EmitConnectFailed(handle, fmt::format("BlueZ connection: {}.", error));
             return;
         }
 
+        LOG_INFO(Input, "Joy-Con 2 BlueZ {} +{} ms Connect reply: success", link->Hand(),
+                 link->ElapsedMs());
         link->phase = LinkPhase::ResolvingServices;
         link->deadline = Clock::now() + ServiceResolveTimeout;
         TryResolveAndSubscribe(link);
@@ -808,13 +861,23 @@ private:
         DBusError err;
         dbus_error_init(&err);
         auto reply = CallSync("/", ObjectManagerIface, "GetManagedObjects", nullptr, err, 2500);
+        link->next_probe = Clock::now() + ServiceProbeInterval;
         if (!reply || dbus_error_is_set(&err)) {
+            if (link->last_probe != "GetManagedObjects failed") {
+                link->last_probe = "GetManagedObjects failed";
+                LOG_WARNING(Input, "Joy-Con 2 BlueZ {} +{} ms {}", link->Hand(), link->ElapsedMs(),
+                            link->last_probe);
+            }
             dbus_error_free(&err);
             return;
         }
 
         const std::string prefix = link->device_path + "/";
-        bool resolved = false;
+        DeviceProps device;
+        bool found_device = false;
+        int services = 0;
+        int characteristics = 0;
+        bool report_service = false;
         std::string input_path;
         std::string command_path;
         std::string response_path;
@@ -845,10 +908,8 @@ private:
                                 dbus_message_iter_get_basic(&ikv, &iface_c);
                                 if (iface_c && std::string_view{iface_c} == DeviceIface &&
                                     dbus_message_iter_next(&ikv)) {
-                                    const auto props = ParseDeviceProperties(&ikv);
-                                    if (props.services_resolved.value_or(false)) {
-                                        resolved = true;
-                                    }
+                                    found_device = true;
+                                    device = ParseDeviceProperties(&ikv);
                                 }
                                 dbus_message_iter_next(&iface_entry);
                             }
@@ -861,9 +922,14 @@ private:
                                 dbus_message_iter_recurse(&iface_entry, &ikv);
                                 const char* iface_c = nullptr;
                                 dbus_message_iter_get_basic(&ikv, &iface_c);
-                                if (iface_c && std::string_view{iface_c} == GattCharIface &&
-                                    dbus_message_iter_next(&ikv)) {
-                                    const auto info = ParseGattCharProperties(&ikv);
+                                const std::string_view iface{iface_c ? iface_c : ""};
+                                if (iface == GattServiceIface && dbus_message_iter_next(&ikv)) {
+                                    ++services;
+                                    report_service |=
+                                        ParseGattProperties(&ikv).uuid_lower == ReportServiceUuid;
+                                } else if (iface == GattCharIface && dbus_message_iter_next(&ikv)) {
+                                    ++characteristics;
+                                    const auto info = ParseGattProperties(&ikv);
                                     if (info.uuid_lower == Switch2::InputReportUuidStr) {
                                         input_path = obj_path;
                                     } else if (info.uuid_lower == Switch2::CommandUuidStr) {
@@ -882,14 +948,23 @@ private:
             }
         }
 
-        if (!resolved && (input_path.empty() || command_path.empty() || response_path.empty())) {
+        const auto summary = fmt::format(
+            "device={} Connected={} ServicesResolved={} services={} report_service={} "
+            "characteristics={} input={} command={} response={}",
+            found_device, StateText(device.connected), StateText(device.services_resolved),
+            services, report_service, characteristics, !input_path.empty(), !command_path.empty(),
+            !response_path.empty());
+        if (link->last_probe != summary) {
+            link->last_probe = summary;
+            LOG_INFO(Input, "Joy-Con 2 BlueZ {} +{} ms GATT: {}", link->Hand(), link->ElapsedMs(),
+                     summary);
+        }
+        if (device.connected == false) {
+            SetupDisconnected(link);
             return;
         }
-        if (input_path.empty() || command_path.empty() || response_path.empty()) {
-            DisconnectDevicePath(link->device_path);
-            links.erase(link->handle);
-            EmitConnectFailed(link->handle,
-                              "Joy-Con 2 GATT characteristics were not exposed by BlueZ.");
+        link->resolved = device.services_resolved;
+        if (!found_device || input_path.empty() || command_path.empty() || response_path.empty()) {
             return;
         }
 
@@ -902,12 +977,10 @@ private:
         auto rsp_reply =
             CallSync(link->response_path.c_str(), GattCharIface, "StartNotify", nullptr, err, 2500);
         if (!rsp_reply || dbus_error_is_set(&err)) {
-            const std::string reason =
-                err.message ? err.message : "Could not subscribe to Joy-Con 2 command replies.";
             dbus_error_free(&err);
             DisconnectDevicePath(link->device_path);
             links.erase(link->handle);
-            EmitConnectFailed(link->handle, reason);
+            EmitConnectFailed(link->handle, "Could not subscribe to Joy-Con 2 command replies.");
             return;
         }
         link->response_notifying = true;
@@ -916,18 +989,18 @@ private:
         auto inp_reply =
             CallSync(link->input_path.c_str(), GattCharIface, "StartNotify", nullptr, err, 2500);
         if (!inp_reply || dbus_error_is_set(&err)) {
-            const std::string reason =
-                err.message ? err.message : "Could not subscribe to Joy-Con 2 input reports.";
             dbus_error_free(&err);
             StopNotifyPath(link->response_path);
             DisconnectDevicePath(link->device_path);
             links.erase(link->handle);
-            EmitConnectFailed(link->handle, reason);
+            EmitConnectFailed(link->handle, "Could not subscribe to Joy-Con 2 input reports.");
             return;
         }
         link->input_notifying = true;
 
         link->phase = LinkPhase::Ready;
+        LOG_INFO(Input, "Joy-Con 2 BlueZ {} +{} ms GATT notifications active", link->Hand(),
+                 link->ElapsedMs());
         char_path_to_link[link->input_path] = {link->handle, true};
         char_path_to_link[link->response_path] = {link->handle, false};
 
@@ -1035,10 +1108,25 @@ private:
                 if (iface_c && std::string_view{iface_c} == DeviceIface &&
                     dbus_message_iter_next(&ikv)) {
                     HandleDeviceProps(obj_path, ParseDeviceProperties(&ikv));
+                } else if (iface_c && std::string_view{iface_c} == GattCharIface) {
+                    for (const auto& [handle, link] : links) {
+                        if (link->phase == LinkPhase::ResolvingServices &&
+                            obj_path.starts_with(link->device_path + "/")) {
+                            link->next_probe =
+                                std::min(link->next_probe, Clock::now() + CharacteristicBatchDelay);
+                        }
+                    }
                 }
             }
             dbus_message_iter_next(&iface_entry);
         }
+    }
+
+    void SetupDisconnected(const std::shared_ptr<Link>& link) {
+        LOG_WARNING(Input, "Joy-Con 2 BlueZ {} +{} ms disconnected during GATT discovery",
+                    link->Hand(), link->ElapsedMs());
+        links.erase(link->handle);
+        EmitConnectFailed(link->handle, "Bluetooth connection lost during setup.");
     }
 
     void HandleDeviceProps(const std::string& device_path, const DeviceProps& props) {
@@ -1067,9 +1155,20 @@ private:
             return;
         }
         auto link = lit->second;
-        if (props.services_resolved.value_or(false) &&
-            link->phase == LinkPhase::ResolvingServices) {
-            TryResolveAndSubscribe(link);
+        if (props.connected) {
+            LOG_INFO(Input, "Joy-Con 2 BlueZ {} +{} ms Connected={}", link->Hand(),
+                     link->ElapsedMs(), StateText(props.connected));
+        }
+        if (props.services_resolved) {
+            LOG_INFO(Input, "Joy-Con 2 BlueZ {} +{} ms ServicesResolved={}", link->Hand(),
+                     link->ElapsedMs(), StateText(props.services_resolved));
+        }
+        if (link->phase == LinkPhase::ResolvingServices) {
+            if (props.connected == false) {
+                SetupDisconnected(link);
+            } else if (props.services_resolved == true) {
+                link->next_probe = Clock::now();
+            }
             return;
         }
         if (props.connected.has_value() && !*props.connected && link->phase == LinkPhase::Ready) {
@@ -1097,6 +1196,21 @@ private:
     }
 
     DBusHandlerResult HandleDBusMessage(DBusMessage* msg) {
+        if (dbus_message_is_signal(msg, DeviceIface, "Disconnected")) {
+            const char* path = dbus_message_get_path(msg);
+            const char* reason = nullptr;
+            const char* message = nullptr;
+            if (path && dbus_message_get_args(msg, nullptr, DBUS_TYPE_STRING, &reason,
+                                             DBUS_TYPE_STRING, &message, DBUS_TYPE_INVALID)) {
+                for (const auto& [handle, link] : links) {
+                    if (link->device_path == path) {
+                        LOG_INFO(Input, "Joy-Con 2 BlueZ {} +{} ms disconnect reason={}",
+                                 link->Hand(), link->ElapsedMs(), DisconnectReason(reason));
+                    }
+                }
+            }
+            return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+        }
         if (dbus_message_is_signal(msg, ObjectManagerIface, "InterfacesAdded")) {
             DBusMessageIter iter;
             if (dbus_message_iter_init(msg, &iter) &&
@@ -1183,16 +1297,23 @@ private:
                 dbus_message_iter_recurse(&entry, &kv);
                 const char* key_c = nullptr;
                 dbus_message_iter_get_basic(&kv, &key_c);
-                if (key_c && std::string_view{key_c} == "Powered" && dbus_message_iter_next(&kv) &&
+                const std::string_view key{key_c ? key_c : ""};
+                if ((key == "Powered" || key == "Discovering") && dbus_message_iter_next(&kv) &&
                     dbus_message_iter_get_arg_type(&kv) == DBUS_TYPE_VARIANT) {
                     DBusMessageIter val;
                     dbus_message_iter_recurse(&kv, &val);
                     if (dbus_message_iter_get_arg_type(&val) == DBUS_TYPE_BOOLEAN) {
-                        dbus_bool_t powered = FALSE;
-                        dbus_message_iter_get_basic(&val, &powered);
-                        EmitAvailability(powered ? BluetoothAvailability::Ready
-                                                 : BluetoothAvailability::PoweredOff,
-                                         powered ? "" : "Bluetooth is turned off.");
+                        dbus_bool_t flag = FALSE;
+                        dbus_message_iter_get_basic(&val, &flag);
+                        if (key == "Discovering") {
+                            adapter_discovering = flag != FALSE;
+                            LOG_INFO(Input, "Joy-Con 2 BlueZ own discovery={}, adapter Discovering={}",
+                                     started_discovery, StateText(adapter_discovering));
+                        } else {
+                            EmitAvailability(flag ? BluetoothAvailability::Ready
+                                                  : BluetoothAvailability::PoweredOff,
+                                             flag ? "" : "Bluetooth is turned off.");
+                        }
                     }
                 }
                 dbus_message_iter_next(&entry);
@@ -1201,23 +1322,27 @@ private:
         return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
     }
 
-    void CheckResolveTimeouts() {
+    void CheckServiceDiscovery() {
         const auto now = Clock::now();
-        std::vector<std::string> timed_out;
-        for (const auto& [handle, link] : links) {
-            if (link->phase == LinkPhase::ResolvingServices && now >= link->deadline) {
-                timed_out.push_back(handle);
-            }
-        }
-        for (const auto& handle : timed_out) {
-            const auto it = links.find(handle);
-            if (it == links.end()) {
+        for (auto it = links.begin(); it != links.end();) {
+            auto link = (it++)->second;
+            if (link->phase != LinkPhase::ResolvingServices) {
                 continue;
             }
-            const std::string dev_path = it->second->device_path;
-            links.erase(it);
-            DisconnectDevicePath(dev_path);
-            EmitConnectFailed(handle, "Timed out waiting for BlueZ GATT service discovery.");
+            if (now >= link->deadline) {
+                LOG_WARNING(Input, "Joy-Con 2 BlueZ {} +{} ms GATT timeout: {}; own discovery={}, "
+                                   "adapter Discovering={}",
+                            link->Hand(), link->ElapsedMs(), link->last_probe, started_discovery,
+                            StateText(adapter_discovering));
+                links.erase(link->handle);
+                DisconnectDevicePath(link->device_path);
+                const auto* reason = link->resolved.value_or(false)
+                                         ? "BlueZ did not expose all Joy-Con 2 controls."
+                                         : "BlueZ did not finish discovering services.";
+                EmitConnectFailed(link->handle, reason);
+            } else if (now >= link->next_probe) {
+                TryResolveAndSubscribe(link);
+            }
         }
     }
 
@@ -1241,7 +1366,7 @@ private:
                 if (!dbus_connection_read_write_dispatch(bus, 20)) {
                     CloseBus();
                 } else {
-                    CheckResolveTimeouts();
+                    CheckServiceDiscovery();
                 }
             }
         }
@@ -1291,6 +1416,7 @@ private:
     // Accessed exclusively on worker thread:
     DBusConnection* bus{nullptr};
     std::string adapter_path;
+    std::optional<bool> adapter_discovering;
     bool scanning{false};
     bool started_discovery{false};
     u64 next_token{0};

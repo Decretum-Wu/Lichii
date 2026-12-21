@@ -26,6 +26,17 @@ bool HandIsLive(JoyCon2HandStatus status) {
     return status == JoyCon2HandStatus::Connected;
 }
 
+bool HandIsBusy(JoyCon2HandStatus status) {
+    return status == JoyCon2HandStatus::Connecting || status == JoyCon2HandStatus::Configuring;
+}
+
+bool NeedsSyncCue(const InputCommon::JoyCon2BleSnapshot& snap) {
+    return snap.scanning && !snap.pending_candidate && !HandIsBusy(snap.left.status) &&
+           !HandIsBusy(snap.right.status) && snap.left.status != JoyCon2HandStatus::Error &&
+           snap.right.status != JoyCon2HandStatus::Error &&
+           !(HandIsLive(snap.left.status) && HandIsLive(snap.right.status));
+}
+
 void StyleCardFrame(QWidget* frame, bool accent_border = false) {
     frame->setObjectName(QStringLiteral("jc2Card"));
     const QColor bg = accent_border ? Spotlight::Color::AccentSoft() : Spotlight::Color::Fill();
@@ -250,11 +261,10 @@ PairJoyCon2Page::HandCardWidgets PairJoyCon2Page::BuildHandCard(const QString& s
         }
         const auto snap = driver->GetSnapshot();
         const auto& hand = side == JoyCon2Side::Left ? snap.left : snap.right;
-        if (hand.status == JoyCon2HandStatus::Error) {
+        driver->DisconnectHand(side);
+        if (hand.status == JoyCon2HandStatus::Error && !snap.scanning) {
             driver->ClearIgnoredCandidates();
             driver->StartDiscovery();
-        } else {
-            driver->DisconnectHand(side);
         }
         RefreshFromBackend();
     });
@@ -1000,7 +1010,7 @@ void PairJoyCon2Page::UpdateHeroVisuals(const InputCommon::JoyCon2BleSnapshot& s
             hero->SetPose(left_cand ? HeroPose::EdgeLeft : HeroPose::EdgeRight, false);
             hero->SetSearchCueActive(true);
             hero->SetSyncPulseActive(false);
-        } else if (snap.scanning && !(left_live && right_live)) {
+        } else if (NeedsSyncCue(snap)) {
             hero->SetPose(left_live ? HeroPose::EdgeRight : HeroPose::EdgeLeft, true);
             hero->SetSearchCueActive(true);
             hero->SetSyncPulseActive(true);
@@ -1040,6 +1050,10 @@ void PairJoyCon2Page::UpdateConnectPane(const InputCommon::JoyCon2BleSnapshot& s
         snap.pending_candidate && snap.pending_candidate->side == JoyCon2Side::Right;
     const bool bt_ready =
         !snap.direct_conflict && snap.availability == BluetoothAvailability::Ready;
+    const bool left_busy = HandIsBusy(snap.left.status);
+    const bool right_busy = HandIsBusy(snap.right.status);
+    const bool left_error = snap.left.status == JoyCon2HandStatus::Error;
+    const bool right_error = snap.right.status == JoyCon2HandStatus::Error;
 
     if (snap.pending_candidate) {
         pending_candidate_handle = snap.pending_candidate->handle;
@@ -1062,7 +1076,19 @@ void PairJoyCon2Page::UpdateConnectPane(const InputCommon::JoyCon2BleSnapshot& s
         pending_candidate_handle.clear();
         candidate_card->hide();
 
-        if (left_live && right_live) {
+        if (left_busy || right_busy) {
+            connect_heading->setText(left_busy && right_busy ? tr("Connecting both Joy-Con")
+                                     : left_busy             ? tr("Connecting the left Joy-Con")
+                                                             : tr("Connecting the right Joy-Con"));
+            connect_instruction->setText(
+                tr("Keep the controller nearby. No need to press SYNC again during setup."));
+        } else if (left_error || right_error) {
+            connect_heading->setText(left_error && right_error ? tr("Both Joy-Con connections failed")
+                                     : left_error ? tr("Left Joy-Con connection failed")
+                                                  : tr("Right Joy-Con connection failed"));
+            connect_instruction->setText(
+                tr("Select Try again on the controller below to search for it again."));
+        } else if (left_live && right_live) {
             connect_heading->setText(tr("Both Joy-Con 2 controllers are connected"));
             connect_instruction->setText(
                 tr("Continue to check buttons and independent motion on each hand."));
@@ -1085,14 +1111,9 @@ void PairJoyCon2Page::UpdateConnectPane(const InputCommon::JoyCon2BleSnapshot& s
     }
 
     // Determine which unconnected hand is the primary active search target
-    const bool left_busy = snap.left.status == JoyCon2HandStatus::Connecting ||
-                           snap.left.status == JoyCon2HandStatus::Configuring;
-    const bool right_busy = snap.right.status == JoyCon2HandStatus::Connecting ||
-                            snap.right.status == JoyCon2HandStatus::Configuring;
-    const bool searching_left =
-        snap.scanning && !left_live && !left_busy && !left_cand && !right_cand;
-    const bool searching_right =
-        snap.scanning && left_live && !right_live && !right_busy && !right_cand;
+    const bool show_sync = NeedsSyncCue(snap);
+    const bool searching_left = show_sync && !left_live;
+    const bool searching_right = show_sync && left_live;
 
     const auto update_card = [&](HandCardWidgets& widgets,
                                  const InputCommon::JoyCon2HandSnapshot& hand, bool is_cand,
@@ -1159,7 +1180,7 @@ void PairJoyCon2Page::UpdateConnectPane(const InputCommon::JoyCon2BleSnapshot& s
 
     const bool exactly_one_live = (left_live != right_live);
     const bool missing_a_hand = !(left_live && right_live);
-    connect_hint->setVisible(!left_live && !right_live && snap.scanning && !snap.pending_candidate);
+    connect_hint->setVisible(!left_live && !right_live && show_sync);
     rescan_btn->setVisible(bt_ready && missing_a_hand && !snap.scanning && !snap.pending_candidate);
     single_hand_btn->setVisible(exactly_one_live && !snap.pending_candidate);
     if (exactly_one_live) {
