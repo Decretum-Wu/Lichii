@@ -108,6 +108,15 @@ public:
         setCheckable(true);
     }
 
+    void SetMetrics(int height_px, int font_px, bool compact_dot) {
+        chip_height = height_px;
+        font_size = font_px;
+        use_dot = compact_dot;
+        setFixedHeight(chip_height);
+        updateGeometry();
+        update();
+    }
+
     void Set(QStringList parts_) {
         parts = std::move(parts_);
         updateGeometry();
@@ -115,14 +124,27 @@ public:
     }
 
     QSize sizeHint() const override {
-        const QFontMetrics bold(Font(13, 600));
-        const QFontMetrics regular(Font(13, 500));
+        const QFontMetrics bold(Font(font_size, 600));
+        const QFontMetrics regular(Font(font_size, 500));
+        if (use_dot) {
+            const int pad = chip_height >= 44 ? 19 : 13;
+            const int gap = chip_height >= 44 ? 11 : 8;
+            const int dot = chip_height >= 44 ? 10 : 7;
+            int width = pad + dot + gap;
+            for (int i = 0; i < parts.size(); ++i) {
+                if (i > 0) {
+                    width += gap + regular.horizontalAdvance(QStringLiteral("·")) + gap;
+                }
+                width += (i == 0 ? bold : regular).horizontalAdvance(parts[i]);
+            }
+            return {width + pad, chip_height};
+        }
         int width = 12 + 15 + 8 + bold.horizontalAdvance(Lead());
         for (const QString& part : parts) {
             width += 8 + regular.horizontalAdvance(QStringLiteral("·")) + 8 +
                      regular.horizontalAdvance(part);
         }
-        return {width + 8 + 14 + 10, 34};
+        return {width + 8 + 14 + 10, chip_height};
     }
 
 protected:
@@ -131,13 +153,39 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(HasKeyboardFocus(this) ? QPen(Color::Accent()) : QPen(Color::Ink(0x26), 1));
+        const qreal radius = height() / 2.0;
+        painter.setPen(HasKeyboardFocus(this) ? QPen(Color::Accent()) : QPen(Color::Stroke(), 1));
         painter.setBrush(isChecked() || isDown() ? Color::Ink(0x24)
                          : underMouse()          ? Color::ControlHover()
                                                  : Color::Fill());
-        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 17, 17);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+        if (IsBigPictureActive() && HasKeyboardFocus(this)) {
+            PaintBigPictureFocusRing(painter, QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0),
+                                     radius);
+        }
+        if (use_dot) {
+            const int pad = chip_height >= 44 ? 19 : 13;
+            const int gap = chip_height >= 44 ? 11 : 8;
+            const int dot = chip_height >= 44 ? 10 : 7;
+            PaintDot(painter, {pad + dot / 2.0, height() / 2.0}, dot, true);
+            int x = pad + dot + gap;
+            const auto draw = [&](const QString& text, const QFont& font, const QColor& color) {
+                painter.setFont(font);
+                painter.setPen(color);
+                painter.drawText(QRect{x, 0, width() - x, height()}, Qt::AlignVCenter, text);
+                x += painter.fontMetrics().horizontalAdvance(text) + gap;
+            };
+            for (int i = 0; i < parts.size(); ++i) {
+                if (i > 0) {
+                    draw(QStringLiteral("·"), Font(font_size, 400), Separator());
+                }
+                draw(parts[i], Font(font_size, i == 0 ? 600 : 500),
+                     i == 0 ? Color::Text() : Color::TextSoft());
+            }
+            return;
+        }
         const qreal ratio = devicePixelRatioF();
-        painter.drawPixmap(12, 10, IconPixmap(u"globe", 15, Live(), ratio));
+        painter.drawPixmap(12, (height() - 15) / 2, IconPixmap(u"globe", 15, Live(), ratio));
         int x = 35;
         const auto draw = [&](const QString& text, const QFont& font, const QColor& color) {
             painter.setFont(font);
@@ -145,12 +193,12 @@ protected:
             painter.drawText(QRect{x, 0, width(), height()}, Qt::AlignVCenter, text);
             x += painter.fontMetrics().horizontalAdvance(text) + 8;
         };
-        draw(Lead(), Font(13, 600), Color::Text());
+        draw(Lead(), Font(font_size, 600), Color::Text());
         for (const QString& part : parts) {
-            draw(QStringLiteral("·"), Font(13, 400), Separator());
-            draw(part, Font(13, 500), Ink());
+            draw(QStringLiteral("·"), Font(font_size, 400), Separator());
+            draw(part, Font(font_size, 500), Ink());
         }
-        painter.drawPixmap(width() - 24, 10,
+        painter.drawPixmap(width() - 24, (height() - 14) / 2,
                            IconPixmap(isChecked() ? u"caret-down" : u"caret-up", 14,
                                       Color::TextSecondary(), ratio));
     }
@@ -168,6 +216,9 @@ private:
     }
 
     QStringList parts;
+    int chip_height = 34;
+    int font_size = 13;
+    bool use_dot = false;
 };
 
 struct PopoverRow {
@@ -845,6 +896,28 @@ NextendoBar::NextendoBar(GameList* games_, QWidget* parent)
     connect(chip, &QAbstractButton::clicked, this, &NextendoBar::ShowGames);
     connect(&NextendoLive::Instance(), &NextendoLive::Changed, this, &NextendoBar::Refresh);
     Refresh();
+}
+
+void NextendoBar::SetFormFactor(BigPictureFormFactor factor, qreal next_scale) {
+    const qreal clamped = std::clamp(next_scale, 0.72, 2.0);
+    if (form_factor == factor && qFuzzyCompare(tv_scale, clamped)) {
+        return;
+    }
+    form_factor = factor;
+    tv_scale = clamped;
+    auto* row = static_cast<QHBoxLayout*>(layout());
+    auto* network_chip = static_cast<NetworkChip*>(chip);
+    if (factor == BigPictureFormFactor::Desktop) {
+        row->setContentsMargins(40, 10, 40, 20);
+        network_chip->SetMetrics(34, 13, false);
+    } else if (factor == BigPictureFormFactor::TV) {
+        row->setContentsMargins(0, 0, 0, 0);
+        network_chip->SetMetrics(qRound(48.0 * tv_scale), qRound(20.0 * tv_scale), true);
+    } else {
+        row->setContentsMargins(0, 0, 0, 0);
+        network_chip->SetMetrics(32, 13, true);
+    }
+    updateGeometry();
 }
 
 void NextendoBar::Refresh() {

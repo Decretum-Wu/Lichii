@@ -86,10 +86,17 @@ BigPictureFormFactor FormFactorForSize(QSize size, bool active) {
     if (width < 600) {
         return BigPictureFormFactor::Phone;
     }
-    if (width >= 1024 && width >= height) {
+    if (width >= 1280 && width >= height) {
         return BigPictureFormFactor::TV;
     }
     return BigPictureFormFactor::Tablet;
+}
+
+qreal BigPictureTvScale(QSize size) {
+    if (size.width() <= 0 || size.height() <= 0) {
+        return 1.0;
+    }
+    return std::clamp(std::min(size.width() / 1920.0, size.height() / 1080.0), 0.72, 2.0);
 }
 
 void PaintControllerGlyph(QPainter& painter, const QRectF& rect, ControllerGlyph glyph,
@@ -210,12 +217,39 @@ void BigPictureCueBar::SetFormFactor(BigPictureFormFactor factor) {
     update();
 }
 
+void BigPictureCueBar::SetScale(qreal scale) {
+    const qreal clamped = std::clamp(scale, 0.72, 2.0);
+    if (qFuzzyCompare(tv_scale, clamped)) {
+        return;
+    }
+    tv_scale = clamped;
+    updateGeometry();
+    update();
+}
+
+void BigPictureCueBar::SetEmbedded(bool value) {
+    if (embedded == value) {
+        return;
+    }
+    embedded = value;
+    updateGeometry();
+    update();
+}
+
 int BigPictureCueBar::GlyphSize() const {
-    return form_factor == BigPictureFormFactor::TV ? 28 : 22;
+    return form_factor == BigPictureFormFactor::TV ? std::max(24, qRound(36.0 * tv_scale)) : 24;
 }
 
 int BigPictureCueBar::FontPixelSize() const {
-    return form_factor == BigPictureFormFactor::TV ? 16 : 13;
+    return form_factor == BigPictureFormFactor::TV ? std::max(14, qRound(21.0 * tv_scale)) : 14;
+}
+
+int BigPictureCueBar::ItemGap() const {
+    return form_factor == BigPictureFormFactor::TV ? std::max(20, qRound(34.0 * tv_scale)) : 22;
+}
+
+int BigPictureCueBar::InnerGap() const {
+    return form_factor == BigPictureFormFactor::TV ? std::max(7, qRound(9.0 * tv_scale)) : 8;
 }
 
 QSize BigPictureCueBar::sizeHint() const {
@@ -224,8 +258,8 @@ QSize BigPictureCueBar::sizeHint() const {
     }
     const int glyph = GlyphSize();
     const QFontMetrics metrics(Font(FontPixelSize(), 500));
-    const int item_gap = form_factor == BigPictureFormFactor::TV ? 26 : 18;
-    const int inner_gap = 8;
+    const int item_gap = ItemGap();
+    const int inner_gap = InnerGap();
     int total = 0;
     for (int i = 0; i < cues.size(); ++i) {
         if (i > 0) {
@@ -236,7 +270,7 @@ QSize BigPictureCueBar::sizeHint() const {
                                 : glyph;
         total += glyph_w + inner_gap + metrics.horizontalAdvance(cues[i].label);
     }
-    return {total + 4, glyph + 14};
+    return {total + 4, glyph + (embedded ? 4 : 14)};
 }
 
 QSize BigPictureCueBar::minimumSizeHint() const {
@@ -252,13 +286,13 @@ void BigPictureCueBar::paintEvent(QPaintEvent*) {
     const int glyph = GlyphSize();
     const QFont font = Font(FontPixelSize(), 500);
     const QFontMetrics metrics(font);
-    const int item_gap = form_factor == BigPictureFormFactor::TV ? 26 : 18;
-    const int inner_gap = 8;
+    const int item_gap = ItemGap();
+    const int inner_gap = InnerGap();
     const QColor badge_fill = Color::Text();
     const QColor badge_ink = Color::InverseInk();
     const QColor label_ink = Color::TextSoft();
 
-    const int right_pad = width() >= 1440 ? 96 : width() >= 600 ? 36 : 16;
+    const int right_pad = embedded ? 0 : (width() >= 1440 ? 96 : width() >= 600 ? 48 : 16);
     const int content_w = sizeHint().width() - 4;
     int x = std::max(0, width() - right_pad - content_w);
     const int cy = height() / 2;

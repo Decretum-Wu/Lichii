@@ -679,8 +679,7 @@ void WindowDragBar::SetWindowControlsVisible(bool visible) {
 }
 
 void WindowDragBar::mousePressEvent(QMouseEvent* event) {
-    if (ClientFrame() && !IsBigPictureActive() && !window()->isFullScreen() &&
-        event->button() == Qt::LeftButton) {
+    if (ClientFrame() && !window()->isFullScreen() && event->button() == Qt::LeftButton) {
         drag_origin = event->position().toPoint();
         drag_pending = true;
         manual_drag = false;
@@ -730,8 +729,7 @@ void WindowDragBar::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void WindowDragBar::mouseDoubleClickEvent(QMouseEvent* event) {
-    if (ClientFrame() && !IsBigPictureActive() && !window()->isFullScreen() &&
-        event->button() == Qt::LeftButton) {
+    if (ClientFrame() && !window()->isFullScreen() && event->button() == Qt::LeftButton) {
         drag_pending = false;
         manual_drag = false;
         ToggleMaximized(window());
@@ -842,44 +840,56 @@ TopBar::TopBar(GameListSearchField* search, QMenu* multiplayer, QMenu* add, QAct
                                    row->contentsMargins().right());
 }
 
-void TopBar::SetFormFactor(BigPictureFormFactor factor) {
-    if (form_factor == factor) {
+void TopBar::SetFormFactor(BigPictureFormFactor factor, qreal next_scale) {
+    const qreal clamped = std::clamp(next_scale, 0.72, 2.0);
+    if (form_factor == factor && qFuzzyCompare(tv_scale, clamped)) {
         return;
     }
     form_factor = factor;
+    tv_scale = clamped;
     const bool bp = factor != BigPictureFormFactor::Desktop;
     const bool tv = factor == BigPictureFormFactor::TV;
+    const bool tablet = factor == BigPictureFormFactor::Tablet;
     const bool phone = factor == BigPictureFormFactor::Phone;
 
     SetWindowControlsVisible(!bp);
 
-    const int logo_side = tv ? 36 : 26;
+    const int logo_side = tv ? qRound(39.0 * tv_scale) : tablet ? 28 : 26;
     logo->setFixedSize(logo_side, logo_side);
     logo->setPixmap(QIcon(QStringLiteral(":/img/lichii.ico"))
                         .pixmap({logo_side, logo_side}, devicePixelRatioF()));
-    wordmark->setFont(DisplayFont(tv ? 26 : 18));
+    wordmark->setFont(DisplayFont(tv ? qRound(27.0 * tv_scale) : tablet ? 20 : 18));
 
-    const int pill_h = tv ? 46 : 40;
+    const int ctrl_h = tv ? qRound(60.0 * tv_scale) : phone ? 38 : 40;
+    platforms->SetControlHeight(ctrl_h);
+    if (add_button != nullptr) {
+        add_button->SetDiameter(tv ? ctrl_h : bp ? ctrl_h : 38);
+    }
     if (multiplayer_button != nullptr) {
-        multiplayer_button->SetButtonHeight(pill_h);
+        multiplayer_button->SetButtonHeight(ctrl_h);
         multiplayer_button->setText(phone ? QString{} : tr("Multiplayer"));
     }
     if (settings_button != nullptr) {
-        settings_button->SetButtonHeight(pill_h);
+        settings_button->SetButtonHeight(ctrl_h);
         settings_button->setText(phone ? QString{} : tr("Settings"));
     }
     if (more_button != nullptr) {
-        more_button->SetButtonHeight(pill_h);
+        more_button->SetButtonHeight(ctrl_h);
         more_button->setText(phone ? QString{} : tr("Tools & help"));
     }
 
-    search_field->setMinimumWidth(phone ? 84 : 145);
-    const int side = tv ? (width() >= 1440 ? 96 : 40) : phone ? 16 : bp ? 36 : 22;
+    const int search_max_w = tv ? qRound(400.0 * tv_scale) : tablet ? 280 : 300;
+    search_field->SetFieldHeight(ctrl_h, search_max_w);
+    search_field->setMinimumWidth(phone ? 84 : tv ? qRound(220.0 * tv_scale) : 145);
+
+    const int side = tv ? qRound(96.0 * tv_scale) : phone ? 16 : tablet ? 48 : 22;
     const int right_side = bp ? side : (ClientFrame() ? 14 : 20);
-    row->setContentsMargins(side, tv ? 16 : phone ? 8 : 0, right_side, 0);
-    row->setSpacing(phone ? 6 : 10);
-    compact_row->setContentsMargins(side, 0, right_side, bp ? 8 : 0);
-    compact_row->setSpacing(phone ? 6 : 10);
+    const int top_pad = tv ? qRound(48.0 * tv_scale) : tablet ? 28 : phone ? 8 : 0;
+    const int gap = tv ? qRound(14.0 * tv_scale) : phone ? 6 : tablet ? 8 : 10;
+    row->setContentsMargins(side, top_pad, right_side, 0);
+    row->setSpacing(gap);
+    compact_row->setContentsMargins(side, 0, right_side, bp ? (tablet ? 4 : 8) : 0);
+    compact_row->setSpacing(gap);
 
     UpdateResponsiveLayout(width());
 }
@@ -926,26 +936,27 @@ void TopBar::UpdateResponsiveLayout(int width) {
     const bool tv = form_factor == BigPictureFormFactor::TV;
     const bool phone = form_factor == BigPictureFormFactor::Phone;
 
+    const bool tablet = form_factor == BigPictureFormFactor::Tablet;
     if (tv) {
-        const int side = width >= 1440 ? 96 : 40;
-        row->setContentsMargins(side, 16, side, 0);
+        const int side = qRound(96.0 * tv_scale);
+        const int top_pad = qRound(48.0 * tv_scale);
+        row->setContentsMargins(side, top_pad, side, 0);
         compact_row->setContentsMargins(side, 0, side, 8);
     }
 
     const int live_wide_min =
-        bp ? std::max(wide_minimum,
-                      row->contentsMargins().left() + row->contentsMargins().right() +
-                          logo->sizeHint().width() + wordmark->sizeHint().width() +
-                          platforms->sizeHint().width() +
-                          (multiplayer_button != nullptr ? multiplayer_button->sizeHint().width()
-                                                         : 0) +
-                          search_field->minimumWidth() +
-                          (settings_button != nullptr ? settings_button->sizeHint().width() : 0) +
-                          (more_button != nullptr ? more_button->sizeHint().width() : 0) + 180)
+        bp ? row->contentsMargins().left() + row->contentsMargins().right() +
+                 logo->sizeHint().width() + wordmark->sizeHint().width() +
+                 platforms->sizeHint().width() +
+                 (multiplayer_button != nullptr ? multiplayer_button->sizeHint().width() : 0) +
+                 search_field->minimumWidth() +
+                 (add_button != nullptr ? add_button->sizeHint().width() : 0) +
+                 (settings_button != nullptr ? settings_button->sizeHint().width() : 0) +
+                 (more_button != nullptr ? more_button->sizeHint().width() : 0) +
+                 qRound(120.0 * tv_scale)
            : wide_minimum;
     const bool needs_compact =
-        bp ? (phone || form_factor == BigPictureFormFactor::Tablet || width < live_wide_min)
-           : (width < wide_minimum);
+        bp ? (phone || tablet || width < live_wide_min) : (width < wide_minimum);
     const bool want_phone_layout = needs_compact && phone;
 
     if (needs_compact != compact || want_phone_layout != compact_phone_layout) {
@@ -959,6 +970,9 @@ void TopBar::UpdateResponsiveLayout(int width) {
         }
         row->removeWidget(search_field);
         compact_row->removeWidget(search_field);
+        while (QLayoutItem* item = compact_row->takeAt(0)) {
+            delete item;
+        }
 
         if (compact) {
             compact_row->addWidget(platforms);
@@ -971,6 +985,9 @@ void TopBar::UpdateResponsiveLayout(int width) {
                     compact_row->addWidget(multiplayer_button);
                 }
             }
+            if (!want_phone_layout) {
+                compact_row->addStretch(1);
+            }
             compact_row->addWidget(search_field, 1);
         } else {
             row->insertWidget(3, platforms);
@@ -982,7 +999,10 @@ void TopBar::UpdateResponsiveLayout(int width) {
         }
     }
 
-    const int target_h = bp ? (compact ? (phone ? 104 : 112) : (tv ? 84 : 64))
+    const int tv_wide_h = qRound(120.0 * tv_scale);
+    const int tv_compact_h = qRound(184.0 * tv_scale);
+    const int target_h = bp ? (compact ? (phone ? 104 : tablet ? 116 : tv_compact_h)
+                                       : (tv ? tv_wide_h : 64))
                             : (compact ? 108 : 64);
     if (height() != target_h) {
         setFixedHeight(target_h);

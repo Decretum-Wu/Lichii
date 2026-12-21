@@ -114,7 +114,13 @@ public:
 
     void ResetViewMode();
     void SetBigPictureViewOverride(bool enabled);
-    void SetFormFactor(Spotlight::BigPictureFormFactor factor);
+    void SetBigPictureViewMode(Settings::GameListMode mode);
+    [[nodiscard]] bool IsCarouselMode() const {
+        return game_list_mode == Settings::GameListMode::CarouselView;
+    }
+    [[nodiscard]] int BigPictureCarouselGlowPad() const;
+    [[nodiscard]] int BigPictureCarouselTileSize() const;
+    void SetFormFactor(Spotlight::BigPictureFormFactor factor, qreal tv_scale = 1.0);
     [[nodiscard]] Lichii::LibraryPlatform CurrentPlatform() const {
         return platform;
     }
@@ -233,7 +239,7 @@ private:
     GameListModel* item_model = nullptr;
     GameListViewModel* library_model = nullptr;
     Settings::GameListMode game_list_mode;
-    bool big_picture_view_override = false;
+    std::optional<Settings::GameListMode> big_picture_mode_override;
 
     ControllerNavigation* controller_navigation = nullptr;
 

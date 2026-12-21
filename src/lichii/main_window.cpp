@@ -2501,6 +2501,9 @@ void MainWindow::ConnectMenuEvents() {
                 CheckIconSize();
 
                 game_list->UpdateIconSizes();
+                if (big_picture_active && launcher != nullptr) {
+                    launcher->UpdateLibraryLayout();
+                }
                 config->SaveAllValues();
             }
         });
@@ -5486,11 +5489,18 @@ void MainWindow::SetBigPictureMode(bool enabled, bool play_boot) {
                 .valid = true,
             };
         }
+        if (auto* search = game_list->SearchField()) {
+            const QSignalBlocker blocker(search);
+            search->clear();
+        }
         game_list->SetFilterText({});
         if (loading_screen != nullptr) {
             loading_screen->SetBigPictureMode(true);
         }
         game_list->SetBigPictureViewOverride(true);
+        ui->action_Grid_View->setChecked(true);
+        ui->action_Tree_View->setChecked(false);
+        ui->action_Carousel_View->setChecked(true);
         launcher->SetBigPictureMode(true);
         if (big_picture_nav != nullptr) {
             big_picture_nav->SetEnabled(true);
@@ -5538,6 +5548,10 @@ void MainWindow::SetBigPictureMode(bool enabled, bool play_boot) {
         loading_screen->SetBigPictureMode(false);
     }
     game_list->SetBigPictureViewOverride(false);
+    const auto desktop_mode = UISettings::values.game_list_mode.GetValue();
+    ui->action_Grid_View->setChecked(desktop_mode == Settings::GameListMode::GridView);
+    ui->action_Tree_View->setChecked(desktop_mode == Settings::GameListMode::TreeView);
+    ui->action_Carousel_View->setChecked(desktop_mode == Settings::GameListMode::CarouselView);
     if (big_picture_nav != nullptr) {
         big_picture_nav->SetEnabled(false);
     }
@@ -5700,6 +5714,19 @@ void MainWindow::ResetWindowSize1080() {
 }
 
 void MainWindow::SetGameListMode(Settings::GameListMode mode) {
+    if (big_picture_active) {
+        const auto next = mode == Settings::GameListMode::TreeView
+                              ? Settings::GameListMode::TreeView
+                              : Settings::GameListMode::CarouselView;
+        ui->action_Grid_View->setChecked(next != Settings::GameListMode::TreeView);
+        ui->action_Tree_View->setChecked(next == Settings::GameListMode::TreeView);
+        ui->action_Carousel_View->setChecked(next == Settings::GameListMode::CarouselView);
+        game_list->SetBigPictureViewMode(next);
+        if (launcher != nullptr) {
+            launcher->UpdateLibraryLayout();
+        }
+        return;
+    }
     ui->action_Grid_View->setChecked(mode == Settings::GameListMode::GridView);
     ui->action_Tree_View->setChecked(mode == Settings::GameListMode::TreeView);
     ui->action_Carousel_View->setChecked(mode == Settings::GameListMode::CarouselView);

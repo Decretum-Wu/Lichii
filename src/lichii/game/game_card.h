@@ -39,7 +39,9 @@ public:
     /// Whether any game shows its library folder, so tiles too small for the badge on their
     /// artwork keep a row for it.
     void SetFolderRow(bool shown);
-    void SetFormFactor(Spotlight::BigPictureFormFactor factor);
+    void SetFormFactor(Spotlight::BigPictureFormFactor factor, qreal tv_scale = 1.0);
+    int BigPictureCarouselGlowPad() const;
+    int BigPictureCarouselTileSize() const;
     void SetConsoleBadges(bool shown);
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     QSize UpdateSize(QSize available, bool carousel);
@@ -61,6 +63,8 @@ private:
     int icon_size = 0;
     bool show_name = false;
     bool folder_row = false;
+    bool carousel_mode = false;
     Spotlight::BigPictureFormFactor form_factor = Spotlight::BigPictureFormFactor::Desktop;
+    qreal tv_scale = 1.0;
     bool console_badges = false;
 };

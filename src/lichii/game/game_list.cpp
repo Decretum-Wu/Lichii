@@ -499,9 +499,17 @@ void GameList::UnloadController() {
     controller_navigation->UnloadController();
 }
 
-void GameList::SetFormFactor(Spotlight::BigPictureFormFactor factor) {
-    grid_view->SetFormFactor(factor);
-    carousel_view->SetFormFactor(factor);
+void GameList::SetFormFactor(Spotlight::BigPictureFormFactor factor, qreal tv_scale) {
+    grid_view->SetFormFactor(factor, tv_scale);
+    carousel_view->SetFormFactor(factor, tv_scale);
+}
+
+int GameList::BigPictureCarouselGlowPad() const {
+    return carousel_view->BigPictureCarouselGlowPad();
+}
+
+int GameList::BigPictureCarouselTileSize() const {
+    return carousel_view->BigPictureCarouselTileSize();
 }
 
 QList<GameList::BootGameItem> GameList::BootGames(int max_items) const {
@@ -529,16 +537,25 @@ QList<GameList::BootGameItem> GameList::BootGames(int max_items) const {
 }
 
 void GameList::SetBigPictureViewOverride(bool enabled) {
-    if (big_picture_view_override == enabled) {
+    const auto next =
+        enabled ? std::optional{Settings::GameListMode::CarouselView} : std::nullopt;
+    if (big_picture_mode_override == next) {
         return;
     }
-    big_picture_view_override = enabled;
+    big_picture_mode_override = next;
+    ResetViewMode();
+}
+
+void GameList::SetBigPictureViewMode(Settings::GameListMode mode) {
+    if (!big_picture_mode_override.has_value() || *big_picture_mode_override == mode) {
+        return;
+    }
+    big_picture_mode_override = mode;
     ResetViewMode();
 }
 
 void GameList::ResetViewMode() {
-    const auto mode = big_picture_view_override ? Settings::GameListMode::CarouselView
-                                                : UISettings::values.game_list_mode.GetValue();
+    const auto mode = big_picture_mode_override.value_or(UISettings::values.game_list_mode.GetValue());
     game_list_mode = mode;
     const bool view_focused = m_currentView && m_currentView->hasFocus();
     const QModelIndex selected = SelectedGame();

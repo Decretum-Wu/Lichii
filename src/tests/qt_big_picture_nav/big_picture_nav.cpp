@@ -224,18 +224,30 @@ public:
         grid.setModel(&model);
         hero.SetGame(Titles.first(), Lichii::LibraryPlatform::Switch2, 44760, 0, u"1.2.0"_s);
         header.SetCount(model.rowCount());
-        auto* column = new QVBoxLayout(this);
-        column->setContentsMargins(0, 0, 0, 0);
-        column->setSpacing(0);
-        column->addWidget(&top);
-        column->addWidget(&hero, 1);
-        auto* library = new QGridLayout;
+        root_column = new QVBoxLayout(this);
+        root_column->setContentsMargins(0, 0, 0, 0);
+        root_column->setSpacing(0);
+        root_column->addWidget(&top);
+        root_column->addWidget(&hero, 1);
+        library_container = new QWidget(this);
+        library_container->setStyleSheet(QStringLiteral("background: transparent;"));
+        auto* library = new QGridLayout(library_container);
+        library->setContentsMargins(0, 0, 0, 0);
+        library->setSpacing(0);
         body->addWidget(&grid);
         library->addLayout(body, 0, 0);
         library->addWidget(&header, 0, 0, Qt::AlignTop);
         header.raise();
-        column->addLayout(library, 1);
-        column->addWidget(&cues);
+        root_column->addWidget(library_container, 1);
+        footer = new QWidget(this);
+        footer->setStyleSheet(QStringLiteral("background: transparent;"));
+        footer_row = new QHBoxLayout(footer);
+        footer_row->setContentsMargins(96, 0, 96, 0);
+        footer_row->addStretch(1);
+        cues.SetEmbedded(true);
+        footer_row->addWidget(&cues, 0, Qt::AlignVCenter);
+        footer->setVisible(false);
+        root_column->addWidget(footer);
         nav.SetCueBar(&cues);
         nav.SetDefaultFocusTarget(&grid);
 
@@ -293,12 +305,24 @@ public:
     void SetMode(bool enabled) {
         SetBigPictureActive(enabled);
         const auto factor = FormFactorForSize(size());
+        const qreal scale = factor == Factor::TV ? BigPictureTvScale(size()) : 1.0;
         top.setVisible(true);
-        top.SetFormFactor(factor);
-        hero.SetFormFactor(factor);
-        header.SetFormFactor(factor);
-        grid.SetFormFactor(factor);
-        cues.hide();
+        top.SetFormFactor(factor, scale);
+        hero.SetFormFactor(factor, scale);
+        header.SetFormFactor(factor, scale);
+        grid.SetFormFactor(factor, scale);
+        cues.SetScale(scale);
+        cues.SetFormFactor(factor);
+        const bool bp_carousel = enabled && factor != Factor::Phone && !grid.isWrapping();
+        footer->setVisible(enabled && (factor == Factor::TV || factor == Factor::Tablet));
+        if (factor == Factor::TV) {
+            const int side = qRound(96.0 * scale);
+            footer->setFixedHeight(qRound(84.0 * scale));
+            footer_row->setContentsMargins(side, 0, side, 0);
+        } else if (factor == Factor::Tablet) {
+            footer->setFixedHeight(56);
+            footer_row->setContentsMargins(48, 0, 48, 0);
+        }
         trigger.setVisible(top.isHidden() &&
                            (factor == Factor::Phone || factor == Factor::Tablet));
         const int margin = factor == Factor::Phone ? 14 : 20;
@@ -307,22 +331,37 @@ public:
         menu.hide();
         search_input.hide();
         nav.SetEnabled(enabled);
-        const int overlap = enabled ? 0 : GameGrid::HeaderOverlap;
-        body->setContentsMargins(0, header.minimumHeight() - overlap, 0, 0);
-        switch (factor) {
-        case Factor::Phone:
-            hero.setMaximumHeight(std::clamp(height() * 30 / 100, 196, 232));
-            break;
-        case Factor::Tablet:
-            hero.setMaximumHeight(std::clamp(height() * 38 / 100, 210, 340));
-            break;
-        case Factor::TV:
-            hero.setMaximumHeight(std::clamp(height() * 45 / 100, 260, 480));
-            break;
-        case Factor::Desktop:
+        if (bp_carousel) {
+            const int header_h = header.height();
+            const int gap = factor == Factor::TV ? qRound(24.0 * scale) : 16;
+            const int glow = grid.BigPictureCarouselGlowPad();
+            const int tile = grid.BigPictureCarouselTileSize();
+            const int bottom_pad = factor == Factor::TV ? qRound(16.0 * scale) : 14;
+            body->setContentsMargins(0, std::max(0, header_h + gap - glow), 0, 0);
+            library_container->setFixedHeight(header_h + gap + tile + bottom_pad);
+            root_column->setStretchFactor(&hero, 1);
+            root_column->setStretchFactor(library_container, 0);
+            hero.setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Ignored);
+            hero.setMinimumHeight(0);
+            hero.setMaximumHeight(QWIDGETSIZE_MAX);
+        } else if (enabled) {
+            library_container->setMinimumHeight(0);
+            library_container->setMaximumHeight(QWIDGETSIZE_MAX);
+            body->setContentsMargins(0, header.height() + (factor == Factor::Phone ? 12 : 16), 0, 0);
+            root_column->setStretchFactor(&hero, 0);
+            root_column->setStretchFactor(library_container, 1);
+            hero.setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+            hero.setFixedHeight(std::clamp(height() * 30 / 100, 196, 232));
+        } else {
+            library_container->setMinimumHeight(0);
+            library_container->setMaximumHeight(QWIDGETSIZE_MAX);
+            body->setContentsMargins(0, header.minimumHeight() - GameGrid::HeaderOverlap, 0, 0);
+            root_column->setStretchFactor(&hero, 1);
+            root_column->setStretchFactor(library_container, 1);
+            hero.setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Ignored);
+            hero.setMinimumHeight(0);
             const int budget = 186 + (height() - 800) * 45 / 100;
             hero.setMaximumHeight(std::clamp(std::min(width() / 4, budget), 180, 260));
-            break;
         }
     }
 
@@ -347,9 +386,13 @@ public:
     GameListSearchField* search = new GameListSearchField;
     TopBar top{search, &multiplayer, &add, &settings, &more, this};
     Hero hero{this};
+    QVBoxLayout* root_column = nullptr;
     LibraryHeader header{&grid_action, &list_action, &artwork, this};
+    QWidget* library_container = nullptr;
     GameGrid grid;
     QVBoxLayout* body = new QVBoxLayout;
+    QWidget* footer = nullptr;
+    QHBoxLayout* footer_row = nullptr;
     BigPictureCueBar cues{this};
     CircleButton trigger{u"list"_s, 40, this};
     QLineEdit search_input{this};
@@ -475,11 +518,13 @@ class BigPictureNavTest final : public QObject {
             }
         }
         QVERIFY(home.header.isVisible());
-        for (const auto* name :
-             {u"Recently played", u"Artwork size", u"Grid view", u"List view"}) {
-            QCOMPARE(Button(home.header, name) != nullptr, desktop);
-        }
-        QVERIFY(!home.cues.isVisible());
+        QVERIFY(Button(home.header, u"Recently played") != nullptr);
+        QVERIFY(Button(home.header, u"Artwork size") != nullptr);
+        const bool phone = FormFactorForSize(home.size()) == Factor::Phone;
+        QCOMPARE(Button(home.header, u"Grid view") != nullptr, !phone);
+        QCOMPARE(Button(home.header, u"List view") != nullptr, !phone);
+        const bool expect_cues = !desktop && !phone;
+        QCOMPARE(home.cues.isVisible(), expect_cues);
         QVERIFY(!home.menu.isVisible());
         QVERIFY(!home.search_input.isVisible());
     }
@@ -506,16 +551,17 @@ private slots:
 
     void formFactors() {
         QCOMPARE(FormFactorForSize({1920, 1080}), Factor::TV);
+        QCOMPARE(FormFactorForSize({2560, 1440}), Factor::TV);
         QCOMPARE(FormFactorForSize({1280, 720}), Factor::TV);
-        QCOMPARE(FormFactorForSize({1194, 834}), Factor::TV);
+        QCOMPARE(FormFactorForSize({1194, 834}), Factor::Tablet);
         QCOMPARE(FormFactorForSize({834, 1194}), Factor::Tablet);
         QCOMPARE(FormFactorForSize({390, 844}), Factor::Phone);
         QCOMPARE(FormFactorForSize({430, 932}), Factor::Phone);
         QCOMPARE(FormFactorForSize({599, 844}), Factor::Phone);
         QCOMPARE(FormFactorForSize({600, 844}), Factor::Tablet);
-        QCOMPARE(FormFactorForSize({1023, 720}), Factor::Tablet);
-        QCOMPARE(FormFactorForSize({1024, 1024}), Factor::TV);
-        QCOMPARE(FormFactorForSize({1024, 1025}), Factor::Tablet);
+        QCOMPARE(FormFactorForSize({1279, 720}), Factor::Tablet);
+        QCOMPARE(FormFactorForSize({1280, 1280}), Factor::TV);
+        QCOMPARE(FormFactorForSize({1280, 1281}), Factor::Tablet);
         SetBigPictureActive(false);
         QCOMPARE(FormFactorForSize({1920, 1080}), Factor::Desktop);
         QCOMPARE(FormFactorForSize({390, 844}), Factor::Desktop);
@@ -553,8 +599,9 @@ private slots:
             home.SetMode(true);
             QApplication::processEvents();
             CheckChrome(home, false);
-            QCOMPARE(home.top.BrandWordmarkPixelSize(), 26);
-            QCOMPARE(play->height(), 54);
+            const qreal expected_scale = BigPictureTvScale({1440, 900});
+            QCOMPARE(home.top.BrandWordmarkPixelSize(), qRound(27.0 * expected_scale));
+            QCOMPARE(play->height(), qRound(66.0 * expected_scale));
             home.SetMode(false);
             QApplication::processEvents();
             CheckChrome(home, true);
@@ -570,7 +617,7 @@ private slots:
             home.SetMode(true);
             QApplication::processEvents();
             CheckChrome(home, false);
-            QCOMPARE(home.top.height(), 112);
+            QCOMPARE(home.top.height(), 116);
             QVERIFY(!home.trigger.isVisible());
             home.SetMode(false);
             QApplication::processEvents();
@@ -599,12 +646,56 @@ private slots:
         }
     }
 
+    void paper1080pAndScaledGeometry() {
+        // Exact Paper R10.03 (a12XC) geometry check at 1920x1080.
+        {
+            Home home({1920, 1080}, GameGrid::Mode::Carousel);
+            auto* card = qobject_cast<GameCard*>(home.grid.itemDelegate());
+            QVERIFY(card);
+            const QRect header_rect(home.header.mapTo(&home, QPoint(0, 0)), home.header.size());
+            const QRect cell = home.grid.visualRect(home.model.index(0, 0));
+            const QRect tile = card->CardRect(cell);
+            const QPoint tile_in_home = home.grid.viewport()->mapTo(&home, tile.topLeft());
+            QCOMPARE(home.top.height(), 120);
+            QCOMPARE(header_rect.height(), 50);
+            QCOMPARE(tile.size(), QSize(264, 264));
+            // Exact 24 px gap from 50 px Library heading row to 264 px focused tile row.
+            QCOMPARE(tile_in_home.y() - (header_rect.bottom() + 1), 24);
+            QCOMPARE(tile_in_home.x(), 96);
+            QCOMPARE(home.footer->height(), 84);
+            QVERIFY(home.cues.isVisible());
+            // Hero sits bottom-anchored right above Library; extra space sits above Play/Meta.
+            auto* play = Button(home.hero, u"Play");
+            QVERIFY(play);
+            QCOMPARE(play->height(), 66);
+            const int play_bottom = play->mapTo(&home, QPoint(0, play->height())).y();
+            QVERIFY2(header_rect.top() - play_bottom <= 36 && header_rect.top() - play_bottom >= 24,
+                     qPrintable(QStringLiteral("header.top=%1 play_bottom=%2")
+                                    .arg(header_rect.top())
+                                    .arg(play_bottom)));
+        }
+        // Proportional TV scaling at 2560x1440 (1.333x): no runaway gap between header and tiles.
+        {
+            Home home({2560, 1440}, GameGrid::Mode::Carousel);
+            auto* card = qobject_cast<GameCard*>(home.grid.itemDelegate());
+            QVERIFY(card);
+            const QRect header_rect(home.header.mapTo(&home, QPoint(0, 0)), home.header.size());
+            const QRect tile = card->CardRect(home.grid.visualRect(home.model.index(0, 0)));
+            const QPoint tile_in_home = home.grid.viewport()->mapTo(&home, tile.topLeft());
+            const qreal s = BigPictureTvScale({2560, 1440});
+            QCOMPARE(home.top.height(), qRound(120.0 * s));
+            QCOMPARE(header_rect.height(), qRound(50.0 * s));
+            QCOMPARE(tile.width(), qRound(264.0 * s));
+            QCOMPARE(tile_in_home.y() - (header_rect.bottom() + 1), qRound(24.0 * s));
+        }
+    }
+
     void bigPictureTopBarHome_data() {
         QTest::addColumn<QSize>("size");
         QTest::addColumn<int>("expected_top_height");
-        QTest::newRow("TV") << QSize(1920, 1080) << 84;
-        QTest::newRow("tablet-landscape") << QSize(1194, 834) << 84;
-        QTest::newRow("tablet-portrait") << QSize(834, 1194) << 112;
+        QTest::newRow("TV") << QSize(1920, 1080) << 120;
+        QTest::newRow("tablet-landscape") << QSize(1194, 834) << 116;
+        QTest::newRow("tablet-portrait") << QSize(834, 1194) << 116;
         QTest::newRow("phone") << QSize(390, 844) << 104;
     }
 
@@ -680,6 +771,13 @@ private slots:
         for (auto mode : {GameGrid::Mode::Grid, GameGrid::Mode::Carousel}) {
             Home home({390, 844}, mode);
             QCOMPARE(home.size(), QSize(390, 844));
+            QVERIFY2(home.library_container->geometry().top() >= home.hero.geometry().bottom(),
+                     qPrintable(QStringLiteral("top=%1,%2 hero=%3,%4 lib=%5,%6 hdr=%7,%8 grid=%9,%10")
+                                    .arg(home.top.y()).arg(home.top.height())
+                                    .arg(home.hero.y()).arg(home.hero.height())
+                                    .arg(home.library_container->y()).arg(home.library_container->height())
+                                    .arg(home.header.y()).arg(home.header.height())
+                                    .arg(home.grid.y()).arg(home.grid.height())));
             QVERIFY(home.grid.isWrapping());
             QVERIFY(!home.cues.isVisible());
             auto* card = qobject_cast<GameCard*>(home.grid.itemDelegate());
@@ -870,7 +968,8 @@ private slots:
         QVERIFY(nav.HandleAction(NavAction::Right));
         QCOMPARE(QApplication::focusWidget(), Button(home.top, u"Tools & help"));
         QVERIFY(nav.HandleAction(NavAction::Down));
-        QVERIFY(home.hero.isAncestorOf(QApplication::focusWidget()) || home.grid.hasFocus());
+        QVERIFY(home.hero.isAncestorOf(QApplication::focusWidget()) ||
+                home.header.isAncestorOf(QApplication::focusWidget()) || home.grid.hasFocus());
         play->setFocus(Qt::TabFocusReason);
         QVERIFY(nav.HandleAction(NavAction::Down));
         QVERIFY(home.grid.hasFocus());
@@ -990,7 +1089,7 @@ private slots:
         QCOMPARE(search.count(), 1);
         QCOMPARE(QApplication::focusWidget(), home.search);
         QVERIFY(home.top.isVisible());
-        QVERIFY(!home.cues.isVisible());
+        QVERIFY(home.cues.isVisible());
         QCOMPARE(home.cues.Cues().size(), 1);
         QCOMPARE(home.cues.Cues().first().glyph, ControllerGlyph::B);
         home.search->setText(u"Drift"_s);

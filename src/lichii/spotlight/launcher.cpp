@@ -337,6 +337,7 @@ public:
         panel_layout->addWidget(scroll, 1);
 
         cue_bar = new BigPictureCueBar(panel);
+        cue_bar->SetScale(0.72);
         cue_bar->SetCues({
             {ControllerGlyph::Dpad, tr("Navigate")},
             {ControllerGlyph::A, tr("Select")},
@@ -452,6 +453,7 @@ struct Launcher::BackdropScene {
     QImage icon;
     QRectF icon_target;
     QRect hero;
+    bool full_bleed = false;
     bool light;
     QColor window;
     QColor window_bottom;
@@ -528,26 +530,40 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
                                      .replace(QLatin1Char('+'), QLatin1Char(' ')));
     });
     top = new TopBar(search, actions.multiplayer, add, actions.settings, more, this);
-    auto* column = new QVBoxLayout(this);
-    column->setContentsMargins(0, 0, 0, 0);
-    column->setSpacing(0);
-    column->addWidget(top);
-    column->addWidget(hero, 1);
+    root_column = new QVBoxLayout(this);
+    root_column->setContentsMargins(0, 0, 0, 0);
+    root_column->setSpacing(0);
+    root_column->addWidget(top);
+    root_column->addWidget(hero, 1);
+    library_container = new QWidget(this);
+    library_container->setStyleSheet(QStringLiteral("background: transparent;"));
     library_stack->addWidget(placeholder);
     library_stack->addWidget(games);
     placeholder->setContentsMargins(0, GameGrid::HeaderOverlap, 0, 0);
     library_body = new QVBoxLayout;
     library_body->setContentsMargins(0, library->minimumHeight() - GameGrid::HeaderOverlap, 0, 0);
     library_body->addLayout(library_stack);
-    auto* library_area = new QGridLayout;
+    auto* library_area = new QGridLayout(library_container);
+    library_area->setContentsMargins(0, 0, 0, 0);
+    library_area->setSpacing(0);
     library_area->addLayout(library_body, 0, 0);
     library_area->addWidget(library, 0, 0, Qt::AlignTop);
-    column->addLayout(library_area, 1);
+    root_column->addWidget(library_container, 1);
     nextendo_bar = new NextendoBar(games, this);
-    column->addWidget(nextendo_bar);
-    cue_bar = new BigPictureCueBar(this);
+    root_column->addWidget(nextendo_bar);
+    bp_footer = new QWidget(this);
+    bp_footer->setObjectName(QStringLiteral("spotlightBigPictureFooter"));
+    bp_footer->setStyleSheet(QStringLiteral("background: transparent;"));
+    bp_footer_row = new QHBoxLayout(bp_footer);
+    bp_footer_row->setContentsMargins(96, 0, 96, 0);
+    bp_footer_row->setSpacing(16);
+    bp_footer_row->addStretch(1);
+    cue_bar = new BigPictureCueBar(bp_footer);
+    cue_bar->SetEmbedded(true);
     cue_bar->setVisible(false);
-    column->addWidget(cue_bar);
+    bp_footer_row->addWidget(cue_bar, 0, Qt::AlignVCenter);
+    bp_footer->setVisible(false);
+    root_column->addWidget(bp_footer);
 
     bp_menu_trigger = new CircleButton(QStringLiteral("list"), 40, this);
     bp_menu_trigger->setObjectName(QStringLiteral("spotlightBigPictureMenuTrigger"));
@@ -721,36 +737,99 @@ void Launcher::SetBigPictureMode(bool enabled) {
     if (bp_exit_action != nullptr) {
         bp_exit_action->setVisible(big_picture);
     }
-    if (nextendo_bar != nullptr) {
-        nextendo_bar->setVisible(!big_picture);
-    }
-    if (cue_bar != nullptr) {
-        cue_bar->setVisible(false);
+    if (nextendo_bar != nullptr && bp_footer_row != nullptr && root_column != nullptr) {
+        root_column->removeWidget(nextendo_bar);
+        bp_footer_row->removeWidget(nextendo_bar);
+        if (big_picture) {
+            bp_footer_row->insertWidget(0, nextendo_bar, 0, Qt::AlignVCenter);
+        } else {
+            const int footer_idx = root_column->indexOf(bp_footer);
+            root_column->insertWidget(footer_idx >= 0 ? footer_idx : root_column->count(),
+                                      nextendo_bar);
+        }
+        nextendo_bar->setVisible(NextendoLive::Instance().Available());
     }
     UpdateFormFactor();
     UpdateChrome();
     UpdateBannerVisibility();
 }
 
+void Launcher::UpdateLibraryLayout() {
+    UpdateFormFactor();
+}
+
 void Launcher::UpdateFormFactor() {
     const auto next_factor =
         big_picture ? FormFactorForSize(size()) : BigPictureFormFactor::Desktop;
+    const qreal next_scale =
+        next_factor == BigPictureFormFactor::TV ? BigPictureTvScale(size()) : 1.0;
     const bool changed = form_factor != next_factor;
     form_factor = next_factor;
+    tv_scale = next_scale;
 
-    top->SetFormFactor(next_factor);
-    hero->SetFormFactor(next_factor);
-    library->SetFormFactor(next_factor);
-    games->SetFormFactor(next_factor);
+    top->SetFormFactor(next_factor, tv_scale);
+    hero->SetFormFactor(next_factor, tv_scale);
+    library->SetFormFactor(next_factor, tv_scale);
+    games->SetFormFactor(next_factor, tv_scale);
+    if (auto* nb = static_cast<NextendoBar*>(nextendo_bar); nb != nullptr) {
+        nb->SetFormFactor(next_factor, tv_scale);
+    }
+
+    const bool tv = next_factor == BigPictureFormFactor::TV;
+    const bool tablet = next_factor == BigPictureFormFactor::Tablet;
+    const bool phone = next_factor == BigPictureFormFactor::Phone;
+    const bool bp_carousel = big_picture && !phone && games->IsCarouselMode();
 
     if (cue_bar != nullptr) {
-        cue_bar->setVisible(false);
+        cue_bar->SetScale(tv_scale);
+        cue_bar->SetFormFactor(next_factor);
     }
-    if (library_body != nullptr) {
-        const int top_margin =
-            big_picture ? library->minimumHeight()
-                        : std::max(0, library->minimumHeight() - GameGrid::HeaderOverlap);
-        library_body->setContentsMargins(0, top_margin, 0, 0);
+    if (bp_footer != nullptr && bp_footer_row != nullptr) {
+        const bool show_footer =
+            big_picture && (tv || tablet || NextendoLive::Instance().Available());
+        bp_footer->setVisible(show_footer);
+        if (tv) {
+            const int side = qRound(96.0 * tv_scale);
+            bp_footer->setFixedHeight(qRound(84.0 * tv_scale));
+            bp_footer_row->setContentsMargins(side, 0, side, 0);
+        } else if (tablet) {
+            bp_footer->setFixedHeight(56);
+            bp_footer_row->setContentsMargins(48, 0, 48, 0);
+        } else if (phone) {
+            bp_footer->setFixedHeight(52);
+            bp_footer_row->setContentsMargins(20, 0, 20, 12);
+        }
+    }
+
+    if (library_container != nullptr && library_body != nullptr && root_column != nullptr) {
+        if (bp_carousel) {
+            // One bottom-anchored Paper stack: fixed Library (50 + 24 + 264 + 16 = 354 at 1080p)
+            // so extra vertical space always sits above the game info in Hero.
+            const int header_h = library->height();
+            const int gap = tv ? qRound(24.0 * tv_scale) : 16;
+            const int glow = games->BigPictureCarouselGlowPad();
+            const int tile = games->BigPictureCarouselTileSize();
+            const int bottom_pad = tv ? qRound(16.0 * tv_scale) : 14;
+            library_body->setContentsMargins(0, std::max(0, header_h + gap - glow), 0, 0);
+            library_container->setFixedHeight(header_h + gap + tile + bottom_pad);
+            root_column->setStretchFactor(hero, 1);
+            root_column->setStretchFactor(library_container, 0);
+        } else if (big_picture) {
+            library_container->setMinimumHeight(0);
+            library_container->setMaximumHeight(QWIDGETSIZE_MAX);
+            const int gap = phone ? 12 : (tv ? qRound(20.0 * tv_scale) : 14);
+            library_body->setContentsMargins(0, library->height() + gap, 0, 0);
+            root_column->setStretchFactor(hero, 0);
+            root_column->setStretchFactor(library_container, 1);
+        } else {
+            library_container->setMinimumHeight(0);
+            library_container->setMaximumHeight(QWIDGETSIZE_MAX);
+            const int top_margin =
+                std::max(0, library->minimumHeight() - GameGrid::HeaderOverlap);
+            library_body->setContentsMargins(0, top_margin, 0, 0);
+            root_column->setStretchFactor(hero, 1);
+            root_column->setStretchFactor(library_container, 1);
+        }
     }
     LayoutHero();
     LayoutBigPictureOverlays();
@@ -1058,6 +1137,7 @@ Launcher::BackdropScene Launcher::Scene(QSize pixels, qreal ratio) const {
         .art = show_banner ? art : QImage{},
         .tint = show_banner ? tint : QColor{},
         .hero = HeroArea(),
+        .full_bleed = big_picture,
         .light = IsLight(),
         .window = Color::Window(),
         .window_bottom = Color::WindowBottom(),
@@ -1123,8 +1203,11 @@ QImage Launcher::RenderBackdrop(const BackdropScene& scene) {
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     const qreal left = surface.width() * 0.14;
     const qreal art_height =
-        std::min(surface.height(),
-                 (scene.hero.isNull() ? 0.0 : scene.hero.bottom() + 1.0) + surface.height() * 0.32);
+        scene.full_bleed
+            ? surface.height()
+            : std::min(surface.height(),
+                       (scene.hero.isNull() ? 0.0 : scene.hero.bottom() + 1.0) +
+                           surface.height() * 0.32);
     const QRectF bounds(left, 0, surface.width() - left, art_height);
     if (!scene.art.isNull()) {
         painter.setOpacity(scene.light ? 0.45 : 0.9);
@@ -1231,20 +1314,30 @@ void Launcher::LayoutHero() {
     if (big_picture) {
         hero->setVisible(true);
         hero->setMinimumHeight(0);
+        if (form_factor != BigPictureFormFactor::Phone && games->IsCarouselMode()) {
+            // Carousel mode lets Hero absorb all spare vertical height above the bottom-anchored info.
+            hero->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Ignored);
+            hero->setMaximumHeight(QWIDGETSIZE_MAX);
+            return;
+        }
+        int target_h = 232;
         switch (form_factor) {
         case BigPictureFormFactor::Phone:
-            hero->setMaximumHeight(std::clamp(height() * 30 / 100, 196, 232));
+            target_h = std::clamp(height() * 30 / 100, 196, 232);
             break;
         case BigPictureFormFactor::Tablet:
-            hero->setMaximumHeight(std::clamp(height() * 38 / 100, 210, 340));
+            target_h = std::clamp(height() * 34 / 100, 190, 280);
             break;
         case BigPictureFormFactor::TV:
         case BigPictureFormFactor::Desktop:
-            hero->setMaximumHeight(std::clamp(height() * 45 / 100, 260, 480));
+            target_h = std::clamp(height() * 36 / 100, 240, 380);
             break;
         }
+        hero->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        hero->setFixedHeight(target_h);
         return;
     }
+    hero->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Ignored);
     hero->setVisible(UISettings::values.show_library_banner.GetValue() && height() >= 560);
     const int chosen = UISettings::values.banner_height.GetValue();
     if (chosen != 0) {

@@ -129,7 +129,7 @@ public:
            QMenu* more, QWidget* parent = nullptr);
 
     QSize minimumSizeHint() const override;
-    void SetFormFactor(BigPictureFormFactor factor);
+    void SetFormFactor(BigPictureFormFactor factor, qreal tv_scale = 1.0);
     void SetPlatform(Lichii::LibraryPlatform platform);
     void CyclePlatform(int delta);
     QRect BrandMarkRectIn(const QWidget* target) const;
@@ -156,6 +156,7 @@ private:
     PillButton* more_button = nullptr;
     GameListSearchField* search_field;
     BigPictureFormFactor form_factor = BigPictureFormFactor::Desktop;
+    qreal tv_scale = 1.0;
     int wide_minimum = 0;
     int compact_minimum = 0;
     bool compact = false;

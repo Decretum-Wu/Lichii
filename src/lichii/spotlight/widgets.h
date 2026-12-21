@@ -57,6 +57,7 @@ class CircleButton : public QAbstractButton {
 public:
     explicit CircleButton(QString icon, int diameter = 38, QWidget* parent = nullptr);
     void SetIcon(QString icon);
+    void SetDiameter(int next_diameter);
     /// Draws the icon in `tint` on a fill tinted with it, such as Color::Destructive() for clear.
     void SetTint(const QColor& tint);
     QSize sizeHint() const override;
@@ -116,6 +117,7 @@ public:
     /// Selects no option, for a state none of the options describes.
     void ClearSelection();
     void SetOptions(QStringList options);
+    void SetControlHeight(int next_height);
     /// Greys out an option that the current game or hardware does not support.
     void SetOptionEnabled(int index, bool enabled);
     QSize sizeHint() const override;

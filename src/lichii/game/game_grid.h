@@ -26,7 +26,9 @@ public:
     /// Keeps a row under small tiles for the library folder badge. Call UpdateIconSize after.
     void SetFolderRow(bool shown);
     /// Adapts tile sizing and wrapping for Big Picture TV / Tablet / Phone layouts.
-    void SetFormFactor(Spotlight::BigPictureFormFactor factor);
+    void SetFormFactor(Spotlight::BigPictureFormFactor factor, qreal tv_scale = 1.0);
+    [[nodiscard]] int BigPictureCarouselGlowPad() const;
+    [[nodiscard]] int BigPictureCarouselTileSize() const;
     void SetConsoleBadges(bool shown);
 
     QModelIndex indexAt(const QPoint& point) const override;
@@ -57,4 +59,5 @@ private:
     QPersistentModelIndex hovered;
     Mode mode;
     Spotlight::BigPictureFormFactor form_factor = Spotlight::BigPictureFormFactor::Desktop;
+    qreal tv_scale = 1.0;
 };

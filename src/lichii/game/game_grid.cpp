@@ -50,12 +50,22 @@ void GameGrid::SetFolderRow(bool shown) {
     m_gameCard->SetFolderRow(shown);
 }
 
-void GameGrid::SetFormFactor(Spotlight::BigPictureFormFactor factor) {
-    if (form_factor == factor) {
+int GameGrid::BigPictureCarouselGlowPad() const {
+    return m_gameCard->BigPictureCarouselGlowPad();
+}
+
+int GameGrid::BigPictureCarouselTileSize() const {
+    return m_gameCard->BigPictureCarouselTileSize();
+}
+
+void GameGrid::SetFormFactor(Spotlight::BigPictureFormFactor factor, qreal next_scale) {
+    const qreal clamped = std::clamp(next_scale, 0.72, 2.0);
+    if (form_factor == factor && qFuzzyCompare(tv_scale, clamped)) {
         return;
     }
     form_factor = factor;
-    m_gameCard->SetFormFactor(factor);
+    tv_scale = clamped;
+    m_gameCard->SetFormFactor(factor, tv_scale);
     const bool phone_wrap = mode == Mode::Carousel && factor == Spotlight::BigPictureFormFactor::Phone;
     const bool wrap = mode == Mode::Grid || phone_wrap;
     setWrapping(wrap);
@@ -63,9 +73,14 @@ void GameGrid::SetFormFactor(Spotlight::BigPictureFormFactor factor) {
         setViewportMargins(8, 0, 8, 0);
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     } else if (factor != Spotlight::BigPictureFormFactor::Desktop) {
-        const int inset = factor == Spotlight::BigPictureFormFactor::TV ? 56 : 16;
+        const int side = factor == Spotlight::BigPictureFormFactor::TV
+                             ? qRound(96.0 * tv_scale)
+                             : 48;
+        const int inset = mode == Mode::Carousel
+                              ? std::max(0, side - m_gameCard->BigPictureCarouselGlowPad())
+                              : std::max(0, side - GameCard::TileOffset);
         setViewportMargins(inset, 0, inset, 0);
-        setHorizontalScrollBarPolicy(wrap ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     } else {
         setViewportMargins(0, 0, 32, 0);
         setHorizontalScrollBarPolicy(mode == Mode::Grid ? Qt::ScrollBarAlwaysOff
@@ -81,9 +96,12 @@ void GameGrid::SetConsoleBadges(bool shown) {
 }
 
 QModelIndex GameGrid::indexAt(const QPoint& point) const {
-    const QPoint query = form_factor == Spotlight::BigPictureFormFactor::Phone
-                             ? point
-                             : point - QPoint(GameCard::HitShift, GameCard::HitShift);
+    const bool bp_carousel =
+        mode == Mode::Carousel && form_factor != Spotlight::BigPictureFormFactor::Desktop;
+    const QPoint query =
+        (form_factor == Spotlight::BigPictureFormFactor::Phone || bp_carousel)
+            ? point
+            : point - QPoint(GameCard::HitShift, GameCard::HitShift);
     const QModelIndex index = QListView::indexAt(query);
     return index.isValid() && m_gameCard->HitTest(point, visualRect(index)) ? index : QModelIndex{};
 }

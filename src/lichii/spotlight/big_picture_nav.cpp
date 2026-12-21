@@ -95,6 +95,21 @@ QRect RectInGlobal(const QWidget* widget) {
     return QRect(widget->mapToGlobal(QPoint(0, 0)), widget->size());
 }
 
+QRect AnchorRectForSpatialSource(const QWidget* widget) {
+    if (const auto* view = qobject_cast<const QAbstractItemView*>(widget);
+        view != nullptr && view->viewport() != nullptr) {
+        const QModelIndex idx = view->currentIndex();
+        if (idx.isValid()) {
+            const QRect item_rect = view->visualRect(idx);
+            if (item_rect.isValid() && !item_rect.isEmpty() &&
+                view->viewport()->rect().intersects(item_rect)) {
+                return QRect(view->viewport()->mapToGlobal(item_rect.topLeft()), item_rect.size());
+            }
+        }
+    }
+    return RectInGlobal(widget);
+}
+
 bool IsTextInput(const QWidget* widget) {
     return qobject_cast<const QLineEdit*>(widget) != nullptr ||
            qobject_cast<const QTextEdit*>(widget) != nullptr ||
@@ -350,8 +365,8 @@ QWidget* BigPictureNav::FindSpatialNeighbor(QWidget* root, QWidget* current,
         return candidates.first();
     }
 
-    const QRect src = RectInGlobal(current);
-    const QPoint src_center = CenterInWindow(current);
+    const QRect src = AnchorRectForSpatialSource(current);
+    const QPoint src_center = src.center();
     QWidget* best = nullptr;
     double best_score = std::numeric_limits<double>::max();
 
@@ -859,16 +874,17 @@ void BigPictureNav::RefreshCues() {
             cues = {
                 {ControllerGlyph::B, tr("Done")},
             };
+        } else if (qobject_cast<QAbstractItemView*>(focused) != nullptr ||
+                   focused == default_target) {
+            cues = {
+                {ControllerGlyph::Dpad, tr("Choose a game")},
+                {ControllerGlyph::A, tr("Play")},
+            };
         } else {
             cues = {
-                {ControllerGlyph::Dpad, tr("Move")},
-                {ControllerGlyph::A, tr("Play")},
-                {ControllerGlyph::X, tr("Actions")},
-                {ControllerGlyph::L, tr("Prev")},
-                {ControllerGlyph::R, tr("Next")},
-                {ControllerGlyph::Y, tr("Search")},
-                {ControllerGlyph::Plus, tr("Settings")},
-                {ControllerGlyph::Home, tr("Menu")},
+                {ControllerGlyph::Dpad, tr("Navigate")},
+                {ControllerGlyph::A, tr("Select")},
+                {ControllerGlyph::B, tr("Back")},
             };
         }
     }

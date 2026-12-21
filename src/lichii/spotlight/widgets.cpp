@@ -162,6 +162,16 @@ void CircleButton::SetIcon(QString icon) {
     update();
 }
 
+void CircleButton::SetDiameter(int next_diameter) {
+    if (diameter == next_diameter) {
+        return;
+    }
+    diameter = next_diameter;
+    setFixedSize(diameter, diameter);
+    updateGeometry();
+    update();
+}
+
 void CircleButton::SetTint(const QColor& tint_) {
     tint = tint_;
     update();
@@ -192,7 +202,7 @@ void CircleButton::paintEvent(QPaintEvent*) {
         PaintBigPictureFocusRing(painter, QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0),
                                  diameter / 2.0);
     }
-    const int icon = diameter >= 36 ? 20 : 15;
+    const int icon = diameter >= 64 ? 28 : diameter >= 54 ? 26 : diameter >= 36 ? 20 : 15;
     const QColor ink = !isEnabled()     ? Color::TextFaint()
                        : tint.isValid() ? tint
                        : outlined       ? Color::Text()
@@ -234,7 +244,12 @@ void PillButton::SetButtonHeight(int next_height) {
         return;
     }
     height = next_height;
-    setFont(Font(height >= 52 ? 17 : height >= 44 ? 15 : height >= 38 ? 14 : 13, 600));
+    const int font_px = height >= 58 ? qRound(height * 0.34)
+                        : height >= 52 ? 17
+                        : height >= 44 ? 15
+                        : height >= 38 ? 14
+                                       : 13;
+    setFont(Font(font_px, 600));
     setFixedHeight(height);
     updateGeometry();
     update();
@@ -255,10 +270,18 @@ void PillButton::SetForegroundColor(const QColor& color) {
 }
 
 QSize PillButton::sizeHint() const {
-    const int icon = icon_name.isEmpty() ? 0 : height == 26 ? 20 : 23;
-    const int glyph = trailing_glyph.has_value() ? (height >= 52 ? 32 : 26) : 0;
-    const int padding = height >= 52 ? 26 : height >= 44 ? 22 : height >= 38 ? 18 : height == 26 ? 11 : 14;
-    return {fontMetrics().horizontalAdvance(text()) + icon + glyph + padding * 2, height};
+    const bool large = height >= 58;
+    const int icon_px = icon_name.isEmpty() ? 0 : large ? qRound(height * 0.36) : height >= 52 ? 18 : height == 26 ? 14 : 15;
+    const int icon_gap = icon_px && !text().isEmpty() ? (large ? 11 : height == 26 ? 6 : 8) : 0;
+    const int glyph_px = trailing_glyph.has_value() ? (large ? qRound(height * 0.50) : height >= 52 ? 24 : 20) : 0;
+    const int glyph_gap = glyph_px ? (large ? 12 : 10) : 0;
+    const int padding = large ? qRound(height * 0.42) : height >= 52 ? 26 : height >= 44 ? 22 : height >= 38 ? 18 : height == 26 ? 11 : 14;
+    if (text().isEmpty() && !icon_name.isEmpty() && !trailing_glyph.has_value()) {
+        return {height, height};
+    }
+    return {fontMetrics().horizontalAdvance(text()) + icon_px + icon_gap + glyph_px + glyph_gap +
+                padding * 2,
+            height};
 }
 
 void PillButton::paintEvent(QPaintEvent*) {
@@ -295,10 +318,11 @@ void PillButton::paintEvent(QPaintEvent*) {
                                  height / 2.0);
     }
 
-    const int icon = icon_name.isEmpty() ? 0 : height >= 52 ? 18 : height == 26 ? 14 : 15;
-    const int gap = icon ? (height == 26 ? 6 : 8) : 0;
-    const int glyph_size = trailing_glyph.has_value() ? (height >= 52 ? 24 : 20) : 0;
-    const int glyph_gap = trailing_glyph.has_value() ? 10 : 0;
+    const bool large = height >= 58;
+    const int icon = icon_name.isEmpty() ? 0 : large ? qRound(height * 0.36) : height >= 52 ? 18 : height == 26 ? 14 : 15;
+    const int gap = icon && !text().isEmpty() ? (large ? 11 : height == 26 ? 6 : 8) : 0;
+    const int glyph_size = trailing_glyph.has_value() ? (large ? qRound(height * 0.50) : height >= 52 ? 24 : 20) : 0;
+    const int glyph_gap = trailing_glyph.has_value() ? (large ? 12 : 10) : 0;
     const int text_w = fontMetrics().horizontalAdvance(text());
     const int content = icon + gap + text_w + glyph_gap + glyph_size;
     int x = (width() - content) / 2;
@@ -343,7 +367,18 @@ void SegmentedControl::SetOptions(QStringList options_) {
     options = std::move(options_);
     enabled = QList<bool>(options.size(), true);
     current = current < 0 ? -1 : qBound(0, current, qMax(0, int(options.size()) - 1));
-    setFont(Font(height >= 40 ? 14 : 13, 500));
+    setFont(Font(height >= 54 ? qRound(height * 0.33) : height >= 40 ? 14 : 13, 500));
+    updateGeometry();
+    update();
+}
+
+void SegmentedControl::SetControlHeight(int next_height) {
+    if (height == next_height) {
+        return;
+    }
+    height = next_height;
+    setFixedHeight(height);
+    setFont(Font(height >= 54 ? qRound(height * 0.33) : height >= 40 ? 14 : 13, 500));
     updateGeometry();
     update();
 }
@@ -394,7 +429,7 @@ void SegmentedControl::SetOptionEnabled(int index, bool on) {
 // controls of the kit inset them by 3 px with 14 px padding.
 QSize SegmentedControl::sizeHint() const {
     const int inset = height >= 40 ? 4 : 3;
-    const int padding = height >= 40 ? 16 : 14;
+    const int padding = height >= 54 ? qRound(height * 0.36) : height >= 40 ? 16 : 14;
     int width = inset * 2 + 2 * qMax(0, int(options.size()) - 1);
     for (const auto& option : options) {
         width +=
@@ -405,7 +440,7 @@ QSize SegmentedControl::sizeHint() const {
 
 QRect SegmentedControl::SegmentRect(int index) const {
     const int inset = height >= 40 ? 4 : 3;
-    const int padding = height >= 40 ? 16 : 14;
+    const int padding = height >= 54 ? qRound(height * 0.36) : height >= 40 ? 16 : 14;
     int x = inset;
     for (int i = 0; i < options.size(); ++i) {
         const int w =

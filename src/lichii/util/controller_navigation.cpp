@@ -222,31 +222,36 @@ void ControllerNavigation::ControllerUpdateButton() {
         }
     }
 
-    const bool home_now = button_values[Settings::NativeButton::Home].value;
-    if (home_now) {
-        if (!home_pressed) {
-            home_pressed = true;
-            home_chord_used = any_other_button_held;
-            home_press_time = std::chrono::steady_clock::now();
-        } else if (any_other_button_held) {
-            home_chord_used = true;
-        }
-        // Never emit ordinary navigation while Home/Guide is held (reserves Home+button chords).
-        held_dpad.reset();
-        held_stick.reset();
-        SyncHeldDirection();
-        return;
-    }
-    if (home_pressed) {
-        const bool solo_tap =
-            !home_chord_used &&
-            (std::chrono::steady_clock::now() - home_press_time) <= GuideMaxTapDuration;
-        home_pressed = false;
-        home_chord_used = false;
-        if (big_picture_enabled && solo_tap) {
-            QueueAction(ControllerNavAction::Guide);
+    if (big_picture_enabled) {
+        const bool home_now = button_values[Settings::NativeButton::Home].value;
+        if (home_now) {
+            if (!home_pressed) {
+                home_pressed = true;
+                home_chord_used = any_other_button_held;
+                home_press_time = std::chrono::steady_clock::now();
+            } else if (any_other_button_held) {
+                home_chord_used = true;
+            }
+            // Never emit ordinary navigation while Home/Guide is held in Big Picture.
+            held_dpad.reset();
+            held_stick.reset();
+            SyncHeldDirection();
             return;
         }
+        if (home_pressed) {
+            const bool solo_tap =
+                !home_chord_used &&
+                (std::chrono::steady_clock::now() - home_press_time) <= GuideMaxTapDuration;
+            home_pressed = false;
+            home_chord_used = false;
+            if (solo_tap) {
+                QueueAction(ControllerNavAction::Guide);
+                return;
+            }
+        }
+    } else {
+        home_pressed = false;
+        home_chord_used = false;
     }
 
     if (!Settings::values.controller_navigation) {

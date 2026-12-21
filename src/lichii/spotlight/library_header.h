@@ -23,7 +23,7 @@ public:
     LibraryHeader(QAction* grid, QAction* list, QMenu* artwork_size, QWidget* parent = nullptr);
     void SetCount(int games);
     void SetSortLabel(const QString& column_name);
-    void SetFormFactor(BigPictureFormFactor factor);
+    void SetFormFactor(BigPictureFormFactor factor, qreal tv_scale = 1.0);
 
 signals:
     void SortChanged(Lichii::LibrarySort sort);
@@ -36,6 +36,7 @@ private:
     QWidget* view_buttons;
     QActionGroup* sort_choices;
     BigPictureFormFactor form_factor = BigPictureFormFactor::Desktop;
+    qreal tv_scale = 1.0;
 };
 
 } // namespace Spotlight

@@ -48,6 +48,9 @@ void SetBigPictureActive(bool active);
 /// Selects the adaptive layout class for a window size. When Big Picture is off, returns Desktop.
 BigPictureFormFactor FormFactorForSize(QSize size, bool big_picture_active = IsBigPictureActive());
 
+/// Proportional TV scale factor relative to the 1920x1080 Paper target (1.0 at 1080p).
+qreal BigPictureTvScale(QSize size);
+
 /// Paints a crisp vector controller glyph (D-pad, face button, shoulder, +/-, Home) inside rect.
 void PaintControllerGlyph(QPainter& painter, const QRectF& rect, ControllerGlyph glyph,
                           const QColor& badge_fill, const QColor& badge_ink);
@@ -70,6 +73,8 @@ public:
         return cues;
     }
     void SetFormFactor(BigPictureFormFactor factor);
+    void SetScale(qreal scale);
+    void SetEmbedded(bool embedded);
 
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
@@ -80,9 +85,13 @@ protected:
 private:
     int GlyphSize() const;
     int FontPixelSize() const;
+    int ItemGap() const;
+    int InnerGap() const;
 
     QList<ControllerCue> cues;
     BigPictureFormFactor form_factor = BigPictureFormFactor::Desktop;
+    qreal tv_scale = 1.0;
+    bool embedded = false;
 };
 
 } // namespace Spotlight

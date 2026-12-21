@@ -872,6 +872,7 @@ InGameMenu::InGameMenu(const Actions& actions, QWidget* parent)
     layout->addWidget(exit_bp);
 
     cue_bar = new BigPictureCueBar(panel);
+    cue_bar->SetScale(0.72);
     cue_bar->SetCues({
         {ControllerGlyph::Dpad, tr("Move")},
         {ControllerGlyph::A, tr("Select")},

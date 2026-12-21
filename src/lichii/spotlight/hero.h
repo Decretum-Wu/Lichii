@@ -29,7 +29,7 @@ public:
     void SetGame(const QString& name, Lichii::LibraryPlatform platform, u64 seconds,
                  u64 program_id, const QString& game_version);
     void SetEmpty(bool has_library, bool filtered);
-    void SetFormFactor(BigPictureFormFactor factor);
+    void SetFormFactor(BigPictureFormFactor factor, qreal tv_scale = 1.0);
 
 signals:
     void PlayRequested();
@@ -63,6 +63,7 @@ private:
     bool has_game = false;
     bool compact = false;
     BigPictureFormFactor form_factor = BigPictureFormFactor::Desktop;
+    qreal tv_scale = 1.0;
 };
 
 } // namespace Spotlight

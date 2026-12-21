@@ -100,6 +100,7 @@ Hero::Hero(QWidget* parent)
     auto* column = new QVBoxLayout(this);
     column->setContentsMargins(40, 8, 40, 0);
     column->setSpacing(12);
+    column->addStretch(0);
 
     details->setObjectName(QStringLiteral("spotlightHeroDetails"));
     details->setStyleSheet(QStringLiteral("#spotlightHeroDetails { background: transparent; }"));
@@ -137,7 +138,7 @@ Hero::Hero(QWidget* parent)
     buttons_row->addWidget(version);
     buttons_row->addStretch();
     column->addLayout(buttons_row);
-    column->addStretch();
+    column->addStretch(1);
 
     menu->setAccessibleName(tr("Selected game actions"));
     menu->setToolTip(tr("Selected game actions"));
@@ -201,27 +202,38 @@ void Hero::UpdateTitle() {
     title->setToolTip(elided == title_text ? QString{} : title_text.toHtmlEscaped());
 }
 
-void Hero::SetFormFactor(BigPictureFormFactor factor) {
-    if (form_factor == factor) {
+void Hero::SetFormFactor(BigPictureFormFactor factor, qreal next_scale) {
+    const qreal clamped = std::clamp(next_scale, 0.72, 2.0);
+    if (form_factor == factor && qFuzzyCompare(tv_scale, clamped)) {
         return;
     }
     form_factor = factor;
+    tv_scale = clamped;
     const bool bp = factor != BigPictureFormFactor::Desktop;
     const bool tv = factor == BigPictureFormFactor::TV;
+    const bool tablet = factor == BigPictureFormFactor::Tablet;
     const bool phone = factor == BigPictureFormFactor::Phone;
 
     grip->setVisible(!bp);
+    setSizePolicy(QSizePolicy::Preferred,
+                  phone ? QSizePolicy::Fixed : QSizePolicy::Ignored);
     setMaximumHeight(bp ? QWIDGETSIZE_MAX : MaximumHeight);
 
-    const int title_px = tv ? 58 : phone ? 34 : bp ? 46 : 42;
-    title->setFont(DisplayFont(title_px));
-    title->setFixedHeight(bp ? title_px + 12 : 50);
+    auto* column = static_cast<QVBoxLayout*>(layout());
+    // Big Picture bottom-anchors the game info stack so extra vertical space sits above it (Paper R10.03).
+    column->setStretch(0, bp ? 1 : 0);
+    column->setStretch(column->count() - 1, bp ? 0 : 1);
 
-    const int button_h = tv ? 54 : bp ? 48 : 44;
+    const int title_px = tv ? qRound(72.0 * tv_scale) : phone ? 34 : tablet ? 44 : 42;
+    title->setFont(DisplayFont(title_px));
+    title->setFixedHeight(tv ? qRound(79.0 * tv_scale) : tablet ? 48 : phone ? 42 : 50);
+
+    const int button_h = tv ? qRound(66.0 * tv_scale) : phone ? 48 : 44;
     play->SetButtonHeight(button_h);
     play->SetTrailingGlyph(tv ? std::optional<ControllerGlyph>{ControllerGlyph::A} : std::nullopt);
-    menu->setFixedSize(button_h, button_h);
+    menu->SetDiameter(button_h);
     add->SetButtonHeight(button_h);
+    buttons_row->setSpacing(tv ? qRound(15.0 * tv_scale) : 10);
 
     if (phone) {
         play->setMinimumWidth(0);
@@ -231,11 +243,12 @@ void Hero::SetFormFactor(BigPictureFormFactor factor) {
     } else {
         play->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         buttons_row->setStretchFactor(play, 0);
-        play->setFixedWidth(bp ? std::max(play->sizeHint().width(), tv ? 176 : 148)
+        play->setFixedWidth(bp ? std::max(play->sizeHint().width(),
+                                          tv ? qRound(181.0 * tv_scale) : 96)
                                : play->fontMetrics().horizontalAdvance(play->text()) + 67);
     }
 
-    // In Big Picture, move Version next to Platform in the metadata row (Paper R10.01).
+    // In Big Picture, move Version next to Platform as a dark pill chip (Paper R10.01 / R10.03).
     buttons_row->removeWidget(version);
     metadata_row->removeWidget(version);
     if (bp) {
@@ -244,15 +257,40 @@ void Hero::SetFormFactor(BigPictureFormFactor factor) {
         buttons_row->insertWidget(3, version);
     }
 
-    const int meta_px = tv ? 16 : phone ? 13 : 14;
-    playtime->setFont(Font(meta_px));
-    version->setFont(Font(meta_px));
-    platform->setFont(Font(tv ? 14 : 12, 600));
-    platform->setFixedHeight(tv ? 30 : 24);
+    const int chip_h = tv ? qRound(36.0 * tv_scale) : 24;
+    const int chip_px = tv ? qRound(18.0 * tv_scale) : 12;
+    const int chip_pad = tv ? qRound(15.0 * tv_scale) : 10;
+    const int meta_px = tv ? qRound(21.0 * tv_scale) : phone ? 13 : 14;
+    metadata_row->setSpacing(tv ? qRound(15.0 * tv_scale) : 10);
+    playtime->setFont(Font(meta_px, bp ? 500 : 400));
+    platform->setFont(Font(chip_px, 600));
+    platform->setFixedHeight(chip_h);
+    version->setFont(Font(bp ? chip_px : meta_px, bp ? 600 : 400));
+    version->setFixedHeight(bp ? chip_h : QWIDGETSIZE_MAX);
+    version->setAlignment(bp ? Qt::AlignCenter : (Qt::AlignVCenter | Qt::AlignLeft));
+    if (bp) {
+        platform->setStyleSheet(
+            QStringLiteral("QLabel { color: %1; background: %2; border-radius: %3px; padding: 0 %4px; }")
+                .arg(Color::OnAccent().name(QColor::HexArgb),
+                     Color::Accent().name(QColor::HexArgb))
+                .arg(chip_h / 2)
+                .arg(chip_pad));
+        version->setStyleSheet(
+            QStringLiteral("QLabel { color: %1; background: rgba(255, 255, 255, 20); "
+                           "border-radius: %2px; padding: 0 %3px; }")
+                .arg(Color::Text().name(QColor::HexArgb))
+                .arg(chip_h / 2)
+                .arg(chip_pad));
+    } else {
+        platform->setStyleSheet({});
+        version->setStyleSheet({});
+    }
 
-    auto* column = static_cast<QVBoxLayout*>(layout());
-    const int side = tv ? 96 : phone ? 20 : bp ? 36 : 40;
-    column->setContentsMargins(side, bp ? (tv ? 48 : 20) : 8, side, bp ? 16 : 0);
+    const int side = tv ? qRound(96.0 * tv_scale) : phone ? 20 : tablet ? 48 : 40;
+    const int bottom = tv ? qRound(30.0 * tv_scale) : tablet ? 20 : phone ? 16 : 0;
+    const int gap = tv ? qRound(18.0 * tv_scale) : tablet ? 12 : phone ? 8 : 12;
+    column->setContentsMargins(side, bp ? 8 : 8, side, bottom);
+    column->setSpacing(gap);
     UpdateDetails();
     UpdateTitle();
     updateGeometry();
@@ -264,28 +302,23 @@ void Hero::UpdateDetails() {
 
 void Hero::resizeEvent(QResizeEvent* event) {
     constexpr int min_margin = 8;
+    const bool bp = form_factor != BigPictureFormFactor::Desktop;
+    const bool tv = form_factor == BigPictureFormFactor::TV;
+    const bool tablet = form_factor == BigPictureFormFactor::Tablet;
     const bool phone = form_factor == BigPictureFormFactor::Phone;
-    compact = form_factor == BigPictureFormFactor::Desktop && height() < FullContent + min_margin;
-    const int spacing = compact                                      ? 8
-                        : form_factor == BigPictureFormFactor::TV    ? 16
-                        : phone                                      ? (height() < 220 ? 6 : 8)
-                                                                     : 12;
-    const int bottom_margin =
-        form_factor == BigPictureFormFactor::Desktop ? 0 : (phone && height() < 210 ? 8 : 12);
-    // Phone full content: details(24) + title(46) + online(20) + gap(8) + buttons(48) + 5 gaps.
-    const int phone_content = 146 + 5 * spacing;
-    const int top_margin =
-        form_factor == BigPictureFormFactor::Desktop
-            ? std::clamp((height() - FullContent - min_margin) / 3, min_margin, 24)
-            : form_factor == BigPictureFormFactor::TV
-                  ? std::max(28, height() - 250)
-                  : phone ? std::max(8, height() - phone_content - bottom_margin)
-                          : std::max(20, height() - 210);
+    compact = !bp && height() < FullContent + min_margin;
     auto* column = static_cast<QVBoxLayout*>(layout());
-    const int side = form_factor == BigPictureFormFactor::TV       ? 96
-                     : phone                                       ? 20
-                     : form_factor == BigPictureFormFactor::Tablet ? 36
-                                                                   : 40;
+    const int spacing = compact ? 8
+                        : tv    ? qRound(18.0 * tv_scale)
+                        : phone ? (height() < 220 ? 6 : 8)
+                                : 12;
+    const int bottom_margin = !bp    ? 0
+                              : tv   ? qRound(30.0 * tv_scale)
+                              : tablet ? 20
+                              : (height() < 210 ? 8 : 16);
+    const int top_margin =
+        !bp ? std::clamp((height() - FullContent - min_margin) / 3, min_margin, 24) : 8;
+    const int side = tv ? qRound(96.0 * tv_scale) : phone ? 20 : tablet ? 48 : 40;
     column->setContentsMargins(side, top_margin, side, bottom_margin);
     column->setSpacing(spacing);
     UpdateDetails();

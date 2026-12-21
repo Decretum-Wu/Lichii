@@ -19,6 +19,7 @@ class QLineEdit;
 class QMainWindow;
 class QMenu;
 class QModelIndex;
+class QHBoxLayout;
 class QStackedLayout;
 class QVBoxLayout;
 
@@ -67,6 +68,7 @@ public:
     void UpdateBannerVisibility();
 
     void SetBigPictureMode(bool enabled);
+    void UpdateLibraryLayout();
     [[nodiscard]] bool IsBigPictureMode() const {
         return big_picture;
     }
@@ -124,10 +126,14 @@ private:
     const PlayTime::PlayTimeManager& playtime;
     TopBar* top = nullptr;
     Hero* hero;
+    QVBoxLayout* root_column = nullptr;
     LibraryHeader* library;
+    QWidget* library_container = nullptr;
     QStackedLayout* library_stack;
     QVBoxLayout* library_body = nullptr;
     QWidget* nextendo_bar = nullptr;
+    QWidget* bp_footer = nullptr;
+    QHBoxLayout* bp_footer_row = nullptr;
     BigPictureCueBar* cue_bar = nullptr;
     BigPictureBootOverlay* boot_overlay = nullptr;
     BigPictureMenuOverlay* bp_menu = nullptr;
@@ -145,6 +151,7 @@ private:
     bool inline_fullscreen = false;
     bool big_picture = false;
     BigPictureFormFactor form_factor = BigPictureFormFactor::Desktop;
+    qreal tv_scale = 1.0;
     bool alt_pressed = false;
     bool temporary_menu = false;
 
