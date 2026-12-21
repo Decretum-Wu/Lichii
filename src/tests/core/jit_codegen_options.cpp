@@ -44,28 +44,15 @@ extern char** environ;
 
 // Prefer the project's arch macro (covers MSVC _M_X64). Exclude ARM64EC, which also defines _M_X64.
 #if defined(ARCHITECTURE_x86_64) && !defined(_M_ARM64EC)
+#include "jit_codegen_test_env.h"
+
 namespace {
 
 using namespace Dynarmic;
 using Vector = A64::Vector;
 
-constexpr u32 Svc0 = 0xD4000001;
-
-void EnableCodegenOptions(A64::UserConfig& config) {
-    config.spill_to_free_gpr = true;
-    config.scratch_copy_to_free_reg = true;
-    config.elide_redundant_zext = true;
-    config.fold_address_offsets = true;
-    config.omit_block_frame = true;
-    config.fast_dispatch_table_bits = 16;
-    config.fast_dispatch_set_associative = true;
-    config.rsb_size = 32;
-    config.compact_block_exits = true;
-    config.far_code = true;
-    config.reuse_host_flags = true;
-    config.halt_check_on_back_edges = true;
-    config.host_call_return = true;
-}
+using JitTest::EnableCodegenOptions;
+using JitTest::Svc0;
 
 struct State {
     std::array<u64, 31> regs;
@@ -85,38 +72,8 @@ State Capture(A64::Jit& jit, std::map<u64, u8> memory) {
                  jit.GetFpsr() & ~u32{0x9F}, std::move(memory)};
 }
 
-/// Memory is a map with a pattern for unwritten bytes; code outside the block is SVC #0, which
-/// stops the run (there is no cycle counter to do it).
-class RandomBlockEnv final : public A64::UserCallbacks {
+class RandomBlockEnv final : public JitTest::BlockEnv {
 public:
-    A64::Jit* jit = nullptr;
-    std::vector<u32> code;
-    u64 code_start = 0;
-    std::map<u64, u8> memory;
-
-    std::optional<std::uint32_t> MemoryReadCode(u64 vaddr) override {
-        return vaddr - code_start < code.size() * 4 ? code[(vaddr - code_start) / 4] : Svc0;
-    }
-    u64 MemoryRead(u64 vaddr, size_t size) override {
-        u64 value = 0;
-        for (size_t i = 0; i < size; ++i) {
-            const auto it = memory.find(vaddr + i);
-            value |= u64(it != memory.end() ? it->second : u8(vaddr + i)) << (8 * i);
-        }
-        return value;
-    }
-    Vector MemoryRead128(u64 vaddr) override {
-        return {MemoryRead(vaddr, 8), MemoryRead(vaddr + 8, 8)};
-    }
-    void MemoryWrite(u64 vaddr, u64 value, size_t size) override {
-        for (size_t i = 0; i < size; ++i) {
-            memory[vaddr + i] = u8(value >> (8 * i));
-        }
-    }
-    void MemoryWrite128(u64 vaddr, Vector value) override {
-        MemoryWrite(vaddr, value[0], 8);
-        MemoryWrite(vaddr + 8, value[1], 8);
-    }
     bool MemoryWriteExclusive8(u64 vaddr, u8 value, u8) override { return Write(vaddr, value, 1); }
     bool MemoryWriteExclusive16(u64 vaddr, u16 value, u16) override { return Write(vaddr, value, 2); }
     bool MemoryWriteExclusive32(u64 vaddr, u32 value, u32) override { return Write(vaddr, value, 4); }
@@ -125,11 +82,6 @@ public:
         MemoryWrite128(vaddr, value);
         return true;
     }
-    void CallSVC(std::uint32_t) override { jit->HaltExecution(); }
-    void ExceptionRaised(u64, A64::Exception) override {}
-    void AddTicks(u64) override {}
-    u64 GetTicksRemaining() override { return 0; }
-    u64 GetCNTPCT() override { return 0; }
 
 private:
     bool Write(u64 vaddr, u64 value, size_t size) {
@@ -214,55 +166,6 @@ bool BranchesIntoBlock(u32 inst, u64 pc, u64 start, u64 end) {
 }
 
 } // namespace
-
-TEST_CASE("JIT codegen options: 128-bit load and store offsets",
-          "[jit_codegen_options][jit_qmem]") {
-    for (const bool fold : {false, true}) {
-        RandomBlockEnv env;
-        ExclusiveMonitor monitor{1};
-        std::array<u8, 2048> memory{};
-        A64::UserConfig config{};
-        EnableCodegenOptions(config);
-        config.callbacks = &env;
-        config.global_monitor = &monitor;
-        config.enable_cycle_counting = false;
-        config.fold_address_offsets = fold;
-        config.fastmem_pointer = reinterpret_cast<uintptr_t>(memory.data());
-        config.fastmem_address_space_bits = 64;
-        A64::Jit jit{config};
-        env.jit = &jit;
-        for (const int offset : {-256, -1, 0, 1, 255}) {
-            CAPTURE(fold, offset);
-            constexpr int src = 512;
-            constexpr int dst = 1536;
-            // LDUR Q0, [X1, #offset] followed by STUR Q0, [X2, #offset] and SVC.
-            const u32 imm9 = (static_cast<u32>(offset) & 0x1ffU) << 12;
-            env.code_start += 0x100;
-            env.code = {0x3cc00020U | imm9, 0x3c800040U | imm9, Svc0};
-            memory.fill(0x5a);
-            for (int i = 0; i < 16; ++i) {
-                memory[src + offset + i] = static_cast<u8>(i + 1);
-            }
-            auto expected = memory;
-            std::copy_n(memory.begin() + src + offset, 16, expected.begin() + dst + offset);
-            env.memory.clear();
-            jit.SetPC(env.code_start);
-            jit.SetRegister(1, src);
-            jit.SetRegister(2, dst);
-            jit.SetVector(0, {});
-            jit.Run();
-            if (!fold && !env.memory.empty()) {
-                SKIP("This host routed the store through callbacks instead of fastmem");
-            }
-            CHECK(env.memory.empty());
-            CHECK(jit.GetRegister(1) == src);
-            CHECK(jit.GetRegister(2) == dst);
-            CHECK(jit.GetVector(0)[0] == 0x0807060504030201ULL);
-            CHECK(jit.GetVector(0)[1] == 0x100f0e0d0c0b0a09ULL);
-            CHECK(memory == expected);
-        }
-    }
-}
 
 // Codegen options under test are x64-only (see A64::UserConfig). On arm64 the backend also
 // UNREACHABLE()s some encodings the random fuzzer hits (e.g. FPHalfToFixedS64), so gate like

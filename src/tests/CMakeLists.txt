@@ -501,6 +501,7 @@ if (TARGET dynarmic::dynarmic)
             core/static_guest.cpp
             core/static_invalidation.cpp
             core/static_plan.cpp)
+        target_sources(tests PRIVATE core/jit_quad_addresses.cpp)
         target_sources(tests PRIVATE ${a64_cache_tests})
         if (DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT)
             set_property(SOURCE core/jit_shared_cache.cpp APPEND PROPERTY
