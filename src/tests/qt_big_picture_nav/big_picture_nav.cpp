@@ -14,6 +14,7 @@
 #include <QPainterPath>
 #include <QRandomGenerator>
 #include <QScrollArea>
+#include <QScroller>
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QStandardItemModel>
@@ -739,6 +740,7 @@ private slots:
             QVERIFY(nav.HandleAction(NavAction::PageNext));
         }
         QVERIFY(last->isChecked() && InView(last, area));
+        QVERIFY(QScroller::hasScroller(area->viewport()));
     }
 
     void settingsNavigation() {

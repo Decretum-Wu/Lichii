@@ -331,14 +331,11 @@ void ControllerNavigation::ControllerUpdateStick() {
             case Core::HID::NpadStyleIndex::GameCube:
                 if (stick_values[i].down) {
                     emit_dir(Qt::Key_Down, ControllerNavAction::Down);
-                }
-                if (stick_values[i].left) {
+                } else if (stick_values[i].left) {
                     emit_dir(Qt::Key_Left, ControllerNavAction::Left);
-                }
-                if (stick_values[i].right) {
+                } else if (stick_values[i].right) {
                     emit_dir(Qt::Key_Right, ControllerNavAction::Right);
-                }
-                if (stick_values[i].up) {
+                } else if (stick_values[i].up) {
                     emit_dir(Qt::Key_Up, ControllerNavAction::Up);
                 }
                 if (stick.down) {
@@ -352,17 +349,14 @@ void ControllerNavigation::ControllerUpdateStick() {
                 }
                 break;
             case Core::HID::NpadStyleIndex::JoyconLeft:
-                if (stick_values[i].down) {
-                    emit_dir(Qt::Key_Right, ControllerNavAction::Right);
-                }
                 if (stick_values[i].left) {
                     emit_dir(Qt::Key_Down, ControllerNavAction::Down);
-                }
-                if (stick_values[i].right) {
-                    emit_dir(Qt::Key_Up, ControllerNavAction::Up);
-                }
-                if (stick_values[i].up) {
+                } else if (stick_values[i].up) {
                     emit_dir(Qt::Key_Left, ControllerNavAction::Left);
+                } else if (stick_values[i].down) {
+                    emit_dir(Qt::Key_Right, ControllerNavAction::Right);
+                } else if (stick_values[i].right) {
+                    emit_dir(Qt::Key_Up, ControllerNavAction::Up);
                 }
                 if (stick.down) {
                     active_stick = ControllerNavAction::Right;
@@ -381,17 +375,14 @@ void ControllerNavigation::ControllerUpdateStick() {
 
         if (i == Settings::NativeAnalog::RStick &&
             controller_type == Core::HID::NpadStyleIndex::JoyconRight) {
-            if (stick_values[i].down) {
-                emit_dir(Qt::Key_Left, ControllerNavAction::Left);
-            }
-            if (stick_values[i].left) {
-                emit_dir(Qt::Key_Up, ControllerNavAction::Up);
-            }
             if (stick_values[i].right) {
                 emit_dir(Qt::Key_Down, ControllerNavAction::Down);
-            }
-            if (stick_values[i].up) {
+            } else if (stick_values[i].down) {
+                emit_dir(Qt::Key_Left, ControllerNavAction::Left);
+            } else if (stick_values[i].up) {
                 emit_dir(Qt::Key_Right, ControllerNavAction::Right);
+            } else if (stick_values[i].left) {
+                emit_dir(Qt::Key_Up, ControllerNavAction::Up);
             }
             if (stick.down) {
                 active_stick = ControllerNavAction::Left;

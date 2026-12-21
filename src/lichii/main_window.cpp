@@ -5474,15 +5474,21 @@ void MainWindow::SetBigPictureMode(bool enabled, bool play_boot) {
     if (enabled) {
         restore_desktop_after_emulation = false;
         if (!desktop_before_big_picture.valid) {
+            const bool in_game_fullscreen =
+                ingame_fullscreen && ui->action_Single_Window_Mode->isChecked();
             desktop_before_big_picture = {
-                .geometry = saveGeometry(),
-                .maximized = isMaximized(),
-                .fullscreen = isFullScreen(),
+                .geometry = in_game_fullscreen ? UISettings::values.geometry : saveGeometry(),
+                .maximized = !in_game_fullscreen && isMaximized(),
+                .fullscreen = !in_game_fullscreen && isFullScreen(),
                 .platform = game_list->CurrentPlatform(),
                 .search_text = game_list->SearchField() ? game_list->SearchField()->text()
                                                         : QString{},
                 .valid = true,
             };
+        }
+        game_list->SetFilterText({});
+        if (loading_screen != nullptr) {
+            loading_screen->SetBigPictureMode(true);
         }
         game_list->SetBigPictureViewOverride(true);
         launcher->SetBigPictureMode(true);
@@ -5528,6 +5534,9 @@ void MainWindow::SetBigPictureMode(bool enabled, bool play_boot) {
     }
 
     launcher->SetBigPictureMode(false);
+    if (loading_screen != nullptr) {
+        loading_screen->SetBigPictureMode(false);
+    }
     game_list->SetBigPictureViewOverride(false);
     if (big_picture_nav != nullptr) {
         big_picture_nav->SetEnabled(false);

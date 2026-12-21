@@ -118,6 +118,7 @@ public:
     [[nodiscard]] Lichii::LibraryPlatform CurrentPlatform() const {
         return platform;
     }
+    [[nodiscard]] Lichii::LibrarySort CurrentSort() const;
     QAbstractItemView* CurrentView() const {
         return m_currentView;
     }

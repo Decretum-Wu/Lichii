@@ -333,6 +333,20 @@ void GameList::SetPlatform(Lichii::LibraryPlatform new_platform) {
     Spotlight::FadeIn(m_currentView);
 }
 
+Lichii::LibrarySort GameList::CurrentSort() const {
+    const int column = tree_view->header()->sortIndicatorSection();
+    if (column < 0) {
+        return Lichii::LibrarySort::Recent;
+    }
+    if (column == GameListModel::COLUMN_PLAY_TIME) {
+        return Lichii::LibrarySort::PlayTime;
+    }
+    if (column == GameListModel::COLUMN_SIZE) {
+        return Lichii::LibrarySort::Size;
+    }
+    return Lichii::LibrarySort::Name;
+}
+
 void GameList::SetLibrarySort(Lichii::LibrarySort sort) {
     using enum Lichii::LibrarySort;
     int column = sort == Recent ? -1 : GameListModel::COLUMN_NAME;

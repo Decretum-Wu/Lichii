@@ -876,7 +876,7 @@ void TopBar::SetFormFactor(BigPictureFormFactor factor) {
     const int right_side = bp ? side : (ClientFrame() ? 14 : 20);
     row->setContentsMargins(side, tv ? 16 : phone ? 8 : 0, right_side, 0);
     row->setSpacing(phone ? 6 : 10);
-    compact_row->setContentsMargins(side, 0, right_side, 8);
+    compact_row->setContentsMargins(side, 0, right_side, bp ? 8 : 0);
     compact_row->setSpacing(phone ? 6 : 10);
 
     UpdateResponsiveLayout(width());

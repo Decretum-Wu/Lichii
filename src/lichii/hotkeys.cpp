@@ -35,17 +35,16 @@ void HotkeyRegistry::LoadHotkeys() {
     // beginGroup()
     for (auto shortcut : UISettings::values.shortcuts) {
         Hotkey& hk = hotkey_groups[shortcut.group][shortcut.name];
-        if (!shortcut.shortcut.keyseq.empty()) {
-            hk.keyseq = QKeySequence::fromString(QString::fromStdString(shortcut.shortcut.keyseq),
-                                                 QKeySequence::NativeText);
-            hk.context = static_cast<Qt::ShortcutContext>(shortcut.shortcut.context);
-        }
-        if (!shortcut.shortcut.controller_keyseq.empty()) {
-            hk.controller_keyseq = shortcut.shortcut.controller_keyseq;
-        }
+        hk.keyseq = shortcut.shortcut.keyseq.empty()
+                        ? QKeySequence{}
+                        : QKeySequence::fromString(QString::fromStdString(shortcut.shortcut.keyseq),
+                                                   QKeySequence::NativeText);
+        hk.context = static_cast<Qt::ShortcutContext>(shortcut.shortcut.context);
+        hk.controller_keyseq = shortcut.shortcut.controller_keyseq;
         if (hk.shortcut) {
             hk.shortcut->disconnect();
             hk.shortcut->setKey(hk.keyseq);
+            hk.shortcut->setContext(hk.context);
         }
         if (hk.controller_shortcut) {
             hk.controller_shortcut->disconnect();

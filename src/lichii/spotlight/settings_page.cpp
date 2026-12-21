@@ -30,6 +30,7 @@
 #include <QRadioButton>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QScroller>
 #include <QScrollBar>
 #include <QSet>
 #include <QShortcut>
@@ -1812,6 +1813,7 @@ SettingsPage::SettingsPage(QWidget* parent, bool per_game_) : QWidget(parent), p
     phone_pills->setSpacing(8);
     phone_pills->addStretch();
     pill_scroll->setWidget(pill_host);
+    QScroller::grabGesture(pill_scroll->viewport(), QScroller::LeftMouseButtonGesture);
     pill_scroll->viewport()->setAutoFillBackground(false);
     pill_scroll->viewport()->setProperty("spotlightTransparent", true);
     phone_strip_layout->addWidget(pill_scroll);

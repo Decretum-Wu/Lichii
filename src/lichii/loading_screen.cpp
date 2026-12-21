@@ -148,6 +148,14 @@ LoadingScreen::LoadingScreen(QWidget* parent) : QWidget(parent), stage(LoadCallb
 
 LoadingScreen::~LoadingScreen() = default;
 
+void LoadingScreen::SetBigPictureMode(bool enabled) {
+    if (enabled) {
+        setMinimumSize(0, 0);
+    } else {
+        setMinimumSize(Layout::MinimumSize::Width, Layout::MinimumSize::Height);
+    }
+}
+
 void LoadingScreen::SetCancelAction(QAction* action) {
     cancel_action = action;
     const auto update_cancel = [this] {

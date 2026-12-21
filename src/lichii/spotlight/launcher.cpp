@@ -207,16 +207,18 @@ public:
 
         add_section_label(tr("Sort By"));
         sort_control = new SegmentedControl(
-            {tr("Recent"), tr("Name"), tr("Play Time")}, SegmentedControl::Kind::Accent, 36, body);
+            {tr("Recent"), tr("Name"), tr("Play Time"), tr("Size")}, SegmentedControl::Kind::Accent,
+            36, body);
         sort_control->setObjectName(QStringLiteral("spotlightBigPictureSort"));
         connect(sort_control, &SegmentedControl::CurrentChanged, this, [this](int idx) {
             if (syncing) {
                 return;
             }
             if (callbacks.set_sort) {
-                const auto sort = idx == 0 ? Lichii::LibrarySort::Recent
+                const auto sort = idx == 0   ? Lichii::LibrarySort::Recent
                                   : idx == 1 ? Lichii::LibrarySort::Name
-                                             : Lichii::LibrarySort::PlayTime;
+                                  : idx == 2 ? Lichii::LibrarySort::PlayTime
+                                             : Lichii::LibrarySort::Size;
                 callbacks.set_sort(sort);
             }
         });
@@ -343,10 +345,18 @@ public:
         panel_layout->addWidget(cue_bar);
     }
 
-    void Open(Lichii::LibraryPlatform current_platform, BigPictureFormFactor factor) {
+    void Open(Lichii::LibraryPlatform current_platform, Lichii::LibrarySort current_sort,
+              BigPictureFormFactor factor) {
         syncing = true;
         if (platform_control != nullptr) {
             platform_control->SetCurrentIndex(static_cast<int>(current_platform));
+        }
+        if (sort_control != nullptr) {
+            const int sort_idx = current_sort == Lichii::LibrarySort::Recent     ? 0
+                                 : current_sort == Lichii::LibrarySort::Name     ? 1
+                                 : current_sort == Lichii::LibrarySort::PlayTime ? 2
+                                                                                 : 3;
+            sort_control->SetCurrentIndex(sort_idx);
         }
         syncing = false;
         if (cue_bar != nullptr) {
@@ -784,7 +794,7 @@ void Launcher::ShowBigPictureMenu(bool show) {
     }
     if (show) {
         CloseBigPictureSearch(false);
-        bp_menu->Open(games->CurrentPlatform(), form_factor);
+        bp_menu->Open(games->CurrentPlatform(), games->CurrentSort(), form_factor);
     } else {
         bp_menu->Close();
     }

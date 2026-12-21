@@ -626,6 +626,10 @@ bool BigPictureNav::HandleBack(QWidget* root, QWidget* focused) {
             edit->clear();
             return true;
         }
+        if (QWidget* pill = edit->parentWidget();
+            pill != nullptr && pill->objectName() == QStringLiteral("spotlightBigPictureSearch")) {
+            pill->hide();
+        }
         RestoreFocus();
         return true;
     }
