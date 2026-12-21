@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/joycon2_optical_trace.h"
 #include "common/joycon2link_optical.h"
 #include "common/logging.h"
 #include "common/settings_input.h"
@@ -590,6 +591,9 @@ void JoyCon2Ble::ResetHandStateLocked(HandSession& hand, JoyCon2HandStatus new_s
                                       std::string error_msg) {
     const auto side = hand.side;
     Optical::Clear(SideIndex(side), Optical::Source::Native);
+    if (auto* trace = Common::JoyCon2OpticalTrace::Get()) {
+        trace->Request(SideIndex(side), false);
+    }
     const u64 next_generation = hand.session_generation + 1;
     hand = HandSession{};
     hand.side = side;
@@ -886,6 +890,13 @@ void JoyCon2Ble::OnCommandResponse(const std::string& handle, std::span<const u8
         }
 
         if (matched) {
+            if (target->handshake == HandshakeStage::SetMouseMask ||
+                target->handshake == HandshakeStage::EnableMouse) {
+                if (auto* trace = Common::JoyCon2OpticalTrace::Get()) {
+                    trace->Reply(SideIndex(target->side),
+                                 target->handshake == HandshakeStage::SetMouseMask);
+                }
+            }
             AdvanceHandshakeLocked(*target, writes, now);
             notify = (target->handshake == HandshakeStage::Done);
         }
@@ -937,8 +948,15 @@ void JoyCon2Ble::OnInputReport(const std::string& handle, std::span<const u8> da
         target->battery_mv = parsed->battery_mv;
         if (target->mouse_enabled) {
             const auto& optical = parsed->optical;
-            Optical::Publish(Optical::Source::Native, SideIndex(side), optical.x, optical.y,
-                             optical.on_surface);
+            const bool accepted = Optical::Publish(Optical::Source::Native, SideIndex(side),
+                                                   optical.x, optical.y, optical.on_surface);
+            if (auto* trace = Common::JoyCon2OpticalTrace::Get()) {
+                const auto trigger =
+                    side == Switch2::JoyCon2Side::Left ? Switch2::Button::ZL : Switch2::Button::ZR;
+                trace->Report(SideIndex(side), optical.x, optical.y, optical.quality,
+                              optical.distance, optical.on_surface, accepted,
+                              (parsed->buttons & trigger) != 0);
+            }
         }
         if (target->status == JoyCon2HandStatus::Configuring &&
             target->handshake == HandshakeStage::Done) {
@@ -1218,6 +1236,9 @@ void JoyCon2Ble::Tick() {
                 continue;
             }
             LOG_INFO(Input, "Joy-Con 2 optical request: hand={} enabled={}", index, requested);
+            if (auto* trace = Common::JoyCon2OpticalTrace::Get()) {
+                trace->Request(index, requested);
+            }
             hand.mouse_enabled = requested;
             if (requested) {
                 hand.handshake = HandshakeStage::SetMouseMask;

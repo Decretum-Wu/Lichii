@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "common/atomic_ref.h"
+#include "common/joycon2_optical_trace.h"
 #include "common/joycon2link_optical.h"
 #include "common/logging.h"
 #include "common/settings.h"
@@ -356,6 +357,11 @@ std::optional<Core::HID::NpadButton> Jcms::Update(u64 aruid, bool pair_active, s
             }
         } else {
             session.paired_contact_since_ns.reset();
+        }
+        if (auto* trace = Common::JoyCon2OpticalTrace::Get()) {
+            const auto overlap = now_ns - session.paired_contact_since_ns.value_or(now_ns);
+            trace->Guest(session.optical_cursor, p1_started[0] && inputs[0][0].on_surface,
+                         p1_started[1] && inputs[0][1].on_surface, overlap / 1'000'000);
         }
         session.last_sample_ns = now_ns;
         session.pair_active = pair_active;

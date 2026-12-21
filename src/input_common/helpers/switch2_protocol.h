@@ -102,6 +102,8 @@ struct RawStick {
 struct OpticalReport {
     u16 x{};
     u16 y{};
+    u16 quality{};
+    u16 distance{};
     bool on_surface{};
 };
 

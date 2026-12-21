@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "common/common_types.h"
+#include "common/joycon2_optical_trace.h"
 #include "common/logging.h"
 #include "core/core_timing.h"
 #include "hid_core/frontend/emulated_controller.h"
@@ -139,6 +140,12 @@ void SixAxis::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
                     }
                     if (placed & 2) {
                         ApplyJcmsPlacedPose(sixaxis_dual_right_state, JcmsHand::Right);
+                    }
+                    if (auto* trace = Common::JoyCon2OpticalTrace::Get()) {
+                        trace->Pose(sixaxis_dual_left_state.accel[0],
+                                    sixaxis_dual_right_state.accel[0],
+                                    sixaxis_dual_left_state.orientation[2][0],
+                                    sixaxis_dual_right_state.orientation[2][0]);
                     }
                     if ((placed & ~logged_placed_pose) != 0) {
                         LOG_INFO(Service_HID,

@@ -123,7 +123,7 @@ std::optional<InputReport> ParseInputReport(std::span<const u8> report, Transpor
         .buttons = ReadU32(report, 0x04),
         .left_stick = ReadPacked12(report, 0x0A),
         .right_stick = ReadPacked12(report, 0x0D),
-        .optical = {ReadU16(report, 0x10), ReadU16(report, 0x12), on_surface},
+        .optical = {ReadU16(report, 0x10), ReadU16(report, 0x12), quality, distance, on_surface},
         .battery_mv = ReadU16(report, 0x1F),
         .imu_timestamp = ReadU32(report, 0x2A),
         .accel = ReadVector(report, 0x30),
