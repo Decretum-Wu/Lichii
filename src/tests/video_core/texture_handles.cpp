@@ -938,10 +938,11 @@ TEST_CASE("An image write refused for its index does not take a word behind a lo
     CHECK(write.GetOpcode() == Opcode::Void);
 }
 
-TEST_CASE("An image write takes no first element of a word behind a load read after it",
+TEST_CASE("An image write takes no first element of an array behind a load read after it",
           "[video_core][texture_handles]") {
     // The latch loads the next handle through a pointer it reads at an index: only the search
-    // through loads finds that word. A read keeps its first element.
+    // through loads finds that word. A read keeps its first element, and so does a write where the
+    // pass gives the table one element, which uses no index.
     const Opcode opcode{GENERATE(Opcode::BindlessImageWrite, Opcode::BindlessImageRead)};
     const u32 base{GENERATE(160U, 0x3FF8U)};
     CAPTURE(opcode, base);
@@ -962,13 +963,14 @@ TEST_CASE("An image write takes no first element of a word behind a load read af
     handle.Inst()->AddPhiOperand(&shader.right, next);
     shader.Run();
 
-    if (opcode == Opcode::BindlessImageWrite) {
+    const bool is_write{opcode == Opcode::BindlessImageWrite};
+    if (is_write && base == 160) {
         CHECK(shader.program.info.image_descriptors.empty());
         CHECK(access.GetOpcode() == Opcode::Void);
     } else {
         REQUIRE(shader.program.info.image_descriptors.size() == 1);
         CHECK(shader.program.info.image_descriptors.front().cbuf_offset == base);
-        CHECK_FALSE(shader.program.info.image_descriptors.front().is_written);
+        CHECK(shader.program.info.image_descriptors.front().is_written == is_write);
     }
 }
 
@@ -1002,10 +1004,10 @@ TEST_CASE("An image write or atomic whose index comes after it takes no handle p
           (opcode == Opcode::BindlessImageWrite ? Opcode::Void : Opcode::Identity));
 }
 
-TEST_CASE("An image write or atomic takes no single element whose index comes after it",
+TEST_CASE("A table with room for one element keeps it where its index comes later",
           "[video_core][texture_handles]") {
-    // The table has room for one element from its base (16 bytes per descriptor the host allows):
-    // the address uses no index, but the element is still not the one the index names.
+    // The count is a cap (16 bytes per descriptor the host allows), not the table's size, and an
+    // address of one element uses no index, so nothing is missing where the image is accessed.
     const Opcode opcode{GENERATE(Opcode::BindlessImageWrite, Opcode::BindlessImageAtomicIAdd32,
                                  Opcode::BindlessImageRead)};
     const bool low_limit{GENERATE(false, true)};
@@ -1020,14 +1022,11 @@ TEST_CASE("An image write or atomic takes no single element whose index comes af
     });
     shader.Run();
 
-    if (opcode == Opcode::BindlessImageRead) {
-        REQUIRE(shader.program.info.image_descriptors.size() == 1);
-        CHECK(shader.program.info.image_descriptors.front().count == 1);
-        CHECK(shader.program.info.image_descriptors.front().cbuf_offset == base);
-        CHECK_FALSE(shader.program.info.image_descriptors.front().is_written);
-    } else {
-        CHECK(shader.program.info.image_descriptors.empty());
-    }
+    REQUIRE(shader.program.info.image_descriptors.size() == 1);
+    const auto& descriptor{shader.program.info.image_descriptors.front()};
+    CHECK(descriptor.count == 1);
+    CHECK(descriptor.cbuf_offset == base);
+    CHECK(descriptor.is_written == (opcode != Opcode::BindlessImageRead));
 }
 
 TEST_CASE("A dropped image atomic can be the index of another texture",
@@ -1234,6 +1233,21 @@ TEST_CASE("An image write or atomic refused for its index emits SPIR-V without t
     CHECK(code.size() > 5);
     CHECK_FALSE(HasSpirvOpcode(code, OP_IMAGE_WRITE));
     CHECK_FALSE(HasSpirvOpcode(code, OP_IMAGE_TEXEL_POINTER));
+}
+
+TEST_CASE("An image write or atomic of a one-element table with a later index emits SPIR-V",
+          "[video_core][texture_handles]") {
+    constexpr u32 OP_IMAGE_TEXEL_POINTER{60};
+    constexpr u32 OP_IMAGE_WRITE{99};
+    const bool is_write{GENERATE(false, true)};
+    HandleProgram shader;
+    shader.sampled_image_limit = 1;
+    const std::vector<u32> code{EmitDoWhileLoop(shader, true, [&](Value handle) {
+        AccessImage(shader,
+                    is_write ? Opcode::BindlessImageWrite : Opcode::BindlessImageAtomicIAdd32,
+                    handle);
+    })};
+    CHECK(HasSpirvOpcode(code, is_write ? OP_IMAGE_WRITE : OP_IMAGE_TEXEL_POINTER));
 }
 
 TEST_CASE("A loop's handle refused for its index becomes a handle table array",

@@ -1343,11 +1343,9 @@ thread_local std::optional<EmissionOrder> g_emission_order;
 // through a loop's Phi can reach a constant buffer read the loop makes after the instruction, and
 // the backend has no value for that index where the instruction uses it. An index emitted earlier
 // stays, also where it doesn't dominate the instruction (a read under the same condition as the
-// texture, in an earlier block). An address of one element uses no index, but an image write or
-// atomic must not take that element for the one a later index names.
+// texture, in an earlier block). An address of one element uses no index.
 bool DynamicOffsetEmittedBefore(const ConstBufferAddr& addr, const IR::Inst& inst) {
-    if ((addr.count <= 1 && !WritesStorageImage(IndexedInstruction(inst))) ||
-        addr.dynamic_offset.IsEmpty() || addr.dynamic_offset.IsImmediate() ||
+    if (addr.count <= 1 || addr.dynamic_offset.IsEmpty() || addr.dynamic_offset.IsImmediate() ||
         g_program == nullptr) {
         return true;
     }
