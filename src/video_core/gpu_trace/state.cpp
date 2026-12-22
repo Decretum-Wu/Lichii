@@ -195,7 +195,8 @@ void StateAccess::CaptureChannel(Writer& writer, ChannelState& channel) {
         bytes.Put(compute.regs);
         bytes.Put(compute.launch_description);
         bytes.Put(compute.native_registers);
-        const u32 uploaded_flags = (compute.native_compute_uploaded ? 1U : 0U) |
+        // Bit 2 marks split flags: bit 0 = compute code uploaded, bit 1 = compute positions bound.
+        const u32 uploaded_flags = 4U | (compute.native_compute_uploaded ? 1U : 0U) |
                                    (compute.native_compute_positions_bound ? 2U : 0U);
         bytes.Put(uploaded_flags);
         bytes.Put(compute.native_bind_pointer);
@@ -331,8 +332,14 @@ bool StateAccess::Restore(const Record& record, u32 version, ChannelState* chann
             !cursor.Get(compute.native_bind_pointer) || !cursor.Done()) {
             return false;
         }
-        compute.native_compute_uploaded = (uploaded & 1U) != 0;
-        compute.native_compute_positions_bound = (uploaded & 3U) != 0;
+        if ((uploaded & 4U) != 0) {
+            compute.native_compute_uploaded = (uploaded & 1U) != 0;
+            compute.native_compute_positions_bound = (uploaded & 2U) != 0;
+        } else {
+            // Legacy trace format encoded both states in a single boolean flag.
+            compute.native_compute_uploaded = uploaded != 0;
+            compute.native_compute_positions_bound = uploaded != 0;
+        }
         if (auto* context = compute.native_context) {
             compute.native_macro =
                 compute.native_compute_uploaded ? &context->compute_engine : &context->engine;

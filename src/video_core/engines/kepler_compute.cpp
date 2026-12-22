@@ -43,6 +43,7 @@
 #include "video_core/game_dlss_status.h"
 #include "video_core/memory_manager.h"
 #include "video_core/native_query_trace.h"
+#include "video_core/query_dma.h"
 #include "video_core/oot_network.h"
 #ifdef ARCHITECTURE_x86_64
 #include "video_core/macro_turing_jit.h"
@@ -190,6 +191,7 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
         if (native_data_ram) native_macro->native_interpreter.active_dram = native_data_ram;
         const u32 dram0_before = (*native_macro->native_interpreter.active_dram)[0x27];
         const u32 start = native_macro_positions[entry];
+        bool read_memory = false;
         const auto emit = [&](u32 address, u32 value) {
             static u32 diagnostic_writes{};
             static const bool log_emits = std::getenv("EDEN_NX2_SEM_WATCH_EMITS") != nullptr;
@@ -205,12 +207,19 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
             constexpr u32 DmaReduction = 0x15a, DmaSync = 0x15c;
             auto& dram = *native_macro->native_interpreter.active_dram;
             if (address == DmaRead || address == DmaReadFifoed) {
+                read_memory = true;
                 const GPUVAddr source =
                     (GPUVAddr{native_registers[MemAddressA] & 0x1ffffff} << 32) |
                     native_registers[MemAddressB];
                 const u32 ram = native_registers[DataRamAddress];
                 const u32 words = std::min<u32>(value, 0x1000);
                 const size_t read_bytes = size_t{words} * sizeof(u32);
+                const bool owns_caches = !VideoCommon::GpuSplit::Get().Active() ||
+                                         VideoCommon::GpuSplit::OnBackThread();
+                if (owns_caches && rasterizer != nullptr) {
+                    VideoCommon::QueryDma::FlushPending(memory_manager, *rasterizer, source,
+                                                        read_bytes);
+                }
                 if (memory_manager.IsMemoryDirty(source, read_bytes,
                                                  VideoCommon::CacheType::BufferCache)) {
                     memory_manager.FlushRegion(source, read_bytes,
@@ -239,12 +248,18 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                     memory_manager.WriteBlock(dest, dma_words.data(), size_t{words} * sizeof(u32));
                 }
             } else if (address == DmaReduction) {
+                read_memory = true;
                 const GPUVAddr dest =
                     (GPUVAddr{native_registers[MemAddressA] & 0x1ffffff} << 32) |
                     native_registers[MemAddressB];
                 const u32 ram = native_registers[DataRamAddress];
                 const bool is_64 = ((value >> 8) & 1) != 0;
                 const size_t bytes = is_64 ? sizeof(u64) : sizeof(u32);
+                const bool owns_caches = !VideoCommon::GpuSplit::Get().Active() ||
+                                         VideoCommon::GpuSplit::OnBackThread();
+                if (owns_caches && rasterizer != nullptr) {
+                    VideoCommon::QueryDma::FlushPending(memory_manager, *rasterizer, dest, bytes);
+                }
                 if (memory_manager.IsMemoryDirty(dest, bytes,
                                                  VideoCommon::CacheType::BufferCache)) {
                     memory_manager.FlushRegion(dest, bytes, VideoCommon::CacheType::BufferCache);
@@ -336,7 +351,7 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                 return emit(address, value);
             });
         const auto& interpreter = native_macro->native_interpreter;
-        if (use_memo && !watched && result.success && !interpreter.read_registers &&
+        if (use_memo && !watched && result.success && !read_memory && !interpreter.read_registers &&
             !interpreter.reread_data_ram && code_generation == native_macro->native_code_generation) {
             memo.Store(start, native_memo_parameters, interpreter.data_ram_reads,
                        interpreter.data_ram_writes, native_macro->native_writes);
@@ -2851,13 +2866,28 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
             const size_t read_bytes = size_t{words} * sizeof(u32);
             split.WaitForWrites(memory_manager, source, read_bytes);
             if (memory_manager.IsMemoryDirty(source, read_bytes,
-                                             VideoCommon::CacheType::BufferCache)) {
-                split.Run(
-                    [memory = &memory_manager, source, read_bytes] {
-                        memory->FlushRegion(source, read_bytes,
-                                            VideoCommon::CacheType::BufferCache);
-                    },
-                    VideoCommon::DrainSite::MacroDmaFlush);
+                                             VideoCommon::CacheType::BufferCache) ||
+                (rasterizer != nullptr &&
+                 VideoCommon::QueryDma::HoldsReports(memory_manager, *rasterizer, source,
+                                                     read_bytes))) {
+                split.Drain(VideoCommon::DrainSite::MacroDmaRead);
+                if (memory_manager.IsMemoryDirty(source, read_bytes,
+                                                 VideoCommon::CacheType::BufferCache)) {
+                    split.Run(
+                        [memory = &memory_manager, source, read_bytes] {
+                            memory->FlushRegion(source, read_bytes,
+                                                VideoCommon::CacheType::BufferCache);
+                        },
+                        VideoCommon::DrainSite::MacroDmaFlush);
+                }
+                if (rasterizer != nullptr) {
+                    split.Run(
+                        [this, source, read_bytes] {
+                            VideoCommon::QueryDma::FlushPending(memory_manager, *rasterizer, source,
+                                                                read_bytes);
+                        },
+                        VideoCommon::DrainSite::MacroDmaFlush);
+                }
             }
             auto& dram = *macro.native_interpreter.active_dram;
             for (u32 i = 0; i < words; ++i) {
@@ -2908,12 +2938,26 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
             const bool is_64 = ((value >> 8) & 1) != 0;
             const size_t bytes = is_64 ? sizeof(u64) : sizeof(u32);
             split.WaitForWrites(memory_manager, dest, bytes);
-            if (memory_manager.IsMemoryDirty(dest, bytes, VideoCommon::CacheType::BufferCache)) {
-                split.Run(
-                    [memory = &memory_manager, dest, bytes] {
-                        memory->FlushRegion(dest, bytes, VideoCommon::CacheType::BufferCache);
-                    },
-                    VideoCommon::DrainSite::MacroDmaFlush);
+            if (memory_manager.IsMemoryDirty(dest, bytes, VideoCommon::CacheType::BufferCache) ||
+                (rasterizer != nullptr &&
+                 VideoCommon::QueryDma::HoldsReports(memory_manager, *rasterizer, dest, bytes))) {
+                split.Drain(VideoCommon::DrainSite::MacroDmaRead);
+                if (memory_manager.IsMemoryDirty(dest, bytes,
+                                                 VideoCommon::CacheType::BufferCache)) {
+                    split.Run(
+                        [memory = &memory_manager, dest, bytes] {
+                            memory->FlushRegion(dest, bytes, VideoCommon::CacheType::BufferCache);
+                        },
+                        VideoCommon::DrainSite::MacroDmaFlush);
+                }
+                if (rasterizer != nullptr) {
+                    split.Run(
+                        [this, dest, bytes] {
+                            VideoCommon::QueryDma::FlushPending(memory_manager, *rasterizer, dest,
+                                                                bytes);
+                        },
+                        VideoCommon::DrainSite::MacroDmaFlush);
+                }
             }
             const auto& dram = *macro.native_interpreter.active_dram;
             if (is_64) {
