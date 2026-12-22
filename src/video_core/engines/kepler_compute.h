@@ -324,6 +324,40 @@ private:
     void RememberDlssMotionVectors();
     bool TryFireEmblemUpscale(bool allow_history = true);
     bool TryScarletUpscale();
+    /// Full-viewport 2x output-motion reconstruction (Hogwarts' DLSS output pass). The passes
+    /// immediately before a validated output pass that store no image are recorded; once a
+    /// replaced frame has been seen they are skipped while the in-emulator temporal upscale
+    /// draws the frame. Only Hogwarts' 13-pass network is eligible.
+    struct OutputMotionDispatch {
+        GPUVAddr program{};
+        std::array<u32, 3> grid{};
+        std::array<u32, 3> block{};
+        bool operator==(const OutputMotionDispatch&) const = default;
+    };
+    struct OutputMotionPass {
+        std::array<f32, 2> jitter{};
+        std::array<f32, 2> scale{};
+        Texture::TICEntry input{};
+        Texture::TICEntry motion{};
+        Texture::TICEntry output{};
+        u32 width{};
+        u32 height{};
+    };
+    static constexpr size_t OutputMotionHistory = 14; // Network and preceding image store.
+    /// Validates a direct full-viewport 2x output-motion pass before it is dispatched.
+    std::optional<OutputMotionPass> DecodeOutputMotionPass() const;
+    /// Draws the pass with the built-in temporal upscale (no guest network or host DLSS/FSR).
+    bool TryOutputMotionUpscale(const OutputMotionPass& pass);
+    /// Replaces/skips the validated output pass and its learned preceding network passes.
+    bool ProcessOutputMotionChain();
+    /// Learns the preceding chain from the recent dispatches, bounded by an image-storing pass.
+    void LearnOutputMotionChain(const OutputMotionDispatch& output);
+    std::vector<OutputMotionDispatch> output_motion_chain;
+    std::array<OutputMotionDispatch, OutputMotionHistory> output_motion_recent{};
+    u32 output_motion_recent_count{};
+    u32 output_motion_recent_head{};
+    u32 output_motion_skip_next{};
+    bool output_motion_chain_ready{};
     void CaptureLegendsZAInputs();
     void TryLegendsZAUpscale();
     bool ScaleDlssRenderRegion(GPUVAddr constants, const std::optional<Texture::TICEntry>& input,
