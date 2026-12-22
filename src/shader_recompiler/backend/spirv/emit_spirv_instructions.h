@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -121,7 +122,7 @@ Id EmitLoadGlobal64(EmitContext& ctx, IR::Inst* inst, Id address);
 Id EmitLoadGlobal128(EmitContext& ctx, IR::Inst* inst, Id address);
 void EmitWriteGlobalU8(EmitContext& ctx);
 void EmitWriteGlobalS8(EmitContext& ctx);
-void EmitWriteGlobalU16(EmitContext& ctx);
+void EmitWriteGlobalU16(EmitContext& ctx, IR::Inst* inst, Id address, Id value);
 void EmitWriteGlobalS16(EmitContext& ctx);
 void EmitWriteGlobal32(EmitContext& ctx, IR::Inst* inst, Id address, Id value);
 void EmitWriteGlobal64(EmitContext& ctx, IR::Inst* inst, Id address, Id value);
@@ -507,7 +508,7 @@ Id EmitConvertU64F32(EmitContext& ctx, Id value);
 Id EmitConvertU64F64(EmitContext& ctx, Id value);
 Id EmitConvertU64U32(EmitContext& ctx, Id value);
 Id EmitConvertU32U64(EmitContext& ctx, Id value);
-Id EmitConvertF16F32(EmitContext& ctx, Id value);
+Id EmitConvertF16F32(EmitContext& ctx, IR::Inst* inst, Id value);
 Id EmitConvertF32F16(EmitContext& ctx, Id value);
 Id EmitConvertF32F64(EmitContext& ctx, Id value);
 Id EmitConvertF64F32(EmitContext& ctx, Id value);

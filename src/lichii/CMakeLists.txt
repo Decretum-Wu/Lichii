@@ -29,6 +29,7 @@ if(LICHII_TESTS)
         add_subdirectory(../tests/qt_settings_transfer ${CMAKE_BINARY_DIR}/qt_settings_transfer_tests)
         add_subdirectory(../tests/qt_spotlight_surfaces ${CMAKE_BINARY_DIR}/qt_spotlight_surfaces_tests)
         add_subdirectory(../tests/qt_whats_new ${CMAKE_BINARY_DIR}/qt_whats_new_tests)
+        add_subdirectory(../tests/qt_window_frame ${CMAKE_BINARY_DIR}/qt_window_frame_tests)
     else()
         message(STATUS "Qt6Test not found: skipping the Qt frontend tests")
     endif()
@@ -204,6 +205,7 @@ add_executable(lichii
     game/game_tree.h game/game_tree.cpp
     game/game_card.h game/game_card.cpp
     game/folder_badge.h game/folder_badge.cpp
+    game/console_badge.h game/console_badge.cpp
     game/search_field.h game/search_field.cpp
 
     hotkeys.cpp
