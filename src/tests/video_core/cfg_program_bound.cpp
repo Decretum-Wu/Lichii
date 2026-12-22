@@ -53,6 +53,9 @@ constexpr u64 AbsoluteJump(u32 target) {
 /// JMX on R1, flow test T.
 constexpr u64 IndirectJump = 0xE20000000007000FULL | (1ULL << 8);
 
+/// BRX on R1, relative to the next instruction, flow test T.
+constexpr u64 IndirectBranch = 0xE25000000007000FULL | (1ULL << 8);
+
 /// JCAL, to `target` whatever the distance.
 constexpr u64 AbsoluteCall(u32 target) {
     return 0xE220000000000040ULL | (u64{target} << 20);
@@ -157,10 +160,6 @@ public:
 
     u32 exit_address{};
 
-    void Put(u32 address, u64 word) {
-        code[address / sizeof(u64)] = word;
-    }
-
     u32 ReadCbufValue(u32, u32) override {
         return 0;
     }
@@ -224,6 +223,7 @@ TEST_CASE("The test programs' instruction words decode as intended", "[shader][c
     CHECK(Shader::Maxwell::Decode(Call(0x8, 0x108)) == Opcode::CAL);
     CHECK(Shader::Maxwell::Decode(AbsoluteJump(0x700008)) == Opcode::JMP);
     CHECK(Shader::Maxwell::Decode(IndirectJump) == Opcode::JMX);
+    CHECK(Shader::Maxwell::Decode(IndirectBranch) == Opcode::BRX);
 }
 
 TEST_CASE("Control flow analysis of a program with no exit stops at the program size limit",
@@ -258,7 +258,9 @@ TEST_CASE("Control flow analysis refuses a program whose exit is the first slot 
 
 TEST_CASE("Control flow analysis follows a branch to before the program's start",
           "[shader][control_flow]") {
-    // The program's first instruction branches 0x100 bytes back, below its start.
+    // The program's first instruction branches 0x100 bytes back, below its start. This only checks
+    // that the analysis follows it and ends: the structurizer lays the blocks out by address and
+    // runs the lowest first, so the translation of such a program is wrong.
     NopMemory env;
     env.words[0] = {0x108u, Branch(0x108, 0x8)};
     env.words[1] = {0x10u, Exit};
@@ -353,38 +355,50 @@ TEST_CASE("Functions that overlap share one analysis limit", "[shader][control_f
     CHECK(env.reads == InstructionReads(MAX_PROGRAM_SIZE));
 }
 
-TEST_CASE("The search for an indirect branch's table counts towards the analysis limit",
+TEST_CASE("The searches for a program's indirect branch tables share a limit",
           "[shader][control_flow]") {
-    SECTION("a far branch with no table") {
-        NopMemory env;
+    constexpr u64 MaxTableReads = 4 * InstructionReads(MAX_PROGRAM_SIZE);
+    NopMemory env;
+    env.read_cap = 2 * MaxTableReads;
+    SECTION("a distant branch with no table") {
         env.words[0] = {0x8u, AbsoluteJump(0x7000'0008)};
         env.words[1] = {0x7000'0008u, IndirectJump};
-        CHECK_THROWS_AS(Analyze(env, 0), Shader::NotImplementedException);
-        // The search reads the branch once more before it counts.
-        CHECK(env.reads == InstructionReads(MAX_PROGRAM_SIZE) + 1);
+        CHECK_THROWS_AS(Analyze(env, 0), Shader::RuntimeError);
+        // The jump and the branch, which the search reads once more before it counts.
+        CHECK(env.reads == MaxTableReads + 3);
     }
-    SECTION("64 branches that share a table 128 KiB back") {
-        constexpr u32 Branches = 0x20000;
-        NopMemory env;
-        env.code = [](u32 address) -> std::optional<u64> {
+    SECTION("branches that share a distant table") {
+        // The first instructions load the table, then a jump leads to 63 branches at the given
+        // distance. Each goes to the next one, 32 bytes on, or to an EXIT after them all.
+        const auto distance = GENERATE(0x10000u, 0x40000u);
+        CAPTURE(distance);
+        env.code = [distance](u32 address) -> std::optional<u64> {
             constexpr u64 PT = 7ULL << 16;
             switch (address) {
-            case 0x8: // IMNMX R3, R4, 63
-                return 0x3820000000000000ULL | PT | (63ULL << 20) | (4ULL << 8) | 3;
+            case 0x8: // IMNMX R3, R4, 1
+                return 0x3820000000000000ULL | PT | (1ULL << 20) | (4ULL << 8) | 3;
             case 0x10: // SHL R2, R3, 2
                 return 0x3848000000000000ULL | PT | (2ULL << 20) | (3ULL << 8) | 2;
             case 0x18: // LDC R1, c[0x0][R2]
                 return 0xEF90000000000000ULL | PT | (4ULL << 48) | (2ULL << 8) | 1;
             case 0x28:
-                return AbsoluteJump(Branches + 8);
+                return AbsoluteJump(distance + 8);
             default:
-                return address >= Branches ? std::optional{IndirectJump} : std::nullopt;
+                if (address < distance) {
+                    return std::nullopt;
+                }
+                return address < distance + 63 * 32 ? IndirectBranch : Exit;
             }
         };
-        // Entry k is the branch 32 * k bytes on: JMX adds 8.
-        env.cbuf = [](u32 offset) { return Branches + offset / 4 * 32; };
-        CHECK_THROWS_AS(Analyze(env, 0), Shader::NotImplementedException);
-        CHECK(env.reads <= InstructionReads(MAX_PROGRAM_SIZE) + 64);
+        env.cbuf = [](u32 offset) { return (offset == 0 ? 32U : 64U * 32) - 8; }; // BRX adds 8
+        // 63 searches of 6,144 instructions fit the limit; of 24,576 they don't.
+        if (distance == 0x10000) {
+            CHECK_FALSE(Translate(env, 0).empty());
+            CHECK(env.reads > 3 * InstructionReads(MAX_PROGRAM_SIZE));
+        } else {
+            CHECK_THROWS_AS(Analyze(env, 0), Shader::RuntimeError);
+            CHECK(env.reads <= MaxTableReads + 256);
+        }
     }
 }
 
