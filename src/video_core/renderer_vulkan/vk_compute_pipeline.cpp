@@ -524,6 +524,9 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
     const auto& cbufs{qmd.const_buffer_config};
     const bool via_header_index{qmd.linked_tsc != 0};
     const auto read_u32{[&](GPUVAddr addr) -> u32 {
+        if (const auto value = kepler_compute.ReplayConstant<u32>(addr)) {
+            return *value;
+        }
         const u32 offset = static_cast<u32>(addr & 0xfff);
         if (offset <= 0xffc) [[likely]] {
             if (const u8* const p = buffer_cache.LookupGpuPageHost(addr & ~GPUVAddr{0xfff}))
@@ -536,6 +539,9 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
         return gpu_memory.Read<u32>(addr);
     }};
     const auto read_u64{[&](GPUVAddr addr) -> u64 {
+        if (const auto value = kepler_compute.ReplayConstant<u64>(addr)) {
+            return *value;
+        }
         const u32 offset = static_cast<u32>(addr & 0xfff);
         if (offset <= 0xff8) [[likely]] {
             if (const u8* const p = buffer_cache.LookupGpuPageHost(addr & ~GPUVAddr{0xfff}))
@@ -835,6 +841,9 @@ void ComputePipeline::ConfigureBack(Tegra::Engines::KeplerCompute& kepler_comput
     const auto& qmd{kepler_compute.launch_description};
     const auto& cbufs{qmd.const_buffer_config};
     const auto read_u32{[&](GPUVAddr addr) -> u32 {
+        if (const auto value = kepler_compute.ReplayConstant<u32>(addr)) {
+            return *value;
+        }
         const u32 offset = static_cast<u32>(addr & 0xfff);
         if (offset <= 0xffc) [[likely]] {
             if (const u8* const p = buffer_cache.LookupGpuPageHost(addr & ~GPUVAddr{0xfff}))
@@ -847,6 +856,9 @@ void ComputePipeline::ConfigureBack(Tegra::Engines::KeplerCompute& kepler_comput
         return gpu_memory.Read<u32>(addr);
     }};
     const auto read_u64{[&](GPUVAddr addr) -> u64 {
+        if (const auto value = kepler_compute.ReplayConstant<u64>(addr)) {
+            return *value;
+        }
         const u32 offset = static_cast<u32>(addr & 0xfff);
         if (offset <= 0xff8) [[likely]] {
             if (const u8* const p = buffer_cache.LookupGpuPageHost(addr & ~GPUVAddr{0xfff}))

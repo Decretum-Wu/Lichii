@@ -161,3 +161,17 @@ TEST_CASE("Full-frame motion reduction requires exact host extents", "[dlss_cont
     REQUIRE(decoded->scale[0] * 1280 == 0.5f);
     REQUIRE(decoded->scale[1] * 720 == 0.5f);
 }
+
+TEST_CASE("Hogwarts selects the host upscaler and honors explicit overrides", "[dlss_contract]") {
+    using Backend = DC::HogwartsUpscaler;
+    REQUIRE(DC::HogwartsPreference(false, "") == Backend::Fsr);
+    REQUIRE(DC::HogwartsPreference(true, "") == Backend::Dlss);
+    REQUIRE(DC::HogwartsPreference(true, "fsr") == Backend::Fsr);
+    REQUIRE(DC::HogwartsPreference(false, "dlss") == Backend::Fsr);
+    REQUIRE(DC::HogwartsPreference(true, "dlss") == Backend::Dlss);
+    for (bool enabled : {false, true}) {
+        REQUIRE(DC::HogwartsPreference(enabled, "native") == Backend::Native);
+        REQUIRE(DC::HogwartsPreference(enabled, "standin") == Backend::Standin);
+        REQUIRE(DC::HogwartsPreference(enabled, "spatial") == Backend::Native);
+    }
+}

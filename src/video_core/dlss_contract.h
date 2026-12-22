@@ -6,9 +6,28 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include "video_core/surface.h"
 
 namespace VideoCommon::DlssContract {
+
+inline constexpr u64 HogwartsProgramId = 0x04009570209F8000ULL;
+
+enum class HogwartsUpscaler { Native, Fsr, Dlss, Standin };
+
+// The guest network leaves a pixelated scene in Hogwarts even with Game DLSS enabled.
+constexpr HogwartsUpscaler HogwartsPreference(bool nvidia_dlss, std::string_view mode) {
+    if (mode == "standin") {
+        return HogwartsUpscaler::Standin;
+    }
+    if (mode == "fsr") {
+        return HogwartsUpscaler::Fsr;
+    }
+    if (mode.empty() || mode == "dlss") {
+        return nvidia_dlss ? HogwartsUpscaler::Dlss : HogwartsUpscaler::Fsr;
+    }
+    return HogwartsUpscaler::Native;
+}
 
 constexpr bool ValidColorFormats(VideoCore::Surface::PixelFormat input,
                                   VideoCore::Surface::PixelFormat output, bool use_history) {

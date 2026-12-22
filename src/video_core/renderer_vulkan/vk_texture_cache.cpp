@@ -2439,6 +2439,14 @@ bool TextureCacheRuntime::WantsTemporalUpscaleDepth() const {
     return !fsr3_unsupported;
 }
 
+namespace {
+VideoCommon::DlssContract::HogwartsUpscaler HogwartsPreference() {
+    static const char* const mode = std::getenv("EDEN_NX2_DLSS_REPLACEMENT");
+    return VideoCommon::DlssContract::HogwartsPreference(Settings::values.nvidia_dlss.GetValue(),
+                                                         mode ? mode : "");
+}
+} // Anonymous namespace
+
 bool TextureCacheRuntime::UsesNvidiaDlss() const {
 #ifdef EGLANTINE_STREAMLINE
     static const bool force_fsr = [] {
@@ -2531,7 +2539,11 @@ bool TextureCacheRuntime::UpscaleWithFsr3(Framebuffer* dst_framebuffer, ImageVie
     const bool reset = !fsr3_last_evaluation || frame_time_ms > 250.0f;
     fsr3_last_evaluation = now;
 #ifdef EGLANTINE_STREAMLINE
-    if (UpscaleWithDlss(dst_framebuffer, input_color, motion_vectors, depth, render_size, jitter,
+    namespace DC = VideoCommon::DlssContract;
+    const bool allow_dlss = !output_motion || Settings::GetCurrentProgramID() != DC::HogwartsProgramId ||
+                            HogwartsPreference() == DC::HogwartsUpscaler::Dlss;
+    if (allow_dlss &&
+        UpscaleWithDlss(dst_framebuffer, input_color, motion_vectors, depth, render_size, jitter,
                         motion_scale, reset, preserve_native, output_motion)) {
         return true;
     }
@@ -2817,8 +2829,12 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
          !fits(*depth, render_size) || !same_size(*depth))) {
         return false;
     }
-    const bool preserve_native =
-        Settings::GetCurrentProgramID() == VideoCommon::ScarletUpscale::ProgramId;
+    namespace DC = VideoCommon::DlssContract;
+    const auto program = Settings::GetCurrentProgramID();
+    const bool hogwarts = output_motion && program == DC::HogwartsProgramId;
+    const auto preference = hogwarts ? HogwartsPreference() : DC::HogwartsUpscaler::Dlss;
+    const bool preserve_native = program == VideoCommon::ScarletUpscale::ProgramId ||
+                                 (hogwarts && preference != DC::HogwartsUpscaler::Standin);
     const bool compatible_motion =
         !output_motion || VideoCommon::DlssContract::CanReduceOutputMotion(
                               render_size, host_extent(motion_vectors).value_or(std::array<u32, 2>{}),
@@ -2826,7 +2842,8 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
     if (use_history && depth && compatible_motion &&
         UpscaleWithFsr3(dst_framebuffer, input_color, motion_vectors, *depth, render_size,
                         jitter, motion_scale, preserve_native, output_motion)) {
-        report(UsesNvidiaDlss() ? "NVIDIA DLSS" : "FSR 3.1", "all inputs present");
+        const bool dlss = preference == DC::HogwartsUpscaler::Dlss && UsesNvidiaDlss();
+        report(dlss ? "NVIDIA DLSS" : "FSR 3.1", "all inputs present");
         return true;
     }
     if (preserve_native) {

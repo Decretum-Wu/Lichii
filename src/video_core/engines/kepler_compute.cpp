@@ -766,6 +766,16 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
     if (!launch_description.block_dim_x || !launch_description.block_dim_y || !launch_description.block_dim_z)
         return false;
     dlss_chain.output_pass = false;
+    // Settle an outstanding prefix before any other replacement can take this launch.
+    const bool continuing = !deferred_launches.empty();
+    if (continuing) {
+        if (!dlss_chain.active && ProcessOutputMotionChain(qmd)) {
+            return true;
+        }
+        if (!ReplayOutputMotionChain() && DependsOnOutputMotionChain()) {
+            return false;
+        }
+    }
     // Fortune's Weave's evaluation is 13 dispatches. Bound incomplete evaluations, including
     // skipped dispatches, so a missing output pass cannot keep the chain active indefinitely.
     constexpr u32 max_dispatches = 64;
@@ -928,9 +938,9 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
     if (BypassOotBaseNetwork()) {
         return true;
     }
-    constexpr u64 HogwartsLegacy = 0x04009570209F8000ULL;
-    if (!dlss_chain.active && Settings::GetCurrentProgramID() == HogwartsLegacy &&
-        ProcessOutputMotionChain()) {
+    if (!continuing && !dlss_chain.active &&
+        Settings::GetCurrentProgramID() == VideoCommon::DlssContract::HogwartsProgramId &&
+        ProcessOutputMotionChain(qmd)) {
         return true;
     }
     bool dispatched = true;
@@ -1941,11 +1951,10 @@ void KeplerCompute::TryLegendsZAUpscale() {
 
 namespace {
 bool OutputMotionReplacementEnabled() {
-    // Use the built-in temporal upscaler for this layout even when the game's own DLSS option
-    // is on: the guest network's 2x2 feature grid softens the image and costs more than the rest
-    // of the frame. The explicit native override still restores the guest network.
+    namespace DC = VideoCommon::DlssContract;
     static const char* const mode = std::getenv("EDEN_NX2_DLSS_REPLACEMENT");
-    return !(mode && std::string_view{mode} == "native");
+    return DC::HogwartsPreference(Settings::values.nvidia_dlss.GetValue(), mode ? mode : "") !=
+           DC::HogwartsUpscaler::Native;
 }
 } // Anonymous namespace
 
@@ -2009,6 +2018,7 @@ std::optional<KeplerCompute::OutputMotionPass> KeplerCompute::DecodeOutputMotion
         .scale = params->scale,
         .input = *input,
         .motion = *motion,
+        .depth = *depth,
         .output = *output,
         .width = width,
         .height = height,
@@ -2016,13 +2026,10 @@ std::optional<KeplerCompute::OutputMotionPass> KeplerCompute::DecodeOutputMotion
 }
 
 bool KeplerCompute::TryOutputMotionUpscale(const OutputMotionPass& pass) {
-    // Use the built-in temporal upscale for this layout: no guest DLSS network and no host
-    // NVIDIA DLSS/FSR pass. The network's 2x2 feature grid softens the image and its dispatches
-    // cost more than the rest of the frame.
     const bool done = rasterizer->AccelerateTemporalUpscale(
         UpscaleSurface(pass.input, RenderTargetFormat::B10G11R11_FLOAT),
         UpscaleSurface(pass.output, RenderTargetFormat::R16G16B16A16_FLOAT),
-        UpscaleSurface(pass.motion, RenderTargetFormat::R16G16_FLOAT), nullptr, pass.jitter,
+        UpscaleSurface(pass.motion, RenderTargetFormat::R16G16_FLOAT), &pass.depth, pass.jitter,
         pass.scale, true);
     static bool logged{};
     if (!logged) {
@@ -2035,6 +2042,7 @@ bool KeplerCompute::TryOutputMotionUpscale(const OutputMotionPass& pass) {
 }
 
 void KeplerCompute::LearnOutputMotionChain(const OutputMotionDispatch& output) {
+    output_motion_program = output.program;
     output_motion_chain.clear();
     std::vector<OutputMotionDispatch> chain;
     bool bounded{};
@@ -2044,6 +2052,10 @@ void KeplerCompute::LearnOutputMotionChain(const OutputMotionDispatch& output) {
         const auto& recent = output_motion_recent[index];
         if (recent.program == output.program && recent.grid == output.grid &&
             recent.block == output.block) {
+            break;
+        }
+        if (recent.publishes_completion) {
+            bounded = true;
             break;
         }
         const auto& handles = NativeImageHandles(recent.program);
@@ -2068,24 +2080,36 @@ void KeplerCompute::LearnOutputMotionChain(const OutputMotionDispatch& output) {
     output_motion_chain = std::move(chain);
 }
 
-bool KeplerCompute::ProcessOutputMotionChain() {
-    if (!OutputMotionReplacementEnabled()) {
-        return false;
-    }
-    if (indirect_compute || indirect_list_slot) {
-        if (output_motion_skip_next != 0) {
-            output_motion_chain_ready = false;
+bool KeplerCompute::LaunchConstants::Capture(const LaunchParams& launch, MemoryManager& memory) {
+    active = launch.const_buffer_enable_mask.Value();
+    bytes.clear();
+    for (u32 bits = active; bits; bits &= bits - 1) {
+        const auto i = std::countr_zero(bits);
+        const auto& cb = launch.const_buffer_config[i];
+        const u32 size = cb.size.Value();
+        if (!size) {
+            active &= ~(1U << i);
+            continue;
         }
-        output_motion_skip_next = 0;
-        output_motion_recent_count = 0;
-        return false;
+        if (!memory.IsFullyMappedRange(cb.Address(), size)) {
+            return false;
+        }
+        const auto offset = static_cast<u32>(bytes.size());
+        ranges[i] = {cb.Address(), offset, size};
+        bytes.resize(offset + size);
+        memory.ReadBlockUnsafe(cb.Address(), bytes.data() + offset, size);
     }
+    return true;
+}
+
+bool KeplerCompute::ProcessOutputMotionChain(const NativeQmdScheduler::Descriptor& qmd) {
     const OutputMotionDispatch current{
         .program = regs.code_loc.Address() + launch_description.program_start,
         .grid = {launch_description.grid_dim_x.Value(), launch_description.grid_dim_y.Value(),
                  launch_description.grid_dim_z.Value()},
         .block = {launch_description.block_dim_x.Value(), launch_description.block_dim_y.Value(),
                   launch_description.block_dim_z.Value()},
+        .publishes_completion = NativeQmdScheduler::PublishesCompletion(qmd),
     };
     const auto record = [&] {
         output_motion_recent[output_motion_recent_head] = current;
@@ -2093,59 +2117,92 @@ bool KeplerCompute::ProcessOutputMotionChain() {
         output_motion_recent_count =
             (std::min)(output_motion_recent_count + 1, static_cast<u32>(OutputMotionHistory));
     };
+    if (!OutputMotionReplacementEnabled() || indirect_compute || indirect_list_slot) {
+        output_motion_recent_count = 0;
+        return false;
+    }
+    const auto next = deferred_launches.size();
     if (const auto pass = DecodeOutputMotionPass()) {
-        const bool done = TryOutputMotionUpscale(*pass);
-        if (done) {
-            const bool chain_complete = !output_motion_chain.empty() &&
-                                        output_motion_skip_next == output_motion_chain.size();
-            if (output_motion_chain.empty() || output_motion_skip_next == 0) {
-                // No pass of the learned chain ran this frame, so the recent list holds a full
-                // copy of the current chain (the title and gameplay can use different programs).
+        // A partial match must run natively even if the output could be replaced.
+        if ((next == 0 || next == output_motion_chain.size()) && TryOutputMotionUpscale(*pass)) {
+            if (next == 0) {
                 LearnOutputMotionChain(current);
                 output_motion_chain_ready = !output_motion_chain.empty();
-            } else if (!chain_complete) {
-                // A partial skip leaves no complete chain in the recent list. Record one full
-                // frame without skipping so the next output pass can learn the current chain.
-                output_motion_chain_ready = false;
-            } else {
-                output_motion_chain_ready = true;
+                deferred_launches.reserve(output_motion_chain.size());
+                launch_constants.resize(output_motion_chain.size());
             }
-            output_motion_skip_next = 0;
+            if (next != 0) {
+                static bool logged{};
+                if (!std::exchange(logged, true)) {
+                    LOG_INFO(HW_GPU, "Skipping the {}-pass Hogwarts reconstruction network", next);
+                }
+            }
+            deferred_launches.clear();
             record();
             return true;
         }
         output_motion_chain_ready = false;
-        output_motion_skip_next = 0;
-        record();
-        return false;
-    }
-    bool skip{};
-    if (output_motion_chain_ready) {
-        if (output_motion_skip_next < output_motion_chain.size() &&
-            current == output_motion_chain[output_motion_skip_next]) {
-            ++output_motion_skip_next;
-            skip = true;
-        } else if (output_motion_skip_next != 0) {
-            // Never restart a partial match or learn from an interrupted sequence.
+    } else if (output_motion_chain_ready && !current.publishes_completion &&
+               next < output_motion_chain.size() && current == output_motion_chain[next]) {
+        if (!launch_constants[next].Capture(launch_description, memory_manager)) {
             output_motion_chain_ready = false;
-            output_motion_recent_count = 0;
-            output_motion_skip_next = 0;
+            record();
+            return false;
         }
-    } else {
-        output_motion_skip_next = 0;
-    }
-    record();
-    if (skip) {
-        static bool logged{};
-        if (!std::exchange(logged, true)) {
-            LOG_INFO(HW_GPU,
-                     "Output-resolution motion upscale: skipping the {}-pass reconstruction "
-                     "network",
-                     output_motion_chain.size());
-        }
+        deferred_launches.push_back(
+            {launch_description, regs.code_loc, regs.tic, regs.tsc, regs.tex_cb_index});
+        record();
         return true;
     }
+    record();
     return false;
+}
+
+bool KeplerCompute::DependsOnOutputMotionChain() const {
+    // A rejected replay must not suppress an unrelated launch. Check the program
+    // even if changed constants or dimensions now prevent output decoding.
+    const GPUVAddr program = regs.code_loc.Address() + launch_description.program_start;
+    return program == output_motion_program || DecodeOutputMotionPass().has_value() ||
+           std::any_of(output_motion_chain.begin(), output_motion_chain.end(),
+                       [program](const auto& entry) { return entry.program == program; });
+}
+
+bool KeplerCompute::ReplayOutputMotionChain() {
+    if (deferred_launches.empty()) {
+        return true;
+    }
+    output_motion_chain_ready = false;
+    const DeferredLaunch current{launch_description, regs.code_loc, regs.tic, regs.tsc,
+                                 regs.tex_cb_index};
+    const auto indirect = std::exchange(indirect_compute, std::nullopt);
+    const auto slot = std::exchange(indirect_list_slot, std::nullopt);
+    const auto restore = [&](const DeferredLaunch& saved) {
+        launch_description = saved.launch;
+        regs.code_loc = saved.code;
+        regs.tic = saved.tic;
+        regs.tsc = saved.tsc;
+        regs.tex_cb_index = saved.tex_cb_index;
+    };
+    SCOPE_EXIT {
+        replay_constants = nullptr;
+        restore(current);
+        indirect_compute = indirect;
+        indirect_list_slot = slot;
+        deferred_launches.clear();
+    };
+    for (size_t i = 0; i < deferred_launches.size(); ++i) {
+        restore(deferred_launches[i]);
+        replay_constants = &launch_constants[i];
+        try {
+            rasterizer->DispatchCompute();
+        } catch (const VideoCommon::FireEmblemUpscale::DispatchReplaced&) {
+            continue;
+        } catch (const Shader::Exception& error) {
+            LOG_ERROR(HW_GPU, "Output motion replay failed: {}", error.what());
+            return false;
+        }
+    }
+    return true;
 }
 
 bool KeplerCompute::TryScarletUpscale() {
