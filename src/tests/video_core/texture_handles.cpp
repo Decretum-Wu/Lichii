@@ -1068,6 +1068,174 @@ TEST_CASE("A dropped image atomic can be the index of another texture",
     CHECK(code.size() > 5);
 }
 
+namespace {
+// A handle in the table of c2 at 0x100, at the element index selects
+Value TableHandle(HandleProgram& shader, Value index) {
+    shader.env.cbuf_values.insert({{2, 0x100}, 0xabc});
+    const Value offset{shader.Emit(Opcode::ShiftLeftLogical32, {index, Value{3U}})};
+    return shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(offset, Value{0x100U})});
+}
+} // namespace
+
+TEST_CASE("An image write or atomic indexed by a dropped atomic is dropped",
+          "[video_core][texture_handles]") {
+    // The first atomic is dropped for its index. The second access selects its image with the
+    // atomic's result, straight or through other instructions; with zero for it, it would write
+    // the table's first image.
+    enum class Through { Nothing, StorageLoad, CompositeExtract, Phi };
+    const Opcode opcode{GENERATE(Opcode::BindlessImageWrite, Opcode::BindlessImageAtomicIAdd32)};
+    const Through through{
+        GENERATE(Through::Nothing, Through::StorageLoad, Through::CompositeExtract, Through::Phi)};
+    CAPTURE(opcode, static_cast<int>(through));
+    HandleProgram shader;
+    const IR::Inst* second{};
+    UseLoopCarriedHandle(shader, 160, false, [&](Value handle) -> IR::Inst& {
+        IR::Inst* const phi{shader.Emit(Opcode::Phi).Inst()};
+        phi->SetFlags(IR::Type::U32);
+        IR::Inst& atomic{AccessImage(shader, Opcode::BindlessImageAtomicIAdd32, handle)};
+        Value index{&atomic};
+        switch (through) {
+        case Through::Nothing:
+            break;
+        case Through::StorageLoad:
+            index = shader.Emit(Opcode::LoadStorage32, {Value{0U}, index});
+            break;
+        case Through::CompositeExtract:
+            index = shader.Emit(
+                Opcode::CompositeExtractU32x2,
+                {shader.Emit(Opcode::CompositeConstructU32x2, {Value{7U}, index}), Value{1U}});
+            break;
+        case Through::Phi:
+            // The previous iteration's result, in a cycle with itself.
+            phi->AddPhiOperand(&shader.block, Value{0U});
+            phi->AddPhiOperand(&shader.right, Value{phi});
+            phi->AddPhiOperand(&shader.right, index);
+            index = Value{phi};
+            break;
+        }
+        second = &AccessImage(shader, opcode, TableHandle(shader, index));
+        return atomic;
+    });
+    shader.Run();
+
+    CHECK(shader.program.info.image_descriptors.empty());
+    CHECK(second->GetOpcode() ==
+          (opcode == Opcode::BindlessImageWrite ? Opcode::Void : Opcode::Identity));
+}
+
+TEST_CASE("Image accesses indexed by dropped atomics are dropped one after another",
+          "[video_core][texture_handles]") {
+    // Two atomics and a write, each selecting its image with the atomic before it, after the first
+    // one, whose index comes later. The pass visits the latch before the header, so a link in the
+    // latch is seen before the one in the header that drops it.
+    const u32 links_in_header{GENERATE(0U, 1U, 2U, 3U)};
+    CAPTURE(links_in_header);
+    HandleProgram shader;
+    const IR::Inst* write{};
+    Value index;
+    const auto emit_links{[&](u32 begin, u32 end) {
+        for (u32 link = begin; link < end; ++link) {
+            const Value handle{TableHandle(shader, index)};
+            if (link < 2) {
+                index = Value{&AccessImage(shader, Opcode::BindlessImageAtomicIAdd32, handle)};
+            } else {
+                write = &AccessImage(shader, Opcode::BindlessImageWrite, handle);
+            }
+        }
+    }};
+    const std::vector<u32> code{EmitDoWhileLoop(
+        shader, true,
+        [&](Value handle) {
+            index = Value{&AccessImage(shader, Opcode::BindlessImageAtomicIAdd32, handle)};
+            emit_links(0, links_in_header);
+        },
+        [&] { emit_links(links_in_header, 3); })};
+
+    CHECK(shader.program.info.image_descriptors.empty());
+    CHECK(write->GetOpcode() == Opcode::Void);
+    CHECK(code.size() > 5);
+}
+
+TEST_CASE("An image access whose index does not come from a dropped atomic stays",
+          "[video_core][texture_handles]") {
+    // An array indexed by a register keeps its element, also where an atomic stores the dropped
+    // atomic's result; an array indexed by that result stays if it is only read.
+    const bool read_by_dropped{GENERATE(false, true)};
+    const Opcode opcode{
+        read_by_dropped ? Opcode::BindlessImageRead
+                        : GENERATE(Opcode::BindlessImageWrite, Opcode::BindlessImageAtomicIAdd32)};
+    CAPTURE(read_by_dropped, opcode);
+    HandleProgram shader;
+    const IR::Inst* access{};
+    Value index;
+    UseLoopCarriedHandle(shader, 160, false, [&](Value handle) -> IR::Inst& {
+        index = shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R5}});
+        IR::Inst& atomic{AccessImage(shader, Opcode::BindlessImageAtomicIAdd32, handle)};
+        IR::Inst& kept{AccessImage(shader, opcode,
+                                   TableHandle(shader, read_by_dropped ? Value{&atomic} : index))};
+        if (opcode == Opcode::BindlessImageAtomicIAdd32) {
+            kept.SetArg(2, Value{&atomic});
+        }
+        access = &kept;
+        return atomic;
+    });
+    shader.Run();
+
+    REQUIRE(shader.program.info.image_descriptors.size() == 1);
+    const auto& descriptor{shader.program.info.image_descriptors.front()};
+    CHECK(descriptor.cbuf_offset == 0x100);
+    CHECK(descriptor.count > 1);
+    CHECK(descriptor.is_written == !read_by_dropped);
+    REQUIRE_FALSE(access->Arg(0).IsEmpty());
+    if (!read_by_dropped) {
+        const IR::Inst* const element{access->Arg(0).InstRecursive()->Arg(0).InstRecursive()};
+        REQUIRE(element->GetOpcode() == Opcode::ShiftRightLogical32);
+        CHECK(element->Arg(0).InstRecursive()->Arg(0).Resolve() == index.Resolve());
+    }
+}
+
+TEST_CASE("A one-element image write whose index is a dropped atomic stays",
+          "[video_core][texture_handles]") {
+    // It uses no index, so the atomic's result doesn't change what it writes.
+    HandleProgram shader;
+    const IR::Inst* second{};
+    UseLoopCarriedHandle(shader, 160, false, [&](Value handle) -> IR::Inst& {
+        IR::Inst& atomic{AccessImage(shader, Opcode::BindlessImageAtomicIAdd32, handle)};
+        shader.env.cbuf_values.insert({{2, 0x3FF8}, 0xabc});
+        const Value offset{shader.Emit(Opcode::ShiftLeftLogical32, {Value{&atomic}, Value{3U}})};
+        second = &AccessImage(
+            shader, Opcode::BindlessImageWrite,
+            shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(offset, Value{0x3FF8U})}));
+        return atomic;
+    });
+    shader.Run();
+
+    REQUIRE(shader.program.info.image_descriptors.size() == 1);
+    CHECK(shader.program.info.image_descriptors.front().cbuf_offset == 0x3FF8);
+    CHECK(shader.program.info.image_descriptors.front().count == 1);
+    CHECK(second->GetOpcode() == Opcode::ImageWrite);
+}
+
+TEST_CASE("An image access indexed by an atomic of a one-element table keeps its index",
+          "[video_core][texture_handles]") {
+    HandleProgram shader;
+    const IR::Inst* second{};
+    IR::Inst& atomic{UseLoopCarriedHandle(shader, 0x3FF8, false, [&](Value handle) -> IR::Inst& {
+        IR::Inst& first{AccessImage(shader, Opcode::BindlessImageAtomicIAdd32, handle)};
+        second =
+            &AccessImage(shader, Opcode::BindlessImageWrite, TableHandle(shader, Value{&first}));
+        return first;
+    })};
+    shader.Run();
+
+    CHECK(shader.program.info.image_descriptors.size() == 2);
+    CHECK(atomic.GetOpcode() == Opcode::ImageAtomicIAdd32);
+    REQUIRE_FALSE(second->Arg(0).IsEmpty());
+    const IR::Inst* const element{second->Arg(0).InstRecursive()->Arg(0).InstRecursive()};
+    REQUIRE(element->GetOpcode() == Opcode::ShiftRightLogical32);
+    CHECK(element->Arg(0).InstRecursive()->Arg(0).Resolve() == Value{&atomic});
+}
+
 TEST_CASE("A constant buffer handle at an offset left unfolded selects its element",
           "[video_core][texture_handles]") {
     HandleProgram shader;

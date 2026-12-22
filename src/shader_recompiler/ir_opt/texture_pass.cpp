@@ -1651,8 +1651,10 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
 void WarnDroppedImageWrite(const IR::Inst& inst) {
     static std::atomic<int> warnings{};
     if (warnings.fetch_add(1, std::memory_order_relaxed) < 32) {
-        LOG_WARNING(Shader, "Bindless {} handle has an index defined after it: dropped",
-                    inst.GetOpcode());
+        LOG_WARNING(
+            Shader,
+            "Bindless {} indexed by a value defined after it or by a dropped atomic: dropped",
+            inst.GetOpcode());
     }
 }
 
@@ -1810,6 +1812,34 @@ void DropImageWrite(IR::Inst& inst) {
         inst.Invalidate();
     } else {
         inst.ReplaceUsesWith(IR::Value{0U});
+    }
+}
+
+using DroppedImageWrites = boost::container::small_vector<IR::Inst*, 4>;
+
+// Moves to to_drop the image writes and atomics whose array index depends on an atomic in it: its
+// result becomes zero, which would select another element. The search goes on through the
+// operands of other atomics, their handles among them, so it also finds what an access moved here
+// selects in turn. An array of storage images is always indexed by its tracked offset; only
+// sampled textures take the index of a handle program, and reading the wrong one changes no image.
+void DropImageWritesIndexedByDropped(TextureInstVector& to_replace, DroppedImageWrites& to_drop) {
+    if (to_drop.empty()) {
+        return;
+    }
+    const std::unordered_set<const IR::Inst*> dropped(to_drop.begin(), to_drop.end());
+    const auto is_dropped = [&dropped](const IR::Inst* inst) {
+        return dropped.contains(inst) ? std::optional{true} : std::nullopt;
+    };
+    std::unordered_set<const IR::Inst*> independent;
+    for (auto it = to_replace.begin(); it != to_replace.end();) {
+        if (it->cbuf.count > 1 && WritesStorageImage(IndexedInstruction(*it->inst)) &&
+            IR::BreadthFirstSearchPruned(it->cbuf.dynamic_offset, is_dropped, independent)) {
+            WarnDroppedImageWrite(*it->inst);
+            to_drop.push_back(it->inst);
+            it = to_replace.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 
@@ -2057,7 +2087,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     env.track_cache.clear();
     TextureInstVector to_replace;
     // Dropped once the pass is done: a tracked address can hold an atomic's result as its index.
-    boost::container::small_vector<IR::Inst*, 4> to_drop;
+    DroppedImageWrites to_drop;
     g_handle_programs = &program.info.handle_programs;
     g_program = &program;
     g_dominance.reset();
@@ -2080,6 +2110,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             }
         }
     }
+    DropImageWritesIndexedByDropped(to_replace, to_drop);
     // Sort instructions to visit textures by constant buffer index, then by offset
     std::ranges::sort(to_replace, [](const auto& a, const auto& b) {
         if (a.cbuf.index != b.cbuf.index) return a.cbuf.index < b.cbuf.index;
