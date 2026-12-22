@@ -4,6 +4,7 @@
 #include <array>
 #include <initializer_list>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -67,6 +68,7 @@ struct HandleProgram {
     IR::Program program;
     HandleEnvironment env;
     bool handle_table_arrays{true};
+    std::optional<u32> sampled_image_limit;
 
     HandleProgram() {
         program.stage = Shader::Stage::Fragment;
@@ -115,6 +117,9 @@ struct HandleProgram {
         Shader::HostTranslateInfo host;
         host.support_handle_table_arrays = handle_table_arrays;
         host.ApplyDescriptorLimitPolicy();
+        if (sampled_image_limit) {
+            host.max_per_stage_descriptor_sampled_images = *sampled_image_limit;
+        }
         Shader::Optimization::TexturePass(env, program, host);
     }
 
@@ -697,6 +702,71 @@ IR::Inst& AccessImage(HandleProgram& shader, Opcode opcode, Value handle,
 }
 } // namespace
 
+namespace {
+// The SPIR-V of a do-while loop: entry -> header -> latch -> header, latch -> exit. The handle is a
+// Phi of the header, which holds the instruction use emits; the latch reads the next handle at an
+// index it reads from another constant buffer word, or that only each invocation knows, after the
+// instructions latch_use emits.
+template <typename Use, typename LatchUse>
+std::vector<u32> EmitDoWhileLoop(HandleProgram& shader, bool invocation_index, Use&& use,
+                                 LatchUse&& latch_use) {
+    using NodeType = IR::AbstractSyntaxNode::Type;
+    IR::Block& entry{shader.block};
+    IR::Block& header{shader.left};
+    IR::Block& latch{shader.right};
+    IR::Block& exit{shader.merge};
+    entry.AddBranch(&header);
+    header.AddBranch(&latch);
+    latch.AddBranch(&header);
+    latch.AddBranch(&exit);
+    shader.program.blocks = {&entry, &header, &latch, &exit};
+    shader.program.post_order_blocks = {&exit, &latch, &header, &entry};
+    shader.program.syntax_list = {
+        {{.block = &entry}, NodeType::Block},
+        {{.block = &header}, NodeType::Block},
+        {{.loop{&latch, &latch, &exit}}, NodeType::Loop},
+        {{.block = &latch}, NodeType::Block},
+        {{.repeat{IR::U1{Value{false}}, &header, &exit}}, NodeType::Repeat},
+        {{.block = &exit}, NodeType::Block},
+        {{}, NodeType::Return},
+    };
+    shader.env.cbuf_values = {{{1, 0}, 0}, {{2, 160}, 0xabc}, {{2, 0x100}, 0xabc}};
+    const Value undefined{shader.Emit(Opcode::UndefU32)};
+    shader.insertion_block = &header;
+    const Value handle{shader.Emit(Opcode::Phi)};
+    handle.Inst()->SetFlags(IR::Type::U32);
+    use(handle);
+    shader.insertion_block = &latch;
+    latch_use();
+    const Value index{invocation_index ? shader.Emit(Opcode::SampleId)
+                                       : shader.Emit(Opcode::GetCbufU32, {Value{1U}, Value{0U}})};
+    const Value next{shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{160U})})};
+    handle.Inst()->AddPhiOperand(&entry, undefined);
+    handle.Inst()->AddPhiOperand(&latch, next);
+    shader.Run();
+    Shader::Optimization::CollectShaderInfoPass(shader.env, shader.program);
+    Shader::Profile profile{};
+    profile.supported_spirv = 0x00010300;
+    return Shader::Backend::SPIRV::EmitSPIRV(profile, shader.program);
+}
+
+template <typename Use>
+std::vector<u32> EmitDoWhileLoop(HandleProgram& shader, bool invocation_index, Use&& use) {
+    return EmitDoWhileLoop(shader, invocation_index, std::forward<Use>(use), [] {});
+}
+
+// Whether a SPIR-V module holds an instruction of an opcode.
+bool HasSpirvOpcode(const std::vector<u32>& code, u32 opcode) {
+    for (size_t word = 5; word < code.size(); word += code[word] >> 16) {
+        REQUIRE((code[word] >> 16) != 0);
+        if ((code[word] & 0xffff) == opcode) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
 TEST_CASE("A constant buffer index a loop reads after the texture takes the first element",
           "[video_core][texture_handles]") {
     HandleProgram shader;
@@ -851,9 +921,11 @@ TEST_CASE("An image write takes no first element of a word behind a load read af
     // The latch loads the next handle through a pointer it reads at an index: only the search
     // through loads finds that word. A read keeps its first element.
     const Opcode opcode{GENERATE(Opcode::BindlessImageWrite, Opcode::BindlessImageRead)};
+    const u32 base{GENERATE(160U, 0x3FF8U)};
+    CAPTURE(opcode, base);
     HandleProgram shader;
     MakeLoop(shader);
-    shader.env.cbuf_values = {{{2, 160}, 0xabc}};
+    shader.env.cbuf_values = {{{2, base}, 0xabc}};
     const Value undefined{shader.Emit(Opcode::UndefU32)};
     shader.insertion_block = &shader.left;
     const Value handle{shader.Emit(Opcode::Phi)};
@@ -862,7 +934,7 @@ TEST_CASE("An image write takes no first element of a word behind a load read af
     shader.insertion_block = &shader.right;
     const Value index{shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})};
     const Value pointer{
-        shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{160U})})};
+        shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{base})})};
     const Value next{shader.Emit(Opcode::LoadStorage32, {Value{0U}, pointer})};
     handle.Inst()->AddPhiOperand(&shader.block, undefined);
     handle.Inst()->AddPhiOperand(&shader.right, next);
@@ -873,7 +945,7 @@ TEST_CASE("An image write takes no first element of a word behind a load read af
         CHECK(access.GetOpcode() == Opcode::Void);
     } else {
         REQUIRE(shader.program.info.image_descriptors.size() == 1);
-        CHECK(shader.program.info.image_descriptors.front().cbuf_offset == 160);
+        CHECK(shader.program.info.image_descriptors.front().cbuf_offset == base);
         CHECK_FALSE(shader.program.info.image_descriptors.front().is_written);
     }
 }
@@ -906,6 +978,93 @@ TEST_CASE("An image write or atomic whose index comes after it takes no handle p
     CHECK(shader.program.info.handle_programs.empty());
     CHECK(access.GetOpcode() ==
           (opcode == Opcode::BindlessImageWrite ? Opcode::Void : Opcode::Identity));
+}
+
+TEST_CASE("An image write or atomic takes no single element whose index comes after it",
+          "[video_core][texture_handles]") {
+    // The table has room for one element from its base (16 bytes per descriptor the host allows):
+    // the address uses no index, but the element is still not the one the index names.
+    const Opcode opcode{GENERATE(Opcode::BindlessImageWrite, Opcode::BindlessImageAtomicIAdd32,
+                                 Opcode::BindlessImageRead)};
+    const bool low_limit{GENERATE(false, true)};
+    CAPTURE(opcode, low_limit);
+    const u32 base{low_limit ? 160U : 0x3FF8U};
+    HandleProgram shader;
+    if (low_limit) {
+        shader.sampled_image_limit = 1;
+    }
+    UseLoopCarriedHandle(shader, base, false, [&](Value handle) -> IR::Inst& {
+        return AccessImage(shader, opcode, handle);
+    });
+    shader.Run();
+
+    if (opcode == Opcode::BindlessImageRead) {
+        REQUIRE(shader.program.info.image_descriptors.size() == 1);
+        CHECK(shader.program.info.image_descriptors.front().count == 1);
+        CHECK(shader.program.info.image_descriptors.front().cbuf_offset == base);
+        CHECK_FALSE(shader.program.info.image_descriptors.front().is_written);
+    } else {
+        CHECK(shader.program.info.image_descriptors.empty());
+    }
+}
+
+TEST_CASE("A dropped image atomic can be the index of another texture",
+          "[video_core][texture_handles]") {
+    // The atomic's result selects the texture of a table: in the atomic's block, visited after
+    // it, or in the latch, which the pass visits before it.
+    const bool in_latch{GENERATE(false, true)};
+    const bool scaled{GENERATE(false, true)};
+    CAPTURE(in_latch, scaled);
+    HandleProgram shader;
+    const IR::Inst* sample{};
+    const auto sample_table{[&](Value atomic) {
+        const Value index{scaled ? shader.Emit(Opcode::ShiftLeftLogical32, {atomic, Value{3U}})
+                                 : atomic};
+        sample = &shader.Sample(
+            shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{0x100U})}));
+    }};
+    Value atomic;
+    const std::vector<u32> code{EmitDoWhileLoop(
+        shader, true,
+        [&](Value handle) {
+            atomic = Value{&AccessImage(shader, Opcode::BindlessImageAtomicIAdd32, handle)};
+            if (!in_latch) {
+                sample_table(atomic);
+            }
+        },
+        [&] {
+            if (in_latch) {
+                sample_table(atomic);
+            }
+        })};
+
+    CHECK(shader.program.info.image_descriptors.empty());
+    CHECK(atomic.Resolve() == Value{0U});
+    const auto& descriptor{shader.Descriptor(*sample)};
+    CHECK(descriptor.cbuf_index == 2);
+    CHECK(descriptor.cbuf_offset == 0x100);
+    CHECK(descriptor.count > 1);
+    CHECK(code.size() > 5);
+}
+
+TEST_CASE("A constant buffer handle at an offset left unfolded selects its element",
+          "[video_core][texture_handles]") {
+    HandleProgram shader;
+    shader.env.cbuf_values = {{{2, 160}, 0xabc}};
+    auto& sample{shader.Sample(
+        shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(Value{160U}, Value{8U})}))};
+    shader.Run();
+
+    const auto& descriptor{shader.Descriptor(sample)};
+    CHECK(descriptor.cbuf_offset == 160);
+    CHECK(descriptor.count > 1);
+    REQUIRE_FALSE(sample.Arg(0).IsEmpty());
+    const IR::Inst* const selection{sample.Arg(0).InstRecursive()};
+    REQUIRE(selection->GetOpcode() == Opcode::UMin32);
+    const IR::Inst* const element{selection->Arg(0).InstRecursive()};
+    REQUIRE(element->GetOpcode() == Opcode::ShiftRightLogical32);
+    CHECK(element->Arg(0).U32() == 8);
+    CHECK(element->Arg(1).U32() == 3);
 }
 
 TEST_CASE("An image write or atomic of a handle read from a storage buffer keeps its program",
@@ -1023,63 +1182,6 @@ TEST_CASE("An index that is a Phi of an earlier block indexes its texture array"
     REQUIRE_FALSE(sample.Arg(0).IsEmpty());
     CHECK(sample.Arg(0).InstRecursive()->GetOpcode() == Opcode::UMin32);
 }
-
-namespace {
-// The SPIR-V of a do-while loop: entry -> header -> latch -> header, latch -> exit. The handle is a
-// Phi of the header, which holds the instruction use emits; the latch reads the next handle at an
-// index it reads from another constant buffer word, or that only each invocation knows.
-template <typename Use>
-std::vector<u32> EmitDoWhileLoop(HandleProgram& shader, bool invocation_index, Use&& use) {
-    using NodeType = IR::AbstractSyntaxNode::Type;
-    IR::Block& entry{shader.block};
-    IR::Block& header{shader.left};
-    IR::Block& latch{shader.right};
-    IR::Block& exit{shader.merge};
-    entry.AddBranch(&header);
-    header.AddBranch(&latch);
-    latch.AddBranch(&header);
-    latch.AddBranch(&exit);
-    shader.program.blocks = {&entry, &header, &latch, &exit};
-    shader.program.post_order_blocks = {&exit, &latch, &header, &entry};
-    shader.program.syntax_list = {
-        {{.block = &entry}, NodeType::Block},
-        {{.block = &header}, NodeType::Block},
-        {{.loop{&latch, &latch, &exit}}, NodeType::Loop},
-        {{.block = &latch}, NodeType::Block},
-        {{.repeat{IR::U1{Value{false}}, &header, &exit}}, NodeType::Repeat},
-        {{.block = &exit}, NodeType::Block},
-        {{}, NodeType::Return},
-    };
-    shader.env.cbuf_values = {{{1, 0}, 0}, {{2, 160}, 0xabc}};
-    const Value undefined{shader.Emit(Opcode::UndefU32)};
-    shader.insertion_block = &header;
-    const Value handle{shader.Emit(Opcode::Phi)};
-    handle.Inst()->SetFlags(IR::Type::U32);
-    use(handle);
-    shader.insertion_block = &latch;
-    const Value index{invocation_index ? shader.Emit(Opcode::SampleId)
-                                       : shader.Emit(Opcode::GetCbufU32, {Value{1U}, Value{0U}})};
-    const Value next{shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{160U})})};
-    handle.Inst()->AddPhiOperand(&entry, undefined);
-    handle.Inst()->AddPhiOperand(&latch, next);
-    shader.Run();
-    Shader::Optimization::CollectShaderInfoPass(shader.env, shader.program);
-    Shader::Profile profile{};
-    profile.supported_spirv = 0x00010300;
-    return Shader::Backend::SPIRV::EmitSPIRV(profile, shader.program);
-}
-
-// Whether a SPIR-V module holds an instruction of an opcode.
-bool HasSpirvOpcode(const std::vector<u32>& code, u32 opcode) {
-    for (size_t word = 5; word < code.size(); word += code[word] >> 16) {
-        REQUIRE((code[word] >> 16) != 0);
-        if ((code[word] & 0xffff) == opcode) {
-            return true;
-        }
-    }
-    return false;
-}
-} // namespace
 
 TEST_CASE("A loop-carried handle whose index comes after the texture emits SPIR-V",
           "[video_core][texture_handles]") {

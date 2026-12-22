@@ -101,7 +101,7 @@ constexpr u32 DESCRIPTOR_SIZE_SHIFT = u32(std::countr_zero(DESCRIPTOR_SIZE));
 constexpr u32 DESCRIPTOR_MAX_COUNT = 1024;
 
 u32 DynamicDescriptorSizeShift(const IR::U32& dynamic_offset) {
-    const IR::Inst* const inst = dynamic_offset.InstRecursive();
+    const IR::Inst* const inst = dynamic_offset.TryInstRecursive();
     if (!inst || inst->GetOpcode() != IR::Opcode::ShiftLeftLogical32)
         return DESCRIPTOR_SIZE_SHIFT;
     const IR::Value shift = inst->Arg(1);
@@ -128,7 +128,7 @@ u32 DynamicDescriptorCount(u32 base_offset, u32 size_shift, u32 max_descriptors)
 // FLO (FindUMsb, or 31 minus it for FLO.SH) takes one of 32. Its -1 for no bit set is past any
 // count, so it takes the last element as it does in a longer array.
 u32 DynamicDescriptorIndexLimit(const IR::U32& dynamic_offset, u32 size_shift) {
-    const IR::Inst* const offset = dynamic_offset.InstRecursive();
+    const IR::Inst* const offset = dynamic_offset.TryInstRecursive();
     if (!offset || offset->GetOpcode() != IR::Opcode::ShiftLeftLogical32 ||
         !offset->Arg(1).IsImmediate() || offset->Arg(1).U32() != size_shift) {
         return ~0U;
@@ -1343,9 +1343,11 @@ thread_local std::optional<EmissionOrder> g_emission_order;
 // through a loop's Phi can reach a constant buffer read the loop makes after the instruction, and
 // the backend has no value for that index where the instruction uses it. An index emitted earlier
 // stays, also where it doesn't dominate the instruction (a read under the same condition as the
-// texture, in an earlier block). An address of one element uses no index.
+// texture, in an earlier block). An address of one element uses no index, but an image write or
+// atomic must not take that element for the one a later index names.
 bool DynamicOffsetEmittedBefore(const ConstBufferAddr& addr, const IR::Inst& inst) {
-    if (addr.count <= 1 || addr.dynamic_offset.IsEmpty() || addr.dynamic_offset.IsImmediate() ||
+    if ((addr.count <= 1 && !WritesStorageImage(IndexedInstruction(inst))) ||
+        addr.dynamic_offset.IsEmpty() || addr.dynamic_offset.IsImmediate() ||
         g_program == nullptr) {
         return true;
     }
@@ -2039,6 +2041,8 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     env.handle_cache.clear();
     env.track_cache.clear();
     TextureInstVector to_replace;
+    // Dropped once the pass is done: a tracked address can hold an atomic's result as its index.
+    boost::container::small_vector<IR::Inst*, 4> to_drop;
     g_handle_programs = &program.info.handle_programs;
     g_program = &program;
     g_dominance.reset();
@@ -2057,7 +2061,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             if (const std::optional texture_inst{MakeInst(env, block, inst, host_info)}) {
                 to_replace.push_back(*texture_inst);
             } else {
-                DropImageWrite(inst);
+                to_drop.push_back(&inst);
             }
         }
     }
@@ -2341,6 +2345,9 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                 PatchTexelFetch(*texture_inst.block, *texture_inst.inst, pixel_format);
             }
         }
+    }
+    for (IR::Inst* const inst : to_drop) {
+        DropImageWrite(*inst);
     }
 }
 
