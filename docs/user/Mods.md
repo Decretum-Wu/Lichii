@@ -16,7 +16,7 @@ For example, **Super Smash Bros. Ultimate** uses such a framework. See the relat
 2. Click **"Open Mod Data Location"**.
 3. Extract the mod into that folder.
 
-Each mod should be placed inside **its own subfolder**.
+Each mod should be placed inside **its own subfolder** (for Atmosphere-structured mods, copy the `exefs` and/or `romfs` folders from `atmosphere/contents/<TITLE_ID>` into that mod subfolder).
 
 ---
 
