@@ -101,4 +101,19 @@ TEST_CASE("Every applet gets gestures without a gap", "[hid][touch]") {
             CHECK(entry.state.sampling_number == newest - age);
         }
     }
+
+    // Another gesture ID starts the game's entries over, here while a finger is on the keyboard.
+    AutoPilotState finger{};
+    finger.count = 1;
+    finger.state[0].position = {.x = 400, .y = 300};
+    REQUIRE(touch.SetTouchScreenAutoPilotState(finger).IsSuccess());
+    update();
+    REQUIRE(touch.ActivateGesture(game, 1).IsSuccess());
+    REQUIRE(gestures(game).buffer_count == 1);
+    const auto& on_keyboard = gestures(keyboard).ReadCurrentEntry().state;
+    const auto& on_game = gestures(game).ReadCurrentEntry().state;
+    CHECK(on_keyboard.type == GestureType::Touch);
+    CHECK(on_game.type == GestureType::Idle);
+    CHECK(on_game.point_count == 0);
+    CHECK(on_game.sampling_number == on_keyboard.sampling_number);
 }

@@ -18,6 +18,22 @@
 namespace Service::HID {
 constexpr auto GestureUpdatePeriod = std::chrono::nanoseconds{4 * 1000 * 1000}; // (4ms, 1000Hz)
 
+namespace {
+
+/// The gesture an applet gets to see: an idle one without touch input. That one keeps the sampling
+/// number, as a gap would hang nn::hid::GetGestureStates.
+GestureState GestureForApplet(const AruidData& applet_data, const GestureState& state) {
+    if (applet_data.flag.enable_touchscreen) {
+        return state;
+    }
+    GestureState denied{};
+    denied.sampling_number = state.sampling_number;
+    denied.detection_count = state.detection_count;
+    return denied;
+}
+
+} // namespace
+
 TouchResource::TouchResource(Core::System& system_) : system{system_} {}
 
 TouchResource::~TouchResource() {
@@ -149,7 +165,8 @@ Result TouchResource::ActivateGesture(u64 aruid, u32 basic_gesture_id) {
         if (gesture_shared.gesture_lifo.buffer_count == 0) {
             touch_data.basic_gesture_id = basic_gesture_id;
 
-            gesture_shared.gesture_lifo.WriteNextEntry(gesture_state);
+            gesture_shared.gesture_lifo.WriteNextEntry(
+                GestureForApplet(*applet_data, gesture_state));
         }
     }
 
@@ -509,8 +526,8 @@ void TouchResource::OnTouchUpdate(s64 timestamp) {
 
     std::scoped_lock lock{*shared_mutex};
 
-    // Taking an update uses it up, so take it once for all applets. nn::hid::GetGestureStates starts
-    // over until the sampling numbers are consecutive, and hangs on an applet that missed one.
+    // Taking an update uses it up, so take it once for all applets. nn::hid::GetGestureStates
+    // starts over until the sampling numbers are consecutive, and hangs if an applet missed one.
     const bool has_gesture = gesture_ref_counter != 0 && gesture_handler.NeedsUpdate();
     if (has_gesture) {
         gesture_handler.UpdateGestureState(gesture_state, timestamp);
@@ -531,15 +548,9 @@ void TouchResource::OnTouchUpdate(s64 timestamp) {
         }
 
         if (has_gesture) {
-            auto& gesture_lifo = applet_data->shared_memory_format->gesture.gesture_lifo;
-            if (applet_data->flag.enable_touchscreen) {
-                gesture_lifo.WriteNextEntry(gesture_state);
-            } else {
-                GestureState denied{};
-                denied.sampling_number = gesture_state.sampling_number;
-                denied.detection_count = gesture_state.detection_count;
-                gesture_lifo.WriteNextEntry(denied);
-            }
+            auto& gesture_shared = applet_data->shared_memory_format->gesture;
+            gesture_shared.gesture_lifo.WriteNextEntry(
+                GestureForApplet(*applet_data, gesture_state));
         }
 
         if (touch_ref_counter != 0) {
