@@ -515,6 +515,12 @@ public:
     /// UpdateRenderTargets should be called before this
     Framebuffer* GetFramebuffer(u8 color_slots = 0xff);
 
+    /// Keep the draw framebuffer and its fast lookup intact across a color-only clear.
+    Framebuffer* GetColorClearFramebuffer(u32 slot) {
+        const auto id = GetFramebufferId(render_targets.ForColorClear(slot));
+        return &slot_framebuffers[id];
+    }
+
     [[nodiscard]] u64 RenderTargetsSerial() const noexcept {
         return render_targets_serial;
     }
