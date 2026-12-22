@@ -440,6 +440,7 @@ add_executable(tests
     input_common/amiibo_files.cpp
     input_common/calibration_configuration_job.cpp
     input_common/udp_release.cpp
+    input_common/udp_rumble.cpp
     input_common/joycon2link_direct_senders.cpp
 )
 
