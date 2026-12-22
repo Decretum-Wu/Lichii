@@ -1631,6 +1631,14 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
     };
 }
 
+void WarnDroppedImageWrite(const IR::Inst& inst) {
+    static std::atomic<int> warnings{};
+    if (warnings.fetch_add(1, std::memory_order_relaxed) < 32) {
+        LOG_WARNING(Shader, "Bindless {} handle has an index defined after it: dropped",
+                    inst.GetOpcode());
+    }
+}
+
 // The texture an instruction uses; empty for an image write or atomic to drop (DropImageWrite).
 std::optional<TextureInst> MakeInst(Environment& env, IR::Block* block, IR::Inst& inst,
                                     const HostTranslateInfo& host_info) {
@@ -1638,8 +1646,16 @@ std::optional<TextureInst> MakeInst(Environment& env, IR::Block* block, IR::Inst
     if (IsBindless(inst)) {
         const std::optional<ConstBufferAddr> track_addr{TrackCached(inst.Arg(0), env, host_info, block)};
 
+        const bool writes_image{WritesStorageImage(IndexedInstruction(inst))};
         if (track_addr && DynamicOffsetEmittedBefore(*track_addr, inst)) {
             addr = *track_addr;
+        } else if (track_addr && writes_image) {
+            // An index after the instruction means a loop carries the handle to it. A handle
+            // program gives one handle for all iterations and the search below another word:
+            // reading the wrong image is only a wrong value, but writing it changes an image the
+            // shader may never write.
+            WarnDroppedImageWrite(inst);
+            return std::nullopt;
         } else {
             // Read from a storage buffer (a handle table): computed for each draw.
             std::vector<u32> code;
@@ -1687,6 +1703,10 @@ std::optional<TextureInst> MakeInst(Environment& env, IR::Block* block, IR::Inst
                 }
                 ConstBufferAddr cbuf{*legacy};
                 const bool index_dropped{!DynamicOffsetEmittedBefore(cbuf, inst)};
+                if (index_dropped && writes_image) {
+                    WarnDroppedImageWrite(inst);
+                    return std::nullopt;
+                }
                 if (index_dropped) {
                     // Its index comes after the texture instruction: the first element.
                     cbuf.dynamic_offset = {};
@@ -1696,20 +1716,7 @@ std::optional<TextureInst> MakeInst(Environment& env, IR::Block* block, IR::Inst
                 // (a light table's address): that binds no texture.
                 const bool pointer_word{!ReachesOutsideLoads(inst.Arg(0), legacy_inst, block)};
                 static std::atomic<int> warnings{};
-                const bool log{warnings.fetch_add(1, std::memory_order_relaxed) < 32};
-                if ((track_addr || index_dropped) && WritesStorageImage(IndexedInstruction(inst))) {
-                    // Reading the wrong image is only a wrong value, but the first element, or a
-                    // word this search found instead of the refused one, may be an image the
-                    // shader never writes.
-                    if (log) {
-                        LOG_WARNING(Shader,
-                                    "Bindless {} handle not computable per draw (stopped at {}) "
-                                    "and its index is defined after it: dropped",
-                                    inst.GetOpcode(), g_handle_failure);
-                    }
-                    return std::nullopt;
-                }
-                if (log) {
+                if (warnings.fetch_add(1, std::memory_order_relaxed) < 32) {
                     LOG_WARNING(Shader,
                                 "Bindless {} handle not computable per draw (stopped at {}): "
                                 "taking cbuf{}+{:#x}{}{}",
