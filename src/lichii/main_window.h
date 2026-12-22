@@ -422,7 +422,6 @@ private slots:
     void OnTasStartStop();
     void OnTasRecord();
     void OnTasReset();
-    void OnToggleGraphicsAPI();
     void OnToggleDockedMode();
     void OnToggleGpuAccuracy();
     void OnToggleAdaptingFilter();

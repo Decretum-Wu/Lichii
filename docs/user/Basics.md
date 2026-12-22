@@ -12,7 +12,7 @@ The emulator is very demanding on hardware and requires a decent mid-range compu
 
 See [the requirements page](https://archive.is/sv83h) for recommended and minimum specs.
 
-The CPU must support FMA for an optimal gameplay experience. The GPU needs to support OpenGL 4.6 ([compatibility list](https://opengl.gpuinfo.org/)), or Vulkan 1.1 ([compatibility list](https://vulkan.gpuinfo.org/)).
+The CPU must support FMA for an optimal gameplay experience. The GPU needs to support Vulkan 1.1 ([compatibility list](https://vulkan.gpuinfo.org/)).
 
 If your GPU doesn't support or is just behind by a minor version, see Mesa environment variables below (*nix only).
 

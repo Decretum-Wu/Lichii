@@ -301,9 +301,6 @@ endif()
 cmake_dependent_option(ENABLE_RENHDRUM "Build RenHDrum controller output from source" ON
                        "RENHDRUM_SUPPORTED AND NOT LICHII_STATIC_ROOM" OFF)
 
-cmake_dependent_option(ENABLE_OPENGL "Enable OpenGL" ON "NOT (WIN32 AND ARCHITECTURE_arm64) AND NOT APPLE AND NOT ANDROID" OFF)
-mark_as_advanced(FORCE ENABLE_OPENGL)
-
 option(ENABLE_WEB_SERVICE "Enable web services (telemetry, etc.)" ON)
 option(ENABLE_WIFI_SCAN "Enable WiFi scanning" OFF)
 

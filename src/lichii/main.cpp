@@ -322,9 +322,6 @@ int main(int argc, char* argv[]) {
     QCoreApplication::setAttribute(Qt::AA_DisableWindowContextHelpButton);
 #endif
 
-    // Enables the core to make the qt created contexts current on std::threads
-    QCoreApplication::setAttribute(Qt::AA_DontCheckOpenGLContextThreadAffinity);
-
 #ifdef _WIN32
     // A native window (the render widget's, for the graphics surface) would otherwise make its
     // siblings native too: the loading screen and the game list, next to GRenderWindow. In

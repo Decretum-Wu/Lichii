@@ -853,11 +853,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
         Spotlight::StartupPrompt::Notify(this, Spotlight::StartupPrompt::Tone::Warning,
                                          tr("Broken Vulkan Installation Detected"),
                                          tr("Vulkan initialization failed during boot."));
-#ifdef HAS_OPENGL
-        Settings::values.renderer_backend = Settings::RendererBackend::OpenGL_GLSL;
-#else
         Settings::values.renderer_backend = Settings::RendererBackend::Null;
-#endif
 
         UpdateAPIText();
         renderer_status_action->setDisabled(true);
@@ -1583,26 +1579,17 @@ void MainWindow::InitializeWidgets() {
     const auto all = [](auto) { return true; };
     auto* renderer = make_submenu(quick_controls, tr("Renderer"), u"monitor");
     renderer_status_action = renderer->menuAction();
-    renderer->addAction(tr("Cycle renderer"), this, &MainWindow::OnToggleGraphicsAPI);
-    renderer->addSeparator();
     using Settings::RendererBackend;
     add_choices(
         renderer,
         in_order(ConfigurationShared::renderer_backend_texts_map,
-                 std::array{RendererBackend::Vulkan, RendererBackend::OpenGL_GLSL,
-                            RendererBackend::OpenGL_SPIRV, RendererBackend::OpenGL_GLASM}),
+                 std::array{RendererBackend::Vulkan}),
         Settings::values.renderer_backend,
         [this](auto value) {
             Settings::values.renderer_backend.SetValue(value);
             UpdateAPIText();
         },
-        [](auto value) {
-#ifndef HAS_OPENGL
-            return value == RendererBackend::Vulkan;
-#else
-            return value != RendererBackend::Null;
-#endif
-        });
+        [](auto value) { return value == RendererBackend::Vulkan; });
 
     auto* console = make_submenu(quick_controls, tr("Console mode"), u"game-controller");
     dock_status_action = console->menuAction();
@@ -4266,8 +4253,6 @@ void MainWindow::OnGameListRemoveFile(u64 program_id, QtCommon::Game::GameListRe
                                       const std::string& game_path) {
     const QString question = [target] {
         switch (target) {
-        case QtCommon::Game::GameListRemoveTarget::GlShaderCache:
-            return tr("Delete OpenGL Transferable Shader Cache?");
         case QtCommon::Game::GameListRemoveTarget::VkShaderCache:
             return tr("Delete Vulkan Transferable Shader Cache?");
         case QtCommon::Game::GameListRemoveTarget::AllShaderCache:
@@ -4289,8 +4274,6 @@ void MainWindow::OnGameListRemoveFile(u64 program_id, QtCommon::Game::GameListRe
     switch (target) {
     case QtCommon::Game::GameListRemoveTarget::VkShaderCache:
         QtCommon::Game::RemoveVulkanDriverPipelineCache(program_id);
-        [[fallthrough]];
-    case QtCommon::Game::GameListRemoveTarget::GlShaderCache:
         QtCommon::Game::RemoveTransferableShaderCache(program_id, target);
         break;
     case QtCommon::Game::GameListRemoveTarget::AllShaderCache:
@@ -6326,34 +6309,6 @@ void MainWindow::OnToggleAdaptingFilter() {
         filter = Settings::EnumMetadata<Settings::ScalingFilter>::GetFirst();
     Settings::values.scaling_filter.SetValue(filter);
     UpdateFilterText();
-}
-
-void MainWindow::OnToggleGraphicsAPI() {
-    if (PcTrial::SettingsLocked()) {
-        return;
-    }
-    auto api = Settings::values.renderer_backend.GetValue();
-    switch (api) {
-#ifdef HAS_OPENGL
-    case Settings::RendererBackend::Vulkan:
-        api = Settings::RendererBackend::OpenGL_GLSL;
-        break;
-    case Settings::RendererBackend::OpenGL_GLSL:
-        api = Settings::RendererBackend::OpenGL_GLASM;
-        break;
-    case Settings::RendererBackend::OpenGL_GLASM:
-        api = Settings::RendererBackend::OpenGL_SPIRV;
-        break;
-    case Settings::RendererBackend::OpenGL_SPIRV:
-#endif
-    case Settings::RendererBackend::Null:
-        api = Settings::RendererBackend::Vulkan;
-        break;
-    default:
-        break;
-    }
-    Settings::values.renderer_backend.SetValue(api);
-    UpdateAPIText();
 }
 
 void MainWindow::OnConfigurePerGame() {
