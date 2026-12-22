@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/device_memory.h"
@@ -489,6 +490,30 @@ TEST_CASE("A graphics program the recompiler rejects on first sight skips draws"
     }
     CHECK(ShaderCacheTestAccess::IsRejected(*fixture.cache, fixture.device_page,
                                             fixture.program_region));
+}
+
+TEST_CASE("A graphics program without an end marker that jumps far away skips draws",
+          "[shader_invalidation]") {
+    // The page again 6 MiB on, where the program jumps to an EXIT. Its unused bit 20 is set, so the
+    // search for the program's end does not take it for one, and the cache analyses the program.
+    // The size it would hash and watch is the whole 6 MiB.
+    constexpr u32 far = 0x600000;
+    constexpr u64 exit = 0xE30000000007000FULL | (1ULL << 20);
+    const bool jumps_far = GENERATE(true, false);
+    CAPTURE(jumps_far);
+    GraphicsProgramFixture fixture;
+    fixture.memory.Map(fixture.program_region + far, fixture.device_page, 0x1000,
+                       Tegra::PTEKind::PITCH, false);
+    const u64 jump = 0xE21000000007000FULL | (u64{(jumps_far ? far : 0U) + 0x108} << 20);
+    std::memset(fixture.page, 0, 0x1000);
+    std::memcpy(fixture.page + 8, &jump, sizeof(jump));
+    std::memcpy(fixture.page + 0x108, &exit, sizeof(exit));
+
+    bool valid = false;
+    CHECK_NOTHROW(valid = fixture.Refresh(true));
+    CHECK(valid == !jumps_far);
+    CHECK(ShaderCacheTestAccess::IsRejected(*fixture.cache, fixture.device_page,
+                                            fixture.program_region) == jumps_far);
 }
 
 TEST_CASE("Shader OnCacheInvalidation waits only on overlapping async translation builds",

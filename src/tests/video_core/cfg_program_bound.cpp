@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
+#include <functional>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -12,12 +14,16 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/common_types.h"
+#include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/maxwell/control_flow.h"
 #include "shader_recompiler/frontend/maxwell/decode.h"
 #include "shader_recompiler/frontend/maxwell/opcodes.h"
+#include "shader_recompiler/frontend/maxwell/translate_program.h"
+#include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/object_pool.h"
+#include "shader_recompiler/profile.h"
 #include "video_core/shader_environment.h"
 #include "video_core/stage_cache.h"
 
@@ -34,6 +40,19 @@ constexpr u64 Exit = 0xE30000000007000FULL; // EXIT, unconditional
 constexpr u64 Branch(u32 pc, u32 target) {
     const u32 offset = target - (pc + 8);
     return 0xE24000000007000FULL | (u64{offset & 0xFFFFFF} << 20);
+}
+
+constexpr u64 Return = 0xE32000000007000FULL; // RET, unconditional
+
+/// JCAL, to `target` whatever the distance.
+constexpr u64 AbsoluteCall(u32 target) {
+    return 0xE220000000000040ULL | (u64{target} << 20);
+}
+
+/// CAL, to `target` from an instruction at `pc`.
+constexpr u64 Call(u32 pc, u32 target) {
+    const u32 offset = target - (pc + 8);
+    return 0xE260000000000040ULL | (u64{offset & 0xFFFFFF} << 20);
 }
 
 /// Instruction slots control flow analysis reads in a window of `bytes`: every fourth 8-byte slot
@@ -53,7 +72,7 @@ public:
         stage = Shader::Stage::Compute;
     }
     u64 ReadInstruction(u32 address) override {
-        if (++reads > ReadCap) {
+        if (++reads > read_cap) {
             throw std::runtime_error("analysis ran past every bound");
         }
         for (const auto& [at, word] : words) {
@@ -61,7 +80,7 @@ public:
                 return word;
             }
         }
-        return Nop;
+        return code ? code(address).value_or(Nop) : Nop;
     }
     u32 ProgramSizeLimit() const override {
         return limit;
@@ -102,7 +121,9 @@ public:
     void Dump(u64, u64) override {}
 
     std::array<std::pair<std::optional<u32>, u64>, 2> words{};
+    std::function<std::optional<u64>(u32 address)> code; // where words has none
     u32 limit{MAX_PROGRAM_SIZE};
+    u64 read_cap{ReadCap};
     u64 reads{};
 };
 
@@ -175,6 +196,9 @@ TEST_CASE("The test programs' instruction words decode as intended", "[shader][c
     CHECK(Shader::Maxwell::Decode(Nop) == Opcode::NOP);
     CHECK(Shader::Maxwell::Decode(Exit) == Opcode::EXIT);
     CHECK(Shader::Maxwell::Decode(Branch(0x108, 0x8)) == Opcode::BRA);
+    CHECK(Shader::Maxwell::Decode(Return) == Opcode::RET);
+    CHECK(Shader::Maxwell::Decode(AbsoluteCall(0x700008)) == Opcode::JCAL);
+    CHECK(Shader::Maxwell::Decode(Call(0x8, 0x108)) == Opcode::CAL);
 }
 
 TEST_CASE("Control flow analysis of a program with no exit stops at the program size limit",
@@ -215,6 +239,91 @@ TEST_CASE("Control flow analysis refuses a branch to before the program's start"
     env.words[1] = {0x8u, Exit};
     CHECK_THROWS_AS(Analyze(env, 0x100), Shader::RuntimeError);
     CHECK(env.reads < 16);
+}
+
+TEST_CASE("A program that calls a library more than its size limit away is translated",
+          "[shader][control_flow]") {
+    // Mesa's nouveau compiler divides integers by a variable with an absolute call to a library at
+    // the top of the code heap, which grows to 8 MiB with the programs below it.
+    constexpr u32 Library = 0x7FF008;
+    constexpr u32 Quotient = 0x1234567;
+    NopMemory env;
+    env.code = [](u32 address) -> std::optional<u64> {
+        switch (address) {
+        case 0x8: // LDC.64 R2, c[0x0][0x110]: a storage buffer address
+            return 0xEF90000000000000ULL | (5ULL << 48) | (0x110ULL << 20) | (0xFFULL << 8) | 2;
+        case 0x10:
+            return AbsoluteCall(Library);
+        case 0x18: // STG.E [R2], R0
+            return 0xEED8000000000000ULL | (4ULL << 48) | (1ULL << 45) | (7ULL << 16) | (2ULL << 8);
+        case 0x28:
+            return Exit;
+        case Library: // MOV32I R0, Quotient
+            return 0x0100000000000000ULL | (u64{Quotient} << 20) | (7ULL << 16) | (0xFULL << 12);
+        case Library + 8:
+            return Return;
+        default:
+            return std::nullopt;
+        }
+    };
+    Shader::ObjectPool<Shader::IR::Inst> inst_pool{8192};
+    Shader::ObjectPool<Shader::IR::Block> block_pool{32};
+    Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_pool{32};
+    Shader::Maxwell::Flow::CFG cfg{env, flow_pool, 0};
+    CHECK(cfg.Functions().size() == 2);
+    Shader::IR::Program program{
+        Shader::Maxwell::TranslateProgram(inst_pool, block_pool, env, cfg, {})};
+    Shader::Profile profile{};
+    profile.supported_spirv = 0x00010300;
+    const std::vector<u32> spirv{Shader::Backend::SPIRV::EmitSPIRV(profile, program)};
+    CHECK(std::ranges::find(spirv, Quotient) != spirv.end());
+}
+
+TEST_CASE("Calls through garbage share one analysis limit", "[shader][control_flow]") {
+    // Each function calls another 64 KiB on and returns after 32 KiB of NOPs, without end: no
+    // function is near the limit, and neither is the main program.
+    NopMemory env;
+    env.code = [](u32 address) -> std::optional<u64> {
+        switch (address % 0x10000) {
+        case 0x8:
+            return AbsoluteCall(address + 0x10000);
+        case 0x8000 - 8:
+            return address < 0x10000 ? Exit : Return;
+        default:
+            return std::nullopt;
+        }
+    };
+    CHECK_THROWS_AS(Analyze(env, 0), Shader::RuntimeError);
+    CHECK(env.reads == InstructionReads(MAX_PROGRAM_SIZE));
+}
+
+TEST_CASE("Functions that overlap share one analysis limit", "[shader][control_flow]") {
+    // 5,000 calls of the next instruction, then an EXIT: 53 KiB of code, but every function runs
+    // to the EXIT, 12.5 million instructions in all.
+    NopMemory env;
+    env.code = [](u32 address) -> std::optional<u64> {
+        const u32 slot = InstructionReads(address / 32 * 32) + address % 32 / 8 - 1;
+        const u32 next = address % 32 == 24 ? address + 16 : address + 8;
+        return slot < 5000 ? AbsoluteCall(next) : Exit;
+    };
+    CHECK_THROWS_AS(Analyze(env, 0), Shader::RuntimeError);
+    CHECK(env.reads == InstructionReads(MAX_PROGRAM_SIZE));
+}
+
+TEST_CASE("Predicated instructions count once towards the analysis limit",
+          "[shader][control_flow]") {
+    // The analysis reads each twice: it ends the block before it, then starts one with it.
+    static constexpr u64 PredicatedNop = Nop & ~0xF0000ULL; // @P0
+    NopMemory env;
+    env.read_cap = 2 * ReadCap;
+    env.code = [](u32 address) -> std::optional<u64> {
+        if (address == MAX_PROGRAM_SIZE - 8) {
+            return Exit;
+        }
+        return address % 64 == 8 ? std::optional{PredicatedNop} : std::nullopt;
+    };
+    CHECK_NOTHROW(Analyze(env, 0));
+    CHECK(env.reads > InstructionReads(MAX_PROGRAM_SIZE));
 }
 
 TEST_CASE("An environment that bounds its own reads can raise the analysis limit",

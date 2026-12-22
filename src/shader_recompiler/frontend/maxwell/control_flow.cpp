@@ -186,10 +186,17 @@ Function::Function(ObjectPool<Block>& block_pool, Location start_address)
     label.block->branch_false = nullptr;
 }
 
+// The instructions in this many bytes of code: every fourth 8-byte word is a scheduling word.
+static constexpr u32 NumInstructions(u32 bytes) {
+    return bytes / 32 * 3;
+}
+
 CFG::CFG(Environment& env_, ObjectPool<Block>& block_pool_, Location start_address,
          bool exits_to_dispatcher_)
     : env{env_}, block_pool{block_pool_}, program_start{start_address},
-      program_size_limit{env_.ProgramSizeLimit()}, exits_to_dispatcher{exits_to_dispatcher_} {
+      program_size_limit{env_.ProgramSizeLimit()},
+      instructions_left{NumInstructions(program_size_limit)},
+      exits_to_dispatcher{exits_to_dispatcher_} {
     if (exits_to_dispatcher) {
         dispatch_block = block_pool.Create(Block{});
         dispatch_block->begin = {};
@@ -273,15 +280,20 @@ bool CFG::InspectVisitedBlocks(FunctionId function_id, const Label& label) {
 }
 
 CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Location pc) {
-    // A program with no reachable exit would otherwise be analyzed on through memory without
-    // bound. An address before the start is rejected on its own: an environment can raise the
-    // limit to the largest size, past which the subtraction's wrap no longer reaches.
-    if (pc.Offset() < program_start.Offset() ||
-        pc.Offset() - program_start.Offset() >= program_size_limit) {
-        throw RuntimeError("Program analysis reached {:#x}, outside {:#x} bytes from its start "
-                           "{:#x}",
-                           pc.Offset(), program_size_limit, program_start.Offset());
+    if (pc.Offset() < program_start.Offset()) {
+        throw RuntimeError("Program analysis reached {:#x}, before its start {:#x}", pc.Offset(),
+                           program_start.Offset());
     }
+    // A program with no reachable exit would otherwise be analyzed on through memory without
+    // bound. The bound is on the instructions read in all functions, not on the distance: Mesa's
+    // nouveau compiler calls its division library with JCAL, up to 8 MiB past the program, and a
+    // distance from each function's entry would let garbage calls open one window after another.
+    if (instructions_left == 0) {
+        throw RuntimeError("Program analysis from {:#x} reached {:#x} with more than {:#x} bytes "
+                           "of code",
+                           program_start.Offset(), pc.Offset(), program_size_limit);
+    }
+    --instructions_left;
     const Instruction inst{env.ReadInstruction(pc.Offset())};
     const Opcode opcode{Decode(inst.raw)};
     switch (opcode) {
@@ -381,6 +393,8 @@ void CFG::AnalyzeCondInst(Block* block, FunctionId function_id, Location pc,
         block->cond = IR::Condition{true};
         block->branch_true = AddLabel(block, block->stack, pc, function_id);
         block->branch_false = nullptr;
+        // Counted when that label is analyzed
+        ++instructions_left;
         return;
     }
     // Create a virtual block and a conditional block
