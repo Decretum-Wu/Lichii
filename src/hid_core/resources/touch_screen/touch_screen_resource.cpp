@@ -18,9 +18,7 @@
 namespace Service::HID {
 constexpr auto GestureUpdatePeriod = std::chrono::nanoseconds{4 * 1000 * 1000}; // (4ms, 1000Hz)
 
-TouchResource::TouchResource(Core::System& system_) : system{system_} {
-    m_set_sys = system.ServiceManager().GetService<Service::Set::ISystemSettingsServer>("set:sys");
-}
+TouchResource::TouchResource(Core::System& system_) : system{system_} {}
 
 TouchResource::~TouchResource() {
     Finalize();
@@ -50,7 +48,9 @@ Result TouchResource::ActivateTouch() {
     }
 
     Set::TouchScreenMode touch_mode{Set::TouchScreenMode::Standard};
-    m_set_sys->GetTouchScreenMode(&touch_mode);
+    const auto set_sys =
+        system.ServiceManager().GetService<Service::Set::ISystemSettingsServer>("set:sys");
+    set_sys->GetTouchScreenMode(&touch_mode);
     default_touch_screen_mode = static_cast<Core::HID::TouchScreenModeForNx>(touch_mode);
 
     global_ref_counter++;
@@ -509,6 +509,13 @@ void TouchResource::OnTouchUpdate(s64 timestamp) {
 
     std::scoped_lock lock{*shared_mutex};
 
+    // Taking an update uses it up, so take it once for all applets. nn::hid::GetGestureStates starts
+    // over until the sampling numbers are consecutive, and hangs on an applet that missed one.
+    const bool has_gesture = gesture_ref_counter != 0 && gesture_handler.NeedsUpdate();
+    if (has_gesture) {
+        gesture_handler.UpdateGestureState(gesture_state, timestamp);
+    }
+
     for (std::size_t aruid_index = 0; aruid_index < AruidIndexMax; aruid_index++) {
         const auto* applet_data = applet_resource->GetAruidDataByIndex(aruid_index);
         TouchAruidData& data = aruid_data[aruid_index];
@@ -523,14 +530,15 @@ void TouchResource::OnTouchUpdate(s64 timestamp) {
             data.aruid = applet_data->aruid;
         }
 
-        if (gesture_ref_counter != 0) {
-            if (!applet_data->flag.enable_touchscreen) {
-                gesture_state = {};
-            }
-            if (gesture_handler.NeedsUpdate()) {
-                gesture_handler.UpdateGestureState(gesture_state, timestamp);
-                auto& gesture_shared = applet_data->shared_memory_format->gesture;
-                gesture_shared.gesture_lifo.WriteNextEntry(gesture_state);
+        if (has_gesture) {
+            auto& gesture_lifo = applet_data->shared_memory_format->gesture.gesture_lifo;
+            if (applet_data->flag.enable_touchscreen) {
+                gesture_lifo.WriteNextEntry(gesture_state);
+            } else {
+                GestureState denied{};
+                denied.sampling_number = gesture_state.sampling_number;
+                denied.detection_count = gesture_state.detection_count;
+                gesture_lifo.WriteNextEntry(denied);
             }
         }
 
