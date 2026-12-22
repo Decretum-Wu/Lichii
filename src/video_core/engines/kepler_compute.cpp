@@ -2190,6 +2190,7 @@ bool KeplerCompute::ReplayOutputMotionChain() {
         indirect_list_slot = slot;
         deferred_launches.clear();
     };
+    bool success = true;
     for (size_t i = 0; i < deferred_launches.size(); ++i) {
         restore(deferred_launches[i]);
         replay_constants = &launch_constants[i];
@@ -2199,10 +2200,10 @@ bool KeplerCompute::ReplayOutputMotionChain() {
             continue;
         } catch (const Shader::Exception& error) {
             LOG_ERROR(HW_GPU, "Output motion replay failed: {}", error.what());
-            return false;
+            success = false;
         }
     }
-    return true;
+    return success;
 }
 
 bool KeplerCompute::TryScarletUpscale() {

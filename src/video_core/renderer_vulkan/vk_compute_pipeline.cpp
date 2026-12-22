@@ -571,6 +571,9 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
             return 0;
         }
         GPUVAddr base = read_u64(descriptor_addr);
+        if (desc.is_bindless_cbuf) {
+            base = (base & 0x00001fffffffffffULL) << 4;
+        }
         if (base != 0 && desc.indirect_offset != ~0U) {
             base = read_u64(base + desc.indirect_offset);
         }

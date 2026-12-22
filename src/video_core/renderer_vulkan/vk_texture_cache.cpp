@@ -2492,6 +2492,9 @@ bool TextureCacheRuntime::ReduceMotion(ImageView& motion, std::array<u32, 2> siz
                 .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
                 .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
             });
+            if (!next.image || next.image.IsUnbacked()) {
+                return false;
+            }
             next.view = device.GetLogical().CreateImageView(VkImageViewCreateInfo{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                 .image = *next.image,
