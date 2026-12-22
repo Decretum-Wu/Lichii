@@ -8,6 +8,7 @@ add_executable(tests
     common/atomic_ref.cpp
     common/thread_worker.cpp
     lichii/vibration_strengths.cpp
+    lichii/vulkan_device_selection.cpp
     core/guest_ns_to_host_ns.cpp
     lichii_cmd/display_target.cpp
     lichii_cmd/key_script.cpp

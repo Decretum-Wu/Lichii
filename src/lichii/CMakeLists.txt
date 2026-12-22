@@ -194,6 +194,7 @@ add_executable(lichii
     configuration/shared_widget.cpp
     configuration/shared_widget.h
     configuration/vibration_strengths.h
+    configuration/vulkan_device_selection.h
     debugger/console.cpp
     debugger/console.h
     debugger/controller.cpp
