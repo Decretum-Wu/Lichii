@@ -3664,6 +3664,7 @@ struct RasterizerVulkan::UnlentDispatch {
     std::optional<u32> list_slot;
     std::optional<u32> publish_collision_index;
     boost::container::small_vector<VideoCommon::Nx2UnlentListCopy<VkBuffer>, 4> list_copies;
+    ComputeStorageWrites written_storage_buffers;
     std::optional<VideoCommon::Nx2UnlentReadDownload<VkBuffer, StagingBufferRef>> early_download;
     u64 position{};
 
@@ -3671,6 +3672,29 @@ struct RasterizerVulkan::UnlentDispatch {
         rasterizer->PlayUnlentDispatch(*this);
     }
 };
+
+void RasterizerVulkan::CollectComputeStorageWrites(ComputeStorageWrites& writes) const {
+    writes.clear();
+    buffer_cache.ForEachWrittenComputeStorageBuffer(
+        [&writes](const Buffer& buffer, u64 offset, DAddr device_addr, GPUVAddr gpu_addr, u32 size,
+                  bool exact_size) {
+            writes.push_back(ComputeStorageWrite{
+                .buffer = buffer.Handle(),
+                .buffer_offset = offset,
+                .device_addr = device_addr,
+                .gpu_addr = gpu_addr,
+                .size = size,
+                .exact_size = exact_size,
+            });
+        });
+}
+
+void RasterizerVulkan::SyncComputeStorageWrites(const ComputeStorageWrites& writes) {
+    for (const ComputeStorageWrite& write : writes) {
+        texture_cache.SyncComputeStorageWrite(write.buffer, write.buffer_offset, write.device_addr,
+                                              write.gpu_addr, write.size, write.exact_size);
+    }
+}
 
 bool RasterizerVulkan::TryUnlendDispatch() {
     using Lent = VideoCommon::GpuSplit::DispatchLent;
@@ -3813,6 +3837,7 @@ bool RasterizerVulkan::TryUnlendDispatch() {
                     const BufferArena::Collect collect{dispatch.half.commands};
                     pipeline->ConfigureBack(*kepler_compute, *gpu_memory, buffer_cache,
                                             dispatch.half, UnlendCapture());
+                    CollectComputeStorageWrites(dispatch.written_storage_buffers);
                     if (indirect_address) {
                         const auto [buffer, offset] =
                             VideoCommon::ObtainIndirectBuffer(buffer_cache, *indirect_address);
@@ -3922,6 +3947,7 @@ void RasterizerVulkan::PlayUnlentDispatch(UnlentDispatch& dispatch) {
             scheduler.TraceGpuWork(cmdbuf, pipeline->ShaderHash(), 0, {},
                                    [&] { cmdbuf.DispatchIndirect(buffer, offset); });
         });
+        SyncComputeStorageWrites(dispatch.written_storage_buffers);
         if (dispatch.publish_collision_index) {
             texture_cache.PublishComputeCollisionImage(*dispatch.publish_collision_index);
         }
@@ -3963,6 +3989,7 @@ void RasterizerVulkan::PlayUnlentDispatch(UnlentDispatch& dispatch) {
         scheduler.TraceGpuWork(cmdbuf, pipeline->ShaderHash(), 0, grid,
                                [&] { cmdbuf.Dispatch(grid[0], grid[1], grid[2]); });
     });
+    SyncComputeStorageWrites(dispatch.written_storage_buffers);
     if (marked_effects) {
         // The deferred native binding may follow DLSS's command buffer bindings.
         scheduler.InvalidateState();
@@ -4043,6 +4070,8 @@ void RasterizerVulkan::DispatchCompute() {
     case ComputePipeline::ConfigureResult::Skipped:
         return;
     }
+    ComputeStorageWrites written_storage_buffers;
+    CollectComputeStorageWrites(written_storage_buffers);
     SCOPE_EXIT {
         if (!frame_dump.Capturing()) {
             return;
@@ -4131,6 +4160,7 @@ void RasterizerVulkan::DispatchCompute() {
         if (Tegra::Nx2ListIndirect::Stats::g_check) {
             slots.CheckDispatch(*list_slot);
         }
+        SyncComputeStorageWrites(written_storage_buffers);
         {
             VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::ComputeDownloads};
             buffer_cache.NoteWorkRecorded(true);
@@ -4157,6 +4187,7 @@ void RasterizerVulkan::DispatchCompute() {
                 cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
             });
         });
+        SyncComputeStorageWrites(written_storage_buffers);
         {
             VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::ComputeDownloads};
             buffer_cache.NoteWorkRecorded(true);
@@ -4221,6 +4252,9 @@ void RasterizerVulkan::DispatchCompute() {
             TextureCacheRuntime::CopyByteAddressedShadow(cmdbuf, *byte_addressed_shadow, true);
         }
     });
+    if (!replacement) {
+        SyncComputeStorageWrites(written_storage_buffers);
+    }
     if (replacement || marked_effects) {
         // The deferred native binding may follow DLSS's command buffer bindings.
         scheduler.InvalidateState();
@@ -7093,7 +7127,7 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
             const u64 bpp = image_operand.bytes_per_pixel;
             const auto level = static_cast<u32>(copy.image_subresource.base_level);
             if (!IsD24S8DmaLayout(bpp * copy_info.length_x, buffer_operand.pitch,
-                                  bpp * image_operand.params.origin.x.Value()) ||
+                                  bpp * image_operand.OriginX()) ||
                 buffer_operand.address % 4 != 0 || image->OutOfMemory() ||
                 level >= image->HostMipLevels() ||
                 copy.image_extent.height > copy.buffer_image_height ||

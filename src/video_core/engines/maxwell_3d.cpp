@@ -157,6 +157,8 @@ void Maxwell3D::InitializeRegisterDefaults() {
     regs.gl_front_face = Maxwell3D::Regs::FrontFace::ClockWise;
     regs.polygon_mode_back = Maxwell3D::Regs::PolygonMode::Fill;
     regs.polygon_mode_front = Maxwell3D::Regs::PolygonMode::Fill;
+    regs.rt_layer.control.Assign(
+        static_cast<u32>(Maxwell3D::Regs::RtLayer::Control::GeometryShaderSelectsLayer));
 
     shadow_state = regs;
 }

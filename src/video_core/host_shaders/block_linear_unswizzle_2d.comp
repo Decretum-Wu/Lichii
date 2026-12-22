@@ -109,6 +109,10 @@ uvec4 ReadTexel(uint offset) {
 }
 
 void main() {
+    const ivec3 coord = ivec3(gl_GlobalInvocationID) + destination;
+    if (any(greaterThanEqual(coord, imageSize(output_image)))) {
+        return;
+    }
     uvec3 pos = gl_GlobalInvocationID + origin;
     pos.x <<= bytes_per_block_log2;
 
@@ -125,6 +129,5 @@ void main() {
     offset += swizzle;
 
     const uvec4 texel = ReadTexel(offset);
-    const ivec3 coord = ivec3(gl_GlobalInvocationID) + destination;
     imageStore(output_image, coord, texel);
 }

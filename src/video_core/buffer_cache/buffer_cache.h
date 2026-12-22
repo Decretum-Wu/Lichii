@@ -2623,6 +2623,7 @@ void BufferCache<P>::UnbindComputeStorageBuffers() {
     channel_state->enabled_compute_storage_buffers = 0;
     channel_state->written_compute_storage_buffers = 0;
     channel_state->native_compute_storage_buffers = 0;
+    channel_state->exact_compute_storage_write_marks = 0;
     channel_state->image_compute_texture_buffers = 0;
 }
 
@@ -2671,6 +2672,9 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
         const GPUVAddr decoded_addr = (raw_desc & 0x00001fffffffffffULL) << 4;
         const u64 decoded_size = ((raw_desc >> 45) & 0x3ffffULL) << 4;
         channel_state->native_compute_storage_buffers &= ~(u64{1} << ssbo_index);
+        if (is_written) {
+            channel_state->exact_compute_storage_write_marks |= u64{1} << ssbo_index;
+        }
         Binding binding = StorageBufferBinding(
             decoded_addr, cbuf_index, is_written, false, false, true, true,
             std::optional<u64>{decoded_addr}, std::optional<u64>{decoded_size});
@@ -2681,6 +2685,7 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
             binding.buffer_id = prev.buffer_id;
         }
         channel_state->compute_storage_buffers[ssbo_index] = binding;
+        channel_state->compute_storage_write_marks[ssbo_index] = binding.size;
         return;
     }
     GPUVAddr holder{};
@@ -2714,6 +2719,7 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
     // binding is up to 8 MiB past it, and marking all of it defers the CPU's later writes to those
     // pages until the next fence and has fences copy the over-marked range back.
     u64 mark = binding.size;
+    bool exact_mark = !native_pointer;
     if (native_pointer && is_written && binding.size != 0) {
         switch (Settings::values.native_compute_write_mark.GetValue()) {
         case Settings::NativeComputeWriteMark::Auto: {
@@ -2726,6 +2732,7 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
                 const GPUVAddr pointer = gpu_memory->Read<u64>(ssbo_addr);
                 const u64 pad = pointer >= binding.gpu_addr ? pointer - binding.gpu_addr : 0;
                 mark = std::min<u64>(binding.size, pad + *extent);
+                exact_mark = true;
             }
             break;
         }
@@ -2733,7 +2740,31 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
             break;
         }
     }
+    if (is_written && exact_mark) {
+        channel_state->exact_compute_storage_write_marks |= u64{1} << ssbo_index;
+    } else {
+        channel_state->exact_compute_storage_write_marks &= ~(u64{1} << ssbo_index);
+    }
     channel_state->compute_storage_write_marks[ssbo_index] = static_cast<u32>(mark);
+}
+
+template <class P>
+template <typename Func>
+void BufferCache<P>::ForEachWrittenComputeStorageBuffer(Func&& func) const {
+    const u64 written = channel_state->written_compute_storage_buffers;
+    for (u64 bits = written; bits != 0; bits &= bits - 1) {
+        const size_t index = static_cast<size_t>(std::countr_zero(bits));
+        const Binding& binding = channel_state->compute_storage_buffers[index];
+        const u32 mark = channel_state->compute_storage_write_marks[index];
+        if (!binding.buffer_id || binding.buffer_id == NULL_BUFFER_ID || binding.size == 0 ||
+            mark == 0) {
+            continue;
+        }
+        const Buffer& buffer = slot_buffers[binding.buffer_id];
+        const bool exact = ((channel_state->exact_compute_storage_write_marks >> index) & 1U) != 0;
+        func(buffer, buffer.Offset(binding.device_addr), binding.device_addr, binding.gpu_addr,
+             mark, exact);
+    }
 }
 
 template <class P>
