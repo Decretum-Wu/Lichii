@@ -195,7 +195,9 @@ void StateAccess::CaptureChannel(Writer& writer, ChannelState& channel) {
         bytes.Put(compute.regs);
         bytes.Put(compute.launch_description);
         bytes.Put(compute.native_registers);
-        bytes.Put(static_cast<u32>(compute.native_compute_uploaded ? 1 : 0));
+        const u32 uploaded_flags = (compute.native_compute_uploaded ? 1U : 0U) |
+                                   (compute.native_compute_positions_bound ? 2U : 0U);
+        bytes.Put(uploaded_flags);
         bytes.Put(compute.native_bind_pointer);
         Emit(writer, StateKind::KeplerCompute, id, bytes);
     }
@@ -329,11 +331,12 @@ bool StateAccess::Restore(const Record& record, u32 version, ChannelState* chann
             !cursor.Get(compute.native_bind_pointer) || !cursor.Done()) {
             return false;
         }
-        compute.native_compute_uploaded = uploaded != 0;
+        compute.native_compute_uploaded = (uploaded & 1U) != 0;
+        compute.native_compute_positions_bound = (uploaded & 3U) != 0;
         if (auto* context = compute.native_context) {
             compute.native_macro =
                 compute.native_compute_uploaded ? &context->compute_engine : &context->engine;
-            compute.native_macro_positions = compute.native_compute_uploaded
+            compute.native_macro_positions = compute.native_compute_positions_bound
                                                  ? std::span<u32>{context->compute_positions}
                                                  : std::span<u32>{context->positions};
         }
