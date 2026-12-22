@@ -16,6 +16,7 @@
 #include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_perf.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/renderer_vulkan/quad_index_table.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vertex_repack.h"
 
@@ -466,7 +467,7 @@ public:
         num_indices = (std::max)(num_indices_, num_indices + num_indices / 2);
         index_type = IndexTypeFromNumElements(device, num_indices);
 
-        const u32 num_quads = GetQuadsNum(num_indices);
+        const u32 num_quads = QuadCount(num_indices, IsStrip());
         const u32 num_triangle_indices = num_quads * 6;
         const u32 num_first_offset_copies = 4;
         const size_t bytes_per_index = BytesPerIndex(index_type);
@@ -514,14 +515,13 @@ public:
 
     void BindBuffer(u32 first) {
         const VkIndexType index_type_ = index_type;
-        const size_t sub_first_offset = static_cast<size_t>(first % 4) * GetQuadsNum(num_indices);
         const size_t offset =
-            (sub_first_offset + GetQuadsNum(first)) * 6ULL * BytesPerIndex(index_type);
+            QuadTableStart(num_indices, first, IsStrip()) * 6ULL * BytesPerIndex(index_type);
         arena.BindIndex(*buffer, offset, index_type_, false);
     }
 
 protected:
-    virtual u32 GetQuadsNum(u32 num_indices) const = 0;
+    virtual bool IsStrip() const = 0;
 
     virtual void MakeAndUpdateIndices(u8* staging_data, size_t quad_size, u32 quad, u32 first) = 0;
 
@@ -548,8 +548,8 @@ public:
     ~QuadArrayIndexBuffer() = default;
 
 private:
-    u32 GetQuadsNum(u32 num_indices_) const override {
-        return num_indices_ / 4;
+    bool IsStrip() const override {
+        return false;
     }
 
     template <typename T>
@@ -589,8 +589,8 @@ public:
     ~QuadStripIndexBuffer() = default;
 
 private:
-    u32 GetQuadsNum(u32 num_indices_) const override {
-        return num_indices_ >= 4 ? (num_indices_ - 2) / 2 : 0;
+    bool IsStrip() const override {
+        return true;
     }
 
     template <typename T>
