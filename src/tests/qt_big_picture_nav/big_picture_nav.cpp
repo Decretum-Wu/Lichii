@@ -1102,6 +1102,49 @@ private slots:
         QCOMPARE(QApplication::focusWidget(), prefs.switches.first());
     }
 
+    void settingsRowInView_data() {
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("TV") << QSize(1920, 1080);
+        QTest::newRow("tablet") << QSize(1194, 834);
+        QTest::newRow("phone") << QSize(390, 844);
+    }
+
+    void settingsRowInView() {
+        QFETCH(QSize, size);
+        QWidget host;
+        BigPictureNav nav(&host);
+        nav.SetEnabled(true);
+        Preferences prefs(size);
+        auto* area = ScrollParent(prefs.switches.first());
+        QVERIFY(area && area->verticalScrollBar()->maximum() > 0);
+        // The whole highlighted row stays clear of the edges, not only its control.
+        const auto clear = [area](QWidget* control) {
+            auto* row = control->parentWidget();
+            while (row != nullptr && row->objectName() != u"settingsRow"_s) {
+                row = row->parentWidget();
+            }
+            if (row == nullptr) {
+                return false;
+            }
+            const auto* bar = area->verticalScrollBar();
+            const int top = row->mapTo(area->viewport(), QPoint{}).y();
+            const int below = area->viewport()->height() - top - row->height();
+            return (top >= 32 || (bar->value() == bar->minimum() && top >= 0)) &&
+                   (below >= 32 || (bar->value() == bar->maximum() && below >= 0));
+        };
+        prefs.switches.first()->setFocus(Qt::TabFocusReason);
+        for (auto* toggle : prefs.switches.sliced(1)) {
+            QVERIFY(nav.HandleAction(NavAction::Down));
+            QCOMPARE(QApplication::focusWidget(), toggle);
+            QVERIFY(clear(toggle));
+        }
+        for (int i = static_cast<int>(prefs.switches.size()) - 2; i >= 0; --i) {
+            QVERIFY(nav.HandleAction(NavAction::Up));
+            QCOMPARE(QApplication::focusWidget(), prefs.switches[i]);
+            QVERIFY(clear(prefs.switches[i]));
+        }
+    }
+
     void shelfEnds() {
         Home home({1920, 1080}, GameGrid::Mode::Carousel);
         const int last = home.grid.model()->rowCount() - 1;

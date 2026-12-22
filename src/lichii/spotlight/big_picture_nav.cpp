@@ -359,11 +359,29 @@ void BigPictureNav::EnsureWidgetVisible(QWidget* widget) {
     if (widget == nullptr) {
         return;
     }
+    // Settings highlight the whole row and fade the edges that scroll on.
+    QWidget* row = nullptr;
+    bool settings = false;
+    for (auto* parent = widget->parentWidget(); parent != nullptr;
+         parent = parent->parentWidget()) {
+        if (row == nullptr && parent->objectName() == QStringLiteral("settingsRow")) {
+            row = parent;
+        }
+        settings |= qobject_cast<SettingsPage*>(parent) != nullptr;
+    }
     for (QWidget* parent = widget->parentWidget(); parent != nullptr;
          parent = parent->parentWidget()) {
         if (auto* area = qobject_cast<QScrollArea*>(parent)) {
-            if (qobject_cast<QLineEdit*>(widget) && area->widget() &&
-                area->widget()->isAncestorOf(widget)) {
+            if (settings && area->widget() != nullptr && area->widget()->isAncestorOf(widget)) {
+                constexpr int Margin = 36;
+                const bool fits = row != nullptr && area->widget()->isAncestorOf(row) &&
+                                  row->height() + 2 * Margin <= area->viewport()->height();
+                const QWidget* shown = fits ? row : widget;
+                const QPoint center = shown->mapTo(area->widget(), shown->rect().center());
+                area->ensureVisible(center.x(), center.y(), shown->width() / 2 + Margin,
+                                    shown->height() / 2 + Margin);
+            } else if (qobject_cast<QLineEdit*>(widget) && area->widget() &&
+                       area->widget()->isAncestorOf(widget)) {
                 const auto center = widget->mapTo(area->widget(), widget->rect().center());
                 area->ensureVisible(center.x(), center.y(), 36, widget->height() / 2 + 6);
             } else {
