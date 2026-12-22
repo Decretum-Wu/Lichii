@@ -213,7 +213,7 @@ Use this guide when you need to determine the connection information for the Pub
 ### Method 1: Grabbing the Address from the Log File
 1. Open Eden and Connect to the room you want to identify.
     1. See the *Joining a Multiplayer Room* section for instructions on how to do so if you need them.
-2. Go to *File > Open Lichii Folders > Config Folder* (or open the **config** folder inside your Lichii data directory).
+2. Open your Lichii configuration directory (`%APPDATA%\lichii\config` on Windows, `~/.config/lichii` on Linux/macOS, or `user/config` for portable installs; see [The Basics](./Basics.md#configuration-directories)).
 3. Open the the **qt-config.ini** file in a text editor.
 4. Search for the following keys: 
     1. `Multiplayer\ip=` 

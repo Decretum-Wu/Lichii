@@ -29,6 +29,6 @@ Use this guide when you want to save reusable controller settings.
 
 You can assign a saved controller profile to an individual game (for example, to switch between docked and handheld layouts):
 
-1. Right-click the game in the main window and select **Properties**.
+1. Right-click the game in the main window and select **Game settings**.
 2. Open the **Input Profiles** tab (resize the window or use the tab arrows if needed) and choose a profile for the desired player slot.
 3. Click **OK** to apply.

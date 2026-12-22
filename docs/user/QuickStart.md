@@ -34,7 +34,7 @@ For downloads and upgrading from earlier installs, start with the [Lichii README
 
 1. Switch to SteamOS Desktop Mode.
 2. Download the Linux x86_64 AppImage (or `.tar.gz`) from [GitHub Releases](https://github.com/zortos293/Lichii/releases) and save it somewhere accessible.
-3. Launch the AppImage (confirm execution on first run if prompted).
+3. Launch the AppImage (confirm execution on first run if prompted), or if using the `.tar.gz` archive, extract it and run `lichii/lichii`.
 4. If Lichii offers to import existing data from another installation, choose whether to import or start fresh.
 5. Go to **Tools > Install Decryption Keys** and select your `prod.keys` file.
 6. Go to **Tools > Install Firmware** (**From Folder** or **From ZIP**) and select your firmware.

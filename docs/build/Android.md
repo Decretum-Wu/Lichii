@@ -68,13 +68,15 @@ Set the CCACHE variable to "true" to enable build caching.
 The APK and AAB will be output into "artifacts".
 ```
 
+Note: `-r` enables `ENABLE_UPDATE_CHECKER=ON`, but the updater also requires `LICHII_BUILD_TAG` and `LICHII_BUILD_PLATFORM` release metadata (see [CMake Options](../Options.md)) to query releases.
+
 Examples:
 
-* Build legacy release with update checker:
+* Build legacy release with update-checker support compiled in:
   * `.ci/android/build.sh -r -t legacy`
-* Build standard release with debug info without update checker for phones:
+* Build standard release with debug info without update-checker support for phones:
   * `.ci/android/build.sh -b RelWithDebInfo`
-* Build release with update checker for ChromeOS:
+* Build ChromeOS release with update-checker support compiled in:
   * `.ci/android/build.sh -r -t chromeos`
 
 ### Additional Resources

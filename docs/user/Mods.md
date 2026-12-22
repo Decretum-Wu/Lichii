@@ -12,8 +12,8 @@ For example, **Super Smash Bros. Ultimate** uses such a framework. See the relat
 
 # Installing Mods for Most Games
 
-1. Right click a game in the game list.
-2. Click **"Open Mod Data Location"**.
+1. Right-click a game in the game list.
+2. Choose **Open folder → Mods**.
 3. Extract the mod into that folder.
 
 Each mod should be placed inside **its own subfolder** (for Atmosphere-structured mods, copy the `exefs` and/or `romfs` folders from `atmosphere/contents/<TITLE_ID>` into that mod subfolder).
@@ -22,9 +22,9 @@ Each mod should be placed inside **its own subfolder** (for Atmosphere-structure
 
 # Enabling or Disabling Mods
 
-1. Right click the game in the game list.
-2. Click **Configure Game**.
-3. In the **Add-Ons** tab, enable or disable mods, updates, and DLC by ticking or unticking their boxes.
+1. Right-click the game in the game list.
+2. Open **Mods and cheats** or **Game settings → Add-ons**.
+3. Enable or disable mods, updates, and DLC by ticking or unticking their boxes.
 
 ---
 
