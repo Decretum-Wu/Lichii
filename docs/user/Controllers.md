@@ -22,13 +22,13 @@ Use this guide when you want to save reusable controller settings.
 
 1. Navigate to `Emulation > Configure...`.
 2. Select **Controls** from the left-hand menu and configure your controller.
-3. Select **New**, enter a name for the profile, and press **OK** to save it.
-4. Select **OK** to close the settings dialog.
+3. Select **New**, enter a name for the profile, and confirm to save it.
+4. Select **Library** to apply and close the settings dialog.
 
 ### Setting Controller Profiles By Game
 
 You can assign a saved controller profile to an individual game (for example, to switch between docked and handheld layouts):
 
 1. Right-click the game in the main window and select **Game settings**.
-2. Open the **Input Profiles** tab (resize the window or use the tab arrows if needed) and choose a profile for the desired player slot.
-3. Click **OK** to apply.
+2. Open the **Input profiles** category and choose a profile for the desired player slot.
+3. Select **Library** to apply the changes.

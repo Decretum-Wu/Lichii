@@ -17,7 +17,7 @@ This method does not filter by build ID, so cheats written for another version o
 - Inside `cheats`, create `<build_id>.txt` using the first 16 hexadecimal characters of the game's `main` build ID (you can find it in the log on a `Querying NSO patch existence for build_id=..., name=main` line).
 - Write the cheat into that text file.
 
-Cheats can be enabled or disabled per game via right-click → **Mods and cheats** or **Game settings → Add-ons**. To remove a cheat, delete the file or folder.
+Cheats can be enabled or disabled per game via right-click → **Game settings → Add-ons** (under **Mods and cheats**), then selecting **Library** to apply. To remove a cheat, delete the file or folder.
 
 ## Savefiles
 

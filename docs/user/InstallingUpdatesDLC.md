@@ -20,6 +20,6 @@ Use this guide when you want to install or disable separate Update or DLC files 
 
 To temporarily disable an installed Update or DLC:
 
-1. Right-click the game and open **Game settings** (or **Mods and cheats**).
-2. In the **Add-ons** tab, uncheck the Update or DLC entry and click **OK**.
-3. The entry is marked with `[D]` in the Add-Ons column while disabled.
+1. Right-click the game and choose **Game settings**.
+2. Open **Add-ons**, switch to **Updates and DLC**, and turn off the Update or DLC entry.
+3. Select **Library** to apply the changes. The entry is marked with `[D]` in the Add-Ons column while disabled.

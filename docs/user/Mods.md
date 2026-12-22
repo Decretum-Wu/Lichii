@@ -22,9 +22,9 @@ Each mod should be placed inside **its own subfolder** (for Atmosphere-structure
 
 # Enabling or Disabling Mods
 
-1. Right-click the game in the game list.
-2. Open **Mods and cheats** or **Game settings → Add-ons**.
-3. Enable or disable mods, updates, and DLC by ticking or unticking their boxes.
+1. Right-click the game in the game list and choose **Game settings**.
+2. Open **Add-ons** (select **Mods and cheats** for mods and cheats, or **Updates and DLC** for installed updates and DLC).
+3. Enable or disable entries by toggling them, then select **Library** to apply the changes.
 
 ---
 
