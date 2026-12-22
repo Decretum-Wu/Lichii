@@ -198,6 +198,7 @@ add_executable(tests
     video_core/integrated_vram_cap.cpp
     video_core/texel_view_cache.cpp
     video_core/device_memory_asid.cpp
+    video_core/device_memory_untrack.cpp
     video_core/unbacked_fallback.cpp
     video_core/eviction_age.cpp
     video_core/host_memory_limit.cpp
