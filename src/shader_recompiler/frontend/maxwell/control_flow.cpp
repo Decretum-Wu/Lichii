@@ -280,18 +280,15 @@ bool CFG::InspectVisitedBlocks(FunctionId function_id, const Label& label) {
 }
 
 CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Location pc) {
-    if (pc.Offset() < program_start.Offset()) {
-        throw RuntimeError("Program analysis reached {:#x}, before its start {:#x}", pc.Offset(),
-                           program_start.Offset());
-    }
     // A program with no reachable exit would otherwise be analyzed on through memory without
     // bound. The bound is on the instructions read in all functions, not on the distance: Mesa's
     // nouveau compiler calls its division library with JCAL, up to 8 MiB past the program, and a
     // distance from each function's entry would let garbage calls open one window after another.
     if (instructions_left == 0) {
-        throw RuntimeError("Program analysis from {:#x} reached {:#x} with more than {:#x} bytes "
-                           "of code",
-                           program_start.Offset(), pc.Offset(), program_size_limit);
+        throw RuntimeError("Program analysis from {:#x} reached {:#x} after reading more than {} "
+                           "instructions",
+                           program_start.Offset(), pc.Offset(),
+                           NumInstructions(program_size_limit));
     }
     --instructions_left;
     const Instruction inst{env.ReadInstruction(pc.Offset())};
@@ -458,9 +455,9 @@ void CFG::AnalyzeBRA(Block* block, FunctionId function_id, Location pc, Instruct
 
 CFG::AnalysisState CFG::AnalyzeBRX(Block* block, Location pc, Instruction inst, bool is_absolute,
                                    FunctionId function_id) {
-    const std::optional brx_table{TrackIndirectBranchTable(env, pc, program_start)};
+    const std::optional brx_table{
+        TrackIndirectBranchTable(env, pc, program_start, instructions_left)};
     if (!brx_table) {
-        TrackIndirectBranchTable(env, pc, program_start);
         throw NotImplementedException("Failed to track indirect branch");
     }
     if (brx_table->cbuf_index >= 18) {

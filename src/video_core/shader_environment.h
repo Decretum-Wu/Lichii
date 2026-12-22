@@ -99,6 +99,9 @@ public:
 
     [[nodiscard]] size_t ReadSizeBytes() const noexcept;
 
+    /// Whether every instruction read is within the largest program from the start address
+    [[nodiscard]] bool ReadInsideProgram() const noexcept;
+
     [[nodiscard]] size_t SourceSizeBytes() const noexcept {
         return native_source_size;
     }

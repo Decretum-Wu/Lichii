@@ -380,6 +380,11 @@ size_t GenericEnvironment::ReadSizeBytes() const noexcept {
     return read_highest - read_lowest + INST_SIZE;
 }
 
+bool GenericEnvironment::ReadInsideProgram() const noexcept {
+    return read_lowest >= start_address &&
+           u64{read_highest} + INST_SIZE <= u64{start_address} + Shader::MAX_PROGRAM_SIZE;
+}
+
 bool GenericEnvironment::CanBeSerialized() const noexcept {
     // Read properties, the texture markers and the local layout are four more values.
     return !has_unbound_instructions &&

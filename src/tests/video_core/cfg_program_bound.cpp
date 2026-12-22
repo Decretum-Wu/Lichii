@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "common/common_types.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -43,6 +44,14 @@ constexpr u64 Branch(u32 pc, u32 target) {
 }
 
 constexpr u64 Return = 0xE32000000007000FULL; // RET, unconditional
+
+/// JMP, to `target` whatever the distance.
+constexpr u64 AbsoluteJump(u32 target) {
+    return 0xE21000000007000FULL | (u64{target} << 20);
+}
+
+/// JMX on R1, flow test T.
+constexpr u64 IndirectJump = 0xE20000000007000FULL | (1ULL << 8);
 
 /// JCAL, to `target` whatever the distance.
 constexpr u64 AbsoluteCall(u32 target) {
@@ -85,8 +94,8 @@ public:
     u32 ProgramSizeLimit() const override {
         return limit;
     }
-    u32 ReadCbufValue(u32, u32) override {
-        return 0;
+    u32 ReadCbufValue(u32, u32 offset) override {
+        return cbuf ? cbuf(offset) : 0;
     }
     Shader::TextureType ReadTextureType(u32) override {
         return Shader::TextureType::Color2D;
@@ -122,6 +131,7 @@ public:
 
     std::array<std::pair<std::optional<u32>, u64>, 2> words{};
     std::function<std::optional<u64>(u32 address)> code; // where words has none
+    std::function<u32(u32 offset)> cbuf;
     u32 limit{MAX_PROGRAM_SIZE};
     u64 read_cap{ReadCap};
     u64 reads{};
@@ -187,6 +197,19 @@ void Analyze(Shader::Environment& env, u32 start) {
     Shader::Maxwell::Flow::CFG cfg{env, blocks, start};
 }
 
+/// The SPIR-V of a program, which TranslateProgram and the backend walk again block by block.
+std::vector<u32> Translate(Shader::Environment& env, u32 start) {
+    Shader::ObjectPool<Shader::IR::Inst> inst_pool{8192};
+    Shader::ObjectPool<Shader::IR::Block> block_pool{32};
+    Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_pool{32};
+    Shader::Maxwell::Flow::CFG cfg{env, flow_pool, start};
+    Shader::IR::Program program{
+        Shader::Maxwell::TranslateProgram(inst_pool, block_pool, env, cfg, {})};
+    Shader::Profile profile{};
+    profile.supported_spirv = 0x00010300;
+    return Shader::Backend::SPIRV::EmitSPIRV(profile, program);
+}
+
 // A window past 1 MiB: its EXIT is beyond a guest memory program's limit.
 constexpr u32 LongProgram = MAX_PROGRAM_SIZE + 0x1000;
 
@@ -199,6 +222,8 @@ TEST_CASE("The test programs' instruction words decode as intended", "[shader][c
     CHECK(Shader::Maxwell::Decode(Return) == Opcode::RET);
     CHECK(Shader::Maxwell::Decode(AbsoluteCall(0x700008)) == Opcode::JCAL);
     CHECK(Shader::Maxwell::Decode(Call(0x8, 0x108)) == Opcode::CAL);
+    CHECK(Shader::Maxwell::Decode(AbsoluteJump(0x700008)) == Opcode::JMP);
+    CHECK(Shader::Maxwell::Decode(IndirectJump) == Opcode::JMX);
 }
 
 TEST_CASE("Control flow analysis of a program with no exit stops at the program size limit",
@@ -231,51 +256,69 @@ TEST_CASE("Control flow analysis refuses a program whose exit is the first slot 
     CHECK(env.reads == InstructionReads(MAX_PROGRAM_SIZE));
 }
 
-TEST_CASE("Control flow analysis refuses a branch to before the program's start",
+TEST_CASE("Control flow analysis follows a branch to before the program's start",
           "[shader][control_flow]") {
     // The program's first instruction branches 0x100 bytes back, below its start.
     NopMemory env;
     env.words[0] = {0x108u, Branch(0x108, 0x8)};
-    env.words[1] = {0x8u, Exit};
-    CHECK_THROWS_AS(Analyze(env, 0x100), Shader::RuntimeError);
-    CHECK(env.reads < 16);
+    env.words[1] = {0x10u, Exit};
+    CHECK_NOTHROW(Analyze(env, 0x100));
+    CHECK(env.reads == 3);
+}
+
+TEST_CASE("Control flow analysis that wraps past address 0 stops at the size limit",
+          "[shader][control_flow]") {
+    // The branch goes below address 0, to the top of the address space, and the NOPs there lead
+    // back to the program.
+    for (const u32 limit : {MAX_PROGRAM_SIZE, ~0U}) {
+        NopMemory env;
+        env.limit = limit;
+        env.words[0] = {0x108u, Branch(0x108, 0xFFFFFF08)};
+        CHECK_NOTHROW(Analyze(env, 0x100));
+        CHECK(env.reads < 256);
+    }
+    // An EXIT in the last slot below the wrap ends a program there: it is translated too.
+    NopMemory env;
+    env.words[0] = {0x8u, Branch(0x8, 0xFFFFFF08)};
+    env.code = [](u32 address) -> std::optional<u64> {
+        return address == 0xFFFFFFF8 ? std::optional{Exit} : std::nullopt;
+    };
+    CHECK_NOTHROW(Translate(env, 0));
+    CHECK(env.reads < 512);
 }
 
 TEST_CASE("A program that calls a library more than its size limit away is translated",
           "[shader][control_flow]") {
     // Mesa's nouveau compiler divides integers by a variable with an absolute call to a library at
-    // the top of the code heap, which grows to 8 MiB with the programs below it.
-    constexpr u32 Library = 0x7FF008;
+    // the top of the code heap, which grows to 8 MiB with the programs below it. A library below
+    // its programs is the same.
     constexpr u32 Quotient = 0x1234567;
+    const auto place = GENERATE(std::pair{0U, 0x7FF008U}, std::pair{0x700000U, 0x8U});
+    const u32 start{place.first};
+    const u32 library{place.second};
+    CAPTURE(start, library);
     NopMemory env;
-    env.code = [](u32 address) -> std::optional<u64> {
-        switch (address) {
+    env.code = [start, library](u32 address) -> std::optional<u64> {
+        if (address == library) { // MOV32I R0, Quotient
+            return 0x0100000000000000ULL | (u64{Quotient} << 20) | (7ULL << 16) | (0xFULL << 12);
+        }
+        if (address == library + 8) {
+            return Return;
+        }
+        switch (address - start) {
         case 0x8: // LDC.64 R2, c[0x0][0x110]: a storage buffer address
             return 0xEF90000000000000ULL | (5ULL << 48) | (0x110ULL << 20) | (0xFFULL << 8) | 2;
         case 0x10:
-            return AbsoluteCall(Library);
+            return AbsoluteCall(library);
         case 0x18: // STG.E [R2], R0
             return 0xEED8000000000000ULL | (4ULL << 48) | (1ULL << 45) | (7ULL << 16) | (2ULL << 8);
         case 0x28:
             return Exit;
-        case Library: // MOV32I R0, Quotient
-            return 0x0100000000000000ULL | (u64{Quotient} << 20) | (7ULL << 16) | (0xFULL << 12);
-        case Library + 8:
-            return Return;
         default:
             return std::nullopt;
         }
     };
-    Shader::ObjectPool<Shader::IR::Inst> inst_pool{8192};
-    Shader::ObjectPool<Shader::IR::Block> block_pool{32};
-    Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_pool{32};
-    Shader::Maxwell::Flow::CFG cfg{env, flow_pool, 0};
-    CHECK(cfg.Functions().size() == 2);
-    Shader::IR::Program program{
-        Shader::Maxwell::TranslateProgram(inst_pool, block_pool, env, cfg, {})};
-    Shader::Profile profile{};
-    profile.supported_spirv = 0x00010300;
-    const std::vector<u32> spirv{Shader::Backend::SPIRV::EmitSPIRV(profile, program)};
+    const std::vector<u32> spirv{Translate(env, start)};
     CHECK(std::ranges::find(spirv, Quotient) != spirv.end());
 }
 
@@ -308,6 +351,41 @@ TEST_CASE("Functions that overlap share one analysis limit", "[shader][control_f
     };
     CHECK_THROWS_AS(Analyze(env, 0), Shader::RuntimeError);
     CHECK(env.reads == InstructionReads(MAX_PROGRAM_SIZE));
+}
+
+TEST_CASE("The search for an indirect branch's table counts towards the analysis limit",
+          "[shader][control_flow]") {
+    SECTION("a far branch with no table") {
+        NopMemory env;
+        env.words[0] = {0x8u, AbsoluteJump(0x7000'0008)};
+        env.words[1] = {0x7000'0008u, IndirectJump};
+        CHECK_THROWS_AS(Analyze(env, 0), Shader::NotImplementedException);
+        // The search reads the branch once more before it counts.
+        CHECK(env.reads == InstructionReads(MAX_PROGRAM_SIZE) + 1);
+    }
+    SECTION("64 branches that share a table 128 KiB back") {
+        constexpr u32 Branches = 0x20000;
+        NopMemory env;
+        env.code = [](u32 address) -> std::optional<u64> {
+            constexpr u64 PT = 7ULL << 16;
+            switch (address) {
+            case 0x8: // IMNMX R3, R4, 63
+                return 0x3820000000000000ULL | PT | (63ULL << 20) | (4ULL << 8) | 3;
+            case 0x10: // SHL R2, R3, 2
+                return 0x3848000000000000ULL | PT | (2ULL << 20) | (3ULL << 8) | 2;
+            case 0x18: // LDC R1, c[0x0][R2]
+                return 0xEF90000000000000ULL | PT | (4ULL << 48) | (2ULL << 8) | 1;
+            case 0x28:
+                return AbsoluteJump(Branches + 8);
+            default:
+                return address >= Branches ? std::optional{IndirectJump} : std::nullopt;
+            }
+        };
+        // Entry k is the branch 32 * k bytes on: JMX adds 8.
+        env.cbuf = [](u32 offset) { return Branches + offset / 4 * 32; };
+        CHECK_THROWS_AS(Analyze(env, 0), Shader::NotImplementedException);
+        CHECK(env.reads <= InstructionReads(MAX_PROGRAM_SIZE) + 64);
+    }
 }
 
 TEST_CASE("Predicated instructions count once towards the analysis limit",
@@ -351,30 +429,6 @@ TEST_CASE("A disk cache record is analyzed past a guest memory program's limit",
     HeldProgram native{LongProgram, true};
     VideoCommon::FileEnvironment record = Recorded(native);
     CHECK_NOTHROW(Analyze(record, 0));
-}
-
-TEST_CASE("Control flow analysis refuses a branch to before the program's start at any limit",
-          "[shader][control_flow]") {
-    // As above, in environments that raise the limit to the largest size: 0x8 is 0xffffff00 bytes
-    // from the start (0x108, after its scheduling word) through the subtraction's wrap, inside
-    // that limit, and each of them can read it.
-    SECTION("an environment with the largest limit") {
-        NopMemory env;
-        env.limit = ~0U;
-        env.words[0] = {0x108u, Branch(0x108, 0x8)};
-        env.words[1] = {0x8u, Exit};
-        CHECK_THROWS_AS(Analyze(env, 0x100), Shader::RuntimeError);
-        CHECK(env.reads < 16);
-    }
-    HeldProgram native{0x1000, true};
-    native.Put(0x108, Branch(0x108, 0x8));
-    SECTION("a lowered native program, which holds its code from address 0") {
-        CHECK_THROWS_AS(Analyze(native, 0x100), Shader::RuntimeError);
-    }
-    SECTION("its disk cache record") {
-        VideoCommon::FileEnvironment record = Recorded(native);
-        CHECK_THROWS_AS(Analyze(record, 0x100), Shader::RuntimeError);
-    }
 }
 
 TEST_CASE("A stage cache Recorder reports its environment's program size limit",

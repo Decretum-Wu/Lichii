@@ -166,7 +166,9 @@ private:
     boost::container::small_vector<Function, 1> functions;
     Location program_start;
     u32 program_size_limit{};
-    u32 instructions_left{}; ///< How many more AnalyzeInst may read
+    /// How many more instructions the analysis may count. A predicated one can be read twice and
+    /// counts once, so up to twice as many are read.
+    u32 instructions_left{};
     bool exits_to_dispatcher{};
     bool has_local_memory_accesses{};
     Block* dispatch_block{};

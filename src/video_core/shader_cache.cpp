@@ -904,11 +904,12 @@ const ShaderInfo* ShaderCache::MakeShaderInfo(GenericEnvironment& env, VAddr cpu
         // Build a control flow graph to get the real shader size
         Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_block;
         Shader::Maxwell::Flow::CFG cfg{env, flow_block, env.StartAddress()};
-        // The analysis bounds the code it follows, not how far a jump takes it, and the whole
-        // range it read is hashed and watched for writes.
-        if (env.ReadSizeBytes() > Shader::MAX_PROGRAM_SIZE) {
-            throw Shader::RuntimeError("Program without an end marker spans {:#x} bytes",
-                                       env.ReadSizeBytes());
+        // The analysis bounds the code it follows, not where a jump takes it. The whole range it
+        // read is hashed, and as many bytes from the program's start are watched for writes.
+        if (!env.ReadInsideProgram()) {
+            throw Shader::RuntimeError("Program without an end marker reads code before its start "
+                                       "or past {:#x} bytes",
+                                       Shader::MAX_PROGRAM_SIZE);
         }
         info->unique_hash = env.CalculateHash();
         info->size_bytes = env.ReadSizeBytes();
