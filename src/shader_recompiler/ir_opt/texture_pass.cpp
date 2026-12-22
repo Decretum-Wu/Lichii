@@ -389,6 +389,10 @@ bool IsStorageImageOpcode(IR::Opcode opcode) {
     }
 }
 
+bool WritesStorageImage(IR::Opcode opcode) {
+    return opcode != IR::Opcode::ImageRead && IsStorageImageOpcode(opcode);
+}
+
 // The size_shift of the descriptor of the handle at cbuf (see TextureDescriptor). The index of an
 // array of handle program results is the element itself.
 u32 DescriptorSizeShift(const ConstBufferAddr& cbuf) {
@@ -1627,7 +1631,9 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
     };
 }
 
-TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const HostTranslateInfo& host_info) {
+// The texture an instruction uses; empty for an image write or atomic to drop (DropImageWrite).
+std::optional<TextureInst> MakeInst(Environment& env, IR::Block* block, IR::Inst& inst,
+                                    const HostTranslateInfo& host_info) {
     ConstBufferAddr addr;
     if (IsBindless(inst)) {
         const std::optional<ConstBufferAddr> track_addr{TrackCached(inst.Arg(0), env, host_info, block)};
@@ -1690,7 +1696,20 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 // (a light table's address): that binds no texture.
                 const bool pointer_word{!ReachesOutsideLoads(inst.Arg(0), legacy_inst, block)};
                 static std::atomic<int> warnings{};
-                if (warnings.fetch_add(1, std::memory_order_relaxed) < 32) {
+                const bool log{warnings.fetch_add(1, std::memory_order_relaxed) < 32};
+                if ((track_addr || index_dropped) && WritesStorageImage(IndexedInstruction(inst))) {
+                    // Reading the wrong image is only a wrong value, but the first element, or a
+                    // word this search found instead of the refused one, may be an image the
+                    // shader never writes.
+                    if (log) {
+                        LOG_WARNING(Shader,
+                                    "Bindless {} handle not computable per draw (stopped at {}) "
+                                    "and its index is defined after it: dropped",
+                                    inst.GetOpcode(), g_handle_failure);
+                    }
+                    return std::nullopt;
+                }
+                if (log) {
                     LOG_WARNING(Shader,
                                 "Bindless {} handle not computable per draw (stopped at {}): "
                                 "taking cbuf{}+{:#x}{}{}",
@@ -1759,6 +1778,15 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
         .inst = &inst,
         .block = block,
     };
+}
+
+// Removes an image write or atomic. An atomic's result becomes zero.
+void DropImageWrite(IR::Inst& inst) {
+    if (IndexedInstruction(inst) == IR::Opcode::ImageWrite) {
+        inst.Invalidate();
+    } else {
+        inst.ReplaceUsesWith(IR::Value{0U});
+    }
 }
 
 u32 GetTextureHandle(Environment& env, const ConstBufferAddr& cbuf) {
@@ -2019,7 +2047,11 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             if (!IsTextureInstruction(inst)) {
                 continue;
             }
-            to_replace.push_back(MakeInst(env, block, inst, host_info));
+            if (const std::optional texture_inst{MakeInst(env, block, inst, host_info)}) {
+                to_replace.push_back(*texture_inst);
+            } else {
+                DropImageWrite(inst);
+            }
         }
     }
     // Sort instructions to visit textures by constant buffer index, then by offset

@@ -636,24 +636,63 @@ void MakeLoop(HandleProgram& shader) {
     shader.program.post_order_blocks = {&shader.right, &shader.merge, &shader.left, &shader.block};
 }
 
-// A handle the loop carries: a Phi in its header (left), sampled there, of no value on entry and
-// of the constant buffer word its latch (right) reads at base plus an index (a register, or a
-// storage buffer word), after the sample.
-IR::Inst& SampleLoopCarriedHandle(HandleProgram& shader, u32 base, bool storage_index = false) {
+// A handle the loop carries: a Phi in its header (left), used there by the instruction use emits,
+// of no value on entry and of the constant buffer word its latch (right) reads at base plus an
+// index (a register, or a storage buffer word), after that instruction.
+template <typename Use>
+IR::Inst& UseLoopCarriedHandle(HandleProgram& shader, u32 base, bool storage_index, Use&& use) {
     MakeLoop(shader);
     shader.env.cbuf_values = {{{2, base}, 0xabc}};
     const Value undefined{shader.Emit(Opcode::UndefU32)};
     shader.insertion_block = &shader.left;
     const Value handle{shader.Emit(Opcode::Phi)};
     handle.Inst()->SetFlags(IR::Type::U32);
-    auto& sample{shader.Sample(handle)};
+    IR::Inst& user{use(handle)};
     shader.insertion_block = &shader.right;
     const Value index{storage_index ? shader.Storage(0)
                                     : shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})};
     const Value next{shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{base})})};
     handle.Inst()->AddPhiOperand(&shader.block, undefined);
     handle.Inst()->AddPhiOperand(&shader.right, next);
-    return sample;
+    return user;
+}
+
+IR::Inst& SampleLoopCarriedHandle(HandleProgram& shader, u32 base, bool storage_index = false) {
+    return UseLoopCarriedHandle(shader, base, storage_index,
+                                [&](Value handle) -> IR::Inst& { return shader.Sample(handle); });
+}
+
+constexpr std::array IMAGE_ATOMICS{
+    Opcode::BindlessImageAtomicIAdd32,     Opcode::BindlessImageAtomicSMin32,
+    Opcode::BindlessImageAtomicUMin32,     Opcode::BindlessImageAtomicSMax32,
+    Opcode::BindlessImageAtomicUMax32,     Opcode::BindlessImageAtomicInc32,
+    Opcode::BindlessImageAtomicDec32,      Opcode::BindlessImageAtomicAnd32,
+    Opcode::BindlessImageAtomicOr32,       Opcode::BindlessImageAtomicXor32,
+    Opcode::BindlessImageAtomicExchange32,
+};
+
+// A storage image instruction (BindlessImageRead, BindlessImageWrite or an atomic) on handle.
+IR::Inst& AccessImage(HandleProgram& shader, Opcode opcode, Value handle,
+                      Shader::TextureType type = Shader::TextureType::Color2D) {
+    IR::IREmitter ir{*shader.insertion_block};
+    const Value coords{type == Shader::TextureType::Buffer
+                           ? Value{ir.Imm32(0)}
+                           : ir.CompositeConstruct(ir.Imm32(0), ir.Imm32(0))};
+    Value access;
+    if (opcode == Opcode::BindlessImageRead) {
+        access = shader.Emit(opcode, {handle, coords});
+    } else if (opcode == Opcode::BindlessImageWrite) {
+        const Value color{
+            ir.CompositeConstruct(ir.Imm32(1), ir.Imm32(2), ir.Imm32(3), ir.Imm32(4))};
+        access = shader.Emit(opcode, {handle, coords, color});
+    } else {
+        access = shader.Emit(opcode, {handle, coords, Value{1U}});
+    }
+    IR::TextureInstInfo flags{};
+    flags.type.Assign(type);
+    flags.image_format.Assign(Shader::ImageFormat::R32_UINT);
+    access.Inst()->SetFlags(flags);
+    return *access.Inst();
 }
 } // namespace
 
@@ -696,6 +735,139 @@ TEST_CASE("An index defined after the texture in its own block takes the first e
     CHECK(descriptor.count == 1);
     CHECK(descriptor.cbuf_offset == 160);
     CHECK(sample.Arg(0).IsEmpty());
+}
+
+TEST_CASE("An image write whose index a loop reads after it writes no image",
+          "[video_core][texture_handles]") {
+    // The first element would be an image the shader never named.
+    for (const auto type : {Shader::TextureType::Color2D, Shader::TextureType::Buffer}) {
+        CAPTURE(type);
+        HandleProgram shader;
+        const IR::Inst& write{
+            UseLoopCarriedHandle(shader, 160, false, [&](Value handle) -> IR::Inst& {
+                return AccessImage(shader, Opcode::BindlessImageWrite, handle, type);
+            })};
+        shader.Run();
+
+        CHECK(shader.program.info.image_descriptors.empty());
+        CHECK(shader.program.info.image_buffer_descriptors.empty());
+        CHECK(write.GetOpcode() == Opcode::Void);
+    }
+}
+
+TEST_CASE("An image atomic whose index a loop reads after it changes no image and returns zero",
+          "[video_core][texture_handles]") {
+    for (const Opcode opcode : IMAGE_ATOMICS) {
+        CAPTURE(opcode);
+        HandleProgram shader;
+        const IR::Inst* user{};
+        UseLoopCarriedHandle(shader, 160, false, [&](Value handle) -> IR::Inst& {
+            IR::Inst& atomic{AccessImage(shader, opcode, handle)};
+            user = shader.Add(Value{&atomic}, Value{&atomic}).Inst();
+            return atomic;
+        });
+        shader.Run();
+
+        CHECK(shader.program.info.image_descriptors.empty());
+        CHECK(user->Arg(0).Resolve() == Value{0U});
+        CHECK(user->Arg(1).Resolve() == Value{0U});
+    }
+}
+
+TEST_CASE("An image read whose index a loop reads after it takes the first element, unwritten",
+          "[video_core][texture_handles]") {
+    HandleProgram shader;
+    const IR::Inst& read{UseLoopCarriedHandle(shader, 160, false, [&](Value handle) -> IR::Inst& {
+        return AccessImage(shader, Opcode::BindlessImageRead, handle);
+    })};
+    shader.Run();
+
+    CHECK(read.GetOpcode() == Opcode::ImageRead);
+    CHECK(read.Arg(0).IsEmpty());
+    REQUIRE(shader.program.info.image_descriptors.size() == 1);
+    const auto& descriptor{shader.program.info.image_descriptors.front()};
+    CHECK(descriptor.count == 1);
+    CHECK(descriptor.cbuf_index == 2);
+    CHECK(descriptor.cbuf_offset == 160);
+    CHECK_FALSE(descriptor.is_written);
+}
+
+TEST_CASE("An image write or atomic whose index comes before it keeps its image array",
+          "[video_core][texture_handles]") {
+    for (const Opcode opcode : {Opcode::BindlessImageWrite, Opcode::BindlessImageAtomicIAdd32}) {
+        CAPTURE(opcode);
+        HandleProgram shader;
+        MakeLoop(shader);
+        shader.env.cbuf_values = {{{2, 160}, 0xabc}};
+        const Value index{shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})};
+        const Value handle{
+            shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{160U})})};
+        shader.insertion_block = &shader.left;
+        const IR::Inst& access{AccessImage(shader, opcode, handle)};
+        shader.Run();
+
+        REQUIRE(shader.program.info.image_descriptors.size() == 1);
+        const auto& descriptor{shader.program.info.image_descriptors.front()};
+        CHECK(descriptor.is_written);
+        CHECK(descriptor.count > 1);
+        CHECK(descriptor.cbuf_offset == 160);
+        REQUIRE_FALSE(access.Arg(0).IsEmpty());
+        CHECK(access.Arg(0).InstRecursive()->GetOpcode() == Opcode::UMin32);
+    }
+}
+
+TEST_CASE("An image write refused for its index does not take a word behind a load",
+          "[video_core][texture_handles]") {
+    // On entry the handle is loaded through a pointer in the constant buffer, which the search
+    // through loads reaches before the word the latch reads at a late index.
+    HandleProgram shader;
+    MakeLoop(shader);
+    shader.env.cbuf_values = {{{2, 16}, 0xabc}, {{2, 160}, 0xabc}};
+    const Value pointer{shader.Emit(Opcode::GetCbufU32, {Value{2U}, Value{16U}})};
+    const Value invocation{shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R1}})};
+    const Value entry{
+        shader.Emit(Opcode::LoadStorage32, {Value{0U}, shader.Add(invocation, pointer)})};
+    shader.insertion_block = &shader.left;
+    const Value handle{shader.Emit(Opcode::Phi)};
+    handle.Inst()->SetFlags(IR::Type::U32);
+    const IR::Inst& write{AccessImage(shader, Opcode::BindlessImageWrite, handle)};
+    shader.insertion_block = &shader.right;
+    const Value index{shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})};
+    Value next{shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{160U})})};
+    for (int depth = 0; depth < 4; ++depth) {
+        next = shader.Emit(Opcode::BitwiseXor32, {next, Value{0U}});
+    }
+    handle.Inst()->AddPhiOperand(&shader.block, entry);
+    handle.Inst()->AddPhiOperand(&shader.right, next);
+    shader.Run();
+
+    CHECK(shader.program.info.image_descriptors.empty());
+    CHECK(write.GetOpcode() == Opcode::Void);
+}
+
+TEST_CASE("An image write takes no first element of a word behind a load read after it",
+          "[video_core][texture_handles]") {
+    // The latch loads the next handle through a pointer it reads at an index: only the search
+    // through loads finds that word.
+    HandleProgram shader;
+    MakeLoop(shader);
+    shader.env.cbuf_values = {{{2, 160}, 0xabc}};
+    const Value undefined{shader.Emit(Opcode::UndefU32)};
+    shader.insertion_block = &shader.left;
+    const Value handle{shader.Emit(Opcode::Phi)};
+    handle.Inst()->SetFlags(IR::Type::U32);
+    const IR::Inst& write{AccessImage(shader, Opcode::BindlessImageWrite, handle)};
+    shader.insertion_block = &shader.right;
+    const Value index{shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})};
+    const Value pointer{
+        shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{160U})})};
+    const Value next{shader.Emit(Opcode::LoadStorage32, {Value{0U}, pointer})};
+    handle.Inst()->AddPhiOperand(&shader.block, undefined);
+    handle.Inst()->AddPhiOperand(&shader.right, next);
+    shader.Run();
+
+    CHECK(shader.program.info.image_descriptors.empty());
+    CHECK(write.GetOpcode() == Opcode::Void);
 }
 
 TEST_CASE("A constant buffer index defined before a loop indexes a texture array in it",
@@ -801,14 +973,13 @@ TEST_CASE("An index that is a Phi of an earlier block indexes its texture array"
     CHECK(sample.Arg(0).InstRecursive()->GetOpcode() == Opcode::UMin32);
 }
 
-TEST_CASE("A loop-carried handle whose index comes after the texture emits SPIR-V",
-          "[video_core][texture_handles]") {
-    // A do-while loop: entry -> header -> latch -> header, latch -> exit. The handle is a Phi of
-    // the header, which samples it; the latch reads the next handle at an index it reads from
-    // another constant buffer word. The backend had no value for that index at the sample, and
-    // Sirit aborted.
+namespace {
+// The SPIR-V of a do-while loop: entry -> header -> latch -> header, latch -> exit. The handle is a
+// Phi of the header, which holds the instruction use emits; the latch reads the next handle at an
+// index it reads from another constant buffer word, or that only each invocation knows.
+template <typename Use>
+std::vector<u32> EmitDoWhileLoop(HandleProgram& shader, bool invocation_index, Use&& use) {
     using NodeType = IR::AbstractSyntaxNode::Type;
-    HandleProgram shader;
     IR::Block& entry{shader.block};
     IR::Block& header{shader.left};
     IR::Block& latch{shader.right};
@@ -833,20 +1004,61 @@ TEST_CASE("A loop-carried handle whose index comes after the texture emits SPIR-
     shader.insertion_block = &header;
     const Value handle{shader.Emit(Opcode::Phi)};
     handle.Inst()->SetFlags(IR::Type::U32);
-    auto& sample{shader.Sample(handle)};
+    use(handle);
     shader.insertion_block = &latch;
-    const Value index{shader.Emit(Opcode::GetCbufU32, {Value{1U}, Value{0U}})};
+    const Value index{invocation_index ? shader.Emit(Opcode::SampleId)
+                                       : shader.Emit(Opcode::GetCbufU32, {Value{1U}, Value{0U}})};
     const Value next{shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{160U})})};
     handle.Inst()->AddPhiOperand(&entry, undefined);
     handle.Inst()->AddPhiOperand(&latch, next);
     shader.Run();
     Shader::Optimization::CollectShaderInfoPass(shader.env, shader.program);
-
-    CHECK(sample.Arg(0).IsEmpty());
     Shader::Profile profile{};
     profile.supported_spirv = 0x00010300;
-    const std::vector<u32> code{Shader::Backend::SPIRV::EmitSPIRV(profile, shader.program)};
+    return Shader::Backend::SPIRV::EmitSPIRV(profile, shader.program);
+}
+
+// Whether a SPIR-V module holds an instruction of an opcode.
+bool HasSpirvOpcode(const std::vector<u32>& code, u32 opcode) {
+    for (size_t word = 5; word < code.size(); word += code[word] >> 16) {
+        REQUIRE((code[word] >> 16) != 0);
+        if ((code[word] & 0xffff) == opcode) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
+TEST_CASE("A loop-carried handle whose index comes after the texture emits SPIR-V",
+          "[video_core][texture_handles]") {
+    // The backend had no value for that index at the sample, and Sirit aborted.
+    HandleProgram shader;
+    const IR::Inst* sample{};
+    const std::vector<u32> code{
+        EmitDoWhileLoop(shader, false, [&](Value handle) { sample = &shader.Sample(handle); })};
+    CHECK(sample->Arg(0).IsEmpty());
     CHECK(code.size() > 5);
+}
+
+TEST_CASE("An image write or atomic refused for its index emits SPIR-V without the access",
+          "[video_core][texture_handles]") {
+    constexpr u32 OP_IMAGE_TEXEL_POINTER{60};
+    constexpr u32 OP_IMAGE_WRITE{99};
+    for (const Opcode opcode : {Opcode::BindlessImageWrite, Opcode::BindlessImageAtomicIAdd32}) {
+        CAPTURE(opcode);
+        HandleProgram shader;
+        const std::vector<u32> code{EmitDoWhileLoop(shader, true, [&](Value handle) {
+            const Value access{&AccessImage(shader, opcode, handle)};
+            if (opcode != Opcode::BindlessImageWrite) {
+                shader.Emit(Opcode::SetFragColor,
+                            {Value{0U}, Value{0U}, shader.Emit(Opcode::BitCastF32U32, {access})});
+            }
+        })};
+        CHECK(code.size() > 5);
+        CHECK_FALSE(HasSpirvOpcode(code, OP_IMAGE_WRITE));
+        CHECK_FALSE(HasSpirvOpcode(code, OP_IMAGE_TEXEL_POINTER));
+    }
 }
 
 TEST_CASE("A loop's handle refused for its index becomes a handle table array",
