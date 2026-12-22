@@ -69,6 +69,10 @@ struct HandleProgram {
     HandleEnvironment env;
     bool handle_table_arrays{true};
     std::optional<u32> sampled_image_limit;
+    /// In a loop, whether the handle is c2[0x10] on entry instead of undefined, and the element of
+    /// a 64-bit constant buffer read the latch's is instead of a 32-bit read
+    bool entry_handle{};
+    std::optional<u32> pair_element;
 
     HandleProgram() {
         program.stage = Shader::Stage::Fragment;
@@ -102,6 +106,24 @@ struct HandleProgram {
         value.Inst()->AddPhiOperand(&left, first);
         value.Inst()->AddPhiOperand(&right, second);
         return value;
+    }
+
+    /// The handle a loop starts with, and the one its latch reads from c2 at base plus index
+    Value LoopEntryHandle() {
+        if (!entry_handle) {
+            return Emit(Opcode::UndefU32);
+        }
+        env.cbuf_values.insert({{2, 0x10}, 0xabc});
+        return Emit(Opcode::GetCbufU32, {Value{2U}, Value{0x10U}});
+    }
+    Value LoopNextHandle(Value index, u32 base) {
+        const Value offset{Add(index, Value{base})};
+        if (!pair_element) {
+            return Emit(Opcode::GetCbufU32, {Value{2U}, offset});
+        }
+        env.cbuf_values.insert({{2, base + 4}, 0xabc});
+        return Emit(Opcode::CompositeExtractU32x2,
+                    {Emit(Opcode::GetCbufU32x2, {Value{2U}, offset}), Value{*pair_element}});
     }
 
     IR::Inst& Sample(Value handle, Shader::TextureType type = Shader::TextureType::Color2D) {
@@ -649,7 +671,7 @@ template <typename Use>
 IR::Inst& UseLoopCarriedHandle(HandleProgram& shader, u32 base, bool storage_index, Use&& use) {
     MakeLoop(shader);
     shader.env.cbuf_values = {{{2, base}, 0xabc}};
-    const Value undefined{shader.Emit(Opcode::UndefU32)};
+    const Value first{shader.LoopEntryHandle()};
     shader.insertion_block = &shader.left;
     const Value handle{shader.Emit(Opcode::Phi)};
     handle.Inst()->SetFlags(IR::Type::U32);
@@ -657,8 +679,8 @@ IR::Inst& UseLoopCarriedHandle(HandleProgram& shader, u32 base, bool storage_ind
     shader.insertion_block = &shader.right;
     const Value index{storage_index ? shader.Storage(0)
                                     : shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})};
-    const Value next{shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{base})})};
-    handle.Inst()->AddPhiOperand(&shader.block, undefined);
+    const Value next{shader.LoopNextHandle(index, base)};
+    handle.Inst()->AddPhiOperand(&shader.block, first);
     handle.Inst()->AddPhiOperand(&shader.right, next);
     return user;
 }
@@ -731,7 +753,7 @@ std::vector<u32> EmitDoWhileLoop(HandleProgram& shader, bool invocation_index, U
         {{}, NodeType::Return},
     };
     shader.env.cbuf_values = {{{1, 0}, 0}, {{2, 160}, 0xabc}, {{2, 0x100}, 0xabc}};
-    const Value undefined{shader.Emit(Opcode::UndefU32)};
+    const Value first{shader.LoopEntryHandle()};
     shader.insertion_block = &header;
     const Value handle{shader.Emit(Opcode::Phi)};
     handle.Inst()->SetFlags(IR::Type::U32);
@@ -740,8 +762,8 @@ std::vector<u32> EmitDoWhileLoop(HandleProgram& shader, bool invocation_index, U
     latch_use();
     const Value index{invocation_index ? shader.Emit(Opcode::SampleId)
                                        : shader.Emit(Opcode::GetCbufU32, {Value{1U}, Value{0U}})};
-    const Value next{shader.Emit(Opcode::GetCbufU32, {Value{2U}, shader.Add(index, Value{160U})})};
-    handle.Inst()->AddPhiOperand(&entry, undefined);
+    const Value next{shader.LoopNextHandle(index, 160)};
+    handle.Inst()->AddPhiOperand(&entry, first);
     handle.Inst()->AddPhiOperand(&latch, next);
     shader.Run();
     Shader::Optimization::CollectShaderInfoPass(shader.env, shader.program);
@@ -1817,4 +1839,77 @@ TEST_CASE("CbufBinding inline data and bindless cbuf storage base decode correct
     CHECK(VideoCommon::ReadCbufValue<u32>(cbuf_binding, 17, 8, [](GPUVAddr) -> u32 {
               throw std::logic_error("Unexpected guest memory read");
           }) == 0x00000077U);
+}
+
+TEST_CASE("A loop's handle read as half of a pair after its use is refused as a word is",
+          "[video_core][texture_handles]") {
+    // The latch takes the next handle from an element of a 64-bit read at an index, and the entry
+    // from a 32-bit read, or leaves it undefined. The tracked address is the element's, with the
+    // pair's index, which comes after the use.
+    const u32 element{GENERATE(0U, 1U)};
+    const bool storage_index{GENERATE(false, true)};
+    const bool entry_handle{GENERATE(false, true)};
+    CAPTURE(element, storage_index, entry_handle);
+    HandleProgram shader;
+    shader.pair_element = element;
+    shader.entry_handle = entry_handle;
+    const auto& info{shader.program.info};
+    SECTION("image write") {
+        const IR::Inst& write{
+            UseLoopCarriedHandle(shader, 160, storage_index, [&](Value handle) -> IR::Inst& {
+                return AccessImage(shader, Opcode::BindlessImageWrite, handle);
+            })};
+        shader.Run();
+        CHECK(write.GetOpcode() == Opcode::Void);
+        CHECK(info.image_descriptors.empty());
+        CHECK(info.handle_programs.empty());
+    }
+    SECTION("image atomic") {
+        IR::Inst& atomic{
+            UseLoopCarriedHandle(shader, 160, storage_index, [&](Value handle) -> IR::Inst& {
+                return AccessImage(shader, Opcode::BindlessImageAtomicIAdd32, handle);
+            })};
+        shader.Run();
+        CHECK(Value{&atomic}.Resolve() == Value{0U});
+        CHECK(info.image_descriptors.empty());
+        CHECK(info.handle_programs.empty());
+    }
+    SECTION("sample") {
+        const IR::Inst& sample{SampleLoopCarriedHandle(shader, 160, storage_index)};
+        shader.Run();
+        const auto& descriptor{shader.Descriptor(sample)};
+        CHECK(descriptor.count == 1);
+        CHECK(sample.Arg(0).IsEmpty());
+        if (entry_handle || storage_index) {
+            // A word for each draw: the entry's, or the one the storage buffer indexes.
+            CHECK(descriptor.handle_program == 0);
+        } else {
+            // The index is not computable: the table's first element.
+            CHECK(descriptor.handle_program == ~0U);
+            CHECK(descriptor.cbuf_index == 2);
+            CHECK(descriptor.cbuf_offset == 160 + element * 4);
+        }
+    }
+}
+
+TEST_CASE("A loop's handle read as half of a pair after its use emits SPIR-V",
+          "[video_core][texture_handles]") {
+    // The backend had no value for the pair's index where the handle is used, and Sirit aborted.
+    const Opcode opcode{GENERATE(Opcode::BindlessImageSampleExplicitLod, Opcode::BindlessImageWrite,
+                                 Opcode::BindlessImageAtomicIAdd32)};
+    const u32 element{GENERATE(0U, 1U)};
+    const bool entry_handle{GENERATE(false, true)};
+    const bool invocation_index{GENERATE(false, true)};
+    CAPTURE(opcode, element, entry_handle, invocation_index);
+    HandleProgram shader;
+    shader.pair_element = element;
+    shader.entry_handle = entry_handle;
+    const std::vector<u32> code{EmitDoWhileLoop(shader, invocation_index, [&](Value handle) {
+        if (opcode == Opcode::BindlessImageSampleExplicitLod) {
+            shader.Sample(handle);
+        } else {
+            AccessImage(shader, opcode, handle);
+        }
+    })};
+    CHECK(code.size() > 5);
 }
