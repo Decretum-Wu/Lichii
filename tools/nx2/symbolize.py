@@ -177,14 +177,14 @@ def fetch(build, platform, wanted):
             if (hit := name.fullmatch(item["name"])) and not item["expired"]:
                 found.append((hit[1], f"run {run['number']} of {run['created']}",
                               f"actions/artifacts/{item['id']}/zip"))
+    if wanted:
+        found = [item for item in found if item[0] in (wanted, None)]
     if tag and not found:
         archive = re.compile(rf"symbols-{tag}-{re.escape(platform)}-([0-9a-f]+)\.zip")
         for item in api("releases?per_page=100",
                         f'.[] | select(.draft and .tag_name == "{DRAFT}") | .assets[] | {{id, name}}'):
-            if hit := archive.fullmatch(item["name"]):
+            if (hit := archive.fullmatch(item["name"])) and wanted in (hit[1], None):
                 found.append((hit[1], f"the archive of {tag}", f"releases/assets/{item['id']}"))
-    if wanted:
-        found = [item for item in found if item[0] in (wanted, None)]
     if len(found) != 1:
         lines = "".join(f"\n  {binary or 'unknown ID'}  {source}" for binary, source, _ in found)
         sys.exit(f"{len(found)} sets of {platform} symbols match {build}"
@@ -203,7 +203,12 @@ def fetch(build, platform, wanted):
                                stdout=file, check=True)
             unpacked = Path(scratch) / "symbols"
             zipfile.ZipFile(archive).extractall(unpacked)
-            unpacked.rename(target)
+            try:
+                unpacked.rename(target)
+            except OSError:
+                # Another run may have stored the same symbols meanwhile.
+                if not target.exists():
+                    raise
     return target
 
 
@@ -230,17 +235,20 @@ def load(directory, wanted):
 def parse_stack(text):
     """Yields (module, offset, is a return address). A return address is after its call, which
     can already be the next line, so it is looked up one byte earlier. In a log, only the crash
-    lines count."""
+    lines count: they name an exception's address before the stack, which then starts with it."""
     lines = text.splitlines()
+    crashes = [line for line in lines if "Host crash:" in line]
     first = True
-    for line in [line for line in lines if "Host crash:" in line] or lines:
-        start = None
-        for module, offset in FRAME.findall(line):
-            frame = (module, int(offset, 16))
-            if start is None and (first or len(FRAME.findall(line)) > 1):
-                start = frame
-            yield *frame, frame != start
-            first = False
+    for line in crashes or lines:
+        frames = [(module, int(offset, 16)) for module, offset in FRAME.findall(line)]
+        if crashes:
+            fault = FRAME.search(line.partition("; stack:")[0])
+            exact = (1 + (frames[1:2] == frames[:1])) if fault else 0
+        else:
+            exact = 1 if first or len(frames) > 1 else 0
+        for i, frame in enumerate(frames):
+            yield *frame, i >= exact
+        first = first and not frames
 
 
 def find_symbolizer():

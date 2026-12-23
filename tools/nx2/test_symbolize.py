@@ -91,6 +91,17 @@ class Symbolize(unittest.TestCase):
         self.assertEqual(list(symbolize.parse_stack("4 0x0000014078b029 in eden-cli (+0x78b029) (0x007ffff)")),
                          [("eden-cli", 0x78B029, False)])
 
+    def test_a_recursive_frame_is_a_return_address(self):
+        crash = "Host crash: unhandled exception 0xc0000005 at a+0x10 on thread 1; stack: a+0x10 b+0x20 a+0x10"
+        self.assertEqual([returns for *_, returns in symbolize.parse_stack(crash)],
+                         [False, False, True, True])
+        self.assertEqual([returns for *_, returns in symbolize.parse_stack("a+0x10 a+0x10")],
+                         [False, True])
+
+    def test_an_abort_stack_holds_only_return_addresses(self):
+        crash = "Host crash: abort() on thread 1; stack: a+0x10 b+0x20"
+        self.assertEqual([returns for *_, returns in symbolize.parse_stack(crash)], [True, True])
+
     def test_a_commit_built_twice_needs_the_id(self):
         runs = [{"id": i, "number": i, "title": f"release-binaries nightly {COMMIT}",
                  "created": f"2026-12-2{i}T00:00:00Z"} for i in (1, 2)]
@@ -119,6 +130,39 @@ class Symbolize(unittest.TestCase):
                 mock.patch.object(symbolize, "api", return_value=assets), \
                 mock.patch.dict(os.environ, XDG_CACHE_HOME=str(self.root)):
             self.assertEqual(symbolize.fetch("build-7", "linux-x86_64", None), cached)
+
+    def test_id_finds_the_archive_past_a_live_artifact_of_another_build(self):
+        cached = self.root / "lichii-symbols" / "linux-x86_64-abc"
+        cached.mkdir(parents=True)
+
+        def api(path, *_, **__):
+            if path.startswith("releases"):
+                return [{"id": 1, "name": "symbols-build-7-linux-x86_64-abc.zip"}]
+            return [{"id": 5, "name": f"symbols-linux-x86_64-{COMMIT}-def", "expired": False}]
+
+        runs = [{"id": 1, "number": 7, "created": "2026-12-21T00:00:00Z"}]
+        with mock.patch.object(symbolize, "find_runs", return_value=(runs, "build-7")), \
+                mock.patch.object(symbolize, "api", api), \
+                mock.patch.dict(os.environ, XDG_CACHE_HOME=str(self.root)):
+            self.assertEqual(symbolize.fetch("build-7", "linux-x86_64", "abc"), cached)
+
+    def test_two_downloads_of_one_build_share_the_cache(self):
+        cached = self.root / "lichii-symbols" / "linux-x86_64-abc"
+
+        def download(*_, stdout, **__):
+            with zipfile.ZipFile(stdout, "w") as archive:
+                archive.writestr("lichii.debug", "mine")
+            cached.mkdir()
+            (cached / "lichii.debug").write_text("theirs")
+
+        assets = [{"id": 1, "name": "symbols-build-7-linux-x86_64-abc.zip"}]
+        with mock.patch.object(symbolize, "find_runs", return_value=([], "build-7")), \
+                mock.patch.object(symbolize, "api", return_value=assets), \
+                mock.patch.object(symbolize.subprocess, "run", download), \
+                mock.patch.dict(os.environ, XDG_CACHE_HOME=str(self.root)):
+            self.assertEqual(symbolize.fetch("build-7", "linux-x86_64", None), cached)
+        self.assertEqual((cached / "lichii.debug").read_text(), "theirs")
+        self.assertEqual(list(cached.parent.iterdir()), [cached])
 
 
 class Archive(unittest.TestCase):
