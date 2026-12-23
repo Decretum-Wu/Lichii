@@ -116,4 +116,37 @@ TEST_CASE("Every applet gets gestures without a gap", "[hid][touch]") {
     CHECK(on_game.type == GestureType::Idle);
     CHECK(on_game.point_count == 0);
     CHECK(on_game.sampling_number == on_keyboard.sampling_number);
+
+    // Getting touch input back doesn't show the game what was done on the keyboard before.
+    applets->EnableTouchScreen(game, true);
+    REQUIRE(touch.ActivateGesture(game, 2).IsSuccess());
+    REQUIRE(gestures(game).buffer_count == 1);
+    CHECK(gestures(game).ReadCurrentEntry().state.type == GestureType::Idle);
+    CHECK(gestures(game).ReadCurrentEntry().state.point_count == 0);
+    CHECK(gestures(game).ReadCurrentEntry().state.sampling_number == on_keyboard.sampling_number);
+
+    // Nor does an applet that starts now get to see it.
+    constexpr u64 late = 3;
+    REQUIRE(applets->RegisterAppletResourceUserId(late, true).IsSuccess());
+    REQUIRE(applets->CreateAppletResource(late).IsSuccess());
+    REQUIRE(touch.ActivateGesture(late, 0).IsSuccess());
+    REQUIRE(gestures(late).buffer_count == 1);
+    CHECK(gestures(late).ReadCurrentEntry().state.type == GestureType::Idle);
+    CHECK(gestures(late).ReadCurrentEntry().state.sampling_number == on_keyboard.sampling_number);
+
+    // What the finger does from now on reaches both, and stays when the game starts over.
+    REQUIRE(touch.UnsetTouchScreenAutoPilotState().IsSuccess());
+    touch.OnTouchUpdate(timestamp += 4'000'000);
+    const s64 newest = gestures(keyboard).ReadCurrentEntry().state.sampling_number;
+    for (const u64 aruid : {game, late}) {
+        CAPTURE(aruid);
+        const auto& lifo = gestures(aruid);
+        CHECK(lifo.ReadCurrentEntry().state.type == GestureType::Tap);
+        CHECK(lifo.ReadCurrentEntry().state.sampling_number == newest);
+        CHECK(lifo.ReadPreviousEntry().state.sampling_number == newest - 1);
+    }
+    REQUIRE(touch.ActivateGesture(game, 3).IsSuccess());
+    REQUIRE(gestures(game).buffer_count == 1);
+    CHECK(gestures(game).ReadCurrentEntry().state.type == GestureType::Tap);
+    CHECK(gestures(game).ReadCurrentEntry().state.sampling_number == newest);
 }

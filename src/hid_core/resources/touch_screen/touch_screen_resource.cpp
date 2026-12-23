@@ -20,16 +20,18 @@ constexpr auto GestureUpdatePeriod = std::chrono::nanoseconds{4 * 1000 * 1000}; 
 
 namespace {
 
-/// The gesture an applet gets to see: an idle one without touch input. That one keeps the sampling
-/// number, as a gap would hang nn::hid::GetGestureStates.
+/// Stands in for a gesture that an applet must not see. It keeps the sampling number, as a gap would
+/// hang nn::hid::GetGestureStates.
+GestureState IdleGesture(const GestureState& state) {
+    GestureState idle{};
+    idle.sampling_number = state.sampling_number;
+    idle.detection_count = state.detection_count;
+    return idle;
+}
+
+/// The gesture an applet gets to see: an idle one without touch input
 GestureState GestureForApplet(const AruidData& applet_data, const GestureState& state) {
-    if (applet_data.flag.enable_touchscreen) {
-        return state;
-    }
-    GestureState denied{};
-    denied.sampling_number = state.sampling_number;
-    denied.detection_count = state.detection_count;
-    return denied;
+    return applet_data.flag.enable_touchscreen ? state : IdleGesture(state);
 }
 
 } // namespace
@@ -165,8 +167,13 @@ Result TouchResource::ActivateGesture(u64 aruid, u32 basic_gesture_id) {
         if (gesture_shared.gesture_lifo.buffer_count == 0) {
             touch_data.basic_gesture_id = basic_gesture_id;
 
-            gesture_shared.gesture_lifo.WriteNextEntry(
-                GestureForApplet(*applet_data, gesture_state));
+            // Start with the last gesture as this applet got it, not with gesture_state: that one
+            // may have been made on another applet, before this one had touch input.
+            GestureState first = gesture_shared.gesture_lifo.ReadCurrentEntry().state;
+            if (first.sampling_number != gesture_state.sampling_number) {
+                first = IdleGesture(gesture_state);
+            }
+            gesture_shared.gesture_lifo.WriteNextEntry(GestureForApplet(*applet_data, first));
         }
     }
 
