@@ -225,7 +225,8 @@ describe("dashboard with sample reports", () => {
     await button(page, "Copy the brief").click();
     await page.getByText("Copied. Paste it into a new Capy thread").waitFor();
     const text = await page.evaluate(() => navigator.clipboard.readText());
-    assert.match(text, /lichii\.exe\+0x1c4e7a2/);
+    assert.match(text, /0x1c4b310/);
+    assert.match(text, /Host crash: unhandled exception/);
     assert.match(text, /Road went pink/);
     assert.deepEqual(posts, []);
     await done();
@@ -262,6 +263,20 @@ describe("dashboard with sample reports", () => {
     await page.getByRole("heading", { level: 1, name: "Out of video memory after a match" }).waitFor();
     assert.equal((await api(server, `/problems/${id}`)).reports, 6);
     assert.equal((await fetch(`${server.url}/api/v1/problems/${made}`)).status, 404);
+    await done();
+  });
+
+  it("offers every problem when moving a report, past the first page", async () => {
+    const { page, done } = await open(server, `/reports/${server.sample.reports.other[0]}`);
+    const { problems } = await api(server, "/problems");
+    await page.route("**/api/v1/problems?*", (route) => {
+      const offset = Number(new URL(route.request().url()).searchParams.get("offset"));
+      return route.fulfill({ json: { problems: problems.slice(offset, offset + 1), total: problems.length, next_offset: offset + 1 < problems.length ? offset + 1 : null } });
+    });
+    await button(page, "More actions").click();
+    await page.getByRole("menuitem", { name: "Move to a problem" }).click();
+    await page.getByRole("dialog").waitFor();
+    assert.equal(await page.getByRole("dialog").getByRole("radio").count(), problems.length);
     await done();
   });
 

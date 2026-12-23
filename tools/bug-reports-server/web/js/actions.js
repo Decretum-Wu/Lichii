@@ -77,7 +77,7 @@ export const unlinkIssue = (ctx, problem) => patchProblem(ctx, problem, { issue:
 
 export async function capyDialog(ctx, problem) {
   const [full, { reports }] = await Promise.all([
-    problem.failure === undefined ? get(zoned(`/problems/${problem.id}`)) : problem,
+    problem.failure ? problem : get(zoned(`/problems/${problem.id}`)),
     get(query("/reports", { problem: problem.id, limit: 20 })),
   ]);
   const text = h("textarea", { "aria-label": "Brief for Capy", spellcheck: "false" });
@@ -131,7 +131,12 @@ function problemChoices(problems, label) {
 }
 
 async function otherProblems(id, game) {
-  const { problems } = await get(zoned("/problems", { limit: 200, sort: "last_seen" }));
+  const problems = [];
+  for (let offset = 0; offset !== null; ) {
+    const page = await get(zoned("/problems", { limit: 200, sort: "last_seen", offset }));
+    problems.push(...page.problems);
+    offset = page.next_offset;
+  }
   const same = (p) => (p.game?.program_id === game?.program_id ? 0 : 1);
   return problems.filter((p) => p.id !== id).sort((a, b) => same(a) - same(b));
 }
