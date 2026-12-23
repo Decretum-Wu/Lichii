@@ -9,6 +9,7 @@
 #include <mutex>
 #include <unordered_map>
 
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <fmt/format.h>
 
@@ -73,8 +74,8 @@ std::string RedactHomeFolders(const std::string& text) {
         }
         const std::string_view rest = std::string_view{text}.substr(slash + 1);
         size_t name = std::string::npos;
-        for (const std::string_view folder : {"Users", "users", "home"}) {
-            if (rest.starts_with(folder)) {
+        for (const std::string_view folder : {"Users", "home"}) {
+            if (boost::algorithm::istarts_with(rest, folder)) {
                 name = slash + 1 + folder.size();
             }
         }
@@ -116,6 +117,35 @@ std::string_view NextLine(std::string_view& rest) {
     const std::string_view line = rest.substr(0, end == std::string_view::npos ? end : end + 1);
     rest.remove_prefix(line.size());
     return line;
+}
+
+/// Whether a log message starts on this line: "[   0.123456] ...". A message with line breaks goes
+/// on in lines without it.
+bool StartsMessage(std::string_view line) {
+    if (!line.starts_with('[')) {
+        return false;
+    }
+    line.remove_prefix((std::min)(line.find_first_not_of(' ', 1), line.size()));
+    const auto digits = [&line] {
+        const size_t count = (std::min)(line.find_first_not_of("0123456789"), line.size());
+        line.remove_prefix(count);
+        return count != 0;
+    };
+    if (!digits() || !line.starts_with('.')) {
+        return false;
+    }
+    line.remove_prefix(1);
+    return digits() && line.starts_with("] ");
+}
+
+/// One log message with all its lines.
+std::string_view NextMessage(std::string_view& rest) {
+    const std::string_view all = rest;
+    size_t size = NextLine(rest).size();
+    while (!rest.empty() && !StartsMessage(rest)) {
+        size += NextLine(rest).size();
+    }
+    return all.substr(0, size);
 }
 
 std::string_view WithoutLineEnd(std::string_view line) {
@@ -188,9 +218,9 @@ std::string RedactLog(std::string log) {
     out.reserve(log.size());
     std::string_view rest{log};
     while (!rest.empty()) {
-        const std::string_view line = NextLine(rest);
-        const std::string_view text = WithoutLineEnd(line);
-        const std::string_view line_end = line.substr(text.size());
+        const std::string_view message = NextMessage(rest);
+        const std::string_view text = WithoutLineEnd(message);
+        const std::string_view line_end = message.substr(text.size());
         const auto leave_out = [&](size_t from, size_t to) {
             out += text.substr(0, from);
             out += LeftOut;
@@ -220,19 +250,19 @@ std::string RedactLog(std::string log) {
         } else if (text.find("network/room.cpp:") != std::string_view::npos ||
                    text.find("network\\room.cpp:") != std::string_view::npos) {
             const size_t file = text.find("room.cpp:");
-            if (const size_t message = text.find(": ", file); message != std::string_view::npos) {
-                leave_out(message + 2, text.size());
+            if (const size_t said = text.find(": ", file); said != std::string_view::npos) {
+                leave_out(said + 2, text.size());
                 continue;
             }
         } else if (constexpr std::string_view Profile = "username='";
                    text.find(Profile) != std::string_view::npos) {
             const size_t begin = text.find(Profile) + Profile.size();
-            // A name may hold a quote: up to the last one before the next value.
-            const size_t next = (std::min)(text.find("', ", begin), text.rfind('\''));
-            leave_out(begin, next >= begin && next != std::string_view::npos ? next : text.size());
+            // A name may hold anything, even a quote and a comma: up to the value after it.
+            const size_t next = text.rfind("', timestamp=");
+            leave_out(begin, next != std::string_view::npos && next >= begin ? next : text.size());
             continue;
         }
-        out += line;
+        out += message;
     }
     for (const std::string& name : names) {
         ReplaceWord(out, name, "(name)");

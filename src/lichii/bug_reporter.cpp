@@ -37,7 +37,7 @@ BugReporter::BugReporter(Core::System& system_, QWidget* area_, QWidget* window_
     if (server.empty()) {
         return;
     }
-    connect(card, &BugReportCard::CancelRequested, this, [this] { queue->Cancel(followed); });
+    connect(card, &BugReportCard::CancelRequested, this, &BugReporter::Cancel);
     connect(card, &BugReportCard::RetryRequested, this, [this] {
         card->ShowPreparing();
         queue->Retry(followed);
@@ -61,7 +61,7 @@ void BugReporter::Open() {
         dialog->activateWindow();
         return;
     }
-    if (writer.isRunning()) {
+    if (writing) {
         card->show();
         return;
     }
@@ -72,7 +72,8 @@ void BugReporter::Open() {
          .game = game,
          .size_limit = std::min(BugBundle::UPLOAD_SIZE_LIMIT, server_status.max_bytes)},
         area, window);
-    Report next{.stop = std::make_shared<std::atomic<bool>>(false)};
+    Report next{.stop = std::make_shared<std::atomic<bool>>(false),
+                .cancelled = std::make_shared<std::atomic<bool>>(false)};
     next.bundle = std::make_shared<BugBundle>(
         system, BugBundle::Options{
                     .trigger = "ui", .on_screenshot = [panel = dialog](const std::vector<u8>& png) {
@@ -137,6 +138,10 @@ void BugReporter::Close() {
     }
     StopCapture();
     writer.waitForFinished();
+    if (writing && report && report->cancelled->load() && writer.result().queued) {
+        queue->Cancel(writer.result().result.path);
+    }
+    writing = false;
     captures.waitForFinished();
     card->hide();
     queue.reset();
@@ -150,7 +155,18 @@ void BugReporter::Submit(const QString& description, bool send) {
                : BugBundle::DEFAULT_SIZE_LIMIT);
 }
 
+void BugReporter::Cancel() {
+    // While the ZIP is written, the queue may not have it yet: OnWritten cancels it there.
+    if (writing && report) {
+        report->cancelled->store(true);
+        card->ShowCancelled();
+        return;
+    }
+    queue->Cancel(followed);
+}
+
 void BugReporter::Write(u64 size_limit) {
+    writing = true;
     writer.setFuture(QtConcurrent::run([this, report = *report, size_limit] {
         Written written;
         QFuture<QString> capture = report.capture;
@@ -160,16 +176,20 @@ void BugReporter::Write(u64 size_limit) {
         }
         try {
             written.result = report.bundle->Write(report.description, size_limit);
-            if (report.send) {
+            if (report.send && !report.cancelled->load()) {
                 // Posted before the queue can post an update of this report.
                 QMetaObject::invokeMethod(
                     this,
-                    [this, path = written.result.path, bytes = written.result.bytes] {
+                    [this, path = written.result.path, bytes = written.result.bytes,
+                     cancelled = report.cancelled] {
                         followed = path;
-                        card->ShowSending({}, 0, bytes, card->isVisible());
+                        if (!cancelled->load()) {
+                            card->ShowSending({}, 0, bytes, card->isVisible());
+                        }
                     },
                     Qt::QueuedConnection);
                 queue->Add(written.result.path, BugReports::Summary(written.result.manifest));
+                written.queued = true;
             }
         } catch (const std::exception& failure) {
             written.error = QString::fromStdString(failure.what());
@@ -180,6 +200,15 @@ void BugReporter::Write(u64 size_limit) {
 
 void BugReporter::OnWritten() {
     const Written written = writer.result();
+    writing = false;
+    if (report && report->cancelled->load()) {
+        // Without it in the queue, this forgets the larger ZIP the server refused.
+        queue->Cancel(written.queued ? written.result.path : followed);
+        if (!written.queued) {
+            report.reset();
+        }
+        return;
+    }
     if (!written.error.isEmpty()) {
         card->ShowFailed(tr("The report could not be written: %1").arg(written.error), false);
         report.reset();
@@ -204,15 +233,16 @@ void BugReporter::OnWritten() {
 
 void BugReporter::OnUpdate(const Update& update) {
     const bool ours = update.zip == followed;
+    const bool cancelled = ours && report && report->cancelled->load();
     const QString id = QString::fromStdString(update.id);
     switch (update.state) {
     case Update::State::Sending:
-        if (ours) {
+        if (ours && !cancelled) {
             card->ShowSending(id, update.sent, update.bytes, false);
         }
         return;
     case Update::State::Waiting:
-        if (ours) {
+        if (ours && !cancelled) {
             card->ShowWaiting(id, update.problem == Update::Problem::Offline);
         }
         return;
@@ -228,7 +258,7 @@ void BugReporter::OnUpdate(const Update& update) {
     }
     // Another report's end must not replace the panel or the card of the one being made. Its ID is
     // in Settings.
-    if (!ours && (dialog || writer.isRunning() || card->IsBusy())) {
+    if (!ours && (dialog || writing || card->IsBusy())) {
         return;
     }
     if (update.state == Update::State::Sent) {
@@ -236,6 +266,10 @@ void BugReporter::OnUpdate(const Update& update) {
             report.reset();
         }
         card->ShowSent(id);
+        return;
+    }
+    if (cancelled) {
+        // OnWritten or the queue ends it.
         return;
     }
     if (ours && report && update.problem == Update::Problem::TooLarge && update.max_bytes != 0 &&

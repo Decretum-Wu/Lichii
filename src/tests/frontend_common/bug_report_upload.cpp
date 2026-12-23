@@ -126,6 +126,17 @@ public:
         return static_cast<size_t>(std::ranges::count(calls, call));
     }
 
+    bool WaitCount(const std::string& call, size_t count) {
+        const auto until = std::chrono::steady_clock::now() + 20s;
+        while (Count(call) < count) {
+            if (std::chrono::steady_clock::now() > until) {
+                return false;
+            }
+            std::this_thread::sleep_for(5ms);
+        }
+        return true;
+    }
+
     std::mutex mutex;
     std::map<std::string, Report> reports;
     std::vector<std::string> calls;
@@ -172,8 +183,14 @@ public:
     }
 
     std::optional<BugReports::Update> Wait(State state) {
+        return WaitAny({state});
+    }
+
+    std::optional<BugReports::Update> WaitAny(std::initializer_list<State> states) {
         std::unique_lock lock{mutex};
-        const auto find = [&] { return std::ranges::find(all, state, &BugReports::Update::state); };
+        const auto find = [&] {
+            return std::ranges::find_first_of(all, states, {}, &BugReports::Update::state);
+        };
         if (!changed.wait_for(lock, 20s, [&] { return find() != all.end(); })) {
             return std::nullopt;
         }
@@ -455,5 +472,98 @@ TEST_CASE("A report cancelled just before Lichii closes is not sent later",
         REQUIRE(server.reports.empty());
     }
     REQUIRE(server.Count("POST /v1/reports/LR-7K3M-0001/complete") == 0);
+    REQUIRE(std::filesystem::exists(setup.zip));
+}
+
+TEST_CASE("A report is either sent or cancelled, never half of each",
+          "[frontend_common][report_upload]") {
+    for (int i = 0; i < 60; ++i) {
+        INFO(i);
+        const Setup setup;
+        FakeServer server;
+        Updates updates;
+        BugReports::Queue queue{setup.Options(server.Url()), updates.Listener()};
+        queue.Add(setup.zip, setup.Summary());
+        const auto until = std::chrono::steady_clock::now() + 20s;
+        while (server.Received().empty() && std::chrono::steady_clock::now() < until) {
+            std::this_thread::yield();
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds{i * 20});
+        queue.Cancel(setup.zip);
+        const auto end = updates.WaitAny({State::Sent, State::Cancelled});
+        REQUIRE(end);
+        if (end->state == State::Sent) {
+            REQUIRE_FALSE(std::filesystem::exists(setup.zip));
+            REQUIRE_FALSE(server.Received().empty());
+            continue;
+        }
+        REQUIRE(std::filesystem::exists(setup.zip));
+        while (!server.Received().empty() && std::chrono::steady_clock::now() < until) {
+            std::this_thread::yield();
+        }
+        REQUIRE(server.Received().empty());
+    }
+}
+
+TEST_CASE("A refused delete of a cancelled report is kept for later",
+          "[frontend_common][report_upload]") {
+    const Setup setup;
+    FakeServer server;
+    server.fail = [](const httplib::Request& request, httplib::Response& response) {
+        if (request.method == "PUT") {
+            FakeServer::Refuse(response, 503, "not_accepting");
+            return true;
+        }
+        if (request.method == "DELETE") {
+            response.status = 403;
+            return true;
+        }
+        return false;
+    };
+    const auto options = setup.Options(server.Url());
+    {
+        Updates updates;
+        BugReports::Queue queue{options, updates.Listener()};
+        queue.Add(setup.zip, setup.Summary());
+        REQUIRE(updates.Wait(State::Waiting));
+        queue.Cancel(setup.zip);
+        REQUIRE(server.WaitCount("DELETE /v1/reports/LR-7K3M-0001", 1));
+    }
+    {
+        std::scoped_lock lock{server.mutex};
+        server.fail = nullptr;
+    }
+    Updates updates;
+    BugReports::Queue queue{options, updates.Listener()};
+    REQUIRE(server.WaitCount("DELETE /v1/reports/LR-7K3M-0001", 2));
+    std::scoped_lock lock{server.mutex};
+    REQUIRE(server.reports.empty());
+}
+
+TEST_CASE("A cancel that can't be saved still leaves nothing to send later",
+          "[frontend_common][report_upload]") {
+    const Setup setup;
+    FakeServer server;
+    server.fail = [](const httplib::Request& request, httplib::Response& response) {
+        if (request.method != "PUT") {
+            return false;
+        }
+        FakeServer::Refuse(response, 503, "not_accepting");
+        return true;
+    };
+    const auto options = setup.Options(server.Url());
+    const auto record = options.directory / "lichii-bug-test.json";
+    {
+        Updates updates;
+        BugReports::Queue queue{options, updates.Listener()};
+        queue.Add(setup.zip, setup.Summary());
+        REQUIRE(updates.Wait(State::Waiting));
+        // A folder in its place keeps the mark from being written.
+        std::filesystem::create_directories(options.directory / "lichii-bug-test.json.cancelled" /
+                                            "x");
+        queue.Cancel(setup.zip);
+        REQUIRE_FALSE(std::filesystem::exists(record));
+        REQUIRE(server.WaitCount("DELETE /v1/reports/LR-7K3M-0001", 1));
+    }
     REQUIRE(std::filesystem::exists(setup.zip));
 }

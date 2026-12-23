@@ -46,6 +46,8 @@ public:
 private:
     struct Report {
         std::shared_ptr<std::atomic<bool>> stop;
+        /// The player cancelled it on the card
+        std::shared_ptr<std::atomic<bool>> cancelled;
         std::shared_ptr<Core::Nx2Debug::BugBundle> bundle;
         /// The capture's error, empty when it ran.
         QFuture<QString> capture;
@@ -54,6 +56,7 @@ private:
         bool shrunk{};
     };
     struct Written {
+        bool queued{};
         Core::Nx2Debug::BugBundle::Result result;
         QString error;
     };
@@ -61,6 +64,7 @@ private:
     void Submit(const QString& description, bool send);
     void Write(u64 size_limit);
     void OnWritten();
+    void Cancel();
     void OnUpdate(const BugReports::Update& update);
 
     Core::System& system;
@@ -76,5 +80,7 @@ private:
     std::filesystem::path followed;
     QFutureSynchronizer<QString> captures;
     QFutureWatcher<Written> writer;
+    /// From Write to OnWritten, which runs a little after the writer has finished
+    bool writing{};
     std::unique_ptr<BugReports::Queue> queue;
 };

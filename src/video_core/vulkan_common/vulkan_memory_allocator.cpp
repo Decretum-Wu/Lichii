@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -793,6 +794,8 @@ IDXGIAdapter3* FindDxgiAdapter(const Device& device) {
     }
     LUID luid{};
     std::memcpy(&luid, id.deviceLUID, sizeof(luid));
+    static std::mutex mutex;
+    std::scoped_lock lock{mutex};
     static LUID cached_luid{};
     static IDXGIAdapter3* cached{};
     if (cached != nullptr && cached_luid.LowPart == luid.LowPart &&

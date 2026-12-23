@@ -394,6 +394,9 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
         report["game"] = nullptr;
         report["gpu"] = nullptr;
         screenshot_error = frame_error = "no game is running";
+        if (options.on_screenshot) {
+            options.on_screenshot({});
+        }
         take("host threads", host_part, host_threads);
         return;
     }

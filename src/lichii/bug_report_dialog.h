@@ -111,6 +111,7 @@ private:
 
     QWidget* area;
     Kind kind{Kind::Preparing};
+    bool waiting_offline{};
     qreal scale = 1.0;
     QTimer hide_timer;
     QHBoxLayout* header{};

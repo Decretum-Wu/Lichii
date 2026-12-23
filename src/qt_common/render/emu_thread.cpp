@@ -128,11 +128,14 @@ void EmuThread::ReloadDiskShaderCache(u64 program_id) {
     gpu.ObtainContext();
 
     emit ShaderCacheReloadStarted();
+    NoteLoadStage(VideoCore::LoadCallbackStage::Prepare, 0, 0);
     emit LoadProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0);
     system.Renderer().ReadRasterizer()->LoadDiskResources(program_id, m_stop_source.get_token(),
         [this](VideoCore::LoadCallbackStage stage, std::size_t value, std::size_t total) {
+            NoteLoadStage(stage, value, total);
             emit LoadProgress(stage, value, total);
         });
+    NoteLoadStage(VideoCore::LoadCallbackStage::Complete, 0, 0);
     emit LoadProgress(VideoCore::LoadCallbackStage::Complete, 0, 0);
     emit ShaderCacheReloadFinished();
 

@@ -245,8 +245,14 @@ void NoteSubmit(u64 tick, bool present) noexcept {
 }
 
 void NoteGpuTick(u64 tick) noexcept {
+    // Two threads can see two ticks complete and arrive here in the other order.
+    u64 known = g_gpu.completed_tick.load(std::memory_order_relaxed);
+    do {
+        if (tick <= known) {
+            return;
+        }
+    } while (!g_gpu.completed_tick.compare_exchange_weak(known, tick, std::memory_order_relaxed));
     g_gpu.completed_ns.store(NowNs(), std::memory_order_relaxed);
-    g_gpu.completed_tick.store(tick, std::memory_order_relaxed);
 }
 
 void NoteHostPresent() noexcept {

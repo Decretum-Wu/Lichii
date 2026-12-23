@@ -515,9 +515,10 @@ void BugReportCard::ShowSending(const QString& id, u64 sent, u64 bytes, bool ope
 }
 
 void BugReportCard::ShowWaiting(const QString& id, bool offline) {
-    if (kind == Kind::Waiting) {
+    if (kind == Kind::Waiting && offline == waiting_offline) {
         return;
     }
+    waiting_offline = offline;
     Present(Kind::Waiting, tr("Saved for later"),
             offline ? tr("No connection right now. Lichii sends it when you’re back online.")
                     : tr("The server can’t take it right now. Lichii tries again by itself."),

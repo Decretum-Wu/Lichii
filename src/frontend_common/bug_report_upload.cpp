@@ -154,6 +154,10 @@ constexpr std::string_view HostOs() {
 constexpr std::string_view HostArch() {
 #if defined(__aarch64__) || defined(_M_ARM64)
     return "arm64";
+#elif defined(__riscv)
+    return "riscv64";
+#elif defined(__loongarch64)
+    return "loongarch64";
 #else
     return "x86_64";
 #endif
@@ -486,11 +490,16 @@ public:
         {
             std::scoped_lock lock{mutex};
             const auto entry = Find(zip);
-            if (!entry) {
+            // Finish sets `sent` under the same lock: a report is either sent or cancelled.
+            if (!entry || entry->sent != 0) {
                 return;
             }
-            // Lichii may close before the thread gets to it.
-            std::ofstream{entry->CancelMark(), std::ios::binary};
+            // Lichii may close before the thread gets to it. Without room for the mark, the record
+            // goes, so that nothing is left to send at the next start.
+            if (!std::ofstream{entry->CancelMark(), std::ios::binary}) {
+                LOG_ERROR(Frontend, "Bug report {}: the cancel could not be saved", entry->id);
+                entry->RemoveRecord();
+            }
             if (current == entry) {
                 interrupt = true;
                 if (client) {
@@ -529,9 +538,6 @@ public:
         std::unique_lock lock{mutex};
         while (!stopping) {
             for (const auto& entry : std::exchange(cancels, {})) {
-                if (entry->sent != 0) {
-                    continue;
-                }
                 entry->cancelled = true;
                 entry->due = {};
                 entry->failures = 0;
@@ -611,6 +617,11 @@ private:
         }
     }
 
+    /// Whether the player cancelled the report and Run has yet to see it (mutex held).
+    bool IsCancelPending(const std::shared_ptr<Entry>& entry) const {
+        return std::ranges::find(cancels, entry) != cancels.end();
+    }
+
     bool Interrupted() {
         std::scoped_lock lock{mutex};
         return stopping || interrupt;
@@ -645,13 +656,16 @@ private:
     }
 
     void Fail(const std::shared_ptr<Entry>& entry, Update::Problem problem, u64 max_bytes = 0) {
-        LOG_ERROR(Frontend, "Bug report {} was not sent, reason {}", entry->id,
-                  static_cast<int>(problem));
         {
             std::scoped_lock lock{mutex};
+            if (IsCancelPending(entry)) {
+                return;
+            }
             entry->failed = true;
             entry->RemoveRecord();
         }
+        LOG_ERROR(Frontend, "Bug report {} was not sent, reason {}", entry->id,
+                  static_cast<int>(problem));
         Tell({.zip = entry->zip,
               .state = Update::State::Failed,
               .problem = problem,
@@ -661,7 +675,13 @@ private:
     }
 
     void Finish(const std::shared_ptr<Entry>& entry) {
-        entry->sent = UnixSeconds(SystemClock::now());
+        {
+            std::scoped_lock lock{mutex};
+            if (IsCancelPending(entry)) {
+                return;
+            }
+            entry->sent = UnixSeconds(SystemClock::now());
+        }
         const bool saved = entry->Save();
         LOG_INFO(Frontend, "Bug report {} sent, {} bytes", entry->id, entry->bytes);
         std::error_code error;
@@ -671,7 +691,6 @@ private:
         {
             std::scoped_lock lock{mutex};
             std::erase(entries, entry);
-            std::filesystem::remove(entry->CancelMark(), error);
         }
         auto sent = LoadEntries(options.directory);
         std::erase_if(sent, [](const Entry& other) { return other.sent == 0; });
@@ -830,10 +849,11 @@ private:
             if (Interrupted()) {
                 return;
             }
-            if (expired() || (reply.status >= 200 && reply.status < 500 && reply.status != 408 &&
-                              reply.status != 425 && reply.status != 429)) {
+            if (reply.Ok() || reply.status == 404 || expired()) {
                 std::scoped_lock lock{mutex};
                 Forget(entry);
+            } else if (reply.status == 403) {
+                Later(*entry, reply, 1h);
             } else {
                 Later(*entry, reply);
             }
