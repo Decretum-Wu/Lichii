@@ -129,7 +129,7 @@ Everything from the list, plus:
 | `failure` | The newest failure line, or `null` |
 
 `failure` is `{"report_id", "build", "os", "session", "kind", "title", "key", "line", "line_number", "thread", "frames"}`.
-`build` and `os` say which symbols the offsets need. `session` is `current` or `previous`: which log the line is in. `frames` is `[{"module": "lichii.exe", "offset": "0x1c4e7a2"}]`, only for
+`build` and `os` say which symbols the offsets need. `build` is empty when a previous session's log doesn't name its build. `session` is `current` or `previous`: which log the line is in. `frames` is `[{"module": "lichii.exe", "offset": "0x1c4e7a2"}]`, only for
 crashes, without function names.
 
 The problem's reports are `GET /reports?problem={id}`.
@@ -163,6 +163,7 @@ and answers `{"accepted": true}`. The same `request_id` starts at most one threa
 | Status | `code` | When |
 |---|---|---|
 | 409 | `send_in_progress` | The problem is being sent right now |
+| 409 | `send_unconfirmed` | An earlier send in the last 24 hours had no clear answer. Get the brief again and use its `request_id` |
 | 429 | `daily_limit` | Nothing left today. `Retry-After` points to midnight UTC |
 | 503 | `capy_not_configured` | No webhook is configured |
 | 503 | `capy_refused` | Capy did not take it, so no thread was started. It does not count toward the limit |
@@ -230,7 +231,7 @@ The list has everything above the empty line. The rest is only in this call.
 | Field | Meaning |
 |---|---|
 | `bundle` | `bundle.json` without its file list: `system`, `gpu`, `frame`, `frame_times`, `dropped` and any newer field ([format](../../docs/nx2/bug-bundle.md)) |
-| `log`, `previous_log` | `lines`, `warnings`, `errors`, `criticals`, `program_id`, `release`, `failure` and the `last_lines` (up to 100) |
+| `log`, `previous_log` | `lines`, `warnings`, `errors`, `criticals`, `program_id`, `release`, `build` (its tag, empty when the log doesn't say), `failure` and the `last_lines` (up to 100) |
 | `settings` | Changed settings: `category`, `name`, `value`, `global` and `default`. `global` is set when this game overrides it. `default` is `null` until bundles include defaults |
 | `mods` | `mods.json` as it is |
 

@@ -351,7 +351,8 @@ type latestFailure struct {
 	ReportID string `json:"report_id"`
 	// Session is current or previous: which of the report's two logs has the line.
 	Session string `json:"session"`
-	// Build and OS say which symbols the offsets belong to.
+	// Build and OS say which symbols the offsets belong to. Build is empty when a previous session's log doesn't name it:
+	// the player may have updated since, so the report's own build could be the wrong one.
 	Build string `json:"build"`
 	OS    string `json:"os"`
 	*breakage
@@ -376,7 +377,7 @@ func (s *server) latestFailure(ctx context.Context, problem int64) (*latestFailu
 	case sum.Log != nil && sum.Log.Breakage != nil:
 		found.Session, found.breakage = "current", sum.Log.Breakage
 	case sum.PreviousLog != nil && sum.PreviousLog.Breakage != nil:
-		found.Session, found.breakage = "previous", sum.PreviousLog.Breakage
+		found.Session, found.Build, found.breakage = "previous", sum.PreviousLog.Build, sum.PreviousLog.Breakage
 	default:
 		return nil, nil
 	}

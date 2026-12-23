@@ -88,6 +88,10 @@ tunnel can't open the dashboard.
 Also add a rate limiting rule for `lichii-bugs.zortos.me/v1/`: 200 requests in 10 seconds per address. Make sure no
 browser challenge or bot rule applies to that hostname, because the app can't answer one.
 
+Cloudflare's Free plan has one rate limiting rule for the whole domain. If it is already taken, leave it alone and skip
+this step. The server's own limits still apply, but they count reports, not requests, so they don't stop a flood of
+requests. If one happens, remove the `lichii-bugs.zortos.me` route from the tunnel. The dashboard keeps working.
+
 ### 4. Check it
 
 ```sh

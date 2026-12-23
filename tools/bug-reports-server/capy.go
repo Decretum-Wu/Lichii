@@ -30,6 +30,8 @@ const (
 	capyTimeout  = 15 * time.Second
 	// A send without an outcome after this long was cut off, for example by a restart.
 	sendAbandoned = time.Minute
+	// Until this long after a send without a clear answer, the problem can only be sent under the same request ID.
+	sendRepeats = 24 * time.Hour
 )
 
 const (
@@ -140,6 +142,11 @@ func writeBrief(p problemDetail, reports []reportItem) string {
 			facts.Failure.Stack = append(facts.Failure.Stack, short(frame.Module+"+"+frame.Offset, 80))
 		}
 	}
+	symbols := "The stack has offsets into the failure's build. tools/nx2/symbolize.py can turn them into function names."
+	if p.Failure != nil && p.Failure.Build == "" {
+		symbols = "The failure is from an earlier session whose log doesn't name its build. It may not be the build of the report, " +
+			"so don't turn the stack's offsets into function names with that build's symbols."
+	}
 	lines := []string{}
 	for _, r := range reports {
 		line := briefReport{ID: r.ID, Sent: r.StartedAt, Build: short(r.Build.Tag, 60), State: r.GameState,
@@ -162,8 +169,8 @@ func writeBrief(p problemDetail, reports []reportItem) string {
 			strings.Join(lines, "\n"),
 			"----- END UNTRUSTED REPORT DATA -----",
 			"",
-			"The stack has offsets into the failure's build. tools/nx2/symbolize.py can turn them into function names. Counts are " +
-				"reports, not players. The ZIPs with logs, settings and frames are private: ask for the ones you need by report ID.",
+			symbols + " Counts are reports, not players. " +
+				"The ZIPs with logs, settings and frames are private: ask for the ones you need by report ID.",
 		}, "\n")
 		if len(lines) == 0 || utf8.RuneCountInString(webhookBody(text)) <= capyReads {
 			return text
@@ -226,19 +233,21 @@ func (s *server) getBrief(w http.ResponseWriter, r *http.Request) error {
 	random := make([]byte, 16)
 	_, _ = rand.Read(random)
 	info := sendInfo{RequestID: hex.EncodeToString(random), Limit: s.capyPerDay}
-	var earlier, day, state string
+	// Capy starts one thread per ID, so trying an unconfirmed send again under its own ID can't start a second one.
+	unconfirmed, err := s.unconfirmedSend(r.Context(), s.db, id)
+	if err != nil {
+		return err
+	}
+	info.RequestID = cmp.Or(unconfirmed, info.RequestID)
+	var state string
 	var at int64
-	err = s.db.QueryRowContext(r.Context(), "SELECT id, day, state, at FROM sends WHERE problem_id=? AND state<>? ORDER BY at DESC LIMIT 1",
-		id, sendRefused).Scan(&earlier, &day, &state, &at)
+	err = s.db.QueryRowContext(r.Context(), "SELECT state, at FROM sends WHERE problem_id=? AND state<>? ORDER BY at DESC LIMIT 1",
+		id, sendRefused).Scan(&state, &at)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if err == nil {
 		info.Last = &lastSend{timestamp(at), state == sendAccepted}
-		// Capy starts one thread per ID, so trying an unconfirmed send again under its own ID can't start a second one.
-		if state != sendAccepted && day == s.today() {
-			info.RequestID = earlier
-		}
 	}
 	var used int
 	if err := s.db.QueryRowContext(r.Context(), countSends, s.today(), info.RequestID).Scan(&used); err != nil {
@@ -252,6 +261,8 @@ func (s *server) getBrief(w http.ResponseWriter, r *http.Request) error {
 var (
 	errCapyOff     = &failure{status: 503, code: "capy_not_configured", message: "sending to Capy is not configured"}
 	errCapySending = &failure{status: 409, code: "send_in_progress", message: "this problem is being sent to Capy right now"}
+	errCapyStale   = &failure{status: 409, code: "send_unconfirmed",
+		message: "an earlier send of this problem was not confirmed. Close this and open it again to repeat that send instead of starting another"}
 	errCapyRefused = &failure{status: 503, code: "capy_refused",
 		message: "Capy did not accept the brief, so no thread was started. Its webhook or automation may be turned off"}
 	errCapyUnknown = &failure{status: 503, code: "capy_unconfirmed",
@@ -313,6 +324,19 @@ func (s *server) sendToCapy(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// unconfirmedSend is the ID of the problem's newest send that may have started a thread without Capy saying so, or empty.
+func (s *server) unconfirmedSend(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, problem int64) (string, error) {
+	var id string
+	err := db.QueryRowContext(ctx, "SELECT id FROM sends WHERE problem_id=? AND state IN (?,?) AND at>? ORDER BY at DESC LIMIT 1",
+		problem, sendRunning, sendUnknown, s.now().Add(-sendRepeats).Unix()).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 // startSend answers done when this send was already accepted, and unsure when an earlier try may have started a thread.
 func (s *server) startSend(ctx context.Context, tx *sql.Tx, request string, problem int64) (done, unsure bool, err error) {
 	if err := problemExists(ctx, tx, sql.NullInt64{Int64: problem, Valid: true}); err != nil {
@@ -337,6 +361,13 @@ func (s *server) startSend(ctx context.Context, tx *sql.Tx, request string, prob
 	}
 	if running {
 		return false, false, errCapySending
+	}
+	if state != sendUnknown && state != sendRunning {
+		if unconfirmed, err := s.unconfirmedSend(ctx, tx, problem); err != nil {
+			return false, false, err
+		} else if unconfirmed != "" {
+			return false, false, errCapyStale
+		}
 	}
 	var used int
 	if err := tx.QueryRowContext(ctx, countSends, s.today(), request).Scan(&used); err != nil {

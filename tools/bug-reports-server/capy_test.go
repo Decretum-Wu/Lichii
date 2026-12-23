@@ -241,6 +241,48 @@ func TestCapyFailures(t *testing.T) {
 	}
 }
 
+func TestAnOpenDialogCannotRepeatAnUnconfirmedSend(t *testing.T) {
+	s, capy := startWithCapy(t, 5)
+	problem := s.crash(gameA, "")
+	first, second := s.sendInfo(problem)["request_id"], s.sendInfo(problem)["request_id"]
+	capy.status(500, "")
+	s.send(problem, first).want(503, "capy_unconfirmed")
+	capy.accept()
+	s.send(problem, second).want(409, "send_unconfirmed")
+	s.advance(10 * time.Hour) // The next day in UTC.
+	s.send(problem, second).want(409, "send_unconfirmed")
+	if id := s.sendInfo(problem)["request_id"]; id != first {
+		t.Fatalf("the reopened dialog got %v, not %v", id, first)
+	}
+	s.send(problem, first).want(200, "")
+	if keys := capy.calls(); len(keys) != 2 || keys[0] != keys[1] {
+		t.Fatalf("keys: %v", keys)
+	}
+}
+
+func TestPreviousSessionFailureNamesItsOwnBuild(t *testing.T) {
+	const release = "[   0.100000] Frontend <Info> a/b.cpp:246:Log: Release: "
+	for name, test := range map[string]struct{ line, build string }{
+		"stable":            {release + "Lichii 2026.12.20 | build-731 | 0123456789abcdef0123456789abcdef01234567\n", "build-731"},
+		"nightly":           {release + "Nightly · 21 Dec 2026 · 01:00 UTC | nightly | 0123456789abcdef0123456789abcdef01234567\n", "nightly-0123456789"},
+		"nightly, unclear":  {release + "Nightly · 21 Dec 2026 · 01:00 UTC | nightly | x\n", ""},
+		"development build": {"", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := startServer(t, testConfig(t.TempDir()))
+			id := s.submit(bundle(entry{previousLog, test.line + boot(program) + crashLine + "\n"}), inBuild("build-740"))
+			path := fmt.Sprintf("/problems/%v", s.get("/reports/"+id, "problem_id"))
+			if got := s.get(path, "failure").(map[string]any); got["session"] != "previous" || got["build"] != test.build {
+				t.Fatalf("failure: %v", got)
+			}
+			text := s.get(path+"/brief", "text").(string)
+			if strings.Contains(text, "symbolize.py") != (test.build != "") || strings.Contains(text, "doesn't name its build") != (test.build == "") {
+				t.Fatalf("brief:\n%s", text)
+			}
+		})
+	}
+}
+
 func TestCapyUnreachable(t *testing.T) {
 	logged := captureLog(t)
 	s, capy := startWithCapy(t, 2)

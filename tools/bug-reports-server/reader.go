@@ -93,14 +93,16 @@ type setting struct {
 }
 
 type logDigest struct {
-	Lines     int       `json:"lines"`
-	Warnings  int       `json:"warnings"`
-	Errors    int       `json:"errors"`
-	Criticals int       `json:"criticals"`
-	Game      string    `json:"program_id"`
-	Release   *release  `json:"release"`
-	Breakage  *breakage `json:"failure"`
-	Last      []string  `json:"last_lines"`
+	Lines     int      `json:"lines"`
+	Warnings  int      `json:"warnings"`
+	Errors    int      `json:"errors"`
+	Criticals int      `json:"criticals"`
+	Game      string   `json:"program_id"`
+	Release   *release `json:"release"`
+	// Build is the tag a report from this build carries. It is empty when the log doesn't say, as for development builds.
+	Build    string    `json:"build"`
+	Breakage *breakage `json:"failure"`
+	Last     []string  `json:"last_lines"`
 }
 
 type summary struct {
@@ -413,7 +415,7 @@ var breakages = []struct {
 var (
 	logPattern  = regexp.MustCompile(`^\[ *(\d+\.\d+)\] (\S+) <(\w+)> [^:]*:\d+:.*?: (.*)$`)
 	bootPattern = regexp.MustCompile(`^Booting game: ([0-9A-F]{16})`)
-	namePattern = regexp.MustCompile(`^Release: (Nightly · [0-9]{1,2} [A-Z][a-z]{2} [0-9]{4} · [0-9]{2}:[0-9]{2} UTC|Lichii [0-9.]{6,12}) \| (\S+)`)
+	namePattern = regexp.MustCompile(`^Release: (Nightly · [0-9]{1,2} [A-Z][a-z]{2} [0-9]{4} · [0-9]{2}:[0-9]{2} UTC|Lichii [0-9.]{6,12}) \| (\S+)(?: \| ([0-9a-f]{10})?)?`)
 	// The crash handler names the thread and then lists the stack as module+offset.
 	threadPattern = regexp.MustCompile(` on thread \d+ "([^"]*)"`)
 	framePattern  = regexp.MustCompile(`(\S+)\+(0x[0-9a-fA-F]+)`)
@@ -453,6 +455,13 @@ func (d *logDigest) add(number int, line string) {
 			d.Game, d.Breakage = boot[1], nil
 		} else if name := namePattern.FindStringSubmatch(message); name != nil {
 			d.Release = &release{name[1], cleanLine(name[2], maxField)}
+			d.Build = d.Release.Tag
+			if d.Build == "nightly" {
+				d.Build = ""
+				if name[3] != "" {
+					d.Build = "nightly-" + name[3]
+				}
+			}
 		}
 	case "Critical":
 		d.Criticals++
