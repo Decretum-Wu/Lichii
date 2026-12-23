@@ -57,7 +57,8 @@ Browse a bundle with `python3 -I tools/nx2/bundle_index.py <zip> [--out DIR]`. I
 
 `LICHII_BUG_REPORT_URL` sets the report server when Lichii is built. It is empty by default: then
 nothing is sent, and **Save** writes the zip. With a server, the panel has **Send**, and a link that
-saves a smaller zip to share by hand. `src/frontend_common/bug_report_upload.h` holds the client. The
+saves a smaller zip to share by hand. `release-binaries` sets it only for the stable and nightly builds
+that Lichii publishes from `nx2`; forks and test runs keep it empty. `src/frontend_common/bug_report_upload.h` holds the client. The
 server and the upload API are in `tools/bug-reports-server/`.
 
 - Lichii asks the server for its size limit when the panel opens, and never sends anything of the
