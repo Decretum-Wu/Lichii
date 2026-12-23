@@ -194,6 +194,7 @@ add_executable(lichii
     configuration/shared_widget.cpp
     configuration/shared_widget.h
     configuration/vibration_strengths.h
+    configuration/vulkan_device_selection.h
     debugger/console.cpp
     debugger/console.h
     debugger/controller.cpp
@@ -404,17 +405,14 @@ if (ENABLE_QT_TRANSLATION)
                     -source-language en_US
                     -target-language en_US
                     ${SRCS}
-                    ${UIS}
                     -ts ${LICHII_QT_LANGUAGES}/en.ts
                 DEPENDS
                     ${SRCS}
-                    ${UIS}
                 WORKING_DIRECTORY
                     ${CMAKE_CURRENT_SOURCE_DIR})
         else()
             qt_create_translation(QM_FILES
                 ${SRCS}
-                ${UIS}
                 ${LICHII_QT_LANGUAGES}/en.ts
             OPTIONS
                 -source-language en_US
@@ -430,15 +428,13 @@ if (ENABLE_QT_TRANSLATION)
                     -source-language en_US
                     -target-language en_US
                     ${SRCS}
-                    ${UIS}
                     -ts ${GENERATED_PLURALS_FILE}
                 DEPENDS
                     ${SRCS}
-                    ${UIS}
                 WORKING_DIRECTORY
                     ${CMAKE_CURRENT_SOURCE_DIR})
         else()
-            qt_create_translation(QM_FILES ${SRCS} ${UIS} ${GENERATED_PLURALS_FILE} OPTIONS -pluralonly -source-language en_US -target-language en_US)
+            qt_create_translation(QM_FILES ${SRCS} ${GENERATED_PLURALS_FILE} OPTIONS -pluralonly -source-language en_US -target-language en_US)
         endif()
 
         add_custom_target(translation ALL DEPENDS ${LICHII_QT_LANGUAGES}/en.ts ${GENERATED_PLURALS_FILE})
@@ -585,10 +581,6 @@ if (WIN32)
     target_link_libraries(lichii PRIVATE advapi32 shell32)
 endif()
 target_link_libraries(lichii PRIVATE ${PLATFORM_LIBRARIES} Threads::Threads)
-if (ENABLE_OPENGL)
-    target_link_libraries(lichii PRIVATE glad)
-endif()
-
 if (UNIX AND NOT APPLE)
     target_link_libraries(lichii PRIVATE Qt6::DBus)
 endif()

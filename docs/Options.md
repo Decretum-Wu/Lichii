@@ -79,9 +79,6 @@ These options control executables and build flavors.
 The following options are desktop only.
 
 - `ENABLE_LIBUSB` (ON) Enable the use of the libusb input backend (HIGHLY RECOMMENDED)
-- `ENABLE_OPENGL` (ON) Enable the OpenGL graphics backend
-  - Unavailable on Windows/ARM64 and on Android
-  - You probably shouldn't turn this off.
 
 ### Qt
 
@@ -91,7 +88,6 @@ Also desktop-only, but apply strictly to Qt
 - `ENABLE_QT_TRANSLATION` (OFF) Enable translations for the Qt frontend. Release builds turn it on; it needs Qt Linguist Tools (`lrelease`)
 - `LICHII_USE_BUNDLED_QT` (ON for MSVC) Download bundled Qt binaries
   - Not recommended on Linux. For Windows and macOS, the provided build is statically linked.
-- `LICHII_QT_MIRROR` (string) What mirror to use for downloading the bundled Qt libraries
 - `LICHII_USE_QT_MULTIMEDIA` (OFF) Use QtMultimedia for camera support
 - `LICHII_USE_QT_WEB_ENGINE` (OFF) Use QtWebEngine for web applet implementation (requires the huge QtWebEngine dependency; not recommended)
 - `USE_DISCORD_PRESENCE` (OFF) Enables Discord Rich Presence (Qt frontend only)

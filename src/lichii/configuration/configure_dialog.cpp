@@ -785,8 +785,7 @@ void ConfigureDialog::SetupGraphics(int graphics) {
                              QStringLiteral("aspect_ratio|%1").arg(tr("Aspect ratio")),
                              QStringLiteral("fullscreen_mode|%1").arg(tr("Fullscreen mode")),
                              QStringLiteral("fullscreen_on_start"),
-                             QStringLiteral("backend|%1|%2")
-                                 .arg(tr("Graphics API"), tr("OpenGL is for Switch 1 only.")),
+                             QStringLiteral("backend|%1").arg(tr("Graphics API")),
                              QStringLiteral("vulkan_device|%1").arg(tr("GPU"))},
                             main},
             AdvancedSection{

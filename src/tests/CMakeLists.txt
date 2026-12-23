@@ -8,6 +8,7 @@ add_executable(tests
     common/atomic_ref.cpp
     common/thread_worker.cpp
     lichii/vibration_strengths.cpp
+    lichii/vulkan_device_selection.cpp
     core/guest_ns_to_host_ns.cpp
     lichii_cmd/display_target.cpp
     lichii_cmd/key_script.cpp
@@ -708,12 +709,6 @@ if (SHADER_JOBS_SANITIZER)
 endif()
 add_test(NAME shader_jobs_tests COMMAND shader_jobs_tests)
 
-# The GLSL check of shader_translation_tests' indexed attribute load needs the OpenGL backends.
-if (ENABLE_OPENGL)
-    set_source_files_properties(video_core/tess_indexed_attribute_load.cpp
-        PROPERTIES COMPILE_DEFINITIONS LICHII_TEST_GL_BACKENDS)
-endif()
-
 # Stage translation on shader job workers over the tools/shader-sweep fixtures. For
 # ThreadSanitizer the shader recompiler needs instrumenting too: configure a separate build with
 # -DCMAKE_C_FLAGS=-fsanitize=thread -DCMAKE_CXX_FLAGS=-fsanitize=thread, then build and run
@@ -742,19 +737,8 @@ target_sources(shader_translation_tests PRIVATE video_core/storage_image_sampled
 target_sources(shader_translation_tests PRIVATE video_core/shader_call_recursion.cpp)
 target_compile_definitions(shader_translation_tests PRIVATE
     SHADER_SWEEP_FIXTURES="${PROJECT_SOURCE_DIR}/tools/shader-sweep/fixtures")
-if (ENABLE_OPENGL)
-    # The shader recompiler has its GLASM backend
-    target_compile_definitions(shader_translation_tests PRIVATE LICHII_TEST_GLASM)
-endif()
 target_sources(shader_translation_tests PRIVATE video_core/isberd_unhandled_fields.cpp)
 add_test(NAME shader_translation_tests COMMAND shader_translation_tests)
-if (ENABLE_OPENGL)
-    # The GLASM backend is built into shader_recompiler only with OpenGL.
-    target_sources(shader_translation_tests PRIVATE video_core/glasm_f2i_double_select.cpp)
-    target_sources(shader_translation_tests PRIVATE video_core/glasm_texture_gradient_3d.cpp)
-    # The GLSL backend is built into shader_recompiler only with OpenGL.
-    target_sources(shader_translation_tests PRIVATE video_core/glsl_texture_gradient.cpp)
-endif()
 target_sources(shader_translation_tests PRIVATE video_core/shader_brx_track.cpp)
 target_sources(shader_translation_tests PRIVATE video_core/shared_memory_outside_compute.cpp)
 
@@ -812,10 +796,6 @@ if (NOT MSVC)
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-missing-field-initializers>)
 endif()
 
-# MEMBAR.CTA scope per stage; the GLSL and GLASM checks need the OpenGL backends.
+# MEMBAR.CTA scope per stage.
 target_sources(shader_translation_tests PRIVATE video_core/membar_cta_scope.cpp)
-if (ENABLE_OPENGL)
-    set_source_files_properties(video_core/membar_cta_scope.cpp
-        PROPERTIES COMPILE_DEFINITIONS LICHII_TEST_GL_BACKENDS)
-endif()
 target_sources(shader_translation_tests PRIVATE video_core/texture_track_loop.cpp)

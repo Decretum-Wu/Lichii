@@ -282,9 +282,6 @@ if (MSVC)
     add_subdirectory(getopt)
 endif()
 
-# Glad
-add_subdirectory(glad)
-
 # VMA
 AddJsonPackage(vulkan-memory-allocator)
 

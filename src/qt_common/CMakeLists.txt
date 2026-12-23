@@ -82,8 +82,6 @@ if (UNIX)
     target_sources(qt_common PRIVATE gui_settings.cpp gui_settings.h)
 endif()
 
-create_target_directory_groups(qt_common)
-
 if (USE_DISCORD_PRESENCE)
     target_sources(qt_common PRIVATE
         discord/discord_impl.cpp
@@ -123,10 +121,6 @@ target_compile_definitions(qt_common PUBLIC
 target_link_libraries(qt_common PRIVATE core Qt6::Core Qt6::Concurrent SimpleIni::SimpleIni QuaZip::QuaZip)
 target_link_libraries(qt_common PUBLIC frozen::frozen-headers Vulkan::Headers)
 target_link_libraries(qt_common PRIVATE gamemode::headers frontend_common)
-
-if (ENABLE_OPENGL)
-    target_compile_definitions(qt_common PUBLIC HAS_OPENGL)
-endif()
 
 if (UNIX AND NOT APPLE)
     if (DEFINED Qt6Gui_PRIVATE_INCLUDE_DIRS)
