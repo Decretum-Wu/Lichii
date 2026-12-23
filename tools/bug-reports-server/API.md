@@ -153,7 +153,8 @@ Any of `title`, `note` (up to 2,000 characters), `issue`, `status`, `fixed_in`. 
 
 The automatic rule: same game and same failure line. If the log has no known failure, a game that was loading or stuck when
 the player reported it groups with the same state. Otherwise the previous session's log is checked, because most fatal errors
-close Lichii. Anything else stays without a problem until a person groups it. After a merge, later reports with either
+close Lichii. An `abort()` or a crash inside Windows' own code also needs the same Lichii addresses in its stack, because
+unrelated failures end there. Without them it is not grouped. Anything else stays without a problem until a person groups it. After a merge, later reports with either
 failure join the merged problem. A problem disappears with its last report.
 
 ## Reports

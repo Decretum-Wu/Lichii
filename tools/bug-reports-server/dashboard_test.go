@@ -307,6 +307,40 @@ func TestGrouping(t *testing.T) {
 	s.api("GET", fmt.Sprintf("/problems/%v", id), "").want(404, "not_found")
 }
 
+func TestSharedCrashCodeNeedsTheSameStack(t *testing.T) {
+	s := startServer(t, testConfig(t.TempDir()))
+	problem := func(message string) any {
+		return s.get("/reports/"+s.submit(failing("Host crash: "+message), nil), "problem_id")
+	}
+	abort := `abort() on thread %d ""; stack: lichii.exe+0x10 lichii.exe+0x20 ucrtbase.dll+0x%d%s`
+	thrown := `unhandled exception 0xe06d7363 at KERNELBASE.dll+0x5f on thread 7 "", info 0x0 0x0; stack: KERNELBASE.dll+0x5f%s`
+	var seen []any
+	for _, message := range []string{
+		fmt.Sprintf(abort, 1, 1, " lichii.exe+0x30 lichii.exe+0x40"), fmt.Sprintf(abort, 1, 1, " lichii.exe+0x31 lichii.exe+0x40"),
+		fmt.Sprintf(thrown, " lichii.exe+0x30"), fmt.Sprintf(thrown, " lichii.exe+0x31"),
+		`unhandled exception 0xc0000005 at lichii.exe+0x50 on thread 7 "", info 0x0 0x0; stack: lichii.exe+0x50 lichii.exe+0x60`,
+	} {
+		got := problem(message)
+		if got == nil || slices.Contains(seen, got) {
+			t.Fatalf("%s: problem %v after %v", message, got, seen)
+		}
+		seen = append(seen, got)
+	}
+	// Another thread number and another version of a Windows file don't matter. Where a crash is in Lichii's own code,
+	// its address is enough.
+	if got := problem(fmt.Sprintf(abort, 2, 9, " lichii.exe+0x30 lichii.exe+0x40")); got != seen[0] {
+		t.Fatalf("the same abort went to %v, not %v", got, seen[0])
+	}
+	if got := problem(`unhandled exception 0xc0000005 at lichii.exe+0x50 on thread 7 "", info 0x0 0x0; stack: lichii.exe+0x50 lichii.exe+0x61`); got != seen[4] {
+		t.Fatalf("the same crash went to %v, not %v", got, seen[4])
+	}
+	for _, message := range []string{fmt.Sprintf(abort, 1, 1, ""), fmt.Sprintf(thrown, "")} {
+		if got := problem(message); got != nil {
+			t.Fatalf("%s: grouped into %v without a stack", message, got)
+		}
+	}
+}
+
 func nightly(day int) (string, func(string) []byte) {
 	tag := fmt.Sprintf("nightly-%010x", day)
 	return tag, func(message string) []byte {

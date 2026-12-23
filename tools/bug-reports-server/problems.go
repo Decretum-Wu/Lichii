@@ -26,12 +26,44 @@ type match struct {
 	by, line                         string
 }
 
+var (
+	ownModule    = regexp.MustCompile(`(?i)^lichii\.exe$`)
+	sharedModule = regexp.MustCompile(`(?i)^(ntdll|kernel32|kernelbase|ucrtbase|msvcrt|vcruntime\w+|msvcp\w+)\.dll\+`)
+)
+
+// handlerFrames is how many of Lichii's own frames belong to its crash handler when it reports a fail-fast.
+const handlerFrames = 2
+
+// fingerprint is the same for reports of one failure in one game. Every abort() and every C++ exception ends in the
+// same system code, so those also need Lichii's own part of the stack. It is empty when that part is missing.
+func (b *breakage) fingerprint(program string) string {
+	print := program + "|" + b.Kind + "|" + b.Key
+	failFast := b.Kind == "crash" && !strings.Contains(b.Key, "+0x")
+	if !failFast && !sharedModule.MatchString(b.Key) {
+		return print
+	}
+	var own []string
+	for _, f := range b.Frames {
+		if ownModule.MatchString(f.Module) {
+			own = append(own, f.Offset)
+		}
+	}
+	if len(own) == 0 || (failFast && len(own) <= handlerFrames) {
+		return ""
+	}
+	return print + "|" + strings.Join(own, " ")
+}
+
 // matchReport picks the first of: a failure in this session's log, a game that is loading or stuck now, or a failure
 // that ended the previous session of the same game. Most fatal errors close Lichii, so they are only in that log. A
 // report with none of these stays on its own until a person groups it.
 func matchReport(program, state string, sum summary) *match {
 	fromLog := func(b *breakage, by string) *match {
-		return &match{program + "|" + b.Kind + "|" + b.Key, b.Kind, b.Title, "Same game and same failure in the log: " + b.Title, by, b.Line}
+		print := b.fingerprint(program)
+		if print == "" {
+			return nil
+		}
+		return &match{print, b.Kind, b.Title, "Same game and same failure in the log: " + b.Title, by, b.Line}
 	}
 	if sum.Log != nil && sum.Log.Breakage != nil {
 		return fromLog(sum.Log.Breakage, byLog)
