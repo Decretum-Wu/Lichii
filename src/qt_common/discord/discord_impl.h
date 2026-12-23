@@ -52,6 +52,7 @@ private:
     s64 game_start{};
     s64 idle_start{};
     bool idle_active{false};
+    bool cover_requested{false};
 };
 
 } // namespace DiscordRPC

@@ -6060,6 +6060,8 @@ void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started) {
     }
     if (UISettings::values.enable_discord_presence.GetValue() != old_discord_presence) {
         SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
+    } else if (discord_rpc != nullptr) {
+        discord_rpc->Update(discord_session_start);
     }
     if (UISettings::values.enable_gamemode.GetValue() != old_gamemode) {
         SetGamemodeEnabled(UISettings::values.enable_gamemode.GetValue());

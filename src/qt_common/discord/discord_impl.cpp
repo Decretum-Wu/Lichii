@@ -95,6 +95,7 @@ void DiscordImpl::Pause() {
     game_version.clear();
     cover_url.clear();
     idle_active = false;
+    cover_requested = false;
     ipc.ClearActivity();
 }
 
@@ -131,8 +132,12 @@ void DiscordImpl::RequestCover() {
             }
         }
         reply->deleteLater();
-        if (game_id != 0 && !Settings::values.airplane_mode.GetValue()) {
-            RequestCommunityCover(title_id);
+        if (game_id != 0) {
+            if (!Settings::values.airplane_mode.GetValue()) {
+                RequestCommunityCover(title_id);
+            } else {
+                cover_requested = false;
+            }
         }
     });
 }
@@ -155,8 +160,12 @@ void DiscordImpl::RequestCommunityCover(std::string title_id) {
         if (succeeded) {
             cover_url = url.toString().toStdString();
             PublishGameActivity();
-        } else if (game_id != 0 && !Settings::values.airplane_mode.GetValue()) {
-            RequestFallbackCover();
+        } else if (game_id != 0) {
+            if (!Settings::values.airplane_mode.GetValue()) {
+                RequestFallbackCover();
+            } else {
+                cover_requested = false;
+            }
         }
     });
 }
@@ -183,6 +192,8 @@ void DiscordImpl::RequestFallbackCover() {
         if (RequestSucceeded(*reply)) {
             cover_url = url.toString().toStdString();
             PublishGameActivity();
+        } else if (Settings::values.airplane_mode.GetValue()) {
+            cover_requested = false;
         }
         reply->deleteLater();
     });
@@ -227,6 +238,7 @@ void DiscordImpl::Update(s64 session_start) {
         custom_title.clear();
         game_version.clear();
         cover_url.clear();
+        cover_requested = false;
         if (!idle_active) {
             idle_start = CurrentUnixSeconds();
             idle_active = true;
@@ -261,6 +273,15 @@ void DiscordImpl::Update(s64 session_start) {
     const auto new_custom_title = QtCommon::Game::ReadCustomTitle(program_id);
     if (game_id == program_id && game_start == effective_start &&
         custom_title == new_custom_title && game_version == version) {
+        if (Settings::values.airplane_mode.GetValue()) {
+            if (cover_reply != nullptr) {
+                CancelCoverRequest();
+                cover_requested = false;
+            }
+        } else if (!cover_requested && program_id != 0) {
+            cover_requested = true;
+            RequestCover();
+        }
         return;
     }
 
@@ -287,9 +308,11 @@ void DiscordImpl::Update(s64 session_start) {
     game_title = custom_title.empty() ? cover_title : custom_title;
     game_version = std::move(version);
     cover_url.clear();
+    cover_requested = false;
 
     PublishGameActivity();
     if (!Settings::values.airplane_mode.GetValue() && program_id != 0) {
+        cover_requested = true;
         RequestCover();
     }
 }
