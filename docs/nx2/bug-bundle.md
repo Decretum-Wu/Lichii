@@ -67,7 +67,7 @@ Parts are added in this order while they fit; those before the screenshot are sm
 | `activity.json` | What Lichii was doing, read without emulator locks: the last game frame, the loading screen's last step, the GPU queue (submitted and completed ticks, the last 64 submits), the GPU thread's command queue, `working_now` (every thread waiting for the GPU, building a pipeline, presenting or decoding video, and for how long), the last 128 and the slowest 32 pipeline builds, and a counter set for each audio stream and video decoder. |
 | `memory.json` | RAM and commit of the process and the PC, and under `gpu` the heaps, budgets and memory types in use. |
 | `events.txt` | What happened since Lichii started: boots, failed loads, pauses, changed settings and sleep, with times in UTC. |
-| `threads-host.txt` | Every named thread (Windows) or every thread (Linux, macOS) of Lichii, looked at three times 0.5 s apart: CPU use and each different call stack. Frames are `module+0xoffset`; resolve them with `llvm-symbolizer --obj=<module> --relative-address` and the symbols of the build in `bundle.json`. On Linux, frames are return addresses found on the stack, so a few can be left over from earlier calls. |
+| `threads-host.txt` | Every named thread (Windows) or every thread (Linux, macOS) of Lichii, looked at three times 0.5 s apart: CPU use and each different call stack. Frames are `module+0xoffset`; resolve them with `llvm-symbolizer --obj=<module> --relative-address` and the symbols of the build in `bundle.json`. A list of the modules with their build IDs follows the stacks. On Linux, frames are return addresses found on the stack, so a few can be left over from earlier calls. |
 | `threads-guest.txt` | Every guest thread: priority, core, state, what it waits for (condition variable or arbiter key, lock and its holder) and its call stack. |
 | `crashes/<time>.txt` | Earlier sessions that ended in a crash or a lost GPU, at most five: build, game, crash lines and the last 48 KiB of the log. Lichii makes them at its next start and keeps them in `<log dir>/crash-records/`. |
 | `screenshot.png` | The presented frame, at most 1080 lines. |
@@ -90,7 +90,8 @@ Parts are added in this order while they fit; those before the screenshot are sm
   "trigger": "ui",
   "description": "",
   "build": { "tag": "build-177", "name": "...", "version": "...", "scm_rev": "...", "branch": "nx2",
-             "date": "2026-11-12T03:14:15Z" },
+             "date": "2026-11-12T03:14:15Z", "platform": "windows-x86_64-pgo", "package": "pgo",
+             "build_id": "0f3c5a7e9b1d4f60a2c4e6f8091b2d3f" },
   "game": { "title": "...", "program_id": "0400486024DEC000", "version": "1.0.1", "switch2": true },
   "system": { "os": "...", "cpu": "AMD Ryzen 9 5900X", "threads": 24, "ram_mib": 32768 },
   "gpu": { "renderer": "vulkan", "device": "...", "driver": "...", "api": "1.4.303" },
@@ -111,6 +112,11 @@ Parts are added in this order while they fit; those before the screenshot are sm
 ```
 
 - `build.date` is when the build was made, in UTC as RFC 3339.
+- `build.platform` is the package's platform, `build.package` is `standard` or `pgo`, and
+  `build.build_id` is the ELF build ID, PDB GUID or Mach-O UUID of the running program in lowercase
+  hex. Pick symbols by `build_id`: one commit is built as both packages, sometimes more than once,
+  and the wrong symbols give wrong function names without an error. `platform` and `package` are
+  null in a build that is not a release package.
 - `trigger` is `ui` (hotkey or Help menu) or `debug_server`.
 - `state` is `menu` (no game; `game` and `gpu` are null), `loading`, `running`, `paused` or `stuck`: no
   frame for 5 s, or no first frame and no step of the loading screen for 60 s.

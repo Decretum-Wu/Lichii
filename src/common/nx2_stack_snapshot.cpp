@@ -29,6 +29,7 @@
 #include "common/common_types.h"
 #include "common/demangle.h"
 #include "common/nx2_activity.h"
+#include "common/nx2_module_table.h"
 
 #ifdef __linux__
 #include <dirent.h>
@@ -49,15 +50,11 @@ constexpr size_t MaxFrames = 48;
 
 /// A code address as module+offset, for llvm-symbolizer with the build's symbols, and the name of
 /// the exported symbol it is in.
-std::string Frame(u64 address, bool names) {
+std::string Frame(u64 address, bool names, ModuleTable& modules) {
+    std::string text = modules.Describe(address);
     Dl_info info{};
-    if (dladdr(reinterpret_cast<const void*>(address), &info) == 0 || info.dli_fname == nullptr) {
-        return fmt::format("{:#x}", address);
-    }
-    const char* const slash = std::strrchr(info.dli_fname, '/');
-    std::string text = fmt::format("{}+{:#x}", slash != nullptr ? slash + 1 : info.dli_fname,
-                                   address - reinterpret_cast<u64>(info.dli_fbase));
-    if (names && info.dli_sname != nullptr) {
+    if (names && dladdr(reinterpret_cast<const void*>(address), &info) != 0 &&
+        info.dli_sname != nullptr) {
         text += ' ';
         text += Common::DemangleSymbol(info.dli_sname).substr(0, 160);
     }
@@ -81,16 +78,18 @@ struct ThreadReport {
 std::string Print(const std::map<u64, ThreadReport>& threads, unsigned samples, double window_ms,
                   bool names, std::string_view note) {
     std::string text{note};
+    ModuleTable modules;
     for (const auto& [id, thread] : threads) {
         text += fmt::format("\nthread \"{}\" id {}: {:.0f}% of a CPU\n", thread.name, id,
                             window_ms > 0 ? 100.0 * thread.cpu_ms / window_ms : 0.0);
         for (const auto& [sample, count] : thread.samples) {
             text += fmt::format("  {} of {} samples: {}\n", count, samples, sample.state);
             for (size_t i = 0; i < sample.frames.size(); ++i) {
-                text += fmt::format("    #{} {}\n", i, Frame(sample.frames[i], names));
+                text += fmt::format("    #{} {}\n", i, Frame(sample.frames[i], names, modules));
             }
         }
     }
+    text += modules.List();
     return text;
 }
 

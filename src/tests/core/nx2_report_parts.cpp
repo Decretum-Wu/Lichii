@@ -13,6 +13,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/code_module.h"
 #include "common/nx2_activity.h"
 #include "common/nx2_sampler.h"
 #include "common/scope_exit.h"
@@ -180,6 +181,14 @@ TEST_CASE("A bug report works with no game running", "[core][nx2_report]") {
     REQUIRE(date.size() == 20);
     REQUIRE(date[10] == 'T');
     REQUIRE(date.back() == 'Z');
+    const auto program = Common::MainCodeModule();
+    REQUIRE(program);
+    REQUIRE(program->name.starts_with("tests"));
+    if (!program->build_id.empty()) {
+        REQUIRE(small.manifest["build"]["build_id"] == program->build_id);
+        REQUIRE(program->build_id.find_first_not_of("0123456789abcdef") == std::string::npos);
+        REQUIRE(program->build_id.size() >= 32);
+    }
     REQUIRE(small.manifest["description"] == "It never starts");
     REQUIRE_FALSE(small.frame_error.empty());
     const auto large = bundle.Write("", Core::Nx2Debug::BugBundle::UPLOAD_SIZE_LIMIT);

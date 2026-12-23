@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "common/nx2_module_table.h"
 #include "common/nx2_sampler.h"
 #include "common/jit_symbols.h"
 
@@ -478,18 +479,8 @@ std::string SampleThreads(const std::vector<std::string>& patterns, double secon
 }
 
 /// A code address as module+offset, for llvm-symbolizer, and its name when one is wanted.
-std::string DescribeFrame(DWORD64 address, Symbolizer* symbolizer) {
-    HMODULE module{};
-    char path[MAX_PATH] = "";
-    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            reinterpret_cast<LPCSTR>(address), &module) ||
-        GetModuleFileNameA(module, path, sizeof(path)) == 0) {
-        return fmt::format("(jit) {:#x}", address);
-    }
-    const char* const base = std::strrchr(path, '\\');
-    std::string text = fmt::format("{}+{:#x}", base != nullptr ? base + 1 : path,
-                                   address - reinterpret_cast<DWORD64>(module));
+std::string DescribeFrame(DWORD64 address, Symbolizer* symbolizer, ModuleTable& modules) {
+    std::string text = modules.Describe(address);
     if (symbolizer != nullptr) {
         if (const std::string name = symbolizer->Name(address); !name.ends_with("!?")) {
             text += ' ' + name;
@@ -558,6 +549,7 @@ std::string SnapshotThreads(unsigned samples, unsigned interval_ms,
     }
     const auto print = [&](Symbolizer* symbolizer) {
         std::string text = "Host threads. The stack of a thread that was running can be wrong.\n";
+        ModuleTable table;
         for (unsigned thread = 0; thread < targets.size(); ++thread) {
             std::map<std::vector<DWORD64>, unsigned> stacks;
             for (const Sample& sample : taken) {
@@ -571,10 +563,11 @@ std::string SnapshotThreads(unsigned samples, unsigned interval_ms,
             for (const auto& [frames, count] : stacks) {
                 text += fmt::format("  {} of {} samples:\n", count, samples);
                 for (size_t i = 0; i < frames.size(); ++i) {
-                    text += fmt::format("    #{} {}\n", i, DescribeFrame(frames[i], symbolizer));
+                    text += fmt::format("    #{} {}\n", i, DescribeFrame(frames[i], symbolizer, table));
                 }
             }
         }
+        text += table.List();
         return text;
     };
     if (unnamed) {

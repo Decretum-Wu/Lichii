@@ -14,6 +14,7 @@
 
 #include <fmt/format.h>
 
+#include "common/code_module.h"
 #include "common/cpu_features.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
@@ -280,6 +281,8 @@ BugBundle::BugBundle(System& system_, Options options_)
     file_name =
         fmt::format("lichii-bug-{}-{:016X}-{}.zip", BuildTag(), program_id, LocalStamp(now));
     work = options.directory / fmt::format(".work-{}-{}", LocalStamp(now), captures.load() + 1);
+    const std::string platform{Common::g_build_release_platform};
+    const auto program = Common::MainCodeModule();
     report = {
         {"format", "lichii-bug-bundle"},
         {"version", 1},
@@ -291,7 +294,12 @@ BugBundle::BugBundle(System& system_, Options options_)
           {"version", std::string{Common::g_build_version}},
           {"scm_rev", std::string{Common::g_scm_rev}},
           {"branch", std::string{Common::g_scm_branch}},
-          {"date", std::string{Common::g_build_date}}}},
+          {"date", std::string{Common::g_build_date}},
+          {"platform", platform.empty() ? json{} : json(platform)},
+          {"package", platform.empty()             ? json{}
+                      : platform.ends_with("-pgo") ? json("pgo")
+                                                   : json("standard")},
+          {"build_id", program && !program->build_id.empty() ? json(program->build_id) : json{}}}},
     };
 }
 
