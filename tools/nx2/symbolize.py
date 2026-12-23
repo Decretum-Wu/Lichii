@@ -23,8 +23,8 @@ REPO = "zortos293/lichii"
 WORKFLOW = "release-binaries.yml"
 DRAFT = "symbols"
 MACHO_BASE = 0x100000000
-# A frame: lichii.exe+0x1234, or glibc's /path/lichii(+0x1234).
-FRAME = re.compile(r"([\w.-]+)\(?\+(0x[0-9a-fA-F]+)")
+# A frame: lichii.exe+0x1234, glibc's /path/lichii(+0x1234) or winedbg's lichii (+0x1234).
+FRAME = re.compile(r"([\w.-]+) ?\(?\+(0x[0-9a-fA-F]+)")
 CHECKOUT = re.compile(r"^.*[\\/]lichii[\\/]lichii[\\/]", re.IGNORECASE)
 
 

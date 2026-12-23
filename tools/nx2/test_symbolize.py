@@ -88,6 +88,8 @@ class Symbolize(unittest.TestCase):
                          [("a.dll", 16, False), ("a.dll", 16, False), ("lichii.exe", 32, True)])
         self.assertEqual(list(symbolize.parse_stack("/opt/lichii(+0x10) [0x55]\n/opt/lichii(+0x20) [0x66]")),
                          [("lichii", 16, False), ("lichii", 32, True)])
+        self.assertEqual(list(symbolize.parse_stack("4 0x0000014078b029 in eden-cli (+0x78b029) (0x007ffff)")),
+                         [("eden-cli", 0x78B029, False)])
 
     def test_a_commit_built_twice_needs_the_id(self):
         runs = [{"id": i, "number": i, "title": f"release-binaries nightly {COMMIT}",
