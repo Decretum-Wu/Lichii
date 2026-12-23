@@ -151,16 +151,16 @@ void BugReporter::Submit(const QString& description, bool send) {
 }
 
 void BugReporter::Write(u64 size_limit) {
-    writer.setFuture(QtConcurrent::run([this, report = *report, size_limit] {
+    writer.setFuture(QtConcurrent::run([this, job = *report, size_limit] {
         Written written;
-        QFuture<QString> capture = report.capture;
+        QFuture<QString> capture = job.capture;
         written.error = capture.result();
         if (!written.error.isEmpty()) {
             return written;
         }
         try {
-            written.result = report.bundle->Write(report.description, size_limit);
-            if (report.send) {
+            written.result = job.bundle->Write(job.description, size_limit);
+            if (job.send) {
                 // Posted before the queue can post an update of this report.
                 QMetaObject::invokeMethod(
                     this,
