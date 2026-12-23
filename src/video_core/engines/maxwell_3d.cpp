@@ -1520,6 +1520,7 @@ void Maxwell3D::ProcessSyncPoint() {
     }
     const u32 sync_point = regs.sync_info.sync_point.Value();
     [[maybe_unused]] const u32 cache_flush = regs.sync_info.clean_l2.Value();
+    VideoCommon::GpuSplit::Get().LandAcquiredReleases(*rasterizer);
     rasterizer->SignalSyncPoint(sync_point);
 }
 

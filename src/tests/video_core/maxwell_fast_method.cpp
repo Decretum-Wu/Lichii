@@ -2299,7 +2299,7 @@ public:
 
     void Query(GPUVAddr address, VideoCommon::QueryType, VideoCommon::QueryPropertiesFlags flags,
                u32 payload, u32) override {
-        if (False(flags & VideoCommon::QueryPropertiesFlags::IsAFence)) {
+        if (!fence_all && False(flags & VideoCommon::QueryPropertiesFlags::IsAFence)) {
             memory.Write<u32>(address, payload);
             return;
         }
@@ -2343,9 +2343,19 @@ public:
     void SyncOperation(std::function<void()>&& func) override {
         func();
     }
-    void SignalSyncPoint(u32) override {}
+    void SignalSyncPoint(u32) override {
+        landed_at_syncpoint = reports.empty();
+    }
     void SignalReference() override {}
-    void ReleaseFences(bool) override {}
+    void ReleaseFences(bool) override {
+        ++fence_releases;
+        if (release_lands) {
+            RunFence();
+        }
+    }
+    void KickPendingFences() override {
+        ++fence_kicks;
+    }
     void FlushAll() override {}
     VideoCore::RasterizerDownloadArea GetFlushArea(DAddr addr, u64 size) override {
         return {addr, addr + size, false};
@@ -2378,6 +2388,13 @@ public:
     std::vector<Report> reports;
     std::optional<std::pair<GPUVAddr, u32>> owed_word;
     std::function<void()> dispatch_compute;
+    /// Every report lands with a fence, as at High GPU accuracy.
+    bool fence_all{};
+    /// A forced fence release lands the reports, as with a fencing thread.
+    bool release_lands{};
+    u32 fence_releases{};
+    u32 fence_kicks{};
+    std::optional<bool> landed_at_syncpoint;
 };
 
 } // Anonymous namespace
@@ -2807,6 +2824,103 @@ TEST_CASE("Split front passes an acquire on a QMD release the back ran before it
     launch(qmd_address + 0x400, other, Enable | OneWord | Add, 1);
     CHECK(bases(QmdBase::ExactMemory) == exact + 1);
     CHECK(f.memory.Read<u32>(other) == 3);
+}
+
+TEST_CASE("Split front passes acquires at High on releases that land at their fence",
+          "[video_core][gpu_split_dependencies]") {
+    using Access = VideoCommon::GpuSplitTestAccess;
+    using MethodCall = Tegra::Engines::Puller::MethodCall;
+    constexpr u32 Gequal = 0x4;
+    constexpr u32 OneWordRelease = 0x2 | (1U << 24);
+    constexpr u32 WideRelease = 0x2;
+    constexpr GPUVAddr word = MappedPages::gpu_address + 0x1000;
+    const auto fixture = std::make_unique<Fixture>();
+    Fixture& f = *fixture;
+    f.system.Initialize();
+    Tegra::Nx2ClearGpuWrittenPages();
+    MappedPages pages{f};
+    FencedReports fences{f.memory};
+    fences.release_lands = true;
+    fences.fence_all = true;
+    Tegra::Control::ChannelState channel_state{0};
+    Tegra::DmaPusher dma_pusher{f.system, f.memory, channel_state};
+    dma_pusher.BindRasterizer(&fences);
+    const auto accuracy = Settings::values.current_gpu_accuracy;
+    Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::High;
+    const bool ampere = Tegra::g_nx2_ampere.exchange(true);
+    const bool counting = std::exchange(VideoCommon::g_acquire_counting, true);
+    auto& split = VideoCommon::GpuSplit::Get();
+    Access::Start(split, f.system);
+    Access::SetFrontMacros(split);
+    SCOPE_EXIT {
+        split.Stop();
+        VideoCommon::g_acquire_counting = counting;
+        Tegra::g_nx2_ampere = ampere;
+        Settings::values.current_gpu_accuracy = accuracy;
+    };
+    const auto call = [&](u32 method, u32 argument) {
+        dma_pusher.puller.CallMethod(dma_pusher, MethodCall{method, argument});
+    };
+    const auto semaphore = [&](u32 payload, u32 trigger) {
+        call(0x4, static_cast<u32>(word >> 32));
+        call(0x5, static_cast<u32>(word));
+        call(0x6, payload);
+        call(0x7, trigger);
+    };
+    const auto acquire = [&](u32 value) {
+        semaphore(value, Gequal);
+        return !dma_pusher.puller.HasPendingAcquire();
+    };
+    const auto settle = [&] { split.Drain(VideoCommon::DrainSite::Other); };
+    // Increments a syncpoint: whether everything released before had landed by then.
+    const auto increment = [&] {
+        fences.landed_at_syncpoint.reset();
+        call(0x1d, 1); // The increment operation, syncpoint 0
+        settle();
+        REQUIRE(fences.landed_at_syncpoint.has_value());
+        return *fences.landed_at_syncpoint;
+    };
+    auto& stats = VideoCommon::g_acquire_stats;
+    const u64 drained = stats.drained.load();
+
+    // A release no acquire met: a syncpoint after it does not wait for it, as without the split.
+    semaphore(1, OneWordRelease);
+    CHECK_FALSE(increment());
+    CHECK(fences.fence_releases == 0);
+
+    // An acquire passes on it without a drain, before memory holds it. The game must not see the
+    // syncpoint before the release.
+    CHECK(acquire(1));
+    CHECK(stats.drained.load() == drained);
+    settle();
+    CHECK(f.memory.Read<u32>(word) == 0);
+    CHECK_FALSE(split.AcquiredReleasesLanded());
+    CHECK(fences.fence_kicks == 0); // Its own fence lands it
+    CHECK(increment());
+    CHECK(fences.fence_releases == 1);
+    CHECK(f.memory.Read<u32>(word) == 1);
+    CHECK(split.AcquiredReleasesLanded());
+
+    // Met by memory now: nothing to wait for.
+    CHECK(acquire(1));
+    CHECK(increment());
+    CHECK(fences.fence_releases == 1);
+
+    // A release without a fence of its own lands with the next fence: the acquire that passes on
+    // it has one made, once.
+    semaphore(2, WideRelease);
+    CHECK(acquire(2));
+    CHECK(acquire(2));
+    settle();
+    CHECK(fences.fence_kicks == 1);
+    CHECK(stats.drained.load() == drained);
+    fences.RunFence();
+    CHECK(f.memory.Read<u32>(word) == 2);
+    CHECK(split.AcquiredReleasesLanded());
+
+    // A value no release reaches keeps the channel waiting.
+    semaphore(3, OneWordRelease);
+    CHECK_FALSE(acquire(4));
 }
 
 TEST_CASE("Split front passes equal and mask acquires only on what their word settles at",
