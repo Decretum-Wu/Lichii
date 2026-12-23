@@ -95,6 +95,7 @@ Users report game bugs with Lichii logs (`eden_log.txt`, `eden_log.txt.old`). Ea
 | 04008C6024BB4000 | The Elder Scrolls V: Skyrim Anniversary Edition |
 | 0100000000001000 | HOME Menu |
 | 0100000000001009 | Mii editor applet |
+| 01008EC006BE2000 | Art of Balance (Switch 1) |
 
 Add ids here when a report identifies a new game.
 
