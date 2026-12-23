@@ -38,8 +38,8 @@ struct Rumble {
     u8 intensity;
 };
 
-// A DSU server with pads in slots 0 and 1. Without a motor count it ignores the rumble messages, like
-// servers that only know the original protocol.
+// A DSU server with pads in slots 0 and 1. Without a motor count it ignores the rumble messages,
+// like servers that only know the original protocol.
 class RumbleServer {
 public:
     explicit RumbleServer(std::optional<int> motors_)
@@ -270,8 +270,8 @@ TEST_CASE("DSU vibration reaches the motors of the server", "[udp_rumble]") {
     CHECK(WaitFor([&] { return one_motor.Last(0) == 0; }, 1s));
 }
 
-TEST_CASE("DSU vibration that ends while the pad is away does not come back", "[udp_rumble]") {
-    RumbleServer server{1};
+TEST_CASE("DSU vibration stops with the motors and does not come back", "[udp_rumble]") {
+    RumbleServer server{2};
     const auto previous_servers = Settings::values.udp_input_servers.GetValue();
     SCOPE_EXIT {
         Settings::values.udp_input_servers.SetValue(previous_servers);
@@ -281,19 +281,27 @@ TEST_CASE("DSU vibration that ends while the pad is away does not come back", "[
     const auto pad = FirstPad(server);
     REQUIRE(WaitFor([&] { return client.IsVibrationEnabled(pad); }, 8s));
     client.SetVibration(pad, Vibration(1.0f, 1.0f));
-    REQUIRE(WaitFor([&] { return server.Last(0) == 255; }, 1s));
+    REQUIRE(WaitFor([&] { return server.Last(0) == 255 && server.Last(1) == 255; }, 1s));
+
+    // A motor that goes away gets a stop, the other one goes on
+    server.SetMotors(1);
+    CHECK(WaitFor([&] { return server.Last(1) == 0; }, 1s));
+    CHECK(WaitFor([&] { return server.Last(0) == 255; }, 1s));
 
     server.SetMotors(0);
     REQUIRE(WaitFor([&] { return !client.IsVibrationEnabled(pad); }, 8s));
     REQUIRE(Drain(server));
+    CHECK(server.Last(0) == 0);
     server.Forget();
     CHECK(client.SetVibration(pad, Vibration(0.0f, 0.0f)) == DriverResult::NotSupported);
     std::this_thread::sleep_for(600ms);
     CHECK(server.Received().empty());
 
+    // This may be another controller, so it is left alone until it gets a vibration
     server.SetMotors(1);
-    REQUIRE(WaitFor([&] { return !server.Received().empty(); }, 8s));
-    CHECK(server.Last(0) == 0);
+    REQUIRE(WaitFor([&] { return client.IsVibrationEnabled(pad); }, 8s));
+    std::this_thread::sleep_for(600ms);
+    CHECK(server.Received().empty());
 }
 
 TEST_CASE("DSU vibration is not kept for a pad without motors", "[udp_rumble]") {
@@ -310,6 +318,8 @@ TEST_CASE("DSU vibration is not kept for a pad without motors", "[udp_rumble]") 
     CHECK_FALSE(client.HoldsVibration(pad, VibrationSide::Both));
     server.SetMotors(1);
     REQUIRE(WaitFor([&] { return client.IsVibrationEnabled(pad); }, 8s));
+    // Nor is a stop sent to a pad that never vibrated
+    CHECK(client.SetVibration(pad, Vibration(0.0f, 0.0f)) == DriverResult::Success);
     std::this_thread::sleep_for(600ms);
     CHECK(server.Received().empty());
 

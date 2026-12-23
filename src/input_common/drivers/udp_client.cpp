@@ -102,9 +102,8 @@ public:
             }
         }
         boost::asio::post(io_context, [this, port_id] {
-            pads[port_id].driven = true;
             SendRumble(port_id, CurrentVibration(port_id));
-            if (!rumble_timer_armed) {
+            if (pads[port_id].driven && !rumble_timer_armed) {
                 rumble_timer_armed = true;
                 RepeatRumble(clock::now());
             }
@@ -215,9 +214,7 @@ private:
         // Ask for the motors every time: an answer can get lost, and pads come and go
         for (u8 port_id = 0; port_id < pads.size(); ++port_id) {
             if (pads[port_id].unanswered == MAX_UNANSWERED) {
-                // Another server may have taken over the port, one that doesn't know rumble. If
-                // only the answers got lost, the motors must not go on without us.
-                SendRumble(port_id, {});
+                // Another server may have taken over the port, one that doesn't know rumble
                 SetMotorCount(port_id, 0);
             } else {
                 ++pads[port_id].unanswered;
@@ -235,10 +232,16 @@ private:
     }
 
     void SetMotorCount(std::size_t port_id, u8 motor_count) {
+        if (motor_count < pads[port_id].motor_count) {
+            // The motors we forget must not go on without us, they may still be there if only the
+            // answers got lost. The others go on with the next repeat.
+            SendRumble(port_id, {});
+        }
         std::scoped_lock lock{rumble_mutex};
         pads[port_id].motor_count = motor_count;
         if (motor_count == 0) {
             pads[port_id].sides = {};
+            pads[port_id].driven = false;
         }
     }
 
@@ -260,10 +263,10 @@ private:
 
     // Leaves pads alone that never got a vibration from us: they may be in use by another program
     void SendRumble(std::size_t port_id, const SideVibrations& vibrations) {
-        if (!pads[port_id].driven) {
+        const u8 motor_count = pads[port_id].motor_count;
+        if (motor_count == 0) {
             return;
         }
-        const u8 motor_count = pads[port_id].motor_count;
         const auto map = Settings::values.rumble_frequency_mapping.GetValue() ? MapRumbleByFrequency
                                                                               : MapRumbleByBand;
         MotorStrengths strengths{};
@@ -272,6 +275,10 @@ private:
             const auto strength = map(side, linear ? 0.5f : 0.35f);
             strengths.low = (std::max)(strengths.low, strength.low);
             strengths.high = (std::max)(strengths.high, strength.high);
+        }
+        pads[port_id].driven |= strengths.low > 0.0f || strengths.high > 0.0f;
+        if (!pads[port_id].driven) {
+            return;
         }
         if (motor_count == 1) {
             strengths.low = (std::max)(strengths.low, strengths.high);
@@ -310,7 +317,7 @@ private:
     struct PadRumble {
         std::atomic<u8> motor_count{};     // 0 until the server says otherwise
         int unanswered{};                  // questions about the motors since the last answer
-        bool driven{};                     // got a vibration, even if it has ended by now
+        bool driven{};                     // motors got a vibration, even if it has ended by now
         std::array<SideRumble, 2> sides{}; // under rumble_mutex
     };
 
@@ -571,8 +578,7 @@ bool UDPClient::IsVibrationEnabled(const PadIdentifier& identifier) {
     return socket != nullptr && socket->GetMotorCount(identifier.pad % PADS_PER_CLIENT) != 0;
 }
 
-bool UDPClient::HoldsVibration(const PadIdentifier& identifier,
-                               Common::Input::VibrationSide side) {
+bool UDPClient::HoldsVibration(const PadIdentifier& identifier, Common::Input::VibrationSide side) {
     std::scoped_lock lock{clients_mutex};
     Socket* const socket = GetSocket(identifier);
     return socket != nullptr && socket->HoldsVibration(identifier.pad % PADS_PER_CLIENT, side);
