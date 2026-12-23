@@ -314,7 +314,7 @@ TEST_CASE("A full far region preserves shared blocks while near space remains", 
         env.jit->SetRegister(0, 0);
         env.jit->SetPC(LoadBase + index * LoadStride);
         RunToSvc(*env.jit, env);
-        REQUIRE(env.svc == 0);
+        REQUIRE(env.svc == 0U);
         REQUIRE(env.jit->GetRegister(0) == data[1]);
     };
 
