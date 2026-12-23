@@ -14,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <set>
 #include <span>
 #include <string>
 #include <thread>
@@ -589,12 +590,17 @@ TEST_CASE("A solid NCZ reader recovers once a full disk or the decoder budget cl
 }
 
 TEST_CASE("A solid NCZ reader moves its cache once when a write fails", "[ncz][resource]") {
-    // Each folder takes `limit` bytes, whatever free space it claims.
+    // Each folder takes `limit` bytes, whatever free space it claims, and `then` once it has
+    // refused some.
     struct Disk {
         std::size_t limit{};
+        std::optional<std::size_t> then{};
     };
     static std::map<std::string, u64> free_space;
     free_space = {{"first", u64{1} << 40}, {"second", u64{1} << 40}};
+    // Folders that have room but where no file can be made.
+    static std::set<std::string> unusable;
+    unusable.clear();
     struct Disks {
         std::map<std::string, Disk> by_folder;
         std::vector<std::string> used;
@@ -609,7 +615,9 @@ TEST_CASE("A solid NCZ reader moves its cache once when a write fails", "[ncz][r
             if (offset == 0) {
                 disks.used.push_back(folder);
             }
-            if (offset + bytes.size() > disks.by_folder[folder].limit) {
+            auto& disk = disks.by_folder[folder];
+            if (offset + bytes.size() > disk.limit) {
+                disk.limit = disk.then.value_or(disk.limit);
                 if (disks.full_when_refused) {
                     // Something else took this disk's space and gave the other's back.
                     for (auto& [name, available] : free_space) {
@@ -635,7 +643,13 @@ TEST_CASE("A solid NCZ reader moves its cache once when a write fails", "[ncz][r
     } root;
     Core::Crypto::NczCache::SetFreeSpaceProviderForTest(
         [](const std::filesystem::path& folder) -> std::optional<u64> {
-            return free_space[folder.filename().string()];
+            const auto folder_name = folder.filename().string();
+            if (unusable.contains(folder_name)) {
+                // The cache makes the folder, asks this, and then makes its file.
+                std::error_code ec;
+                std::filesystem::remove_all(folder, ec);
+            }
+            return free_space[folder_name];
         });
     const auto fixture = MakeSolid(0x300007, 3);
     constexpr std::size_t All = 0x400000;
@@ -740,6 +754,80 @@ TEST_CASE("A solid NCZ reader moves its cache once when a write fails", "[ncz][r
         // The first folder has room again.
         CHECK(file->Read(out.data(), out.size(), end) == 0);
         CHECK(disks.used == Used{"first", "second"});
+    }
+    SECTION("so is one to a folder that had refused this size") {
+        {
+            Core::Crypto::NczCache other{fixture.expected.size(), {root.path / "second"}};
+            REQUIRE(other.IsOpen());
+            other.CloseAfterFault();
+        }
+        disks.by_folder = {{"first", {0}}, {"second", {Part}}};
+        disks.full_when_refused = true;
+        const auto file = open();
+        REQUIRE(file);
+        REQUIRE(disks.used == Used{"first", "second"});
+        CHECK(file->Read(out.data(), out.size(), end) == 0);
+        CHECK(disks.used == Used{"first", "second"});
+    }
+    SECTION("the first folder of a cache that could not be opened is no move") {
+        unusable = {"first", "second"};
+        auto cache = std::make_unique<QuotaCache>(
+            disks, fixture.expected.size(), std::vector{root.path / "first", root.path / "second"});
+        REQUIRE_FALSE(cache->IsOpen());
+        unusable.clear();
+        const auto file =
+            Core::Crypto::DecompressNCZ(fixture.source, "synthetic.nca", std::move(cache));
+        REQUIRE(file);
+        REQUIRE(disks.used == Used{"first"});
+        CheckRead(file, fixture.expected, end, 7);
+        CHECK(disks.used == Used{"first", "second"});
+    }
+    SECTION("a folder where no file can be made is no move") {
+        disks.full_when_refused = true;
+        SECTION("in a read") {
+            const auto file = open();
+            REQUIRE(file);
+            CheckRead(file, fixture.expected, Header, 7);
+            unusable = {"second"};
+            CHECK(file->Read(out.data(), out.size(), end) == 0);
+            // Nothing was decoded again. The next read tries once, and then they wait.
+            CHECK(disks.used == Used{"first"});
+            CHECK_FALSE(file->IsReadable());
+            CHECK(file->Read(out.data(), out.size(), end) == 0);
+            CHECK(disks.used == Used{"first", "first"});
+            CHECK(file->Read(out.data(), out.size(), end) == 0);
+            CHECK(disks.used == Used{"first", "first"});
+            unusable.clear();
+            std::this_thread::sleep_for(std::chrono::milliseconds{300});
+            CheckRead(file, fixture.expected, Header, 7);
+            REQUIRE(disks.used == Used{"first", "first", "second"});
+            // The move is still there to be used.
+            disks.by_folder = {{"first", {All}}, {"second", {Part}}};
+            CheckRead(file, fixture.expected, end, 7);
+            CHECK(disks.used == Used{"first", "first", "second", "first"});
+        }
+        SECTION("in a read, and the next one can make it") {
+            const auto file = open();
+            REQUIRE(file);
+            CheckRead(file, fixture.expected, Header, 7);
+            unusable = {"second"};
+            CHECK(file->Read(out.data(), out.size(), end) == 0);
+            unusable.clear();
+            CheckRead(file, fixture.expected, end, 7);
+            CHECK(disks.used == Used{"first", "second"});
+        }
+        SECTION("when the file opens") {
+            disks.by_folder["first"] = {0, Part};
+            unusable = {"second"};
+            const auto file = open();
+            REQUIRE(file);
+            REQUIRE(disks.used == Used{"first", "first"});
+            unusable.clear();
+            std::filesystem::create_directories(root.path / "second");
+            CheckRead(file, fixture.expected, Header, 7);
+            CheckRead(file, fixture.expected, end, 7);
+            CHECK(disks.used == Used{"first", "first", "second"});
+        }
     }
 }
 

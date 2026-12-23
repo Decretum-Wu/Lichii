@@ -390,8 +390,9 @@ public:
         cache = backing ? std::move(backing) : std::make_unique<NczCache>(nca_size);
         // A folder can refuse the header with space left (a quota): the second try takes another.
         if (!WriteHeader() && !failed) {
-            moved = cache->CloseAfterFault();
-            if (!(cache->Open() && WriteHeader()) && !failed) {
+            cache->CloseAfterFault();
+            moved = OpenElsewhere();
+            if (!WriteHeader() && !failed) {
                 FailCache();
             }
         }
@@ -508,9 +509,17 @@ private:
         return true;
     }
 
+    // Opens the cache after a fault. Returns whether it is in another folder now: one with room can
+    // still refuse to open a file, and then the cache is back in the folder that failed.
+    bool OpenElsewhere() const {
+        const auto last = cache->Folder();
+        return cache->Open() && !last.empty() && cache->Folder() != last;
+    }
+
     bool ReopenCache() const {
         solid_refused_size = 0;
-        if (cache->Open() && WriteHeader()) {
+        // Already open, and empty, right after a move.
+        if ((cache->IsOpen() || cache->Open()) && WriteHeader()) {
             header_faults = 0;
             return true;
         }
@@ -539,11 +548,14 @@ private:
         section_index = 0;
         frame_ended = false;
         if (can_move && !moved && retry_delay.count() == 0 && decode_limit == nullptr) {
-            LOG_WARNING(Crypto, "Solid NCZ {}: {} ({}); starting again in another folder", name,
-                        reason, folder);
-            moved = true;
-            retry_moved = true;
-            return 0;
+            if (OpenElsewhere()) {
+                LOG_WARNING(Crypto, "Solid NCZ {}: {} ({}); starting again in another folder", name,
+                            reason, folder);
+                moved = true;
+                retry_moved = true;
+                return 0;
+            }
+            cache->Close();
         }
         if (retry_delay.count() == 0)
             LOG_ERROR(Crypto, "Solid NCZ {}: {} ({}); retrying on later reads", name, reason,

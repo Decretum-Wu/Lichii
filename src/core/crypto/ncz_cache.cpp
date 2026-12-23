@@ -287,12 +287,15 @@ bool NczCache::Seek(u64 offset) {
 
 bool NczCache::Write(std::span<const u8> bytes, u64 offset) {
     const auto max_offset = static_cast<u64>((std::numeric_limits<s64>::max)());
-    if (offset > max_offset || bytes.size() > max_offset - offset || !Seek(offset) ||
-        std::fwrite(bytes.data(), 1, bytes.size(), file) != bytes.size()) {
+    if (offset > max_offset || bytes.size() > max_offset - offset || !Seek(offset)) {
         return false;
     }
-    written = std::max(written, offset + bytes.size());
-    return true;
+    // A write that fails can leave part of its bytes, and the file takes their space.
+    const auto count = std::fwrite(bytes.data(), 1, bytes.size(), file);
+    if (count != 0) {
+        written = std::max(written, offset + count);
+    }
+    return count == bytes.size();
 }
 
 std::size_t NczCache::Read(std::span<u8> bytes, u64 offset) {

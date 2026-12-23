@@ -16,6 +16,9 @@
 #include "core/crypto/ncz_cache.h"
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <csignal>
+#include <sys/resource.h>
 #endif
 
 TEST_CASE("NCZ cache preserves random writes and backward reads", "[ncz-cache]") {
@@ -257,6 +260,38 @@ TEST_CASE("NCZ caches skip a folder that refused one of their size", "[ncz-cache
         }
     }
 }
+
+#ifndef _WIN32
+TEST_CASE("NCZ cache counts the bytes of a write that fails halfway", "[ncz-cache]") {
+    constexpr u64 Small = 64 * 1024;
+    const Folders folders;
+    const auto list = folders.List();
+    free_space = {{"first", Enough}, {"second", Enough}};
+    NczCache cache{Small, list};
+    REQUIRE(Uses(cache, list[0]));
+    const std::vector<u8> part(16 * 1024);
+    REQUIRE(cache.Write(part, 0));
+
+    // Files can't grow past 24 KiB, so half of the next write goes in.
+    rlimit previous{};
+    REQUIRE(getrlimit(RLIMIT_FSIZE, &previous) == 0);
+    rlimit limited = previous;
+    limited.rlim_cur = 24 * 1024;
+    const auto handler = std::signal(SIGXFSZ, SIG_IGN);
+    const bool was_limited = setrlimit(RLIMIT_FSIZE, &limited) == 0;
+    const bool wrote = cache.Write(part, part.size());
+    setrlimit(RLIMIT_FSIZE, &previous);
+    std::signal(SIGXFSZ, handler);
+    REQUIRE(was_limited);
+    CHECK_FALSE(wrote);
+
+    // Exactly room for the rest of the file: the folder refused it.
+    free_space["first"] = Small - 24 * 1024;
+    CHECK(cache.CloseAfterFault());
+    free_space["first"] = Enough;
+    CHECK(Uses(NczCache{Small, list}, list[1]));
+}
+#endif
 
 TEST_CASE("NCZ cache files leave nothing in their folder", "[ncz-cache]") {
     const Folders folders;
