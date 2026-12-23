@@ -104,13 +104,16 @@ TEST_CASE("Memory keeps the protection of pages that are cached over and over", 
     // Changing the guest protection or the mapping replaces the host protection.
     memory.ProtectRegion(table, base, page_size * 3, Common::MemoryPermission::ReadWrite);
     REQUIRE(readable(1));
-    memory.RasterizerMarkRegionCached(base, page_size * 3, true);
+    for (int i = 0; i < 32; ++i) {
+        memory.RasterizerMarkRegionCached(base + page_size, page_size, true);
+        memory.RasterizerMarkRegionCached(base + page_size, page_size, false);
+    }
     REQUIRE_FALSE(readable(1));
     memory.UnmapRegion(table, base, page_size * 3, false);
     memory.MapMemoryRegion(table, base, page_size * 3, Core::DramMemoryMap::Base + 0x30000,
                            Common::MemoryPermission::ReadWrite, false);
     REQUIRE(readable(1));
-    memory.RasterizerMarkRegionCached(base, page_size * 3, true);
+    memory.RasterizerMarkRegionCached(base + page_size, page_size, true);
     REQUIRE_FALSE(readable(1));
 }
 
