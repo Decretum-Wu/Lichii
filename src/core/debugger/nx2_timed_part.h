@@ -100,12 +100,12 @@ private:
             }
             changed.notify_all();
         }
-        Outcome Get(std::chrono::milliseconds limit) {
+        Outcome Get(std::chrono::milliseconds allowed) {
             std::scoped_lock lock{mutex};
             Outcome result = outcome;
             if (!ended) {
                 result.error = fmt::format("did not finish within {:.0f} s",
-                                           static_cast<double>(limit.count()) / 1000.0);
+                                           static_cast<double>(allowed.count()) / 1000.0);
             }
             return result;
         }
