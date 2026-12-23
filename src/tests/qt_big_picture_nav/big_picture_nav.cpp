@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -34,6 +35,7 @@
 #include "lichii/configuration/shared_widget.h"
 #include "lichii/game/game_card.h"
 #include "lichii/game/game_grid.h"
+#include "lichii/game/game_tree.h"
 #include "lichii/game/search_field.h"
 #include "lichii/spotlight/banner_switch.h"
 #include "lichii/spotlight/big_picture_boot.h"
@@ -1100,6 +1102,39 @@ private slots:
         QVERIFY(nav.HandleAction(NavAction::Right));
         QVERIFY(Button(prefs.page, u"General")->isChecked());
         QCOMPARE(QApplication::focusWidget(), prefs.switches.first());
+    }
+
+    void listRingLeavesNoTrace_data() {
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("1080p") << QSize(1920, 1080);
+        QTest::newRow("wide line") << QSize(3008, 1692);
+        QTest::newRow("tablet") << QSize(1194, 834);
+    }
+
+    void listRingLeavesNoTrace() {
+        QFETCH(QSize, size);
+        Home home(size, GameGrid::Mode::Grid);
+        home.model.setColumnCount(5);
+        QWidget window;
+        GameTree tree(&window);
+        tree.setGeometry(20, 20, size.width() - 40, size.height() - 40);
+        tree.SetModel(&home.model);
+        tree.SetFormFactor(FormFactorForSize(size), BigPictureTvScale(size));
+        Show(window, size);
+        // Narrower than the view, as they are in the library
+        tree.header()->setSectionResizeMode(0, QHeaderView::Fixed);
+        tree.header()->resizeSection(0, tree.header()->sectionSize(0) - 8);
+        tree.setFocus(Qt::TabFocusReason);
+        tree.setCurrentIndex(home.model.index(0, 0));
+        QApplication::processEvents();
+        for (const int row : {1, 2, 1, 0}) {
+            tree.setCurrentIndex(home.model.index(row, 0));
+            QApplication::processEvents();
+            const auto moved = window.screen()->grabWindow(window.winId()).toImage();
+            tree.viewport()->update();
+            QApplication::processEvents();
+            QCOMPARE(moved, window.screen()->grabWindow(window.winId()).toImage());
+        }
     }
 
     void focusRingStandsOutOnAccent() {
