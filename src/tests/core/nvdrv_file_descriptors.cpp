@@ -1,8 +1,15 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+#include <array>
+#include <barrier>
+#include <cstddef>
 #include <memory>
+#include <set>
+#include <thread>
 #include <variant>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -34,7 +41,7 @@ public:
 
 } // Anonymous namespace
 
-TEST_CASE("nvdrv gives a closed device's file descriptor out again", "[core][nvdrv][nvdrv_fd]") {
+TEST_CASE("nvdrv file descriptors name one device each", "[core][nvdrv][nvdrv_fd]") {
     using namespace Service::Nvidia;
     ScopedSystemTestContext environment;
     const auto backend = Settings::values.renderer_backend.GetValue();
@@ -72,36 +79,64 @@ TEST_CASE("nvdrv gives a closed device's file descriptor out again", "[core][nvd
     };
     const auto& host1x = system.Host1x();
 
-    SECTION("while others stay open") {
-        const DeviceFD first = module.Open("/dev/nvmap", session);
-        const DeviceFD second = module.Open("/dev/nvhost-ctrl-gpu", session);
-        const DeviceFD third = module.Open("/dev/nvmap", session);
-        CHECK(first != second);
-        CHECK(second != third);
-        CHECK(first != third);
-        REQUIRE(module.Close(second) == NvResult::Success);
-        CHECK(module.VerifyFD(second) != NvResult::Success);
-        // A device only Switch 2 drivers use, which is opened on a path of its own
-        CHECK(module.Open("/dev/nvhost-tsg-gpu", session) == second);
-        CHECK(module.VerifyFD(first) == NvResult::Success);
-        CHECK(module.VerifyFD(third) == NvResult::Success);
-        for (const DeviceFD fd : {first, second, third}) {
-            CHECK(module.Close(fd) == NvResult::Success);
+    SECTION("a closed one names nothing, whatever is opened later") {
+        // The second is a device only Switch 2 drivers use, which is opened on a path of its own.
+        for (const char* const name : {"/dev/nvhost-nvdec", "/dev/nvhost-tsg-gpu"}) {
+            const DeviceFD closed = module.Open(name, session);
+            REQUIRE(module.VerifyFD(closed) == NvResult::Success);
+            REQUIRE(module.Close(closed) == NvResult::Success);
+            const DeviceFD later = module.Open(name, session);
+            CHECK(later != closed);
+            // A close that comes late leaves the new device open, and a VIC that took its frames
+            // from the closed decoder doesn't find the new one.
+            CHECK(module.Close(closed) == NvResult::NotImplemented);
+            CHECK(host1x.FindDevice(closed) == nullptr);
+            CHECK(module.VerifyFD(later) == NvResult::Success);
+            CHECK(module.Close(later) == NvResult::Success);
         }
     }
-    SECTION("so that a video still has its devices after many others") {
-        for (std::size_t i = 0; i < host1x.devices.size(); ++i) {
+    SECTION("a video has its devices after many others") {
+        for (int i = 0; i < 1024; ++i) {
             const DeviceFD fd = module.Open("/dev/nvmap", session);
             REQUIRE(module.Close(fd) == NvResult::Success);
         }
         const DeviceFD nvdec = module.Open("/dev/nvhost-nvdec", session);
         const DeviceFD vic = module.Open("/dev/nvhost-vic", session);
         CAPTURE(nvdec, vic);
-        REQUIRE(host1x.ValidFd(nvdec));
-        REQUIRE(host1x.ValidFd(vic));
-        CHECK(std::holds_alternative<Tegra::Host1x::Nvdec>(host1x.devices[nvdec]));
-        CHECK(std::holds_alternative<Tegra::Host1x::Vic>(host1x.devices[vic]));
+        const auto nvdec_device = host1x.FindDevice(nvdec);
+        const auto vic_device = host1x.FindDevice(vic);
+        REQUIRE(nvdec_device);
+        REQUIRE(vic_device);
+        CHECK(std::holds_alternative<Tegra::Host1x::Nvdec>(*nvdec_device));
+        CHECK(std::holds_alternative<Tegra::Host1x::Vic>(*vic_device));
         CHECK(module.Close(vic) == NvResult::Success);
         CHECK(module.Close(nvdec) == NvResult::Success);
+        CHECK(host1x.FindDevice(vic) == nullptr);
+        CHECK(host1x.FindDevice(nvdec) == nullptr);
+    }
+    SECTION("two threads that open at once get their own") {
+        constexpr std::size_t Opens = 2000;
+        std::array<std::vector<DeviceFD>, 2> fds;
+        std::barrier start{2};
+        {
+            std::array<std::jthread, 2> threads;
+            for (std::size_t i = 0; i < threads.size(); ++i) {
+                threads[i] = std::jthread([&, i] {
+                    start.arrive_and_wait();
+                    for (std::size_t n = 0; n < Opens; ++n) {
+                        fds[i].push_back(module.Open("/dev/nvmap", session));
+                    }
+                });
+            }
+        }
+        std::set<DeviceFD> different;
+        std::size_t closed = 0;
+        for (const auto& list : fds) {
+            different.insert(list.begin(), list.end());
+            closed += std::ranges::count_if(
+                list, [&](DeviceFD fd) { return module.Close(fd) == NvResult::Success; });
+        }
+        CHECK(different.size() == 2 * Opens);
+        CHECK(closed == 2 * Opens);
     }
 }

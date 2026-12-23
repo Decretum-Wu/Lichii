@@ -72,7 +72,7 @@ add_executable(tests
     core/nx2_present_pacer.cpp
     core/nx2_present_queue.cpp
     core/nx2_syncpoint_allocator.cpp
-    core/nvdrv_fd_reuse.cpp
+    core/nvdrv_file_descriptors.cpp
     core/nvdrv_syncpoint_complete.cpp
     core/nvmap_device_share.cpp
     core/nx2_fence_action.cpp

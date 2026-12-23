@@ -5,9 +5,11 @@
 
 #pragma once
 
-#include "common/container/unordered_map.h"
+#include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <variant>
+#include "common/container/unordered_map.h"
 
 #include "common/common_types.h"
 
@@ -170,18 +172,20 @@ public:
     void StartDevice(s32 fd, ChannelType type, u32 syncpt);
     void StopDevice(s32 fd, ChannelType type);
 
-    /// Whether fd indexes the devices. One past them has no device (StartDevice refuses it).
-    [[nodiscard]] bool ValidFd(s32 fd) const {
-        return fd >= 0 && static_cast<size_t>(fd) < devices.size();
+    using Device = std::variant<std::monostate, Tegra::Host1x::Nvdec, Tegra::Host1x::Vic>;
+
+    /// The device started for fd, or null.
+    [[nodiscard]] std::shared_ptr<Device> FindDevice(s32 fd) const {
+        std::scoped_lock l{devices_mutex};
+        auto const it = devices.find(fd);
+        return it != devices.end() ? it->second : nullptr;
     }
 
     void PushEntries(s32 fd, ChCommandHeaderList&& entries) {
-        if (!ValidFd(fd)) {
-            return;
-        }
-        if (auto const nvdec = std::get_if<Tegra::Host1x::Nvdec>(&devices[fd])) {
+        auto const device = FindDevice(fd);
+        if (auto const nvdec = std::get_if<Tegra::Host1x::Nvdec>(device.get())) {
             nvdec->PushEntries(std::move(entries));
-        } else if (auto const vic = std::get_if<Tegra::Host1x::Vic>(&devices[fd])) {
+        } else if (auto const vic = std::get_if<Tegra::Host1x::Vic>(device.get())) {
             vic->PushEntries(std::move(entries));
         }
     }
@@ -192,11 +196,9 @@ public:
     Tegra::MemoryManager gmmu_manager;
     Common::FlatAllocator<u32, 0, 32> allocator;
     FrameQueue frame_queue;
-    std::array<std::variant<
-        std::monostate,
-        Tegra::Host1x::Nvdec,
-        Tegra::Host1x::Vic
-    >, 1024> devices;
+    /// The devices by fd. nvdrv never gives a closed fd out again, so they have no upper limit.
+    mutable std::mutex devices_mutex;
+    std::unordered_map<s32, std::shared_ptr<Device>> devices;
 #ifdef LICHII_LEGACY
     std::once_flag nvdec_first_init;
     std::once_flag vic_first_init;
