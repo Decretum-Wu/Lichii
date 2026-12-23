@@ -22,7 +22,7 @@ layout(push_constant) uniform PushConstants {
     float clip_width;                 // neighbourhood clip of still pixels, in deviations
     float clip_motion;                // clip of pixels moving a pixel or more per frame
     float kernel_motion;              // kernel distance scale of moving pixels
-    float motion_weight;              // weight of the current frame for moving pixels
+    float motion_weight;              // weight of moving pixels' current frame; <0: as still ones
     ivec2 render_size;                // the part of the input the game rendered, in pixels
 };
 
@@ -155,11 +155,13 @@ void main() {
     const vec3 low = mean - clip * deviation;
     const vec3 high = mean + clip * deviation;
 
-    // Still pixels: a frame whose samples land close to this pixel counts more; one whose samples
-    // land between pixels mostly keeps the history (from other jitter positions) there. Moving
-    // pixels take most of the current frame regardless of the sample's subpixel position, as the
-    // reprojected history is unreliable there.
-    float weight = mix(current_weight * nearest_weight, motion_weight, moving);
+    // A frame whose samples land close to this pixel counts more; one whose samples land between
+    // pixels mostly keeps the history (from other jitter positions) there. With a motion weight,
+    // moving pixels take that much of the current frame wherever its samples land.
+    float weight = current_weight * nearest_weight;
+    if (motion_weight >= 0.0) {
+        weight = mix(weight, motion_weight, moving);
+    }
     vec3 result = current;
     float remembered = max(moved, 0.85 * moving);
     if (current_weight >= 1.0 || any(lessThan(previous, vec2(0.0))) ||

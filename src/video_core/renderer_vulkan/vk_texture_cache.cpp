@@ -2966,11 +2966,11 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
         .start = {0, 0},
         .end = {static_cast<s32>(extent.width), static_cast<s32>(extent.height)},
     };
-    // Still pixels weigh at most 0.1 against the history (scaled by how close their samples land
-    // to the pixel; the neighbourhood clip limits what older samples contribute). They use a
-    // sample kernel a third as wide as for moving ones (the jittered frames fill in the detail)
-    // and a clip of 1.5 deviations instead of 1. Moving pixels weigh their current frame much
-    // more heavily so they follow motion instead of smearing the history behind them.
+    // Each frame weighs at most 0.1 against the history (scaled by how close its samples land to
+    // the pixel; the neighbourhood clip limits what older samples contribute). Still pixels use a
+    // sample kernel a third as wide as for moving ones (the jittered frames fill in the detail) and
+    // a clip of 1.5 deviations instead of 1. Only Hogwarts' output-motion pass weighs the current
+    // frame of moving pixels more (TemporalMotionWeight).
     // EDEN_NX2_TEMPORAL_WEIGHT / _WEIGHT_MOTION / _KERNEL / _CLIP / _CLIP_MOTION / _KERNEL_MOTION
     // override them (all 1 = the previous stand-in's filter).
     const auto tuned = [](const char* name, f32 fallback) {
@@ -2982,7 +2982,11 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
     static const f32 clip_width = tuned("EDEN_NX2_TEMPORAL_CLIP", 1.5f);
     static const f32 clip_motion = tuned("EDEN_NX2_TEMPORAL_CLIP_MOTION", 1.0f);
     static const f32 kernel_motion = tuned("EDEN_NX2_TEMPORAL_KERNEL_MOTION", 1.0f);
-    static const f32 motion_weight = tuned("EDEN_NX2_TEMPORAL_WEIGHT_MOTION", 0.65f);
+    static const std::optional<f32> motion_weight_override =
+        std::getenv("EDEN_NX2_TEMPORAL_WEIGHT_MOTION")
+            ? std::optional{tuned("EDEN_NX2_TEMPORAL_WEIGHT_MOTION", 0.0f)}
+            : std::nullopt;
+    const f32 motion_weight = DC::TemporalMotionWeight(hogwarts, motion_weight_override);
     blit_image_helper.TemporalUpscale(dst_framebuffer, input_color, motion_vectors,
                                       *temporal_history.views[read_index],
                                       *temporal_history.views[write_index], dst_region, jitter,

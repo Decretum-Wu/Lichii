@@ -29,6 +29,13 @@ constexpr HogwartsUpscaler HogwartsPreference(bool nvidia_dlss, std::string_view
     return HogwartsUpscaler::Native;
 }
 
+// How much the temporal fallback weighs the current frame of moving pixels. Negative keeps the
+// weight still pixels get: a high one follows motion in Hogwarts' output-motion pass, but leaves
+// stair-steps on the moving edges of other games.
+constexpr float TemporalMotionWeight(bool hogwarts_output_motion, std::optional<float> override) {
+    return override.value_or(hogwarts_output_motion ? 0.65f : -1.0f);
+}
+
 constexpr bool ValidColorFormats(VideoCore::Surface::PixelFormat input,
                                   VideoCore::Surface::PixelFormat output, bool use_history) {
     using VideoCore::Surface::PixelFormat;

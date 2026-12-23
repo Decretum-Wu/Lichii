@@ -162,6 +162,17 @@ TEST_CASE("Full-frame motion reduction requires exact host extents", "[dlss_cont
     REQUIRE(decoded->scale[1] * 720 == 0.5f);
 }
 
+TEST_CASE("Only Hogwarts output motion raises the temporal weight of moving pixels",
+          "[dlss_contract]") {
+    REQUIRE(DC::TemporalMotionWeight(true, std::nullopt) == 0.65f);
+    REQUIRE(DC::TemporalMotionWeight(false, std::nullopt) < 0.0f);
+    for (const bool hogwarts : {false, true}) {
+        REQUIRE(DC::TemporalMotionWeight(hogwarts, 0.3f) == 0.3f);
+        REQUIRE(DC::TemporalMotionWeight(hogwarts, 0.0f) == 0.0f);
+        REQUIRE(DC::TemporalMotionWeight(hogwarts, -1.0f) == -1.0f);
+    }
+}
+
 TEST_CASE("Hogwarts selects the host upscaler and honors explicit overrides", "[dlss_contract]") {
     using Backend = DC::HogwartsUpscaler;
     REQUIRE(DC::HogwartsPreference(false, "") == Backend::Fsr);
