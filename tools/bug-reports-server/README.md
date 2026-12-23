@@ -10,7 +10,7 @@ It has two ports that never share routes:
 | 8770 | Uploads from the app: [UPLOAD-API.md](UPLOAD-API.md) | None. A report can only be sent, checked or deleted with its own key |
 | 8780 | The private dashboard: [API.md](API.md) | Cloudflare Access. Without it, every request is refused |
 
-The dashboard port serves a plain test page for now.
+The dashboard pages are plain HTML, CSS and JavaScript in `web/`, built into the program. They load nothing from other sites.
 
 ## What it stores
 
@@ -140,3 +140,12 @@ python3 -I send_sample.py http://127.0.0.1:8770 --count 25
 The dashboard is then at `http://127.0.0.1:8780`. `BUGREPORTS_LOCAL_LOGIN` lets in anyone on this computer. It only
 works on a loopback address and refuses requests that came through Cloudflare. `BUGREPORTS_DATA_DIR` moves the data
 directory from `./data`.
+
+The browser tests in `webtest/` start the server, fill it with invented reports and use the pages in Chrome. They need
+Node 22 or later and Python 3:
+
+```sh
+cd webtest && npm ci && npm test
+```
+
+`CHROME=/path/to/chromium` picks another browser. `webtest/seed.py` fills an empty development server with the same reports.

@@ -500,7 +500,7 @@ func TestOtherSitesCannotUseTheLogin(t *testing.T) {
 	}
 	do(t, "DELETE", s.dashboard.URL+"/api/v1/reports/"+id, nil, "Sec-Fetch-Site", "same-origin").want(204, "")
 	page := do(t, "GET", s.dashboard.URL+"/", nil)
-	if page.status != 200 || page.header.Get("Content-Security-Policy") != pagePolicy || !bytes.Contains(page.raw, []byte("test page")) {
+	if page.status != 200 || page.header.Get("Content-Security-Policy") != pagePolicy || !bytes.Contains(page.raw, []byte("/js/app.js")) {
 		t.Fatalf("page: %d %v", page.status, page.header)
 	}
 	s.api("GET", "/nope", "").want(404, "not_found")

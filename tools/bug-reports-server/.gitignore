@@ -2,3 +2,4 @@
 !/.env.server.example
 /data/
 /bug-reports-server
+/webtest/node_modules/

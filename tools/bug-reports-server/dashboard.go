@@ -6,11 +6,9 @@ import (
 	"compress/flate"
 	"context"
 	"database/sql"
-	"embed"
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"log"
 	"math"
 	"mime"
@@ -26,14 +24,9 @@ import (
 	_ "time/tzdata"
 )
 
-//go:embed testpage
-var testPage embed.FS
-
 const (
-	apiPrefix  = "/api/v1"
-	apiPolicy  = "sandbox; default-src 'none'"
-	pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
-		"form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+	apiPrefix      = "/api/v1"
+	apiPolicy      = "sandbox; default-src 'none'"
 	maxEditBytes   = 64 << 10
 	maxNote        = 10000
 	maxTitle       = 200
@@ -84,15 +77,7 @@ func (s *server) dashboardHandler() http.Handler {
 	route("PATCH /problems/{id}", s.editProblem)
 	route("POST /problems/{id}/merge", s.mergeProblem)
 	mux.Handle(apiPrefix+"/", endpoint(notFound))
-	pages, err := fs.Sub(testPage, "testpage")
-	if err != nil {
-		panic(err)
-	}
-	files := http.FileServerFS(pages)
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", pagePolicy)
-		files.ServeHTTP(w, r)
-	})
+	mux.Handle("/", pages())
 	// The login is a cookie at Cloudflare's edge, so another site could send requests with it. Those are refused.
 	protected := http.NewCrossOriginProtection().Handler(mux)
 	return guard(apiPolicy, endpoint(func(w http.ResponseWriter, r *http.Request) error {

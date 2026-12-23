@@ -20,7 +20,7 @@ func TestDashboardNeedsALogin(t *testing.T) {
 	c := testConfig(t.TempDir())
 	c.localLogin = false
 	s := startServer(t, c)
-	for _, path := range []string{"/", "/test.js", "/api/v1/me", "/api/v1/reports", "/api/v1/nope"} {
+	for _, path := range []string{"/", "/js/app.js", "/api/v1/me", "/api/v1/reports", "/api/v1/nope"} {
 		do(t, "GET", s.dashboard.URL+path, nil, "Cf-Access-Jwt-Assertion", "x.y.z", "Cf-Access-Authenticated-User-Email", "a@b.c").
 			want(503, "login_not_configured")
 	}
