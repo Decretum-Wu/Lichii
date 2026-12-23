@@ -318,8 +318,9 @@ TEST_CASE("DSU vibration is not kept for a pad without motors", "[udp_rumble]") 
     CHECK_FALSE(client.HoldsVibration(pad, VibrationSide::Both));
     server.SetMotors(1);
     REQUIRE(WaitFor([&] { return client.IsVibrationEnabled(pad); }, 8s));
-    // Nor is a stop sent to a pad that never vibrated
+    // Nor is anything sent to a pad that only got a stop, or a vibration too weak for its motors
     CHECK(client.SetVibration(pad, Vibration(0.0f, 0.0f)) == DriverResult::Success);
+    CHECK(client.SetVibration(pad, Vibration(1e-6f, 1e-6f)) == DriverResult::Success);
     std::this_thread::sleep_for(600ms);
     CHECK(server.Received().empty());
 

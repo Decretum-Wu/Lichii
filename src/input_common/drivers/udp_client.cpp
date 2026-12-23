@@ -276,22 +276,24 @@ private:
             strengths.low = (std::max)(strengths.low, strength.low);
             strengths.high = (std::max)(strengths.high, strength.high);
         }
-        pads[port_id].driven |= strengths.low > 0.0f || strengths.high > 0.0f;
-        if (!pads[port_id].driven) {
-            return;
-        }
         if (motor_count == 1) {
             strengths.low = (std::max)(strengths.low, strengths.high);
         }
-        const std::array motors{strengths.low, strengths.high};
-        for (std::size_t motor = 0; motor < motors.size() && motor < motor_count; ++motor) {
+        const auto to_intensity = [](f32 strength) {
+            return static_cast<u8>(std::lround(std::clamp(strength, 0.0f, 1.0f) * 255.0f));
+        };
+        const std::array intensities{to_intensity(strengths.low), to_intensity(strengths.high)};
+        pads[port_id].driven |= intensities[0] != 0 || intensities[1] != 0;
+        if (!pads[port_id].driven) {
+            return;
+        }
+        for (std::size_t motor = 0; motor < intensities.size() && motor < motor_count; ++motor) {
             Send(Request::Rumble{
                 .flags = Request::RegisterFlags::PadID,
                 .port_id = static_cast<u8>(port_id),
                 .mac = EMPTY_MAC_ADDRESS,
                 .motor_id = static_cast<u8>(motor),
-                .intensity =
-                    static_cast<u8>(std::lround(std::clamp(motors[motor], 0.0f, 1.0f) * 255.0f)),
+                .intensity = intensities[motor],
             });
         }
     }
