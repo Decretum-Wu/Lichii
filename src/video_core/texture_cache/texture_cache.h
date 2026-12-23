@@ -3521,13 +3521,22 @@ bool TextureCache<P>::PrepareComputeStorageWrite(BufferType dst_buffer, u64 dst_
             if (subsumed_by_alias) {
                 continue;
             }
-            const bool has_newer_alias = !image.aliased_images.empty() &&
-                                         image.newest_alias_tick > image.modification_tick;
-            if (True(image.flags & ImageFlagBits::GuestReplacedContents) && !has_newer_alias) {
+            const bool has_newer_gpu_alias =
+                !image.aliased_images.empty() &&
+                image.newest_alias_tick > image.modification_tick &&
+                std::ranges::any_of(image.aliased_images, [&](const AliasedImage& alias) {
+                    const Image& other = slot_images[alias.id];
+                    return other.modification_tick > image.modification_tick &&
+                           True(other.flags & ImageFlagBits::GpuModified) &&
+                           False(other.flags &
+                                 (ImageFlagBits::CpuModified | ImageFlagBits::GuestReplacedContents));
+                });
+            if (True(image.flags & ImageFlagBits::GuestReplacedContents) && !has_newer_gpu_alias) {
                 continue;
             }
             if (True(image.flags & ImageFlagBits::CpuModified)) {
-                if (image.dirty_ranges.empty() && image.dirty_layers.empty() && !has_newer_alias) {
+                if (image.dirty_ranges.empty() && image.dirty_layers.empty() &&
+                    !has_newer_gpu_alias) {
                     continue;
                 }
                 RefreshContents(image, image_id);
@@ -3535,7 +3544,21 @@ bool TextureCache<P>::PrepareComputeStorageWrite(BufferType dst_buffer, u64 dst_
                     continue;
                 }
             }
-            if (!image.aliased_images.empty()) {
+            if (has_newer_gpu_alias) {
+                bool alias_refresh_failed = false;
+                for (const AliasedImage& alias : image.aliased_images) {
+                    Image& other = slot_images[alias.id];
+                    if (other.modification_tick > image.modification_tick &&
+                        True(other.flags & ImageFlagBits::CpuModified)) {
+                        RefreshContents(other, alias.id);
+                        if (True(other.flags & ImageFlagBits::CpuModified)) {
+                            alias_refresh_failed = true;
+                        }
+                    }
+                }
+                if (alias_refresh_failed) {
+                    continue;
+                }
                 SynchronizeAliases(image_id);
             }
             if (False(image.flags & ImageFlagBits::GpuModified)) {
