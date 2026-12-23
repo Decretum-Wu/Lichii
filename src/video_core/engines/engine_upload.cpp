@@ -175,11 +175,13 @@ void State::ProcessData(std::span<const u8> read_buffer) {
                                             Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
             tmp(memory_manager, address, dst_size, &tmp_buffer);
 
+        // The slice of a volume the lines start in; one the surface doesn't have is ignored.
+        const u32 origin_z = regs.dest.layer < regs.dest.depth ? regs.dest.layer : 0;
         Tegra::Texture::SwizzleSubrect(tmp, read_buffer, bytes_per_pixel, width, regs.dest.height,
                                        regs.dest.depth, x_offset, regs.dest.y, x_elements,
                                        regs.line_count, regs.dest.BlockHeight(),
                                        regs.dest.BlockDepth(), regs.line_length_in,
-                                       memory_manager.UsesNativeTiling());
+                                       memory_manager.UsesNativeTiling(), origin_z);
     }
 }
 

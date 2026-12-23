@@ -355,6 +355,15 @@ void MaxwellDMA::ApplyAcceleratedRemapRows(std::span<u8> dst, u32 width_pixels, 
     }
 }
 
+namespace {
+
+/// The slice of a volume a copy starts in. A layer the surface doesn't have is ignored.
+[[nodiscard]] u32 OriginZ(const DMA::Parameters& params) {
+    return params.layer < params.depth ? params.layer : 0;
+}
+
+} // Anonymous namespace
+
 void MaxwellDMA::CopyBlockLinearToPitch() {
     const bool is_remapping = regs.launch_dma.remap_enable != 0;
     const std::optional<AcceleratedRemap> remap_info =
@@ -375,7 +384,9 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     dst_operand.width = regs.line_length_in;
     dst_operand.height = regs.line_count;
     dst_operand.address = regs.offset_out;
-    if (remap_info && regs.pitch_out > 0) {
+    // The texture cache copies from the first slice only.
+    const u32 z_offset = OriginZ(regs.src_params);
+    if (remap_info && regs.pitch_out > 0 && z_offset == 0) {
         DMA::ImageCopy copy_info{};
         copy_info.length_x = regs.line_length_in;
         copy_info.length_y = regs.line_count;
@@ -386,8 +397,6 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     }
 
     UNIMPLEMENTED_IF(regs.src_params.block_size.width != 0);
-    UNIMPLEMENTED_IF(regs.src_params.block_size.depth != 0);
-    UNIMPLEMENTED_IF(regs.src_params.block_size.depth == 0 && regs.src_params.depth != 1);
 
     // Deswizzle the input and copy it over.
     const DMA::Parameters& src_params = regs.src_params;
@@ -434,8 +443,8 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
         tmp_write_buffer(memory_manager, dst_operand.address, dst_size, &write_buffer);
 
     UnswizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
-                     x_offset, y_offset, x_elements, regs.line_count, block_height,
-                     block_depth, dst_operand.pitch, src_native);
+                     x_offset, y_offset, x_elements, regs.line_count, block_height, block_depth,
+                     dst_operand.pitch, src_native, z_offset);
     if (remap_info && remap_info->kind != DMA::RemapKind::Identity) {
         const u32 remap_lines =
             height > y_offset ? (std::min)(regs.line_count, height - y_offset) : 0U;
@@ -454,7 +463,6 @@ bool MaxwellDMA::NativeTilingAt(GPUVAddr address, size_t size) {
 
 void MaxwellDMA::CopyPitchToBlockLinear() {
     UNIMPLEMENTED_IF_MSG(regs.dst_params.block_size.width != 0, "Block width is not one");
-    UNIMPLEMENTED_IF(regs.dst_params.layer != 0);
 
     const bool is_remapping = regs.launch_dma.remap_enable != 0;
     const u32 num_remap_components = regs.remap_const.num_dst_components_minus_one + 1;
@@ -464,7 +472,10 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
                       : ClassifyAcceleratedRemap(regs.remap_const);
 
     u32 bytes_per_pixel = accelerated ? accelerated->bytes_per_pixel : 1U;
-    if (accelerated && accelerated->kind == DMA::RemapKind::Identity && regs.pitch_in > 0) {
+    // The texture cache copies to the first slice only.
+    const u32 z_offset = OriginZ(regs.dst_params);
+    if (accelerated && accelerated->kind == DMA::RemapKind::Identity && regs.pitch_in > 0 &&
+        z_offset == 0) {
         DMA::ImageOperand dst_operand;
         dst_operand.bytes_per_pixel = bytes_per_pixel;
         dst_operand.params = regs.dst_params;
@@ -531,14 +542,14 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
                 tmp_write_buffer(memory_manager, dst_addr, dst_size, &write_buffer);
             SwizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
                            x_offset, y_offset, x_elements, regs.line_count, block_height,
-                           block_depth, regs.pitch_in, dst_native);
+                           block_depth, regs.pitch_in, dst_native, z_offset);
         } else {
             Tegra::Memory::GpuGuestMemoryScoped<
                 u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
                 tmp_write_buffer(memory_manager, dst_addr, dst_size, &write_buffer);
             SwizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
                            x_offset, y_offset, x_elements, regs.line_count, block_height,
-                           block_depth, regs.pitch_in, dst_native);
+                           block_depth, regs.pitch_in, dst_native, z_offset);
         }
     }
     if (dst_native) {
@@ -611,11 +622,12 @@ void MaxwellDMA::CopyBlockLinearToBlockLinear() {
         UnswizzleSubrect(intermediate_buffer, tmp_read_buffer, bytes_per_pixel, src_width,
                          src.height, src.depth, src_x_offset, src_y_offset, x_elements,
                          regs.line_count, src.block_size.height, src.block_size.depth, pitch,
-                         src_native);
+                         src_native, OriginZ(src));
 
-        SwizzleSubrect(tmp_write_buffer, intermediate_buffer, bytes_per_pixel, dst_width, dst.height,
-                       dst.depth, dst_x_offset, dst_y_offset, x_elements, regs.line_count,
-                       dst.block_size.height, dst.block_size.depth, pitch, dst_native);
+        SwizzleSubrect(tmp_write_buffer, intermediate_buffer, bytes_per_pixel, dst_width,
+                       dst.height, dst.depth, dst_x_offset, dst_y_offset, x_elements,
+                       regs.line_count, dst.block_size.height, dst.block_size.depth, pitch,
+                       dst_native, OriginZ(dst));
     }
     if (dst_native) {
         memory_manager.FlushCaching();
