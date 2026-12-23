@@ -1214,6 +1214,16 @@ private slots:
         QVERIFY(nav.HandleAction(NavAction::Confirm));
         QVERIFY(search->text().isEmpty());
         QTRY_COMPARE(QApplication::focusWidget(), &volume);
+        // A direction pressed right after it, before the page has settled, keeps its own focus.
+        search->setText(u"volume"_s);
+        QApplication::processEvents();
+        result->setFocus(Qt::TabFocusReason);
+        QVERIFY(nav.HandleAction(NavAction::Confirm));
+        QVERIFY(nav.HandleAction(NavAction::Up));
+        auto* const moved = QApplication::focusWidget();
+        QVERIFY(moved && moved != &volume && moved != Button(page, u"Audio"));
+        QTest::qWait(50);
+        QCOMPARE(QApplication::focusWidget(), moved);
         // A game that is running can lock the setting: the category keeps the focus, or the open
         // tab if the page shows its tabs.
         volume.setEnabled(false);

@@ -3609,9 +3609,11 @@ bool SettingsPage::RefreshCategory(int index) {
                         return;
                     }
                     SetTab(index, tab);
-                    QTimer::singleShot(0, row, [this, row] {
+                    const QPointer<QWidget> focused = window()->focusWidget();
+                    QTimer::singleShot(0, row, [this, row, focused] {
                         scroll->ensureWidgetVisible(row);
-                        if (!IsBigPictureActive()) {
+                        // A direction pressed since then has moved the focus already.
+                        if (!IsBigPictureActive() || window()->focusWidget() != focused) {
                             return;
                         }
                         for (auto* control : row->findChildren<QWidget*>()) {
