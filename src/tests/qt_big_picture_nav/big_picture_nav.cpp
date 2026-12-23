@@ -1142,9 +1142,9 @@ private slots:
         QWidget window;
         auto* row = new QHBoxLayout(&window);
         using Kind = PillButton::Kind;
-        for (const auto [kind, ring] : {std::pair{Kind::Accent, Color::Text()},
-                                        {Kind::Control, Color::Accent()},
-                                        {Kind::Light, Color::Accent()}}) {
+        for (const auto& [kind, ring] : {std::pair{Kind::Accent, Color::Text()},
+                                         {Kind::Control, Color::Accent()},
+                                         {Kind::Light, Color::Accent()}}) {
             auto* button = new PillButton(u"Add game folder"_s, {}, kind, 44, &window);
             row->addWidget(button);
             Show(window, {600, 120});
