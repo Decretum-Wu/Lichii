@@ -396,6 +396,7 @@ public:
             scale = next;
             ApplyScale();
         }
+        cue_bar->SetFormFactor(FormFactorForSize(size()));
         const int margin = width() < 600 ? 12 : Px(28);
         const int panel_w = width() < 600 ? std::max(260, width() - margin * 2)
                                           : std::min(Px(420), width() - margin * 2);
