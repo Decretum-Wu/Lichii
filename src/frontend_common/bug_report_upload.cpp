@@ -136,6 +136,10 @@ bool IsReportId(std::string_view id) {
 
 std::string_view Channel() {
     const std::string_view tag{Common::g_build_release_tag};
+    // An unpublished build has a build number too (tools/ci/build_label.py).
+    if (std::string_view{Common::g_build_label}.starts_with("Test build")) {
+        return "dev";
+    }
     return tag == "nightly" ? "nightly" : tag.starts_with("build-") ? "stable" : "dev";
 }
 
