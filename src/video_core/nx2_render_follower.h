@@ -152,6 +152,21 @@ public:
 
     // R's side.
 
+    /// Whether PlayNext would play a packet without waiting for one.
+    [[nodiscard]] bool HasPacket() const noexcept {
+        return sent.load(std::memory_order_acquire) != read_at;
+    }
+
+    /// Waits as PlayNext does, but plays nothing: returns once there is a packet or wake_flag is
+    /// set.
+    void WaitForPacket(std::atomic<bool>* wake_flag = nullptr,
+                       void (*before_sleep)(void*) = nullptr, void* before_sleep_arg = nullptr) {
+        while (!HasPacket() &&
+               (wake_flag == nullptr || !wake_flag->load(std::memory_order_acquire))) {
+            RenderWait(wake_flag, before_sleep, before_sleep_arg);
+        }
+    }
+
     /// Takes the next packet (waiting for one), plays it and retires it. Returns its kind.
     Kind PlayNext(std::atomic<bool>* wake_flag = nullptr, void (*before_sleep)(void*) = nullptr,
                   void* before_sleep_arg = nullptr) {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <latch>
 #include <memory>
@@ -57,6 +58,32 @@ TEST_CASE("Render follower keeps a dequeued packet pending until it plays",
     for (size_t sequence = 0; sequence < played.size(); ++sequence) {
         CHECK(played[sequence] == sequence);
     }
+}
+
+TEST_CASE("Render follower waits for a packet without playing it", "[nx2_render_follower]") {
+    Nx2RenderFollower follower;
+    std::atomic<bool> wake{false};
+    REQUIRE_FALSE(follower.HasPacket());
+    // A wake request ends the wait without a packet.
+    wake.store(true);
+    follower.WaitForPacket(&wake);
+    REQUIRE_FALSE(follower.HasPacket());
+    wake.store(false);
+
+    bool played = false;
+    bool waited_only = false;
+    std::jthread render{[&] {
+        follower.WaitForPacket(&wake);
+        waited_only = follower.HasPacket() && !played;
+        PlayUntilStop(follower);
+    }};
+    // Long enough for the wait to stop polling and park.
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    follower.Post(0, [&] { played = true; });
+    follower.Stop();
+    render.join();
+    REQUIRE(waited_only);
+    REQUIRE(played);
 }
 
 TEST_CASE("Render follower hands back-to-back packets over without parking while it polls",

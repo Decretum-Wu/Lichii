@@ -10,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <source_location>
 #include <span>
 
 #include "common/settings.h"
@@ -111,7 +112,7 @@ public:
     /// transcode that starts at this layer.
     void (*before_transcode_group)(u32 first_layer){};
 
-    void Finish();
+    void Finish(std::source_location location = std::source_location::current());
 
     /// Throws std::bad_alloc when the device has no memory for it.
     StagingBufferRef UploadStagingBuffer(size_t size, bool deferred = false);
