@@ -13,9 +13,11 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #define ZSTD_STATIC_LINKING_ONLY
+#include <fmt/format.h>
 #include <zstd.h>
 
 #include "common/common_types.h"
@@ -385,9 +387,13 @@ public:
         : name{std::move(name_)}, source{std::move(source_)}, sections{std::move(sections_)},
           payload_start{payload_start_}, nca_size{size_}, read_pos{payload_start_} {
         solid_refused_size = 0;
-        cache = backing ? std::move(backing) : std::make_unique<NczCache>();
+        cache = backing ? std::move(backing) : std::make_unique<NczCache>(nca_size);
+        // A folder can refuse the header with space left (a quota): the second try takes another.
         if (!WriteHeader() && !failed) {
-            Fail("cannot create/write private temporary cache");
+            cache->CloseAfterFault();
+            if (!(cache->Open() && WriteHeader()) && !failed) {
+                FailCache();
+            }
         }
         std::scoped_lock registry{solid_readers_mutex};
         solid_readers.push_back(this);
@@ -416,6 +422,22 @@ public:
 
     std::size_t Read(u8* out, std::size_t len, std::size_t off) const override {
         std::scoped_lock lock{mutex};
+        const auto read = ReadLocked(out, len, off);
+        if (!std::exchange(retry_moved, false))
+            return read;
+        // The cache moves once in the reader's life. If the other folder fails too, the reader
+        // goes on as if it had never moved, with all its tries left.
+        const auto moved_read = ReadLocked(out, len, off);
+        if (moved_read == 0)
+            header_faults = 0;
+        return moved_read;
+    }
+
+    std::size_t Write(const u8*, std::size_t, std::size_t) override { return 0; }
+    bool Rename(std::string_view) override { return false; }
+
+private:
+    std::size_t ReadLocked(u8* out, std::size_t len, std::size_t off) const {
         if (failed || off >= nca_size || len == 0)
             return 0;
         len = static_cast<std::size_t>(std::min<u64>(len, nca_size - off));
@@ -438,10 +460,6 @@ public:
         return len;
     }
 
-    std::size_t Write(const u8*, std::size_t, std::size_t) override { return 0; }
-    bool Rename(std::string_view) override { return false; }
-
-private:
     // A released decoder starts the frame again, so it decodes everything before the read.
     bool OverLimit(u64 needed) const {
         if (decode_limit == nullptr)
@@ -499,7 +517,7 @@ private:
         if (failed)
             return false;
         if (++header_faults == SolidHeaderTries)
-            return Fail("cannot create/write private temporary cache");
+            return FailCache();
         CacheFault("cannot create/write private temporary cache");
         return false;
     }
@@ -510,17 +528,33 @@ private:
         retry_delay = std::clamp(retry_delay * 2, SolidRetryDelayMin, SolidRetryDelayMax);
     }
 
-    // The disk may be full: free the cache's space and decode into a new one later.
+    // The disk may be full: free the cache's space and decode into a new one. The first fault
+    // does so at once if another folder has room, later ones on later reads.
     std::size_t CacheFault(const char* reason) const {
-        if (retry_delay.count() == 0)
-            LOG_ERROR(Crypto, "Solid NCZ {}: {}; retrying on later reads", name, reason);
+        const auto folder = cache->DescribeFolder();
         ReleaseDecoder();
-        cache->Close();
+        const bool can_move = cache->CloseAfterFault();
         frontier = 0;
         section_index = 0;
         frame_ended = false;
+        if (can_move && !moved && retry_delay.count() == 0) {
+            LOG_WARNING(Crypto, "Solid NCZ {}: {} ({}); starting again in another folder", name,
+                        reason, folder);
+            moved = true;
+            retry_moved = true;
+            return 0;
+        }
+        if (retry_delay.count() == 0)
+            LOG_ERROR(Crypto, "Solid NCZ {}: {} ({}); retrying on later reads", name, reason,
+                      folder);
         Backoff();
         return 0;
+    }
+
+    bool FailCache() const {
+        return Fail(fmt::format("cannot create/write private temporary cache ({})",
+                                cache->DescribeFolder())
+                        .c_str());
     }
 
     bool Fail(const char* reason) const {
@@ -720,6 +754,8 @@ private:
     mutable bool failed{};
     mutable bool budget_retry{};
     mutable bool limit_logged{};
+    mutable bool moved{};
+    mutable bool retry_moved{};
     mutable std::chrono::steady_clock::time_point retry_at{};
     mutable std::chrono::milliseconds retry_delay{};
     mutable int header_faults{};
