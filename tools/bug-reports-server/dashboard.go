@@ -76,6 +76,8 @@ func (s *server) dashboardHandler() http.Handler {
 	route("GET /problems/{id}", s.getProblem)
 	route("PATCH /problems/{id}", s.editProblem)
 	route("POST /problems/{id}/merge", s.mergeProblem)
+	route("GET /problems/{id}/brief", s.getBrief)
+	route("POST /problems/{id}/send", s.sendToCapy)
 	mux.Handle(apiPrefix+"/", endpoint(notFound))
 	mux.Handle("/", pages())
 	// The login is a cookie at Cloudflare's edge, so another site could send requests with it. Those are refused.
@@ -969,17 +971,23 @@ func (s *server) listProblems(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (s *server) replyProblem(w http.ResponseWriter, r *http.Request, status int, id int64) error {
+func (s *server) problem(r *http.Request, id int64) (problemDetail, error) {
 	in, _, err := s.look(r)
 	if err != nil {
-		return err
+		return problemDetail{}, err
 	}
 	i := slices.IndexFunc(in.problems, func(p *problemRow) bool { return p.id == id })
 	if i < 0 {
-		return errNotFound
+		return problemDetail{}, errNotFound
 	}
 	detail := in.detail(in.problems[i])
-	if detail.Failure, err = s.latestFailure(r.Context(), id); err != nil {
+	detail.Failure, err = s.latestFailure(r.Context(), id)
+	return detail, err
+}
+
+func (s *server) replyProblem(w http.ResponseWriter, r *http.Request, status int, id int64) error {
+	detail, err := s.problem(r, id)
+	if err != nil {
 		return err
 	}
 	reply(w, status, detail)

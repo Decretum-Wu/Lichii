@@ -40,6 +40,10 @@ type config struct {
 	accessTeam    string
 	accessAUD     string
 	localLogin    bool
+	// capyWebhook is a password: whoever has it can start paid runs. Empty turns sending off.
+	capyWebhook string
+	capyPerDay  int
+	capyTimeout time.Duration
 }
 
 var (
@@ -59,7 +63,8 @@ func dataDir() string { return env("DATA_DIR", "data") }
 func configFromEnv() (config, error) {
 	c := config{dir: dataDir(), uploadAddr: env("UPLOAD_ADDR", "127.0.0.1:8770"),
 		dashboardAddr: env("DASHBOARD_ADDR", "127.0.0.1:8780"), message: env("MESSAGE", ""),
-		partBytes: partBytes, accessTeam: env("ACCESS_TEAM_DOMAIN", ""), accessAUD: env("ACCESS_AUD", "")}
+		partBytes: partBytes, accessTeam: env("ACCESS_TEAM_DOMAIN", ""), accessAUD: env("ACCESS_AUD", ""),
+		capyWebhook: env("CAPY_WEBHOOK_URL", ""), capyTimeout: capyTimeout}
 	var errs []error
 	number := func(name string, fallback, unit, highest int64) int64 {
 		n, err := strconv.ParseInt(env(name, strconv.FormatInt(fallback, 10)), 10, 64)
@@ -74,6 +79,10 @@ func configFromEnv() (config, error) {
 	c.dailyBytes = number("DAILY_GIB", 10, 1<<30, math.MaxInt32)
 	c.minFree = number("MIN_FREE_GIB", 15, 1<<30, math.MaxInt32)
 	c.retention = time.Duration(number("RETENTION_DAYS", 90, 1, 3650)) * 24 * time.Hour
+	c.capyPerDay = int(number("CAPY_PER_DAY", 5, 1, 100))
+	if c.capyWebhook != "" && !validWebhook(c.capyWebhook) {
+		errs = append(errs, errors.New("BUGREPORTS_CAPY_WEBHOOK_URL must look like https://api.capy.ai/webhooks/automations/..."))
+	}
 	flag := func(name string) bool {
 		value := env(name, "0")
 		if value != "0" && value != "1" {

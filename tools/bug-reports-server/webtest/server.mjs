@@ -17,14 +17,14 @@ const freePort = () => new Promise((resolve) => {
   });
 });
 
-export async function startServer({ seed = true, hostile = false } = {}) {
+export async function startServer({ seed = true, hostile = false, env = {} } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "bug-reports-"));
   const binary = join(folder, "server");
   await run("go", ["build", "-o", binary, "."], { cwd: dirname(here) });
   const [uploads, dashboard] = [await freePort(), await freePort()].map((port) => `127.0.0.1:${port}`);
   const data = join(folder, "data");
   const child = spawn(binary, { stdio: "ignore", env: { ...process.env, BUGREPORTS_LOCAL_LOGIN: "1", BUGREPORTS_MIN_FREE_GIB: "1",
-    BUGREPORTS_DATA_DIR: data, BUGREPORTS_UPLOAD_ADDR: uploads, BUGREPORTS_DASHBOARD_ADDR: dashboard } });
+    BUGREPORTS_DATA_DIR: data, BUGREPORTS_UPLOAD_ADDR: uploads, BUGREPORTS_DASHBOARD_ADDR: dashboard, ...env } });
   const url = `http://${dashboard}`;
   for (let i = 0; ; i++) {
     if (await fetch(`${url}/healthz`).then((r) => r.ok, () => false)) break;

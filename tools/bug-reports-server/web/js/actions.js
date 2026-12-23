@@ -1,4 +1,4 @@
-import { brief, publicIssue } from "./brief.js";
+import { publicIssue } from "./issue.js";
 import { call, get, query, zoned } from "./api.js";
 import { clean, h } from "./dom.js";
 import { plural } from "./format.js";
@@ -75,22 +75,40 @@ export function issueDialog(ctx, problem) {
 
 export const unlinkIssue = (ctx, problem) => patchProblem(ctx, problem, { issue: "" }, "The issue is no longer linked");
 
+/** Sends the brief to Capy when the server has a webhook. Without one, or with nothing left for today, it is there to copy. */
 export async function capyDialog(ctx, problem) {
-  const [full, { reports }] = await Promise.all([
-    problem.failure ? problem : get(zoned(`/problems/${problem.id}`)),
-    get(query("/reports", { problem: problem.id, limit: 20 })),
-  ]);
-  const text = h("textarea", { "aria-label": "Brief for Capy", spellcheck: "false" });
-  text.value = brief(full, reports, ctx.builds);
+  const path = `/problems/${problem.id}`;
+  const { text: brief, send } = await get(zoned(`${path}/brief`));
+  const sending = send !== null && send.left > 0;
+  const text = h("textarea", { "aria-label": "Brief for Capy", spellcheck: "false", readonly: sending });
+  text.value = brief;
   text.setSelectionRange(0, 0);
-  openDialog("Brief for Capy", (close) => [
-    h("p", { class: "body" }, "Nothing is sent from here. Copy this into a new Capy thread. It has the failure, the builds and the newest report summaries, with everything from players marked as data."),
+  const contents = "It has the failure, the builds and the newest report summaries, with everything from players marked as data.";
+  const copyBrief = async () => {
+    if (await copy(text.value, "Copied. Paste it into a new Capy thread")) return true;
+    text.select();
+    return false;
+  };
+  if (sending) {
+    const { last } = send;
+    return openDialog("Send to Capy", (close) => [
+      h("p", { class: "body" }, `This sends the brief below to Capy, which starts a new thread and uses credits. ${contents}`),
+      last && h("p", { class: "body tone-warning" }, last.confirmed ? ["This problem was already sent ", time(last.at), ". Sending it again starts another thread."]
+        : ["Capy didn't confirm the send from ", time(last.at), ". Look in Capy first: that thread may already be there."]),
+      h("div", { class: "fields" }, text),
+      dialogActions(close, "Send to Capy", async () => {
+        await call("POST", zoned(`${path}/send`), { request_id: send.request_id });
+        toast("Capy accepted the brief. The problem is now in progress");
+        await ctx.reload();
+      }),
+      h("p", { class: "body" }, `${send.left} of ${plural(send.limit, "send")} left today. `, h("button", { type: "button", class: "link", on: { click: copyBrief } }, "Copy the brief instead")),
+    ], "wide");
+  }
+  return openDialog("Brief for Capy", (close) => [
+    h("p", { class: "body" }, send ? `Today's limit of ${plural(send.limit, "send")} is reached. It resets at midnight UTC. You can still copy this into a new Capy thread. ${contents}`
+      : `Nothing is sent from here. Copy this into a new Capy thread. ${contents}`),
     h("div", { class: "fields" }, text),
-    dialogActions(close, "Copy the brief", async () => {
-      if (await copy(text.value, "Copied. Paste it into a new Capy thread")) return true;
-      text.select();
-      return false;
-    }),
+    dialogActions(close, "Copy the brief", copyBrief),
     problem.status === "new" && h("p", { class: "body" }, "After you start the thread, set the status to In progress so this stops being the one to fix next."),
   ], "wide");
 }

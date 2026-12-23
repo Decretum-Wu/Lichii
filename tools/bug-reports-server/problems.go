@@ -186,6 +186,7 @@ func mergeProblems(ctx context.Context, tx *sql.Tx, from, into int64) error {
 	for _, query := range []string{
 		"UPDATE reports SET problem_id=? WHERE problem_id=?",
 		"UPDATE rules SET problem_id=? WHERE problem_id=?",
+		"UPDATE sends SET problem_id=? WHERE problem_id=?",
 	} {
 		if _, err := tx.ExecContext(ctx, query, into, from); err != nil {
 			return err
@@ -350,14 +351,17 @@ type latestFailure struct {
 	ReportID string `json:"report_id"`
 	// Session is current or previous: which of the report's two logs has the line.
 	Session string `json:"session"`
+	// Build and OS say which symbols the offsets belong to.
+	Build string `json:"build"`
+	OS    string `json:"os"`
 	*breakage
 }
 
 func (s *server) latestFailure(ctx context.Context, problem int64) (*latestFailure, error) {
 	var found latestFailure
 	var by, raw string
-	err := s.db.QueryRowContext(ctx, `SELECT id, matched_by, summary FROM reports WHERE problem_id=? AND matched_line<>''
-	    ORDER BY registered_at DESC, id LIMIT 1`, problem).Scan(&found.ReportID, &by, &raw)
+	err := s.db.QueryRowContext(ctx, `SELECT id, matched_by, summary, build_tag, os FROM reports WHERE problem_id=? AND matched_line<>''
+	    ORDER BY registered_at DESC, id LIMIT 1`, problem).Scan(&found.ReportID, &by, &raw, &found.Build, &found.OS)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

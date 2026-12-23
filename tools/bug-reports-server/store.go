@@ -115,6 +115,13 @@ CREATE TABLE IF NOT EXISTS notes (
     created_at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS notes_report ON notes(report_id);
+CREATE TABLE IF NOT EXISTS sends (
+    id TEXT PRIMARY KEY,
+    problem_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    state TEXT NOT NULL,
+    at INTEGER NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS daily (
     day TEXT PRIMARY KEY,
     bytes INTEGER NOT NULL

@@ -56,14 +56,23 @@ func TestConfiguration(t *testing.T) {
 		"both logins":         {map[string]string{"LOCAL_LOGIN": "1", "ACCESS_TEAM_DOMAIN": "x.cloudflareaccess.com", "ACCESS_AUD": aud}, false},
 		"ZIP over the limit":  {map[string]string{"MAX_ZIP_MIB": "1025"}, false},
 		"storage not numeric": {map[string]string{"STORE_GIB": "20G"}, false},
+		"webhook":             {map[string]string{"CAPY_WEBHOOK_URL": "https://api.capy.ai/webhooks/automations/abc_-1", "CAPY_PER_DAY": "3"}, true},
+		"webhook elsewhere":   {map[string]string{"CAPY_WEBHOOK_URL": "https://api.capy.ai.evil.example/webhooks/automations/abc"}, false},
+		"plain webhook":       {map[string]string{"CAPY_WEBHOOK_URL": "http://api.capy.ai/webhooks/automations/abc"}, false},
+		"webhook template":    {map[string]string{"CAPY_WEBHOOK_URL": "https://api.capy.ai/webhooks/automations/"}, false},
+		"no sends":            {map[string]string{"CAPY_PER_DAY": "0"}, false},
 		"unclear switch":      {map[string]string{"PAUSED": "yes"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for key, value := range test.env {
 				t.Setenv("BUGREPORTS_"+key, value)
 			}
-			if _, err := configFromEnv(); (err == nil) != test.ok {
+			_, err := configFromEnv()
+			if (err == nil) != test.ok {
 				t.Fatalf("error: %v", err)
+			}
+			if err != nil && strings.Contains(err.Error(), "abc") {
+				t.Fatal("the error prints the webhook address")
 			}
 		})
 	}

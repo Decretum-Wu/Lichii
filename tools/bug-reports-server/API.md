@@ -128,8 +128,8 @@ Everything from the list, plus:
 | `screenshot` | `{"report_id", "description"}` of the newest report with one, or `null` |
 | `failure` | The newest failure line, or `null` |
 
-`failure` is `{"report_id", "session", "kind", "title", "key", "line", "line_number", "thread", "frames"}`. `session` is
-`current` or `previous`: which log the line is in. `frames` is `[{"module": "lichii.exe", "offset": "0x1c4e7a2"}]`, only for
+`failure` is `{"report_id", "build", "os", "session", "kind", "title", "key", "line", "line_number", "thread", "frames"}`.
+`build` and `os` say which symbols the offsets need. `session` is `current` or `previous`: which log the line is in. `frames` is `[{"module": "lichii.exe", "offset": "0x1c4e7a2"}]`, only for
 crashes, without function names.
 
 The problem's reports are `GET /reports?problem={id}`.
@@ -142,6 +142,31 @@ Any of `title`, `note` (up to 2,000 characters), `issue`, `status`, `fixed_in`. 
   report from that build, or from a release known to be newer, sets the status back to `new` and fills `reopened_in`.
 - `fixed` without `fixed_in` never reopens. `ignored` never reopens.
 - `issue` is a GitHub issue or pull request URL. `""` removes it.
+
+### `GET /problems/{id}/brief`
+
+`{"text": "...", "send": null}`: a description of the problem to start a Capy thread with, at most what Capy reads of a
+webhook. Everything from reports is between two marked lines. It has the problem's title, game, counts, builds, graphics
+cards, drivers, systems, linked issue, failure line and stack, and up to 20 of the newest reports with their ID, time, build,
+card, system, game state and the first 300 characters the player typed. It never has the ZIP, other log lines, settings, or
+notes written on the dashboard.
+
+`send` is `null` unless a Capy webhook is configured. Then it is
+`{"request_id": "...", "left": 4, "limit": 5, "last": {"at": "...", "confirmed": true}}`. `last` is `null` when the problem was
+never sent. `confirmed` is `false` when Capy's answer never came.
+
+### `POST /problems/{id}/send`
+
+`{"request_id": "..."}`, from the brief. Sends a fresh brief to Capy, sets the problem to `investigating` once Capy accepts it,
+and answers `{"accepted": true}`. The same `request_id` starts at most one thread, so a retry is safe.
+
+| Status | `code` | When |
+|---|---|---|
+| 409 | `send_in_progress` | The problem is being sent right now |
+| 429 | `daily_limit` | Nothing left today. `Retry-After` points to midnight UTC |
+| 503 | `capy_not_configured` | No webhook is configured |
+| 503 | `capy_refused` | Capy did not take it, so no thread was started. It does not count toward the limit |
+| 503 | `capy_unconfirmed` | No clear answer. A thread may have started, so it counts. Retry with the same `request_id` |
 
 ### Group, split and merge
 
@@ -250,4 +275,3 @@ Frame captures: read `files/frame/manifest.jsonl`, one JSON object per line, and
 - **Thread stacks** ("What it was waiting for"). The app will add them to the ZIP. Until the server reads them, they are only
   in the file list.
 - **What changed between two builds**, beyond the `compare_url` link, and **suggested GitHub issues**.
-- **Send to Capy.** There is no server action. A page can set `investigating` and copy what `GET /problems/{id}` returns.
