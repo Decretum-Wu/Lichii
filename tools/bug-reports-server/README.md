@@ -92,6 +92,10 @@ Cloudflare's Free plan has one rate limiting rule for the whole domain. If it is
 this step. The server's own limits still apply, but they count reports, not requests, so they don't stop a flood of
 requests. If one happens, remove the `lichii-bugs.zortos.me` route from the tunnel. The dashboard keeps working.
 
+**Rocket Loader:** if it is on for the domain, turn it off for `bugs.zortos.me` with a Configuration Rule. It rewrites script
+tags, and the dashboard's policy blocks the result, so the page stays empty. The pages also ask Cloudflare to leave them alone,
+with `data-cfasync="false"` and `Cache-Control: no-transform`. Turn off email obfuscation in the same rule.
+
 ### 4. Check it
 
 ```sh

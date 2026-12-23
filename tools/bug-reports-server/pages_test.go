@@ -12,7 +12,8 @@ func TestPageAddresses(t *testing.T) {
 		"/problems/x": 404, "/js/": 404, "/fonts/": 404, "/pages.go": 404,
 	} {
 		a := do(t, "GET", s.dashboard.URL+path, nil)
-		if a.status != status || a.header.Get("Content-Security-Policy") != pagePolicy || a.header.Get("X-Content-Type-Options") != "nosniff" {
+		if a.status != status || a.header.Get("Content-Security-Policy") != pagePolicy || a.header.Get("X-Content-Type-Options") != "nosniff" ||
+			(status == 200 && a.header.Get("Cache-Control") != "no-store, no-transform") {
 			t.Errorf("%s: %d %v", path, a.status, a.header)
 		}
 	}
