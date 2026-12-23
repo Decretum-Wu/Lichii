@@ -6,6 +6,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/common_types.h"
+#include "video_core/engines/maxwell_3d.h"
+#include "video_core/renderer_vulkan/draw_params.h"
 #include "video_core/renderer_vulkan/quad_index_table.h"
 
 using Vulkan::QuadCount;
@@ -63,4 +65,23 @@ TEST_CASE("Quad counts of lists and strips", "[quad_index_table]") {
     CHECK(QuadCount(4, true) == 1);
     CHECK(QuadCount(11, false) == 2);
     CHECK(QuadCount(11, true) == 4);
+}
+
+TEST_CASE("Quad draws take their count from their quads", "[quad_index_table]") {
+    using Topology = Tegra::Engines::Maxwell3D::Regs::PrimitiveTopology;
+    Tegra::Engines::Maxwell3D::DrawManager::State state{};
+    for (const bool is_strip : {false, true}) {
+        state.topology = is_strip ? Topology::QuadStrip : Topology::Quads;
+        for (const bool is_indexed : {false, true}) {
+            for (u32 count = 0; count < 12; ++count) {
+                CAPTURE(is_strip, is_indexed, count);
+                // The count of the other kind of draw is not used
+                state.index_buffer.count = is_indexed ? count : 100;
+                state.vertex_buffer.count = is_indexed ? 100 : count;
+                const auto params = Vulkan::MakeDrawParams(state, 1, is_indexed);
+                CHECK(params.is_indexed);
+                CHECK(params.num_vertices == QuadCount(count, is_strip) * 6);
+            }
+        }
+    }
 }

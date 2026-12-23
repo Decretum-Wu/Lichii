@@ -26,7 +26,7 @@
 
 #include <fmt/format.h>
 
-#include "video_core/renderer_vulkan/quad_index_table.h"
+#include "video_core/renderer_vulkan/draw_params.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/renderer_vulkan/vertex_repack.h"
 
@@ -149,15 +149,6 @@ VideoCore::Nx2Debug::GpuReadResult ReadGpuMemory(std::span<Tegra::MemoryManager*
                                first, spaces.size());
     return result;
 }
-
-struct DrawParams {
-    u32 base_instance;
-    u32 num_instances;
-    u32 base_vertex;
-    u32 num_vertices;
-    u32 first_index;
-    bool is_indexed;
-};
 
 void RecordDirectDraw(Scheduler& scheduler, DrawParams params, std::pair<u64, u64> hashes,
                       std::source_location location = std::source_location::current()) {
@@ -301,29 +292,6 @@ VkRect2D VolumeClearRect(const Maxwell& regs, VkExtent2D render_area, VideoCommo
     clamp_axis(rect.offset.x, rect.extent.width, (std::min)(render_area.width, slice.width));
     clamp_axis(rect.offset.y, rect.extent.height, (std::min)(render_area.height, slice.height));
     return rect;
-}
-
-DrawParams MakeDrawParams(const Tegra::Engines::Maxwell3D::DrawManager::State& draw_state, u32 num_instances, bool is_indexed) {
-    DrawParams params{
-        .base_instance = draw_state.base_instance,
-        .num_instances = num_instances,
-        .base_vertex = is_indexed ? draw_state.base_index : draw_state.vertex_buffer.first,
-        .num_vertices = is_indexed ? draw_state.index_buffer.count : draw_state.vertex_buffer.count,
-        .first_index = is_indexed ? draw_state.index_buffer.first : 0,
-        .is_indexed = is_indexed,
-    };
-    // 6 triangle vertices per quad, base vertex is part of the index
-    // See BindQuadIndexBuffer for more details
-    if (draw_state.topology == Maxwell::PrimitiveTopology::Quads) {
-        params.num_vertices = QuadCount(params.num_vertices, false) * 6;
-        params.base_vertex = 0;
-        params.is_indexed = true;
-    } else if (draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
-        params.num_vertices = QuadCount(params.num_vertices, true) * 6;
-        params.base_vertex = 0;
-        params.is_indexed = true;
-    }
-    return params;
 }
 
 bool SupportsPrimitiveRestart(VkPrimitiveTopology topology) {

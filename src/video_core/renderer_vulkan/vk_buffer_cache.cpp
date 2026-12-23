@@ -1406,7 +1406,8 @@ void BufferCacheRuntime::BindHostUint8IndexBuffer(std::span<const u8> indices) {
 }
 
 void BufferCacheRuntime::BindQuadIndexBuffer(PrimitiveTopology topology, u32 first, u32 count) {
-    if (count == 0) {
+    if (QuadCount(count, topology == PrimitiveTopology::QuadStrip) == 0) {
+        // Nothing to draw, and the table could be empty
         ReserveNullBuffer();
         arena.BindIndex(*null_buffer, 0, VK_INDEX_TYPE_UINT32, false);
         return;

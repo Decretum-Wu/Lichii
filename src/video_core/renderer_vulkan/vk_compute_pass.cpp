@@ -32,6 +32,7 @@
 #include "video_core/host_shaders/vulkan_block_linear_swizzle_2d_comp_spv.h"
 #include "video_core/host_shaders/block_linear_unswizzle_2d_comp_spv.h"
 #include "video_core/host_shaders/block_linear_unswizzle_3d_bcn_comp_spv.h"
+#include "video_core/renderer_vulkan/quad_index_table.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vertex_repack.h"
 #include "video_core/surface.h"
@@ -525,7 +526,10 @@ std::pair<VkBuffer, VkDeviceSize> QuadIndexedPass::Assemble(
         return 2;
     }();
     const u32 input_size = num_vertices << index_shift;
-    const u32 num_tri_vertices = (is_strip ? (num_vertices - 2) / 2 : num_vertices / 4) * 6;
+    const u32 num_tri_vertices = QuadCount(num_vertices, is_strip) * 6;
+    if (num_tri_vertices == 0) {
+        return {VK_NULL_HANDLE, 0};
+    }
 
     const std::size_t staging_size = num_tri_vertices * sizeof(u32);
     const auto staging = staging_buffer_pool.Request(staging_size, MemoryUsage::DeviceLocal);
