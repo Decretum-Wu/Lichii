@@ -34,7 +34,7 @@ using namespace Service::AM;
 using namespace Service::AM::Frontend;
 
 /// An offline page request, with a DocumentKind value longer than the applet's.
-std::vector<u8> OfflineRequest() {
+std::vector<u8> OfflineRequest(DocumentKind kind) {
     std::vector<u8> data(sizeof(WebArgHeader));
     WebArgHeader header{};
     header.shim_kind = ShimKind::Offline;
@@ -50,7 +50,6 @@ std::vector<u8> OfflineRequest() {
         ++header.total_tlv_entries;
     };
     constexpr std::string_view path = "agreement.htdocs/index.html";
-    constexpr DocumentKind kind = DocumentKind::SystemDataPage;
     constexpr u64 system_data_id = 0x0100000000000801;
     add(WebArgInputTLVType::DocumentPath, path.data(), path.size(), 0xC00);
     add(WebArgInputTLVType::DocumentKind, &kind, sizeof(kind), 0x100);
@@ -69,12 +68,17 @@ TEST_CASE("The Switch 2 web applet replies with a web result", "[core][am][apple
     struct Case {
         bool web_applet_disabled;
         LibraryAppletMode mode;
+        DocumentKind kind;
         WebExitReason exit_reason;
     };
     constexpr std::array cases{
-        Case{true, LibraryAppletMode::AllForeground, WebExitReason::EndButtonPressed},
+        Case{true, LibraryAppletMode::AllForeground, DocumentKind::OfflineHtmlPage,
+             WebExitReason::EndButtonPressed},
         // Nothing shows a page that starts hidden, so the game must not wait for it.
-        Case{false, LibraryAppletMode::AllForegroundInitiallyHidden, WebExitReason::WindowClosed},
+        Case{false, LibraryAppletMode::AllForegroundInitiallyHidden, DocumentKind::SystemDataPage,
+             WebExitReason::WindowClosed},
+        Case{false, LibraryAppletMode::AllForegroundInitiallyHidden, DocumentKind{0xFFFFFFF0},
+             WebExitReason::WindowClosed},
     };
 
     ScopedSystemTestContext environment;
@@ -112,7 +116,7 @@ TEST_CASE("The Switch 2 web applet replies with a web result", "[core][am][apple
     holder.SetDefaultAppletsIfMissing();
 
     for (const Case& test : cases) {
-        CAPTURE(test.web_applet_disabled);
+        CAPTURE(test.web_applet_disabled, static_cast<u32>(test.kind));
         Settings::values.disable_web_applet.SetValue(test.web_applet_disabled);
 
         const auto applet =
@@ -125,7 +129,8 @@ TEST_CASE("The Switch 2 web applet replies with a web result", "[core][am][apple
 
         broker->GetInData().Push(kernel, std::make_shared<IStorage>(
                                              system, std::vector<u8>(sizeof(CommonArguments))));
-        broker->GetInData().Push(kernel, std::make_shared<IStorage>(system, OfflineRequest()));
+        broker->GetInData().Push(
+            kernel, std::make_shared<IStorage>(system, OfflineRequest(test.kind)));
         frontend->Initialize();
         frontend->Execute();
 
