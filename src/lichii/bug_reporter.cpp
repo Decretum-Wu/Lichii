@@ -156,11 +156,10 @@ void BugReporter::Submit(const QString& description, bool send) {
 }
 
 void BugReporter::Cancel() {
-    // While the ZIP is written, the queue may not have it yet: OnWritten cancels it there.
+    // While the ZIP is written, the queue may not have it yet: then OnWritten cancels it there.
     if (writing && report) {
         report->cancelled->store(true);
         card->ShowCancelled();
-        return;
     }
     queue->Cancel(followed);
 }
@@ -249,7 +248,10 @@ void BugReporter::OnUpdate(const Update& update) {
     case Update::State::Cancelled:
         if (ours) {
             card->ShowCancelled();
-            report.reset();
+            // OnWritten still has to see the cancel.
+            if (!writing) {
+                report.reset();
+            }
         }
         return;
     case Update::State::Sent:
