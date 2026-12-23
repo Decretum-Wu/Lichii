@@ -758,11 +758,12 @@ using ImagePool = VideoCommon::ImagePool<vk::Image, ImagePoolKey>;
 
 [[nodiscard]] vk::ImageView MakeStorageView(const vk::Device& device, u32 level, VkImage image,
                                             VkFormat format, u32 base_layer = 0,
-                                            u32 layer_count = VK_REMAINING_ARRAY_LAYERS) {
-    static constexpr VkImageViewUsageCreateInfo storage_image_view_usage_create_info{
+                                            u32 layer_count = VK_REMAINING_ARRAY_LAYERS,
+                                            VkImageUsageFlags usage = VK_IMAGE_USAGE_STORAGE_BIT) {
+    const VkImageViewUsageCreateInfo storage_image_view_usage_create_info{
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
         .pNext = nullptr,
-        .usage = VK_IMAGE_USAGE_STORAGE_BIT,
+        .usage = usage,
     };
     return device.CreateImageView(VkImageViewCreateInfo{
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
@@ -4799,7 +4800,8 @@ VkImageView Image::RawStorageImageView(s32 level, VkFormat format) noexcept {
     auto& view = raw_storage_image_views[level];
     if (!view) {
         view = MakeStorageView(runtime->device.GetLogical(), static_cast<u32>(level),
-                               *original_image, format);
+                               *original_image, format, 0, VK_REMAINING_ARRAY_LAYERS,
+                               VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     }
     return *view;
 }
@@ -6661,8 +6663,10 @@ namespace {
     default:
         return VK_FORMAT_UNDEFINED;
     }
-    if (!device.IsFormatSupported(raw_storage_format, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
-                                  FormatType::Optimal)) {
+    if (!device.IsFormatSupported(
+            raw_storage_format,
+            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,
+            FormatType::Optimal)) {
         return VK_FORMAT_UNDEFINED;
     }
     if (!device.IsKhrImageFormatListSupported() || allowed_formats.size() <= 1 ||
