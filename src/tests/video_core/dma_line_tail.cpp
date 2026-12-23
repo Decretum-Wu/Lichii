@@ -271,3 +271,51 @@ TEST_CASE("A DMA copy of lines starts in the slice its layer names",
         CHECK(f.ReadVolume(F::BlockLinear) == expected);
     }
 }
+
+TEST_CASE("A DMA copy with a negative pitch takes its lines downwards",
+          "[video_core][dma][dma_pitch]") {
+    // The offset is the first line's, the highest in memory.
+    DmaFixture f;
+    using F = DmaFixture;
+    constexpr s32 pitch = 64;
+    constexpr u32 size = pitch * F::Lines;
+    constexpr GPUVAddr lowest = F::Pitch + 0x1000;
+    constexpr GPUVAddr first = lowest + size - pitch;
+    SECTION("pitch to block linear") {
+        const std::vector<u8> source = Pattern(size);
+        std::ranges::copy(source, f.Bytes(lowest));
+        std::vector<u8> expected(F::Width * F::Height * F::Depth);
+        for (u32 line = 0; line < F::Lines; ++line) {
+            std::memcpy(&expected[F::LineOffset(0, line)], &source[size - pitch * (line + 1)],
+                        F::LineBytes);
+        }
+        f.CopyLines({first, -pitch, 0}, {F::BlockLinear, 0, 0});
+        CHECK(f.ReadVolume(F::BlockLinear) == expected);
+    }
+    SECTION("block linear to pitch") {
+        const std::vector<u8> volume = Pattern(F::Width * F::Height * F::Depth);
+        f.WriteVolume(F::BlockLinear, volume);
+        // What is around the lines and between them stays.
+        std::memset(f.Bytes(F::Pitch), 0xee, 0x2000);
+        std::vector<u8> expected(0x2000, 0xee);
+        for (u32 line = 0; line < F::Lines; ++line) {
+            std::memcpy(&expected[0x1000 + size - pitch * (line + 1)],
+                        &volume[F::LineOffset(0, line)], F::LineBytes);
+        }
+        f.CopyLines({F::BlockLinear, 0, 0}, {first, -pitch, 0});
+        CHECK(std::ranges::equal(std::span{f.Bytes(F::Pitch), expected.size()}, expected));
+    }
+    SECTION("the range a launch says it writes") {
+        std::vector<u32> registers(MaxwellDMA::RegisterCount);
+        const auto set = [&](u32 byte_offset, u32 value) { registers[byte_offset / 4] = value; };
+        set(0x40c, static_cast<u32>(first));
+        set(0x414, static_cast<u32>(-pitch));
+        set(0x418, F::LineBytes);
+        set(0x41c, F::Lines);
+        set(0x300, (1U << 8) | (1U << 9));
+        const auto writes =
+            MaxwellDMA::WritesOfLaunch(std::span<const u32, MaxwellDMA::RegisterCount>{registers});
+        CHECK(writes.destination.address == lowest);
+        CHECK(writes.destination.size == size);
+    }
+}

@@ -25,6 +25,29 @@ namespace Tegra::Engines {
 
 using namespace Texture;
 
+namespace {
+
+/// The slice of a volume a copy starts in. A layer the surface doesn't have is ignored.
+[[nodiscard]] u32 OriginZ(const DMA::Parameters& params) {
+    return params.layer < params.depth ? params.layer : 0;
+}
+
+/// The lowest address of `lines` lines, the first one at `address`: with a negative pitch each line
+/// is below the one before.
+[[nodiscard]] GPUVAddr LowestLine(GPUVAddr address, s32 pitch, u32 lines) {
+    return pitch < 0 && lines != 0 ? address - u64{lines - 1} * static_cast<u64>(-s64{pitch})
+                                   : address;
+}
+
+/// Copies lines `pitch` bytes apart in the opposite order.
+void ReverseLines(std::span<u8> output, std::span<const u8> input, size_t pitch, u32 lines) {
+    for (size_t line = 0; line < lines; ++line) {
+        std::memcpy(output.data() + line * pitch, input.data() + (lines - 1 - line) * pitch, pitch);
+    }
+}
+
+} // Anonymous namespace
+
 MaxwellDMA::MaxwellDMA(MemoryManager& memory_manager_)
     : memory_manager{memory_manager_}
 {
@@ -156,7 +179,8 @@ MaxwellDMA::LaunchWrites MaxwellDMA::WritesOfLaunch(std::span<const u32, Registe
         } else if (!src_pitch) {
             // Lines the pitch apart (CopyBlockLinearToPitch, or the cache's ImageToBuffer).
             const u64 pitch = static_cast<u64>(std::abs(s64{pitch_out}));
-            writes.destination = {out, (std::max)(pitch, u64{length} * base_bpp) * lines};
+            writes.destination = {LowestLine(out, pitch_out, lines),
+                                  (std::max)(pitch, u64{length} * base_bpp) * lines};
         } else if (lines != 0 && length != 0) {
             // Lines from the first to the last, whichever way the pitch goes.
             const s64 last = s64{lines - 1} * pitch_out;
@@ -355,15 +379,6 @@ void MaxwellDMA::ApplyAcceleratedRemapRows(std::span<u8> dst, u32 width_pixels, 
     }
 }
 
-namespace {
-
-/// The slice of a volume a copy starts in. A layer the surface doesn't have is ignored.
-[[nodiscard]] u32 OriginZ(const DMA::Parameters& params) {
-    return params.layer < params.depth ? params.layer : 0;
-}
-
-} // Anonymous namespace
-
 void MaxwellDMA::CopyBlockLinearToPitch() {
     const bool is_remapping = regs.launch_dma.remap_enable != 0;
     const std::optional<AcceleratedRemap> remap_info =
@@ -380,7 +395,7 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     src_operand.origin_y = regs.src_origin_y;
 
     DMA::BufferOperand dst_operand;
-    dst_operand.pitch = static_cast<u32>(std::abs(regs.pitch_out));
+    dst_operand.pitch = static_cast<u32>(std::abs(s64{regs.pitch_out}));
     dst_operand.width = regs.line_length_in;
     dst_operand.height = regs.line_count;
     dst_operand.address = regs.offset_out;
@@ -433,23 +448,36 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     const size_t src_size =
         CalculateSize(true, bytes_per_pixel, width, height, depth, block_height, block_depth);
 
-    const size_t dst_size = dst_operand.pitch * regs.line_count;
+    const size_t dst_size = size_t{dst_operand.pitch} * regs.line_count;
+    const bool reverse = regs.pitch_out < 0;
 
     // Before the read below, which can flush a GPU-written image and clear what this checks.
     const bool src_native = NativeTilingAt(src_operand.address, src_size);
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, src_operand.address, src_size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
-        tmp_write_buffer(memory_manager, dst_operand.address, dst_size, &write_buffer);
+        tmp_write_buffer(memory_manager,
+                         LowestLine(regs.offset_out, regs.pitch_out, regs.line_count), dst_size,
+                         &write_buffer);
+    // With a negative pitch the lines are put in order aside, over what is between them.
+    std::span<u8> output{tmp_write_buffer.data(), dst_size};
+    if (reverse) {
+        intermediate_buffer.resize_destructive(dst_size);
+        output = {intermediate_buffer.data(), dst_size};
+        ReverseLines(output, tmp_write_buffer, dst_operand.pitch, regs.line_count);
+    }
 
-    UnswizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
-                     x_offset, y_offset, x_elements, regs.line_count, block_height, block_depth,
+    UnswizzleSubrect(output, tmp_read_buffer, bytes_per_pixel, width, height, depth, x_offset,
+                     y_offset, x_elements, regs.line_count, block_height, block_depth,
                      dst_operand.pitch, src_native, z_offset);
     if (remap_info && remap_info->kind != DMA::RemapKind::Identity) {
         const u32 remap_lines =
             height > y_offset ? (std::min)(regs.line_count, height - y_offset) : 0U;
-        ApplyAcceleratedRemapRows(tmp_write_buffer, x_elements, remap_lines, dst_operand.pitch,
+        ApplyAcceleratedRemapRows(output, x_elements, remap_lines, dst_operand.pitch,
                                   remap_info->kind);
+    }
+    if (reverse) {
+        ReverseLines(tmp_write_buffer, output, dst_operand.pitch, regs.line_count);
     }
 }
 
@@ -526,9 +554,10 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     const u32 block_depth = dst_params.block_size.depth;
     const size_t dst_size =
         CalculateSize(true, bytes_per_pixel, width, height, depth, block_height, block_depth);
-    const size_t src_size = static_cast<size_t>(regs.pitch_in) * regs.line_count;
+    const u32 src_pitch = static_cast<u32>(std::abs(s64{regs.pitch_in}));
+    const size_t src_size = size_t{src_pitch} * regs.line_count;
 
-    GPUVAddr src_addr = regs.offset_in;
+    const GPUVAddr src_addr = LowestLine(regs.offset_in, regs.pitch_in, regs.line_count);
     GPUVAddr dst_addr = regs.offset_out;
     const bool dst_native = NativeTilingAt(dst_addr, dst_size);
     const bool covers_full_surface = x_offset == 0 && y_offset == 0 &&
@@ -536,20 +565,26 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     {
         Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead>
             tmp_read_buffer(memory_manager, src_addr, src_size, &read_buffer);
+        std::span<const u8> input{tmp_read_buffer.data(), src_size};
+        if (regs.pitch_in < 0) {
+            intermediate_buffer.resize_destructive(src_size);
+            ReverseLines(intermediate_buffer, input, src_pitch, regs.line_count);
+            input = {intermediate_buffer.data(), src_size};
+        }
         if (covers_full_surface) {
             Tegra::Memory::GpuGuestMemoryScoped<
                 u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
                 tmp_write_buffer(memory_manager, dst_addr, dst_size, &write_buffer);
-            SwizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
-                           x_offset, y_offset, x_elements, regs.line_count, block_height,
-                           block_depth, regs.pitch_in, dst_native, z_offset);
+            SwizzleSubrect(tmp_write_buffer, input, bytes_per_pixel, width, height, depth, x_offset,
+                           y_offset, x_elements, regs.line_count, block_height, block_depth,
+                           src_pitch, dst_native, z_offset);
         } else {
             Tegra::Memory::GpuGuestMemoryScoped<
                 u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
                 tmp_write_buffer(memory_manager, dst_addr, dst_size, &write_buffer);
-            SwizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
-                           x_offset, y_offset, x_elements, regs.line_count, block_height,
-                           block_depth, regs.pitch_in, dst_native, z_offset);
+            SwizzleSubrect(tmp_write_buffer, input, bytes_per_pixel, width, height, depth, x_offset,
+                           y_offset, x_elements, regs.line_count, block_height, block_depth,
+                           src_pitch, dst_native, z_offset);
         }
     }
     if (dst_native) {
