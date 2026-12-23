@@ -2,9 +2,11 @@
 
 A bug bundle is one zip that Lichii writes when the player presses the **Report a Bug** hotkey
 (Ctrl+F12 by default) or picks **Help → Report a Bug**. It works while a game runs, is paused, is
-stuck or loads, and with no game at all, for a game that never starts. The debug server's `capture_bundle` method
-writes the same zip. Lichii takes the screenshot and starts the frame capture the moment the player
-asks, then asks for a description. The zip goes to `<log dir>/bug-reports/`, named
+stuck or loads, and with no game at all, for a game that never starts. The debug server's
+`capture_bundle` method writes the same zip. Lichii takes the screenshot and starts the frame
+capture the moment the player asks, then opens a panel with the screenshot and one optional line of
+text while the game goes on. A build with a report server sends the zip (see [Sending](#sending));
+others save it. The zip goes to `<log dir>/bug-reports/`, named
 
     lichii-bug-<build>-<program id>-<YYYYMMDD-HHMMSS>.zip
 
@@ -16,9 +18,9 @@ Each part is collected on its own thread with its own time limit, so one that ha
 the driver does not hold up the others. It is then listed in `bundle.json` under `incomplete`, with
 what it had until then in the zip. A game that shows no frame for 15 s gets no frame capture.
 
-The zip stays under a size limit: 19 MiB by default, under Discord's 20 MB upload limit for free
-accounts and GitHub's 25 MB attachment limit. Optional parts that don't fit are left out and listed
-in `bundle.json` under `dropped`. A file too big for the room left does not keep the smaller files
+The zip stays under a size limit. A saved one stays under 19 MiB, which fits Discord's 20 MB upload
+limit for free accounts and GitHub's 25 MB attachment limit. One that is sent stays under 100 MiB,
+or the server's own limit when that is lower. Optional parts that don't fit are left out and listed in `bundle.json` under `dropped`. A file too big for the room left does not keep the smaller files
 behind it out. Sampled textures are ordered so a capped bundle keeps the inputs that matter: they
 are grouped by the pass that sampled them, the groups are taken from the latest pass back, and one
 image from every pass is kept before any pass gets a second. A bundle that fits only part of the set
@@ -51,6 +53,29 @@ Browse a bundle with `python3 -I tools/nx2/bundle_index.py <zip> [--out DIR]`. I
 `index.html` with the summary and a shaders table, and builds `frame/index.html` with
 `frame_dump_index.py`.
 
+## Sending
+
+`LICHII_BUG_REPORT_URL` sets the report server when Lichii is built. It is empty by default: then
+nothing is sent, and **Save** writes the zip. With a server, the panel has **Send**, and a link that
+saves a smaller zip to share by hand. `src/frontend_common/bug_report_upload.h` holds the client. The
+server and the upload API are in `tools/bug-reports-server/`.
+
+- Lichii asks the server for its size limit when the panel opens, and never sends anything of the
+  report before the player presses **Send**.
+- The upload runs on one low-priority thread, in the part size the server gives. A lost part is sent
+  again. After a restart or a lost connection, Lichii asks which parts arrived and sends the rest. It
+  waits 2 s after a failure, then longer up to 5 minutes, and gives up after a week.
+- Each report has its own file in `<Lichii folder>/bug-reports/` with its random key, which is made for
+  that report alone and never reused. The key is not in the zip, the log or the window. There is no
+  install ID.
+- The zip is deleted only after the server confirms the whole file. When it can't be sent, it stays in
+  `<log dir>/bug-reports/`.
+- **Cancel** stops the upload and asks the server to delete what it has.
+- The server gives the report its ID, `LR-XXXX-XXXX`. It is safe to post. The last ones are in
+  **Settings → Diagnostics**.
+- Besides the zip, the server gets the description, the build, the OS, the game's title, ID and
+  version, the GPU and driver, `state`, and the zip's size and SHA-256.
+
 ## Files
 
 Parts are added in this order while they fit; those before the screenshot are small.
@@ -67,7 +92,7 @@ Parts are added in this order while they fit; those before the screenshot are sm
 | `activity.json` | What Lichii was doing, read without emulator locks: the last game frame, the loading screen's last step, the GPU queue (submitted and completed ticks, the last 64 submits), the GPU thread's command queue, `working_now` (every thread waiting for the GPU, building a pipeline, presenting or decoding video, and for how long), the last 128 and the slowest 32 pipeline builds, and a counter set for each audio stream and video decoder. |
 | `memory.json` | RAM and commit of the process and the PC, and under `gpu` the heaps, budgets and memory types in use. |
 | `events.txt` | What happened since Lichii started: boots, failed loads, pauses, changed settings and sleep, with times in UTC. |
-| `threads-host.txt` | Every named thread (Windows) or every thread (Linux, macOS) of Lichii, looked at three times 0.5 s apart: CPU use and each different call stack. Frames are `module+0xoffset`; resolve them with `llvm-symbolizer --obj=<module> --relative-address` and the symbols of the build in `bundle.json`. A list of the modules with their build IDs follows the stacks. On Linux, frames are return addresses found on the stack, so a few can be left over from earlier calls. |
+| `threads-host.txt` | Every named thread (Windows) or every thread (Linux, macOS) of Lichii, looked at three times 0.5 s apart: CPU use and each different call stack. Frames are `module+0xoffset`; resolve them with `tools/nx2/symbolize.py` and the build, platform and build ID in `bundle.json` (see [symbols.md](symbols.md)). A list of the modules with their build IDs follows the stacks. On Linux, frames are return addresses found on the stack, so a few can be left over from earlier calls. |
 | `threads-guest.txt` | Every guest thread: priority, core, state, what it waits for (condition variable or arbiter key, lock and its holder) and its call stack. |
 | `crashes/<time>.txt` | Earlier sessions that ended in a crash or a lost GPU, at most five: build, game, crash lines and the last 48 KiB of the log. Lichii makes them at its next start and keeps them in `<log dir>/crash-records/`. |
 | `screenshot.png` | The presented frame, at most 1080 lines. |
