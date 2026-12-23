@@ -884,6 +884,8 @@ void Maxwell3D::CallConstBufferWords(Core::System& system, const u32* methods,
             dirty.flags[dirty.tables[1][m]] = true;
         }
     }
+    VideoCommon::GpuSplit::Get().LandAcquiredReleases(*rasterizer, memory_manager, address + offset,
+                                                      bytes);
     if (!WriteBoundConstantBuffer(offset, src_values, static_cast<u32>(bytes))) {
         if (VideoCommon::Nx2FastDraw::UniformDeltaEnabled()) {
             NoteFastDrawConstantData(address + offset, address + offset + bytes);

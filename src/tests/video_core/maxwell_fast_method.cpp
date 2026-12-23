@@ -36,6 +36,7 @@
 #include "video_core/dma_pusher.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
+#include "video_core/engines/maxwell_dma.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_split.h"
 #include "video_core/macro.h"
@@ -46,6 +47,7 @@
 #include "video_core/nx2_drain_check.h"
 #include "video_core/nx2_fast_draw.h"
 #include "video_core/nx2_list_indirect.h"
+#include "video_core/pte_kind.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_null/null_rasterizer.h"
 
@@ -2386,7 +2388,7 @@ public:
     void FlushCommands() override {}
     void TickFrame() override {}
     Tegra::Engines::AccelerateDMAInterface& AccessAccelerateDMA() override {
-        std::terminate();
+        return accelerate_dma;
     }
     void AccelerateInlineToMemory(GPUVAddr, size_t, std::span<const u8>) override {}
 
@@ -2407,6 +2409,7 @@ public:
     u32 fence_releases{};
     u32 fence_kicks{};
     std::optional<bool> landed_at_syncpoint;
+    Null::AccelerateDMA accelerate_dma;
 };
 
 } // Anonymous namespace
@@ -3095,9 +3098,60 @@ TEST_CASE("Split front passes acquires at High on releases that land at their fe
     fences.RunFence();
     CHECK(f.memory.Read<u32>(word) == 0x77);
 
-    // A value no release reaches keeps the channel waiting.
+    // The same for a run of constant buffer words written together.
     semaphore(0x78, OneWordRelease);
-    CHECK_FALSE(acquire(0x79));
+    CHECK(acquire(0x78));
+    front(MAXWELL3D_REG_INDEX(const_buffer.offset), 0);
+    split.Defer([&] {
+        constexpr u32 buffer = MAXWELL3D_REG_INDEX(const_buffer.buffer);
+        const std::array<u32, 2> methods{buffer, buffer + 1};
+        const std::array<u32, 2> values{0x79, 0x80};
+        engine.CallConstBufferWords(f.system, methods.data(), values.data(), 2);
+    });
+    settle();
+    fences.RunFence();
+    CHECK(f.memory.Read<u32>(word) == 0x79);
+
+    // Copies read the release, wherever in their source the layout puts it.
+    constexpr GPUVAddr copied = MappedPages::gpu_address + 0x200;
+    constexpr GPUVAddr block_linear = 0x200000;
+    f.memory.Map(block_linear, word_device, 0x1000, Tegra::PTEKind::GENERIC_16BX2, false);
+    Tegra::Engines::MaxwellDMA dma{f.memory};
+    dma.BindRasterizer(&fences);
+    const auto copy = [&](GPUVAddr source, u32 length, u32 lines, s32 pitch, u32 launch) {
+        split.Defer([&, source, length, lines, pitch, launch] {
+            const std::array<u32, 8> registers{
+                static_cast<u32>(source >> 32), static_cast<u32>(source),
+                static_cast<u32>(copied >> 32), static_cast<u32>(copied),
+                static_cast<u32>(pitch),        length,
+                length,                         lines};
+            for (u32 i = 0; i < registers.size(); ++i) {
+                dma.CallMethod(f.system, 0x100 + i, registers[i], true);
+            }
+            dma.CallMethod(f.system, Tegra::Engines::MaxwellDMA::LaunchDmaMethod, launch, true);
+        });
+        settle();
+    };
+    constexpr u32 NonPipelined = 2;
+    constexpr u32 PitchLines = NonPipelined | (1U << 7) | (1U << 8) | (1U << 9);
+    semaphore(0x81, OneWordRelease);
+    CHECK(acquire(0x81));
+    copy(word + 0x100, sizeof(u32), 2, -0x100, PitchLines); // The second line lies below the first
+    CHECK(f.memory.Read<u32>(copied + 4) == 0x81);
+
+    constexpr GPUVAddr swizzled = word + 0x20; // Block linear offset 0x10
+    call(0x4, static_cast<u32>(swizzled >> 32));
+    call(0x5, static_cast<u32>(swizzled));
+    call(0x6, 0x82);
+    call(0x7, OneWordRelease);
+    call(0x7, Gequal);
+    CHECK_FALSE(dma_pusher.puller.HasPendingAcquire());
+    copy(block_linear + 0x10, 0x10, 1, 0, NonPipelined);
+    CHECK(f.memory.Read<u32>(copied) == 0x82);
+
+    // A value no release reaches keeps the channel waiting.
+    semaphore(0x83, OneWordRelease);
+    CHECK_FALSE(acquire(0x84));
 }
 
 TEST_CASE("Split front passes equal and mask acquires only on what their word settles at",
