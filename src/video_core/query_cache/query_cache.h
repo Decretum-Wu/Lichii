@@ -79,7 +79,8 @@ public:
         if (pending_sync.empty()) {
             return;
         }
-        if (VideoCommon::GpuSplit::PlayingUnlent()) [[unlikely]] {
+        if (VideoCommon::GpuSplit::PlayingUnlent() && !VideoCommon::GpuSplit::QuerySyncEnabled())
+            [[unlikely]] {
             VideoCommon::GpuSplit::Get().NoteGuestSyncUnlent();
         }
         sync_values_scratch.clear();
@@ -490,6 +491,11 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
 }
 
 template <typename Traits>
+bool QueryCacheBase<Traits>::DefersTimestamp(bool has_timestamp, bool mirrored) {
+    return has_timestamp && !mirrored && Settings::CurrentProgramIsSwitch2();
+}
+
+template <typename Traits>
 void QueryCacheBase<Traits>::WriteImmediate(GPUVAddr addr, DAddr cpu_addr, u32 payload,
                                             bool has_timestamp, bool mirrored, u64 timestamp) {
     if (auto& split = VideoCommon::GpuSplit::Get(); split.Guarding()) {
@@ -497,7 +503,7 @@ void QueryCacheBase<Traits>::WriteImmediate(GPUVAddr addr, DAddr cpu_addr, u32 p
     }
     FinishReads(cpu_addr, has_timestamp ? 16 : 4);
     const u64 size = has_timestamp ? 16 : 4;
-    const bool defer_timestamp = has_timestamp && !mirrored && Settings::CurrentProgramIsSwitch2();
+    const bool defer_timestamp = DefersTimestamp(has_timestamp, mirrored);
     if (defer_timestamp || (has_pending_timestamps.load(std::memory_order_acquire) &&
                             page_filter.Any(cpu_addr, size))) {
         std::scoped_lock lock(cache_mutex);
