@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <cstdlib>
+#include <string>
+
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include "common/page_table.h"
 #include "common/scope_exit.h"
@@ -126,6 +130,46 @@ TEST_CASE("Memory keeps the protection of pages that are cached over and over", 
     memory.MarkRegionDebug(base + page_size, page_size, false);
     REQUIRE(readable(1));
 }
+
+#ifndef _WIN32
+TEST_CASE("The old page protection gives a page back every time it stops being cached", "[core]") {
+    const char* const prev_mode = std::getenv("EDEN_NX2_PAGE_PROTECTION");
+    const std::string saved = prev_mode != nullptr ? prev_mode : "";
+    REQUIRE(setenv("EDEN_NX2_PAGE_PROTECTION", "old", 1) == 0);
+    SCOPE_EXIT {
+        if (saved.empty()) {
+            unsetenv("EDEN_NX2_PAGE_PROTECTION");
+        } else {
+            setenv("EDEN_NX2_PAGE_PROTECTION", saved.c_str(), 1);
+        }
+    };
+    ScopedSystemTestContext context;
+    const bool prev_reactive = Settings::values.use_reactive_flushing.GetValue();
+    SCOPE_EXIT { Settings::values.use_reactive_flushing.SetValue(prev_reactive); };
+    Settings::values.use_reactive_flushing.SetValue(true);
+
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process{system.Kernel()};
+    SCOPE_EXIT { system.Kernel().UnregisterKernelObject(&process); };
+
+    constexpr u64 base = 0x4000;
+    constexpr u64 page_size = Core::Memory::LICHII_PAGESIZE;
+    SetupProcessMemory(system, process, base, page_size * 3, 0x30000, true);
+    auto& memory = process.GetMemory();
+    const u8* const page = process.GetPageTable().GetImpl().fastmem_arena + base + page_size;
+    for (int i = 0; i < 300; ++i) {
+        CAPTURE(i);
+        memory.RasterizerMarkRegionCached(base, page_size * 3, true);
+        REQUIRE_FALSE(IsHostReadable(page));
+        memory.RasterizerMarkRegionCached(base + page_size, page_size, false);
+        REQUIRE(IsHostReadable(page));
+        REQUIRE_FALSE(IsHostReadable(page + page_size));
+        memory.RasterizerMarkRegionCached(base, page_size * 3, false);
+        REQUIRE(IsHostReadable(page + page_size));
+    }
+}
+#endif
 
 TEST_CASE("Memory protects a cached page again after it was uncached twice", "[core]") {
     ScopedSystemTestContext context;

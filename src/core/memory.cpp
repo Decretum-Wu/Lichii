@@ -67,6 +67,8 @@ struct Memory::Impl {
     void SetCurrentPageTable(Kernel::KProcess& process,
                              [[maybe_unused]] Kernel::Svc::CreateProcessFlag flags) {
         current_page_table = &process.GetPageTable().GetImpl();
+        LOG_INFO(HW_Memory, "Page protection test: {}",
+                 keep_pages_protected ? "new (with #3798)" : "old (before #3798)");
         page_watch_states.ResizeAndClear(
             u64{1} << (current_page_table->GetAddressSpaceBits() - LICHII_PAGEBITS));
 
@@ -544,6 +546,12 @@ struct Memory::Impl {
             return;
         }
 
+        if (current_page_table->fastmem_arena && !keep_pages_protected) {
+            const auto perm{debug ? Common::MemoryPermission{}
+                                  : Common::MemoryPermission::ReadWrite};
+            host_buffer->Protect(vaddr, size, perm);
+        }
+
         // Iterate over a contiguous CPU address space, marking/unmarking the region.
         // The region is at a granularity of CPU pages.
 
@@ -554,7 +562,7 @@ struct Memory::Impl {
             auto& entry = current_page_table->entries.GetUnchecked(vaddr >> LICHII_PAGEBITS);
             const auto [pointer, type, block] = entry.PointerTypeBlock(true);
             // A page the rasterizer still caches stays protected without its watchpoint.
-            if (current_page_table->fastmem_arena &&
+            if (current_page_table->fastmem_arena && keep_pages_protected &&
                 (debug || type != Common::PageType::RasterizerCachedMemory)) {
                 const u64 page = Common::AlignDown(vaddr, LICHII_PAGESIZE);
                 ResetPageWatch(page, LICHII_PAGESIZE);
@@ -730,6 +738,10 @@ struct Memory::Impl {
     /// is recompiled to use the page table, as for any cached page.
     template <typename Protect>
     void ForEachRegionToProtect(u64 vaddr, u64 size, bool cached, Protect&& protect) {
+        if (!keep_pages_protected) {
+            protect(vaddr, size);
+            return;
+        }
         const u64 page_begin = vaddr >> LICHII_PAGEBITS;
         const u64 page_end = ((vaddr + size - 1) >> LICHII_PAGEBITS) + 1;
         const auto protect_run = [&](u64 begin, u64 end) {
@@ -784,7 +796,7 @@ struct Memory::Impl {
 
     /// The host protection of these pages was replaced: none of them is held any more.
     void ResetPageWatch(u64 vaddr, u64 size) {
-        if (page_watch_states.size() != 0) {
+        if (keep_pages_protected && page_watch_states.size() != 0) {
             page_watch_states.ZeroRegion(vaddr >> LICHII_PAGEBITS, (vaddr + size) >> LICHII_PAGEBITS);
         }
     }
@@ -1787,6 +1799,11 @@ struct Memory::Impl {
     static constexpr u8 WatchHeld = 0x80;
     static constexpr u8 WatchHoldAfter = 8;
     Common::SparseLargeVector<std::atomic<u8>> page_watch_states;
+    /// Test branch only: EDEN_NX2_PAGE_PROTECTION=old changes the protection as before #3798.
+    const bool keep_pages_protected = [] {
+        const char* const value = std::getenv("EDEN_NX2_PAGE_PROTECTION");
+        return value == nullptr || std::strcmp(value, "old") != 0;
+    }();
     std::span<Core::GPUDirtyMemoryManager> gpu_dirty_managers;
     std::mutex sys_core_guard;
 #ifdef __ANDROID__

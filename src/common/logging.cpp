@@ -9,6 +9,8 @@
 #include <chrono>
 #include <climits>
 #include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include <deque>
 #include <mutex>
 #include <regex>
@@ -540,7 +542,16 @@ void Initialize() {
         using namespace Common::FS;
         const auto& log_dir = GetEdenPath(EdenPath::LogDir);
         void(CreateDirs(log_dir));
-        logging_instance->file_backend.emplace(log_dir / LOG_FILE);
+        // Test branch only: a page protection run gets a log of its own that no later start replaces.
+        std::string log_name = LOG_FILE;
+        if (const char* const run = std::getenv("EDEN_NX2_PAGE_PROTECTION");
+            run != nullptr && (std::strcmp(run, "old") == 0 || std::strcmp(run, "new") == 0)) {
+            const std::time_t now = std::time(nullptr);
+            char stamp[32]{};
+            std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
+            log_name = fmt::format("eden_log-pages-{}-{}.txt", run, stamp);
+        }
+        logging_instance->file_backend.emplace(log_dir / log_name);
 #endif
     }
 }
