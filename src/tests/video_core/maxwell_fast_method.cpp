@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <functional>
@@ -12,6 +13,7 @@
 #include <optional>
 #include <random>
 #include <span>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1373,12 +1375,51 @@ TEST_CASE("Split keeps a mirror pending until its own fenced report completes",
     REQUIRE_FALSE(split.QueuedSemaphoreWriteAt(0x2000).has_value());
 }
 
+namespace {
+
+/// Turns a render thread switch on for a test that depends on it, whatever the environment says.
+class ScopedRenderSwitch {
+public:
+    explicit ScopedRenderSwitch(const char* name_) : name{name_} {
+        if (const char* const value = std::getenv(name)) {
+            previous = value;
+        }
+        Set("1");
+    }
+    ~ScopedRenderSwitch() {
+        Set(previous ? previous->c_str() : nullptr);
+    }
+    ScopedRenderSwitch(const ScopedRenderSwitch&) = delete;
+    ScopedRenderSwitch& operator=(const ScopedRenderSwitch&) = delete;
+
+private:
+    void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s(name, value ? value : "");
+#else
+        if (value) {
+            setenv(name, value, 1);
+        } else {
+            unsetenv(name);
+        }
+#endif
+    }
+
+    const char* name;
+    std::optional<std::string> previous;
+};
+
+} // namespace
+
 TEST_CASE("Split holds a posted fence's entry before GPURender makes the fence",
           "[video_core][gpu_split_dependencies][render_follower]") {
     using Access = VideoCommon::GpuSplitTestAccess;
     using VideoCommon::GpuSplit;
     auto& split = GpuSplit::Get();
     REQUIRE_FALSE(split.Active());
+    // The back posts past an unplayed packet, and Drain waits for GPURender.
+    const ScopedRenderSwitch ring{"EDEN_NX2_RENDER_RING"};
+    const ScopedRenderSwitch played_position{"EDEN_NX2_RENDER_PLAYED"};
     ScopedSystemTestContext context;
     Core::System system;
     system.Initialize();
@@ -1431,6 +1472,9 @@ TEST_CASE("Split lowers a fence list's hold to a posted fence's entry",
     using VideoCommon::GpuSplit;
     auto& split = GpuSplit::Get();
     REQUIRE_FALSE(split.Active());
+    // The back posts past an unplayed packet, and Drain waits for GPURender.
+    const ScopedRenderSwitch ring{"EDEN_NX2_RENDER_RING"};
+    const ScopedRenderSwitch played_position{"EDEN_NX2_RENDER_PLAYED"};
     ScopedSystemTestContext context;
     Core::System system;
     system.Initialize();
