@@ -3521,7 +3521,23 @@ bool TextureCache<P>::PrepareComputeStorageWrite(BufferType dst_buffer, u64 dst_
             if (subsumed_by_alias) {
                 continue;
             }
-            SynchronizeAliases(image_id);
+            const bool has_newer_alias = !image.aliased_images.empty() &&
+                                         image.newest_alias_tick > image.modification_tick;
+            if (True(image.flags & ImageFlagBits::GuestReplacedContents) && !has_newer_alias) {
+                continue;
+            }
+            if (True(image.flags & ImageFlagBits::CpuModified)) {
+                if (image.dirty_ranges.empty() && image.dirty_layers.empty() && !has_newer_alias) {
+                    continue;
+                }
+                RefreshContents(image, image_id);
+                if (True(image.flags & ImageFlagBits::CpuModified)) {
+                    continue;
+                }
+            }
+            if (!image.aliased_images.empty()) {
+                SynchronizeAliases(image_id);
+            }
             if (False(image.flags & ImageFlagBits::GpuModified)) {
                 continue;
             }

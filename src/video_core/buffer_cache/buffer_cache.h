@@ -2760,8 +2760,36 @@ void BufferCache<P>::ForEachWrittenComputeStorageBuffer(Func&& func) const {
             mark == 0) {
             continue;
         }
-        const Buffer& buffer = slot_buffers[binding.buffer_id];
         const bool exact = ((channel_state->exact_compute_storage_write_marks >> index) & 1U) != 0;
+        if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
+            if (binding.segment_count >= 2 && binding.segment_first <= compute_segments.size() &&
+                binding.segment_count <= compute_segments.size() - binding.segment_first) {
+                const auto segments = std::span<const MultiRangeSegment>(compute_segments)
+                                          .subspan(binding.segment_first, binding.segment_count);
+                if (MultiRangeSegmentsLive(segments, [this](BufferId id) {
+                        return slot_buffers.contains(id);
+                    })) {
+                    u64 remaining = mark;
+                    GPUVAddr seg_gpu_addr = binding.gpu_addr;
+                    for (const MultiRangeSegment& segment : segments) {
+                        if (remaining == 0) {
+                            break;
+                        }
+                        const u32 seg_mark =
+                            static_cast<u32>(std::min<u64>(segment.size, remaining));
+                        if (seg_mark != 0) {
+                            const Buffer& seg_buffer = slot_buffers[segment.buffer_id];
+                            func(seg_buffer, seg_buffer.Offset(segment.device_addr),
+                                 segment.device_addr, seg_gpu_addr, seg_mark, exact);
+                            remaining -= seg_mark;
+                        }
+                        seg_gpu_addr += segment.size;
+                    }
+                    continue;
+                }
+            }
+        }
+        const Buffer& buffer = slot_buffers[binding.buffer_id];
         func(buffer, buffer.Offset(binding.device_addr), binding.device_addr, binding.gpu_addr,
              mark, exact);
     }
