@@ -638,6 +638,11 @@ public:
         return misses_attachment;
     }
 
+    /// Its render pass resolves the MSAA color attachments (tilers).
+    [[nodiscard]] bool ResolvesColor() const noexcept {
+        return render_pass_key.resolve_color;
+    }
+
     [[nodiscard]] bool DiscardsMsaaColor() const noexcept {
         return discard_msaa_color;
     }

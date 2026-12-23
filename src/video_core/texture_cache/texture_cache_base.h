@@ -517,7 +517,12 @@ public:
     Framebuffer* GetFramebuffer(u8 color_slots = 0xff);
 
     /// Keep the draw framebuffer and its fast lookup intact across a color-only clear.
+    /// An image has one resolve target, so a draw framebuffer that resolves clears itself:
+    /// a second one of another size would retire the resolve view the draw still uses.
     Framebuffer* GetColorClearFramebuffer(u32 slot) {
+        if (Framebuffer* const draw = GetFramebuffer(); draw->ResolvesColor()) {
+            return draw;
+        }
         const auto id = GetFramebufferId(render_targets.ForColorClear(slot));
         return &slot_framebuffers[id];
     }
