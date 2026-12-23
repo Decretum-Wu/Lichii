@@ -7327,6 +7327,11 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
         return;
     }
 
+    if (batch < layers) {
+        // A new image's first copy takes only the layers it writes out of the undefined layout,
+        // and the next groups' copies expect theirs out of it too.
+        TransitionImageLayout(image);
+    }
     // One group of layers at a time through the same staging buffer: each group's blocks start at
     // the buffer's start, and its copy reads them before the next group writes there. The buffer is
     // deferred, so the tick that frees it is the one FreeDeferred stamps once the last copy is
