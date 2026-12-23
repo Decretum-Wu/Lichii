@@ -132,4 +132,5 @@ addEventListener("popstate", (event) => load({ moved: true, scroll: event.state?
 document.addEventListener("visibilitychange", () => { if (!document.hidden && shown) load({ quiet: true }); });
 phone.addEventListener("change", () => load());
 setInterval(refreshTimes, 30e3);
+document.getElementById("starting").remove();
 load({ scroll: 0 });

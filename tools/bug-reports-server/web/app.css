@@ -51,6 +51,12 @@ main:focus { outline: none; }
 
 .page { max-width: 1440px; margin: 0 auto; }
 
+/* In index.html until the scripts start. The delay keeps it from flashing on a normal start. */
+.starting { max-width: 560px; padding: 20px var(--gutter); animation: appear 1ms 3s both; }
+.starting h1 { font-size: 24px; line-height: 27px; }
+.starting .body { margin-top: 10px; }
+@keyframes appear { from { visibility: hidden; } to { visibility: visible; } }
+
 /* Top bar */
 .topbar { display: flex; align-items: center; gap: 20px; height: 72px; padding: 0 var(--gutter); }
 .brand { display: flex; align-items: center; gap: 12px; flex: none; }

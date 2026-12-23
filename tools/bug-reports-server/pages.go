@@ -32,6 +32,8 @@ func pages() http.Handler {
 			return
 		}
 		w.Header().Set("Content-Security-Policy", pagePolicy)
+		// Cloudflare may otherwise rewrite the pages, and the policy then blocks their scripts.
+		w.Header().Set("Cache-Control", "no-store, no-transform")
 		if pageAddress.MatchString(r.URL.Path) {
 			http.ServeFileFS(w, r, files, "index.html")
 			return

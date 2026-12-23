@@ -479,6 +479,40 @@ describe("sending to Capy", () => {
   });
 });
 
+describe("start", () => {
+  let server;
+  before(async () => { server = await startServer({ seed: false }); });
+  after(() => server?.stop());
+
+  /** Changes script tags the way Cloudflare's Rocket Loader does. It leaves tags with data-cfasync="false" before src alone. */
+  const rocket = (html, { polite = true } = {}) => html.replace(/<script\b[^>]*>/g, (tag) =>
+    polite && /data-cfasync="false".*\ssrc=/.test(tag) ? tag : tag.replace('type="module"', 'type="0123456789abcdef-module"'));
+  const rewritten = async (page, options) => page.route(`${server.url}/`, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: rocket(await response.text(), options) });
+  });
+
+  it("starts behind Rocket Loader and removes the message", async () => {
+    const page = await browser.newPage();
+    await rewritten(page);
+    await page.goto(server.url);
+    await settled(page);
+    assert.equal(await page.locator("#starting").count(), 0);
+    await page.close();
+  });
+
+  it("says so when the scripts don't start", async () => {
+    const page = await browser.newPage();
+    await rewritten(page, { polite: false });
+    await page.goto(server.url);
+    const message = page.getByRole("heading", { name: "The dashboard hasn't started" });
+    assert.equal(await message.isVisible(), false);
+    await message.waitFor({ timeout: 6000 });
+    await audit(page);
+    await page.close();
+  });
+});
+
 describe("hostile reports", () => {
   let server;
   before(async () => { server = await startServer({ hostile: true }); });

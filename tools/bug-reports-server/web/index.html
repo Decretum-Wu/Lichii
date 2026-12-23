@@ -7,13 +7,17 @@
 <title>Bug reports · Lichii</title>
 <link rel="icon" href="/lichii.png">
 <link rel="stylesheet" href="/app.css">
-<script type="module" src="/js/app.js"></script>
+<script data-cfasync="false" type="module" src="/js/app.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
 <div class="page">
 <header class="topbar" id="topbar"></header>
 <main id="main" tabindex="-1"></main>
+<section class="starting" id="starting" aria-labelledby="starting-title">
+<h1 id="starting-title">The dashboard hasn't started</h1>
+<p class="body">Reload the page. If this message comes back, something is blocking the dashboard's scripts. The server's README lists what to check under "Rocket Loader".</p>
+</section>
 </div>
 <div class="toast" id="toast" role="status"></div>
 <noscript>This dashboard needs JavaScript. It only runs scripts from this server.</noscript>
