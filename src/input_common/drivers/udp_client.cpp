@@ -73,11 +73,9 @@ public:
 
     void Loop() {
         io_context.run();
-        if (rumble_timer_armed) {
-            // Don't leave a motor running until the server gives up on us
-            for (std::size_t port_id = 0; port_id < pads.size(); ++port_id) {
-                SendRumble(port_id, {});
-            }
+        // Don't leave a motor running until the server gives up on us
+        for (std::size_t port_id = 0; port_id < pads.size(); ++port_id) {
+            SendRumble(port_id, {});
         }
     }
 
@@ -104,6 +102,7 @@ public:
             }
         }
         boost::asio::post(io_context, [this, port_id] {
+            pads[port_id].driven = true;
             SendRumble(port_id, CurrentVibration(port_id));
             if (!rumble_timer_armed) {
                 rumble_timer_armed = true;
@@ -216,7 +215,9 @@ private:
         // Ask for the motors every time: an answer can get lost, and pads come and go
         for (u8 port_id = 0; port_id < pads.size(); ++port_id) {
             if (pads[port_id].unanswered == MAX_UNANSWERED) {
-                // Another server may have taken over the port, one that doesn't know rumble
+                // Another server may have taken over the port, one that doesn't know rumble. If
+                // only the answers got lost, the motors must not go on without us.
+                SendRumble(port_id, {});
                 SetMotorCount(port_id, 0);
             } else {
                 ++pads[port_id].unanswered;
@@ -257,7 +258,11 @@ private:
         return vibrations;
     }
 
+    // Leaves pads alone that never got a vibration from us: they may be in use by another program
     void SendRumble(std::size_t port_id, const SideVibrations& vibrations) {
+        if (!pads[port_id].driven) {
+            return;
+        }
         const u8 motor_count = pads[port_id].motor_count;
         const auto map = Settings::values.rumble_frequency_mapping.GetValue() ? MapRumbleByFrequency
                                                                               : MapRumbleByBand;
@@ -305,6 +310,7 @@ private:
     struct PadRumble {
         std::atomic<u8> motor_count{};     // 0 until the server says otherwise
         int unanswered{};                  // questions about the motors since the last answer
+        bool driven{};                     // got a vibration, even if it has ended by now
         std::array<SideRumble, 2> sides{}; // under rumble_mutex
     };
 

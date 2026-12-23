@@ -38,7 +38,7 @@ struct Rumble {
     u8 intensity;
 };
 
-// A DSU server with one pad in slot 0. Without a motor count it ignores the rumble messages, like
+// A DSU server with pads in slots 0 and 1. Without a motor count it ignores the rumble messages, like
 // servers that only know the original protocol.
 class RumbleServer {
 public:
@@ -75,6 +75,11 @@ public:
         motors = NO_ANSWER;
     }
 
+    // Goes up each time the server finds nothing more to read
+    u32 IdleRounds() const {
+        return idle_rounds;
+    }
+
     void Forget() {
         std::scoped_lock lock{mutex};
         received.clear();
@@ -92,7 +97,7 @@ private:
     void SendMotorInfo(u8 port_id, const udp::endpoint& receiver) {
         DSU::Response::MotorInfo info{};
         info.id = port_id;
-        if (port_id == 0) {
+        if (port_id < 2) {
             info.state = DSU::Response::State::Connected;
             info.motor_count = static_cast<u8>(motors.load());
         }
@@ -112,6 +117,7 @@ private:
             boost::system::error_code error;
             const auto size = socket.receive_from(boost::asio::buffer(buffer), sender, 0, error);
             if (error || size < sizeof(DSU::Header)) {
+                ++idle_rounds;
                 std::this_thread::sleep_for(1ms);
                 continue;
             }
@@ -139,6 +145,7 @@ private:
     static constexpr int NO_ANSWER = -1;
     std::atomic<int> motors;
     std::atomic<bool> announce{};
+    std::atomic<u32> idle_rounds{};
     std::mutex mutex;
     std::vector<Rumble> received;
     std::size_t pad_requests{};
@@ -176,6 +183,13 @@ bool WaitFor(auto predicate, std::chrono::steady_clock::duration timeout) {
         std::this_thread::sleep_for(5ms);
     }
     return true;
+}
+
+// Waits until the server has read everything that was sent to it so far
+bool Drain(const RumbleServer& server) {
+    // The first round may have looked before the last message arrived
+    const u32 rounds = server.IdleRounds();
+    return WaitFor([&] { return server.IdleRounds() >= rounds + 2; }, 1s);
 }
 
 } // namespace
@@ -226,7 +240,7 @@ TEST_CASE("DSU vibration reaches the motors of the server", "[udp_rumble]") {
     CHECK(WaitFor([&] { return two_motors.Last(0) == 255 && two_motors.Last(1) == 0; }, 1s));
 
     // The server turns a motor off that is not asked for again, so the state is repeated
-    std::this_thread::sleep_for(50ms);
+    REQUIRE(Drain(two_motors));
     two_motors.Forget();
     std::this_thread::sleep_for(1100ms);
     const auto repeated = two_motors.Received();
@@ -271,6 +285,7 @@ TEST_CASE("DSU vibration that ends while the pad is away does not come back", "[
 
     server.SetMotors(0);
     REQUIRE(WaitFor([&] { return !client.IsVibrationEnabled(pad); }, 8s));
+    REQUIRE(Drain(server));
     server.Forget();
     CHECK(client.SetVibration(pad, Vibration(0.0f, 0.0f)) == DriverResult::NotSupported);
     std::this_thread::sleep_for(600ms);
@@ -298,12 +313,18 @@ TEST_CASE("DSU vibration is not kept for a pad without motors", "[udp_rumble]") 
     std::this_thread::sleep_for(600ms);
     CHECK(server.Received().empty());
 
-    // The motors are forgotten once the server doesn't answer for them any more
-    client.SetVibration(pad, Vibration(0.0f, 0.0f));
-    REQUIRE(WaitFor([&] { return server.Last(0) == 0; }, 1s));
+    // The motors are stopped and forgotten once the server doesn't answer for them any more
+    client.SetVibration(pad, Vibration(1.0f, 1.0f));
+    REQUIRE(WaitFor([&] { return server.Last(0) == 255; }, 1s));
     server.StopAnswering();
-    REQUIRE(WaitFor([&] { return !client.IsVibrationEnabled(pad); }, 12s));
-    std::this_thread::sleep_for(50ms);
+    REQUIRE(WaitFor(
+        [&] {
+            client.SetVibration(pad, Vibration(1.0f, 1.0f));
+            return !client.IsVibrationEnabled(pad);
+        },
+        12s));
+    REQUIRE(Drain(server));
+    CHECK(server.Last(0) == 0);
     server.Forget();
     CHECK(client.SetVibration(pad, Vibration(1.0f, 1.0f)) == DriverResult::NotSupported);
     std::this_thread::sleep_for(600ms);
