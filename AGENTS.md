@@ -67,6 +67,7 @@ Users report game bugs with Lichii logs (`eden_log.txt`, `eden_log.txt.old`). Ea
 | 01003C700009C000 | Splatoon 2 (JP) |
 | 0100C2500FC20000 | Splatoon 3 (all regions) |
 | 01005D2011EA8000 | Kingdom Hearts: Melody of Memory (Switch 1) |
+| 010090C022978000 | Kingdom Hearts HD 1.5+2.5 ReMIX (Switch 1) |
 | 0100F43008C44000 | Pokémon Legends Z-A |
 | 0400FF500E34A001 | Xenoblade Chronicles: Definitive Edition - Nintendo Switch 2 Edition |
 | 0400E95004038001 | Xenoblade Chronicles 2 - Nintendo Switch 2 Edition |
