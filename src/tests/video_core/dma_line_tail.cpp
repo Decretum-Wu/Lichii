@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -35,6 +36,10 @@ using Tegra::Engines::MaxwellDMA;
 struct DmaFixture {
     static constexpr GPUVAddr Pitch = 0x100000;
     static constexpr GPUVAddr BlockLinear = 0x200000;
+    /// Two pages of pitch memory apart from each other, so that a copy across them goes through a
+    /// buffer of the size the copy gives.
+    static constexpr GPUVAddr Split = 0x300000;
+    static constexpr u32 PageSize = 0x1000;
 
     ScopedSystemTestContext context;
     Core::System system;
@@ -67,6 +72,8 @@ struct DmaFixture {
         memory->BindRasterizer(&rasterizer);
         memory->Map(Pitch, 0x10000, 0x10000, Tegra::PTEKind::PITCH, true);
         memory->Map(BlockLinear, 0x20000, 0x10000, Tegra::PTEKind::GENERIC_16BX2, true);
+        memory->Map(Split, 0x33000, PageSize, Tegra::PTEKind::PITCH, false);
+        memory->Map(Split + PageSize, 0x31000, PageSize, Tegra::PTEKind::PITCH, false);
     }
     ~DmaFixture() {
         memory.reset();
@@ -110,8 +117,9 @@ struct DmaFixture {
         u32 layer;
     };
 
-    /// A copy of Lines lines of LineBytes, at (OriginX, OriginY) of the block linear sides.
-    void CopyLines(const Side& source, const Side& destination) {
+    /// A copy of lines of LineBytes, at (OriginX, OriginY) of the block linear sides. A remap
+    /// makes the units of 4 bytes.
+    void CopyLines(const Side& source, const Side& destination, u32 lines = Lines, u32 remap = 0) {
         MaxwellDMA dma{*memory};
         dma.BindRasterizer(&rasterizer);
         const auto set = [&](u32 byte_offset, u32 value) {
@@ -132,14 +140,15 @@ struct DmaFixture {
         set(0x410, static_cast<u32>(source.pitch));
         set(0x414, static_cast<u32>(destination.pitch));
         set(0x418, LineBytes);
-        set(0x41c, Lines);
+        set(0x41c, lines);
+        set(0x708, remap);
         surface(0x70c, destination.layer);
         surface(0x728, source.layer);
         // Non-pipelined, many lines, each side's layout
         const u32 launch =
             static_cast<u32>(MaxwellDMA::LaunchDMA::DataTransferType::NON_PIPELINED) |
             (source.pitch != 0 ? 1U << 7 : 0U) | (destination.pitch != 0 ? 1U << 8 : 0U) |
-            (1U << 9);
+            (1U << 9) | (remap != 0 ? 1U << 10 : 0U);
         dma.CallMethod(system, MaxwellDMA::LaunchDmaMethod, launch, true);
     }
 
@@ -169,10 +178,13 @@ struct DmaFixture {
         return Tegra::Texture::CalculateSize(true, 1, Width, Height, Depth, BlockHeight,
                                              BlockDepth);
     }
-    /// Where a line's first byte is in a volume as ReadVolume returns it.
+    /// Where a line's first byte is in a volume as ReadVolume returns it. The lines past the bottom
+    /// of a slice go on at OriginY of the next one.
     static size_t LineOffset(u32 layer, u32 line) {
-        return (size_t{layer} * Height + OriginY + line) * Width + OriginX;
+        layer += line / SliceLines;
+        return (size_t{layer} * Height + OriginY + line % SliceLines) * Width + OriginX;
     }
+    static constexpr u32 SliceLines = Height - OriginY;
 };
 
 /// Bytes that differ between neighbouring lines and slices.
@@ -318,4 +330,138 @@ TEST_CASE("A DMA copy with a negative pitch takes its lines downwards",
         CHECK(writes.destination.address == lowest);
         CHECK(writes.destination.size == size);
     }
+}
+
+TEST_CASE("A DMA copy of lines goes on into the next slice", "[video_core][dma][dma_limits]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    // The rest of the first slice and some of the next.
+    constexpr u32 lines = F::SliceLines + 8;
+    const s32 pitch = GENERATE(64, -64);
+    CAPTURE(pitch);
+    constexpr u32 size = 64 * lines;
+    // The last line ends with the second page.
+    constexpr GPUVAddr lowest = F::Split + 2 * F::PageSize - size;
+    const GPUVAddr first = pitch < 0 ? lowest + size - 64 : lowest;
+    const auto offset = [&](u32 line) { return 64 * (pitch < 0 ? lines - 1 - line : line); };
+    SECTION("pitch to block linear") {
+        const std::vector<u8> source = Pattern(size);
+        f.memory->WriteBlockUnsafe(lowest, source.data(), size);
+        std::vector<u8> expected(F::Width * F::Height * F::Depth);
+        for (u32 line = 0; line < lines; ++line) {
+            std::memcpy(&expected[F::LineOffset(1, line)], &source[offset(line)], F::LineBytes);
+        }
+        f.CopyLines({first, pitch, 0}, {F::BlockLinear, 0, 1}, lines);
+        CHECK(f.ReadVolume(F::BlockLinear) == expected);
+    }
+    SECTION("block linear to pitch") {
+        const std::vector<u8> volume = Pattern(F::Width * F::Height * F::Depth);
+        f.WriteVolume(F::BlockLinear, volume);
+        std::vector<u8> expected(size, 0xee);
+        f.memory->WriteBlockUnsafe(lowest, expected.data(), size);
+        for (u32 line = 0; line < lines; ++line) {
+            std::memcpy(&expected[offset(line)], &volume[F::LineOffset(1, line)], F::LineBytes);
+        }
+        f.CopyLines({F::BlockLinear, 0, 1}, {first, pitch, 0}, lines);
+        std::vector<u8> result(size);
+        f.memory->ReadBlockUnsafe(lowest, result.data(), size);
+        CHECK(result == expected);
+    }
+}
+
+TEST_CASE("A DMA copy between volumes ends with the shorter side",
+          "[video_core][dma][dma_limits]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    constexpr GPUVAddr destination = F::BlockLinear + 0x8000;
+    constexpr u32 asked = F::SliceLines + 8;
+    const auto [source_layer, destination_layer, copied] = GENERATE(
+        std::array<u32, 3>{F::Depth - 1, 0, F::SliceLines},
+        std::array<u32, 3>{0, F::Depth - 1, F::SliceLines}, std::array<u32, 3>{0, 2, asked});
+    CAPTURE(source_layer, destination_layer, copied);
+    const std::vector<u8> volume = Pattern(F::Width * F::Height * F::Depth);
+    f.WriteVolume(F::BlockLinear, volume);
+    std::vector<u8> expected(volume.size(), 0xee);
+    f.WriteVolume(destination, expected);
+    for (u32 line = 0; line < copied; ++line) {
+        std::memcpy(&expected[F::LineOffset(destination_layer, line)],
+                    &volume[F::LineOffset(source_layer, line)], F::LineBytes);
+    }
+    f.CopyLines({F::BlockLinear, 0, source_layer}, {destination, 0, destination_layer}, asked);
+    CHECK(f.ReadVolume(destination) == expected);
+}
+
+TEST_CASE("A DMA copy of rows wider than the pitch copies them whole",
+          "[video_core][dma][dma_limits]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    const s32 pitch = GENERATE(32, -32);
+    const u32 lines = GENERATE(1U, F::Lines);
+    CAPTURE(pitch, lines);
+    // From the lowest line to the end of the highest, across the two pages.
+    const u32 size = 32 * (lines - 1) + F::LineBytes;
+    const GPUVAddr lowest = F::Split + F::PageSize - size + 8;
+    const GPUVAddr first = pitch < 0 ? lowest + size - F::LineBytes : lowest;
+    const auto offset = [&](u32 line) { return 32 * (pitch < 0 ? lines - 1 - line : line); };
+    SECTION("pitch to block linear") {
+        const std::vector<u8> source = Pattern(size);
+        f.memory->WriteBlockUnsafe(lowest, source.data(), size);
+        std::vector<u8> expected(F::Width * F::Height * F::Depth);
+        for (u32 line = 0; line < lines; ++line) {
+            std::memcpy(&expected[F::LineOffset(0, line)], &source[offset(line)], F::LineBytes);
+        }
+        f.CopyLines({first, pitch, 0}, {F::BlockLinear, 0, 0}, lines);
+        CHECK(f.ReadVolume(F::BlockLinear) == expected);
+    }
+    SECTION("block linear to pitch, the later line over the one before") {
+        const std::vector<u8> volume = Pattern(F::Width * F::Height * F::Depth);
+        f.WriteVolume(F::BlockLinear, volume);
+        // With 16 bytes on each side, which stay
+        std::vector<u8> expected(size + 32, 0xee);
+        f.memory->WriteBlockUnsafe(lowest - 16, expected.data(), expected.size());
+        for (u32 line = 0; line < lines; ++line) {
+            std::memcpy(&expected[16 + offset(line)], &volume[F::LineOffset(0, line)],
+                        F::LineBytes);
+        }
+        f.CopyLines({F::BlockLinear, 0, 0}, {first, pitch, 0}, lines);
+        std::vector<u8> result(expected.size());
+        f.memory->ReadBlockUnsafe(lowest - 16, result.data(), result.size());
+        CHECK(result == expected);
+    }
+}
+
+TEST_CASE("A DMA copy that swaps components does so in every slice and row",
+          "[video_core][dma][dma_limits]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    // Bytes W, X, Y, Z of four, the order between D24S8 and S8D24
+    constexpr u32 remap = 0x2103 | (3U << 20) | (3U << 24);
+    static_assert(F::Width % 4 == 0);
+    constexpr u32 lines = F::SliceLines + 8;
+    constexpr u32 row_bytes = F::LineBytes * 4;
+    // Lines apart, and lines over the one before
+    const s32 pitch = GENERATE(256, -256, 128);
+    CAPTURE(pitch);
+    const u32 step = static_cast<u32>(pitch < 0 ? -pitch : pitch);
+    std::vector<u8> volume = Pattern(F::Width * F::Height * F::Depth * 4);
+    const size_t volume_bytes = Tegra::Texture::CalculateSize(
+        true, 4, F::Width, F::Height, F::Depth, F::BlockHeight, F::BlockDepth);
+    Tegra::Texture::SwizzleTexture({f.Bytes(F::BlockLinear), volume_bytes}, volume, 4, F::Width,
+                                   F::Height, F::Depth, F::BlockHeight, F::BlockDepth);
+    const u32 size = step * (lines - 1) + row_bytes;
+    std::vector<u8> expected(size, 0xee);
+    std::ranges::copy(expected, f.Bytes(F::Pitch));
+    for (u32 line = 0; line < lines; ++line) {
+        const u8* const source = &volume[F::LineOffset(1, line) * 4];
+        u8* const output = &expected[step * (pitch < 0 ? lines - 1 - line : line)];
+        for (u32 x = 0; x < row_bytes; x += 4) {
+            output[x] = source[x + 3];
+            output[x + 1] = source[x];
+            output[x + 2] = source[x + 1];
+            output[x + 3] = source[x + 2];
+        }
+    }
+    const GPUVAddr first = pitch < 0 ? F::Pitch + step * (lines - 1) : F::Pitch;
+    f.CopyLines({F::BlockLinear, 0, 1}, {first, pitch, 0}, lines, remap);
+    CHECK(std::ranges::equal(std::span{f.Bytes(F::Pitch), expected.size()}, expected));
 }

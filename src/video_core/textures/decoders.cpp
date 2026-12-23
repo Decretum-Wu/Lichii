@@ -200,6 +200,8 @@ void SwizzleSubrectImpl(std::span<u8> output, std::span<const u8> input, u32 wid
     // (and the partial ones at its ends) from the unit table.
     constexpr bool unit_runs = std::has_single_bit(BYTES_PER_PIXEL);
     [[maybe_unused]] const auto unit_offsets = GobUnitOffsets(native_tiling);
+    // The linear side holds num_lines lines, one after another whichever slice they are in.
+    size_t slice_linear = 0;
 
     for (u32 slice = 0; origin_z + slice < depth; ++slice) {
         const u32 z = slice + origin_z;
@@ -218,13 +220,13 @@ void SwizzleSubrectImpl(std::span<u8> output, std::span<const u8> input, u32 wid
                 const u32* const row_offsets = &unit_offsets[(y & (GOB_SIZE_Y - 1)) * 4];
                 const u32 x_begin = origin_x * BYTES_PER_PIXEL;
                 const u32 x_end = (origin_x + extent_x) * BYTES_PER_PIXEL;
-                const u32 row_linear = slice * pitch * height + line * pitch;
+                const size_t row_linear = slice_linear + size_t{line} * pitch;
                 for (u32 x = x_begin; x < x_end;) {
                     const u32 run = (std::min)(16 - (x & 15), x_end - x);
                     const u32 swizzled_offset = offset_z + offset_y +
                                                 ((x >> GOB_SIZE_X_SHIFT) << x_shift) +
                                                 row_offsets[(x >> 4) & 3] + (x & 15);
-                    const u32 unswizzled_offset = row_linear + (x - x_begin);
+                    const size_t unswizzled_offset = row_linear + (x - x_begin);
                     u8* const dst = &output[TO_LINEAR ? swizzled_offset : unswizzled_offset];
                     const u8* const src = &input[TO_LINEAR ? unswizzled_offset : swizzled_offset];
                     std::memcpy(dst, src, run);
@@ -242,8 +244,8 @@ void SwizzleSubrectImpl(std::span<u8> output, std::span<const u8> input, u32 wid
                 const u32 base_swizzled_offset = offset_z + offset_y + offset_x;
                 const u32 swizzled_offset = NativeGobOffset(base_swizzled_offset + (swizzled_x | swizzled_y), native_tiling);
 
-                const u32 unswizzled_offset =
-                    slice * pitch * height + line * pitch + column * BYTES_PER_PIXEL;
+                const size_t unswizzled_offset =
+                    slice_linear + size_t{line} * pitch + column * BYTES_PER_PIXEL;
 
                 u8* const dst = &output[TO_LINEAR ? swizzled_offset : unswizzled_offset];
                 const u8* const src = &input[TO_LINEAR ? unswizzled_offset : swizzled_offset];
@@ -252,6 +254,7 @@ void SwizzleSubrectImpl(std::span<u8> output, std::span<const u8> input, u32 wid
             }
         }
         unprocessed_lines -= lines_in_y;
+        slice_linear += size_t{lines_in_y} * pitch;
         if (unprocessed_lines == 0) {
             return;
         }
