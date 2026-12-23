@@ -23,6 +23,7 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QStackedLayout>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWindow>
 #include <QtConcurrent/QtConcurrentRun>
@@ -404,6 +405,13 @@ public:
         const int x = width() < 600 ? (width() - panel_w) / 2 : width() - panel_w - margin;
         const int y = std::max(margin, (height() - panel_h) / 2);
         panel->setGeometry(x, y, panel_w, panel_h);
+        // A shorter list can leave the focused row outside it. Once the new sizes are in place:
+        QTimer::singleShot(0, this, [this] {
+            QWidget* const focus = focusWidget();
+            if (isVisible() && focus != nullptr && scroll->widget()->isAncestorOf(focus)) {
+                scroll->ensureWidgetVisible(focus, 36, 48); // As BigPictureNav does
+            }
+        });
     }
 
 protected:
