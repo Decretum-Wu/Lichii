@@ -2303,15 +2303,26 @@ public:
             memory.Write<u32>(address, payload);
             return;
         }
+        VideoCommon::GpuSplit::Get().NoteFencedWrite(*memory.GpuToCpuAddress(address),
+                                                     sizeof(u32));
         reports.push_back({address, payload, VideoCommon::GpuSplit::Get().TrackFencedWrite()});
     }
     void SignalFence(std::function<void()>&& func) override {
-        func();
+        if (!fence_all) {
+            func();
+            return;
+        }
+        reports.push_back(
+            {0, 0, VideoCommon::GpuSplit::Get().TrackFencedWrite(), std::move(func)});
     }
     /// The fence after the reports passed.
     void RunFence() {
         for (Report& report : reports) {
-            memory.Write<u32>(report.address, report.payload);
+            if (report.operation) {
+                report.operation();
+            } else {
+                memory.Write<u32>(report.address, report.payload);
+            }
             report.hold.Release();
         }
         reports.clear();
@@ -2383,6 +2394,7 @@ public:
         GPUVAddr address;
         u32 payload;
         VideoCommon::GpuSplit::FencedHold hold;
+        std::function<void()> operation{};
     };
     Tegra::MemoryManager& memory;
     std::vector<Report> reports;
@@ -2834,6 +2846,7 @@ TEST_CASE("Split front passes acquires at High on releases that land at their fe
     constexpr u32 OneWordRelease = 0x2 | (1U << 24);
     constexpr u32 WideRelease = 0x2;
     constexpr GPUVAddr word = MappedPages::gpu_address + 0x1000;
+    constexpr DAddr word_device = MappedPages::device_address + 0x1000;
     const auto fixture = std::make_unique<Fixture>();
     Fixture& f = *fixture;
     f.system.Initialize();
@@ -2918,9 +2931,84 @@ TEST_CASE("Split front passes acquires at High on releases that land at their fe
     CHECK(f.memory.Read<u32>(word) == 2);
     CHECK(split.AcquiredReleasesLanded());
 
+    // The same for a report of the 3D engine without a fence.
+    auto& engine = f.fast;
+    engine.BindRasterizer(&fences);
+    SCOPE_EXIT {
+        engine.BindRasterizer(&f.rasterizer);
+    };
+    const auto front = [&](u32 method, u32 argument) {
+        engine.FrontCallMethod(f.system, split, method, argument, true);
+    };
+    constexpr u32 report = MAXWELL3D_REG_INDEX(report_semaphore);
+    front(report, static_cast<u32>(word >> 32));
+    front(report + 1, static_cast<u32>(word));
+    front(report + 2, 3);
+    front(report + 3, 0); // Releases the payload, with a timestamp
+    CHECK(acquire(3));
+    settle();
+    CHECK(fences.fence_kicks == 2);
+    CHECK(stats.drained.load() == drained);
+    fences.RunFence();
+    CHECK(f.memory.Read<u32>(word) == 3);
+
+    // A macro reads the word after an acquire passed on a release that a fence operation writes,
+    // as a QMD maximum does: it reads the release. A read elsewhere does not wait for it.
+    engine.SetNativeTuringMacroMode(true);
+    constexpr u32 state = MAXWELL3D_REG_INDEX(shadow_scratch) + 1;
+    const Mme clear_data_ram{
+        .op = {0, 31}, .imm = {state, 0}, .out_method = {5, 0}, .out_emit = {3, 0}};
+    std::vector<u32> code;
+    for (const auto instruction :
+         {FifoInstruction(0x154, false), FifoInstruction(0x155, false),
+          FifoInstruction(0x158, true), Encode(clear_data_ram)}) {
+        code.insert(code.end(), instruction.begin(), instruction.end());
+    }
+    front(MAXWELL3D_REG_INDEX(load_mme.instruction_ptr), 0);
+    engine.FrontCallMultiMethod(f.system, split, MAXWELL3D_REG_INDEX(load_mme.instruction),
+                                code.data(), static_cast<u32>(code.size()),
+                                static_cast<u32>(code.size()));
+    front(MAXWELL3D_REG_INDEX(load_mme.start_address_ptr), 0);
+    front(MAXWELL3D_REG_INDEX(load_mme.start_address), 0);
+    const auto macro_read = [&](GPUVAddr address) {
+        engine.FrontCallMethod(f.system, split, 0xe00, static_cast<u32>(address >> 32), false);
+        engine.FrontCallMethod(f.system, split, 0xe01, static_cast<u32>(address), false);
+        engine.FrontCallMethod(f.system, split, 0xe01, 1, true);
+        settle();
+        return engine.regs.reg_array[state];
+    };
+    split.Defer(
+        [&] {
+            split.NoteFencedWrite(word_device, sizeof(u32));
+            fences.SignalFence(
+                [&] { f.memory.Write<u32>(word, std::max(f.memory.Read<u32>(word), 5U)); });
+        },
+        0, VideoCommon::GpuSplit::Writes::Noted);
+    split.NoteSemaphoreRelease(f.memory, word, sizeof(u32));
+    split.NoteSemaphoreWrite(word_device, 5, true, false, VideoCommon::GpuSplit::Landing::Fenced);
+    CHECK(acquire(5));
+    const u32 releases = fences.fence_releases;
+    CHECK(macro_read(word + 0x100) == 0);
+    CHECK(fences.fence_releases == releases);
+    CHECK(f.memory.Read<u32>(word) == 3);
+    CHECK(macro_read(word) == 5);
+    CHECK(fences.fence_releases == releases + 1);
+
+    // Data the back writes to a word follows the release it acquired.
+    semaphore(6, OneWordRelease);
+    CHECK(acquire(6));
+    front(CbAddressHigh, static_cast<u32>(word >> 32));
+    front(CbAddressLow, static_cast<u32>(word));
+    front(CbSize, 0x100);
+    front(MAXWELL3D_REG_INDEX(const_buffer.offset), 0);
+    front(MAXWELL3D_REG_INDEX(const_buffer.buffer), 0x77);
+    settle();
+    fences.RunFence();
+    CHECK(f.memory.Read<u32>(word) == 0x77);
+
     // A value no release reaches keeps the channel waiting.
-    semaphore(3, OneWordRelease);
-    CHECK_FALSE(acquire(4));
+    semaphore(0x78, OneWordRelease);
+    CHECK_FALSE(acquire(0x79));
 }
 
 TEST_CASE("Split front passes equal and mask acquires only on what their word settles at",

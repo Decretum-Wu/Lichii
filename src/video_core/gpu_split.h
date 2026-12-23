@@ -1452,9 +1452,10 @@ public:
 
     /// The front let an acquire pass on a release whose fence has yet to run (`entry`,
     /// QueuedSemaphoreWrite). The channel's own work follows the release on the host GPU. What
-    /// goes by guest memory or reaches the game as the back runs it (a syncpoint increment, a
-    /// safe read of a list the caches hold) first waits until it landed (LandAcquiredReleases),
-    /// as the acquire's drain and fence release did.
+    /// reaches the game as the back runs it (a syncpoint increment), a safe read of a list the
+    /// caches hold, and the engines' own reads and writes of the words a fence has yet to write
+    /// (NoteFencedWrite) first wait until it landed (LandAcquiredReleases), as the acquire's
+    /// drain and fence release did.
     void NoteAcquiredRelease(u64 entry) {
         if (entry >= acquired_release.load(std::memory_order_relaxed)) {
             acquired_release.store(entry + 1, std::memory_order_relaxed);
@@ -1471,6 +1472,21 @@ public:
             rasterizer.ReleaseFences(true);
         }
     }
+    /// Before the front or the back reads or writes guest memory in [address, address + size)
+    /// itself: the same, if a write sent before those releases may still land there. The front
+    /// first waits until the back ran the writes sent there (WaitForWrites).
+    template <typename Rasterizer>
+    void LandAcquiredReleases(Rasterizer& rasterizer, const Tegra::MemoryManager& memory,
+                              GPUVAddr address, u64 size) {
+        if (!AcquiredReleasesLanded() && AcquiredReleaseMayLandOn(memory, address, size))
+            [[unlikely]] {
+            Run([this, &rasterizer] { LandAcquiredReleases(rasterizer); },
+                DrainSite::FenceRelease);
+        }
+    }
+    /// The back, sending a write of [device_address, device_address + size) that lands with a
+    /// fence.
+    void NoteFencedWrite(DAddr device_address, u64 size);
     /// A payload report was just sent: without a fence of its own (`fence_flagged`) it lands with
     /// the next fence. TakeReportWithoutFence: whether the last one still needs a fence, which
     /// the caller then sends.
@@ -1842,6 +1858,15 @@ private:
     /// fenced_landed reaches it once the releases NoteAcquiredRelease told of landed. The back
     /// reads it when it runs an entry sent later.
     std::atomic<u64> acquired_release{};
+    [[nodiscard]] bool AcquiredReleaseMayLandOn(const Tegra::MemoryManager& memory,
+                                                GPUVAddr address, u64 size) const;
+    /// NoteFencedWrite: one past the last entry (EntryTag) that sent a fenced write to a granule
+    /// or a page of guest memory, by the low bits of its number. Others may share the slot.
+    static constexpr u64 FencedGranuleBits = 4;
+    static constexpr u64 FencedPageBits = 12;
+    using FencedSlots = std::array<std::atomic<u64>, 4096>;
+    alignas(64) FencedSlots fenced_granules{};
+    alignas(64) FencedSlots fenced_pages{};
     bool report_without_fence{};
     /// A PublishHold lives: Commit publishes nothing.
     bool publish_held{};

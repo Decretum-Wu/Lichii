@@ -16,6 +16,7 @@
 #include "core/core.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_dma.h"
+#include "video_core/gpu_split.h"
 #include "video_core/guest_memory.h"
 #include "video_core/memory_manager.h"
 #include "video_core/renderer_base.h"
@@ -237,6 +238,20 @@ void MaxwellDMA::Launch() {
     // TODO(Subv): Perform more research and implement all features of this engine.
     const LaunchDMA& launch = regs.launch_dma;
     ASSERT(launch.interrupt_type == LaunchDMA::InterruptType::NONE);
+
+    // Copies through guest memory, or through buffers filled from it.
+    if (auto& split = VideoCommon::GpuSplit::Get(); !split.AcquiredReleasesLanded()) {
+        const auto writes = WritesOfLaunch(regs.reg_array);
+        const u64 source_size =
+            launch.multi_line_enable && regs.line_count != 0
+                ? u64{static_cast<u32>(std::abs(static_cast<s32>(regs.pitch_in)))} *
+                          (regs.line_count - 1) +
+                      regs.line_length_in
+                : u64{regs.line_length_in};
+        split.LandAcquiredReleases(*rasterizer, memory_manager, writes.destination.address,
+                                   writes.destination.size);
+        split.LandAcquiredReleases(*rasterizer, memory_manager, regs.offset_in, source_size);
+    }
 
     if (launch.multi_line_enable) {
         const bool is_src_pitch = launch.src_memory_layout == LaunchDMA::MemoryLayout::PITCH;
