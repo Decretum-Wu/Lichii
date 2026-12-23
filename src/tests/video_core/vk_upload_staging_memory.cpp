@@ -13,11 +13,13 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+// Before the Vulkan headers: Xlib defines Success, which NvResult (nvdata.h) declares.
+#include "video_core/renderer_vulkan/vk_state_tracker.h"
+
 #include "common/settings.h"
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/util.h"
 
-// Last: on Linux the Vulkan headers bring Xlib's macros, which break enumerators in the others.
 #include "tests/video_core/vulkan_test_device.h"
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
@@ -25,7 +27,6 @@
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
-#include "video_core/renderer_vulkan/vk_state_tracker.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
@@ -147,8 +148,7 @@ struct Harness {
         }
         get_device_proc_addr = dld.vkGetDeviceProcAddr;
         dld.vkGetDeviceProcAddr = &GetDeviceProcAddr;
-        device.emplace(**test.instance,
-                       Vulkan::vk::PhysicalDevice(test.device->GetPhysical(), dld),
+        device.emplace(**test.instance, Vulkan::vk::PhysicalDevice(test.device->GetPhysical(), dld),
                        VK_NULL_HANDLE, dld);
         allocator.emplace(*device);
         scheduler.emplace(*device, tracker);
