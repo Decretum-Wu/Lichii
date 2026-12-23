@@ -8,16 +8,20 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <QFutureSynchronizer>
 #include <QFutureWatcher>
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QTimer>
 
 #include "core/debugger/nx2_bug_bundle.h"
+#include "frontend_common/automatic_report.h"
 #include "frontend_common/bug_report_upload.h"
 
+class AutomaticReportView;
 class BugReportCard;
 class BugReportDialog;
 class QWidget;
@@ -28,13 +32,13 @@ class System;
 
 /// Help → Report a Bug and its hotkey: captures the moment the player asked, shows the panel,
 /// writes the ZIP (docs/nx2/bug-bundle.md) and sends it, or saves it in a build without a report
-/// server.
+/// server. Also sends the automatic reports (docs/nx2/automatic-reports.md).
 class BugReporter final : public QObject {
     Q_OBJECT
 
 public:
     /// The panel and the card sit in the corner of `area`, the game, or of the window without one.
-    BugReporter(Core::System& system, QWidget* area, QWidget* window);
+    BugReporter(Core::System& system, QWidget* area, QWidget* window, bool automatic);
     ~BugReporter() override;
 
     /// False in a build without a report server, which only saves the ZIP.
@@ -47,8 +51,20 @@ public:
     /// Lichii is closing. Waits for a report being written, which is sent at the next start.
     void Close();
 
+    /// The player's answer. False also drops what is still to be sent and the crash records.
+    void SetAutomatic(bool on);
+    /// The game that starts or runs, or none.
+    void SetGame(u64 program_id, std::string title = {}, std::string version = {},
+                 std::string gpu = {});
+    /// Reports the crashes of earlier sessions. Does nothing with automatic reports off.
+    void ReportCrashes();
+    /// Reports that the game of SetGame did not start, for a reason LaunchFailure knows.
+    void ReportLaunchFailure(std::string_view reason);
+    /// Deletes a sent report from the server and this PC, and tells the view how that went.
+    static void DeleteAutomaticReport(AutomaticReportView* view, const QString& id);
+
 private:
-    struct Report {
+    struct ManualReport {
         std::shared_ptr<std::atomic<bool>> stop;
         /// The player cancelled it on the card
         std::shared_ptr<std::atomic<bool>> cancelled;
@@ -70,6 +86,11 @@ private:
     void OnWritten();
     void Cancel();
     void OnUpdate(const BugReports::Update& update);
+    void OnAutomaticUpdate(const BugReports::Update& update);
+    /// Queues an automatic report, and shows it on the card when that is free.
+    void Report(BugReports::AutomaticReport report);
+    void CountDown();
+    void ViewAutomatic();
 
     Core::System& system;
     QWidget* area;
@@ -80,11 +101,23 @@ private:
     QPointer<BugReportDialog> dialog;
     BugReportCard* card;
     /// The report in the panel or on the card
-    std::optional<Report> report;
+    std::optional<ManualReport> report;
     std::filesystem::path followed;
     QFutureSynchronizer<QString> captures;
     QFutureWatcher<Written> writer;
     /// From Write to OnWritten, which runs a little after the writer has finished
     bool writing{};
     std::unique_ptr<BugReports::Queue> queue;
+
+    bool automatic{};
+    BugReports::SessionFacts facts;
+    /// The automatic report on the card
+    struct Shown {
+        std::filesystem::path name;
+        BugReports::AutomaticReport report;
+        QString id;
+        int seconds{};
+    };
+    std::optional<Shown> shown;
+    QTimer countdown;
 };

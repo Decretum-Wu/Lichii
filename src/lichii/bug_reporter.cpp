@@ -2,24 +2,54 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <iterator>
 #include <utility>
 
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QImage>
+#include <QSysInfo>
 #include <QUrl>
 #include <QWidget>
 #include <QtConcurrentRun>
 
+#include "common/crash_record.h"
+#include "common/logging.h"
 #include "core/core.h"
+#include "lichii/automatic_reports_dialog.h"
 #include "lichii/bug_report_dialog.h"
 #include "lichii/bug_reporter.h"
 #include "lichii/spotlight/big_picture.h"
+#include "video_core/renderer_base.h"
 
 using BugReports::Update;
 using Core::Nx2Debug::BugBundle;
 
-BugReporter::BugReporter(Core::System& system_, QWidget* area_, QWidget* window_)
+namespace {
+
+using namespace std::chrono_literals;
+
+/// How long the player has to stop an automatic report on the card
+constexpr std::chrono::seconds SendDelay = 8s;
+
+std::filesystem::path CrashDirectory() {
+    return BugReports::DefaultQueueDirectory() / "crashes";
+}
+
+QString WhatHappened(const BugReports::AutomaticReport& report) {
+    const QString game = QString::fromStdString(report.title);
+    if (report.body.value("kind", "") == "launch_failed") {
+        return game.isEmpty() ? BugReporter::tr("The game didn’t start")
+                              : BugReporter::tr("%1 didn’t start").arg(game);
+    }
+    return BugReporter::tr("%1 crashed").arg(game.isEmpty() ? QStringLiteral("Lichii") : game);
+}
+
+} // namespace
+
+BugReporter::BugReporter(Core::System& system_, QWidget* area_, QWidget* window_, bool automatic_)
     : QObject(window_), system{system_}, area{area_}, window{window_},
       server{BugReports::BuiltInServer()}, card{new BugReportCard(area_, window_)} {
     connect(&writer, &QFutureWatcher<Written>::finished, this, &BugReporter::OnWritten);
@@ -44,11 +74,19 @@ BugReporter::BugReporter(Core::System& system_, QWidget* area_, QWidget* window_
     });
     queue = std::make_unique<BugReports::Queue>(
         BugReports::Queue::Options{.server = server,
-                                   .directory = BugReports::DefaultQueueDirectory()},
+                                   .directory = BugReports::DefaultQueueDirectory(),
+                                   .automatic = automatic_ && BugReports::CanReportAutomatically()},
         [this](const Update& update) {
             QMetaObject::invokeMethod(
                 this, [this, update] { OnUpdate(update); }, Qt::QueuedConnection);
         });
+    countdown.setInterval(1000);
+    connect(&countdown, &QTimer::timeout, this, &BugReporter::CountDown);
+    connect(card, &BugReportCard::ViewRequested, this, &BugReporter::ViewAutomatic);
+    facts.system = QSysInfo::productType().toStdString();
+    facts.system_version = QSysInfo::productVersion().toStdString();
+    facts.kernel_version = QSysInfo::kernelVersion().toStdString();
+    SetAutomatic(automatic_);
 }
 
 BugReporter::~BugReporter() {
@@ -72,7 +110,7 @@ void BugReporter::Open() {
          .game = game,
          .size_limit = std::min(BugBundle::UPLOAD_SIZE_LIMIT, server_status.max_bytes)},
         area, window);
-    Report next{.stop = std::make_shared<std::atomic<bool>>(false),
+    ManualReport next{.stop = std::make_shared<std::atomic<bool>>(false),
                 .cancelled = std::make_shared<std::atomic<bool>>(false)};
     next.bundle = std::make_shared<BugBundle>(
         system, BugBundle::Options{
@@ -99,6 +137,8 @@ void BugReporter::Open() {
     captures.addFuture(next.capture);
     report = std::move(next);
     followed.clear();
+    shown.reset();
+    countdown.stop();
     card->hide();
     if (can_send && !server_check.isRunning()) {
         server_check.setFuture(QtConcurrent::run(BugReports::AskServer, server));
@@ -156,6 +196,13 @@ void BugReporter::Submit(const QString& description, bool send) {
 }
 
 void BugReporter::Cancel() {
+    if (shown) {
+        countdown.stop();
+        card->hide();
+        queue->Cancel(shown->name);
+        shown.reset();
+        return;
+    }
     // While the ZIP is written, the queue may not have it yet: then OnWritten cancels it there.
     if (writing && report) {
         report->cancelled->store(true);
@@ -230,7 +277,159 @@ void BugReporter::OnWritten() {
     card->ShowSaved(text);
 }
 
+void BugReporter::SetAutomatic(bool on) {
+    if (!queue || !BugReports::CanReportAutomatically()) {
+        return;
+    }
+    automatic = on;
+    if (on) {
+        Common::CrashRecord::SetContext(BugReports::SessionContext(facts));
+        Common::CrashRecord::Enable(CrashDirectory());
+        return;
+    }
+    Common::CrashRecord::Disable();
+    std::error_code error;
+    std::filesystem::remove_all(CrashDirectory(), error);
+    queue->CancelAutomatic();
+    if (shown) {
+        countdown.stop();
+        card->hide();
+        shown.reset();
+    }
+}
+
+void BugReporter::SetGame(u64 program_id, std::string title, std::string version,
+                          std::string gpu) {
+    facts.program_id = program_id;
+    facts.game_title = std::move(title);
+    facts.game_version = std::move(version);
+    facts.gpu = std::move(gpu);
+    facts.gpu_driver.clear();
+    facts.gpu_api.clear();
+    if (system.IsPoweredOn()) {
+        const auto& device = system.Renderer().GetDeviceInfo();
+        facts.gpu = device.model;
+        facts.gpu_driver = device.driver;
+        facts.gpu_api = device.api_version;
+    }
+    if (automatic) {
+        Common::CrashRecord::SetContext(BugReports::SessionContext(facts));
+    }
+}
+
+void BugReporter::ReportCrashes() {
+    if (!automatic) {
+        return;
+    }
+    for (const auto& path : BugReports::CrashRecords(CrashDirectory())) {
+        std::ifstream file{path, std::ios::binary};
+        const std::string text{std::istreambuf_iterator<char>{file}, {}};
+        file.close();
+        std::error_code error;
+        std::filesystem::remove(path, error);
+        if (auto found = BugReports::ReadCrashRecord(text)) {
+            Report(std::move(*found));
+        }
+    }
+}
+
+void BugReporter::ReportLaunchFailure(std::string_view reason) {
+    if (automatic) {
+        Report(BugReports::LaunchFailure(facts, reason));
+    }
+}
+
+void BugReporter::Report(BugReports::AutomaticReport next) {
+    const bool visible = (!shown || !shown->id.isEmpty()) && !dialog && !writing && !card->IsBusy();
+    std::optional<std::filesystem::path> name;
+    try {
+        name = queue->AddAutomatic(next, visible ? SendDelay : 0s);
+    } catch (const std::exception& failure) {
+        LOG_ERROR(Frontend, "Automatic report: {}", failure.what());
+        return;
+    }
+    if (!name || !visible) {
+        return;
+    }
+    report.reset();
+    followed.clear();
+    shown = {.name = std::move(*name),
+             .report = std::move(next),
+             .seconds = static_cast<int>(SendDelay.count())};
+    card->ShowReporting(WhatHappened(shown->report), shown->seconds);
+    countdown.start();
+}
+
+void BugReporter::CountDown() {
+    if (!shown || --shown->seconds <= 0) {
+        countdown.stop();
+        return;
+    }
+    if (card->isVisible()) {
+        card->ShowReporting(WhatHappened(shown->report), shown->seconds);
+    }
+}
+
+void BugReporter::ViewAutomatic() {
+    if (!shown) {
+        return;
+    }
+    auto* const view =
+        new AutomaticReportView(shown->report.body, QString::fromStdString(shown->report.title),
+                                shown->id, window);
+    connect(view, &AutomaticReportView::DeleteRequested, view,
+            [this, view, name = shown->name, sent_id = shown->id] {
+                // It may have been sent since the view opened.
+                const QString id = shown && shown->name == name ? shown->id : sent_id;
+                if (id.isEmpty()) {
+                    queue->Cancel(name);
+                    card->hide();
+                    view->accept();
+                    return;
+                }
+                DeleteAutomaticReport(view, id);
+            });
+    view->ShowWithControllerFocus();
+}
+
+void BugReporter::DeleteAutomaticReport(AutomaticReportView* view, const QString& id) {
+    auto* const watcher = new QFutureWatcher<bool>(view);
+    connect(watcher, &QFutureWatcher<bool>::finished, view,
+            [view, watcher] { view->SetDeleted(watcher->result()); });
+    watcher->setFuture(QtConcurrent::run(BugReports::DeleteSentReport, BugReports::BuiltInServer(),
+                                         BugReports::DefaultQueueDirectory(), id.toStdString()));
+}
+
+void BugReporter::OnAutomaticUpdate(const Update& update) {
+    if (!shown || update.zip != shown->name) {
+        return;
+    }
+    switch (update.state) {
+    case Update::State::Sending:
+        return;
+    case Update::State::Waiting:
+        card->ShowWaiting({}, update.problem == Update::Problem::Offline);
+        return;
+    case Update::State::Sent:
+        shown->id = QString::fromStdString(update.id);
+        card->ShowReported(shown->report.body.value("kind", "") == "crash" ? tr("Crash reported")
+                                                                          : tr("Problem reported"),
+                           shown->id);
+        return;
+    case Update::State::Failed:
+    case Update::State::Cancelled:
+        card->hide();
+        shown.reset();
+        return;
+    }
+}
+
 void BugReporter::OnUpdate(const Update& update) {
+    // An automatic report has no ZIP, so its name has no extension.
+    if (!update.zip.has_extension()) {
+        OnAutomaticUpdate(update);
+        return;
+    }
     const bool ours = update.zip == followed;
     const bool cancelled = ours && report && report->cancelled->load();
     const QString id = QString::fromStdString(update.id);

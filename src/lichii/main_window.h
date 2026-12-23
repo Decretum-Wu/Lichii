@@ -437,6 +437,7 @@ private slots:
     void OnInstallFirmware();
     void OnInstallFirmwareFromZIP();
     void OnInstallDecryptionKeys();
+    void MaybeAskAboutAutomaticReports();
     void MaybeShowStartupGetStarted();
     void MaybeShowStartupWhatsNew();
     void OnWhatsNew();
@@ -776,6 +777,7 @@ private:
     bool nup_running{};
     QPointer<ShaderWarmDialog> shader_warm_dialog;
     QPointer<WhatsNewDialog> whats_new_dialog;
+    bool startup_automatic_reports_pending{};
     bool startup_get_started_pending{};
     bool startup_whats_new_pending{};
     NxTools* nx_tools = nullptr;

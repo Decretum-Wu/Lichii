@@ -333,6 +333,8 @@ add_executable(tests
     common/fixed_string_buffer.cpp
     common/fs_iterate.cpp
     common/fs_utf8_path.cpp
+    common/crash_record.cpp
+    frontend_common/automatic_report.cpp
     frontend_common/bug_report_upload.cpp
     frontend_common/install_keys.cpp
     frontend_common/play_time.cpp
@@ -799,6 +801,12 @@ if (NOT ANDROID)
 endif()
 
 target_sources(shader_translation_tests PRIVATE video_core/isberd_register_index.cpp)
+
+# Crashes on purpose for common/crash_record.cpp.
+add_executable(crash_helper common/crash_helper.cpp)
+target_link_libraries(crash_helper PRIVATE common ${PLATFORM_LIBRARIES})
+target_compile_definitions(tests PRIVATE CRASH_HELPER="$<TARGET_FILE:crash_helper>")
+add_dependencies(tests crash_helper)
 
 # needed for vma
 if (NOT MSVC)

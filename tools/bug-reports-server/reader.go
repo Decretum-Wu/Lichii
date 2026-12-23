@@ -118,6 +118,17 @@ type summary struct {
 	PreviousLog *logDigest     `json:"previous_log"`
 	Settings    []setting      `json:"settings"`
 	Mods        any            `json:"mods"`
+	// Automatic is there for a report without a ZIP, which has none of the others.
+	Automatic *automaticDigest `json:"automatic,omitempty"`
+}
+
+type automaticDigest struct {
+	Breakage  *breakage      `json:"failure"`
+	BuildID   string         `json:"build_id"`
+	Code      string         `json:"code"`
+	CPU       string         `json:"cpu"`
+	MemoryGiB int            `json:"memory_gib"`
+	Settings  map[string]any `json:"settings"`
 }
 
 type reading struct {

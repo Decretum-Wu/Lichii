@@ -287,6 +287,7 @@ add_executable(lichii
     recommended_settings_dialog.h recommended_settings_dialog.cpp
     settings_transfer_dialog.h settings_transfer_dialog.cpp
     whats_new_dialog.h whats_new_dialog.cpp
+    automatic_reports_dialog.h automatic_reports_dialog.cpp
     bug_report_dialog.h bug_report_dialog.cpp
     bug_report_privacy_dialog.h bug_report_privacy_dialog.cpp
     bug_reporter.h bug_reporter.cpp

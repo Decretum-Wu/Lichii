@@ -26,6 +26,7 @@ function kind(report) {
       meter(share, { stopped: report.upload.stopped, label }));
   }
   const pin = report.pinned && icon("push-pin", 14, "secondary");
+  if (report.kind !== "manual") return h("div", { class: "kind soft" }, h("span", { class: "clip" }, "Automatic report"), pin);
   if (report.description) return h("div", { class: "kind" }, icon("chat-circle", 16, "purple"), h("span", { class: "clip untrusted" }, quote(report.description)), pin);
   const zip = report.state === "rejected" ? "The ZIP can't be used" : report.zip.stored ? `ZIP, ${bytes(report.zip.bytes)}` : "ZIP deleted, summary kept";
   return h("div", { class: "kind soft" }, h("span", { class: "clip" }, `No description. ${zip}`), pin);
