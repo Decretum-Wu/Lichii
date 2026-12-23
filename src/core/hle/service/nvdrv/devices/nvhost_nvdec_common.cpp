@@ -82,6 +82,7 @@ NvResult nvhost_nvdec_common::SetNVMAPfd(IoctlSetNvmapFD& params) {
 
 NvResult nvhost_nvdec_common::Submit(IoctlSubmit& params, std::span<u8> data, DeviceFD fd) {
     LOG_DEBUG(Service_NVDRV, "called NVDEC Submit, cmd_buffer_count={}", params.cmd_buffer_count);
+    std::scoped_lock lock{submit_mutex};
     // A channel without a device, as one that is being closed, has nothing to run its lists: fail
     // the submit before it raises the syncpoints' maximum, so the guest gets an error instead of
     // waiting on a threshold nothing will reach.
