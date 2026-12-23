@@ -695,7 +695,7 @@ void CheckFPMemoryFaults() {
             regs[i] = 0x2800 + rand(0x1000);
         }
         std::optional<State> expected;
-        for (const auto [options, recompile] : {std::pair{false, true}, {true, true}, {true, false}}) {
+        for (const auto& [options, recompile] : {std::pair{false, true}, {true, true}, {true, false}}) {
             FastmemFaultEnv env;
             env.code = code;
             A64::UserConfig config{};
