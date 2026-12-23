@@ -26,6 +26,7 @@
 
 #include <fmt/format.h>
 
+#include "video_core/renderer_vulkan/quad_index_table.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/renderer_vulkan/vertex_repack.h"
 
@@ -314,11 +315,11 @@ DrawParams MakeDrawParams(const Tegra::Engines::Maxwell3D::DrawManager::State& d
     // 6 triangle vertices per quad, base vertex is part of the index
     // See BindQuadIndexBuffer for more details
     if (draw_state.topology == Maxwell::PrimitiveTopology::Quads) {
-        params.num_vertices = (params.num_vertices / 4) * 6;
+        params.num_vertices = QuadCount(params.num_vertices, false) * 6;
         params.base_vertex = 0;
         params.is_indexed = true;
     } else if (draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
-        params.num_vertices = (params.num_vertices - 2) / 2 * 6;
+        params.num_vertices = QuadCount(params.num_vertices, true) * 6;
         params.base_vertex = 0;
         params.is_indexed = true;
     }
