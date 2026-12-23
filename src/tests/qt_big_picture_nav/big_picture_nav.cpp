@@ -1131,6 +1131,7 @@ private slots:
             tree.setCurrentIndex(home.model.index(row, 0));
             QApplication::processEvents();
             const auto moved = window.screen()->grabWindow(window.winId()).toImage();
+            QVERIFY(!moved.isNull());
             tree.viewport()->update();
             QApplication::processEvents();
             QCOMPARE(moved, window.screen()->grabWindow(window.winId()).toImage());
@@ -1161,8 +1162,9 @@ private slots:
     void settingsLinkFocus() {
         Preferences prefs({1920, 1080});
         auto& page = prefs.page;
-        ToggleSwitch limit;
-        page.AddSection(1, u"Textures"_s, true);
+        ToggleSwitch filter, limit;
+        SettingsPage::AddRow(page.AddSection(1, u"Textures"_s, true), u"Filter"_s, {}, {},
+                             Color::Info(), &filter);
         SettingsPage::AddRow(page.AddSection(1, u"Frame rate"_s, true), u"Limit"_s, {}, {},
                              Color::Info(), &limit);
         auto* link = SettingsPage::SectionLink(u"Frame rate"_s);
@@ -1179,8 +1181,56 @@ private slots:
         QVERIFY(tab);
         QCOMPARE(tab->text(), u"Frame rate"_s);
         QVERIFY(tab->isChecked());
+        QTRY_VERIFY(tab->isVisible());
         QVERIFY(nav.HandleAction(NavAction::Down));
         QCOMPARE(QApplication::focusWidget(), &limit);
+    }
+
+    void settingsSearchFocus() {
+        Preferences prefs({1920, 1080});
+        auto& page = prefs.page;
+        ToggleSwitch volume;
+        SettingsPage::AddRow(page.AddSection(2, u"Output"_s, true), u"Volume"_s, {}, {},
+                             Color::Info(), &volume);
+        BigPictureNav nav(&prefs);
+        nav.SetEnabled(true);
+        // A page with a single tab doesn't show it.
+        page.SetTab(2, u"Output"_s);
+        QVERIFY(volume.isVisible());
+        QCOMPARE(QApplication::focusWidget(), Button(page, u"Audio"));
+        page.SetCategory(0);
+        auto* search = page.findChild<QLineEdit*>(u"spotlightSettingsSearch"_s);
+        QVERIFY(search);
+        search->setText(u"volume"_s);
+        QApplication::processEvents();
+        QAbstractButton* result = nullptr;
+        for (auto* button : page.findChildren<QAbstractButton*>()) {
+            if (button->isVisible() && button->accessibleName().startsWith(u"Show Volume in")) {
+                result = button;
+            }
+        }
+        QVERIFY(result);
+        result->setFocus(Qt::TabFocusReason);
+        QVERIFY(nav.HandleAction(NavAction::Confirm));
+        QVERIFY(search->text().isEmpty());
+        QTRY_COMPARE(QApplication::focusWidget(), &volume);
+        // A game that is running can lock the setting: the category keeps the focus, or the open
+        // tab if the page shows its tabs.
+        volume.setEnabled(false);
+        const auto open_locked = [&] {
+            search->setText(u"volume"_s);
+            QApplication::processEvents();
+            result->setFocus(Qt::TabFocusReason);
+            QVERIFY(nav.HandleAction(NavAction::Confirm));
+            QTest::qWait(50);
+        };
+        open_locked();
+        QCOMPARE(QApplication::focusWidget(), Button(page, u"Audio"));
+        ToggleSwitch gain;
+        SettingsPage::AddRow(page.AddSection(2, u"Input"_s, true), u"Gain"_s, {}, {}, Color::Info(),
+                             &gain);
+        open_locked();
+        QCOMPARE(QApplication::focusWidget(), Button(page, u"Output"));
     }
 
     void settingsRowInView_data() {

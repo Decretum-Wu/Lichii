@@ -3502,11 +3502,18 @@ void SettingsPage::SetCategory(int category) {
 void SettingsPage::SetTab(int category, const QString& tab) {
     categories[category].active_chip = tab;
     SetCategory(category);
-    if (!IsBigPictureActive() || categories[category].chips == nullptr) {
+    if (!IsBigPictureActive()) {
         return;
     }
     // The link that was pressed is hidden now, and Qt has moved the focus on to the back button.
-    for (auto* chip : static_cast<ChipBar*>(categories[category].chips)->Chips()) {
+    const auto& entry = categories[category];
+    const auto& top = entry.parent == -1 ? entry : categories[entry.parent];
+    if (entry.tab_scroll == nullptr || entry.tab_scroll->isHidden()) {
+        // A page with a single tab doesn't show it.
+        (top.button->isVisible() ? top.button : top.phone_button)->setFocus(Qt::TabFocusReason);
+        return;
+    }
+    for (auto* chip : static_cast<ChipBar*>(entry.chips)->Chips()) {
         if (chip->isChecked()) {
             chip->setFocus(Qt::TabFocusReason);
         }
@@ -3602,7 +3609,19 @@ bool SettingsPage::RefreshCategory(int index) {
                         return;
                     }
                     SetTab(index, tab);
-                    QTimer::singleShot(0, row, [this, row] { scroll->ensureWidgetVisible(row); });
+                    QTimer::singleShot(0, row, [this, row] {
+                        scroll->ensureWidgetVisible(row);
+                        if (!IsBigPictureActive()) {
+                            return;
+                        }
+                        for (auto* control : row->findChildren<QWidget*>()) {
+                            if (control->isVisible() && control->isEnabled() &&
+                                control->focusPolicy() != Qt::NoFocus) {
+                                control->setFocus(Qt::TabFocusReason);
+                                break;
+                            }
+                        }
+                    });
                 });
             }
             if (path) {
