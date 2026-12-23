@@ -91,7 +91,9 @@ private:
     bool FlushPending();
     void SendClearBestEffort();
     bool Pump();
-    bool SendFrame(Opcode opcode, std::string_view body);
+    bool SendFrame(Opcode opcode, std::string_view body,
+                   std::chrono::milliseconds timeout = std::chrono::milliseconds{1000},
+                   bool allow_when_cancelled = false);
     ReadResult ReadFrame(std::chrono::milliseconds first_byte_timeout, Opcode* opcode,
                          std::string* body);
     ReadResult ReadExact(void* data, std::size_t size, TimePoint deadline);

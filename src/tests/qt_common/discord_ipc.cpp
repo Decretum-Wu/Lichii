@@ -24,6 +24,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -90,14 +91,37 @@ struct ScopedEnv {
     }
 };
 
+int CreateUnixStreamSocket() {
+#ifdef SOCK_CLOEXEC
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+#endif
+    if (fd < 0) {
+        return fd;
+    }
+#ifndef SOCK_CLOEXEC
+    const int fd_flags = ::fcntl(fd, F_GETFD, 0);
+    if (fd_flags >= 0) {
+        ::fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
+    }
+#endif
+#ifdef SO_NOSIGPIPE
+    int enable = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof(enable));
+#endif
+    return fd;
+}
+
 struct TempDir {
     fs::path path;
 
     TempDir() {
         static std::atomic<int> counter{0};
-        path = fs::temp_directory_path() /
-               ("lichii_discord_ipc_" + std::to_string(::getpid()) + "_" +
-                std::to_string(++counter));
+        // Keep the base directory short so Unix domain socket paths stay well below macOS's
+        // 104-byte sockaddr_un::sun_path limit.
+        const fs::path base = fs::exists("/tmp") ? fs::path("/tmp") : fs::temp_directory_path();
+        path = base / ("lch_ipc_" + std::to_string(::getpid()) + "_" + std::to_string(++counter));
         fs::remove_all(path);
         fs::create_directories(path);
     }
@@ -109,9 +133,14 @@ struct TempDir {
 };
 
 bool WriteAllFd(int fd, std::string_view data) {
+#ifdef MSG_NOSIGNAL
+    constexpr int send_flags = MSG_NOSIGNAL;
+#else
+    constexpr int send_flags = 0;
+#endif
     std::size_t written = 0;
     while (written < data.size()) {
-        const ssize_t res = ::send(fd, data.data() + written, data.size() - written, MSG_NOSIGNAL);
+        const ssize_t res = ::send(fd, data.data() + written, data.size() - written, send_flags);
         if (res <= 0) {
             return false;
         }
@@ -137,7 +166,7 @@ public:
     explicit FakeUnixDiscordPeer(std::string socket_path_, Options options_ = {})
         : socket_path{std::move(socket_path_)}, options{options_} {
         ::unlink(socket_path.c_str());
-        listen_fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        listen_fd = CreateUnixStreamSocket();
         REQUIRE(listen_fd >= 0);
 
         sockaddr_un addr{};
@@ -201,6 +230,10 @@ private:
             if (client_fd < 0) {
                 return;
             }
+#ifdef SO_NOSIGPIPE
+            int enable = 1;
+            ::setsockopt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof(enable));
+#endif
 
             {
                 std::lock_guard lock{mutex};
@@ -327,13 +360,21 @@ private:
 
 #else
 
+struct FakeWinPeerOptions {
+    bool stall_after_handshake{false};
+    DWORD pipe_buffer_bytes{16384};
+};
+
 class FakeWinDiscordPeer {
 public:
-    explicit FakeWinDiscordPeer(std::string pipe_path_) : pipe_path{std::move(pipe_path_)} {
+    using Options = FakeWinPeerOptions;
+
+    explicit FakeWinDiscordPeer(std::string pipe_path_, Options options_ = {})
+        : pipe_path{std::move(pipe_path_)}, options{options_} {
         const std::wstring wide{pipe_path.begin(), pipe_path.end()};
         pipe = CreateNamedPipeW(wide.c_str(), PIPE_ACCESS_DUPLEX,
-                                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 16384, 16384,
-                                0, nullptr);
+                                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1,
+                                options.pipe_buffer_bytes, options.pipe_buffer_bytes, 0, nullptr);
         REQUIRE(pipe != INVALID_HANDLE_VALUE);
         thread = std::thread{[this] { Serve(); }};
     }
@@ -426,6 +467,12 @@ private:
                     const std::string ready_body =
                         R"({"cmd":"DISPATCH","evt":"READY","data":{"v":1,"user":{"id":"1","username":"fake"}}})";
                     WriteAll(EncodeFrame(1, ready_body));
+                    if (options.stall_after_handshake) {
+                        while (!stop_requested.load()) {
+                            Sleep(10);
+                        }
+                        return;
+                    }
                 } else if (op == 3) {
                     WriteAll(EncodeFrame(4, rec.body));
                 }
@@ -434,6 +481,7 @@ private:
     }
 
     std::string pipe_path;
+    Options options;
     HANDLE pipe{INVALID_HANDLE_VALUE};
     std::atomic<bool> stop_requested{false};
     std::mutex mutex;
@@ -481,6 +529,9 @@ TEST_CASE("Discord IPC discovers native, Flatpak, Vesktop, Snap and TMPDIR socke
     TempDir tmp;
     const fs::path runtime = tmp.path / "runtime";
     const fs::path tmpdir = tmp.path / "tmpdir";
+    fs::create_directories(runtime);
+    fs::create_directories(tmpdir);
+#ifdef __linux__
     const fs::path flatpak_discord = runtime / "app/com.discordapp.Discord";
     const fs::path flatpak_vesktop = runtime / "app/dev.vencord.Vesktop";
     const fs::path flatpak_equibop = runtime / "app/io.github.equicord.equibop";
@@ -490,7 +541,7 @@ TEST_CASE("Discord IPC discovers native, Flatpak, Vesktop, Snap and TMPDIR socke
     fs::create_directories(flatpak_vesktop);
     fs::create_directories(flatpak_equibop);
     fs::create_directories(snap_discord);
-    fs::create_directories(tmpdir);
+#endif
 
     // Non-socket regular file must be ignored.
     {
@@ -499,10 +550,12 @@ TEST_CASE("Discord IPC discovers native, Flatpak, Vesktop, Snap and TMPDIR socke
     }
 
     FakeUnixDiscordPeer native_peer((runtime / "discord-ipc-0").string());
+#ifdef __linux__
     FakeUnixDiscordPeer fp_discord_peer((flatpak_discord / "discord-ipc-0").string());
     FakeUnixDiscordPeer fp_vesktop_peer((flatpak_vesktop / "discord-ipc-0").string());
     FakeUnixDiscordPeer fp_equibop_peer((flatpak_equibop / "discord-ipc-0").string());
     FakeUnixDiscordPeer snap_peer((snap_discord / "discord-ipc-0").string());
+#endif
     FakeUnixDiscordPeer tmp_peer((tmpdir / "discord-ipc-1").string());
 
     ScopedEnv env_xdg("XDG_RUNTIME_DIR", runtime.string());
@@ -593,7 +646,7 @@ TEST_CASE("Discord IPC handles split READY reads, interleaved PINGs, ERROR repli
 
     // Create a stale socket file with no listening server behind it.
     {
-        const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        const int fd = CreateUnixStreamSocket();
         REQUIRE(fd >= 0);
         sockaddr_un addr{};
         addr.sun_family = AF_UNIX;
@@ -741,6 +794,42 @@ TEST_CASE("Discord IPC Windows socket paths and named pipe handshake/activity/cl
     CHECK(nlohmann::json::parse(frames[1].body)["args"]["activity"]["state"] == "Windows Pipe Game");
     CHECK(frames[2].opcode == 1);
     CHECK(nlohmann::json::parse(frames[2].body)["args"]["activity"].is_null());
+}
+
+TEST_CASE("Discord IPC Windows shutdown does not hang when peer stops reading on a full pipe",
+          "[discord_ipc]") {
+    const std::string pipe_path = R"(\.pipelichii-discord-ipc-stall-)" +
+                                  std::to_string(GetCurrentProcessId());
+    FakeWinDiscordPeer::Options opts;
+    opts.stall_after_handshake = true;
+    opts.pipe_buffer_bytes = 256;
+    FakeWinDiscordPeer peer(pipe_path, opts);
+
+    auto shutdown_start = std::chrono::steady_clock::now();
+    {
+        DiscordRPC::Ipc::Client client("1397286652128264252", [pipe_path] {
+            return std::vector<std::string>{pipe_path};
+        });
+        REQUIRE(peer.WaitForFrames(1));
+
+        // Fill the tiny pipe buffer with large activity payloads while the peer never drains it.
+        DiscordRPC::Ipc::Activity activity;
+        activity.state = std::string(120, 'A');
+        activity.details = std::string(120, 'B');
+        activity.large_image = "https://example.invalid/" + std::string(200, 'c') + ".png";
+        activity.large_text = std::string(120, 'D');
+        activity.small_image = "https://example.invalid/" + std::string(200, 'e') + ".png";
+        activity.small_text = std::string(120, 'F');
+        for (int i = 0; i < 4; ++i) {
+            activity.start_timestamp = 1700000000 + i;
+            client.SetActivity(activity);
+            std::this_thread::sleep_for(25ms);
+        }
+
+        shutdown_start = std::chrono::steady_clock::now();
+    }
+    const auto elapsed = std::chrono::steady_clock::now() - shutdown_start;
+    CHECK(elapsed < 1000ms);
 }
 
 #endif

@@ -163,6 +163,7 @@ Client::~Client() {
         std::lock_guard lock{mutex};
         quit = true;
     }
+    socket.Cancel();
     cv.notify_all();
     if (worker.joinable()) {
         worker.join();
@@ -389,7 +390,7 @@ void Client::SendClearBestEffort() {
         {"args", {{"pid", ProcessId()}, {"activity", nullptr}}},
         {"nonce", std::to_string(++nonce)},
     };
-    (void)SendFrame(Opcode::Frame, command.dump());
+    (void)SendFrame(Opcode::Frame, command.dump(), std::chrono::milliseconds{150}, true);
     sent_active = false;
 }
 
@@ -421,7 +422,8 @@ bool Client::Pump() {
     }
 }
 
-bool Client::SendFrame(Opcode opcode, std::string_view body) {
+bool Client::SendFrame(Opcode opcode, std::string_view body, std::chrono::milliseconds timeout,
+                       bool allow_when_cancelled) {
     if (body.size() > MaxFrameSize) {
         return false;
     }
@@ -436,7 +438,7 @@ bool Client::SendFrame(Opcode opcode, std::string_view body) {
         std::memcpy(frame.data() + 8, body.data(), body.size());
     }
 
-    return socket.Write(frame);
+    return socket.Write(frame, timeout, allow_when_cancelled);
 }
 
 Client::ReadResult Client::ReadFrame(std::chrono::milliseconds first_byte_timeout, Opcode* opcode,
