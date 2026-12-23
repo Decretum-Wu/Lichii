@@ -70,6 +70,11 @@ public:
         announce = true;
     }
 
+    // As if a server that only knows the original protocol had taken over the port
+    void StopAnswering() {
+        motors = NO_ANSWER;
+    }
+
     void Forget() {
         std::scoped_lock lock{mutex};
         received.clear();
@@ -274,6 +279,35 @@ TEST_CASE("DSU vibration that ends while the pad is away does not come back", "[
     server.SetMotors(1);
     REQUIRE(WaitFor([&] { return !server.Received().empty(); }, 8s));
     CHECK(server.Last(0) == 0);
+}
+
+TEST_CASE("DSU vibration is not kept for a pad without motors", "[udp_rumble]") {
+    RumbleServer server{0};
+    const auto previous_servers = Settings::values.udp_input_servers.GetValue();
+    SCOPE_EXIT {
+        Settings::values.udp_input_servers.SetValue(previous_servers);
+    };
+    Settings::values.udp_input_servers.SetValue(fmt::format("127.0.0.1:{}", server.Port()));
+    DSU::UDPClient client{"cemuhookudp"};
+    const auto pad = FirstPad(server);
+    REQUIRE(WaitFor([&] { return server.PadRequests() > 0; }, 8s));
+    CHECK(client.SetVibration(pad, Vibration(1.0f, 1.0f)) == DriverResult::NotSupported);
+    CHECK_FALSE(client.HoldsVibration(pad, VibrationSide::Both));
+    server.SetMotors(1);
+    REQUIRE(WaitFor([&] { return client.IsVibrationEnabled(pad); }, 8s));
+    std::this_thread::sleep_for(600ms);
+    CHECK(server.Received().empty());
+
+    // The motors are forgotten once the server doesn't answer for them any more
+    client.SetVibration(pad, Vibration(0.0f, 0.0f));
+    REQUIRE(WaitFor([&] { return server.Last(0) == 0; }, 1s));
+    server.StopAnswering();
+    REQUIRE(WaitFor([&] { return !client.IsVibrationEnabled(pad); }, 12s));
+    std::this_thread::sleep_for(50ms);
+    server.Forget();
+    CHECK(client.SetVibration(pad, Vibration(1.0f, 1.0f)) == DriverResult::NotSupported);
+    std::this_thread::sleep_for(600ms);
+    CHECK(server.Received().empty());
 }
 
 TEST_CASE("DSU vibration ends unless it is requested again", "[udp_rumble]") {
