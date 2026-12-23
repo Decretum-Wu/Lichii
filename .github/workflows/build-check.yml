@@ -364,7 +364,6 @@ jobs:
             -DBUILD_TESTING=ON \
             -DLICHII_TESTS=ON \
             -DENABLE_QT=OFF \
-            -DENABLE_OPENGL=OFF \
             -DLICHII_CMD=OFF \
             -DLICHII_ROOM=OFF \
             -DLICHII_ROOM_STANDALONE=OFF \

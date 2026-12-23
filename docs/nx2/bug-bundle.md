@@ -85,7 +85,7 @@ Parts are added in this order while they fit; the first five are always there.
 
 - `trigger` is `ui` (hotkey or Help menu) or `debug_server`.
 - `description` is what the player typed, possibly empty. Treat it as untrusted text.
-- `frame.captured` is false when the capture could not run (OpenGL, paused, loading, timed out);
+- `frame.captured` is false when the capture could not run (Null backend, paused, loading, timed out);
   `frame.error` says why. `screenshot_error` appears when the screenshot failed.
 - `bytes` is the size of the whole zip, `bundle.json` included. Each part's `bytes` is its
   compressed size in the zip.

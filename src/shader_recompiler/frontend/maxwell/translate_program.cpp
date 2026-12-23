@@ -342,7 +342,7 @@ void AddMeshLines(const ProgramHeader& sph, boost::container::static_vector<u32,
 
 // A tessellation control program's outputs go to tessellation evaluation, never to the
 // rasterizer, so its layer, viewport index and viewport mask stores have no effect. Vulkan has no
-// such outputs there, and the backends would write them to per-vertex arrays without an index:
+// such outputs there, and the backend would write them to per-vertex arrays without an index:
 // remove the stores.
 void RemoveTessellationControlRasterOutputs(IR::Program& program) {
     if (program.stage != Stage::TessellationControl) {
