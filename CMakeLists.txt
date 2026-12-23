@@ -87,6 +87,7 @@ option(ENABLE_UPDATE_CHECKER "Enable update checker (for Qt and Android)" OFF)
 set(LICHII_BUILD_TAG "" CACHE STRING "Published build-N release tag, or nightly for the nightly channel; empty for local builds")
 set(LICHII_BUILD_LABEL "" CACHE STRING "Player-facing release title, independent of the update tag")
 set(LICHII_BUILD_PLATFORM "" CACHE STRING "Release asset platform and variant, such as linux-x86_64-pgo")
+set(LICHII_BUG_REPORT_URL "" CACHE STRING "Server that Report a Bug sends to, such as https://bugs.example.org; empty to only save reports on the PC")
 cmake_dependent_option(LICHII_USE_QT_MULTIMEDIA "Use QtMultimedia for Camera"  OFF "NOT LICHII_USE_BUNDLED_QT" OFF)
 cmake_dependent_option(LICHII_USE_QT_WEB_ENGINE "Use QtWebEngine for web applet implementation" OFF "NOT LICHII_USE_BUNDLED_QT" OFF)
 cmake_dependent_option(LICHII_USE_BUNDLED_QT "Download bundled Qt binaries" "${MSVC}" "ENABLE_QT" OFF)
@@ -303,7 +304,7 @@ cmake_dependent_option(ENABLE_RENHDRUM "Build RenHDrum controller output from so
 option(ENABLE_WEB_SERVICE "Enable web services (telemetry, etc.)" ON)
 option(ENABLE_WIFI_SCAN "Enable WiFi scanning" OFF)
 
-cmake_dependent_option(USE_DISCORD_PRESENCE "Enables Discord Rich Presence" OFF "ENABLE_QT" OFF)
+cmake_dependent_option(USE_DISCORD_PRESENCE "Enables Discord Rich Presence" ON "ENABLE_QT" OFF)
 
 option(LICHII_TESTS "Compile tests" "${BUILD_TESTING}")
 
@@ -638,10 +639,6 @@ if (NOT LICHII_STATIC_ROOM)
 
     if (NOT ANDROID)
         find_package(SDL3)
-    endif()
-
-    if (USE_DISCORD_PRESENCE)
-        find_package(DiscordRPC)
     endif()
 
     if (ENABLE_CUBEB)

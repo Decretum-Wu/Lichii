@@ -68,6 +68,8 @@ add_executable(tests
     core/nx2_debug_server.cpp
     core/nx2_zip.cpp
     core/nx2_bug_bundle_order.cpp
+    core/nx2_report_parts.cpp
+    core/nx2_report_text.cpp
     core/nx2_frames_ahead.cpp
     core/nx2_present_pacer.cpp
     core/nx2_present_queue.cpp
@@ -330,6 +332,7 @@ add_executable(tests
     common/fixed_string_buffer.cpp
     common/fs_iterate.cpp
     common/fs_utf8_path.cpp
+    frontend_common/bug_report_upload.cpp
     frontend_common/install_keys.cpp
     frontend_common/play_time.cpp
     common/game_presets.cpp
@@ -483,6 +486,14 @@ target_link_libraries(syncpoint_publication_tests PRIVATE common Catch2::Catch2W
     ${PLATFORM_LIBRARIES} Threads::Threads)
 add_test(NAME syncpoint_publication_tests COMMAND syncpoint_publication_tests)
 
+add_executable(discord_ipc_tests
+    qt_common/discord_ipc.cpp
+    ../qt_common/discord/ipc/discord_ipc.cpp
+    ../qt_common/discord/ipc/discord_socket.cpp)
+target_link_libraries(discord_ipc_tests PRIVATE common nlohmann_json::nlohmann_json
+    Catch2::Catch2WithMain ${PLATFORM_LIBRARIES} Threads::Threads)
+add_test(NAME discord_ipc_tests COMMAND discord_ipc_tests)
+
 add_executable(texture_conversion_oom_tests
     video_core/texture_conversion_oom.cpp
     ../video_core/textures/astc.cpp
@@ -496,6 +507,7 @@ if (TARGET dynarmic::dynarmic)
     target_sources(tests PRIVATE core/jit_rsqrt_estimate.cpp)
     target_sources(tests PRIVATE core/jit_block_links.cpp core/jit_codegen_options.cpp
         core/jit_recip_estimate.cpp
+        core/jit_fp_memory.cpp
         core/jit_fp_to_fixed.cpp
         core/jit_ordered_loads.cpp core/jit_round_int.cpp core/jit_vector_round_int16.cpp
         core/window_trace.cpp)

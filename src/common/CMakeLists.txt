@@ -45,8 +45,14 @@ add_library(
     dkb_cpu_trace.h
     jit_symbols.cpp
     jit_symbols.h
+    code_module.cpp
+    code_module.h
+    nx2_activity.cpp
+    nx2_activity.h
+    nx2_module_table.h
     nx2_sampler.cpp
     nx2_sampler.h
+    nx2_stack_snapshot.cpp
     dynamic_library.cpp
     dynamic_library.h
     elf.h
