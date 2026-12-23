@@ -848,7 +848,7 @@ jobs:
               echo "::warning::Could not capture PGO build output for the job summary"
             fi
           else
-            cmake --build build/release --target $targets --parallel
+            cmake --build build/release --target $targets --parallel -- -k 0
           fi
           ccache --show-stats
           ccache --evict-older-than "$(( $(date +%s) - start + 60 ))s"
