@@ -60,7 +60,9 @@ nvhost_nvdec_common::nvhost_nvdec_common(Core::System& system_, NvCore::Containe
     : nvdevice{system_}, host1x{system_.Host1x()}, core{core_},
       syncpoint_manager{core.GetSyncpointManager()}, nvmap{core.GetNvMapFile()},
       channel_type{channel_type_} {
-    auto& syncpts_accumulated = core.Host1xDeviceFile().syncpts_accumulated;
+    auto& device_file = core.Host1xDeviceFile();
+    std::scoped_lock lock{device_file.syncpts_mutex};
+    auto& syncpts_accumulated = device_file.syncpts_accumulated;
     if (syncpts_accumulated.empty()) {
         channel_syncpoint = syncpoint_manager.AllocateSyncpoint(false);
     } else {
@@ -70,7 +72,9 @@ nvhost_nvdec_common::nvhost_nvdec_common(Core::System& system_, NvCore::Containe
 }
 
 nvhost_nvdec_common::~nvhost_nvdec_common() {
-    core.Host1xDeviceFile().syncpts_accumulated.push_back(channel_syncpoint);
+    auto& device_file = core.Host1xDeviceFile();
+    std::scoped_lock lock{device_file.syncpts_mutex};
+    device_file.syncpts_accumulated.push_back(channel_syncpoint);
 }
 
 NvResult nvhost_nvdec_common::SetNVMAPfd(IoctlSetNvmapFD& params) {
