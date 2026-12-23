@@ -428,6 +428,7 @@ public:
     } temporal_history;
 
     std::optional<DepthStencilPackPass> depth_stencil_pack_pass;
+    std::optional<DepthStencilReinterpretPass> depth_stencil_reinterpret_pass;
     std::optional<ASTCDecoderPass> astc_decoder_pass;
     std::optional<BcEncoderPass> bc_encoder_pass;
     std::optional<AstcBcPass> astc_bc_pass;

@@ -26,6 +26,7 @@
 #include "video_core/host_shaders/queries_prefix_scan_sum_nosubgroups_comp_spv.h"
 #include "video_core/host_shaders/resolve_conditional_render_comp_spv.h"
 #include "video_core/host_shaders/vulkan_depth_stencil_pack_comp_spv.h"
+#include "video_core/host_shaders/vulkan_depth_stencil_reinterpret_comp_spv.h"
 #include "video_core/host_shaders/vulkan_quad_indexed_comp_spv.h"
 #include "video_core/host_shaders/vulkan_uint8_comp_spv.h"
 #include "video_core/host_shaders/vulkan_vertex_repack_comp_spv.h"
@@ -451,6 +452,58 @@ void DepthStencilPackPass::Pack(VkBuffer buffer, VkDeviceSize depth_offset,
             cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
             cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
             cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, constants);
+            cmdbuf.Dispatch(groups, 1, 1);
+        });
+    }
+}
+
+DepthStencilReinterpretPass::DepthStencilReinterpretPass(
+    const Device& device_, Scheduler& scheduler_, DescriptorPool& descriptor_pool,
+    ComputePassDescriptorQueue& compute_pass_descriptor_queue_)
+    : ComputePass(device_, scheduler_, descriptor_pool, INPUT_OUTPUT_DESCRIPTOR_SET_BINDINGS,
+                  INPUT_OUTPUT_DESCRIPTOR_UPDATE_TEMPLATE, INPUT_OUTPUT_BANK_INFO,
+                  COMPUTE_PUSH_CONSTANT_RANGE<2 * sizeof(u32)>,
+                  VULKAN_DEPTH_STENCIL_REINTERPRET_COMP_SPV),
+      scheduler{scheduler_}, compute_pass_descriptor_queue{compute_pass_descriptor_queue_} {}
+
+void DepthStencilReinterpretPass::Stage(VkBuffer buffer, VkDeviceSize input_offset,
+                                        VkDeviceSize output_offset, VkDeviceSize texels,
+                                        bool expand) {
+    if (texels == 0) {
+        return;
+    }
+    struct Parameters {
+        u32 texels;
+        u32 expand;
+    };
+    constexpr VkDeviceSize texels_per_group = 64 * 4;
+    const VkDeviceSize input_stride = expand ? 4 : 8;
+    const VkDeviceSize output_stride = expand ? 8 : 4;
+    const auto alignment = (std::max)(device.GetStorageBufferAlignment(), VkDeviceSize{8});
+    const auto max_texels = (std::min)(device.GetMaxStorageBufferRange() / 8,
+                                       device.GetMaxComputeWorkGroupCount()[0] * texels_per_group);
+    const VkDeviceSize limit =
+        (std::max)(Common::AlignDown(static_cast<VkDeviceSize>(max_texels), alignment),
+                   texels_per_group);
+    for (VkDeviceSize base = 0; base < texels; base += limit) {
+        const auto count = (std::min)(texels - base, limit);
+        compute_pass_descriptor_queue.Acquire(scheduler, 2);
+        compute_pass_descriptor_queue.AddBuffer(buffer, input_offset + base * input_stride,
+                                                count * input_stride);
+        compute_pass_descriptor_queue.AddBuffer(buffer, output_offset + base * output_stride,
+                                                count * output_stride);
+        const void* const data = compute_pass_descriptor_queue.UpdateData();
+        const Parameters uniforms{
+            .texels = static_cast<u32>(count),
+            .expand = expand ? 1u : 0u,
+        };
+        const auto groups = static_cast<u32>(Common::DivCeil(count, texels_per_group));
+        scheduler.Record([this, data, uniforms, groups](vk::CommandBuffer cmdbuf) {
+            const VkDescriptorSet set = descriptor_allocator.Commit();
+            device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, data);
+            cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
+            cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
+            cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, uniforms);
             cmdbuf.Dispatch(groups, 1, 1);
         });
     }

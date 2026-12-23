@@ -88,6 +88,22 @@ private:
     ComputePassDescriptorQueue& descriptor_queue;
 };
 
+/// Expands a tightly packed 32-bit depth plane into 8-byte texels [depth, 0], or extracts the
+/// depth words back out of 8-byte texels (ReinterpretImage staging of D32_FLOAT_S8_UINT).
+class DepthStencilReinterpretPass final : public ComputePass {
+public:
+    DepthStencilReinterpretPass(const Device& device, Scheduler& scheduler,
+                                DescriptorPool& descriptor_pool, ComputePassDescriptorQueue& queue);
+    /// Stages `texels` texels between `input_offset` (4 bytes each when expanding, 8 when not)
+    /// and `output_offset` (8 bytes each when expanding, 4 when not) of `buffer`.
+    void Stage(VkBuffer buffer, VkDeviceSize input_offset, VkDeviceSize output_offset,
+               VkDeviceSize texels, bool expand);
+
+private:
+    Scheduler& scheduler;
+    ComputePassDescriptorQueue& compute_pass_descriptor_queue;
+};
+
 class Uint8Pass final : public ComputePass {
 public:
     explicit Uint8Pass(const Device& device_, Scheduler& scheduler_,
