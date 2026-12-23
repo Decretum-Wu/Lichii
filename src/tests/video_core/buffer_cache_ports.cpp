@@ -388,6 +388,18 @@ struct BufferCacheTestAccess {
         cache.BindGraphicsStorageBuffer(stage, 0, 0, offset, written);
         return cache.channel_state->storage_buffers[stage][0];
     }
+    static bool CaptureConstants(Tegra::Engines::KeplerCompute& engine) {
+        engine.launch_constants.resize(1);
+        return engine.launch_constants.front().Capture(engine.launch_description,
+                                                       engine.memory_manager);
+    }
+    static Binding BindPacked(Cache& cache, bool replay) {
+        auto& engine = *cache.kepler_compute;
+        engine.replay_constants = replay ? &engine.launch_constants.front() : nullptr;
+        cache.BindComputeStorageBuffer(0, 0, 0, true, ~0U, {}, true);
+        engine.replay_constants = nullptr;
+        return cache.channel_state->compute_storage_buffers[0];
+    }
     template <class C>
     static BufferId Add(C& cache, DAddr address, u32 size, bool mapped = false) {
         const auto id = cache.slot_buffers.insert(cache.runtime, address, size, mapped);
@@ -875,6 +887,31 @@ TEST_CASE("Storage binding cache does not reuse a destroyed address space", "[bu
     REQUIRE(f.memory->MapSerial() == serial);
     REQUIRE(f.memory->GetID() != owner);
     REQUIRE(f.Bind(true).device_addr == 0x30000);
+}
+
+TEST_CASE("Deferred compute binds the packed descriptor captured before cbuf reuse",
+          "[buffer_ports]") {
+    Fixture f;
+    Tegra::Control::ChannelState state{0};
+    state.memory_manager = &*f.memory;
+    state.payload.emplace(f.system, *f.memory, state);
+    f.cache->CreateChannel(state);
+    f.cache->BindToChannel(state.bind_id);
+    auto& engine = state.payload->kepler_compute;
+    auto& launch = engine.launch_description;
+    launch.const_buffer_enable_mask.Assign(1);
+    launch.const_buffer_config[0].address_low = 0x100000;
+    launch.const_buffer_config[0].size.Assign(16);
+    f.Descriptor((0x102000ULL >> 4) | (0x10ULL << 45), 0);
+    REQUIRE(Access::CaptureConstants(engine));
+    f.Descriptor((0x104000ULL >> 4) | (0x20ULL << 45), 0);
+
+    const auto replay = Access::BindPacked(*f.cache, true);
+    CHECK(replay.device_addr == 0x12000);
+    CHECK(replay.size == 0x100);
+    const auto live = Access::BindPacked(*f.cache, false);
+    CHECK(live.device_addr == 0x14000);
+    CHECK(live.size == 0x200);
 }
 
 TEST_CASE("Native NVN descriptor slots extend read-only bindings to their declared size",

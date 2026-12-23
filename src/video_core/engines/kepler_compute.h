@@ -32,6 +32,7 @@ class System;
 }
 
 namespace VideoCommon {
+struct BufferCacheTestAccess;
 class GpuSplit;
 }
 
@@ -69,6 +70,7 @@ extern std::atomic<u32> g_nx2_trace_draws_after_upscale;
     (offsetof(Tegra::Engines::KeplerCompute::LaunchParams, field_name) / sizeof(u32))
 
 class KeplerCompute final : public EngineInterface {
+    friend struct ::VideoCommon::BufferCacheTestAccess;
     friend struct ::VideoCommon::GpuTrace::StateAccess;
 
 public:
