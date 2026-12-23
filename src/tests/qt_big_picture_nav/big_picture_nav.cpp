@@ -1102,6 +1102,31 @@ private slots:
         QCOMPARE(QApplication::focusWidget(), prefs.switches.first());
     }
 
+    void settingsLinkFocus() {
+        Preferences prefs({1920, 1080});
+        auto& page = prefs.page;
+        ToggleSwitch limit;
+        page.AddSection(1, u"Textures"_s, true);
+        SettingsPage::AddRow(page.AddSection(1, u"Frame rate"_s, true), u"Limit"_s, {}, {},
+                             Color::Info(), &limit);
+        auto* link = SettingsPage::SectionLink(u"Frame rate"_s);
+        connect(link, &QAbstractButton::clicked, &page, [&] { page.SetTab(1, u"Frame rate"_s); });
+        page.AddSection(0, u"Quick"_s, false, link);
+        QApplication::processEvents();
+        BigPictureNav nav(&prefs);
+        nav.SetEnabled(true);
+        QVERIFY(link->isVisible());
+        link->setFocus(Qt::TabFocusReason);
+        QVERIFY(nav.HandleAction(NavAction::Confirm));
+        QVERIFY(!link->isVisible());
+        auto* tab = qobject_cast<QAbstractButton*>(QApplication::focusWidget());
+        QVERIFY(tab);
+        QCOMPARE(tab->text(), u"Frame rate"_s);
+        QVERIFY(tab->isChecked());
+        QVERIFY(nav.HandleAction(NavAction::Down));
+        QCOMPARE(QApplication::focusWidget(), &limit);
+    }
+
     void settingsRowInView_data() {
         QTest::addColumn<QSize>("size");
         QTest::newRow("TV") << QSize(1920, 1080);

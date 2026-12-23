@@ -3502,6 +3502,15 @@ void SettingsPage::SetCategory(int category) {
 void SettingsPage::SetTab(int category, const QString& tab) {
     categories[category].active_chip = tab;
     SetCategory(category);
+    if (!IsBigPictureActive() || categories[category].chips == nullptr) {
+        return;
+    }
+    // The link that was pressed is hidden now, and Qt has moved the focus on to the back button.
+    for (auto* chip : static_cast<ChipBar*>(categories[category].chips)->Chips()) {
+        if (chip->isChecked()) {
+            chip->setFocus(Qt::TabFocusReason);
+        }
+    }
 }
 
 void SettingsPage::SetSearchAliases(const QString& key, const QStringList& aliases) {
