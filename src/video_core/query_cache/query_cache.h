@@ -316,8 +316,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     if (!is_fence && !Settings::IsGPULevelHigh() && counter_type == QueryType::Payload) {
         // Synced by value: a query freed here could be built again before the sync reads it.
         const u64 timestamp = has_timestamp ? impl->gpu.GetTicks() : 0;
-        const bool defer = has_timestamp && !mirrored && Settings::CurrentProgramIsSwitch2();
-        WriteImmediate(addr, cpu_addr, payload, has_timestamp, mirrored, timestamp, defer);
+        WriteImmediate(addr, cpu_addr, payload, has_timestamp, mirrored, timestamp);
         streamer->AddSyncValue(cpu_addr, payload, has_timestamp ? 8 : 4);
         return;
     }
@@ -492,14 +491,13 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
 
 template <typename Traits>
 void QueryCacheBase<Traits>::WriteImmediate(GPUVAddr addr, DAddr cpu_addr, u32 payload,
-                                            bool has_timestamp, bool mirrored, u64 timestamp,
-                                            bool defer_timestamp) {
+                                            bool has_timestamp, bool mirrored, u64 timestamp) {
     if (auto& split = VideoCommon::GpuSplit::Get(); split.Guarding()) {
         split.NotePayloadAhead();
     }
     FinishReads(cpu_addr, has_timestamp ? 16 : 4);
-    // Back-thread payloads queue their own sync, but also supersede older timestamps.
     const u64 size = has_timestamp ? 16 : 4;
+    const bool defer_timestamp = has_timestamp && !mirrored && Settings::CurrentProgramIsSwitch2();
     if (defer_timestamp || (has_pending_timestamps.load(std::memory_order_acquire) &&
                             page_filter.Any(cpu_addr, size))) {
         std::scoped_lock lock(cache_mutex);

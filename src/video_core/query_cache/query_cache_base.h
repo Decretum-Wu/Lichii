@@ -276,7 +276,7 @@ public:
     /// Any thread: a payload release with no fence flag below High accuracy, written now (on the
     /// back with EDEN_NX2_RENDER_PAYLOAD_E). The caller syncs its value to the host.
     void WriteImmediate(GPUVAddr addr, DAddr cpu_addr, u32 payload, bool has_timestamp,
-                        bool mirrored, u64 timestamp, bool defer_timestamp = false);
+                        bool mirrored, u64 timestamp);
     /// GPURender: the host sync of a value WriteImmediate wrote, at the next NotifyWFI.
     void AddPayloadSync(DAddr address, u64 value, u64 size);
 

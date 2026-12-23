@@ -4417,6 +4417,12 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
         const bool mirrored = True(flags & VideoCommon::QueryPropertiesFlags::Nx2Mirror);
         const u64 size = wide ? 16 : 4;
         const u64 timestamp = wide ? gpu.GetTicks() : 0;
+        if (wide && !mirrored) {
+            query_cache.page_filter.Mark(*cpu_addr, size);
+            if (GpuSplit::QuerySyncOnBack()) {
+                query_sync_lent_only = true;
+            }
+        }
         auto& split = GpuSplit::Get();
         VideoCommon::Nx2FastDraw::NoteSync();
         const bool read_dl = VideoCore::ReadDownloadsMayCover(*cpu_addr, size);
@@ -4429,7 +4435,8 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
             split.NotePendingPayloadWrite(*cpu_addr, size);
             PostRenderOp(GpuSplit::PostedOp::PayloadWrite,
                          [this, gpu_addr, addr = *cpu_addr, payload, wide, mirrored, timestamp] {
-                             query_cache.WriteImmediate(gpu_addr, addr, payload, wide, mirrored, timestamp);
+                             query_cache.WriteImmediate(gpu_addr, addr, payload, wide, mirrored,
+                                                        timestamp);
                          });
             split.MarkGuestWrite();
         } else {
@@ -4444,9 +4451,6 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
             }
         }
         back_payload_sync.push_back({*cpu_addr, payload, wide ? u64{8} : u64{4}});
-        if (wide && !mirrored) {
-            back_payload_sync.push_back({*cpu_addr + 8, timestamp, sizeof(timestamp)});
-        }
         return;
     }
     if (type == VideoCommon::QueryType::ZPassPixelCount64 &&

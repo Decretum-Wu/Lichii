@@ -20,6 +20,8 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include "common/page_table.h"
+#include "common/scope_exit.h"
+#include "common/settings.h"
 #include "core/core.h"
 #include "core/device_memory.h"
 #include "core/hle/kernel/k_process.h"
@@ -34,6 +36,7 @@
 #include "video_core/control/channel_state.h"
 #include "video_core/gpu.h"
 #include "video_core/nx2_owed_words.h"
+#include "video_core/query_cache/query_cache.h"
 #include "video_core/renderer_null/null_rasterizer.h"
 
 namespace {
@@ -654,6 +657,25 @@ struct BasicFixture {
 
 using Fixture = BasicFixture<Runtime, Cache>;
 
+struct PayloadRuntime {
+    using RuntimeType = PayloadRuntime;
+    static constexpr DAddr Base = 0x10000;
+    std::array<u64, 2> host{};
+    VideoCommon::GuestStreamer<PayloadRuntime> streamer{0, *this};
+
+    VideoCommon::StreamerInterface* GetStreamerInterface(VideoCommon::QueryType type) {
+        return type == VideoCommon::QueryType::Payload ? &streamer : nullptr;
+    }
+    void Barriers(bool) {}
+    void Bind3DEngine(Tegra::Engines::Maxwell3D*) {}
+    template <typename T>
+    void SyncValues(std::span<T> values) {
+        for (const auto& value : values) {
+            host.at((value.address - Base) / sizeof(u64)) = value.value;
+        }
+    }
+};
+
 void SetEnv(const char* name, const char* value) {
 #ifdef _WIN32
     _putenv_s(name, value ? value : "");
@@ -887,6 +909,50 @@ TEST_CASE("Storage binding cache does not reuse a destroyed address space", "[bu
     REQUIRE(f.memory->MapSerial() == serial);
     REQUIRE(f.memory->GetID() != owner);
     REQUIRE(f.Bind(true).device_addr == 0x30000);
+}
+
+TEST_CASE("Inline writes supersede pending payload timestamps before or after handoff",
+          "[buffer_ports][query_cache]") {
+    Fixture f;
+    const bool previous = Settings::CurrentProgramIsSwitch2();
+    SCOPE_EXIT { Settings::SetCurrentProgramIsSwitch2(previous); };
+    Settings::SetCurrentProgramIsSwitch2(true);
+    constexpr DAddr base = PayloadRuntime::Base;
+    constexpr u64 timestamp = 0x12345678;
+    constexpr u64 replacement = 0xfeedfacecafebabeULL;
+    for (const bool posted : {false, true}) {
+        for (const bool sync_on_back : {false, true}) {
+            CAPTURE(posted, sync_on_back);
+            PayloadRuntime runtime;
+            VideoCommon::QueryCacheBase<PayloadRuntime> queries{f.gpu, f.rasterizer, f.device,
+                                                               runtime};
+            const auto handoff = [&] {
+                if (sync_on_back) {
+                    runtime.host[0] = 42;
+                } else {
+                    queries.AddPayloadSync(base, 42, 8);
+                }
+            };
+            queries.WriteImmediate(0x100000, base, 42, true, false, timestamp);
+            handoff();
+            queries.NotifyWFI();
+            REQUIRE(runtime.host[1] == timestamp);
+
+            queries.WriteImmediate(0x100000, base, 42, true, false, timestamp);
+            if (!posted) {
+                handoff();
+            }
+            runtime.host[1] = replacement;
+            queries.InvalidateRegion(base + 8, sizeof(replacement));
+            if (posted) {
+                handoff();
+            }
+            queries.NotifyWFI();
+            CHECK(runtime.host[0] == 42);
+            CHECK(runtime.host[1] == replacement);
+            CHECK_FALSE(queries.HasPendingSync());
+        }
+    }
 }
 
 TEST_CASE("Deferred compute binds the packed descriptor captured before cbuf reuse",
