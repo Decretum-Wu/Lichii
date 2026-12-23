@@ -759,15 +759,22 @@ struct Memory::Impl {
         for (u64 page = page_begin; page != page_end; ++page) {
             auto& state = page_watch_states.GetUnchecked(page);
             const u8 value = state.load(std::memory_order_relaxed);
-            if (value < WatchHoldAfter) {
-                state.store(value + 1, std::memory_order_relaxed);
-                continue;
+            if ((value & WatchHeld) == 0) {
+                if (current_page_table->entries[page].Type() !=
+                    Common::PageType::RasterizerCachedMemory) {
+                    // Uncached already, and not protected then: there is nothing to keep.
+                    continue;
+                }
+                if (value < WatchHoldAfter) {
+                    state.store(value + 1, std::memory_order_relaxed);
+                    continue;
+                }
+                if (Common::HostPageSize != LICHII_PAGESIZE) {
+                    // It would keep its neighbours in the same host page protected too.
+                    continue;
+                }
+                state.store(value | WatchHeld, std::memory_order_relaxed);
             }
-            if (Common::HostPageSize != LICHII_PAGESIZE) {
-                // It would keep its neighbours in the same host page protected too.
-                continue;
-            }
-            state.store(value | WatchHeld, std::memory_order_relaxed);
             protect_run(run_begin, page);
             run_begin = page + 1;
         }

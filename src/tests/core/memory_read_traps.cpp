@@ -114,6 +114,34 @@ TEST_CASE("Memory keeps the protection of pages that are cached over and over", 
     REQUIRE_FALSE(readable(1));
 }
 
+TEST_CASE("Memory protects a cached page again after it was uncached twice", "[core]") {
+    ScopedSystemTestContext context;
+    const bool prev_reactive = Settings::values.use_reactive_flushing.GetValue();
+    SCOPE_EXIT { Settings::values.use_reactive_flushing.SetValue(prev_reactive); };
+    Settings::values.use_reactive_flushing.SetValue(true);
+
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process{system.Kernel()};
+    SCOPE_EXIT { system.Kernel().UnregisterKernelObject(&process); };
+
+    constexpr u64 base = 0x4000;
+    constexpr u64 page_size = Core::Memory::LICHII_PAGESIZE;
+    SetupProcessMemory(system, process, base, page_size, 0x40000, true);
+    auto& memory = process.GetMemory();
+    const u8* const page = process.GetPageTable().GetImpl().fastmem_arena + base;
+
+    memory.RasterizerMarkRegionCached(base, page_size, true);
+    memory.RasterizerMarkRegionCached(base, page_size, false);
+    // Two GPU mappings of one guest page can both stop caching it.
+    for (int i = 0; i < 32; ++i) {
+        memory.RasterizerMarkRegionCached(base, page_size, true);
+        REQUIRE_FALSE(IsHostReadable(page));
+        memory.RasterizerMarkRegionCached(base, page_size, false);
+        memory.RasterizerMarkRegionCached(base, page_size, false);
+    }
+}
+
 TEST_CASE("Memory preserves armed software read traps across uncache and recache", "[core]") {
     ScopedSystemTestContext context;
     const bool prev_reactive = Settings::values.use_reactive_flushing.GetValue();
