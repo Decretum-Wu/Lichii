@@ -3502,14 +3502,15 @@ bool TextureCache<P>::PrepareComputeStorageWrite(BufferType dst_buffer, u64 dst_
         if (covered.empty()) {
             return false;
         }
+        std::ranges::sort(covered, [&](ImageId lhs, ImageId rhs) {
+            return slot_images[lhs].guest_size_bytes > slot_images[rhs].guest_size_bytes;
+        });
+        boost::container::small_vector<ImageId, 4> prepared;
         bool recorded = false;
         for (const ImageId image_id : covered) {
             Image& image = slot_images[image_id];
             const bool subsumed_by_alias =
-                std::ranges::any_of(covered, [&](ImageId other_id) {
-                    if (other_id == image_id) {
-                        return false;
-                    }
+                std::ranges::any_of(prepared, [&](ImageId other_id) {
                     const Image& other = slot_images[other_id];
                     if (other.guest_size_bytes <= image.guest_size_bytes) {
                         return false;
@@ -3521,22 +3522,23 @@ bool TextureCache<P>::PrepareComputeStorageWrite(BufferType dst_buffer, u64 dst_
             if (subsumed_by_alias) {
                 continue;
             }
-            const bool has_newer_gpu_alias =
+            const bool has_newer_clean_alias =
                 !image.aliased_images.empty() &&
                 image.newest_alias_tick > image.modification_tick &&
                 std::ranges::any_of(image.aliased_images, [&](const AliasedImage& alias) {
                     const Image& other = slot_images[alias.id];
                     return other.modification_tick > image.modification_tick &&
-                           True(other.flags & ImageFlagBits::GpuModified) &&
                            False(other.flags &
-                                 (ImageFlagBits::CpuModified | ImageFlagBits::GuestReplacedContents));
+                                 (ImageFlagBits::CpuModified | ImageFlagBits::GuestReplacedContents |
+                                  ImageFlagBits::Unbacked));
                 });
-            if (True(image.flags & ImageFlagBits::GuestReplacedContents) && !has_newer_gpu_alias) {
+            if (True(image.flags & ImageFlagBits::GuestReplacedContents) &&
+                !has_newer_clean_alias) {
                 continue;
             }
             if (True(image.flags & ImageFlagBits::CpuModified)) {
                 if (image.dirty_ranges.empty() && image.dirty_layers.empty() &&
-                    !has_newer_gpu_alias) {
+                    !has_newer_clean_alias) {
                     continue;
                 }
                 RefreshContents(image, image_id);
@@ -3544,7 +3546,7 @@ bool TextureCache<P>::PrepareComputeStorageWrite(BufferType dst_buffer, u64 dst_
                     continue;
                 }
             }
-            if (has_newer_gpu_alias) {
+            if (has_newer_clean_alias) {
                 bool alias_refresh_failed = false;
                 for (const AliasedImage& alias : image.aliased_images) {
                     Image& other = slot_images[alias.id];
@@ -3568,6 +3570,7 @@ bool TextureCache<P>::PrepareComputeStorageWrite(BufferType dst_buffer, u64 dst_
             const u64 img_offset = dst_offset + (image.cpu_addr - device_addr);
             if (runtime.CopyImageToBufferForCompute(image, dst_buffer, img_offset,
                                                     image.guest_size_bytes)) {
+                prepared.push_back(image_id);
                 recorded = true;
             }
         }
@@ -3606,15 +3609,16 @@ void TextureCache<P>::SyncComputeStorageWrite(BufferType src_buffer, u64 src_off
         if (covered.empty()) {
             return;
         }
+        std::ranges::sort(covered, [&](ImageId lhs, ImageId rhs) {
+            return slot_images[lhs].guest_size_bytes > slot_images[rhs].guest_size_bytes;
+        });
+        boost::container::small_vector<ImageId, 4> synced;
         for (const ImageId image_id : covered) {
             Image& image = slot_images[image_id];
-            // If a strictly larger covered alias is also being synced, let SynchronizeAliases
+            // If a strictly larger covered alias was already synced, let SynchronizeAliases
             // propagate its updated contents rather than unswizzling the smaller alias separately.
             const bool subsumed_by_alias =
-                std::ranges::any_of(covered, [&](ImageId other_id) {
-                    if (other_id == image_id) {
-                        return false;
-                    }
+                std::ranges::any_of(synced, [&](ImageId other_id) {
                     const Image& other = slot_images[other_id];
                     if (other.guest_size_bytes <= image.guest_size_bytes) {
                         return false;
@@ -3632,6 +3636,7 @@ void TextureCache<P>::SyncComputeStorageWrite(BufferType src_buffer, u64 src_off
                                                       image.guest_size_bytes)) {
                 continue;
             }
+            synced.push_back(image_id);
             ClearStale(image.cpu_addr, image.guest_size_bytes);
             image.flags &= ~(ImageFlagBits::CpuModified | ImageFlagBits::GuestReplacedContents);
             image.dirty_ranges.clear();
