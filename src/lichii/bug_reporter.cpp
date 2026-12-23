@@ -65,7 +65,7 @@ void BugReporter::Open() {
         card->show();
         return;
     }
-    const bool can_send = !server.empty();
+    const bool can_send = CanSend();
     const bool game = system.IsPoweredOn();
     dialog = new BugReportDialog(
         {.can_send = can_send,

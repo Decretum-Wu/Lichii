@@ -37,6 +37,10 @@ public:
     BugReporter(Core::System& system, QWidget* area, QWidget* window);
     ~BugReporter() override;
 
+    /// False in a build without a report server, which only saves the ZIP.
+    bool CanSend() const {
+        return !server.empty();
+    }
     void Open();
     /// The game is about to stop: the report goes on with what it has.
     void StopCapture();
