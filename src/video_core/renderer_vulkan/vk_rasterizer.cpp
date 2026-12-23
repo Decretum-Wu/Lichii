@@ -3689,6 +3689,18 @@ void RasterizerVulkan::CollectComputeStorageWrites(ComputeStorageWrites& writes)
         });
 }
 
+bool RasterizerVulkan::PrepareComputeStorageWrites(const ComputeStorageWrites& writes) {
+    bool recorded = false;
+    for (const ComputeStorageWrite& write : writes) {
+        if (texture_cache.PrepareComputeStorageWrite(write.buffer, write.buffer_offset,
+                                                     write.device_addr, write.gpu_addr, write.size,
+                                                     write.exact_size)) {
+            recorded = true;
+        }
+    }
+    return recorded;
+}
+
 void RasterizerVulkan::SyncComputeStorageWrites(const ComputeStorageWrites& writes) {
     for (const ComputeStorageWrite& write : writes) {
         texture_cache.SyncComputeStorageWrite(write.buffer, write.buffer_offset, write.device_addr,
@@ -3912,6 +3924,7 @@ void RasterizerVulkan::PlayUnlentDispatch(UnlentDispatch& dispatch) {
     // marked.
     const bool marking_effects =
         direct && oot_effects_frame == render_trace_frame && OcarinaTemporalEnabled();
+    const bool defer_bind = marking_effects || !dispatch.written_storage_buffers.empty();
     ComputePipeline::BindCommand deferred_bind;
     bool configured;
     {
@@ -3919,7 +3932,7 @@ void RasterizerVulkan::PlayUnlentDispatch(UnlentDispatch& dispatch) {
         configured = pipeline->ConfigureRender(dispatch.half, dispatch.pools, scheduler,
                                                texture_cache, buffer_cache_runtime,
                                                buffer_cache.DeviceMemory(),
-                                               marking_effects ? &deferred_bind : nullptr);
+                                               defer_bind ? &deferred_bind : nullptr);
     }
     if (!configured) {
         split.NoteUnlentDispatchFailed();
@@ -3938,9 +3951,14 @@ void RasterizerVulkan::PlayUnlentDispatch(UnlentDispatch& dispatch) {
             // An unmapped argument address on a nullDescriptor device (Fritchii 763871b779).
             return;
         }
+        const bool prepared_storage = PrepareComputeStorageWrites(dispatch.written_storage_buffers);
         scheduler.TraceComputePipeline(pipeline->ShaderHash());
-        scheduler.Record([this, pipeline, buffer, offset](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([this, pipeline, buffer, offset,
+                          bind = std::move(deferred_bind)](vk::CommandBuffer cmdbuf) {
             RecordDispatchBarrier(cmdbuf);
+            if (bind) {
+                bind(cmdbuf);
+            }
             if (!pipeline->IsBound()) {
                 return;
             }
@@ -3948,6 +3966,9 @@ void RasterizerVulkan::PlayUnlentDispatch(UnlentDispatch& dispatch) {
                                    [&] { cmdbuf.DispatchIndirect(buffer, offset); });
         });
         SyncComputeStorageWrites(dispatch.written_storage_buffers);
+        if (prepared_storage) {
+            scheduler.InvalidateState();
+        }
         if (dispatch.publish_collision_index) {
             texture_cache.PublishComputeCollisionImage(*dispatch.publish_collision_index);
         }
@@ -3963,6 +3984,7 @@ void RasterizerVulkan::PlayUnlentDispatch(UnlentDispatch& dispatch) {
         }
         return;
     }
+    const bool prepared_storage = PrepareComputeStorageWrites(dispatch.written_storage_buffers);
     bool marked_effects = false;
     if (marking_effects) {
         scheduler.Record([](vk::CommandBuffer cmdbuf) { RecordDispatchBarrier(cmdbuf); });
@@ -3990,7 +4012,7 @@ void RasterizerVulkan::PlayUnlentDispatch(UnlentDispatch& dispatch) {
                                [&] { cmdbuf.Dispatch(grid[0], grid[1], grid[2]); });
     });
     SyncComputeStorageWrites(dispatch.written_storage_buffers);
-    if (marked_effects) {
+    if (marked_effects || prepared_storage) {
         // The deferred native binding may follow DLSS's command buffer bindings.
         scheduler.InvalidateState();
     }
@@ -4057,11 +4079,12 @@ void RasterizerVulkan::DispatchCompute() {
     const bool marking_effects = oot_effects_frame == render_trace_frame &&
                                  OcarinaTemporalEnabled() && !indirect_address && !list_slot &&
                                  !frame_dump.Capturing();
+    const bool defer_bind = can_replace || marking_effects || pipeline->HasWrittenStorageBuffers();
     ComputePipeline::BindCommand deferred_bind;
     switch (pipeline->Configure(*kepler_compute, *gpu_memory, scheduler, buffer_cache,
                                 texture_cache, texture_cache_runtime, pipeline_cache,
                                 byte_addressed_shadow,
-                                can_replace || marking_effects ? &deferred_bind : nullptr)) {
+                                defer_bind ? &deferred_bind : nullptr)) {
     case ComputePipeline::ConfigureResult::Ready:
         break;
     case ComputePipeline::ConfigureResult::Failed:
@@ -4139,10 +4162,15 @@ void RasterizerVulkan::DispatchCompute() {
         const auto [args_buffer, args_offset] = slots.DispatchArguments(*list_slot);
         scheduler.RequestOutsideRenderPassOperationContext();
         scheduler.NoteComputeWrites();
+        const bool prepared_storage = PrepareComputeStorageWrites(written_storage_buffers);
         scheduler.TraceComputePipeline(pipeline->ShaderHash());
         scheduler.Record([this, pipeline, byte_addressed_shadow, indirect_buffer = args_buffer,
-                          indirect_offset = args_offset](vk::CommandBuffer cmdbuf) {
+                          indirect_offset = args_offset,
+                          bind = std::move(deferred_bind)](vk::CommandBuffer cmdbuf) {
             RecordDispatchBarrier(cmdbuf);
+            if (bind) {
+                bind(cmdbuf);
+            }
             if (!pipeline->IsBound()) {
                 return;
             }
@@ -4161,6 +4189,9 @@ void RasterizerVulkan::DispatchCompute() {
             slots.CheckDispatch(*list_slot);
         }
         SyncComputeStorageWrites(written_storage_buffers);
+        if (prepared_storage) {
+            scheduler.InvalidateState();
+        }
         {
             VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::ComputeDownloads};
             buffer_cache.NoteWorkRecorded(true);
@@ -4176,10 +4207,15 @@ void RasterizerVulkan::DispatchCompute() {
             VideoCommon::ObtainIndirectBuffer(buffer_cache, *indirect_address);
         scheduler.RequestOutsideRenderPassOperationContext();
         scheduler.NoteComputeWrites();
+        const bool prepared_storage = PrepareComputeStorageWrites(written_storage_buffers);
         scheduler.TraceComputePipeline(pipeline->ShaderHash());
         scheduler.Record([this, pipeline, indirect_buffer = buffer->Handle(),
-                          indirect_offset = offset](vk::CommandBuffer cmdbuf) {
+                          indirect_offset = offset,
+                          bind = std::move(deferred_bind)](vk::CommandBuffer cmdbuf) {
             RecordDispatchBarrier(cmdbuf);
+            if (bind) {
+                bind(cmdbuf);
+            }
             if (!pipeline->IsBound()) {
                 return;
             }
@@ -4188,6 +4224,9 @@ void RasterizerVulkan::DispatchCompute() {
             });
         });
         SyncComputeStorageWrites(written_storage_buffers);
+        if (prepared_storage) {
+            scheduler.InvalidateState();
+        }
         {
             VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::ComputeDownloads};
             buffer_cache.NoteWorkRecorded(true);
@@ -4223,6 +4262,8 @@ void RasterizerVulkan::DispatchCompute() {
         can_replace && !byte_addressed_shadow && TryOcarinaUpscale(*pipeline, native_key, true)
             ? oot_live_dlss.get()
             : nullptr;
+    const bool prepared_storage =
+        !replacement && PrepareComputeStorageWrites(written_storage_buffers);
     if (!replacement) {
         scheduler.TraceComputePipeline(pipeline->ShaderHash());
     }
@@ -4255,7 +4296,7 @@ void RasterizerVulkan::DispatchCompute() {
     if (!replacement) {
         SyncComputeStorageWrites(written_storage_buffers);
     }
-    if (replacement || marked_effects) {
+    if (replacement || marked_effects || prepared_storage) {
         // The deferred native binding may follow DLSS's command buffer bindings.
         scheduler.InvalidateState();
     }

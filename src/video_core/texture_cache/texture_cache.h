@@ -3474,6 +3474,71 @@ void TextureCache<P>::WriteDmaCopy(GPUVAddr src_addr, GPUVAddr dest_addr, size_t
 }
 
 template <class P>
+bool TextureCache<P>::PrepareComputeStorageWrite(BufferType dst_buffer, u64 dst_offset,
+                                                 DAddr device_addr, GPUVAddr gpu_addr,
+                                                 u32 write_size, bool exact_size) {
+    if constexpr (requires(Image& img) {
+                      runtime.CopyImageToBufferForCompute(img, dst_buffer, u64{}, u64{});
+                  }) {
+        VideoCommon::GpuSplit::RenderOwned("TextureCache::PrepareComputeStorageWrite");
+        if (write_size == 0 || device_addr == 0) {
+            return false;
+        }
+        boost::container::small_vector<ImageId, 4> covered;
+        ForEachImageInRegion(device_addr, write_size, [&](ImageId image_id, Image& image) {
+            if (image.info.type == ImageType::Buffer ||
+                True(image.flags & (ImageFlagBits::Unbacked | ImageFlagBits::Sparse |
+                                    ImageFlagBits::NonContiguous)) ||
+                !HasGuestRange(image)) {
+                return;
+            }
+            if (!exact_size && image.cpu_addr != device_addr && image.gpu_addr != gpu_addr) {
+                return;
+            }
+            if (device_addr <= image.cpu_addr && image.cpu_addr_end - device_addr <= write_size) {
+                covered.push_back(image_id);
+            }
+        });
+        if (covered.empty()) {
+            return false;
+        }
+        bool recorded = false;
+        for (const ImageId image_id : covered) {
+            Image& image = slot_images[image_id];
+            const bool subsumed_by_alias =
+                std::ranges::any_of(covered, [&](ImageId other_id) {
+                    if (other_id == image_id) {
+                        return false;
+                    }
+                    const Image& other = slot_images[other_id];
+                    if (other.guest_size_bytes <= image.guest_size_bytes) {
+                        return false;
+                    }
+                    return std::ranges::any_of(image.aliased_images, [other_id](const auto& alias) {
+                        return alias.id == other_id;
+                    });
+                });
+            if (subsumed_by_alias) {
+                continue;
+            }
+            SynchronizeAliases(image_id);
+            if (False(image.flags & ImageFlagBits::GpuModified)) {
+                continue;
+            }
+            ScaleDown(image);
+            const u64 img_offset = dst_offset + (image.cpu_addr - device_addr);
+            if (runtime.CopyImageToBufferForCompute(image, dst_buffer, img_offset,
+                                                    image.guest_size_bytes)) {
+                recorded = true;
+            }
+        }
+        return recorded;
+    } else {
+        return false;
+    }
+}
+
+template <class P>
 void TextureCache<P>::SyncComputeStorageWrite(BufferType src_buffer, u64 src_offset,
                                               DAddr device_addr, GPUVAddr gpu_addr, u32 write_size,
                                               bool exact_size) {

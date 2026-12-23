@@ -557,6 +557,12 @@ public:
     void WriteDmaCopy(GPUVAddr src_addr, GPUVAddr dest_addr, size_t size,
                       std::span<const std::pair<DAddr, size_t>> gpu_written_dest);
 
+    /// Copies any existing GPU-modified cached images covered by a compute shader's storage-buffer
+    /// write range into the GPU buffer before the dispatch, preserving untouched pixels on partial
+    /// or sparse writes. Returns true if any GPU work was recorded.
+    bool PrepareComputeStorageWrite(BufferType dst_buffer, u64 dst_offset, DAddr device_addr,
+                                    GPUVAddr gpu_addr, u32 write_size, bool exact_size);
+
     /// Synchronizes cached images covered by a compute shader's storage-buffer write directly from
     /// the GPU buffer without a CPU readback stall.
     void SyncComputeStorageWrite(BufferType src_buffer, u64 src_offset, DAddr device_addr,

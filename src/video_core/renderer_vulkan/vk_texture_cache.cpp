@@ -1553,10 +1553,15 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
         }
     }
 
+    const auto max_wg_size = device.GetMaxComputeWorkGroupSize();
     if (device.IsStorageBuffer8BitAccessSupported() &&
-        device.IsStorageBuffer16BitAccessSupported()) {
+        device.IsStorageBuffer16BitAccessSupported() &&
+        device.GetMaxComputeWorkGroupInvocations() >= 128 && max_wg_size[0] >= 16 &&
+        max_wg_size[1] >= 8) {
         bl2d_unswizzle_pass.emplace(device, scheduler, descriptor_pool,
                                     compute_pass_descriptor_queue);
+        bl2d_swizzle_pass.emplace(device, scheduler, descriptor_pool,
+                                  compute_pass_descriptor_queue);
     }
     if (Settings::values.gpu_unswizzle_enabled.GetValue()) {
         bl3d_unswizzle_pass.emplace(device, scheduler, descriptor_pool,
@@ -6631,6 +6636,171 @@ void TextureCacheRuntime::AccelerateImageUploadLayers(
     astc_decoder_pass->AssembleLayers(image, map, swizzles, layers);
 }
 
+namespace {
+
+[[nodiscard]] VkFormat ComputeRawStorageFormat(const Device& device,
+                                               std::span<const VkFormat> allowed_formats,
+                                               u32 bpp) noexcept {
+    VkFormat raw_storage_format = VK_FORMAT_UNDEFINED;
+    switch (bpp) {
+    case 1:
+        raw_storage_format = VK_FORMAT_R8_UINT;
+        break;
+    case 2:
+        raw_storage_format = VK_FORMAT_R16_UINT;
+        break;
+    case 4:
+        raw_storage_format = VK_FORMAT_R32_UINT;
+        break;
+    case 8:
+        raw_storage_format = VK_FORMAT_R32G32_UINT;
+        break;
+    case 16:
+        raw_storage_format = VK_FORMAT_R32G32B32A32_UINT;
+        break;
+    default:
+        return VK_FORMAT_UNDEFINED;
+    }
+    if (!device.IsFormatSupported(raw_storage_format, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
+                                  FormatType::Optimal)) {
+        return VK_FORMAT_UNDEFINED;
+    }
+    if (!device.IsKhrImageFormatListSupported() || allowed_formats.size() <= 1 ||
+        std::ranges::find(allowed_formats, raw_storage_format) == allowed_formats.end()) {
+        return VK_FORMAT_UNDEFINED;
+    }
+    return raw_storage_format;
+}
+
+} // namespace
+
+bool TextureCacheRuntime::CopyImageToBufferForCompute(Image& image, VkBuffer dst_buffer,
+                                                      VkDeviceSize dst_offset,
+                                                      VkDeviceSize dst_size) {
+    if (dst_buffer == VK_NULL_HANDLE || image.Handle() == VK_NULL_HANDLE ||
+        !image.IsInitialized() || image.host_level_offset != 0 || image.info.num_samples > 1 ||
+        VideoCore::Surface::GetFormatType(image.info.format) !=
+            VideoCore::Surface::SurfaceType::ColorTexture) {
+        return false;
+    }
+    const u32 block_width = VideoCore::Surface::DefaultBlockWidth(image.info.format);
+    const u32 block_height = VideoCore::Surface::DefaultBlockHeight(image.info.format);
+    const u32 bpp = VideoCore::Surface::BytesPerBlock(image.info.format);
+    if (block_width != 1 || block_height != 1 || bpp == 0) {
+        return false;
+    }
+    if (image.info.type == ImageType::Linear) {
+        if (image.info.pitch % bpp != 0) {
+            return false;
+        }
+        const VkBufferImageCopy region{
+            .bufferOffset = dst_offset,
+            .bufferRowLength = image.info.pitch / bpp,
+            .bufferImageHeight = 0,
+            .imageSubresource{
+                .aspectMask = image.AspectMask(),
+                .mipLevel = 0,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            },
+            .imageOffset{0, 0, 0},
+            .imageExtent{image.info.size.width, image.info.size.height, 1},
+        };
+        const VkImage src_image = image.Handle();
+        const VkImageAspectFlags aspect_mask = image.AspectMask();
+        scheduler.RequestOutsideRenderPassOperationContext();
+        scheduler.Record([dst_buffer, dst_offset, dst_size, src_image, aspect_mask,
+                          region](vk::CommandBuffer cmdbuf) {
+            const VkBufferMemoryBarrier pre_buf_barrier{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .buffer = dst_buffer,
+                .offset = dst_offset,
+                .size = dst_size,
+            };
+            const VkImageMemoryBarrier pre_img_barrier{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                                 VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
+                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = src_image,
+                .subresourceRange{
+                    .aspectMask = aspect_mask,
+                    .baseMipLevel = 0,
+                    .levelCount = 1,
+                    .baseArrayLayer = 0,
+                    .layerCount = 1,
+                },
+            };
+            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                   VK_PIPELINE_STAGE_TRANSFER_BIT, 0, nullptr, pre_buf_barrier,
+                                   pre_img_barrier);
+            cmdbuf.CopyImageToBuffer(src_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst_buffer,
+                                     region);
+            const VkBufferMemoryBarrier post_buf_barrier{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .buffer = dst_buffer,
+                .offset = dst_offset,
+                .size = dst_size,
+            };
+            const VkImageMemoryBarrier post_img_barrier{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                                 VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = src_image,
+                .subresourceRange{
+                    .aspectMask = aspect_mask,
+                    .baseMipLevel = 0,
+                    .levelCount = 1,
+                    .baseArrayLayer = 0,
+                    .layerCount = 1,
+                },
+            };
+            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                   vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0, nullptr,
+                                   post_buf_barrier, post_img_barrier);
+        });
+        return true;
+    }
+    if (image.info.type != ImageType::e2D || image.info.size.depth != 1 || !bl2d_unswizzle_pass ||
+        !bl2d_swizzle_pass) {
+        return false;
+    }
+    const VkFormat raw_storage_format = ComputeRawStorageFormat(
+        device, view_formats[static_cast<size_t>(image.info.format)], bpp);
+    if (raw_storage_format == VK_FORMAT_UNDEFINED) {
+        return false;
+    }
+    bl2d_swizzle_pass->SwizzleToBuffer(image, dst_buffer, dst_offset, dst_size, raw_storage_format);
+    return true;
+}
+
 bool TextureCacheRuntime::CopyBufferToImageFromCompute(Image& image, VkBuffer src_buffer,
                                                        VkDeviceSize src_offset,
                                                        VkDeviceSize src_size) {
@@ -6691,7 +6861,7 @@ bool TextureCacheRuntime::CopyBufferToImageFromCompute(Image& image, VkBuffer sr
                                                      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                                                      VK_ACCESS_TRANSFER_READ_BIT |
                                                      VK_ACCESS_TRANSFER_WRITE_BIT)
-                        : VK_ACCESS_NONE,
+                        : static_cast<VkAccessFlags>(VK_ACCESS_NONE),
                 .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
                 .oldLayout = is_initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
                 .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -6740,36 +6910,13 @@ bool TextureCacheRuntime::CopyBufferToImageFromCompute(Image& image, VkBuffer sr
         });
         return true;
     }
-    if (image.info.type != ImageType::e2D || image.info.size.depth != 1 || !bl2d_unswizzle_pass) {
+    if (image.info.type != ImageType::e2D || image.info.size.depth != 1 || !bl2d_unswizzle_pass ||
+        !bl2d_swizzle_pass) {
         return false;
     }
-    VkFormat raw_storage_format = VK_FORMAT_UNDEFINED;
-    switch (bpp) {
-    case 1:
-        raw_storage_format = VK_FORMAT_R8_UINT;
-        break;
-    case 2:
-        raw_storage_format = VK_FORMAT_R16_UINT;
-        break;
-    case 4:
-        raw_storage_format = VK_FORMAT_R32_UINT;
-        break;
-    case 8:
-        raw_storage_format = VK_FORMAT_R32G32_UINT;
-        break;
-    case 16:
-        raw_storage_format = VK_FORMAT_R32G32B32A32_UINT;
-        break;
-    default:
-        return false;
-    }
-    if (!device.IsFormatSupported(raw_storage_format, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
-                                  FormatType::Optimal)) {
-        return false;
-    }
-    const auto& allowed_formats = view_formats[static_cast<size_t>(image.info.format)];
-    if (!device.IsKhrImageFormatListSupported() || allowed_formats.size() <= 1 ||
-        std::ranges::find(allowed_formats, raw_storage_format) == allowed_formats.end()) {
+    const VkFormat raw_storage_format = ComputeRawStorageFormat(
+        device, view_formats[static_cast<size_t>(image.info.format)], bpp);
+    if (raw_storage_format == VK_FORMAT_UNDEFINED) {
         return false;
     }
     bl2d_unswizzle_pass->UnswizzleFromBuffer(image, src_buffer, src_offset, src_size,

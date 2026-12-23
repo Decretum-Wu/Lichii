@@ -264,6 +264,22 @@ private:
     ComputePassDescriptorQueue& compute_pass_descriptor_queue;
 };
 
+class BlockLinearSwizzle2DPass final : public ComputePass {
+public:
+    explicit BlockLinearSwizzle2DPass(
+        const Device& device_, Scheduler& scheduler_, DescriptorPool& descriptor_pool_,
+        ComputePassDescriptorQueue& compute_pass_descriptor_queue_);
+    ~BlockLinearSwizzle2DPass();
+
+    void SwizzleToBuffer(Image& image, VkBuffer dst_buffer, VkDeviceSize dst_offset,
+                         VkDeviceSize dst_size, VkFormat raw_storage_format);
+
+private:
+    Scheduler& scheduler;
+    ComputePassDescriptorQueue& compute_pass_descriptor_queue;
+    vk::Sampler sampler;
+};
+
 class BlockLinearUnswizzle3DPass final : public ComputePass {
 public:
     explicit BlockLinearUnswizzle3DPass(const Device& device_, Scheduler& scheduler_,

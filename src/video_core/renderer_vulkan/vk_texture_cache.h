@@ -257,6 +257,13 @@ public:
                                      std::span<const VideoCommon::SwizzleParameters>,
                                      std::span<const u32> layers);
 
+    /// Copies an existing GPU-modified texture image into a compute storage buffer before a
+    /// dispatch so untouched pixels are preserved when the dispatch performs partial or sparse
+    /// writes.
+    [[nodiscard]] bool CopyImageToBufferForCompute(Image& image, VkBuffer dst_buffer,
+                                                   VkDeviceSize dst_offset,
+                                                   VkDeviceSize dst_size);
+
     /// Copies a compute shader's raw storage-buffer write directly into an overlapping texture
     /// image on the GPU (unswizzling block-linear 2D images or copying pitch-linear ones).
     [[nodiscard]] bool CopyBufferToImageFromCompute(Image& image, VkBuffer src_buffer,
@@ -439,6 +446,7 @@ public:
     } astc_transcode_meter;
 
     std::optional<BlockLinearUnswizzle2DPass> bl2d_unswizzle_pass;
+    std::optional<BlockLinearSwizzle2DPass> bl2d_swizzle_pass;
     std::optional<BlockLinearUnswizzle3DPass> bl3d_unswizzle_pass;
     const Settings::ResolutionScalingInfo& resolution;
     std::array<std::vector<VkFormat>, VideoCore::Surface::MaxPixelFormat> view_formats;

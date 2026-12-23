@@ -116,7 +116,7 @@ void UtilShaders::ASTCDecode(Image& image, const StagingBufferMap& map,
 
 void UtilShaders::BlockLinearUpload2D(Image& image, const StagingBufferMap& map,
                                       std::span<const SwizzleParameters> swizzles) {
-    static constexpr Extent3D WORKGROUP_SIZE{32, 32, 1};
+    static constexpr Extent3D WORKGROUP_SIZE{16, 8, 1};
     static constexpr GLuint BINDING_INPUT_BUFFER = 0;
     static constexpr GLuint BINDING_OUTPUT_IMAGE = 0;
 
