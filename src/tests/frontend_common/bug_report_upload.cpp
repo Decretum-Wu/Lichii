@@ -420,3 +420,40 @@ TEST_CASE("A cancelled report is deleted on the server and kept on the PC",
     }
     REQUIRE(std::filesystem::exists(setup.zip));
 }
+
+TEST_CASE("A report cancelled just before Lichii closes is not sent later",
+          "[frontend_common][report_upload]") {
+    const Setup setup;
+    FakeServer server;
+    server.fail = [](const httplib::Request& request, httplib::Response&) {
+        if (request.method == "PUT") {
+            std::this_thread::sleep_for(300ms);
+        }
+        return false;
+    };
+    const auto options = setup.Options(server.Url());
+    {
+        Updates updates;
+        BugReports::Queue queue{options, updates.Listener()};
+        queue.Add(setup.zip, setup.Summary());
+        const auto until = std::chrono::steady_clock::now() + 20s;
+        while (server.Count("PUT /v1/reports/LR-7K3M-0001/parts/0") == 0 &&
+               std::chrono::steady_clock::now() < until) {
+            std::this_thread::sleep_for(5ms);
+        }
+        queue.Cancel(setup.zip);
+    }
+    Updates updates;
+    BugReports::Queue queue{options, updates.Listener()};
+    const auto until = std::chrono::steady_clock::now() + 20s;
+    while (server.Count("DELETE /v1/reports/LR-7K3M-0001") == 0 &&
+           std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(5ms);
+    }
+    {
+        std::scoped_lock lock{server.mutex};
+        REQUIRE(server.reports.empty());
+    }
+    REQUIRE(server.Count("POST /v1/reports/LR-7K3M-0001/complete") == 0);
+    REQUIRE(std::filesystem::exists(setup.zip));
+}

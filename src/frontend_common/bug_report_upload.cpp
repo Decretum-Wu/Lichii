@@ -241,7 +241,6 @@ struct Entry {
             out["refusals"] = refusals;
             out["recreated"] = recreated;
             out["resent"] = resent;
-            out["cancelled"] = cancelled;
         }
         return out;
     }
@@ -265,8 +264,9 @@ struct Entry {
                         .sent = data.at("sent").get<s64>(),
                         .refusals = data.value("refusals", 0),
                         .recreated = data.value("recreated", false),
-                        .resent = data.value("resent", false),
-                        .cancelled = data.value("cancelled", false)};
+                        .resent = data.value("resent", false)};
+            std::error_code error;
+            entry.cancelled = std::filesystem::exists(entry.CancelMark(), error);
             if (!entry.id.empty() && !IsReportId(entry.id)) {
                 return std::nullopt;
             }
@@ -274,6 +274,20 @@ struct Entry {
         } catch (const json::exception&) {
             return std::nullopt;
         }
+    }
+
+    /// An empty file that says the player cancelled this report. It is a file of its own so that
+    /// Cancel can keep it at once while the thread still writes the record.
+    std::filesystem::path CancelMark() const {
+        auto mark = record;
+        mark += ".cancelled";
+        return mark;
+    }
+
+    void RemoveRecord() const {
+        std::error_code error;
+        std::filesystem::remove(record, error);
+        std::filesystem::remove(CancelMark(), error);
     }
 
     bool Save() const {
@@ -413,9 +427,14 @@ public:
         std::error_code error;
         std::filesystem::create_directories(options.directory, error);
         for (Entry& entry : LoadEntries(options.directory)) {
-            if (entry.sent == 0) {
-                entries.push_back(std::make_shared<Entry>(std::move(entry)));
+            if (entry.sent != 0) {
+                continue;
             }
+            if (entry.cancelled && entry.id.empty()) {
+                entry.RemoveRecord();
+                continue;
+            }
+            entries.push_back(std::make_shared<Entry>(std::move(entry)));
         }
     }
 
@@ -438,6 +457,7 @@ public:
                            {"bytes", entry->bytes},
                            {"sha256", entry->sha256}};
         entry->summary = std::move(summary);
+        std::filesystem::remove(entry->CancelMark(), error);
         if (!entry->Save()) {
             throw std::runtime_error{"the report can't be added to the list of reports to send"};
         }
@@ -469,6 +489,8 @@ public:
             if (!entry) {
                 return;
             }
+            // Lichii may close before the thread gets to it.
+            std::ofstream{entry->CancelMark(), std::ios::binary};
             if (current == entry) {
                 interrupt = true;
                 if (client) {
@@ -507,13 +529,14 @@ public:
         std::unique_lock lock{mutex};
         while (!stopping) {
             for (const auto& entry : std::exchange(cancels, {})) {
+                if (entry->sent != 0) {
+                    continue;
+                }
                 entry->cancelled = true;
                 entry->due = {};
                 entry->failures = 0;
                 if (entry->failed || entry->id.empty()) {
                     Forget(entry);
-                } else {
-                    entry->Save();
                 }
                 Tell({.zip = entry->zip, .state = Update::State::Cancelled});
             }
@@ -562,8 +585,7 @@ private:
 
     void Forget(const std::shared_ptr<Entry>& entry) {
         std::erase(entries, entry);
-        std::error_code error;
-        std::filesystem::remove(entry->record, error);
+        entry->RemoveRecord();
     }
 
     static void Renew(Entry& entry) {
@@ -628,8 +650,7 @@ private:
         {
             std::scoped_lock lock{mutex};
             entry->failed = true;
-            std::error_code error;
-            std::filesystem::remove(entry->record, error);
+            entry->RemoveRecord();
         }
         Tell({.zip = entry->zip,
               .state = Update::State::Failed,
@@ -650,6 +671,7 @@ private:
         {
             std::scoped_lock lock{mutex};
             std::erase(entries, entry);
+            std::filesystem::remove(entry->CancelMark(), error);
         }
         auto sent = LoadEntries(options.directory);
         std::erase_if(sent, [](const Entry& other) { return other.sent == 0; });

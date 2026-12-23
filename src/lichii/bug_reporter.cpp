@@ -151,7 +151,7 @@ void BugReporter::Submit(const QString& description, bool send) {
 }
 
 void BugReporter::Write(u64 size_limit) {
-    writer.setFuture(QtConcurrent::run([report = *report, size_limit, queue = queue.get()] {
+    writer.setFuture(QtConcurrent::run([this, report = *report, size_limit] {
         Written written;
         QFuture<QString> capture = report.capture;
         written.error = capture.result();
@@ -161,6 +161,14 @@ void BugReporter::Write(u64 size_limit) {
         try {
             written.result = report.bundle->Write(report.description, size_limit);
             if (report.send) {
+                // Posted before the queue can post an update of this report.
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, path = written.result.path, bytes = written.result.bytes] {
+                        followed = path;
+                        card->ShowSending({}, 0, bytes, card->isVisible());
+                    },
+                    Qt::QueuedConnection);
                 queue->Add(written.result.path, BugReports::Summary(written.result.manifest));
             }
         } catch (const std::exception& failure) {
@@ -177,9 +185,7 @@ void BugReporter::OnWritten() {
         report.reset();
         return;
     }
-    if (report->send) {
-        followed = written.result.path;
-        card->ShowSending({}, 0, written.result.bytes, card->isVisible());
+    if (!report || report->send) {
         return;
     }
     report.reset();
