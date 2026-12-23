@@ -2,19 +2,90 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <chrono>
+#include <stdexcept>
+#include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/scope_exit.h"
 #include "video_core/nx2_lend_stats.h"
+#include "video_core/nx2_render_follower.h"
 
 using namespace VideoCommon::Nx2LendStats;
+using VideoCommon::Nx2RenderFollower;
 
 namespace {
 const char* const FileA = "vk_rasterizer.cpp";
 const char* const FileB = "gpu_split.cpp";
 const char* const FnA = "FlushQueryResults";
 const char* const FnB = "WaitRender";
+
+/// Runs measure(hold, sample), where the render thread is busy for "hold", until the sample shows
+/// a wait that slept. A busy machine can delay the engine side past a short hold, so the hold
+/// grows. Without a working sample every attempt fails and the last one is returned.
+template <typename Measure>
+Nx2RenderFollower::WaitSample SampleOfASleep(Measure&& measure) {
+    Nx2RenderFollower::WaitSample sample;
+    for (std::chrono::milliseconds hold{5}; hold < std::chrono::seconds{3}; hold *= 4) {
+        measure(hold, sample);
+        if (sample.waited && sample.called_atomic_wait && sample.ns > 0) {
+            break;
+        }
+    }
+    return sample;
+}
+
+void PlayAll(Nx2RenderFollower& follower) {
+    while (follower.PlayNext() != Nx2RenderFollower::Kind::Stop) {
+    }
+}
 } // namespace
+
+TEST_CASE("Lend stats: a measured wait fills its sample", "[video_core][nx2_lend_stats]") {
+    Nx2RenderFollower follower{std::chrono::nanoseconds{0}};
+    std::jthread render{[&] { PlayAll(follower); }};
+    SCOPE_EXIT {
+        follower.Stop();
+    };
+    auto sample = SampleOfASleep([&](std::chrono::milliseconds hold, auto& out) {
+        follower.Post(0, [hold] { std::this_thread::sleep_for(hold); });
+        follower.Wait(out);
+    });
+    CHECK(sample.waited);
+    CHECK(sample.called_atomic_wait);
+    CHECK(sample.ns > 0);
+
+    // Nothing is pending now: the used sample is cleared and stays empty.
+    CHECK_FALSE(follower.Wait(sample));
+    CHECK_FALSE(sample.waited);
+    CHECK_FALSE(sample.called_atomic_wait);
+    CHECK(sample.ns == 0);
+}
+
+TEST_CASE("Lend stats: a measured lend fills its sample when the call throws",
+          "[video_core][nx2_lend_stats]") {
+    Nx2RenderFollower follower{std::chrono::nanoseconds{0}};
+    std::jthread render{[&] { PlayAll(follower); }};
+    SCOPE_EXIT {
+        follower.Stop();
+    };
+    const auto hold_then_throw = [](void* hold) {
+        std::this_thread::sleep_for(*static_cast<std::chrono::milliseconds*>(hold));
+        throw std::runtime_error{"lent call"};
+    };
+    auto sample = SampleOfASleep([&](std::chrono::milliseconds hold, auto& out) {
+        CHECK_THROWS_AS(follower.Lend(0, hold_then_throw, &hold, out), std::runtime_error);
+    });
+    CHECK(sample.waited);
+    CHECK(sample.called_atomic_wait);
+    CHECK(sample.ns > 0);
+
+    // The error was handed over once: the next lend runs normally.
+    bool ran = false;
+    follower.Lend(0, [](void* argument) { *static_cast<bool*>(argument) = true; }, &ran, sample);
+    CHECK(ran);
+}
 
 TEST_CASE("Lend stats: waits are kept per site and kind", "[video_core][nx2_lend_stats]") {
     WaitTable table;
