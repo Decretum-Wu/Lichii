@@ -200,13 +200,21 @@ NvResult Module::VerifyFD(DeviceFD fd) const {
     return NvResult::Success;
 }
 
+DeviceFD Module::LowestFreeFd() const {
+    DeviceFD fd = 1;
+    while (open_files.contains(fd)) {
+        ++fd;
+    }
+    return fd;
+}
+
 DeviceFD Module::Open(const std::string& device_name, NvCore::SessionId session_id) {
     auto it = builders.find(device_name);
     if (it == builders.end() && device_name.starts_with("/dev/nvhost-")) {
         // Newer nvgpu nodes used by Switch 2 drivers (e.g. /dev/nvhost-tsg-gpu): serve them with
         // a logged stub instead of failing the open.
         LOG_WARNING(Service_NVDRV, "Opening unknown device {} as a Switch 2 stub", device_name);
-        const DeviceFD fd = next_fd++;
+        const DeviceFD fd = LowestFreeFd();
         auto device = nx2_stub_builder(fd, device_name);
         device->OnOpen(session_id, fd);
         return fd;
@@ -216,7 +224,7 @@ DeviceFD Module::Open(const std::string& device_name, NvCore::SessionId session_
         return INVALID_NVDRV_FD;
     }
 
-    const DeviceFD fd = next_fd++;
+    const DeviceFD fd = LowestFreeFd();
     auto& builder = it->second;
     auto device = builder(fd)->second;
 

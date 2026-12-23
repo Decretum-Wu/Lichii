@@ -101,8 +101,9 @@ private:
     std::function<std::shared_ptr<Devices::nvdevice>(DeviceFD, const std::string&)> nx2_stub_builder;
     NvCore::Container container;
 
-    /// Id to use for the next open file descriptor.
-    DeviceFD next_fd = 1;
+    /// The file descriptor for the next open. Closed ones are used again: Host1x has a fixed number
+    /// of devices, indexed by descriptor, and a game can open and close them for every video.
+    [[nodiscard]] DeviceFD LowestFreeFd() const;
 
     using FilesContainerType = ::Common::unordered_map<DeviceFD, std::shared_ptr<Devices::nvdevice>>;
     /// Mapping of file descriptors to the devices they reference.
