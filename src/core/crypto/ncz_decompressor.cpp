@@ -518,8 +518,12 @@ private:
 
     bool ReopenCache() const {
         solid_refused_size = 0;
-        // Already open, and empty, right after a move.
-        if ((cache->IsOpen() || cache->Open()) && WriteHeader()) {
+        // Already open, and empty, right after a move. Opening it here can be the move, when the
+        // read that failed could not make it.
+        if (!cache->IsOpen() && OpenElsewhere()) {
+            moved = true;
+        }
+        if (cache->IsOpen() && WriteHeader()) {
             header_faults = 0;
             return true;
         }

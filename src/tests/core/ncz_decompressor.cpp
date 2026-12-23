@@ -605,6 +605,7 @@ TEST_CASE("A solid NCZ reader moves its cache once when a write fails", "[ncz][r
         std::map<std::string, Disk> by_folder;
         std::vector<std::string> used;
         bool full_when_refused{};
+        u64 room_elsewhere{u64{1} << 40}; ///< What the other folder then has
     };
     class QuotaCache final : public Core::Crypto::NczCache {
     public:
@@ -621,7 +622,7 @@ TEST_CASE("A solid NCZ reader moves its cache once when a write fails", "[ncz][r
                 if (disks.full_when_refused) {
                     // Something else took this disk's space and gave the other's back.
                     for (auto& [name, available] : free_space) {
-                        available = name == folder ? 0 : u64{1} << 40;
+                        available = name == folder ? 0 : disks.room_elsewhere;
                     }
                 }
                 return false;
@@ -782,6 +783,43 @@ TEST_CASE("A solid NCZ reader moves its cache once when a write fails", "[ncz][r
         CheckRead(file, fixture.expected, end, 7);
         CHECK(disks.used == Used{"first", "second"});
     }
+    SECTION("so is one that a later read makes") {
+        disks.by_folder["second"].limit = Part;
+        disks.full_when_refused = true;
+        const auto file = open();
+        REQUIRE(file);
+        SECTION("because the other folder had no room yet") {
+            disks.room_elsewhere = 0;
+            CHECK(file->Read(out.data(), out.size(), end) == 0);
+            disks.room_elsewhere = u64{1} << 40;
+            free_space["second"] = disks.room_elsewhere;
+        }
+        SECTION("because the failed one had a decode limit") {
+            const std::atomic_bool cancel{};
+            const Core::Crypto::SolidDecodeLimit limit{cancel, All};
+            CHECK(file->Read(out.data(), out.size(), end) == 0);
+        }
+        REQUIRE(disks.used == Used{"first"});
+        CheckRead(file, fixture.expected, Header, 7);
+        REQUIRE(disks.used == Used{"first", "second"});
+        CHECK(file->IsReadable());
+        // The first folder has room again.
+        CHECK(file->Read(out.data(), out.size(), end) == 0);
+        CHECK(disks.used == Used{"first", "second"});
+    }
+    SECTION("a later read that stays in the folder is no move") {
+        disks.by_folder["first"] = {Part, All};
+        free_space["second"] = 0;
+        const auto file = open();
+        REQUIRE(file);
+        CHECK(file->Read(out.data(), out.size(), end) == 0);
+        CheckRead(file, fixture.expected, Header, 7);
+        REQUIRE(disks.used == Used{"first", "first"});
+        disks.by_folder["first"] = {Part};
+        free_space["second"] = u64{1} << 40;
+        CheckRead(file, fixture.expected, end, 7);
+        CHECK(disks.used == Used{"first", "first", "second"});
+    }
     SECTION("a folder where no file can be made is no move") {
         disks.full_when_refused = true;
         SECTION("in a read") {
@@ -801,10 +839,6 @@ TEST_CASE("A solid NCZ reader moves its cache once when a write fails", "[ncz][r
             std::this_thread::sleep_for(std::chrono::milliseconds{300});
             CheckRead(file, fixture.expected, Header, 7);
             REQUIRE(disks.used == Used{"first", "first", "second"});
-            // The move is still there to be used.
-            disks.by_folder = {{"first", {All}}, {"second", {Part}}};
-            CheckRead(file, fixture.expected, end, 7);
-            CHECK(disks.used == Used{"first", "first", "second", "first"});
         }
         SECTION("in a read, and the next one can make it") {
             const auto file = open();

@@ -308,7 +308,10 @@ TEST_CASE("NCZ cache files leave nothing in their folder", "[ncz-cache]") {
 
 TEST_CASE("NCZ cache prefers the cache directory to the temporary folder", "[ncz-cache]") {
     const auto cache = Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir) / "ncz";
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__ANDROID__)
+    // The temporary folder isn't writable by apps.
+    CHECK(NczCache::DefaultFolders() == std::vector{cache});
+#elif defined(_WIN32) || defined(__APPLE__)
     CHECK(NczCache::DefaultFolders() == std::vector{cache, fs::temp_directory_path()});
 #else
     const char* const value = std::getenv("TMPDIR");
