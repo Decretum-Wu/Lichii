@@ -34,7 +34,7 @@ A report is deleted 90 days after it arrives. If the server runs out of space, t
 
 ## How to delete a report
 
-While a report is being sent, **Cancel** also deletes it from the server. After that, Lichii can't delete it. Contact us with the report ID, which looks like LR-XXXX-XXXX. The latest ones are in **Settings → Diagnostics → Sent bug reports**.
+While a report is being sent, **Cancel** stops it and asks the server to delete what arrived. After that, Lichii can't delete it. Contact us with the report ID, which looks like LR-XXXX-XXXX. The latest ones are in **Settings → Diagnostics → Sent bug reports**.
 
 ## Your rights
 
