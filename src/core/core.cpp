@@ -19,6 +19,7 @@
 #include "common/memory_detect.h"
 #include "common/nextendo.h"
 #include "common/nextendo_game_catalog.h"
+#include "common/nx2_activity.h"
 #include "common/nx2_sampler.h"
 #include "common/adpf.h"
 #include "common/scope_exit.h"
@@ -34,6 +35,7 @@
 #include "core/cpu_manager.h"
 #include "core/debugger/debugger.h"
 #include "core/debugger/nx2_debug_tools.h"
+#include "core/debugger/nx2_report_text.h"
 #include "core/device_memory.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/content_archive.h"
@@ -110,6 +112,7 @@ void RecordGuestPresent() {
                                .count();
     g_nx2_present_times_ns[present % g_nx2_present_times_ns.size()].store(
         present_ns, std::memory_order_relaxed);
+    Common::Nx2Activity::NoteGuestPresent(present_ns);
     if (const auto hook = g_nx2_present_hook.load(std::memory_order_acquire)) {
         hook(present);
     }
@@ -518,6 +521,9 @@ struct System::Impl {
         const auto switch2_program_id =
             FindSwitch2Program(system, file, params.program_id, params.program_index);
         const bool switch2_program = switch2_program_id.has_value();
+        Common::Nx2Activity::BeginSession(fmt::format(
+            "Started loading {:016X}", switch2_program_id.value_or(params.program_id)));
+        Nx2Debug::NoteSettings();
         Kernel::KSystemControl::SetApplicationProgramId(switch2_program_id.value_or(0));
         Settings::SetCurrentProgramIsSwitch2(switch2_program);
         Settings::SetAstcRecompressionOverride(std::nullopt);
@@ -975,6 +981,8 @@ SystemResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::stri
     const auto result = impl->Load(*this, emu_window, filepath, params);
     if (result != SystemResultStatus::Success) {
         impl->game_online_play.reset();
+        Common::Nx2Activity::AddEvent(
+            fmt::format("Loading failed: result {}", static_cast<u32>(result)));
         return result;
     }
     Network::LogSelectedNetworkInterface();
@@ -1417,6 +1425,7 @@ void System::NotifyApplicationChanged(u64 program_id) {
 }
 
 void System::ApplySettings() {
+    Nx2Debug::NoteSettings();
 #if defined(ARCHITECTURE_x86_64)
     impl->core_timing.RefreshInlineCntpct();
 #endif

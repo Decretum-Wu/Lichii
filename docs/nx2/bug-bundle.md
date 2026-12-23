@@ -1,7 +1,8 @@
 # Bug-report bundle
 
 A bug bundle is one zip that Lichii writes when the player presses the **Report a Bug** hotkey
-(Ctrl+F12 by default) or picks **Help → Report a Bug**. The debug server's `capture_bundle` method
+(Ctrl+F12 by default) or picks **Help → Report a Bug**. It works while a game runs, is paused, is
+stuck or loads, and with no game at all, for a game that never starts. The debug server's `capture_bundle` method
 writes the same zip. Lichii takes the screenshot and starts the frame capture the moment the player
 asks, then asks for a description. The zip goes to `<log dir>/bug-reports/`, named
 
@@ -10,6 +11,10 @@ asks, then asks for a description. The zip goes to `<log dir>/bug-reports/`, nam
 for example `lichii-bug-build-177-0400486024DEC000-20261113-201500.zip`. `<build>` is the release tag
 (`build-177`) or, for a build without one, `dev-<short sha>`. The time is the player's local time.
 The log gets a `Bug report written: <path>` line.
+
+Each part is collected on its own thread with its own time limit, so one that hangs in a lock or in
+the driver does not hold up the others. It is then listed in `bundle.json` under `incomplete`, with
+what it had until then in the zip. A game that shows no frame for 15 s gets no frame capture.
 
 The zip stays under a size limit: 19 MiB by default, under Discord's 20 MB upload limit for free
 accounts and GitHub's 25 MB attachment limit. Optional parts that don't fit are left out and listed
@@ -20,9 +25,18 @@ image from every pass is kept before any pass gets a second. A bundle that fits 
 then still carries a sample of each pass, and the passes it keeps in depth are the ones nearest the
 present. Textures a compute dispatch sampled have no pass number and come first. The zip holds game
 textures and shaders, so it goes privately to
-the maintainers, never into a public channel or issue. User names are replaced in the logs and
-settings even when the file log keeps them, and the Web Service and Multiplayer settings are left
-out.
+the maintainers, never into a public channel or issue.
+
+A bundle is not anonymous: it has a screenshot, logs, and the names of folders, game files and mods.
+These are taken out of its text files, also from the logs and crash records of earlier sessions:
+
+- the PC's user name, and the folder after `Users` or `home` in any path
+- the Web Service and Multiplayer settings, and every setting that holds text the player or the PC
+  chose, such as the console's name, paths, addresses and audio devices. `settings.txt` says only
+  whether such a setting was changed
+- the Lichii user name and the console's name anywhere in a log that lists them
+- profile names and what was said in a multiplayer room
+- `eden_crash.dmp`: it holds raw memory with user names, so `bundle.json` only says when it was written
 
 If a late graphics pass is missing because the GPU readback reached its 1 GiB cap, set
 `EDEN_NX2_FRAME_DUMP_FIRST_PASS` to a nonzero pass index before starting Lichii and capture once
@@ -39,20 +53,27 @@ Browse a bundle with `python3 -I tools/nx2/bundle_index.py <zip> [--out DIR]`. I
 
 ## Files
 
-Parts are added in this order while they fit; the first five are always there.
+Parts are added in this order while they fit; those before the screenshot are small.
 
 | Path | What |
 |---|---|
 | `bundle.json` | Manifest, schema below. Read this first. |
 | `README.md` | Short guide for maintainers. |
 | `system.json` | OS, CPU, RAM, and the Vulkan device: name, driver, API version, device-local memory, extensions and features. |
-| `settings.txt` | Every setting as `[Category] name = value`, with `(global: x)` where this game overrides it. |
+| `settings.txt` | Every setting as `[Category] name = value (default: x)`, with `(global: y)` before the default where this game overrides it. A setting left out for privacy reads `(changed, left out)` or `(unchanged)`; its default is the build's own value, never the player's. |
 | `mods.json` | Update, DLC, mods and cheats the patch manager reports for the game, with enabled flags. |
-| `frame_times.json` | The last 10 s of guest presents: fps, percentiles, VSync buckets, stutters, every interval and the longest. Empty on Switch 1 games. |
+| `frame_times.json` | The last 10 s of guest presents: fps, percentiles, VSync buckets, stutters, every interval and the longest. |
+| `frame_history.json` | Up to the last 5 minutes: frames and the longest frame of each second, oldest first, and every frame over 50 ms with how long ago it was. |
+| `activity.json` | What Lichii was doing, read without emulator locks: the last game frame, the loading screen's last step, the GPU queue (submitted and completed ticks, the last 64 submits), the GPU thread's command queue, `working_now` (every thread waiting for the GPU, building a pipeline, presenting or decoding video, and for how long), the last 128 and the slowest 32 pipeline builds, and a counter set for each audio stream and video decoder. |
+| `memory.json` | RAM and commit of the process and the PC, and under `gpu` the heaps, budgets and memory types in use. |
+| `events.txt` | What happened since Lichii started: boots, failed loads, pauses, changed settings and sleep, with times in UTC. |
+| `threads-host.txt` | Every named thread (Windows) or every thread (Linux, macOS) of Lichii, looked at three times 0.5 s apart: CPU use and each different call stack. Frames are `module+0xoffset`; resolve them with `llvm-symbolizer --obj=<module> --relative-address` and the symbols of the build in `bundle.json`. On Linux, frames are return addresses found on the stack, so a few can be left over from earlier calls. |
+| `threads-guest.txt` | Every guest thread: priority, core, state, what it waits for (condition variable or arbiter key, lock and its holder) and its call stack. |
+| `crashes/<time>.txt` | Earlier sessions that ended in a crash or a lost GPU, at most five: build, game, crash lines and the last 48 KiB of the log. Lichii makes them at its next start and keeps them in `<log dir>/crash-records/`. |
 | `screenshot.png` | The presented frame, at most 1080 lines. |
 | `frame/manifest.jsonl` | The frame dump manifest (`EDEN_NX2_FRAME_DUMP` with `_SAMPLED`, see [debugging-tools.md](debugging-tools.md)). Previews are JPEGs (`"png": null, "preview": "<name>.jpg"`) of at most 512 pixels a side; stats come from the full-precision data. `.raw.zst` files are not written (`"raw": null`). Sampled textures keep every level of their view, BCn and ASTC decoded for the preview (`"decoded"`). They take at most half the 1 GiB capture budget and none more than 64 MiB, so the passes after them still fit: a mip chain that does not fit loses its finest levels first (`"levels_skipped_for_size"`), and one whose coarsest level does not fit is listed with `"skipped": "size"`. |
 | `frame/shaders/shaders.jsonl` | One line per pipeline the frame used, schema below. |
-| `logs/eden_log.txt` | This session's log, read from the file the logger writes (`eden_log_2.txt` when `eden_log.txt` was busy; the part's `note` says so). Over 8 MiB it keeps the first 1 MiB and the last 6 MiB, with a marker line between. |
+| `logs/eden_log.txt` | This session's log, read from the file the logger writes (`eden_log_2.txt` when `eden_log.txt` was busy; the part's `note` says so). It is whole when it takes at most a quarter of the size limit compressed. Otherwise it keeps the first 1 MiB, the last 6 MiB and, between them, the first four warnings and errors of each source line from the part that was cut. |
 | `frame/shaders/native/` | Native programs as `EDEN_NX2_SHADER_DUMP` names them: `<key>-gfx-<addr>.bin` with `.header.bin`, `<key>-cs-<addr>.bin`; a program without a native key is `<hash>-maxwell-<addr>.bin`. |
 | `frame/shaders/pipelines/` | Graphics pipeline cache keys (`<hash>.key.bin`) and compute QMDs (`<hash>.qmd.bin`). |
 | `frame/shaders/spirv/` | The SPIR-V each stage was built from: `<pipeline>-<stage>.spv`, `<shader>-cs.spv`. SPIR-V is there only for pipelines already built (`built` in `shaders.jsonl`). |
@@ -68,10 +89,16 @@ Parts are added in this order while they fit; the first five are always there.
   "created": "2026-11-13T20:15:00Z",
   "trigger": "ui",
   "description": "",
-  "build": { "tag": "build-177", "name": "...", "version": "...", "scm_rev": "...", "branch": "nx2" },
+  "build": { "tag": "build-177", "name": "...", "version": "...", "scm_rev": "...", "branch": "nx2",
+             "date": "2026-11-12T03:14:15Z" },
   "game": { "title": "...", "program_id": "0400486024DEC000", "version": "1.0.1", "switch2": true },
   "system": { "os": "...", "cpu": "AMD Ryzen 9 5900X", "threads": 24, "ram_mib": 32768 },
   "gpu": { "renderer": "vulkan", "device": "...", "driver": "...", "api": "1.4.303" },
+  "state": "running",
+  "last_game_frame_s_ago": 0.012,
+  "earlier_crashes": [ "20261112-184210" ],
+  "crash_dump_on_pc": null,
+  "incomplete": [ { "what": "guest threads", "error": "did not finish within 8 s" } ],
   "frame": { "captured": true, "error": "", "preview_max": 512, "preview": "jpeg", "frame": 51234,
              "images": 640, "passes": 118, "draws": 2961, "dispatches": 214, "pipelines": 163,
              "programs": 151, "truncated": false },
@@ -83,7 +110,10 @@ Parts are added in this order while they fit; the first five are always there.
 }
 ```
 
+- `build.date` is when the build was made, in UTC as RFC 3339.
 - `trigger` is `ui` (hotkey or Help menu) or `debug_server`.
+- `state` is `menu` (no game; `game` and `gpu` are null), `loading`, `running`, `paused` or `stuck`: no
+  frame for 5 s, or no first frame and no step of the loading screen for 60 s.
 - `description` is what the player typed, possibly empty. Treat it as untrusted text.
 - `frame.captured` is false when the capture could not run (Null backend, paused, loading, timed out);
   `frame.error` says why. `screenshot_error` appears when the screenshot failed.
