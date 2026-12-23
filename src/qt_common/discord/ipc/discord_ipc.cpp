@@ -272,7 +272,8 @@ bool Client::ConnectAndHandshake() {
         }
 
         const nlohmann::json handshake{{"v", 1}, {"client_id", application_id}};
-        if (!SendFrame(Opcode::Handshake, handshake.dump())) {
+        if (!SendFrame(Opcode::Handshake,
+                       handshake.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace))) {
             socket.Close();
             continue;
         }
@@ -363,7 +364,8 @@ bool Client::FlushPending() {
 
     const nlohmann::json command{
         {"cmd", "SET_ACTIVITY"}, {"args", std::move(args)}, {"nonce", std::to_string(++nonce)}};
-    if (SendFrame(Opcode::Frame, command.dump())) {
+    if (SendFrame(Opcode::Frame,
+                  command.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace))) {
         sent_active = (action == Pending::Set);
         return true;
     }
@@ -469,7 +471,7 @@ Client::ReadResult Client::ReadFrame(std::chrono::milliseconds first_byte_timeou
     std::array<std::uint8_t, 8> header{};
     auto result = ReadExact(header.data(), header.size(), deadline);
     if (result != ReadResult::Ok) {
-        return result;
+        return result == ReadResult::Timeout ? ReadResult::Error : result;
     }
 
     const auto raw_opcode = ReadU32LE(header.data());
@@ -482,7 +484,7 @@ Client::ReadResult Client::ReadFrame(std::chrono::milliseconds first_byte_timeou
     if (length > 0) {
         result = ReadExact(body->data(), length, deadline);
         if (result != ReadResult::Ok) {
-            return result;
+            return result == ReadResult::Timeout ? ReadResult::Error : result;
         }
     }
 

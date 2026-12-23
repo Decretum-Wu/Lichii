@@ -523,6 +523,33 @@ TEST_CASE("Discord IPC SanitizeField enforces UTF-8 boundaries and Discord lengt
 }
 
 #ifndef _WIN32
+TEST_CASE("Discord IPC replaces invalid UTF-8 instead of throwing in worker", "[discord_ipc]") {
+    TempDir tmp;
+    const std::string sock = (tmp.path / "discord-ipc-0").string();
+    FakeUnixDiscordPeer peer(sock);
+
+    {
+        DiscordRPC::Ipc::Client client("1397286652128264252", [sock] {
+            return std::vector<std::string>{sock};
+        });
+        DiscordRPC::Ipc::Activity activity;
+        activity.state = std::string("Broken\xFFTitle", 12);
+        activity.details = "Version 1.0";
+        client.SetActivity(activity);
+        REQUIRE(peer.WaitForFrames(2));
+    }
+
+    const auto frames = peer.Frames();
+    REQUIRE(frames.size() >= 2);
+    const auto cmd = nlohmann::json::parse(frames[1].body);
+    CHECK(cmd["cmd"] == "SET_ACTIVITY");
+    const std::string state = cmd["args"]["activity"]["state"].get<std::string>();
+    CHECK(state.find("Broken") == 0);
+    CHECK(state.find("Title") != std::string::npos);
+}
+#endif
+
+#ifndef _WIN32
 
 TEST_CASE("Discord IPC discovers native, Flatpak, Vesktop, Snap and TMPDIR sockets on Linux",
           "[discord_ipc]") {

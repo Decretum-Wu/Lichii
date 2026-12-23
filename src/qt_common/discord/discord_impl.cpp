@@ -131,7 +131,7 @@ void DiscordImpl::RequestCover() {
             }
         }
         reply->deleteLater();
-        if (game_id != 0) {
+        if (game_id != 0 && !Settings::values.airplane_mode.GetValue()) {
             RequestCommunityCover(title_id);
         }
     });
@@ -155,7 +155,7 @@ void DiscordImpl::RequestCommunityCover(std::string title_id) {
         if (succeeded) {
             cover_url = url.toString().toStdString();
             PublishGameActivity();
-        } else if (game_id != 0) {
+        } else if (game_id != 0 && !Settings::values.airplane_mode.GetValue()) {
             RequestFallbackCover();
         }
     });
