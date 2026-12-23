@@ -96,6 +96,11 @@ struct SamplerBinding {
     Compatibility compatibility{};
 };
 
+/// Whether the staging pool can make a buffer of this size: it takes sizes as 32 bits.
+[[nodiscard]] constexpr bool FitsStagingPool(VkDeviceSize size) {
+    return size <= (std::numeric_limits<u32>::max)();
+}
+
 class TextureCacheRuntime {
 public:
     explicit TextureCacheRuntime(const Device& device_, Scheduler& scheduler_,
@@ -420,7 +425,8 @@ public:
     }
 
     /// A scratch buffer for DepthStencilInterleave, whose pass is then built. Nothing when the
-    /// device has no memory for either: the image is copied by columns (AppendD32S8Columns).
+    /// device has no memory for either, or the pool can't hold it (FitsStagingPool): the image is
+    /// copied by columns (AppendD32S8Columns).
     [[nodiscard]] std::optional<StagingBufferRef> TryInterleaveScratch(VkDeviceSize size);
 
     std::optional<ASTCDecoderPass> astc_decoder_pass;

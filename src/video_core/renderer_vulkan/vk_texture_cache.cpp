@@ -4410,9 +4410,11 @@ bool Image::HasInterleavedDepthStencil() const {
 
 std::optional<StagingBufferRef> TextureCacheRuntime::TryInterleaveScratch(VkDeviceSize size) {
     try {
-        // The pass first: once it exists, a transfer that got its scratch can record all of it.
-        static_cast<void>(DepthStencilInterleave());
-        return staging_buffer_pool.Request(size, MemoryUsage::DeviceLocal);
+        if (FitsStagingPool(size)) {
+            // The pass first: once it exists, a transfer that got its scratch can record all of it.
+            static_cast<void>(DepthStencilInterleave());
+            return staging_buffer_pool.Request(size, MemoryUsage::DeviceLocal);
+        }
     } catch (const vk::Exception& exception) {
         if (exception.GetResult() != VK_ERROR_OUT_OF_DEVICE_MEMORY &&
             exception.GetResult() != VK_ERROR_OUT_OF_HOST_MEMORY) {
@@ -4422,7 +4424,7 @@ std::optional<StagingBufferRef> TextureCacheRuntime::TryInterleaveScratch(VkDevi
     static u32 logged{};
     if (logged++ < 32) {
         LOG_WARNING(Render_Vulkan,
-                    "No memory for a {} byte depth and stencil scratch: copying the image a column "
+                    "No {} byte buffer for a depth and stencil scratch: copying the image a column "
                     "at a time",
                     size);
     }

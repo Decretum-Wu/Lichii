@@ -58,9 +58,35 @@ std::atomic<bool> no_memory{};
 std::atomic<u32> refusals{};
 PFN_vkGetDeviceProcAddr get_device_proc_addr{};
 PFN_vkCreateBuffer create_buffer{};
-// The barriers that let the host read what was written before them.
+// Where a download goes, the copies into it, and the barriers after the last one that let the host
+// read what was written before them.
+std::atomic<VkBuffer> download_buffer{};
+std::atomic<u32> download_copies{};
 std::atomic<u32> host_read_barriers{};
 PFN_vkCmdPipelineBarrier pipeline_barrier{};
+PFN_vkCmdCopyBuffer copy_buffer{};
+PFN_vkCmdCopyImageToBuffer copy_image_to_buffer{};
+
+void NoteCopy(VkBuffer destination) {
+    if (destination == download_buffer) {
+        ++download_copies;
+        host_read_barriers = 0;
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL CmdCopyBuffer(VkCommandBuffer cmdbuf, VkBuffer src, VkBuffer dst,
+                                         u32 num_regions, const VkBufferCopy* regions) {
+    NoteCopy(dst);
+    copy_buffer(cmdbuf, src, dst, num_regions, regions);
+}
+
+VKAPI_ATTR void VKAPI_CALL CmdCopyImageToBuffer(VkCommandBuffer cmdbuf, VkImage src,
+                                                VkImageLayout layout, VkBuffer dst,
+                                                u32 num_regions,
+                                                const VkBufferImageCopy* regions) {
+    NoteCopy(dst);
+    copy_image_to_buffer(cmdbuf, src, layout, dst, num_regions, regions);
+}
 
 VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice device, const VkBufferCreateInfo* info,
                                             const VkAllocationCallbacks* callbacks,
@@ -101,6 +127,14 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, cons
     if (std::strcmp(name, "vkCmdPipelineBarrier") == 0) {
         pipeline_barrier = reinterpret_cast<PFN_vkCmdPipelineBarrier>(function);
         return reinterpret_cast<PFN_vkVoidFunction>(&CmdPipelineBarrier);
+    }
+    if (std::strcmp(name, "vkCmdCopyBuffer") == 0) {
+        copy_buffer = reinterpret_cast<PFN_vkCmdCopyBuffer>(function);
+        return reinterpret_cast<PFN_vkVoidFunction>(&CmdCopyBuffer);
+    }
+    if (std::strcmp(name, "vkCmdCopyImageToBuffer") == 0) {
+        copy_image_to_buffer = reinterpret_cast<PFN_vkCmdCopyImageToBuffer>(function);
+        return reinterpret_cast<PFN_vkVoidFunction>(&CmdCopyImageToBuffer);
     }
     return function;
 }
@@ -386,9 +420,13 @@ TEST_CASE("A depth and stencil download writes the guest's texels",
     REQUIRE(Wrong(h->ReadImage(), h->HostTexels()) == std::pair<size_t, size_t>{});
     const auto copies = VideoCommon::FullDownloadCopies(h->info);
     const auto map = h->staging.Request(h->GuestSize(copies), Vulkan::MemoryUsage::Download);
+    download_buffer = map.buffer;
+    download_copies = 0;
     host_read_barriers = 0;
     Transfer(without_memory, [&] { h->image->DownloadMemory(map, copies); });
     h->scheduler.Finish();
+    download_buffer = VK_NULL_HANDLE;
+    CHECK(download_copies != 0);
     CHECK(host_read_barriers != 0);
 
     std::vector<Texel> texels(h->Texels());
@@ -418,6 +456,18 @@ TEST_CASE("A depth and stencil upload reads the guest's texels",
     const auto [depth, stencil] = Wrong(h->ReadImage(), h->HostTexels());
     CHECK(depth == 0);
     CHECK(stencil == 0);
+}
+
+TEST_CASE("A depth and stencil scratch the staging pool can't hold is refused",
+          "[video_core][vulkan][depth_stencil_transfer]") {
+    // The pool would make a buffer of the size's low 32 bits: 4 KiB for these.
+    constexpr VkDeviceSize TooBig = (VkDeviceSize{1} << 32) + 0x1000;
+    CHECK(Vulkan::FitsStagingPool(0xFFFFFFFF));
+    CHECK_FALSE(Vulkan::FitsStagingPool(VkDeviceSize{1} << 32));
+    CHECK_FALSE(Vulkan::FitsStagingPool(TooBig));
+    const auto h = std::make_unique<Harness>(PixelFormat::D32_FLOAT_S8_UINT, 1);
+    CHECK_FALSE(h->runtime.TryInterleaveScratch(TooBig));
+    CHECK(h->runtime.TryInterleaveScratch(0x1000));
 }
 
 TEST_CASE("A depth and stencil conversion in several dispatches joins and splits every texel",
