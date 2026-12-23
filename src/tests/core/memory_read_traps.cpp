@@ -115,6 +115,16 @@ TEST_CASE("Memory keeps the protection of pages that are cached over and over", 
     REQUIRE(readable(1));
     memory.RasterizerMarkRegionCached(base + page_size, page_size, true);
     REQUIRE_FALSE(readable(1));
+
+    // So does removing a watchpoint, unless the page is cached.
+    memory.MarkRegionDebug(base + page_size, page_size, true);
+    memory.MarkRegionDebug(base + page_size, page_size, false);
+    REQUIRE_FALSE(readable(1));
+    memory.RasterizerMarkRegionCached(base + page_size, page_size, false);
+    memory.MarkRegionDebug(base + page_size, page_size, true);
+    REQUIRE_FALSE(readable(1));
+    memory.MarkRegionDebug(base + page_size, page_size, false);
+    REQUIRE(readable(1));
 }
 
 TEST_CASE("Memory protects a cached page again after it was uncached twice", "[core]") {

@@ -544,14 +544,6 @@ struct Memory::Impl {
             return;
         }
 
-        if (current_page_table->fastmem_arena) {
-            const auto perm{debug ? Common::MemoryPermission{}
-                                  : Common::MemoryPermission::ReadWrite};
-            const u64 first = Common::AlignDown(vaddr, LICHII_PAGESIZE);
-            ResetPageWatch(first, Common::AlignUp(vaddr + size, LICHII_PAGESIZE) - first);
-            host_buffer->Protect(vaddr, size, perm);
-        }
-
         // Iterate over a contiguous CPU address space, marking/unmarking the region.
         // The region is at a granularity of CPU pages.
 
@@ -561,6 +553,15 @@ struct Memory::Impl {
         for (u64 i = 0; i < num_pages; ++i, vaddr += LICHII_PAGESIZE) {
             auto& entry = current_page_table->entries.GetUnchecked(vaddr >> LICHII_PAGEBITS);
             const auto [pointer, type, block] = entry.PointerTypeBlock(true);
+            // A page the rasterizer still caches stays protected without its watchpoint.
+            if (current_page_table->fastmem_arena &&
+                (debug || type != Common::PageType::RasterizerCachedMemory)) {
+                const u64 page = Common::AlignDown(vaddr, LICHII_PAGESIZE);
+                ResetPageWatch(page, LICHII_PAGESIZE);
+                host_buffer->Protect(page, LICHII_PAGESIZE,
+                                     debug ? Common::MemoryPermission{}
+                                           : Common::MemoryPermission::ReadWrite);
+            }
             if (debug) {
                 // Switch page type to debug if now debug
                 switch (type) {
