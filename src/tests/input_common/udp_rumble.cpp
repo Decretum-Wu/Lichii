@@ -64,8 +64,10 @@ public:
         return pad_requests;
     }
 
+    // Tells the client right away instead of when it asks next
     void SetMotors(int count) {
         motors = count;
+        announce = true;
     }
 
     void Forget() {
@@ -82,9 +84,25 @@ public:
     }
 
 private:
+    void SendMotorInfo(u8 port_id, const udp::endpoint& receiver) {
+        DSU::Response::MotorInfo info{};
+        info.id = port_id;
+        if (port_id == 0) {
+            info.state = DSU::Response::State::Connected;
+            info.motor_count = static_cast<u8>(motors.load());
+        }
+        boost::system::error_code error;
+        const auto message = DSU::CreateMessage(DSU::SERVER_MAGIC, info, 0);
+        socket.send_to(boost::asio::buffer(&message, sizeof(message)), receiver, 0, error);
+    }
+
     void Serve(std::stop_token stop) {
         std::array<u8, DSU::MAX_PACKET_SIZE> buffer{};
+        udp::endpoint client;
         while (!stop.stop_requested()) {
+            if (client.port() != 0 && announce.exchange(false)) {
+                SendMotorInfo(0, client);
+            }
             udp::endpoint sender;
             boost::system::error_code error;
             const auto size = socket.receive_from(boost::asio::buffer(buffer), sender, 0, error);
@@ -92,6 +110,7 @@ private:
                 std::this_thread::sleep_for(1ms);
                 continue;
             }
+            client = sender;
             DSU::Header header{};
             std::memcpy(&header, buffer.data(), sizeof(header));
             if (header.type == DSU::Type::PadData) {
@@ -101,14 +120,7 @@ private:
                        size == sizeof(DSU::Message<DSU::Request::MotorInfo>)) {
                 DSU::Request::MotorInfo request{};
                 std::memcpy(&request, buffer.data() + sizeof(header), sizeof(request));
-                DSU::Response::MotorInfo info{};
-                info.id = request.port_id;
-                if (request.port_id == 0) {
-                    info.state = DSU::Response::State::Connected;
-                    info.motor_count = static_cast<u8>(motors.load());
-                }
-                const auto message = DSU::CreateMessage(DSU::SERVER_MAGIC, info, 0);
-                socket.send_to(boost::asio::buffer(&message, sizeof(message)), sender, 0, error);
+                SendMotorInfo(request.port_id, sender);
             } else if (header.type == DSU::Type::Rumble &&
                        size == sizeof(DSU::Message<DSU::Request::Rumble>)) {
                 DSU::Request::Rumble rumble{};
@@ -121,6 +133,7 @@ private:
 
     static constexpr int NO_ANSWER = -1;
     std::atomic<int> motors;
+    std::atomic<bool> announce{};
     std::mutex mutex;
     std::vector<Rumble> received;
     std::size_t pad_requests{};
@@ -231,8 +244,9 @@ TEST_CASE("DSU vibration reaches the motors of the server", "[udp_rumble]") {
           DriverResult::NotSupported);
     CHECK(no_answer.Received().empty());
 
-    // The motor of the second server still runs. Closing the client turns it off.
-    CHECK(one_motor.Last(0) == 255);
+    // Closing the client turns a running motor off
+    CHECK(client->SetVibration(one, Vibration(1.0f, 1.0f)) == DriverResult::Success);
+    CHECK(WaitFor([&] { return one_motor.Last(0) == 255; }, 1s));
     client.reset();
     CHECK(WaitFor([&] { return one_motor.Last(0) == 0; }, 1s));
 }
@@ -260,9 +274,50 @@ TEST_CASE("DSU vibration that ends while the pad is away does not come back", "[
     server.SetMotors(1);
     REQUIRE(WaitFor([&] { return !server.Received().empty(); }, 8s));
     CHECK(server.Last(0) == 0);
+}
 
-    // Another server may answer after a reload, so the motors have to be asked for again
+TEST_CASE("DSU vibration ends unless it is requested again", "[udp_rumble]") {
+    RumbleServer server{1};
+    const auto previous_servers = Settings::values.udp_input_servers.GetValue();
+    SCOPE_EXIT {
+        Settings::values.udp_input_servers.SetValue(previous_servers);
+    };
+    Settings::values.udp_input_servers.SetValue(fmt::format("127.0.0.1:{}", server.Port()));
+    DSU::UDPClient client{"cemuhookudp"};
+    const auto pad = FirstPad(server);
+    REQUIRE(WaitFor([&] { return client.IsVibrationEnabled(pad); }, 8s));
+    const auto vibration = Vibration(1.0f, 1.0f, VibrationSide::Left);
+    CHECK_FALSE(client.HoldsVibration(pad, VibrationSide::Left));
+    client.SetVibration(pad, vibration);
+    CHECK(client.HoldsVibration(pad, VibrationSide::Left));
+    CHECK_FALSE(client.HoldsVibration(pad, VibrationSide::Right));
+    REQUIRE(WaitFor([&] { return server.Last(0) == 255; }, 1s));
+
+    // EmulatedController passes a vibration that didn't change on only if it is not held
+    int renewed = 0;
+    WaitFor(
+        [&] {
+            if (!client.HoldsVibration(pad, VibrationSide::Left)) {
+                client.SetVibration(pad, vibration);
+                ++renewed;
+            }
+            return false;
+        },
+        3s);
+    CHECK(renewed >= 1);
+    CHECK(renewed <= 3);
+    CHECK(std::ranges::all_of(server.Received(),
+                              [](const Rumble& rumble) { return rumble.intensity == 255; }));
+
+    // Paused, or vibration turned off: no stop arrives
+    CHECK(WaitFor([&] { return server.Last(0) == 0; }, 4s));
+
+    // Another server may answer after a reload: the motors have to be asked for again, and it
+    // knows nothing of the vibration
+    client.SetVibration(pad, vibration);
+    CHECK(client.HoldsVibration(pad, VibrationSide::Left));
     client.ReloadSockets();
+    CHECK_FALSE(client.HoldsVibration(pad, VibrationSide::Left));
     CHECK_FALSE(client.IsVibrationEnabled(pad));
-    CHECK(client.SetVibration(pad, Vibration(1.0f, 1.0f)) == DriverResult::NotSupported);
+    CHECK(client.SetVibration(pad, vibration) == DriverResult::NotSupported);
 }

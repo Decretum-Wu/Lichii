@@ -28,6 +28,9 @@ static constexpr auto KEEPALIVE_INTERVAL = std::chrono::seconds(3);
 static constexpr auto PAD_TIMEOUT = std::chrono::seconds(5);
 // The protocol asks for the rumble state two to ten times per second
 static constexpr auto RUMBLE_INTERVAL = std::chrono::milliseconds(250);
+// A vibration ends after this time unless it is requested again, like on SDL controllers. The stop
+// doesn't always get here, for example when the emulation is paused or vibration is turned off.
+static constexpr auto RUMBLE_DURATION = std::chrono::seconds(2);
 
 // EmulatedConsole::SetTouchParams reads UDP touch without a guid, port or pad. Touch from pad 0
 // of the first server is reported here too, like the mouse's touch_identifier.
@@ -71,8 +74,7 @@ public:
         if (rumble_timer_armed) {
             // Don't leave a motor running until the server gives up on us
             for (std::size_t port_id = 0; port_id < pads.size(); ++port_id) {
-                pads[port_id].sides = {};
-                SendRumble(port_id);
+                SendRumble(port_id, {});
             }
         }
     }
@@ -84,21 +86,35 @@ public:
     // Also kept for a pad without motors: it may only be away, and must not come back to a
     // vibration that has ended in the meantime.
     void SetVibration(std::size_t port_id, const Common::Input::VibrationStatus& vibration) {
-        boost::asio::post(io_context, [this, port_id, vibration] {
-            auto& pad = pads[port_id];
+        {
+            std::scoped_lock lock{rumble_mutex};
+            auto& sides = pads[port_id].sides;
+            const SideRumble rumble{vibration, clock::now() + RUMBLE_DURATION};
             // Both sides of the emulated controller can land on this pad, see SDLJoystick
             if (vibration.side != Common::Input::VibrationSide::Right) {
-                pad.sides[0] = vibration;
+                sides[0] = rumble;
             }
             if (vibration.side != Common::Input::VibrationSide::Left) {
-                pad.sides[1] = vibration;
+                sides[1] = rumble;
             }
-            SendRumble(port_id);
+        }
+        boost::asio::post(io_context, [this, port_id] {
+            SendRumble(port_id, CurrentVibration(port_id));
             if (!rumble_timer_armed) {
                 rumble_timer_armed = true;
                 RepeatRumble(clock::now());
             }
         });
+    }
+
+    // False from half of its time on, so that a vibration the game keeps requesting is renewed
+    // before it ends
+    bool HoldsVibration(std::size_t port_id, Common::Input::VibrationSide side) {
+        std::scoped_lock lock{rumble_mutex};
+        const auto& sides = pads[port_id].sides;
+        const auto needed_until = clock::now() + RUMBLE_DURATION / 2;
+        return (side == Common::Input::VibrationSide::Right || needed_until < sides[0].end) &&
+               (side == Common::Input::VibrationSide::Left || needed_until < sides[1].end);
     }
 
     void StartSend(const clock::time_point& from) {
@@ -204,13 +220,28 @@ private:
         socket.send_to(boost::asio::buffer(&message, sizeof(message)), send_endpoint, {}, _ignored);
     }
 
-    void SendRumble(std::size_t port_id) {
-        const auto& pad = pads[port_id];
-        const u8 motor_count = pad.motor_count;
+    using SideVibrations = std::array<Common::Input::VibrationStatus, 2>;
+
+    // The vibration of each side, zero if it has ended
+    SideVibrations CurrentVibration(std::size_t port_id) {
+        std::scoped_lock lock{rumble_mutex};
+        const auto now = clock::now();
+        SideVibrations vibrations{};
+        for (std::size_t side = 0; side < vibrations.size(); ++side) {
+            const auto& rumble = pads[port_id].sides[side];
+            if (now < rumble.end) {
+                vibrations[side] = rumble.vibration;
+            }
+        }
+        return vibrations;
+    }
+
+    void SendRumble(std::size_t port_id, const SideVibrations& vibrations) {
+        const u8 motor_count = pads[port_id].motor_count;
         const auto map = Settings::values.rumble_frequency_mapping.GetValue() ? MapRumbleByFrequency
                                                                               : MapRumbleByBand;
         MotorStrengths strengths{};
-        for (const auto& side : pad.sides) {
+        for (const auto& side : vibrations) {
             const bool linear = side.type == Common::Input::VibrationAmplificationType::Linear;
             const auto strength = map(side, linear ? 0.5f : 0.35f);
             strengths.low = (std::max)(strengths.low, strength.low);
@@ -239,15 +270,20 @@ private:
                 return;
             }
             for (std::size_t port_id = 0; port_id < pads.size(); ++port_id) {
-                SendRumble(port_id);
+                SendRumble(port_id, CurrentVibration(port_id));
             }
             RepeatRumble(rumble_timer.expiry());
         });
     }
 
+    struct SideRumble {
+        Common::Input::VibrationStatus vibration{};
+        clock::time_point end{};
+    };
+
     struct PadRumble {
         std::atomic<u8> motor_count{}; // 0 until the server says otherwise
-        std::array<Common::Input::VibrationStatus, 2> sides{};
+        std::array<SideRumble, 2> sides{}; // under rumble_mutex
     };
 
     SocketCallback callback;
@@ -257,6 +293,7 @@ private:
     bool pad_timer_armed{};
     boost::asio::basic_waitable_timer<clock> rumble_timer;
     bool rumble_timer_armed{};
+    std::mutex rumble_mutex;
     std::array<PadRumble, Request::MAX_PORTS> pads{};
     udp::socket socket;
 
@@ -505,6 +542,13 @@ bool UDPClient::IsVibrationEnabled(const PadIdentifier& identifier) {
     std::scoped_lock lock{clients_mutex};
     const Socket* const socket = GetSocket(identifier);
     return socket != nullptr && socket->GetMotorCount(identifier.pad % PADS_PER_CLIENT) != 0;
+}
+
+bool UDPClient::HoldsVibration(const PadIdentifier& identifier,
+                               Common::Input::VibrationSide side) {
+    std::scoped_lock lock{clients_mutex};
+    Socket* const socket = GetSocket(identifier);
+    return socket != nullptr && socket->HoldsVibration(identifier.pad % PADS_PER_CLIENT, side);
 }
 
 void UDPClient::ReleasePad(std::size_t pad_index) {
