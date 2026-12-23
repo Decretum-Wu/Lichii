@@ -42,9 +42,10 @@ const (
 	currentLog       = "logs/eden_log.txt"
 	previousLog      = "logs/eden_log.txt.old"
 
-	readerMemory = 256 << 20
-	readerCPU    = 90
+	readerCPU = 90
 )
+
+var readerMemory uint64 = 256 << 20
 
 type zipFile struct {
 	Path     string `json:"path"`
