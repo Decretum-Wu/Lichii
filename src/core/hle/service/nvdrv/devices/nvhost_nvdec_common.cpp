@@ -85,7 +85,7 @@ NvResult nvhost_nvdec_common::Submit(IoctlSubmit& params, std::span<u8> data, De
     // A channel without a device, as one that is being closed, has nothing to run its lists: fail
     // the submit before it raises the syncpoints' maximum, so the guest gets an error instead of
     // waiting on a threshold nothing will reach.
-    if (!host1x.FindDevice(fd)) {
+    if (!host1x.HasDevice(fd)) {
         LOG_ERROR(Service_NVDRV, "No host1x device for fd {}: submit refused", fd);
         return NvResult::BadParameter;
     }

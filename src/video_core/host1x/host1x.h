@@ -174,18 +174,22 @@ public:
 
     using Device = std::variant<std::monostate, Tegra::Host1x::Nvdec, Tegra::Host1x::Vic>;
 
-    /// The device started for fd, or null.
-    [[nodiscard]] std::shared_ptr<Device> FindDevice(s32 fd) const {
+    /// Whether a device was started for fd and not stopped.
+    [[nodiscard]] bool HasDevice(s32 fd) const {
         std::scoped_lock l{devices_mutex};
-        auto const it = devices.find(fd);
-        return it != devices.end() ? it->second : nullptr;
+        return devices.contains(fd);
     }
 
     void PushEntries(s32 fd, ChCommandHeaderList&& entries) {
-        auto const device = FindDevice(fd);
-        if (auto const nvdec = std::get_if<Tegra::Host1x::Nvdec>(device.get())) {
+        // Only queues the list. Under the lock, so that StopDevice is the one to destroy a device.
+        std::scoped_lock l{devices_mutex};
+        auto const it = devices.find(fd);
+        if (it == devices.end()) {
+            return;
+        }
+        if (auto const nvdec = std::get_if<Tegra::Host1x::Nvdec>(it->second.get())) {
             nvdec->PushEntries(std::move(entries));
-        } else if (auto const vic = std::get_if<Tegra::Host1x::Vic>(device.get())) {
+        } else if (auto const vic = std::get_if<Tegra::Host1x::Vic>(it->second.get())) {
             vic->PushEntries(std::move(entries));
         }
     }
@@ -198,7 +202,7 @@ public:
     FrameQueue frame_queue;
     /// The devices by fd. nvdrv never gives a closed fd out again, so they have no upper limit.
     mutable std::mutex devices_mutex;
-    std::unordered_map<s32, std::shared_ptr<Device>> devices;
+    std::unordered_map<s32, std::unique_ptr<Device>> devices;
 #ifdef LICHII_LEGACY
     std::once_flag nvdec_first_init;
     std::once_flag vic_first_init;

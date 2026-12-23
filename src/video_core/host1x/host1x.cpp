@@ -21,7 +21,7 @@ Host1x::Host1x(Core::System& system_)
 Host1x::~Host1x() = default;
 
 void Host1x::StartDevice(s32 fd, ChannelType type, u32 syncpt) {
-    auto device = std::make_shared<Device>();
+    auto device = std::make_unique<Device>();
     switch (type) {
     case ChannelType::NvDec:
 #ifdef LICHII_LEGACY
@@ -44,8 +44,8 @@ void Host1x::StartDevice(s32 fd, ChannelType type, u32 syncpt) {
 }
 
 void Host1x::StopDevice(s32 fd, ChannelType type) {
-    // Destroyed after the lock: that waits for the device's thread.
-    std::shared_ptr<Device> device;
+    // Destroyed on return, after the lock: that waits for the device's thread.
+    std::unique_ptr<Device> device;
     std::scoped_lock l{devices_mutex};
     if (auto const it = devices.find(fd); it != devices.end()) {
         device = std::move(it->second);

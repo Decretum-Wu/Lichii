@@ -90,7 +90,7 @@ TEST_CASE("nvdrv file descriptors name one device each", "[core][nvdrv][nvdrv_fd
             // A close that comes late leaves the new device open, and a VIC that took its frames
             // from the closed decoder doesn't find the new one.
             CHECK(module.Close(closed) == NvResult::NotImplemented);
-            CHECK(host1x.FindDevice(closed) == nullptr);
+            CHECK_FALSE(host1x.HasDevice(closed));
             CHECK(module.VerifyFD(later) == NvResult::Success);
             CHECK(module.Close(later) == NvResult::Success);
         }
@@ -103,16 +103,14 @@ TEST_CASE("nvdrv file descriptors name one device each", "[core][nvdrv][nvdrv_fd
         const DeviceFD nvdec = module.Open("/dev/nvhost-nvdec", session);
         const DeviceFD vic = module.Open("/dev/nvhost-vic", session);
         CAPTURE(nvdec, vic);
-        const auto nvdec_device = host1x.FindDevice(nvdec);
-        const auto vic_device = host1x.FindDevice(vic);
-        REQUIRE(nvdec_device);
-        REQUIRE(vic_device);
-        CHECK(std::holds_alternative<Tegra::Host1x::Nvdec>(*nvdec_device));
-        CHECK(std::holds_alternative<Tegra::Host1x::Vic>(*vic_device));
+        REQUIRE(host1x.HasDevice(nvdec));
+        REQUIRE(host1x.HasDevice(vic));
+        CHECK(std::holds_alternative<Tegra::Host1x::Nvdec>(*host1x.devices.at(nvdec)));
+        CHECK(std::holds_alternative<Tegra::Host1x::Vic>(*host1x.devices.at(vic)));
         CHECK(module.Close(vic) == NvResult::Success);
         CHECK(module.Close(nvdec) == NvResult::Success);
-        CHECK(host1x.FindDevice(vic) == nullptr);
-        CHECK(host1x.FindDevice(nvdec) == nullptr);
+        CHECK_FALSE(host1x.HasDevice(vic));
+        CHECK_FALSE(host1x.HasDevice(nvdec));
     }
     SECTION("two threads that open at once get their own") {
         constexpr std::size_t Opens = 2000;
