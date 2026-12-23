@@ -256,12 +256,13 @@ private:
     /// invalidate those, LendEnter hands them to the engine). False when `kind` is not posted.
     template <typename Op>
     bool PostRenderOp(VideoCommon::GpuSplit::PostedOp kind, Op&& op);
-    /// EDEN_NX2_RENDER_POST_FENCE: posts a clean immediate fence (`op` makes it on GPURender),
-    /// the closing gather run here first. False when it has to be lent.
+    /// EDEN_NX2_RENDER_POST_FENCE: posts a clean fence (`op` makes it on GPURender), the closing
+    /// gather run here first. False when it has to be lent, as a `forced` release of delayed
+    /// fences does.
     template <typename Op>
-    bool PostFence(Op&& op);
+    bool PostFence(Op&& op, bool forced = false);
     /// Whether a fence of the kind can be posted now (counts why not).
-    bool FencePostable(VideoCommon::GpuSplit::PostedOp kind);
+    bool FencePostable(VideoCommon::GpuSplit::PostedOp kind, bool forced = false);
     template <typename Op>
     void PostCheckedFence(VideoCommon::GpuSplit::PostedOp kind, Op&& op);
     /// The back: a report since the last lent fence owes the query sync (PostFence).
@@ -302,6 +303,8 @@ private:
     void CollectQuerySync(QuerySyncPacket& packet);
     /// The back: whether a sync made now has to be lent for its query values.
     [[nodiscard]] bool QuerySyncOwed() const;
+    /// The back: whether a report there overlaps a Z-pass report whose sync is not collected yet.
+    [[nodiscard]] bool OverlapsSamplesSlot(DAddr addr) const;
     /// The back, lending a fence: GPURender syncs everything pending there.
     void NoteSyncLent();
     /// EDEN_NX2_RENDER_POST_FENCE_REPORT: posts a fence-flagged payload report as a fence, its

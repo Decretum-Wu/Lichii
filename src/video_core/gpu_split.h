@@ -308,7 +308,7 @@ public:
     };
     /// Why a fence the back could post was lent (EDEN_NX2_RENDER_POST_FENCE).
     enum class FenceLent : u8 {
-        Delayed,    ///< delayed fences (accuracy): their wait is the fencing thread's
+        Delayed,    ///< a forced release of delayed fences: its caller goes on once they ran
         QueryOwed,  ///< a report since the last lent fence owes the query sync
         BufferHalf, ///< the buffer cache has flushes to commit (the back's cache)
         NoView,     ///< no 3D engine bound yet
@@ -1404,6 +1404,7 @@ public:
         /// earlier write that does may still land after it.
         bool fenced;
         u64 position; ///< Once the back ran this (Ran), the word holds the write, unless `fenced`
+        u64 entry;    ///< Where `fenced`: the entry whose fenced writes must have landed
     };
     /// The last write sent to the semaphore word at `device_address`, if it may not be in memory
     /// yet.
@@ -1446,6 +1447,37 @@ public:
     /// Whether every release NoteUnnotedReleases told of landed.
     [[nodiscard]] bool UnnotedReleasesLanded() const {
         return fenced_landed.load(std::memory_order_acquire) >= unnoted_releases_landed;
+    }
+
+    /// The front let an acquire pass on a release whose fence has yet to run (`entry`,
+    /// QueuedSemaphoreWrite). The channel's own work follows the release on the host GPU. What
+    /// goes by guest memory or reaches the game as the back runs it (a syncpoint increment, a
+    /// safe read of a list the caches hold) first waits until it landed (LandAcquiredReleases),
+    /// as the acquire's drain and fence release did.
+    void NoteAcquiredRelease(u64 entry) {
+        if (entry >= acquired_release.load(std::memory_order_relaxed)) {
+            acquired_release.store(entry + 1, std::memory_order_relaxed);
+        }
+    }
+    [[nodiscard]] bool AcquiredReleasesLanded() const {
+        return fenced_landed.load(std::memory_order_acquire) >=
+               acquired_release.load(std::memory_order_relaxed);
+    }
+    /// The back: returns once the releases NoteAcquiredRelease told of landed.
+    template <typename Rasterizer>
+    void LandAcquiredReleases(Rasterizer& rasterizer) {
+        if (!AcquiredReleasesLanded()) {
+            rasterizer.ReleaseFences(true);
+        }
+    }
+    /// A payload report was just sent: without a fence of its own (`fence_flagged`) it lands with
+    /// the next fence. TakeReportWithoutFence: whether the last one still needs a fence, which
+    /// the caller then sends.
+    void NoteReport(bool fence_flagged) {
+        report_without_fence = !fence_flagged;
+    }
+    [[nodiscard]] bool TakeReportWithoutFence() {
+        return std::exchange(report_without_fence, false);
     }
 
     /// A fence operation's hold on the back's entry that queued it (TrackFencedWrite): until it is
@@ -1765,7 +1797,7 @@ private:
     u32 starts{};
     bool front_macros{};
     /// The GPU and DMA accuracy settings the front last decided under (MaybeStart).
-    u8 started_accuracy{};
+    u32 started_accuracy{};
     std::unique_ptr<u64[]> ring;
 
     // Front side, in its own 128-byte block (x86 prefetchers pull 64-byte lines in pairs): the
@@ -1804,6 +1836,10 @@ private:
     alignas(64) std::array<WriteSet, size_t{1} << SemaphoreSlotBits> semaphore_sets{};
     /// fenced_landed reaches it once the releases NoteUnnotedReleases told of landed.
     u64 unnoted_releases_landed{};
+    /// fenced_landed reaches it once the releases NoteAcquiredRelease told of landed. The back
+    /// reads it when it runs an entry sent later.
+    std::atomic<u64> acquired_release{};
+    bool report_without_fence{};
     /// A PublishHold lives: Commit publishes nothing.
     bool publish_held{};
     u64 published_local{};
