@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <boost/container/small_vector.hpp>
 #include <vulkan/vulkan_core.h>
 
 #include "common/alignment.h"
@@ -37,23 +39,55 @@ struct D24S8DownloadPlanes {
 
 template <typename Copies>
 void AppendD24S8DownloadScatter(const VkBufferImageCopy& dst, VkDeviceSize src_offset,
-                                VkDeviceSize dst_offset, Copies& copies) {
+                                VkDeviceSize dst_offset, Copies& copies,
+                                VkDeviceSize texel_size = 4) {
     const auto [width, height, depth] = dst.imageExtent;
     const VkDeviceSize row = dst.bufferRowLength ? dst.bufferRowLength : width;
     const VkDeviceSize rows = dst.bufferImageHeight ? dst.bufferImageHeight : height;
     const VkDeviceSize slices = VkDeviceSize{depth} * dst.imageSubresource.layerCount;
     dst_offset += dst.bufferOffset;
     if (row == width && (rows == height || slices == 1)) {
-        copies.push_back({src_offset, dst_offset, VkDeviceSize{width} * height * slices * 4});
+        copies.push_back(
+            {src_offset, dst_offset, VkDeviceSize{width} * height * slices * texel_size});
         return;
     }
     for (VkDeviceSize slice = 0; slice < slices; ++slice) {
         for (VkDeviceSize y = 0; y < height; ++y) {
-            const VkDeviceSize dst_row = (slice * rows + y) * row * 4;
-            copies.push_back({src_offset, dst_offset + dst_row, VkDeviceSize{width} * 4});
-            src_offset += VkDeviceSize{width} * 4;
+            const VkDeviceSize dst_row = (slice * rows + y) * row * texel_size;
+            copies.push_back({src_offset, dst_offset + dst_row, VkDeviceSize{width} * texel_size});
+            src_offset += VkDeviceSize{width} * texel_size;
         }
     }
+}
+
+/// A scratch buffer for the planes of some copies and their guest texels.
+struct DepthStencilScratch {
+    boost::container::small_vector<D24S8DownloadPlanes, 8> planes;
+    boost::container::small_vector<VkDeviceSize, 8> guest_offsets;
+    VkDeviceSize size{};
+};
+
+/// D24S8 texels (4 bytes) are packed over their depth plane. D32S8 ones (8 bytes) go after the
+/// planes, where a shader reads them as uvec2: aligned to 8 even if the device asks for less.
+template <typename Copies>
+[[nodiscard]] DepthStencilScratch LayOutDepthStencilScratch(const Copies& copies,
+                                                            VkDeviceSize alignment,
+                                                            VkDeviceSize guest_texel_size) {
+    DepthStencilScratch scratch;
+    for (const VkBufferImageCopy& copy : copies) {
+        const auto& plane =
+            scratch.planes.emplace_back(SplitD24S8Download(copy, scratch.size, alignment));
+        scratch.size = plane.End();
+        if (guest_texel_size == 4) {
+            scratch.guest_offsets.push_back(plane.copies[0].bufferOffset);
+            continue;
+        }
+        const VkDeviceSize guest_offset =
+            Common::AlignUp(scratch.size, (std::max)(alignment, guest_texel_size));
+        scratch.guest_offsets.push_back(guest_offset);
+        scratch.size = guest_offset + plane.texels * guest_texel_size;
+    }
+    return scratch;
 }
 
 [[nodiscard]] constexpr bool IsD24S8DmaLayout(VkDeviceSize width_bytes, VkDeviceSize pitch_bytes,

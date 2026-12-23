@@ -25,6 +25,7 @@
 #include "video_core/host_shaders/queries_prefix_scan_sum_comp_spv.h"
 #include "video_core/host_shaders/queries_prefix_scan_sum_nosubgroups_comp_spv.h"
 #include "video_core/host_shaders/resolve_conditional_render_comp_spv.h"
+#include "video_core/host_shaders/vulkan_depth_stencil_interleave_comp_spv.h"
 #include "video_core/host_shaders/vulkan_depth_stencil_pack_comp_spv.h"
 #include "video_core/host_shaders/vulkan_quad_indexed_comp_spv.h"
 #include "video_core/host_shaders/vulkan_uint8_comp_spv.h"
@@ -444,6 +445,46 @@ void DepthStencilPackPass::Pack(VkBuffer buffer, VkDeviceSize depth_offset,
         const void* data = descriptor_queue.UpdateData();
         const std::array constants{static_cast<u32>(count), static_cast<u32>(float_depth),
                                    static_cast<u32>(stencil_low)};
+        const auto groups = static_cast<u32>(Common::DivCeil(count, texels_per_group));
+        scheduler.Record([this, data, constants, groups](vk::CommandBuffer cmdbuf) {
+            const VkDescriptorSet set = descriptor_allocator.Commit();
+            device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, data);
+            cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
+            cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
+            cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, constants);
+            cmdbuf.Dispatch(groups, 1, 1);
+        });
+    }
+}
+
+DepthStencilInterleavePass::DepthStencilInterleavePass(const Device& device_,
+                                                       Scheduler& scheduler_,
+                                                       DescriptorPool& descriptor_pool,
+                                                       ComputePassDescriptorQueue& queue)
+    : ComputePass(device_, scheduler_, descriptor_pool, QUERIES_SCAN_DESCRIPTOR_SET_BINDINGS,
+                  QUERIES_SCAN_DESCRIPTOR_UPDATE_TEMPLATE, QUERIES_SCAN_BANK_INFO,
+                  COMPUTE_PUSH_CONSTANT_RANGE<8>, VULKAN_DEPTH_STENCIL_INTERLEAVE_COMP_SPV),
+      scheduler{scheduler_}, descriptor_queue{queue} {}
+
+void DepthStencilInterleavePass::Convert(VkBuffer buffer, VkDeviceSize guest_offset,
+                                         VkDeviceSize depth_offset, VkDeviceSize stencil_offset,
+                                         VkDeviceSize texels, bool split) {
+    constexpr VkDeviceSize texels_per_group = 64 * 4;
+    const auto alignment = (std::max)(device.GetStorageBufferAlignment(), VkDeviceSize{4});
+    const auto limit = Common::AlignDown(
+        (std::min)(device.GetMaxStorageBufferRange() / 8,
+                   device.GetMaxComputeWorkGroupCount()[0] * texels_per_group),
+        alignment);
+    ASSERT(limit != 0);
+    for (VkDeviceSize base = 0; base < texels; base += limit) {
+        const auto count = (std::min)(texels - base, limit);
+        descriptor_queue.Acquire(scheduler, 3);
+        descriptor_queue.AddBuffer(buffer, guest_offset + base * 8, count * 8);
+        descriptor_queue.AddBuffer(buffer, depth_offset + base * 4, count * 4);
+        descriptor_queue.AddBuffer(buffer, stencil_offset + base,
+                                   Common::AlignUp(count, VkDeviceSize{4}));
+        const void* data = descriptor_queue.UpdateData();
+        const std::array constants{static_cast<u32>(count), static_cast<u32>(split)};
         const auto groups = static_cast<u32>(Common::DivCeil(count, texels_per_group));
         scheduler.Record([this, data, constants, groups](vk::CommandBuffer cmdbuf) {
             const VkDescriptorSet set = descriptor_allocator.Commit();

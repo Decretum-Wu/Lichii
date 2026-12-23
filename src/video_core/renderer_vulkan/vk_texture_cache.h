@@ -409,6 +409,16 @@ public:
     } temporal_history;
 
     std::optional<DepthStencilPackPass> depth_stencil_pack_pass;
+    std::optional<DepthStencilInterleavePass> depth_stencil_interleave_pass;
+
+    [[nodiscard]] DepthStencilInterleavePass& DepthStencilInterleave() {
+        if (!depth_stencil_interleave_pass) {
+            depth_stencil_interleave_pass.emplace(device, scheduler, descriptor_pool,
+                                                  compute_pass_descriptor_queue);
+        }
+        return *depth_stencil_interleave_pass;
+    }
+
     std::optional<ASTCDecoderPass> astc_decoder_pass;
     std::optional<BcEncoderPass> bc_encoder_pass;
     std::optional<AstcBcPass> astc_bc_pass;
@@ -835,6 +845,14 @@ public:
 
 private:
     [[nodiscard]] VkFormat PackedDepthStencilHostFormat() const;
+
+    /// Whether the guest's texels are D32S8 ones of 8 bytes and the host's image is D32S8 too.
+    [[nodiscard]] bool HasInterleavedDepthStencil() const;
+
+    /// Throws std::bad_alloc, with nothing recorded, when there is no memory for its scratch.
+    void UploadDepthStencil(VkBuffer buffer, VkDeviceSize offset,
+                            std::span<const VideoCommon::BufferImageCopy> copies,
+                            bool was_initialized);
 
     bool BlitScaleHelper(bool scale_up);
 
