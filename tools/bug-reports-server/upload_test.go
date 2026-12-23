@@ -385,6 +385,61 @@ func TestWholeServerLimits(t *testing.T) {
 	open[5].put(0).want(204, "")
 }
 
+func TestSilentUploadsMakePlace(t *testing.T) {
+	c := testConfig(t.TempDir())
+	c.dailyBytes = 5000
+	s := startServer(t, c)
+	var open []*sender
+	for range maxUnfinished {
+		app := s.sender(randomBytes(1500))
+		app.create().want(201, "")
+		open = append(open, app)
+		s.advance(time.Second)
+	}
+	open[1].put(0).want(204, "")
+	s.advance(50 * time.Minute)
+	open[0].put(0).want(204, "")
+	s.sender(randomBytes(10)).create().want(503, "not_accepting")
+
+	// open[1] sent its part after everyone else was created, so open[2] has been silent the longest.
+	s.advance(10 * time.Minute)
+	s.sender(randomBytes(6000)).create().want(503, "not_accepting")
+	open[2].get().want(200, "")
+	s.sender(randomBytes(10)).create().want(201, "")
+	open[2].get().want(404, "not_found")
+	open[2].put(0).want(404, "not_found")
+	for _, app := range []*sender{open[0], open[1], open[3]} {
+		app.get().want(200, "")
+	}
+
+	// The app that lost its place creates the report again with a new key and takes the next one.
+	open[2].key = newKey()
+	open[2].create().want(201, "")
+	open[3].get().want(404, "not_found")
+	open[2].put(0).want(204, "")
+	open[2].put(1).want(204, "")
+	open[2].complete().want(200, "")
+
+	// open[1] has now been silent for exactly an hour, which is not yet enough. A finished report never makes place, and a dropped upload's bytes are gone from the disk.
+	for n := 4; n < maxUnfinished; n++ {
+		s.sender(randomBytes(10)).create().want(201, "")
+	}
+	if gone(s.zipPath(open[1].id)) {
+		t.Fatal("dropped an upload while others were silent longer")
+	}
+	s.sender(randomBytes(10)).create().want(201, "")
+	s.sender(randomBytes(10)).create().want(503, "not_accepting")
+	s.advance(time.Second)
+	s.sender(randomBytes(10)).create().want(201, "")
+	open[1].get().want(404, "not_found")
+	if !gone(s.zipPath(open[1].id)) {
+		t.Fatal("the dropped upload's parts are still on the disk")
+	}
+	s.sender(randomBytes(10)).create().want(503, "not_accepting")
+	open[0].get().want(200, "")
+	open[2].get().want(200, "")
+}
+
 func TestPaused(t *testing.T) {
 	c := testConfig(t.TempDir())
 	s := startServer(t, c)

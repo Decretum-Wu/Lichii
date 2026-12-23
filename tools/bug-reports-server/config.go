@@ -20,6 +20,7 @@ const (
 	addressPerHour    = 10
 	addressPerDay     = 30
 	uploadExpiry      = 7 * 24 * time.Hour
+	silentUpload      = time.Hour
 	partSlots         = 24
 	partsPerReport    = 2
 )

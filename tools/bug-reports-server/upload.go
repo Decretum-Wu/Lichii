@@ -313,8 +313,17 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) error {
 		Scan(&unfinished); err != nil {
 		return err
 	}
+	var silent string
 	if unfinished >= maxUnfinished {
-		return &failure{status: 503, code: "not_accepting", message: "too many uploads are in progress", retry: 10 * time.Minute}
+		// An upload expires uploadExpiry after its last part, so the first to expire has been silent the longest.
+		err := s.db.QueryRowContext(ctx, `SELECT id FROM reports WHERE state='uploading' AND expires_at>? AND expires_at<?
+		    ORDER BY expires_at, id LIMIT 1`, now.Unix(), now.Add(uploadExpiry-silentUpload).Unix()).Scan(&silent)
+		if errors.Is(err, sql.ErrNoRows) {
+			return &failure{status: 503, code: "not_accepting", message: "too many uploads are in progress", retry: 10 * time.Minute}
+		}
+		if err != nil {
+			return err
+		}
 	}
 	left, err := s.budgetLeft(ctx)
 	if err != nil {
@@ -325,6 +334,12 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := s.fits(ctx, c.File.Bytes); err != nil {
 		return err
+	}
+	if silent != "" {
+		if err := s.deleteReport(ctx, silent); err != nil {
+			return err
+		}
+		log.Printf("%s: unfinished upload dropped to make place", silent)
 	}
 	u = upload{id: newReportID(), state: "uploading", sha256: c.File.SHA256, bytes: c.File.Bytes, partSize: s.partBytes,
 		expiry: now.Add(uploadExpiry).Unix()}

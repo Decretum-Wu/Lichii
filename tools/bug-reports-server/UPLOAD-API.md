@@ -164,7 +164,7 @@ Cloudflare can answer first with an HTML page. If the body is not this JSON, act
 1. Honour `Retry-After` (seconds) when present. Otherwise wait 2, 4, 8 and so on up to 300 s, with random jitter of 20 percent either way. Reset the delay after any part that succeeds.
 2. After a lost connection, a restart of the app or a wake from sleep, call endpoint 4 first. Then send only the missing parts.
 3. Write the queue entry to disk before the first request: key, ID once known, ZIP path, size, hash, and time queued. On start, resume entries after the main window is up.
-4. Give up after 7 days from the time queued. An unfinished upload expires on the server 7 days after the last part arrived.
+4. Give up after 7 days from the time queued. An unfinished upload expires on the server 7 days after the last part arrived, or earlier when all places are taken (see [Limits](#limits)).
 5. One report and one part at a time. Read the ZIP in small blocks. Never load a whole part into memory twice, and never load the whole ZIP.
 6. Use a stall limit, not a total limit: 15 s to connect, and 60 s with no bytes moving. A part may take minutes on a slow line.
 7. Run on a low-priority thread, away from the emulation, render and UI threads.
@@ -184,6 +184,8 @@ Cloudflare can answer first with an HTML page. If the body is not this JSON, act
 | Whole server | 20 unfinished uploads, 10 GiB of new data a day, 20 GiB stored |
 
 The server counts per address in memory only. It never writes the address to disk or to a log. Restarting it resets the counts. IPv6 is counted per /64.
+
+When all 20 places for unfinished uploads are taken, a new report takes the place of the one that has been silent the longest, if its last part (or its creation, before any part) was more than an hour ago. The server deletes that upload with its parts, and its app gets **404** `not_found` on the next call and creates the report again with a new key. If none has been silent that long, the new report gets **503** `not_accepting`. A new report that is refused for another reason drops nothing.
 
 Cloudflare Free has one rate limiting rule, per address, over 10 s. Set it to 200 requests per 10 s on `/v1/`. It only stops floods. The app's own requests stay below it.
 
