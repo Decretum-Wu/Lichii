@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -47,6 +48,9 @@ public:
         std::chrono::seconds capture_timeout{90};
         /// How long the frame capture waits for a first frame from a game that shows none
         std::chrono::seconds first_frame_timeout{15};
+        /// Gets the screenshot's PNG, empty when there is none, as soon as Capture has it. Called
+        /// on Capture's thread.
+        std::function<void(const std::vector<u8>&)> on_screenshot;
     };
 
     struct Result {

@@ -273,11 +273,29 @@ std::filesystem::path BugBundle::DefaultDirectory() {
     return Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) / "bug-reports";
 }
 
+/// Removes what reports left behind when Lichii ended while it made them. A folder in use by
+/// another Lichii is never this old.
+static void RemoveAbandonedWork(const std::filesystem::path& directory) {
+    std::error_code error;
+    std::vector<std::filesystem::path> abandoned;
+    for (const auto& item : std::filesystem::directory_iterator{directory, error}) {
+        const auto changed = item.last_write_time(error);
+        if (!error && item.path().filename().generic_u8string().starts_with(u8".work-") &&
+            std::filesystem::file_time_type::clock::now() - changed > std::chrono::days{1}) {
+            abandoned.push_back(item.path());
+        }
+    }
+    for (const auto& path : abandoned) {
+        std::filesystem::remove_all(path, error);
+    }
+}
+
 BugBundle::BugBundle(System& system_, Options options_)
     : system{system_}, options{std::move(options_)} {
     if (options.directory.empty()) {
         options.directory = DefaultDirectory();
     }
+    RemoveAbandonedWork(options.directory);
     const std::time_t now = std::time(nullptr);
     const u64 program_id = system.GetApplicationProcessProgramID();
     file_name =
@@ -419,6 +437,9 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
         screenshot = CaptureScreenshot(system, 1080, 5s, stop).bytes;
     } catch (const std::exception& failure) {
         screenshot_error = failure.what();
+    }
+    if (options.on_screenshot) {
+        options.on_screenshot(screenshot);
     }
 
     const auto& device = system.GPU().Renderer().GetDeviceInfo();

@@ -169,9 +169,17 @@ TEST_CASE("Work that never returns is in the activity report", "[core][nx2_repor
 TEST_CASE("A bug report works with no game running", "[core][nx2_report]") {
     const ScopedSystemTestContext context;
     const Tests::TempDir directory{"lichii-bug-report"};
+    const auto abandoned = directory.Path() / ".work-20260101-120000-1";
+    const auto recent = directory.Path() / ".work-20260102-120000-1";
+    std::filesystem::create_directories(abandoned / "frame");
+    std::filesystem::create_directories(recent);
+    std::filesystem::last_write_time(abandoned, std::filesystem::file_time_type::clock::now() -
+                                                    std::chrono::hours{25});
     Core::System system;
     system.Initialize();
     Core::Nx2Debug::BugBundle bundle{system, {.trigger = "ui", .directory = directory.Path()}};
+    REQUIRE_FALSE(std::filesystem::exists(abandoned));
+    REQUIRE(std::filesystem::exists(recent));
     const std::atomic<bool> stop{false};
     bundle.Capture(stop);
     const auto small = bundle.Write("It never starts");
