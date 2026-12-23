@@ -413,10 +413,11 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
 
     bytes_per_pixel = base_bpp << bpp_shift;
     const u32 height = src_params.height;
-    if (static_cast<u64>(x_offset) + x_elements > width || y_offset >= height) {
+    if (x_offset >= width || y_offset >= height) {
         LOG_WARNING(HW_GPU, "Skipping DMA copy with origin outside the source surface");
         return;
     }
+    x_elements = (std::min)(x_elements, width - x_offset);
     const u32 depth = src_params.depth;
     const u32 block_height = src_params.block_size.height;
     const u32 block_depth = src_params.block_size.depth;
@@ -504,10 +505,11 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
 
     bytes_per_pixel = base_bpp << bpp_shift;
     const u32 height = dst_params.height;
-    if (static_cast<u64>(x_offset) + x_elements > width || y_offset >= height) {
+    if (x_offset >= width || y_offset >= height) {
         LOG_WARNING(HW_GPU, "Skipping DMA copy with origin outside the destination surface");
         return;
     }
+    x_elements = (std::min)(x_elements, width - x_offset);
     const u32 depth = dst_params.depth;
     const u32 block_height = dst_params.block_size.height;
     const u32 block_depth = dst_params.block_size.depth;
@@ -580,11 +582,12 @@ void MaxwellDMA::CopyBlockLinearToBlockLinear() {
     }
 
     const u32 bytes_per_pixel = base_bpp << bpp_shift;
-    if (static_cast<u64>(src_x_offset) + x_elements > src_width || src_y_offset >= src.height ||
-        static_cast<u64>(dst_x_offset) + x_elements > dst_width || dst_y_offset >= dst.height) {
+    if (src_x_offset >= src_width || src_y_offset >= src.height || dst_x_offset >= dst_width ||
+        dst_y_offset >= dst.height) {
         LOG_WARNING(HW_GPU, "Skipping DMA copy with origin outside the block-linear surface");
         return;
     }
+    x_elements = (std::min)({x_elements, src_width - src_x_offset, dst_width - dst_x_offset});
     const size_t src_size = CalculateSize(true, bytes_per_pixel, src_width, src.height, src.depth,
                                           src.block_size.height, src.block_size.depth);
     const size_t dst_size = CalculateSize(true, bytes_per_pixel, dst_width, dst.height, dst.depth,
