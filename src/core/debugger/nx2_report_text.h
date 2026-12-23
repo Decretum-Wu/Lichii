@@ -35,6 +35,10 @@ namespace Core::Nx2Debug {
 /// Adds an event (Common::Nx2Activity) for each setting changed since the last call.
 void NoteSettings();
 
+/// The beginning and the end of a log with a gap between them, without the messages the gap cut:
+/// RedactLog can't tell what the rest of one is.
+[[nodiscard]] std::string JoinLogParts(std::string_view head, std::string_view tail);
+
 struct TrimmedLog {
     std::string text;
     /// What was cut, empty when nothing was

@@ -322,6 +322,15 @@ void NoteSettings() {
     }
 }
 
+std::string JoinLogParts(std::string_view head, std::string_view tail) {
+    std::string out{head.substr(0, head.rfind('\n') + 1)};
+    do {
+        void(NextLine(tail));
+    } while (!tail.empty() && !StartsMessage(tail));
+    out += tail;
+    return out;
+}
+
 TrimmedLog TrimLog(std::string log, size_t limit) {
     if (log.size() <= limit) {
         return {std::move(log), {}};

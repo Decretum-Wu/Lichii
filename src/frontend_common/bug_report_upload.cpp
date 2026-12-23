@@ -236,6 +236,8 @@ struct Entry {
     bool cancelled{};
     // Kept in memory only
     bool failed{};
+    /// A cancel that could not be saved removed the record, which must not come back.
+    bool dropped{};
     int failures{};
     u64 delivered{};
     Clock::time_point due{};
@@ -299,6 +301,9 @@ struct Entry {
     }
 
     bool Save() const {
+        if (dropped) {
+            return false;
+        }
         auto partial = record;
         partial += ".partial";
         {
@@ -502,6 +507,7 @@ public:
             // goes, so that nothing is left to send at the next start.
             if (!std::ofstream{entry->CancelMark(), std::ios::binary}) {
                 LOG_ERROR(Frontend, "Bug report {}: the cancel could not be saved", entry->id);
+                entry->dropped = true;
                 entry->RemoveRecord();
             }
             if (current == entry) {
@@ -596,6 +602,12 @@ private:
     void Forget(const std::shared_ptr<Entry>& entry) {
         std::erase(entries, entry);
         entry->RemoveRecord();
+    }
+
+    /// Saves the record, but never while Cancel removes it.
+    void Keep(const Entry& entry) {
+        std::scoped_lock lock{mutex};
+        entry.Save();
     }
 
     static void Renew(Entry& entry) {
@@ -723,14 +735,14 @@ private:
             }
             Renew(*entry);
             entry->recreated = true;
-            entry->Save();
+            Keep(*entry);
             return true;
         }
         if (status == 403) {
             if (++entry->refusals > 3) {
                 Fail(entry, Update::Problem::Refused);
             } else {
-                entry->Save();
+                Keep(*entry);
                 Later(*entry, reply, 1h);
             }
             return false;
@@ -909,7 +921,7 @@ private:
                 }
                 if (create) {
                     entry->id = id;
-                    entry->Save();
+                    Keep(*entry);
                 }
                 if (state == "received") {
                     Finish(entry);
@@ -981,7 +993,7 @@ private:
                     return;
                 }
                 entry->resent = true;
-                entry->Save();
+                Keep(*entry);
                 continue;
             }
             if (!Handle(entry, reply)) {

@@ -250,7 +250,8 @@ void KeepCrashRecord() {
         std::string log = read(0, (std::min)(size, HeadBytes));
         const std::streamoff tail = (std::max)(HeadBytes, size - TailBytes);
         if (tail < size) {
-            log += read(tail, size - tail);
+            std::string end = read(tail, size - tail);
+            log = tail == HeadBytes ? log + end : JoinLogParts(log, end);
         }
         const std::string record = CrashRecord(RedactLog(std::move(log)));
         if (record.empty()) {

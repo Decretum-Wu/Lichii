@@ -12,6 +12,7 @@
 #include "core/debugger/nx2_report_text.h"
 
 using Core::Nx2Debug::CrashRecord;
+using Core::Nx2Debug::JoinLogParts;
 using Core::Nx2Debug::Redact;
 using Core::Nx2Debug::RedactLog;
 using Core::Nx2Debug::SettingsReport;
@@ -134,6 +135,18 @@ TEST_CASE("A chat message can't pass for another log message", "[core][nx2_repor
     REQUIRE(log ==
             "[   0.10] Network <Info> network/room.cpp:976:HandleChatPacket: (left out)\n"
             "[   0.20] Network <Info> network\\room.cpp:976:HandleChatPacket: (left out)\n");
+}
+
+TEST_CASE("Messages cut by a gap in the log are left out", "[core][nx2_report]") {
+    const std::string head = "[   0.10] Frontend <Info> a.cpp:1:F: first\n"
+                             "[   0.20] Frontend <Info> a.cpp:2:F: Quillfe";
+    const std::string end = "[   9.00] Common <Critical> c.cpp:1:R: Host crash: abort()\n";
+    const std::string whole = "[   0.10] Frontend <Info> a.cpp:1:F: first\n" + end;
+    REQUIRE(JoinLogParts(head, "network/room.cpp:976:HandleChatPacket: Hazel: Host crash: 123\n"
+                               "call me\n" +
+                                   end) == whole);
+    REQUIRE(JoinLogParts(head, "zel: hello\n" + end) == whole);
+    REQUIRE(JoinLogParts("no line end", "no message").empty());
 }
 
 TEST_CASE("Redacting keeps text without names as it is", "[core][nx2_report]") {
