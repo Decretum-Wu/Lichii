@@ -23,7 +23,8 @@ function builds(problem) {
       start?.compare_url && h("a", { class: "link", ...outside(start.compare_url) }, "Compare the two builds", icon("arrow-square-out", 14))),
     h("p", { class: "body" }, start
       ? `${buildName(start.previous_build)} sent ${plural(start.previous_build_reports, "report")} about this game and none about this problem.${older}`
-      : "There aren't enough reports from older builds to say where this started."),
+      : problem.builds.unknown ? `${plural(problem.builds.unknown, "report has", "reports have")} an unknown build, so it isn't clear where this started.`
+        : "There aren't enough reports from older builds to say where this started."),
     h("ul", { class: "build-bars", tabindex: 0, "aria-label": "Reports in each build" }, list.map((b) => h("li", { title: buildDetail(b) },
       h("div", { class: "area" }, h("span", { class: b.reports ? "" : "none", style: { height: `${b.reports ? Math.max(4, Math.round((b.reports / top) * 56)) : 3}px` } })),
       h("div", { class: "small strong clip" }, buildName(b)),

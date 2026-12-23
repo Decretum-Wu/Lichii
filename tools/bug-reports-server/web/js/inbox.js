@@ -114,7 +114,7 @@ export function problemRow(ctx, p) {
     h("div", { class: "name" }, tile(p.game, 48), h("div", { class: "two" }, h("span", { class: "clip title", title: clean(p.title) }, link), h("span", { class: "small soft untrusted clip" }, gameName(p.game)))),
     what,
     h("div", { class: "two" }, h("span", { class: "n" }, count(p.reports), h("span", { class: "sr" }, " reports")), h("span", { class: "small soft" }, `${count(p.reports_today)} today`)),
-    h("div", { class: "two builds" }, h("span", { class: "clip", title: [p.builds.first, p.builds.last].map(buildDetail).join(" to ") }, buildRange(p.builds)),
+    h("div", { class: "two builds" }, h("span", { class: "clip", title: [p.builds.first, p.builds.last].map(buildDetail).filter(Boolean).join(" to ") }, buildRange(p.builds)),
       started ? h("span", { class: "small tone-accent-light" }, icon("arrow-up", 13), h("span", { class: "clip" }, `Started in ${inText(buildName(started.build))}`))
         : h("span", { class: "small soft clip" }, buildNote(p))),
     h("div", { class: "two seen" }, time(p.last_seen), h("span", { class: "small soft" }, `First ${day(p.first_seen)}`)),

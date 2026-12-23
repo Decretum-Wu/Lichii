@@ -81,15 +81,39 @@ func matchReport(program, state string, sum summary) *match {
 }
 
 func (s *server) place(ctx context.Context, tx *sql.Tx, id string, sum summary) error {
-	var program, state, tag, placed string
-	if err := tx.QueryRowContext(ctx, "SELECT program_id, game_state, build_tag, matched_by FROM reports WHERE id=?", id).
-		Scan(&program, &state, &tag, &placed); err != nil {
+	var program, state, tag, placed, print string
+	var registered int64
+	if err := tx.QueryRowContext(ctx, "SELECT program_id, game_state, build_tag, matched_by, fingerprint, registered_at FROM reports WHERE id=?", id).
+		Scan(&program, &state, &tag, &placed, &print, &registered); err != nil {
 		return err
 	}
-	if err := describeBuild(ctx, tx, tag, sum); err != nil {
+	var name *release
+	if sum.Log != nil {
+		name = sum.Log.Release
+	}
+	info, _ := sum.Bundle["build"].(map[string]any)
+	date, _ := info["date"].(string)
+	if err := describeBuild(ctx, tx, tag, name, date); err != nil {
 		return err
 	}
 	found := matchReport(program, state, sum)
+	if found != nil && found.by == byPreviousLog && (placed == "" || print == found.fingerprint) {
+		// The player may have updated since that session, so the report's own build could be the wrong one.
+		tag = ""
+		if b := sum.PreviousLog.Build; b != nil {
+			tag = b.Tag
+			if _, err := tx.ExecContext(ctx, "INSERT INTO builds (tag, commit_sha, channel, first_seen) VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
+				b.Tag, b.Commit, b.Channel, registered); err != nil {
+				return err
+			}
+			if err := describeBuild(ctx, tx, b.Tag, sum.PreviousLog.Release, ""); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE reports SET failed_build=? WHERE id=?", tag, id); err != nil {
+			return err
+		}
+	}
 	if found == nil || placed != "" {
 		return nil
 	}
@@ -228,17 +252,13 @@ const (
 
 const nightlyName = "Nightly · 2 Jan 2006 · 15:04 UTC"
 
-// describeBuild takes a build's name from the log and its date from bundle.json, or from a nightly's name.
-func describeBuild(ctx context.Context, tx *sql.Tx, tag string, sum summary) error {
+// describeBuild takes a build's name from its log and its date from bundle.json, or from a nightly's name.
+func describeBuild(ctx context.Context, tx *sql.Tx, tag string, r *release, date string) error {
 	var name string
 	var at sql.NullInt64
-	if sum.Log != nil && sum.Log.Release != nil {
-		if r := sum.Log.Release; r.Tag == tag || (r.Tag == "nightly" && strings.HasPrefix(tag, "nightly-")) {
-			name = r.Name
-		}
+	if r != nil && (r.Tag == tag || (r.Tag == "nightly" && strings.HasPrefix(tag, "nightly-"))) {
+		name = r.Name
 	}
-	info, _ := sum.Bundle["build"].(map[string]any)
-	date, _ := info["date"].(string)
 	for _, try := range [][2]string{{nightlyName, name}, {time.RFC3339, date}} {
 		if built, err := time.Parse(try[0], try[1]); err == nil {
 			at = sql.NullInt64{Int64: built.Unix(), Valid: true}
@@ -351,8 +371,7 @@ type latestFailure struct {
 	ReportID string `json:"report_id"`
 	// Session is current or previous: which of the report's two logs has the line.
 	Session string `json:"session"`
-	// Build and OS say which symbols the offsets belong to. Build is empty when a previous session's log doesn't name it:
-	// the player may have updated since, so the report's own build could be the wrong one.
+	// Build and OS say which symbols the offsets belong to. Build is empty when a previous session's log doesn't name it.
 	Build string `json:"build"`
 	OS    string `json:"os"`
 	*breakage
@@ -361,7 +380,7 @@ type latestFailure struct {
 func (s *server) latestFailure(ctx context.Context, problem int64) (*latestFailure, error) {
 	var found latestFailure
 	var by, raw string
-	err := s.db.QueryRowContext(ctx, `SELECT id, matched_by, summary, build_tag, os FROM reports WHERE problem_id=? AND matched_line<>''
+	err := s.db.QueryRowContext(ctx, `SELECT id, matched_by, summary, coalesce(failed_build, build_tag), os FROM reports WHERE problem_id=? AND matched_line<>''
 	    ORDER BY registered_at DESC, id LIMIT 1`, problem).Scan(&found.ReportID, &by, &raw, &found.Build, &found.OS)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -369,7 +388,13 @@ func (s *server) latestFailure(ctx context.Context, problem int64) (*latestFailu
 	if err != nil {
 		return nil, err
 	}
-	var sum summary
+	type digest struct {
+		Breakage *breakage `json:"failure"`
+	}
+	var sum struct {
+		Log         *digest `json:"log"`
+		PreviousLog *digest `json:"previous_log"`
+	}
 	if err := json.Unmarshal([]byte(raw), &sum); err != nil {
 		return nil, err
 	}
@@ -377,7 +402,7 @@ func (s *server) latestFailure(ctx context.Context, problem int64) (*latestFailu
 	case sum.Log != nil && sum.Log.Breakage != nil:
 		found.Session, found.breakage = "current", sum.Log.Breakage
 	case sum.PreviousLog != nil && sum.PreviousLog.Breakage != nil:
-		found.Session, found.Build, found.breakage = "previous", sum.PreviousLog.Build, sum.PreviousLog.Breakage
+		found.Session, found.breakage = "previous", sum.PreviousLog.Breakage
 	default:
 		return nil, nil
 	}

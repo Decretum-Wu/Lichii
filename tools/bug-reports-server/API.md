@@ -72,7 +72,7 @@ Answer: `{"problems": [...], "total": 7, "next_offset": null}`. Each problem has
 | `reports`, `reports_today`, `reports_7_days` | Counts |
 | `days` | 14 counts, oldest first. The last one is today |
 | `first_seen`, `last_seen` | Times |
-| `builds` | `{"count", "first", "last"}`. `first` and `last` are builds, oldest and newest with a report |
+| `builds` | `{"count", "first", "last", "unknown"}`. `first` and `last` are builds, oldest and newest with a report, or `null`. `unknown` counts reports that don't say which build the problem happened in |
 | `started_in` | See below, or `null` |
 | `gpu_vendors` | `[{"name": "NVIDIA", "reports": 34}]`, most first. One entry means "all NVIDIA" |
 | `zips` | Reports whose ZIP is still stored |
@@ -88,6 +88,10 @@ A **build** is:
 `tag`. `date_from` is `first_report` when the real build date is unknown. That date is only when the first report came in.
 Nightlies have a real date. Stable builds get one once the app writes `build.date` to `bundle.json`.
 
+A failure from the previous session counts for the build its log names, not for the build the player reported from. That
+goes for `builds`, `build_counts`, `started_in` and reopening. If the log names no build, it counts for none and doesn't
+reopen a problem.
+
 **`started_in`** says a problem is new in a build. Only releases count, and only reports about the same game.
 
 ```json
@@ -96,7 +100,8 @@ Nightlies have a real date. Stable builds get one once the app writes `build.dat
 ```
 
 It is `null` unless older builds sent enough reports about the game that at least 3 of them should have been about this
-problem, and none were. It is also `null` when a stable build and a nightly would have to be compared without a release date.
+problem, and none were. It is also `null` when a stable build and a nightly would have to be compared without a release date,
+or when `builds.unknown` isn't 0, because such a report could be from an older build.
 Don't guess a start build when it is `null`. `compare_url` can be empty.
 
 ### `GET /games`, `GET /builds`
@@ -231,7 +236,7 @@ The list has everything above the empty line. The rest is only in this call.
 | Field | Meaning |
 |---|---|
 | `bundle` | `bundle.json` without its file list: `system`, `gpu`, `frame`, `frame_times`, `dropped` and any newer field ([format](../../docs/nx2/bug-bundle.md)) |
-| `log`, `previous_log` | `lines`, `warnings`, `errors`, `criticals`, `program_id`, `release`, `build` (its tag, empty when the log doesn't say), `failure` and the `last_lines` (up to 100) |
+| `log`, `previous_log` | `lines`, `warnings`, `errors`, `criticals`, `program_id`, `release`, `build` (`tag`, `commit` and `channel`, or `null` when the log doesn't say), `failure` and the `last_lines` (up to 100) |
 | `settings` | Changed settings: `category`, `name`, `value`, `global` and `default`. `global` is set when this game overrides it. `default` is `null` until bundles include defaults |
 | `mods` | `mods.json` as it is |
 

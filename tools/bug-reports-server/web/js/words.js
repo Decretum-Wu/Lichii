@@ -22,7 +22,7 @@ export const inText = (name) => name.replace(/^Nightly /, "nightly ");
 export const findBuild = (builds, build) => builds.find((b) => b.tag === (build?.tag ?? build)) ?? (typeof build === "string" ? { tag: build } : build);
 
 export function buildRange({ count: n, first, last }) {
-  if (!first) return "No build";
+  if (!first) return "Unknown build";
   const from = buildName(first);
   const to = buildName(last);
   if (n === 1) return from;
@@ -38,7 +38,7 @@ export function onlyVendor(problem) {
 
 export function buildNote(problem) {
   const vendor = onlyVendor(problem);
-  return plural(problem.builds.count, "build") + (vendor ? `, ${vendor} only` : "");
+  return [problem.builds.count && plural(problem.builds.count, "build"), vendor && `${vendor} only`].filter(Boolean).join(", ");
 }
 
 export const HAPPENED_KIND = { crashed: "crash", froze: "freeze", stuck_at_loading: "stuck", player_report: "player" };

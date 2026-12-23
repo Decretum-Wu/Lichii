@@ -22,7 +22,7 @@ const (
 	repositoryURL = "https://github.com/zortos293/lichii"
 )
 
-// fact is what one report adds to the counts.
+// fact is what one report adds to the counts. Its tag is the build the problem happened in, or empty when that is unknown.
 type fact struct {
 	id, description                 string
 	problem, at                     int64
@@ -76,7 +76,7 @@ func (s *server) insight(ctx context.Context, zone *time.Location) (*insight, er
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err = tx.QueryContext(ctx, `SELECT r.id, r.description, coalesce(r.problem_id,0), r.registered_at, r.build_tag, r.program_id,
+	rows, err = tx.QueryContext(ctx, `SELECT r.id, r.description, coalesce(r.problem_id,0), r.registered_at, coalesce(r.failed_build, r.build_tag), r.program_id,
 	    r.game_title, r.game_version, r.gpu_vendor, r.gpu_name, r.gpu_driver, r.os, r.os_version, r.stored,
 	    `+hasScreenshot+` FROM reports r ORDER BY r.registered_at, r.id`)
 	if err != nil {
@@ -127,6 +127,8 @@ type buildRange struct {
 	Count int    `json:"count"`
 	First *build `json:"first"`
 	Last  *build `json:"last"`
+	// Unknown is how many reports don't say which build the problem happened in.
+	Unknown int `json:"unknown"`
 }
 
 // startedIn is the first build with a problem, given only when older builds would very likely have shown it.
@@ -213,6 +215,7 @@ func (in *insight) item(p *problemRow) problemItem {
 		item.Game = &gameRef{program, in.gameTitle(p.facts, program)}
 	}
 	counts := in.countBuilds(p)
+	item.Builds.Unknown = counts[""]
 	for i, b := range in.builds {
 		if counts[b.Tag] == 0 {
 			continue
@@ -262,7 +265,8 @@ var commitPattern = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 // least minExpected and they sent none, the problem started in that build.
 func (in *insight) startedIn(p *problemRow, counts map[string]int) *startedIn {
 	program := in.mainGame(p)
-	if program == "" {
+	// A report with an unknown build could be from an older one.
+	if program == "" || counts[""] > 0 {
 		return nil
 	}
 	onlyStable, dated := true, true

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -486,6 +487,117 @@ func TestFixedProblemsReopen(t *testing.T) {
 	}
 	if got := s.get("/builds", "builds", 0, "tag"); got != tag {
 		t.Fatalf("newest build: %v", got)
+	}
+}
+
+const namedLog = "[   0.100000] Frontend <Info> a/b.cpp:246:Log: Release: "
+
+// earlier is a bundle whose previous session, from the named release, ended in a lost device.
+func earlier(release string) []byte {
+	return bundle(entry{previousLog, release + boot(program) + critical(deviceLost)}, entry{currentLog, boot(program)})
+}
+
+func (s *testServer) buildCounts(path string) map[string]float64 {
+	s.t.Helper()
+	counts := map[string]float64{"unknown": s.get(path, "builds", "unknown").(float64)}
+	for _, b := range s.get(path, "build_counts").([]any) {
+		if n := dig(s.t, b, "reports").(float64); n > 0 {
+			counts[dig(s.t, b, "tag").(string)] = n
+		}
+	}
+	return counts
+}
+
+func TestEarlierFailuresCountForTheirOwnBuild(t *testing.T) {
+	const old = namedLog + "Lichii 2026.12.2 | build-731 | 4c0e80c1aa4c0e80c1aa4c0e80c1aa4c0e80c1aa\n"
+	s := startServer(t, testConfig(t.TempDir()))
+	id := s.submit(earlier(old), inBuild("build-740"))
+	path := fmt.Sprintf("/problems/%v", s.get("/reports/"+id, "problem_id"))
+	first := s.get(path, "builds", "first").(map[string]any)
+	if first["tag"] != "build-731" || first["name"] != "Lichii 2026.12.2" || first["channel"] != "stable" || first["commit"] != "4c0e80c1aa4c0e80c1aa4c0e80c1aa4c0e80c1aa" {
+		t.Fatalf("a build known only from a log: %v", first)
+	}
+	if got := s.get("/reports/"+id, "build", "tag"); got != "build-740" {
+		t.Fatalf("the report's own build became %v", got)
+	}
+	s.api("PATCH", path, `{"status":"fixed","fixed_in":"build-740"}`).want(200, "")
+	s.submit(earlier(old), inBuild("build-740"))
+	s.submit(earlier(""), inBuild("build-740"))
+	if got := s.get(path, "status"); got != "fixed" {
+		t.Fatalf("a crash from before the update made it %v", got)
+	}
+	if got, want := s.buildCounts(path), map[string]float64{"build-731": 2, "unknown": 1}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("builds: %v, want %v", got, want)
+	}
+	s.submit(earlier(namedLog+"Lichii 2026.12.3 | build-740 | 0123456789\n"), inBuild("build-741"))
+	if s.get(path, "status") != "new" || s.get(path, "reopened_in") != "build-740" {
+		t.Fatalf("a crash in the build with the fix: %v", s.get(path))
+	}
+	s.advance(91 * 24 * time.Hour)
+	last := s.submit(earlier(old), inBuild("build-741"))
+	if err := s.sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	path = fmt.Sprintf("/problems/%v", s.get("/reports/"+last, "problem_id"))
+	if got, want := s.buildCounts(path), map[string]float64{"build-731": 1, "unknown": 0}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("builds after the older reports expired: %v, want %v", got, want)
+	}
+}
+
+func TestStartedInUsesTheBuildThatFailed(t *testing.T) {
+	s := startServer(t, testConfig(t.TempDir()))
+	for _, day := range []int{20, 21} {
+		tag, zip := nightly(day)
+		for range 3 {
+			s.submit(zip(""), inBuild(tag))
+		}
+	}
+	const log = namedLog + "Nightly · 22 Dec 2026 · 01:00 UTC | nightly | 0000000016aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+	newest, _ := nightly(23)
+	id := s.submit(earlier(log), inBuild(newest))
+	path := fmt.Sprintf("/problems/%v", s.get("/reports/"+id, "problem_id"))
+	if got := s.get(path, "started_in", "build", "tag"); got != "nightly-0000000016" {
+		t.Fatalf("started in %v", got)
+	}
+	s.submit(earlier(""), inBuild(newest))
+	if got := s.get(path, "started_in"); got != nil {
+		t.Fatalf("claimed a start although one report's build is unknown: %v", got)
+	}
+}
+
+func TestUpgradeCorrectsStoredReports(t *testing.T) {
+	const old = namedLog + "Lichii 2026.12.2 | build-731 | 4c0e80c1aa\n"
+	c := testConfig(t.TempDir())
+	s := startServer(t, c)
+	id := s.submit(earlier(old), inBuild("build-740"))
+	lost := s.submit(earlier(old), inBuild("build-740"))
+	s.submit(failing(deviceLost), inBuild("build-740"))
+	path := fmt.Sprintf("/problems/%v", s.get("/reports/"+id, "problem_id"))
+	for _, query := range []string{
+		"ALTER TABLE reports DROP COLUMN failed_build",
+		"DELETE FROM builds WHERE tag='build-731'",
+		"UPDATE reports SET reader_version=1, summary=json_set(summary, '$.previous_log.build', 'build-731') WHERE matched_by='previous_log'",
+	} {
+		if _, err := s.db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(s.zipPath(lost)); err != nil {
+		t.Fatal(err)
+	}
+	s.stop()
+	s = startServer(t, c)
+	if got, want := s.buildCounts(path), map[string]float64{"build-740": 1, "unknown": 2}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("before the ZIPs are read again: %v, want %v", got, want)
+	}
+	s.readAll()
+	if got, want := s.buildCounts(path), map[string]float64{"build-731": 1, "build-740": 1, "unknown": 1}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after: %v, want %v", got, want)
+	}
+	s.stop()
+	s = startServer(t, c)
+	if got := s.buildCounts(path)["build-731"]; got != 1 {
+		t.Fatalf("a second start changed it to %v", got)
 	}
 }
 

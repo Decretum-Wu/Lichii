@@ -132,6 +132,9 @@ func writeBrief(p problemDetail, reports []reportItem) string {
 		facts.Builds = append(facts.Builds, fmt.Sprintf("%s: %d of these, %d others",
 			short(strings.TrimPrefix(b.Name+", "+b.Tag, ", "), 120), b.Reports, b.Other))
 	}
+	if n := p.Builds.Unknown; n > 0 {
+		facts.Builds = append(facts.Builds, fmt.Sprintf("unknown build: %d of these", n))
+	}
 	if s := p.StartedIn; s != nil {
 		facts.Started = &briefStart{short(s.Build.Tag, 100), short(s.Previous.Tag, 100), s.OlderReports, s.CompareURL}
 	}

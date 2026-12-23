@@ -47,8 +47,8 @@ def screenshot(width=320, height=180):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def log_text(release, program, failure):
-    lines = [f"[   0.100000] Frontend <Info> qt_common/qt_common.cpp:246:Log: Release: {release} | 0000000",
+def log_text(release, commit, program, failure):
+    lines = [f"[   0.100000] Frontend <Info> qt_common/qt_common.cpp:246:Log: Release: {release} | {commit}",
              f"[   2.500000] Frontend <Info> lichii/main_window.cpp:3649:Boot: Booting game: {program} | Sample | 1.0"]
     lines += [f"[{t:4d}.000000] HW.GPU <Warning> video_core/sample.cpp:10:Draw: Draw skipped {t}" for t in range(3, 60)]
     if failure:
@@ -71,8 +71,8 @@ def sample(megabytes):
     files = {"bundle.json": json.dumps(manifest), "README.md": "A made-up report for tests.",
              "settings.txt": "[Renderer] resolution_setup = Res2X (global: Res1X)\n[Renderer] use_vsync = Fifo\n",
              "mods.json": "[]", "screenshot.png": screenshot(),
-             "logs/eden_log.txt": log_text(release, program, failure if where == "current" else ""),
-             "logs/eden_log.txt.old": log_text(release, program, failure if where == "previous" else "")}
+             "logs/eden_log.txt": log_text(release, commit, program, failure if where == "current" else ""),
+             "logs/eden_log.txt.old": log_text(release, commit, program, failure if where == "previous" else "")}
     if megabytes:
         files["frame/filler.bin"] = os.urandom(megabytes << 20)
     out = io.BytesIO()

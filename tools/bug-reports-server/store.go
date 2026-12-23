@@ -86,7 +86,8 @@ CREATE TABLE IF NOT EXISTS reports (
     placed_by TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'new',
     issue TEXT NOT NULL DEFAULT '',
-    pinned INTEGER NOT NULL DEFAULT 0
+    pinned INTEGER NOT NULL DEFAULT 0,
+    failed_build TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS reports_registered ON reports(registered_at);
 CREATE INDEX IF NOT EXISTS reports_problem ON reports(problem_id);
@@ -185,11 +186,39 @@ func openServer(c config) (*server, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := addFailedBuild(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := s.reconcile(context.Background()); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// addFailedBuild upgrades a database from before reports.failed_build, the build of a failure in the previous session's
+// log. It is null when the failure counts for the report's own build, and empty when that log doesn't name one. Stored
+// ZIPs are read again and fill it in. Without its ZIP, a report keeps an unknown build.
+func addFailedBuild(db *sql.DB) error {
+	var known bool
+	if err := db.QueryRow("SELECT EXISTS (SELECT 1 FROM pragma_table_info('reports') WHERE name='failed_build')").Scan(&known); err != nil || known {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, query := range []string{
+		"ALTER TABLE reports ADD COLUMN failed_build TEXT",
+		"UPDATE reports SET failed_build='' WHERE matched_line<>'' AND json_extract(summary, '$.log.failure') IS NULL",
+	} {
+		if _, err := tx.Exec(query); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // lockData keeps two processes from serving or restoring the same data directory.
@@ -437,7 +466,7 @@ func (s *server) sweep(ctx context.Context) error {
 		}
 		log.Printf("%s: expired", id)
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM builds WHERE NOT EXISTS (SELECT 1 FROM reports r WHERE r.build_tag=builds.tag)
+	_, err = s.db.ExecContext(ctx, `DELETE FROM builds WHERE NOT EXISTS (SELECT 1 FROM reports r WHERE builds.tag IN (r.build_tag, r.failed_build))
 	    AND NOT EXISTS (SELECT 1 FROM problems p WHERE p.fixed_in=builds.tag)`)
 	return err
 }

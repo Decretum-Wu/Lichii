@@ -81,7 +81,7 @@ def at_day(days_ago, spread=1.0):
 
 
 def log_text(build, program, failure, extra=()):
-    head = [(0.1, "Frontend", "Info", f"Release: {build['release']} | 0000000"), (2.5, "Frontend", "Info", f"Booting game: {program} | Sample | 1.0")]
+    head = [(0.1, "Frontend", "Info", f"Release: {build['release']} | {build['commit']}"), (2.5, "Frontend", "Info", f"Booting game: {program} | Sample | 1.0")]
     body = [(3 + i * 1.9, "HW.GPU", "Warning", "Draw skipped (no pipeline): vs=0x0 ps=0x0 rt0=0x4131e0000 3840x2176") for i in range(212)]
     body += [(4 + i * 1.7, "Render.Vulkan", "Info", f"Runtime pipelines in the last 10 s: {i % 5} built, {i % 7 * 1.9:.1f} ms on the GPU thread") for i in range(236)]
     body += list(extra)

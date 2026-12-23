@@ -21,7 +21,7 @@ import (
 )
 
 // readerVersion goes up when a newer reader gets more out of a ZIP. Stored ZIPs are then read again at startup.
-const readerVersion = 1
+const readerVersion = 2
 
 const (
 	bundleFormat     = "lichii-bug-bundle"
@@ -84,6 +84,13 @@ type release struct {
 	Tag  string `json:"tag"`
 }
 
+// logBuild names a build the way bundle.json and an upload do.
+type logBuild struct {
+	Tag     string `json:"tag"`
+	Commit  string `json:"commit"`
+	Channel string `json:"channel"`
+}
+
 type setting struct {
 	Category string  `json:"category"`
 	Name     string  `json:"name"`
@@ -99,8 +106,8 @@ type logDigest struct {
 	Criticals int      `json:"criticals"`
 	Game      string   `json:"program_id"`
 	Release   *release `json:"release"`
-	// Build is the tag a report from this build carries. It is empty when the log doesn't say, as for development builds.
-	Build    string    `json:"build"`
+	// Build is the release that wrote the log. It is nil when the log doesn't say, as for development builds.
+	Build    *logBuild `json:"build"`
 	Breakage *breakage `json:"failure"`
 	Last     []string  `json:"last_lines"`
 }
@@ -415,7 +422,7 @@ var breakages = []struct {
 var (
 	logPattern  = regexp.MustCompile(`^\[ *(\d+\.\d+)\] (\S+) <(\w+)> [^:]*:\d+:.*?: (.*)$`)
 	bootPattern = regexp.MustCompile(`^Booting game: ([0-9A-F]{16})`)
-	namePattern = regexp.MustCompile(`^Release: (Nightly · [0-9]{1,2} [A-Z][a-z]{2} [0-9]{4} · [0-9]{2}:[0-9]{2} UTC|Lichii [0-9.]{6,12}) \| (\S+)(?: \| ([0-9a-f]{10})?)?`)
+	namePattern = regexp.MustCompile(`^Release: (Nightly · [0-9]{1,2} [A-Z][a-z]{2} [0-9]{4} · [0-9]{2}:[0-9]{2} UTC|Lichii [0-9.]{6,12}) \| (\S+)(?: \| ([0-9a-f]{10,40})\b)?`)
 	// The crash handler names the thread and then lists the stack as module+offset.
 	threadPattern = regexp.MustCompile(` on thread \d+ "([^"]*)"`)
 	framePattern  = regexp.MustCompile(`(\S+)\+(0x[0-9a-fA-F]+)`)
@@ -455,12 +462,12 @@ func (d *logDigest) add(number int, line string) {
 			d.Game, d.Breakage = boot[1], nil
 		} else if name := namePattern.FindStringSubmatch(message); name != nil {
 			d.Release = &release{name[1], cleanLine(name[2], maxField)}
-			d.Build = d.Release.Tag
-			if d.Build == "nightly" {
-				d.Build = ""
-				if name[3] != "" {
-					d.Build = "nightly-" + name[3]
-				}
+			d.Build = nil
+			switch commit := name[3]; {
+			case stableNumber(name[2]) > 0:
+				d.Build = &logBuild{name[2], commit, "stable"}
+			case name[2] == "nightly" && commit != "":
+				d.Build = &logBuild{"nightly-" + commit[:10], commit, "nightly"}
 			}
 		}
 	case "Critical":
