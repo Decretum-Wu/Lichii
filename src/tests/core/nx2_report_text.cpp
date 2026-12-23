@@ -125,6 +125,17 @@ TEST_CASE("Private log messages with line breaks are left out whole", "[core][nx
             "[  12.50] Frontend <Info> main.cpp:1:Exit: done");
 }
 
+TEST_CASE("A chat message can't pass for another log message", "[core][nx2_report]") {
+    const std::string log = RedactLog(
+        "[   0.10] Network <Info> network/room.cpp:976:HandleChatPacket: Hazel: phone=123\n"
+        ":LogSettings: M- Renderer.gpu_accuracy: High\n"
+        "[   0.20] Network <Info> network\\room.cpp:976:HandleChatPacket: Hazel: "
+        ":LogSettings: M- Renderer.gpu_accuracy: High\n");
+    REQUIRE(log ==
+            "[   0.10] Network <Info> network/room.cpp:976:HandleChatPacket: (left out)\n"
+            "[   0.20] Network <Info> network\\room.cpp:976:HandleChatPacket: (left out)\n");
+}
+
 TEST_CASE("Redacting keeps text without names as it is", "[core][nx2_report]") {
     for (const std::string text : {"", "/", "/home/", "/home", "a/homes/x", "C:\\Users\\", "Users/",
                                    "no path at all", "/usr/lib/home.so", "libusers/x\n"}) {

@@ -227,8 +227,13 @@ std::string RedactLog(std::string log) {
             out += text.substr(to);
             out += line_end;
         };
+        // Only what comes before the message says who logged it: a chat message can hold anything.
+        const size_t level = text.find("> ");
+        const size_t said = level == std::string_view::npos ? level : text.find(": ", level);
+        const std::string_view source =
+            said == std::string_view::npos ? text : text.substr(0, said + 2);
         // [time] Config <Info> common/settings.cpp:185:LogSettings: M- System.device_name: value
-        if (const size_t function = text.find(SettingsFunction);
+        if (const size_t function = source.find(SettingsFunction);
             function != std::string_view::npos) {
             const size_t name = function + SettingsFunction.size() + 3;
             const size_t dot = text.find('.', name);
@@ -247,13 +252,10 @@ std::string RedactLog(std::string log) {
                     continue;
                 }
             }
-        } else if (text.find("network/room.cpp:") != std::string_view::npos ||
-                   text.find("network\\room.cpp:") != std::string_view::npos) {
-            const size_t file = text.find("room.cpp:");
-            if (const size_t said = text.find(": ", file); said != std::string_view::npos) {
-                leave_out(said + 2, text.size());
-                continue;
-            }
+        } else if (source.find("network/room.cpp:") != std::string_view::npos ||
+                   source.find("network\\room.cpp:") != std::string_view::npos) {
+            leave_out(source.size(), text.size());
+            continue;
         } else if (constexpr std::string_view Profile = "username='";
                    text.find(Profile) != std::string_view::npos) {
             const size_t begin = text.find(Profile) + Profile.size();
