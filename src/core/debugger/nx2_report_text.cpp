@@ -96,10 +96,16 @@ std::string RedactHomeFolders(const std::string& text) {
     return out;
 }
 
+/// Whether the player chose this name. New configurations start with "Lichii", older ones with the
+/// setting's default.
+bool IsChosenName(std::string_view name) {
+    return !name.empty() && name != "Lichii" && name != "Eden";
+}
+
 void RedactChosenNames(std::string& text) {
     for (const auto* const setting :
          {&Settings::values.eden_username, &Settings::values.device_name}) {
-        if (const std::string name = setting->GetValue(); name != setting->GetDefault()) {
+        if (const std::string name = setting->GetValue(); IsChosenName(name)) {
             ReplaceWord(text, name, "(name)");
         }
     }
@@ -203,8 +209,8 @@ std::string RedactLog(std::string log) {
                 if (std::ranges::find(private_categories, category) != private_categories.end() ||
                     std::ranges::binary_search(private_labels, label)) {
                     const std::string_view value = text.substr(colon + 2);
-                    if (text[name - 3] == 'M' &&
-                        (label == "eden_username" || label == "device_name")) {
+                    if ((label == "eden_username" || label == "device_name") &&
+                        IsChosenName(value)) {
                         names.emplace_back(value);
                     }
                     leave_out(colon + 2, text.size());

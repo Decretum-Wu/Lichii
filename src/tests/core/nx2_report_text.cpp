@@ -109,6 +109,25 @@ TEST_CASE("Redacting keeps text without names as it is", "[core][nx2_report]") {
     }
 }
 
+TEST_CASE("The names Lichii starts with are not redacted", "[core][nx2_report]") {
+    auto& values = Settings::values;
+    const std::string user = values.eden_username.GetValue();
+    const std::string console = values.device_name.GetValue();
+    SCOPE_EXIT {
+        values.eden_username.SetValue(user);
+        values.device_name.SetValue(console);
+    };
+    for (const std::string name : {"Lichii", "Eden", ""}) {
+        values.eden_username.SetValue(name);
+        values.device_name.SetValue(name);
+        const std::string text = "Lichii Version: Lichii build-1, Eden Configuration";
+        REQUIRE(Redact(text) == text);
+        REQUIRE(Has(RedactLog("[ 0.1] Config <Info> s.cpp:1:LogSettings: M- System.device_name: " +
+                              name + "\n" + text),
+                    text));
+    }
+}
+
 TEST_CASE("A trimmed log keeps the first errors of the cut part", "[core][nx2_report]") {
     std::string log = "[   0.0] Frontend <Info> qt.cpp:1:Init: Lichii Version: test\n";
     for (int i = 0; i < 4000; ++i) {
