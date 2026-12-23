@@ -37,12 +37,12 @@ template <typename T>
 void ParseRawValue(T& value, std::span<const u8> data) {
     static_assert(std::is_trivially_copyable_v<T>,
                   "It's undefined behavior to use memcpy with non-trivially copyable objects");
-    std::memcpy(&value, data.data(), data.size());
+    std::memcpy(&value, data.data(), (std::min)(data.size(), sizeof(T)));
 }
 
 template <typename T>
 T ParseRawValue(std::span<const u8> data) {
-    T value;
+    T value{};
     ParseRawValue(value, data);
     return value;
 }
@@ -563,6 +563,10 @@ void WebBrowser::ExecuteOffline() {
     // TODO (Morph): Implement WebSession.
     if (applet_mode == LibraryAppletMode::AllForegroundInitiallyHidden) {
         LOG_WARNING(Service_AM, "WebSession is not implemented");
+        // No title is known to need the hack here, so its caller does not wait for a page.
+        if (applet.lock()->applet_id == AppletId::Nx2Web) {
+            WebBrowserExit(WebExitReason::WindowClosed);
+        }
         return;
     }
 
