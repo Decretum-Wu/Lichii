@@ -30,6 +30,9 @@ textures and shaders, so it goes privately to
 the maintainers, never into a public channel or issue.
 
 A bundle is not anonymous: it has a screenshot, logs, and the names of folders, game files and mods.
+[bug-report-privacy.md](bug-report-privacy.md) tells players what a report holds, who sees it and how
+to get it deleted. Lichii shows that page from the panel and from **Settings → Diagnostics**, so it
+has to stay true when the bundle or the report server changes.
 These are taken out of its text files, also from the logs and crash records of earlier sessions:
 
 - the PC's user name, and the folder after `Users` or `home` in any path
