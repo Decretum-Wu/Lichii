@@ -798,7 +798,7 @@ TEST_CASE("Discord IPC Windows socket paths and named pipe handshake/activity/cl
 
 TEST_CASE("Discord IPC Windows shutdown does not hang when peer stops reading on a full pipe",
           "[discord_ipc]") {
-    const std::string pipe_path = R"(\.pipelichii-discord-ipc-stall-)" +
+    const std::string pipe_path = R"(\\.\pipe\lichii-discord-ipc-stall-)" +
                                   std::to_string(GetCurrentProcessId());
     FakeWinDiscordPeer::Options opts;
     opts.stall_after_handshake = true;
