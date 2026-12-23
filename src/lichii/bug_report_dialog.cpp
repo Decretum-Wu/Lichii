@@ -333,14 +333,14 @@ public:
         });
     }
 
-    void SetId(const QString& text) {
-        id->setText(text);
+    void SetId(const QString& report_id) {
+        id->setText(report_id);
         copy->setText(BugReportCard::tr("Copy"));
-        setHidden(text.isEmpty());
+        setHidden(report_id.isEmpty());
     }
 
-    void ApplyScale(qreal scale) {
-        const auto px = [scale](int size) { return qRound(size * scale); };
+    void ApplyScale(qreal factor) {
+        const auto px = [factor](int size) { return qRound(size * factor); };
         setFixedHeight(px(44));
         row->setContentsMargins(px(16), 0, px(6), 0);
         row->setSpacing(px(8));
@@ -349,7 +349,7 @@ public:
         mono.setPixelSize(px(16));
         mono.setWeight(QFont::DemiBold);
         id->setFont(mono);
-        copy->SetButtonHeight(px(32), scale > 1.0 ? px(13) : 0);
+        copy->SetButtonHeight(px(32), factor > 1.0 ? px(13) : 0);
     }
 
 protected:

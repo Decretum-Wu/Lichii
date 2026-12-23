@@ -166,21 +166,21 @@ void BugReporter::Cancel() {
 
 void BugReporter::Write(u64 size_limit) {
     writing = true;
-    writer.setFuture(QtConcurrent::run([this, report = *report, size_limit] {
+    writer.setFuture(QtConcurrent::run([this, job = *report, size_limit] {
         Written written;
-        QFuture<QString> capture = report.capture;
+        QFuture<QString> capture = job.capture;
         written.error = capture.result();
         if (!written.error.isEmpty()) {
             return written;
         }
         try {
-            written.result = report.bundle->Write(report.description, size_limit);
-            if (report.send && !report.cancelled->load()) {
+            written.result = job.bundle->Write(job.description, size_limit);
+            if (job.send && !job.cancelled->load()) {
                 // Posted before the queue can post an update of this report.
                 QMetaObject::invokeMethod(
                     this,
                     [this, path = written.result.path, bytes = written.result.bytes,
-                     cancelled = report.cancelled] {
+                     cancelled = job.cancelled] {
                         followed = path;
                         if (!cancelled->load()) {
                             card->ShowSending({}, 0, bytes, card->isVisible());
