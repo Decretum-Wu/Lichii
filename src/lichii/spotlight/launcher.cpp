@@ -138,6 +138,9 @@ public:
         : QWidget(parent), callbacks(std::move(callbacks_)) {
         setObjectName(QStringLiteral("spotlightBigPictureMenu"));
         setFocusPolicy(Qt::StrongFocus);
+        // paintEvent paints the scrim and the panel. Without this, the style sheet's window colour
+        // goes under them and hides the library.
+        setStyleSheet(QStringLiteral("background: transparent;"));
         hide();
 
         panel = new QWidget(this);
