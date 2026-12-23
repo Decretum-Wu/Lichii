@@ -74,6 +74,7 @@
 #include "video_core/host1x/host1x.h"
 #include "video_core/host1x/nx2_video_decoder.h"
 #include "video_core/nx2.h"
+#include "video_core/nx2_stutter_trace.h"
 #include "video_core/textures/decoders.h"
 #include "core/hle/service/hle_ipc.h"
 #include "core/hle/service/ipc_helpers.h"
@@ -2967,6 +2968,8 @@ private:
         if (fence_id >= 192) {
             return true;
         }
+        const VideoCommon::StutterTrace::SiteScope site{
+            VideoCommon::StutterTrace::Site::GuestFenceWait};
         auto& syncpoints = system.Host1x().GetSyncpointManager();
         const auto start = std::chrono::steady_clock::now();
         // Long enough to cover shader/pipeline compile stalls: a game that gets more than a few
