@@ -30,6 +30,8 @@
 #include "core/debugger/nx2_debug_tools.h"
 #include "core/debugger/nx2_report_parts.h"
 #include "core/debugger/nx2_report_text.h"
+#include "core/debugger/nx2_session_use.h"
+#include "core/debugger/nx2_timed_part.h"
 #include "core/debugger/nx2_zip.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/patch_manager.h"
@@ -310,7 +312,8 @@ BugBundle::~BugBundle() {
 
 void BugBundle::Capture(const std::atomic<bool>& stop) {
     std::filesystem::create_directories(work);
-    const bool powered = system.IsPoweredOn();
+    const auto use = SessionUse::Begin();
+    const bool powered = use && system.IsPoweredOn();
 
     // What takes no emulator lock first, so it shows the moment the player asked.
     const s64 now_ns = Common::Nx2Activity::NowNs();
@@ -339,7 +342,6 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
     TimedPart<std::string> host_part{10s, [](const TimedPart<std::string>::Early& early) {
         return Nx2Sampler::StackSnapshot(3, 500, early);
     }};
-    left_behind.push_back(host_part.State());
     const auto take = [&](std::string_view what, auto& part, auto& target) {
         auto outcome = part.Take(stop);
         if (outcome.value) {
@@ -378,20 +380,18 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
         return;
     }
 
-    TimedPart<std::string> guest_part{8s, [this](const TimedPart<std::string>::Early& early) {
-        return GuestThreadsReport(system, early);
-    }};
-    TimedPart<json> gpu_memory_part{5s, [this](const TimedPart<json>::Early&) {
-        return json(system.GPU().Renderer().DescribeMemory());
+    TimedPart<std::string> guest_part{
+        8s, [use, &game_system = system](const TimedPart<std::string>::Early& early) {
+            return GuestThreadsReport(game_system, early);
+        }};
+    TimedPart<json> gpu_memory_part{5s, [use, &game_system = system](const TimedPart<json>::Early&) {
+        return json(game_system.GPU().Renderer().DescribeMemory());
     }};
     const u64 program_id = system.GetApplicationProcessProgramID();
-    TimedPart<json> game_part{10s, [this, program_id](const TimedPart<json>::Early&) {
-        return GameReport(system, program_id);
-    }};
-    for (const auto& state :
-         {guest_part.State(), gpu_memory_part.State(), game_part.State()}) {
-        left_behind.push_back(state);
-    }
+    TimedPart<json> game_part{
+        10s, [use, program_id, &game_system = system](const TimedPart<json>::Early&) {
+            return GameReport(game_system, program_id);
+        }};
 
     const bool vulkan =
         Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
@@ -455,7 +455,7 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
             return;
         }
         const auto waited = std::chrono::steady_clock::now() - requested;
-        if (stop.load(std::memory_order_relaxed)) {
+        if (stop.load(std::memory_order_relaxed) || SessionUse::Ending()) {
             frame_error = "the game stopped before the frame capture finished";
         } else if (waited >= options.capture_timeout) {
             frame_error = fmt::format("no frame capture within {} s (paused or loading?)",
@@ -469,12 +469,6 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
         VideoCore::Nx2Debug::CancelCapture(id);
         return;
     }
-}
-
-bool BugBundle::WaitForParts(std::chrono::milliseconds timeout) {
-    const auto until = std::chrono::steady_clock::now() + timeout;
-    return std::ranges::all_of(left_behind,
-                               [until](const auto& part) { return part->WaitEnded(until); });
 }
 
 BugBundle::Result BugBundle::Write(std::string_view description, std::optional<u64> size_limit) {

@@ -115,8 +115,6 @@ void BugReportDialog::FitHeight() {
 void BugReportDialog::StopCapture() {
     stop->store(true);
     capture.waitForFinished();
-    // A part still stuck in the game after this would also keep the game from stopping.
-    void(bundle->WaitForParts(std::chrono::seconds{3}));
 }
 
 void BugReportDialog::Save() {

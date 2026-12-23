@@ -34,7 +34,7 @@ protected:
 
 /// One part of a bug report, made on its own thread: work stuck in a lock or in the driver is left
 /// behind when its time is up, and what it handed over before that is used. The work must own what
-/// it uses, except for objects its caller keeps alive until State() has ended.
+/// it uses, or hold it with a SessionUse.
 template <typename T>
 class TimedPart {
 public:

@@ -15,7 +15,6 @@
 #include <nlohmann/json.hpp>
 
 #include "common/common_types.h"
-#include "core/debugger/nx2_timed_part.h"
 
 namespace Core {
 class System;
@@ -72,10 +71,6 @@ public:
     /// limit. Call it from a thread that does not present frames.
     void Capture(const std::atomic<bool>& stop);
 
-    /// Waits for the parts Capture left behind, which may still use the system. Returns whether
-    /// all of them ended in time.
-    bool WaitForParts(std::chrono::milliseconds timeout);
-
     /// Writes the zip; description is the player's text. Throws std::runtime_error. A second call
     /// with another size limit writes the report again.
     [[nodiscard]] Result Write(std::string_view description, std::optional<u64> size_limit = {});
@@ -100,7 +95,6 @@ private:
     std::string host_threads;
     std::string guest_threads;
     std::string settings;
-    std::vector<std::shared_ptr<PartState>> left_behind;
     std::vector<u8> screenshot;
     std::string screenshot_error;
     std::string frame_error;

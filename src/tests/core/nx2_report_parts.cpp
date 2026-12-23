@@ -21,6 +21,7 @@
 #include "core/core.h"
 #include "core/debugger/nx2_bug_bundle.h"
 #include "core/debugger/nx2_report_parts.h"
+#include "core/debugger/nx2_session_use.h"
 #include "core/debugger/nx2_timed_part.h"
 #include "tests/common/temp_dir.h"
 #include "tests/core/system_test_context.h"
@@ -202,5 +203,35 @@ TEST_CASE("A bug report works with no game running", "[core][nx2_report]") {
         INFO(wanted);
         REQUIRE(std::ranges::find(paths, wanted) != paths.end());
     }
-    REQUIRE(bundle.WaitForParts(10s));
+}
+
+TEST_CASE("The teardown of a game waits for a report that still reads it", "[core][nx2_report]") {
+    using Core::Nx2Debug::SessionUse;
+    const auto gate = std::make_shared<std::mutex>();
+    std::unique_lock held{*gate};
+    const std::atomic<bool> stop{false};
+    auto use = SessionUse::Begin();
+    REQUIRE(use);
+    TimedPart<int> stuck{50ms, [gate, use](const auto&) {
+                             std::scoped_lock lock{*gate};
+                             return 1;
+                         }};
+    use.reset();
+    REQUIRE_FALSE(stuck.Take(stop).value);
+
+    std::atomic<bool> freed{false};
+    SessionUse::BeginTeardown();
+    REQUIRE(SessionUse::Ending());
+    REQUIRE_FALSE(SessionUse::Begin());
+    std::jthread teardown{[&freed] {
+        SessionUse::WaitForAll();
+        freed = true;
+    }};
+    std::this_thread::sleep_for(100ms);
+    REQUIRE_FALSE(freed);
+    held.unlock();
+    teardown.join();
+    REQUIRE(freed);
+    SessionUse::EndTeardown();
+    REQUIRE(SessionUse::Begin());
 }

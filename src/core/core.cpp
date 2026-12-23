@@ -36,6 +36,7 @@
 #include "core/debugger/debugger.h"
 #include "core/debugger/nx2_debug_tools.h"
 #include "core/debugger/nx2_report_text.h"
+#include "core/debugger/nx2_session_use.h"
 #include "core/device_memory.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/content_archive.h"
@@ -707,6 +708,7 @@ struct System::Impl {
     }
 
     void ShutdownMainProcess() {
+        Nx2Debug::SessionUse::BeginTeardown();
         VideoCore::Nx2Debug::EndSession();
         debug_service.reset();
         SetShuttingDown(true);
@@ -746,6 +748,9 @@ struct System::Impl {
         kernel.ShutdownCores();
         // Each step done tells the frontend the teardown still moves (see
         // Common::ShutdownProgress); the GPU's (pipeline caches) reports its own steps.
+        Common::NoteShutdownProgress();
+        // A bug report still reading the game goes on with the state freed below.
+        Nx2Debug::SessionUse::WaitForAll();
         Common::NoteShutdownProgress();
         services.reset();
         service_manager.reset();
@@ -792,6 +797,7 @@ struct System::Impl {
         // The back releases its core when it stops; this covers a back that never got to.
         Common::ReleaseGpuBackCore();
         Settings::values.UpdateRescalingInfo(0);
+        Nx2Debug::SessionUse::EndTeardown();
         LOG_DEBUG(Core, "Shutdown OK");
     }
 
