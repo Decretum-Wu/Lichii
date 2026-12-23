@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <optional>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -12,6 +13,7 @@
 
 using Vulkan::QuadCount;
 using Vulkan::QuadTableStart;
+using Vulkan::QuadTableVertices;
 
 namespace {
 
@@ -83,5 +85,41 @@ TEST_CASE("Quad draws take their count from their quads", "[quad_index_table]") 
                 CHECK(params.num_vertices == QuadCount(count, is_strip) * 6);
             }
         }
+    }
+}
+
+TEST_CASE("Array draws without a quad need no index table", "[quad_index_table]") {
+    for (const bool is_strip : {false, true}) {
+        for (const u32 first : {0U, 5U, 0xffff'ffffU}) {
+            for (u32 count = 0; count < 4; ++count) {
+                CAPTURE(is_strip, first, count);
+                CHECK(QuadTableVertices(first, count, is_strip) == std::nullopt);
+            }
+        }
+        CHECK(QuadTableVertices(5, 4, is_strip) == 9U);
+    }
+}
+
+TEST_CASE("Array quad draws past 32-bit indices draw nothing", "[quad_index_table]") {
+    using Topology = Tegra::Engines::Maxwell3D::Regs::PrimitiveTopology;
+    Tegra::Engines::Maxwell3D::DrawManager::State state{};
+    for (const bool is_strip : {false, true}) {
+        CAPTURE(is_strip);
+        state.topology = is_strip ? Topology::QuadStrip : Topology::Quads;
+        state.vertex_buffer.first = 0xffff'fff0;
+        state.index_buffer.first = 0xffff'fff0;
+        state.index_buffer.count = 0x20;
+        // The sum of these wraps to 0x10, which a table made for an earlier draw covers
+        state.vertex_buffer.count = 0x20;
+        CHECK(QuadTableVertices(0xffff'fff0, 0x20, is_strip) == std::nullopt);
+        CHECK(Vulkan::MakeDrawParams(state, 1, false).num_vertices == 0);
+        // An indexed draw doesn't use the table
+        CHECK(Vulkan::MakeDrawParams(state, 1, true).num_vertices == QuadCount(0x20, is_strip) * 6);
+        // The last vertices that fit
+        state.vertex_buffer.count = 0xf;
+        CHECK(QuadTableVertices(0xffff'fff0, 0xf, is_strip) == 0xffff'ffffU);
+        CHECK(Vulkan::MakeDrawParams(state, 1, false).num_vertices == QuadCount(0xf, is_strip) * 6);
+        state.vertex_buffer.count = 0x10;
+        CHECK(Vulkan::MakeDrawParams(state, 1, false).num_vertices == 0);
     }
 }

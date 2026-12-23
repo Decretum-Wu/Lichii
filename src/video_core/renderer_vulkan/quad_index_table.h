@@ -4,6 +4,8 @@
 #pragma once
 
 #include <cstddef>
+#include <limits>
+#include <optional>
 
 #include "common/common_types.h"
 
@@ -15,6 +17,17 @@ namespace Vulkan {
         return 0;
     }
     return is_strip ? (num_vertices - 2) / 2 : num_vertices / 4;
+}
+
+/// The vertices the index table has to cover for an array draw of `count` vertices from `first`.
+/// None if the draw has no quad, or if its vertices go past what 32-bit indices reach.
+[[nodiscard]] constexpr std::optional<u32> QuadTableVertices(u32 first, u32 count,
+                                                             bool is_strip) noexcept {
+    const u64 end = u64{first} + count;
+    if (QuadCount(count, is_strip) == 0 || end > (std::numeric_limits<u32>::max)()) {
+        return std::nullopt;
+    }
+    return static_cast<u32>(end);
 }
 
 /// The quad of QuadIndexBuffer's index table where a draw from vertex `first` starts. The table

@@ -468,7 +468,7 @@ public:
         index_type = IndexTypeFromNumElements(device, num_indices);
 
         const u32 num_quads = QuadCount(num_indices, IsStrip());
-        const u32 num_triangle_indices = num_quads * 6;
+        const size_t num_triangle_indices = size_t{num_quads} * 6;
         const u32 num_first_offset_copies = 4;
         const size_t bytes_per_index = BytesPerIndex(index_type);
         const size_t size_bytes = num_triangle_indices * bytes_per_index * num_first_offset_copies;
@@ -1406,18 +1406,20 @@ void BufferCacheRuntime::BindHostUint8IndexBuffer(std::span<const u8> indices) {
 }
 
 void BufferCacheRuntime::BindQuadIndexBuffer(PrimitiveTopology topology, u32 first, u32 count) {
-    if (QuadCount(count, topology == PrimitiveTopology::QuadStrip) == 0) {
-        // Nothing to draw, and the table could be empty
+    const std::optional<u32> vertices =
+        QuadTableVertices(first, count, topology == PrimitiveTopology::QuadStrip);
+    if (!vertices) {
+        // Nothing to draw (see MakeDrawParams), and the table could be empty
         ReserveNullBuffer();
         arena.BindIndex(*null_buffer, 0, VK_INDEX_TYPE_UINT32, false);
         return;
     }
 
     if (topology == PrimitiveTopology::Quads) {
-        quad_array_index_buffer->UpdateBuffer(first + count);
+        quad_array_index_buffer->UpdateBuffer(*vertices);
         quad_array_index_buffer->BindBuffer(first);
     } else if (topology == PrimitiveTopology::QuadStrip) {
-        quad_strip_index_buffer->UpdateBuffer(first + count);
+        quad_strip_index_buffer->UpdateBuffer(*vertices);
         quad_strip_index_buffer->BindBuffer(first);
     }
 }

@@ -34,7 +34,9 @@ struct DrawParams {
     // See BindQuadIndexBuffer for more details
     const bool is_strip = draw_state.topology == Topology::QuadStrip;
     if (is_strip || draw_state.topology == Topology::Quads) {
-        params.num_vertices = QuadCount(params.num_vertices, is_strip) * 6;
+        const bool draws = is_indexed || QuadTableVertices(draw_state.vertex_buffer.first,
+                                                           params.num_vertices, is_strip);
+        params.num_vertices = draws ? QuadCount(params.num_vertices, is_strip) * 6 : 0;
         params.base_vertex = 0;
         params.is_indexed = true;
     }
