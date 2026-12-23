@@ -69,14 +69,20 @@ constexpr u64 Enough = Size + NczCache::FreeSpaceMargin;
 
 // Free space by folder name; a folder without an entry cannot be asked.
 std::map<std::string, u64> free_space;
-// Whether this cache was ever open when a folder was asked.
+// The bytes this cache's open file takes from what the first folder has.
+u64 held{};
+// Whether this cache was ever open when the second folder was asked.
 const NczCache* watched{};
 bool asked_while_open{};
 
 std::optional<u64> FreeSpaceOf(const fs::path& folder) {
-    asked_while_open |= watched != nullptr && watched->IsOpen();
+    const bool open = watched != nullptr && watched->IsOpen();
+    asked_while_open |= open && folder.filename() == "second";
     const auto it = free_space.find(folder.filename().string());
-    return it != free_space.end() ? std::optional{it->second} : std::nullopt;
+    if (it == free_space.end()) {
+        return std::nullopt;
+    }
+    return it->second - (open && folder.filename() == "first" ? held : 0);
 }
 
 struct Folders {
@@ -92,6 +98,7 @@ struct Folders {
         NczCache::SetFreeSpaceProviderForTest(nullptr);
         free_space.clear();
         watched = nullptr;
+        held = 0;
         asked_while_open = false;
         std::error_code ec;
         fs::remove_all(root, ec);
@@ -103,7 +110,7 @@ struct Folders {
 };
 
 bool Uses(const NczCache& cache, const fs::path& folder) {
-    return cache.DescribeFolder().starts_with(Common::FS::PathToUTF8String(folder) + ",");
+    return cache.Folder() == folder;
 }
 } // namespace
 
@@ -161,7 +168,7 @@ TEST_CASE("NCZ cache leaves a folder that failed for one with room", "[ncz-cache
     SECTION("another has room") {
         watched = &cache;
         CHECK(cache.CloseAfterFault());
-        // The space of the failed file is back before the folders are asked.
+        // The space of the failed file is back before the other folder, maybe on its disk, is asked.
         CHECK_FALSE(asked_while_open);
         watched = nullptr;
         CHECK_FALSE(cache.IsOpen());
@@ -213,6 +220,33 @@ TEST_CASE("NCZ caches skip a folder that refused one of their size", "[ncz-cache
             CHECK(Uses(NczCache{Size, list}, list[0]));
             // It is still better than one without room.
             free_space["second"] = Size - 1;
+            CHECK(Uses(NczCache{Size, list}, list[0]));
+        }
+        SECTION("with room for the rest of the file") {
+            constexpr u64 Start = u64{1} << 20;
+            const std::array<u8, 2> bytes{1, 2};
+            REQUIRE(cache.Write(bytes, Start - bytes.size()));
+            watched = &cache;
+            held = Enough - (Size - Start);
+            SECTION("exactly") {
+                CHECK(cache.CloseAfterFault());
+                CHECK(Uses(NczCache{Size, list}, list[1]));
+            }
+            SECTION("but one byte") {
+                ++held;
+                CHECK(cache.CloseAfterFault());
+                CHECK(Uses(NczCache{Size, list}, list[0]));
+            }
+        }
+        SECTION("because something else filled it, and closing the file made room") {
+            watched = &cache;
+            held = Enough;
+            CHECK(cache.CloseAfterFault());
+            CHECK(Uses(NczCache{Size, list}, list[0]));
+        }
+        SECTION("and nobody can tell its free space") {
+            free_space.erase("first");
+            CHECK(cache.CloseAfterFault());
             CHECK(Uses(NczCache{Size, list}, list[0]));
         }
         SECTION("because it was full") {

@@ -41,7 +41,11 @@ public:
     /// Closes the file, which frees its space, after a read or write of it failed. Returns
     /// whether another folder has room for `size` and hasn't refused it; the next Open takes it.
     bool CloseAfterFault();
-    /// The folder of the last file opened, with its free space, for the log.
+    /// The folder of the last file opened.
+    const std::filesystem::path& Folder() const {
+        return current;
+    }
+    /// That folder with its free space, for the log.
     std::string DescribeFolder() const;
     virtual bool Write(std::span<const u8> bytes, u64 offset);
     virtual std::size_t Read(std::span<u8> bytes, u64 offset);
@@ -60,6 +64,7 @@ private:
     const std::vector<std::filesystem::path> folders;
     std::filesystem::path current;
     std::filesystem::path faulted;
+    u64 written{}; ///< The end of what the open file holds
     std::FILE* file{};
 };
 

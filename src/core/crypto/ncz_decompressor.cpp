@@ -390,7 +390,7 @@ public:
         cache = backing ? std::move(backing) : std::make_unique<NczCache>(nca_size);
         // A folder can refuse the header with space left (a quota): the second try takes another.
         if (!WriteHeader() && !failed) {
-            cache->CloseAfterFault();
+            moved = cache->CloseAfterFault();
             if (!(cache->Open() && WriteHeader()) && !failed) {
                 FailCache();
             }
@@ -529,7 +529,8 @@ private:
     }
 
     // The disk may be full: free the cache's space and decode into a new one. The first fault
-    // does so at once if another folder has room, later ones on later reads.
+    // does so at once if another folder has room, later ones on later reads. So does one under a
+    // decode limit: this read has already decoded as much as the limit let it.
     std::size_t CacheFault(const char* reason) const {
         const auto folder = cache->DescribeFolder();
         ReleaseDecoder();
@@ -537,7 +538,7 @@ private:
         frontier = 0;
         section_index = 0;
         frame_ended = false;
-        if (can_move && !moved && retry_delay.count() == 0) {
+        if (can_move && !moved && retry_delay.count() == 0 && decode_limit == nullptr) {
             LOG_WARNING(Crypto, "Solid NCZ {}: {} ({}); starting again in another folder", name,
                         reason, folder);
             moved = true;

@@ -22,6 +22,10 @@ public:
         path = std::filesystem::temp_directory_path() /
                ("lichii-tests-cache-" + std::to_string(random()) + "-" + std::to_string(random()));
         std::filesystem::create_directories(path);
+    }
+
+    void testCaseStarting(const Catch::TestCaseInfo&) override {
+        // Each time: a test that calls SetAppDirectory puts the real one back.
         Common::FS::SetEdenPath(Common::FS::EdenPath::CacheDir, path);
     }
 

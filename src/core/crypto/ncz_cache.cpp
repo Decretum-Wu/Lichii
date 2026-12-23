@@ -46,8 +46,8 @@ std::optional<u64> FreeSpaceAt(const std::filesystem::path& folder) {
     return static_cast<u64>(info.available);
 }
 
-/// The smallest cache that failed in each folder although its free space had room for it: a quota,
-/// or the largest file its file system can hold.
+/// The smallest cache that failed in each folder although its free space had room for the rest of
+/// it: a quota, or the largest file its file system can hold.
 std::mutex refused_mutex;
 std::map<std::filesystem::path, u64> refused_sizes;
 
@@ -159,23 +159,23 @@ bool NczCache::Open() {
             return false;
         }
         current = *candidate.folder;
+        written = 0;
         return true;
     });
 }
 
 bool NczCache::CloseAfterFault() {
+    // Before closing gives its space back: a disk something else filled is not a refusal.
+    const auto left = IsOpen() ? FreeSpaceAt(current) : std::nullopt;
+    if (left && *left >= size - std::min(size, written)) {
+        NoteRefusal(current, size);
+    }
     Close();
     faulted = current;
-    const auto fits = [this](const std::filesystem::path& folder) {
+    return std::ranges::any_of(folders, [this](const std::filesystem::path& folder) {
         std::error_code ec;
-        return std::filesystem::is_directory(folder, ec) &&
-               FreeSpaceAt(folder).value_or(size) >= size;
-    };
-    if (fits(faulted)) {
-        NoteRefusal(faulted, size);
-    }
-    return std::ranges::any_of(folders, [&](const std::filesystem::path& folder) {
-        return folder != faulted && fits(folder) && !WasRefused(folder, size);
+        return folder != faulted && std::filesystem::is_directory(folder, ec) &&
+               FreeSpaceAt(folder).value_or(size) >= size && !WasRefused(folder, size);
     });
 }
 
@@ -287,8 +287,12 @@ bool NczCache::Seek(u64 offset) {
 
 bool NczCache::Write(std::span<const u8> bytes, u64 offset) {
     const auto max_offset = static_cast<u64>((std::numeric_limits<s64>::max)());
-    return offset <= max_offset && bytes.size() <= max_offset - offset && Seek(offset) &&
-           std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
+    if (offset > max_offset || bytes.size() > max_offset - offset || !Seek(offset) ||
+        std::fwrite(bytes.data(), 1, bytes.size(), file) != bytes.size()) {
+        return false;
+    }
+    written = std::max(written, offset + bytes.size());
+    return true;
 }
 
 std::size_t NczCache::Read(std::span<u8> bytes, u64 offset) {

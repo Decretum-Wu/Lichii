@@ -605,9 +605,7 @@ TEST_CASE("A solid NCZ reader moves its cache once when a write fails", "[ncz][r
         QuotaCache(Disks& disks_, u64 size_, std::vector<std::filesystem::path> folders_)
             : NczCache{size_, std::move(folders_)}, disks{disks_} {}
         bool Write(std::span<const u8> bytes, u64 offset) override {
-            auto folder = DescribeFolder();
-            folder.resize(folder.find(','));
-            folder = folder.substr(folder.find_last_of("/\\") + 1);
+            const auto folder = Folder().filename().string();
             if (offset == 0) {
                 disks.used.push_back(folder);
             }
@@ -713,13 +711,13 @@ TEST_CASE("A solid NCZ reader moves its cache once when a write fails", "[ncz][r
         CHECK_FALSE(file->IsReadable());
         CHECK(disks.used == Used{"first"});
     }
-    SECTION("the move respects the decode limit") {
+    SECTION("no move under a decode limit, even one with room for all of it") {
         const auto file = open();
         REQUIRE(file);
         CheckRead(file, fixture.expected, Part - 7, 7);
         {
             const std::atomic_bool cancel{};
-            const Core::Crypto::SolidDecodeLimit limit{cancel, 0x200000};
+            const Core::Crypto::SolidDecodeLimit limit{cancel, All};
             CHECK(file->Read(out.data(), out.size(), end) == 0);
         }
         CHECK(disks.used == Used{"first"});
@@ -732,6 +730,16 @@ TEST_CASE("A solid NCZ reader moves its cache once when a write fails", "[ncz][r
         REQUIRE(file);
         CHECK(disks.used == Used{"first", "second"});
         CheckRead(file, fixture.expected, end, 7);
+    }
+    SECTION("a move when the file opens is the only one") {
+        disks.by_folder = {{"first", {0}}, {"second", {Part}}};
+        disks.full_when_refused = true;
+        const auto file = open();
+        REQUIRE(file);
+        REQUIRE(disks.used == Used{"first", "second"});
+        // The first folder has room again.
+        CHECK(file->Read(out.data(), out.size(), end) == 0);
+        CHECK(disks.used == Used{"first", "second"});
     }
 }
 
