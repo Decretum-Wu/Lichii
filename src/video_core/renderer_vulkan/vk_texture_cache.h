@@ -109,6 +109,7 @@ public:
 
     void Finish();
 
+    /// Throws std::bad_alloc when the device has no memory for it.
     StagingBufferRef UploadStagingBuffer(size_t size, bool deferred = false);
 
     StagingBufferRef DownloadStagingBuffer(size_t size, bool deferred = false);
