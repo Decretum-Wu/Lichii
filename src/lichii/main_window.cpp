@@ -443,8 +443,6 @@ static void RemoveTitlebarFilter() {
 
 using namespace Common::Literals;
 
-#include "qt_common/discord/discord.h"
-
 #ifdef USE_DISCORD_PRESENCE
 #include "qt_common/discord/discord_impl.h"
 #endif
@@ -634,7 +632,6 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     UpdateUITheme();
 
     SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
-    discord_rpc->Update();
 
     play_time_manager = std::make_unique<PlayTime::PlayTimeManager>();
 
@@ -3675,6 +3672,8 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     } else if (ui->action_Single_Window_Mode->isChecked()) {
         KeepOnScreen(this);
     }
+    discord_program_id = booted_program_id;
+    discord_session_start = QDateTime::currentSecsSinceEpoch();
     OnStartGame();
 }
 
@@ -3916,7 +3915,9 @@ void MainWindow::OnEmulationStopped() {
 
     game_list->SetReportableProgramId(report_session ? report_session->program_id : 0);
 
-    discord_rpc->Update();
+    discord_program_id = 0;
+    discord_session_start = 0;
+    discord_rpc->Update(0);
     Common::FeralGamemode::Stop();
 
     // The emulation is stopped, so closing the window or not does not matter anymore
@@ -5083,7 +5084,10 @@ void MainWindow::OnStartGame() {
     play_time_manager->SetProgramId(QtCommon::system->GetApplicationProcessProgramID());
     play_time_manager->Start();
 
-    discord_rpc->Update();
+    if (discord_session_start == 0) {
+        discord_session_start = QDateTime::currentSecsSinceEpoch();
+    }
+    discord_rpc->Update(discord_session_start);
     Common::FeralGamemode::Start();
 }
 
@@ -8146,6 +8150,12 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
     // Switch to record playtime for the running program
     if (play_time_manager)
         play_time_manager->SetProgramId(program_id);
+
+    if (discord_program_id != program_id || discord_session_start == 0) {
+        discord_program_id = program_id;
+        discord_session_start = QDateTime::currentSecsSinceEpoch();
+    }
+    discord_rpc->Update(discord_session_start);
 }
 
 void MainWindow::UpdateWindowTitle(std::string_view title_name, std::string_view title_version,
@@ -9291,7 +9301,7 @@ void MainWindow::SetDiscordEnabled([[maybe_unused]] bool state) {
 #else
     discord_rpc = std::make_unique<DiscordRPC::NullImpl>();
 #endif
-    discord_rpc->Update();
+    discord_rpc->Update(discord_session_start);
 }
 
 void MainWindow::SetGamemodeEnabled(bool state) {

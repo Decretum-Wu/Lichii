@@ -483,6 +483,14 @@ target_link_libraries(syncpoint_publication_tests PRIVATE common Catch2::Catch2W
     ${PLATFORM_LIBRARIES} Threads::Threads)
 add_test(NAME syncpoint_publication_tests COMMAND syncpoint_publication_tests)
 
+add_executable(discord_ipc_tests
+    qt_common/discord_ipc.cpp
+    ../qt_common/discord/ipc/discord_ipc.cpp
+    ../qt_common/discord/ipc/discord_socket.cpp)
+target_link_libraries(discord_ipc_tests PRIVATE common nlohmann_json::nlohmann_json
+    Catch2::Catch2WithMain ${PLATFORM_LIBRARIES} Threads::Threads)
+add_test(NAME discord_ipc_tests COMMAND discord_ipc_tests)
+
 add_executable(texture_conversion_oom_tests
     video_core/texture_conversion_oom.cpp
     ../video_core/textures/astc.cpp
