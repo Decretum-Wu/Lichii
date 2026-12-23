@@ -785,8 +785,7 @@ void ConfigureDialog::SetupGraphics(int graphics) {
                              QStringLiteral("aspect_ratio|%1").arg(tr("Aspect ratio")),
                              QStringLiteral("fullscreen_mode|%1").arg(tr("Fullscreen mode")),
                              QStringLiteral("fullscreen_on_start"),
-                             QStringLiteral("backend|%1|%2")
-                                 .arg(tr("Graphics API"), tr("OpenGL is for Switch 1 only.")),
+                             QStringLiteral("backend|%1").arg(tr("Graphics API")),
                              QStringLiteral("vulkan_device|%1").arg(tr("GPU"))},
                             main},
             AdvancedSection{
@@ -1492,8 +1491,10 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
         QStringLiteral("gui_hide_backend_warning"),
         QStringLiteral("theme_combobox"),
         QStringLiteral("folder_icon_size_combobox"),
-        QStringLiteral("toggle_discordrpc"),
     };
+#ifndef USE_DISCORD_PRESENCE
+    removed.append(QStringLiteral("toggle_discordrpc"));
+#endif
 #ifndef ENABLE_UPDATE_CHECKER
     removed.append(QStringLiteral("check_for_updates"));
     removed.append(QStringLiteral("update_channel"));
@@ -1609,6 +1610,15 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
                 {QStringLiteral("edit_username|%1|%2").arg(tr("Username"), tr("4–20 characters")),
                  QStringLiteral("edit_token")},
                 web_tab_name},
+#ifdef USE_DISCORD_PRESENCE
+            AdvancedSection{
+                tr("Discord Presence"),
+                {},
+                {QStringLiteral("toggle_discordrpc|%1|%2")
+                     .arg(tr("Show Current Game in your Discord Status"),
+                          tr("Requires a running Discord desktop client"))},
+                web_tab_name},
+#endif
             AdvancedSection{
                 tr("Mod Store"), {}, {QStringLiteral("edit_mod_store_api_url")}, web_tab_name},
 
