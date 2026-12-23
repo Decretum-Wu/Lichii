@@ -58,6 +58,10 @@ constexpr std::array RightButtons{
     ButtonBinding{Values::Home, Switch2::Button::Home},
 };
 
+constexpr std::chrono::milliseconds TickInterval{50};
+constexpr std::chrono::microseconds RumbleInterval{Switch2::JoyCon2RumbleStream::PacketUs};
+constexpr std::chrono::seconds RecoveryTime{45};
+constexpr std::chrono::seconds RecoveryScanRetry{5};
 constexpr std::chrono::milliseconds StageTimeout{450};
 constexpr int MaxStageRetries = 2;
 constexpr u64 MaxMotionDeltaUs = 250'000;
@@ -78,6 +82,11 @@ Switch2::StickCalibration DefaultStickCalibration() {
         .x = {.neutral = 0x800, .max = 0x600, .min = 0x600},
         .y = {.neutral = 0x800, .max = 0x600, .min = 0x600},
     };
+}
+
+u64 MicrosecondsOf(std::chrono::steady_clock::time_point time) {
+    return static_cast<u64>(
+        std::chrono::duration_cast<std::chrono::microseconds>(time.time_since_epoch()).count());
 }
 
 bool Normalize3(const std::array<f32, 3>& v, std::array<f32, 3>& out) {
@@ -316,6 +325,114 @@ Common::Input::ButtonNames JoyCon2Ble::GetUIName(const Common::ParamPackage& par
     return InputEngine::GetUIName(params);
 }
 
+JoyCon2Ble::HandSession* JoyCon2Ble::HandForLocked(const PadIdentifier& identifier) {
+    for (auto& hand : hands) {
+        if (identifier == IdentifierForSide(hand.side)) {
+            return &hand;
+        }
+    }
+    return nullptr;
+}
+
+Common::Input::DriverResult JoyCon2Ble::SetVibration(
+    const PadIdentifier& identifier, const Common::Input::VibrationStatus& vibration) {
+    const auto sample = Switch2::EncodeJoyCon2Rumble(
+        vibration.low_amplitude, vibration.low_frequency, vibration.high_amplitude,
+        vibration.high_frequency, vibration.nx2_mode2);
+    bool has_work = false;
+    {
+        std::scoped_lock lock{state_mutex};
+        auto* hand = HandForLocked(identifier);
+        if (!hand) {
+            return Common::Input::DriverResult::InvalidHandle;
+        }
+        if (hand->status != JoyCon2HandStatus::Connected) {
+            return Common::Input::DriverResult::Success;
+        }
+        hand->rumble.Push(MicrosecondsOf(Clock::now()), sample);
+        has_work = hand->rumble.HasWork();
+    }
+    if (has_work) {
+        {
+            std::scoped_lock lock{thread_mutex};
+            rumble_requested = true;
+        }
+        thread_cv.notify_all();
+    }
+    return Common::Input::DriverResult::Success;
+}
+
+bool JoyCon2Ble::IsVibrationEnabled(const PadIdentifier& identifier) {
+    std::scoped_lock lock{state_mutex};
+    const auto* hand = HandForLocked(identifier);
+    return hand && hand->status == JoyCon2HandStatus::Connected;
+}
+
+bool JoyCon2Ble::IsVibrationStreamed(const PadIdentifier&) {
+    return true;
+}
+
+bool JoyCon2Ble::HoldsVibration(const PadIdentifier& identifier, Common::Input::VibrationSide) {
+    std::scoped_lock lock{state_mutex};
+    const auto* hand = HandForLocked(identifier);
+    return hand && hand->rumble.Holds(MicrosecondsOf(Clock::now()));
+}
+
+bool JoyCon2Ble::SendRumble() {
+    std::vector<std::pair<std::string, Switch2::JoyCon2RumblePacket>> packets;
+    bool more = false;
+    {
+        std::scoped_lock lock{state_mutex};
+        const u64 now = MicrosecondsOf(Clock::now());
+        for (auto& hand : hands) {
+            if (hand.status != JoyCon2HandStatus::Connected || !hand.rumble.HasWork()) {
+                continue;
+            }
+            if (const auto packet = hand.rumble.NextPacket(now)) {
+                packets.emplace_back(hand.handle, *packet);
+            }
+            more |= hand.rumble.HasWork();
+        }
+    }
+    if (transport) {
+        for (const auto& [handle, packet] : packets) {
+            transport->WriteRumble(handle, packet);
+        }
+    }
+    return more;
+}
+
+void JoyCon2Ble::LinkCadence::Add(Clock::time_point now, u32 counter, Switch2::JoyCon2Side side) {
+    if (window_start == Clock::time_point{}) {
+        window_start = last = now;
+        last_counter = counter;
+        return;
+    }
+    ++reports;
+    ++counter_steps[std::min<u32>(counter - last_counter, 255)];
+    longest_wait = std::max(longest_wait, now - last);
+    last = now;
+    last_counter = counter;
+    const auto elapsed = now - window_start;
+    if (elapsed < window) {
+        return;
+    }
+    const auto usual = std::ranges::max_element(counter_steps) - counter_steps.begin();
+    const auto largest = std::ranges::find_if(counter_steps.rbegin(), counter_steps.rend(),
+                                              [](u16 seen) { return seen != 0; });
+    LOG_INFO(Input,
+             "Joy-Con 2 link {}: {:.1f} reports/s, longest wait {} ms, controller clock step "
+             "usually {}, largest {}",
+             side == Switch2::JoyCon2Side::Left ? "left" : "right",
+             static_cast<f64>(reports) / std::chrono::duration<f64>(elapsed).count(),
+             std::chrono::duration_cast<std::chrono::milliseconds>(longest_wait).count(), usual,
+             counter_steps.rend() - largest - 1);
+    *this = {.window_start = now,
+             .last = now,
+             .window = std::chrono::seconds{60},
+             .last_counter = counter};
+}
+
 BluetoothAvailability JoyCon2Ble::RefreshBluetoothAvailability() {
     if (!transport) {
         return BluetoothAvailability::Unavailable;
@@ -353,9 +470,53 @@ void JoyCon2Ble::StopDiscovery() {
     {
         std::scoped_lock lock{state_mutex};
         scanning = false;
+        recovery_scanning = false;
         candidates.clear();
     }
     NotifyStateChanged();
+}
+
+const char* JoyCon2Ble::BeginRecoveryLocked(const HandSession& hand) {
+    if (hand.status != JoyCon2HandStatus::Connected) {
+        return "";
+    }
+    recoveries[SideIndex(hand.side)] = Recovery{hand.handle, Clock::now() + RecoveryTime};
+    LOG_INFO(Input, "Joy-Con 2 {} dropped, waiting {} s for its SYNC button",
+             hand.side == Switch2::JoyCon2Side::Left ? "left" : "right", RecoveryTime.count());
+    return " Hold SYNC on it to reconnect.";
+}
+
+void JoyCon2Ble::UpdateRecovery() {
+    if (!transport) {
+        return;
+    }
+    bool start = false;
+    bool stop = false;
+    {
+        std::scoped_lock lock{state_mutex};
+        const auto now = Clock::now();
+        bool wanted = false;
+        for (auto& recovery : recoveries) {
+            if (recovery && now >= recovery->until) {
+                recovery.reset();
+            }
+            wanted |= recovery.has_value();
+        }
+        wanted &= !JoyCon2LinkDirectListening();
+        if (wanted && !scanning && !recovery_scanning && now >= recovery_retry_at) {
+            start = recovery_scanning = true;
+        } else if (!wanted && recovery_scanning) {
+            recovery_scanning = false;
+            stop = !scanning;
+        }
+    }
+    if (start && !transport->StartScan()) {
+        std::scoped_lock lock{state_mutex};
+        recovery_scanning = false;
+        recovery_retry_at = Clock::now() + RecoveryScanRetry;
+    } else if (stop) {
+        transport->StopScan();
+    }
 }
 
 bool JoyCon2Ble::ConfirmCandidate(const std::string& handle) {
@@ -424,6 +585,7 @@ void JoyCon2Ble::DisconnectHand(Switch2::JoyCon2Side side) {
     {
         std::scoped_lock lock{state_mutex};
         auto& hand = hands[SideIndex(side)];
+        recoveries[SideIndex(side)].reset();
         handle_to_drop = hand.handle;
         ResetHandStateLocked(hand, JoyCon2HandStatus::NotConnected, {});
     }
@@ -435,6 +597,10 @@ void JoyCon2Ble::DisconnectHand(Switch2::JoyCon2Side side) {
 }
 
 void JoyCon2Ble::DisconnectAll() {
+    {
+        std::scoped_lock lock{state_mutex};
+        recoveries = {};
+    }
     StopDiscovery();
     DisconnectHand(Switch2::JoyCon2Side::Left);
     DisconnectHand(Switch2::JoyCon2Side::Right);
@@ -611,6 +777,7 @@ void JoyCon2Ble::OnAvailability(BluetoothAvailability avail, std::string detail)
         availability_detail = std::move(detail);
         if (avail != BluetoothAvailability::Ready) {
             scanning = false;
+            recovery_scanning = false;
             candidates.clear();
         }
     }
@@ -619,9 +786,15 @@ void JoyCon2Ble::OnAvailability(BluetoothAvailability avail, std::string detail)
 
 void JoyCon2Ble::OnCandidate(const JoyCon2BleCandidate& candidate) {
     bool changed = false;
+    bool returning = false;
     {
         std::scoped_lock lock{state_mutex};
-        if (!scanning || candidate.handle.empty()) {
+        if (candidate.handle.empty()) {
+            return;
+        }
+        const auto& recovery = recoveries[SideIndex(candidate.side)];
+        returning = recovery && recovery->handle == candidate.handle && !candidate.remembered;
+        if (!scanning && !(recovery_scanning && returning)) {
             return;
         }
         if (ignored_handles.contains(candidate.handle)) {
@@ -643,7 +816,9 @@ void JoyCon2Ble::OnCandidate(const JoyCon2BleCandidate& candidate) {
         };
         changed = is_new;
     }
-    if (changed) {
+    if (returning) {
+        ConfirmCandidate(candidate.handle);
+    } else if (changed) {
         NotifyStateChanged();
     }
 }
@@ -711,9 +886,11 @@ void JoyCon2Ble::OnDisconnected(const std::string& handle, std::string reason) {
         for (auto& hand : hands) {
             if (hand.handle == handle) {
                 dropped_side = hand.side;
+                if (reason.empty()) {
+                    reason = "Bluetooth connection lost.";
+                }
                 ResetHandStateLocked(hand, JoyCon2HandStatus::Error,
-                                     reason.empty() ? "Bluetooth connection lost."
-                                                    : std::move(reason));
+                                     reason + BeginRecoveryLocked(hand));
                 changed = true;
                 break;
             }
@@ -805,6 +982,10 @@ void JoyCon2Ble::AdvanceHandshakeLocked(HandSession& hand, std::vector<PendingWr
         if (hand.status == JoyCon2HandStatus::Configuring) {
             hand.status = JoyCon2HandStatus::Connected;
             hand.ready_at = now;
+            recoveries[SideIndex(hand.side)].reset();
+            writes.push_back(
+                {.handle = hand.handle,
+                 .payload = Switch2::BuildEnableGripButtonsCommand(Switch2::Transport::Ble)});
         }
         return;
     case HandshakeStage::None:
@@ -945,6 +1126,7 @@ void JoyCon2Ble::OnInputReport(const std::string& handle, std::span<const u8> da
         target->last_report_at = now;
         target->received_any_report = true;
         target->report_count++;
+        target->cadence.Add(now, parsed->counter, side);
         target->battery_mv = parsed->battery_mv;
         if (target->status == JoyCon2HandStatus::Configuring &&
             target->handshake == HandshakeStage::Done) {
@@ -1216,7 +1398,8 @@ void JoyCon2Ble::Tick() {
                 disconnects.push_back(hand.handle);
                 neutralized.push_back(hand.side);
                 ResetHandStateLocked(hand, JoyCon2HandStatus::Error,
-                                     "Stopped receiving input from this controller.");
+                                     std::string{"Stopped receiving input from this controller."} +
+                                         BeginRecoveryLocked(hand));
                 notify = true;
             } else if (hand.status == JoyCon2HandStatus::Connected && !hand.received_any_report &&
                        now - hand.ready_at > first_report_timeout) {
@@ -1267,6 +1450,7 @@ void JoyCon2Ble::Tick() {
             transport->WriteCommand(w.handle, w.payload);
         }
     }
+    UpdateRecovery();
     if (notify) {
         NotifyStateChanged();
     }
@@ -1274,14 +1458,30 @@ void JoyCon2Ble::Tick() {
 
 void JoyCon2Ble::MaintenanceLoop() {
     std::unique_lock lock{thread_mutex};
+    auto next_tick = Clock::now() + TickInterval;
+    Clock::time_point next_rumble{};
     while (!stopping) {
-        thread_cv.wait_for(lock, std::chrono::milliseconds{50}, [this] { return stopping; });
+        const bool rumbling = rumble_requested;
+        thread_cv.wait_until(lock, rumbling ? std::min(next_tick, next_rumble) : next_tick,
+                             [&] { return stopping || rumble_requested != rumbling; });
         if (stopping) {
             break;
         }
+        const auto now = Clock::now();
+        const bool send_rumble = rumble_requested && now >= next_rumble;
+        const bool tick = now >= next_tick;
+        if (send_rumble) {
+            rumble_requested = false;
+            next_rumble = std::max(next_rumble, now - RumbleInterval / 3) + RumbleInterval;
+        }
         lock.unlock();
-        Tick();
+        const bool more_rumble = send_rumble && SendRumble();
+        if (tick) {
+            Tick();
+            next_tick = Clock::now() + TickInterval;
+        }
         lock.lock();
+        rumble_requested |= more_rumble;
     }
 }
 

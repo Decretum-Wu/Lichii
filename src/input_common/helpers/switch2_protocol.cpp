@@ -18,6 +18,8 @@ constexpr std::size_t ResponsePrefixSize = 14;
 
 constexpr u8 CommandFlash = 0x02;
 constexpr u8 SubcommandFlashRead = 0x04;
+constexpr u8 CommandGrip = 0x08;
+constexpr u8 SubcommandGripButtons = 0x02;
 constexpr u8 CommandLed = 0x09;
 constexpr u8 SubcommandPlayerLed = 0x07;
 constexpr u8 CommandFeature = 0x0C;
@@ -303,6 +305,11 @@ std::vector<u8> BuildPlayerLedCommand(int player_index, Transport transport) {
         data[0] = player_pattern[static_cast<std::size_t>(player_index) % player_pattern.size()];
     }
     return BuildCommand(CommandLed, SubcommandPlayerLed, data, transport);
+}
+
+std::vector<u8> BuildEnableGripButtonsCommand(Transport transport) {
+    constexpr std::array<u8, 4> data{0x01, 0x00, 0x00, 0x00};
+    return BuildCommand(CommandGrip, SubcommandGripButtons, data, transport);
 }
 
 std::optional<CommandResponse> ParseCommandResponse(std::span<const u8> response) {

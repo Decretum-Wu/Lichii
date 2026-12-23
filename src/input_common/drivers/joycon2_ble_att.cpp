@@ -93,6 +93,8 @@ const char* JoyCon2Att::StageName() const {
         return "input descriptors";
     case Stage::EnableReplies:
         return "enable replies";
+    case Stage::SetReportRate:
+        return "report rate";
     case Stage::EnableInput:
         return "enable input";
     case Stage::Ready:
@@ -141,7 +143,12 @@ void JoyCon2Att::Open(std::string_view local, std::string_view remote,
     if (fd < 0) {
         SocketError(errno);
         error = "Socket: " + error;
-    } else if (bind(fd, reinterpret_cast<const sockaddr*>(&adapter), sizeof(adapter)) < 0) {
+        return;
+    }
+    // A slow link must not queue seconds of rumble in front of new packets.
+    constexpr int SendBufferSize = 4096;
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &SendBufferSize, sizeof(SendBufferSize));
+    if (bind(fd, reinterpret_cast<const sockaddr*>(&adapter), sizeof(adapter)) < 0) {
         SocketError(errno);
         error = "Adapter bind: " + error;
     } else if (connect(fd, reinterpret_cast<const sockaddr*>(&peer), sizeof(peer)) < 0 &&
@@ -157,6 +164,9 @@ pollfd JoyCon2Att::PollFd() const {
 bool JoyCon2Att::Send(std::span<const u8> data) {
     const auto sent = send(fd, data.data(), data.size(), MSG_NOSIGNAL);
     if (sent != static_cast<ssize_t>(data.size())) {
+        if (sent < 0 && errno == EAGAIN && stage == Stage::Ready) {
+            return false;
+        }
         SocketError(sent < 0 ? errno : EIO);
         return false;
     }
@@ -164,11 +174,23 @@ bool JoyCon2Att::Send(std::span<const u8> data) {
 }
 
 bool JoyCon2Att::WriteCommand(std::span<const u8> data) {
+    return Write(command, data);
+}
+
+void JoyCon2Att::WriteRumble(std::span<const u8> data) {
+    // The socket is writable while half its buffer is free, which leaves room for commands.
+    pollfd writable{fd, POLLOUT, 0};
+    if (rumble && poll(&writable, 1, 0) == 1 && (writable.revents & POLLOUT)) {
+        Write(rumble, data);
+    }
+}
+
+bool JoyCon2Att::Write(u16 handle, std::span<const u8> data) {
     if (stage != Stage::Ready || !error.empty() || data.empty() || data.size() + 3 > mtu) {
         return false;
     }
     std::array<u8, MaxMtu> packet{WriteWithoutResponse};
-    Put16(packet, 1, command);
+    Put16(packet, 1, handle);
     std::ranges::copy(data, packet.begin() + 3);
     return Send(std::span{packet}.first(data.size() + 3));
 }
@@ -234,11 +256,15 @@ void JoyCon2Att::Request(Stage next, u16 first, u16 last) {
     }
 }
 
-void JoyCon2Att::Enable(Stage next, u16 cccd) {
+void JoyCon2Att::WriteDescriptor(Stage next, u16 handle, std::array<u8, 2> value) {
     stage = next;
-    std::array<u8, 5> request{WriteRequest, 0, 0, 1, 0};
-    Put16(request, 1, cccd);
+    std::array<u8, 5> request{WriteRequest, 0, 0, value[0], value[1]};
+    Put16(request, 1, handle);
     Send(request);
+}
+
+void JoyCon2Att::SubscribeInput() {
+    WriteDescriptor(Stage::EnableInput, input.cccd, Subscribe);
 }
 
 void JoyCon2Att::ParseServices(std::span<const u8> packet) {
@@ -273,6 +299,8 @@ void JoyCon2Att::ParseCharacteristics(std::span<const u8> packet) {
     static const Common::UUID InputUuid{Switch2::InputReportUuidStr};
     static const Common::UUID ReplyUuid{Switch2::CommandResponseUuidStr};
     static const Common::UUID CommandUuid{Switch2::CommandUuidStr};
+    static const Common::UUID RumbleLeftUuid{Switch2::VibrationJoyConLUuidStr};
+    static const Common::UUID RumbleRightUuid{Switch2::VibrationJoyConRUuidStr};
     const size_t width = packet[1];
     if ((width != 7 && width != 21) || packet.size() <= 2 || (packet.size() - 2) % width) {
         error = "Invalid Bluetooth characteristics.";
@@ -299,6 +327,9 @@ void JoyCon2Att::ParseCharacteristics(std::span<const u8> packet) {
             reply.value = value;
         } else if (!command && (properties & 0x04) && Matches(uuid, CommandUuid)) {
             command = value;
+        } else if (!rumble && (properties & 0x04) &&
+                   (Matches(uuid, RumbleLeftUuid) || Matches(uuid, RumbleRightUuid))) {
+            rumble = value;
         }
         last = value;
     }
@@ -323,6 +354,7 @@ void JoyCon2Att::FinishCharacteristics() {
 }
 
 void JoyCon2Att::ParseDescriptors(std::span<const u8> packet) {
+    static const Common::UUID ReportRateUuid{Switch2::ReportRateUuidStr};
     const size_t width = packet[1] == 1 ? 4 : packet[1] == 2 ? 18 : 0;
     if (!width || packet.size() <= 2 || (packet.size() - 2) % width) {
         error = "Invalid Bluetooth notification descriptors.";
@@ -339,15 +371,18 @@ void JoyCon2Att::ParseDescriptors(std::span<const u8> packet) {
             if (stage == Stage::ReplyDescriptor) {
                 reply.cccd = handle;
                 Request(Stage::InputDescriptor, input.value + 1, input.end);
-            } else {
-                input.cccd = handle;
-                Enable(Stage::EnableReplies, reply.cccd);
+                return;
             }
-            return;
+            input.cccd = handle;
+        } else if (width == 18 && stage == Stage::InputDescriptor &&
+                   Matches(packet.subspan(i + 2, 16), ReportRateUuid)) {
+            report_rate = handle;
         }
         last = handle;
     }
-    if (last == last_handle) {
+    if (input.cccd && (report_rate || last == last_handle)) {
+        WriteDescriptor(Stage::EnableReplies, reply.cccd, Subscribe);
+    } else if (last == last_handle) {
         error = "Joy-Con 2 notification descriptor not found.";
     } else {
         Request(stage, last + 1, last_handle);
@@ -386,6 +421,10 @@ JoyCon2Att::Event JoyCon2Att::Receive(std::span<const u8> packet) {
         if (stage == Stage::Characteristics && packet[1] == ReadByType &&
             packet[4] == AttributeNotFound) {
             FinishCharacteristics();
+        } else if (stage == Stage::InputDescriptor && packet[1] == FindInformation && input.cccd) {
+            WriteDescriptor(Stage::EnableReplies, reply.cccd, Subscribe);
+        } else if (stage == Stage::SetReportRate && packet[1] == WriteRequest) {
+            SubscribeInput();
         } else {
             error = fmt::format("Bluetooth {} failed (ATT error {}).", StageName(), packet[4]);
         }
@@ -404,7 +443,14 @@ JoyCon2Att::Event JoyCon2Att::Receive(std::span<const u8> packet) {
                opcode == FindInformation + 1 && packet.size() >= 2) {
         ParseDescriptors(packet);
     } else if (stage == Stage::EnableReplies && opcode == WriteRequest + 1 && packet.size() == 1) {
-        Enable(Stage::EnableInput, input.cccd);
+        if (report_rate) {
+            WriteDescriptor(Stage::SetReportRate, report_rate, Switch2::ReportRateValue);
+        } else {
+            SubscribeInput();
+        }
+    } else if (stage == Stage::SetReportRate && opcode == WriteRequest + 1 && packet.size() == 1) {
+        report_rate_set = true;
+        SubscribeInput();
     } else if (stage == Stage::EnableInput && opcode == WriteRequest + 1 && packet.size() == 1) {
         stage = Stage::Ready;
         return Event::Connected;

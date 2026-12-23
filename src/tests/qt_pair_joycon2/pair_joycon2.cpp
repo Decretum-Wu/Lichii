@@ -112,6 +112,7 @@ public:
         }
         return true;
     }
+    void WriteRumble(const std::string&, std::span<const u8>) override {}
     bool OpenOsBluetoothSettings() override {
         return true;
     }

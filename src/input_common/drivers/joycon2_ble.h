@@ -21,6 +21,7 @@
 #include "common/common_types.h"
 #include "common/param_package.h"
 #include "input_common/drivers/joycon2_ble_transport.h"
+#include "input_common/helpers/joycon2_rumble.h"
 #include "input_common/helpers/switch2_protocol.h"
 #include "input_common/input_engine.h"
 
@@ -94,6 +95,12 @@ public:
     AnalogMapping GetAnalogMappingForDevice(const Common::ParamPackage& params) override;
     MotionMapping GetMotionMappingForDevice(const Common::ParamPackage& params) override;
     Common::Input::ButtonNames GetUIName(const Common::ParamPackage& params) const override;
+    Common::Input::DriverResult SetVibration(
+        const PadIdentifier& identifier, const Common::Input::VibrationStatus& vibration) override;
+    bool IsVibrationEnabled(const PadIdentifier& identifier) override;
+    bool IsVibrationStreamed(const PadIdentifier& identifier) override;
+    bool HoldsVibration(const PadIdentifier& identifier,
+                        Common::Input::VibrationSide side) override;
 
     // Session & guided pairing controls (safe to call from Qt UI thread)
     BluetoothAvailability RefreshBluetoothAvailability();
@@ -134,6 +141,19 @@ private:
         EnableMouse,
         SetPlayerLed,
         Done,
+    };
+
+    /// Measures how often reports really arrive, to tell a slow controller from a lossy link.
+    struct LinkCadence {
+        void Add(Clock::time_point now, u32 counter, Switch2::JoyCon2Side side);
+
+        Clock::time_point window_start{};
+        Clock::time_point last{};
+        std::chrono::seconds window{5};
+        u32 last_counter{};
+        u32 reports{};
+        Clock::duration longest_wait{};
+        std::array<u16, 256> counter_steps{};
     };
 
     struct HandSession {
@@ -180,6 +200,14 @@ private:
         bool sr_check_passed{};
         u64 report_count{};
         u16 battery_mv{};
+        LinkCadence cadence;
+        Switch2::JoyCon2RumbleStream rumble;
+    };
+
+    /// A hand that dropped and may return without asking again (Eglantine#1320's recovery scan).
+    struct Recovery {
+        std::string handle;
+        Clock::time_point until{};
     };
 
     struct TrackedCandidate {
@@ -215,6 +243,12 @@ private:
     void ResetHandStateLocked(HandSession& hand, JoyCon2HandStatus new_status,
                               std::string error_msg);
     void NeutralizeHand(Switch2::JoyCon2Side side);
+    HandSession* HandForLocked(const PadIdentifier& identifier);
+    /// Returns text for the player: how to bring the hand back, if it can come back.
+    const char* BeginRecoveryLocked(const HandSession& hand);
+    void UpdateRecovery();
+    /// Returns true while a hand still has rumble to play or stop.
+    bool SendRumble();
 
     std::unique_ptr<JoyCon2BleTransport> transport;
     std::chrono::milliseconds stale_timeout;
@@ -227,6 +261,9 @@ private:
     BluetoothAvailability availability{BluetoothAvailability::Unknown};
     std::string availability_detail;
     bool scanning{};
+    std::array<std::optional<Recovery>, 2> recoveries;
+    bool recovery_scanning{};
+    Clock::time_point recovery_retry_at{};
     int player_led_index{0};
     std::array<HandSession, 2> hands{};
     std::unordered_map<std::string, TrackedCandidate> candidates;
@@ -238,6 +275,7 @@ private:
     std::mutex thread_mutex;
     std::condition_variable thread_cv;
     bool stopping{};
+    bool rumble_requested{};
     std::thread maintenance_thread;
 };
 

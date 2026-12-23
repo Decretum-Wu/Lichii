@@ -42,6 +42,9 @@ constexpr u8 FeatureJoyCon2Ble = 0x01 | 0x02 | 0x04 | 0x20 | 0x80;
 constexpr const char* InputReportUuidStr = "ab7de9be-89fe-49ad-828f-118f09df7fd2";
 constexpr const char* CommandUuidStr = "649d4ac9-8eb7-4e6c-af44-1ea54fe5f005";
 constexpr const char* CommandResponseUuidStr = "c765a961-d9d8-4d36-a20a-5315b111836a";
+// Descriptor of the input characteristic that the console writes before subscribing to reports.
+constexpr const char* ReportRateUuidStr = "679d5510-5a24-4dee-9557-95df80486ecb";
+constexpr std::array<u8, 2> ReportRateValue{0x85, 0x00};
 constexpr const char* VibrationProUuidStr = "cc483f51-9258-427d-a939-630c31f72b05";
 constexpr const char* VibrationJoyConLUuidStr = "289326cb-a471-485d-a8f4-240c14f18241";
 constexpr const char* VibrationJoyConRUuidStr = "fa19b0fb-cd1f-46a7-84a1-bbb09e00c149";
@@ -201,6 +204,8 @@ std::vector<u8> BuildSetFeatureMaskCommand(u8 features, Transport transport);
 std::vector<u8> BuildEnableFeaturesCommand(u8 features, Transport transport);
 std::vector<u8> BuildDisableFeaturesCommand(u8 features, Transport transport);
 std::vector<u8> BuildPlayerLedCommand(int player_index, Transport transport);
+// Turns on GL and GR of a Joy-Con 2 charging grip until the controller disconnects.
+std::vector<u8> BuildEnableGripButtonsCommand(Transport transport);
 
 // A response starts with its header, or with 14 zero bytes before it on the second BLE response
 // characteristic.

@@ -35,6 +35,8 @@ class CoreBluetoothJoyCon2BleTransport;
 @property(nonatomic, strong) CBCharacteristic* inputChar;
 @property(nonatomic, strong) CBCharacteristic* commandChar;
 @property(nonatomic, strong) CBCharacteristic* responseChar;
+@property(nonatomic, strong) CBCharacteristic* rumbleChar;
+@property(nonatomic, assign) BOOL descriptorsRequested;
 @property(nonatomic, assign) BOOL inputNotifying;
 @property(nonatomic, assign) BOOL responseNotifying;
 @property(nonatomic, assign) BOOL readyEmitted;
@@ -91,6 +93,20 @@ CBUUID* CommandCBUUID() {
 CBUUID* CommandResponseCBUUID() {
     static CBUUID* uuid =
         [CBUUID UUIDWithString:[NSString stringWithUTF8String:Switch2::CommandResponseUuidStr]];
+    return uuid;
+}
+
+bool IsRumbleCBUUID(CBUUID* uuid) {
+    static CBUUID* left =
+        [CBUUID UUIDWithString:[NSString stringWithUTF8String:Switch2::VibrationJoyConLUuidStr]];
+    static CBUUID* right =
+        [CBUUID UUIDWithString:[NSString stringWithUTF8String:Switch2::VibrationJoyConRUuidStr]];
+    return [uuid isEqual:left] || [uuid isEqual:right];
+}
+
+CBUUID* ReportRateCBUUID() {
+    static CBUUID* uuid =
+        [CBUUID UUIDWithString:[NSString stringWithUTF8String:Switch2::ReportRateUuidStr]];
     return uuid;
 }
 
@@ -243,6 +259,21 @@ public:
             ok = true;
         });
         return ok;
+    }
+
+    void WriteRumble(const std::string& handle, std::span<const u8> data) override {
+        NSString* ns_handle = [NSString stringWithUTF8String:handle.c_str()];
+        NSData* payload = [NSData dataWithBytes:data.data() length:data.size()];
+        RunOnQueueSync([&]() {
+            CBPeripheral* peripheral = peripherals_by_handle[ns_handle];
+            LichiiJoyCon2Link* link =
+                peripheral ? links_by_uuid[peripheral.identifier.UUIDString] : nil;
+            if (link.rumbleChar && link.readyEmitted && peripheral.canSendWriteWithoutResponse) {
+                [peripheral writeValue:payload
+                     forCharacteristic:link.rumbleChar
+                                  type:CBCharacteristicWriteWithoutResponse];
+            }
+        });
     }
 
     bool OpenOsBluetoothSettings() override {
@@ -404,16 +435,39 @@ public:
                 link.commandChar = ch;
             } else if ([ch.UUID isEqual:CommandResponseCBUUID()]) {
                 link.responseChar = ch;
+            } else if (IsRumbleCBUUID(ch.UUID)) {
+                link.rumbleChar = ch;
             }
         }
         if (link.inputChar && link.commandChar && link.responseChar) {
             if (!link.responseNotifying) {
                 [peripheral setNotifyValue:YES forCharacteristic:link.responseChar];
             }
-            if (!link.inputNotifying) {
-                [peripheral setNotifyValue:YES forCharacteristic:link.inputChar];
+            if (!link.descriptorsRequested) {
+                link.descriptorsRequested = YES;
+                [peripheral discoverDescriptorsForCharacteristic:link.inputChar];
             }
         }
+    }
+
+    void HandleDidDiscoverDescriptors(CBPeripheral* peripheral, CBCharacteristic* ch) {
+        LichiiJoyCon2Link* link = links_by_uuid[peripheral.identifier.UUIDString];
+        if (!link || ![ch.UUID isEqual:InputReportCBUUID()]) {
+            return;
+        }
+        bool found = false;
+        for (CBDescriptor* descriptor in ch.descriptors) {
+            if ([descriptor.UUID isEqual:ReportRateCBUUID()]) {
+                [peripheral writeValue:[NSData dataWithBytes:Switch2::ReportRateValue.data()
+                                                      length:Switch2::ReportRateValue.size()]
+                         forDescriptor:descriptor];
+                found = true;
+            }
+        }
+        LOG_INFO(Input, "Joy-Con 2 {} report rate {}",
+                 link.side == Switch2::JoyCon2Side::Left ? "left" : "right",
+                 found ? "requested" : "missing");
+        [peripheral setNotifyValue:YES forCharacteristic:ch];
     }
 
     void HandleDidUpdateNotificationState(CBPeripheral* peripheral, CBCharacteristic* ch,
@@ -638,6 +692,16 @@ std::unique_ptr<JoyCon2BleTransport> CreateNativeJoyCon2BleTransport() {
     std::scoped_lock lock{_owner_mutex};
     if (_owner) {
         _owner->HandleDidDiscoverCharacteristics(peripheral, service, error);
+    }
+}
+
+- (void)peripheral:(CBPeripheral*)peripheral
+    didDiscoverDescriptorsForCharacteristic:(CBCharacteristic*)characteristic
+                                      error:(NSError*)error {
+    (void)error;
+    std::scoped_lock lock{_owner_mutex};
+    if (_owner) {
+        _owner->HandleDidDiscoverDescriptors(peripheral, characteristic);
     }
 }
 

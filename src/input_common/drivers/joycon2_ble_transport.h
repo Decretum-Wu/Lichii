@@ -26,6 +26,8 @@ struct JoyCon2BleCandidate {
     std::string handle;
     Switch2::JoyCon2Side side{Switch2::JoyCon2Side::Left};
     s16 rssi{};
+    /// The system remembers this controller, but it is not known to be advertising now.
+    bool remembered{};
 };
 
 struct JoyCon2BleTransportCallbacks {
@@ -57,6 +59,10 @@ public:
     virtual void Disconnect(const std::string& handle) = 0;
 
     virtual bool WriteCommand(const std::string& handle, std::span<const u8> data) = 0;
+
+    /// Queues a vibration packet without waiting. A packet the link has no room for is dropped, so
+    /// rumble never delays commands or plays late.
+    virtual void WriteRumble(const std::string& handle, std::span<const u8> data) = 0;
 
     /// Opens the OS Bluetooth settings page for radio/permission recovery when explicitly requested.
     virtual bool OpenOsBluetoothSettings() = 0;

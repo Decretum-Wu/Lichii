@@ -31,6 +31,7 @@ public:
         ReplyDescriptor,
         InputDescriptor,
         EnableReplies,
+        SetReportRate,
         EnableInput,
         Ready,
     };
@@ -41,6 +42,7 @@ public:
     pollfd PollFd() const;
     Event Update(short events);
     bool WriteCommand(std::span<const u8> payload);
+    void WriteRumble(std::span<const u8> payload);
 
     Stage CurrentStage() const {
         return stage;
@@ -48,6 +50,9 @@ public:
     const char* StageName() const;
     const std::string& Error() const {
         return error;
+    }
+    const char* ReportRateState() const {
+        return !report_rate ? "missing" : report_rate_set ? "set" : "refused";
     }
     std::span<const u8> Payload() const {
         return payload;
@@ -64,14 +69,17 @@ private:
 
     void SocketError(int code);
     bool Send(std::span<const u8> data);
+    bool Write(u16 handle, std::span<const u8> data);
     void Request(Stage next, u16 first, u16 last);
-    void Enable(Stage next, u16 cccd);
+    void WriteDescriptor(Stage next, u16 handle, std::array<u8, 2> value);
+    void SubscribeInput();
     void ParseServices(std::span<const u8> packet);
     void ParseCharacteristics(std::span<const u8> packet);
     void FinishCharacteristics();
     void ParseDescriptors(std::span<const u8> packet);
     Event Receive(std::span<const u8> packet);
 
+    static constexpr std::array<u8, 2> Subscribe{1, 0};
     static constexpr u16 MaxMtu = 512;
     int fd{-1};
     Stage stage{Stage::Waiting};
@@ -83,6 +91,9 @@ private:
     u16 first_handle{};
     u16 last_handle{};
     u16 command{};
+    u16 rumble{};
+    u16 report_rate{};
+    bool report_rate_set{};
     Notifier input;
     Notifier reply;
 };

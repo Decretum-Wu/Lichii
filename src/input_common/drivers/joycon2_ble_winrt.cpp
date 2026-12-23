@@ -46,6 +46,8 @@ using namespace winrt::Windows::Devices::Bluetooth;
 using namespace winrt::Windows::Devices::Bluetooth::Advertisement;
 using namespace winrt::Windows::Devices::Bluetooth::GenericAttributeProfile;
 using namespace winrt::Windows::Devices::Radios;
+using winrt::Windows::Foundation::AsyncStatus;
+using winrt::Windows::Foundation::IAsyncOperation;
 using winrt::Windows::Foundation::IInspectable;
 using winrt::Windows::Foundation::Metadata::ApiInformation;
 using winrt::Windows::Storage::Streams::DataWriter;
@@ -57,6 +59,12 @@ constexpr winrt::guid CommandUuid{
     0x649d4ac9, 0x8eb7, 0x4e6c, {0xaf, 0x44, 0x1e, 0xa5, 0x4f, 0xe5, 0xf0, 0x05}};
 constexpr winrt::guid CommandResponseUuid{
     0xc765a961, 0xd9d8, 0x4d36, {0xa2, 0x0a, 0x53, 0x15, 0xb1, 0x11, 0x83, 0x6a}};
+constexpr winrt::guid RumbleLeftUuid{
+    0x289326cb, 0xa471, 0x485d, {0xa8, 0xf4, 0x24, 0x0c, 0x14, 0xf1, 0x82, 0x41}};
+constexpr winrt::guid RumbleRightUuid{
+    0xfa19b0fb, 0xcd1f, 0x46a7, {0x84, 0xa1, 0xbb, 0xb0, 0x9e, 0x00, 0xc1, 0x49}};
+constexpr winrt::guid ReportRateUuid{
+    0x679d5510, 0x5a24, 0x4dee, {0x95, 0x57, 0x95, 0xdf, 0x80, 0x48, 0x6e, 0xcb}};
 
 constexpr winrt::hresult AccessDeniedHr{static_cast<int32_t>(0x80070005)};
 
@@ -64,17 +72,38 @@ std::span<const u8> BufferView(const IBuffer& buffer) {
     return {buffer.data(), buffer.Length()};
 }
 
-GattCommunicationStatus WriteCharacteristic(const GattCharacteristic& characteristic,
-                                            std::span<const u8> data) {
+IBuffer MakeBuffer(std::span<const u8> data) {
     DataWriter writer;
     writer.WriteBytes(winrt::array_view<const u8>(data.data(), data.data() + data.size()));
+    return writer.DetachBuffer();
+}
+
+const char* SetReportRate(const GattCharacteristic& input) {
+    try {
+        const auto found =
+            input.GetDescriptorsForUuidAsync(ReportRateUuid, BluetoothCacheMode::Uncached).get();
+        if (found.Status() != GattCommunicationStatus::Success || found.Descriptors().Size() == 0) {
+            return "missing";
+        }
+        return found.Descriptors()
+                           .GetAt(0)
+                           .WriteValueAsync(MakeBuffer(Switch2::ReportRateValue))
+                           .get() == GattCommunicationStatus::Success
+                   ? "set"
+                   : "refused";
+    } catch (const winrt::hresult_error&) {
+        return "refused";
+    }
+}
+
+GattCommunicationStatus WriteCharacteristic(const GattCharacteristic& characteristic,
+                                            std::span<const u8> data) {
     const bool without_response =
         (static_cast<u32>(characteristic.CharacteristicProperties()) &
          static_cast<u32>(GattCharacteristicProperties::WriteWithoutResponse)) != 0;
     return characteristic
-        .WriteValueAsync(writer.DetachBuffer(), without_response
-                                                    ? GattWriteOption::WriteWithoutResponse
-                                                    : GattWriteOption::WriteWithResponse)
+        .WriteValueAsync(MakeBuffer(data), without_response ? GattWriteOption::WriteWithoutResponse
+                                                            : GattWriteOption::WriteWithResponse)
         .get();
 }
 
@@ -93,6 +122,8 @@ struct WinRtConnection {
     GattCharacteristic input{nullptr};
     GattCharacteristic command{nullptr};
     GattCharacteristic command_response{nullptr};
+    GattCharacteristic rumble{nullptr};
+    IAsyncOperation<GattCommunicationStatus> rumble_write{nullptr}; // Guarded by mutex
     BluetoothLEPreferredConnectionParametersRequest connection_request{nullptr};
     BluetoothLEDevice::ConnectionStatusChanged_revoker status_revoker;
     GattCharacteristic::ValueChanged_revoker input_revoker;
@@ -137,6 +168,9 @@ struct WinRtConnection {
             input = nullptr;
             command = nullptr;
             command_response = nullptr;
+            std::scoped_lock lock{mutex};
+            rumble = nullptr;
+            rumble_write = nullptr;
         } catch (const winrt::hresult_error&) {
         }
     }
@@ -322,6 +356,30 @@ public:
         }
     }
 
+    void WriteRumble(const std::string& handle, std::span<const u8> data) override {
+        std::shared_ptr<WinRtConnection> conn;
+        {
+            std::scoped_lock lock{mutex};
+            const auto it = connections.find(handle);
+            if (it == connections.end()) {
+                return;
+            }
+            conn = it->second;
+        }
+        std::scoped_lock lock{conn->mutex};
+        if (conn->stopping || !conn->rumble) {
+            return;
+        }
+        try {
+            if (conn->rumble_write && conn->rumble_write.Status() == AsyncStatus::Started) {
+                return;
+            }
+            conn->rumble_write = conn->rumble.WriteValueAsync(
+                MakeBuffer(data), GattWriteOption::WriteWithoutResponse);
+        } catch (const winrt::hresult_error&) {
+        }
+    }
+
     bool OpenOsBluetoothSettings() override {
         const auto res = reinterpret_cast<INT_PTR>(
             ShellExecuteW(nullptr, L"open", L"ms-settings:bluetooth", nullptr, nullptr, SW_SHOWNORMAL));
@@ -468,6 +526,9 @@ private:
                         conn.command = ch;
                     } else if (uuid == CommandResponseUuid) {
                         conn.command_response = ch;
+                    } else if (uuid == RumbleLeftUuid || uuid == RumbleRightUuid) {
+                        std::scoped_lock lock{conn.mutex};
+                        conn.rumble = ch;
                     }
                 }
             }
@@ -571,6 +632,9 @@ private:
                         cb.on_input_report(locked->handle, BufferView(args.CharacteristicValue()));
                     }
                 });
+            LOG_INFO(Input, "Joy-Con 2 {} report rate {}",
+                     conn->side == Switch2::JoyCon2Side::Left ? "left" : "right",
+                     SetReportRate(conn->input));
             if (!EnableNotify(*conn, conn->input)) {
                 return fail("Could not subscribe to Joy-Con 2 input notifications.");
             }

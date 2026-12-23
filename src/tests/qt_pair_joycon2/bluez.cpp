@@ -113,26 +113,34 @@ public:
         QCOMPARE(send(fd, bytes.data(), bytes.size(), MSG_NOSIGNAL), bytes.size());
     }
 
-    void Discover() {
+    void Discover(const char* rate = "13") {
         Exchange("020002", QByteArray::fromHex("030001"));
         Exchange("100100ffff0028", QByteArray::fromHex("110601000f000018"));
         Exchange("101000ffff0028",
                  QByteArray::fromHex("111410003000d07fdf098f118f82ad49fe89bee97dab"));
         Exchange("08100030000328",
                  QByteArray::fromHex("09151100121200d27fdf098f118f82ad49fe89bee97dab"
+                                     "15000416004182f1140c24f4a85d4871a4cb269328"
                                      "170004180005f0e54fa51e44af6c4eb78ec94a9d64"));
         Exchange("08190030000328",
                  QByteArray::fromHex("09151a00101b006a8311b115530aa2364dd8d961a965c7"));
         Exchange("081c0030000328", QByteArray::fromHex("01081c000a"));
         Exchange("041c003000", QByteArray::fromHex("05011c0001291d000229"));
-        Exchange("0413001600", QByteArray::fromHex("050113000129"));
-        Exchange("0414001600", QByteArray::fromHex("050114000229"));
+        Exchange("0413001400", QByteArray::fromHex("050113000229"));
+        const bool has_rate = rate[0] != 0;
+        Exchange("0414001400",
+                 QByteArray::fromHex(has_rate ? "05021400cb6e4880df955795ee4d245a10559d67"
+                                              : "010414000a"));
         Exchange("121d000100", QByteArray::fromHex("13"));
-        Exchange("1214000100", QByteArray::fromHex("13"));
+        if (has_rate) {
+            Exchange("1214008500", QByteArray::fromHex(rate));
+        }
+        Exchange("1213000100", QByteArray::fromHex("13"));
     }
 
     void Configure(bool right) {
-        for (int i = 0; i < (right ? 6 : 5); ++i) {
+        const int count = right ? 7 : 6;
+        for (int i = 0; i < count; ++i) {
             pollfd pfd{fd, POLLIN, 0};
             QTRY_VERIFY_WITH_TIMEOUT(poll(&pfd, 1, 0) > 0, 1000);
             char data[512];
@@ -140,6 +148,9 @@ public:
             QVERIFY(n >= 11);
             QCOMPARE(QByteArray(data, 3).toHex(), QByteArray("521800"));
             const QByteArray command{data + 3, n - 3};
+            if (i == count - 1) {
+                QCOMPARE(command.toHex(), QByteArray("089101020004000001000000"));
+            }
             const bool flash = i < (right ? 3 : 2);
             QCOMPARE(command[0] == 2, flash);
             QByteArray response(8, 0);
@@ -307,6 +318,62 @@ private slots:
         if (fault == "cancel" || fault == "owned" || fault == "blocked") {
             QCOMPARE(socket_count.load(), 0);
         }
+    }
+
+    void ReportRateIsOptional_data() {
+        QTest::addColumn<QByteArray>("reply");
+        QTest::newRow("accepted") << QByteArray{"13"};
+        QTest::newRow("refused") << QByteArray{"0112140003"};
+        QTest::newRow("missing") << QByteArray{};
+    }
+
+    void ReportRateIsOptional() {
+        QFETCH(QByteArray, reply);
+        Peer left;
+        Confirm(false);
+        left.Discover(reply.constData());
+        left.Configure(false);
+        QTRY_COMPARE(driver->GetSnapshot().left.status, JoyCon2HandStatus::Connected);
+    }
+
+    void RumbleNeverQueuesBehindASlowLink() {
+        Peer left;
+        Confirm(false);
+        left.Discover();
+        left.Configure(false);
+        QTRY_COMPARE(driver->GetSnapshot().left.status, JoyCon2HandStatus::Connected);
+        const auto id = JoyCon2Ble::IdentifierForSide(Switch2::JoyCon2Side::Left);
+        Common::Input::VibrationStatus tone{.low_amplitude = 1.0f, .low_frequency = 160.0f};
+        const auto play = [&](int packets) {
+            for (int i = 0; i < packets * 3; ++i) {
+                tone.low_frequency = i % 2 ? 160.0f : 170.0f;
+                driver->SetVibration(id, tone);
+                QTest::qWait(5);
+            }
+        };
+        const auto drain = [&] {
+            int count = 0;
+            char data[512];
+            for (ssize_t n; (n = recv(left.fd, data, sizeof(data), 0)) > 0; ++count) {
+                if (n != 20 || QByteArray(data, 5).toHex().first(8) != "52160000") {
+                    return -1;
+                }
+            }
+            return count;
+        };
+        play(40);
+        const int queued = drain();
+        QVERIFY(queued > 0);
+        QVERIFY2(queued <= 12, qPrintable(QString::number(queued)));
+        QCOMPARE(driver->GetSnapshot().left.status, JoyCon2HandStatus::Connected);
+        play(4);
+        QVERIFY(drain() > 0);
+        tone.low_amplitude = 0.0f;
+        driver->SetVibration(id, tone);
+        QTest::qWait(150);
+        QVERIFY(drain() > 0);
+        QTest::qWait(60);
+        QCOMPARE(drain(), 0);
     }
 
     void OpticalAfterPairing() {

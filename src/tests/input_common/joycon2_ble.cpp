@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <memory>
@@ -87,7 +88,7 @@ std::vector<u8> MakeAck(u8 cmd, u8 sub) {
 class MockJoyCon2Transport final : public JoyCon2BleTransport {
 public:
     BluetoothAvailability availability{BluetoothAvailability::Ready};
-    bool scanning{};
+    std::atomic_bool scanning{};
     bool auto_reply_handshake{true};
     bool reject_feature_enable{false};
     int open_settings_calls{};
@@ -95,6 +96,7 @@ public:
     std::vector<std::string> disconnect_calls;
     std::mutex writes_mutex;
     std::vector<std::pair<std::string, std::vector<u8>>> writes;
+    std::vector<std::pair<std::string, std::vector<u8>>> rumble;
     JoyCon2BleTransportCallbacks cb;
 
     void SetCallbacks(JoyCon2BleTransportCallbacks callbacks_) override {
@@ -169,6 +171,22 @@ public:
             cb.on_command_response(handle, MakeAck(cmd, sub));
         }
         return true;
+    }
+
+    void WriteRumble(const std::string& handle, std::span<const u8> data) override {
+        std::scoped_lock lock{writes_mutex};
+        rumble.emplace_back(handle, std::vector<u8>(data.begin(), data.end()));
+    }
+
+    std::vector<std::vector<u8>> RumbleFor(const std::string& handle) {
+        std::scoped_lock lock{writes_mutex};
+        std::vector<std::vector<u8>> result;
+        for (const auto& [owner, packet] : rumble) {
+            if (owner == handle) {
+                result.push_back(packet);
+            }
+        }
+        return result;
     }
 
     bool OpenOsBluetoothSettings() override {
@@ -577,6 +595,93 @@ TEST_CASE("JoyCon2Ble: independent buttons, right stick slot, motion, wrap and d
 
     REQUIRE(driver.GetButton(JoyCon2Ble::IdentifierForSide(JoyCon2Side::Left),
                              static_cast<int>(Settings::NativeButton::SRLeft)));
+}
+
+TEST_CASE("JoyCon2Ble: rumble reaches only its own hand and stops", "[input_common]") {
+    auto owned = std::make_unique<MockJoyCon2Transport>();
+    auto* transport = owned.get();
+    JoyCon2Ble driver{"joycon2ble", std::move(owned)};
+    const auto left = JoyCon2Ble::IdentifierForSide(JoyCon2Side::Left);
+    const auto right = JoyCon2Ble::IdentifierForSide(JoyCon2Side::Right);
+    REQUIRE_FALSE(driver.IsVibrationEnabled(left));
+
+    REQUIRE(driver.StartDiscovery());
+    transport->cb.on_candidate({.handle = "l", .side = JoyCon2Side::Left});
+    REQUIRE(driver.ConfirmCandidate("l"));
+    transport->cb.on_candidate({.handle = "r", .side = JoyCon2Side::Right});
+    REQUIRE(driver.ConfirmCandidate("r"));
+    REQUIRE(driver.IsVibrationEnabled(left));
+    REQUIRE(driver.IsVibrationEnabled(right));
+    {
+        std::scoped_lock lock{transport->writes_mutex};
+        for (const std::string hand : {"l", "r"}) {
+            const std::vector<u8> grip{0x08, 0x91, 0x01, 0x02, 0, 0x04, 0, 0, 0x01, 0, 0, 0};
+            CHECK(std::ranges::count(transport->writes, std::pair{hand, grip}) == 1);
+        }
+    }
+
+    Common::Input::VibrationStatus tone{.low_amplitude = 1.0f,
+                                        .low_frequency = 160.0f,
+                                        .high_amplitude = 0.0f,
+                                        .high_frequency = 320.0f};
+    REQUIRE(driver.SetVibration(left, tone) == Common::Input::DriverResult::Success);
+    CHECK(driver.HoldsVibration(left, Common::Input::VibrationSide::Left));
+    CHECK_FALSE(driver.HoldsVibration(right, Common::Input::VibrationSide::Right));
+    const auto wait_for = [&](std::size_t count) {
+        for (int i = 0; i < 200 && transport->RumbleFor("l").size() < count; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        }
+        return transport->RumbleFor("l").size() >= count;
+    };
+    REQUIRE(wait_for(4));
+
+    tone.low_amplitude = 0.0f;
+    REQUIRE(driver.SetVibration(left, tone) == Common::Input::DriverResult::Success);
+    std::this_thread::sleep_for(std::chrono::milliseconds{250});
+    const auto packets = transport->RumbleFor("l");
+    REQUIRE(packets.size() >= 7);
+    const auto silent = [](const std::vector<u8>& packet) {
+        return (packet[3] & 0xFC) == 0 && (packet[4] & 0x0F) == 0;
+    };
+    CHECK_FALSE(silent(packets.front()));
+    CHECK(silent(packets.back()));
+    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+    CHECK(transport->RumbleFor("l").size() == packets.size());
+    CHECK(transport->RumbleFor("r").empty());
+}
+
+TEST_CASE("JoyCon2Ble: a dropped hand returns on SYNC without the wizard", "[input_common]") {
+    auto owned = std::make_unique<MockJoyCon2Transport>();
+    auto* transport = owned.get();
+    JoyCon2Ble driver{"joycon2ble", std::move(owned)};
+    REQUIRE(driver.StartDiscovery());
+    transport->cb.on_candidate({.handle = "l", .side = JoyCon2Side::Left});
+    REQUIRE(driver.ConfirmCandidate("l"));
+    driver.StopDiscovery();
+    REQUIRE_FALSE(transport->scanning);
+
+    transport->cb.on_disconnected("l", {});
+    REQUIRE(driver.GetSnapshot().left.status == JoyCon2HandStatus::Error);
+    driver.Tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    REQUIRE(transport->scanning);
+
+    transport->cb.on_candidate({.handle = "stranger", .side = JoyCon2Side::Left});
+    CHECK_FALSE(driver.GetSnapshot().pending_candidate);
+    transport->cb.on_candidate({.handle = "l", .side = JoyCon2Side::Left, .remembered = true});
+    CHECK(transport->connect_calls.size() == 1);
+    transport->cb.on_candidate({.handle = "l", .side = JoyCon2Side::Left});
+    CHECK(driver.GetSnapshot().left.status == JoyCon2HandStatus::Connected);
+    driver.Tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    CHECK_FALSE(transport->scanning);
+
+    SECTION("but not after the player disconnects it") {
+        driver.DisconnectHand(JoyCon2Side::Left);
+        driver.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds{20});
+        CHECK_FALSE(transport->scanning);
+    }
 }
 
 TEST_CASE("JoyCon2Ble: stale report watchdog and no-first-report deadline", "[input_common]") {

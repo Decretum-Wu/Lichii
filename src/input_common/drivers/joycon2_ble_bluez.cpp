@@ -23,6 +23,7 @@
 #include <vector>
 
 #include <dbus/dbus.h>
+#include <sys/eventfd.h>
 #include <unistd.h>
 
 #include <fmt/format.h>
@@ -202,6 +203,7 @@ class BluezJoyCon2BleTransport final : public JoyCon2BleTransport {
 public:
     BluezJoyCon2BleTransport() {
         dbus_threads_init_default();
+        wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
         worker = std::thread([this] { WorkerLoop(); });
     }
 
@@ -210,9 +212,12 @@ public:
             std::scoped_lock lock{task_mutex};
             stopping = true;
         }
-        task_cv.notify_all();
+        WakeWorker();
         if (worker.joinable()) {
             worker.join();
+        }
+        if (wake_fd >= 0) {
+            close(wake_fd);
         }
     }
 
@@ -323,6 +328,14 @@ public:
         return false;
     }
 
+    void WriteRumble(const std::string& handle, std::span<const u8> data) override {
+        Enqueue([this, handle, payload = std::vector<u8>(data.begin(), data.end())] {
+            if (const auto it = links.find(handle); it != links.end()) {
+                it->second->att.WriteRumble(payload);
+            }
+        });
+    }
+
     bool OpenOsBluetoothSettings() override {
         constexpr std::array<std::pair<const char*, const char*>, 3> launchers{{
             {"gnome-control-center", "bluetooth"},
@@ -425,6 +438,12 @@ private:
         }
     };
 
+    void WakeWorker() {
+        task_cv.notify_all();
+        const u64 one = 1;
+        [[maybe_unused]] const auto written = write(wake_fd, &one, sizeof(one));
+    }
+
     void Enqueue(std::function<void()> fn) {
         {
             std::scoped_lock lock{task_mutex};
@@ -433,7 +452,7 @@ private:
             }
             tasks.push_back(std::move(fn));
         }
-        task_cv.notify_all();
+        WakeWorker();
     }
 
     bool EnsureBusConnected(std::string& detail_out) {
@@ -723,7 +742,7 @@ private:
                 const std::string obj_path = obj_path_c ? obj_path_c : "";
                 if (dbus_message_iter_next(&okv) &&
                     dbus_message_iter_get_arg_type(&okv) == DBUS_TYPE_ARRAY) {
-                    InspectObjectInterfaces(obj_path, &okv);
+                    InspectObjectInterfaces(obj_path, &okv, true);
                 }
             }
             dbus_message_iter_next(&obj_entry);
@@ -803,7 +822,8 @@ private:
         return it != links.end() && it->second->att.WriteCommand(payload);
     }
 
-    void InspectObjectInterfaces(const std::string& obj_path, DBusMessageIter* ifaces_dict) {
+    void InspectObjectInterfaces(const std::string& obj_path, DBusMessageIter* ifaces_dict,
+                                 bool remembered = false) {
         DBusMessageIter iface_entry;
         dbus_message_iter_recurse(ifaces_dict, &iface_entry);
         while (dbus_message_iter_get_arg_type(&iface_entry) == DBUS_TYPE_DICT_ENTRY) {
@@ -814,19 +834,21 @@ private:
                 dbus_message_iter_get_basic(&ikv, &iface_c);
                 if (iface_c && std::string_view{iface_c} == DeviceIface &&
                     dbus_message_iter_next(&ikv)) {
-                    HandleDeviceProps(obj_path, ParseDeviceProperties(&ikv));
+                    HandleDeviceProps(obj_path, ParseDeviceProperties(&ikv), remembered);
                 }
             }
             dbus_message_iter_next(&iface_entry);
         }
     }
 
-    void HandleDeviceProps(const std::string& device_path, const DeviceProps& props) {
+    void HandleDeviceProps(const std::string& device_path, const DeviceProps& props,
+                           bool remembered = false) {
         if (scanning && props.pairing_side && device_path.starts_with(adapter_path + "/")) {
             JoyCon2BleCandidate candidate{
                 .handle = TokenForPath(device_path),
                 .side = *props.pairing_side,
                 .rssi = props.rssi.value_or(-60),
+                .remembered = remembered,
             };
             JoyCon2BleTransportCallbacks cb;
             {
@@ -957,6 +979,7 @@ private:
             cb = callbacks;
         }
         if (event == JoyCon2Att::Event::Connected) {
+            LOG_INFO(Input, "Joy-Con 2 ATT {} report rate {}", link->Hand(), att.ReportRateState());
             if (cb.on_connected) {
                 cb.on_connected(link->handle, link->side);
             }
@@ -976,7 +999,7 @@ private:
     }
 
     void PollLinks() {
-        std::array<pollfd, 3> fds{};
+        std::array<pollfd, 4> fds{};
         std::array<std::shared_ptr<Link>, 2> active{};
         size_t count = 0;
         for (const auto& [_, link] : links) {
@@ -990,7 +1013,12 @@ private:
         fds[count] = {bus_fd, POLLIN, 0};
         const bool queued =
             bus && dbus_connection_get_dispatch_status(bus) == DBUS_DISPATCH_DATA_REMAINS;
-        poll(fds.data(), count + 1, queued ? 0 : 20);
+        fds[count + 1] = {wake_fd, POLLIN, 0};
+        poll(fds.data(), count + 2, queued ? 0 : 20);
+        if (fds[count + 1].revents & POLLIN) {
+            u64 wakes = 0;
+            [[maybe_unused]] const auto drained = read(wake_fd, &wakes, sizeof(wakes));
+        }
         for (size_t i = 0; i < count; ++i) {
             DispatchAtt(active[i], fds[i].revents);
         }
@@ -1154,6 +1182,7 @@ private:
     bool stopping{false};
     std::deque<std::function<void()>> tasks;
     std::thread worker;
+    int wake_fd{-1};
 
     // Accessed exclusively on worker thread:
     DBusConnection* bus{nullptr};

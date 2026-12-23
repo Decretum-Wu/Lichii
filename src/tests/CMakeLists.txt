@@ -761,6 +761,7 @@ if (NOT ANDROID)
                                  input_common/dualsense_haptics.cpp
                                  input_common/joycon_subcommand_response.cpp
                                  input_common/joycon2_ble.cpp
+                                 input_common/joycon2_rumble.cpp
                                  input_common/rumble_mapping.cpp
                                  input_common/switch2_protocol.cpp)
     target_link_libraries(tests PRIVATE SDL3::SDL3)
