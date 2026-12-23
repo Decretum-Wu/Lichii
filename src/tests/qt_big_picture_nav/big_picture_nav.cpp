@@ -1102,6 +1102,27 @@ private slots:
         QCOMPARE(QApplication::focusWidget(), prefs.switches.first());
     }
 
+    void focusRingStandsOutOnAccent() {
+        QWidget window;
+        auto* row = new QHBoxLayout(&window);
+        using Kind = PillButton::Kind;
+        for (const auto [kind, ring] : {std::pair{Kind::Accent, Color::Text()},
+                                        {Kind::Control, Color::Accent()},
+                                        {Kind::Light, Color::Accent()}}) {
+            auto* button = new PillButton(u"Add game folder"_s, {}, kind, 44, &window);
+            row->addWidget(button);
+            Show(window, {600, 120});
+            const auto edge = [button] {
+                return button->grab().toImage().pixelColor(button->width() / 2, 2).rgb();
+            };
+            button->clearFocus();
+            QVERIFY(edge() != ring.rgb());
+            button->setFocus(Qt::TabFocusReason);
+            window.setAttribute(Qt::WA_KeyboardFocusChange);
+            QCOMPARE(edge(), ring.rgb());
+        }
+    }
+
     void settingsLinkFocus() {
         Preferences prefs({1920, 1080});
         auto& page = prefs.page;
