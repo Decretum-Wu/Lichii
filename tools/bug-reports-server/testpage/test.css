@@ -1,0 +1,7 @@
+body { font: 14px system-ui, sans-serif; margin: 16px; max-width: 1100px; }
+form, nav { margin: 8px 0; }
+textarea { display: block; width: 100%; margin-top: 8px; box-sizing: border-box; }
+#reports button { display: block; margin: 4px 0; text-align: left; }
+#shot { max-width: 480px; display: block; }
+#shot[hidden] { display: none; }
+pre { background: #f3f3f3; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
