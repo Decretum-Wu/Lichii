@@ -58,6 +58,9 @@ std::atomic<bool> no_memory{};
 std::atomic<u32> refusals{};
 PFN_vkGetDeviceProcAddr get_device_proc_addr{};
 PFN_vkCreateBuffer create_buffer{};
+// The barriers that let the host read what was written before them.
+std::atomic<u32> host_read_barriers{};
+PFN_vkCmdPipelineBarrier pipeline_barrier{};
 
 VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice device, const VkBufferCreateInfo* info,
                                             const VkAllocationCallbacks* callbacks,
@@ -69,11 +72,35 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice device, const VkBufferCreat
     return create_buffer(device, info, callbacks, buffer);
 }
 
+VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(
+    VkCommandBuffer cmdbuf, VkPipelineStageFlags src_stages, VkPipelineStageFlags dst_stages,
+    VkDependencyFlags flags, u32 num_memory, const VkMemoryBarrier* memory, u32 num_buffers,
+    const VkBufferMemoryBarrier* buffers, u32 num_images, const VkImageMemoryBarrier* images) {
+    if ((src_stages & VK_PIPELINE_STAGE_TRANSFER_BIT) != 0 &&
+        (dst_stages & VK_PIPELINE_STAGE_HOST_BIT) != 0 &&
+        std::ranges::any_of(std::span{memory, num_memory}, [](const VkMemoryBarrier& barrier) {
+            return (barrier.dstAccessMask & VK_ACCESS_HOST_READ_BIT) != 0;
+        })) {
+        ++host_read_barriers;
+    }
+    pipeline_barrier(cmdbuf, src_stages, dst_stages, flags, num_memory, memory, num_buffers,
+                     buffers, num_images, images);
+}
+
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, const char* name) {
+    // Without these every barrier goes through vkCmdPipelineBarrier.
+    if (std::strcmp(name, "vkCmdPipelineBarrier2") == 0 ||
+        std::strcmp(name, "vkCmdPipelineBarrier2KHR") == 0) {
+        return nullptr;
+    }
     const PFN_vkVoidFunction function = get_device_proc_addr(device, name);
     if (std::strcmp(name, "vkCreateBuffer") == 0) {
         create_buffer = reinterpret_cast<PFN_vkCreateBuffer>(function);
         return reinterpret_cast<PFN_vkVoidFunction>(&CreateBuffer);
+    }
+    if (std::strcmp(name, "vkCmdPipelineBarrier") == 0) {
+        pipeline_barrier = reinterpret_cast<PFN_vkCmdPipelineBarrier>(function);
+        return reinterpret_cast<PFN_vkVoidFunction>(&CmdPipelineBarrier);
     }
     return function;
 }
@@ -359,8 +386,10 @@ TEST_CASE("A depth and stencil download writes the guest's texels",
     REQUIRE(Wrong(h->ReadImage(), h->HostTexels()) == std::pair<size_t, size_t>{});
     const auto copies = VideoCommon::FullDownloadCopies(h->info);
     const auto map = h->staging.Request(h->GuestSize(copies), Vulkan::MemoryUsage::Download);
+    host_read_barriers = 0;
     Transfer(without_memory, [&] { h->image->DownloadMemory(map, copies); });
     h->scheduler.Finish();
+    CHECK(host_read_barriers != 0);
 
     std::vector<Texel> texels(h->Texels());
     h->ForEachGuestTexel(copies, [&](u32 index, size_t offset) {
