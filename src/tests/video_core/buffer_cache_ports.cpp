@@ -402,6 +402,17 @@ struct BufferCacheTestAccess {
         engine.replay_constants = nullptr;
         return cache.channel_state->compute_storage_buffers[0];
     }
+    /// The binding of a native program's written pointer and the bytes marked GPU-written.
+    static std::pair<Binding, u32> BindNative(Cache& cache, bool replay,
+                                              const Shader::StorageWriteExtent& extent) {
+        auto& engine = *cache.kepler_compute;
+        engine.native_mode = true;
+        engine.replay_constants = replay ? &engine.launch_constants.front() : nullptr;
+        cache.BindComputeStorageBuffer(0, 0, 0, true, ~0U, extent);
+        engine.replay_constants = nullptr;
+        return {cache.channel_state->compute_storage_buffers[0],
+                cache.channel_state->compute_storage_write_marks[0]};
+    }
     template <class C>
     static BufferId Add(C& cache, DAddr address, u32 size, bool mapped = false) {
         const auto id = cache.slot_buffers.insert(cache.runtime, address, size, mapped);
@@ -977,6 +988,39 @@ TEST_CASE("Deferred compute binds the packed descriptor captured before cbuf reu
     const auto live = Access::BindPacked(*f.cache, false);
     CHECK(live.device_addr == 0x14000);
     CHECK(live.size == 0x200);
+}
+
+TEST_CASE("Deferred compute marks writes from the pointer captured before cbuf reuse",
+          "[buffer_ports]") {
+    Fixture f;
+    f.runtime.alignment = 0x100;
+    Tegra::Control::ChannelState state{0};
+    state.memory_manager = &*f.memory;
+    state.payload.emplace(f.system, *f.memory, state);
+    f.cache->CreateChannel(state);
+    f.cache->BindToChannel(state.bind_id);
+    auto& engine = state.payload->kepler_compute;
+    auto& launch = engine.launch_description;
+    launch.block_dim_x.Assign(1);
+    launch.block_dim_y.Assign(1);
+    launch.block_dim_z.Assign(1);
+    launch.grid_dim_x.Assign(1);
+    launch.grid_dim_y.Assign(1);
+    launch.grid_dim_z.Assign(1);
+    launch.const_buffer_enable_mask.Assign(1);
+    launch.const_buffer_config[0].address_low = 0x100000;
+    launch.const_buffer_config[0].size.Assign(16);
+    const Shader::StorageWriteExtent extent{.bounded = true, .const_end = 0x20};
+    f.Descriptor(0x102008, 0);
+    REQUIRE(Access::CaptureConstants(engine));
+    f.Descriptor(0x101010, 0);
+
+    const auto [replay, replay_mark] = Access::BindNative(*f.cache, true, extent);
+    CHECK(replay.device_addr == 0x12000);
+    CHECK(replay_mark == 0x28);
+    const auto [live, live_mark] = Access::BindNative(*f.cache, false, extent);
+    CHECK(live.device_addr == 0x11000);
+    CHECK(live_mark == 0x30);
 }
 
 TEST_CASE("Native NVN descriptor slots extend read-only bindings to their declared size",
