@@ -525,7 +525,10 @@ constexpr u64 MaxFreeTranscodeBytes = u64{64} << 20;
     if (format_override) {
         format_info.format = *format_override;
         format_info.attachable = false;
-        format_info.storage = true;
+        // The GPU decoder writes RGBA8 as storage. BC1 is only copied to: nothing writes it as
+        // storage, and drivers do not support that for block-compressed formats.
+        format_info.storage = *format_override == VK_FORMAT_A8B8G8R8_UNORM_PACK32 ||
+                              *format_override == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
     }
     VkImageCreateFlags flags{};
     if (IsCubeCompatible(device, info)) {
