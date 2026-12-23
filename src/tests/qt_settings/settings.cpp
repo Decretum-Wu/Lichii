@@ -557,7 +557,7 @@ private slots:
         page.show();
         page.SetCategory(category);
         QAbstractButton* read{};
-        QTRY_VERIFY((read = FindButton(page, QStringLiteral("Privacy of bug reports"))));
+        QTRY_VERIFY((read = FindButton(page, QStringLiteral("Read"))));
         read->click();
         QVERIFY(shown(page));
     }

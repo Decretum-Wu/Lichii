@@ -173,7 +173,7 @@ BugReportDialog::BugReportDialog(Options options_, QWidget* area_, QWidget* pare
     }
     auto* const privacy = MakeLink(tr("Privacy"));
     privacy->setObjectName(QStringLiteral("BugReportPrivacyLink"));
-    links->addWidget(privacy, 0, Qt::AlignTop);
+    links->addWidget(privacy);
     links->addStretch();
     column->addLayout(links);
     connect(privacy, &QLabel::linkActivated, this, [this] { BugReportPrivacyDialog::Open(this); });

@@ -1,6 +1,6 @@
 # Privacy of bug reports
 
-This is about the reports you make with **Ctrl+F12** or **Help → Report a Bug**. Lichii shows this same page.
+This is about the reports you make with **Ctrl+F12** or **Help → Report a Bug**.
 
 ## You decide what is sent
 
@@ -14,7 +14,9 @@ Lichii sends a report only after you press **Send**. When the panel opens, it as
 - your settings, and your PC's hardware and system
 - what Lichii was doing, and its recent crashes
 
-**A report is not anonymous.** Lichii removes your PC's user name, your Lichii and profile names, room chat, and your Web Service and Multiplayer settings. It can miss something, a name can be visible in the screenshot, and the text you type is sent as it is. Your saves and keys are not included.
+## A report is not anonymous
+
+Lichii removes your PC's user name, your Lichii and profile names, room chat, and your Web Service and Multiplayer settings. It can miss something, a name can be visible in the screenshot, and the text you type is sent as it is. Your saves and keys are not included.
 
 ## Why we ask for it
 
