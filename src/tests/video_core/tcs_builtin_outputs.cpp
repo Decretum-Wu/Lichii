@@ -70,6 +70,7 @@ const std::vector<u64> RasterOutputsProgram{
     StoreZero(LayerAddress), StoreZero(ViewportIndexAddress), StoreZero(ViewportMaskAddress),
     StoreZero(Generic0Address), Exit};
 
+constexpr u32 OpTypeArray = 28;
 constexpr u32 OpTypePointer = 32;
 constexpr u32 OpConstant = 43;
 constexpr u32 OpConstantComposite = 44;
@@ -192,6 +193,8 @@ std::vector<u32> EmitSpirv(Shader::IR::Program& program, const char* name) {
     if (const char* const output_dir{std::getenv("EDEN_TCS_OUTPUTS_TEST_OUTPUT")}) {
         std::ofstream file{std::filesystem::path{output_dir} / fmt::format("{}.spv", name),
                            std::ios::binary};
+        INFO("Dump of " << name << " in " << output_dir);
+        REQUIRE(file.is_open());
         file.write(reinterpret_cast<const char*>(code.data()),
                    static_cast<std::streamsize>(code.size() * sizeof(u32)));
     }
@@ -242,10 +245,12 @@ BuiltInStores FindStores(const std::vector<u32>& code, u32 built_in) {
 }
 
 /// Whether the module has a variable with an initializer, and every such initializer has the
-/// variable's type
+/// variable's type, with as many constituents as elements in every array constant
 bool InitializersMatch(const std::vector<u32>& code) {
     std::unordered_map<u32, u32> pointee;     // pointer type to the type it points to
     std::unordered_map<u32, u32> value_types; // constant to its type
+    std::unordered_map<u32, u32> values;      // 32-bit constant to its value
+    std::unordered_map<u32, u32> lengths;     // array type to the constant with its length
     std::size_t initializers{};
     bool match{true};
     for (std::size_t word = 5; word < code.size();) {
@@ -260,6 +265,17 @@ bool InitializersMatch(const std::vector<u32>& code) {
                     opcode == OpConstantNull) &&
                    count >= 3) {
             value_types[code[word + 2]] = code[word + 1];
+            if (opcode == OpConstant && count == 4) {
+                values[code[word + 2]] = code[word + 3];
+            } else if (opcode == OpConstantComposite) {
+                const auto length{lengths.find(code[word + 1])};
+                if (length != lengths.end()) {
+                    const auto elements{values.find(length->second)};
+                    match = match && elements != values.end() && elements->second == count - 3;
+                }
+            }
+        } else if (opcode == OpTypeArray && count == 4) {
+            lengths[code[word + 1]] = code[word + 3];
         } else if (opcode == OpVariable && count == 5) {
             ++initializers;
             const auto value_type{value_types.find(code[word + 4])};
