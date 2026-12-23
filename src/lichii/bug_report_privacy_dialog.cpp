@@ -84,8 +84,16 @@ BugReportPrivacyDialog::BugReportPrivacyDialog(QWidget* parent) : Spotlight::Dia
     content->setAutoFillBackground(false);
 
     if (!look.active) {
-        const int room = (parent ? parent->screen() : screen())->availableGeometry().height();
-        resize(width(), std::min(MaxHeight, room * 9 / 10));
+        // In the middle of Lichii's window, not of the panel in its corner.
+        const QWidget* over = parent->window();
+        if (over->parentWidget()) {
+            over = over->parentWidget()->window();
+        }
+        const QRect room = over->screen()->availableGeometry();
+        resize(width(), std::min(MaxHeight, room.height() * 9 / 10));
+        const QPoint corner = over->frameGeometry().center() - rect().center();
+        move(std::max(room.left(), std::min(corner.x(), room.right() + 1 - width())),
+             std::max(room.top(), std::min(corner.y(), room.bottom() + 1 - height())));
     }
     scroll->setFocus();
 }
