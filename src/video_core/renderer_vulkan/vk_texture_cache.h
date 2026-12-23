@@ -419,6 +419,10 @@ public:
         return *depth_stencil_interleave_pass;
     }
 
+    /// A scratch buffer for DepthStencilInterleave, whose pass is then built. Nothing when the
+    /// device has no memory for either: the image is copied by columns (AppendD32S8Columns).
+    [[nodiscard]] std::optional<StagingBufferRef> TryInterleaveScratch(VkDeviceSize size);
+
     std::optional<ASTCDecoderPass> astc_decoder_pass;
     std::optional<BcEncoderPass> bc_encoder_pass;
     std::optional<AstcBcPass> astc_bc_pass;
@@ -849,7 +853,6 @@ private:
     /// Whether the guest's texels are D32S8 ones of 8 bytes and the host's image is D32S8 too.
     [[nodiscard]] bool HasInterleavedDepthStencil() const;
 
-    /// Throws std::bad_alloc, with nothing recorded, when there is no memory for its scratch.
     void UploadDepthStencil(VkBuffer buffer, VkDeviceSize offset,
                             std::span<const VideoCommon::BufferImageCopy> copies,
                             bool was_initialized);

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstring>
 #include <memory>
@@ -20,6 +21,7 @@
 #include "tests/video_core/vulkan_test_device.h"
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
+#include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_depth_stencil_download.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
@@ -50,6 +52,58 @@ constexpr VkMemoryBarrier AllBarrier{
     .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
     .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
 };
+
+// While set, the device has no memory for new buffers.
+std::atomic<bool> no_memory{};
+std::atomic<u32> refusals{};
+PFN_vkGetDeviceProcAddr get_device_proc_addr{};
+PFN_vkCreateBuffer create_buffer{};
+
+VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice device, const VkBufferCreateInfo* info,
+                                            const VkAllocationCallbacks* callbacks,
+                                            VkBuffer* buffer) {
+    if (no_memory) {
+        ++refusals;
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    return create_buffer(device, info, callbacks, buffer);
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, const char* name) {
+    const PFN_vkVoidFunction function = get_device_proc_addr(device, name);
+    if (std::strcmp(name, "vkCreateBuffer") == 0) {
+        create_buffer = reinterpret_cast<PFN_vkCreateBuffer>(function);
+        return reinterpret_cast<PFN_vkVoidFunction>(&CreateBuffer);
+    }
+    return function;
+}
+
+// The memory allocator takes the device's functions when the device is made: this one's are the
+// functions above.
+struct TestDevice : VideoCore::Tests::VulkanTestDevice {
+    TestDevice() {
+        const VkPhysicalDevice physical = device->GetPhysical();
+        get_device_proc_addr = dld.vkGetDeviceProcAddr;
+        watched.vkGetDeviceProcAddr = &GetDeviceProcAddr;
+        device.emplace(**instance, Vulkan::vk::PhysicalDevice(physical, watched), VK_NULL_HANDLE,
+                       watched);
+    }
+    ~TestDevice() {
+        no_memory = false;
+        device.reset();
+    }
+    Vulkan::vk::InstanceDispatch watched{dld};
+};
+
+// Runs `func` with no memory for its scratch buffer, or with it.
+template <typename Func>
+void Transfer(bool without_memory, Func&& func) {
+    refusals = 0;
+    no_memory = without_memory;
+    func();
+    no_memory = false;
+    CHECK((refusals != 0) == without_memory);
+}
 
 // Made on the heap: Windows' main stack is 1 MiB.
 struct Harness {
@@ -227,7 +281,7 @@ struct Harness {
     std::vector<Texel> expected;
     VideoCommon::ImageInfo info;
 
-    VideoCore::Tests::VulkanTestDevice test;
+    TestDevice test;
     Vulkan::MemoryAllocator allocator{*test.device};
     Vulkan::StateTracker tracker;
     Vulkan::Scheduler scheduler{*test.device, tracker};
@@ -295,14 +349,17 @@ TEST_CASE("A depth and stencil download writes the guest's texels",
     const auto format = GENERATE(PixelFormat::D32_FLOAT_S8_UINT, PixelFormat::S8_UINT_D24_UNORM,
                                  PixelFormat::D24_UNORM_S8_UINT);
     const u32 layers = GENERATE(1u, 3u);
-    CAPTURE(static_cast<u32>(format), layers);
+    // D24S8 downloads still need their scratch.
+    const bool without_memory =
+        format == PixelFormat::D32_FLOAT_S8_UINT ? GENERATE(false, true) : false;
+    CAPTURE(static_cast<u32>(format), layers, without_memory);
     const auto h = std::make_unique<Harness>(format, layers);
     h->FillImage();
     // The copies of the test itself are right.
     REQUIRE(Wrong(h->ReadImage(), h->HostTexels()) == std::pair<size_t, size_t>{});
     const auto copies = VideoCommon::FullDownloadCopies(h->info);
     const auto map = h->staging.Request(h->GuestSize(copies), Vulkan::MemoryUsage::Download);
-    h->image->DownloadMemory(map, copies);
+    Transfer(without_memory, [&] { h->image->DownloadMemory(map, copies); });
     h->scheduler.Finish();
 
     std::vector<Texel> texels(h->Texels());
@@ -319,18 +376,67 @@ TEST_CASE("A depth and stencil upload reads the guest's texels",
     // TODO: D24S8 uploads still copy the guest's packed words as they are.
     const auto format = PixelFormat::D32_FLOAT_S8_UINT;
     const u32 layers = GENERATE(1u, 3u);
-    CAPTURE(static_cast<u32>(format), layers);
+    const bool without_memory = GENERATE(false, true);
+    CAPTURE(static_cast<u32>(format), layers, without_memory);
     const auto h = std::make_unique<Harness>(format, layers);
     const auto copies = VideoCommon::FullDownloadCopies(h->info);
     const auto map = h->staging.Request(h->GuestSize(copies), Vulkan::MemoryUsage::Upload);
     h->ForEachGuestTexel(copies, [&](u32 index, size_t offset) {
         h->StoreGuest(map.mapped_span.data() + offset, h->expected[index]);
     });
-    h->image->UploadMemory(map, copies);
+    Transfer(without_memory, [&] { h->image->UploadMemory(map, copies); });
 
     const auto [depth, stencil] = Wrong(h->ReadImage(), h->HostTexels());
     CHECK(depth == 0);
     CHECK(stencil == 0);
+}
+
+TEST_CASE("A depth and stencil conversion in several dispatches joins and splits every texel",
+          "[video_core][vulkan][depth_stencil_transfer]") {
+    const auto h = std::make_unique<Harness>(PixelFormat::D32_FLOAT_S8_UINT, 3);
+    const u32 texels = h->Texels();
+    const VkDeviceSize part =
+        std::max(h->test.device->GetStorageBufferAlignment(), VkDeviceSize{256});
+    REQUIRE(texels > part);
+    const VkBufferImageCopy whole{.imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+                                  .imageExtent = {texels, 1, 1}};
+    const auto layout = Vulkan::LayOutDepthStencilScratch(
+        std::array{whole}, h->test.device->GetStorageBufferAlignment(), 8);
+    const VkDeviceSize depth = layout.planes[0].copies[0].bufferOffset;
+    const VkDeviceSize stencil = layout.planes[0].copies[1].bufferOffset;
+    const VkDeviceSize guest = layout.guest_offsets[0];
+    const auto map = h->staging.Request(layout.size, Vulkan::MemoryUsage::Download, true);
+    u8* const data = map.mapped_span.data();
+    const auto convert = [&](bool split) {
+        h->scheduler.RequestOutsideRenderPassOperationContext();
+        h->runtime.DepthStencilInterleave().Convert(map.buffer, map.offset + guest,
+                                                    map.offset + depth, map.offset + stencil,
+                                                    texels, split, part);
+        h->scheduler.Record([](Vulkan::vk::CommandBuffer cmdbuf) {
+            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                                   0, AllBarrier);
+        });
+        h->scheduler.Finish();
+    };
+    for (u32 i = 0; i < texels; ++i) {
+        h->StoreGuest(data + guest + i * 8, h->expected[i]);
+    }
+    convert(true);
+    std::vector<Texel> split(texels);
+    for (u32 i = 0; i < texels; ++i) {
+        std::memcpy(&split[i].depth, data + depth + i * 4, 4);
+        split[i].stencil = data[stencil + i];
+    }
+    CHECK(Wrong(split, h->expected) == std::pair<size_t, size_t>{});
+    std::memset(data + guest, 0xEE, texels * 8);
+    convert(false);
+    std::vector<Texel> joined(texels);
+    for (u32 i = 0; i < texels; ++i) {
+        joined[i] = h->LoadGuest(data + guest + i * 8);
+    }
+    CHECK(Wrong(joined, h->expected) == std::pair<size_t, size_t>{});
+    auto done = map;
+    h->staging.FreeDeferred(done);
 }
 
 // Copies of part of the image: some rows and columns of the last two layers, with padding after
@@ -344,6 +450,8 @@ TEST_CASE("Partial depth and stencil copies leave everything else alone",
     constexpr u32 Row = 13;
     constexpr u32 Rows = 7;
     constexpr u8 Padding = 0xEE;
+    const bool without_memory = GENERATE(false, true);
+    CAPTURE(without_memory);
     const auto h = std::make_unique<Harness>(PixelFormat::D32_FLOAT_S8_UINT, 3);
     const VideoCommon::BufferImageCopy copy{
         .buffer_offset = 24,
@@ -379,7 +487,8 @@ TEST_CASE("Partial depth and stencil copies leave everything else alone",
         std::array buffers{maps[0].buffer, maps[1].buffer};
         std::array offsets{static_cast<size_t>(maps[0].offset),
                            static_cast<size_t>(maps[1].offset) + 64};
-        h->image->DownloadMemory(buffers, offsets, std::span{&copy, 1});
+        Transfer(without_memory,
+                 [&] { h->image->DownloadMemory(buffers, offsets, std::span{&copy, 1}); });
         h->scheduler.Finish();
         CHECK(std::ranges::equal(maps[0].mapped_span.first(size), guest));
         CHECK(std::ranges::equal(maps[1].mapped_span.subspan(64, size), guest));
@@ -398,7 +507,7 @@ TEST_CASE("Partial depth and stencil copies leave everything else alone",
         });
         // The image has its first contents, and the copy must keep the rest of them.
         static_cast<void>(h->image->ExchangeInitialization());
-        h->image->UploadMemory(map, std::span{&copy, 1});
+        Transfer(without_memory, [&] { h->image->UploadMemory(map, std::span{&copy, 1}); });
         CHECK(Wrong(h->ReadImage(), expected) == std::pair<size_t, size_t>{});
     }
 }

@@ -468,12 +468,13 @@ DepthStencilInterleavePass::DepthStencilInterleavePass(const Device& device_,
 
 void DepthStencilInterleavePass::Convert(VkBuffer buffer, VkDeviceSize guest_offset,
                                          VkDeviceSize depth_offset, VkDeviceSize stencil_offset,
-                                         VkDeviceSize texels, bool split) {
+                                         VkDeviceSize texels, bool split,
+                                         VkDeviceSize max_texels) {
     constexpr VkDeviceSize texels_per_group = 64 * 4;
     const auto alignment = (std::max)(device.GetStorageBufferAlignment(), VkDeviceSize{4});
     const auto limit = Common::AlignDown(
-        (std::min)(device.GetMaxStorageBufferRange() / 8,
-                   device.GetMaxComputeWorkGroupCount()[0] * texels_per_group),
+        (std::min)({device.GetMaxStorageBufferRange() / 8,
+                    device.GetMaxComputeWorkGroupCount()[0] * texels_per_group, max_texels}),
         alignment);
     ASSERT(limit != 0);
     for (VkDeviceSize base = 0; base < texels; base += limit) {

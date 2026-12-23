@@ -60,6 +60,29 @@ void AppendD24S8DownloadScatter(const VkBufferImageCopy& dst, VkDeviceSize src_o
     }
 }
 
+/// A D32S8 copy between an image and the guest's 8-byte texels without a scratch buffer: a column
+/// at a time, each plane's texels land 8 bytes apart. Slower than converting them in a scratch.
+template <typename Copies>
+void AppendD32S8Columns(const VkBufferImageCopy& guest, VkDeviceSize offset, Copies& columns) {
+    const auto [width, height, depth] = guest.imageExtent;
+    const u32 row = guest.bufferRowLength ? guest.bufferRowLength : width;
+    for (u32 x = 0; x < width; ++x) {
+        VkBufferImageCopy column = guest;
+        column.bufferOffset += offset + VkDeviceSize{x} * 8;
+        column.bufferImageHeight = guest.bufferImageHeight ? guest.bufferImageHeight : height;
+        column.imageOffset.x += static_cast<s32>(x);
+        column.imageExtent.width = 1;
+        // A row's length is in texels of the plane: 4 bytes of depth, 1 of stencil.
+        column.bufferRowLength = row * 2;
+        column.imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        columns.push_back(column);
+        column.bufferOffset += 4;
+        column.bufferRowLength = row * 8;
+        column.imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+        columns.push_back(column);
+    }
+}
+
 /// A scratch buffer for the planes of some copies and their guest texels.
 struct DepthStencilScratch {
     boost::container::small_vector<D24S8DownloadPlanes, 8> planes;

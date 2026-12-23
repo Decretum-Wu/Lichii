@@ -92,8 +92,10 @@ class DepthStencilInterleavePass final : public ComputePass {
 public:
     DepthStencilInterleavePass(const Device& device, Scheduler& scheduler,
                                DescriptorPool& descriptor_pool, ComputePassDescriptorQueue& queue);
+    /// Takes as many dispatches as the device's limits need, or `max_texels` if that is less.
     void Convert(VkBuffer buffer, VkDeviceSize guest_offset, VkDeviceSize depth_offset,
-                 VkDeviceSize stencil_offset, VkDeviceSize texels, bool split);
+                 VkDeviceSize stencil_offset, VkDeviceSize texels, bool split,
+                 VkDeviceSize max_texels = VK_WHOLE_SIZE);
 
 private:
     Scheduler& scheduler;
