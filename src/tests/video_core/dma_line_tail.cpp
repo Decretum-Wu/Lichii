@@ -119,7 +119,8 @@ struct DmaFixture {
 
     /// A copy of lines of LineBytes, at (OriginX, OriginY) of the block linear sides. A remap
     /// makes the units of 4 bytes.
-    void CopyLines(const Side& source, const Side& destination, u32 lines = Lines, u32 remap = 0) {
+    void CopyLines(const Side& source, const Side& destination, u32 lines = Lines, u32 remap = 0,
+                   u32 origin_y = OriginY) {
         MaxwellDMA dma{*memory};
         dma.BindRasterizer(&rasterizer);
         const auto set = [&](u32 byte_offset, u32 value) {
@@ -131,7 +132,7 @@ struct DmaFixture {
             set(byte_offset + 0x8, Height);
             set(byte_offset + 0xc, Depth);
             set(byte_offset + 0x10, layer);
-            set(byte_offset + 0x14, OriginX | (OriginY << 16));
+            set(byte_offset + 0x14, OriginX | (origin_y << 16));
         };
         set(0x400, static_cast<u32>(source.address >> 32));
         set(0x404, static_cast<u32>(source.address));
@@ -464,4 +465,38 @@ TEST_CASE("A DMA copy that swaps components does so in every slice and row",
     const GPUVAddr first = pitch < 0 ? F::Pitch + step * (lines - 1) : F::Pitch;
     f.CopyLines({F::BlockLinear, 0, 1}, {first, pitch, 0}, lines, remap);
     CHECK(std::ranges::equal(std::span{f.Bytes(F::Pitch), expected.size()}, expected));
+}
+
+TEST_CASE("Lines from below a surface write nothing", "[video_core][dma][dma_limits]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    // The first line past the surface, still in its last block, and one past the block
+    const u32 origin_y = GENERATE(F::Height, F::Height + 20);
+    CAPTURE(origin_y);
+    constexpr size_t memory_size = 0x10000;
+    std::memset(f.Bytes(F::Pitch), 0xab, 0x1000);
+    std::memset(f.Bytes(F::BlockLinear), 0xee, memory_size);
+    SECTION("pitch to block linear") {
+        f.CopyLines({F::Pitch, 64, 0}, {F::BlockLinear, 0, 0}, F::Lines, 0, origin_y);
+    }
+    SECTION("inline upload") {
+        Tegra::Engines::Upload::Registers regs{};
+        regs.line_length_in = F::LineBytes;
+        regs.line_count = F::Lines;
+        regs.dest.address_low = static_cast<u32>(F::BlockLinear);
+        regs.dest.block_height.Assign(F::BlockHeight);
+        regs.dest.block_depth.Assign(F::BlockDepth);
+        regs.dest.width = F::Width;
+        regs.dest.height = F::Height;
+        regs.dest.depth = F::Depth;
+        regs.dest.x = F::OriginX;
+        regs.dest.y = origin_y;
+        Tegra::Engines::Upload::State upload{*f.memory, regs};
+        upload.BindRasterizer(&f.rasterizer);
+        upload.ProcessExec(false);
+        const std::vector<u32> words(F::LineBytes * F::Lines / sizeof(u32), 0xabababab);
+        upload.ProcessData(words.data(), words.size());
+    }
+    CHECK(std::ranges::count(std::span{f.Bytes(F::BlockLinear), memory_size}, u8{0xee}) ==
+          static_cast<std::ptrdiff_t>(memory_size));
 }

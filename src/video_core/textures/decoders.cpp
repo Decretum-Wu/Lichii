@@ -194,6 +194,10 @@ void SwizzleSubrectImpl(std::span<u8> output, std::span<const u8> input, u32 wid
     const u32 block_depth_mask = (1U << block_depth) - 1;
     const u32 x_shift = GOB_SIZE_SHIFT + block_height + block_depth;
 
+    // No line of the surface is at such an origin, and the lines left in a slice would wrap.
+    if (origin_y >= height) {
+        return;
+    }
     u32 unprocessed_lines = num_lines;
     u32 extent_y = (std::min)(num_lines, height - origin_y);
     // Power of two pixels never straddle a 16-byte unit: copy each row in runs of whole units
