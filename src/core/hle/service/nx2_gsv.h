@@ -3805,6 +3805,9 @@ public:
         if (m_event != nullptr) {
             m_context.CloseEvent(m_event);
         }
+        if (m_late_fences) {
+            CompleteHandedFences();
+        }
         if (m_syncpoint != NoSyncpoint) {
             NvdrvSyncpoints().FreeSyncpoint(m_syncpoint);
         }
