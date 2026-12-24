@@ -589,6 +589,13 @@ if (UNIX AND NOT APPLE)
     target_link_libraries(lichii PRIVATE Qt6::DBus)
 endif()
 
+if (APPLE)
+    get_property(_noto_sans_files GLOBAL PROPERTY LICHII_NOTO_SANS_FILES)
+    set_source_files_properties(${_noto_sans_files} PROPERTIES
+        MACOSX_PACKAGE_LOCATION Resources/fonts)
+    target_sources(lichii PRIVATE ${_noto_sans_files})
+endif()
+
 get_target_property(FLYHIGH_DIR video_core FLYHIGH_RUNTIME_DIR)
 if (FLYHIGH_DIR)
     target_sources(lichii PRIVATE
