@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -1443,6 +1444,16 @@ public:
     /// Whether every release NoteUnnotedReleases told of landed.
     [[nodiscard]] bool UnnotedReleasesLanded() const {
         return fenced_landed.load(std::memory_order_acquire) >= unnoted_releases_landed;
+    }
+
+    /// Test builds only, never for nx2: EDEN_NX2_ACQUIRES_753=1 decides acquires at High and posts
+    /// fences as nx2 does without lichii#3816.
+    [[nodiscard]] static bool Acquires753() {
+        static const bool on = [] {
+            const char* const value = std::getenv("EDEN_NX2_ACQUIRES_753");
+            return value != nullptr && value[0] == '1' && value[1] == '\0';
+        }();
+        return on;
     }
 
     /// The front let an acquire pass on a release whose fence has yet to run (`entry`,

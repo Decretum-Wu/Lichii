@@ -140,7 +140,8 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
                                u64& release, bool resumed_poll = false) {
     auto& split = VideoCommon::GpuSplit::Get();
     auto& stats = VideoCommon::g_acquire_stats;
-    if (!split.Active() || !split.FrontMacros()) {
+    if (!split.Active() || !split.FrontMacros() ||
+        (VideoCommon::GpuSplit::Acquires753() && !ReleasesLandAtOnce())) {
         VideoCommon::Count(stats.drain_settings);
         return AcquireCheck::Drain;
     }

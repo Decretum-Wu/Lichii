@@ -1990,7 +1990,8 @@ bool RasterizerVulkan::FencePostable(VideoCommon::GpuSplit::PostedOp kind, bool 
         Settings::IsGPUFenceBehaviorDefault()
             ? Settings::IsGPULevelHigh()
             : Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate();
-    if (forced && (delayed || Settings::IsGPULevelHigh())) {
+    if (GpuSplit::Acquires753() ? delayed
+                                : forced && (delayed || Settings::IsGPULevelHigh())) {
         split.NoteFenceLent(GpuSplit::FenceLent::Delayed);
         return false;
     }
@@ -4424,7 +4425,7 @@ bool RasterizerVulkan::PostFenceReport(GPUVAddr gpu_addr, VideoCommon::QueryProp
         return false;
     }
     const auto cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
-    if (!cpu_addr || OverlapsSamplesSlot(*cpu_addr) ||
+    if (!cpu_addr || (!GpuSplit::Acquires753() && OverlapsSamplesSlot(*cpu_addr)) ||
         !FencePostable(GpuSplit::PostedOp::FenceReport)) {
         return false;
     }

@@ -749,7 +749,9 @@ private:
         const bool exact = !queued && split.UnnotedReleasesLanded();
         const u32 word = memory.ReadWord(address);
         // The release on its way may lower the word.
-        const u32 bound = queued && queued->known ? (std::min)(word, queued->payload) : word;
+        const u32 bound = queued && queued->known && !GpuSplit::Acquires753()
+                              ? (std::min)(word, queued->payload)
+                              : word;
         return {bound, exact ? QmdBase::ExactMemory : QmdBase::LowerBound};
     }
 
