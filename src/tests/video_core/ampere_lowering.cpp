@@ -606,9 +606,10 @@ TEST_CASE("Ampere generic loads read their global address", "[video_core][ampere
         CHECK_FALSE(lower(invalid));
     }
 
-    // Beside a local or a shared store, the address may point into that memory instead.
+    // Beside a local store, a shared store or an LDGSTS copy to shared memory, the address may point into that memory instead.
     for (const Instruction& store : {Instruction{{0x02007387, 0x00000001, 0x00100800, 0}},
-                                     Instruction{{0x02007388, 0x00000001, 0x00000800, 0}}}) {
+                                     Instruction{{0x02007388, 0x00000001, 0x00000800, 0}},
+                                     Instruction{{0x02067fae, 0x00000000, 0x0f901c08, 0}}}) {
         REQUIRE(static_cast<bool>(LowerToMaxwell(std::array{store, EXIT})));
         const auto refused = LowerToMaxwell(std::array{store, uniform_load, EXIT});
         CHECK_FALSE(refused);

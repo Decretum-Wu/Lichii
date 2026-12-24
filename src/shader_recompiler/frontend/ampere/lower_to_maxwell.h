@@ -74,9 +74,9 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
     const bool uses_async_copy = std::any_of(code.begin(), code.end(), [](const auto& instruction) {
         return instruction.Bits(0, 12) == 0xfae;
     });
-    // Local and shared stores and shared atomics: without them no generic address of the program
+    // Local and shared stores, shared atomics and copies to shared memory: without them no generic address of the program
     // can hold anything in the local or shared memory window.
-    const bool writes_memory_windows = std::any_of(code.begin(), code.end(), [](const auto& instruction) {
+    const bool writes_memory_windows = uses_async_copy || std::any_of(code.begin(), code.end(), [](const auto& instruction) {
         const u32 op = instruction.Bits(0, 12);
         return op == 0x387 || op == 0x987 || op == 0x388 || op == 0x988 || op == 0x38c ||
                op == 0x98c || op == 0x38d || op == 0x98d;
