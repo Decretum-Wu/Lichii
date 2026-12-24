@@ -7,7 +7,9 @@
 #include <chrono>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <new>
+#include <stdexcept>
 #include <utility>
 
 #include "game_settings.h"
@@ -104,15 +106,57 @@ namespace Core {
 std::atomic<u64> g_nx2_present_count{};
 static_assert(std::atomic<u64>::is_always_lock_free);
 std::array<std::atomic<u64>, 4096> g_nx2_present_times_ns{};
-std::atomic<void (*)(u64)> g_nx2_present_hook{};
+std::atomic<void (*)(GuestPresents)> g_nx2_present_hook{};
+
+namespace {
+
+/// Two vi2 sessions can present at the same time (AM serves them on several threads). Under this
+/// mutex the present numbers and their times have the same order.
+std::mutex g_present_mutex;
+u64 g_present_session = 1;
+
+u64 SteadyNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+} // Anonymous namespace
+
+void ResetGuestPresents() {
+    std::scoped_lock lock{g_present_mutex};
+    // The clock keeps the number different after a restart of the emulator too.
+    g_present_session = (std::max)(g_present_session + 1, SteadyNs());
+    g_nx2_present_count.store(0, std::memory_order_relaxed);
+}
+
+GuestPresents ReadGuestPresents(u64 before_ns) {
+    std::scoped_lock lock{g_present_mutex};
+    const u64 newest = g_nx2_present_count.load(std::memory_order_relaxed);
+    const u64 capacity = g_nx2_present_times_ns.size();
+    u64 count = newest;
+    while (count > 0 && g_nx2_present_times_ns[count % capacity].load(std::memory_order_relaxed) >=
+                            before_ns) {
+        // At 0 every present of the session was looked at, so none is missing.
+        if (--count > 0 && count + capacity == newest) {
+            throw std::runtime_error{"the presents of that time are no longer kept"};
+        }
+    }
+    return {.session = g_present_session, .count = count};
+}
 
 void RecordGuestPresent() {
-    const u64 present = g_nx2_present_count.fetch_add(1, std::memory_order_relaxed) + 1;
-    const u64 present_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                               std::chrono::steady_clock::now().time_since_epoch())
-                               .count();
-    g_nx2_present_times_ns[present % g_nx2_present_times_ns.size()].store(
-        present_ns, std::memory_order_relaxed);
+    GuestPresents present{};
+    u64 present_ns{};
+    {
+        std::scoped_lock lock{g_present_mutex};
+        present = {.session = g_present_session,
+                   .count = g_nx2_present_count.load(std::memory_order_relaxed) + 1};
+        present_ns = SteadyNs();
+        g_nx2_present_times_ns[present.count % g_nx2_present_times_ns.size()].store(
+            present_ns, std::memory_order_relaxed);
+        g_nx2_present_count.store(present.count, std::memory_order_relaxed);
+    }
     Common::Nx2Activity::NoteGuestPresent(present_ns);
     if (const auto hook = g_nx2_present_hook.load(std::memory_order_acquire)) {
         hook(present);
