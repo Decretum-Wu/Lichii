@@ -145,6 +145,7 @@ Any of `title`, `note` (up to 2,000 characters), `issue`, `status`, `fixed_in`. 
 
 - `{"status": "fixed", "fixed_in": "build-740"}` marks it fixed in a build. The tag may be one that isn't out yet. A new
   report from that build, or from a release known to be newer, sets the status back to `new` and fills `reopened_in`.
+  Unpublished builds (channel `dev`) don't count as newer.
 - `fixed` without `fixed_in` never reopens. `ignored` never reopens.
 - `issue` is a GitHub issue or pull request URL. `""` removes it.
 

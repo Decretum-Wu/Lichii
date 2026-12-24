@@ -7,6 +7,8 @@ export const NEXT_NIGHTLY = "next-nightly";
 export const VENDORS = ["NVIDIA", "AMD", "Intel", "Apple", "Qualcomm", "Arm", "Other"];
 
 export function buildName(build) {
+  const test = build?.channel === "dev" && /^build-(\d+)$/.exec(build.tag);
+  if (test) return `Test build ${test[1]}`;
   const name = clean(build?.name);
   const nightly = /^Nightly · (\d{1,2} [A-Z][a-z]{2}) /.exec(name);
   if (nightly) return `Nightly ${nightly[1]}`;
@@ -17,7 +19,7 @@ export function buildName(build) {
 export const buildDetail = (build) => [clean(build?.name), clean(build?.tag)].filter(Boolean).join(", ");
 
 /** For the middle of a sentence. */
-export const inText = (name) => name.replace(/^Nightly /, "nightly ");
+export const inText = (name) => name.replace(/^(Nightly|Test build) /, (start) => start.toLowerCase());
 
 export const findBuild = (builds, build) => builds.find((b) => b.tag === (build?.tag ?? build)) ?? (typeof build === "string" ? { tag: build } : build);
 

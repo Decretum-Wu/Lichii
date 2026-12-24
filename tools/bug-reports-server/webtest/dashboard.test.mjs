@@ -59,6 +59,7 @@ describe("words", () => {
     assert.equal(buildName({ tag: "nightly-1", name: "Nightly · 22 Dec 2026 · 20:42 UTC" }), "Nightly 22 Dec");
     assert.equal(buildName({ tag: "build-731", name: "Lichii 2026.12.2" }), "2026.12.2");
     assert.equal(buildName({ tag: "build-731", name: "" }), "build-731");
+    assert.equal(buildName({ tag: "build-771", name: "", channel: "dev" }), "Test build 771");
     const nightly = (d) => ({ tag: d, name: `Nightly · ${d} Dec 2026 · 00:41 UTC` });
     assert.equal(buildRange({ count: 2, first: nightly(22), last: nightly(23) }), "Nightly 22 Dec, 23 Dec");
     assert.equal(buildRange({ count: 5, first: { tag: "build-731", name: "Lichii 2026.12.2" }, last: nightly(23) }), "2026.12.2 to nightly 23 Dec");

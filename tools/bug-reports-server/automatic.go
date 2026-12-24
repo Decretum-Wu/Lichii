@@ -271,8 +271,7 @@ func (s *server) saveAutomatic(ctx context.Context, tx *sql.Tx, u upload, key st
 		string(raw)); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO builds (tag, commit_sha, channel, first_seen) VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
-		a.Build.Tag, a.Build.Commit, a.Build.Channel, now.Unix()); err != nil {
+	if err := addBuild(ctx, tx, a.Build.Tag, a.Build.Commit, a.Build.Channel, now.Unix()); err != nil {
 		return err
 	}
 	reason := "Same game and same failure in automatic reports: " + found.Title

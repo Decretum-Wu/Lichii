@@ -175,9 +175,10 @@ jobs:
       # Baked into the binaries: the update checker compares release tags against it.
       LICHII_BUILD_TAG: ${{ inputs.nightly && 'nightly' || format('build-{0}', github.run_number) }}
       LICHII_BUILD_LABEL: ${{ needs.prepare-release.outputs.label }}
-      # Report a Bug sends to this server. Only published stable and nightly builds get it; forks
-      # and test runs leave it empty, and then a report is only saved on the PC.
-      LICHII_BUG_REPORT_URL: ${{ inputs.publish_release && github.ref == 'refs/heads/nx2' && github.repository == 'zortos293/lichii' && 'https://lichii-bugs.zortos.me' || '' }}
+      # Report a Bug sends to this server. Runs started on nx2 get it, published or not; forks and
+      # other branches leave it empty, and then a report is only saved on the PC. So do scheduled
+      # runs: they have no "Test build" label, so their reports would say they are stable builds.
+      LICHII_BUG_REPORT_URL: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/nx2' && github.repository == 'zortos293/lichii' && 'https://lichii-bugs.zortos.me' || '' }}
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 3000M
       CCACHE_COMPILERCHECK: content

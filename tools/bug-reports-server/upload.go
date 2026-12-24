@@ -367,9 +367,7 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) error {
 		if err != nil || c.Build.Tag == "" {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO builds (tag, commit_sha, channel, first_seen) VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
-			c.Build.Tag, c.Build.Commit, orEmpty(c.Build.Channel), now.Unix())
-		return err
+		return addBuild(ctx, tx, c.Build.Tag, c.Build.Commit, orEmpty(c.Build.Channel), now.Unix())
 	})
 	if err != nil {
 		return err
