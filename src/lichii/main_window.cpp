@@ -662,6 +662,9 @@ MainWindow::MainWindow(bool has_broken_vulkan)
             &MainWindow::OnEmulatorUpdateAvailable);
     if (ResolveUpdateChannel()) {
         config->SaveAllValues();
+        if (auto* const news = bug_reporter->News()) {
+            news->SetNightly(SelectedUpdateChannel() == UpdateChecker::Channel::Nightly);
+        }
     }
     if (UISettings::values.check_for_updates) {
         CheckForUpdates(false);
