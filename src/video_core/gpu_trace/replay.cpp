@@ -273,7 +273,7 @@ bool Replayer::BringUp(std::string& error) {
     Settings::values.use_multi_core.SetValue(false);
     Settings::values.memory_layout_mode.SetValue(
         static_cast<Settings::MemoryLayout>(config.value("memory_layout", 0)));
-    Settings::values.resolution_setup.SetValue(Settings::ResolutionSetup::Res1X);
+    Settings::values.resolution_setup.SetValue(options.resolution);
     Settings::SetCurrentProgramID(program_id);
     Settings::SetCurrentProgramIsSwitch2(switch2);
 

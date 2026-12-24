@@ -7,6 +7,7 @@
 #include <string>
 
 #include "common/common_types.h"
+#include "common/settings_enums.h"
 
 namespace Core {
 class System;
@@ -25,6 +26,7 @@ struct ReplayOptions {
     std::filesystem::path record;
     u32 record_from = 0;
     u32 record_presents = 0;
+    Settings::ResolutionSetup resolution = Settings::ResolutionSetup::Res1X;
 };
 
 /// Replays a GPU trace without a window: restores the snapshot, feeds the recorded records

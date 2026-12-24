@@ -4144,7 +4144,9 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
                 dst_image.info.rescaleable = true;
                 for (const auto& alias : dst_image.aliased_images) {
                     Image& other_image = slot_images[alias.id];
-                    other_image.info.rescaleable = true;
+                    if (!IsReinterpretAlias(dst_image.info, other_image.info)) {
+                        other_image.info.rescaleable = true;
+                    }
                 }
             }
         }
@@ -6580,10 +6582,12 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     };
     ForEachSparseImageInRegion(channel_state->gpu_memory.GetID(), gpu_addr, size_bytes,
                                region_check_gpu);
-    // An alias may not have taken a newer alias's data yet (an R8 write to an RGBA8 image joined
-    // as RGBA32): it takes it before being copied into the new image.
+    // A reinterpret alias may not have taken a newer alias's data yet (an R8 write to an RGBA8 image
+    // joined as RGBA32): it takes it before being copied into the new image.
     for (const JoinCopy& copy : join_copies_to_do) {
-        if (copy.is_alias && slot_images[copy.id].IsSafeGpuCopy()) {
+        const Image& overlap = slot_images[copy.id];
+        if (copy.is_alias && overlap.IsSafeGpuCopy() &&
+            IsReinterpretAlias(new_info, overlap.info)) {
             SynchronizeAliases(copy.id);
         }
     }
@@ -8327,10 +8331,17 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     }
     bool any_rescaled = True(image.flags & ImageFlagBits::Rescaled);
     bool any_modified = True(image.flags & ImageFlagBits::GpuModified);
+    bool any_replaced = false;
     u64 most_recent_tick = image.modification_tick;
     for (const AliasedImage& aliased : image.aliased_images) {
         ImageBase& aliased_image = slot_images[aliased.id];
         if (image.modification_tick < aliased_image.modification_tick) {
+            // The CPU wrote over that render, and this image has uploaded what it wrote.
+            if (True(aliased_image.flags & ImageFlagBits::CpuModified) &&
+                IsReinterpretAlias(image.info, aliased_image.info)) {
+                any_replaced = true;
+                continue;
+            }
             most_recent_tick = (std::max)(most_recent_tick, aliased_image.modification_tick);
             aliased_images.push_back(&aliased);
             any_rescaled |= True(aliased_image.flags & ImageFlagBits::Rescaled);
@@ -8338,6 +8349,9 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
         }
     }
     if (aliased_images.empty()) {
+        if (any_replaced) {
+            return;
+        }
         // Newer aliases were deleted since: skip the walk until one is modified again.
         image.newest_alias_tick = image.modification_tick;
         NoteSamplingChange();
@@ -8352,7 +8366,9 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
         }
     }
     SetModificationTick(slot_images, image, most_recent_tick);
-    image.newest_alias_tick = most_recent_tick;
+    if (!any_replaced) {
+        image.newest_alias_tick = most_recent_tick;
+    }
     NoteSamplingChange();
     image.storage_written_levels = 0;
     if (any_modified) {
