@@ -45,9 +45,11 @@ PFN_vkGetDeviceProcAddr get_device_proc_addr{};
 PFN_vkAllocateMemory allocate_memory{};
 PFN_vkCreateBuffer create_buffer{};
 PFN_vkCmdPipelineBarrier pipeline_barrier{};
+PFN_vkCmdCopyBufferToImage copy_buffer_to_image{};
 PFN_vkGetPhysicalDeviceFeatures2 get_features{};
 
-// The layout each level and layer of one image is in, from the barriers recorded for it.
+// The layout each level and layer of one image is in, from the barriers recorded for it, and how
+// many layers each copy of a buffer into it wrote.
 struct LayoutWatch {
     VkImage image{};
     u32 levels{};
@@ -55,6 +57,7 @@ struct LayoutWatch {
     std::vector<VkImageLayout> layouts;
     u32 barriers{};
     u32 wrong{};
+    std::vector<u32> copied_layers;
 };
 LayoutWatch watch;
 
@@ -109,6 +112,19 @@ VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(
                      buffers, num_images, images);
 }
 
+VKAPI_ATTR void VKAPI_CALL CmdCopyBufferToImage(VkCommandBuffer cmdbuf, VkBuffer buffer,
+                                                VkImage image, VkImageLayout layout,
+                                                u32 num_regions, const VkBufferImageCopy* regions) {
+    if (watch.image != VK_NULL_HANDLE && image == watch.image) {
+        u32 copied = 0;
+        for (u32 i = 0; i < num_regions; ++i) {
+            copied = (std::max)(copied, regions[i].imageSubresource.layerCount);
+        }
+        watch.copied_layers.push_back(copied);
+    }
+    copy_buffer_to_image(cmdbuf, buffer, image, layout, num_regions, regions);
+}
+
 // A device that can't sample ASTC, like most desktop ones.
 VKAPI_ATTR void VKAPI_CALL GetFeaturesWithoutAstc(VkPhysicalDevice physical,
                                                   VkPhysicalDeviceFeatures2* features) {
@@ -134,6 +150,10 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, cons
     if (std::strcmp(name, "vkCmdPipelineBarrier") == 0) {
         pipeline_barrier = reinterpret_cast<PFN_vkCmdPipelineBarrier>(function);
         return reinterpret_cast<PFN_vkVoidFunction>(&CmdPipelineBarrier);
+    }
+    if (std::strcmp(name, "vkCmdCopyBufferToImage") == 0) {
+        copy_buffer_to_image = reinterpret_cast<PFN_vkCmdCopyBufferToImage>(function);
+        return reinterpret_cast<PFN_vkVoidFunction>(&CmdCopyBufferToImage);
     }
     return function;
 }
@@ -229,16 +249,38 @@ struct AstcArray {
         image.flags &= ~VideoCommon::ImageFlagBits::CpuModified;
         refusals = 0;
         largest_buffer = largest;
-        h.runtime->AccelerateImageUpload(image, map, VideoCommon::FullUploadSwizzles(info), 0, 0);
+        try {
+            h.runtime->AccelerateImageUpload(image, map, VideoCommon::FullUploadSwizzles(info), 0,
+                                             0);
+        } catch (...) {
+            largest_buffer = VK_WHOLE_SIZE;
+            throw;
+        }
         largest_buffer = VK_WHOLE_SIZE;
     }
 
+    /// The blocks of one layer, uploaded as an image of its own.
+    std::vector<u8> UploadAlone(u32 layer, GPUVAddr address) {
+        VideoCommon::ImageInfo one = info;
+        one.resources.layers = 1;
+        const Vulkan::BcBlockPlan plan = Vulkan::MakeBcBlockPlan(one, levels, 16, 0, 1);
+        Vulkan::Image image(*h.runtime, one, address, 0);
+        auto map = h.runtime->UploadStagingBuffer(info.layer_stride);
+        std::memcpy(map.mapped_span.data(), guest.data() + layer * info.layer_stride,
+                    info.layer_stride);
+        h.runtime->AccelerateImageUpload(image, map, VideoCommon::FullUploadSwizzles(one), 0, 0);
+        return Download(image, plan);
+    }
+
     std::vector<u8> Download(Vulkan::Image& image) {
-        auto map = h.runtime->DownloadStagingBuffer(blocks.total, true);
-        image.DownloadMemory(map.buffer, map.offset, blocks.copies);
+        return Download(image, blocks);
+    }
+
+    std::vector<u8> Download(Vulkan::Image& image, const Vulkan::BcBlockPlan& plan) {
+        auto map = h.runtime->DownloadStagingBuffer(plan.total, true);
+        image.DownloadMemory(map.buffer, map.offset, plan.copies);
         h.scheduler->Finish();
-        const std::vector<u8> bytes(map.mapped_span.begin(),
-                                    map.mapped_span.begin() + blocks.total);
+        const std::vector<u8> bytes(map.mapped_span.begin(), map.mapped_span.begin() + plan.total);
         h.runtime->FreeDeferredStagingBuffer(map);
         return bytes;
     }
@@ -248,7 +290,10 @@ struct AstcArray {
         watch = {.image = image.Handle(),
                  .levels = levels,
                  .layers = layers,
-                 .layouts = std::vector<VkImageLayout>(levels * layers, VK_IMAGE_LAYOUT_UNDEFINED)};
+                 .layouts = std::vector<VkImageLayout>(levels * layers, VK_IMAGE_LAYOUT_UNDEFINED),
+                 .barriers = 0,
+                 .wrong = 0,
+                 .copied_layers = {}};
     }
 
     const AstcToBc3 settings;
@@ -296,6 +341,27 @@ TEST_CASE("An upload buffer the device has no memory for is a std::bad_alloc",
     }
 }
 
+TEST_CASE("A staging buffer the device has no memory for is nothing, or an exception",
+          "[video_core][vulkan][upload_staging_memory]") {
+    constexpr size_t Size = 24 << 20;
+    const auto h = std::make_unique<Harness>();
+    const auto usage = GENERATE(Vulkan::MemoryUsage::DeviceLocal, Vulkan::MemoryUsage::Download);
+    const bool deferred = GENERATE(false, true);
+    CAPTURE(usage, deferred);
+    refusals = 0;
+    no_memory = true;
+    CHECK_FALSE(h->staging->TryRequest(Size, usage, deferred));
+    CHECK(refusals != 0);
+    CHECK_THROWS_AS(h->staging->Request(Size, usage, deferred), Vulkan::vk::Exception);
+    no_memory = false;
+    auto buffer = h->staging->TryRequest(Size, usage, deferred);
+    REQUIRE(buffer);
+    CHECK(buffer->buffer != VK_NULL_HANDLE);
+    if (deferred) {
+        h->staging->FreeDeferred(*buffer);
+    }
+}
+
 TEST_CASE("An ASTC array is transcoded in the batches the device has memory for",
           "[video_core][vulkan][upload_staging_memory]") {
     const auto array =
@@ -308,30 +374,36 @@ TEST_CASE("An ASTC array is transcoded in the batches the device has memory for"
     const std::vector<u8> expected = array->Download(whole);
     CHECK(refusals == 0);
     CHECK(watch.barriers != 0);
+    CHECK(watch.copied_layers == std::vector<u32>{7});
     CHECK(watch.wrong == 0);
 
     // A layer's blocks take 87 KiB, in a buffer of 128 KiB.
     Vulkan::Image image(*array->h.runtime, array->info, 0x900000, 0);
     array->Watch(image);
+    std::vector<u32> batches;
     SECTION("two layers at a time") {
+        batches = {2, 2, 2, 1};
         array->Upload(image, 256 << 10);
         CHECK(refusals != 0);
         CHECK(False(image.flags & VideoCommon::ImageFlagBits::CpuModified));
     }
     SECTION("one layer at a time") {
+        batches = {1, 1, 1, 1, 1, 1, 1};
         array->Upload(image, 128 << 10);
         CHECK(refusals != 0);
         CHECK(False(image.flags & VideoCommon::ImageFlagBits::CpuModified));
     }
     SECTION("not even one, until a later try") {
-        array->Upload(image, 64 << 10);
+        // The texture cache keeps an image whose upload throws this for a later one.
+        CHECK_THROWS_AS(array->Upload(image, 64 << 10), std::bad_alloc);
         CHECK(refusals != 0);
-        CHECK(True(image.flags & VideoCommon::ImageFlagBits::CpuModified));
+        batches = {7};
         array->Upload(image, VK_WHOLE_SIZE);
         CHECK(False(image.flags & VideoCommon::ImageFlagBits::CpuModified));
     }
     CHECK(array->Download(image) == expected);
     CHECK(watch.wrong == 0);
+    CHECK(watch.copied_layers == batches);
 }
 
 TEST_CASE("An ASTC array decoded a layer at a time asks for one layer's blocks",
@@ -347,7 +419,12 @@ TEST_CASE("An ASTC array decoded a layer at a time asks for one layer's blocks",
     CHECK(False(image.flags & VideoCommon::ImageFlagBits::CpuModified));
     const std::vector<u8> bytes = array->Download(image);
     CHECK(watch.wrong == 0);
-    // Both layers have their own blocks.
-    const auto half = bytes.begin() + bytes.size() / 2;
-    CHECK_FALSE(std::equal(bytes.begin(), half, half));
+    CHECK(watch.copied_layers == std::vector<u32>{1, 1});
+    // Each layer has the blocks it gets as an image of its own.
+    const std::vector<u8> first = array->UploadAlone(0, 0x10000000);
+    const std::vector<u8> second = array->UploadAlone(1, 0x20000000);
+    CHECK(first != second);
+    REQUIRE(bytes.size() == first.size() + second.size());
+    CHECK(std::equal(first.begin(), first.end(), bytes.begin()));
+    CHECK(std::equal(second.begin(), second.end(), bytes.begin() + first.size()));
 }

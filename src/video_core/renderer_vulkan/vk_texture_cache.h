@@ -358,6 +358,7 @@ public:
     Scheduler& scheduler;
     MemoryAllocator& memory_allocator;
     StagingBufferPool& staging_buffer_pool;
+    StagingFailureLog upload_failure_log;
     BlitImageHelper& blit_image_helper;
     RenderPassCache& render_pass_cache;
     DescriptorPool& descriptor_pool;

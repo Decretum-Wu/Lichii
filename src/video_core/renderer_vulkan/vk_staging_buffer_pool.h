@@ -5,10 +5,14 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <chrono>
 #include <climits>
 #include <mutex>
 #include <optional>
 
+#include "common/bit_util.h"
 #include "common/common_types.h"
 #include "video_core/buffer_cache/command_arena.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_entries.h"
@@ -32,6 +36,26 @@ struct StagingBufferRef {
     u64 index;
     u64 stream_epoch0{};
     u64 stream_epoch1{};
+};
+
+/// Which failed staging requests to log, where the caller may recover and fail again at every use:
+/// each power of two of the size once in ten seconds. If one ends the process after all, its size
+/// was logged at most ten seconds before.
+class StagingFailureLog {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    [[nodiscard]] bool ShouldLog(size_t size, Clock::time_point now) noexcept {
+        auto& last = logged[Common::Log2Ceil((std::max)(size, size_t{1}))];
+        if (last && now - *last < std::chrono::seconds{10}) {
+            return false;
+        }
+        last = now;
+        return true;
+    }
+
+private:
+    std::array<std::optional<Clock::time_point>, sizeof(size_t) * CHAR_BIT + 1> logged{};
 };
 
 class StagingBufferPool {

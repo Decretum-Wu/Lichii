@@ -1589,6 +1589,11 @@ StagingBufferRef TextureCacheRuntime::UploadStagingBuffer(size_t size, bool defe
     if (const auto buffer = staging_buffer_pool.TryRequest(size, MemoryUsage::Upload, deferred)) {
         return *buffer;
     }
+    // Some callers don't recover: the log then says what ended the process.
+    if (upload_failure_log.ShouldLog(size, StagingFailureLog::Clock::now())) {
+        LOG_ERROR(Render_Vulkan, "No memory for a {} byte staging buffer (usage {})", size,
+                  static_cast<u32>(MemoryUsage::Upload));
+    }
     // The texture cache keeps an image for a later try when its upload finds no memory, and knows
     // that by this exception.
     throw std::bad_alloc{};
@@ -7292,8 +7297,7 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     // 1365x1365x90 arrays asked for 214 MiB at once (256 MiB with the pool's rounding) while
     // decoding ten layers at a time, and the throw when that request found no memory aborted the
     // process (#3369). Fewer layers a batch when even the batch's blocks do not fit; without
-    // memory for one layer the image goes back to a later upload, as a missing decode image does
-    // above.
+    // memory for one layer the image goes back to a later upload.
     BcBlockPlan group_plan = MakeBcBlockPlan(info, levels, block_bytes, 0, batch);
     std::optional<StagingBufferRef> output =
         staging_buffer_pool.TryRequest(group_plan.total, MemoryUsage::DeviceLocal, true);
@@ -7307,7 +7311,7 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
         if (block_logged++ < 32) {
             LOG_ERROR(Render_Vulkan,
                       "No memory for the {} byte block buffer of ASTC image {:#x} ({}x{}, {} "
-                      "levels, {} layers); uploading it again when it is next used",
+                      "levels, {} layers); keeping it for a later upload",
                       group_plan.total, image.gpu_addr, width, height, levels, layers);
         }
         if (reused) {
@@ -7317,10 +7321,9 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
             pending.tick = scheduler.CurrentTick();
             pending_transcodes.push_back(std::move(pending));
         }
-        image.flags |= VideoCommon::ImageFlagBits::CpuModified;
-        VideoCommon::NoteSamplingChange();
-        TransitionImageLayout(image);
-        return;
+        // The texture cache marks the image, gives it a layout and waits some frames before it
+        // reads all of a large array again for the next try.
+        throw std::bad_alloc{};
     }
 
     if (batch < layers) {
