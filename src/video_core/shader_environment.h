@@ -47,6 +47,11 @@ struct DetachedShaderStateRequired final : std::exception {
     }
 };
 
+/// Whether the pointer-table entry at `entry` holds a mapped address, as translation classifies a
+/// table entry (GenericEnvironment::IsCbufIndirectStorageBufferPointer)
+[[nodiscard]] bool StoragePointerTableEntryMapped(const Tegra::MemoryManager& gpu_memory,
+                                                  GPUVAddr entry);
+
 class GenericEnvironment : public Shader::Environment {
 public:
     explicit GenericEnvironment() = default;
@@ -80,6 +85,8 @@ public:
                                                           u32 indirect) override;
 
     [[nodiscard]] std::vector<std::pair<u32, u32>> NullStoragePointerSlots() const override;
+
+    [[nodiscard]] std::vector<u64> UnmappedStoragePointerTableKeys() const override;
 
     [[nodiscard]] std::vector<u64> MappedStoragePointerKeys() const override;
 
@@ -388,6 +395,8 @@ public:
                                                           u32 indirect) override;
 
     [[nodiscard]] std::vector<std::pair<u32, u32>> NullStoragePointerSlots() const override;
+
+    [[nodiscard]] std::vector<u64> UnmappedStoragePointerTableKeys() const override;
 
     [[nodiscard]] std::vector<u64> MappedStoragePointerKeys() const override;
 
