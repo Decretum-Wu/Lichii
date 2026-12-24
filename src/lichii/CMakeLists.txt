@@ -639,6 +639,7 @@ endif ()
 
 if(UNIX AND NOT APPLE)
     install(TARGETS lichii)
+    install(FILES "${_noto_license}" DESTINATION "share/licenses/lichii/noto-sans-cjk")
 endif()
 
 if (WIN32 AND NOT LICHII_USE_BUNDLED_QT)
