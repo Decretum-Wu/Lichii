@@ -226,6 +226,10 @@ public:
         return stage_infos[0].is_task || stage_infos[0].is_mesh;
     }
 
+    [[nodiscard]] bool HasTessellation() const noexcept {
+        return !IsMeshPipeline() && (key.unique_hashes[2] != 0 || key.unique_hashes[3] != 0);
+    }
+
     /// Mesh pipeline drawn through the compute emulation (MeshEmulationSetup).
     [[nodiscard]] bool IsEmulatedMesh() const noexcept {
         return mesh_emulation.has_value();
