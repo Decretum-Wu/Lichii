@@ -522,16 +522,23 @@ func TestTestBuildsAreNotReleases(t *testing.T) {
 	if got := build("build-772"); got["channel"] != "dev" {
 		t.Fatalf("test build known only from a log: %v", got)
 	}
-	// A test of a nightly can come before the nightly of the same commit.
+	// A test of a nightly has the tag of the published nightly of its commit.
 	const tag, nightlyName = "nightly-0123456789", "Nightly · 24 Dec 2026 · 01:00 UTC"
-	s.submit(log("Test build 774 | nightly"), dev(tag))
-	if got := build(tag); got["channel"] != "dev" || got["name"] != "" {
+	s.api("PATCH", path, `{"status":"fixed","fixed_in":"nightly-0000000001"}`).want(200, "")
+	s.submit(bundle(entry{currentLog, namedLog + nightlyName + " | nightly | " + commit + "\n" + boot(program)}), inBuild(tag))
+	test := s.submit(log("Test build 774 | nightly"), dev(tag))
+	s.submit(earlier(namedLog+"Test build 774 | nightly | "+commit+"\n"), inBuild(tag))
+	if got := s.get(path, "status"); got != "fixed" {
+		t.Fatalf("a test of a nightly made a fixed problem %v", got)
+	}
+	if got := s.get("/reports/"+test, "build", "tag"); got != "dev-0123456789" {
 		t.Fatalf("test of a nightly: %v", got)
 	}
-	s.submit(log(nightlyName+" | nightly"), inBuild(tag))
-	s.submit(log("Test build 774 | nightly"), dev(tag))
 	if got := build(tag); got["channel"] != "nightly" || got["name"] != nightlyName {
-		t.Fatalf("the nightly after its test: %v", got)
+		t.Fatalf("nightly: %v", got)
+	}
+	if got := build("dev-0123456789"); got["channel"] != "dev" {
+		t.Fatalf("test of a nightly: %v", got)
 	}
 }
 

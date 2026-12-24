@@ -84,9 +84,6 @@ type release struct {
 	Tag  string `json:"tag"`
 }
 
-// test says whether it is an unpublished build, which has a build number or the nightly tag too.
-func (r *release) test() bool { return strings.HasPrefix(r.Name, "Test build ") }
-
 // logBuild names a build the way bundle.json and an upload do.
 type logBuild struct {
 	Tag     string `json:"tag"`
@@ -477,15 +474,14 @@ func (d *logDigest) add(number int, line string) {
 		} else if name := namePattern.FindStringSubmatch(message); name != nil {
 			d.Release = &release{name[1], cleanLine(name[2], maxField)}
 			d.Build = nil
-			stable, nightly := "stable", "nightly"
-			if d.Release.test() {
-				stable, nightly = "dev", "dev"
-			}
 			switch commit := name[3]; {
 			case stableNumber(name[2]) > 0:
-				d.Build = &logBuild{name[2], commit, stable}
+				d.Build = &logBuild{name[2], commit, "stable"}
 			case name[2] == "nightly" && commit != "":
-				d.Build = &logBuild{"nightly-" + commit[:10], commit, nightly}
+				d.Build = &logBuild{"nightly-" + commit[:10], commit, "nightly"}
+			}
+			if d.Build != nil && strings.HasPrefix(name[1], "Test build ") {
+				d.Build.Tag, d.Build.Channel = unpublishedTag(d.Build.Tag), "dev"
 			}
 		}
 	case "Critical":

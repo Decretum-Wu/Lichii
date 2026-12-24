@@ -104,7 +104,8 @@ func (s *server) place(ctx context.Context, tx *sql.Tx, id string, sum summary) 
 		tag = ""
 		if b := sum.PreviousLog.Build; b != nil {
 			tag = b.Tag
-			if err := addBuild(ctx, tx, b.Tag, b.Commit, b.Channel, registered); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO builds (tag, commit_sha, channel, first_seen) VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
+				b.Tag, b.Commit, b.Channel, registered); err != nil {
 				return err
 			}
 			if err := describeBuild(ctx, tx, b.Tag, sum.PreviousLog.Release, ""); err != nil {
@@ -244,6 +245,14 @@ func (b build) released() bool { return b.Channel == "stable" || b.Channel == "n
 // buildList is every known build, oldest first.
 type buildList []build
 
+// unpublishedTag keeps a test of a nightly apart from the published nightly of the same commit, whose tag it has too.
+func unpublishedTag(tag string) string {
+	if commit, found := strings.CutPrefix(tag, "nightly-"); found {
+		return "dev-" + commit
+	}
+	return tag
+}
+
 func (l buildList) find(tag string) (build, bool) {
 	if i := slices.IndexFunc(l, func(b build) bool { return b.Tag == tag }); i >= 0 {
 		return l[i], true
@@ -258,18 +267,11 @@ const (
 
 const nightlyName = "Nightly · 2 Jan 2006 · 15:04 UTC"
 
-// addBuild remembers a build. A test of a nightly has the tag of the nightly of its commit, which may come out later.
-func addBuild(ctx context.Context, tx *sql.Tx, tag, commit, channel string, at int64) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO builds (tag, commit_sha, channel, first_seen) VALUES (?,?,?,?)
-	    ON CONFLICT (tag) DO UPDATE SET channel=excluded.channel WHERE channel='dev'`, tag, commit, channel, at)
-	return err
-}
-
 // describeBuild takes a build's name from its log and its date from bundle.json, or from a nightly's name.
 func describeBuild(ctx context.Context, tx *sql.Tx, tag string, r *release, date string) error {
 	var name string
 	var at sql.NullInt64
-	if r != nil && (r.Tag == tag || (r.Tag == "nightly" && strings.HasPrefix(tag, "nightly-") && !r.test())) {
+	if r != nil && (r.Tag == tag || (r.Tag == "nightly" && strings.HasPrefix(tag, "nightly-"))) {
 		name = r.Name
 	}
 	for _, try := range [][2]string{{nightlyName, name}, {time.RFC3339, date}} {
