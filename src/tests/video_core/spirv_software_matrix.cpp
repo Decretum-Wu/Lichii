@@ -1011,21 +1011,25 @@ TEST_CASE("Chained HMMA stays within a block where a chain across blocks crashes
         return fixture.Emit(broken_chains ? "cooperative-chain-within-block"
                                           : "cooperative-chain-across-blocks");
     };
-    // How many multiply-adds take another's result as their accumulator.
-    const auto chained = [](const std::vector<u32>& code) {
+    // For each multiply-add, the one whose result it takes as its accumulator (-1: none).
+    const auto sources = [](const std::vector<u32>& code) {
         const auto multiply_adds = Instructions(code, OP_COOPERATIVE_MATRIX_MUL_ADD);
-        REQUIRE(multiply_adds.size() == 4);
-        return std::ranges::count_if(multiply_adds, [&](const auto& next) {
-            return std::ranges::any_of(multiply_adds,
-                                       [&](const auto& source) { return next[4] == source[1]; });
-        });
+        std::vector<int> result;
+        for (const auto& next : multiply_adds) {
+            const auto source = std::ranges::find_if(
+                multiply_adds, [&](const auto& words) { return words[1] == next[4]; });
+            result.push_back(source == multiply_adds.end()
+                                 ? -1
+                                 : static_cast<int>(source - multiply_adds.begin()));
+        }
+        return result;
     };
     const auto across = emit(false);
-    REQUIRE(chained(across) == 2);
+    REQUIRE(sources(across) == std::vector{-1, -1, 0, 1});
     REQUIRE(Instructions(across, OP_COOPERATIVE_MATRIX_STORE).size() == 2);
 
     const auto within = emit(true);
-    REQUIRE(chained(within) == 1);
+    REQUIRE(sources(within) == std::vector{-1, -1, -1, 1});
     REQUIRE(Instructions(within, OP_COOPERATIVE_MATRIX_STORE).size() == 3);
 }
 
