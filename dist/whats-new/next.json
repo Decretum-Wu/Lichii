@@ -1,5 +1,5 @@
 {
-  "summary": "A way around AMD driver crashes on Windows, fixes for Super Mario Galaxy 2, Ocarina of Time, Breath of the Wild and Mario Tennis Fever, and a page that shows what happened to your bug reports.",
+  "summary": "A way around AMD driver crashes on Windows, fixes for Super Mario Galaxy 2, Ocarina of Time, Breath of the Wild and Mario Tennis Fever, recovery for saves without a user, and a page that shows what happened to your bug reports.",
   "changes": [
     {
       "icon": "cpu",
@@ -20,6 +20,11 @@
       "icon": "gamepad",
       "title": "Mario Tennis Fever shadows",
       "body": "Removes the stray dark shadows on the ground on NVIDIA cards. AMD cards need a separate fix."
+    },
+    {
+      "icon": "layers",
+      "title": "Recover saves without a user",
+      "body": "If Lichii finds saves that aren't linked to a user, you can restore them as a new user, merge them into a user you already have, or hide them. Before it merges or hides saves, Lichii makes a full backup. Nothing is deleted. If both have a save for the same game, your user keeps its own."
     },
     {
       "icon": "bug",
