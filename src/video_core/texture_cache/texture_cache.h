@@ -2303,6 +2303,7 @@ void TextureCache<P>::TickFrame() {
 
     runtime.TickFrame();
     ++frame_tick;
+    RetryRefusedLayers();
 
     if constexpr (IMPLEMENTS_ASYNC_DOWNLOADS) {
         for (auto& buffer : async_buffers_death_ring) {
@@ -5101,7 +5102,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     }
 
     if (True(image.flags & ImageFlagBits::SparseLayers)) {
-        RefreshSparseLayers(image);
+        RefreshSparseLayers(image, image_id);
         return;
     }
     if (True(image.flags & ImageFlagBits::CompactLayers)) {
@@ -5565,7 +5566,7 @@ bool TextureCache<P>::UploadWrittenLayers(Image& image) {
 }
 
 template <class P>
-void TextureCache<P>::RefreshSparseLayers(Image& image) {
+void TextureCache<P>::RefreshSparseLayers(Image& image, ImageId image_id) {
     if constexpr (requires { &Image::BindLayers; }) {
         // The layers written since the last upload, or, for a new image, every layer any of whose
         // blocks has been written.
@@ -5584,12 +5585,51 @@ void TextureCache<P>::RefreshSparseLayers(Image& image) {
         image.dirty_layers.clear();
         const std::vector<u32> bound =
             layers.empty() ? std::vector<u32>{} : BindSparseLayers(image, layers);
+        auto& refused = image.refused_layers;
+        if (!layers.empty() && image.layer_memory_refused) {
+            if (refused.empty()) {
+                refused.resize(Common::DivCeil(num_layers, 64U));
+                refused_layer_images.push_back(image_id);
+            }
+            for (const u32 layer : layers) {
+                refused[layer / 64] |= u64{1} << (layer % 64);
+            }
+        }
+        if (!refused.empty()) {
+            for (const u32 layer : bound) {
+                refused[layer / 64] &= ~(u64{1} << (layer % 64));
+            }
+        }
         if (bound.empty()) {
             runtime.TransitionImageLayout(image);
             return;
         }
         UploadLayers(image, bound);
         runtime.InsertUploadMemoryBarrier();
+    }
+}
+
+template <class P>
+void TextureCache<P>::RetryRefusedLayers() {
+    // Not at every use: each attempt while memory is short is a failed allocation.
+    constexpr u64 RetryFrames = 60;
+    if (refused_layer_images.empty() || frame_tick % RetryFrames != 0) {
+        return;
+    }
+    for (const ImageId image_id : std::exchange(refused_layer_images, {})) {
+        Image& image = slot_images[image_id];
+        const std::vector<u64> refused = std::exchange(image.refused_layers, {});
+        if (std::ranges::all_of(refused, [](u64 word) { return word == 0; })) {
+            continue;
+        }
+        if (False(image.flags & ImageFlagBits::CpuModified)) {
+            image.flags |= ImageFlagBits::CpuModified;
+            NoteSamplingChange();
+            image.dirty_layers = refused;
+        } else if (!image.dirty_layers.empty()) {
+            std::ranges::transform(refused, image.dirty_layers, image.dirty_layers.begin(),
+                                   std::bit_or{});
+        }
     }
 }
 
@@ -7707,6 +7747,7 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     ++image_structure_serial;
     const StutterTrace::SiteScope site{StutterTrace::Site::ImageDelete};
     ImageBase& image = slot_images[image_id];
+    std::erase(refused_layer_images, image_id);
     ++images_deleted;
     ++churn.deleted;
     {
@@ -8241,6 +8282,7 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     bool gains_coverage = !image.gpu_written || !image.cpu_replaced_layers.empty() ||
                           !image.cpu_replaced_ranges.empty();
     image.gpu_written = true;
+    image.refused_layers.clear();
     image.cpu_replaced_layers.clear();
     image.cpu_replaced_ranges.clear();
     if (!was_modified || image.info.forced_flushed) {

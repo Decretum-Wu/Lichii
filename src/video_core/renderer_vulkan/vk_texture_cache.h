@@ -812,6 +812,8 @@ public:
     /// SparseLayers images: gives `layers` device memory where they have none yet. Returns the
     /// layers that have memory afterwards (a cap per image can leave some out).
     std::vector<u32> BindLayers(std::span<const u32> layers);
+    /// The last BindLayers left layers out for want of device memory, not because of the cap.
+    bool layer_memory_refused{};
 
     /// SparseTiles images: gives the host sparse blocks under `rects` (and the mip tail, for
     /// levels in it) device memory where they have none yet. False if that failed.
