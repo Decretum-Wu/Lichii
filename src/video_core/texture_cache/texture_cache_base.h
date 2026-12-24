@@ -602,7 +602,7 @@ public:
     std::optional<VideoCore::RasterizerDownloadArea> GetFlushArea(DAddr cpu_addr, u64 size);
 
     /// Remove images in a region
-    void UnmapMemory(DAddr cpu_addr, size_t size);
+    void UnmapMemory(Tegra::GPU& gpu, DAddr cpu_addr, size_t size);
 
     /// Remove images in a region
     void UnmapGPUMemory(Tegra::GPU& gpu, size_t as_id, GPUVAddr gpu_addr, size_t size);
@@ -757,6 +757,11 @@ private:
 
     /// Refresh the contents (pixel data) of an image
     [[nodiscard]] bool IsDownloadable(const ImageBase& image) const noexcept;
+    /// False, leaving the images alone, when only the scheduler's owner may remove them
+    [[nodiscard]] bool TryUnmapMemory(DAddr cpu_addr, size_t size, bool owns_scheduler);
+    /// Runs func on the thread that owns the scheduler and waits for it
+    template <typename Func>
+    void RunOnSchedulerOwner(Tegra::GPU& gpu, Func func);
     [[nodiscard]] bool TryUnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size,
                                          bool can_download);
     void LandPendingDownloads(WritebackRanges::TickedRanges& landed);
