@@ -601,6 +601,12 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     if (Settings::values.resolution_info.active) {
         Optimization::RescalingPass(program);
     }
+    if (host_info.needs_merge_leftover_removal) {
+        if (program.stage == Stage::Compute) {
+            Optimization::SharedReadReusePass(program);
+        }
+        Optimization::MergeLeftoverPass(program);
+    }
     Optimization::DeadCodeEliminationPass(program);
     // After dead code elimination, so loads it removes get no barrier
     Optimization::WarpSharedOrderPass(program);
