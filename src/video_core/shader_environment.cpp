@@ -2179,8 +2179,9 @@ bool RetryComputeHandleBankRefusal(u32 refused_bound_buffer, u32 bound_buffer, u
            retries < MaxComputeHandleBankRetries;
 }
 
-bool RectTexturesChanged(const Shader::Info& info, const Tegra::Engines::Maxwell3D& maxwell3d,
-                         Tegra::MemoryManager& gpu_memory, size_t stage) {
+void ReadRectTextureHeaders(RectTextureHeaders& headers, const Shader::Info& info,
+                            const Tegra::Engines::Maxwell3D& maxwell3d,
+                            Tegra::MemoryManager& gpu_memory, size_t stage) {
     const auto& regs{maxwell3d.regs};
     const auto& cbufs{maxwell3d.state.shader_stages[stage].const_buffers};
     const auto cbuf_address = [&](u32 index) -> CbufBinding {
@@ -2202,7 +2203,11 @@ bool RectTexturesChanged(const Shader::Info& info, const Tegra::Engines::Maxwell
     const bool via_header_index{regs.sampler_binding == Maxwell::SamplerBinding::ViaHeaderBinding};
     const bool byte_offsets{Tegra::Texture::UsesHeaderByteOffsetHandles(
         gpu_memory.UsesNativeTiling(), Settings::GetCurrentProgramID())};
-    return std::ranges::any_of(info.rect_textures, [&](const Shader::TextureDescriptor& desc) {
+    for (const Shader::TextureDescriptor& desc : info.rect_textures) {
+        if (headers.count == 32) {
+            return;
+        }
+        const u32 bit{1U << headers.count++};
         u32 raw{read_word(desc.cbuf_index, desc.cbuf_offset)};
         if (desc.has_secondary) {
             raw = (raw << desc.shift_left) |
@@ -2213,13 +2218,21 @@ bool RectTexturesChanged(const Shader::Info& info, const Tegra::Engines::Maxwell
             Tegra::Texture::TexturePair(raw, via_header_index).first, regs.tex_header.limit,
             byte_offsets)};
         if (index > regs.tex_header.limit) {
-            return false;
+            continue;
         }
         Tegra::Texture::TICEntry entry;
         gpu_memory.ReadBlock(regs.tex_header.Address() + index * sizeof(entry), &entry,
                              sizeof(entry));
-        return entry.Address() != 0 && ConvertTextureType(entry) == Shader::TextureType::Color2D;
-    });
+        const Shader::TextureType type{ConvertTextureType(entry)};
+        if (type == Shader::TextureType::Color2DRect) {
+            headers.rect |= bit;
+        } else if (type != Shader::TextureType::Color2D) {
+            continue;
+        }
+        if (entry.Address() != 0) {
+            headers.bound |= bit;
+        }
+    }
 }
 
 void CheckComputeHandleBanks(const Shader::Info& info) {

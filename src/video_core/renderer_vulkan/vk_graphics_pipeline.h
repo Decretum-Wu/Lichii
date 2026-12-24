@@ -549,29 +549,27 @@ public:
         return samples_rect_textures;
     }
 
-    /// Whether one of those textures has normalized coordinates now: the draw needs the
-    /// pipeline's other translation (OtherCoordinates).
-    [[nodiscard]] bool RectTexturesChanged(const Tegra::Engines::Maxwell3D& engine,
-                                           Tegra::MemoryManager& memory) const;
+    [[nodiscard]] VideoCommon::RectTextureHeaders ReadRectTextureHeaders(
+        const Tegra::Engines::Maxwell3D& engine, Tegra::MemoryManager& memory) const;
 
-    /// The pipeline of the same key translated while those textures had other coordinates. The key
-    /// can't tell the two apart, as the texture headers aren't in it.
-    [[nodiscard]] GraphicsPipeline* OtherCoordinates() const noexcept {
-        return other_coordinates.get();
+    /// The same key translated while some of those textures had normalized coordinates. The key
+    /// can't tell the translations apart, as the texture headers aren't in it.
+    struct CoordinateVariant {
+        u32 rect;                                   ///< See RectTextureHeaders
+        std::unique_ptr<GraphicsPipeline> pipeline; ///< Null when it doesn't translate
+    };
+
+    [[nodiscard]] std::span<const CoordinateVariant> CoordinateVariants() const noexcept {
+        return coordinate_variants;
     }
 
-    /// SetOtherCoordinates got none: it doesn't translate.
-    [[nodiscard]] bool OtherCoordinatesFailed() const noexcept {
-        return other_coordinates_failed;
-    }
-
-    void SetOtherCoordinates(std::unique_ptr<GraphicsPipeline> other) noexcept {
-        // Draws of either look the pipeline up again: a delta draw would keep this choice.
-        if (other) {
-            other->delta_blocker = DeltaBlocker::RectTextures;
+    GraphicsPipeline* AddCoordinateVariant(u32 rect, std::unique_ptr<GraphicsPipeline> variant) {
+        // Its draws look the pipeline up again: a delta draw would keep this choice.
+        if (variant) {
+            variant->delta_blocker = DeltaBlocker::RectTextures;
         }
-        other_coordinates_failed = other == nullptr;
-        other_coordinates = std::move(other);
+        coordinate_variants.push_back({rect, std::move(variant)});
+        return coordinate_variants.back().pipeline.get();
     }
 
 private:
@@ -749,8 +747,7 @@ private:
     bool writes_images{};
 
     bool samples_rect_textures{};
-    bool other_coordinates_failed{};
-    std::unique_ptr<GraphicsPipeline> other_coordinates;
+    std::vector<CoordinateVariant> coordinate_variants;
 
     DeltaBlocker delta_blocker{};
     bool delta_views_valid{};

@@ -3398,14 +3398,13 @@ void GraphicsPipeline::KeepImageDescriptors(size_t stage, size_t first_entry) {
                               entries + end_entry);
 }
 
-bool GraphicsPipeline::RectTexturesChanged(const Tegra::Engines::Maxwell3D& engine,
-                                           Tegra::MemoryManager& memory) const {
+VideoCommon::RectTextureHeaders GraphicsPipeline::ReadRectTextureHeaders(
+    const Tegra::Engines::Maxwell3D& engine, Tegra::MemoryManager& memory) const {
+    VideoCommon::RectTextureHeaders headers;
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-        if (VideoCommon::RectTexturesChanged(stage_infos[stage], engine, memory, stage)) {
-            return true;
-        }
+        VideoCommon::ReadRectTextureHeaders(headers, stage_infos[stage], engine, memory, stage);
     }
-    return false;
+    return headers;
 }
 
 bool GraphicsPipeline::CheckDepthFeedbackLoop(

@@ -429,7 +429,7 @@ struct Info {
     std::vector<std::vector<u32>> handle_programs;
     ImageDescriptors image_descriptors;
     /// Textures sampled at pixel coordinates, as their headers were rectangles at translation. A
-    /// draw can bind a normalized one instead (see VideoCommon::RectTexturesChanged).
+    /// draw can bind a normalized one instead (see VideoCommon::RectTextureHeaders).
     std::vector<TextureDescriptor> rect_textures;
 
     bool operator==(const Info&) const = default;

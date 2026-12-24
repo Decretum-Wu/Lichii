@@ -1263,7 +1263,7 @@ void PipelineCache::SaveUsedPipelines() {
 
 GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool key_unchanged) {
     GraphicsPipeline* const pipeline{LookupGraphicsPipeline(key_unchanged)};
-    if (pipeline != nullptr && pipeline->SamplesRectTextures()) [[unlikely]] {
+    if (pipeline != nullptr && pipeline->SamplesRectTextures()) {
         last_lookup_kept = false;
         return PipelineForRectTextures(pipeline);
     }
@@ -1271,27 +1271,33 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool key_unchanged) {
 }
 
 GraphicsPipeline* PipelineCache::PipelineForRectTextures(GraphicsPipeline* pipeline) {
-    // One more translation per set of textures that changed; the limit is only a safeguard.
-    constexpr u32 MaxTranslations = 4;
-    for (u32 depth = 1; pipeline->RectTexturesChanged(*maxwell3d, *gpu_memory); ++depth) {
-        if (pipeline->OtherCoordinates() == nullptr) {
-            if (depth >= MaxTranslations || pipeline->OtherCoordinatesFailed()) {
-                break;
-            }
-            LOG_INFO(Render_Vulkan,
-                     "Translating graphics pipeline {:016x} again: a texture it samples at pixel "
-                     "coordinates has normalized ones now",
-                     graphics_key.Hash());
-            pipeline->SetOtherCoordinates(CreateGraphicsPipeline(nullptr, false));
-            if (pipeline->OtherCoordinates() == nullptr) {
-                break;
-            }
-            pipeline->OtherCoordinates()->SetDepthFeedback(CurrentDepthFeedback());
-        }
-        pipeline = pipeline->OtherCoordinates();
-        pipeline->MarkUsed(frame_count);
+    constexpr size_t MaxVariants = 8;
+    const auto headers{pipeline->ReadRectTextureHeaders(*maxwell3d, *gpu_memory)};
+    if (headers.Fit(headers.AllRect())) {
+        return pipeline;
     }
-    return pipeline->IsBuilt() ? pipeline : BuiltPipeline(pipeline);
+    const auto variants{pipeline->CoordinateVariants()};
+    const auto it{std::ranges::find_if(
+        variants, [&](const auto& candidate) { return headers.Fit(candidate.rect); })};
+    GraphicsPipeline* variant{};
+    if (it != variants.end()) {
+        variant = it->pipeline.get();
+    } else if (variants.size() < MaxVariants) {
+        LOG_INFO(Render_Vulkan,
+                 "Translating graphics pipeline {:016x} again: a texture it samples at pixel "
+                 "coordinates has normalized ones now",
+                 graphics_key.Hash());
+        variant = pipeline->AddCoordinateVariant(
+            headers.rect, CreateGraphicsPipeline(&pipeline->MappedPointers(), false));
+        if (variant != nullptr) {
+            variant->SetDepthFeedback(CurrentDepthFeedback());
+        }
+    }
+    if (variant == nullptr) {
+        return pipeline;
+    }
+    variant->MarkUsed(frame_count);
+    return variant->IsBuilt() ? variant : BuiltPipeline(variant);
 }
 
 GraphicsPipeline* PipelineCache::LookupGraphicsPipeline(bool key_unchanged) {

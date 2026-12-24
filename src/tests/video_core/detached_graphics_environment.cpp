@@ -370,9 +370,15 @@ TEST_CASE("A texture sampled at pixel coordinates changes to normalized ones aft
         Shader::Optimization::TexturePass(env, program, host);
         return Translation{program.info, !(sample.Inst()->Arg(1) == coords)};
     };
+    const auto read_headers = [&](const Translation& translation) {
+        VideoCommon::RectTextureHeaders headers;
+        VideoCommon::ReadRectTextureHeaders(headers, translation.info, *fixture.maxwell3d,
+                                            *fixture.memory, 0);
+        return headers;
+    };
     const auto changed = [&](const Translation& translation) {
-        return VideoCommon::RectTexturesChanged(translation.info, *fixture.maxwell3d,
-                                                *fixture.memory, 0);
+        const auto headers = read_headers(translation);
+        return !headers.Fit(headers.AllRect());
     };
 
     write_header(FirstSlot, false, 0x1000);
@@ -401,4 +407,22 @@ TEST_CASE("A texture sampled at pixel coordinates changes to normalized ones aft
     bind(FirstSlot);
     write_header(FirstSlot, false, 0x1000);
     CHECK_FALSE(changed(first));
+}
+
+TEST_CASE("Each mix of pixel and normalized coordinates needs a translation of its own",
+          "[shader_environment][rect_textures]") {
+    // Two textures the first translation sampled at pixel coordinates
+    using Headers = VideoCommon::RectTextureHeaders;
+    const Headers both{.count = 2, .rect = 0b11, .bound = 0b11};
+    const Headers first{.count = 2, .rect = 0b01, .bound = 0b11};
+    const Headers none{.count = 2, .rect = 0b00, .bound = 0b11};
+    const Headers first_and_null{.count = 2, .rect = 0b01, .bound = 0b01};
+    CHECK(both.Fit(both.AllRect()));
+    CHECK_FALSE(first.Fit(first.AllRect()));
+    CHECK_FALSE(first.Fit(none.rect));
+    CHECK(first.Fit(first.rect));
+    CHECK_FALSE(none.Fit(first.rect));
+    CHECK(first_and_null.Fit(both.rect));
+    CHECK(first_and_null.Fit(first.rect));
+    CHECK_FALSE(first_and_null.Fit(none.rect));
 }
