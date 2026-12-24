@@ -195,6 +195,15 @@ TEST_CASE("A shader's typeless store to an sRGB image keeps the values it wrote"
         .image_extent = {8, 8, 1},
     };
     image.DownloadMemory(map, std::array{copy});
+    scheduler.Record([](Vulkan::vk::CommandBuffer cmdbuf) {
+        static constexpr VkMemoryBarrier host_read{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                               host_read);
+    });
     scheduler.Finish();
 
     std::array<u8, 4> stored{};
