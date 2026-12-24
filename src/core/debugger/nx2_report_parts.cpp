@@ -267,7 +267,11 @@ json ModFilesReport(std::span<const FileSys::Patch> patches, const FileSys::Virt
         } else if (const auto cheat =
                        std::ranges::find(cheats, patch.name, &FileSys::VfsFile::GetName);
                    cheat != cheats.end()) {
-            files[Redact(patch.name)] = (*cheat)->GetSize();
+            complete = room != 0;
+            if (complete) {
+                --room;
+                files[Redact(patch.name)] = (*cheat)->GetSize();
+            }
         } else {
             continue;
         }

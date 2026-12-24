@@ -393,9 +393,11 @@ Scheduler::FrameMark Scheduler::NextFrameMark() {
 
 void Scheduler::MarkFrameEnd(u64 frame, FrameMark mark) {
     JoinRecorders();
-    Record([this, frame, mark](vk::CommandBuffer) {
+    // The worker submits late frames back to back, so its own clock can't tell how long one took.
+    Record([this, frame, mark, now_ns = Common::Nx2Activity::NowNs()](vk::CommandBuffer) {
         trace_frame_end = frame;
         trace_frame_mark = mark;
+        trace_frame_end_ns = now_ns;
     });
 }
 
@@ -1405,7 +1407,7 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
             if (trace_gpu_sampling) {
                 trace_gpu_pending = true;
                 trace_gpu_sampling = false;
-                trace_sample_end_ns = Common::Nx2Activity::NowNs();
+                trace_sample_end_ns = trace_frame_end_ns;
                 // A start mark while sampling means the end mark was lost: the sample spans
                 // more than one frame.
                 trace_gpu_publish = trace_frame_mark != FrameMark::Start;
@@ -1415,7 +1417,7 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
                 (trace_frame_mark == FrameMark::Start ||
                  trace_gpu_rate.Ready(std::chrono::steady_clock::now()))) {
                 trace_sample_frame = trace_frame_end + 1;
-                trace_sample_begin_ns = Common::Nx2Activity::NowNs();
+                trace_sample_begin_ns = trace_frame_end_ns;
                 trace_gpu_sampling = true;
             }
             trace_frame_end = 0;

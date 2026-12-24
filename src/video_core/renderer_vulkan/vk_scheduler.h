@@ -892,6 +892,7 @@ private:
     /// The pending sample covers exactly one frame, so its busy time can be shown.
     bool trace_gpu_publish{};
 
+    s64 trace_frame_end_ns{};
     s64 trace_sample_begin_ns{};
     s64 trace_sample_end_ns{};
 

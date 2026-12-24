@@ -271,10 +271,13 @@ TEST_CASE("A report's mod file list is capped", "[core][nx2_report]") {
     SCOPE_EXIT {
         loop->DeleteSubdirectory("loop");
     };
+    patches.push_back(Mod("cheat_late.txt", true, "somewhere"));
     const auto root = std::make_shared<FileSys::VectorVfsDirectory>(
-        std::vector<FileSys::VirtualFile>{}, std::move(mods));
+        std::vector<FileSys::VirtualFile>{
+            std::make_shared<FileSys::VectorVfsFile>(std::vector<u8>{}, "cheat_late.txt")},
+        std::move(mods));
     const auto report = Core::Nx2Debug::ModFilesReport(patches, root, nullptr);
-    REQUIRE(report.size() == 7);
+    REQUIRE(report.size() == 8);
     size_t total = 0;
     for (const auto& mod : report) {
         total += mod["files"].size();
@@ -285,6 +288,8 @@ TEST_CASE("A report's mod file list is capped", "[core][nx2_report]") {
     REQUIRE(report[1]["complete"] == false);
     REQUIRE(report[6]["files"].empty());
     REQUIRE(report[6]["complete"] == false);
+    REQUIRE(report[7]["files"].empty());
+    REQUIRE(report[7]["complete"] == false);
 
     const std::vector<FileSys::Patch> looped{Mod("loop", true, "somewhere")};
     const auto holder = std::make_shared<FileSys::VectorVfsDirectory>(
