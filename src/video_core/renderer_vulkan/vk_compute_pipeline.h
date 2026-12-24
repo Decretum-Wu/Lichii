@@ -152,7 +152,7 @@ public:
     [[nodiscard]] bool CanReplaceOcarinaUpscale() const;
 
     bool IsBound() const noexcept {
-        return static_cast<bool>(pipeline);
+        return Handle() != VK_NULL_HANDLE;
     }
 
     [[nodiscard]] u64 ShaderHash() const noexcept {
@@ -218,6 +218,20 @@ private:
     /// Builds the pipeline once, on whichever thread gets here first.
     void RunBuild();
 
+    /// The driver pipeline to bind: the quick one until the build finishes.
+    [[nodiscard]] VkPipeline Handle() const noexcept {
+        return IsBuilt() ? *pipeline : *quick_pipeline;
+    }
+
+    /// Scheduler thread, for a dispatch that must not be skipped: builds the pipeline without
+    /// driver optimizations here, while the optimized build goes on elsewhere.
+    /// @return False when the dispatch has to wait for the build instead.
+    bool BuildQuick();
+
+    [[nodiscard]] VkPipelineCreateFlags CreateFlags() const;
+
+    [[nodiscard]] vk::Pipeline CreateDriverPipeline(VkPipelineCreateFlags flags, bool quick) const;
+
     /// Configure's tail, once the buffer entries are queued: image descriptors, descriptor
     /// memory and the binding.
     ConfigureResult FinishConfigure(Scheduler& scheduler, TextureCache& texture_cache,
@@ -259,6 +273,11 @@ private:
     VkPipelineLayout pipeline_layout{}; ///< Owned by the PipelineLayoutCache
     vk::DescriptorUpdateTemplate descriptor_update_template;
     vk::Pipeline pipeline;
+    /// Written and read on the scheduler thread only.
+    vk::Pipeline quick_pipeline;
+    /// Guarded by build_mutex: spv_module is made, and a quick build is reading it.
+    bool spv_ready{};
+    bool quick_building{};
 
     std::function<void()> build_task;
     std::atomic_bool build_claimed{false};
