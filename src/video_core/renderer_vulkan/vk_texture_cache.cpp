@@ -1803,8 +1803,7 @@ VkImageView TextureCacheRuntime::ResolveColorFeedback(const ImageView& sampled,
         if (!candidate.used_this_frame && scheduler.IsFree(candidate.tick) &&
             candidate.format == format && candidate.size == extent &&
             candidate.swizzle.r == swizzle.r && candidate.swizzle.g == swizzle.g &&
-            candidate.swizzle.b == swizzle.b &&
-            candidate.swizzle.a == swizzle.a) {
+            candidate.swizzle.b == swizzle.b && candidate.swizzle.a == swizzle.a) {
             snapshot = &candidate;
             break;
         }
