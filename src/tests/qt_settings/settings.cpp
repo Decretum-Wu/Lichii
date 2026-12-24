@@ -36,9 +36,11 @@
 #include "frontend_common/profile_import.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
+#include "input_common/drivers/keyboard.h"
 #include "input_common/main.h"
 #include "lichii/bug_report_dialog.h"
 #include "lichii/bug_report_privacy_dialog.h"
+#include "lichii/hotkeys.h"
 #include "lichii/util/controller_navigation.h"
 #include "lichii/configuration/shared_widget.h"
 #include "lichii/spotlight/fullscreen_hint.h"
@@ -169,6 +171,77 @@ private slots:
         tap(SDL_GAMEPAD_BUTTON_START);
         QCoreApplication::processEvents();
         QCOMPARE(actions, QList<A>{A::Confirm});
+    }
+
+    void HeldControllerHotkeyFiresOnce() {
+        InputCommon::InputSubsystem input;
+        input.Initialize();
+        SCOPE_EXIT {
+            input.Shutdown();
+        };
+        Core::HID::EmulatedController controller(Core::HID::NpadIdType::Player1);
+        const auto bind = [&](Settings::NativeButton::Values button, Qt::Key key) {
+            controller.SetButtonParam(
+                button, Common::ParamPackage{InputCommon::GenerateKeyboardParam(key)});
+        };
+        bind(Settings::NativeButton::Screenshot, Qt::Key_P);
+        bind(Settings::NativeButton::A, Qt::Key_C);
+        ControllerShortcut shortcut(&controller);
+        shortcut.SetKey(std::string("Screenshot"));
+        QSignalSpy activated(&shortcut, &ControllerShortcut::Activated);
+        auto* const keyboard = input.GetKeyboard();
+
+        keyboard->PressKey(Qt::Key_P);
+        QCOMPARE(activated.size(), 1);
+        for (int i = 0; i < 10; ++i) {
+            keyboard->PressKey(Qt::Key_C);
+            keyboard->ReleaseKey(Qt::Key_C);
+        }
+        QCOMPARE(activated.size(), 1);
+
+        keyboard->ReleaseKey(Qt::Key_P);
+        keyboard->PressKey(Qt::Key_P);
+        QCOMPARE(activated.size(), 2);
+
+        // A hotkey can open the settings, so its button may be released while they are open.
+        controller.EnableConfiguration();
+        keyboard->ReleaseKey(Qt::Key_P);
+        controller.DisableConfiguration();
+        keyboard->PressKey(Qt::Key_P);
+        QCOMPARE(activated.size(), 3);
+        keyboard->ReleaseKey(Qt::Key_P);
+    }
+
+    void ControllerHotkeyCombinationRepeatsPerPress() {
+        InputCommon::InputSubsystem input;
+        input.Initialize();
+        SCOPE_EXIT {
+            input.Shutdown();
+        };
+        Core::HID::EmulatedController controller(Core::HID::NpadIdType::Player1);
+        const auto bind = [&](Settings::NativeButton::Values button, Qt::Key key) {
+            controller.SetButtonParam(
+                button, Common::ParamPackage{InputCommon::GenerateKeyboardParam(key)});
+        };
+        bind(Settings::NativeButton::Home, Qt::Key_H);
+        bind(Settings::NativeButton::DUp, Qt::Key_Up);
+        bind(Settings::NativeButton::A, Qt::Key_C);
+        ControllerShortcut shortcut(&controller);
+        shortcut.SetKey(std::string("Home+Dpad_Up"));
+        QSignalSpy activated(&shortcut, &ControllerShortcut::Activated);
+        auto* const keyboard = input.GetKeyboard();
+
+        // Volume Up: Home stays held and every press of Up counts.
+        keyboard->PressKey(Qt::Key_H);
+        QCOMPARE(activated.size(), 0);
+        for (int i = 1; i <= 3; ++i) {
+            keyboard->PressKey(Qt::Key_Up);
+            QCOMPARE(activated.size(), i);
+            keyboard->PressKey(Qt::Key_C);
+            keyboard->ReleaseKey(Qt::Key_C);
+            QCOMPARE(activated.size(), i);
+            keyboard->ReleaseKey(Qt::Key_Up);
+        }
     }
 
     void BigPictureDefaults() {
