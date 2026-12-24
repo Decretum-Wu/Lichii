@@ -105,6 +105,13 @@ struct TestRuntime {
         staging.assign(download_staging_offset + size, download_staging_fill);
         return {staging, download_staging_offset};
     }
+    std::optional<TestAsyncBuffer> TryDownloadStagingBuffer(size_t size) {
+        if (no_download_memory) {
+            ++refused_downloads;
+            return std::nullopt;
+        }
+        return DownloadStagingBuffer(size, true);
+    }
     void FreeDeferredStagingBuffer(TestAsyncBuffer&) {
         if (separate_downloads) {
             REQUIRE(reserved_downloads > 0);
@@ -150,6 +157,8 @@ struct TestRuntime {
     bool immediate_staging{};
     bool immediate_downloads{};
     bool staging_throws{};
+    bool no_download_memory{};
+    u32 refused_downloads{};
     u32 transitions{};
     u32 defined_calls{};
     bool defined_may_allocate{};
@@ -537,6 +546,17 @@ struct TextureCacheTestAccess {
     static void CollectOutOfMemory(C& cache) {
         cache.frame_tick += 1000;
         cache.RunGarbageCollector(true, false);
+    }
+    /// The write-back of `overlap` that making `made` over it starts.
+    template <class C>
+    static void WriteBackOverlap(C& cache, ImageId made, ImageId overlap) {
+        cache.join_bad_overlap_ids.assign(1, overlap);
+        cache.WriteBackBadOverlaps(made);
+        cache.join_bad_overlap_ids.clear();
+    }
+    template <class C>
+    static size_t WaitingWritebacks(const C& cache) {
+        return cache.async_overlap_downloads.size();
     }
     template <class C>
     static void PollWritebacks(C& cache) {
@@ -2048,6 +2068,93 @@ TEST_CASE("The collector writes its victims back after one GPU wait",
         for (size_t i = 0; i < ids.size(); ++i) {
             CHECK(Access::ImagesIn(cache, 0x10000 + i * GuestSize, GuestSize) == 1);
         }
+    }
+}
+
+TEST_CASE("Without memory for staging, the collector keeps what it can't write back",
+          "[video_core][texture_cache][collector_writeback]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    f.runtime.allow_finish = true;
+    f.runtime.separate_downloads = true;
+    const auto info = MakeInfo();
+    constexpr size_t GuestSize = 0x4000;
+    std::array<VideoCommon::ImageId, 3> ids{};
+    for (size_t i = 0; i < ids.size(); ++i) {
+        ids[i] = Access::Insert(cache, info, 0x100000 + i * GuestSize, 0x10000 + i * GuestSize);
+        const auto size = Access::Image(cache, ids[i]).unswizzled_size_bytes;
+        Access::WriteGpu(cache, ids[i], std::vector<u8>(size, 0xA1));
+    }
+    const auto guest_filled = [&](u8 value) {
+        return std::all_of(f.bytes, f.bytes + ids.size() * GuestSize,
+                           [value](u8 byte) { return byte == value; });
+    };
+
+    f.runtime.no_download_memory = true;
+    REQUIRE_NOTHROW(Access::CollectOutOfMemory(cache));
+    // Each failed request waits for the GPU, so the others aren't tried.
+    CHECK(f.runtime.refused_downloads == 1);
+    CHECK(f.runtime.reserved_downloads == 0);
+    CHECK(Access::ImagesIn(cache, 0x10000, ids.size() * GuestSize) == ids.size());
+    CHECK(guest_filled(0));
+
+    f.runtime.no_download_memory = false;
+    Access::CollectOutOfMemory(cache);
+    CHECK(Access::ImagesIn(cache, 0x10000, ids.size() * GuestSize) == 0);
+    CHECK(guest_filled(0xA1));
+}
+
+TEST_CASE("Without memory for staging, an overlapped image goes without its write-back",
+          "[video_core][texture_cache][collector_writeback]") {
+    const u64 program_id = Settings::GetCurrentProgramID();
+    const bool ampere = Tegra::g_nx2_ampere.load();
+    SCOPE_EXIT {
+        Settings::SetCurrentProgramID(program_id);
+        Tegra::g_nx2_ampere = ampere;
+    };
+    Settings::SetCurrentProgramID(
+        VideoCommon::WritebackSwitches::KirbyForgottenLandNs2eProgramId);
+    Tegra::g_nx2_ampere = true;
+    Fixture f;
+    auto& cache = *f.cache;
+    f.runtime.allow_finish = true;
+    f.runtime.separate_downloads = true;
+    constexpr size_t GuestSize = 0x4000;
+    const auto id = Access::Insert(cache, MakeInfo(), 0x100000, 0x10000);
+    Access::WriteGpu(cache, id,
+                     std::vector<u8>(Access::Image(cache, id).unswizzled_size_bytes, 0xA1));
+    Access::Image(cache, id).flags |= VideoCommon::ImageFlagBits::BadOverlap;
+    const auto guest_filled = [&](u8 value) {
+        return std::all_of(f.bytes, f.bytes + GuestSize,
+                           [value](u8 byte) { return byte == value; });
+    };
+
+    SECTION("The collector drops it") {
+        f.runtime.no_download_memory = true;
+        REQUIRE_NOTHROW(Access::CollectOutOfMemory(cache));
+        CHECK(f.runtime.refused_downloads == 1);
+        CHECK(Access::WaitingWritebacks(cache) == 0);
+        CHECK(Access::ImagesIn(cache, 0x10000, GuestSize) == 0);
+        CHECK(Access::IsStale(cache, 0x10000, GuestSize));
+        CHECK(guest_filled(0));
+    }
+    SECTION("The collector writes it back with memory") {
+        Access::CollectOutOfMemory(cache);
+        CHECK(Access::WaitingWritebacks(cache) == 1);
+        CHECK(Access::ImagesIn(cache, 0x10000, GuestSize) == 0);
+        f.runtime.completed_tick = f.runtime.current_tick;
+        Access::PollWritebacks(cache);
+        CHECK(guest_filled(0xA1));
+        CHECK(f.runtime.reserved_downloads == 0);
+    }
+    SECTION("An image made over it is made without it") {
+        const auto made = Access::Insert(cache, MakeInfo(), 0x100000, 0x10000);
+        f.runtime.no_download_memory = true;
+        REQUIRE_NOTHROW(Access::WriteBackOverlap(cache, made, id));
+        REQUIRE_NOTHROW(Access::WriteBackOverlap(cache, made, id));
+        CHECK(f.runtime.refused_downloads == 1);
+        CHECK(Access::WaitingWritebacks(cache) == 0);
+        CHECK(Access::ImagesIn(cache, 0x10000, GuestSize) == 2);
     }
 }
 

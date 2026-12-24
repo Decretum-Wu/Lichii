@@ -343,7 +343,6 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
     // was made again, the outfit, blade or enemy drew zeros (black) or, before the image
     // loaded stale pages, leftover host memory (rainbow noise). Download them, all with one
     // wait, oldest modification first so the newest data wins where they overlap.
-    using DownloadMap = decltype(runtime.DownloadStagingBuffer(size_t{}));
     struct OverlapDownload {
         u64 tick;
         GPUVAddr gpu_addr;
@@ -378,6 +377,9 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
         }
         const bool must_download =
             IsDownloadable(image) && False(image.flags & ImageFlagBits::BadOverlap);
+        if (must_download && frame_tick < download_oom_retry_frame) {
+            return false;
+        }
         if (out_must_download != nullptr) {
             *out_must_download = must_download;
         }
@@ -544,21 +546,24 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
         // Room first: once the buffer is reserved, nothing but the copy may throw before the
         // entry that gives it back is queued.
         pending_write_backs.reserve(pending_write_backs.size() + 1);
-        auto map = [&] {
-            try {
-                return runtime.DownloadStagingBuffer(image.unswizzled_size_bytes, true);
-            } catch (...) {
-                // No staging memory while the batch holds its own: write the batch back, which
-                // gives its buffers back, and try once more with this image alone.
-                if (pending_write_backs.empty()) {
-                    throw;
+        auto map = [&]() -> std::optional<DownloadMap> {
+            if (!pending_write_backs.empty()) {
+                try {
+                    return runtime.DownloadStagingBuffer(image.unswizzled_size_bytes, true);
+                } catch (...) {
+                    // No staging memory while the batch holds its own: write the batch back, which
+                    // gives its buffers back, and try once more with this image alone.
                 }
+                FlushWriteBacks();
             }
-            FlushWriteBacks();
-            return runtime.DownloadStagingBuffer(image.unswizzled_size_bytes, true);
+            return TryDownloadStagingBuffer(image.unswizzled_size_bytes);
         }();
+        if (!map) {
+            // The image stays for a later pass.
+            return;
+        }
         PendingWriteBack& queued = pending_write_backs.emplace_back(
-            PendingWriteBack{image_id, std::move(copies), std::move(map), DeleteReason()});
+            PendingWriteBack{image_id, std::move(copies), std::move(*map), DeleteReason()});
         // Queued first, so the guard above gives the buffer back if the copy throws.
         image.DownloadMemory(queued.map, queued.copies);
         pending_write_back_bytes += image.unswizzled_size_bytes;
@@ -601,14 +606,17 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
                 IsDownloadable(image) && HasGuestRange(image);
             const bool covered =
                 overlap_writeback && OverlapHasNewerData(image_id, image, keep, &keep_ticks);
+            // Deferred also when waiting: a later image's synchronous download in this pass
+            // finishes the GPU work, after which the pool would hand this buffer out again.
+            std::optional<DownloadMap> map;
             if (overlap_writeback && !covered) {
+                map = TryDownloadStagingBuffer(image.unswizzled_size_bytes);
+            }
+            if (map) {
                 download_queued = true;
                 NoteOverlapWriteback(image);
-                // Deferred also when waiting: a later image's synchronous download in this pass
-                // finishes the GPU work, after which the pool would hand this buffer out again.
-                auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes, true);
                 auto copies = FullDownloadCopies(image.info);
-                image.DownloadMemory(map, copies);
+                image.DownloadMemory(*map, copies);
                 overlap_downloads.push_back(OverlapDownload{
                     .tick = image.modification_tick,
                     .gpu_addr = image.gpu_addr,
@@ -616,7 +624,7 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
                     .size = image.guest_size_bytes,
                     .info = image.info,
                     .copies = std::move(copies),
-                    .map = std::move(map),
+                    .map = std::move(*map),
                     .keep = keep,
                     .keep_ticks = keep_ticks,
                     .address_space = image.address_space,
@@ -1263,7 +1271,6 @@ void TextureCache<P>::WriteBackBadOverlaps(ImageId new_image_id) {
             }
         }
     }
-    using DownloadMap = decltype(runtime.DownloadStagingBuffer(size_t{}));
     if constexpr (std::is_trivially_destructible_v<DownloadMap>) {
         std::vector<ImageId> ids;
         for (const ImageId overlap_id : join_bad_overlap_ids) {
@@ -1307,9 +1314,12 @@ void TextureCache<P>::WriteBackBadOverlaps(ImageId new_image_id) {
                     if (OverlapHasNewerData(id, overlap, keep, &keep_ticks)) {
                         continue;
                     }
-                    auto map = runtime.DownloadStagingBuffer(overlap.unswizzled_size_bytes, true);
+                    auto map = TryDownloadStagingBuffer(overlap.unswizzled_size_bytes);
+                    if (!map) {
+                        break;
+                    }
                     auto copies = FullDownloadCopies(overlap.info);
-                    overlap.DownloadMemory(map, copies);
+                    overlap.DownloadMemory(*map, copies);
                     device_memory.UpdatePagesCachedCount(overlap.cpu_addr,
                                                          overlap.guest_size_bytes, 1);
                     async_overlap_downloads.push_back(AsyncOverlapDownload{
@@ -1319,7 +1329,7 @@ void TextureCache<P>::WriteBackBadOverlaps(ImageId new_image_id) {
                         .size = overlap.guest_size_bytes,
                         .info = overlap.info,
                         .copies = std::move(copies),
-                        .map = map,
+                        .map = std::move(*map),
                         .cancelled = false,
                         .keep = keep,
                         .keep_ticks = keep_ticks,
@@ -1511,7 +1521,6 @@ template <class P>
 bool TextureCache<P>::OverlapWritebacksEnabled() {
     // As RunGarbageCollector and WriteBackBadOverlaps: staging maps that release themselves
     // (OpenGL) cannot wait, so neither writes back there.
-    using DownloadMap = decltype(std::declval<Runtime&>().DownloadStagingBuffer(size_t{}));
     if constexpr (std::is_trivially_destructible_v<DownloadMap>) {
         return WritebackSwitches::AnyWritebackOn();
     }
@@ -4929,6 +4938,23 @@ void TextureCache<P>::DownloadImageIntoBuffer(typename TextureCache<P>::Image* i
         }
     } else {
         image->DownloadMemory(buffer, buffer_offset, copies);
+    }
+}
+
+template <class P>
+auto TextureCache<P>::TryDownloadStagingBuffer(size_t size) -> std::optional<DownloadMap> {
+    if (frame_tick < download_oom_retry_frame) {
+        return std::nullopt;
+    }
+    if constexpr (requires { runtime.TryDownloadStagingBuffer(size); }) {
+        auto map = runtime.TryDownloadStagingBuffer(size);
+        if (!map) {
+            // Each failed request waits for the GPU.
+            download_oom_retry_frame = frame_tick + 60;
+        }
+        return map;
+    } else {
+        return runtime.DownloadStagingBuffer(size, true);
     }
 }
 
