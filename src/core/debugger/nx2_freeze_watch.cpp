@@ -3,8 +3,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <condition_variable>
-#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -13,6 +11,7 @@
 
 #include "common/logging.h"
 #include "common/nx2_sampler.h"
+#include "common/polyfill_thread.h"
 #include "common/thread.h"
 #include "core/debugger/nx2_freeze_watch.h"
 #include "core/debugger/nx2_timed_part.h"
@@ -84,8 +83,9 @@ std::string Describe(const FreezeEvent& event) {
     if (event.kind == FreezeKind::UiFreeze) {
         return fmt::format("{} after {} s", Name(event.kind), event.waited_ns / Second);
     }
-    return fmt::format("{} after {} s, {} s of it with nothing moving; since then {} entries into the "
-                       "game's code, {} KiB read, {} pipelines built, {} GPU ticks, {} GPU commands",
+    return fmt::format("{} after {} s, {} s of it with nothing moving; since then {} entries "
+                       "into the game's code, {} KiB read, {} pipelines built, {} GPU ticks, "
+                       "{} GPU commands",
                        Name(event.kind), event.waited_ns / Second, event.still_ns / Second,
                        event.moved.guest_runs, event.moved.guest_read_bytes / 1024,
                        event.moved.pipelines_built, event.moved.gpu_ticks,
@@ -107,7 +107,8 @@ void Log(const FreezeEvent& event, s64 now_ns) {
     case FreezeEvent::What::Began: {
         const LoadStage load = CurrentLoadStage();
         LOG_WARNING(Core, "Freeze check: would report {}", Describe(event));
-        LOG_WARNING(Core, "Freeze check: loading stage \"{}\" {}/{}, in the game's code: {}, busy now: {}",
+        LOG_WARNING(Core,
+                    "Freeze check: loading stage \"{}\" {}/{}, in the game's code: {}, busy now: {}",
                     load.stage, load.value, load.total, InGuestCode() ? "yes" : "no",
                     RunningNow(now_ns));
         break;
@@ -248,8 +249,6 @@ void FreezeWatch::Run(std::stop_token stop) {
     std::optional<TimedPart<std::string>> stacks;
     s64 session = 0;
     u32 stacks_left = StacksPerSession;
-    std::mutex mutex;
-    std::condition_variable_any wake;
     while (!stop.stop_requested()) {
         const FreezeReading reading = Read(ui_beat_ns.load(std::memory_order_relaxed));
         if (reading.session_start_ns != session) {
@@ -274,8 +273,7 @@ void FreezeWatch::Run(std::stop_token stop) {
                      outcome.error.empty() ? "" : ", ", outcome.error,
                      outcome.value.value_or(std::string{}));
         }
-        std::unique_lock lock{mutex};
-        wake.wait_for(lock, stop, 1s, [] { return false; });
+        Common::StoppableTimedWait(stop, 1s);
     }
 }
 
