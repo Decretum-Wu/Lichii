@@ -353,6 +353,8 @@ private:
     std::vector<std::pair<GPUVAddr, u32>> pass_sampled;
     /// (compute shader hash, image address, format/level/layer) already read back this frame.
     std::vector<std::tuple<u64, GPUVAddr, u32>> dispatch_sampled;
+    /// (image address, draws and dispatches before it) of the presents already read back.
+    std::vector<std::pair<GPUVAddr, u32>> seen_presents;
     /// (shader hash, storage, binding index, device address, size) already recorded this frame.
     std::vector<std::tuple<u64, bool, u32, u64, u32, u32>> seen_buffers;
     /// Content hashes of the buffer files written; writer thread only.

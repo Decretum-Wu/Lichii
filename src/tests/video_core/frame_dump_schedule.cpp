@@ -163,6 +163,22 @@ TEST_CASE("A capture keeps its frame when the game stops presenting", "[frame_du
     CHECK(frozen->error.empty());
     CHECK(summary(temp / "frozen").find(R"("draws":1)") != std::string::npos);
 
+    // The same when the game goes on presenting without drawing.
+    dump.TickFrame();
+    REQUIRE_FALSE(dump.Capturing());
+    dump.Arm({.id = 3, .directory = temp / "still", .sampled = true});
+    dump.TickFrame();
+    dump.NoteDraw({});
+    std::optional<VideoCore::Nx2Debug::CaptureResult> still;
+    for (const auto begin = std::chrono::steady_clock::now();
+         !still && std::chrono::steady_clock::now() - begin < 30s;) {
+        dump.TickFrame();
+        still = VideoCore::Nx2Debug::WaitCapture(3, 16ms);
+    }
+    REQUIRE(still);
+    CHECK(still->error.empty());
+    CHECK(summary(temp / "still").find(R"("draws":1)") != std::string::npos);
+
     // Draws after that are dropped, and the next present lets another capture start.
     dump.NoteDraw({});
     dump.TickFrame();

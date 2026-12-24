@@ -393,6 +393,7 @@ void FrameDump::Arm(VideoCore::Nx2Debug::CaptureRequest request) {
     images = 0;
     pass_framebuffer = nullptr;
     dispatch_sampled.clear();
+    seen_presents.clear();
     seen_buffers.clear();
     written_buffers.clear();
     shader_pipelines.clear();
@@ -751,6 +752,11 @@ void FrameDump::CaptureDispatch(u64 shader_hash, std::span<ImageView* const> wri
 
 void FrameDump::CapturePresent(ImageView& view) {
     if (const auto target = MakeTarget(view, 0)) {
+        const std::pair seen{target->gpu_addr, draws + dispatches};
+        if (std::ranges::find(seen_presents, seen) != seen_presents.end()) {
+            return;
+        }
+        seen_presents.push_back(seen);
         Record(*target, fmt::format("{:04}_present", sequence++),
                fmt::format(R"("kind":"present","after_draws":{})", draws));
     }
@@ -926,16 +932,18 @@ void FrameDump::WriterLoop() {
         {
             std::unique_lock lock{queue_mutex};
             const auto ready = [this] { return !queue.empty() || stop_writer; };
+            if (fallback && queue.empty() &&
+                patience->RanOut(FrameDumpPatience::Clock::now(),
+                                 work.load(std::memory_order_relaxed))) {
+                gave_up.store(true, std::memory_order_relaxed);
+                lock.unlock();
+                WriteSummary(*fallback);
+                fallback.reset();
+                continue;
+            }
             if (!fallback) {
                 queue_ready.wait(lock, ready);
             } else if (!queue_ready.wait_for(lock, std::chrono::milliseconds{250}, ready)) {
-                if (patience->RanOut(FrameDumpPatience::Clock::now(),
-                                     work.load(std::memory_order_relaxed))) {
-                    gave_up.store(true, std::memory_order_relaxed);
-                    lock.unlock();
-                    WriteSummary(*fallback);
-                    fallback.reset();
-                }
                 continue;
             }
             if (queue.empty()) {
