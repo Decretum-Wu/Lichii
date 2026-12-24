@@ -503,6 +503,19 @@ struct TextureCacheTestAccess {
         return cache.JoinImages(info, gpu_addr, cpu_addr);
     }
     template <class C>
+    static void Arm(C& cache, DAddr page) {
+        cache.read_trapped_ranges.Arm(page, 0x1000);
+    }
+    /// Whether the next GPU write to this page would make the core trap reads of it again.
+    template <class C>
+    static bool WouldArm(C& cache, DAddr page) {
+        const bool arms = cache.read_trapped_ranges.Arm(page, 0x1000);
+        if (arms) {
+            cache.read_trapped_ranges.Subtract(page, 0x1000);
+        }
+        return arms;
+    }
+    template <class C>
     static void WriteGpu(C& cache, ImageId id, std::vector<u8> bytes) {
         auto& image = cache.slot_images[id];
         image.gpu_bytes = std::move(bytes);
@@ -1272,6 +1285,73 @@ TEST_CASE("A plain texture array uploads only the layers that are dirty",
     CHECK_FALSE(uploads_by_layer(image));
     image.guest_size_bytes = 64 * 1024 * 1024;
     CHECK(uploads_by_layer(image));
+}
+
+TEST_CASE("A CPU read lands every small GPU-written image on its page",
+          "[video_core][texture_cache][read_trap_page]") {
+    Fixture f;
+    f.runtime.immediate_downloads = true;
+    f.runtime.separate_downloads = true;
+    f.runtime.allow_finish = true;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.size = {4, 4, 1};
+    constexpr DAddr base = 0x10000;
+    constexpr u32 second_offset = 0x400;
+    const auto first = Access::Insert(cache, info, 0x100000, base);
+    const auto second = Access::Insert(cache, info, 0x100000 + second_offset, base + second_offset);
+    const auto write = [&](VideoCommon::ImageId id, u8 value) {
+        Access::WriteGpu(cache, id,
+                         std::vector<u8>(Access::Image(cache, id).unswizzled_size_bytes, value));
+    };
+    // The core drops the trap of the whole page before it asks, so nothing asks again for the
+    // rest of the page.
+    const auto trapped_read = [&](DAddr addr) {
+        const auto area = cache.GetFlushArea(addr, sizeof(u32));
+        if (area && !area->preemtive) {
+            cache.DownloadMemory(area->start_address, area->end_address - area->start_address);
+        }
+    };
+    write(first, 0x11);
+    write(second, 0x22);
+    trapped_read(base);
+    CHECK(f.bytes[0] == 0x11);
+    CHECK(f.bytes[second_offset] == 0x22);
+
+    write(first, 0x33);
+    write(second, 0x44);
+    trapped_read(base);
+    CHECK(f.bytes[0] == 0x33);
+    CHECK(f.bytes[second_offset] == 0x44);
+}
+
+TEST_CASE("A read of an image already copied back lets the next GPU write trap its page",
+          "[video_core][texture_cache][read_trap_landed]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.size = {4, 4, 1};
+    constexpr DAddr base = 0x10000;
+    const auto id = Access::Insert(cache, info, 0x100000, base);
+    const auto bytes = [&](u8 value) {
+        return std::vector<u8>(Access::Image(cache, id).unswizzled_size_bytes, value);
+    };
+    Access::WriteGpu(cache, id, bytes(0x11));
+    // What a GPU write to a tracked image does.
+    Access::Arm(cache, base);
+    REQUIRE_FALSE(Access::WouldArm(cache, base));
+    Access::QueueDownload(cache, id);
+    cache.CommitAsyncFlushes();
+    f.runtime.completed_tick = 1;
+    cache.PopAsyncFlushes();
+    CHECK(f.bytes[0] == 0x11);
+    CHECK(VideoCommon::False(Access::Image(cache, id).flags &
+                             VideoCommon::ImageFlagBits::GpuModified));
+
+    // The core drops its trap, then asks.
+    const auto area = cache.GetFlushArea(base, sizeof(u32));
+    CHECK_FALSE(area.has_value());
+    CHECK(Access::WouldArm(cache, base));
 }
 
 TEST_CASE("Async image downloads and the delete tick both hold the image alive",
