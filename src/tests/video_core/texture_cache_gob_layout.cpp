@@ -4422,3 +4422,24 @@ TEST_CASE("Every image with a fragment shader's state for each pixel follows the
     f.cache->FillImageViews(views, false, true);
     CHECK(count_scaled() == 0);
 }
+
+TEST_CASE("A scaled image sampled while the targets are unscaled still reports its scale",
+          "[video_core][texture_cache][rescaling]") {
+    Fixture f;
+    f.runtime.allow_cpu_uploads = true;
+    SCOPE_EXIT { g_images_scale = false; };
+    g_images_scale = true;
+    const auto id = Access::Insert(*f.cache, MakeInfo(), 0x100000, 0x10000);
+    const auto view = Access::View(*f.cache, id);
+    auto& image = Access::Image(*f.cache, id);
+    const auto reports_scale = [&] {
+        return f.cache->IsRescaling(f.cache->GetImageView(view));
+    };
+    for (const bool targets_scaled : {false, true}) {
+        Access::SetRescaling(*f.cache, targets_scaled);
+        REQUIRE(image.ScaleUp());
+        CHECK(reports_scale());
+        REQUIRE(image.ScaleDown());
+        CHECK_FALSE(reports_scale());
+    }
+}
