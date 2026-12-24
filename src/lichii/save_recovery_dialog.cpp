@@ -440,15 +440,14 @@ void SaveRecoveryDialog::Run(QWidget* parent) {
 
     std::vector<SourceFolder> sources;
     Spotlight::Dialog dialog(parent);
-    dialog.setWindowTitle(D::tr("Recover save data"));
+    dialog.setWindowTitle(D::tr("Some saves aren't linked to a user"));
     const Spotlight::ToolsDialogLayout look(&dialog);
     auto* layout = SetUpCard(dialog, look, u"floppy-disk", Spotlight::Color::Warning(), 760);
-    AddText(
-        *layout, look,
-        D::tr("These save folders aren't linked to a user, so games can't find the saves in them. "
-              "They "
-              "may hold your progress, so don't delete them. Nothing changes until you choose an "
-              "action below. Close any other emulator that uses this folder first."));
+    AddText(*layout, look,
+            D::tr("Lichii found save folders that belong to none of your users. They may hold your "
+                  "game progress, so don't delete them. It's safe to leave them where they are, "
+                  "but games can't find the saves in them.\n\nNothing changes until you choose an "
+                  "action below. Close any other emulator that uses this folder first."));
     auto* folders = new QTreeWidget;
     folders->setHeaderLabels({D::tr("Save folder / game"), D::tr("Last modified")});
     StyleTree(*folders, look);
