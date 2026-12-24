@@ -21,7 +21,7 @@ import (
 )
 
 // readerVersion goes up when a newer reader gets more out of a ZIP. Stored ZIPs are then read again at startup.
-const readerVersion = 2
+const readerVersion = 3
 
 const (
 	bundleFormat     = "lichii-bug-bundle"
