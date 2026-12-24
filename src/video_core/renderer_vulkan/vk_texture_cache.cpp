@@ -7284,14 +7284,12 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
             static u32 logged{};
             if (logged++ < 32) {
                 LOG_ERROR(Render_Vulkan,
-                          "No memory to decode ASTC image {:#x} ({}x{}, {} levels); uploading it "
-                          "again when it is next used",
+                          "No memory to decode ASTC image {:#x} ({}x{}, {} levels); keeping it "
+                          "for a later upload",
                           image.gpu_addr, width, height, levels);
             }
-            image.flags |= VideoCommon::ImageFlagBits::CpuModified;
-            VideoCommon::NoteSamplingChange();
-            TransitionImageLayout(image);
-            return;
+            // Handled by the texture cache, as below.
+            throw std::bad_alloc{};
         }
         if (batch != planned_batch) {
             static u32 batch_logged{};

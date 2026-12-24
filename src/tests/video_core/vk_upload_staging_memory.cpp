@@ -65,6 +65,9 @@ struct UploadMemoryTestAccess {
     static void Refresh(Vulkan::TextureCache& cache, ImageId id) {
         cache.RefreshContents(cache.slot_images[id], id);
     }
+    static u64 Uploads(const Vulkan::TextureCache& cache) {
+        return cache.images_uploaded;
+    }
 };
 
 } // namespace VideoCommon
@@ -79,11 +82,14 @@ std::atomic<bool> lost_device{};
 std::atomic<u32> refusals{};
 // Buffers over this size find no memory.
 std::atomic<VkDeviceSize> largest_buffer{VK_WHOLE_SIZE};
+// So do images only used for storage, as the ones ASTC is decoded into.
+std::atomic<bool> no_storage_images{};
 PFN_vkGetDeviceProcAddr get_device_proc_addr{};
 PFN_vkAllocateMemory allocate_memory{};
 // Image views destroyed: a decode image's go with it.
 std::atomic<u32> views_destroyed{};
 PFN_vkCreateBuffer create_buffer{};
+PFN_vkCreateImage create_image{};
 PFN_vkDestroyImageView destroy_image_view{};
 PFN_vkCmdPipelineBarrier pipeline_barrier{};
 PFN_vkCmdCopyBufferToImage copy_buffer_to_image{};
@@ -124,6 +130,15 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice device, const VkBufferCreat
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
     return create_buffer(device, info, callbacks, buffer);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImageCreateInfo* info,
+                                           const VkAllocationCallbacks* callbacks, VkImage* image) {
+    if (no_storage_images && info->usage == VK_IMAGE_USAGE_STORAGE_BIT) {
+        ++refusals;
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    return create_image(device, info, callbacks, image);
 }
 
 VKAPI_ATTR void VKAPI_CALL DestroyImageView(VkDevice device, VkImageView view,
@@ -194,6 +209,10 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, cons
         create_buffer = reinterpret_cast<PFN_vkCreateBuffer>(function);
         return reinterpret_cast<PFN_vkVoidFunction>(&CreateBuffer);
     }
+    if (std::strcmp(name, "vkCreateImage") == 0) {
+        create_image = reinterpret_cast<PFN_vkCreateImage>(function);
+        return reinterpret_cast<PFN_vkVoidFunction>(&CreateImage);
+    }
     if (std::strcmp(name, "vkDestroyImageView") == 0) {
         destroy_image_view = reinterpret_cast<PFN_vkDestroyImageView>(function);
         return reinterpret_cast<PFN_vkVoidFunction>(&DestroyImageView);
@@ -235,6 +254,7 @@ struct Harness {
         no_memory = false;
         lost_device = false;
         largest_buffer = VK_WHOLE_SIZE;
+        no_storage_images = false;
         watch = {};
     }
 
@@ -570,13 +590,6 @@ TEST_CASE("The texture cache keeps an ASTC array without memory for a layer, and
     const auto array =
         std::make_unique<AstcArray>(VideoCore::Surface::PixelFormat::ASTC_2D_4X4_UNORM, 256, 9, 7);
     REQUIRE_FALSE(array->h.device->IsOptimalAstcSupported());
-    std::vector<u8> expected;
-    {
-        Vulkan::Image whole(*array->h.runtime, array->info, 0x900000, 0);
-        array->Upload(whole, VK_WHOLE_SIZE);
-        expected = array->Download(whole);
-    }
-    array->h.staging->ReleaseMemory();
 
     const auto guest = std::make_unique<GuestTextures>(array->h, array->guest);
     auto& cache = *guest->cache;
@@ -586,12 +599,18 @@ TEST_CASE("The texture cache keeps an ASTC array without memory for a layer, and
     REQUIRE(True(image.flags & VideoCommon::ImageFlagBits::CpuModified));
     array->Watch(image);
 
-    // The guest's bytes fit in the stream buffer, and a layer's blocks take 128 KiB.
+    // The guest's bytes fit in the stream buffer, and a layer's blocks take 128 KiB. The fused pass
+    // needs no decode image, but the whole array's blocks in one buffer.
+    const bool no_decode_image = GENERATE(false, true);
+    CAPTURE(no_decode_image);
     refusals = 0;
-    largest_buffer = 64 << 10;
+    largest_buffer = (no_decode_image ? 128 : 64) << 10;
+    no_storage_images = no_decode_image;
     CHECK_NOTHROW(Access::Refresh(cache, id));
     largest_buffer = VK_WHOLE_SIZE;
+    no_storage_images = false;
     CHECK(refusals != 0);
+    CHECK(Access::Uploads(cache) == 0);
     CHECK(True(image.flags & VideoCommon::ImageFlagBits::CpuModified));
     array->h.scheduler->Finish();
     CHECK(watch.copied_layers.empty());
@@ -599,10 +618,15 @@ TEST_CASE("The texture cache keeps an ASTC array without memory for a layer, and
         watch.layouts, [](VkImageLayout layout) { return layout == VK_IMAGE_LAYOUT_GENERAL; }));
 
     Access::Refresh(cache, id);
+    CHECK(Access::Uploads(cache) == 1);
     CHECK(False(image.flags & VideoCommon::ImageFlagBits::CpuModified));
-    CHECK(array->Download(image) == expected);
+    const std::vector<u8> bytes = array->Download(image);
     CHECK(watch.copied_layers == std::vector<u32>{7});
     CHECK(watch.wrong == 0);
+    // Only now: before, it would leave a decode image to borrow.
+    Vulkan::Image whole(*array->h.runtime, array->info, 0x900000, 0);
+    array->Upload(whole, VK_WHOLE_SIZE);
+    CHECK(bytes == array->Download(whole));
 }
 
 TEST_CASE("An ASTC array whose second batch fails keeps what the first one uses",
