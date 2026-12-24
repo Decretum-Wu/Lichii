@@ -137,7 +137,8 @@ GuestPresents ReadGuestPresents(u64 before_ns) {
     u64 count = newest;
     while (count > 0 && g_nx2_present_times_ns[count % capacity].load(std::memory_order_relaxed) >=
                             before_ns) {
-        if (--count + capacity == newest) {
+        // At 0 every present of the session was looked at, so none is missing.
+        if (--count > 0 && count + capacity == newest) {
             throw std::runtime_error{"the presents of that time are no longer kept"};
         }
     }

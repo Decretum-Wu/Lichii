@@ -343,6 +343,18 @@ TEST_CASE("A replay's presents are those from its start up to its end",
     // From 2001 to 2999: none, so the last is one below the first.
     REQUIRE(before(2'001) + 1 == 3);
     REQUIRE(before(2'999) == 2);
+    // A ring that is exactly full still has every present of the session. One more present and the
+    // first one is gone.
+    for (u64 present = 1; present <= ring.size(); ++present) {
+        ring[present % ring.size()] = present * 1'000;
+    }
+    count = ring.size();
+    REQUIRE(before(1'000) == 0);
+    REQUIRE(before(1'001) == 1);
+    ring[1] = (ring.size() + 1) * 1'000;
+    count = ring.size() + 1;
+    REQUIRE(before(2'001) == 2);
+    REQUIRE_THROWS_AS(before(2'000), std::runtime_error);
     // The end is found after the ring was filled again, as long as it is still in there.
     for (u64 present = 1; present <= 5000; ++present) {
         ring[present % ring.size()] = present * 1'000;
@@ -631,6 +643,8 @@ TEST_CASE("Debug input steps parse buttons, sticks and frames", "[core][nx2_debu
     REQUIRE(idle.input.buttons == Core::HID::NpadButton::None);
     for (const json& bad : {json{{"buttons", {"A"}}}, json{{"frames", 0}}, json{{"frames", 36001}},
                             json{{"frames", 1}, {"buttons", {"Home"}}},
+                            json{{"frames", 1}, {"buttons", "A"}},
+                            json{{"frames", 1}, {"buttons", json::object({{"first", "A"}})}},
                             json{{"frames", 1}, {"stick_l", {0, 0}}},
                             json{{"frames", 1}, {"left_stick", {1.5, 0}}},
                             json{{"frames", 1}, {"right_stick", {0}}}, json::array()}) {
@@ -682,6 +696,8 @@ TEST_CASE("Debug replay steps refuse bad input", "[core][nx2_debug_server]") {
           one(json{{"frames", 1}}), one(json{{"seconds", 0}}), one(json{{"seconds", -1}}),
           one(json{{"seconds", 0.0005}}), one(json{{"seconds", "1"}}),
           one(json{{"seconds", 600.5}}), one(json{{"seconds", 1}, {"buttons", {"Home"}}}),
+          one(json{{"seconds", 1}, {"buttons", "A"}}),
+          one(json{{"seconds", 1}, {"buttons", json::object({{"first", "A"}})}}),
           one(json{{"seconds", 1}, {"left_stick", {1.5, 0}}}),
           json::array({json{{"seconds", 400}}, json{{"seconds", 400}}})}) {
         CAPTURE(bad.dump());

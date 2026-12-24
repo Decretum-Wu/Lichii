@@ -1148,7 +1148,11 @@ HID::InjectedInput ParseHeldInput(const json& step, std::string_view length_key)
         }
     }
     HID::InjectedInput result{};
-    for (const json& button : step.value("buttons", json::array())) {
+    const json buttons = step.value("buttons", json::array());
+    if (!buttons.is_array()) {
+        throw std::runtime_error{"buttons must be an array"};
+    }
+    for (const json& button : buttons) {
         const std::string text = button.is_string() ? button.get<std::string>() : button.dump();
         const auto it = std::ranges::find(INPUT_BUTTONS, std::string_view{text},
                                           &std::pair<std::string_view, HID::NpadButton>::first);
