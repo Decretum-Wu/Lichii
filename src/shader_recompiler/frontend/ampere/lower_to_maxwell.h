@@ -447,6 +447,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
         // Ampere bindless constant buffer operand (`cx[URn][offset]`, bit 91 set).
         // The 64-bit descriptor in URn..URn+1 packs (gpu_va >> 4) in bits 0..44 and (size >> 4)
         // in bits 45..62. Decode the 49-bit GPU VA into scratch R248..R249 and load via LDG.E.
+        // Only the load takes the guard: a guarded decode puts a phi behind every step of the
+        // address, which hides the descriptor from GlobalMemoryToStorageBufferPass.
         const auto emit_bindless_cbuf = [&](u32 ur_index, u32 byte_offset, u32 target, u32 width) {
             if (ur_index >= 63 || (ur_index & 1) != 0 || insn.Bits(54, 5) != 0) {
                 return false;
@@ -460,12 +462,12 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             if (ur_lo == ~0U || ur_hi == ~0U || ur_lo == 255 || ur_hi == 255) {
                 return false;
             }
-            emit(0x0400000000000000ULL | predicate | 249 | (u64{ur_hi} << 8) | (u64{0x1fff} << 20));
-            emit(0x3848000000000000ULL | predicate | 249 | (u64{249} << 8) | (u64{4} << 20));
-            emit(0x3828000000000000ULL | predicate | 248 | (u64{ur_lo} << 8) | (u64{28} << 20));
-            emit(0x5c40000000000000ULL | predicate | 249 | (u64{249} << 8) | (u64{248} << 20) |
+            emit(0x0400000000070000ULL | 249 | (u64{ur_hi} << 8) | (u64{0x1fff} << 20));
+            emit(0x3848000000070000ULL | 249 | (u64{249} << 8) | (u64{4} << 20));
+            emit(0x3828000000070000ULL | 248 | (u64{ur_lo} << 8) | (u64{28} << 20));
+            emit(0x5c40000000070000ULL | 249 | (u64{249} << 8) | (u64{248} << 20) |
                  (u64{1} << 41) | (u64{7} << 48));
-            emit(0x3848000000000000ULL | predicate | 248 | (u64{ur_lo} << 8) | (u64{4} << 20));
+            emit(0x3848000000070000ULL | 248 | (u64{ur_lo} << 8) | (u64{4} << 20));
             emit(0xeed0000000000000ULL | predicate | target | (u64{248} << 8) |
                  (u64{byte_offset} << 20) | (u64{1} << 45) | (u64{width} << 48));
             return true;
