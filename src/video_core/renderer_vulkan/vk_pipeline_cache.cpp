@@ -1276,9 +1276,19 @@ GraphicsPipeline* PipelineCache::PipelineForRectTextures(GraphicsPipeline* pipel
     if (headers.Fit(headers.AllRect())) {
         return pipeline;
     }
+    // A variant can sample more textures at pixel coordinates than the first translation did.
+    const auto fits{[&](const GraphicsPipeline::CoordinateVariant& candidate) {
+        if (!headers.Fit(candidate.rect)) {
+            return false;
+        }
+        if (!candidate.pipeline || !candidate.pipeline->SamplesRectTextures()) {
+            return true;
+        }
+        const auto own{candidate.pipeline->ReadRectTextureHeaders(*maxwell3d, *gpu_memory)};
+        return own.Fit(own.AllRect());
+    }};
     const auto variants{pipeline->CoordinateVariants()};
-    const auto it{std::ranges::find_if(
-        variants, [&](const auto& candidate) { return headers.Fit(candidate.rect); })};
+    const auto it{std::ranges::find_if(variants, fits)};
     GraphicsPipeline* variant{};
     if (it != variants.end()) {
         variant = it->pipeline.get();
