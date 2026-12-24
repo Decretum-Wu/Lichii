@@ -10,10 +10,12 @@ add_executable(qt_settings_tests
     ../../lichii/configuration/configuration_shared.cpp
     ../../lichii/configuration/shared_widget.cpp
     ../../lichii/game/search_field.cpp
+    ../../lichii/libqt_common.cpp
     ../../lichii/sent_reports.cpp
     ../../lichii/spotlight/confirm.cpp
     ../../lichii/spotlight/dialog.cpp
     ../../lichii/spotlight/dither.cpp
+    ../../lichii/spotlight/file_picker.cpp
     ../../lichii/spotlight/fullscreen_hint.cpp
     ../../lichii/spotlight/menu.cpp
     ../../lichii/spotlight/quick_settings.cpp
@@ -23,6 +25,7 @@ add_executable(qt_settings_tests
     ../../lichii/spotlight/theme.cpp
     ../../lichii/spotlight/top_bar.cpp
     ../../lichii/spotlight/widgets.cpp
+    ../../lichii/updater/update_dialog.cpp
     ../../lichii/util/controller_navigation.cpp
     ../../../dist/qt_themes/lichii/spotlight.qrc
 )

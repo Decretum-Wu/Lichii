@@ -29,6 +29,7 @@
 #include <SDL3/SDL.h>
 #include "common/fs/path_util.h"
 #include "common/fs/profile_migration.h"
+#include "common/net/net.h"
 #include "common/scope_exit.h"
 #include <QTextLayout>
 #include "common/settings.h"
@@ -41,12 +42,15 @@
 #include "lichii/bug_report_privacy_dialog.h"
 #include "lichii/util/controller_navigation.h"
 #include "lichii/configuration/shared_widget.h"
+#include "lichii/spotlight/big_picture.h"
 #include "lichii/spotlight/fullscreen_hint.h"
 #include "lichii/spotlight/quick_settings.h"
 #include "lichii/spotlight/settings_page.h"
 #include "qt_common/config/qt_config.h"
 #include "qt_common/config/uisettings.h"
+#include "tests/qt_text_contrast.h"
 #include "lichii/spotlight/theme.h"
+#include "lichii/updater/update_dialog.h"
 
 namespace {
 
@@ -375,6 +379,44 @@ private slots:
         setting.SetValue(true);
         QtConfig reloaded{"qt-config", Config::ConfigType::GlobalConfig};
         QVERIFY(!setting.GetValue());
+    }
+
+    void UpdateDialogReadable_data() {
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<bool>("big_picture");
+        QTest::newRow("dark") << false << false;
+        QTest::newRow("light") << true << false;
+        QTest::newRow("dark, Big Picture") << false << true;
+        QTest::newRow("light, Big Picture") << true << true;
+    }
+
+    void UpdateDialogReadable() {
+        QFETCH(bool, light);
+        QFETCH(bool, big_picture);
+        const bool old_light = Spotlight::IsLight();
+        const bool old_big_picture = Spotlight::IsBigPictureActive();
+        SCOPE_EXIT {
+            Spotlight::SetLight(old_light);
+            Spotlight::SetBigPictureActive(old_big_picture);
+        };
+        Spotlight::SetLight(light);
+        Spotlight::SetBigPictureActive(big_picture);
+
+        Common::Net::Release release{};
+        release.title = "Build 900";
+        release.tag = "nx2-build-900";
+        release.html_url = "https://example.invalid/release";
+        release.body = "Plain text of the release notes.\n\n- One fix\n";
+        UpdateDialog dialog(release, false, QStringLiteral("Build 899"));
+        dialog.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+        for (const char* name : {"body", "url", "notesTitle"}) {
+            const auto* const widget = dialog.findChild<QWidget*>(QLatin1String(name));
+            QVERIFY(widget && widget->isVisible());
+            const double contrast = TextContrast(dialog, *widget);
+            QVERIFY2(contrast >= 4.5,
+                     qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(name)).arg(contrast)));
+        }
     }
 
     void WindowsChineseFallbackFont() {
