@@ -2549,6 +2549,68 @@ TEST_CASE("Xenoblade hints the rest of its colour formats in the Maxwell GOB ord
     CHECK_FALSE(CoversGuestRange(0x1100, 0x2000, 0x1000, 0x100));
 }
 
+TEST_CASE("Skyrim's textures are read in the order its headers ask for",
+          "[video_core][texture_cache][gob_layout]") {
+    using namespace Tegra::Texture;
+    const u64 saved_program_id = Settings::GetCurrentProgramID();
+    const bool saved_ampere = Tegra::g_nx2_ampere;
+    SCOPE_EXIT {
+        Settings::SetCurrentProgramID(saved_program_id);
+        Tegra::g_nx2_ampere = saved_ampere;
+    };
+    Tegra::g_nx2_ampere = true;
+    constexpr u64 program_id = 0x04008C6024BB4000ULL;
+    Settings::SetCurrentProgramID(program_id);
+
+    Fixture f;
+    f.runtime.allow_cpu_uploads = true;
+    Tegra::Control::ChannelState channel{1};
+    channel.memory_manager = f.memory.get();
+    channel.Init(f.system, program_id);
+
+    // The 32x32x32 R8 texture Skyrim samples, as its log prints the header, at another address.
+    constexpr GPUVAddr gpu_addr = 0x200000;
+    constexpr DAddr cpu_addr = 0x10000;
+    constexpr u32 size = 32;
+    TICEntry tic{};
+    tic.raw = {0x34f1d0007012491dULL, 0x0007010001600081ULL, 0x801f001fe900001fULL,
+               0x0000000003000000ULL};
+    tic.address_low = static_cast<u32>(gpu_addr);
+    tic.address_high.Assign(0);
+    REQUIRE(tic.load_store_hint == 1);
+    REQUIRE(tic.block_depth == 4);
+
+    std::vector<u8> texels(size_t{size} * size * size);
+    for (size_t i = 0; i < texels.size(); ++i) {
+        texels[i] = static_cast<u8>(i * 7 + (i >> 8));
+    }
+    const size_t guest_size = CalculateGuestSizeInBytes(VideoCommon::ImageInfo{tic});
+    f.memory->Map(gpu_addr, cpu_addr, 0x20000, Tegra::PTEKind::PITCH, true);
+    SwizzleTexture(std::span<u8>{f.bytes, guest_size}, texels, 1, size, size, size, 0, 4, 1, false);
+
+    std::vector<u8> sampled(texels.size());
+    f.runtime.inspect_upload = [&](std::span<const u8> data, auto copies) {
+        for (const auto& copy : copies) {
+            for (u32 z = 0; z < copy.image_extent.depth; ++z) {
+                for (u32 y = 0; y < copy.image_extent.height; ++y) {
+                    const auto row = data.subspan(copy.buffer_offset +
+                                                      (size_t{z} * copy.buffer_image_height + y) *
+                                                          copy.buffer_row_length,
+                                                  copy.image_extent.width);
+                    const size_t texel =
+                        ((size_t{z} + copy.image_offset.z) * size + copy.image_offset.y + y) *
+                            size +
+                        copy.image_offset.x;
+                    std::ranges::copy(row, sampled.begin() + texel);
+                }
+            }
+        }
+    };
+    REQUIRE(Access::ImageForView(*f.cache, tic));
+    REQUIRE(f.runtime.uploaded.size() == 1);
+    CHECK(std::ranges::equal(sampled, texels));
+}
+
 TEST_CASE("A Xenoblade Switch 2 render target reads back in the order its saves are read in",
           "[video_core][texture_cache][gob_layout]") {
     using namespace Tegra::Texture;
