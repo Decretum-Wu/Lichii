@@ -2381,8 +2381,8 @@ void Device::RemoveUnsuitableExtensions() {
             });
         // AMD's compiler crashes in register coalescing on RDNA3 and RDNA3.5 when chained
         // multiply-adds start from a matrix built from one scalar (#3643), or when a block
-        // continues one matrix from another block and one of its own. The first was seen from
-        // 2.0.353, the second from 2.0.388, both to 2.0.424, the newest driver at the time.
+        // continues one matrix from another block and one of its own. Both seen from 2.0.353 to
+        // 2.0.424, the newest driver at the time.
         broken_cooperative_hmma_chains = cooperative_hmma_16x16x16 &&
                                          driver_id == VK_DRIVER_ID_AMD_PROPRIETARY &&
                                          !rdna4_matrices;
