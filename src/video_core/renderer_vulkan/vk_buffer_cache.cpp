@@ -751,8 +751,8 @@ StagingBufferRef BufferCacheRuntime::DownloadStagingBuffer(size_t size, bool def
     return staging_pool.Request(size, MemoryUsage::Download, deferred);
 }
 
-void BufferCacheRuntime::BindTextureBuffer(Buffer& buffer, u32 offset, u32 size,
-                                           VideoCore::Surface::PixelFormat format) {
+void BufferCacheRuntime::BindTexelBuffer(Buffer& buffer, u32 offset, u32 size,
+                                         VideoCore::Surface::PixelFormat format, bool is_image) {
     const bool is_null = buffer.IsNull();
     if (is_null && device.HasNullDescriptor()) {
         guest_descriptor_queue->AddTexelBuffer(VK_NULL_HANDLE, 0, 0, 0, VK_FORMAT_R8_UNORM);
@@ -761,10 +761,7 @@ void BufferCacheRuntime::BindTextureBuffer(Buffer& buffer, u32 offset, u32 size,
     if (format == VideoCore::Surface::PixelFormat::Invalid) {
         format = VideoCore::Surface::PixelFormat::R8_UNORM;
     }
-    const auto format_info = MaxwellToVK::SurfaceFormat(device, FormatType::Buffer, false, format);
-    const VkFormat host_format = format_info.format;
-    const VkFormatFeatureFlags features =
-        MaxwellToVK::TexelBufferFeatures(device, format_info.storage);
+    const auto [host_format, features] = MaxwellToVK::TexelBufferFormat(device, format, is_image);
     const u32 block_size = vkuFormatTexelBlockSize(host_format);
     const u32 texels_per_block = vkuFormatTexelsPerBlock(host_format);
     const auto alignment = device.GetTexelBufferOffsetAlignment(

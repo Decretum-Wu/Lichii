@@ -13,17 +13,24 @@ TEST_CASE("Sampled 32-bit RGB texel buffers keep their 12-byte texels",
           "[video_core][vulkan][texel_buffer]") {
     using VideoCore::Surface::PixelFormat;
     using Vulkan::FormatType;
+    using Vulkan::MaxwellToVK::TexelBufferFormat;
     VideoCore::Tests::VulkanTestDevice test;
     const auto& device = *test.device;
+    constexpr VkFormatFeatureFlags sampled = VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT;
+    constexpr VkFormatFeatureFlags storage = VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
     if (!device.IsKhrMaintenance5Supported() ||
-        !device.IsFormatSupported(VK_FORMAT_R32G32B32_SFLOAT,
-                                  VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT, FormatType::Buffer)) {
+        !device.IsFormatSupported(VK_FORMAT_R32G32B32_SFLOAT, sampled, FormatType::Buffer)) {
         SKIP("The device cannot sample 32-bit RGB buffers");
     }
-    const auto buffer_format = [&](PixelFormat format) {
-        return Vulkan::MaxwellToVK::SurfaceFormat(device, FormatType::Buffer, false, format);
-    };
-    CHECK(buffer_format(PixelFormat::R32G32B32_FLOAT).format == VK_FORMAT_R32G32B32_SFLOAT);
-    CHECK_FALSE(buffer_format(PixelFormat::R32G32B32_FLOAT).storage);
-    CHECK(buffer_format(PixelFormat::R32_UINT).storage);
+
+    const auto texture = TexelBufferFormat(device, PixelFormat::R32G32B32_FLOAT, false);
+    CHECK(texture.format == VK_FORMAT_R32G32B32_SFLOAT);
+    CHECK(texture.features == sampled);
+
+    // A storage descriptor cannot take a view made for sampling only.
+    const auto image = TexelBufferFormat(device, PixelFormat::R32G32B32_FLOAT, true);
+    CHECK(image.features == (sampled | storage));
+    CHECK(device.IsFormatSupported(image.format, storage, FormatType::Buffer));
+
+    CHECK(TexelBufferFormat(device, PixelFormat::R32_UINT, false).features == (sampled | storage));
 }
