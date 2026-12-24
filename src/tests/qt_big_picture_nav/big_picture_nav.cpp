@@ -1092,6 +1092,147 @@ private slots:
         QVERIFY(!prefs.isVisible());
     }
 
+    void focusMarkFollowsInput_data() {
+        QTest::addColumn<bool>("mouse");
+        QTest::newRow("controller") << false;
+        QTest::newRow("mouse") << true;
+    }
+
+    void focusMarkFollowsInput() {
+        // The mark is for the controller and the keyboard: after the mouse, no focus shows it.
+        QFETCH(bool, mouse);
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QVERIFY(home.nav.HandleAction(NavAction::Up));
+        if (mouse) {
+            QTest::mouseClick(&home.top, Qt::LeftButton);
+        }
+        QDialog dialog(&home);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* first = new PillButton(u"First"_s);
+        auto* second = new PillButton(u"Second"_s);
+        layout->addWidget(first);
+        layout->addWidget(second);
+        // A window that chooses its first button before it is active, as the settings do
+        second->setFocus(Qt::TabFocusReason);
+        Show(dialog, {360, 200});
+        QTRY_COMPARE(QApplication::focusWidget(), second);
+        QCOMPARE(HasKeyboardFocus(second), !mouse);
+        // Away to another window and back
+        home.activateWindow();
+        QTRY_VERIFY(!second->hasFocus());
+        dialog.activateWindow();
+        QTRY_COMPARE(QApplication::focusWidget(), second);
+        QCOMPARE(HasKeyboardFocus(second), !mouse);
+        // A window that moves the focus itself, as a menu does between its pages
+        first->setFocus(Qt::TabFocusReason);
+        QCOMPARE(HasKeyboardFocus(first), !mouse);
+        // The other kind of input changes it for the next focus.
+        if (mouse) {
+            QTest::keyClick(first, Qt::Key_Shift);
+        } else {
+            QTest::mousePress(&dialog, Qt::LeftButton, {}, {1, 1});
+        }
+        second->setFocus(Qt::TabFocusReason);
+        QCOMPARE(HasKeyboardFocus(second), mouse);
+        QTest::mousePress(&dialog, Qt::LeftButton, {}, {1, 1});
+        first->setFocus(Qt::TabFocusReason);
+        QVERIFY(!HasKeyboardFocus(first));
+        QVERIFY(home.nav.HandleAction(NavAction::Confirm));
+        second->setFocus(Qt::TabFocusReason);
+        QVERIFY(HasKeyboardFocus(second));
+    }
+
+    void focusMarkChangesInPlace() {
+        // The mark appears on the button that already has the focus: one the mouse opened is the
+        // one the controller accepts.
+        class Row final : public QWidget {
+        public:
+            QRegion painted;
+
+        protected:
+            void paintEvent(QPaintEvent* event) override {
+                painted += event->region();
+            }
+        };
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        auto& nav = home.nav;
+        QDialog dialog(&home);
+        auto* outer = new QVBoxLayout(&dialog);
+        auto* row = new Row;
+        row->setAttribute(Qt::WA_OpaquePaintEvent); // Not painted for the window around it
+        outer->addWidget(row);
+        auto* layout = new QVBoxLayout(row);
+        auto* button = new PillButton(u"Accept"_s);
+        auto* target = new PillButton(u"Target"_s);
+        layout->addWidget(button);
+        layout->addWidget(target);
+        QShortcut shortcut(QKeySequence(Qt::Key_F5), &dialog);
+        connect(&shortcut, &QShortcut::activated, target,
+                [target] { target->setFocus(Qt::TabFocusReason); });
+        const auto press_mouse = [&] {
+            QTest::mousePress(&dialog, Qt::LeftButton, {}, {1, 1});
+            QTest::mouseRelease(&dialog, Qt::LeftButton, {}, {1, 1});
+        };
+        press_mouse();
+        button->setFocus(Qt::TabFocusReason);
+        Show(dialog, {360, 200});
+        QTRY_COMPARE(QApplication::focusWidget(), button);
+        QVERIFY(!HasKeyboardFocus(button));
+
+        const auto changes = [&](bool mark, auto&& input) {
+            QTest::qWait(20);
+            row->painted = {};
+            input();
+            QCOMPARE(QApplication::focusWidget(), button);
+            QCOMPARE(HasKeyboardFocus(button), mark);
+            // The row around the button is painted again too, all of it: it can draw the ring.
+            QTRY_COMPARE(row->painted, QRegion(row->rect()));
+        };
+        changes(true, [&] { nav.HandleAction(NavAction::Confirm); });
+        changes(false, press_mouse);
+        changes(true, [&] { QTest::keyClick(button, Qt::Key_Shift); });
+
+        // A key taken by a shortcut
+        press_mouse();
+        QTest::keyClick(button, Qt::Key_F5);
+        QCOMPARE(QApplication::focusWidget(), target);
+        QVERIFY(HasKeyboardFocus(target));
+
+        // The focus given back to a widget after the mouse
+        nav.PushFocusRestore(button);
+        press_mouse();
+        nav.RestoreFocus();
+        QCOMPARE(QApplication::focusWidget(), button);
+        QVERIFY(!HasKeyboardFocus(button));
+
+        // Big Picture starts with the mark, whatever was used in it last.
+        nav.SetEnabled(false);
+        nav.SetEnabled(true);
+        target->setFocus(Qt::TabFocusReason);
+        QVERIFY(HasKeyboardFocus(target));
+    }
+
+    void settingsFirstFocus() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QVERIFY(home.nav.HandleAction(NavAction::Up));
+        Preferences prefs({1400, 860});
+        QTRY_VERIFY(prefs.page.isAncestorOf(QApplication::focusWidget()));
+        QVERIFY(HasKeyboardFocus(QApplication::focusWidget()));
+    }
+
+    void settingsSubPageFocus() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QVERIFY(home.nav.HandleAction(NavAction::Up));
+        Preferences prefs({1400, 860});
+        auto* selector = new SegmentedControl({u"One"_s, u"Two"_s});
+        const int page = prefs.page.AddSubPage(0, u"Sub page"_s, {});
+        SettingsPage::AddRow(prefs.page.AddSection(page, u"Values"_s), u"Value"_s, {}, {},
+                             Color::Info(), selector);
+        QVERIFY(prefs.isActiveWindow());
+        prefs.page.SetCategory(page);
+        QVERIFY(HasKeyboardFocus(selector));
+    }
+
     void settingsValueRows() {
         QWidget host;
         BigPictureNav nav(&host);
@@ -1777,6 +1918,7 @@ private slots:
             auto* keyboard = QApplication::activeModalWidget();
             QCOMPARE(keyboard->objectName(), u"spotlightControllerKeyboard"_s);
             QTRY_COMPARE(QApplication::focusWidget(), Button(*keyboard, u"q"));
+            QVERIFY(HasKeyboardFocus(QApplication::focusWidget()));
             QVERIFY(nav.HandleAction(NavAction::Confirm));
             QVERIFY(home.search->text().isEmpty());
             if (save) {
@@ -1790,6 +1932,7 @@ private slots:
                 QVERIFY(nav.HandleAction(NavAction::Back));
             }
             QTRY_COMPARE(QApplication::focusWidget(), home.search);
+            QVERIFY(HasKeyboardFocus(home.search));
             QCOMPARE(home.search->text(), save ? u"q"_s : QString{});
         }
     }

@@ -298,6 +298,7 @@ void BigPictureNav::SetEnabled(bool on) {
     }
     enabled = on;
     if (enabled) {
+        keys_in_use = true;
         qApp->installEventFilter(this);
         RefreshCues();
     } else {
@@ -348,11 +349,28 @@ void BigPictureNav::MarkKeyboardFocus(QWidget* widget) {
     if (widget == nullptr) {
         return;
     }
-    if (QWidget* win = widget->window()) {
-        win->setAttribute(Qt::WA_KeyboardFocusChange, true);
-    }
     widget->setFocus(Qt::TabFocusReason);
+    // It may have had the focus already, or its window may not be active yet: no FocusIn then.
+    widget->window()->setAttribute(Qt::WA_KeyboardFocusChange, keys_in_use);
     widget->update();
+}
+
+void BigPictureNav::SetKeysInUse(bool keys) {
+    if (keys_in_use == keys) {
+        return;
+    }
+    keys_in_use = keys;
+    auto* const focused = QApplication::focusWidget();
+    if (focused == nullptr || IsGameplayActive()) {
+        return;
+    }
+    focused->window()->setAttribute(Qt::WA_KeyboardFocusChange, keys);
+    // What is around it too: a settings row and the library's banner draw the ring of a button in
+    // them.
+    for (auto* widget = focused; widget != nullptr;
+         widget = widget->isWindow() ? nullptr : widget->parentWidget()) {
+        widget->update();
+    }
 }
 
 void BigPictureNav::EnsureWidgetVisible(QWidget* widget) {
@@ -1085,6 +1103,7 @@ bool BigPictureNav::HandleAction(ControllerNavAction action) {
     if (!enabled) {
         return false;
     }
+    SetKeysInUse(true);
 
     if (action == ControllerNavAction::Guide) {
         if (auto* popup = QApplication::activePopupWidget();
@@ -1302,6 +1321,27 @@ bool BigPictureNav::eventFilter(QObject* watched, QEvent* event) {
     }
     if (!enabled) {
         return QObject::eventFilter(watched, event);
+    }
+    switch (event->type()) {
+    case QEvent::KeyPress:
+    case QEvent::ShortcutOverride: // All that a key with a shortcut sends
+        SetKeysInUse(true);
+        break;
+    case QEvent::MouseButtonPress:
+    case QEvent::TouchBegin:
+        SetKeysInUse(false);
+        break;
+    case QEvent::FocusIn:
+        // Qt sets the mark only for a focus change made by Tab, Backtab, an arrow key or a
+        // shortcut, and clears it when a window is shown. Since 6.10.1 every other focus change
+        // clears it too: a window becoming active, a dialog choosing its first button, a menu
+        // giving the focus back.
+        if (auto* widget = qobject_cast<QWidget*>(watched)) {
+            widget->window()->setAttribute(Qt::WA_KeyboardFocusChange, keys_in_use);
+        }
+        break;
+    default:
+        break;
     }
     if (event->type() == QEvent::FocusIn || event->type() == QEvent::Show ||
         event->type() == QEvent::Hide) {

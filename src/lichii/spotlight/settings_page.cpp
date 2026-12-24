@@ -3602,7 +3602,6 @@ void SettingsPage::SetCategory(int category) {
     RefreshCategory(category);
     if (IsBigPictureActive() && entry.parent != -1) {
         if (auto* selector = entry.panel->findChild<SegmentedControl*>()) {
-            window()->setAttribute(Qt::WA_KeyboardFocusChange);
             selector->setFocus(Qt::TabFocusReason);
         }
     }

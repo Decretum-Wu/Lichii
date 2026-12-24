@@ -99,7 +99,9 @@ private:
     static void StepSlider(QAbstractSlider* slider, ControllerNavAction action);
     void SendSyntheticKey(QWidget* target, Qt::Key key);
     void FocusWidget(QWidget* widget);
-    static void MarkKeyboardFocus(QWidget* widget);
+    void MarkKeyboardFocus(QWidget* widget);
+    /// Records which kind of input came last, and shows or hides the focus ring for it.
+    void SetKeysInUse(bool keys);
     static bool IsItemViewAtBoundary(QWidget* view, ControllerNavAction direction);
 
     QPointer<QWidget> main_window;
@@ -112,6 +114,8 @@ private:
     bool gameplay_active = false;
     std::function<bool()> gameplay_active_fn;
     bool dispatching_synthetic = false;
+    /// The last input was the controller or a key, not the pointer: the focus shows its ring.
+    bool keys_in_use = true;
     bool refresh_pending = false;
     QList<QPointer<QWidget>> focus_stack;
     QList<ControllerCue> last_cues;
