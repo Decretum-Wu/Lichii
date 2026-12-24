@@ -54,7 +54,7 @@ What can move: guest cores that run the game's code, bytes the game reads, GPU t
 These start the wait again:
 
 - A step of the loading screen, a finished pipeline, or one that builds for less than 5 minutes.
-- A pause, an applet that waits for the player, a frame capture, or a hidden window.
+- A pause, a full-screen applet that waits for the player, a frame capture, or a hidden window.
 - A reading that comes over 6 s late, since the PC slept.
 
 The log lines start with `Freeze check:`

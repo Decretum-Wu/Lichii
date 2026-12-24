@@ -500,10 +500,12 @@ void BugReporter::OnFreeze(const FreezeWatch::Notice& notice) {
     const bool shown_before = event.kind == FreezeKind::Freeze;
     switch (event.what) {
     case FreezeEvent::What::Began: {
-        if (told_stuck == notice.session_start_ns || dialog || writing || shown ||
+        const bool card_in_use = shown && (!shown->settled || shown->seconds != 0);
+        if (told_stuck == notice.session_start_ns || dialog || writing || card_in_use ||
             card->isVisible()) {
             return;
         }
+        shown.reset();
         told_stuck = notice.session_start_ns;
         const QString game = QString::fromStdString(facts.game_title);
         const int seconds = static_cast<int>(event.waited_ns / 1'000'000'000);

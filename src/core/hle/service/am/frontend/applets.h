@@ -65,9 +65,12 @@ public:
         return applet_mode;
     }
 
-    /// Until Exit. The game may show nothing new while the applet waits for the player.
+    /// Until Exit, the game may show nothing new while the applet waits for the player. It goes on
+    /// beside the other modes, such as an inline keyboard, which can also stay hidden for long.
     void HoldPicture() {
-        picture_hold.Begin();
+        if (applet_mode == LibraryAppletMode::AllForeground) {
+            picture_hold.Begin();
+        }
     }
 
     bool IsInitialized() const {
