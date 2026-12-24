@@ -81,7 +81,10 @@ std::atomic<u32> refusals{};
 std::atomic<VkDeviceSize> largest_buffer{VK_WHOLE_SIZE};
 PFN_vkGetDeviceProcAddr get_device_proc_addr{};
 PFN_vkAllocateMemory allocate_memory{};
+// Image views destroyed: a decode image's go with it.
+std::atomic<u32> views_destroyed{};
 PFN_vkCreateBuffer create_buffer{};
+PFN_vkDestroyImageView destroy_image_view{};
 PFN_vkCmdPipelineBarrier pipeline_barrier{};
 PFN_vkCmdCopyBufferToImage copy_buffer_to_image{};
 PFN_vkGetPhysicalDeviceFeatures2 get_features{};
@@ -121,6 +124,12 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice device, const VkBufferCreat
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
     return create_buffer(device, info, callbacks, buffer);
+}
+
+VKAPI_ATTR void VKAPI_CALL DestroyImageView(VkDevice device, VkImageView view,
+                                            const VkAllocationCallbacks* callbacks) {
+    ++views_destroyed;
+    destroy_image_view(device, view, callbacks);
 }
 
 VKAPI_ATTR void VKAPI_CALL CmdPipelineBarrier(
@@ -184,6 +193,10 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, cons
     if (std::strcmp(name, "vkCreateBuffer") == 0) {
         create_buffer = reinterpret_cast<PFN_vkCreateBuffer>(function);
         return reinterpret_cast<PFN_vkVoidFunction>(&CreateBuffer);
+    }
+    if (std::strcmp(name, "vkDestroyImageView") == 0) {
+        destroy_image_view = reinterpret_cast<PFN_vkDestroyImageView>(function);
+        return reinterpret_cast<PFN_vkVoidFunction>(&DestroyImageView);
     }
     if (std::strcmp(name, "vkCmdPipelineBarrier") == 0) {
         pipeline_barrier = reinterpret_cast<PFN_vkCmdPipelineBarrier>(function);
@@ -590,4 +603,83 @@ TEST_CASE("The texture cache keeps an ASTC array without memory for a layer, and
     CHECK(array->Download(image) == expected);
     CHECK(watch.copied_layers == std::vector<u32>{7});
     CHECK(watch.wrong == 0);
+}
+
+TEST_CASE("An ASTC array whose second batch fails keeps what the first one uses",
+          "[video_core][vulkan][upload_staging_memory]") {
+    using Access = VideoCommon::UploadMemoryTestAccess;
+    const auto array =
+        std::make_unique<AstcArray>(VideoCore::Surface::PixelFormat::ASTC_2D_4X4_UNORM, 256, 9, 7);
+    REQUIRE_FALSE(array->h.device->IsOptimalAstcSupported());
+    std::vector<u8> expected;
+    {
+        Vulkan::Image whole(*array->h.runtime, array->info, 0x900000, 0);
+        array->Upload(whole, VK_WHOLE_SIZE);
+        expected = array->Download(whole);
+    }
+    array->h.staging->ReleaseMemory();
+
+    const auto guest = std::make_unique<GuestTextures>(array->h, array->guest);
+    auto& cache = *guest->cache;
+    const auto id =
+        Access::Insert(cache, array->info, GuestTextures::GpuAddr, GuestTextures::CpuAddr);
+    auto& image = Access::Get(cache, id);
+    array->Watch(image);
+
+    // Room for two layers' blocks. The first two layers are recorded when the lack of memory comes.
+    largest_buffer = 256 << 10;
+    array->h.runtime->before_transcode_group = [](u32 first_layer) {
+        if (first_layer != 0) {
+            throw std::bad_alloc{};
+        }
+    };
+    views_destroyed = 0;
+    CHECK_NOTHROW(Access::Refresh(cache, id));
+    array->h.runtime->before_transcode_group = nullptr;
+    CHECK(True(image.flags & VideoCommon::ImageFlagBits::CpuModified));
+    // Nothing is submitted yet, so nothing that the commands use may be gone.
+    CHECK(views_destroyed == 0);
+    array->h.scheduler->Finish();
+    CHECK(watch.copied_layers == std::vector<u32>{2});
+    CHECK(std::ranges::all_of(
+        watch.layouts, [](VkImageLayout layout) { return layout == VK_IMAGE_LAYOUT_GENERAL; }));
+
+    // The block buffer went back to the pool, which can free it now that the GPU is done.
+    CHECK(array->h.staging->CachedBytes(Vulkan::MemoryUsage::DeviceLocal) != 0);
+    array->h.staging->ReleaseMemory();
+    CHECK(array->h.staging->CachedBytes(Vulkan::MemoryUsage::DeviceLocal) == 0);
+    // The next try uploads all the layers.
+    Access::Refresh(cache, id);
+    CHECK(False(image.flags & VideoCommon::ImageFlagBits::CpuModified));
+    largest_buffer = VK_WHOLE_SIZE;
+    CHECK(array->Download(image) == expected);
+    CHECK(watch.copied_layers == std::vector<u32>{2, 2, 2, 2, 1});
+    CHECK(watch.wrong == 0);
+}
+
+TEST_CASE("An ASTC upload without memory leaves an earlier one's decode image alone",
+          "[video_core][vulkan][upload_staging_memory]") {
+    const auto array =
+        std::make_unique<AstcArray>(VideoCore::Surface::PixelFormat::ASTC_2D_4X4_UNORM, 256, 9, 7);
+    REQUIRE_FALSE(array->h.device->IsOptimalAstcSupported());
+    std::vector<u8> expected;
+    {
+        Vulkan::Image whole(*array->h.runtime, array->info, 0x900000, 0);
+        array->Upload(whole, VK_WHOLE_SIZE);
+        expected = array->Download(whole);
+    }
+    Vulkan::Image first(*array->h.runtime, array->info, 0x100000, 0);
+    Vulkan::Image second(*array->h.runtime, array->info, 0x500000, 0);
+    array->Upload(first, 128 << 10);
+
+    // The second borrows the first one's decode image, which the GPU may still be reading, and
+    // finds no memory for its blocks. Nothing waits for the GPU from the first upload to here.
+    views_destroyed = 0;
+    CHECK_THROWS_AS(array->Upload(second, 64 << 10), std::bad_alloc);
+    CHECK(refusals != 0);
+    CHECK(views_destroyed == 0);
+    CHECK(array->Download(first) == expected);
+
+    array->Upload(second, VK_WHOLE_SIZE);
+    CHECK(array->Download(second) == expected);
 }

@@ -29,6 +29,7 @@
 #include "common/div_ceil.h"
 #include "common/literals.h"
 #include "common/memory_detect.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "shader_recompiler/byte_addressed_image.h"
 #include "shader_recompiler/exception.h"
@@ -7126,10 +7127,13 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
         layers <= device.GetMaxComputeWorkGroupCount()[2]) {
         if (std::optional<StagingBufferRef> output =
                 staging_buffer_pool.TryRequest(total, MemoryUsage::DeviceLocal, true)) {
+            // Also when recording throws: the pool gets the buffer back for later uploads.
+            SCOPE_EXIT {
+                staging_buffer_pool.FreeDeferred(*output);
+            };
             astc_bc_pass->Transcode(info, image.guest_size_bytes, map, *output, total, swizzles,
                                     whole.copies, bc3);
             copy_output(*output, whole.copies);
-            staging_buffer_pool.FreeDeferred(*output);
             NoteAstcTranscode(true, total, 0, false);
             return;
         }
@@ -7232,7 +7236,30 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     };
     const u32 planned_batch = batch;
     PendingTranscode pending;
-    bool reused = take(batch, pending);
+    std::optional<StagingBufferRef> output;
+    bool reused = false;
+    bool recorded = false;
+    // Every way out, exceptions too, keeps what recorded commands use until the GPU is past them:
+    // the texture cache goes on after a lack of memory, and submits the groups recorded before it.
+    // A borrowed image may also still be read by an earlier transcode's encode. An image that no
+    // command uses is destroyed instead. The tick is the one after the decode's submit, and the
+    // place for the image is taken here, because taking it can fail too.
+    pending_transcodes.emplace_back();
+    const auto keep = [&] {
+        if (output) {
+            staging_buffer_pool.FreeDeferred(*output);
+        }
+        if (reused || recorded) {
+            pending.tick = scheduler.CurrentTick();
+            pending_transcodes.back() = std::move(pending);
+        } else {
+            pending_transcodes.pop_back();
+        }
+    };
+    auto keep_on_exit = SCOPE_GUARD {
+        keep();
+    };
+    reused = take(batch, pending);
     if (!reused) {
         vk::Image decode = make_decode(batch);
         // It does not fit (#1035). An image for fewer layers comes first, then the free images'
@@ -7299,8 +7326,7 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     // process (#3369). Fewer layers a batch when even the batch's blocks do not fit; without
     // memory for one layer the image goes back to a later upload.
     BcBlockPlan group_plan = MakeBcBlockPlan(info, levels, block_bytes, 0, batch);
-    std::optional<StagingBufferRef> output =
-        staging_buffer_pool.TryRequest(group_plan.total, MemoryUsage::DeviceLocal, true);
+    output = staging_buffer_pool.TryRequest(group_plan.total, MemoryUsage::DeviceLocal, true);
     while (!output && batch > 1) {
         batch = Common::DivCeil(batch, 2U);
         group_plan = MakeBcBlockPlan(info, levels, block_bytes, 0, batch);
@@ -7313,13 +7339,6 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
                       "No memory for the {} byte block buffer of ASTC image {:#x} ({}x{}, {} "
                       "levels, {} layers); keeping it for a later upload",
                       group_plan.total, image.gpu_addr, width, height, levels, layers);
-        }
-        if (reused) {
-            // A borrowed image may still be read by an encode recorded in this tick, which
-            // TryRequest's release does not wait for: keep it as the end of this transcode does,
-            // instead of destroying it under those commands.
-            pending.tick = scheduler.CurrentTick();
-            pending_transcodes.push_back(std::move(pending));
         }
         // The texture cache marks the image and gives it a layout. It tries again when the image
         // is next used; a large one waits first, but only until the garbage collector runs.
@@ -7336,7 +7355,11 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     // deferred, so the tick that frees it is the one FreeDeferred stamps once the last copy is
     // recorded: the decode submits (wait), and a buffer freed for the tick before that submit could
     // be handed to the next transcode with this one's blocks still to be written.
+    recorded = true;
     for (u32 base = 0; base < layers; base += batch) {
+        if (before_transcode_group) {
+            before_transcode_group(base);
+        }
         const u32 count = (std::min)(batch, layers - base);
         const BcBlockPlan group =
             base == 0 && count == layers
@@ -7363,9 +7386,8 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
                             base + count >= layers);
         copy_output(*output, group.copies);
     }
-    staging_buffer_pool.FreeDeferred(*output);
-    pending.tick = scheduler.CurrentTick();
-    pending_transcodes.push_back(std::move(pending));
+    keep_on_exit.Cancel();
+    keep();
     NoteAstcTranscode(false, total, decode_layer_bytes * layers, batch < layers);
 }
 
