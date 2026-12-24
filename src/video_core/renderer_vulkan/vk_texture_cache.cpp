@@ -7321,8 +7321,8 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
             pending.tick = scheduler.CurrentTick();
             pending_transcodes.push_back(std::move(pending));
         }
-        // The texture cache marks the image, gives it a layout and waits some frames before it
-        // reads all of a large array again for the next try.
+        // The texture cache marks the image and gives it a layout. It tries again when the image
+        // is next used; a large one waits first, but only until the garbage collector runs.
         throw std::bad_alloc{};
     }
 

@@ -8,18 +8,37 @@
 #include <new>
 #include <optional>
 #include <random>
+#include <span>
+#include <string>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <fmt/format.h>
 
 // Before the Vulkan headers: Xlib defines Success, which NvResult (nvdata.h) declares.
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
 
+#include "common/alignment.h"
+#include "common/logging.h"
+#include "common/page_table.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
+#include "core/core.h"
+#include "core/device_memory.h"
+#include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/kernel.h"
+#include "core/memory.h"
+#include "video_core/control/channel_state.h"
+#include "video_core/gpu.h"
+#include "video_core/host1x/gpu_device_memory_manager.h"
+#include "video_core/memory_manager.h"
+#include "video_core/renderer_null/null_rasterizer.h"
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/util.h"
 
+#include "tests/common/test_log.h"
+#include "tests/core/system_test_context.h"
 #include "tests/video_core/vulkan_test_device.h"
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
@@ -30,6 +49,25 @@
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
+
+namespace VideoCommon {
+
+struct UploadMemoryTestAccess {
+    static ImageId Insert(Vulkan::TextureCache& cache, const ImageInfo& info, GPUVAddr gpu_addr,
+                          DAddr cpu_addr) {
+        const ImageId id = cache.slot_images.insert(cache.runtime, info, gpu_addr, cpu_addr);
+        cache.RegisterImage(id);
+        return id;
+    }
+    static Vulkan::Image& Get(Vulkan::TextureCache& cache, ImageId id) {
+        return cache.slot_images[id];
+    }
+    static void Refresh(Vulkan::TextureCache& cache, ImageId id) {
+        cache.RefreshContents(cache.slot_images[id], id);
+    }
+};
+
+} // namespace VideoCommon
 
 namespace {
 
@@ -305,7 +343,91 @@ struct AstcArray {
     Harness h{false};
 };
 
+// A texture cache on the runtime of `h`, with `bytes` in the memory of a guest. Made on the heap,
+// as Harness.
+struct GuestTextures {
+    static constexpr GPUVAddr GpuAddr = 0x100000;
+    static constexpr DAddr CpuAddr = 0x10000;
+
+    GuestTextures(Harness& h, std::span<const u8> bytes)
+        : size{Common::AlignUp(bytes.size(), 0x10000)} {
+        system.Initialize();
+        process = std::make_unique<Kernel::KProcess>(system.Kernel());
+        auto& table = process->GetPageTable().GetImpl();
+        table.Resize(24, 12);
+        u8* const backing = physical.GetPointerFromRaw<u8>(0x10000);
+        std::memcpy(backing, bytes.data(), bytes.size());
+        for (u64 page = 0; page < size / 0x1000; ++page) {
+            table.entries.GetAndFault(CpuAddr / 0x1000 + page)
+                .Store(false, Common::PageType::Memory, 1,
+                       reinterpret_cast<uintptr_t>(backing) - CpuAddr);
+        }
+        process->GetMemory().SetCurrentPageTable(*process);
+        asid = device.RegisterProcess(&process->GetMemory());
+        device.BindInterface(&rasterizer);
+        device.Map(CpuAddr, CpuAddr, size, asid);
+        memory = std::make_shared<Tegra::MemoryManager>(system, device, 32, 1ULL << 31, 16);
+        memory->BindRasterizer(&rasterizer);
+        memory->Map(GpuAddr, CpuAddr, size, Tegra::PTEKind::PITCH, true);
+        state.memory_manager = memory.get();
+        state.payload.emplace(system, *memory, state);
+        cache = std::make_unique<Vulkan::TextureCache>(*h.runtime, device);
+        cache->CreateChannel(state);
+        cache->BindToChannel(0);
+    }
+    ~GuestTextures() {
+        cache.reset();
+        memory.reset();
+        device.Unmap(CpuAddr, size);
+        device.UnregisterProcess(asid);
+        system.Kernel().UnregisterKernelObject(process.get());
+    }
+
+    const u64 size;
+    ScopedSystemTestContext context;
+    Core::System system;
+    Core::DeviceMemory physical;
+    Tegra::MaxwellDeviceMemoryManager device{physical};
+    Tegra::GPU gpu{system, false, false};
+    Null::RasterizerNull rasterizer{gpu};
+    std::unique_ptr<Vulkan::TextureCache> cache;
+    std::unique_ptr<Kernel::KProcess> process;
+    Core::Asid asid{};
+    std::shared_ptr<Tegra::MemoryManager> memory;
+    Tegra::Control::ChannelState state{0};
+};
+
 } // Anonymous namespace
+
+TEST_CASE("An upload buffer without memory is logged, but not at every try",
+          "[video_core][vulkan][upload_staging_memory]") {
+    const auto h = std::make_unique<Harness>();
+    Tests::InitializeTestLog();
+    Common::Log::SetGlobalFilter(Common::Log::Filter{Common::Log::Level::Error});
+    Common::Log::SetRingCapacity(0);
+    Common::Log::SetRingCapacity(256);
+    SCOPE_EXIT {
+        Common::Log::SetRingCapacity(0);
+        Common::Log::Filter filter;
+        filter.ParseFilterString(Settings::values.log_filter.GetValue());
+        Common::Log::SetGlobalFilter(filter);
+    };
+    const auto lines = [](size_t size) {
+        const std::string text = fmt::format("No memory for a {} byte staging buffer", size);
+        return std::ranges::count_if(Common::Log::ReadRing(0), [&](const auto& line) {
+            return line.text.find(text) != std::string::npos;
+        });
+    };
+    constexpr size_t Small = 24 << 20;
+    constexpr size_t Large = 48 << 20;
+    no_memory = true;
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS_AS(h->runtime->UploadStagingBuffer(Small), std::bad_alloc);
+        CHECK(lines(Small) == 1);
+    }
+    CHECK_THROWS_AS(h->runtime->UploadStagingBuffer(Large), std::bad_alloc);
+    CHECK(lines(Large) == 1);
+}
 
 TEST_CASE("An upload buffer the device has no memory for is a std::bad_alloc",
           "[video_core][vulkan][upload_staging_memory]") {
@@ -427,4 +549,45 @@ TEST_CASE("An ASTC array decoded a layer at a time asks for one layer's blocks",
     REQUIRE(bytes.size() == first.size() + second.size());
     CHECK(std::equal(first.begin(), first.end(), bytes.begin()));
     CHECK(std::equal(second.begin(), second.end(), bytes.begin() + first.size()));
+}
+
+TEST_CASE("The texture cache keeps an ASTC array without memory for a layer, and uploads it later",
+          "[video_core][vulkan][upload_staging_memory]") {
+    using Access = VideoCommon::UploadMemoryTestAccess;
+    const auto array =
+        std::make_unique<AstcArray>(VideoCore::Surface::PixelFormat::ASTC_2D_4X4_UNORM, 256, 9, 7);
+    REQUIRE_FALSE(array->h.device->IsOptimalAstcSupported());
+    std::vector<u8> expected;
+    {
+        Vulkan::Image whole(*array->h.runtime, array->info, 0x900000, 0);
+        array->Upload(whole, VK_WHOLE_SIZE);
+        expected = array->Download(whole);
+    }
+    array->h.staging->ReleaseMemory();
+
+    const auto guest = std::make_unique<GuestTextures>(array->h, array->guest);
+    auto& cache = *guest->cache;
+    const auto id =
+        Access::Insert(cache, array->info, GuestTextures::GpuAddr, GuestTextures::CpuAddr);
+    auto& image = Access::Get(cache, id);
+    REQUIRE(True(image.flags & VideoCommon::ImageFlagBits::CpuModified));
+    array->Watch(image);
+
+    // The guest's bytes fit in the stream buffer, and a layer's blocks take 128 KiB.
+    refusals = 0;
+    largest_buffer = 64 << 10;
+    CHECK_NOTHROW(Access::Refresh(cache, id));
+    largest_buffer = VK_WHOLE_SIZE;
+    CHECK(refusals != 0);
+    CHECK(True(image.flags & VideoCommon::ImageFlagBits::CpuModified));
+    array->h.scheduler->Finish();
+    CHECK(watch.copied_layers.empty());
+    CHECK(std::ranges::all_of(
+        watch.layouts, [](VkImageLayout layout) { return layout == VK_IMAGE_LAYOUT_GENERAL; }));
+
+    Access::Refresh(cache, id);
+    CHECK(False(image.flags & VideoCommon::ImageFlagBits::CpuModified));
+    CHECK(array->Download(image) == expected);
+    CHECK(watch.copied_layers == std::vector<u32>{7});
+    CHECK(watch.wrong == 0);
 }
