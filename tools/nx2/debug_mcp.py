@@ -54,6 +54,20 @@ TOOLS = [
         },
     },
     {
+        "name": "frame_history",
+        "description": "The exact time of each guest present, in steady-clock nanoseconds, from "
+                       "first_present to last_present (default: all that are kept, about the last "
+                       "4000). Answers at once, so it can time a stretch that already ran, such as "
+                       "an input_replay. Reports missing presents as truncated.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "first_present": {"type": "integer", "minimum": 1},
+                "last_present": {"type": "integer", "minimum": 1},
+            },
+        },
+    },
+    {
         "name": "screenshot",
         "description": "PNG of the next presented frame (16:9, default 720 lines). Fails when no "
                        "frame is presented within timeout_s (paused or loading).",
@@ -264,6 +278,28 @@ TOOLS = [
         },
     },
     {
+        "name": "input_replay",
+        "description": "Runs input steps back to back like input_sequence, but each for its "
+                       "'seconds' by the clock instead of a number of frames, so a route takes the "
+                       "same time at any frame rate. Returns the presents and clock times it "
+                       "covered, for frame_history. The clock does not stop while the game is "
+                       "paused or loading. At most 1000 steps and 600 seconds.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "steps": {"type": "array", "minItems": 1, "maxItems": 1000,
+                          "items": {"type": "object", "properties": {
+                "buttons": {"type": "array", "items": {"type": "string", "enum": BUTTONS}},
+                "left_stick": STICK,
+                "right_stick": STICK,
+                "seconds": {"type": "number", "minimum": 0.001, "maximum": 600},
+            },
+                                    "required": ["seconds"]}},
+            },
+            "required": ["steps"],
+        },
+    },
+    {
         "name": "host_timing",
         "description": "Turns the per-second 'HostTiming wait' log line (EDEN_NX2_HOSTTIMING_STATS) "
                        "on or off; read it with log_tail. Returns the previous and current state.",
@@ -376,6 +412,8 @@ def default_timeout(name, params):
     if name in ("input", "input_sequence"):
         steps = params.get("steps", []) if name == "input_sequence" else [params]
         return sum(int(step.get("frames", 0)) for step in steps) // 20 + 10
+    if name == "input_replay":
+        return math.ceil(sum(step.get("seconds", 0) for step in params.get("steps", []))) + 5
     return 5
 
 
@@ -465,7 +503,8 @@ class Adapter:
             try:
                 content = self.call_tool(params.get("name"), params.get("arguments") or {})
                 reply["result"] = {"content": content, "isError": False}
-            except (EmulatorError, KeyError, ValueError, TypeError) as error:
+            except (EmulatorError, KeyError, ValueError, TypeError, AttributeError,
+                    OverflowError) as error:
                 message_text = f"missing argument {error}" if isinstance(error, KeyError) else str(error)
                 reply["result"] = {"content": [text(message_text)], "isError": True}
         else:
@@ -494,7 +533,8 @@ def call_once(adapter, request_text, out, stdout):
     try:
         request = json.loads(request_text)
         result, png = adapter.run(request["method"], request.get("params") or {})
-    except (EmulatorError, KeyError, ValueError, TypeError, AttributeError) as error:
+    except (EmulatorError, KeyError, ValueError, TypeError, AttributeError,
+            OverflowError) as error:
         message = f"missing {error} in the request" if isinstance(error, KeyError) else str(error)
         stdout.write(json.dumps({"error": message}) + "\n")
         return 1

@@ -207,6 +207,75 @@ TEST_CASE("Debug frame times measure intervals and retain the ring tail", "[core
     REQUIRE(pending["max_ms"] == 1.0);
 }
 
+TEST_CASE("Debug frame history returns the exact time of each present",
+          "[core][nx2_debug_server]") {
+    auto& count = Core::g_nx2_present_count;
+    auto& ring = Core::g_nx2_present_times_ns;
+    const u64 previous_count = count.load();
+    SCOPE_EXIT {
+        count.store(previous_count);
+        for (auto& timestamp : ring) {
+            timestamp.store(0);
+        }
+    };
+    for (auto& timestamp : ring) {
+        timestamp.store(0);
+    }
+    using Core::Nx2Debug::ReadFrameHistory;
+    count = 0;
+    const auto none = ReadFrameHistory({}, {});
+    REQUIRE(none["times_ns"].empty());
+    REQUIRE(none["truncated"] == false);
+    REQUIRE(ReadFrameHistory(u64{1}, {})["truncated"] == true);
+    ring[1] = 1'000;
+    ring[2] = 16'667'667;
+    ring[3] = 50'000'001;
+    count = 3;
+    const auto all = ReadFrameHistory({}, {});
+    REQUIRE(all["first_present"] == 1);
+    REQUIRE(all["last_present"] == 3);
+    REQUIRE(all["times_ns"] == json::array({1'000, 16'667'667, 50'000'001}));
+    REQUIRE(all["truncated"] == false);
+    const auto part = ReadFrameHistory(u64{2}, u64{2});
+    REQUIRE(part["times_ns"] == json::array({16'667'667}));
+    REQUIRE(part["truncated"] == false);
+    // Present 4 is asked for before it happens, then counted before its time is stored.
+    const auto early = ReadFrameHistory(u64{2}, u64{4});
+    REQUIRE(early["last_present"] == 3);
+    REQUIRE(early["truncated"] == true);
+    count = 4;
+    REQUIRE(ReadFrameHistory({}, {})["last_present"] == 3);
+    REQUIRE(ReadFrameHistory({}, {})["truncated"] == false);
+    REQUIRE(ReadFrameHistory({}, u64{4})["truncated"] == true);
+    // Nothing to return: present 4 has no time yet, and present 9 has not happened.
+    for (const u64 missing : {u64{4}, u64{9}}) {
+        const auto future = ReadFrameHistory(missing, {});
+        REQUIRE(future["times_ns"].empty());
+        REQUIRE(future["truncated"] == true);
+    }
+
+    for (u64 present = 1; present <= 5000; ++present) {
+        ring[present % ring.size()] = present * 1'000'000;
+    }
+    count = 5000;
+    const u64 kept = ring.size() - 32;
+    const auto newest = ReadFrameHistory({}, {});
+    REQUIRE(newest["first_present"] == 5001 - kept);
+    REQUIRE(newest["last_present"] == 5000);
+    REQUIRE(newest["times_ns"].size() == kept);
+    REQUIRE(newest["times_ns"].front() == (5001 - kept) * 1'000'000);
+    REQUIRE(newest["truncated"] == false);
+    const auto overwritten = ReadFrameHistory(u64{1}, {});
+    REQUIRE(overwritten["first_present"] == 5001 - kept);
+    REQUIRE(overwritten["truncated"] == true);
+    const auto gone = ReadFrameHistory({}, u64{100});
+    REQUIRE(gone["times_ns"].empty());
+    REQUIRE(gone["truncated"] == true);
+    // A counted present whose timestamp store is pending still holds the previous lap's value.
+    ring[5000 % ring.size()] = (5000 - ring.size()) * 1'000'000;
+    REQUIRE(ReadFrameHistory({}, {})["last_present"] == 4999);
+}
+
 TEST_CASE("Debug server requests map to handlers", "[core][nx2_debug_server]") {
     const Handlers handlers = EchoHandlers();
     REQUIRE(json::parse(Core::Nx2Debug::HandleRequest(
@@ -504,6 +573,50 @@ TEST_CASE("Debug input steps follow the present count exactly", "[core][nx2_debu
     REQUIRE(Core::Nx2Debug::InputAt(steps, 10, 12)->buttons == Core::HID::NpadButton::None);
     REQUIRE(Core::Nx2Debug::InputAt(steps, 10, 13)->buttons == Core::HID::NpadButton::B);
     REQUIRE_FALSE(Core::Nx2Debug::InputAt(steps, 10, 14));
+}
+
+TEST_CASE("Debug replay steps follow the clock", "[core][nx2_debug_server]") {
+    const auto steps = Core::Nx2Debug::ParseTimedInputSteps(
+        json::array({json{{"buttons", {"A"}}, {"left_stick", {0.0, 1.0}}, {"seconds", 0.5}},
+                     json{{"seconds", 0.25}}, json{{"buttons", {"B"}}, {"seconds", 1}}}));
+    REQUIRE(steps.size() == 3);
+    REQUIRE(steps[0].end == 500ms);
+    REQUIRE(steps[1].end == 750ms);
+    REQUIRE(steps[2].end == 1750ms);
+    REQUIRE(steps[0].input.left->y == Core::HID::HID_JOYSTICK_MAX);
+    const auto buttons = [&steps](std::chrono::nanoseconds elapsed) {
+        const auto input = Core::Nx2Debug::TimedInputAt(steps, elapsed);
+        REQUIRE(input);
+        return input->buttons;
+    };
+    REQUIRE(buttons(0ns) == Core::HID::NpadButton::A);
+    REQUIRE(buttons(500ms - 1ns) == Core::HID::NpadButton::A);
+    REQUIRE(buttons(500ms) == Core::HID::NpadButton::None);
+    REQUIRE(buttons(750ms) == Core::HID::NpadButton::B);
+    REQUIRE(buttons(1750ms - 1ns) == Core::HID::NpadButton::B);
+    REQUIRE_FALSE(Core::Nx2Debug::TimedInputAt(steps, 1750ms));
+    REQUIRE_FALSE(Core::Nx2Debug::TimedInputAt(steps, 1h));
+}
+
+TEST_CASE("Debug replay steps refuse bad input", "[core][nx2_debug_server]") {
+    const auto one = [](json step) { return json::array({std::move(step)}); };
+    for (const json& bad :
+         {json::array(), json::object(), one(json::array()), one(json::object()),
+          one(json{{"frames", 1}}), one(json{{"seconds", 0}}), one(json{{"seconds", -1}}),
+          one(json{{"seconds", 0.0005}}), one(json{{"seconds", "1"}}),
+          one(json{{"seconds", 600.5}}), one(json{{"seconds", 1}, {"buttons", {"Home"}}}),
+          one(json{{"seconds", 1}, {"left_stick", {1.5, 0}}}),
+          json::array({json{{"seconds", 400}}, json{{"seconds", 400}}})}) {
+        CAPTURE(bad.dump());
+        REQUIRE_THROWS_AS(Core::Nx2Debug::ParseTimedInputSteps(bad), std::runtime_error);
+    }
+    json many = json::array();
+    for (int step = 0; step < 1000; ++step) {
+        many.push_back(json{{"seconds", 0.1}});
+    }
+    REQUIRE(Core::Nx2Debug::ParseTimedInputSteps(many).size() == 1000);
+    many.push_back(json{{"seconds", 0.1}});
+    REQUIRE_THROWS_AS(Core::Nx2Debug::ParseTimedInputSteps(many), std::runtime_error);
 }
 
 TEST_CASE("Injected input merges buttons and replaces sticks while installed", "[core][nx2_debug_server]") {

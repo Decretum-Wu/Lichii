@@ -40,6 +40,9 @@ class FakeEmulator:
             return {"result": {"title": "Test", "presents": 3}}
         if method == "frame_times":
             return {"result": {"frames": 2, "intervals_ms": [16.7, 33.3], "truncated": False}}
+        if method == "frame_history":
+            return {"result": {"first_present": 7, "last_present": 8,
+                               "times_ns": [1000, 16667667], "truncated": False}}
         if method == "screenshot":
             return {"result": {"width": 1280, "height": 720, "png_base64": PNG}}
         if method == "capture_frame":
@@ -53,6 +56,9 @@ class FakeEmulator:
             return {"error": "GPU address 0x5000 is not mapped"}
         if method in ("input", "input_sequence"):
             return {"result": {"controller": "player1", "frames": 3}}
+        if method == "input_replay":
+            return {"result": {"controller": "player1", "steps": 2, "first_present": 7,
+                               "last_present": 8, "start_ns": 900, "end_ns": 16667700}}
         return {"error": f"unknown method \"{method}\""}
 
     def serve(self):
@@ -104,10 +110,10 @@ class AdapterTest(unittest.TestCase):
         self.assertIsNone(self.adapter.handle({"method": "notifications/initialized"}))
         names = [tool["name"] for tool in self.adapter.handle({"id": 2, "method": "tools/list"})
                  ["result"]["tools"]]
-        self.assertEqual(names, ["status", "frame_times", "screenshot", "log_tail", "log_filter", "capture_frame",
+        self.assertEqual(names, ["status", "frame_times", "frame_history", "screenshot", "log_tail", "log_filter", "capture_frame",
                                  "capture_image", "capture_bundle", "reject_shaders", "sample", "read_memory",
                                  "search_memory", "read_gpu_memory", "input",
-                                 "input_sequence", "host_timing", "render_follower", "trace_record",
+                                 "input_sequence", "input_replay", "host_timing", "render_follower", "trace_record",
                                  "trace_stop", "trace_status"])
         self.assertEqual(self.adapter.handle({"id": 3, "method": "bogus"})["error"]["code"], -32601)
 
@@ -124,6 +130,13 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(debug_mcp.default_timeout("frame_times", {}), 6)
         self.assertEqual(debug_mcp.default_timeout("frame_times", {"seconds": 59.5}), 61)
         self.assertEqual(debug_mcp.default_timeout("capture_frame", {}), 120)
+
+    def test_frame_history_is_forwarded(self):
+        arguments = {"first_present": 7, "last_present": 8}
+        result = self.call("frame_history", arguments)
+        self.assertFalse(result["isError"])
+        self.assertEqual(json.loads(result["content"][0]["text"])["times_ns"], [1000, 16667667])
+        self.assertEqual(self.fake.requests[-1]["params"], arguments)
 
     def test_capture_bundle_is_forwarded(self):
         arguments = {"description": "white sky", "size_limit_mib": 8}
@@ -158,6 +171,19 @@ class AdapterTest(unittest.TestCase):
         result = self.call("input_sequence", sequence)
         self.assertFalse(result["isError"])
         self.assertEqual(self.fake.requests[-1]["params"], sequence)
+
+    def test_input_replay_waits_for_its_seconds(self):
+        replay = {"steps": [{"seconds": 90.5, "buttons": ["A"]}, {"seconds": 30}]}
+        self.assertEqual(debug_mcp.default_timeout("input_replay", replay), 126)
+        result = self.call("input_replay", replay)
+        self.assertFalse(result["isError"])
+        self.assertEqual(self.fake.requests[-1]["params"], replay)
+        self.assertEqual(json.loads(result["content"][0]["text"])["last_present"], 8)
+        # Malformed steps answer with a tool error; the adapter keeps serving.
+        for steps in ([{"seconds": None}], [1], 1, [{"seconds": float("inf")}]):
+            self.assertTrue(self.call("input_replay", {"steps": steps})["isError"], steps)
+        self.assertTrue(self.call("input_sequence", {"steps": [1]})["isError"])
+        self.assertFalse(self.call("input_replay", replay)["isError"])
 
     def test_screenshot_becomes_image_content(self):
         result = self.call("screenshot")
