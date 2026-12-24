@@ -184,11 +184,12 @@ void GpuSplit::MaybeStart(Core::System& system_) {
         return;
     }
     // Accurate GPU and safe DMA run on the split too: the back writes out what the caches hold
-    // of a command list before the front reads it (DmaPusher::FlushCachedCommands), and acquires
-    // drain while releases wait for fences (ReleasesLandAtOnce). The settings can change mid-game:
-    // the work sent under the old ones runs before the front decides anything under the new.
-    const u8 accuracy = static_cast<u8>(Settings::values.current_gpu_accuracy) |
-                        static_cast<u8>(static_cast<u8>(Settings::values.dma_accuracy.GetValue()) << 4);
+    // of a command list before the front reads it (DmaPusher::FlushCachedCommands), and the front
+    // tracks which releases wait for fences (Landing). The settings can change mid-game: the work
+    // sent under the old ones runs before the front decides anything under the new.
+    const u32 accuracy = static_cast<u32>(Settings::values.current_gpu_accuracy) |
+                         static_cast<u32>(Settings::values.dma_accuracy.GetValue()) << 8 |
+                         static_cast<u32>(Settings::values.gpu_fence_behavior.GetValue()) << 16;
     if (active) {
         if (accuracy != started_accuracy) {
             Drain();
@@ -532,6 +533,8 @@ void GpuSplit::Stop() {
     coarse_sets.fill({});
     semaphore_sets.fill({});
     unnoted_releases_landed = 0;
+    acquired_release.store(0, std::memory_order_relaxed);
+    report_without_fence = false;
     published_local = 0;
     consumed_cache = 0;
     publish_every = PublishEvery;
@@ -737,7 +740,7 @@ std::optional<GpuSplit::QueuedSemaphoreWrite> GpuSplit::QueuedSemaphoreWriteAt(
         return std::nullopt;
     }
     return QueuedSemaphoreWrite{it->second.payload, it->second.known, it->second.at_least,
-                                it->second.fenced, it->second.position};
+                                it->second.fenced, it->second.position, it->second.entry};
 }
 
 void GpuSplit::NoteMirrorSemaphoreWrite(u64 device_address, u32 payload, bool known,
@@ -793,7 +796,7 @@ std::optional<GpuSplit::QueuedSemaphoreWrite> GpuSplit::QueuedMirrorSemaphoreWri
         return std::nullopt;
     }
     return QueuedSemaphoreWrite{it->second.payload, it->second.known, it->second.at_least,
-                                it->second.fenced, it->second.position};
+                                it->second.fenced, it->second.position, it->second.entry};
 }
 
 void GpuSplit::NoteSyncpointIncrement(u32 id, Landing landing) {
@@ -1196,6 +1199,52 @@ bool GpuSplit::WaitForWrites(const Tegra::MemoryManager& memory, GPUVAddr addres
     FlushState(); // A block that may issue a deferred draw notes its write anywhere.
     return WaitFor(std::min(WritesTarget(memory, address, size), write_position),
                    DrainSite::MacroDmaWrites);
+}
+
+void GpuSplit::NoteFencedWrite(DAddr device_address, u64 size) {
+    if (!on_back_thread || size == 0) {
+        return;
+    }
+    const u64 tag = EntryTag(back_entry_start) + 1;
+    const auto note = [&](FencedSlots& slots, u64 bits) {
+        for (u64 i = device_address >> bits; i <= (device_address + size - 1) >> bits; ++i) {
+            slots[i % slots.size()].store(tag, std::memory_order_relaxed);
+        }
+    };
+    note(fenced_granules, FencedGranuleBits);
+    note(fenced_pages, FencedPageBits);
+}
+
+bool GpuSplit::AcquiredReleaseMayLandOn(const Tegra::MemoryManager& memory, GPUVAddr address,
+                                        u64 size) const {
+    if (size == 0) {
+        return false;
+    }
+    const u64 landed = fenced_landed.load(std::memory_order_acquire);
+    const u64 acquired = acquired_release.load(std::memory_order_relaxed);
+    const auto pending = [&](const FencedSlots& slots, u64 i) {
+        // A later write in the slot hides one the acquires passed on: count it too.
+        return slots[i % slots.size()].load(std::memory_order_relaxed) > landed;
+    };
+    if (landed >= acquired) {
+        return false;
+    }
+    bool found = false;
+    ForEachDeviceRange(memory, address, size, [&](DAddr device, u64 bytes) {
+        const DAddr last = device + bytes - 1;
+        for (u64 page = device >> FencedPageBits; !found && page <= last >> FencedPageBits;
+             ++page) {
+            if (!pending(fenced_pages, page)) {
+                continue;
+            }
+            const DAddr begin = std::max<DAddr>(device, page << FencedPageBits);
+            const DAddr end = std::min<DAddr>(last, ((page + 1) << FencedPageBits) - 1);
+            for (u64 i = begin >> FencedGranuleBits; !found && i <= end >> FencedGranuleBits; ++i) {
+                found = pending(fenced_granules, i);
+            }
+        }
+    });
+    return found;
 }
 
 void GpuSplit::NotePlacedWriter(DAddr device_begin, u64 size) {

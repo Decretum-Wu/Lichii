@@ -16,6 +16,7 @@
 #include "core/core.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_dma.h"
+#include "video_core/gpu_split.h"
 #include "video_core/guest_memory.h"
 #include "video_core/memory_manager.h"
 #include "video_core/renderer_base.h"
@@ -178,6 +179,42 @@ MaxwellDMA::LaunchWrites MaxwellDMA::WritesOfLaunch(std::span<const u32, Registe
     return writes;
 }
 
+MaxwellDMA::WriteRange MaxwellDMA::SourceOfLaunch() const {
+    const LaunchDMA& launch = regs.launch_dma;
+    const GPUVAddr in = regs.offset_in;
+    const u64 length = regs.line_length_in;
+    const u64 lines = regs.line_count;
+    const auto& remap = regs.remap_const;
+    const bool remapping = launch.remap_enable != 0;
+    if (!launch.multi_line_enable) {
+        if (length == 0 || (remapping && remap.dst_x == RemapConst::Swizzle::CONST_A)) {
+            return {};
+        }
+        // As the destination: in 16-byte pieces swizzled within their 512-byte blocks.
+        const GPUVAddr begin = in & ~GPUVAddr{0x1ff};
+        return {begin, Common::AlignUp(in + length, GPUVAddr{0x200}) - begin};
+    }
+    const u32 bpp = !remapping ? 1U
+                               : (remap.num_dst_components_minus_one + 1) *
+                                     (remap.component_size_minus_one + 1);
+    if (launch.src_memory_layout == LaunchDMA::MemoryLayout::BLOCKLINEAR) {
+        const DMA::Parameters& src = regs.src_params;
+        return {in, CalculateSize(true, bpp, src.width, src.height, src.depth,
+                                  src.block_size.height, src.block_size.depth)};
+    }
+    if (length == 0 || lines == 0) {
+        return {};
+    }
+    const s64 pitch = static_cast<s32>(regs.pitch_in);
+    const s64 last = static_cast<s64>(lines - 1) * pitch;
+    const u64 span = static_cast<u64>(std::abs(last));
+    // CopyPitchToBlockLinear reads the last line's whole pitch.
+    const u64 line = launch.dst_memory_layout == LaunchDMA::MemoryLayout::PITCH
+                         ? length
+                         : (std::max)(static_cast<u64>(std::abs(pitch)), length * bpp);
+    return {last < 0 ? in - span : in, span + line};
+}
+
 void MaxwellDMA::ConsumeSinkImpl(Core::System& system) {
     for (auto [method, value] : method_sink) {
         WriteRegister(regs.reg_array, method, value);
@@ -237,6 +274,15 @@ void MaxwellDMA::Launch() {
     // TODO(Subv): Perform more research and implement all features of this engine.
     const LaunchDMA& launch = regs.launch_dma;
     ASSERT(launch.interrupt_type == LaunchDMA::InterruptType::NONE);
+
+    // Copies through guest memory, or through buffers filled from it.
+    if (auto& split = VideoCommon::GpuSplit::Get(); !split.AcquiredReleasesLanded()) {
+        const auto writes = WritesOfLaunch(regs.reg_array);
+        const auto source = SourceOfLaunch();
+        split.LandAcquiredReleases(*rasterizer, memory_manager, writes.destination.address,
+                                   writes.destination.size);
+        split.LandAcquiredReleases(*rasterizer, memory_manager, source.address, source.size);
+    }
 
     if (launch.multi_line_enable) {
         const bool is_src_pitch = launch.src_memory_layout == LaunchDMA::MemoryLayout::PITCH;

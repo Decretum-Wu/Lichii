@@ -1669,8 +1669,12 @@ bool DmaPusher::FlushCachedCommands(GPUVAddr address, size_t size, bool live) {
     }
     bool image_written = false;
     split.Run(
-        [memory = &memory_manager, address, size, live, image_written = &image_written] {
+        [memory = &memory_manager, rasterizer = rasterizer, address, size, live,
+         image_written = &image_written] {
             using VideoCommon::CacheType;
+            // An acquire before this list may have passed on a release still to land: the images
+            // and reports written before it land first.
+            VideoCommon::GpuSplit::Get().LandAcquiredReleases(*rasterizer);
             *image_written = memory->IsMemoryDirty(address, size, CacheType::TextureCache);
             if (*image_written) {
                 memory->FlushRegion(address, size, CacheType::All);
