@@ -292,6 +292,7 @@ add_executable(tests
     video_core/shader_cache_v2_driver.cpp
     video_core/vulkan_pipeline_binaries.cpp
     video_core/vulkan_push_descriptor_limit.cpp
+    video_core/vulkan_queue_families.cpp
     video_core/vulkan_buffer_oom.cpp
     video_core/vulkan_instance_extensions.cpp
     video_core/vk_staging_buffer_entries.cpp
