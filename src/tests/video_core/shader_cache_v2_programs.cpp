@@ -5,7 +5,6 @@
 
 #include <array>
 #include <chrono>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -31,6 +30,7 @@
 #include "shader_recompiler/stage.h"
 #include "tests/common/committed_guest_memory.h"
 #include "tests/core/system_test_context.h"
+#include "tests/video_core/rejected_program.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/gpu.h"
 #include "video_core/macro.h"
@@ -460,14 +460,6 @@ struct NativeComputeFixture {
     }
 };
 
-void SetEnvironment(const char* name, const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name, value.c_str());
-#else
-    setenv(name, value.c_str(), 1);
-#endif
-}
-
 } // Anonymous namespace
 
 TEST_CASE("Shader cache v2: compute environments take recorded programs with every check",
@@ -475,11 +467,12 @@ TEST_CASE("Shader cache v2: compute environments take recorded programs with eve
     std::vector<TestProgram> programs = TestPrograms();
     TestProgram& traps = programs[6];
     TestProgram& texture = programs[8];
-    TestProgram rejected{"rejected", Shader::Stage::Compute, {{{0x00007918, 0, 0, 0}}, Exit}, {}};
-    // EDEN_NX2_REJECT_HASH is read at the first lowering in the process: no other test lowers
-    // in an environment.
-    SetEnvironment("EDEN_NX2_REJECT_HASH",
-                   fmt::format("{:016x}", Shader::Ampere::NativeProgramKey(rejected.native)));
+    TestProgram rejected{"rejected",
+                         Shader::Stage::Compute,
+                         {VideoCore::Tests::RejectedProgram.begin(),
+                          VideoCore::Tests::RejectedProgram.end()},
+                         {}};
+    VideoCore::Tests::RejectProgramByEnvironment();
 
     VideoCore::Nx2RefusedShaders::Get().Clear();
     NativeComputeFixture fixture;
