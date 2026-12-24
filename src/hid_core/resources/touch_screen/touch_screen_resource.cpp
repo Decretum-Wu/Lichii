@@ -3,12 +3,13 @@
 
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <utility>
+
 #include "common/logging.h"
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_event.h"
 #include "core/hle/kernel/k_shared_memory.h"
 #include "core/hle/service/set/system_settings_server.h"
-#include "core/hle/service/sm/sm.h"
 #include "hid_core/hid_result.h"
 #include "hid_core/resources/applet_resource.h"
 #include "hid_core/resources/shared_memory_format.h"
@@ -34,9 +35,25 @@ GestureState GestureForApplet(const AruidData& applet_data, const GestureState& 
     return applet_data.flag.enable_touchscreen ? state : IdleGesture(state);
 }
 
+/// Converts positions from the touch sensor's range to the one the applet asked for
+TouchScreenState ScaleToOutputRange(const TouchScreenState& state, const TouchAruidData& data) {
+    TouchScreenState scaled{state};
+    if (data.resolution_width == 0 || data.resolution_height == 0) {
+        return scaled;
+    }
+    for (s32 i = 0; i < scaled.entry_count; i++) {
+        auto& position = scaled.states[i].position;
+        position.x = position.x * data.resolution_width / TouchSensorWidth;
+        position.y = position.y * data.resolution_height / TouchSensorHeight;
+    }
+    return scaled;
+}
+
 } // namespace
 
-TouchResource::TouchResource(Core::System& system_) : system{system_} {}
+TouchResource::TouchResource(Core::System& system_,
+                             std::shared_ptr<Service::Set::ISystemSettingsServer> set_sys)
+    : system{system_}, m_set_sys{std::move(set_sys)} {}
 
 TouchResource::~TouchResource() {
     Finalize();
@@ -66,9 +83,7 @@ Result TouchResource::ActivateTouch() {
     }
 
     Set::TouchScreenMode touch_mode{Set::TouchScreenMode::Standard};
-    const auto set_sys =
-        system.ServiceManager().GetService<Service::Set::ISystemSettingsServer>("set:sys");
-    set_sys->GetTouchScreenMode(&touch_mode);
+    m_set_sys->GetTouchScreenMode(&touch_mode);
     default_touch_screen_mode = static_cast<Core::HID::TouchScreenModeForNx>(touch_mode);
 
     global_ref_counter++;
@@ -104,7 +119,8 @@ Result TouchResource::ActivateTouch(u64 aruid) {
             StorePreviousTouchState(previous_touch_state, touch_data.finger_map,
                                     current_touch_state,
                                     applet_data->flag.enable_touchscreen.Value() != 0);
-            touch_shared.touch_screen_lifo.WriteNextEntry(previous_touch_state);
+            touch_shared.touch_screen_lifo.WriteNextEntry(
+                ScaleToOutputRange(previous_touch_state, touch_data));
         }
     }
     return ResultSuccess;
@@ -329,11 +345,14 @@ Result TouchResource::SetTouchScreenResolution(u32 width, u32 height, u64 aruid)
         const auto* applet_data = applet_resource->GetAruidDataByIndex(aruid_index);
         TouchAruidData& data = aruid_data[aruid_index];
 
-        if (!applet_data->flag.is_assigned) {
+        if (applet_data == nullptr || !applet_data->flag.is_assigned ||
+            applet_data->aruid != aruid) {
             continue;
         }
-        if (aruid != data.aruid) {
-            continue;
+        // Games ask for the range before they activate the touch screen
+        if (data.aruid != aruid) {
+            data = {};
+            data.aruid = aruid;
         }
         data.resolution_width = static_cast<u16>(width);
         data.resolution_height = static_cast<u16>(height);
@@ -576,7 +595,8 @@ void TouchResource::OnTouchUpdate(s64 timestamp) {
 
             if (applet_data->flag.enable_touchscreen) {
                 StorePreviousTouchState(previous_touch_state, data.finger_map, current_touch_state, true);
-                touch_shared.touch_screen_lifo.WriteNextEntry(current_touch_state);
+                touch_shared.touch_screen_lifo.WriteNextEntry(
+                    ScaleToOutputRange(current_touch_state, data));
             } else {
                 TouchScreenState denied{};
                 denied.sampling_number = current_touch_state.sampling_number;
