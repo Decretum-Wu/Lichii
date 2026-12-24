@@ -196,16 +196,19 @@ void AppendPng(void* context, void* data, int size) {
 
 json Status(ToolState& state, const json& params) {
     const auto window = std::chrono::milliseconds{Param<int>(params, "fps_window_ms", 500, 0, 5000)};
-    const GuestPresents before = ReadGuestPresents();
-    const auto begin = std::chrono::steady_clock::now();
+    GuestPresents before = ReadGuestPresents();
+    GuestPresents after = before;
+    auto begin = std::chrono::steady_clock::now();
     while (std::chrono::steady_clock::now() - begin < window &&
            !state.stopping.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(20ms);
+        after = ReadGuestPresents();
+        if (after.session != before.session) {
+            // Another game started, and its count restarted: measure that game.
+            before = after;
+            begin = std::chrono::steady_clock::now();
+        }
     }
-    const GuestPresents after = ReadGuestPresents();
-    // A new session counts from 1 again.
-    const u64 presented =
-        after.session == before.session ? after.count - before.count : after.count;
     const double seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
     return {
@@ -219,7 +222,7 @@ json Status(ToolState& state, const json& params) {
         {"paused", state.system.IsPaused()},
         {"session", after.session},
         {"presents", after.count},
-        {"fps", seconds > 0.0 ? static_cast<double>(presented) / seconds : 0.0},
+        {"fps", seconds > 0.0 ? static_cast<double>(after.count - before.count) / seconds : 0.0},
         {"uptime_s", std::chrono::duration<double>(std::chrono::steady_clock::now() - state.start)
                          .count()},
         {"dump_dir", state.dump_directory.generic_string()},
@@ -951,7 +954,13 @@ json InputReplay(ToolState& state, const json& params, const ClientGone& client_
     SCOPE_EXIT {
         controller->SetInputInjector({});
     };
-    const auto wait = [&state, &client_gone] {
+    const auto check_session = [&before] {
+        if (ReadGuestPresents().session != before.session) {
+            throw std::runtime_error{"another game started during the replay; input released"};
+        }
+    };
+    const auto wait = [&check_session, &state, &client_gone] {
+        check_session();
         if (state.stopping.load(std::memory_order_relaxed)) {
             throw std::runtime_error{"the game is shutting down; input released"};
         }
@@ -965,18 +974,14 @@ json InputReplay(ToolState& state, const json& params, const ClientGone& client_
         wait();
     }
     const GuestPresents played = ReadGuestPresents(nanoseconds(end));
-    if (played.session != before.session) {
-        throw std::runtime_error{"another game started during the replay; input released"};
-    }
     // The newest npad entry can still hold the last step. Like RunInput, return once a present has
-    // its release update: the next one to be counted, as the hook is in before the count is read.
+    // its release update: any present after the replay, since the injector returns nothing then.
     const bool has_hid = InstallNpadSync(state.system);
     SCOPE_EXIT {
         RemoveNpadSync();
     };
-    const u64 release = ReadGuestPresents().count + 1;
     const auto deadline = std::chrono::steady_clock::now() + MAX_RELEASE_WAIT;
-    while (has_hid && GetNpadSync().synced.load(std::memory_order_acquire) < release) {
+    while (has_hid && GetNpadSync().synced.load(std::memory_order_acquire) <= played.count) {
         if (std::chrono::steady_clock::now() >= deadline) {
             throw std::runtime_error{
                 fmt::format("no frame was presented within {} s after the replay (paused or "
@@ -985,6 +990,8 @@ json InputReplay(ToolState& state, const json& params, const ClientGone& client_
         }
         wait();
     }
+    // A game started since the last look has numbers of its own.
+    check_session();
     return {
         {"controller", picked.second},
         {"steps", script->size()},

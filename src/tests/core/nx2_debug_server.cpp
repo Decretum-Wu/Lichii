@@ -365,6 +365,47 @@ TEST_CASE("A replay's presents are those from its start up to its end",
     REQUIRE_THROWS_AS(before(1'000), std::runtime_error);
 }
 
+TEST_CASE("The first hooked present after a replay's end sees its input released",
+          "[core][nx2_debug_server]") {
+    // The hook stands in for the npad sync. input_replay waits until it ran for a present above the
+    // replay's last one.
+    static const auto steps = Core::Nx2Debug::ParseTimedInputSteps(
+        json::array({json{{"buttons", {"A"}}, {"seconds", 1}}}));
+    static std::chrono::steady_clock::time_point start;
+    static std::atomic<u64> synced;
+    static std::atomic<bool> held;
+    SCOPE_EXIT {
+        Core::g_nx2_present_hook.store(nullptr);
+        Core::ResetGuestPresents();
+    };
+    Core::ResetGuestPresents();
+    synced = 0;
+    held = true;
+    Core::RecordGuestPresent();
+    // The replay ends after present 1 and not after present 2.
+    std::chrono::steady_clock::time_point end;
+    u64 end_ns{};
+    do {
+        end = std::chrono::steady_clock::now();
+        end_ns = std::chrono::nanoseconds{end.time_since_epoch()}.count();
+    } while (end_ns <= Core::g_nx2_present_times_ns[1].load());
+    start = end - steps.back().end;
+    Core::RecordGuestPresent();
+    const u64 last = Core::ReadGuestPresents(end_ns).count;
+    REQUIRE(last == 1);
+    REQUIRE(Core::Nx2Debug::TimedInputAt(steps, end - start - 1ns));
+    Core::g_nx2_present_hook.store(+[](u64 present) {
+        held = Core::Nx2Debug::TimedInputAt(steps, std::chrono::steady_clock::now() - start)
+                   .has_value();
+        synced = present;
+    });
+    // Present 2 came before the hook, so it wrote no release.
+    REQUIRE(synced.load() <= last);
+    Core::RecordGuestPresent();
+    REQUIRE(synced.load() > last);
+    REQUIRE_FALSE(held.load());
+}
+
 TEST_CASE("Debug server requests map to handlers", "[core][nx2_debug_server]") {
     const Handlers handlers = EchoHandlers();
     REQUIRE(json::parse(Core::Nx2Debug::HandleRequest(

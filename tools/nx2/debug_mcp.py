@@ -27,6 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 BUTTONS = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Plus", "Minus", "Up", "Down", "Left", "Right",
            "StickL", "StickR"]
+BUTTON_LIST = {"type": ["array", "null"], "items": {"type": "string", "enum": BUTTONS}}
 # Never sent twice: the game may have had the input although the answer got lost.
 INPUT_METHODS = ("input", "input_sequence", "input_replay")
 STICK = {"type": "array", "items": {"type": "number", "minimum": -1, "maximum": 1},
@@ -251,7 +252,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {**{
-                "buttons": {"type": "array", "items": {"type": "string", "enum": BUTTONS}},
+                "buttons": BUTTON_LIST,
                 "left_stick": STICK,
                 "right_stick": STICK,
                 "frames": {"type": "integer", "minimum": 1, "maximum": 36000},
@@ -271,7 +272,7 @@ TOOLS = [
             "properties": {
                 "steps": {"type": "array", "minItems": 1, "maxItems": 1000,
                           "items": {"type": "object", "properties": {
-                "buttons": {"type": "array", "items": {"type": "string", "enum": BUTTONS}},
+                "buttons": BUTTON_LIST,
                 "left_stick": STICK,
                 "right_stick": STICK,
                 "frames": {"type": "integer", "minimum": 1, "maximum": 36000},
@@ -295,7 +296,7 @@ TOOLS = [
             "properties": {
                 "steps": {"type": "array", "minItems": 1, "maxItems": 1000,
                           "items": {"type": "object", "properties": {
-                "buttons": {"type": "array", "items": {"type": "string", "enum": BUTTONS}},
+                "buttons": BUTTON_LIST,
                 "left_stick": STICK,
                 "right_stick": STICK,
                 "seconds": {"type": "number", "minimum": 0.001, "maximum": 600},

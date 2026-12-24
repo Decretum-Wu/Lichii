@@ -155,7 +155,8 @@ server is on but idle, its thread sleeps in `epoll`/IOCP.
 
 **`status`** `{fps_window_ms?}`. It reads the title and program id that `Load` saw, the build from
 `Common::g_build_fullname` and `g_scm_rev`, and `System::IsPaused`. It measures fps from
-`Core::g_nx2_present_count` (`src/core/core.cpp:78`) over a short window. It does not call
+`Core::g_nx2_present_count` (advanced by `Core::RecordGuestPresent`) over a short window, which
+begins again if another game starts during it. It does not call
 `GetAndResetPerfStats`, which would reset the Qt status bar's counters. `presents` counts the
 frames of the game session `session` (see `frame_history`).
 
@@ -183,6 +184,8 @@ left out because presents that arrive during the read overwrite them first. `fra
 for its window on the server thread, so it cannot measure while an input call runs, rounds its
 interval list to 0.1 ms and leaves out the intervals that cross the window's edges. For a stretch
 of N presents, `frame_history` from the one before it to the one after it has all N + 1 intervals.
+The first present of a game has none before it. A request from 0, or one whose `first_present` is
+above its `last_present`, is refused.
 Every game counts its presents from 1 again, so the result also has `session`, a number that
 differs for every game started. Send back the `session` of an earlier answer, and the call fails if
 another game has started since, instead of returning that game's presents.
@@ -366,6 +369,7 @@ per call.
 - **Buttons** are `A B X Y L R ZL ZR Plus Minus Up Down Left Right StickL StickR` (the
   `NpadButton` names). Home and Capture are not offered: they would leave the game. Unknown
   names and unknown step keys are refused, so a typo fails instead of doing nothing.
+  `buttons` left out or `null` means none.
 - **Sticks** are `[x, y]` in -1..1, up is +y, scaled by `HID_JOYSTICK_MAX`.
 
 Where it hooks in: `EmulatedController::SetInputInjector` installs a function that
@@ -406,13 +410,18 @@ is paused or loading. The result has `start_ns` and `end_ns`, the replay's start
 clock `frame_history` uses, and `first_present` and `last_present`, the presents from `start_ns` up
 to but not including `end_ns`, like the input itself. If there was none, `last_present` is one below
 `first_present`. `session` is the one `frame_history` takes. Like the other two, the call returns
-once a present has its release entry, here the next one after the end, so up to a frame after
-`end_ns`. It fails if none comes within 10 s, for example while the game is paused. To time a route:
+once a present has its release entry. Right after the end the handler makes every present write one,
+and the first is enough, so the answer usually comes within a frame of `end_ns`. The call fails if
+no present comes within 10 s, for example while the game is paused. Without the HID service there is
+no entry to wait for, and the call returns at the end. To time a route:
 
 ```
 {"method":"input_replay","params":{"steps":[{"left_stick":[0,1],"seconds":5},{"buttons":["B"],"seconds":0.2},{"seconds":1}]}}
-{"method":"frame_history","params":{"first_present":<first_present - 1>,"session":<session>}}
+{"method":"frame_history","params":{"first_present":<first_present - 1, but at least 1>,"session":<session>}}
 ```
+
+The present before the replay gives the interval that ends at its first one. At `first_present` 1
+there is none before it, so ask from 1.
 
 Requests run one at a time, so `frame_history` can be asked only after the replay. Split a route
 of more than 4000 frames (66 s at 60 fps) at a step without input and read the times after each
@@ -423,8 +432,8 @@ Release: the injector returns nothing from the end of the last step on, so the i
 exact frame even before the handler removes it. The handler removes it on every exit path
 (`SCOPE_EXIT`): when the steps are done; on timeout, when frames stop for `timeout_s` (default
 `frames / 20 + 10`, at most 900; `input_replay` takes none, since the clock always reaches its
-end, and waits at most 10 s for its release entry); when the game shuts down; and when the client
-disconnects. The
+end, and waits at most 10 s for its release entry); when the game shuts down or another one starts;
+and when the client disconnects. The
 transport gives every handler a `ClientGone` probe, a non-blocking peek at the request's socket
 (`nx2_debug_server.cpp`), which the wait polls every 2 ms. The adapter waits as long as the
 emulator's default timeout, so it does not drop a long sequence early. It repeats other requests

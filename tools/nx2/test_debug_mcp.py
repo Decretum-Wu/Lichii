@@ -180,6 +180,14 @@ class AdapterTest(unittest.TestCase):
         self.assertFalse(result["isError"])
         self.assertEqual(self.fake.requests[-1]["params"], sequence)
 
+    def test_input_accepts_null_buttons(self):
+        tools = {tool["name"]: tool["inputSchema"]["properties"] for tool in debug_mcp.TOOLS}
+        for name in debug_mcp.INPUT_METHODS:
+            step = tools[name] if name == "input" else tools[name]["steps"]["items"]["properties"]
+            self.assertEqual(step["buttons"]["type"], ["array", "null"])
+        self.assertFalse(self.call("input", {"frames": 1, "buttons": None})["isError"])
+        self.assertEqual(self.fake.requests[-1]["params"], {"frames": 1, "buttons": None})
+
     def test_input_replay_waits_for_its_seconds(self):
         replay = {"steps": [{"seconds": 90.5, "buttons": ["A"]}, {"seconds": 30}]}
         self.assertEqual(debug_mcp.default_timeout("input_replay", replay), 131)
