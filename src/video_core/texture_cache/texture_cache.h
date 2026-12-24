@@ -3780,18 +3780,34 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
                                                                                u64 size) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::GetFlushArea");
     std::optional<VideoCore::RasterizerDownloadArea> area{};
-    ForEachImageInRegion(cpu_addr, size, [&](ImageId, ImageBase& image) {
+    const DAddr page_begin = Common::AlignDown(cpu_addr, Core::DEVICE_PAGESIZE);
+    const DAddr page_end = Common::AlignUp(cpu_addr + size, Core::DEVICE_PAGESIZE);
+    const DAddr read_end = cpu_addr + size;
+    const auto ensure_area = [&] {
+        if (!area) {
+            area.emplace();
+            area->start_address = page_begin;
+            area->end_address = page_end;
+        }
+        area->preemtive = false;
+    };
+    ForEachImageInRegion(page_begin, page_end - page_begin, [&](ImageId, ImageBase& image) {
         if (False(image.flags & ImageFlagBits::GpuModified)) {
             return;
         }
-        if (!area) {
-            area.emplace();
-            area->start_address = cpu_addr;
-            area->end_address = cpu_addr + size;
-            area->preemtive = true;
+        const bool is_sparse = True(image.flags & ImageFlagBits::Sparse);
+        const bool overlaps_read =
+            is_sparse || (image.cpu_addr < read_end && cpu_addr < image.cpu_addr_end);
+        // Sub-page sibling images on the same 4 KiB page lose their read trap when
+        // DisarmReadTraps clears the page, so prepare and flush them alongside the read target.
+        if (!overlaps_read && image.guest_size_bytes > Core::DEVICE_PAGESIZE) {
+            return;
         }
-        area->start_address = (std::min)(area->start_address, image.cpu_addr);
-        area->end_address = (std::max)(area->end_address, image.cpu_addr_end);
+        ensure_area();
+        if (!is_sparse) {
+            area->start_address = (std::min)(area->start_address, image.cpu_addr);
+            area->end_address = (std::max)(area->end_address, image.cpu_addr_end);
+        }
         for (auto image_view_id : image.image_view_ids) {
             auto& image_view = slot_image_views[image_view_id];
             image_view.flags |= ImageViewFlagBits::PreemtiveDownload;
@@ -3800,26 +3816,24 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
             auto& image_view = slot_image_views[image_view_id];
             image_view.flags |= ImageViewFlagBits::PreemtiveDownload;
         }
-        area->preemtive &= image.info.forced_flushed;
         image.info.forced_flushed = true;
     });
     // Write-backs still on the GPU: DownloadMemory lands them.
     for (const AsyncOverlapDownload& download : async_overlap_downloads) {
-        if (download.cancelled || download.cpu_addr + download.size <= cpu_addr ||
-            cpu_addr + size <= download.cpu_addr) {
+        if (download.cancelled || download.cpu_addr + download.size <= page_begin ||
+            page_end <= download.cpu_addr) {
             continue;
         }
-        if (!area) {
-            area.emplace();
-            area->start_address = cpu_addr;
-            area->end_address = cpu_addr + size;
-            area->preemtive = true;
-        }
+        ensure_area();
         area->start_address = (std::min)(area->start_address, download.cpu_addr);
         area->end_address = (std::max)(area->end_address, download.cpu_addr + download.size);
     }
     if (area) {
         ForgetReadTraps(area->start_address, area->end_address - area->start_address);
+    } else {
+        // The core already disarmed [page_begin, page_end) before calling GetFlushArea:
+        // forget it when every image on the page is clean so the next GPU write rearms it.
+        ForgetReadTraps(page_begin, page_end - page_begin);
     }
     return area;
 }
@@ -4510,7 +4524,7 @@ void TextureCache<P>::PopAsyncFlushes() {
             auto& download_info = download_ids[i - 1];
             auto& download_buffer = download_map[download_info.async_buffer_id];
             if (download_info.is_swizzle) {
-                const ImageBase& image = download_info.GetImage(slot_images);
+                ImageBase& image = download_info.GetImage(slot_images);
                 if constexpr (requires { runtime.IsFree(u64{}); }) {
                     if (download_info.retired_image &&
                         !runtime.IsFree(download_info.retired_tick)) {
@@ -4537,6 +4551,12 @@ void TextureCache<P>::PopAsyncFlushes() {
                 KeepNewerLanded(image, download_info.tick, keep);
                 if (WriteBackImage(image, copies, download_span, keep)) {
                     NoteFlushed(image, download_info.tick);
+                    if (!download_info.retired_image &&
+                        image.modification_tick == download_info.tick &&
+                        image.load_tick < download_info.tick &&
+                        False(image.flags & ImageFlagBits::CpuModified)) {
+                        image.flags &= ~ImageFlagBits::GpuModified;
+                    }
                 }
             } else {
                 const BufferDownload& buffer_info = slot_buffer_downloads[download_info.object_id];
@@ -4595,10 +4615,14 @@ void TextureCache<P>::PopAsyncFlushes() {
             if (!download_info.is_swizzle) {
                 continue;
             }
-            const ImageBase& image = download_info.GetImage(slot_images);
+            ImageBase& image = download_info.GetImage(slot_images);
             const auto copies = FullDownloadCopies(image.info);
             if (WriteBackImage(image, copies, download_span)) {
                 NoteFlushed(image);
+                if (!download_info.retired_image &&
+                    False(image.flags & ImageFlagBits::CpuModified)) {
+                    image.flags &= ~ImageFlagBits::GpuModified;
+                }
             }
             download_map.offset += image.unswizzled_size_bytes;
             download_span = download_span.subspan(image.unswizzled_size_bytes);
