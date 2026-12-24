@@ -12,6 +12,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -3234,10 +3235,70 @@ bool MainWindow::ConfirmLowRamBoot(const QString& filename,
     return box.clickedButton() == continue_button;
 }
 
+namespace {
+
+using Service::AM::AppletId;
+using Service::AM::AppletProgramId;
+
+constexpr std::array FirmwareApplets{
+    std::pair{AppletProgramId::OverlayDisplay, AppletId::OverlayDisplay},
+    std::pair{AppletProgramId::QLaunch, AppletId::QLaunch},
+    std::pair{AppletProgramId::Starter, AppletId::Starter},
+    std::pair{AppletProgramId::Auth, AppletId::Auth},
+    std::pair{AppletProgramId::Cabinet, AppletId::Cabinet},
+    std::pair{AppletProgramId::Controller, AppletId::Controller},
+    std::pair{AppletProgramId::DataErase, AppletId::DataErase},
+    std::pair{AppletProgramId::Error, AppletId::Error},
+    std::pair{AppletProgramId::NetConnect, AppletId::NetConnect},
+    std::pair{AppletProgramId::ProfileSelect, AppletId::ProfileSelect},
+    std::pair{AppletProgramId::SoftwareKeyboard, AppletId::SoftwareKeyboard},
+    std::pair{AppletProgramId::MiiEdit, AppletId::MiiEdit},
+    std::pair{AppletProgramId::Web, AppletId::Web},
+    std::pair{AppletProgramId::Shop, AppletId::Shop},
+    std::pair{AppletProgramId::PhotoViewer, AppletId::PhotoViewer},
+    std::pair{AppletProgramId::Settings, AppletId::Settings},
+    std::pair{AppletProgramId::OfflineWeb, AppletId::OfflineWeb},
+    std::pair{AppletProgramId::LoginShare, AppletId::LoginShare},
+    std::pair{AppletProgramId::WebAuth, AppletId::WebAuth},
+    std::pair{AppletProgramId::MyPage, AppletId::MyPage},
+};
+
+AppletId AppletIdOf(AppletProgramId program_id) {
+    const auto it = std::ranges::find(FirmwareApplets, program_id,
+                                      &decltype(FirmwareApplets)::value_type::first);
+    return it != FirmwareApplets.end() ? it->second : AppletId::None;
+}
+
+/// The program ID of the installed firmware applet whose program is this file, or 0.
+u64 FirmwareAppletAt(const QString& filename) {
+    const auto* const nand = QtCommon::system->GetFileSystemController().GetSystemNANDContents();
+    if (nand == nullptr) {
+        return 0;
+    }
+    const QFileInfo file{filename};
+    for (const auto& [program_id, applet_id] : FirmwareApplets) {
+        const auto nca = nand->GetEntryRaw(u64(program_id), FileSys::ContentRecordType::Program);
+        if (nca && QFileInfo{QString::fromStdString(nca->GetFullPath())} == file) {
+            return u64(program_id);
+        }
+    }
+    return 0;
+}
+
+} // namespace
+
 void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
                           StartGameType type, BootScanWait scan_wait) {
     if (shutdown_game_in_progress) {
         return;
+    }
+
+    // Restart, the recent files and the command line know only the file. An applet started as an
+    // application doesn't get the arguments it needs.
+    if (params.applet_id == Service::AM::AppletId::Application) {
+        if (const u64 applet = FirmwareAppletAt(filename); applet != 0) {
+            params = LibraryAppletParameters(applet, AppletIdOf(AppletProgramId(applet)));
+        }
     }
 
     disconnect(library_launch_connection);
@@ -7857,54 +7918,7 @@ void MainWindow::LaunchFirmwareApplet(u64 raw_program_id,
     if (auto applet_nca =
             bis_system->GetEntry(u64(program_id), FileSys::ContentRecordType::Program);
         applet_nca) {
-        if (auto const applet_id =
-                [program_id] {
-                    using namespace Service::AM;
-                    switch (program_id) {
-                    case AppletProgramId::OverlayDisplay:
-                        return AppletId::OverlayDisplay;
-                    case AppletProgramId::QLaunch:
-                        return AppletId::QLaunch;
-                    case AppletProgramId::Starter:
-                        return AppletId::Starter;
-                    case AppletProgramId::Auth:
-                        return AppletId::Auth;
-                    case AppletProgramId::Cabinet:
-                        return AppletId::Cabinet;
-                    case AppletProgramId::Controller:
-                        return AppletId::Controller;
-                    case AppletProgramId::DataErase:
-                        return AppletId::DataErase;
-                    case AppletProgramId::Error:
-                        return AppletId::Error;
-                    case AppletProgramId::NetConnect:
-                        return AppletId::NetConnect;
-                    case AppletProgramId::ProfileSelect:
-                        return AppletId::ProfileSelect;
-                    case AppletProgramId::SoftwareKeyboard:
-                        return AppletId::SoftwareKeyboard;
-                    case AppletProgramId::MiiEdit:
-                        return AppletId::MiiEdit;
-                    case AppletProgramId::Web:
-                        return AppletId::Web;
-                    case AppletProgramId::Shop:
-                        return AppletId::Shop;
-                    case AppletProgramId::PhotoViewer:
-                        return AppletId::PhotoViewer;
-                    case AppletProgramId::Settings:
-                        return AppletId::Settings;
-                    case AppletProgramId::OfflineWeb:
-                        return AppletId::OfflineWeb;
-                    case AppletProgramId::LoginShare:
-                        return AppletId::LoginShare;
-                    case AppletProgramId::WebAuth:
-                        return AppletId::WebAuth;
-                    case AppletProgramId::MyPage:
-                        return AppletId::MyPage;
-                    default:
-                        return AppletId::None;
-                    }
-                }();
+        if (auto const applet_id = AppletIdOf(program_id);
             applet_id != Service::AM::AppletId::None) {
             QtCommon::system->GetFrontendAppletHolder().SetCurrentAppletId(applet_id);
             if (cabinet_mode)
