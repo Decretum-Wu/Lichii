@@ -24,7 +24,7 @@ Only published builds report (`BugReports::CanReportAutomatically`): the address
 
 A failed launch leaves no record: its card appears when the player closes the error message. If Lichii closes within the 8 seconds, it isn't reported.
 
-The same failure in the same build and game is sent once a day. A no in Settings deletes the records and drops what is still waiting.
+The same failure in the same build and game is sent once a day. Deleting its report allows it again. A no in Settings deletes the records and drops what is still waiting.
 
 ## Keeping it anonymous
 

@@ -409,7 +409,7 @@ func (s *server) listReports(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if term != "" {
-		f.add(`(instr(lower(r.id||' '||r.description||' '||r.game_title||' '||r.program_id||' '||r.gpu_name||' '||r.build_tag||' '||
+		f.add(`(instr(lower(r.id||' '||r.description||' '||`+gameTitle+`||' '||r.program_id||' '||r.gpu_name||' '||r.build_tag||' '||
 		    r.build_commit),lower(?))>0 OR EXISTS (SELECT 1 FROM notes n WHERE n.report_id=r.id AND instr(lower(n.text),lower(?))>0))`,
 			term, term)
 	}

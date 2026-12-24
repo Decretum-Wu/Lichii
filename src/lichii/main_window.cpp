@@ -6775,14 +6775,6 @@ void MainWindow::MaybeReportCrashes() {
     if (startup_automatic_reports_pending || startup_get_started_pending || close_pending) {
         return;
     }
-    if (auto* const modal = QApplication::activeModalWidget()) {
-        if (auto* const dialog = qobject_cast<QDialog*>(modal)) {
-            connect(dialog, &QDialog::finished, this, &MainWindow::MaybeReportCrashes,
-                    Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection |
-                                       Qt::UniqueConnection));
-        }
-        return;
-    }
     bug_reporter->ReportCrashes();
 }
 

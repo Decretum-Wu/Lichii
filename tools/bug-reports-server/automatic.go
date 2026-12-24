@@ -135,7 +135,9 @@ func parseAutomatic(raw []byte) (automaticReport, error) {
 	for name, value := range a.Settings {
 		number, isNumber := value.(json.Number)
 		_, isSwitch := value.(bool)
-		if !settingName.MatchString(name) || !(isSwitch || (isNumber && len(number) <= 24)) {
+		// A number too large for a float64 could be stored, but not read again.
+		_, err := number.Float64()
+		if !settingName.MatchString(name) || !(isSwitch || (isNumber && len(number) <= 24 && err == nil)) {
 			return a, invalid("a setting must be a switch or a number")
 		}
 	}
@@ -231,6 +233,13 @@ func (s *server) createAutomatic(w http.ResponseWriter, r *http.Request) error {
 	}
 	if today >= s.automaticDaily {
 		return &failure{status: 503, code: "not_accepting", message: "today's limit is reached", retry: midnight.Add(24 * time.Hour).Sub(now)}
+	}
+	free, err := s.free()
+	if err != nil {
+		return err
+	}
+	if free < s.minFree {
+		return errStorageFull
 	}
 	u = upload{id: newReportID(), state: "received", sha256: digest, expiry: now.Add(s.retention).Unix()}
 	if err := s.write(ctx, func(tx *sql.Tx) error { return s.saveAutomatic(ctx, tx, u, key, a, now) }); err != nil {

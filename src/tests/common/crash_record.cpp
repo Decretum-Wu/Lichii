@@ -80,6 +80,15 @@ TEST_CASE("A lost graphics device leaves a record", "[common][crash_record]") {
     CHECK(record.ends_with("\nend\n"));
 }
 
+#if defined(__linux__) && defined(__x86_64__)
+TEST_CASE("A breakpoint still ends Lichii", "[common][crash_record]") {
+    const std::string record = RecordOf("trap");
+    INFO(record);
+    CHECK(Has(record, "code SIGTRAP\n"));
+    CHECK(record.ends_with("\nend\n"));
+}
+#endif
+
 #ifndef _WIN32
 TEST_CASE("Turning reports on leaves a game's fault handler in place", "[common][crash_record]") {
     const Tests::TempDir directory{"lichii-crash-record"};

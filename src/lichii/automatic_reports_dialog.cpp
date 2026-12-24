@@ -189,6 +189,9 @@ AutomaticReportsQuestion::AutomaticReportsQuestion(QWidget* window)
     }
     line->setStyleSheet(
         QStringLiteral("background: %1;").arg(Spotlight::CssColor(Color::Divider())));
+    // Without this, the first answer gets the focus.
+    setFocusPolicy(Qt::TabFocus);
+    setFocus();
     window->installEventFilter(this);
     Follow();
 }
@@ -340,8 +343,8 @@ AutomaticReportView::AutomaticReportView(const nlohmann::json& report, const QSt
 
 void AutomaticReportView::SetDeleted(bool deleted) {
     status->setText(deleted ? tr("Deleted from this PC and from the report server.")
-                            : tr("The server didn’t answer, so the report is still there. Try "
-                                 "again later."));
+                            : tr("The report could not be deleted from the server. Try again "
+                                 "later."));
     status->show();
     remove->setVisible(!deleted);
     remove->setEnabled(!deleted);

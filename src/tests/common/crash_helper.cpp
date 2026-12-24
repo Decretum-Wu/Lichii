@@ -49,6 +49,11 @@ void Fail(std::string_view how) {
         } catch (const std::exception&) {
         }
         std::abort();
+#if defined(__linux__) && defined(__x86_64__)
+    } else if (how == "trap") {
+        __asm__ __volatile__("int $3");
+        std::_Exit(0);
+#endif
     } else if (how == "device") {
         Common::CrashRecord::WriteHere(Common::CrashRecord::Kind::DeviceLost);
         std::_Exit(1);

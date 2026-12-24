@@ -6,7 +6,7 @@
 #include <iterator>
 #include <utility>
 
-#include <QCoreApplication>
+#include <QApplication>
 #include <QDesktopServices>
 #include <QImage>
 #include <QSysInfo>
@@ -361,7 +361,7 @@ void BugReporter::ReportLaunchFailure(std::string_view reason) {
 void BugReporter::ShowNext() {
     while (!pending.empty()) {
         const bool free = shown ? shown->settled && shown->seconds == 0 : !card->isVisible();
-        if (!free || dialog || writing || view) {
+        if (!free || dialog || writing || QApplication::activeModalWidget()) {
             ticker.start();
             return;
         }
@@ -383,7 +383,8 @@ void BugReporter::ShowNext() {
 }
 
 void BugReporter::Tick() {
-    if (view) {
+    // The card can't be used behind a modal dialog.
+    if (QApplication::activeModalWidget()) {
         return;
     }
     if (shown && shown->seconds > 0) {
@@ -435,9 +436,16 @@ void BugReporter::ViewAutomatic() {
     if (!shown) {
         return;
     }
-    view = new AutomaticReportView(shown->report.body, QString::fromStdString(shown->report.title),
-                                   shown->id, window);
-    connect(view, &AutomaticReportView::DeleteRequested, view, [this, item = shown] {
+    auto* const view =
+        new AutomaticReportView(shown->report.body, QString::fromStdString(shown->report.title),
+                                shown->id, window);
+    connect(view, &AutomaticReportView::Deleted, this, [this, item = shown] {
+        if (shown == item) {
+            card->hide();
+            shown.reset();
+        }
+    });
+    connect(view, &AutomaticReportView::DeleteRequested, view, [this, view, item = shown] {
         // It may have been sent since the view opened.
         if (!item->id.isEmpty()) {
             DeleteAutomaticReport(view, item->id);

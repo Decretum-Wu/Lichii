@@ -438,7 +438,7 @@ private slots:
     void OnInstallFirmwareFromZIP();
     void OnInstallDecryptionKeys();
     void MaybeAskAboutAutomaticReports();
-    /// Waits until no dialog hides the card that lets the player stop a report.
+    /// Waits for the dialogs of the start.
     void MaybeReportCrashes();
     void MaybeShowStartupGetStarted();
     void MaybeShowStartupWhatsNew();

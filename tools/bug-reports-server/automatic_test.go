@@ -157,6 +157,7 @@ func TestAutomaticRefusesFreeText(t *testing.T) {
 		"too many frames": func(b map[string]any) { part(b, "failure")["frames"] = make([]frame, 65) },
 		"text setting":    func(b map[string]any) { part(b, "settings")["device_name"] = name },
 		"setting name":    func(b map[string]any) { part(b, "settings")["Smith"] = 1 },
+		"huge setting":    func(b map[string]any) { part(b, "settings")["a"] = json.Number("1e10000") },
 		"setting list":    func(b map[string]any) { part(b, "settings")["a"] = []int{1} },
 		"too large":       func(b map[string]any) { part(b, "hardware")["cpu"] = strings.Repeat("a", maxAutomaticBytes) },
 	} {

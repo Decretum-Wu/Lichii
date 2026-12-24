@@ -133,7 +133,6 @@ private:
     BugReports::SessionFacts facts;
     std::deque<Pending> pending;
     std::shared_ptr<Shown> shown;
-    QPointer<AutomaticReportView> view;
     /// Runs while a report counts down or waits for the card
     QTimer ticker;
 };

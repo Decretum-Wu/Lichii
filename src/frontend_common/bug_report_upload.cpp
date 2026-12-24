@@ -459,7 +459,8 @@ bool DeleteSentReport(const std::string& server, const std::filesystem::path& di
     const auto entries = LoadEntries(directory);
     const auto entry = std::ranges::find(entries, id, &Entry::id);
     if (entry == entries.end()) {
-        return true;
+        // Without its key, the server's copy can't be deleted.
+        return false;
     }
     httplib::Client client{server};
     Configure(client);

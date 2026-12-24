@@ -102,7 +102,7 @@ One request, at most 16 KiB, without a ZIP. The key works as in `POST /v1/report
   "schema": 1,
   "kind": "crash",
   "day": "2026-12-24",
-  "build": { "tag": "nightly-0123456789", "commit": "0123…", "channel": "nightly", "id": "the build ID of the program, or empty" },
+  "build": { "tag": "nightly-0123456789", "commit": "0123456789abcdef0123456789abcdef01234567", "channel": "nightly", "id": "ad2b305fb4d2bac5fb34002797a6f92ed1fb65d7" },
   "platform": { "os": "windows", "os_version": "Windows 11 26200", "arch": "x86_64" },
   "game": { "program_id": "0400C3F00006E000", "version": "1.4.0" },
   "state": "running",
@@ -114,6 +114,7 @@ One request, at most 16 KiB, without a ZIP. The key works as in `POST /v1/report
 
 - `kind` is `crash`, `device_lost`, `out_of_memory` or `launch_failed`. `state` is `menu`, `loading` or `running`. `game` can be null.
 - A frame's module is `guest` for the game's own code. There are at most 64 frames.
+- `build.id` is the program's build ID. It can be empty.
 - A setting is a switch or a number. Any other field, any free text and any build that isn't published is refused with **400** `invalid_request`: see `automatic.go` for the exact form of each value.
 - **201** or, for a repeated request with the same key and body, **200**: `{ "id", "state": "received", "delete_after" }`. The same key with another body gives **409** `key_reused`.
 - An address can send 10 an hour and 20 a day, apart from its limit for other reports. Past `BUGREPORTS_AUTOMATIC_PER_DAY` for all senders together, the answer is **503** `not_accepting` until midnight UTC.

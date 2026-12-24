@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -269,8 +270,9 @@ void OnSignal(int number, siginfo_t* info, void* raw_context) {
                .frames = std::span<void* const>{frames.data(), count}});
         alarm(0);
     }
-    if (info->si_code <= 0) {
-        // Sent by abort() or another process, so no instruction would raise it again.
+    if (info->si_code <= 0 || number == SIGTRAP) {
+        // Sent by abort() or another process, or a breakpoint, which the program would go on
+        // after: no instruction would raise it again.
         raise(number);
     }
 }
@@ -364,8 +366,8 @@ void Write(const Failure& failure) {
     file << "end\n";
 }
 
-void SetOutOfMemory(bool out_of_memory) {
-    memory_error = out_of_memory;
+bool SetOutOfMemory(bool out_of_memory) {
+    return std::exchange(memory_error, out_of_memory);
 }
 
 void WriteHere(Kind kind, std::source_location where) {

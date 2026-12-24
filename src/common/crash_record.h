@@ -42,8 +42,9 @@ struct Failure {
 void Write(const Failure& failure);
 
 /// Says whether the calling thread handles an error about memory. A crash while it does is recorded
-/// as a lack of memory, and an error that the thread recovers from leaves nothing.
-void SetOutOfMemory(bool out_of_memory);
+/// as a lack of memory, and an error that the thread recovers from leaves nothing. Returns what it
+/// was before.
+bool SetOutOfMemory(bool out_of_memory);
 
 /// Write for a failure that Lichii noticed itself, with the calling thread's stack.
 void WriteHere(Kind kind, std::source_location where = std::source_location::current());

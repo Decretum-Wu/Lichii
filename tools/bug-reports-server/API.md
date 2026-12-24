@@ -60,7 +60,7 @@ Answer: `{"problems": [...], "total": 7, "next_offset": null}`. Each problem has
 | Field | Meaning |
 |---|---|
 | `id`, `title` | The title is generated. A person can change it |
-| `kind` | `crash`, `device_lost`, `gpu_stopped`, `out_of_memory`, `game_error`, `unreachable`, `loading`, `stuck` or `player` |
+| `kind` | `crash`, `device_lost`, `gpu_stopped`, `out_of_memory`, `game_error`, `unreachable`, `loading`, `stuck`, `launch_failed` or `player` |
 | `happened` | The short form: `crashed`, `froze`, `stuck_at_loading`, `failed_to_start` or `player_report` |
 | `reason` | Why these reports are together, in one sentence |
 | `status`, `status_at` | `new`, `investigating`, `fixed` or `ignored`, and since when |
