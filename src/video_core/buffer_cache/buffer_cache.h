@@ -29,6 +29,7 @@
 #include "video_core/buffer_cache/compute_write_grid.h"
 #include "video_core/buffer_cache/multi_range_refresh.h"
 #include "video_core/buffer_cache/uniform_stream_reuse.h"
+#include "video_core/buffer_cache/upload_memo_ab.h"
 #include "video_core/gpu_split.h"
 #include "video_core/guest_memory.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
@@ -5534,6 +5535,7 @@ bool BufferCache<P>::UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32
     if (track_shader_read) {
         shader_read_pages.Mark(device_addr, size);
     }
+    UploadMemoAb::Report();
     const bool skip_clean = !Nx2Perf::Verify();
     const u64 ext_cpu_serial = memory_tracker.ExternalCpuDirtySerial();
     const u64 tracked_serial = memory_tracker.TrackedWriteSerial();
@@ -5543,14 +5545,39 @@ bool BufferCache<P>::UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32
     CleanUploadMemo& cu_memo = clean_upload_memos[cu_idx];
     if (skip_clean && cu_memo.size != 0 && cu_memo.creation_id == creation_id &&
         device_addr >= cu_memo.device_addr &&
-        device_addr + size <= cu_memo.device_addr + cu_memo.size &&
-        memory_tracker.CleanSince(cu_memo.ext_cpu_serial, cu_memo.tracked_write_serial,
-                                  device_addr, size)) [[likely]] {
-        // A smaller range says nothing about writes to the rest of the memo's range.
-        if (cu_memo.device_addr == device_addr && cu_memo.size == size) {
-            cu_memo.tracked_write_serial = tracked_serial;
+        device_addr + size <= cu_memo.device_addr + cu_memo.size) [[likely]] {
+        // Each mode does only its own check per hit, so that their speed can be compared.
+        const bool exact = cu_memo.device_addr == device_addr && cu_memo.size == size;
+        const auto clean_since = [&](u64 tracked) {
+            return memory_tracker.CleanSince(cu_memo.ext_cpu_serial, tracked, device_addr, size);
+        };
+        if (UploadMemoAb::Old()) {
+            if (clean_since(cu_memo.old_tracked_write_serial)) {
+                cu_memo.old_tracked_write_serial = tracked_serial;
+                if (UploadMemoAb::Sample()) {
+                    if (!memory_tracker.IsRegionCpuModified(device_addr, size)) {
+                        if (exact) {
+                            cu_memo.tracked_write_serial = tracked_serial;
+                        }
+                    } else if (!clean_since(cu_memo.tracked_write_serial)) {
+                        UploadMemoAb::NoteStale(device_addr, size);
+                    }
+                }
+                ++UploadMemoAb::g_stats.hits;
+                return true;
+            }
+        } else if (clean_since(cu_memo.tracked_write_serial)) {
+            // A smaller range says nothing about writes to the rest of the memo's range.
+            if (exact) {
+                cu_memo.tracked_write_serial = tracked_serial;
+            }
+            cu_memo.old_tracked_write_serial = tracked_serial;
+            ++UploadMemoAb::g_stats.hits;
+            return true;
+        } else if (clean_since(cu_memo.old_tracked_write_serial) &&
+                   memory_tracker.IsRegionCpuModified(device_addr, size)) {
+            UploadMemoAb::NoteStale(device_addr, size);
         }
-        return true;
     }
     if (Nx2Perf::Verify()) {
         static std::atomic<u32> logged{};
@@ -5624,7 +5651,8 @@ bool BufferCache<P>::UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32
         if (total_size_bytes == 0) {
             if (skip_clean && memory_tracker.ExternalCpuDirtySerial() == ext_cpu_serial &&
                 memory_tracker.TrackedWriteSerial() == tracked_serial) {
-                cu_memo = {ext_cpu_serial, tracked_serial, creation_id, device_addr, size};
+                cu_memo = {ext_cpu_serial, tracked_serial, tracked_serial, creation_id, device_addr,
+                           size};
             }
             return true;
         }
@@ -5635,7 +5663,8 @@ bool BufferCache<P>::UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32
         UploadMemory(buffer, total_size_bytes, largest_copy, copies_span);
         if (skip_clean && memory_tracker.ExternalCpuDirtySerial() == ext_cpu_serial &&
             memory_tracker.TrackedWriteSerial() == tracked_serial) {
-            cu_memo = {ext_cpu_serial, tracked_serial, creation_id, device_addr, size};
+            cu_memo = {ext_cpu_serial, tracked_serial, tracked_serial, creation_id, device_addr,
+                           size};
         }
         // Mapped uploads carry their own barriers (or run in the upload command buffer, which
         // ends with one); another barrier here only ended the render pass (~50 times a frame in

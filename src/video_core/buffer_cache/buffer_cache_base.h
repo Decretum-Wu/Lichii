@@ -1478,6 +1478,7 @@ private:
     struct CleanUploadMemo {
         u64 ext_cpu_serial{};
         u64 tracked_write_serial{};
+        u64 old_tracked_write_serial{}; ///< As build 753 moves it (upload_memo_ab.h)
         u64 creation_id{};
         DAddr device_addr{};
         u32 size{};
