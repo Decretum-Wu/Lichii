@@ -237,6 +237,7 @@ add_executable(tests
     video_core/mesh_vertex_input.cpp
     video_core/multi_range_refresh.cpp
     video_core/command_fetch_order.cpp
+    video_core/gpu_busy_sample.cpp
     video_core/gpu_trace.cpp
     video_core/nx2_render_follower.cpp
     video_core/buffer_arena.cpp
