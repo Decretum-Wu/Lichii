@@ -68,7 +68,11 @@ struct ResponseBuilder {
             raw_data_size += u32(sizeof(IPC::DataPayloadHeader) / sizeof(u32) + 4 + normal_params_size);
         }
 
-        header.data_size.Assign(raw_data_size);
+        // raw_data_size counts normal_params_size twice. A reply that would then overrun the message
+        // buffer declares its real size: nnSdk's domain client aborts on it (#3327).
+        const u32 handle_words = num_handles_to_copy || num_handles_to_move ? 1 + num_handles_to_copy + num_handles_to_move : 0;
+        const bool overruns = 2 + handle_words + raw_data_size > IPC::COMMAND_BUFFER_LENGTH;
+        header.data_size.Assign(!ctx.IsTipc() && overruns ? raw_data_size - normal_params_size : raw_data_size);
         if (num_handles_to_copy || num_handles_to_move) {
             header.enable_handle_descriptor.Assign(1);
         }

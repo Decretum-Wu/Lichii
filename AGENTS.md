@@ -93,6 +93,7 @@ Users report game bugs with Lichii logs (`eden_log.txt`, `eden_log.txt.old`). Ea
 | 0400A58024718000 | Resident Evil Requiem |
 | 0100000000001000 | HOME Menu |
 | 0100000000001009 | Mii editor applet |
+| 01001AE005166000 | Worms W.M.D (Switch 1) |
 
 Add ids here when a report identifies a new game.
 
