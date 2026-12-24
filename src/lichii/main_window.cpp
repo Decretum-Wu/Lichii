@@ -9230,9 +9230,16 @@ bool MainWindow::DropAction(QDropEvent* event) {
         return false;
     }
 
-    const QMimeData* mime_data = event->mimeData();
-    const QString& filename = mime_data->urls().at(0).toLocalFile();
+    OpenFile(event->mimeData()->urls().at(0).toLocalFile());
+    return true;
+}
 
+bool MainWindow::CanOpenFile() const {
+    return isVisible() && !boot_in_progress && !close_pending && !mod_store_open &&
+           QApplication::activeModalWidget() == nullptr;
+}
+
+void MainWindow::OpenFile(const QString& filename) {
     if (emulation_running && QDir::match(AmiiboFilePatterns, QFileInfo(filename).fileName())) {
         // Amiibo
         LoadAmiibo(filename);
@@ -9243,7 +9250,6 @@ bool MainWindow::DropAction(QDropEvent* event) {
                      BootScanWait::FullScan);
         }
     }
-    return true;
 }
 
 void MainWindow::dropEvent(QDropEvent* event) {
