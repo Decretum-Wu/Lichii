@@ -360,7 +360,7 @@ endif()
 
 if (ENABLE_QT)
     add_subdirectory(qt_common)
-    if (LICHII_ROOM AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    if (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_subdirectory(friend_play)
     endif()
     add_subdirectory(lichii)

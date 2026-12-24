@@ -667,7 +667,7 @@ if (LICHII_ROOM)
     target_link_libraries(lichii PRIVATE lichii-room)
 endif()
 
-if (LICHII_ROOM AND TARGET friend_play)
+if (TARGET friend_play)
     target_link_libraries(lichii PRIVATE friend_play)
     target_compile_definitions(lichii PRIVATE LICHII_FRIENDS)
     target_sources(lichii PRIVATE
