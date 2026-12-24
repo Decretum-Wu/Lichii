@@ -40,6 +40,12 @@ class FrameDumpSchedule {
 public:
     enum class Step { None, Start, Finish };
 
+    /// Starting a capture can stall the GPU thread past the game's next present. That present then
+    /// follows the previous frame's last draws, before the scene. A capture with less work than
+    /// this goes on for up to MaxCaptureTicks presents.
+    static constexpr u32 MinCaptureWork = 16;
+    static constexpr u32 MaxCaptureTicks = 4;
+
     /// EDEN_NX2_FRAME_DUMP_AT: seconds after boot ("45"), a frame number ("2700f"), or "file" to
     /// capture once `trigger_file` exists. EDEN_NX2_FRAME_DUMP_SAMPLED reads back both the
     /// sampled textures and the bound buffers.
@@ -48,7 +54,8 @@ public:
     /// runs.
     bool Arm(bool sampled, bool buffers, u64 id, bool shaders = false);
     /// Once per presented frame: whether a capture starts with the next frame or has ended.
-    Step Tick(double elapsed_seconds);
+    /// `captured_work` is the draws and dispatches the running capture holds.
+    Step Tick(double elapsed_seconds, u32 captured_work = MinCaptureWork);
     /// The capture Tick started could not begin.
     void Abort();
 
@@ -83,6 +90,7 @@ private:
     bool shaders{};
     bool capturing{};
     bool done{};
+    u32 capture_ticks{};
     std::filesystem::path trigger_file;
     u64 trigger_frame{~0ULL};
     double trigger_seconds{std::numeric_limits<double>::infinity()};

@@ -64,6 +64,29 @@ TEST_CASE("Frame dump schedule records sampled textures for an armed sampled cap
     REQUIRE(schedule.Tick(0.0) == Step::None);
 }
 
+TEST_CASE("Frame dump schedule goes on past a present that follows only a few draws",
+          "[frame_dump_schedule]") {
+    FrameDumpSchedule schedule;
+    REQUIRE(schedule.Arm(true, false, 1));
+    REQUIRE(schedule.Tick(0.0) == Step::Start);
+    REQUIRE(schedule.Tick(0.0, 1) == Step::None);
+    REQUIRE(schedule.Capturing());
+    REQUIRE(Vulkan::RecordingSampledTextures());
+    REQUIRE_FALSE(schedule.Arm(false, false, 2));
+    REQUIRE(schedule.Tick(0.0, 1200) == Step::Finish);
+    REQUIRE_FALSE(schedule.Capturing());
+
+    // A game that draws little still gets its capture, and each capture counts its own presents.
+    for (u64 id = 3; id < 5; ++id) {
+        REQUIRE(schedule.Arm(false, false, id));
+        REQUIRE(schedule.Tick(0.0) == Step::Start);
+        for (u32 tick = 1; tick < FrameDumpSchedule::MaxCaptureTicks; ++tick) {
+            REQUIRE(schedule.Tick(0.0, tick) == Step::None);
+        }
+        REQUIRE(schedule.Tick(0.0, FrameDumpSchedule::MaxCaptureTicks) == Step::Finish);
+    }
+}
+
 TEST_CASE("Frame dump schedule records buffers independently of sampled textures",
           "[frame_dump_schedule]") {
     FrameDumpSchedule schedule;

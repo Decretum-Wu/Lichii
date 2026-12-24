@@ -17,6 +17,8 @@ The log gets a `Bug report written: <path>` line.
 Each part is collected on its own thread with its own time limit, so one that hangs in a lock or in
 the driver does not hold up the others. It is then listed in `bundle.json` under `incomplete`, with
 what it had until then in the zip. A game that shows no frame for 15 s gets no frame capture.
+A frame capture that holds fewer than 16 draws and dispatches at the next present goes on for up to
+four presents, so it can hold the end of one frame and the whole next one.
 
 The zip stays under a size limit. A saved one stays under 19 MiB, which fits Discord's 20 MB upload
 limit for free accounts and GitHub's 25 MB attachment limit. One that is sent stays under 100 MiB,

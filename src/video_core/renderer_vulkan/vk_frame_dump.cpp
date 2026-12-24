@@ -1165,7 +1165,7 @@ void FrameDump::WriteFile(const std::string& name, std::span<const u8> data) {
 void FrameDump::TickFrame() {
     const double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    switch (schedule.Tick(elapsed)) {
+    switch (schedule.Tick(elapsed, draws + dispatches)) {
     case FrameDumpSchedule::Step::None:
         return;
     case FrameDumpSchedule::Step::Finish:
@@ -1241,12 +1241,15 @@ bool FrameDumpSchedule::Arm(bool sampled_, bool buffers_, u64 id, bool shaders_)
     return true;
 }
 
-FrameDumpSchedule::Step FrameDumpSchedule::Tick(double elapsed_seconds) {
+FrameDumpSchedule::Step FrameDumpSchedule::Tick(double elapsed_seconds, u32 captured_work) {
     if (!enabled || done) {
         return Step::None;
     }
     ++frame;
     if (capturing) {
+        if (++capture_ticks < MaxCaptureTicks && captured_work < MinCaptureWork) {
+            return Step::None;
+        }
         SetCapturing(false);
         done = true;
         return Step::Finish;
@@ -1257,6 +1260,7 @@ FrameDumpSchedule::Step FrameDumpSchedule::Tick(double elapsed_seconds) {
          !std::filesystem::exists(trigger_file, error))) {
         return Step::None;
     }
+    capture_ticks = 0;
     SetCapturing(true);
     return Step::Start;
 }
