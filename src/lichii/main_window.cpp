@@ -9235,7 +9235,9 @@ bool MainWindow::DropAction(QDropEvent* event) {
 }
 
 bool MainWindow::CanOpenFile() const {
-    return isVisible() && !boot_in_progress && !close_pending && !mod_store_open &&
+    // boot_wait_timer runs while a game waits for the library scan. Another BootGame replaces it.
+    return isVisible() && !boot_in_progress && !boot_wait_timer.isActive() &&
+           !shutdown_game_in_progress && !close_pending && !mod_store_open &&
            QApplication::activeModalWidget() == nullptr;
 }
 
