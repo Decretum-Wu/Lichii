@@ -168,13 +168,38 @@ struct DmaFixture {
     std::vector<u8> ReadVolume(GPUVAddr address) {
         std::vector<u8> linear(Width * Height * Depth);
         Tegra::Texture::UnswizzleTexture(linear, {Bytes(address), VolumeBytes()}, 1, Width, Height,
-                                         Depth, BlockHeight, BlockDepth);
+                                         Depth, BlockHeight, BlockDepth, 1, native_gob_order);
         return linear;
     }
     void WriteVolume(GPUVAddr address, std::span<const u8> linear) {
         Tegra::Texture::SwizzleTexture({Bytes(address), VolumeBytes()}, linear, 1, Width, Height,
-                                       Depth, BlockHeight, BlockDepth);
+                                       Depth, BlockHeight, BlockDepth, 1, native_gob_order);
     }
+    /// The GOB order that the volumes above are in
+    bool native_gob_order{};
+
+    /// An inline upload of lines of LineBytes to (OriginX, OriginY) of the Volume at BlockLinear.
+    void UploadLines(std::span<const u8> source, u32 layer) {
+        Tegra::Engines::Upload::Registers regs{};
+        regs.line_length_in = LineBytes;
+        regs.line_count = Lines;
+        regs.dest.address_low = static_cast<u32>(BlockLinear);
+        regs.dest.block_height.Assign(BlockHeight);
+        regs.dest.block_depth.Assign(BlockDepth);
+        regs.dest.width = Width;
+        regs.dest.height = Height;
+        regs.dest.depth = Depth;
+        regs.dest.layer = layer;
+        regs.dest.x = OriginX;
+        regs.dest.y = OriginY;
+        Tegra::Engines::Upload::State upload{*memory, regs};
+        upload.BindRasterizer(&rasterizer);
+        upload.ProcessExec(false);
+        std::vector<u32> words(source.size() / sizeof(u32));
+        std::memcpy(words.data(), source.data(), source.size());
+        upload.ProcessData(words.data(), words.size());
+    }
+
     static size_t VolumeBytes() {
         return Tegra::Texture::CalculateSize(true, 1, Width, Height, Depth, BlockHeight,
                                              BlockDepth);
@@ -263,25 +288,49 @@ TEST_CASE("A DMA copy of lines starts in the slice its layer names",
             std::memcpy(&expected[F::LineOffset(layer, line)], &source[line * F::LineBytes],
                         F::LineBytes);
         }
-        Tegra::Engines::Upload::Registers regs{};
-        regs.line_length_in = F::LineBytes;
-        regs.line_count = F::Lines;
-        regs.dest.address_low = static_cast<u32>(F::BlockLinear);
-        regs.dest.block_height.Assign(F::BlockHeight);
-        regs.dest.block_depth.Assign(F::BlockDepth);
-        regs.dest.width = F::Width;
-        regs.dest.height = F::Height;
-        regs.dest.depth = F::Depth;
-        regs.dest.layer = layer;
-        regs.dest.x = F::OriginX;
-        regs.dest.y = F::OriginY;
-        Tegra::Engines::Upload::State upload{*f.memory, regs};
-        upload.BindRasterizer(&f.rasterizer);
-        upload.ProcessExec(false);
-        std::vector<u32> words(source.size() / sizeof(u32));
-        std::memcpy(words.data(), source.data(), source.size());
-        upload.ProcessData(words.data(), words.size());
+        f.UploadLines(source, layer);
         CHECK(f.ReadVolume(F::BlockLinear) == expected);
+    }
+}
+
+TEST_CASE("Copies of a volume's slices use the GOB order the device asked for",
+          "[video_core][dma][dma_slices]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    enum class Order { Switch1, Switch2, Switch2WithMaxwellGobs };
+    const auto order = GENERATE(Order::Switch1, Order::Switch2, Order::Switch2WithMaxwellGobs);
+    const u32 layer = GENERATE(0U, 3U);
+    CAPTURE(static_cast<int>(order), layer);
+    if (order != Order::Switch1) {
+        f.memory->EnableNativeTiling();
+    }
+    if (order == Order::Switch2WithMaxwellGobs) {
+        f.memory->UseMaxwellGobOrder();
+    }
+    f.native_gob_order = order == Order::Switch2;
+    constexpr u32 pitch = F::LineBytes;
+    const std::vector<u8> lines = Pattern(pitch * F::Lines);
+    const std::vector<u8> volume = Pattern(F::Width * F::Height * F::Depth);
+    std::vector<u8> written(volume.size());
+    std::vector<u8> read(lines.size());
+    for (u32 line = 0; line < F::Lines; ++line) {
+        const size_t offset = F::LineOffset(layer, line);
+        std::memcpy(&written[offset], &lines[line * pitch], F::LineBytes);
+        std::memcpy(&read[line * pitch], &volume[offset], F::LineBytes);
+    }
+    SECTION("inline upload") {
+        f.UploadLines(lines, layer);
+        CHECK(f.ReadVolume(F::BlockLinear) == written);
+    }
+    SECTION("pitch to block linear") {
+        std::ranges::copy(lines, f.Bytes(F::Pitch));
+        f.CopyLines({F::Pitch, pitch, 0}, {F::BlockLinear, 0, layer});
+        CHECK(f.ReadVolume(F::BlockLinear) == written);
+    }
+    SECTION("block linear to pitch") {
+        f.WriteVolume(F::BlockLinear, volume);
+        f.CopyLines({F::BlockLinear, 0, layer}, {F::Pitch, pitch, 0});
+        CHECK(std::ranges::equal(std::span{f.Bytes(F::Pitch), read.size()}, read));
     }
 }
 
