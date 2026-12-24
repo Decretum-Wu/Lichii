@@ -483,6 +483,14 @@ struct BufferCacheTestAccess {
         channel.uniform_buffers[0][0] = {.device_addr = address, .size = size, .buffer_id = id};
         cache.BindHostGraphicsUniformBuffer(0, 0, 0, true);
     }
+    /// A draw's stage binds slot 0 of a bank as large as its shader reads.
+    static void StageUniform(Cache& cache, BufferCacheChannelInfo& channel, size_t stage,
+                             BufferId id, DAddr address) {
+        UseChannel(cache, channel);
+        channel.uniform_buffers[stage][0] = {
+            .device_addr = address, .size = 0x10000, .buffer_id = id};
+        cache.BindHostGraphicsUniformBuffer(stage, 0, 0, true);
+    }
     /// Engines (DMACopy) run on `channel`.
     template <class C>
     static void UseChannel(C& cache, BufferCacheChannelInfo& channel) {
@@ -1255,6 +1263,49 @@ TEST_CASE("Command page readers remain ordered during batch completion", "[buffe
     REQUIRE(after == Cache::Nx2ListRead::Synced);
     REQUIRE(f.runtime.finishes == 1);
     REQUIRE(f.runtime.downloads == 1);
+}
+
+TEST_CASE("A constant past a smaller stage's part of a bank reaches the stage that reads it",
+          "[buffer_ports]") {
+    constexpr DAddr Bank = 0x20000;
+    constexpr u32 VertexSize = 0x1800;
+    constexpr u32 FragmentSize = 0x1810;
+    constexpr u32 LargerSize = 0x1900;
+    Fixture f;
+    Tegra::Control::ChannelState state{0};
+    state.memory_manager = &*f.memory;
+    state.payload.emplace(f.system, *f.memory, state);
+    VideoCommon::BufferCacheChannelInfo channel{state};
+    VideoCommon::UniformBufferSizes sizes{};
+    channel.uniform_buffer_sizes = &sizes;
+    const auto id = Access::Add(*f.cache, Bank, 0x10000);
+    const auto draw = [&](u32 vertex_size, u32 fragment_size) {
+        sizes[0][0] = vertex_size;
+        sizes[4][0] = fragment_size;
+        Access::StageUniform(*f.cache, channel, 0, id, Bank);
+        Access::StageUniform(*f.cache, channel, 4, id, Bank);
+    };
+    const auto write_constant = [&](u32 offset, u32 value) {
+        std::memcpy(f.bytes + (Bank - 0x10000) + offset, &value, sizeof(value));
+        f.cache->WriteMemory(Bank + offset, sizeof(value), true, true);
+    };
+    const auto host_constant = [&](u32 offset) {
+        u32 value{};
+        std::memcpy(&value, Access::Get(*f.cache, id).bytes.data() + offset, sizeof(value));
+        return value;
+    };
+
+    write_constant(VertexSize, 1);
+    draw(LargerSize, LargerSize);
+    REQUIRE(host_constant(VertexSize) == 1);
+
+    write_constant(VertexSize, 2);
+    draw(VertexSize, FragmentSize);
+    REQUIRE(host_constant(VertexSize) == 2);
+
+    write_constant(VertexSize - 4, 3);
+    draw(VertexSize, FragmentSize);
+    REQUIRE(host_constant(VertexSize - 4) == 3);
 }
 
 TEST_CASE("Native uniform banks upload directly without overwriting GPU-owned bytes",
