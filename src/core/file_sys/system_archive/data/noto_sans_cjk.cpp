@@ -12,6 +12,7 @@
 #endif
 
 #include "common/fs/file.h"
+#include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "core/file_sys/system_archive/data/noto_sans_cjk.h"
@@ -42,11 +43,12 @@ std::vector<u8> ReadFont(std::string_view name) {
     // Beside the program, in a macOS bundle, and installed on Linux or in its packages.
     for (const auto& folder : {exe / "fonts", exe.parent_path() / "Resources" / "fonts",
                                exe.parent_path() / "share" / "lichii" / "fonts"}) {
-        const Common::FS::IOFile file{folder / name, Common::FS::FileAccessMode::Read,
-                                      Common::FS::FileType::BinaryFile};
-        if (!file.IsOpen()) {
+        const auto path = folder / name;
+        if (!Common::FS::IsFile(path)) {
             continue;
         }
+        const Common::FS::IOFile file{path, Common::FS::FileAccessMode::Read,
+                                      Common::FS::FileType::BinaryFile};
         std::vector<u8> font(file.GetSize());
         if (file.ReadSpan(std::span{font}) == font.size() && font.size() > 4) {
             return font;
