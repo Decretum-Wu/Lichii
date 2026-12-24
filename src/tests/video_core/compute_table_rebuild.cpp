@@ -266,6 +266,14 @@ std::vector<u32> BoundEntries(const Vulkan::ComputePipeline& pipeline) {
     std::ranges::sort(slots);
     return slots;
 }
+
+bool BindsDirect(const Vulkan::ComputePipeline& pipeline) {
+    return std::ranges::any_of(
+        pipeline.ShaderInfo().storage_buffers_descriptors, [](const auto& desc) {
+            return desc.indirect_offset == ~0U && desc.cbuf_index == 0 &&
+                   desc.cbuf_offset == DirectSlot;
+        });
+}
 } // Anonymous namespace
 
 TEST_CASE("A dispatch binds the lists its pointer table got after the program was translated",
@@ -312,4 +320,25 @@ TEST_CASE("A carried cache record frozen with empty pointer-table entries is rep
     guest.ClearEntry(7);
     Session next{guest, *vulkan.device, true};
     CHECK(BoundEntries(*next.Settle(1)) == std::vector<u32>{0, 3, 7});
+}
+
+TEST_CASE("Table entries that fill one at a time are all bound, and so is a direct slot after them",
+          "[video_core][vulkan][compute_table_rebuild]") {
+    VideoCore::Tests::VulkanTestDevice vulkan;
+    Guest guest;
+    guest.FillEntry(0);
+    Session session{guest, *vulkan.device};
+    REQUIRE(BoundEntries(*session.Settle(1)) == std::vector<u32>{0});
+
+    std::vector<u32> filled{0};
+    for (u32 slot = 1; slot <= 6; ++slot) {
+        guest.FillEntry(slot);
+        filled.push_back(slot);
+        CHECK(BoundEntries(*session.Settle()) == filled);
+    }
+
+    guest.Write(Constants0 + DirectSlot, Output);
+    const auto* const pipeline = session.Settle();
+    CHECK(BindsDirect(*pipeline));
+    CHECK(BoundEntries(*pipeline) == filled);
 }

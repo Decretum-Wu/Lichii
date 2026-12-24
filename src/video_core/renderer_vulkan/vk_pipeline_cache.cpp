@@ -1512,12 +1512,20 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
     }
     ComputePipelineCacheEntry* entry{&it->second};
     const auto replace = [&](ComputePipelineCacheEntry&& rebuilt) {
+        const bool binds_table_entry =
+            rebuilt.null_table_slots.size() < entry->null_table_slots.size();
+        const u32 rebuilds = entry->rebuilds;
         it = PublishComputeRebuild(compute_cache, it, std::move(rebuilt),
                                    [&](std::unique_ptr<ComputePipeline>&& pipeline) {
                                        retired_compute_pipelines.emplace_back(
                                            scheduler.CurrentTick(), std::move(pipeline));
                                    });
         entry = &it->second;
+        // A table can fill in more steps than MaxComputeRebuilds, and what it uses up is missing
+        // for a direct slot that fills later. Every such rebuild leaves fewer entries to fill.
+        if (binds_table_entry) {
+            entry->rebuilds = rebuilds;
+        }
     };
     if (is_new) {
         // Built above
