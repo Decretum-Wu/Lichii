@@ -144,7 +144,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
         case 0x225: case 0x625: case 0x825:
         case 0xa28: case 0x228: case 0x22b: case 0xa2b: case 0x62b: case 0x229: case 0x629:
             return 2;
-        case 0x21a:
+        case 0x21a: case 0x21b:
             return instruction.Bits(16, 8) == 255 ? 0U : 1U;
         case 0x310: case 0x312:
             return instruction.Bits(75, 2) == 3 ? 2U : 1U;
@@ -3696,6 +3696,17 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 return fail(index, "native sign extend mode");
             emit(base(0x3800000000000000ULL) | (u64{insn.Bits(24, 8)} << 8) |
                  (u64{insn.words[1] << 8} << 20) | (u64{insn.Bits(73, 1)} << 48));
+            break;
+        }
+        case 0x21b: { // BMSK Rd, Ra, Rb (clamp): Rb ones from bit Ra, as ~(~0 << Rb) << Ra.
+            if (insn.words[1] > 0xffU || insn.words[2] != 0 || dest == 255)
+                return fail(index, "native bit mask mode");
+            const u64 start = insn.Bits(24, 8), width = insn.Bits(32, 8);
+            mov_imm(250, 0xffffffffU);
+            emit(0x5c48000000000000ULL | predicate | 250 | (u64{250} << 8) | (width << 20));
+            emit(0x0400000000000000ULL | predicate | 250 | (u64{250} << 8) |
+                 (u64{0xffffffffU} << 20) | (u64{2} << 53));
+            emit(base(0x5c48000000000000ULL) | (u64{250} << 8) | (start << 20));
             break;
         }
         case 0x89a: { // USGXT[.U32] URd, URa, n, as 0x81a (Drag x Drive: USGXT.U32 UR4, UR4, 0x1)
