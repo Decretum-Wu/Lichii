@@ -3937,6 +3937,10 @@ void MainWindow::OnEmulationStopped() {
     }
 
     emulation_running = false;
+    if (next_start_fullscreen) {
+        ui->action_Fullscreen->setChecked(*next_start_fullscreen);
+        next_start_fullscreen.reset();
+    }
     bug_reporter->ClearGame();
     current_game_version.clear();
     booted_program_id = 0;
@@ -5399,6 +5403,7 @@ void MainWindow::ToggleFullscreen() {
     if (!emulation_running) {
         return;
     }
+    next_start_fullscreen.reset();
     if (ui->action_Fullscreen->isChecked()) {
         ShowFullscreen();
     } else {
@@ -5999,7 +6004,8 @@ void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started) {
 #endif
 
     Settings::SetConfiguringGlobal(true);
-    UISettings::values.fullscreen = ui->action_Fullscreen->isChecked();
+    UISettings::values.fullscreen =
+        next_start_fullscreen.value_or(ui->action_Fullscreen->isChecked());
     // The tone the stylesheet and palette were last resolved with; the dialog previews others.
     int themed_tone = Spotlight::BackgroundTone();
     ConfigureDialog configure_dialog(this, hotkey_registry, input_subsystem.get(),
@@ -6030,8 +6036,15 @@ void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started) {
             &MainWindow::OnLanguageChanged);
     connect(&configure_dialog, &ConfigureDialog::OpenGameFolderRequested, this,
             &MainWindow::OnGameListOpenDirectory);
-    connect(&configure_dialog, &ConfigureDialog::FullscreenOnStartChanged,
-            ui->action_Fullscreen, &QAction::setChecked);
+    connect(&configure_dialog, &ConfigureDialog::FullscreenOnStartChanged, this,
+            [this](bool enabled) {
+                // The action follows the window while a game runs.
+                if (emulation_running) {
+                    next_start_fullscreen = enabled;
+                } else {
+                    ui->action_Fullscreen->setChecked(enabled);
+                }
+            });
     connect(&configure_dialog, &ConfigureDialog::BackgroundTonePreviewed, this,
             [this, &themed_tone] {
                 themed_tone = Spotlight::BackgroundTone();
@@ -8716,7 +8729,8 @@ void MainWindow::UpdateUISettings() {
     }
     UISettings::values.state = saveState();
     UISettings::values.single_window_mode = ui->action_Single_Window_Mode->isChecked();
-    UISettings::values.fullscreen = ui->action_Fullscreen->isChecked();
+    UISettings::values.fullscreen =
+        next_start_fullscreen.value_or(ui->action_Fullscreen->isChecked());
     UISettings::values.show_status_bar = ui->action_Show_Status_Bar->isChecked();
     UISettings::values.show_perf_overlay = ui->action_Show_Performance_Overlay->isChecked();
 
