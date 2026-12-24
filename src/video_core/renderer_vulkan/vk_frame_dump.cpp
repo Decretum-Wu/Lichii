@@ -400,6 +400,8 @@ void FrameDump::Arm(VideoCore::Nx2Debug::CaptureRequest request) {
     pass_index = 0;
     draws = 0;
     dispatches = 0;
+    work.store(0, std::memory_order_relaxed);
+    gave_up.store(false, std::memory_order_relaxed);
     if (start == std::chrono::steady_clock::time_point{}) {
         start = std::chrono::steady_clock::now();
     }
@@ -692,6 +694,7 @@ void FrameDump::NoteLaunch(u64 shader_hash, const std::array<u32, 3>& grid,
 
 void FrameDump::NoteDraw(std::span<const u64> shader_hashes) {
     ++draws;
+    work.fetch_add(1, std::memory_order_relaxed);
     for (const u64 hash : shader_hashes) {
         if (hash != 0 && pass_hashes.size() < 32 &&
             std::ranges::find(pass_hashes, hash) == pass_hashes.end()) {
@@ -729,6 +732,7 @@ bool FrameDump::EndPass() {
 
 void FrameDump::CaptureDispatch(u64 shader_hash, std::span<ImageView* const> written) {
     const u32 dispatch = dispatches++;
+    work.fetch_add(1, std::memory_order_relaxed);
     if (Focused()) {
         return;
     }
@@ -900,32 +904,60 @@ void FrameDump::Enqueue(Job job) {
     queue_ready.notify_one();
 }
 
+void FrameDump::WriteSummary(const Job& job) {
+    manifest << fmt::format(R"({{"kind":"summary","images":{},{},"bytes":{},"truncated":{}}})",
+                            images, job.tags, written_bytes, job.truncated)
+             << '\n';
+    manifest.close();
+    shader_manifest.close();
+    LOG_INFO(Render_Vulkan, "Frame dump done: {} images, {}, {} MiB in {}{}", images, job.tags,
+             written_bytes >> 20, Common::FS::PathToUTF8String(directory),
+             job.truncated ? fmt::format(" (stopped at the {} MiB cap)", size_cap >> 20) : "");
+    if (const u64 id = schedule.CaptureId(); id != 0) {
+        VideoCore::Nx2Debug::FinishCapture(id, {});
+    }
+}
+
 void FrameDump::WriterLoop() {
+    std::optional<Job> fallback;
+    std::optional<FrameDumpPatience> patience;
     for (;;) {
         Job job;
         {
             std::unique_lock lock{queue_mutex};
-            queue_ready.wait(lock, [this] { return !queue.empty() || stop_writer; });
+            const auto ready = [this] { return !queue.empty() || stop_writer; };
+            if (!fallback) {
+                queue_ready.wait(lock, ready);
+            } else if (!queue_ready.wait_for(lock, std::chrono::milliseconds{250}, ready)) {
+                if (patience->RanOut(FrameDumpPatience::Clock::now(),
+                                     work.load(std::memory_order_relaxed))) {
+                    gave_up.store(true, std::memory_order_relaxed);
+                    lock.unlock();
+                    WriteSummary(*fallback);
+                    fallback.reset();
+                }
+                continue;
+            }
             if (queue.empty()) {
                 return;
             }
             job = std::move(queue.front());
             queue.pop_front();
         }
-        if (job.summary) {
-            manifest << fmt::format(
-                            R"({{"kind":"summary","images":{},{},"bytes":{},"truncated":{}}})",
-                            images, job.tags, written_bytes, job.truncated)
-                     << '\n';
-            manifest.close();
-            shader_manifest.close();
-            LOG_INFO(Render_Vulkan, "Frame dump done: {} images, {}, {} MiB in {}{}", images,
-                     job.tags, written_bytes >> 20, Common::FS::PathToUTF8String(directory),
-                     job.truncated ? fmt::format(" (stopped at the {} MiB cap)", size_cap >> 20)
-                                   : "");
-            if (const u64 id = schedule.CaptureId(); id != 0) {
-                VideoCore::Nx2Debug::FinishCapture(id, {});
+        if (gave_up.load(std::memory_order_relaxed)) {
+            continue;
+        }
+        if (job.fallback) {
+            if (!patience) {
+                patience.emplace(FrameDumpPatience::Clock::now(),
+                                 work.load(std::memory_order_relaxed));
             }
+            fallback = std::move(job);
+            continue;
+        }
+        if (job.summary) {
+            WriteSummary(job);
+            fallback.reset();
             continue;
         }
         if (!job.file.empty()) {
@@ -1165,9 +1197,14 @@ void FrameDump::WriteFile(const std::string& name, std::span<const u8> data) {
 void FrameDump::TickFrame() {
     const double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    switch (schedule.Tick(elapsed, draws + dispatches)) {
+    if (gave_up.load(std::memory_order_relaxed)) {
+        schedule.EndAtNextTick();
+    }
+    const FrameDumpSchedule::Step step = schedule.Tick(elapsed, draws + dispatches);
+    switch (step) {
     case FrameDumpSchedule::Step::None:
         return;
+    case FrameDumpSchedule::Step::Extend:
     case FrameDumpSchedule::Step::Finish:
         EndPass();
         Drain();
@@ -1179,6 +1216,7 @@ void FrameDump::TickFrame() {
                                                        shader_programs.size())
                                          : std::string{}),
                  .summary = true,
+                 .fallback = step == FrameDumpSchedule::Step::Extend,
                  .truncated = truncated});
         return;
     case FrameDumpSchedule::Step::Start:
@@ -1247,8 +1285,12 @@ FrameDumpSchedule::Step FrameDumpSchedule::Tick(double elapsed_seconds, u32 capt
     }
     ++frame;
     if (capturing) {
-        if (++capture_ticks < MaxCaptureTicks && captured_work < MinCaptureWork) {
-            return Step::None;
+        if (captured_work != counted_work) {
+            counted_work = captured_work;
+            ++capture_ticks;
+        }
+        if (capture_ticks < MaxCaptureTicks && captured_work < MinCaptureWork) {
+            return Step::Extend;
         }
         SetCapturing(false);
         done = true;
@@ -1261,6 +1303,7 @@ FrameDumpSchedule::Step FrameDumpSchedule::Tick(double elapsed_seconds, u32 capt
         return Step::None;
     }
     capture_ticks = 0;
+    counted_work = 0;
     SetCapturing(true);
     return Step::Start;
 }
