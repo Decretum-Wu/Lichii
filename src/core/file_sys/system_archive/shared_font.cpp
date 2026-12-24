@@ -33,8 +33,16 @@ VirtualFile PackBFTTF(std::span<const u8> data, const std::string& name) {
 std::vector<u8> StandardFont() {
     std::vector<u32> codepoints(0xffff);
     std::iota(codepoints.begin(), codepoints.end(), 0);
-    return Service::NS::MergeGlyphs(SharedFontData::FONT_STANDARD, SharedFontData::NotoSansJP(),
-                                    codepoints);
+    auto merged = Service::NS::MergeGlyphs(SharedFontData::FONT_STANDARD,
+                                           SharedFontData::NotoSansJP(), codepoints);
+    if (merged.empty()) {
+        merged.assign(SharedFontData::FONT_STANDARD.begin(), SharedFontData::FONT_STANDARD.end());
+    }
+    return merged;
+}
+
+std::span<const u8> OrStandard(std::span<const u8> font) {
+    return font.empty() ? std::span<const u8>{SharedFontData::FONT_STANDARD} : font;
 }
 
 } // Anonymous namespace
@@ -59,7 +67,7 @@ VirtualDir FontStandard() {
 VirtualDir FontKorean() {
     return std::make_shared<VectorVfsDirectory>(
         std::vector<VirtualFile>{
-            PackBFTTF(SharedFontData::NotoSansKR(), "nintendo_udsg-r_ko_003.bfttf"),
+            PackBFTTF(OrStandard(SharedFontData::NotoSansKR()), "nintendo_udsg-r_ko_003.bfttf"),
         },
         std::vector<VirtualDir>{});
 }
@@ -67,7 +75,7 @@ VirtualDir FontKorean() {
 VirtualDir FontChineseTraditional() {
     return std::make_shared<VectorVfsDirectory>(
         std::vector<VirtualFile>{
-            PackBFTTF(SharedFontData::NotoSansTC(), "nintendo_udjxh-db_zh-tw_003.bfttf"),
+            PackBFTTF(OrStandard(SharedFontData::NotoSansTC()), "nintendo_udjxh-db_zh-tw_003.bfttf"),
         },
         std::vector<VirtualDir>{});
 }
@@ -75,7 +83,7 @@ VirtualDir FontChineseTraditional() {
 VirtualDir FontChineseSimple() {
     return std::make_shared<VectorVfsDirectory>(
         std::vector<VirtualFile>{
-            PackBFTTF(SharedFontData::NotoSansSC(), "nintendo_udsg-r_org_zh-cn_003.bfttf"),
+            PackBFTTF(OrStandard(SharedFontData::NotoSansSC()), "nintendo_udsg-r_org_zh-cn_003.bfttf"),
             PackBFTTF(SharedFontData::FONT_EXTENDED_CHINESE_SIMPLIFIED,
                       "nintendo_udsg-r_ext_zh-cn_003.bfttf"),
         },

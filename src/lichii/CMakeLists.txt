@@ -589,18 +589,11 @@ if (UNIX AND NOT APPLE)
     target_link_libraries(lichii PRIVATE Qt6::DBus)
 endif()
 
-# The Open Font License asks for its text next to the fonts that core embeds.
-set(_noto_license "${PROJECT_SOURCE_DIR}/dist/licenses/noto-sans-cjk/OFL.txt")
 if (APPLE)
-    set_source_files_properties("${_noto_license}" PROPERTIES
-        MACOSX_PACKAGE_LOCATION Resources/licenses/noto-sans-cjk)
-    target_sources(lichii PRIVATE "${_noto_license}")
-else()
-    set(_noto_license_dir "$<TARGET_FILE_DIR:lichii>/licenses/noto-sans-cjk")
-    add_custom_command(TARGET lichii POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${_noto_license_dir}"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_noto_license}" "${_noto_license_dir}"
-        VERBATIM)
+    get_property(_noto_sans_files GLOBAL PROPERTY LICHII_NOTO_SANS_FILES)
+    set_source_files_properties(${_noto_sans_files} PROPERTIES
+        MACOSX_PACKAGE_LOCATION Resources/fonts)
+    target_sources(lichii PRIVATE ${_noto_sans_files})
 endif()
 
 get_target_property(FLYHIGH_DIR video_core FLYHIGH_RUNTIME_DIR)
@@ -639,7 +632,6 @@ endif ()
 
 if(UNIX AND NOT APPLE)
     install(TARGETS lichii)
-    install(FILES "${_noto_license}" DESTINATION "share/licenses/lichii/noto-sans-cjk")
 endif()
 
 if (WIN32 AND NOT LICHII_USE_BUNDLED_QT)

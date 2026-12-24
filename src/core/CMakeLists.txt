@@ -1366,16 +1366,38 @@ else()
 endif()
 
 set(NOTO_SANS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/file_sys/system_archive/data")
-foreach (script JP SC TC KR)
-    string(TOLOWER "noto_sans_${script}" font)
-    set(font_source "${CMAKE_CURRENT_BINARY_DIR}/${font}.cpp")
-    add_custom_command(OUTPUT "${font_source}"
-        COMMAND ${CMAKE_COMMAND} -DSCRIPT=${script} "-DFONT=${NOTO_SANS_DIR}/${font}.ttf"
-            "-DOUT=${font_source}" -P "${NOTO_SANS_DIR}/EmbedNotoSans.cmake"
-        DEPENDS "${NOTO_SANS_DIR}/${font}.ttf" "${NOTO_SANS_DIR}/EmbedNotoSans.cmake"
+if (ANDROID)
+    foreach (script JP SC TC KR)
+        string(TOLOWER "noto_sans_${script}" font)
+        set(font_source "${CMAKE_CURRENT_BINARY_DIR}/${font}.cpp")
+        add_custom_command(OUTPUT "${font_source}"
+            COMMAND ${CMAKE_COMMAND} -DSCRIPT=${script} "-DFONT=${NOTO_SANS_DIR}/${font}.ttf"
+                "-DOUT=${font_source}" -P "${NOTO_SANS_DIR}/EmbedNotoSans.cmake"
+            DEPENDS "${NOTO_SANS_DIR}/${font}.ttf" "${NOTO_SANS_DIR}/EmbedNotoSans.cmake"
+            VERBATIM)
+        target_sources(core PRIVATE "${font_source}")
+    endforeach()
+else()
+    # The programs in a package share one copy of these files, with the text of their license.
+    target_sources(core PRIVATE file_sys/system_archive/data/noto_sans_cjk.cpp)
+    set(NOTO_SANS_FILES
+        "${NOTO_SANS_DIR}/noto_sans_jp.ttf"
+        "${NOTO_SANS_DIR}/noto_sans_kr.ttf"
+        "${NOTO_SANS_DIR}/noto_sans_sc.ttf"
+        "${NOTO_SANS_DIR}/noto_sans_tc.ttf"
+        "${PROJECT_SOURCE_DIR}/dist/licenses/noto-sans-cjk/OFL.txt")
+    set_property(GLOBAL PROPERTY LICHII_NOTO_SANS_FILES ${NOTO_SANS_FILES})
+    get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    set(font_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}$<$<BOOL:${multi_config}>:/$<CONFIG>>/fonts")
+    add_custom_target(noto-sans-files
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${font_dir}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${NOTO_SANS_FILES} "${font_dir}"
         VERBATIM)
-    target_sources(core PRIVATE "${font_source}")
-endforeach()
+    add_dependencies(core noto-sans-files)
+    if (UNIX AND NOT APPLE)
+        install(FILES ${NOTO_SANS_FILES} DESTINATION share/lichii/fonts)
+    endif()
+endif()
 
 if (ENABLE_LTO AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     # Fibers can migrate between host threads; keep kernel TLS lookups outside LTO callers.
