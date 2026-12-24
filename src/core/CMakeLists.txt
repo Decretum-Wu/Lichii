@@ -176,7 +176,6 @@ add_library(core STATIC
     file_sys/system_archive/data/font_nintendo_extended.h
     file_sys/system_archive/data/font_standard.cpp
     file_sys/system_archive/data/font_standard.h
-    file_sys/system_archive/data/noto_sans_cjk.cpp
     file_sys/system_archive/data/noto_sans_cjk.h
     file_sys/system_archive/mii_model.cpp
     file_sys/system_archive/mii_model.h
@@ -1366,20 +1365,17 @@ else()
     target_sources(core PRIVATE hle/service/ssl/ssl_backend_none.cpp)
 endif()
 
-set(NOTO_SANS_SOURCE file_sys/system_archive/data/noto_sans_cjk.cpp)
+set(NOTO_SANS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/file_sys/system_archive/data")
 foreach (script JP SC TC KR)
-    string(TOLOWER ${script} font)
-    set(font "${CMAKE_CURRENT_SOURCE_DIR}/file_sys/system_archive/data/noto_sans_${font}.ttf")
-    file(SIZE "${font}" font_size)
-    set_property(SOURCE ${NOTO_SANS_SOURCE} APPEND PROPERTY COMPILE_DEFINITIONS
-        "NOTO_SANS_${script}_PATH=\"${font}\"" NOTO_SANS_${script}_SIZE=${font_size})
-    set_property(SOURCE ${NOTO_SANS_SOURCE} APPEND PROPERTY OBJECT_DEPENDS "${font}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${font}")
+    string(TOLOWER "noto_sans_${script}" font)
+    set(font_source "${CMAKE_CURRENT_BINARY_DIR}/${font}.cpp")
+    add_custom_command(OUTPUT "${font_source}"
+        COMMAND ${CMAKE_COMMAND} -DSCRIPT=${script} "-DFONT=${NOTO_SANS_DIR}/${font}.ttf"
+            "-DOUT=${font_source}" -P "${NOTO_SANS_DIR}/EmbedNotoSans.cmake"
+        DEPENDS "${NOTO_SANS_DIR}/${font}.ttf" "${NOTO_SANS_DIR}/EmbedNotoSans.cmake"
+        VERBATIM)
+    target_sources(core PRIVATE "${font_source}")
 endforeach()
-if (ENABLE_LTO AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    # Link-time optimization can lose symbols that file-scope assembly defines.
-    set_property(SOURCE ${NOTO_SANS_SOURCE} PROPERTY COMPILE_OPTIONS -fno-lto)
-endif()
 
 if (ENABLE_LTO AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     # Fibers can migrate between host threads; keep kernel TLS lookups outside LTO callers.
