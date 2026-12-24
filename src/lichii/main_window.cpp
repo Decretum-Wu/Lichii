@@ -3419,11 +3419,15 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     if (boot_in_progress || close_pending || mod_store_open) {
         return;
     }
-    // The game reads the users itself and would start over with a temporary one.
-    if (!QtCommon::system->IsPoweredOn() &&
-        ConfigureProfileManager::ReloadUsers(QtCommon::system->GetProfileManager())) {
-        ConfigureProfileManager::ShowUsersUnreadable(this);
-        return;
+    // The game reads the users itself and would start over with a temporary one. Reading them here
+    // lets a launch go ahead as soon as the file can be read again.
+    if (!QtCommon::system->IsPoweredOn()) {
+        auto& profiles = QtCommon::system->GetProfileManager();
+        profiles.ResetUserSaveFile();
+        if (profiles.UserSaveFileLocked()) {
+            ConfigureProfileManager::ShowUsersUnreadable(this);
+            return;
+        }
     }
     if (whats_new_dialog) {
         whats_new_dialog->close();
