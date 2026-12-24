@@ -113,6 +113,89 @@ TEST_CASE("Ampere SHF.L.U32.HI immediate without .W lowers to a clamping SHL", "
     REQUIRE(std::find(out.begin(), out.end(), 0x5c48000000e7fa10ULL) != out.end());
 }
 
+TEST_CASE("Ampere SHF.L.U32.HI shifts a high word from a constant", "[video_core][ampere]") {
+    // SHF.L.U32.HI R1, RZ, R6, c[4][0x4] from a Final Fantasy VII Rebirth compute shader.
+    const Instruction capture{{0xff017619, 0x01000100, 0x00010606, 0x000fc800}};
+    const auto lowered = LowerToMaxwell(std::array{capture, Exit});
+    INFO(lowered.error);
+    REQUIRE(lowered);
+    // R250 = c[4][0x4], then SHL R1, R250, R6 without .W, so a shift of 32 or more gives zero.
+    CHECK(lowered.instructions[0] == 0x4c980790001700faULL);
+    CHECK(lowered.instructions[1] == 0x5c4800000067fa01ULL);
+
+    auto wrapped = capture;
+    wrapped.words[2] |= 1U << 11;
+    const auto wrapped_lowered = LowerToMaxwell(std::array{wrapped, Exit});
+    REQUIRE(wrapped_lowered);
+    CHECK(wrapped_lowered.instructions[1] == 0x5c4800800067fa01ULL);
+
+    // A low word, |c|, -c, another type, a right shift, the low result and a bindless constant.
+    for (const u32 bit : {24U, 62U, 63U, 73U, 76U, 80U, 91U}) {
+        auto invalid = capture;
+        invalid.words[bit / 32] ^= 1U << (bit % 32);
+        CHECK_FALSE(LowerToMaxwell(std::array{invalid, Exit}));
+    }
+}
+
+TEST_CASE("Ampere LEA.HI negates a constant base", "[video_core][ampere]") {
+    // LEA.HI R5, R0, -c[4][0x34], RZ, 0x8 from a Final Fantasy VII Rebirth compute shader.
+    const Instruction capture{{0x00057a11, 0x81000d00, 0x078f40ff, 0x020fc800}};
+    const auto lowered = LowerToMaxwell(std::array{capture, Exit});
+    INFO(lowered.error);
+    REQUIRE(lowered);
+    // R250 = R0 >> 24, then IADD R5, R250, -R251 with the constant in R251.
+    const auto& out = lowered.instructions;
+    CHECK(std::ranges::count(out, 0x38280000018700faULL) == 1);
+    CHECK(std::ranges::count(out, 0x5c1100000fb7fa05ULL) == 1);
+
+    auto positive = capture;
+    positive.words[1] &= ~(1U << 31);
+    const auto positive_lowered = LowerToMaxwell(std::array{positive, Exit});
+    REQUIRE(positive_lowered);
+    CHECK(std::ranges::count(positive_lowered.instructions, 0x5c1000000fb7fa05ULL) == 1);
+
+    // |c|, the carry form and a carry out.
+    for (const u32 bit : {62U, 74U, 81U}) {
+        auto invalid = capture;
+        invalid.words[bit / 32] ^= 1U << (bit % 32);
+        CHECK_FALSE(LowerToMaxwell(std::array{invalid, Exit}));
+    }
+}
+
+TEST_CASE("Ampere gathers with the handle in a register take AOFFI offsets",
+          "[video_core][ampere]") {
+    // TLD4.B.R.AOFFI R8 (R10), R30 (x, y), R32 (handle, offsets), 2D, RGBA from a Final Fantasy
+    // VII Rebirth compute shader.
+    const Instruction capture{{0x1e087364, 0x38000020, 0x041e1f0a, 0x00014200}};
+    const auto move = [](u32 target, u32 source) {
+        return 0x5c98078000070000ULL | target | (u64{source} << 20);
+    };
+    const auto lowered = LowerToMaxwell(std::array{capture, Exit});
+    INFO(lowered.error);
+    REQUIRE(lowered);
+    const std::vector<u64> expected{
+        move(250, 30), move(251, 31), move(246, 32), move(247, 33), 0xdefa0017af67fafaULL,
+        move(8, 250),  move(9, 251),  move(10, 252), move(11, 253),
+    };
+    REQUIRE(lowered.instructions.size() == expected.size() + 1);
+    CHECK(std::equal(expected.begin(), expected.end(), lowered.instructions.begin()));
+
+    // Without offsets R33 is not read and the gather has none.
+    auto plain = capture;
+    plain.words[2] &= ~(1U << 12);
+    const auto plain_lowered = LowerToMaxwell(std::array{plain, Exit});
+    REQUIRE(plain_lowered);
+    CHECK(std::ranges::count(plain_lowered.instructions, move(247, 33)) == 0);
+    CHECK(std::ranges::count(plain_lowered.instructions, 0xdefa0007af67fafaULL) == 1);
+
+    // Per-tap offsets, a depth compare and F16 results.
+    for (const u32 bit : {77U, 78U, 79U}) {
+        auto invalid = capture;
+        invalid.words[bit / 32] ^= 1U << (bit % 32);
+        CHECK_FALSE(LowerToMaxwell(std::array{invalid, Exit}));
+    }
+}
+
 TEST_CASE("Ampere BMSK clamps both shifts when the destination aliases either input",
           "[video_core][ampere]") {
     struct Mask {
