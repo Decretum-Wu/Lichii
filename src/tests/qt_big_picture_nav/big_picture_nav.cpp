@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -34,6 +35,7 @@
 #include "lichii/configuration/shared_widget.h"
 #include "lichii/game/game_card.h"
 #include "lichii/game/game_grid.h"
+#include "lichii/game/game_tree.h"
 #include "lichii/game/search_field.h"
 #include "lichii/spotlight/banner_switch.h"
 #include "lichii/spotlight/big_picture_boot.h"
@@ -1327,6 +1329,145 @@ private slots:
         QVERIFY(nav.HandleAction(NavAction::Right));
         QVERIFY(Button(prefs.page, u"General")->isChecked());
         QCOMPARE(QApplication::focusWidget(), prefs.switches.first());
+    }
+
+    void listRingLeavesNoTrace_data() {
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("1080p") << QSize(1920, 1080);
+        QTest::newRow("wide line") << QSize(3008, 1692);
+        QTest::newRow("tablet") << QSize(1194, 834);
+    }
+
+    void listRingLeavesNoTrace() {
+        QFETCH(QSize, size);
+        Home home(size, GameGrid::Mode::Grid);
+        home.model.setColumnCount(5);
+        QWidget window;
+        GameTree tree(&window);
+        tree.setGeometry(20, 20, size.width() - 40, size.height() - 40);
+        tree.SetModel(&home.model);
+        tree.SetFormFactor(FormFactorForSize(size), BigPictureTvScale(size));
+        Show(window, size);
+        // Narrower than the view, as they are in the library
+        tree.header()->setSectionResizeMode(0, QHeaderView::Fixed);
+        tree.header()->resizeSection(0, tree.header()->sectionSize(0) - 8);
+        tree.setFocus(Qt::TabFocusReason);
+        tree.setCurrentIndex(home.model.index(0, 0));
+        QApplication::processEvents();
+        for (const int row : {1, 2, 1, 0}) {
+            tree.setCurrentIndex(home.model.index(row, 0));
+            QApplication::processEvents();
+            const auto moved = window.screen()->grabWindow(window.winId()).toImage();
+            QVERIFY(!moved.isNull());
+            tree.viewport()->update();
+            QApplication::processEvents();
+            QCOMPARE(moved, window.screen()->grabWindow(window.winId()).toImage());
+        }
+    }
+
+    void focusRingStandsOutOnAccent() {
+        QWidget window;
+        auto* row = new QHBoxLayout(&window);
+        using Kind = PillButton::Kind;
+        for (const auto& [kind, ring] : {std::pair{Kind::Accent, Color::Text()},
+                                         {Kind::Control, Color::Accent()},
+                                         {Kind::Light, Color::Accent()}}) {
+            auto* button = new PillButton(u"Add game folder"_s, {}, kind, 44, &window);
+            row->addWidget(button);
+            Show(window, {600, 120});
+            const auto edge = [button] {
+                return button->grab().toImage().pixelColor(button->width() / 2, 2).rgb();
+            };
+            button->clearFocus();
+            QVERIFY(edge() != ring.rgb());
+            button->setFocus(Qt::TabFocusReason);
+            window.setAttribute(Qt::WA_KeyboardFocusChange);
+            QCOMPARE(edge(), ring.rgb());
+        }
+    }
+
+    void settingsLinkFocus() {
+        Preferences prefs({1920, 1080});
+        auto& page = prefs.page;
+        ToggleSwitch filter, limit;
+        SettingsPage::AddRow(page.AddSection(1, u"Textures"_s, true), u"Filter"_s, {}, {},
+                             Color::Info(), &filter);
+        SettingsPage::AddRow(page.AddSection(1, u"Frame rate"_s, true), u"Limit"_s, {}, {},
+                             Color::Info(), &limit);
+        auto* link = SettingsPage::SectionLink(u"Frame rate"_s);
+        connect(link, &QAbstractButton::clicked, &page, [&] { page.SetTab(1, u"Frame rate"_s); });
+        page.AddSection(0, u"Quick"_s, false, link);
+        QApplication::processEvents();
+        BigPictureNav nav(&prefs);
+        nav.SetEnabled(true);
+        QVERIFY(link->isVisible());
+        link->setFocus(Qt::TabFocusReason);
+        QVERIFY(nav.HandleAction(NavAction::Confirm));
+        QVERIFY(!link->isVisible());
+        auto* tab = qobject_cast<QAbstractButton*>(QApplication::focusWidget());
+        QVERIFY(tab);
+        QCOMPARE(tab->text(), u"Frame rate"_s);
+        QVERIFY(tab->isChecked());
+        QTRY_VERIFY(tab->isVisible());
+        QVERIFY(nav.HandleAction(NavAction::Down));
+        QCOMPARE(QApplication::focusWidget(), &limit);
+    }
+
+    void settingsSearchFocus() {
+        Preferences prefs({1920, 1080});
+        auto& page = prefs.page;
+        ToggleSwitch volume;
+        SettingsPage::AddRow(page.AddSection(2, u"Output"_s, true), u"Volume"_s, {}, {},
+                             Color::Info(), &volume);
+        BigPictureNav nav(&prefs);
+        nav.SetEnabled(true);
+        // A page with a single tab doesn't show it.
+        page.SetTab(2, u"Output"_s);
+        QVERIFY(volume.isVisible());
+        QCOMPARE(QApplication::focusWidget(), Button(page, u"Audio"));
+        page.SetCategory(0);
+        auto* search = page.findChild<QLineEdit*>(u"spotlightSettingsSearch"_s);
+        QVERIFY(search);
+        search->setText(u"volume"_s);
+        QApplication::processEvents();
+        QAbstractButton* result = nullptr;
+        for (auto* button : page.findChildren<QAbstractButton*>()) {
+            if (button->isVisible() && button->accessibleName().startsWith(u"Show Volume in")) {
+                result = button;
+            }
+        }
+        QVERIFY(result);
+        result->setFocus(Qt::TabFocusReason);
+        QVERIFY(nav.HandleAction(NavAction::Confirm));
+        QVERIFY(search->text().isEmpty());
+        QTRY_COMPARE(QApplication::focusWidget(), &volume);
+        // A direction pressed right after it, before the page has settled, keeps its own focus.
+        search->setText(u"volume"_s);
+        QApplication::processEvents();
+        result->setFocus(Qt::TabFocusReason);
+        QVERIFY(nav.HandleAction(NavAction::Confirm));
+        QVERIFY(nav.HandleAction(NavAction::Up));
+        auto* const moved = QApplication::focusWidget();
+        QVERIFY(moved && moved != &volume && moved != Button(page, u"Audio"));
+        QTest::qWait(50);
+        QCOMPARE(QApplication::focusWidget(), moved);
+        // A game that is running can lock the setting: the category keeps the focus, or the open
+        // tab if the page shows its tabs.
+        volume.setEnabled(false);
+        const auto open_locked = [&] {
+            search->setText(u"volume"_s);
+            QApplication::processEvents();
+            result->setFocus(Qt::TabFocusReason);
+            QVERIFY(nav.HandleAction(NavAction::Confirm));
+            QTest::qWait(50);
+        };
+        open_locked();
+        QCOMPARE(QApplication::focusWidget(), Button(page, u"Audio"));
+        ToggleSwitch gain;
+        SettingsPage::AddRow(page.AddSection(2, u"Input"_s, true), u"Gain"_s, {}, {}, Color::Info(),
+                             &gain);
+        open_locked();
+        QCOMPARE(QApplication::focusWidget(), Button(page, u"Output"));
     }
 
     void settingsRowInView_data() {
