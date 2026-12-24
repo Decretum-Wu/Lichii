@@ -268,6 +268,11 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
     const bool has_geometry{key.unique_hashes[4] != 0 && !programs[4].is_geometry_passthrough};
     const bool gl_ndc{key.state.ndc_minus_one_to_one != 0};
     const float point_size{std::bit_cast<float>(key.state.point_size)};
+    if (stage != Shader::Stage::Fragment && key.state.viewport_relative_layer != 0) {
+        info.viewport_relative_layer = device.IsNvViewportArray2Supported() &&
+                                       (program.info.stores[Shader::IR::Attribute::ViewportIndex] ||
+                                        program.info.stores[Shader::IR::Attribute::ViewportMask]);
+    }
     switch (stage) {
     case Shader::Stage::VertexB:
         if (!has_geometry) {
