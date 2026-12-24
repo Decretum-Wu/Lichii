@@ -15,6 +15,9 @@
 
 #include "common/fs/fs_paths.h"
 #include "common/fs/path_util.h"
+#ifdef LICHII_FRIENDS
+#include "common/scm_rev.h"
+#endif
 #include "core/launch_params.h"
 #include "nx2_switches.h"
 #include "startup_checks.h"
@@ -185,10 +188,17 @@ static bool PrintInformationRequested(int argc, char* argv[]) {
     }
 #endif
     auto args = WithoutQtArguments(argc, argv);
-    const auto text = Core::LaunchInformationText(int(args.size()) - 1, args.data());
+    auto text = Core::LaunchInformationText(int(args.size()) - 1, args.data());
     if (!text) {
         return false;
     }
+#ifdef LICHII_FRIENDS
+    if (std::any_of(argv + 1, argv + argc, [](std::string_view arg) {
+            return arg == "--version" || arg == "-v";
+        })) {
+        *text += std::string{"Fake Online P2P | Lichii "} + Common::g_scm_rev + "\n";
+    }
+#endif
     PrintInformation(*text);
     return true;
 }

@@ -20,6 +20,10 @@ if(LICHII_TESTS)
     # The bundled Qt has no Test module
     find_package(Qt6 QUIET OPTIONAL_COMPONENTS Test)
     if(TARGET Qt6::Test)
+        add_executable(qt_friend_preferences_tests ../tests/qt_friend_preferences.cpp)
+        target_include_directories(qt_friend_preferences_tests PRIVATE ..)
+        target_link_libraries(qt_friend_preferences_tests PRIVATE Qt6::Core Qt6::Test)
+        add_test(NAME qt_friend_preferences COMMAND qt_friend_preferences_tests)
         add_subdirectory(../tests/qt_big_picture_boot ${CMAKE_BINARY_DIR}/qt_big_picture_boot_tests)
         add_subdirectory(../tests/qt_big_picture_nav ${CMAKE_BINARY_DIR}/qt_big_picture_nav_tests)
         add_subdirectory(../tests/qt_compatibility ${CMAKE_BINARY_DIR}/qt_compatibility_tests)
@@ -661,6 +665,16 @@ endif()
 
 if (LICHII_ROOM)
     target_link_libraries(lichii PRIVATE lichii-room)
+endif()
+
+if (LICHII_ROOM AND TARGET friend_play)
+    target_link_libraries(lichii PRIVATE friend_play)
+    target_compile_definitions(lichii PRIVATE LICHII_FRIENDS)
+    target_sources(lichii PRIVATE
+        multiplayer/friend_link.h
+        multiplayer/friend_preferences.h
+        multiplayer/party_bar.h
+    )
 endif()
 
 if (NOT MSVC AND (APPLE OR NOT LICHII_STATIC_BUILD))

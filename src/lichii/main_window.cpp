@@ -114,6 +114,9 @@
 #include "util/overlay_dialog.h"
 
 #include "multiplayer/state.h"
+#ifdef LICHII_FRIENDS
+#include "multiplayer/party_bar.h"
+#endif
 
 // Qt Stuff //
 #define QT_NO_OPENGL
@@ -802,6 +805,28 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 
     // Check for orphaned profiles and reset profile data if necessary
     QtCommon::Content::FixProfiles();
+
+#ifdef LICHII_FRIENDS
+    friend_bar = new FriendLink::PartyBar(
+        launcher, [] { return Service::Account::Nextendo::CurrentProfile(*QtCommon::system); },
+        [this](const QString& path) {
+            if (emulation_running || shutdown_game_in_progress ||
+                game_list->IsVerifyingVisibleRows() || !QFileInfo::exists(path)) {
+                return false;
+            }
+            const auto file = Core::GetGameFileFromPath(QtCommon::vfs, path.toStdString());
+            const auto loader = Loader::GetLoader(*QtCommon::system, file, 0, 0);
+            u64 id{};
+            return loader && loader->ReadProgramId(id) == Loader::ResultStatus::Success &&
+                   FriendLink::Supported(id, loader->ReadBootVersion(*QtCommon::system));
+        },
+        [this](const QString& path) {
+            BootGame(path, ApplicationAppletParameters(), StartGameType::Normal, BootScanWait::None);
+            return emulation_running;
+        },
+        [this] { ShutdownGame(); });
+    static_cast<QVBoxLayout*>(launcher->layout())->insertWidget(1, friend_bar);
+#endif
 
     if (Settings::values.use_dev_keys.GetValue()) {
         Core::Crypto::KeyManager::Instance().ReloadKeys();
@@ -3326,6 +3351,9 @@ u64 FirmwareAppletAt(const QString& filename) {
 
 void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
                           StartGameType type, BootScanWait scan_wait) {
+#ifdef LICHII_FRIENDS
+    const bool friend_launch = friend_bar && friend_bar->Launching();
+#endif
     if (shutdown_game_in_progress) {
         return;
     }
@@ -3587,6 +3615,13 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                               device < vk_device_records.size() ? vk_device_records[device].name
                                                                 : std::string{});
     }
+#ifdef LICHII_FRIENDS
+    if (friend_launch &&
+        (!loader || !friend_bar->Join(title_id, loader->ReadBootVersion(*QtCommon::system)))) {
+        bug_reporter->ClearGame();
+        return;
+    }
+#endif
     QElapsedTimer load_timer;
     load_timer.start();
     if (!LoadROM(filename, params)) {
@@ -4035,6 +4070,11 @@ void MainWindow::OnEmulationStopped() {
     }
 
     emulation_running = false;
+#ifdef LICHII_FRIENDS
+    if (friend_bar) {
+        friend_bar->GameStopped();
+    }
+#endif
     if (next_start_fullscreen) {
         ui->action_Fullscreen->setChecked(*next_start_fullscreen);
         next_start_fullscreen.reset();

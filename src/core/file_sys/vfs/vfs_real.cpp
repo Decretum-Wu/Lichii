@@ -21,6 +21,9 @@
 
 // For FileTimeStampRaw
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/statvfs.h>
+#endif
 
 #ifdef _WIN32
 #include <cstdio> // _getmaxstdio
@@ -624,6 +627,14 @@ RealVfsDirectory::RealVfsDirectory(RealVfsFilesystem& base_, const std::string& 
                                    OpenMode perms_)
     : base(base_), path(FS::RemoveTrailingSlash(path_)), parent_path(FS::GetParentPath(path)),
       path_components(FS::SplitPathComponentsCopy(path)), perms(perms_) {
+#ifdef __linux__
+    if (path.ends_with("/Contents/registered") && IsReadable() && IsWritable()) {
+        struct statvfs mount_info {};
+        if (statvfs(path.c_str(), &mount_info) == 0 && (mount_info.f_flag & ST_RDONLY)) {
+            perms = OpenMode::Read;
+        }
+    }
+#endif
     if (!FS::Exists(path) && True(perms & OpenMode::Write)) {
         void(FS::CreateDirs(path));
     }

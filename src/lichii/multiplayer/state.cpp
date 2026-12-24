@@ -15,6 +15,9 @@
 #include "lichii/game/game_list.h"
 #include "lichii/multiplayer/client_room.h"
 #include "lichii/multiplayer/direct_connect.h"
+#ifdef LICHII_FRIENDS
+#include "lichii/multiplayer/friend_link.h"
+#endif
 #include "lichii/multiplayer/host_room.h"
 #include "lichii/multiplayer/lobby.h"
 #include "lichii/multiplayer/message.h"
@@ -153,6 +156,12 @@ void MultiplayerState::UpdateNotificationStatus() {
 }
 
 void MultiplayerState::OnNetworkStateChanged(const Network::RoomMember::State& state) {
+#ifdef LICHII_FRIENDS
+    if (FriendLink::attached) {
+        current_state = state;
+        return;
+    }
+#endif
     LOG_DEBUG(Frontend, "Network State: {}", Network::GetStateStr(state));
     if (state == Network::RoomMember::State::Joined ||
         state == Network::RoomMember::State::Moderator) {
@@ -167,6 +176,12 @@ void MultiplayerState::OnNetworkStateChanged(const Network::RoomMember::State& s
 }
 
 void MultiplayerState::OnNetworkError(const Network::RoomMember::Error& error) {
+#ifdef LICHII_FRIENDS
+    if (FriendLink::attached) {
+        LOG_ERROR(Frontend, "Friend link: {}", Network::GetErrorStr(error));
+        return;
+    }
+#endif
     LOG_DEBUG(Frontend, "Network Error: {}", Network::GetErrorStr(error));
     switch (error) {
     case Network::RoomMember::Error::LostConnection:
