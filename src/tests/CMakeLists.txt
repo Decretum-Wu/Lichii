@@ -148,6 +148,7 @@ add_executable(tests
     video_core/storage_write_extent.cpp
     video_core/storage_buffer_control_flow.cpp
     video_core/conditional_barrier.cpp
+    video_core/merge_leftover.cpp
     video_core/warp_shared_order.cpp
     video_core/shared_memory_bounds.cpp
     video_core/far_plane_position.cpp
