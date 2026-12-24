@@ -159,3 +159,27 @@ TEST_CASE("Mario Kart World keeps GPU tick timestamps", "[video_core][gpu_timest
                                     Tegra::AmpereAnchor::At(Ns, Settings::GpuClock::Boost)) ==
             At(Ns).gpu_ticks / 256);
 }
+
+TEST_CASE("A stall does not read as GPU load in Splatoon Raiders", "[video_core][gpu_timestamp]") {
+    // Frame lengths from a player's trace (#2514): the game kept raising its resolution through
+    // frames of 72 ms, and lowered it after every stall of these lengths.
+    constexpr u64 LoadedFrameNs = 72'000'000;
+    constexpr std::array<u64, 5> StallsNs{146'000'000, 190'000'000, 283'000'000, 451'000'000,
+                                          586'000'000};
+    constexpr u64 PresentNs = 293'036'000'000'000;
+    constexpr auto Clock = Settings::GpuClock::Boost;
+    const auto measured = [](u64 program_id, u64 frame_ns) {
+        const bool ampere = !Tegra::UsesLegacyAmpereTimestamps(program_id);
+        const auto anchor = Tegra::AmpereAnchor::At(PresentNs, Clock);
+        return Tegra::ReadGpuTimestamp(At(PresentNs + frame_ns), ampere, Clock, anchor) -
+               Tegra::ReadGpuTimestamp(At(PresentNs), ampere, Clock, anchor);
+    };
+    constexpr u64 StarFox = 0x0400E88025B1A000ULL;
+    const u64 no_load = LoadedFrameNs / Tegra::AmpereClockDivisor(Clock);
+    for (const u64 stall_ns : StallsNs) {
+        CAPTURE(stall_ns);
+        CHECK(measured(0x0400380020056000ULL, stall_ns) <= no_load);
+        // Star Fox calibrates these against CPU time and keeps nanoseconds (#84).
+        CHECK(measured(StarFox, stall_ns) == stall_ns / Tegra::AmpereClockDivisor(Clock));
+    }
+}

@@ -25,9 +25,12 @@ namespace Tegra {
 /// the non-ampere path below). Mario Kart World sizes its dynamic resolution from GPU timestamps:
 /// with nanoseconds the emulator's GPU latency reads as a nearly full frame budget, the resolution
 /// changes every few frames, and each change recreates and re-uploads its render targets (~20 fps
-/// instead of ~28-30 on an RX 6700S, 16x the texture cache image creations).
+/// instead of ~28-30 on an RX 6700S, 16x the texture cache image creations). Splatoon Raiders lowers
+/// its resolution after a stall of ~150 ms and climbs back in a new size nearly every frame, and
+/// creating those images is the next stall (#2514: 13-18 fps for up to 30 s after a menu).
 [[nodiscard]] constexpr bool UsesLegacyAmpereTimestamps(u64 program_id) {
-    return program_id == Settings::MarioKartWorldProgramId;
+    return program_id == Settings::MarioKartWorldProgramId ||
+           program_id == Settings::SplatoonRaidersProgramId;
 }
 
 /// The last present's CoreTiming time and the GPU clock latched with it, packed into one word so
