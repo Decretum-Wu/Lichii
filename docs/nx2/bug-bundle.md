@@ -99,13 +99,13 @@ Parts are added in this order while they fit; those before the screenshot are sm
 | `frame_history.json` | Up to the last 5 minutes: frames and the longest frame of each second, oldest first, and every frame over 50 ms with how long ago it was. |
 | `activity.json` | What Lichii was doing, read without emulator locks: the last game frame, the loading screen's last step, the GPU queue (submitted and completed ticks, the last 64 submits), the GPU thread's command queue, `working_now` (every thread waiting for the GPU, building a pipeline, presenting or decoding video, and for how long), the last 128 and the slowest 32 pipeline builds, and a counter set for each audio stream and video decoder. |
 | `memory.json` | RAM and commit of the process and the PC, and under `gpu` the heaps, budgets and memory types in use. |
-| `refused_shaders.json` | The shaders Lichii could not translate since the game started, schema below. Their draws and dispatches are skipped. It holds no shader code. |
+| `refused_shaders.json` | While a game runs: the shaders Lichii could not translate since it started, schema below. Their draws and dispatches are skipped. It holds no shader code. |
 | `events.txt` | What happened since Lichii started: boots, failed loads, pauses, changed settings and sleep, with times in UTC. |
 | `threads-host.txt` | Every named thread (Windows) or every thread (Linux, macOS) of Lichii, looked at three times 0.5 s apart: CPU use and each different call stack. Frames are `module+0xoffset`; resolve them with `tools/nx2/symbolize.py` and the build, platform and build ID in `bundle.json` (see [symbols.md](symbols.md)). A list of the modules with their build IDs follows the stacks. On Linux, frames are return addresses found on the stack, so a few can be left over from earlier calls. |
 | `threads-guest.txt` | Every guest thread: priority, core, state, what it waits for (condition variable or arbiter key, lock and its holder) and its call stack. |
 | `crashes/<time>.txt` | Earlier sessions that ended in a crash or a lost GPU, at most five: build, game, crash lines and the last 48 KiB of the log. Lichii makes them at its next start and keeps them in `<log dir>/crash-records/`. |
 | `screenshot.png` | The presented frame, at most 1080 lines. |
-| `frame/manifest.jsonl` | The frame dump manifest (`EDEN_NX2_FRAME_DUMP` with `_SAMPLED`, see [debugging-tools.md](debugging-tools.md)). Previews are JPEGs (`"png": null, "preview": "<name>.jpg"`) of at most 512 pixels a side; stats come from the full-precision data. `.raw.zst` files are not written (`"raw": null`). Sampled textures keep every level of their view, BCn and ASTC decoded for the preview (`"decoded"`). They take at most half the 1 GiB capture budget and none more than 64 MiB, so the passes after them still fit: a mip chain that does not fit loses its finest levels first (`"levels_skipped_for_size"`), and one whose coarsest level does not fit is listed with `"skipped": "size"`. `gpu_written` says whether the graphics card wrote a sampled image: false means that no draw, dispatch, clear or copy did, or that the game replaced it from the CPU since. A write through a buffer over the same memory does not count. |
+| `frame/manifest.jsonl` | The frame dump manifest (`EDEN_NX2_FRAME_DUMP` with `_SAMPLED`, see [debugging-tools.md](debugging-tools.md)). Previews are JPEGs (`"png": null, "preview": "<name>.jpg"`) of at most 512 pixels a side; stats come from the full-precision data. `.raw.zst` files are not written (`"raw": null`). Sampled textures keep every level of their view, BCn and ASTC decoded for the preview (`"decoded"`). They take at most half the 1 GiB capture budget and none more than 64 MiB, so the passes after them still fit: a mip chain that does not fit loses its finest levels first (`"levels_skipped_for_size"`), and one whose coarsest level does not fit is listed with `"skipped": "size"`. `gpu_written` says whether the graphics card wrote a sampled image: false means that no draw, dispatch, clear or copy did, or that the game replaced it from the CPU since. A write through a buffer over the same memory does not count, and a dispatch that was set up but then skipped does. |
 | `frame/shaders/shaders.jsonl` | One line per pipeline the frame used, schema below. |
 | `logs/eden_log.txt` | This session's log, read from the file the logger writes (`eden_log_2.txt` when `eden_log.txt` was busy; the part's `note` says so). It is whole when it takes at most a quarter of the size limit compressed. Otherwise it keeps the first 1 MiB, the last 6 MiB and, between them, the first four warnings and errors of each source line from the part that was cut. |
 | `frame/shaders/native/` | Native programs as `EDEN_NX2_SHADER_DUMP` names them: `<key>-gfx-<addr>.bin` with `.header.bin`, `<key>-cs-<addr>.bin`; a program without a native key is `<hash>-maxwell-<addr>.bin`. |
@@ -212,9 +212,11 @@ to a folder outside it, whose files are left out. When two mods list the same
 `compute`, `task` or `mesh`. `native_key` and `hash` are the ones of a program in `shaders.jsonl`; a
 shader has the first when its native code was refused and the second when the step after that refused
 it, and the other is `null`. Both stay the same between runs. Lichii stops at the first thing it can't
-translate, so what a refused shader would have read or written is not known. Shaders refused on purpose
-with `EDEN_NX2_REJECT_HASH` or the debug server are not listed. `complete` is false when there were
-more than 4,096.
+translate, so what a refused shader would have read or written is not known, and a pipeline with several
+shaders it can't translate may list only the first. Shaders refused on purpose
+with `EDEN_NX2_REJECT_HASH` or the debug server are not listed. Neither are pipelines skipped as a
+whole, such as mesh shaders the graphics card lacks or too many textures over all stages: those are only
+in the log. `complete` is false when there were more than 4,096.
 
 ## shaders.jsonl
 

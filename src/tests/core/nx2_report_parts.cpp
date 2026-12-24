@@ -387,6 +387,11 @@ TEST_CASE("A bug report works with no game running", "[core][nx2_report]") {
     REQUIRE_FALSE(std::filesystem::exists(abandoned));
     REQUIRE(std::filesystem::exists(recent));
     const std::atomic<bool> stop{false};
+    auto& refused = VideoCore::Nx2RefusedShaders::Get();
+    refused.Note({.native_key = 1, .stage = Shader::Stage::Compute}, "of a game that has ended");
+    SCOPE_EXIT {
+        refused.Clear();
+    };
     bundle.Capture(stop);
     const auto small = bundle.Write("It never starts");
     REQUIRE(std::filesystem::exists(small.path));
@@ -413,11 +418,12 @@ TEST_CASE("A bug report works with no game running", "[core][nx2_report]") {
     for (const auto& part : large.manifest["parts"]) {
         paths.push_back(part["path"]);
     }
-    for (const char* const wanted : {"activity.json", "memory.json", "threads-host.txt",
-                                     "settings.txt", "mod_files.json", "refused_shaders.json"}) {
+    for (const char* const wanted :
+         {"activity.json", "memory.json", "threads-host.txt", "settings.txt", "mod_files.json"}) {
         INFO(wanted);
         REQUIRE(std::ranges::find(paths, wanted) != paths.end());
     }
+    REQUIRE(std::ranges::find(paths, "refused_shaders.json") == paths.end());
 }
 
 TEST_CASE("The teardown of a game waits for a report that still reads it", "[core][nx2_report]") {

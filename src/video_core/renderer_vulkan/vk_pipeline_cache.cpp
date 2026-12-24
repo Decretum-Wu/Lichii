@@ -5155,8 +5155,13 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(
     LOG_ERROR(Render_Vulkan,
               "Compute pipeline compilation failed shader={:#016x} pipeline={:#016x}: {}",
               lookup.key.unique_hash, lookup.key.Hash(), exception.what());
-    return {.failure = exception.what(),
-            .refused_bound_buffer = VideoCommon::RetryableComputeHandleBank(env, exception.bank)};
+    const auto retryable = VideoCommon::RetryableComputeHandleBank(env, exception.bank);
+    if (!retryable) {
+        VideoCore::Nx2RefusedShaders::Get().Note(
+            {.shader_hash = lookup.key.unique_hash, .stage = Shader::Stage::Compute},
+            exception.what());
+    }
+    return {.failure = exception.what(), .refused_bound_buffer = retryable};
 } catch (const Shader::Exception& exception) {
     LOG_ERROR(Render_Vulkan, "Compute pipeline compilation failed shader={:#016x} pipeline={:#016x}: {}",
               lookup.key.unique_hash, lookup.key.Hash(), exception.what());

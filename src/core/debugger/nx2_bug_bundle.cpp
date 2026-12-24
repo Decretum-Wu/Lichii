@@ -350,7 +350,9 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
     const s64 now_ns = Common::Nx2Activity::NowNs();
     const s64 last_present_ns = Common::Nx2Activity::LastGuestPresentNs();
     activity = ActivityReport(now_ns);
-    refused_shaders = RefusedShadersReport();
+    if (powered) {
+        refused_shaders = RefusedShadersReport();
+    }
     events = EventsReport(now_ns);
     frame_history = FrameHistory(
         Common::Nx2Activity::GuestPresentsSince(now_ns - FRAME_HISTORY_SECONDS * 1'000'000'000), now_ns);
@@ -584,7 +586,12 @@ BugBundle::Result BugBundle::Write(std::string_view description, std::optional<u
     add("frame_history.json", Bytes(frame_history.dump()), true);
     add("activity.json", Bytes(activity.dump(2)), true);
     add("memory.json", Bytes(memory.dump(2)), true);
-    add("refused_shaders.json", Bytes(refused_shaders.dump(1, ' ', false, replace_invalid)), true);
+    if (!refused_shaders.is_null()) {
+        const auto refused_text = Bytes(refused_shaders.dump(1, ' ', false, replace_invalid));
+        if (!add("refused_shaders.json", refused_text, true)) {
+            drop("refused shader list", 1, refused_text.size());
+        }
+    }
     add("events.txt", Bytes(events), true);
     for (const auto& [name, text] : {std::pair{"threads-host.txt", &host_threads},
                                      std::pair{"threads-guest.txt", &guest_threads}}) {
