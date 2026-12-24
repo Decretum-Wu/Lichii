@@ -47,6 +47,8 @@
 #include "bootmanager.h"
 #include "lichii/automatic_reports_dialog.h"
 #include "lichii/bug_reporter.h"
+#include "lichii/sent_reports.h"
+#include "lichii/tools_dialog_layout.h"
 #include "lichii/game/game_list.h"
 #include "lichii/game/search_field.h"
 #include "lichii/mod_store/mod_store_dialog.h"
@@ -939,6 +941,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     }
 
     QTimer::singleShot(0, this, &MainWindow::MaybeReportCrashes);
+    QTimer::singleShot(0, this, &MainWindow::MaybeShowFixedReports);
     if (BugReports::CanReportAutomatically() && !launching_content && !PcTrial::SettingsLocked() &&
         !UISettings::values.automatic_reports_asked.GetValue()) {
         startup_automatic_reports_pending = true;
@@ -1351,9 +1354,33 @@ QString ControllerKeys(std::string_view action) {
 
 void MainWindow::InitializeWidgets() {
     render_window = new GRenderWindow(this, input_subsystem);
-    bug_reporter = new BugReporter(*QtCommon::system, render_window, this,
-                                   UISettings::values.automatic_reports.GetValue());
+    bug_reporter = new BugReporter(
+        *QtCommon::system, render_window, this, UISettings::values.automatic_reports.GetValue(),
+        UISettings::values.update_channel.GetValue() == Settings::UpdateChannel::Nightly);
     connect(this, &MainWindow::EmulationStopping, bug_reporter, &BugReporter::StopCapture);
+    if (auto* const news = bug_reporter->News()) {
+        news->find_icon = [this](quint64 program_id) {
+            const auto* const library = game_list->GetModel();
+            const auto games = library->match(library->index(0, 0), GameListItemPath::ProgramIdRole,
+                                              QVariant::fromValue(qulonglong(program_id)), 1,
+                                              Qt::MatchExactly | Qt::MatchRecursive);
+            return !games.isEmpty() && games.first().data(GameListItemPath::HasIconRole).toBool()
+                       ? games.first().data(Qt::DecorationRole).value<QPixmap>()
+                       : QPixmap{};
+        };
+        connect(news, &ReportNews::Changed, this, [this, news] {
+            launcher->SetSettingsDot(news->HasUnseen());
+            MaybeShowFixedReports();
+        });
+#ifdef ENABLE_UPDATE_CHECKER
+        news->can_update = UpdateChecker::ChannelOfTag(Common::g_build_release_tag).has_value();
+#endif
+    }
+    connect(bug_reporter, &BugReporter::SeeReportsRequested, this,
+            [this] { OpenGlobalConfiguration(false, false, true); });
+#ifdef ENABLE_UPDATE_CHECKER
+    connect(bug_reporter, &BugReporter::UpdateRequested, this, [this] { CheckForUpdates(true); });
+#endif
     render_window->hide();
 
     auto* content = new QWidget(ui->centralwidget);
@@ -1395,11 +1422,15 @@ void MainWindow::InitializeWidgets() {
                                         .big_picture = big_picture_action},
                                        content);
     ui->horizontalLayout->addWidget(launcher);
+    if (const auto* const news = bug_reporter->News()) {
+        launcher->SetSettingsDot(news->HasUnseen());
+    }
     connect(launcher, &Spotlight::Launcher::RescanRequested, this, &MainWindow::OnGameListRefresh);
     connect(launcher, &Spotlight::Launcher::BigPictureBootFinished, this, [this] {
         if (big_picture_active && !emulation_running && big_picture_nav != nullptr) {
             big_picture_nav->FocusInitial();
         }
+        MaybeShowFixedReports();
     });
     connect(launcher, &Spotlight::Launcher::BigPictureMenuDismissed, this, [this] {
         if (big_picture_active && !emulation_running && big_picture_nav != nullptr) {
@@ -2097,6 +2128,9 @@ void MainWindow::InitializeHotkeys() {
     LinkActionShortcut(ui->action_Fullscreen, QStringLiteral("Fullscreen"));
     LinkActionShortcut(ui->action_Capture_Screenshot, QStringLiteral("Capture Screenshot"));
     LinkActionShortcut(ui->action_Report_Bug, QStringLiteral("Report a Bug"));
+    if (auto* const news = bug_reporter->News()) {
+        news->report_shortcut = ui->action_Report_Bug->shortcut();
+    }
     LinkActionShortcut(ui->action_TAS_Start, QStringLiteral("TAS Start/Stop"), true);
     LinkActionShortcut(ui->action_TAS_Record, QStringLiteral("TAS Record"), true);
     LinkActionShortcut(ui->action_TAS_Reset, QStringLiteral("TAS Reset"), true);
@@ -4041,6 +4075,7 @@ void MainWindow::OnEmulationStopped() {
         } else if (startup_whats_new_pending) {
             QTimer::singleShot(0, this, &MainWindow::MaybeShowStartupWhatsNew);
         }
+        MaybeShowFixedReports();
     }
 }
 
@@ -5992,7 +6027,7 @@ void MainWindow::OnConfigure() {
     OpenGlobalConfiguration(false);
 }
 
-void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started) {
+void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started, bool bug_reports) {
     if (PcTrial::SettingsLocked()) {
         return;
     }
@@ -6014,11 +6049,14 @@ void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started) {
         next_start_fullscreen.value_or(ui->action_Fullscreen->isChecked());
     // The tone the stylesheet and palette were last resolved with; the dialog previews others.
     int themed_tone = Spotlight::BackgroundTone();
-    ConfigureDialog configure_dialog(this, hotkey_registry, input_subsystem.get(),
-                                     vk_device_records, *QtCommon::system, *config,
-                                     !multiplayer_state->IsHostingPublicRoom());
+    ConfigureDialog configure_dialog(
+        this, hotkey_registry, input_subsystem.get(), vk_device_records, *QtCommon::system, *config,
+        !multiplayer_state->IsHostingPublicRoom(), bug_reporter->News());
     if (profiles) {
         configure_dialog.ShowProfiles();
+    }
+    if (bug_reports) {
+        configure_dialog.ShowBugReports();
     }
     const auto selected = game_list->SelectedGame();
     if (emulation_running) {
@@ -6176,7 +6214,11 @@ void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started) {
 #ifdef ENABLE_UPDATE_CHECKER
     // A switch between Stable and Nightly is only offered when asked for, so changing the channel
     // checks it right away.
-    if (UISettings::values.update_channel.GetValue() != old_update_channel) {
+    if (auto* const news = bug_reporter->News()) {
+        news->SetNightly(SelectedUpdateChannel() == UpdateChecker::Channel::Nightly);
+    }
+    if (UISettings::values.update_channel.GetValue() != old_update_channel ||
+        configure_dialog.NextAction() == ConfigureDialog::FollowUp::CheckForUpdates) {
         CheckForUpdates(true);
     }
 #endif
@@ -6216,11 +6258,19 @@ void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started) {
     controller_dialog->refreshConfiguration();
     QtCommon::system->ApplySettings();
 
-    if (configure_dialog.NextAction() == ConfigureDialog::FollowUp::ReviewRecommendedSettings) {
+    switch (configure_dialog.NextAction()) {
+    case ConfigureDialog::FollowUp::ReviewRecommendedSettings:
         OnApplyRecommendedSettings();
-    }
-    if (configure_dialog.NextAction() != ConfigureDialog::FollowUp::Close) {
+        [[fallthrough]];
+    case ConfigureDialog::FollowUp::Reopen:
         QTimer::singleShot(0, this, &MainWindow::OnConfigure);
+        break;
+    case ConfigureDialog::FollowUp::ReportBug:
+        QTimer::singleShot(0, bug_reporter, &BugReporter::Open);
+        break;
+    case ConfigureDialog::FollowUp::CheckForUpdates:
+    case ConfigureDialog::FollowUp::Close:
+        break;
     }
 }
 
@@ -6797,6 +6847,16 @@ void MainWindow::MaybeReportCrashes() {
     bug_reporter->ReportCrashes();
 }
 
+void MainWindow::MaybeShowFixedReports() {
+    if (startup_automatic_reports_pending || startup_get_started_pending ||
+        startup_whats_new_pending || !isVisible() || boot_in_progress || emulation_running ||
+        close_pending || launcher->IsBigPictureBootRunning() ||
+        (whats_new_dialog && whats_new_dialog->isVisible())) {
+        return;
+    }
+    bug_reporter->ShowFixed();
+}
+
 void MainWindow::MaybeShowStartupGetStarted() {
     if (!startup_get_started_pending || startup_automatic_reports_pending || !isVisible() || boot_in_progress || emulation_running ||
         close_pending) {
@@ -6857,6 +6917,8 @@ void MainWindow::OnWhatsNew() {
     whats_new_dialog = new WhatsNewDialog(build, date, LICHII_USE_PENDING_RELEASE_NOTES, this,
                                           QString::fromUtf8(Common::g_build_label));
     whats_new_dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(whats_new_dialog, &QDialog::finished, this, &MainWindow::MaybeShowFixedReports,
+            Qt::QueuedConnection);
     if (!big_picture_active) {
         ConfigurationShared::FitToScreen(whats_new_dialog, QSize(442, 576));
     }
@@ -8169,6 +8231,18 @@ void MainWindow::OnEmulatorUpdateAvailable() {
     }
 
     UpdateDialog dialog(release, result.channel_switch, RunningBuildName(), this);
+    if (const auto* const news = bug_reporter->News()) {
+        const bool nightly = release.tag == UpdateChecker::NightlyTag;
+        const auto fixes = BugReports::FixesIn(
+            news->Reports(),
+            {.tag = nightly ? "nightly-" + release.commit.substr(0, 10) : release.tag,
+             .date = BugReports::NightlyDate(release.title)},
+            news->Player());
+        if (!fixes.empty()) {
+            const Spotlight::ToolsDialogLayout look(&dialog);
+            dialog.AddNote(MakeFixesNote(*news, fixes, look.tv ? 1.4 * look.scale : 1.0));
+        }
+    }
     const auto answer = dialog.exec();
     if (result.channel_switch) {
         return;

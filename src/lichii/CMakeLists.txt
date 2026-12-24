@@ -291,6 +291,7 @@ add_executable(lichii
     bug_report_dialog.h bug_report_dialog.cpp
     bug_report_privacy_dialog.h bug_report_privacy_dialog.cpp
     bug_reporter.h bug_reporter.cpp
+    sent_reports.h sent_reports.cpp
     migration_worker.h migration_worker.cpp
     libqt_common.h libqt_common.cpp
 

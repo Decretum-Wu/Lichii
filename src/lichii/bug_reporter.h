@@ -26,6 +26,7 @@
 class AutomaticReportView;
 class BugReportCard;
 class BugReportDialog;
+class ReportNews;
 class QWidget;
 
 namespace Core {
@@ -40,7 +41,7 @@ class BugReporter final : public QObject {
 
 public:
     /// The panel and the card sit in the corner of `area`, the game, or of the window without one.
-    BugReporter(Core::System& system, QWidget* area, QWidget* window, bool automatic);
+    BugReporter(Core::System& system, QWidget* area, QWidget* window, bool automatic, bool nightly);
     ~BugReporter() override;
 
     /// False in a build without a report server, which only saves the ZIP.
@@ -62,8 +63,17 @@ public:
     void ReportCrashes();
     /// Reports that the game of SetGame did not start, for a reason LaunchFailure knows.
     void ReportLaunchFailure(std::string_view reason);
-    /// Deletes a sent report from the server and this PC, and tells the view how that went.
-    static void DeleteAutomaticReport(AutomaticReportView* view, const QString& id);
+
+    /// What happened to the sent reports, or null in a build without a report server.
+    ReportNews* News() const {
+        return news;
+    }
+    /// Tells which fixes came with an update, now or once the card is free. Not while a game runs.
+    void ShowFixed();
+
+signals:
+    void UpdateRequested();
+    void SeeReportsRequested();
 
 private:
     struct ManualReport {
@@ -112,6 +122,10 @@ private:
     void DropShown();
     void Settle();
     void ViewAutomatic();
+    /// Deletes a sent report from the server and this PC, and tells the view how that went.
+    void DeleteAutomaticReport(AutomaticReportView* view, const QString& id);
+    void PresentFixed();
+    void SeeReport(const QString& id);
     /// Says that the game looks stuck, once in a session. Only the log keeps what was measured.
     void OnFreeze(const Core::Nx2Debug::FreezeWatch::Notice& notice);
 
@@ -131,6 +145,11 @@ private:
     /// From Write to OnWritten, which runs a little after the writer has finished
     bool writing{};
     std::unique_ptr<BugReports::Queue> queue;
+    ReportNews* news{};
+    /// Fixes wait for the card.
+    bool fixed_waits{};
+    /// The one report on the card about fixes, or empty for several
+    QString fixed_report;
 
     bool automatic{};
     BugReports::SessionFacts facts;

@@ -442,6 +442,8 @@ private slots:
     void MaybeReportCrashes();
     void MaybeShowStartupGetStarted();
     void MaybeShowStartupWhatsNew();
+    /// Tells which reported problems this version should fix, after What's New and not in a game.
+    void MaybeShowFixedReports();
     void OnWhatsNew();
     void OnAbout();
     void OnEdenDependencies();
@@ -581,7 +583,7 @@ private:
     void OpenURL(const QUrl& url);
     void LoadTranslation();
     void OpenPerGameConfiguration(u64 title_id, const std::string& file_name);
-    void OpenGlobalConfiguration(bool profiles, bool get_started = false);
+    void OpenGlobalConfiguration(bool profiles, bool get_started = false, bool bug_reports = false);
     bool OpenModStore(QWidget* parent, u64 initial_title_id, const std::string& file_name,
                       QSet<QString>& store_toggled);
     bool CheckFirmwarePresence();
