@@ -977,6 +977,7 @@ jobs:
             cp -r build/release/bin/licenses/renhdrum AppDir/usr/share/licenses/
           fi
           cp build/release/bin/nx2_switches.txt AppDir/usr/bin/
+          cp -r build/release/bin/licenses/noto-sans-cjk AppDir/usr/share/licenses/
           # The emulator loads fsr4-vk from <exe dir>/../lib (FfxRuntime::PortLibrary).
           fsr4=amd_fidelityfx_upscaler_vk.so
           fsr4_library=()
@@ -1039,7 +1040,7 @@ jobs:
         if: startsWith(matrix.platform, 'windows')
         shell: pwsh
         run: |
-          foreach ($file in 'lichii.exe', 'eden-cli.exe', 'flyhigh.dll', 'licenses/flyhigh/LICENSE', 'licenses/flyhigh/NOTICE') {
+          foreach ($file in 'lichii.exe', 'eden-cli.exe', 'flyhigh.dll', 'licenses/flyhigh/LICENSE', 'licenses/flyhigh/NOTICE', 'licenses/noto-sans-cjk/OFL.txt') {
             if (-not (Test-Path "build/release/bin/$file" -PathType Leaf)) {
               throw "build/release/bin/$file was not produced"
             }
