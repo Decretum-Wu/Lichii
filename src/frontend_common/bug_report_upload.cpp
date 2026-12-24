@@ -49,7 +49,8 @@ constexpr int MaxBackoffFactor = 150;
 constexpr size_t KeptSentReports = 50;
 constexpr auto GiveUpAfter = std::chrono::days{7};
 constexpr auto ProgressInterval = 100ms;
-/// Failures in a row before the player is told that the report waits
+/// Failures in a row before the player is told that the report waits. An automatic report has no
+/// progress to show, so its first failure is told.
 constexpr int QuietFailures = 3;
 constexpr auto QuietWait = 10s;
 
@@ -752,7 +753,8 @@ private:
         entry.due = Clock::now() + *wait;
         LOG_WARNING(Frontend, "Bug report {}: status {} {}, trying again in {} ms", entry.id,
                     reply.status, reply.code, wait->count());
-        if (!entry.cancelled && (entry.failures >= QuietFailures || *wait >= QuietWait)) {
+        if (!entry.cancelled &&
+            (entry.automatic || entry.failures >= QuietFailures || *wait >= QuietWait)) {
             Tell({.zip = entry.zip,
                   .state = Update::State::Waiting,
                   .problem = reply.status == 0 ? Update::Problem::Offline : Update::Problem::Busy,

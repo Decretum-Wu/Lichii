@@ -390,10 +390,11 @@ void BugReporter::Tick() {
     if (shown && shown->seconds > 0) {
         --shown->seconds;
         if (shown->name.empty()) {
+            if (card->isVisible()) {
+                card->ShowReporting(WhatHappened(shown->report), shown->seconds);
+            }
             if (shown->seconds == 0) {
                 SendShown();
-            } else if (card->isVisible()) {
-                card->ShowReporting(WhatHappened(shown->report), shown->seconds);
             }
         }
     }

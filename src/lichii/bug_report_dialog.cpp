@@ -576,8 +576,10 @@ void BugReportCard::ShowFailed(const QString& body, bool can_retry) {
 
 void BugReportCard::ShowReporting(const QString& what_happened, int seconds) {
     Present(Kind::Reporting, what_happened,
-            seconds == 1 ? tr("Lichii sends a small anonymized report in 1 second.")
-                         : tr("Lichii sends a small anonymized report in %1 seconds.").arg(seconds),
+            seconds == 0   ? tr("Lichii is sending a small anonymized report.")
+            : seconds == 1 ? tr("Lichii sends a small anonymized report in 1 second.")
+                           : tr("Lichii sends a small anonymized report in %1 seconds.")
+                                 .arg(seconds),
             {});
     Fit();
     show();

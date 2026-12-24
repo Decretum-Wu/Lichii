@@ -20,7 +20,7 @@ Only published builds report (`BugReports::CanReportAutomatically`): the address
 1. `Common::CrashRecord` keeps one line about the session in memory: the report without its failure.
 2. A failing process writes that line and the failure to `bug-reports/crashes/crash-<process>.txt`. It allocates nothing and takes no lock of Lichii's. On Linux it is written from a signal handler, which is installed at every start and before the CPU backends install theirs, on Windows by `Common::Windows::InstallCrashHandler`.
 3. The next start turns each record into a report (`BugReports::ReadCrashRecord`) and shows a card, one at a time, that gives the player 8 seconds to stop it. If Lichii closes before that, the record stays for the next start.
-4. The record is deleted, and the report goes through the queue that also sends Ctrl+F12 reports to `POST /v1/auto-reports` ([UPLOAD-API.md](../../tools/bug-reports-server/UPLOAD-API.md)).
+4. The record is deleted, and the report goes through the queue that also sends Ctrl+F12 reports to `POST /v1/auto-reports` ([UPLOAD-API.md](../../tools/bug-reports-server/UPLOAD-API.md)). When the first try fails, the card says that the report is saved for later. The queue goes on trying, also at the next start.
 
 A failed launch leaves no record: its card appears when the player closes the error message. If Lichii closes within the 8 seconds, it isn't reported.
 

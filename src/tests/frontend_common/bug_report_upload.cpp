@@ -12,6 +12,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -664,6 +665,26 @@ TEST_CASE("An automatic report is sent once a day and can be deleted",
     REQUIRE(BugReports::DeleteSentReport(server.Url(), options.directory, sent->id));
     REQUIRE(server.reports.empty());
     REQUIRE(BugReports::SentReports(options.directory).empty());
+}
+
+TEST_CASE("An automatic report waits from its first failure", "[frontend_common][report_upload]") {
+    const Setup setup;
+    FakeServer server;
+    server.fail = [failed = false](const httplib::Request&, httplib::Response& response) mutable {
+        if (std::exchange(failed, true)) {
+            return false;
+        }
+        FakeServer::Refuse(response, 503, "not_accepting");
+        return true;
+    };
+    Updates updates;
+    BugReports::Queue queue{setup.Options(server.Url()), updates.Listener()};
+    const auto name = queue.AddAutomatic(Crash());
+    REQUIRE(updates.Wait(State::Sent));
+    const auto waiting = updates.Wait(State::Waiting);
+    REQUIRE(waiting);
+    REQUIRE(waiting->zip == name);
+    REQUIRE(waiting->problem == Problem::Busy);
 }
 
 TEST_CASE("A sent report stays listed when the server can't delete it",
