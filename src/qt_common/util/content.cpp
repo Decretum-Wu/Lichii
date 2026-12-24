@@ -268,10 +268,9 @@ QString UnzipFirmwareToTmp(const QString& location) {
 
     QString qCacheDir = QString::fromStdString(tmp.string());
 
-    QFile zip(location);
-
-    // TODO(crueter): use QtCompress
-    QStringList result = JlCompress::extractDir(&zip, qCacheDir);
+    // The in-tree extractor refuses symlinks and writes that leave the target folder.
+    QStringList result = Compress::extractDir(
+        location, qCacheDir, [](std::size_t, std::size_t) { return true; });
     if (result.isEmpty()) {
         return QString();
     }
