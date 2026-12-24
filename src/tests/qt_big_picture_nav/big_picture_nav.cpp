@@ -658,6 +658,92 @@ private slots:
         }
     }
 
+    void carouselResizeDoesNotReenter() {
+        // Entering Big Picture shows and hides the carousel's scroll bar when the tiles fit but
+        // their margins don't. A layout inside resizeEvent() then never ended (#3838).
+        class Carousel final : public GameGrid {
+        public:
+            Carousel() : GameGrid(nullptr, Mode::Carousel) {}
+            int depth = 0;
+            int deepest = 0;
+
+        protected:
+            void resizeEvent(QResizeEvent* event) override {
+                deepest = std::max(deepest, ++depth);
+                if (deepest < 10) { // without the limit, a failure overflows the stack
+                    GameGrid::resizeEvent(event);
+                }
+                --depth;
+            }
+        };
+        // GameList updates the tiles too, before the carousel sees its resize.
+        class Update final : public QObject {
+        public:
+            bool eventFilter(QObject* viewport, QEvent* event) override {
+                auto* carousel = static_cast<Carousel*>(viewport->parent());
+                if (event->type() == QEvent::Resize && carousel->deepest < 10) {
+                    carousel->deepest = std::max(carousel->deepest, ++carousel->depth);
+                    carousel->UpdateIconSize();
+                    --carousel->depth;
+                }
+                return false;
+            }
+        } update;
+        const auto restore = qScopeGuard([] { SetBigPictureActive(false); });
+        QStringList nested;
+        for (const QSize size : {QSize{1194, 834}, QSize{1280, 720}, QSize{1280, 800},
+                                 QSize{1920, 1032}, QSize{1920, 1080}, QSize{2560, 1392},
+                                 QSize{2560, 1440}, QSize{3840, 2160}}) {
+            const auto factor = FormFactorForSize(size, true);
+            const qreal scale = factor == Factor::TV ? BigPictureTvScale(size) : 1.0;
+            for (int games = 1; games <= 12; ++games) {
+                QStandardItemModel model;
+                for (int i = 0; i < games; ++i) {
+                    model.appendRow(new QStandardItem(Titles[i % Titles.size()]));
+                }
+                SetBigPictureActive(false);
+                Carousel carousel;
+                carousel.setModel(&model);
+                carousel.viewport()->installEventFilter(&update);
+                carousel.resize(size.width(), size.height() / 3);
+                carousel.show();
+                QApplication::processEvents();
+                carousel.deepest = 0;
+                SetBigPictureActive(true);
+                carousel.SetFormFactor(factor, scale);
+                // The layout may wait, but not for an event: whoever asks for a tile's place gets
+                // the new one. Checked before the selection moves, as that lays the tiles out.
+                const QModelIndex last = model.index(games - 1, 0);
+                const auto place = [&] { return carousel.visualRect(last); };
+                const auto place_after_layout = [&] {
+                    carousel.doItemsLayout();
+                    return place();
+                };
+                const QRect entered = place();
+                QCOMPARE(entered, place_after_layout());
+                // Between two sizes of Big Picture, less of Qt asks for a layout.
+                carousel.SetFormFactor(factor == Factor::TV ? Factor::Tablet : Factor::TV, 1.0);
+                const QRect other_size = place();
+                QCOMPARE(other_size, place_after_layout());
+                QVERIFY(other_size != entered);
+                carousel.SetFormFactor(factor, scale);
+                // This scrolls to the tile's new place.
+                carousel.setCurrentIndex(last);
+                QVERIFY(carousel.viewport()->rect().contains(
+                    carousel.visualRect(carousel.currentIndex()).center()));
+                QApplication::processEvents();
+                if (carousel.deepest > 1) {
+                    nested.append(QStringLiteral("%1x%2 with %3 games: %4 deep")
+                                      .arg(size.width())
+                                      .arg(size.height())
+                                      .arg(games)
+                                      .arg(carousel.deepest));
+                }
+            }
+        }
+        QVERIFY2(nested.isEmpty(), qPrintable(nested.join(u"; "_s)));
+    }
+
     void paper1080pAndScaledGeometry() {
         // Exact Paper R10.03 (a12XC) geometry check at 1920x1080.
         {
