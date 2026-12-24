@@ -10,7 +10,8 @@ running build. What it keeps from the session that captured it are the answers t
 translator then, among them whether each constant buffer word it loads a pointer from held a
 mapped address. A slot that was unbound at capture stays unbound in the translation, so its loads
 and stores are dropped, until the pipeline is translated again from the game. Only native compute
-slots whose two words were zero are watched for that (#551, PipelineCache::StaleNullPointerSlot).
+slots whose two words were zero (#551) and native compute pointer-table entries are watched for
+that (PipelineCache::StaleNullPointerSlot).
 
 dump prints one JSON object per live graphics or compute record: its stages, shader hashes, the
 host read properties it was made with, and every unbound pointer slot with the words captured for
@@ -167,7 +168,7 @@ def unbound_slots(environment, compute):
             "slot": slot_name(key),
             "kind": kind,
             "captured": None if address is None else f"{address:#x}",
-            "rebuilt": compute and environment["native"] and kind == "null",
+            "rebuilt": compute and environment["native"] and kind in ("null", "table"),
         })
     return slots
 

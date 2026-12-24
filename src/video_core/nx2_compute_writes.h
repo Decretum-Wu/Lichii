@@ -17,6 +17,7 @@ namespace VideoCommon::Nx2ComputeWrites {
 
 static constexpr size_t MaxWrittenSsbos = 16;
 static constexpr size_t MaxNullPointerSlots = 8;
+static constexpr size_t MaxNullTableSlots = 32;
 static constexpr size_t TableSets = 2048;
 static constexpr size_t TableWays = 2;
 
@@ -32,6 +33,12 @@ struct NullPointerSlot {
     u16 cbuf_offset{};
 };
 
+struct NullTableSlot {
+    u8 cbuf_index{};
+    u16 cbuf_offset{};
+    u32 indirect_offset{};
+};
+
 struct Schema {
     u64 address_space{};
     u64 code_addr{};
@@ -39,8 +46,10 @@ struct Schema {
     bool placeable{};
     u8 count{};
     u8 null_count{};
+    u8 null_table_count{};
     std::array<WrittenSsboSlot, MaxWrittenSsbos> slots{};
     std::array<NullPointerSlot, MaxNullPointerSlots> null_slots{};
+    std::array<NullTableSlot, MaxNullTableSlots> null_table_slots{};
 };
 
 struct Slot {
@@ -72,12 +81,14 @@ inline void InvalidateAll() noexcept {
 }
 
 inline void Publish(u64 address_space, u64 code_addr, const Shader::Info& info,
-                    std::span<const std::pair<u32, u32>> null_pointer_slots) noexcept {
+                    std::span<const std::pair<u32, u32>> null_pointer_slots,
+                    std::span<const u64> null_table_slots) noexcept {
     Schema schema{};
     schema.address_space = address_space;
     schema.code_addr = code_addr;
     schema.generation = Generation();
-    bool ok = null_pointer_slots.size() <= MaxNullPointerSlots && !info.stores_global_memory &&
+    bool ok = null_pointer_slots.size() <= MaxNullPointerSlots &&
+              null_table_slots.size() <= MaxNullTableSlots && !info.stores_global_memory &&
               std::ranges::none_of(info.image_buffer_descriptors,
                                    &Shader::ImageBufferDescriptor::is_written);
     if (ok) {
@@ -89,6 +100,21 @@ inline void Publish(u64 address_space, u64 code_addr, const Shader::Info& info,
             schema.null_slots[schema.null_count++] = NullPointerSlot{
                 .cbuf_index = static_cast<u8>(cbuf_index),
                 .cbuf_offset = static_cast<u16>(cbuf_offset),
+            };
+        }
+    }
+    if (ok) {
+        for (const u64 key : null_table_slots) {
+            const u32 cbuf_index = static_cast<u32>((key >> 32) & 0xff);
+            const u32 cbuf_offset = static_cast<u32>(key);
+            if (cbuf_index >= 8 || cbuf_offset > 0xffffU) {
+                ok = false;
+                break;
+            }
+            schema.null_table_slots[schema.null_table_count++] = NullTableSlot{
+                .cbuf_index = static_cast<u8>(cbuf_index),
+                .cbuf_offset = static_cast<u16>(cbuf_offset),
+                .indirect_offset = static_cast<u32>((key >> 40) & 0x3fffff),
             };
         }
     }
