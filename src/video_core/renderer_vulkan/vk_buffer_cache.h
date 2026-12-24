@@ -763,7 +763,9 @@ private:
 
     Buffer* usage_tracked_head{};
 
-    Nx2ListSlots nx2_list_slots{memory_allocator, scheduler, arena};
+    Nx2ListSlots nx2_list_slots{memory_allocator, scheduler, arena,
+                                Tegra::Nx2ListIndirect::DispatchWidthBytes(
+                                    device.GetMaxComputeWorkGroupCount()[0], device.IsMoltenVK())};
 };
 
 struct BufferCacheParams {
