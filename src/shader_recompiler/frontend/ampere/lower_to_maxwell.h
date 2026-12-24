@@ -1854,7 +1854,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                  (register_handle ? (u64{1} << 54) | (u64{handle} << 39) : u64{offset} << 36));
             break;
         }
-        case 0x59f: // SURED.D.STRONG.{GPU,SYS}.IGN U32, direct descriptor, buffer, 2D, 2D array or 3D.
+        case 0x59f: // SURED.D.STRONG.{GPU,SYS}.IGN U32/S32, direct descriptor, buffer, 2D, 2D array or 3D.
         case 0x3a0: { // The same with a handle in the register at 64-71.
             const bool register_handle = opcode == 0x3a0;
             const u32 binding = insn.Bits(54, 5), offset = insn.Bits(40, 14), handle = insn.Bits(64, 8);
@@ -1864,7 +1864,10 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             const u32 reserved = uses_uniform_bank ? high_uniform_base : 246U;
             // 3D (5, as in Orchid) reads x, y, z from three consecutive registers. Bits 77-80 are
             // the memory order: 7 strong GPU or 10 strong system, both device-coherent on the host.
-            const u32 mode = insn.words[2] & ~(0x03800000U | (register_handle ? 0xffU : 0U));
+            // Bit 73 is S32, which NVIDIA's PTX ISA (sured) defines for ADD, MIN and MAX only.
+            const u32 operation = insn.Bits(87, 3);
+            const u32 mode = insn.words[2] & ~(0x03800000U | (operation <= 2 ? 0x200U : 0U) |
+                                               (register_handle ? 0xffU : 0U));
             if ((mode != 0x0010e000 && mode != 0x00114000) ||
                 (dimension != 1 && dimension != 3 && dimension != 5 &&
                  (dimension != 4 || register_handle)) ||
@@ -1877,10 +1880,10 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                     return fail(index, "native surface descriptor buffer conflict");
                 result.required_texture_buffer = binding;
             }
-            // Maxwell SURED: operand 0-7, coordinates 8-15, op 24, U32 zero at 20,
+            // Maxwell SURED: operand 0-7, coordinates 8-15, op 24, size 20 (U32 0, S32 1),
             // type 33 (1 = buffer, 3 = 2D, 5 = 3D), bound offset 36, bound 51, else handle register 39.
             emit(0xeb40000000000000ULL | predicate | data | (u64{coordinate} << 8) |
-                (u64{insn.Bits(87, 3)} << 24) | (u64{dimension} << 33) |
+                (u64{insn.Bits(73, 1)} << 20) | (u64{operation} << 24) | (u64{dimension} << 33) |
                 (register_handle ? u64{handle} << 39 : (u64{offset} << 36) | (u64{1} << 51)));
             break;
         }

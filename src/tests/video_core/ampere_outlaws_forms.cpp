@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Instruction forms Star Wars Outlaws' lighting and shadow shaders use, written by hand
+// Instruction forms Star Wars Outlaws' compute and shadow shaders use, written by hand
 // from the encodings, lowered, translated and emitted as SPIR-V.
 
 #include <array>
@@ -327,6 +327,59 @@ TEST_CASE("Ampere F2I.U32.F16.FLOOR rounds down and saturates", "[shader][ampere
     CHECK_FALSE(Lowers(extra));
 }
 
+TEST_CASE("Ampere SURED.S32 compares signed values", "[shader][ampere][outlaws]") {
+    // SURED.D.1D_BUFFER.MAX.S32.STRONG.GPU.IGN [R5], R6, c[0][0x40]
+    constexpr Instruction signed_max{{0x0500759f, 0x20001006, 0x0110e200, 0}};
+    const auto atomics = [](const Instruction& instruction, std::string_view name) {
+        std::vector<u64> code = Lower(instruction);
+        code.insert(code.begin(), {Mov32i(5, 1), Mov32i(6, 0xFFFFFFFE)});
+        const Translation translation{std::move(code), name, Shader::TextureType::Buffer};
+        std::vector<std::pair<IR::Opcode, u32>> found;
+        for (const IR::Block* const block : translation.program.blocks) {
+            for (const IR::Inst& inst : block->Instructions()) {
+                switch (inst.GetOpcode()) {
+                case IR::Opcode::ImageAtomicIAdd32:
+                case IR::Opcode::ImageAtomicSMin32:
+                case IR::Opcode::ImageAtomicSMax32:
+                case IR::Opcode::ImageAtomicUMin32:
+                case IR::Opcode::ImageAtomicUMax32:
+                    found.emplace_back(inst.GetOpcode(), inst.Arg(2).Resolve().U32());
+                    break;
+                default:
+                    break;
+                }
+            }
+        }
+        CHECK(translation.Count(spv::Op::OpAtomicSMax) ==
+              (found.at(0).first == IR::Opcode::ImageAtomicSMax32));
+        CHECK(translation.Count(spv::Op::OpAtomicSMin) ==
+              (found.at(0).first == IR::Opcode::ImageAtomicSMin32));
+        return found;
+    };
+    using Atomics = std::vector<std::pair<IR::Opcode, u32>>;
+    const auto with = [&](u32 operation, u32 size) {
+        Instruction instruction{signed_max};
+        instruction.words[2] = 0x0010e000U | (operation << 23) | (size << 9);
+        return instruction;
+    };
+    CHECK(atomics(signed_max, "sured_smax") ==
+          Atomics{{IR::Opcode::ImageAtomicSMax32, 0xFFFFFFFE}});
+    CHECK(atomics(with(1, 1), "sured_smin") ==
+          Atomics{{IR::Opcode::ImageAtomicSMin32, 0xFFFFFFFE}});
+    CHECK(atomics(with(0, 1), "sured_sadd") ==
+          Atomics{{IR::Opcode::ImageAtomicIAdd32, 0xFFFFFFFE}});
+    CHECK(atomics(with(2, 0), "sured_umax") ==
+          Atomics{{IR::Opcode::ImageAtomicUMax32, 0xFFFFFFFE}});
+    CHECK(atomics(with(1, 0), "sured_umin") ==
+          Atomics{{IR::Opcode::ImageAtomicUMin32, 0xFFFFFFFE}});
+    for (u32 operation = 3; operation < 8; ++operation) {
+        CHECK_FALSE(Lowers(with(operation, 1)));
+    }
+    for (u32 size = 2; size < 8; ++size) {
+        CHECK_FALSE(Lowers(with(2, size)));
+    }
+}
+
 TEST_CASE("Ampere uniform handle gathers compare depth in an array with an offset",
           "[shader][ampere][outlaws]") {
     // TLD4.AOFFI.DC.2D_ARRAY R10 (R14), UR4, R20 (layer, x, y), R26 (offset, reference)
@@ -351,6 +404,9 @@ TEST_CASE("Ampere uniform handle gathers compare depth in an array with an offse
     };
     CHECK(element(1, 0).F32() == 0.25f);
     CHECK(element(1, 1).F32() == 0.75f);
+    const IR::Inst& layer = *element(1, 2).InstRecursive();
+    REQUIRE(layer.GetOpcode() == IR::Opcode::ConvertF32U16);
+    CHECK(layer.Arg(0).Resolve().U32() == 3U);
     CHECK(element(2, 0).U32() == 2U);
     CHECK(element(2, 1).U32() == 0xFFFFFFFFU);
     CHECK(inst.Arg(4).Resolve().F32() == 0.5f);
