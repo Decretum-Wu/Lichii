@@ -1037,7 +1037,7 @@ func (s *server) editProblem(w http.ResponseWriter, r *http.Request) error {
 		*edit.Note = clean(*edit.Note, maxProblemNote)
 	}
 	if edit.Answer != nil {
-		if *edit.Answer = strings.TrimSpace(clean(*edit.Answer, maxAnswer+1)); utf8.RuneCountInString(*edit.Answer) > maxAnswer {
+		if *edit.Answer = clean(strings.TrimSpace(*edit.Answer), maxAnswer+1); utf8.RuneCountInString(*edit.Answer) > maxAnswer {
 			return invalid("answer must have at most 280 characters")
 		}
 	}

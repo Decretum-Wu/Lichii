@@ -252,6 +252,18 @@ func TestFixOlderThanTheReports(t *testing.T) {
 	c.wantOutcome("should_be_fixed " + nightlyAt(now-70) + " build-800")
 }
 
+func TestFixFarBackInARelease(t *testing.T) {
+	s := startReleaseServer(t)
+	c, problem := s.problemOf(failing(deviceLost))
+	s.github.merged("12", 10)
+	s.set(problem, `{"status":"fixed","fixed_in":"next-nightly","issue":"`+pullURL+`12"}`)
+	s.github.build("build-800", 1500)
+	s.look()
+	c.wantOutcome("should_be_fixed - -")
+	s.look()
+	c.wantOutcome("should_be_fixed - build-800")
+}
+
 func TestOpenPullRequestsLeaveRoomForReleases(t *testing.T) {
 	s := startReleaseServer(t)
 	now := hourOf(s.now())

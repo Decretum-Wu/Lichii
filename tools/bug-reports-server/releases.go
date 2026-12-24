@@ -27,7 +27,6 @@ const (
 	githubTimeout   = 20 * time.Second
 	maxGitHubAnswer = 16 << 20
 	commitsPerPage  = 100
-	maxCommitPages  = 10
 	// nextNightly is what a person picks as fixed_in for a fix that is merged and not in a nightly yet.
 	nextNightly   = "next-nightly"
 	releaseBranch = "nx2"
@@ -224,7 +223,7 @@ func (g *releaseWatch) contains(ctx context.Context, r published, commit string,
 			list.has[c.SHA] = true
 		}
 		list.pages++
-		list.done = len(page) < commitsPerPage || list.pages == maxCommitPages
+		list.done = len(page) < commitsPerPage
 	}
 	return list.has[commit], nil
 }

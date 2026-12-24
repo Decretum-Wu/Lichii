@@ -37,7 +37,7 @@ export function statusButton(ctx, problem) {
   const label = problem.status === "fixed" && problem.fixed_in ? `Fixed in ${fixedIn(problem, ctx.builds)}` : STATUS[problem.status][0];
   const dot = (tone) => h("span", { class: `dot tone-${tone}` });
   const open = (event) => openMenu(event.currentTarget, Object.entries(STATUS).map(([key, [name, tone]]) =>
-    [name, dot(tone), quickly(() => key === problem.status && key !== "fixed" ? undefined : setStatus(ctx, problem, key)), playersRead(key), key === problem.status]));
+    [name, dot(tone), quickly(() => key === problem.status && key !== "fixed" && !problem.reopened_in ? undefined : setStatus(ctx, problem, key)), playersRead(key), key === problem.status]));
   return h("button", { type: "button", class: "button small-button status", "aria-label": `Status: ${label}`, "aria-haspopup": "menu", "aria-expanded": "false", "data-key": "status", on: { click: open } },
     dot(STATUS[problem.status][1]), label, icon("caret-down", 12));
 }

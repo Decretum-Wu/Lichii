@@ -51,7 +51,7 @@ func TestAnswerForPlayers(t *testing.T) {
 	s.api("PATCH", problem, fmt.Sprintf(`{"answer":%q}`, strings.Repeat("é", 281))).want(400, "invalid_request")
 	s.set(problem, fmt.Sprintf(`{"answer":%q}`, strings.Repeat("é", 280)))
 	s.advance(time.Hour)
-	s.set(problem, `{"answer":"Play in handheld mode."}`)
+	s.set(problem, `{"answer":"`+strings.Repeat(" ", 300)+`Play in handheld mode."}`)
 	s.advance(time.Hour)
 	s.set(problem, `{"answer":"Play in handheld mode.","note":"x"}`)
 	got := s.get(problem).(map[string]any)

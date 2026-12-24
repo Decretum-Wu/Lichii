@@ -15,6 +15,12 @@ let channel = "nightly";
 const fill = (node, ...children) => { node.replaceChildren(); append(node, children); };
 const length = (text) => [...text.trim()].length;
 
+/** Forgets the text that was sent, unless the person typed on while it was being saved. */
+const forget = (drafts, id) => {
+  const sent = drafts.get(id);
+  return () => { if (drafts.get(id) === sent) drafts.delete(id); };
+};
+
 /** The buttons under a field. A failed save keeps the text and says why. */
 function saveActions(label, kind, save, cancel) {
   const failure = h("p", { class: "failure", role: "alert", hidden: true });
@@ -63,7 +69,7 @@ export function answerCard(ctx, problem, newest) {
     const view = preview(problem, newest, () => field.value.trim());
     const counter = h("span", { class: "quiet" });
     const { go, nodes } = saveActions(`Publish to ${plural(problem.reports, "report")}`, "primary", async () => {
-      await patchProblem(ctx, problem, { answer: field.value }, "Published. Lichii shows it the next time it asks", () => answers.delete(problem.id));
+      await patchProblem(ctx, problem, { answer: field.value }, "Published. Lichii shows it the next time it asks", forget(answers, problem.id));
     }, () => { answers.delete(problem.id); show(true); });
     const typed = () => {
       answers.set(problem.id, field.value);
@@ -103,7 +109,7 @@ export function noteCard(ctx, problem) {
     const field = h("textarea", { "aria-label": "Private note", maxlength: MAX_NOTE, rows: 5, on: { input: () => notes.set(problem.id, field.value) } });
     field.value = text;
     const { nodes } = saveActions("Save note", "small-button", async () => {
-      await patchProblem(ctx, problem, { note: field.value }, "Saved the note", () => notes.delete(problem.id));
+      await patchProblem(ctx, problem, { note: field.value }, "Saved the note", forget(notes, problem.id));
     }, () => { notes.delete(problem.id); show(true); });
     fill(section, head(), h("p", { class: "strong small tone-warning" }, "Players never see this."), field, nodes);
     if (focus) field.focus();

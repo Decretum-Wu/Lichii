@@ -242,8 +242,16 @@ describe("dashboard with sample reports", () => {
       await answer.locator(".player-card", { hasText: "<b>Better Camera</b>" }).waitFor();
       await audit(page);
       await shot("writing");
+      await page.route("**/problems/*", async (route) => {
+        if (route.request().method() === "PATCH") await note.getByRole("textbox").fill("Private words, and more");
+        await route.continue();
+      });
       await button(note, "Save note").click();
       await page.getByText("Saved the note").waitFor();
+      await page.unroute("**/problems/*");
+      assert.equal((await api(server, `/problems/${id}`)).note, "Private words");
+      assert.equal(await note.getByRole("textbox").inputValue(), "Private words, and more");
+      await button(note, "Cancel").click();
       await note.getByText("Private words").waitFor();
       assert.match(await field.inputValue(), /^Turn off the mod/);
       assert.equal((await api(server, `/problems/${id}`)).players.answer, "");
