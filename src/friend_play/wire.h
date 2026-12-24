@@ -68,6 +68,27 @@ private:
     std::array<u64, Window> seen{};
 };
 
+// Confirms that both players read each other's frames. Asking and answering are separate messages,
+// so a player whose own question was answered still answers the friend.
+class Handshake {
+public:
+    // The question to send now and to repeat until it returns nothing.
+    std::optional<Bytes> Ask() const;
+    // Takes every readable frame's body and returns the answer to send, if any.
+    std::optional<Bytes> Receive(View body);
+
+    bool Heard() const {
+        return heard;
+    }
+    bool Complete() const {
+        return heard && acknowledged;
+    }
+
+private:
+    bool heard{};
+    bool acknowledged{};
+};
+
 struct Endpoint {
     std::string ip;
     u16 port{};

@@ -61,6 +61,44 @@ TEST_CASE("FriendPlay: every frame has its own nonce and each direction its own 
     REQUIRE_THROWS(Channel{Filled(1), Filled(1)});
 }
 
+TEST_CASE("FriendPlay: both players finish the handshake whichever packets are lost",
+          "[friend_play]") {
+    constexpr int Lossy = 12;
+    for (u32 lost = 0; lost < 1U << Lossy; ++lost) {
+        for (const int late : {0, 1, 4}) { // Rounds before the second player starts asking
+            std::array<Handshake, 2> players;
+            int sent{};
+            const auto send = [&](std::size_t to, const std::optional<Bytes>& body) {
+                const bool arrives = body && (sent >= Lossy || !(lost >> sent & 1));
+                sent += body.has_value();
+                return arrives ? players[to].Receive(*body) : std::nullopt;
+            };
+            int round{};
+            while (!players[0].Complete() || !players[1].Complete()) {
+                REQUIRE(round < late + Lossy + 2);
+                for (const std::size_t from : {0, 1}) {
+                    if (from == 0 || round >= late) {
+                        const auto answer = send(1 - from, players[from].Ask());
+                        REQUIRE_FALSE(send(from, answer));
+                    }
+                }
+                ++round;
+            }
+            REQUIRE_FALSE(players[0].Ask());
+            REQUIRE_FALSE(players[1].Ask());
+        }
+    }
+}
+
+TEST_CASE("FriendPlay: game traffic alone doesn't confirm that the friend reads us",
+          "[friend_play]") {
+    Handshake player;
+    REQUIRE_FALSE(player.Receive(Bytes{'D', 0, 0, 0, 1, 0, 9}));
+    REQUIRE(player.Heard());
+    REQUIRE_FALSE(player.Complete());
+    REQUIRE(player.Ask());
+}
+
 TEST_CASE("FriendPlay: only public addresses are exchanged", "[friend_play]") {
     for (const char* ip :
          {"127.0.0.1", "10.0.0.1", "192.168.0.1", "172.31.0.1", "100.64.0.1", "169.254.0.1",
