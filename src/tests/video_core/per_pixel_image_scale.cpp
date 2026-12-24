@@ -24,6 +24,8 @@ enum class Coordinates {
     Offset,
     Swapped,
     Constant,
+    Redirected,
+    Clamped,
 };
 
 struct ScaledSettings {
@@ -88,6 +90,15 @@ Access Rescale(Stage stage, Coordinates coordinates, bool writes = false) {
     if (coordinates == Coordinates::Offset) {
         x = ir.IAdd(x, ir.Imm32(1U));
     }
+    if (coordinates == Coordinates::Redirected) {
+        // Every second pixel shares the texels of the first column.
+        const IR::U1 odd{ir.INotEqual(ir.BitwiseAnd(y, ir.Imm32(1U)), ir.Imm32(0U))};
+        x = IR::U32{ir.Select(odd, ir.Imm32(0U), x)};
+    }
+    if (coordinates == Coordinates::Clamped) {
+        const IR::F32 position{ir.GetAttribute(IR::Attribute::PositionX)};
+        x = ir.ConvertFToS(32, ir.FPClamp(position, ir.Imm32(0.0f), ir.Imm32(7.0f)));
+    }
     if (coordinates == Coordinates::Swapped) {
         std::swap(x, y);
     }
@@ -122,7 +133,8 @@ TEST_CASE("Image atomics at the pixel's position take the render targets' scale"
 TEST_CASE("Image atomics at other positions stay at the guest's resolution",
           "[shader][rescaling]") {
     const auto coordinates =
-        GENERATE(Coordinates::Offset, Coordinates::Swapped, Coordinates::Constant);
+        GENERATE(Coordinates::Offset, Coordinates::Swapped, Coordinates::Constant,
+                 Coordinates::Redirected, Coordinates::Clamped);
     const Access access{Rescale(Stage::Fragment, coordinates)};
     CHECK_FALSE(access.is_pixel_state);
     CHECK_FALSE(access.scaled);

@@ -50,8 +50,34 @@ namespace {
     }
 }
 
-/// Whether the value is the fragment's position converted to an integer, as F2I translates it: the
-/// other operands of its clamp and selects are immediates.
+/// The last pixel of the largest render target: a position never reaches a higher bound.
+constexpr f32 MaxPixelPosition{32767.0f};
+
+[[nodiscard]] bool IsPixelPosition(const IR::Value& value, IR::Attribute position);
+
+/// Whether the condition is one F2I selects a replacement with, for a position that is not a number
+/// or too large for the integer. It is never true for a pixel.
+[[nodiscard]] bool IsConversionGuard(const IR::Value& value, IR::Attribute position) {
+    if (value.IsImmediate()) {
+        return false;
+    }
+    const IR::Inst* const inst{value.InstRecursive()};
+    switch (inst->GetOpcode()) {
+    case IR::Opcode::LogicalOr:
+        return IsConversionGuard(inst->Arg(0), position) &&
+               IsConversionGuard(inst->Arg(1), position);
+    case IR::Opcode::FPIsNan32:
+        return IsPixelPosition(inst->Arg(0), position);
+    case IR::Opcode::FPOrdGreaterThanEqual32:
+    case IR::Opcode::FPUnordGreaterThanEqual32:
+        return inst->Arg(1).IsImmediate() && inst->Arg(1).F32() > MaxPixelPosition &&
+               IsPixelPosition(inst->Arg(0), position);
+    default:
+        return false;
+    }
+}
+
+/// Whether the value is the fragment's position converted to an integer, as F2I translates it.
 [[nodiscard]] bool IsPixelPosition(const IR::Value& value, IR::Attribute position) {
     if (value.IsImmediate()) {
         return false;
@@ -66,14 +92,13 @@ namespace {
     case IR::Opcode::ConvertU32F32:
         return IsPixelPosition(inst->Arg(0), position);
     case IR::Opcode::FPClamp32:
-        return inst->Arg(1).IsImmediate() && inst->Arg(2).IsImmediate() &&
+        return inst->Arg(1).IsImmediate() && inst->Arg(1).F32() <= 0.0f &&
+               inst->Arg(2).IsImmediate() && inst->Arg(2).F32() >= MaxPixelPosition &&
                IsPixelPosition(inst->Arg(0), position);
     case IR::Opcode::SelectF32:
-    case IR::Opcode::SelectU32: {
-        const bool immediate_true{inst->Arg(1).IsImmediate()};
-        return immediate_true != inst->Arg(2).IsImmediate() &&
-               IsPixelPosition(inst->Arg(immediate_true ? 2 : 1), position);
-    }
+    case IR::Opcode::SelectU32:
+        return IsConversionGuard(inst->Arg(0), position) &&
+               IsPixelPosition(inst->Arg(2), position);
     default:
         return false;
     }

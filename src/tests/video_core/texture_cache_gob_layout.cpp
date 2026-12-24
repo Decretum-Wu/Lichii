@@ -4126,3 +4126,54 @@ TEST_CASE("An image with a fragment shader's state for each pixel takes the rend
     CHECK(resolve(follows) == id);
     CHECK_FALSE(scaled());
 }
+
+TEST_CASE("Every image with a fragment shader's state for each pixel follows the targets' scale",
+          "[video_core][texture_cache][rescaling]") {
+    using namespace Tegra::Texture;
+    using VideoCommon::ImageFlagBits;
+    using VideoCommon::ImageViewInOut;
+    using VideoCommon::NULL_IMAGE_VIEW_ID;
+    constexpr u32 NumImages = 6;
+    Fixture f;
+    f.runtime.allow_cpu_uploads = true;
+    SCOPE_EXIT { g_images_scale = false; };
+    g_images_scale = true;
+
+    std::array<ImageViewInOut, NumImages> views{};
+    for (u32 index = 0; index < NumImages; ++index) {
+        TICEntry tic{};
+        tic.address_low = 0x102000 + index * 0x1000;
+        tic.format.Assign(TextureFormat::R32);
+        tic.r_type.Assign(ComponentType::UINT);
+        tic.g_type.Assign(ComponentType::UINT);
+        tic.b_type.Assign(ComponentType::UINT);
+        tic.a_type.Assign(ComponentType::UINT);
+        tic.texture_type.Assign(TextureType::Texture2D);
+        tic.header_version.Assign(TICHeaderVersion::BlockLinear);
+        tic.width_minus_one.Assign(63);
+        tic.height_minus_1.Assign(7);
+        std::memcpy(f.bytes + 0xC000 + index * sizeof(tic), &tic, sizeof(tic));
+        views[index] = {.index = index, .follow_targets = true, .id = NULL_IMAGE_VIEW_ID};
+    }
+    Access::ImageTable(*f.cache).Refresh(0x10C000, NumImages - 1);
+
+    const auto image_of = [&](const ImageViewInOut& view) -> auto& {
+        REQUIRE(view.id != NULL_IMAGE_VIEW_ID);
+        return Access::Image(*f.cache, f.cache->GetImageView(view.id).image_id);
+    };
+    const auto count_scaled = [&] {
+        return std::ranges::count_if(views, [&](const ImageViewInOut& view) {
+            return True(image_of(view).flags & ImageFlagBits::Rescaled);
+        });
+    };
+    f.cache->FillImageViews(views, false, true);
+    for (const ImageViewInOut& view : views) {
+        image_of(view).info.rescaleable = true;
+    }
+    Access::SetRescaling(*f.cache, true);
+    f.cache->FillImageViews(views, false, true);
+    CHECK(count_scaled() == NumImages);
+    Access::SetRescaling(*f.cache, false);
+    f.cache->FillImageViews(views, false, true);
+    CHECK(count_scaled() == 0);
+}
