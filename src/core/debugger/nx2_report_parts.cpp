@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <ctime>
+#include <filesystem>
 #include <iterator>
 #include <list>
 #include <optional>
@@ -12,6 +13,7 @@
 #include <fmt/chrono.h>
 #include <fmt/format.h>
 
+#include "common/fs/fs_util.h"
 #include "common/memory_detect.h"
 #include "common/nx2_activity.h"
 #include "core/arm/debug.h"
@@ -43,27 +45,40 @@ double Rounded(double value, double steps) {
     return std::round(value * steps) / steps;
 }
 
-/// Adds the files under folder to files, with prefix before their names. False when room, which
-/// folders use up too, ran out or the folders go too deep.
+/// Whether folder is a link to a place outside parent, whose files are not the mod's own.
+bool LeadsElsewhere(const FileSys::VfsDirectory& folder, const FileSys::VfsDirectory& parent) {
+    std::error_code error;
+    const auto path = [&error](const FileSys::VfsDirectory& dir) {
+        return std::filesystem::canonical(Common::FS::ToU8String(dir.GetFullPath()), error);
+    };
+    const auto inner = path(folder);
+    const auto outer = path(parent);
+    return !error && inner.parent_path() != outer;
+}
+
+/// Adds the files under folder to files, with prefix before their names. False when some are left
+/// out: room, which folders use up too, ran out, the folders go too deep or a link leads out of the
+/// mod.
 bool AddFiles(json& files, const FileSys::VfsDirectory& folder, const std::string& prefix,
               size_t depth, size_t& room) {
+    bool complete = true;
     for (const FileSys::VirtualFile& file : folder.GetFiles()) {
         if (room == 0) {
             return false;
         }
         --room;
-        files[Redact(prefix + file->GetName())] = file->GetSize();
+        // Two names can become the same one.
+        complete &= files.emplace(Redact(prefix + file->GetName()), file->GetSize()).second;
     }
     for (const FileSys::VirtualDir& inner : folder.GetSubdirectories()) {
         if (room == 0 || depth == MaxModFolderDepth) {
             return false;
         }
         --room;
-        if (!AddFiles(files, *inner, prefix + inner->GetName() + '/', depth + 1, room)) {
-            return false;
-        }
+        complete &= !LeadsElsewhere(*inner, folder) &&
+                    AddFiles(files, *inner, prefix + inner->GetName() + '/', depth + 1, room);
     }
-    return true;
+    return complete;
 }
 
 /// Seconds before now with milliseconds, or null for never.

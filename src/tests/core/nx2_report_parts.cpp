@@ -248,6 +248,24 @@ TEST_CASE("A report lists the files of enabled mods only", "[core][nx2_report]")
                 {{"name", "SDMC"}, {"files", {{"romfs/a.bin", 5}}}, {"complete", true}},
             }));
     REQUIRE(Core::Nx2Debug::ModFilesReport(patches, nullptr, nullptr).empty());
+
+    // A link inside a mod doesn't bring in the files of another folder, but the mod itself may be
+    // one.
+    WriteFile(directory / "private" / "diary.txt", 9);
+    std::error_code error;
+    std::filesystem::create_directory_symlink(directory / "private", mods / "On" / "romfs" / "out",
+                                              error);
+    std::filesystem::create_directory_symlink(directory / "sd", mods / "Linked", error);
+    if (error) {
+        return;
+    }
+    const std::vector<FileSys::Patch> linked{Mod("On", true, "somewhere"),
+                                             Mod("Linked", true, "somewhere")};
+    const auto links = Core::Nx2Debug::ModFilesReport(linked, open(mods), nullptr);
+    REQUIRE(links[0]["files"].size() == 2);
+    REQUIRE(links[0]["complete"] == false);
+    REQUIRE(links[1]["files"] == nlohmann::json{{"romfs/a.bin", 5}});
+    REQUIRE(links[1]["complete"] == true);
 }
 
 TEST_CASE("A report's mod file list is capped", "[core][nx2_report]") {

@@ -192,7 +192,8 @@ In `frame_times.json`, over the same seconds as the frame times:
 ```
 
 `files` gives each file's size in bytes. The SD card's mod is named `SDMC`. At most 2,000 files of a mod
-and 10,000 in all are listed; `complete` is false for a mod with more. When two mods list the same
+and 10,000 in all are listed; `complete` is false for a mod with more, and for one with a link
+to a folder outside it, whose files are left out. When two mods list the same
 `romfs` file, the game gets only one of them.
 
 ## shaders.jsonl
