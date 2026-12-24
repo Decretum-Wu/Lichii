@@ -1906,7 +1906,11 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             const bool constant = opcode == 0xa19;
             // A constant shift amount is loaded into R251 once the form is known.
             const u32 shift = opcode == 0xc19 ? uniform_register(insn.Bits(32, 8)) : constant ? 251U : insn.Bits(32, 8);
-            const bool shift_operand = constant ? valid_cbuf() && !insn.Bits(62, 2) : insn.words[1] <= 255;
+            // Bit 91: part of the uniform form's encoding; cx[URn][offset] in the cbuf form.
+            const bool bindless = constant && insn.Bits(91, 1);
+            const bool shift_operand = bindless ? !insn.Bits(59, 5) :
+                constant ? valid_cbuf() && !insn.Bits(62, 2) : insn.words[1] <= 255;
+            const u32 mode = insn.words[2] & ~(opcode == 0xc19 || bindless ? 0x08000000U : 0U);
             const auto load_shift = [&] { if (constant) materialize(2, 0, 251, false, false); };
             const bool right = insn.Bits(76, 1) != 0, high_result = insn.Bits(80, 1) != 0;
             if (opcode == 0x219 && shift_operand &&
@@ -1915,7 +1919,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 break;
             }
             if ((opcode == 0x219 || constant) && low == 255 && shift_operand &&
-                (insn.words[2] & ~0x8ffU) == 0x00011400U &&
+                (mode & ~0x8ffU) == 0x00011400U &&
                 !(insn.words[3] & 0xc00001ffU)) {
                 load_shift();
                 const bool wrap = insn.Bits(75, 1) != 0;
@@ -1928,14 +1932,14 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             }
             // SHF.R.U32 of the low word with a zero high word: a plain logical right shift.
             if (right && !high_result && high == 255 && insn.Bits(73, 2) == 3 && shift != ~0U &&
-                shift_operand &&
-                (insn.words[2] & ~(0x000118ffU | (opcode == 0xc19 ? 0x08000000U : 0U))) == 0x00000600U) {
+                shift_operand && (mode & ~0x000118ffU) == 0x00000600U) {
                 load_shift();
-                emit(base(0x5c28000000000000ULL) | (u64{low} << 8) | (u64{shift} << 20));
+                emit(base(0x5c28000000000000ULL) | (u64{low} << 8) | (u64{shift} << 20) |
+                     (u64{insn.Bits(75, 1)} << 39));
                 break;
             }
             if (!shift_operand || insn.Bits(73, 2) != 3 || shift == ~0U ||
-                (insn.words[2] & ~(0x000118ffU | (opcode == 0xc19 ? 0x08000000U : 0U))) != 0x00000600U ||
+                (mode & ~0x000118ffU) != 0x00000600U ||
                 (right ? (!high_result || low != 255) : (high_result ? low != 255 : high != 255)))
                 return fail(index, "native register shift mode");
             load_shift();
