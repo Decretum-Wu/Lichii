@@ -161,7 +161,7 @@ TEST_CASE("A capture keeps its frame when the game stops presenting", "[frame_du
     const auto frozen = VideoCore::Nx2Debug::WaitCapture(1, 30s);
     REQUIRE(frozen);
     CHECK(frozen->error.empty());
-    CHECK(summary(temp / "frozen").find(R"("draws":1)") != std::string::npos);
+    CHECK(summary(temp / "frozen").find(R"("draws":1,)") != std::string::npos);
 
     // The same when the game goes on presenting without drawing.
     dump.TickFrame();
@@ -177,7 +177,7 @@ TEST_CASE("A capture keeps its frame when the game stops presenting", "[frame_du
     }
     REQUIRE(still);
     CHECK(still->error.empty());
-    CHECK(summary(temp / "still").find(R"("draws":1)") != std::string::npos);
+    CHECK(summary(temp / "still").find(R"("draws":1,)") != std::string::npos);
 
     // Draws after that are dropped, and the next present lets another capture start.
     dump.NoteDraw({});
@@ -195,8 +195,17 @@ TEST_CASE("A capture keeps its frame when the game stops presenting", "[frame_du
     const auto whole = VideoCore::Nx2Debug::WaitCapture(2, 30s);
     REQUIRE(whole);
     CHECK(whole->error.empty());
-    CHECK(summary(temp / "whole").find(R"("draws":17)") != std::string::npos);
-    CHECK(summary(temp / "frozen").find(R"("draws":1)") != std::string::npos);
+    {
+        Vulkan::FrameDump closing{*test.device, allocator, scheduler};
+        closing.Arm({.id = 4, .directory = temp / "closing", .sampled = true});
+        closing.TickFrame();
+        closing.NoteDraw({});
+        closing.TickFrame();
+    }
+    CHECK_FALSE(Vulkan::RecordingSampledTextures());
+    CHECK(summary(temp / "closing").find(R"("draws":1,)") != std::string::npos);
+    CHECK(summary(temp / "whole").find(R"("draws":17,)") != std::string::npos);
+    CHECK(summary(temp / "frozen").find(R"("draws":1,)") != std::string::npos);
 }
 
 TEST_CASE("Frame dump schedule records buffers independently of sampled textures",

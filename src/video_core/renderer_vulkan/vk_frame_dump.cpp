@@ -359,6 +359,9 @@ FrameDump::FrameDump(const Device& device_, MemoryAllocator& memory_allocator_,
 
 FrameDump::~FrameDump() {
     StopWriter();
+    if (schedule.Capturing()) {
+        schedule.Abort();
+    }
 }
 
 void FrameDump::StopWriter() {
@@ -933,8 +936,8 @@ void FrameDump::WriterLoop() {
             std::unique_lock lock{queue_mutex};
             const auto ready = [this] { return !queue.empty() || stop_writer; };
             if (fallback && queue.empty() &&
-                patience->RanOut(FrameDumpPatience::Clock::now(),
-                                 work.load(std::memory_order_relaxed))) {
+                (stop_writer || patience->RanOut(FrameDumpPatience::Clock::now(),
+                                                 work.load(std::memory_order_relaxed)))) {
                 gave_up.store(true, std::memory_order_relaxed);
                 lock.unlock();
                 WriteSummary(*fallback);
