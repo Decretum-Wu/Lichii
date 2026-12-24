@@ -86,6 +86,31 @@ TEST_CASE("Render follower waits for a packet without playing it", "[nx2_render_
     REQUIRE(played);
 }
 
+TEST_CASE("Render follower has no packet when only a pad was sent", "[nx2_render_follower]") {
+    Nx2RenderFollower follower{std::chrono::microseconds{5}, true, 4096};
+    // Copied into the ring after the pad in front of it was sent.
+    struct Packet {
+        Nx2RenderFollower* follower;
+        bool* had_packet;
+        std::array<u64, 40> words{};
+        Packet(Nx2RenderFollower* follower_, bool* had_packet_)
+            : follower{follower_}, had_packet{had_packet_} {}
+        Packet(const Packet& other) : follower{other.follower}, had_packet{other.had_packet} {
+            *had_packet |= follower->HasPacket();
+        }
+        void operator()() const {}
+    };
+    bool had_packet = false;
+    const Packet packet{&follower, &had_packet};
+    for (u64 sequence = 0; sequence < 100; ++sequence) {
+        follower.Post(sequence, packet);
+        REQUIRE(follower.PlayNext() == Nx2RenderFollower::Kind::Packet);
+    }
+    CHECK(follower.Wraps() > 1);
+    CHECK(follower.OutOfOrder() == 0);
+    CHECK_FALSE(had_packet);
+}
+
 TEST_CASE("Render follower hands back-to-back packets over without parking while it polls",
           "[nx2_render_follower]") {
     Nx2RenderFollower follower{std::chrono::seconds{1}};

@@ -287,6 +287,13 @@ TEST_CASE("StutterTrace: waits for the host GPU are kept by caller and zone", "[
     // Taken: the next frame starts empty.
     REQUIRE(StutterTrace::TakeFinishes(1.0) == "none");
 
+    // The first frame drops the waits from before it.
+    StutterTrace::StartSession();
+    wait();
+    StutterTrace::OnPresent();
+    REQUIRE(StutterTrace::TakeFinishes(1.0) == "none");
+    StutterTrace::StartSession();
+
     StutterTrace::g_enabled = false;
     wait();
     REQUIRE(StutterTrace::TakeFinishes(1.0) == "none");

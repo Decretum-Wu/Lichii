@@ -436,6 +436,9 @@ void OnPresent() {
             state.driver_builds[index] =
                 g_totals.driver_builds[index].load(std::memory_order_relaxed);
         }
+        // Waits of the boot, or of the session before.
+        std::scoped_lock lock{g_finishes_mutex};
+        g_finishes.clear();
         return;
     }
     // The zones count in Ticks, which run at a constant rate: convert with this frame's ratio.

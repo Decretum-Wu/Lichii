@@ -152,9 +152,19 @@ public:
 
     // R's side.
 
-    /// Whether PlayNext would play a packet without waiting for one.
-    [[nodiscard]] bool HasPacket() const noexcept {
-        return sent.load(std::memory_order_acquire) != read_at;
+    /// Whether PlayNext would play a packet without waiting for one. Retires a pad in front of it.
+    [[nodiscard]] bool HasPacket() {
+        while (sent.load(std::memory_order_acquire) != read_at) {
+            Header header;
+            std::memcpy(&header, Base() + RingOffset(read_at), sizeof(header));
+            if (header.kind != Kind::Pad) {
+                return true;
+            }
+            read_at += header.bytes;
+            freed.store(read_at, std::memory_order_seq_cst);
+            WakeEngine();
+        }
+        return false;
     }
 
     /// Waits as PlayNext does, but plays nothing: returns once there is a packet or wake_flag is
@@ -174,7 +184,7 @@ public:
             if (wake_flag != nullptr && wake_flag->load(std::memory_order_acquire)) [[unlikely]] {
                 return Kind::Wake;
             }
-            if (sent.load(std::memory_order_acquire) == read_at) {
+            if (!HasPacket()) {
                 if (RenderWait(wake_flag, before_sleep, before_sleep_arg)) {
                     return Kind::Wake;
                 }
@@ -183,12 +193,6 @@ public:
             std::byte* const at = Base() + RingOffset(read_at);
             Header header;
             std::memcpy(&header, at, sizeof(header));
-            if (header.kind == Kind::Pad) {
-                read_at += header.bytes;
-                freed.store(read_at, std::memory_order_seq_cst);
-                WakeEngine();
-                continue;
-            }
             out_of_order += header.number != played.load(std::memory_order_relaxed) + 1 ? 1 : 0;
             void* const payload = at + sizeof(Header);
             if (header.kind == Kind::Packet) {

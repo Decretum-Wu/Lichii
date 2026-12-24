@@ -2975,14 +2975,14 @@ private:
         if (fence_id >= 192) {
             return true;
         }
-        const VideoCommon::StutterTrace::SiteScope site{
-            VideoCommon::StutterTrace::Site::GuestFenceWait};
         auto& syncpoints = system.Host1x().GetSyncpointManager();
         const auto start = std::chrono::steady_clock::now();
         // Long enough to cover shader/pipeline compile stalls: a game that gets more than a few
         // command buffers ahead misses the equal-value gates its other channels acquire.
         const auto deadline = start + std::chrono::milliseconds{4000};
         if (!syncpoints.IsReadyGuest(fence_id, fence_value)) {
+            const VideoCommon::StutterTrace::SiteScope site{
+                VideoCommon::StutterTrace::Site::GuestFenceWait};
             // Fixed waits suspend the guest service thread so its core can run other work.
             // Adaptive waits retain their semaphore escape path below.
             if (!unless_gpu_waits && EnsureFrameWaitEvent()) {
