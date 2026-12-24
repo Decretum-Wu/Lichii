@@ -641,6 +641,8 @@ TEST_CASE("Debug input steps parse buttons, sticks and frames", "[core][nx2_debu
     REQUIRE_FALSE(step.input.right);
     const auto idle = Core::Nx2Debug::ParseInputStep(json{{"frames", 1}});
     REQUIRE(idle.input.buttons == Core::HID::NpadButton::None);
+    const auto null = Core::Nx2Debug::ParseInputStep(json{{"frames", 1}, {"buttons", nullptr}});
+    REQUIRE(null.input.buttons == Core::HID::NpadButton::None);
     for (const json& bad : {json{{"buttons", {"A"}}}, json{{"frames", 0}}, json{{"frames", 36001}},
                             json{{"frames", 1}, {"buttons", {"Home"}}},
                             json{{"frames", 1}, {"buttons", "A"}},
@@ -687,6 +689,10 @@ TEST_CASE("Debug replay steps follow the clock", "[core][nx2_debug_server]") {
     REQUIRE(buttons(1750ms - 1ns) == Core::HID::NpadButton::B);
     REQUIRE_FALSE(Core::Nx2Debug::TimedInputAt(steps, 1750ms));
     REQUIRE_FALSE(Core::Nx2Debug::TimedInputAt(steps, 1h));
+    const auto null = Core::Nx2Debug::ParseTimedInputSteps(
+        json::array({json{{"seconds", 1}, {"buttons", nullptr}}}));
+    REQUIRE(null.size() == 1);
+    REQUIRE(null[0].input.buttons == Core::HID::NpadButton::None);
 }
 
 TEST_CASE("Debug replay steps refuse bad input", "[core][nx2_debug_server]") {

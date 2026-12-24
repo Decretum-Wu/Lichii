@@ -125,7 +125,7 @@ extern std::atomic<u64> g_nx2_present_count;
 /// tool and bug reports. Stored before the present is counted.
 extern std::array<std::atomic<u64>, 4096> g_nx2_present_times_ns;
 /// Called by RecordGuestPresent with each new count, right after the count, while set. Only the
-/// debug server's frame-step input sets it.
+/// debug server's input commands set it.
 extern std::atomic<void (*)(u64)> g_nx2_present_hook;
 void RecordGuestPresent();
 

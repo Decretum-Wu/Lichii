@@ -36,8 +36,8 @@ TOOLS = [
     {
         "name": "status",
         "description": "Game title, program id, build, renderer, paused state, presented frame "
-                       "count and fps (measured over fps_window_ms), dump directory, live log "
-                       "filter and the shader hashes rejected at runtime.",
+                       "count with its game session, fps (measured over fps_window_ms), dump "
+                       "directory, live log filter and the shader hashes rejected at runtime.",
         "inputSchema": {
             "type": "object",
             "properties": {"fps_window_ms": {"type": "integer", "minimum": 0, "maximum": 5000}},
@@ -288,7 +288,8 @@ TOOLS = [
                        "'seconds' by the clock instead of a number of frames, so a route takes the "
                        "same time at any frame rate. Returns the presents, session and clock times "
                        "it covered, for frame_history. The clock does not stop while the game is "
-                       "paused or loading. At most 1000 steps and 600 seconds.",
+                       "paused or loading. Fails when no frame comes within 10 s after the end. "
+                       "At most 1000 steps and 600 seconds.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -428,7 +429,7 @@ def default_timeout(name, params):
         steps = params.get("steps", []) if name == "input_sequence" else [params]
         return sum(int(step.get("frames", 0)) for step in steps) // 20 + 10
     if name == "input_replay":
-        return math.ceil(sum(step.get("seconds", 0) for step in params.get("steps", []))) + 5
+        return math.ceil(sum(step.get("seconds", 0) for step in params.get("steps", []))) + 10
     return 5
 
 

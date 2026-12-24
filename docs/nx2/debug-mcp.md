@@ -156,7 +156,8 @@ server is on but idle, its thread sleeps in `epoll`/IOCP.
 **`status`** `{fps_window_ms?}`. It reads the title and program id that `Load` saw, the build from
 `Common::g_build_fullname` and `g_scm_rev`, and `System::IsPaused`. It measures fps from
 `Core::g_nx2_present_count` (`src/core/core.cpp:78`) over a short window. It does not call
-`GetAndResetPerfStats`, which would reset the Qt status bar's counters.
+`GetAndResetPerfStats`, which would reset the Qt status bar's counters. `presents` counts the
+frames of the game session `session` (see `frame_history`).
 
 **`frame_times`** `{seconds?, refresh_hz?}` waits for `seconds` (default 5, > 0, at most 60),
 interruptible on shutdown like `status`. It measures intervals between guest presents inside
@@ -173,10 +174,11 @@ For example: `{"method":"frame_times","params":{"seconds":5,"refresh_hz":60}}`.
 **`frame_history`** `{first_present?, last_present?, session?}` answers at once with `times_ns`, the
 steady-clock time in nanoseconds of each guest present from `first_present` (default: the oldest
 kept) to `last_present` (default: the newest), both included. Present numbers are those `status`
-and the input tools report. The result's `first_present` and `last_present` name the range it
-holds. `truncated: true` means a present that was asked for is missing: no longer kept, or not
-presented yet. When there is nothing to return, `times_ns` is empty and `last_present` is one below
-`first_present`. The newest 4064 presents are kept, 67 s at 60 fps; the 32 oldest of the ring are
+and the input tools report, each with its `session`. The result's `first_present` and
+`last_present` name the range it holds. `truncated: true` means a present that was asked for is
+missing: no longer kept, or not presented yet. When there is nothing to return, `times_ns` is empty
+and `last_present` is one below `first_present`. The newest 4064 presents are kept, 67 s at 60 fps;
+the 32 oldest of the ring are
 left out because presents that arrive during the read overwrite them first. `frame_times` waits
 for its window on the server thread, so it cannot measure while an input call runs, rounds its
 interval list to 0.1 ms and leaves out the intervals that cross the window's edges. For a stretch
@@ -403,7 +405,9 @@ hold a press for longer than the slowest frame you expect. The clock keeps runni
 is paused or loading. The result has `start_ns` and `end_ns`, the replay's start and end on the
 clock `frame_history` uses, and `first_present` and `last_present`, the presents from `start_ns` up
 to but not including `end_ns`, like the input itself. If there was none, `last_present` is one below
-`first_present`. `session` is the one `frame_history` takes. To time a route:
+`first_present`. `session` is the one `frame_history` takes. Like the other two, the call returns
+once a present has its release entry, here the next one after the end, so up to a frame after
+`end_ns`. It fails if none comes within 10 s, for example while the game is paused. To time a route:
 
 ```
 {"method":"input_replay","params":{"steps":[{"left_stick":[0,1],"seconds":5},{"buttons":["B"],"seconds":0.2},{"seconds":1}]}}
@@ -411,13 +415,16 @@ to but not including `end_ns`, like the input itself. If there was none, `last_p
 ```
 
 Requests run one at a time, so `frame_history` can be asked only after the replay. Split a route
-of more than 4064 frames at a step without input and read the times after each part.
+of more than 4000 frames (66 s at 60 fps) at a step without input and read the times after each
+part. That leaves room for 64 more of the 4064 kept: the one before the part, and about 1 s at
+60 fps between its end and the read.
 
 Release: the injector returns nothing from the end of the last step on, so the input ends on its
 exact frame even before the handler removes it. The handler removes it on every exit path
 (`SCOPE_EXIT`): when the steps are done; on timeout, when frames stop for `timeout_s` (default
-`frames / 20 + 10`, at most 900; `input_replay` needs none, since the clock always reaches its
-end); when the game shuts down; and when the client disconnects. The
+`frames / 20 + 10`, at most 900; `input_replay` takes none, since the clock always reaches its
+end, and waits at most 10 s for its release entry); when the game shuts down; and when the client
+disconnects. The
 transport gives every handler a `ClientGone` probe, a non-blocking peek at the request's socket
 (`nx2_debug_server.cpp`), which the wait polls every 2 ms. The adapter waits as long as the
 emulator's default timeout, so it does not drop a long sequence early. It repeats other requests

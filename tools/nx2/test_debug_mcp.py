@@ -182,7 +182,7 @@ class AdapterTest(unittest.TestCase):
 
     def test_input_replay_waits_for_its_seconds(self):
         replay = {"steps": [{"seconds": 90.5, "buttons": ["A"]}, {"seconds": 30}]}
-        self.assertEqual(debug_mcp.default_timeout("input_replay", replay), 126)
+        self.assertEqual(debug_mcp.default_timeout("input_replay", replay), 131)
         result = self.call("input_replay", replay)
         self.assertFalse(result["isError"])
         self.assertEqual(self.fake.requests[-1]["params"], replay)
