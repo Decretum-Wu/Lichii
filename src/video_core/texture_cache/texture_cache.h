@@ -3130,15 +3130,15 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear, u32 clear_layers, u32 b
     }
 
     rt_active_mask = 0;
-    has_a2b10g10r10_color_rt = false;
+    has_copied_color_rt = false;
     rt_image_id = {};
     for (size_t i = 0; i < rt_image_id.size(); ++i) {
         if (ImageViewId const view = render_targets.color_buffer_ids[i]; view) {
             rt_active_mask |= 1u << i;
             const auto& view_obj = slot_image_views[view];
             rt_image_id[i] = view_obj.image_id;
-            has_a2b10g10r10_color_rt |=
-                view_obj.format == VideoCore::Surface::PixelFormat::A2B10G10R10_UNORM;
+            has_copied_color_rt |=
+                CopiesColorFeedback(view_obj.format, Settings::GetCurrentProgramID());
         }
     }
     if (depth_buffer_id) {
@@ -7869,7 +7869,7 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     detach_views(image.alternate_image_view_ids);
     if (any_rt_dirty) {
         dirty[Dirty::RenderTargets] = true;
-        has_a2b10g10r10_color_rt = false;
+        has_copied_color_rt = false;
     }
 
     for (const AliasedImage& alias : image.aliased_images) {

@@ -3511,15 +3511,16 @@ bool GraphicsPipeline::CheckColorFeedbackLoop(
     std::span<const VideoCommon::ImageViewInOut> views,
     const std::array<bool, NUM_STAGES>& stages, size_t fragment_entry, bool views_retired,
     std::span<const std::vector<VideoCommon::ImageViewInOut>* const> fragment_arrays) {
-    if (!stages[4] || mesh_emulation || writes_images || !texture_cache.HasA2B10G10R10ColorRT()) {
+    if (!stages[4] || mesh_emulation || writes_images || !texture_cache.HasCopiedColorRT()) {
         return true;
     }
-    constexpr auto format = VideoCore::Surface::PixelFormat::A2B10G10R10_UNORM;
+    const u64 program_id = Settings::GetCurrentProgramID();
     boost::container::small_vector<const ImageView*, 8> attachments;
     for (const auto id : texture_cache.GetRenderTargets().color_buffer_ids) {
         if (id) {
             const auto& attachment = texture_cache.GetImageView(id);
-            if (attachment.format == format && attachment.Samples() == VK_SAMPLE_COUNT_1_BIT) {
+            if (VideoCommon::CopiesColorFeedback(attachment.format, program_id) &&
+                attachment.Samples() == VK_SAMPLE_COUNT_1_BIT) {
                 attachments.push_back(&attachment);
             }
         }
@@ -3528,7 +3529,8 @@ bool GraphicsPipeline::CheckColorFeedbackLoop(
         return true;
     }
     const auto matches = [](const ImageView& sampled, const ImageView& attachment) {
-        return sampled.format == format && sampled.ImageHandle() == attachment.ImageHandle() &&
+        return sampled.format == attachment.format &&
+               sampled.ImageHandle() == attachment.ImageHandle() &&
                sampled.range == attachment.range;
     };
     const auto samples_attachment = [&](const auto& view) {
@@ -3583,7 +3585,9 @@ bool GraphicsPipeline::CheckColorFeedbackLoop(
             }
             const ImageView* const sampled = views_retired ? texture_cache.TryGetImageView(id)
                                                            : &texture_cache.GetImageView(id);
-            if (!sampled || sampled->format != format) {
+            if (!sampled || std::ranges::none_of(attachments, [&](const ImageView* attachment) {
+                    return matches(*sampled, *attachment);
+                })) {
                 continue;
             }
             // A reused slot or fallback descriptor can refer to a different Vulkan view.

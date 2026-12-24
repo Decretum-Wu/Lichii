@@ -1969,6 +1969,23 @@ TEST_CASE("A clear refreshes a target bound at a slot it does not name and a 3D 
     CHECK(clear(volume_bound, 0) == std::vector<GPUVAddr>{volume_addr});
 }
 
+TEST_CASE("Xenoblade Chronicles 2 reads copies of the colour targets a draw samples and writes",
+          "[video_core][texture_cache]") {
+    using VideoCommon::CopiesColorFeedback;
+    using VideoCore::Surface::PixelFormat;
+    constexpr u64 xenoblade2 = 0x0400E95004038001ULL;
+    constexpr u64 other = 0x0400F2C0115B6001ULL;
+    for (const auto format : {PixelFormat::A8B8G8R8_UNORM, PixelFormat::R16G16B16A16_FLOAT,
+                              PixelFormat::R16_FLOAT}) {
+        CHECK(CopiesColorFeedback(format, xenoblade2));
+        CHECK_FALSE(CopiesColorFeedback(format, other));
+    }
+    CHECK(CopiesColorFeedback(PixelFormat::A2B10G10R10_UNORM, xenoblade2));
+    CHECK(CopiesColorFeedback(PixelFormat::A2B10G10R10_UNORM, other));
+    // Depth targets have a path of their own.
+    CHECK_FALSE(CopiesColorFeedback(PixelFormat::D32_FLOAT, xenoblade2));
+}
+
 TEST_CASE("The Xenoblade GOB selector covers XC2, DE, X and XC3",
           "[video_core][texture_cache][gob_layout]") {
     CHECK(VideoCommon::UsesXenobladeLutLayout(0x0400E95004038001ULL));
