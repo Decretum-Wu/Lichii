@@ -127,4 +127,63 @@ private:
     s64 last_acquire_interval{};
 };
 
+// Which decoded frames a video decoder session skips because the movie's audio has passed them.
+class Nx2LateFrames {
+public:
+    static constexpr u32 MaxDroppedInARow = 30;
+    // Decoding on past a lone late frame pays off only while the decoder outruns the movie. One
+    // that needs a whole frame interval per picture never catches up, and skipping its late frames
+    // showed 1 in 31 of them (#2204: 2 a second, each 20 to 150 ms late). After this many frame
+    // intervals the late frame is shown, up to MaxShownLate behind the audio, unless decoding on
+    // has made up at least 1 / CatchUpGain of the time it took.
+    static constexpr s64 CatchUpIntervals = 2;
+    static constexpr s64 CatchUpGain = 4;
+    static constexpr s64 MaxShownLate = 250'000;
+
+    // A frame is written, or nothing is late.
+    void Reset() {
+        dropped_in_a_row = 0;
+        catch_up.reset();
+    }
+
+    // Drops the frames that a later, already due one overtakes. Returns true when the only frame
+    // left is late and the decoder should go on before an image is filled. Times are microseconds.
+    template <typename Frames>
+    bool Drop(Frames& decoded, s64 now, u64 due, u64 frame_interval, bool more_input,
+              u64& dropped) {
+        while (decoded.size() >= 2 && dropped_in_a_row < MaxDroppedInARow) {
+            const auto& front = decoded[0];
+            const auto& next = decoded[1];
+            if (front.end || !front.picture || next.pts <= front.pts || next.pts > due) {
+                break;
+            }
+            decoded.pop_front();
+            ++dropped;
+            ++dropped_in_a_row;
+        }
+        const auto& front = decoded.front();
+        if (decoded.size() != 1 || !more_input || front.end ||
+            dropped_in_a_row >= MaxDroppedInARow || front.pts + frame_interval >= due) {
+            return false;
+        }
+        const s64 lateness = static_cast<s64>(due - front.pts);
+        if (!catch_up) {
+            catch_up = CatchUp{now, lateness};
+        }
+        const s64 elapsed = now - catch_up->start;
+        const s64 made_up = catch_up->lateness - lateness;
+        return elapsed < CatchUpIntervals * static_cast<s64>(frame_interval) ||
+               lateness > MaxShownLate || made_up * CatchUpGain >= elapsed;
+    }
+
+private:
+    struct CatchUp {
+        s64 start;    ///< When decoding went on past a late frame
+        s64 lateness; ///< How late that frame was
+    };
+
+    u32 dropped_in_a_row{};
+    std::optional<CatchUp> catch_up;
+};
+
 } // namespace Service

@@ -246,3 +246,122 @@ TEST_CASE("NX2 movie clock uses the acquired frame's interval when decode-ahead 
         REQUIRE(clock.Due(Start + 135'000, 0) == 0U);
     }
 }
+
+namespace {
+
+struct LateFrame {
+    std::optional<int> picture;
+    u64 pts;
+    bool end;
+};
+
+struct Playback {
+    u32 shown{};
+    s64 longest_gap{};
+    s64 worst_late{};
+    s64 last_late{};
+};
+
+// Ocarina of Time's session in DecodeLoop's order: a 60 fps movie, decode_us per picture, and a
+// client that gives an image back every client_us. The first picture is first_late behind the audio.
+Playback Play(s64 decode_us, s64 client_us, s64 first_late, s64 seconds) {
+    constexpr s64 WriteUs = 1500;
+    const s64 end = seconds * 1'000'000;
+    Service::Nx2LateFrames late;
+    std::deque<LateFrame> decoded;
+    Playback result;
+    u64 dropped{};
+    s64 now{}, decoded_until{}, image_free{}, last_shown{};
+    while (now < end) {
+        const u64 due = static_cast<u64>(now + first_late);
+        if (!decoded.empty() && now >= image_free &&
+            !late.Drop(decoded, now, due, Frame, true, dropped)) {
+            late.Reset();
+            now += WriteUs;
+            result.last_late = now + first_late - static_cast<s64>(decoded.front().pts);
+            result.worst_late = (std::max)(result.worst_late, result.last_late);
+            result.longest_gap = (std::max)(result.longest_gap, now - last_shown);
+            last_shown = now;
+            decoded.pop_front();
+            ++result.shown;
+            image_free = (std::max)(now, image_free + client_us);
+            continue;
+        }
+        if (decoded.size() >= 2) {
+            now = image_free;
+            continue;
+        }
+        now += decode_us;
+        decoded.push_back({0, static_cast<u64>(decoded_until), false});
+        decoded_until += Frame;
+    }
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("NX2 movie keeps moving while its decoder only just keeps up", "[nx2_movie_clock]") {
+    // The title movie of Ocarina of Time on a 6-core CPU: one picture per frame interval, always
+    // late. Two frames a second were shown.
+    const Playback playback = Play(Frame, Frame, 40'000, 4);
+    CHECK(playback.shown >= 4 * 12);
+    CHECK(playback.longest_gap <= 100'000);
+}
+
+TEST_CASE("NX2 movie shows no frame much later than the audio to stay smooth",
+          "[nx2_movie_clock]") {
+    // Too slow for the movie: beyond MaxShownLate, frames are skipped as before.
+    Service::Nx2LateFrames late;
+    u64 dropped{};
+    std::deque<LateFrame> decoded{{0, 0, false}};
+    constexpr u64 Due = Service::Nx2LateFrames::MaxShownLate + 1;
+    REQUIRE(late.Drop(decoded, Start, Due, Frame, true, dropped));
+    REQUIRE(late.Drop(decoded, Start + 10 * Frame, Due, Frame, true, dropped));
+    REQUIRE_FALSE(late.Drop(decoded, Start + 10 * Frame, Due - 1, Frame, true, dropped));
+    REQUIRE(dropped == 0);
+}
+
+TEST_CASE("NX2 movie stays in sync while the game draws slower than the movie",
+          "[nx2_movie_clock]") {
+    // 48, 30 and 15 fps games with a decoder that has time to spare: frames are skipped to follow
+    // the audio.
+    for (const s64 client_us : {20'833, 33'333, 66'667}) {
+        CAPTURE(client_us);
+        const Playback playback = Play(4'000, client_us, 0, 10);
+        CHECK(playback.worst_late <= 3 * Frame);
+        CHECK(playback.shown >= static_cast<u32>(10'000'000 / client_us - 2));
+    }
+}
+
+TEST_CASE("NX2 movie stays in sync while its decoder is catching up", "[nx2_movie_clock]") {
+    // A 10 fps game leaves 100 ms to catch up on after each frame, and a decoder that outruns the
+    // movie by a quarter gets there.
+    const Playback playback = Play(12'000, 100'000, 0, 10);
+    CHECK(playback.worst_late <= 3 * Frame);
+}
+
+TEST_CASE("NX2 movie decodes on past a short run of late frames", "[nx2_movie_clock]") {
+    // Caught up within CatchUpIntervals: the late frames in between are skipped.
+    Service::Nx2LateFrames late;
+    u64 dropped{};
+    std::deque<LateFrame> decoded{{0, 0, false}};
+    s64 now = Start;
+    u64 due = 3 * Frame;
+    REQUIRE(late.Drop(decoded, now, due, Frame, true, dropped));
+    decoded.push_back({0, Frame, false});
+    now += 3'000;
+    due += 3'000;
+    REQUIRE(late.Drop(decoded, now, due, Frame, true, dropped));
+    decoded.push_back({0, 2 * Frame, false});
+    now += 3'000;
+    due += 3'000;
+    REQUIRE(late.Drop(decoded, now, due, Frame, true, dropped));
+    decoded.push_back({0, 3 * Frame, false});
+    REQUIRE_FALSE(late.Drop(decoded, now, due, Frame, true, dropped));
+    REQUIRE(dropped == 3);
+    REQUIRE(decoded.front().pts == 3 * Frame);
+
+    // The end of the stream is never skipped.
+    std::deque<LateFrame> end{{std::nullopt, 0, true}};
+    REQUIRE_FALSE(late.Drop(end, now, due, Frame, true, dropped));
+}

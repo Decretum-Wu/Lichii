@@ -3844,7 +3844,6 @@ private:
     static constexpr u32 NoSyncpoint = ~0U;
     static constexpr size_t MaxDecodedAhead = 2; // decoded frames held while no image is free
     static constexpr u32 HostSyncpoints = 192;   // Tegra::Host1x::SyncpointManager
-    static constexpr u32 MaxDroppedInARow = 30; // see DropOvertakenFrames
     // A client holding more output images than this queues frames and shows each at its own
     // time (Hyrule Warriors holds all of them): it keeps pace itself, so nothing is dropped.
     static constexpr size_t MaxHeldForPacing = 2;
@@ -4223,8 +4222,8 @@ private:
     // Games such as Ocarina of Time show one decoded frame per frame they draw and never skip
     // one, while the movie's audio plays in real time: below the movie's frame rate the picture
     // falls further behind the sound. Drop decoded frames a later frame has already overtaken
-    // (m_mutex held). Returns true when the only frame left is late and more input is queued:
-    // decode on before filling an image.
+    // (m_mutex held). Returns true when the only frame left is late and the decoder should go on
+    // before an image is filled.
     bool DropOvertakenFrames() {
         if (m_decoded.empty()) {
             return false;
@@ -4234,22 +4233,11 @@ private:
         // clock restarts when the client takes it; until then every frame would look late.
         if (!due || m_decoded.front().pts < m_clock.LastAcquiredPts() ||
             ClientHeldImages() > MaxHeldForPacing) {
-            m_dropped_in_a_row = 0;
+            m_late_frames.Reset();
             return false;
         }
-        while (m_decoded.size() >= 2 && m_dropped_in_a_row < MaxDroppedInARow) {
-            const Decoded& front = m_decoded[0];
-            const Decoded& next = m_decoded[1];
-            if (front.end || !front.picture || next.pts <= front.pts || next.pts > *due) {
-                break;
-            }
-            m_decoded.pop_front();
-            ++m_frames_dropped;
-            ++m_dropped_in_a_row;
-        }
-        const Decoded& front = m_decoded.front();
-        return m_decoded.size() == 1 && !m_inputs.Empty() && !front.end &&
-               m_dropped_in_a_row < MaxDroppedInARow && front.pts + m_frame_interval < *due;
+        return m_late_frames.Drop(m_decoded, HostTimeUs(), *due, m_frame_interval,
+                                  !m_inputs.Empty(), m_frames_dropped);
     }
 
     // Output images the client has acquired and not given back yet (m_mutex held).
@@ -4342,7 +4330,7 @@ private:
                 m_config_sent = false;
                 m_decoded.clear();
                 m_last_decoded_pts.reset();
-                m_dropped_in_a_row = 0;
+                m_late_frames.Reset();
                 if (decoder) {
                     lk.unlock();
                     decoder->Reset();
@@ -4359,7 +4347,7 @@ private:
                 continue;
             }
             if (!m_decoded.empty() && !m_free.empty() && !DropOvertakenFrames()) {
-                m_dropped_in_a_row = 0;
+                m_late_frames.Reset();
                 Decoded frame = std::move(m_decoded.front());
                 m_decoded.pop_front();
                 const u32 image = m_free.front();
@@ -4739,7 +4727,7 @@ private:
     Nx2MovieClock m_clock;
     u64 m_frame_interval{16667}; ///< us, from consecutive decoded frames
     std::optional<u64> m_last_decoded_pts;
-    u32 m_dropped_in_a_row{};
+    Nx2LateFrames m_late_frames;
     std::optional<std::pair<s64, u64>> m_stream_start; ///< Host time (us) and pts of its first frame
     Nx2VideoInputQueue m_inputs;
     std::deque<Decoded> m_decoded;     ///< Waiting for a free output image
