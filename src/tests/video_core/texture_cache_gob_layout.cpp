@@ -30,6 +30,7 @@
 #include "video_core/control/channel_state.h"
 #include "video_core/engines/sw_blitter/blitter.h"
 #include "video_core/gpu.h"
+#include "video_core/nx2.h"
 #include "video_core/renderer_null/null_rasterizer.h"
 #include "video_core/texture_cache/descriptor_table.h"
 #include "video_core/texture_cache/texture_cache.h"
@@ -2380,6 +2381,84 @@ TEST_CASE("Xenoblade hints the rest of its colour formats in the Maxwell GOB ord
     CHECK(CoversGuestRange(0x1000, 0x2000, 0x1800, 0x800));
     CHECK_FALSE(CoversGuestRange(0x1000, 0x2000, 0x1800, 0x900));
     CHECK_FALSE(CoversGuestRange(0x1100, 0x2000, 0x1000, 0x100));
+}
+
+TEST_CASE("A Xenoblade Switch 2 render target reads back in the order its saves are read in",
+          "[video_core][texture_cache][gob_layout]") {
+    using namespace Tegra::Texture;
+    const u64 saved_program_id = Settings::GetCurrentProgramID();
+    const bool saved_ampere = Tegra::g_nx2_ampere;
+    SCOPE_EXIT {
+        Settings::SetCurrentProgramID(saved_program_id);
+        Tegra::g_nx2_ampere = saved_ampere;
+    };
+    Tegra::g_nx2_ampere = true;
+    // Xenoblade Chronicles 3 and, with the console's own order, Mario Kart World.
+    const bool native = GENERATE(false, true);
+    CAPTURE(native);
+    const u64 program_id = native ? 0x0400C3F00006E000ULL : 0x040074F013262001ULL;
+    Settings::SetCurrentProgramID(program_id);
+
+    Fixture f;
+    f.runtime.allow_cpu_uploads = true;
+    f.runtime.immediate_downloads = true;
+    f.runtime.separate_downloads = true;
+    f.runtime.allow_finish = true;
+    Tegra::Control::ChannelState channel{1};
+    channel.memory_manager = f.memory.get();
+    channel.Init(f.system, program_id);
+    CHECK(f.memory->UsesNativeTiling());
+    CHECK(f.memory->UsesNativeGobOrder() == native);
+
+    // The save picture: 320x180 RGBA8, drawn by the GPU and read by the guest CPU.
+    constexpr GPUVAddr gpu_addr = 0x200000;
+    constexpr DAddr cpu_addr = 0x10000;
+    constexpr u32 width = 320;
+    constexpr u32 height = 180;
+    constexpr u32 block_height = 3;
+    f.memory->Map(gpu_addr, cpu_addr, 0x40000, Tegra::PTEKind::PITCH, true);
+    TICEntry tic{};
+    tic.address_low = static_cast<u32>(gpu_addr);
+    tic.format.Assign(TextureFormat::A8B8G8R8);
+    tic.r_type.Assign(ComponentType::UNORM);
+    tic.g_type.Assign(ComponentType::UNORM);
+    tic.b_type.Assign(ComponentType::UNORM);
+    tic.a_type.Assign(ComponentType::UNORM);
+    tic.texture_type.Assign(TextureType::Texture2D);
+    tic.header_version.Assign(TICHeaderVersion::BlockLinear);
+    tic.block_height.Assign(block_height);
+    tic.load_store_hint.Assign(native ? 0 : 1);
+    tic.width_minus_one.Assign(width - 1);
+    tic.height_minus_1.Assign(height - 1);
+
+    auto target_info = VideoCommon::ImageInfo{tic};
+    target_info.maxwell_gob_layout = false;
+    bool retry = false;
+    const auto target = Access::FindOrInsert(*f.cache, target_info, gpu_addr, retry);
+    REQUIRE(target);
+    CHECK(Access::Info(*f.cache, target).native_tiling == native);
+    std::vector<u8> drawn(size_t{width} * height * 4);
+    for (size_t i = 0; i < drawn.size(); ++i) {
+        drawn[i] = static_cast<u8>(i * 7 + (i >> 8));
+    }
+    Access::WriteGpu(*f.cache, target, drawn);
+
+    // Sampling it before it is read back takes the same image.
+    CHECK(Access::ImageForView(*f.cache, tic) == target);
+
+    const size_t guest_size = Access::Image(*f.cache, target).guest_size_bytes;
+    REQUIRE(guest_size == 245760);
+    f.cache->DownloadMemory(cpu_addr, guest_size);
+    std::vector<u8> expected(guest_size);
+    SwizzleTexture(expected, drawn, 4, width, height, 1, block_height, 0, 1, native);
+    CHECK(std::ranges::equal(std::span<const u8>{f.bytes, guest_size}, expected));
+
+    // Loading the save: the guest writes the bytes back and samples them.
+    f.cache->WriteMemory(cpu_addr, guest_size);
+    const auto loaded = Access::ImageForView(*f.cache, tic);
+    REQUIRE(loaded);
+    CHECK(Access::Info(*f.cache, loaded).native_tiling == native);
+    CHECK_FALSE(Access::Info(*f.cache, loaded).maxwell_gob_layout);
 }
 
 TEST_CASE("Xenoblade Switch 2 preserves native-order provenance across DMA, blits, flushes, and CPU writes",

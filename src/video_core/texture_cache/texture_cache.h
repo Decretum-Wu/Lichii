@@ -77,9 +77,7 @@ inline constexpr u64 SuperMarioOdysseyNs2ProgramId = 0x0400000000010000ULL;
 }
 
 [[nodiscard]] inline bool UsesXenobladeLutLayout(u64 program_id) {
-    return program_id == 0x0400E95004038001ULL || program_id == 0x0400FF500E34A001ULL ||
-           program_id == 0x0400453019AA8001ULL || program_id == 0x0100453019AA8000ULL ||
-           program_id == 0x040074F013262001ULL;
+    return Tegra::Texture::UsesMaxwellGobOrder(program_id) || program_id == 0x0100453019AA8000ULL;
 }
 
 /// The Zelda Switch 2 Editions (TotK, BotW) copy their Switch 1 files' texels into texture storage
@@ -4710,7 +4708,7 @@ template <class P>
 bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::UsesMaxwellGobLayoutAt");
     const u64 current_program_id = Settings::GetCurrentProgramID();
-    if (!gpu_memory->UsesNativeTiling() || !UsesHintedMaxwellGob(current_program_id)) {
+    if (!gpu_memory->UsesNativeGobOrder() || !UsesHintedMaxwellGob(current_program_id)) {
         return false;
     }
     const bool all_format_gob = UsesAllFormatHintedMaxwellGob(current_program_id);
@@ -4767,7 +4765,7 @@ template <class P>
 void TextureCache<P>::MarkNativeOrderAt(GPUVAddr gpu_addr, size_t size) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::MarkNativeOrderAt");
     const u64 current_program_id = Settings::GetCurrentProgramID();
-    if (!gpu_memory->UsesNativeTiling() || !UsesHintedMaxwellGob(current_program_id)) {
+    if (!gpu_memory->UsesNativeGobOrder() || !UsesHintedMaxwellGob(current_program_id)) {
         return;
     }
     const bool all_format_gob = UsesAllFormatHintedMaxwellGob(current_program_id);
@@ -5805,7 +5803,13 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     ImageId image_id{};
     const u64 current_program_id = Settings::GetCurrentProgramID();
     const bool any_format = UsesAllFormatHintedMaxwellGob(current_program_id);
-    bool xenoblade_gob = native && UsesHintedMaxwellGob(current_program_id) &&
+    // With every surface in one GOB order there is no layout to pick per texture, nor any write to
+    // wait for in another order.
+    const bool native_gob = gpu_memory->UsesNativeGobOrder();
+    if (native && !native_gob) {
+        info.maxwell_gob_layout = false;
+    }
+    bool xenoblade_gob = native_gob && UsesHintedMaxwellGob(current_program_id) &&
                          IsMaxwellGobUpload(info, config, any_format);
     bool native_provenance_override = false;
     if (xenoblade_gob) {
@@ -5850,7 +5854,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
         info.maxwell_gob_layout = !image_id;
     }
     bool xenoblade_gob_copy = false;
-    if (native && !image_id && !xenoblade_gob && !native_provenance_override &&
+    if (native_gob && !image_id && !xenoblade_gob && !native_provenance_override &&
         info.type != ImageType::e3D && config.load_store_hint != 0 && config.IsBlockLinear() &&
         info.num_samples == 1 && IsXenobladeColourGobFormat(info.format) &&
         IsXenobladeSwitch2Title(current_program_id)) {
@@ -5938,7 +5942,7 @@ ImageId TextureCache<P>::FindImage(const ImageInfo& info, GPUVAddr gpu_addr,
     const bool broken_views =
         runtime.HasBrokenTextureViewFormats() || True(options & RelaxedOptions::ForceBrokenViews);
     const bool native_bgr = runtime.HasNativeBgr();
-    const bool native_tiling = gpu_memory->UsesNativeTiling() && !info.maxwell_gob_layout;
+    const bool native_tiling = gpu_memory->UsesNativeGobOrder() && !info.maxwell_gob_layout;
     const bool flexible_formats = True(options & RelaxedOptions::Format);
     ImageId image_id{};
     boost::container::small_vector<ImageId, 8> image_ids;
@@ -6387,7 +6391,7 @@ ImageId TextureCache<P>::InsertImage(const ImageInfo& info, GPUVAddr gpu_addr,
     }
     ASSERT_MSG(cpu_addr, "Tried to insert an image to an invalid gpu_addr={:#x}", gpu_addr);
     ImageInfo storage_info = info;
-    storage_info.native_tiling = gpu_memory->UsesNativeTiling() && !info.maxwell_gob_layout;
+    storage_info.native_tiling = gpu_memory->UsesNativeGobOrder() && !info.maxwell_gob_layout;
     if (storage_info.native_tiling && info.type == ImageType::e3D) {
         // Switch 2 3D images (lighting/fog volumes) are rare: log each one's shape.
         LOG_DEBUG(HW_GPU, "3D image at {:#x}: {}x{}x{} levels {} format {} block {}x{}x{}",
