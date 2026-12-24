@@ -29,6 +29,7 @@
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "tests/common/temp_dir.h"
 #include "tests/core/system_test_context.h"
+#include "video_core/nx2_refused_shaders.h"
 
 using namespace std::chrono_literals;
 using Core::Nx2Debug::FrameHistory;
@@ -342,6 +343,35 @@ TEST_CASE("Work that never returns is in the activity report", "[core][nx2_repor
     REQUIRE(found);
 }
 
+TEST_CASE("Refused shaders are listed with their hash, stage and reason", "[core][nx2_report]") {
+    auto& refused = VideoCore::Nx2RefusedShaders::Get();
+    refused.Clear();
+    SCOPE_EXIT {
+        refused.Clear();
+    };
+    refused.Note({.native_key = 0x12ab, .stage = Shader::Stage::Compute}, "unsupported opcode");
+    refused.Note({.native_key = 0x12ab, .stage = Shader::Stage::Compute}, "at another address");
+    refused.Note({.shader_hash = 0x34cd, .stage = Shader::Stage::Fragment}, "too many textures");
+    const nlohmann::json expected = {{"complete", true},
+                                     {"shaders",
+                                      {{{"stage", "fragment"},
+                                        {"native_key", nullptr},
+                                        {"hash", "00000000000034cd"},
+                                        {"reason", "too many textures"}},
+                                       {{"stage", "compute"},
+                                        {"native_key", "00000000000012ab"},
+                                        {"hash", nullptr},
+                                        {"reason", "unsupported opcode"}}}}};
+    REQUIRE(Core::Nx2Debug::RefusedShadersReport() == expected);
+
+    for (u64 key = 1; key <= VideoCore::Nx2RefusedShaders::MaxShaders; ++key) {
+        refused.Note({.native_key = key, .stage = Shader::Stage::VertexB}, "x");
+    }
+    const auto full = Core::Nx2Debug::RefusedShadersReport();
+    REQUIRE(full["shaders"].size() == VideoCore::Nx2RefusedShaders::MaxShaders);
+    REQUIRE_FALSE(full["complete"].get<bool>());
+}
+
 TEST_CASE("A bug report works with no game running", "[core][nx2_report]") {
     const ScopedSystemTestContext context;
     const Tests::TempDir directory{"lichii-bug-report"};
@@ -383,8 +413,8 @@ TEST_CASE("A bug report works with no game running", "[core][nx2_report]") {
     for (const auto& part : large.manifest["parts"]) {
         paths.push_back(part["path"]);
     }
-    for (const char* const wanted :
-         {"activity.json", "memory.json", "threads-host.txt", "settings.txt", "mod_files.json"}) {
+    for (const char* const wanted : {"activity.json", "memory.json", "threads-host.txt",
+                                     "settings.txt", "mod_files.json", "refused_shaders.json"}) {
         INFO(wanted);
         REQUIRE(std::ranges::find(paths, wanted) != paths.end());
     }
