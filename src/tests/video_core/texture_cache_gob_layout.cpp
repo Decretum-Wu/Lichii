@@ -1274,6 +1274,44 @@ TEST_CASE("A plain texture array uploads only the layers that are dirty",
     CHECK(uploads_by_layer(image));
 }
 
+TEST_CASE("A CPU read lands every small GPU-written image on its page",
+          "[video_core][texture_cache][read_trap_page]") {
+    Fixture f;
+    f.runtime.immediate_downloads = true;
+    f.runtime.separate_downloads = true;
+    f.runtime.allow_finish = true;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.size = {4, 4, 1};
+    constexpr DAddr base = 0x10000;
+    constexpr u32 second_offset = 0x400;
+    const auto first = Access::Insert(cache, info, 0x100000, base);
+    const auto second = Access::Insert(cache, info, 0x100000 + second_offset, base + second_offset);
+    const auto write = [&](VideoCommon::ImageId id, u8 value) {
+        Access::WriteGpu(cache, id,
+                         std::vector<u8>(Access::Image(cache, id).unswizzled_size_bytes, value));
+    };
+    // The core drops the trap of the whole page before it asks, so nothing asks again for the
+    // rest of the page.
+    const auto trapped_read = [&](DAddr addr) {
+        const auto area = cache.GetFlushArea(addr, sizeof(u32));
+        if (area && !area->preemtive) {
+            cache.DownloadMemory(area->start_address, area->end_address - area->start_address);
+        }
+    };
+    write(first, 0x11);
+    write(second, 0x22);
+    trapped_read(base);
+    CHECK(f.bytes[0] == 0x11);
+    CHECK(f.bytes[second_offset] == 0x22);
+
+    write(first, 0x33);
+    write(second, 0x44);
+    trapped_read(base);
+    CHECK(f.bytes[0] == 0x33);
+    CHECK(f.bytes[second_offset] == 0x44);
+}
+
 TEST_CASE("Async image downloads and the delete tick both hold the image alive",
           "[video_core][texture_cache][image_lifetime]") {
     Fixture f;
