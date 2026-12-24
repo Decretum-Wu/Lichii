@@ -526,6 +526,7 @@ if (TARGET dynarmic::dynarmic)
     target_link_libraries(tests PRIVATE dynarmic::dynarmic)
     target_sources(tests PRIVATE core/jit_fp_branch.cpp)
 
+    target_sources(tests PRIVATE core/jit_and_masks.cpp)
     # The shared code cache is x64 only.
     if (ARCHITECTURE_x86_64)
         target_sources(tests PRIVATE common/x64_call_reach.cpp core/jit_vector_min_max.cpp)
