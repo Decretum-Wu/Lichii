@@ -838,8 +838,10 @@ void SentReportsList::Refresh() {
 
 void SentReportsList::Rebuild() {
     QString focused;
-    if (const auto* row = window()->focusWidget(); row && isAncestorOf(row)) {
-        focused = row->property("reportId").toString();
+    if (const auto* widget = window()->focusWidget(); widget && isAncestorOf(widget)) {
+        for (; widget != this && focused.isEmpty(); widget = widget->parentWidget()) {
+            focused = widget->property("focusKey").toString();
+        }
     }
     checked = nullptr;
     while (QLayoutItem* const item = column->takeAt(0)) {
@@ -920,7 +922,7 @@ void SentReportsList::Rebuild() {
     }
     if (counts[0] != 0 || !others.empty()) {
         Spotlight::SegmentedControl* filters = nullptr;
-        if (words.isEmpty() && news.Reports().size() >= LongList) {
+        if (words.isEmpty() && (news.Reports().size() >= LongList || filter != 0)) {
             const std::array names{tr("All"), tr("Open"), tr("Should be fixed"), tr("Answered"),
                                    tr("Closed")};
             QStringList options;
@@ -933,6 +935,7 @@ void SentReportsList::Rebuild() {
                 filters->SetOptionEnabled(i, counts[static_cast<size_t>(i)] != 0 || i == filter);
             }
             filters->SetCurrentIndex(filter);
+            filters->setProperty("focusKey", QStringLiteral("filter"));
             connect(filters, &Spotlight::SegmentedControl::CurrentChanged, this, [this](int index) {
                 filter = index;
                 expanded = false;
@@ -949,11 +952,21 @@ void SentReportsList::Rebuild() {
         checked->setParent(this);
         checked->hide();
     }
-    if (!focused.isEmpty()) {
-        for (auto* const row : findChildren<QAbstractButton*>()) {
-            if (row->property("reportId").toString() == focused && !row->isHidden()) {
-                row->setFocus(Qt::OtherFocusReason);
-                break;
+    if (focused.isEmpty()) {
+        return;
+    }
+    // Only what the column holds is new. A hidden widget can't take the focus.
+    for (int i = 0; i < column->count(); ++i) {
+        auto* const block = column->itemAt(i)->widget();
+        if (!block) {
+            continue;
+        }
+        for (auto* const widget : block->findChildren<QWidget*>()) {
+            if (widget->property("focusKey").toString() == focused) {
+                block->show();
+                column->activate();
+                widget->setFocus(Qt::OtherFocusReason);
+                return;
             }
         }
     }
@@ -980,7 +993,7 @@ QWidget* SentReportsList::MakeGroup(const std::vector<const SentReport*>& rows, 
         const SentReport& report = *rows[static_cast<size_t>(i)];
         const QString id = QString::fromStdString(report.id);
         auto* const row = new ReportRow(report, news, fresh.contains(id), i == 0);
-        row->setProperty("reportId", id);
+        row->setProperty("focusKey", id);
         connect(row, &QAbstractButton::clicked, this, [this, id] { Open(id); });
         if (auto* const action = row->Action()) {
             if (report.Tell(news.Player()).kind == Kind::FixOut) {

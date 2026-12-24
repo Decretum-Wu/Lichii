@@ -2956,6 +2956,9 @@ void SettingsPage::AddToTab(int category, const QString& tab, QWidget* widget) {
 void SettingsPage::SetBadge(int category, const QString& tab, int count) {
     auto& entry = categories[category];
     static_cast<NavigationButton*>(entry.button)->SetDot(count > 0);
+    if (auto* pill = qobject_cast<PillButton*>(entry.phone_button)) {
+        pill->SetDot(count > 0);
+    }
     if (!entry.chips) {
         return;
     }
@@ -3788,12 +3791,14 @@ void SettingsPage::UpdateSearch() {
         unfiltered_category = current_category;
     }
     filtering = active;
+    for (int i = 0; filtering && i < categories.size(); ++i) {
+        if (i != quick_category) {
+            Build(i, true);
+        }
+    }
     emit Searched(text);
     bool any = false;
     for (int i = 0; i < categories.size(); ++i) {
-        if (filtering && i != quick_category) {
-            Build(i, true);
-        }
         auto& entry = categories[i];
         const bool shown = RefreshCategory(i) && filtering;
         entry.panel->setVisible(shown);

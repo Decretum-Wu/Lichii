@@ -6,6 +6,7 @@
 #include <atomic>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -68,8 +69,9 @@ public:
     ReportNews* News() const {
         return news;
     }
-    /// Tells which fixes came with an update, now or once the card is free. Not while a game runs.
+    /// Tells which fixes came with an update, once the card is free and `may_show_fixed` allows it.
     void ShowFixed();
+    std::function<bool()> may_show_fixed;
 
 signals:
     void UpdateRequested();
@@ -146,7 +148,7 @@ private:
     bool writing{};
     std::unique_ptr<BugReports::Queue> queue;
     ReportNews* news{};
-    /// Fixes wait for the card.
+    /// Fixes wait to be shown.
     bool fixed_waits{};
     /// The one report on the card about fixes, or empty for several
     QString fixed_report;

@@ -442,8 +442,8 @@ private slots:
     void MaybeReportCrashes();
     void MaybeShowStartupGetStarted();
     void MaybeShowStartupWhatsNew();
-    /// Tells which reported problems this version should fix, after What's New and not in a game.
-    void MaybeShowFixedReports();
+    /// The news about fixes comes after the start and What's New, and not in a game.
+    bool MayShowFixedReports() const;
     void OnWhatsNew();
     void OnAbout();
     void OnEdenDependencies();

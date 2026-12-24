@@ -242,6 +242,7 @@ void BugReporter::Close() {
     captures.waitForFinished();
     ticker.stop();
     card->hide();
+    fixed_waits = false;
     delete std::exchange(news, nullptr);
     queue.reset();
 }
@@ -359,10 +360,10 @@ void BugReporter::SetAutomatic(bool on) {
 void BugReporter::SetGame(u64 program_id, std::string title, std::string version,
                           std::string gpu) {
     facts.in_game = true;
-    // It is back when the game closes.
-    fixed_waits = false;
-    if (card->IsAboutFixes()) {
+    if (news && card->IsAboutFixes()) {
+        // It is back when the game closes.
         card->hide();
+        fixed_waits = true;
     }
     facts.program_id = program_id;
     facts.game_title = std::move(title);
@@ -384,6 +385,9 @@ void BugReporter::SetGame(u64 program_id, std::string title, std::string version
 void BugReporter::ClearGame() {
     SetGame(0, {}, {});
     facts.in_game = false;
+    if (fixed_waits) {
+        ticker.start();
+    }
     if (automatic) {
         Common::CrashRecord::SetContext(BugReports::SessionContext(facts));
     }
@@ -459,7 +463,8 @@ void BugReporter::Tick() {
     }
     ShowNext();
     PresentFixed();
-    if (pending.empty() && !fixed_waits && (!shown || shown->seconds == 0)) {
+    const bool fixed_soon = fixed_waits && !facts.in_game;
+    if (pending.empty() && !fixed_soon && (!shown || shown->seconds == 0)) {
         ticker.stop();
     }
 }
@@ -530,7 +535,7 @@ void BugReporter::DeleteAutomaticReport(AutomaticReportView* view, const QString
 }
 
 void BugReporter::ShowFixed() {
-    if (news && !facts.in_game && !news->Fixed().empty()) {
+    if (news && !news->Fixed().empty()) {
         fixed_waits = true;
         ticker.start();
     }
@@ -539,7 +544,7 @@ void BugReporter::ShowFixed() {
 void BugReporter::PresentFixed() {
     const bool free = !card->isVisible() && pending.empty() && (!shown || shown->seconds == 0);
     const bool covered = Spotlight::IsBigPictureActive() && QApplication::activeModalWidget();
-    if (!fixed_waits || !free || covered || dialog || writing) {
+    if (!fixed_waits || !free || covered || dialog || writing || !may_show_fixed()) {
         return;
     }
     fixed_waits = false;

@@ -941,7 +941,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     }
 
     QTimer::singleShot(0, this, &MainWindow::MaybeReportCrashes);
-    QTimer::singleShot(0, this, &MainWindow::MaybeShowFixedReports);
+    QTimer::singleShot(0, bug_reporter, &BugReporter::ShowFixed);
     if (BugReports::CanReportAutomatically() && !launching_content && !PcTrial::SettingsLocked() &&
         !UISettings::values.automatic_reports_asked.GetValue()) {
         startup_automatic_reports_pending = true;
@@ -1358,6 +1358,7 @@ void MainWindow::InitializeWidgets() {
         *QtCommon::system, render_window, this, UISettings::values.automatic_reports.GetValue(),
         UISettings::values.update_channel.GetValue() == Settings::UpdateChannel::Nightly);
     connect(this, &MainWindow::EmulationStopping, bug_reporter, &BugReporter::StopCapture);
+    bug_reporter->may_show_fixed = [this] { return MayShowFixedReports(); };
     if (auto* const news = bug_reporter->News()) {
         news->find_icon = [this](quint64 program_id) {
             const auto* const library = game_list->GetModel();
@@ -1370,7 +1371,7 @@ void MainWindow::InitializeWidgets() {
         };
         connect(news, &ReportNews::Changed, this, [this, news] {
             launcher->SetSettingsDot(news->HasUnseen());
-            MaybeShowFixedReports();
+            bug_reporter->ShowFixed();
         });
 #ifdef ENABLE_UPDATE_CHECKER
         news->can_update = UpdateChecker::ChannelOfTag(Common::g_build_release_tag).has_value();
@@ -1430,7 +1431,6 @@ void MainWindow::InitializeWidgets() {
         if (big_picture_active && !emulation_running && big_picture_nav != nullptr) {
             big_picture_nav->FocusInitial();
         }
-        MaybeShowFixedReports();
     });
     connect(launcher, &Spotlight::Launcher::BigPictureMenuDismissed, this, [this] {
         if (big_picture_active && !emulation_running && big_picture_nav != nullptr) {
@@ -4075,7 +4075,6 @@ void MainWindow::OnEmulationStopped() {
         } else if (startup_whats_new_pending) {
             QTimer::singleShot(0, this, &MainWindow::MaybeShowStartupWhatsNew);
         }
-        MaybeShowFixedReports();
     }
 }
 
@@ -6847,14 +6846,11 @@ void MainWindow::MaybeReportCrashes() {
     bug_reporter->ReportCrashes();
 }
 
-void MainWindow::MaybeShowFixedReports() {
-    if (startup_automatic_reports_pending || startup_get_started_pending ||
-        startup_whats_new_pending || !isVisible() || boot_in_progress || emulation_running ||
-        close_pending || launcher->IsBigPictureBootRunning() ||
-        (whats_new_dialog && whats_new_dialog->isVisible())) {
-        return;
-    }
-    bug_reporter->ShowFixed();
+bool MainWindow::MayShowFixedReports() const {
+    return !startup_automatic_reports_pending && !startup_get_started_pending &&
+           !startup_whats_new_pending && isVisible() && !boot_in_progress && !emulation_running &&
+           !close_pending && !launcher->IsBigPictureBootRunning() &&
+           !(whats_new_dialog && whats_new_dialog->isVisible());
 }
 
 void MainWindow::MaybeShowStartupGetStarted() {
@@ -6917,8 +6913,6 @@ void MainWindow::OnWhatsNew() {
     whats_new_dialog = new WhatsNewDialog(build, date, LICHII_USE_PENDING_RELEASE_NOTES, this,
                                           QString::fromUtf8(Common::g_build_label));
     whats_new_dialog->setAttribute(Qt::WA_DeleteOnClose);
-    connect(whats_new_dialog, &QDialog::finished, this, &MainWindow::MaybeShowFixedReports,
-            Qt::QueuedConnection);
     if (!big_picture_active) {
         ConfigurationShared::FitToScreen(whats_new_dialog, QSize(442, 576));
     }

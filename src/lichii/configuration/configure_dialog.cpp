@@ -635,8 +635,13 @@ void ConfigureDialog::BuildSettings() {
     diagnostics_category =
         settings_page->AddCategory(tr("Diagnostics"), {}, QStringLiteral("bug"), Tints::Gold());
     const int diagnostics = diagnostics_category;
-    if (news && news->HasUnseen()) {
-        settings_page->SetBadge(diagnostics, {}, 1);
+    if (news) {
+        // Until the list of reports is built and counts them itself
+        const auto show_dot = [this, diagnostics] {
+            settings_page->SetBadge(diagnostics, {}, news->HasUnseen());
+        };
+        show_dot();
+        news_dot = connect(news, &ReportNews::Changed, settings_page, show_dot);
     }
     auto* reset = general_tab->findChild<QPushButton*>(QStringLiteral("button_reset_defaults"));
     settings_page->ResetButton()->setEnabled(!system.IsPoweredOn() && reset->isEnabled());
@@ -2011,6 +2016,7 @@ void ConfigureDialog::BuildDiagnostics(int diagnostics) {
     }
     BugReportPrivacyDialog::AddSettingsRow(*settings_page, diagnostics);
     if (news) {
+        disconnect(news_dot);
         auto* const list = new SentReportsList(*news);
         list->setProperty("searchText", list->SearchText());
         if (automatic_reports) {

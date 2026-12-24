@@ -177,6 +177,8 @@ private:
     int general_category = -1;
     int diagnostics_category = -1;
     ReportNews* const news;
+    /// Keeps the dot on Diagnostics right until its list is built.
+    QMetaObject::Connection news_dot;
     QList<Spotlight::PresetCard*> get_started_presets;
     QVBoxLayout* profile_rows = nullptr;
     QAbstractButton* add_profile = nullptr;
