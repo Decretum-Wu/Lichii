@@ -741,6 +741,7 @@ add_executable(shader_translation_tests
     video_core/stage_translation.cpp
     video_core/tcs_invocation_id.cpp
     video_core/undeclared_resource_access.cpp
+    ../video_core/nx2_refused_shaders.cpp
     ../video_core/shader_jobs.cpp
     video_core/texture_handle_program_depth.cpp
     video_core/storage_atomic_exchange64.cpp
