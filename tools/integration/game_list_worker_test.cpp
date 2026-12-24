@@ -24,6 +24,7 @@
 #include <zstd.h>
 
 #include "common/settings.h"
+#include "common/fs/path_util.h"
 #include "core/core.h"
 #include "core/file_sys/fssystem/fssystem_nca_header.h"
 #include "core/file_sys/nca_metadata.h"
@@ -179,6 +180,91 @@ void WriteBytes(const QString& path, const std::vector<u8>& bytes) {
           qint64(bytes.size()));
 }
 
+void CheckLibraryNotifications(const QString& root) {
+    const QString cache = root + QStringLiteral("/cache");
+    const QString games = cache + QStringLiteral("/game_list");
+    Check(QDir{}.mkpath(games));
+    const auto old_cache = Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::CacheDir, QDir{cache}.filesystemPath());
+    UISettings::values.cache_game_list.SetValue(true);
+    UISettings::values.game_dirs = {{.path = games.toStdString()}};
+    const QString first = games + QStringLiteral("/first.nsp");
+    const QString second = games + QStringLiteral("/second.nsp");
+    const QString third = games + QStringLiteral("/third.nsp");
+    WriteBytes(first, MakeGame(0x0100000000010000ULL, 0x11, false));
+
+    Core::System system{Service::Account::ProfileStorage::Scratch};
+    auto vfs = std::make_shared<RealVfsFilesystem>();
+    ManualContentProvider provider;
+    system.SetContentProvider(std::make_unique<ContentProviderUnion>());
+    system.RegisterContentProvider(ContentProviderUnionSlot::FrontendManual, &provider);
+    system.GetFileSystemController().CreateFactories(*vfs);
+    PlayTime::PlayTimeManager play_time;
+    GameListModel model{vfs, &provider, play_time, system};
+    model.SetFlat(true);
+    int scans = 0;
+    int resets = 0;
+    QEventLoop loop;
+    QObject::connect(&model, &GameListModel::PopulatingCompleted, &loop, [&] {
+        ++scans;
+        loop.quit();
+    });
+    QObject::connect(&model, &GameListModel::rowsRemoved, &loop, [&] { ++resets; });
+    QTimer::singleShot(30000, &loop, [&] { loop.exit(1); });
+    model.PopulateAsync(UISettings::values.game_dirs);
+    Check(loop.exec() == 0);
+    Check(model.rowCount() == 1);
+    QFileSystemWatcher* watcher = nullptr;
+    for (auto* child : model.findChildren<QFileSystemWatcher*>()) {
+        if (child->directories().contains(games)) {
+            watcher = child;
+        }
+    }
+    Check(watcher != nullptr);
+    const auto notify = [&] {
+        Check(QMetaObject::invokeMethod(watcher, "directoryChanged", Q_ARG(QString, games)));
+    };
+    const auto idle = [] {
+        QEventLoop wait;
+        QTimer::singleShot(600, &wait, &QEventLoop::quit);
+        wait.exec();
+    };
+    notify();
+    idle();
+    Check(QFile::exists(games + QStringLiteral("/scan.v1")));
+    Check(scans <= 2);
+    const auto settled = scans;
+    const auto settled_resets = resets;
+    for (int i = 0; i < 8; ++i) {
+        QTimer::singleShot(i * 40, &model, [&] {
+            notify();
+            Check(QMetaObject::invokeMethod(watcher, "fileChanged", Q_ARG(QString, first)));
+        });
+    }
+    idle();
+    Check(scans == settled && resets == settled_resets);
+
+    QObject::connect(
+        &model, &GameListModel::PopulatingStarted, &loop,
+        [&] {
+            Check(model.IsVerifying());
+            WriteBytes(third, MakeGame(0x0100000000030000ULL, 0x33, false));
+            notify();
+        },
+        Qt::SingleShotConnection);
+    WriteBytes(second, MakeGame(0x0100000000020000ULL, 0x22, false));
+    Check(loop.exec() == 0);
+    Check(model.rowCount() == 2);
+    Check(loop.exec() == 0);
+    Check(model.rowCount() == 3);
+    Check(provider.HasEntry(0x0100000000030000ULL, ContentRecordType::Program));
+    idle();
+    Check(scans == settled + 2);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::CacheDir, old_cache);
+    UISettings::values.cache_game_list.SetValue(false);
+    UISettings::values.game_dirs.clear();
+}
+
 void CheckNonBootableNcaFoldersHidden(const QString& root) {
     const QString library = root + QStringLiteral("/nca_folders");
     const QString updates_dir = library + QStringLiteral("/switch1_updates");
@@ -304,6 +390,7 @@ int main(int argc, char** argv) {
 
     UISettings::values.cache_game_list.SetValue(false);
     Settings::values.ext_content_from_game_dirs.SetValue(true);
+    CheckLibraryNotifications(root.path());
     Core::System system{Service::Account::ProfileStorage::Scratch};
     auto vfs = std::make_shared<RealVfsFilesystem>();
     ManualContentProvider provider;
