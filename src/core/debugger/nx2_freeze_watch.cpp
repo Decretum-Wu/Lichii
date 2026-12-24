@@ -67,6 +67,11 @@ FreezeReading Read(s64 ui_beat_ns) {
     return reading;
 }
 
+/// Whether the game showed a picture since the last loading step.
+bool HasPicture(const FreezeReading& reading) {
+    return reading.last_present_ns > reading.last_load_step_ns;
+}
+
 std::string_view Name(FreezeKind kind) {
     switch (kind) {
     case FreezeKind::Freeze:
@@ -145,8 +150,7 @@ std::vector<FreezeEvent> FreezeDetector::Update(const FreezeReading& reading) {
             }
         };
         if (last) {
-            end(picture, last->last_present_ns != 0 ? FreezeKind::Freeze
-                                                    : FreezeKind::NoFirstFrame);
+            end(picture, HasPicture(*last) ? FreezeKind::Freeze : FreezeKind::NoFirstFrame);
             end(ui, FreezeKind::UiFreeze);
         }
         Restart(reading);
@@ -174,7 +178,7 @@ std::vector<FreezeEvent> FreezeDetector::Update(const FreezeReading& reading) {
 
 void FreezeDetector::UpdatePicture(const FreezeReading& reading,
                                    std::vector<FreezeEvent>& events) {
-    const bool shown = last->last_present_ns != 0;
+    const bool shown = HasPicture(*last);
     const FreezeKind kind = shown ? FreezeKind::Freeze : FreezeKind::NoFirstFrame;
     const bool moved = reading.in_guest_code || reading.movement != last->movement;
     picture.longest_still_ns = (std::max)(

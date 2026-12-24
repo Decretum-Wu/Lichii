@@ -20,7 +20,7 @@ namespace Core::Nx2Debug {
 enum class FreezeKind {
     /// The game showed frames and stopped
     Freeze,
-    /// The game never showed one
+    /// The game showed none since the last loading step
     NoFirstFrame,
     /// Lichii's window doesn't react
     UiFreeze,

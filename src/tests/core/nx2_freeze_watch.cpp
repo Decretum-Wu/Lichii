@@ -148,6 +148,15 @@ TEST_CASE("Loading steps and pipeline builds are progress", "[core][freeze_watch
     REQUIRE(stuck.Still(25).size() == 1);
 }
 
+TEST_CASE("A game that loads again gets the time for a first frame again",
+          "[core][freeze_watch]") {
+    Game game;
+    REQUIRE(game.Play(5).empty());
+    REQUIRE(game.Run(1, [](FreezeReading& next) { next.last_load_step_ns = next.now_ns; }).empty());
+    REQUIRE(game.Still(59).empty());
+    RequireOne(game.Still(1), What::Began, FreezeKind::NoFirstFrame, 60);
+}
+
 TEST_CASE("Pauses, applets, captures and sleep are not freezes", "[core][freeze_watch]") {
     Game game;
     REQUIRE(game.Play(5).empty());
