@@ -3,6 +3,7 @@
 
 // Fails in the way its second argument names, with its crash record in the folder of the first.
 
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -66,6 +67,13 @@ int main(int argc, char** argv) {
     Common::Windows::InstallCrashHandler(argv[1]);
 #endif
     const std::string how = argv[2];
+    Common::CrashRecord::InstallHandlers();
+#ifndef _WIN32
+    if (how == "game") {
+        // What a CPU backend does with a memory fault of the game.
+        std::signal(SIGSEGV, [](int) { std::_Exit(0); });
+    }
+#endif
     Common::CrashRecord::SetContext("before");
     Common::CrashRecord::Enable(argv[1]);
     Common::CrashRecord::SetContext("a\ncontext");
@@ -75,7 +83,7 @@ int main(int argc, char** argv) {
     }
     std::thread{[&] {
         Common::SetCurrentThreadName("GPU");
-        Fail(how);
+        Fail(how == "game" ? "segv" : how);
     }}.join();
     return 0;
 }

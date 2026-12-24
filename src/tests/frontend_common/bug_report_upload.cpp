@@ -645,17 +645,17 @@ TEST_CASE("An automatic report is sent once a day and can be deleted",
     Updates updates;
     const auto options = setup.Options(server.Url());
     BugReports::Queue queue{options, updates.Listener()};
-    const auto name = queue.AddAutomatic(Crash(), 0ms);
-    REQUIRE(name);
-    REQUIRE_FALSE(name->has_extension());
+    REQUIRE_FALSE(queue.WasReported(Crash()));
+    const auto name = queue.AddAutomatic(Crash());
+    REQUIRE_FALSE(name.has_extension());
     const auto sent = updates.Wait(State::Sent);
     REQUIRE(sent);
-    REQUIRE(sent->zip == *name);
+    REQUIRE(sent->zip == name);
     REQUIRE(server.last_summary == Crash().body);
 
-    REQUIRE_FALSE(queue.AddAutomatic(Crash(), 0ms));
-    REQUIRE(queue.AddAutomatic(Crash("SIGABRT"), 1h));
-    REQUIRE(queue.AddAutomatic(Crash("SIGSEGV", "2026-12-25"), 1h));
+    REQUIRE(queue.WasReported(Crash()));
+    REQUIRE_FALSE(queue.WasReported(Crash("SIGABRT")));
+    REQUIRE_FALSE(queue.WasReported(Crash("SIGSEGV", "2026-12-25")));
 
     const auto reports = BugReports::SentReports(options.directory);
     REQUIRE(reports.size() == 1);
@@ -673,7 +673,7 @@ TEST_CASE("A sent report stays listed when the server can't delete it",
     Updates updates;
     const auto options = setup.Options(server.Url());
     BugReports::Queue queue{options, updates.Listener()};
-    REQUIRE(queue.AddAutomatic(Crash(), 0ms));
+    queue.AddAutomatic(Crash());
     const auto sent = updates.Wait(State::Sent);
     REQUIRE(sent);
     {
@@ -691,31 +691,44 @@ TEST_CASE("Nothing is sent after a no", "[frontend_common][report_upload]") {
     const Setup setup;
     FakeServer server;
     auto options = setup.Options(server.Url());
+    server.fail = [](const httplib::Request&, httplib::Response& response) {
+        FakeServer::Refuse(response, 503, "not_accepting");
+        return true;
+    };
+    const auto takes_nothing = [&server] {
+        {
+            std::scoped_lock lock{server.mutex};
+            server.calls.clear();
+            server.fail = nullptr;
+        }
+        std::this_thread::sleep_for(200ms);
+        std::scoped_lock lock{server.mutex};
+        return server.calls.empty() && server.reports.empty();
+    };
     SECTION("to one report") {
         Updates updates;
         BugReports::Queue queue{options, updates.Listener()};
-        queue.Cancel(*queue.AddAutomatic(Crash(), 200ms));
+        queue.Cancel(queue.AddAutomatic(Crash()));
         REQUIRE(updates.Wait(State::Cancelled));
-        std::this_thread::sleep_for(400ms);
+        REQUIRE(takes_nothing());
     }
     SECTION("to all of them while they wait") {
         Updates updates;
         BugReports::Queue queue{options, updates.Listener()};
-        REQUIRE(queue.AddAutomatic(Crash(), 200ms));
+        queue.AddAutomatic(Crash());
         queue.CancelAutomatic();
         REQUIRE(updates.Wait(State::Cancelled));
-        std::this_thread::sleep_for(400ms);
+        REQUIRE(takes_nothing());
     }
     SECTION("that came before the next start") {
         {
             BugReports::Queue queue{options, {}};
-            REQUIRE(queue.AddAutomatic(Crash(), 1h));
+            queue.AddAutomatic(Crash());
         }
         options.automatic = false;
         BugReports::Queue queue{options, {}};
-        std::this_thread::sleep_for(200ms);
+        REQUIRE(takes_nothing());
     }
-    REQUIRE(server.calls.empty());
     REQUIRE(std::filesystem::is_empty(options.directory));
 }
 
@@ -737,7 +750,7 @@ TEST_CASE("A no while an automatic report is on its way deletes it",
         return false;
     };
     queue.emplace(setup.Options(server.Url()), updates.Listener());
-    REQUIRE(queue->AddAutomatic(Crash(), 0ms));
+    queue->AddAutomatic(Crash());
     while (!arrived) {
         std::this_thread::sleep_for(1ms);
     }

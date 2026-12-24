@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -87,9 +88,28 @@ private:
     void Cancel();
     void OnUpdate(const BugReports::Update& update);
     void OnAutomaticUpdate(const BugReports::Update& update);
-    /// Queues an automatic report, and shows it on the card when that is free.
-    void Report(BugReports::AutomaticReport report);
-    void CountDown();
+    /// An automatic report, and the crash record it came from, which stays until the player had the
+    /// time to stop the report.
+    struct Pending {
+        BugReports::AutomaticReport report;
+        std::filesystem::path record;
+    };
+    /// The automatic report on the card
+    struct Shown : Pending {
+        /// Its name in the queue, empty while the player can still stop it
+        std::filesystem::path name;
+        QString id;
+        /// Until it is sent or, once it is, until another may take its place
+        int seconds{};
+        bool settled{};
+    };
+    /// Shows the next automatic report when nothing else needs the card.
+    void ShowNext();
+    void Tick();
+    void SendShown();
+    /// Forgets the report on the card, and stops it if it isn't sent.
+    void DropShown();
+    void Settle();
     void ViewAutomatic();
 
     Core::System& system;
@@ -111,13 +131,9 @@ private:
 
     bool automatic{};
     BugReports::SessionFacts facts;
-    /// The automatic report on the card
-    struct Shown {
-        std::filesystem::path name;
-        BugReports::AutomaticReport report;
-        QString id;
-        int seconds{};
-    };
-    std::optional<Shown> shown;
-    QTimer countdown;
+    std::deque<Pending> pending;
+    std::shared_ptr<Shown> shown;
+    QPointer<AutomaticReportView> view;
+    /// Runs while a report counts down or waits for the card
+    QTimer ticker;
 };

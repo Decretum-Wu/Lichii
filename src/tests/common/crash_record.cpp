@@ -80,6 +80,16 @@ TEST_CASE("A lost graphics device leaves a record", "[common][crash_record]") {
     CHECK(record.ends_with("\nend\n"));
 }
 
+#ifndef _WIN32
+TEST_CASE("Turning reports on leaves a game's fault handler in place", "[common][crash_record]") {
+    const Tests::TempDir directory{"lichii-crash-record"};
+    const std::string command =
+        fmt::format("\"{}\" \"{}\" game", CRASH_HELPER, directory.Path().string());
+    CHECK(std::system(command.c_str()) == 0);
+    CHECK(std::filesystem::is_empty(directory.Path()));
+}
+#endif
+
 TEST_CASE("Nothing is recorded while reports are off", "[common][crash_record]") {
     CHECK(RecordOf("off").empty());
 }

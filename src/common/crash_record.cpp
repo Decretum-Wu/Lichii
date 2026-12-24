@@ -275,7 +275,12 @@ void OnSignal(int number, siginfo_t* info, void* raw_context) {
     }
 }
 
-void InstallSignalHandler() {
+#endif
+
+} // Anonymous namespace
+
+void InstallHandlers() {
+#if defined(__linux__) && defined(__GLIBC__)
     static std::once_flag once;
     std::call_once(once, [] {
         // The first call loads the unwinder, which must not happen in a crashed process.
@@ -289,15 +294,8 @@ void InstallSignalHandler() {
             sigaction(number, &action, nullptr);
         }
     });
-}
-
-#else
-
-void InstallSignalHandler() {}
-
 #endif
-
-} // Anonymous namespace
+}
 
 void Enable(const std::filesystem::path& directory) {
     std::error_code error;
@@ -313,7 +311,6 @@ void Enable(const std::filesystem::path& directory) {
     }
     std::ranges::copy(path, record_path.begin());
     record_path[path.size()] = 0;
-    InstallSignalHandler();
     enabled = true;
 }
 

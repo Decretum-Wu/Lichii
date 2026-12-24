@@ -524,15 +524,15 @@ public:
         changed.notify_all();
     }
 
-    std::optional<std::filesystem::path> AddAutomatic(AutomaticReport report,
-                                                      std::chrono::milliseconds delay) {
-        const auto same = [&](const Entry& other) {
-            return other.automatic && other.summary.value("day", "") == report.body.value("day", "") &&
+    bool WasReported(const AutomaticReport& report) const {
+        return std::ranges::any_of(LoadEntries(options.directory), [&](const Entry& other) {
+            return other.automatic &&
+                   other.summary.value("day", "") == report.body.value("day", "") &&
                    SameFailure(other.summary, report.body);
-        };
-        if (std::ranges::any_of(LoadEntries(options.directory), same)) {
-            return std::nullopt;
-        }
+        });
+    }
+
+    std::filesystem::path AddAutomatic(AutomaticReport report) {
         auto entry = std::make_shared<Entry>();
         entry->automatic = true;
         entry->title = std::move(report.title);
@@ -543,7 +543,6 @@ public:
         entry->record = entry->zip;
         entry->record += ".json";
         entry->queued = UnixSeconds(SystemClock::now());
-        entry->due = Clock::now() + delay;
         if (!entry->Save()) {
             throw std::runtime_error{"the report can't be added to the list of reports to send"};
         }
@@ -1163,9 +1162,12 @@ void Queue::Add(const std::filesystem::path& zip, json summary) {
     worker->Add(zip, std::move(summary));
 }
 
-std::optional<std::filesystem::path> Queue::AddAutomatic(AutomaticReport report,
-                                                         std::chrono::milliseconds delay) {
-    return worker->AddAutomatic(std::move(report), delay);
+bool Queue::WasReported(const AutomaticReport& report) const {
+    return worker->WasReported(report);
+}
+
+std::filesystem::path Queue::AddAutomatic(AutomaticReport report) {
+    return worker->AddAutomatic(std::move(report));
 }
 
 void Queue::CancelAutomatic() {

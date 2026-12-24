@@ -12,8 +12,12 @@
 /// report of it (docs/nx2/automatic-reports.md). Off until Enable, and it stays on this PC.
 namespace Common::CrashRecord {
 
-/// Writes a failure to <directory>/crash-<process>.txt from now on. On Linux it also starts to
-/// catch crashes; on Windows the crash handler calls Write.
+/// Starts to catch crashes on Linux, where they do what they did before until Enable. Has to come
+/// before the first game: the CPU backends recover from memory faults in handlers of their own and
+/// pass on the others. On Windows the crash handler calls Write.
+void InstallHandlers();
+
+/// Writes a failure to <directory>/crash-<process>.txt from now on.
 void Enable(const std::filesystem::path& directory);
 void Disable();
 

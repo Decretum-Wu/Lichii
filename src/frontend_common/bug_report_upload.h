@@ -130,10 +130,11 @@ public:
 
     /// Queues a ZIP with its Summary. Reads the whole file once. Throws std::runtime_error.
     void Add(const std::filesystem::path& zip, nlohmann::json summary);
-    /// Queues an automatic report, which is sent after a delay. Returns what stands for its ZIP in
-    /// Update, Cancel and Retry, or nothing when the same failure was reported that day.
-    std::optional<std::filesystem::path> AddAutomatic(AutomaticReport report,
-                                                      std::chrono::milliseconds delay);
+    /// Whether the same failure was reported that day.
+    bool WasReported(const AutomaticReport& report) const;
+    /// Queues an automatic report. Returns what stands for its ZIP in Update, Cancel and Retry.
+    /// Throws std::runtime_error.
+    std::filesystem::path AddAutomatic(AutomaticReport report);
     /// Cancels every automatic report that is not sent.
     void CancelAutomatic();
     /// Starts a failed report again as a new one.
