@@ -118,6 +118,10 @@ struct Profile {
     /// Without 16x16x16, HMMA runs through shared memory as one transposed 8x16x16 cooperative
     /// matrix product (Intel Xe2)
     bool support_cooperative_hmma_8x16x16{};
+    /// The driver's compiler crashes when a chain of 16x16x16 multiply-adds starts from a matrix
+    /// built from one scalar, so a zero accumulator is loaded from shared memory instead (AMD's
+    /// own driver on RDNA3 and RDNA3.5)
+    bool has_broken_cooperative_splat_accumulator{};
     /// The software HMMA reads its operands from shared memory instead of subgroup shuffles,
     /// where shuffles cost more (Apple GPUs through MoltenVK)
     bool software_hmma_through_shared_memory{};
