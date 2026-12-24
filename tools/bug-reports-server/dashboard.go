@@ -290,11 +290,15 @@ type reportItem struct {
 }
 
 const reportColumns = `SELECT r.id, r.state, r.kind, r.created_at, r.registered_at, r.received_at, r.expires_at, r.description,
-    r.build_tag, r.build_commit, r.build_channel, r.os, r.os_version, r.arch, r.program_id, r.game_version, r.game_title,
+    r.build_tag, r.build_commit, r.build_channel, r.os, r.os_version, r.arch, r.program_id, r.game_version, ` + gameTitle + `,
     r.switch2, r.gpu_name, r.gpu_vendor, r.gpu_driver, r.gpu_api, r.game_state, r.bytes, r.sha256, r.stored, r.removed, r.reading,
     r.reject_reason, r.problem_id, r.matched_by, r.matched_line, r.status, r.issue, r.pinned,
     (SELECT count(*) FROM notes n WHERE n.report_id=r.id), (SELECT coalesce(sum(p.bytes),0) FROM parts p WHERE p.report_id=r.id),
     ` + hasScreenshot
+
+// gameTitle falls back to another report about the game, because an automatic report has no title.
+const gameTitle = `iif(r.game_title<>'' OR r.program_id='', r.game_title,
+    coalesce((SELECT max(t.game_title) FROM reports t WHERE t.program_id=r.program_id), ''))`
 
 const hasScreenshot = "EXISTS (SELECT 1 FROM files f WHERE f.report_id=r.id AND f.path='" + screenshotPath + "' AND f.type LIKE 'image/%')"
 
@@ -405,7 +409,7 @@ func (s *server) listReports(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if term != "" {
-		f.add(`(instr(lower(r.id||' '||r.description||' '||r.game_title||' '||r.program_id||' '||r.gpu_name||' '||r.build_tag||' '||
+		f.add(`(instr(lower(r.id||' '||r.description||' '||`+gameTitle+`||' '||r.program_id||' '||r.gpu_name||' '||r.build_tag||' '||
 		    r.build_commit),lower(?))>0 OR EXISTS (SELECT 1 FROM notes n WHERE n.report_id=r.id AND instr(lower(n.text),lower(?))>0))`,
 			term, term)
 	}

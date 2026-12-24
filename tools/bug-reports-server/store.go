@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS reports (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS reports_registered ON reports(registered_at);
 CREATE INDEX IF NOT EXISTS reports_problem ON reports(problem_id);
+CREATE INDEX IF NOT EXISTS reports_program ON reports(program_id, game_title);
 CREATE TABLE IF NOT EXISTS parts (
     report_id TEXT NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
     n INTEGER NOT NULL,
@@ -136,16 +137,18 @@ type server struct {
 	db *sql.DB
 	// mu serializes every change to the database and the ZIP directory, so storage accounting, eviction and
 	// deletion never race. Bodies are read before it is taken.
-	mu      sync.Mutex
-	limits  *limiter
-	slots   chan struct{}
-	active  map[string]int
-	slotMu  sync.Mutex
-	wake    chan struct{}
-	now     func() time.Time
-	free    func() (int64, error)
-	login   login
-	readZIP func(context.Context, *os.File) (reading, error)
+	mu     sync.Mutex
+	limits *limiter
+	// automaticLimits is separate, so automatic reports can't use up a player's Ctrl+F12 reports.
+	automaticLimits *limiter
+	slots           chan struct{}
+	active          map[string]int
+	slotMu          sync.Mutex
+	wake            chan struct{}
+	now             func() time.Time
+	free            func() (int64, error)
+	login           login
+	readZIP         func(context.Context, *os.File) (reading, error)
 }
 
 func openDatabase(path string) (*sql.DB, error) {
@@ -169,7 +172,8 @@ func openServer(c config) (*server, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(8)
-	s := &server{config: c, db: db, limits: newLimiter(), slots: make(chan struct{}, partSlots),
+	s := &server{config: c, db: db, limits: newLimiter(addressPerHour, addressPerDay),
+		automaticLimits: newLimiter(automaticPerHour, automaticPerDay), slots: make(chan struct{}, partSlots),
 		active: map[string]int{}, wake: make(chan struct{}, 1), now: time.Now, readZIP: readInChild}
 	s.free = func() (int64, error) {
 		var fs syscall.Statfs_t

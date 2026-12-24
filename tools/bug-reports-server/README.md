@@ -1,7 +1,7 @@
 # Lichii bug report server
 
-Receives the ZIPs that Lichii sends when a player presses Ctrl+F12, keeps them private, reads what is in them, and
-groups reports that look like the same problem.
+Receives the ZIPs that Lichii sends when a player presses Ctrl+F12 and the small automatic reports of crashes and failed
+launches, keeps them private, reads what is in them, and groups reports that look like the same problem.
 
 It has two ports that never share routes:
 
@@ -35,6 +35,7 @@ Put these in `.env.server`, one `NAME=value` per line, without quotes.
 | `BUGREPORTS_DAILY_GIB` | 10 | New uploads in a day |
 | `BUGREPORTS_MIN_FREE_GIB` | 15 | Refuse uploads when the disk has less free space than this |
 | `BUGREPORTS_RETENTION_DAYS` | 90 | How long a report is kept |
+| `BUGREPORTS_AUTOMATIC_PER_DAY` | 2000 | Automatic reports taken in a day from everyone together. `0` turns them off |
 | `BUGREPORTS_PAUSED` | 0 | `1` refuses new reports and keeps the dashboard running |
 | `BUGREPORTS_CAPY_WEBHOOK_URL` | | Turns on "Send to Capy". See [Send problems to Capy](#send-problems-to-capy) |
 | `BUGREPORTS_CAPY_PER_DAY` | 5 | Problems sent to Capy in a day, up to 100. The day starts at midnight UTC |

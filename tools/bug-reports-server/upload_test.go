@@ -580,6 +580,9 @@ func TestAddressesStayOutOfFilesAndLogs(t *testing.T) {
 			extra.address = c.address
 			extra.create()
 		}
+		automatic := s.automatic(nil)
+		automatic.address = c.address
+		automatic.report().want(201, "")
 	}
 	s.readAll()
 	broken := guard("", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { panic(r.Header.Get("CF-Connecting-IP")) }))
@@ -628,8 +631,7 @@ func (d *discardResponse) Header() http.Header {
 func (*discardResponse) Write(p []byte) (int, error) { return len(p), nil }
 func (*discardResponse) WriteHeader(int)             {}
 
-func TestAutomaticReportsAreNotAcceptedYet(t *testing.T) {
+func TestUploadPortHasNoDashboard(t *testing.T) {
 	s := startServer(t, testConfig(t.TempDir()))
-	s.sender(nil).call("POST", "/v1/auto-reports", strings.NewReader("{}")).want(404, "not_found")
 	s.sender(nil).call("GET", "/api/v1/reports", nil).want(404, "not_found")
 }

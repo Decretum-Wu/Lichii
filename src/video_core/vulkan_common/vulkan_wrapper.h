@@ -118,8 +118,8 @@ class Exception final : public std::exception {
 public:
     /// Construct the exception with a result.
     /// @pre result != VK_SUCCESS
-    explicit Exception(VkResult result_) : result{result_} {}
-    virtual ~Exception() = default;
+    explicit Exception(VkResult result_);
+    ~Exception() override;
 
     const char* what() const noexcept override;
     VkResult GetResult() const noexcept {
