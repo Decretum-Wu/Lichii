@@ -1323,10 +1323,11 @@ std::optional<std::pair<u32, u32>> DynamicPointerSlots(const IR::Value& offset) 
 std::optional<PointerArray> TrackBindlessCbufTable(const LowAddrInfo& addr) {
     const auto find_term = [](const IR::Value& root, auto&& match) -> const IR::Inst* {
         std::vector<IR::Value> pending{root};
+        std::unordered_set<const IR::Inst*> visited;
         while (!pending.empty()) {
             const IR::Value term{pending.back()};
             pending.pop_back();
-            if (term.IsImmediate()) {
+            if (term.IsImmediate() || !visited.insert(term.InstRecursive()).second) {
                 continue;
             }
             const IR::Inst* const inst{term.InstRecursive()};
@@ -1387,6 +1388,7 @@ size_t NvnStorageBufferReserve(const IR::Program& program) {
     static constexpr size_t num_buffers{16};
     static constexpr u32 descriptors_begin{0x110};
     static constexpr u32 descriptors_end{0x610};
+    flat_set<u32> descriptors;
     for (const IR::Block* const block : program.post_order_blocks) {
         for (const IR::Inst& inst : block->Instructions()) {
             switch (inst.GetOpcode()) {
@@ -1403,15 +1405,16 @@ size_t NvnStorageBufferReserve(const IR::Program& program) {
             }
             const IR::Value index{inst.Arg(0)};
             const IR::Value offset{inst.Arg(1)};
-            if (!index.IsImmediate() ||
-                (index.U32() == 0 &&
-                 (!offset.IsImmediate() ||
-                  (offset.U32() >= descriptors_begin && offset.U32() < descriptors_end)))) {
+            if (!index.IsImmediate() || (index.U32() == 0 && !offset.IsImmediate())) {
                 return num_buffers;
+            }
+            if (index.U32() == 0 && offset.U32() >= descriptors_begin &&
+                offset.U32() < descriptors_end) {
+                descriptors.insert(offset.U32() / 0x10);
             }
         }
     }
-    return 0;
+    return (std::min)(descriptors.size(), num_buffers);
 }
 
 /// Binds the slots of a bindless constant buffer table that a load can reach, in the bindings the
