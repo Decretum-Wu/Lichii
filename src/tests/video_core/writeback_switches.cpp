@@ -12,6 +12,7 @@ TEST_CASE("Overlap write-backs stay on only for the tested titles",
     for (const RendererBackend backend : {RendererBackend::Vulkan, RendererBackend::Null}) {
         REQUIRE(WritebackDefault(DuskbloodsNetworkTestProgramId, backend));
         REQUIRE(WritebackDefault(KirbyForgottenLandNs2eProgramId, backend));
+        REQUIRE(WritebackDefault(KirbyAirRidersProgramId, backend));
         REQUIRE_FALSE(WritebackDefault(0, backend));
         REQUIRE_FALSE(WritebackDefault(0x01004D300C5AE000ULL, backend));
         // Ocarina of Time: write-backs regress Castle Town (#2038), and #818's stale-upload skip
