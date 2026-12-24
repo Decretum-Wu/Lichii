@@ -134,39 +134,6 @@ bool IsReportId(std::string_view id) {
            group(id.substr(8, 4));
 }
 
-std::string_view Channel() {
-    const std::string_view tag{Common::g_build_release_tag};
-    // An unpublished build has a build number too (tools/ci/build_label.py).
-    if (std::string_view{Common::g_build_label}.starts_with("Test build")) {
-        return "dev";
-    }
-    return tag == "nightly" ? "nightly" : tag.starts_with("build-") ? "stable" : "dev";
-}
-
-constexpr std::string_view HostOs() {
-#if defined(_WIN32)
-    return "windows";
-#elif defined(__APPLE__)
-    return "macos";
-#elif defined(__ANDROID__)
-    return "android";
-#else
-    return "linux";
-#endif
-}
-
-constexpr std::string_view HostArch() {
-#if defined(__aarch64__) || defined(_M_ARM64)
-    return "arm64";
-#elif defined(__riscv)
-    return "riscv64";
-#elif defined(__loongarch64)
-    return "loongarch64";
-#else
-    return "x86_64";
-#endif
-}
-
 void Configure(httplib::Client& client) {
     client.set_connection_timeout(15s);
     client.set_read_timeout(60s);
@@ -222,8 +189,13 @@ s64 UnixSeconds(SystemClock::time_point time) {
 /// A report as its queue file keeps it. A sent one stays as the player's list of report IDs.
 struct Entry {
     std::filesystem::path record;
+    /// For an automatic report, a name that no file has
     std::filesystem::path zip;
+    /// The ZIP's Summary, or all of an automatic report
     json summary;
+    bool automatic{};
+    /// The game's title for the player, which is not in an automatic report
+    std::string title;
     std::string key;
     std::string id;
     u64 bytes{};
@@ -245,6 +217,10 @@ struct Entry {
     json ToJson() const {
         json out = {{"version", 1},     {"id", id},         {"key", key},   {"bytes", bytes},
                     {"sha256", sha256}, {"queued", queued}, {"sent", sent}, {"summary", summary}};
+        if (automatic) {
+            out["automatic"] = true;
+            out["title"] = title;
+        }
         if (sent == 0) {
             const std::u8string path = zip.generic_u8string();
             out["zip"] = std::string{path.begin(), path.end()};
@@ -266,6 +242,8 @@ struct Entry {
             Entry entry{.record = record,
                         .zip = std::u8string{path.begin(), path.end()},
                         .summary = data.at("summary"),
+                        .automatic = data.value("automatic", false),
+                        .title = data.value("title", ""),
                         .key = data.at("key").get<std::string>(),
                         .id = data.at("id").get<std::string>(),
                         .bytes = data.at("bytes").get<u64>(),
@@ -334,6 +312,47 @@ std::vector<Entry> LoadEntries(const std::filesystem::path& directory) {
 }
 
 } // namespace
+
+std::string_view Channel() {
+    const std::string_view tag{Common::g_build_release_tag};
+    // An unpublished build has a build number too (tools/ci/build_label.py).
+    if (std::string_view{Common::g_build_label}.starts_with("Test build")) {
+        return "dev";
+    }
+    return tag == "nightly" ? "nightly" : tag.starts_with("build-") ? "stable" : "dev";
+}
+
+std::string_view HostOs() {
+#if defined(_WIN32)
+    return "windows";
+#elif defined(__APPLE__)
+    return "macos";
+#elif defined(__ANDROID__)
+    return "android";
+#else
+    return "linux";
+#endif
+}
+
+std::string_view HostArch() {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    return "arm64";
+#elif defined(__riscv)
+    return "riscv64";
+#elif defined(__loongarch64)
+    return "loongarch64";
+#else
+    return "x86_64";
+#endif
+}
+
+std::string PublishedBuildTag() {
+    const std::string_view channel = Channel();
+    return channel == "stable" ? std::string{Common::g_build_release_tag}
+           : channel == "nightly"
+               ? fmt::format("nightly-{}", std::string_view{Common::g_scm_rev}.substr(0, 10))
+               : std::string{};
+}
 
 std::string CheckedServer(std::string_view url) {
     while (url.ends_with('/')) {
@@ -423,14 +442,39 @@ std::vector<SentReport> SentReports(const std::filesystem::path& directory) {
         if (entry.sent != 0) {
             const auto game = entry.summary.find("game");
             reports.push_back({.id = entry.id,
-                               .game = game != entry.summary.end() && game->is_object()
+                               .game = entry.automatic ? entry.title
+                                       : game != entry.summary.end() && game->is_object()
                                            ? Text(*game, "title")
                                            : std::string{},
-                               .sent = SystemClock::time_point{std::chrono::seconds{entry.sent}}});
+                               .sent = SystemClock::time_point{std::chrono::seconds{entry.sent}},
+                               .automatic = entry.automatic ? entry.summary : json{}});
         }
     }
     std::ranges::sort(reports, std::ranges::greater{}, &SentReport::sent);
     return reports;
+}
+
+bool DeleteSentReport(const std::string& server, const std::filesystem::path& directory,
+                      const std::string& id) {
+    const auto entries = LoadEntries(directory);
+    const auto entry = std::ranges::find(entries, id, &Entry::id);
+    if (entry == entries.end()) {
+        // Without its key, the server's copy can't be deleted.
+        return false;
+    }
+    httplib::Client client{server};
+    Configure(client);
+    client.set_connection_timeout(5s);
+    client.set_max_timeout(10s);
+    const Reply reply = Read(
+        client.Delete("/v1/reports/" + id,
+                      httplib::Headers{{"Authorization", "Bearer " + entry->key}}));
+    // An expired report is gone too.
+    if (!reply.Ok() && reply.code != "not_found") {
+        return false;
+    }
+    entry->RemoveRecord();
+    return true;
 }
 
 class Queue::Worker {
@@ -443,6 +487,7 @@ public:
             if (entry.sent != 0) {
                 continue;
             }
+            entry.cancelled |= entry.automatic && !options.automatic;
             if (entry.cancelled && entry.id.empty()) {
                 entry.RemoveRecord();
                 continue;
@@ -480,6 +525,50 @@ public:
         changed.notify_all();
     }
 
+    bool WasReported(const AutomaticReport& report) const {
+        return std::ranges::any_of(LoadEntries(options.directory), [&](const Entry& other) {
+            return other.automatic &&
+                   other.summary.value("day", "") == report.body.value("day", "") &&
+                   SameFailure(other.summary, report.body);
+        });
+    }
+
+    std::filesystem::path AddAutomatic(AutomaticReport report) {
+        auto entry = std::make_shared<Entry>();
+        entry->automatic = true;
+        entry->title = std::move(report.title);
+        entry->summary = std::move(report.body);
+        entry->key = NewKey();
+        // A part of its own for the name. The key stays secret.
+        entry->zip = options.directory / ("auto-" + NewKey().substr(0, 16));
+        entry->record = entry->zip;
+        entry->record += ".json";
+        entry->queued = UnixSeconds(SystemClock::now());
+        if (!entry->Save()) {
+            throw std::runtime_error{"the report can't be added to the list of reports to send"};
+        }
+        auto zip = entry->zip;
+        std::scoped_lock lock{mutex};
+        entries.push_back(std::move(entry));
+        changed.notify_all();
+        return zip;
+    }
+
+    void CancelAutomatic() {
+        std::vector<std::filesystem::path> open;
+        {
+            std::scoped_lock lock{mutex};
+            for (const auto& entry : entries) {
+                if (entry->automatic) {
+                    open.push_back(entry->zip);
+                }
+            }
+        }
+        for (const auto& zip : open) {
+            Cancel(zip);
+        }
+    }
+
     void Retry(const std::filesystem::path& zip) {
         std::scoped_lock lock{mutex};
         const auto entry = Find(zip);
@@ -510,7 +599,9 @@ public:
                 entry->dropped = true;
                 entry->RemoveRecord();
             }
-            if (current == entry) {
+            // An automatic report that is on its way arrives whole, so its answer has to be seen: it
+            // has the ID to delete it with.
+            if (current == entry && !entry->automatic) {
                 interrupt = true;
                 if (client) {
                     client->stop();
@@ -832,6 +923,40 @@ private:
             "application/octet-stream"));
     }
 
+    void SendAutomatic(httplib::Client& http, const std::shared_ptr<Entry>& entry, bool expired) {
+        if (expired) {
+            Fail(entry, Update::Problem::Expired);
+            return;
+        }
+        TellSending(*entry);
+        for (;;) {
+            {
+                std::scoped_lock lock{mutex};
+                if (stopping || IsCancelPending(entry)) {
+                    return;
+                }
+            }
+            const Reply reply = Read(http.Post(
+                "/v1/auto-reports", httplib::Headers{{"Authorization", "Bearer " + entry->key}},
+                entry->summary.dump(-1, ' ', false, json::error_handler_t::replace),
+                "application/json"));
+            const std::string id = Text(reply.body, "id");
+            if (reply.Ok() && IsReportId(id)) {
+                entry->id = id;
+                Keep(*entry);
+                Finish(entry);
+                return;
+            }
+            if (reply.Ok()) {
+                Later(*entry, reply);
+                return;
+            }
+            if (!Handle(entry, reply)) {
+                return;
+            }
+        }
+    }
+
     void Send(const std::shared_ptr<Entry>& entry) {
         httplib::Client http{options.server};
         Configure(http);
@@ -873,6 +998,10 @@ private:
             } else {
                 Later(*entry, reply);
             }
+            return;
+        }
+        if (entry->automatic) {
+            SendAutomatic(http, entry, expired());
             return;
         }
         std::error_code error;
@@ -1032,6 +1161,18 @@ Queue::~Queue() {
 
 void Queue::Add(const std::filesystem::path& zip, json summary) {
     worker->Add(zip, std::move(summary));
+}
+
+bool Queue::WasReported(const AutomaticReport& report) const {
+    return worker->WasReported(report);
+}
+
+std::filesystem::path Queue::AddAutomatic(AutomaticReport report) {
+    return worker->AddAutomatic(std::move(report));
+}
+
+void Queue::CancelAutomatic() {
+    worker->CancelAutomatic();
 }
 
 void Queue::Retry(const std::filesystem::path& zip) {

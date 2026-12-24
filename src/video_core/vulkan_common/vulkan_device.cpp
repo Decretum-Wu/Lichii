@@ -23,6 +23,7 @@
 #include <fmt/format.h>
 
 #include "common/assert.h"
+#include "common/crash_record.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/literals.h"
@@ -1330,6 +1331,7 @@ void Device::ReportLoss(std::source_location location) const {
     LOG_CRITICAL(Render_Vulkan, "Device loss occurred! First seen at {}:{} ({}) on thread {}",
                  location.file_name(), location.line(), location.function_name(),
                  std::hash<std::thread::id>{}(std::this_thread::get_id()));
+    Common::CrashRecord::WriteHere(Common::CrashRecord::Kind::DeviceLost, location);
     ReportDeviceFault();
     if (nsight_aftermath_tracker) {
         // Give Nsight Aftermath time to write its dump.

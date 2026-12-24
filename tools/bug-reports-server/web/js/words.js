@@ -41,7 +41,10 @@ export function buildNote(problem) {
   return [problem.builds.count && plural(problem.builds.count, "build"), vendor && `${vendor} only`].filter(Boolean).join(", ");
 }
 
-export const HAPPENED_KIND = { crashed: "crash", froze: "freeze", stuck_at_loading: "stuck", player_report: "player" };
+export const HAPPENED_KIND = { crashed: "crash", froze: "freeze", stuck_at_loading: "stuck", failed_to_start: "launch", player_report: "player" };
+
+/** What an automatic report is about. A Ctrl+F12 report is always "player". */
+export const reportKind = (report) => ({ manual: "player", launch_failed: "launch" })[report.kind] ?? "crash";
 
 export function issueName(url) {
   const found = /^https:\/\/github\.com\/[^/]+\/([^/]+)\/(?:issues|pull)\/(\d+)$/.exec(url ?? "");

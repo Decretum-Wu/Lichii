@@ -60,8 +60,8 @@ Answer: `{"problems": [...], "total": 7, "next_offset": null}`. Each problem has
 | Field | Meaning |
 |---|---|
 | `id`, `title` | The title is generated. A person can change it |
-| `kind` | `crash`, `device_lost`, `gpu_stopped`, `out_of_memory`, `game_error`, `unreachable`, `loading`, `stuck` or `player` |
-| `happened` | The short form: `crashed`, `froze`, `stuck_at_loading` or `player_report` |
+| `kind` | `crash`, `device_lost`, `gpu_stopped`, `out_of_memory`, `game_error`, `unreachable`, `loading`, `stuck`, `launch_failed` or `player` |
+| `happened` | The short form: `crashed`, `froze`, `stuck_at_loading`, `failed_to_start` or `player_report` |
 | `reason` | Why these reports are together, in one sentence |
 | `status`, `status_at` | `new`, `investigating`, `fixed` or `ignored`, and since when |
 | `fixed_in` | Build tag, or empty |
@@ -134,7 +134,7 @@ Everything from the list, plus:
 | `failure` | The newest failure line, or `null` |
 
 `failure` is `{"report_id", "build", "os", "session", "kind", "title", "key", "line", "line_number", "thread", "frames"}`.
-`build` and `os` say which symbols the offsets need. `build` is empty when a previous session's log doesn't name its build. `session` is `current` or `previous`: which log the line is in. `frames` is `[{"module": "lichii.exe", "offset": "0x1c4e7a2"}]`, only for
+`build` and `os` say which symbols the offsets need. `build` is empty when a previous session's log doesn't name its build. `session` is `current` or `previous`: which log the line is in, or `automatic` for an automatic report, which has no log. Only that one has `build_id`, for `symbolize.py --id`. `frames` is `[{"module": "lichii.exe", "offset": "0x1c4e7a2"}]`, only for
 crashes, without function names.
 
 The problem's reports are `GET /reports?problem={id}`.

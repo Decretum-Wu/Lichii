@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -475,6 +476,59 @@ describe("sending to Capy", () => {
     await button(page, "Send to Capy").click();
     await page.getByRole("dialog", { name: "Brief for Capy" }).getByText("Today's limit of 2 sends is reached.").waitFor();
     assert.equal(calls.length, 3);
+    await done();
+  });
+});
+
+describe("automatic reports", () => {
+  let server;
+  let crash;
+  let launch;
+  before(async () => {
+    server = await startServer({ seed: false });
+    const send = async (change) => {
+      const body = { schema: 1, kind: "crash", day: new Date().toISOString().slice(0, 10), build: { tag: "nightly-0123456789", commit: "0123456789".repeat(4), channel: "nightly", id: "ab".repeat(20) },
+        platform: { os: "linux", os_version: "Ubuntu 24.04", arch: "x86_64" }, game: { program_id: "0400C3F00006E000", version: "1.4.0" }, state: "running",
+        hardware: { cpu: "AMD Ryzen 5 5600", memory_gib: 16, gpu: "NVIDIA GeForce RTX 3060", gpu_driver: "621.47", gpu_api: "1.4.312" },
+        failure: { code: "SIGSEGV", where: "", thread: "GPU", frames: [{ module: "lichii", offset: "0x1c4e7a2" }, { module: "libc.so", offset: "0x10" }] }, settings: { use_vsync: 2, mesh_shaders: false }, ...change };
+      const answer = await fetch(`${server.uploads}/v1/auto-reports`, { method: "POST", headers: { Authorization: `Bearer ${randomBytes(32).toString("base64url")}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      assert.equal(answer.status, 201, await answer.clone().text());
+      return (await answer.json()).id;
+    };
+    crash = await send({});
+    launch = await send({ kind: "launch_failed", state: "loading", failure: { code: "video_core", where: "", thread: "", frames: [] }, settings: {} });
+  });
+  after(() => server?.stop());
+
+  it("shows what they hold and asks for no ZIP, log or screenshot", async () => {
+    for (const viewport of [DESKTOP, PHONE]) {
+      const { page, done } = await open(server, `/reports/${crash}`, { viewport });
+      await page.getByRole("heading", { level: 1, name: "Crash at lichii+0x1c4e7a2" }).waitFor();
+      await page.getByText("Sent automatically").waitFor();
+      await page.getByText("AMD Ryzen 5 5600").waitFor();
+      await page.getByText("16 GiB RAM").waitFor();
+      await page.locator(".frames .hot", { hasText: "+0x1c4e7a2" }).waitFor();
+      await page.locator(".settings", { hasText: "mesh_shaders" }).waitFor();
+      assert.equal(await page.getByText("Download ZIP").count(), 0);
+      assert.equal(await page.getByText("The screenshot went with the ZIP").count(), 0);
+      await audit(page);
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/automatic-${viewport.width}.png`, fullPage: true });
+      await done();
+    }
+  });
+
+  it("lists them and shows their problems without a log", async () => {
+    const { page, done } = await open(server, "/reports");
+    assert.equal(await page.locator(".report-row", { hasText: "Automatic report" }).count(), 2);
+    for (const [id, title, what] of [[crash, "Where it crashed", "Crashed"], [launch, "Why it didn't start", "Didn't start"]]) {
+      const { problem } = await api(server, `/reports/${id}`);
+      await page.goto(`${server.url}/problems/${problem.id}`);
+      await page.getByRole("heading", { name: title }).waitFor();
+      await page.locator(".happened", { hasText: what }).first().waitFor();
+      assert.equal(await page.getByRole("button", { name: "Log from the ZIP" }).count(), 0);
+      await audit(page);
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/automatic-problem-${what}.png`, fullPage: true });
+    }
     await done();
   });
 });
