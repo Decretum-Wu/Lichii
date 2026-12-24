@@ -246,7 +246,7 @@ json FrameTimes(ToolState& state, const json& params) {
 }
 
 json FrameHistory(ToolState&, const json& params) {
-    const auto present = [&params](const char* name) -> std::optional<u64> {
+    const auto number = [&params](const char* name) -> std::optional<u64> {
         if (!params.contains(name)) {
             return std::nullopt;
         }
@@ -256,13 +256,13 @@ json FrameHistory(ToolState&, const json& params) {
         }
         return value.get<u64>();
     };
-    const std::optional<u64> first = present("first_present");
-    const std::optional<u64> last = present("last_present");
+    const std::optional<u64> first = number("first_present");
+    const std::optional<u64> last = number("last_present");
     if (first && last && *first > *last) {
         throw std::runtime_error{
             fmt::format("first_present {} is after last_present {}", *first, *last)};
     }
-    return ReadFrameHistory(first, last);
+    return ReadFrameHistory(first, last, number("session"));
 }
 
 } // Anonymous namespace
@@ -278,7 +278,7 @@ json ReadFrameTimes(u64 before, u64 after, u64 begin_ns, u64 end_ns, double refr
     for (u64 frame = after; frame >= first; --frame) {
         const u64 timestamp =
             g_nx2_present_times_ns[frame % capacity].load(std::memory_order_relaxed);
-        // The counter advances before its store; the slot can also be overwritten during a read.
+        // This read takes no lock: the slot can be overwritten meanwhile.
         if (timestamp < begin_ns || timestamp > end_ns) {
             truncated |= timestamp > end_ns;
             previous = 0;
@@ -346,32 +346,26 @@ json ReadFrameTimes(u64 before, u64 after, u64 begin_ns, u64 end_ns, double refr
             {"truncated", truncated}};
 }
 
-json ReadFrameHistory(std::optional<u64> first_present, std::optional<u64> last_present) {
+json ReadFrameHistory(std::optional<u64> first_present, std::optional<u64> last_present,
+                      std::optional<u64> session) {
     const u64 capacity = g_nx2_present_times_ns.size();
-    const auto time_of = [](u64 present) {
-        return g_nx2_present_times_ns[present % capacity].load(std::memory_order_relaxed);
-    };
-    const u64 now = g_nx2_present_count.load(std::memory_order_relaxed);
+    const GuestPresents now = ReadGuestPresents();
+    if (session && *session != now.session) {
+        throw std::runtime_error{fmt::format(
+            "session {} has ended and its present times are gone; the game now runs session {}",
+            *session, now.session)};
+    }
     const u64 kept = capacity - HISTORY_MARGIN;
-    const u64 oldest = now > kept ? now - kept + 1 : 1;
-    const u64 oldest_ns = time_of(oldest);
+    const u64 oldest = now.count > kept ? now.count - kept + 1 : 1;
     const u64 first = (std::max)(first_present.value_or(oldest), oldest);
-    const u64 newest = (std::min)(last_present.value_or(now), now);
+    const u64 newest = (std::min)(last_present.value_or(now.count), now.count);
     std::vector<u64> times;
     for (u64 present = first; present <= newest; ++present) {
-        const u64 time_ns = time_of(present);
-        // The count advances before its time is stored; until then the slot holds 0 or a time
-        // from before the oldest present kept.
-        if (time_ns == 0 || time_ns < oldest_ns) {
-            break;
-        }
-        times.push_back(time_ns);
+        times.push_back(g_nx2_present_times_ns[present % capacity].load(std::memory_order_relaxed));
     }
-    // More presents than the margin during the read, or a new session that restarted the count. The
-    // fence keeps this load after the reads of the ring.
-    std::atomic_thread_fence(std::memory_order_acquire);
-    const u64 after = g_nx2_present_count.load(std::memory_order_relaxed);
-    if (after < now || after >= oldest + capacity) {
+    // More presents than the margin during the read, or a new session that restarted the count.
+    const GuestPresents after = ReadGuestPresents();
+    if (after.session != now.session || after.count >= oldest + capacity) {
         throw std::runtime_error{"the present times were overwritten during the read; ask again"};
     }
     const u64 last = first + times.size() - 1;
@@ -380,6 +374,7 @@ json ReadFrameHistory(std::optional<u64> first_present, std::optional<u64> last_
         times.empty() ? first_present || last_present
                       : first > first_present.value_or(first) || last < last_present.value_or(last);
     return {
+        {"session", now.session},
         {"first_present", first},
         {"last_present", last},
         {"times_ns", times},
@@ -913,9 +908,14 @@ json InputReplay(ToolState& state, const json& params, const ClientGone& client_
         ParseTimedInputSteps(params.at("steps")));
     const auto picked = PickController(state);
     HID::EmulatedController* const controller = picked.first;
-    const u64 first_present = g_nx2_present_count.load(std::memory_order_relaxed) + 1;
+    const auto nanoseconds = [](std::chrono::steady_clock::time_point time) {
+        return static_cast<u64>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count());
+    };
     const auto start = std::chrono::steady_clock::now();
     const auto end = start + script->back().end;
+    // Read now: the ring may no longer hold the start when a long replay ends.
+    const GuestPresents before = ReadGuestPresents(nanoseconds(start));
     // Runs on the threads that read the controller; it only reads its own copies and the clock.
     controller->SetInputInjector([script, start] {
         return TimedInputAt(*script, std::chrono::steady_clock::now() - start);
@@ -933,15 +933,16 @@ json InputReplay(ToolState& state, const json& params, const ClientGone& client_
         }
         std::this_thread::sleep_for(2ms);
     }
-    const auto nanoseconds = [](std::chrono::steady_clock::time_point time) {
-        return std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch())
-            .count();
-    };
+    const GuestPresents played = ReadGuestPresents(nanoseconds(end));
+    if (played.session != before.session) {
+        throw std::runtime_error{"another game started during the replay; input released"};
+    }
     return {
         {"controller", picked.second},
         {"steps", script->size()},
-        {"first_present", first_present},
-        {"last_present", g_nx2_present_count.load(std::memory_order_relaxed)},
+        {"session", before.session},
+        {"first_present", before.count + 1},
+        {"last_present", played.count},
         {"start_ns", nanoseconds(start)},
         {"end_ns", nanoseconds(end)},
     };

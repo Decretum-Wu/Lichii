@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstring>
 #include <limits>
 #include <thread>
+#include <vector>
 
 #include <boost/asio.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -239,15 +241,11 @@ TEST_CASE("Debug frame history returns the exact time of each present",
     const auto part = ReadFrameHistory(u64{2}, u64{2});
     REQUIRE(part["times_ns"] == json::array({16'667'667}));
     REQUIRE(part["truncated"] == false);
-    // Present 4 is asked for before it happens, then counted before its time is stored.
+    // Present 4 is asked for before it happens.
     const auto early = ReadFrameHistory(u64{2}, u64{4});
     REQUIRE(early["last_present"] == 3);
     REQUIRE(early["truncated"] == true);
-    count = 4;
-    REQUIRE(ReadFrameHistory({}, {})["last_present"] == 3);
-    REQUIRE(ReadFrameHistory({}, {})["truncated"] == false);
-    REQUIRE(ReadFrameHistory({}, u64{4})["truncated"] == true);
-    // Nothing to return: present 4 has no time yet, and present 9 has not happened.
+    // Nothing to return: neither present has happened.
     for (const u64 missing : {u64{4}, u64{9}}) {
         const auto future = ReadFrameHistory(missing, {});
         REQUIRE(future["times_ns"].empty());
@@ -271,9 +269,88 @@ TEST_CASE("Debug frame history returns the exact time of each present",
     const auto gone = ReadFrameHistory({}, u64{100});
     REQUIRE(gone["times_ns"].empty());
     REQUIRE(gone["truncated"] == true);
-    // A counted present whose timestamp store is pending still holds the previous lap's value.
-    ring[5000 % ring.size()] = (5000 - ring.size()) * 1'000'000;
-    REQUIRE(ReadFrameHistory({}, {})["last_present"] == 4999);
+}
+
+TEST_CASE("A new game session starts the present times over", "[core][nx2_debug_server]") {
+    SCOPE_EXIT {
+        Core::ResetGuestPresents();
+    };
+    using Core::Nx2Debug::ReadFrameHistory;
+    Core::ResetGuestPresents();
+    for (int present = 0; present < 3; ++present) {
+        Core::RecordGuestPresent();
+    }
+    const auto old = ReadFrameHistory({}, {});
+    const u64 session = old["session"].get<u64>();
+    REQUIRE(old["times_ns"].size() == 3);
+    REQUIRE(ReadFrameHistory(u64{1}, u64{3}, session) == old);
+
+    Core::ResetGuestPresents();
+    // The old times are still in the ring, but no present of the new session has them.
+    REQUIRE(ReadFrameHistory({}, {})["times_ns"].empty());
+    Core::RecordGuestPresent();
+    const auto fresh = ReadFrameHistory({}, {});
+    REQUIRE(fresh["session"].get<u64>() > session);
+    REQUIRE(fresh["last_present"] == 1);
+    REQUIRE(fresh["times_ns"].size() == 1);
+    REQUIRE(fresh["times_ns"].front().get<u64>() >= old["times_ns"].back().get<u64>());
+    REQUIRE(ReadFrameHistory({}, {}, fresh["session"].get<u64>()) == fresh);
+    REQUIRE_THROWS_AS(ReadFrameHistory(u64{1}, u64{1}, session), std::runtime_error);
+}
+
+TEST_CASE("Presents from two threads have their times in order", "[core][nx2_debug_server]") {
+    SCOPE_EXIT {
+        Core::ResetGuestPresents();
+    };
+    Core::ResetGuestPresents();
+    const auto present = [] {
+        for (int i = 0; i < 2000; ++i) {
+            Core::RecordGuestPresent();
+        }
+    };
+    std::thread other{present};
+    present();
+    other.join();
+    const auto history = Core::Nx2Debug::ReadFrameHistory({}, {});
+    const auto times = history["times_ns"].get<std::vector<u64>>();
+    REQUIRE(times.size() == 4000);
+    REQUIRE(std::ranges::is_sorted(times));
+    REQUIRE(history["truncated"] == false);
+}
+
+TEST_CASE("A replay's presents are those from its start up to its end",
+          "[core][nx2_debug_server]") {
+    auto& count = Core::g_nx2_present_count;
+    auto& ring = Core::g_nx2_present_times_ns;
+    SCOPE_EXIT {
+        Core::ResetGuestPresents();
+        for (auto& timestamp : ring) {
+            timestamp.store(0);
+        }
+    };
+    Core::ResetGuestPresents();
+    const auto before = [](u64 time_ns) { return Core::ReadGuestPresents(time_ns).count; };
+    REQUIRE(before(1'000) == 0);
+    ring[1] = 1'000;
+    ring[2] = 2'000;
+    ring[3] = 3'000;
+    count = 3;
+    REQUIRE(Core::ReadGuestPresents().count == 3);
+    // input_replay reports before(start) + 1 to before(end). From 1000 to 3000: presents 1 and 2,
+    // as the input is held at its start and no longer at its end.
+    REQUIRE(before(1'000) + 1 == 1);
+    REQUIRE(before(3'000) == 2);
+    // From 2001 to 2999: none, so the last is one below the first.
+    REQUIRE(before(2'001) + 1 == 3);
+    REQUIRE(before(2'999) == 2);
+    // The end is found after the ring was filled again, as long as it is still in there.
+    for (u64 present = 1; present <= 5000; ++present) {
+        ring[present % ring.size()] = present * 1'000;
+    }
+    count = 5000;
+    REQUIRE(before(4'000'000) == 3999);
+    REQUIRE(before((5000 - ring.size() + 1) * 1'000 + 1) == 5000 - ring.size() + 1);
+    REQUIRE_THROWS_AS(before(1'000), std::runtime_error);
 }
 
 TEST_CASE("Debug server requests map to handlers", "[core][nx2_debug_server]") {

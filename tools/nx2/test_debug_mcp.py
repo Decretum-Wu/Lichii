@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import os
+import select
 import socket
 import subprocess
 import sys
@@ -32,6 +33,7 @@ class FakeEmulator:
         self.port = self.listener.getsockname()[1]
         self.capture_dir = capture_dir
         self.requests = []
+        self.hang_up = None  # "unanswered" or "answered": close the connection at the next request
         threading.Thread(target=self.serve, daemon=True).start()
 
     def answer(self, request):
@@ -41,7 +43,7 @@ class FakeEmulator:
         if method == "frame_times":
             return {"result": {"frames": 2, "intervals_ms": [16.7, 33.3], "truncated": False}}
         if method == "frame_history":
-            return {"result": {"first_present": 7, "last_present": 8,
+            return {"result": {"session": 5, "first_present": 7, "last_present": 8,
                                "times_ns": [1000, 16667667], "truncated": False}}
         if method == "screenshot":
             return {"result": {"width": 1280, "height": 720, "png_base64": PNG}}
@@ -57,8 +59,9 @@ class FakeEmulator:
         if method in ("input", "input_sequence"):
             return {"result": {"controller": "player1", "frames": 3}}
         if method == "input_replay":
-            return {"result": {"controller": "player1", "steps": 2, "first_present": 7,
-                               "last_present": 8, "start_ns": 900, "end_ns": 16667700}}
+            return {"result": {"controller": "player1", "steps": 2, "session": 5,
+                               "first_present": 7, "last_present": 8, "start_ns": 900,
+                               "end_ns": 16667700}}
         return {"error": f"unknown method \"{method}\""}
 
     def serve(self):
@@ -71,9 +74,14 @@ class FakeEmulator:
                 for line in stream:
                     request = json.loads(line)
                     self.requests.append(request)
+                    hang_up, self.hang_up = self.hang_up, None
+                    if hang_up == "unanswered":
+                        break
                     response = {"id": request["id"], **self.answer(request)}
                     stream.write(json.dumps(response).encode() + b"\n")
                     stream.flush()
+                    if hang_up == "answered":
+                        break
 
     def close(self):
         self.listener.close()
@@ -132,7 +140,7 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(debug_mcp.default_timeout("capture_frame", {}), 120)
 
     def test_frame_history_is_forwarded(self):
-        arguments = {"first_present": 7, "last_present": 8}
+        arguments = {"first_present": 7, "last_present": 8, "session": 5}
         result = self.call("frame_history", arguments)
         self.assertFalse(result["isError"])
         self.assertEqual(json.loads(result["content"][0]["text"])["times_ns"], [1000, 16667667])
@@ -213,6 +221,28 @@ class AdapterTest(unittest.TestCase):
         self.adapter.emulator.sock.close()
         self.adapter.emulator.sock = None
         self.assertFalse(self.call("status")["isError"])
+
+    def test_input_is_never_sent_twice(self):
+        for method in debug_mcp.INPUT_METHODS:
+            self.fake.requests.clear()
+            self.fake.hang_up = "unanswered"
+            result = self.call(method, {"frames": 1} if method == "input" else {"steps": []})
+            self.assertTrue(result["isError"])
+            self.assertIn("unknown whether", result["content"][0]["text"])
+            self.assertEqual([request["method"] for request in self.fake.requests], [method])
+        # A read is sent again.
+        self.fake.requests.clear()
+        self.fake.hang_up = "unanswered"
+        self.assertFalse(self.call("status")["isError"])
+        self.assertEqual(len(self.fake.requests), 2)
+
+    def test_input_reconnects_when_the_connection_closed_before_it(self):
+        self.fake.hang_up = "answered"
+        self.assertFalse(self.call("status")["isError"])
+        self.assertTrue(select.select([self.adapter.emulator.sock], [], [], 5)[0])
+        self.fake.requests.clear()
+        self.assertFalse(self.call("input_replay", {"steps": [{"seconds": 1}]})["isError"])
+        self.assertEqual(len(self.fake.requests), 1)
 
     def test_missing_emulator_explains_how_to_start_it(self):
         self.fake.close()

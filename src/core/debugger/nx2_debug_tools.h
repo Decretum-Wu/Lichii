@@ -117,9 +117,10 @@ struct TimedInputStep {
 /// The steady-clock time of each guest present from first_present (default: the oldest kept) to
 /// last_present (default: the newest). truncated is set when a present asked for is missing: no
 /// longer kept, or not presented yet. Safe while the game presents; throws std::runtime_error when
-/// presents overtook the read.
+/// presents overtook the read, or when the game session is not the one asked for.
 [[nodiscard]] nlohmann::json ReadFrameHistory(std::optional<u64> first_present,
-                                              std::optional<u64> last_present);
+                                              std::optional<u64> last_present,
+                                              std::optional<u64> session = std::nullopt);
 
 /// A PNG and its size.
 struct Png {

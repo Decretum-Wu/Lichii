@@ -170,7 +170,7 @@ to 0.1 ms. With fewer than two presents, statistics are zero and the interval li
 Only available samples from the 4096-timestamp ring are used; overflow sets `truncated: true`.
 For example: `{"method":"frame_times","params":{"seconds":5,"refresh_hz":60}}`.
 
-**`frame_history`** `{first_present?, last_present?}` answers at once with `times_ns`, the
+**`frame_history`** `{first_present?, last_present?, session?}` answers at once with `times_ns`, the
 steady-clock time in nanoseconds of each guest present from `first_present` (default: the oldest
 kept) to `last_present` (default: the newest), both included. Present numbers are those `status`
 and the input tools report. The result's `first_present` and `last_present` name the range it
@@ -181,6 +181,9 @@ left out because presents that arrive during the read overwrite them first. `fra
 for its window on the server thread, so it cannot measure while an input call runs, rounds its
 interval list to 0.1 ms and leaves out the intervals that cross the window's edges. For a stretch
 of N presents, `frame_history` from the one before it to the one after it has all N + 1 intervals.
+Every game counts its presents from 1 again, so the result also has `session`, a number that
+differs for every game started. Send back the `session` of an earlier answer, and the call fails if
+another game has started since, instead of returning that game's presents.
 
 **`screenshot`** `{height?, save?, timeout_s?}`. It requests a 16:9 layout from
 `Layout::DefaultFrameLayout`, and the renderer blits the presented framebuffers into it. The
@@ -397,14 +400,14 @@ for 300 frames covers half the distance at 60 fps that it covers at 30 fps, so w
 the same route in the same time. In a game that moves a fixed distance per frame,
 `input_sequence` is the right one. The game sees a step only if it reads its input during it, so
 hold a press for longer than the slowest frame you expect. The clock keeps running while the game
-is paused or loading. The result has `first_present` and `last_present`, the presents counted
-during the replay, and `start_ns` and `end_ns`, its start and end on the clock `frame_history`
-uses. If no frame was presented meanwhile, `last_present` is one below `first_present`. To time a
-route:
+is paused or loading. The result has `start_ns` and `end_ns`, the replay's start and end on the
+clock `frame_history` uses, and `first_present` and `last_present`, the presents from `start_ns` up
+to but not including `end_ns`, like the input itself. If there was none, `last_present` is one below
+`first_present`. `session` is the one `frame_history` takes. To time a route:
 
 ```
 {"method":"input_replay","params":{"steps":[{"left_stick":[0,1],"seconds":5},{"buttons":["B"],"seconds":0.2},{"seconds":1}]}}
-{"method":"frame_history","params":{"first_present":<first_present - 1>}}
+{"method":"frame_history","params":{"first_present":<first_present - 1>,"session":<session>}}
 ```
 
 Requests run one at a time, so `frame_history` can be asked only after the replay. Split a route
@@ -417,7 +420,9 @@ exact frame even before the handler removes it. The handler removes it on every 
 end); when the game shuts down; and when the client disconnects. The
 transport gives every handler a `ClientGone` probe, a non-blocking peek at the request's socket
 (`nx2_debug_server.cpp`), which the wait polls every 2 ms. The adapter waits as long as the
-emulator's default timeout, so it does not drop a long sequence early.
+emulator's default timeout, so it does not drop a long sequence early. It repeats other requests
+once when the connection breaks, but never an input call that it has sent: the game may have had
+that input already, and the error says so.
 
 Use it when the owner has put the controller down: injected buttons add to whatever the owner
 presses. For an A/B test, run the same `input_sequence` from the same spot under each variant
