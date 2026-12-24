@@ -298,8 +298,7 @@ FormatInfo SurfaceFormat(const Device& device, FormatType format_type, bool with
     VkFormatFeatureFlags usage{};
     switch (format_type) {
     case FormatType::Buffer:
-        usage =
-            VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT;
+        usage = TexelBufferFeatures(device, storage);
         break;
     case FormatType::Linear:
     case FormatType::Optimal:
@@ -315,6 +314,13 @@ FormatInfo SurfaceFormat(const Device& device, FormatType format_type, bool with
         break;
     }
     return {device.GetSupportedFormat(tuple.format, usage, format_type), attachable, storage};
+}
+
+VkFormatFeatureFlags TexelBufferFeatures(const Device& device, bool storage) {
+    // Without maintenance5 a view has every usage of its buffer, storage included.
+    const bool needs_storage = storage || !device.IsKhrMaintenance5Supported();
+    return VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT |
+           (needs_storage ? VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT : 0);
 }
 
 VkShaderStageFlagBits ShaderStage(Shader::Stage stage) {

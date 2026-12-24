@@ -46,6 +46,9 @@ struct FormatInfo {
 [[nodiscard]] FormatInfo SurfaceFormat(const Device& device, FormatType format_type, bool with_srgb,
                                        PixelFormat pixel_format);
 
+/// Features a texel buffer's format needs; storage tells whether the guest format can be written.
+[[nodiscard]] VkFormatFeatureFlags TexelBufferFeatures(const Device& device, bool storage);
+
 VkShaderStageFlagBits ShaderStage(Shader::Stage stage);
 
 VkPrimitiveTopology PrimitiveTopology(const Device& device, Maxwell::PrimitiveTopology topology);

@@ -394,6 +394,15 @@ Buffer::TexelView Buffer::View(VkDeviceSize offset, VkDeviceSize size, VkFormat 
     if (TexelView found = views.Find(offset, size, static_cast<u32>(format), stamp)) {
         return found;
     }
+    const VkBufferUsageFlags2CreateInfoKHR sampled_usage{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_USAGE_FLAGS_2_CREATE_INFO_KHR,
+        .pNext = nullptr,
+        .usage = VK_BUFFER_USAGE_2_UNIFORM_TEXEL_BUFFER_BIT_KHR,
+    };
+    const bool sampled_only =
+        device->IsKhrMaintenance5Supported() &&
+        !device->IsFormatSupported(format, VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT,
+                                   FormatType::Buffer);
     VkResult result = VK_SUCCESS;
     // A failed creation sweeps as well and retries once. Once the driver's view table is full, this
     // is the only place the views the GPU has finished get dropped; without it the failure latches
@@ -402,7 +411,7 @@ Buffer::TexelView Buffer::View(VkDeviceSize offset, VkDeviceSize size, VkFormat 
         try {
             auto view = device->GetLogical().CreateBufferView({
                 .sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
-                .pNext = nullptr,
+                .pNext = sampled_only ? &sampled_usage : nullptr,
                 .flags = 0,
                 .buffer = *buffer,
                 .format = format,
@@ -752,10 +761,10 @@ void BufferCacheRuntime::BindTextureBuffer(Buffer& buffer, u32 offset, u32 size,
     if (format == VideoCore::Surface::PixelFormat::Invalid) {
         format = VideoCore::Surface::PixelFormat::R8_UNORM;
     }
-    const auto host_format =
-        MaxwellToVK::SurfaceFormat(device, FormatType::Buffer, false, format).format;
-    constexpr VkFormatFeatureFlags features =
-        VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
+    const auto format_info = MaxwellToVK::SurfaceFormat(device, FormatType::Buffer, false, format);
+    const VkFormat host_format = format_info.format;
+    const VkFormatFeatureFlags features =
+        MaxwellToVK::TexelBufferFeatures(device, format_info.storage);
     const u32 block_size = vkuFormatTexelBlockSize(host_format);
     const u32 texels_per_block = vkuFormatTexelsPerBlock(host_format);
     const auto alignment = device.GetTexelBufferOffsetAlignment(
