@@ -2459,6 +2459,21 @@ TEST_CASE("A Xenoblade Switch 2 render target reads back in the order its saves 
     REQUIRE(loaded);
     CHECK(Access::Info(*f.cache, loaded).native_tiling == native);
     CHECK_FALSE(Access::Info(*f.cache, loaded).maxwell_gob_layout);
+    std::vector<u8> sampled(drawn.size());
+    f.runtime.inspect_upload = [&](std::span<const u8> data, auto copies) {
+        for (const auto& copy : copies) {
+            for (u32 y = 0; y < copy.image_extent.height; ++y) {
+                const auto row = data.subspan(copy.buffer_offset + y * copy.buffer_row_length * 4,
+                                              copy.image_extent.width * 4);
+                const size_t texel = (copy.image_offset.y + y) * width + copy.image_offset.x;
+                std::ranges::copy(row, sampled.begin() + texel * 4);
+            }
+        }
+    };
+    const auto uploads = f.runtime.uploaded.size();
+    Access::PrepareRead(*f.cache, loaded);
+    CHECK(f.runtime.uploaded.size() == uploads + 1);
+    CHECK(std::ranges::equal(sampled, drawn));
 }
 
 TEST_CASE("Xenoblade Switch 2 preserves native-order provenance across DMA, blits, flushes, and CPU writes",
