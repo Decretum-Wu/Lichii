@@ -4966,7 +4966,6 @@ void MainWindow::InstallFilesToNAND(u64 program_id) {
 
     install_progress = new QProgressDialog(QString{}, tr("Cancel"), 0, total_size, this);
     install_progress->setWindowFlags(windowFlags() & ~Qt::WindowMaximizeButtonHint);
-    install_progress->setAttribute(Qt::WA_DeleteOnClose, true);
     install_progress->setFixedWidth(installDialog.GetMinimumWidth() + 40);
     install_progress->show();
 
@@ -5029,7 +5028,10 @@ void MainWindow::InstallFilesToNAND(u64 program_id) {
         --remaining;
     }
 
+    // Not WA_DeleteOnClose: closing the window cancels the install, which reads it until it ends.
+    // Progress still queued from the worker is delivered before the deletion.
     install_progress->close();
+    install_progress->deleteLater();
 
     if (detected_base_install) {
         QMessageBox::warning(
