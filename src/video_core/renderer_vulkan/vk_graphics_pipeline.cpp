@@ -918,6 +918,11 @@ GraphicsPipeline::GraphicsPipeline(
     if (IsMeshPipeline()) {
         block(DeltaBlocker::Mesh);
     }
+    samples_rect_textures = std::ranges::any_of(
+        stage_infos, [](const Shader::Info& info) { return !info.rect_textures.empty(); });
+    if (samples_rect_textures) {
+        block(DeltaBlocker::RectTextures);
+    }
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
         const Shader::Info& info = stage_infos[stage];
         u32& handles = handle_constant_buffers[stage];
@@ -3391,6 +3396,16 @@ void GraphicsPipeline::KeepImageDescriptors(size_t stage, size_t first_entry) {
                                 static_cast<u32>(end_entry - first_entry)};
     kept_image_entries.insert(kept_image_entries.end(), entries + first_entry,
                               entries + end_entry);
+}
+
+bool GraphicsPipeline::RectTexturesChanged(const Tegra::Engines::Maxwell3D& engine,
+                                           Tegra::MemoryManager& memory) const {
+    for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+        if (VideoCommon::RectTexturesChanged(stage_infos[stage], engine, memory, stage)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool GraphicsPipeline::CheckDepthFeedbackLoop(

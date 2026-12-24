@@ -580,6 +580,13 @@ public:
     u32 bank;
 };
 
+/// Whether a texture that a stage's translation samples at pixel coordinates (it was a rectangle
+/// then, Shader::Info::rect_textures) is bound to one with normalized coordinates now. The null
+/// texture doesn't count.
+[[nodiscard]] bool RectTexturesChanged(const Shader::Info& info,
+                                       const Tegra::Engines::Maxwell3D& maxwell3d,
+                                       Tegra::MemoryManager& gpu_memory, size_t stage);
+
 /// Throws ComputeHandleBankError when a compute program's texture or image descriptor reads its
 /// handle from a constant buffer past the eight compute has (KeplerCompute::NumConstBuffers): the
 /// pipeline reads the handle from that bank of the launch's eight at dispatch time.

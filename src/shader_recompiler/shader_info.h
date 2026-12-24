@@ -428,6 +428,9 @@ struct Info {
     /// and storage buffer words (see EvaluateHandleProgram), evaluated for each draw.
     std::vector<std::vector<u32>> handle_programs;
     ImageDescriptors image_descriptors;
+    /// Textures sampled at pixel coordinates, as their headers were rectangles at translation. A
+    /// draw can bind a normalized one instead (see VideoCommon::RectTexturesChanged).
+    std::vector<TextureDescriptor> rect_textures;
 
     bool operator==(const Info&) const = default;
 };

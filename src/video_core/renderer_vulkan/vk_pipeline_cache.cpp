@@ -1262,6 +1262,39 @@ void PipelineCache::SaveUsedPipelines() {
 }
 
 GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool key_unchanged) {
+    GraphicsPipeline* const pipeline{LookupGraphicsPipeline(key_unchanged)};
+    if (pipeline != nullptr && pipeline->SamplesRectTextures()) [[unlikely]] {
+        last_lookup_kept = false;
+        return PipelineForRectTextures(pipeline);
+    }
+    return pipeline;
+}
+
+GraphicsPipeline* PipelineCache::PipelineForRectTextures(GraphicsPipeline* pipeline) {
+    // One more translation per set of textures that changed; the limit is only a safeguard.
+    constexpr u32 MaxTranslations = 4;
+    for (u32 depth = 1; pipeline->RectTexturesChanged(*maxwell3d, *gpu_memory); ++depth) {
+        if (pipeline->OtherCoordinates() == nullptr) {
+            if (depth >= MaxTranslations || pipeline->OtherCoordinatesFailed()) {
+                break;
+            }
+            LOG_INFO(Render_Vulkan,
+                     "Translating graphics pipeline {:016x} again: a texture it samples at pixel "
+                     "coordinates has normalized ones now",
+                     graphics_key.Hash());
+            pipeline->SetOtherCoordinates(CreateGraphicsPipeline(nullptr, false));
+            if (pipeline->OtherCoordinates() == nullptr) {
+                break;
+            }
+            pipeline->OtherCoordinates()->SetDepthFeedback(CurrentDepthFeedback());
+        }
+        pipeline = pipeline->OtherCoordinates();
+        pipeline->MarkUsed(frame_count);
+    }
+    return pipeline->IsBuilt() ? pipeline : BuiltPipeline(pipeline);
+}
+
+GraphicsPipeline* PipelineCache::LookupGraphicsPipeline(bool key_unchanged) {
     VideoCommon::GpuSplit::BackOwned("PipelineCache::CurrentGraphicsPipeline");
 
     if (VideoCommon::GpuSplit::TracksGraphicsLookups()) {
