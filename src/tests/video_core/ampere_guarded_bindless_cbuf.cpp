@@ -253,3 +253,30 @@ TEST_CASE("Ampere bindless constant buffer tables bind the slots an index can re
         }
     }
 }
+
+TEST_CASE("Ampere bindless constant buffer tables leave bindings to the NVN storage buffers",
+          "[video_core][ampere]") {
+    // A dynamic read of bank 0 binds the 16 NVN storage buffers as well.
+    auto read = TableRead(3, PointerOffset);
+    read[1] = Instruction{{0x02087b82, 0x00000500, 0x00000800, 0}}; // LDC R8, c[0x0][R2+0x14]
+    std::vector<Instruction> code(read.begin(), read.end());
+    code.push_back(Exit);
+    const auto lowered = LowerToMaxwell(code);
+    INFO(std::string{lowered.error});
+    REQUIRE(static_cast<bool>(lowered));
+    for (const u32 limit : {16U, 24U, 64U}) {
+        INFO("limit " << limit);
+        Shader::ObjectPool<IR::Inst> inst_pool{8192};
+        Shader::ObjectPool<IR::Block> block_pool{32};
+        const IR::Program program = Translate(lowered.instructions,
+                                              {.min_ssbo_alignment = 16,
+                                               .max_per_stage_descriptor_storage_buffers = limit,
+                                               .support_int64 = true},
+                                              inst_pool, block_pool);
+        const auto& buffers = program.info.storage_buffers_descriptors;
+        const auto tables = std::ranges::count_if(
+            buffers, [](const auto& buffer) { return buffer.is_bindless_cbuf; });
+        CHECK(tables == std::min(limit - 16, 16U));
+        CHECK(buffers.size() - tables == 16);
+    }
+}

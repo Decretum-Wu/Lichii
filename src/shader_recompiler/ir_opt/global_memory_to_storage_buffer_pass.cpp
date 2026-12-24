@@ -159,6 +159,8 @@ struct StorageInfo {
     StorageBufferSet counted;
     /// The backend can route global accesses among bound buffers (needs 64-bit integers).
     bool can_route{};
+    /// Free bindings that bindless constant buffer tables leave to AddNVNStorageBuffers
+    size_t nvn_reserve{};
     small_vector<StorageBufferAddr, 8> table_candidates;
     /// Buffers a store or atomic that stayed global may write to (at run time, at any offset)
     StorageBufferSet unbounded_writes;
@@ -1370,15 +1372,46 @@ std::optional<PointerArray> TrackBindlessCbufTable(const LowAddrInfo& addr) {
         return IR::BreadthFirstSearch(inst->Arg(0), is_descriptor) ? inst : nullptr;
     })};
     const auto slots{DynamicPointerSlots(descriptor->Arg(1))};
-    // A dynamic read of bank 0 also binds the 16 NVN storage buffers (AddNVNStorageBuffers), which
-    // the free bindings do not account for.
-    if (!high || !slots || descriptor->Arg(0).U32() == 0) {
+    if (!high || !slots) {
         return std::nullopt;
     }
     return PointerArray{
         .first{.index = descriptor->Arg(0).U32(), .offset = slots->first, .is_bindless_cbuf = true},
         .stride = slots->second,
     };
+}
+
+/// The most storage buffers AddNVNStorageBuffers can add to a program that keeps a global access: it
+/// binds the NVN descriptors in bank 0 that the program may read (see CheckCBufNVN).
+size_t NvnStorageBufferReserve(const IR::Program& program) {
+    static constexpr size_t num_buffers{16};
+    static constexpr u32 descriptors_begin{0x110};
+    static constexpr u32 descriptors_end{0x610};
+    for (const IR::Block* const block : program.post_order_blocks) {
+        for (const IR::Inst& inst : block->Instructions()) {
+            switch (inst.GetOpcode()) {
+            case IR::Opcode::GetCbufU8:
+            case IR::Opcode::GetCbufS8:
+            case IR::Opcode::GetCbufU16:
+            case IR::Opcode::GetCbufS16:
+            case IR::Opcode::GetCbufU32:
+            case IR::Opcode::GetCbufF32:
+            case IR::Opcode::GetCbufU32x2:
+                break;
+            default:
+                continue;
+            }
+            const IR::Value index{inst.Arg(0)};
+            const IR::Value offset{inst.Arg(1)};
+            if (!index.IsImmediate() ||
+                (index.U32() == 0 &&
+                 (!offset.IsImmediate() ||
+                  (offset.U32() >= descriptors_begin && offset.U32() < descriptors_end)))) {
+                return num_buffers;
+            }
+        }
+    }
+    return 0;
 }
 
 /// Binds the slots of a bindless constant buffer table that a load can reach, in the bindings the
@@ -1402,7 +1435,7 @@ bool CollectBindlessCbufTable(IR::Inst& inst, const PointerArray& table, Storage
             break;
         }
         if (!info.set.contains(buffer) && !info.counted.contains(buffer)) {
-            if (info.table_used == info.table_budget) {
+            if (info.table_used + info.nvn_reserve >= info.table_budget) {
                 all_bound = false;
                 break;
             }
@@ -2690,6 +2723,7 @@ void GlobalMemoryToStorageBufferPass(Environment& env, IR::Program& program,
     // Without 64-bit integers the backend cannot route global accesses among bound buffers.
     info.bind_competing_loaded = host_info.support_int64;
     info.can_route = host_info.support_int64;
+    info.nvn_reserve = NvnStorageBufferReserve(program);
     info.iterator_words = CollectIteratorWords(program);
     info.atomic_pointers = CollectAtomicPointers(program);
     const auto collect = [&] {
@@ -2713,6 +2747,7 @@ void GlobalMemoryToStorageBufferPass(Environment& env, IR::Program& program,
         paired.atomic_pointers = std::move(info.atomic_pointers);
         paired.bind_competing_loaded = false;
         paired.can_route = info.can_route;
+        paired.nvn_reserve = info.nvn_reserve;
         info = std::move(paired);
         collect();
     }
@@ -2723,6 +2758,7 @@ void GlobalMemoryToStorageBufferPass(Environment& env, IR::Program& program,
         with_tables.atomic_pointers = info.atomic_pointers;
         with_tables.bind_competing_loaded = info.bind_competing_loaded;
         with_tables.can_route = info.can_route;
+        with_tables.nvn_reserve = info.nvn_reserve;
         with_tables.tables_enabled = true;
         with_tables.table_budget = max_ssbos - info.set.size();
         with_tables.counted = info.set;
