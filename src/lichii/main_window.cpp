@@ -4970,6 +4970,10 @@ void MainWindow::InstallFilesToNAND(u64 program_id) {
     install_progress->show();
 
     for (const QString& file : files) {
+        // An install removes the installed version of its title before it copies anything.
+        if (install_progress->wasCanceled()) {
+            break;
+        }
         install_progress->setWindowTitle(
             tr("Installing %1 of %2").arg(files.size() - remaining + 1).arg(files.size()));
         install_progress->setLabelText(QFileInfo(file).fileName());
