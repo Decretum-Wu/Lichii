@@ -266,6 +266,7 @@ Result ILibraryAppletAccessor::Unknown170(OutCopyHandle<Kernel::KReadableEvent> 
 
 void ILibraryAppletAccessor::FrontendExecute() {
     if (m_applet->frontend) {
+        m_applet->frontend->HoldPicture();
         m_applet->frontend->Initialize();
         m_applet->frontend->Execute();
     }
@@ -273,6 +274,7 @@ void ILibraryAppletAccessor::FrontendExecute() {
 
 void ILibraryAppletAccessor::FrontendExecuteInteractive() {
     if (m_applet->frontend) {
+        m_applet->frontend->HoldPicture();
         m_applet->frontend->ExecuteInteractive();
         m_applet->frontend->Execute();
     }

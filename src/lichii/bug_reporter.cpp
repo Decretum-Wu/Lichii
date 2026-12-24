@@ -12,6 +12,7 @@
 #include <QSysInfo>
 #include <QUrl>
 #include <QWidget>
+#include <QWindow>
 #include <QtConcurrentRun>
 
 #include "common/crash_record.h"
@@ -25,6 +26,9 @@
 
 using BugReports::Update;
 using Core::Nx2Debug::BugBundle;
+using Core::Nx2Debug::FreezeEvent;
+using Core::Nx2Debug::FreezeKind;
+using Core::Nx2Debug::FreezeWatch;
 
 namespace {
 
@@ -66,6 +70,24 @@ BugReporter::BugReporter(Core::System& system_, QWidget* area_, QWidget* window_
         QDesktopServices::openUrl(QUrl::fromLocalFile(
             QString::fromStdU16String(BugBundle::DefaultDirectory().generic_u16string())));
     });
+    connect(card, &BugReportCard::ReportRequested, this, &BugReporter::Open);
+    if (BugReports::WatchesForFreezes()) {
+        freeze_watch = std::make_unique<FreezeWatch>([this](const FreezeWatch::Notice& notice) {
+            QMetaObject::invokeMethod(
+                this, [this, notice] { OnFreeze(notice); }, Qt::QueuedConnection);
+        });
+        connect(&heartbeat, &QTimer::timeout, this, [this] {
+            freeze_watch->Beat();
+            // The compositor may not take pictures of a window that nobody sees.
+            const QWindow* const game = area->window()->windowHandle();
+            if (area->window()->isMinimized() || !game || !game->isExposed()) {
+                hidden_window.Begin();
+            } else {
+                hidden_window.End();
+            }
+        });
+        heartbeat.start(1000);
+    }
     if (server.empty()) {
         return;
     }
@@ -180,6 +202,9 @@ void BugReporter::StopCapture() {
 }
 
 void BugReporter::Close() {
+    heartbeat.stop();
+    hidden_window.End();
+    freeze_watch.reset();
     if (dialog) {
         dialog->reject();
     }
@@ -465,6 +490,41 @@ void BugReporter::DeleteAutomaticReport(AutomaticReportView* view, const QString
             [view, watcher] { view->SetDeleted(watcher->result()); });
     watcher->setFuture(QtConcurrent::run(BugReports::DeleteSentReport, BugReports::BuiltInServer(),
                                          BugReports::DefaultQueueDirectory(), id.toStdString()));
+}
+
+void BugReporter::OnFreeze(const FreezeWatch::Notice& notice) {
+    const FreezeEvent& event = notice.event;
+    if (event.kind == FreezeKind::UiFreeze) {
+        return;
+    }
+    const bool shown_before = event.kind == FreezeKind::Freeze;
+    switch (event.what) {
+    case FreezeEvent::What::Began: {
+        if (told_stuck == notice.session_start_ns || dialog || writing || shown ||
+            card->isVisible()) {
+            return;
+        }
+        told_stuck = notice.session_start_ns;
+        const QString game = QString::fromStdString(facts.game_title);
+        const int seconds = static_cast<int>(event.waited_ns / 1'000'000'000);
+        card->ShowStuck(game.isEmpty() ? tr("The game looks stuck")
+                                       : tr("%1 looks stuck").arg(game),
+                        tr("It has shown nothing new for %1 seconds. You can keep waiting, close "
+                           "the game or report it.")
+                            .arg(seconds));
+        return;
+    }
+    case FreezeEvent::What::Recovered:
+        card->ShowMovesAgain(shown_before ? tr("It’s running again")
+                                          : tr("It started after all"),
+                             shown_before ? tr("Nothing was sent.")
+                                          : tr("Some games take long the first time. Nothing was "
+                                               "sent."));
+        return;
+    case FreezeEvent::What::Ended:
+        card->HideStuck();
+        return;
+    }
 }
 
 void BugReporter::OnAutomaticUpdate(const Update& update) {

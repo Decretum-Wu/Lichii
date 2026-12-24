@@ -22,6 +22,10 @@ namespace BugReports {
 /// addresses of another build can't be read.
 bool CanReportAutomatically();
 
+/// Whether this build watches for freezes. Stable ones don't until the nightlies have shown how
+/// often the watch is wrong.
+bool WatchesForFreezes();
+
 struct SessionFacts {
     /// Whether a game starts or runs. Homebrew can do that without a program ID.
     bool in_game{};

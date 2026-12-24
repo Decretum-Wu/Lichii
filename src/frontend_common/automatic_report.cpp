@@ -107,7 +107,7 @@ constexpr auto ThreadNames = std::to_array<std::string_view>({
     "main", "AudioManager", "AudioRenderSystemManager", "BugReportUpload", "CPUCore_0",
     "CPUCore_1", "CPUCore_2", "CPUCore_3", "CPUThread", "DSP_AudioRenderer_Main",
     "DSP_OpusDecoder_Init", "DSP_OpusDecoder_Main", "DebugServer", "DualSenseBTHaptics",
-    "EmuControlThread", "GPU", "GPUBack", "GPUFencingThread", "GPURender", "GPUSnapshot",
+    "EmuControlThread", "FreezeWatch", "GPU", "GPUBack", "GPUFencingThread", "GPURender", "GPUSnapshot",
     "HostTiming", "JoyconInput", "JoyconScanThread", "LogFlush", "NullSinkStream",
     "PlayTimeReport", "ShaderCacheWriter", "ShaderJobsCpu", "ShaderJobsDriver", "ShaderWarmBuild",
     "TextureDecoder", "TimeWorker", "VSyncThread", "VkFragmentBuilder", "VkPipelineSerialization",
@@ -374,6 +374,10 @@ json Frame(std::string_view text) {
 
 bool CanReportAutomatically() {
     return !BuiltInServer().empty() && !PublishedBuildTag().empty();
+}
+
+bool WatchesForFreezes() {
+    return Channel() != "stable";
 }
 
 std::string SessionContext(const SessionFacts& facts) {

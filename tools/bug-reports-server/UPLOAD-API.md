@@ -231,6 +231,6 @@ This report is **not anonymous** and the app must not say so. It has a screensho
 ## Automatic reports
 
 - Only `POST /v1/auto-reports` takes them, so a flood of them cannot block Ctrl+F12.
-- Freezes are not reported yet. They will get their own `kind`.
+- Freezes are not reported yet. Nightlies only log what they would report. Freezes will get their own `kind`.
 - They have no install ID and no field that links one to a Ctrl+F12 report.
 - They need their own opt-in. Pressing Send on a Ctrl+F12 report never turns them on.

@@ -8,6 +8,7 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "common/nx2_activity.h"
 #include "video_core/nx2_debug_control.h"
 
 namespace VideoCore::Nx2Debug {
@@ -30,6 +31,7 @@ struct State {
 
 State state;
 std::atomic<bool> pending{};
+Common::Nx2Activity::PictureHold capturing;
 std::atomic<bool> any_rejected{};
 
 void UpdatePending() {
@@ -61,6 +63,7 @@ void EndSession() {
         state.gpu_reads.clear();
         UpdatePending();
     }
+    capturing.End();
     state.changed.notify_all();
 }
 
@@ -101,10 +104,12 @@ std::optional<CaptureRequest> TakeCapture() {
     CaptureRequest request = std::move(state.captures.front());
     state.captures.pop_front();
     UpdatePending();
+    capturing.Begin();
     return request;
 }
 
 void FinishCapture(u64 id, CaptureResult result) {
+    capturing.End();
     {
         std::scoped_lock lock{state.mutex};
         if (!state.open) {

@@ -123,6 +123,48 @@ struct LoadStage {
 };
 [[nodiscard]] LoadStage CurrentLoadStage() noexcept;
 
+/// What the game does, for the freeze watch (docs/nx2/automatic-reports.md).
+enum class Phase : u32 { None, Loading, Running, Paused };
+/// BeginSession sets Loading.
+void SetPhase(Phase phase) noexcept;
+[[nodiscard]] Phase CurrentPhase() noexcept;
+
+/// Counters that only go up, to see whether anything still moves.
+struct Movement {
+    /// How often a guest core entered the game's code
+    u64 guest_runs{};
+    u64 guest_read_bytes{};
+    u64 pipelines_built{};
+    u64 gpu_ticks{};
+    u64 gpu_commands{};
+
+    bool operator==(const Movement&) const = default;
+};
+/// The core's own thread enters the game's code or is back from it.
+void NoteGuestCode(size_t core, bool inside) noexcept;
+/// Whether a core is in the game's code, which it may not leave for long when the game computes.
+[[nodiscard]] bool InGuestCode() noexcept;
+void NoteGuestRead(u64 bytes) noexcept;
+[[nodiscard]] Movement CurrentMovement() noexcept;
+
+/// The picture may stop from Begin to End: an applet waits for the player, a frame is captured or
+/// the window is hidden.
+class PictureHold {
+public:
+    PictureHold() = default;
+    ~PictureHold();
+
+    PictureHold(const PictureHold&) = delete;
+    PictureHold& operator=(const PictureHold&) = delete;
+
+    void Begin() noexcept;
+    void End() noexcept;
+
+private:
+    std::atomic<bool> held{};
+};
+[[nodiscard]] bool PictureHeld() noexcept;
+
 /// A named set of counters that an audio stream or a video decoder keeps while it lives.
 class Meter {
 public:

@@ -8,6 +8,7 @@
 #include <memory>
 #include <queue>
 
+#include "common/nx2_activity.h"
 #include "common/swap.h"
 #include "core/hle/service/am/applet.h"
 #include "core/frontend/applets/net_connect.h"
@@ -64,6 +65,11 @@ public:
         return applet_mode;
     }
 
+    /// Until Exit. The game may show nothing new while the applet waits for the player.
+    void HoldPicture() {
+        picture_hold.Begin();
+    }
+
     bool IsInitialized() const {
         return initialized;
     }
@@ -81,6 +87,7 @@ protected:
     std::weak_ptr<Applet> applet{};
     LibraryAppletMode applet_mode{};
     bool initialized{false};
+    Common::Nx2Activity::PictureHold picture_hold;
 };
 
 struct FrontendAppletSet {

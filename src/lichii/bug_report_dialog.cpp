@@ -432,6 +432,7 @@ BugReportCard::BugReportCard(QWidget* area_, QWidget* parent)
     open_folder =
         button(tr("Open folder"), QStringLiteral("folder-open"), PillButton::Kind::Control);
     view = button(tr("View report"), {}, PillButton::Kind::Control);
+    report = button(tr("Report a Bug"), {}, PillButton::Kind::Control);
     cancel = button(tr("Cancel"), {}, PillButton::Kind::Control);
     row->addStretch();
     column->addWidget(actions);
@@ -443,6 +444,7 @@ BugReportCard::BugReportCard(QWidget* area_, QWidget* parent)
     connect(retry, &QAbstractButton::clicked, this, &BugReportCard::RetryRequested);
     connect(open_folder, &QAbstractButton::clicked, this, &BugReportCard::OpenFolderRequested);
     connect(view, &QAbstractButton::clicked, this, &BugReportCard::ViewRequested);
+    connect(report, &QAbstractButton::clicked, this, &BugReportCard::ReportRequested);
     connect(cancel, &QAbstractButton::clicked, this, &BugReportCard::CancelRequested);
     parent->installEventFilter(this);
     ApplyScale();
@@ -462,7 +464,7 @@ void BugReportCard::ApplyScale() {
     track->setFixedHeight(px(6));
     id_row->ApplyScale(scale);
     actions->layout()->setContentsMargins(0, px(14), 0, 0);
-    for (auto* const pill : {retry, open_folder, view, cancel}) {
+    for (auto* const pill : {retry, open_folder, view, report, cancel}) {
         pill->SetButtonHeight(px(36), scale > 1.0 ? px(14) : 0);
     }
 }
@@ -481,7 +483,10 @@ void BugReportCard::Present(Kind next, const QString& heading, const QString& bo
         case Kind::Reported:
             return {u"check-circle-fill", Color::Success()};
         case Kind::Waiting:
+        case Kind::Stuck:
             return {u"clock", Color::Warning()};
+        case Kind::MovesAgain:
+            return {u"play-fill", Color::Success()};
         case Kind::Failed:
             return {u"warning-circle", Color::Warning()};
         case Kind::Cancelled:
@@ -504,12 +509,14 @@ void BugReportCard::Present(Kind next, const QString& heading, const QString& bo
     retry->setVisible(false);
     open_folder->setVisible(kind == Kind::Saved || kind == Kind::Cancelled || kind == Kind::Failed);
     view->setVisible(kind == Kind::Reporting || kind == Kind::Reported);
+    report->setVisible(kind == Kind::Stuck);
     cancel->setText(kind == Kind::Reporting ? tr("Don’t send") : tr("Cancel"));
     cancel->setVisible(kind == Kind::Sending || kind == Kind::Waiting || kind == Kind::Reporting);
-    actions->setVisible(!open_folder->isHidden() || !view->isHidden() || !cancel->isHidden());
+    actions->setVisible(!open_folder->isHidden() || !view->isHidden() || !report->isHidden() ||
+                        !cancel->isHidden());
     // A controller can't reach the card, so nothing may stay over the game in Big Picture.
     if ((kind != Kind::Preparing && kind != Kind::Sending && kind != Kind::Failed &&
-         kind != Kind::Reporting) ||
+         kind != Kind::Reporting && kind != Kind::Stuck) ||
         Spotlight::IsBigPictureActive()) {
         hide_timer.start();
     } else {
@@ -588,6 +595,25 @@ void BugReportCard::ShowReported(const QString& what_was_reported, const QString
             tr("You can read or delete the report in Settings, under Diagnostics."), id);
     Fit();
     show();
+}
+
+void BugReportCard::ShowStuck(const QString& heading, const QString& body) {
+    Present(Kind::Stuck, heading, body, {});
+    Fit();
+    show();
+}
+
+void BugReportCard::ShowMovesAgain(const QString& heading, const QString& body) {
+    if (kind == Kind::Stuck && isVisible()) {
+        Present(Kind::MovesAgain, heading, body, {});
+        Fit();
+    }
+}
+
+void BugReportCard::HideStuck() {
+    if (kind == Kind::Stuck) {
+        hide();
+    }
 }
 
 bool BugReportCard::IsBusy() const {

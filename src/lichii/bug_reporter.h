@@ -19,6 +19,7 @@
 #include <QTimer>
 
 #include "core/debugger/nx2_bug_bundle.h"
+#include "core/debugger/nx2_freeze_watch.h"
 #include "frontend_common/automatic_report.h"
 #include "frontend_common/bug_report_upload.h"
 
@@ -111,6 +112,8 @@ private:
     void DropShown();
     void Settle();
     void ViewAutomatic();
+    /// Says that the game looks stuck, once in a session. Only the log keeps what was measured.
+    void OnFreeze(const Core::Nx2Debug::FreezeWatch::Notice& notice);
 
     Core::System& system;
     QWidget* area;
@@ -135,4 +138,11 @@ private:
     std::shared_ptr<Shown> shown;
     /// Runs while a report counts down or waits for the card
     QTimer ticker;
+
+    /// Empty in a build that doesn't watch
+    std::unique_ptr<Core::Nx2Debug::FreezeWatch> freeze_watch;
+    QTimer heartbeat;
+    Common::Nx2Activity::PictureHold hidden_window;
+    /// The session in which the player was told
+    s64 told_stuck{};
 };

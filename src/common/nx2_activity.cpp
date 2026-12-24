@@ -58,6 +58,16 @@ std::atomic<u64> g_load_value{};
 std::atomic<u64> g_load_total{};
 std::atomic<s64> g_load_ns{};
 
+std::atomic<Phase> g_phase{Phase::None};
+struct alignas(64) CoreRuns {
+    std::atomic<u64> count{};
+    std::atomic<bool> inside{};
+};
+std::array<CoreRuns, 8> g_guest_runs;
+std::atomic<u64> g_guest_read_bytes{};
+std::atomic<u64> g_pipelines_built{};
+std::atomic<u32> g_picture_holds{};
+
 struct BuildLog {
     std::mutex mutex;
     u64 finished{};
@@ -91,6 +101,7 @@ MeterList& MeterStore() {
 }
 
 void FinishBuild(const Build& build) {
+    g_pipelines_built.fetch_add(1, std::memory_order_relaxed);
     BuildLog& log = Log();
     std::scoped_lock lock{log.mutex};
     ++log.finished;
@@ -325,6 +336,65 @@ LoadStage CurrentLoadStage() noexcept {
         g_load_total.load(std::memory_order_relaxed), g_load_ns.load(std::memory_order_relaxed)};
 }
 
+void SetPhase(Phase phase) noexcept {
+    g_phase.store(phase, std::memory_order_relaxed);
+}
+
+Phase CurrentPhase() noexcept {
+    return g_phase.load(std::memory_order_relaxed);
+}
+
+void NoteGuestCode(size_t core, bool inside) noexcept {
+    CoreRuns& runs = g_guest_runs[core % g_guest_runs.size()];
+    runs.inside.store(inside, std::memory_order_relaxed);
+    if (inside) {
+        // Only this thread writes it.
+        runs.count.store(runs.count.load(std::memory_order_relaxed) + 1,
+                         std::memory_order_relaxed);
+    }
+}
+
+bool InGuestCode() noexcept {
+    return std::ranges::any_of(g_guest_runs, [](const CoreRuns& core) {
+        return core.inside.load(std::memory_order_relaxed);
+    });
+}
+
+void NoteGuestRead(u64 bytes) noexcept {
+    g_guest_read_bytes.fetch_add(bytes, std::memory_order_relaxed);
+}
+
+Movement CurrentMovement() noexcept {
+    Movement now{.guest_read_bytes = g_guest_read_bytes.load(std::memory_order_relaxed),
+                 .pipelines_built = g_pipelines_built.load(std::memory_order_relaxed),
+                 .gpu_ticks = g_gpu.completed_tick.load(std::memory_order_relaxed),
+                 .gpu_commands = g_gpu.commands_done.load(std::memory_order_relaxed)};
+    for (const CoreRuns& core : g_guest_runs) {
+        now.guest_runs += core.count.load(std::memory_order_relaxed);
+    }
+    return now;
+}
+
+PictureHold::~PictureHold() {
+    End();
+}
+
+void PictureHold::Begin() noexcept {
+    if (!held.exchange(true, std::memory_order_relaxed)) {
+        g_picture_holds.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void PictureHold::End() noexcept {
+    if (held.exchange(false, std::memory_order_relaxed)) {
+        g_picture_holds.fetch_sub(1, std::memory_order_relaxed);
+    }
+}
+
+bool PictureHeld() noexcept {
+    return g_picture_holds.load(std::memory_order_relaxed) != 0;
+}
+
 Meter::Meter(const char* kind_, std::string name_, const Labels& labels_)
     : kind{kind_}, name{std::move(name_)}, labels{labels_} {
     MeterList& list = MeterStore();
@@ -385,6 +455,7 @@ std::vector<Event> Events() {
 void BeginSession(std::string text) {
     g_session_start_ns.store(NowNs(), std::memory_order_relaxed);
     NoteLoadStage("", 0, 0);
+    SetPhase(Phase::Loading);
     ResetGpu();
     CheckForSleep();
     AddEvent(std::move(text));

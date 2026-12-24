@@ -55,6 +55,8 @@ add_library(core STATIC
     debugger/nx2_debug_server.h
     debugger/nx2_debug_tools.cpp
     debugger/nx2_debug_tools.h
+    debugger/nx2_freeze_watch.cpp
+    debugger/nx2_freeze_watch.h
     debugger/nx2_report_parts.cpp
     debugger/nx2_report_parts.h
     debugger/nx2_report_text.cpp

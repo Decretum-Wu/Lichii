@@ -7,6 +7,7 @@
 #include <chrono>
 #include <thread>
 
+#include "common/nx2_activity.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/file_sys/common_funcs.h"
@@ -52,6 +53,7 @@ Result IStorage::Read(
     // Read the data from the Storage backend
     const ReadTraceScope trace{ReadTraceSource::Storage, length};
     backend->Read(out_bytes.data(), length, offset);
+    Common::Nx2Activity::NoteGuestRead(out_bytes.size());
 
     R_SUCCEED();
 }

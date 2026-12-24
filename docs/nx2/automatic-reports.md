@@ -11,7 +11,7 @@ A small anonymized report that Lichii sends by itself when a game crashes, the g
 | Out of graphics memory | An uncaught `vk::Exception` about memory | Yes | Yes, with glibc | No |
 | The game didn't start | `MainWindow::LoadROM` | Yes | Yes | Yes |
 
-A missing key and a bad game file are not reported. Freezes are not detected yet.
+A missing key and a bad game file are not reported. Freezes are only measured for now: see [Freezes](#freezes).
 
 Only published builds report (`BugReports::CanReportAutomatically`): the addresses of another build can't be read.
 
@@ -36,6 +36,37 @@ The same failure in the same build and game is sent once a day. Deleting its rep
 - A new field also needs [bug-report-privacy.md](bug-report-privacy.md), the question in `src/lichii/automatic_reports_dialog.cpp` and `tools/bug-reports-server/automatic.go`.
 
 The `[privacy]` tests put a fake name in every setting that holds text and in every fact about the PC, and fail if it is in a report.
+
+## Freezes
+
+`Core::Nx2Debug::FreezeWatch` (`src/core/debugger/nx2_freeze_watch.cpp`) notices a game that stops. **Nothing about a freeze is sent.** The watch only writes to the log what it would have reported, so that the logs of nightlies show how often it is wrong. It runs in nightlies and test builds, not in stable ones (`BugReports::WatchesForFreezes`).
+
+A thread reads the counters of `Common::Nx2Activity` once a second, without any lock of the emulator's.
+
+| Kind | Nothing moves | Something moves |
+|---|---|---|
+| `freeze`: no new frame from the game | 20 s | 120 s |
+| `no_first_frame`: none since the last loading step | 60 s | 180 s |
+| `ui_freeze`: Lichii's window doesn't react | 15 s | |
+
+What can move: guest cores that run the game's code, bytes the game reads, GPU ticks and GPU commands.
+
+These start the wait again:
+
+- A step of the loading screen, a finished pipeline, or one that builds for less than 5 minutes.
+- A pause, an applet that waits for the player, a frame capture, or a hidden window.
+- A reading that comes over 6 s late, since the PC slept.
+
+The log lines start with `Freeze check:`
+
+- `would report` says what stopped and for how long, what still moved and what the driver was asked for. The stacks of all threads follow, twice in 5 s. A stack that is the same both times belongs to a thread that is stuck. The stacks come at most twice in a session.
+- `then it went on by itself` after it means that the report would have been wrong.
+- `then the game was paused or closed` after it means that the player gave up.
+- `then it went on` alone is a wait of over 5 s that was not long enough. These show how much room the limits leave.
+
+The player sees a card once in a session: the game looks stuck, with a button for the Ctrl+F12 report. It is replaced when the game goes on.
+
+Not told apart yet: a debugger that holds the game, and a game that shows a still picture without presenting it again. Android has no watch.
 
 ## Trying it
 

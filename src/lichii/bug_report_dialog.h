@@ -93,12 +93,18 @@ public:
 
     /// Whether it shows a report that is not finished.
     bool IsBusy() const;
+    /// The game shows nothing new. Nothing is sent.
+    void ShowStuck(const QString& heading, const QString& body);
+    /// Takes the place of ShowStuck if the player hasn't closed it.
+    void ShowMovesAgain(const QString& heading, const QString& body);
+    void HideStuck();
 
 signals:
     void CancelRequested();
     void RetryRequested();
     void OpenFolderRequested();
     void ViewRequested();
+    void ReportRequested();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -107,7 +113,19 @@ protected:
 private:
     class Track;
     class IdRow;
-    enum class Kind { Preparing, Sending, Waiting, Sent, Saved, Cancelled, Failed, Reporting, Reported };
+    enum class Kind {
+        Preparing,
+        Sending,
+        Waiting,
+        Sent,
+        Saved,
+        Cancelled,
+        Failed,
+        Reporting,
+        Reported,
+        Stuck,
+        MovesAgain
+    };
 
     void Present(Kind kind, const QString& title, const QString& text, const QString& id);
     void ApplyScale();
@@ -130,5 +148,6 @@ private:
     Spotlight::PillButton* retry{};
     Spotlight::PillButton* open_folder{};
     Spotlight::PillButton* view{};
+    Spotlight::PillButton* report{};
     Spotlight::PillButton* cancel{};
 };
