@@ -44,7 +44,7 @@ std::vector<u8> ReadFont(std::string_view name) {
     for (const auto& folder : {exe / "fonts", exe.parent_path() / "Resources" / "fonts",
                                exe.parent_path() / "share" / "lichii" / "fonts"}) {
         const auto path = folder / name;
-        if (!Common::FS::IsFile(path)) {
+        if (exe.empty() || !Common::FS::IsFile(path)) {
             continue;
         }
         const Common::FS::IOFile file{path, Common::FS::FileAccessMode::Read,

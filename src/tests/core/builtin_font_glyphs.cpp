@@ -220,6 +220,13 @@ TEST_CASE("Games can draw every language with the shared fonts when there is no 
         }
     }
 
+    for (const auto type : {SharedFontType::JapanUSEuropeStandard, SharedFontType::ChineseSimplified,
+                            SharedFontType::ChineseTraditional, SharedFontType::KoreanHangul}) {
+        INFO("font type " << static_cast<u32>(type));
+        const auto space = GlyphIndex(load_font(type), 0x3000);
+        CHECK(space.value_or(0) != 0); // the full-width space, which has no outline
+    }
+
     const auto simplified = load_font(SharedFontType::ChineseSimplified);
     for (u16 code_point = 0x4E00; code_point <= 0x9FA5; ++code_point) {
         check_draws(simplified, code_point);
