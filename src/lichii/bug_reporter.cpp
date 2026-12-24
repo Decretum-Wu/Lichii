@@ -501,6 +501,11 @@ void BugReporter::OnFreeze(const FreezeWatch::Notice& notice) {
     switch (event.what) {
     case FreezeEvent::What::Began: {
         const bool card_in_use = shown && (!shown->settled || shown->seconds != 0);
+        // The game may have ended since.
+        if (notice.session_start_ns != Common::Nx2Activity::SessionStartNs() ||
+            Common::Nx2Activity::CurrentPhase() == Common::Nx2Activity::Phase::None) {
+            return;
+        }
         if (told_stuck == notice.session_start_ns || dialog || writing || card_in_use ||
             card->isVisible()) {
             return;

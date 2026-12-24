@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "common/common_types.h"
+#include "common/nx2_activity.h"
 #include "video_core/nx2_debug_control.h"
 #include "video_core/shader_cache.h"
 #include "video_core/surface.h"
@@ -284,6 +285,7 @@ private:
     Scheduler& scheduler;
 
     FrameDumpSchedule schedule;
+    Common::Nx2Activity::PictureHold picture_hold;
     u32 first_pass{};
     bool truncated{};
     bool write_raw{true};

@@ -176,7 +176,7 @@ TEST_CASE("Pauses, applets, captures and sleep are not freezes", "[core][freeze_
 TEST_CASE("A reported freeze outlasts sleep and a capture", "[core][freeze_watch]") {
     Game game;
     REQUIRE(game.Play(5).empty());
-    REQUIRE(game.Still(20).size() == 1);
+    REQUIRE(game.Busy(120).size() == 1);
     game.reading.picture_held = true;
     REQUIRE(game.Still(30).empty());
     game.reading.picture_held = false;
@@ -186,6 +186,7 @@ TEST_CASE("A reported freeze outlasts sleep and a capture", "[core][freeze_watch
     REQUIRE(events.size() == 1);
     CHECK(events[0].what == What::Recovered);
     CHECK(events[0].reported);
+    CHECK(events[0].moved.guest_runs == 121);
 }
 
 TEST_CASE("A window that doesn't react is a freeze of its own", "[core][freeze_watch]") {

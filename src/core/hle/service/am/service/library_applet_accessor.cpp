@@ -274,7 +274,6 @@ void ILibraryAppletAccessor::FrontendExecute() {
 
 void ILibraryAppletAccessor::FrontendExecuteInteractive() {
     if (m_applet->frontend) {
-        m_applet->frontend->HoldPicture();
         m_applet->frontend->ExecuteInteractive();
         m_applet->frontend->Execute();
     }

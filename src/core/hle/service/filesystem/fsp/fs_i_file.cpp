@@ -38,7 +38,9 @@ Result IFile::Read(
     const ReadTraceScope trace{ReadTraceSource::File, size};
     const Result result =
         backend->Read(reinterpret_cast<size_t*>(out_size.Get()), offset, out_buffer.data(), size);
-    Common::Nx2Activity::NoteGuestRead(out_buffer.size());
+    if (result.IsSuccess()) {
+        Common::Nx2Activity::NoteGuestRead(static_cast<u64>(*out_size));
+    }
     R_RETURN(result);
 }
 

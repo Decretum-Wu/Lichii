@@ -155,9 +155,11 @@ std::vector<FreezeEvent> FreezeDetector::Update(const FreezeReading& reading) {
         if (reading.now_ns - last->now_ns > LateReading) {
             const Wait old_picture = picture;
             const Wait old_ui = ui;
+            const Movement old_start = at_start;
             Restart(reading);
             if (old_picture.reported) {
                 picture = old_picture;
+                at_start = old_start;
             }
             if (old_ui.reported) {
                 ui = old_ui;

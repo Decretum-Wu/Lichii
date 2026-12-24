@@ -1180,6 +1180,7 @@ void FrameDump::TickFrame() {
                                          : std::string{}),
                  .summary = true,
                  .truncated = truncated});
+        picture_hold.End();
         return;
     case FrameDumpSchedule::Step::Start:
         break;
@@ -1203,6 +1204,7 @@ void FrameDump::TickFrame() {
         }
         shader_manifest.open(directory / "shaders" / "shaders.jsonl", std::ios::trunc);
     }
+    picture_hold.Begin();
     const u64 frame = schedule.Frame();
     manifest << fmt::format(R"({{"kind":"frame","frame":{},"seconds":{:.3f}{}}})", frame,
                             elapsed, Focused() ? fmt::format(",\"first_graphics_pass\":{}", first_pass)
