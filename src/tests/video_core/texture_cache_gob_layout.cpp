@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
@@ -163,7 +164,13 @@ struct TestRuntime {
     void TickFrame() {}
     u64 CurrentTick() const { return current_tick; }
     bool IsFree(u64 tick) const { return completed_tick >= tick; }
-    void FlushDeferredClear() {}
+    void FlushDeferredClear() {
+        deferred_clear_thread = std::this_thread::get_id();
+        ++deferred_clear_flushes;
+    }
+    std::thread::id deferred_clear_thread{};
+    u32 deferred_clear_flushes{};
+    bool allow_framebuffers{};
     void Finish() {
         if (!allow_finish) {
             FAIL("A texture lookup must not wait for the GPU");
@@ -367,8 +374,10 @@ struct TestImageAlloc {
 
 struct TestFramebuffer {
     TestFramebuffer() = default;
-    TestFramebuffer(TestRuntime&, auto, auto, auto) {
-        FAIL("Unexpected framebuffer");
+    TestFramebuffer(TestRuntime& runtime, auto, auto, auto) {
+        if (!runtime.allow_framebuffers) {
+            FAIL("Unexpected framebuffer");
+        }
     }
 };
 
@@ -647,6 +656,12 @@ struct TextureCacheTestAccess {
         return cache.FindOrEmplaceImageView(id, ImageViewInfo{type, info.format});
     }
     template <class C>
+    static void MakeFramebuffer(C& cache, const std::array<ImageViewId, NUM_RT>& colors) {
+        RenderTargets key{};
+        key.color_buffer_ids = colors;
+        (void)cache.GetFramebufferId(key);
+    }
+    template <class C>
     static auto& Regs(C& cache) {
         return cache.maxwell3d->regs;
     }
@@ -742,7 +757,7 @@ struct Fixture {
 };
 
 struct RemapRasterizer final : NullRasterizer {
-    explicit RemapRasterizer(Cache& cache_) : cache{cache_} {}
+    explicit RemapRasterizer(Cache& cache_, Tegra::GPU& gpu_) : cache{cache_}, gpu{gpu_} {}
     void ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size) override {
         if (!Access::TryUnmap(cache, as_id, addr, size, false)) {
             ++handoffs;
@@ -750,9 +765,10 @@ struct RemapRasterizer final : NullRasterizer {
         }
     }
     void UnmapMemory(DAddr addr, u64 size) override {
-        cache.UnmapMemory(addr, size);
+        cache.UnmapMemory(gpu, addr, size);
     }
     Cache& cache;
+    Tegra::GPU& gpu;
     u32 handoffs{};
 };
 
@@ -841,7 +857,7 @@ TEST_CASE("Partial GMMU remaps preserve GPU-written texture tiles",
     constexpr DAddr old = 0x10000;
     DAddr replacement = old + 3 * tile;
     Fixture f{5 * tile};
-    RemapRasterizer rasterizer{*f.cache};
+    RemapRasterizer rasterizer{*f.cache, f.gpu};
     f.memory->BindRasterizer(&rasterizer);
     f.runtime.immediate_downloads = true;
     f.runtime.allow_finish = true;
@@ -1890,6 +1906,45 @@ TEST_CASE("A clear drops only the uploads of the bound targets it writes whole",
               all_channels(0);
               regs.clear_surface.layer.Assign(1);
           }) == std::vector<GPUVAddr>{color0_addr, color1_addr, depth_addr});
+}
+
+TEST_CASE("An unmap off the GPU thread leaves images in a framebuffer to the GPU thread",
+          "[video_core][texture_cache][memory_manager]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    Tegra::GPU gpu{f.system, true, false};
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    const auto info = MakeInfo();
+    const auto id = Access::Insert(cache, info, gpu_addr, cpu_addr);
+    Access::RegisterAllocation(cache, id);
+    std::array<VideoCommon::ImageViewId, VideoCommon::NUM_RT> colors{};
+    colors[0] = Access::View(cache, id);
+    const bool in_framebuffer = GENERATE(false, true);
+    CAPTURE(in_framebuffer);
+    if (in_framebuffer) {
+        f.runtime.allow_framebuffers = true;
+        Access::MakeFramebuffer(cache, colors);
+    }
+    f.runtime.deferred_clear_flushes = 0;
+
+    std::jthread gpu_thread{[&](std::stop_token stop) {
+        VideoCommon::GpuSplit::MarkGpuThread();
+        while (!stop.stop_requested()) {
+            gpu.TickWork();
+            std::this_thread::yield();
+        }
+    }};
+    const auto gpu_thread_id = gpu_thread.get_id();
+    std::thread{[&] { cache.UnmapMemory(gpu, cpu_addr, 0x4000); }}.join();
+    gpu_thread.request_stop();
+    gpu_thread.join();
+
+    CHECK_FALSE(Access::Find(cache, info, gpu_addr));
+    CHECK((f.runtime.deferred_clear_flushes != 0) == in_framebuffer);
+    if (in_framebuffer) {
+        CHECK(f.runtime.deferred_clear_thread == gpu_thread_id);
+    }
 }
 
 TEST_CASE("A clear refreshes a target bound at a slot it does not name and a 3D target",
