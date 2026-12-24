@@ -3380,12 +3380,14 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
 #ifdef HAS_FLYHIGH
     // Frame generation was turned on in the settings, where nothing offers the model: offer it
-    // once before the first game started from the window. A command-line boot doesn't wait on
-    // the offer, which the player may not see.
+    // once before the first game started from the window. A command-line boot, or a program the
+    // game starts itself, doesn't wait on the offer, which the player may not see.
     static bool flyhigh_offered = false;
     if (!flyhigh_offered && Settings::values.frame_gen.GetValue() &&
         Settings::values.frame_gen_type.GetValue() == Settings::FrameGenType::FlyHigh) {
-        const bool can_ask = !from_command_line && isVisible();
+        const bool can_ask =
+            !from_command_line && isVisible() &&
+            params.launch_type == Service::AM::LaunchType::FrontendInitiated;
         flyhigh_offered = can_ask;
         OfferFlyHighModel(this, can_ask);
     }
