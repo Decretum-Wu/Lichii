@@ -3,6 +3,7 @@
 
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -197,7 +198,13 @@ void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFe
     alpha_to_coverage_enabled.Assign(regs.anti_alias_alpha_control.alpha_to_coverage != 0 ? 1 : 0);
     alpha_to_one_enabled.Assign(regs.anti_alias_alpha_control.alpha_to_one != 0 ? 1 : 0);
     app_stage.Assign(maxwell3d.engine_state);
-    viewport_relative_layer.Assign(regs.offset_render_target_index_by_viewport_index & 1);
+    // Test build only: EDEN_NX2_VIEWPORT_LAYER=0 turns the fix off.
+    static const bool viewport_layer_on = [] {
+        const char* const value = std::getenv("EDEN_NX2_VIEWPORT_LAYER");
+        return value == nullptr || value[0] != '0';
+    }();
+    viewport_relative_layer.Assign(
+        viewport_layer_on ? regs.offset_render_target_index_by_viewport_index & 1 : 0);
 
     depth_bounds_min = static_cast<u32>(regs.depth_bounds[0]);
     depth_bounds_max = static_cast<u32>(regs.depth_bounds[1]);

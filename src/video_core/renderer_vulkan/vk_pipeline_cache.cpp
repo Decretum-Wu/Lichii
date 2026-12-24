@@ -3,6 +3,8 @@
 
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <set>
+#include <tuple>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1261,6 +1263,32 @@ void PipelineCache::SaveUsedPipelines() {
                               VideoCommon::ShaderCacheV2::EncodeUsed(record));
 }
 
+/// Test build only: one line for every geometry program and depth target, with the register that
+/// adds the viewport to the layer. A draw without a geometry program counts when it is set.
+static void LogViewportLayer(const Maxwell& regs, const GraphicsPipelineCacheKey& key,
+                             bool host_support) {
+    const u32 setting = regs.offset_render_target_index_by_viewport_index;
+    const u64 geometry = key.unique_hashes[4];
+    if (geometry == 0 && setting == 0) {
+        return;
+    }
+    const u64 depth = regs.zeta_enable != 0 ? regs.zeta.Address() : 0;
+    const std::tuple<u64, u32, u64, u32> line{geometry, setting, depth, regs.zeta_size.depth};
+    static std::mutex mutex;
+    static std::set<std::tuple<u64, u32, u64, u32>> logged;
+    std::scoped_lock lock{mutex};
+    if (logged.size() >= 200 || !logged.insert(line).second) {
+        return;
+    }
+    LOG_INFO(Render_Vulkan,
+             "VIEWPORT LAYER TEST: game setting 0x11F0={} geometry={:016x} vertex={:016x} "
+             "depth={:#x} {}x{} layers={} one_layer={} fix={} host={}",
+             setting, geometry, key.unique_hashes[1], depth, regs.zeta_size.width,
+             regs.zeta_size.height, regs.zeta_size.depth.Value(),
+             static_cast<u32>(regs.zeta_size.dim_control.Value()),
+             key.state.viewport_relative_layer.Value(), host_support);
+}
+
 GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool key_unchanged) {
     VideoCommon::GpuSplit::BackOwned("PipelineCache::CurrentGraphicsPipeline");
 
@@ -1307,6 +1335,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool key_unchanged) {
         maxwell3d->dirty.flags[Dirty::VertexInput] = true;
     }
     graphics_key.state.Refresh(*maxwell3d, dynamic_features);
+    LogViewportLayer(maxwell3d->regs, graphics_key, device.IsNvViewportArray2Supported());
     if (mesh_draw) {
         // Before the transitions, which hold the lender's key
         if (!mesh_vertex_inputs_seeded) {
