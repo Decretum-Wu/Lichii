@@ -1,0 +1,908 @@
+// SPDX-FileCopyrightText: Copyright 2026 Lichii Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <algorithm>
+#include <chrono>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <boost/asio.hpp>
+#include <boost/asio/ssl.hpp>
+#include <boost/beast/core.hpp>
+#include <boost/beast/ssl.hpp>
+#include <boost/beast/websocket.hpp>
+#include <openssl/evp.h>
+#include <openssl/ssl.h>
+
+#include "friend_play/transport.h"
+
+namespace FriendPlay {
+
+namespace {
+
+namespace asio = boost::asio;
+namespace beast = boost::beast;
+using asio::awaitable;
+using asio::ip::udp;
+using boost::system::error_code;
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+
+constexpr std::size_t ChunkSize = 1170;
+constexpr std::size_t MaxQueue = 48;
+constexpr auto Never = Clock::time_point::min();
+
+auto Catch(error_code& ec) {
+    return asio::redirect_error(asio::use_awaitable, ec);
+}
+
+awaitable<void> Sleep(Clock::duration time) {
+    asio::steady_timer timer{co_await asio::this_coro::executor, time};
+    error_code ec;
+    co_await timer.async_wait(Catch(ec));
+}
+
+awaitable<std::optional<udp::endpoint>> Resolve(std::string host, u16 port) {
+    udp::resolver resolver{co_await asio::this_coro::executor};
+    error_code ec;
+    const auto found =
+        co_await resolver.async_resolve(udp::v4(), host, std::to_string(port), Catch(ec));
+    if (ec || found.empty()) {
+        co_return std::nullopt;
+    }
+    co_return found.begin()->endpoint();
+}
+
+udp::endpoint ToUdp(const Endpoint& endpoint) {
+    return {asio::ip::make_address_v4(endpoint.ip), endpoint.port};
+}
+
+Endpoint FromUdp(const udp::endpoint& endpoint) {
+    return {endpoint.address().to_string(), endpoint.port()};
+}
+
+void SendTo(udp::socket& socket, const Bytes& data, const udp::endpoint& to) {
+    error_code ec;
+    socket.send_to(asio::buffer(data), to, 0, ec);
+}
+
+using Receiver = std::function<void(View, const udp::endpoint&)>;
+
+// Socket holds the udp::socket alive for as long as the loop runs.
+template <typename Socket>
+awaitable<void> Receive(std::shared_ptr<Socket> owner, Receiver handler) {
+    std::array<u8, 2048> buffer;
+    udp::endpoint from;
+    while (owner->socket.is_open()) {
+        error_code ec;
+        const auto size =
+            co_await owner->socket.async_receive_from(asio::buffer(buffer), from, Catch(ec));
+        if (ec == asio::error::operation_aborted) {
+            co_return;
+        }
+        if (ec) {
+            // Windows reports an earlier send to a closed port here. The socket is still good.
+            co_await Sleep(1ms);
+            continue;
+        }
+        handler(View{buffer}.first(size), from);
+    }
+}
+
+struct LocalSocket {
+    udp::socket socket;
+};
+
+// A UDP socket that shares game traffic with STUN and TURN requests.
+struct Datagram {
+    struct Pending {
+        asio::steady_timer done;
+        udp::endpoint server;
+        u16 method;
+        Bytes key;
+        std::optional<Stun::Message> reply;
+    };
+
+    udp::socket socket;
+    std::map<Stun::Id, std::shared_ptr<Pending>> pending;
+
+    awaitable<std::optional<Stun::Message>> Request(udp::endpoint server, u16 method,
+                                                    Stun::Fields fields, Bytes key = {}) {
+        const auto id = Stun::NewId();
+        const auto raw = Stun::Encode(method, id, fields, key);
+        const auto wait = std::make_shared<Pending>(asio::steady_timer{socket.get_executor()},
+                                                    server, method, std::move(key));
+        pending[id] = wait;
+        for (const auto delay : {350ms, 700ms, 1400ms}) {
+            if (!socket.is_open()) {
+                break;
+            }
+            SendTo(socket, raw, server);
+            wait->done.expires_after(delay);
+            error_code ec;
+            co_await wait->done.async_wait(Catch(ec));
+            if (wait->reply) {
+                break;
+            }
+        }
+        pending.erase(id);
+        co_return std::move(wait->reply);
+    }
+
+    bool TakeReply(View data, const udp::endpoint& from) {
+        if (data.size() < 20) {
+            return false;
+        }
+        Stun::Id id;
+        std::ranges::copy(data.subspan(8, 12), id.begin());
+        const auto it = pending.find(id);
+        if (it == pending.end() || it->second->server != from) {
+            return false;
+        }
+        auto& wait = *it->second;
+        auto reply = Stun::Decode(data, wait.key);
+        if (reply && (reply->kind == (wait.method | Stun::Success) ||
+                      reply->kind == (wait.method | Stun::Failure))) {
+            wait.reply = std::move(reply);
+            wait.done.cancel();
+        }
+        return true;
+    }
+};
+
+struct Allocation : Datagram {
+    udp::endpoint server;
+    std::string username;
+    std::string credential;
+    Bytes realm;
+    Bytes nonce;
+    Bytes key;
+    std::optional<Endpoint> relay;
+    std::optional<Endpoint> peer;
+    Clock::time_point refresh_at = Never;
+    Clock::time_point permit_at = Never;
+
+    Allocation(udp::socket socket_, udp::endpoint server_, const TurnAccess& access)
+        : Datagram{std::move(socket_), {}}, server{std::move(server_)}, username{access.username},
+          credential{access.credential} {}
+
+    Stun::Fields Auth() const {
+        return {{Stun::Username, Bytes(username.begin(), username.end())},
+                {Stun::Realm, realm},
+                {Stun::Nonce, nonce}};
+    }
+
+    awaitable<std::optional<Stun::Message>> Command(u16 method, Stun::Fields fields) {
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            auto all = key.empty() ? Stun::Fields{} : Auth();
+            all.insert(all.end(), fields.begin(), fields.end());
+            auto reply = co_await Request(server, method, std::move(all), key);
+            if (!reply) {
+                co_return std::nullopt;
+            }
+            if (reply->kind == (method | Stun::Success)) {
+                co_return key.empty() ? std::nullopt : std::move(reply);
+            }
+            const auto& error = reply->fields[Stun::ErrorCode];
+            const int code = error.size() >= 4 ? (error[2] & 7) * 100 + error[3] : 0;
+            auto& new_realm = reply->fields[Stun::Realm];
+            auto& new_nonce = reply->fields[Stun::Nonce];
+            if (code != (key.empty() ? 401 : 438) || new_realm.empty() || new_nonce.empty()) {
+                co_return std::nullopt;
+            }
+            realm = std::move(new_realm);
+            nonce = std::move(new_nonce);
+            const std::string secret =
+                username + ':' + std::string(realm.begin(), realm.end()) + ':' + credential;
+            key.resize(EVP_MAX_MD_SIZE);
+            unsigned size{};
+            EVP_Digest(secret.data(), secret.size(), key.data(), &size, EVP_md5(), nullptr);
+            key.resize(size);
+        }
+        co_return std::nullopt;
+    }
+
+    awaitable<bool> Maintain(std::optional<Endpoint> wanted) {
+        if (Clock::now() >= refresh_at) {
+            std::optional<Stun::Message> reply;
+            if (relay) {
+                Bytes time;
+                PutBE(time, 600, 4);
+                reply = co_await Command(Stun::Refresh, {{Stun::Lifetime, time}});
+            } else {
+                reply = co_await Command(Stun::Allocate, {{Stun::Transport, {17, 0, 0, 0}}});
+                if (reply) {
+                    relay = Stun::DecodeAddress(reply->fields[Stun::RelayedAddress]);
+                }
+            }
+            if (!reply || !relay) {
+                co_return false;
+            }
+            const auto lifetime = GetBE(reply->fields[Stun::Lifetime]);
+            if (lifetime == 0) {
+                co_return false;
+            }
+            refresh_at = Clock::now() + std::chrono::seconds{std::min<u64>(300, lifetime / 2)};
+        }
+        if (wanted != peer || Clock::now() >= permit_at) {
+            peer.reset();
+            if (wanted) {
+                if (!co_await Command(Stun::Permit,
+                                      {{Stun::PeerAddress, Stun::EncodeAddress(*wanted)}})) {
+                    co_return false;
+                }
+                peer = std::move(wanted);
+                permit_at = Clock::now() + 180s;
+            }
+        }
+        co_return true;
+    }
+
+    void SendData(const Bytes& frame) {
+        if (peer) {
+            SendTo(socket,
+                   Stun::Encode(
+                       Stun::Send, Stun::NewId(),
+                       {{Stun::PeerAddress, Stun::EncodeAddress(*peer)}, {Stun::Payload, frame}}),
+                   server);
+        }
+    }
+
+    void Close() {
+        if (relay && !key.empty() && socket.is_open()) {
+            auto fields = Auth();
+            fields.emplace_back(Stun::Lifetime, Bytes(4));
+            SendTo(socket, Stun::Encode(Stun::Refresh, Stun::NewId(), fields, key), server);
+        }
+        error_code ec;
+        socket.close(ec);
+        for (auto& [id, wait] : pending) {
+            wait->done.cancel();
+        }
+    }
+};
+
+// Authenticated round trips that decide whether a UDP route works in both directions.
+struct RouteCheck {
+    std::map<u64, Clock::time_point> sent;
+    Clock::time_point confirmed = Never;
+    Clock::time_point seen = Never;
+    Clock::time_point next = Never;
+    int count{};
+    bool authenticated{};
+
+    bool Ready(Clock::time_point now) const {
+        const auto oldest = std::min(confirmed, seen);
+        return oldest != Never && now - oldest < 450ms;
+    }
+
+    std::optional<Bytes> Probe(Clock::time_point now) {
+        // Never keep sending to an address that hasn't proven it belongs to the friend.
+        if (now < next || (!authenticated && count >= 12)) {
+            return std::nullopt;
+        }
+        std::erase_if(sent, [now](const auto& probe) { return now - probe.second >= 400ms; });
+        const auto token = RandomBytes(8);
+        sent[GetBE(token)] = now;
+        next = now + (count++ < 9 || (seen != Never && now - seen < 1s) ? 100ms : 3000ms);
+        Bytes body{'?'};
+        body.insert(body.end(), token.begin(), token.end());
+        return body;
+    }
+};
+
+using WebSocketStream = beast::websocket::stream<asio::ssl::stream<beast::tcp_stream>>;
+
+struct WebSocketLink {
+    WebSocketStream stream;
+    std::deque<Bytes> queue;
+    std::optional<Clock::time_point> writing;
+
+    void Close() {
+        error_code ec;
+        beast::get_lowest_layer(stream).socket().close(ec);
+    }
+};
+
+struct UdpRoute {
+    std::optional<Endpoint> peer;
+    RouteCheck check;
+};
+
+} // namespace
+
+struct Transport::Impl {
+    const Grant grant;
+    const Service service;
+    const Hooks hooks;
+    const Key admission;
+
+    asio::io_context io{1};
+    asio::ssl::context tls{asio::ssl::context::tls_client};
+    std::shared_ptr<LocalSocket> game;
+    std::shared_ptr<Datagram> direct;
+    std::shared_ptr<Allocation> turn;
+    std::shared_ptr<WebSocketLink> socket;
+    std::optional<Channel> channel;
+    Link link;
+    UdpRoute direct_route;
+    UdpRoute turn_route;
+    std::optional<udp::endpoint> room; // The game's room socket on this PC
+    std::map<u32, std::pair<Clock::time_point, std::array<Bytes, 2>>> fragments;
+    Clock::time_point linked_at = Never;
+    Clock::time_point next_hello = Never;
+    Clock::time_point next_start = Never;
+    u64 relay_sequence{};
+    u32 message{};
+    bool heard{};        // A frame from the friend was readable
+    bool acknowledged{}; // The friend confirmed the same about ours
+    bool launched{};
+    bool attached{};
+    bool received_game{};
+    bool failed{};
+
+    std::mutex mutex; // Guards everything below, shared with the control thread
+    Stats stats;
+    Offers offers;
+    std::array<Clock::time_point, 2> offer_retry{Never, Never};
+    std::optional<TurnAccess> access;
+    Clock::time_point access_until = Never;
+    Clock::time_point access_renew = Never;
+    bool linked{};
+    bool readable{};
+    std::atomic<bool> block_direct{};
+
+    std::jthread thread;
+
+    Impl(Grant grant_, Service service_, ssl_ctx_st* trusted, Hooks hooks_)
+        : grant{std::move(grant_)}, service{std::move(service_)}, hooks{std::move(hooks_)},
+          admission{ParseKey(grant.admission)} {
+        SSL_CTX_set1_cert_store(tls.native_handle(), SSL_CTX_get_cert_store(trusted));
+        SSL_CTX_set_min_proto_version(tls.native_handle(), TLS1_2_VERSION);
+        const udp::endpoint loopback{asio::ip::address_v4::loopback(), 0};
+        game = std::make_shared<LocalSocket>(udp::socket{io, loopback});
+        if (grant.host) {
+            // The room picks no port of its own, so find a free one for it.
+            room = udp::socket{io, loopback}.local_endpoint();
+        }
+        thread = std::jthread{[this] { Run(); }};
+    }
+
+    ~Impl() {
+        asio::post(io, [this] {
+            if (turn) {
+                turn->Close();
+            }
+            if (socket) {
+                socket->Close();
+            }
+            io.stop();
+        });
+        thread.join();
+    }
+
+    void Run() {
+        const auto guard = asio::make_work_guard(io);
+        try {
+            io.run();
+        } catch (const std::exception&) {
+            Fail(EndReason::ServiceUnavailable);
+        }
+    }
+
+    void Spawn(awaitable<void> task) {
+        asio::co_spawn(io, std::move(task), [](std::exception_ptr error) {
+            if (error) {
+                std::rethrow_exception(error);
+            }
+        });
+    }
+
+    void Fail(EndReason reason) {
+        if (!std::exchange(failed, true)) {
+            hooks.failed(reason);
+        }
+    }
+
+    void SetLink(Link next) {
+        if (channel) {
+            if (next.room_password != link.room_password || next.send_key != link.send_key ||
+                next.receive_key != link.receive_key) {
+                return Fail(EndReason::ServiceUnavailable);
+            }
+        } else {
+            channel.emplace(ParseKey(next.send_key), ParseKey(next.receive_key));
+            linked_at = Clock::now();
+            {
+                std::scoped_lock lock{mutex};
+                linked = true;
+            }
+            Spawn(Receive(game,
+                          [this](View data, const udp::endpoint& from) { FromGame(data, from); }));
+            Spawn(Heartbeat());
+            Spawn(KeepWebSocket());
+            Spawn(KeepTurn());
+            if (!grant.relay_only) {
+                Spawn(FindAddress());
+            }
+        }
+        const auto update = [](UdpRoute& route, const std::optional<Endpoint>& peer) {
+            if (route.peer != peer) {
+                route = {peer, {}};
+            }
+        };
+        if (!grant.relay_only) {
+            update(direct_route, next.direct);
+        }
+        update(turn_route, next.turn);
+        link = std::move(next);
+    }
+
+    awaitable<std::optional<udp::endpoint>> Server(std::string host, u16 port) {
+        if (service.test_udp) {
+            co_return udp::endpoint{asio::ip::address_v4::loopback(), service.test_udp};
+        }
+        co_return co_await Resolve(std::move(host), port);
+    }
+
+    awaitable<void> FindAddress() {
+        const auto ip = service.test_interface.empty()
+                            ? asio::ip::address_v4::any()
+                            : asio::ip::make_address_v4(service.test_interface);
+        direct = std::make_shared<Datagram>(udp::socket{io, udp::endpoint{ip, 0}});
+        Spawn(Receive(direct, [this](View data, const udp::endpoint& from) {
+            if (!direct->TakeReply(data, from)) {
+                FromFriend(Route::Direct, data, FromUdp(from));
+            }
+        }));
+        while (true) {
+            std::optional<Endpoint> address;
+            if (const auto server = co_await Server("stun.cloudflare.com", 3478)) {
+                if (auto reply = co_await direct->Request(*server, Stun::Bind, {});
+                    reply && reply->kind == (Stun::Bind | Stun::Success)) {
+                    address = Stun::DecodeAddress(reply->fields[Stun::MappedAddress]);
+                }
+            }
+            {
+                std::scoped_lock lock{mutex};
+                if (address || offers.direct) {
+                    offers.direct = address;
+                }
+            }
+            co_await Sleep(address ? 15s : 2s);
+        }
+    }
+
+    void DropTurn() {
+        if (turn) {
+            turn->Close();
+            turn.reset();
+            turn_route.check = {};
+            std::scoped_lock lock{mutex};
+            offers.turn = std::optional<Endpoint>{};
+        }
+    }
+
+    awaitable<void> KeepTurn() {
+        while (true) {
+            std::optional<TurnAccess> current;
+            {
+                std::scoped_lock lock{mutex};
+                if (Clock::now() < access_until) {
+                    current = access;
+                }
+            }
+            if (turn && (!current || current->username != turn->username ||
+                         current->credential != turn->credential)) {
+                DropTurn();
+            }
+            if (current && !turn) {
+                for (const u16 port : current->ports) {
+                    const auto server = co_await Server("turn.cloudflare.com", port);
+                    if (!server) {
+                        continue;
+                    }
+                    const auto next = std::make_shared<Allocation>(
+                        udp::socket{io, udp::endpoint{udp::v4(), 0}}, *server, *current);
+                    // The loop must not own the allocation through its own handler.
+                    Spawn(Receive(next,
+                                  [this, raw = next.get()](View data, const udp::endpoint& from) {
+                                      FromTurn(*raw, data, from);
+                                  }));
+                    if (co_await next->Maintain(std::nullopt)) {
+                        turn = next;
+                        std::scoped_lock lock{mutex};
+                        offers.turn = next->relay;
+                        break;
+                    }
+                    next->Close();
+                }
+                if (!turn) {
+                    co_await Sleep(5s);
+                }
+            }
+            if (const auto active = turn; active && !co_await active->Maintain(turn_route.peer)) {
+                DropTurn();
+                co_await Sleep(2s);
+            }
+            co_await Sleep(200ms);
+        }
+    }
+
+    void FromTurn(Allocation& from_turn, View data, const udp::endpoint& from) {
+        if (from != from_turn.server || from_turn.TakeReply(data, from)) {
+            return;
+        }
+        auto packet = Stun::Decode(data);
+        if (!packet || packet->kind != Stun::Data || !from_turn.peer) {
+            return;
+        }
+        if (const auto peer = Stun::DecodeAddress(packet->fields[Stun::PeerAddress]);
+            peer == from_turn.peer) {
+            FromFriend(Route::Turn, packet->fields[Stun::Payload], *peer);
+        }
+    }
+
+    awaitable<void> KeepWebSocket() {
+        while (true) {
+            const auto next = std::make_shared<WebSocketLink>(WebSocketStream{io, tls});
+            try {
+                co_await RunWebSocket(next);
+            } catch (const std::exception&) {
+            }
+            socket.reset();
+            next->Close();
+            co_await Sleep(1s);
+        }
+    }
+
+    awaitable<void> RunWebSocket(std::shared_ptr<WebSocketLink> next) {
+        auto& stream = next->stream;
+        auto& tcp = beast::get_lowest_layer(stream);
+        asio::ip::tcp::resolver resolver{io};
+        const auto found = co_await resolver.async_resolve(
+            asio::ip::tcp::v4(), service.host, std::to_string(service.port), asio::use_awaitable);
+        tcp.expires_after(5s);
+        co_await tcp.async_connect(found, asio::use_awaitable);
+        tcp.socket().set_option(asio::ip::tcp::no_delay{true});
+        auto& secure = stream.next_layer();
+        secure.set_verify_mode(asio::ssl::verify_peer);
+        secure.set_verify_callback(asio::ssl::host_name_verification{service.host});
+        if (service.test_udp == 0 &&
+            !SSL_set_tlsext_host_name(secure.native_handle(), service.host.c_str())) {
+            co_return;
+        }
+        co_await secure.async_handshake(asio::ssl::stream_base::client, asio::use_awaitable);
+        tcp.expires_never();
+        stream.set_option(beast::websocket::stream_base::timeout{5s, 24s, true});
+        stream.set_option(beast::websocket::stream_base::decorator{
+            [this](beast::websocket::request_type& request) {
+                request.set("Authorization", "Bearer " + grant.bearer);
+                request.set("X-Party-ID", grant.party_id);
+                request.set("X-Admission", grant.admission);
+            }});
+        stream.read_message_max(MaxFrame + 1);
+        co_await stream.async_handshake(service.host, "/transport/ws", asio::use_awaitable);
+        stream.binary(true);
+        socket = next;
+        {
+            std::scoped_lock lock{mutex};
+            ++stats.connections;
+        }
+        beast::flat_buffer buffer;
+        while (true) {
+            co_await stream.async_read(buffer, asio::use_awaitable);
+            if (!stream.got_binary()) {
+                co_return;
+            }
+            const auto data = buffer.cdata();
+            FromFriend(Route::WebSocket, {static_cast<const u8*>(data.data()), data.size()}, {});
+            buffer.consume(buffer.size());
+        }
+    }
+
+    void Write(const std::shared_ptr<WebSocketLink>& to) {
+        if (to->writing || to->queue.empty()) {
+            return;
+        }
+        to->writing = Clock::now();
+        to->stream.async_write(asio::buffer(to->queue.front()),
+                               [this, to](error_code ec, std::size_t) {
+                                   to->queue.pop_front();
+                                   to->writing.reset();
+                                   if (!ec) {
+                                       Write(to);
+                                   }
+                               });
+    }
+
+    void SendWebSocket(const Bytes& frame) {
+        if (!socket || socket->queue.size() >= MaxQueue) {
+            return;
+        }
+        Bytes body(grant.party_id.begin(), grant.party_id.end());
+        body.push_back(grant.host ? 0 : 1);
+        PutBE(body, ++relay_sequence, 8);
+        body.insert(body.end(), frame.begin(), frame.end());
+        const auto tag = Hmac("SHA256", admission, body);
+        body.insert(body.end(), tag.begin(), tag.end());
+        socket->queue.push_back(std::move(body));
+        Write(socket);
+    }
+
+    void SendUdp(Route route, const Bytes& frame) {
+        if (route == Route::Direct && direct && direct_route.peer) {
+            SendTo(direct->socket, frame, ToUdp(*direct_route.peer));
+        } else if (route == Route::Turn && turn && turn->peer == turn_route.peer) {
+            turn->SendData(frame);
+        }
+    }
+
+    Route Best(Clock::time_point now) const {
+        if (direct_route.check.Ready(now)) {
+            return Route::Direct;
+        }
+        if (turn_route.check.Ready(now)) {
+            return Route::Turn;
+        }
+        return socket ? Route::WebSocket : Route::None;
+    }
+
+    void Send(View plain) {
+        const auto route = Best(Clock::now());
+        if (route == Route::None) {
+            return;
+        }
+        const auto frame = channel->Seal(plain);
+        if (route == Route::WebSocket) {
+            SendWebSocket(frame);
+        } else {
+            SendUdp(route, frame);
+        }
+    }
+
+    awaitable<void> Heartbeat() {
+        asio::steady_timer timer{io};
+        while (!failed) {
+            const auto now = Clock::now();
+            std::erase_if(fragments,
+                          [now](const auto& entry) { return now - entry.second.first >= 500ms; });
+            if (socket && socket->writing && now - *socket->writing > 500ms) {
+                socket->Close();
+            }
+            for (const auto route : {Route::Direct, Route::Turn}) {
+                auto& path = route == Route::Direct ? direct_route : turn_route;
+                if (path.peer) {
+                    if (const auto probe = path.check.Probe(now)) {
+                        SendUdp(route, channel->Seal(*probe));
+                    }
+                }
+            }
+            const auto route = Best(now);
+            // The room traffic can't start until both players read each other's frames.
+            if (!acknowledged && now >= next_hello) {
+                next_hello = now + 250ms;
+                Send(Bytes{'H', static_cast<u8>(heard)});
+            }
+            if (acknowledged && heard) {
+                // Give the better routes time to come up before the game starts on a slower one.
+                const auto waited = now - linked_at;
+                if (grant.host &&
+                    (route == Route::Direct || (route == Route::Turn && waited > 3s) ||
+                     (route == Route::WebSocket && waited > 8s))) {
+                    Start();
+                }
+            } else {
+                CheckSilence(now);
+            }
+            if (grant.host && attached && !received_game && now >= next_start) {
+                next_start = now + 250ms;
+                Send(Bytes{'R'});
+            }
+            {
+                std::scoped_lock lock{mutex};
+                stats.route = route;
+            }
+            timer.expires_after(50ms);
+            error_code ec;
+            co_await timer.async_wait(Catch(ec));
+        }
+    }
+
+    void CheckSilence(Clock::time_point now) {
+        u64 unreadable;
+        {
+            std::scoped_lock lock{mutex};
+            unreadable = stats.unreadable;
+        }
+        if (!heard && unreadable >= 5 && now - linked_at > 3s) {
+            Fail(EndReason::VersionMismatch);
+        } else if (now - linked_at > 25s) {
+            Fail(!heard && unreadable ? EndReason::VersionMismatch : EndReason::FriendUnreachable);
+        }
+    }
+
+    void Start() {
+        if (!std::exchange(launched, true)) {
+            hooks.launch({grant.host, link.room_password,
+                          grant.host ? room->port() : game->socket.local_endpoint().port()});
+        }
+    }
+
+    void FromGame(View data, const udp::endpoint& from) {
+        if (!launched || data.empty() || data.size() > MaxFrame) {
+            return;
+        }
+        if (!room) {
+            room = from;
+        }
+        if (from != *room) {
+            return;
+        }
+        ++message;
+        {
+            std::scoped_lock lock{mutex};
+            ++stats.sent;
+        }
+        for (std::size_t offset = 0; offset < data.size(); offset += ChunkSize) {
+            const u8 part = data.size() <= ChunkSize ? 0 : (offset ? 2 : 1);
+            const auto chunk = data.subspan(offset, std::min(ChunkSize, data.size() - offset));
+            Bytes body{'D'};
+            PutBE(body, message, 4);
+            body.push_back(part);
+            body.insert(body.end(), chunk.begin(), chunk.end());
+            Send(body);
+        }
+    }
+
+    void FromFriend(Route route, View frame, const Endpoint& from) {
+        if (frame.size() > MaxFrame ||
+            (route == Route::Direct && (from != direct_route.peer || block_direct)) ||
+            (route == Route::Turn && from != turn_route.peer)) {
+            return;
+        }
+        const auto [status, body] = channel->Open(frame);
+        if (status != Channel::Status::Ok) {
+            if (status == Channel::Status::Unreadable) {
+                std::scoped_lock lock{mutex};
+                ++stats.unreadable;
+            }
+            return;
+        }
+        if (!heard) {
+            heard = true;
+            std::scoped_lock lock{mutex};
+            readable = true;
+        }
+        const auto now = Clock::now();
+        const u8 type = body.front();
+        if ((type == '?' || type == '!') && body.size() == 9 && route != Route::WebSocket) {
+            auto& check = (route == Route::Direct ? direct_route : turn_route).check;
+            check.authenticated = true;
+            if (type == '?') {
+                check.seen = now;
+                check.next = std::min(check.next, now + 100ms);
+                Bytes answer = body;
+                answer.front() = '!';
+                SendUdp(route, channel->Seal(answer));
+            } else if (check.sent.erase(GetBE(View{body}.subspan(1)))) {
+                check.confirmed = now;
+            }
+        } else if (type == 'H' && body.size() == 2) {
+            // Answer a friend who hasn't heard us yet, even after our own hellos stopped.
+            if (body[1]) {
+                acknowledged = true;
+            } else if (acknowledged) {
+                Send(Bytes{'H', 1});
+            }
+        } else if (type == 'R' && body.size() == 1 && !grant.host) {
+            Start();
+        } else if (type == 'D' && body.size() > 6 && launched && room) {
+            ToGame(route, body, now);
+        }
+    }
+
+    void ToGame(Route route, const Bytes& body, Clock::time_point now) {
+        const auto number = static_cast<u32>(GetBE(View{body}.subspan(1, 4)));
+        const u8 part = body[5];
+        Bytes payload(body.begin() + 6, body.end());
+        {
+            std::scoped_lock lock{mutex};
+            ++(route == Route::Direct ? stats.direct
+               : route == Route::Turn ? stats.turn
+                                      : stats.websocket);
+        }
+        if (part) {
+            if (part > 2 || (part == 1 && payload.size() != ChunkSize) ||
+                (part == 2 && payload.size() > MaxFrame - ChunkSize) ||
+                (fragments.size() >= 128 && !fragments.contains(number))) {
+                return;
+            }
+            auto& [time, parts] =
+                fragments.try_emplace(number, now, std::array<Bytes, 2>{}).first->second;
+            parts[part - 1] = std::move(payload);
+            if (parts[0].empty() || parts[1].empty()) {
+                return;
+            }
+            payload = std::move(parts[0]);
+            payload.insert(payload.end(), parts[1].begin(), parts[1].end());
+            fragments.erase(number);
+        }
+        received_game = true;
+        SendTo(game->socket, payload, *room);
+    }
+};
+
+Transport::Transport(Grant grant, Service service, ssl_ctx_st* trusted, Hooks hooks)
+    : impl{std::make_unique<Impl>(std::move(grant), std::move(service), trusted,
+                                  std::move(hooks))} {}
+
+Transport::~Transport() = default;
+
+void Transport::SetLink(Link link) {
+    asio::post(impl->io,
+               [this, link = std::move(link)]() mutable { impl->SetLink(std::move(link)); });
+}
+
+void Transport::Refused(bool direct, bool turn) {
+    std::scoped_lock lock{impl->mutex};
+    const auto retry = Clock::now() + 30s;
+    if (direct) {
+        impl->offer_retry[0] = retry;
+    }
+    if (turn) {
+        impl->offer_retry[1] = retry;
+    }
+}
+
+Offers Transport::GetOffers() {
+    std::scoped_lock lock{impl->mutex};
+    auto offers = impl->offers;
+    const auto now = Clock::now();
+    if (now < impl->offer_retry[0]) {
+        offers.direct.reset();
+    }
+    if (now < impl->offer_retry[1]) {
+        offers.turn.reset();
+    }
+    return offers;
+}
+
+bool Transport::WantsTurn() {
+    std::scoped_lock lock{impl->mutex};
+    return impl->linked && Clock::now() >= impl->access_renew;
+}
+
+void Transport::SetTurn(std::optional<TurnAccess> access) {
+    std::scoped_lock lock{impl->mutex};
+    const auto now = Clock::now();
+    if (!access) {
+        impl->access_renew = now + 10s;
+        return;
+    }
+    impl->access_until = now + std::chrono::seconds{access->seconds};
+    impl->access_renew =
+        impl->access_until - std::chrono::seconds{std::min(75, access->seconds / 2)};
+    impl->access = std::move(access);
+}
+
+void Transport::Attached() {
+    asio::post(impl->io, [this] { impl->attached = true; });
+}
+
+bool Transport::SawUnreadable() {
+    std::scoped_lock lock{impl->mutex};
+    return impl->stats.unreadable && !impl->readable;
+}
+
+Stats Transport::GetStats() {
+    std::scoped_lock lock{impl->mutex};
+    return impl->stats;
+}
+
+void Transport::BlockDirect(bool block) {
+    impl->block_direct = block;
+}
+
+} // namespace FriendPlay
