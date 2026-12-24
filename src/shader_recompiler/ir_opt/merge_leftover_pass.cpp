@@ -195,11 +195,8 @@ private:
 
     /// A copy of the merge that holds zero where its if was skipped, null when it isn't needed
     IR::Inst* WithoutLeftover(IR::Inst& phi, const IfMerge& merge) {
-        if (phi.Arg(merge.skipped).IsImmediate()) {
-            return nullptr;
-        }
         const std::optional<IR::Value> zero{Zero(phi.Type())};
-        if (!zero) {
+        if (!zero || phi.Arg(merge.skipped) == *zero) {
             return nullptr;
         }
         IR::Inst*& copy{copies[&phi]};
