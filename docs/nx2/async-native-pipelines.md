@@ -24,13 +24,18 @@ something once would lose it for the session.
 - A draw may be skipped only when it is depth-tested, writes color, is not a mesh draw, and its
   render target 0 was first written in an earlier frame (Eglantine #874). Mario Kart World bakes
   terrain once with depth-tested draws; Star Fox draws each font glyph once without depth.
-- A dispatch (`PipelineCache::SkipUnbuiltDispatch`) may be skipped only when every byte of every
-  buffer range it would mark written already holds GPU writes (a DMA clear or CPU write removes
-  them), and every storage image level it writes was last written by a shader through a storage
-  view, over every layer (`ImageBase::storage_written_levels`; a clear, render pass, copy, alias
-  copy or CPU write resets it). Its outputs then hold earlier shader results; otherwise they would
-  keep a clear value or what the guest left there, which later work might read as counts or
-  indices.
+- A dispatch (`PipelineCache::SkipUnbuiltDispatch`) may be skipped only when both hold for all of
+  its outputs. Otherwise they would keep a clear value, what the guest left there or what the
+  memory was used for before, which later work might read as counts, indices or lighting.
+  - They hold shader results: every byte of every buffer range it would mark written holds GPU
+    writes (a DMA clear or CPU write removes them), and every storage image level it writes was
+    last written by a shader through a storage view, over every layer
+    (`ImageBase::storage_written_levels`; a clear, render pass, copy, alias copy or CPU write
+    resets it).
+  - The GPU rewrites them every few frames (`RewriteFrames`: written in two frames at most 8
+    apart, the last one at most 8 frames ago). Shader results alone don't show that: memory the
+    title reuses still holds those of its last use, and work done once at load into it would be
+    lost. A skipped dispatch counts as a write, so its outputs stay recurring while it builds.
 
 Bounded waits for a skippable draw or dispatch up to what is left of `native_pipeline_wait_ms` this
 frame, then skips. Everything else waits for its build on the Vulkan worker, as before.

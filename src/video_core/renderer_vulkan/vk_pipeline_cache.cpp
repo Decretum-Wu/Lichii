@@ -3538,17 +3538,17 @@ GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline) noexc
     return pipeline;
 }
 
-bool PipelineCache::SkipUnbuiltDispatch(ComputePipeline& pipeline, bool outputs_hold_gpu_data) {
+bool PipelineCache::SkipUnbuiltDispatch(ComputePipeline& pipeline, bool outputs_are_rewritten) {
     if (!use_asynchronous_shaders) {
         return false;
     }
     const NativePendingMode mode = NativeMode();
-    switch (DecideNativePending(mode, outputs_hold_gpu_data, native_wait_budget_us)) {
+    switch (DecideNativePending(mode, outputs_are_rewritten, native_wait_budget_us)) {
     case NativeDrawAction::Wait:
         if (mode != NativePendingMode::Wait && pipeline.FirstWaitForBuild()) {
             LOG_INFO(Render_Vulkan,
                      "Compute pipeline {:016x} is still building: its dispatch waits, its outputs "
-                     "hold no earlier shader results",
+                     "are not rewritten every few frames",
                      pipeline.ShaderHash());
         }
         return false;

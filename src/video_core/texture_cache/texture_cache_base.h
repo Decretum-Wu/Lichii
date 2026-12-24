@@ -372,8 +372,12 @@ public:
     void MarkStorageWrite(ImageViewId id) noexcept;
 
     /// Whether a view's image is absent or holds a shader's storage writes over every level it
-    /// covers, with nothing newer (no clear, render pass, copy or CPU write since).
-    [[nodiscard]] bool StorageViewHoldsShaderWrites(ImageViewId id) const noexcept;
+    /// covers, with nothing newer (no clear, render pass, copy or CPU write since), and shaders
+    /// rewrite the image every few frames.
+    [[nodiscard]] bool StorageViewIsRewritten(ImageViewId id) const noexcept;
+
+    /// A skipped dispatch counts as rewriting the image, as in BufferCache.
+    void NoteSkippedStorageWrite(ImageViewId id) noexcept;
 
     /// Fill image_view_ids with the graphics/compute images in indices
     void FillImageViews(std::span<ImageViewInOut> views, bool compute, bool blacklist = true);

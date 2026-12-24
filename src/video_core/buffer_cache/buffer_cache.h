@@ -230,6 +230,9 @@ void BufferCache<P>::TickFrame() {
         RunGarbageCollector(total_used_memory >= critical_memory);
     }
     ++frame_tick;
+    if (frame_tick % 64 == 0) {
+        rewritten_ranges.Trim(frame_tick);
+    }
     VideoCommon::GpuSplit::Get().CheckBufferFree();
     delayed_destruction_ring.Tick();
 
@@ -275,6 +278,9 @@ void BufferCache<P>::TickFrameLight() {
     }
     channel_state->uniform_buffer_skip_cache_size = new_skip_cache_size;
     ++frame_tick;
+    if (frame_tick % 64 == 0) {
+        rewritten_ranges.Trim(frame_tick);
+    }
     WriteCompletedReadDownloads();
     if (!async_buffers_death_ring.empty()) {
         for (auto& buffer : async_buffers_death_ring) {
@@ -3047,8 +3053,9 @@ bool BufferCache<P>::IsRegionGpuModified(DAddr addr, size_t size) {
 }
 
 template <class P>
-bool BufferCache<P>::ComputeWritesHoldGpuData() {
-    bool holds = true;
+template <typename Func>
+bool BufferCache<P>::AllComputeWrites(Func&& func) {
+    bool all = true;
     ForEachEnabledBit(channel_state->enabled_compute_storage_buffers &
                           channel_state->written_compute_storage_buffers,
                       [&](u32 index) {
@@ -3060,15 +3067,37 @@ bool BufferCache<P>::ComputeWritesHoldGpuData() {
                               native ? (std::min)(binding.size,
                                                   channel_state->compute_storage_write_marks[index])
                                      : binding.size;
-                          holds &= IsRegionFullyGpuModified(binding.device_addr, size);
+                          all = all && func(binding.device_addr, size);
                       });
     ForEachEnabledBit(channel_state->enabled_compute_texture_buffers &
                           channel_state->written_compute_texture_buffers,
                       [&](u32 index) {
                           const Binding& binding = channel_state->compute_texture_buffers[index];
-                          holds &= IsRegionFullyGpuModified(binding.device_addr, binding.size);
+                          all = all && func(binding.device_addr, binding.size);
                       });
-    return holds;
+    return all;
+}
+
+template <class P>
+bool BufferCache<P>::ComputeWritesHoldGpuData() {
+    return AllComputeWrites(
+        [this](DAddr addr, u32 size) { return IsRegionFullyGpuModified(addr, size); });
+}
+
+template <class P>
+bool BufferCache<P>::ComputeWritesAreRewritten() {
+    return AllComputeWrites([this](DAddr addr, u32 size) {
+        return IsRegionFullyGpuModified(addr, size) &&
+               rewritten_ranges.Cover(addr, size, frame_tick);
+    });
+}
+
+template <class P>
+void BufferCache<P>::NoteSkippedComputeWrites() {
+    void(AllComputeWrites([this](DAddr addr, u32 size) {
+        rewritten_ranges.Note(addr, size, frame_tick);
+        return true;
+    }));
 }
 
 template <class P>
@@ -4791,6 +4820,7 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
     NoteUniformWrite(gpu_page_begin, gpu_page_end - gpu_page_begin);
     MarkVertexBuffersStale(device_addr, size);
     gpu_modified_ranges.Add(device_addr, size);
+    rewritten_ranges.Note(device_addr, size, frame_tick);
     const bool ampere = Tegra::g_nx2_ampere.load(std::memory_order_relaxed);
     if (ampere) {
         // Before QueueFenceDownload arms read traps: guest reads skip the buffer cache's lock on

@@ -54,6 +54,7 @@
 #include "video_core/nx2_fast_draw.h"
 #include "video_core/nx2_owed_words.h"
 #include "video_core/rasterizer_download_area.h"
+#include "video_core/rewrite_history.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/types.h"
 
@@ -824,6 +825,20 @@ public:
     /// Whether every byte the bound compute storage and texture buffers would mark GPU-written
     /// for this dispatch already holds GPU writes. Call before the bindings are made (and mark).
     [[nodiscard]] bool ComputeWritesHoldGpuData();
+
+    /// Whether the GPU also rewrites all of those bytes every few frames. Memory the title reuses
+    /// holds GPU writes too, of whatever it was used for before.
+    [[nodiscard]] bool ComputeWritesAreRewritten();
+
+    /// A skipped dispatch counts as rewriting its outputs, so they stay recurring for as long as
+    /// its pipeline builds.
+    void NoteSkippedComputeWrites();
+
+    /// Calls `func(device_addr, size)` for each range the bound compute storage and texture
+    /// buffers would mark GPU-written for this dispatch, until it returns false.
+    /// @return Whether it returned true for all of them.
+    template <typename Func>
+    [[nodiscard]] bool AllComputeWrites(Func&& func);
 
     /// Whether every byte of the range holds GPU writes (a DMA clear or CPU write removes them).
     [[nodiscard]] bool IsRegionFullyGpuModified(DAddr addr, size_t size);
@@ -1741,6 +1756,7 @@ private:
     Common::RangeSet<DAddr> cpu_read_ranges;
     std::atomic<bool> download_cpu_read_ranges{};
     Common::RangeSet<DAddr> gpu_modified_ranges;
+    RewrittenRanges rewritten_ranges;
     std::deque<Common::RangeSet<DAddr>> committed_gpu_modified_ranges;
 
     // Async Buffers

@@ -2328,12 +2328,25 @@ void TextureCache<P>::MarkStorageWrite(ImageViewId id) noexcept {
     const u32 levels_before = image.storage_written_levels;
     MarkModification(image);
     NoteStorageWrite(image, levels_before, view.range);
+    image.storage_write_frames.Note(frame_tick);
 }
 
 template <class P>
-bool TextureCache<P>::StorageViewHoldsShaderWrites(ImageViewId id) const noexcept {
+bool TextureCache<P>::StorageViewIsRewritten(ImageViewId id) const noexcept {
     const ImageViewBase& view = slot_image_views[id];
-    return !view.image_id || HoldsStorageWrites(slot_images[view.image_id], view.range);
+    if (!view.image_id) {
+        return true;
+    }
+    const ImageBase& image = slot_images[view.image_id];
+    return HoldsStorageWrites(image, view.range) &&
+           image.storage_write_frames.Recurring(frame_tick);
+}
+
+template <class P>
+void TextureCache<P>::NoteSkippedStorageWrite(ImageViewId id) noexcept {
+    if (const ImageId image_id = slot_image_views[id].image_id) {
+        slot_images[image_id].storage_write_frames.Note(frame_tick);
+    }
 }
 
 template <class P>

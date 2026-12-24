@@ -793,12 +793,16 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
 
     // Decided before the bindings below mark the outputs GPU-written.
     if (!is_built.load(std::memory_order::relaxed) && kepler_compute.IsNativeMode()) {
-        const bool images_hold_shader_writes =
+        const bool images_are_rewritten =
             std::ranges::all_of(written_images, [&](VideoCommon::ImageViewId id) {
-                return texture_cache.StorageViewHoldsShaderWrites(id);
+                return texture_cache.StorageViewIsRewritten(id);
             });
         if (pipelines.SkipUnbuiltDispatch(
-                *this, images_hold_shader_writes && buffer_cache.ComputeWritesHoldGpuData())) {
+                *this, images_are_rewritten && buffer_cache.ComputeWritesAreRewritten())) {
+            for (const VideoCommon::ImageViewId id : written_images) {
+                texture_cache.NoteSkippedStorageWrite(id);
+            }
+            buffer_cache.NoteSkippedComputeWrites();
             return ConfigureResult::Skipped;
         }
     }

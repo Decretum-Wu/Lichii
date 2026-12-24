@@ -517,6 +517,9 @@ struct BufferCacheTestAccess {
     static void NextFrame(Cache& cache) {
         cache.ResetNativeUniformUploadHistory();
     }
+    static void PassFrames(Cache& cache, u64 count) {
+        cache.frame_tick += count;
+    }
     static u32 CpuMarks(Cache& cache) {
         return cache.memory_tracker.cpu_marks;
     }
@@ -1767,6 +1770,71 @@ TEST_CASE("A dispatch's outputs hold GPU data once the GPU wrote every range it 
     REQUIRE_FALSE(f.cache->ComputeWritesHoldGpuData());
     Access::MarkWritten(*f.cache, id, 0x12000, 0x40);
     REQUIRE(f.cache->ComputeWritesHoldGpuData());
+}
+
+TEST_CASE("A dispatch's outputs are rewritten once the GPU wrote them in two recent frames",
+          "[video_core][buffer_ports]") {
+    Fixture f;
+    Tegra::Control::ChannelState state{0};
+    state.memory_manager = &*f.memory;
+    state.payload.emplace(f.system, *f.memory, state);
+    VideoCommon::BufferCacheChannelInfo channel{state};
+    const auto id = Access::Add(*f.cache, 0x10000, 0x10000);
+    Access::ComputeStorage(*f.cache, channel, 0,
+                           {.device_addr = 0x11000, .size = 0x100, .buffer_id = id}, true);
+    const auto write = [&](DAddr address, u32 size) {
+        Access::MarkWritten(*f.cache, id, address, size);
+    };
+
+    SECTION("Memory reused after another shader wrote it is not") {
+        write(0x11000, 0x100);
+        REQUIRE(f.cache->ComputeWritesHoldGpuData());
+        CHECK_FALSE(f.cache->ComputeWritesAreRewritten());
+        Access::PassFrames(*f.cache, 1000);
+        REQUIRE(f.cache->ComputeWritesHoldGpuData());
+        CHECK_FALSE(f.cache->ComputeWritesAreRewritten());
+        // Cleared by a shader just before it is filled.
+        write(0x11000, 0x100);
+        CHECK_FALSE(f.cache->ComputeWritesAreRewritten());
+    }
+    SECTION("One of several copies the title rotates through is") {
+        write(0x11000, 0x100);
+        Access::PassFrames(*f.cache, 3);
+        write(0x11000, 0x100);
+        Access::PassFrames(*f.cache, 3);
+        CHECK(f.cache->ComputeWritesAreRewritten());
+        Access::PassFrames(*f.cache, 100);
+        CHECK_FALSE(f.cache->ComputeWritesAreRewritten());
+    }
+    SECTION("Both writes have to cover all of it") {
+        write(0x11000, 0x100);
+        Access::PassFrames(*f.cache, 1);
+        write(0x11000, 0x80);
+        CHECK_FALSE(f.cache->ComputeWritesAreRewritten());
+        write(0x11080, 0x80);
+        CHECK_FALSE(f.cache->ComputeWritesAreRewritten());
+        Access::PassFrames(*f.cache, 1);
+        write(0x11080, 0x80);
+        CHECK(f.cache->ComputeWritesAreRewritten());
+    }
+    SECTION("A CPU write since makes it wait") {
+        write(0x11000, 0x100);
+        Access::PassFrames(*f.cache, 1);
+        write(0x11000, 0x100);
+        REQUIRE(f.cache->ComputeWritesAreRewritten());
+        f.cache->WriteMemory(0x11000, 0x100);
+        CHECK_FALSE(f.cache->ComputeWritesAreRewritten());
+    }
+    SECTION("It stays so while its dispatch is skipped for a long build") {
+        write(0x11000, 0x100);
+        Access::PassFrames(*f.cache, 1);
+        write(0x11000, 0x100);
+        for (int frame = 0; frame < 300; ++frame) {
+            Access::PassFrames(*f.cache, 1);
+            REQUIRE(f.cache->ComputeWritesAreRewritten());
+            f.cache->NoteSkippedComputeWrites();
+        }
+    }
 }
 
 namespace {

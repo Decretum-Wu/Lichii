@@ -15,6 +15,7 @@
 
 #include "common/common_funcs.h"
 #include "common/common_types.h"
+#include "video_core/rewrite_history.h"
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/image_view_info.h"
 #include "video_core/texture_cache/types.h"
@@ -181,6 +182,8 @@ struct ImageBase {
     /// Levels whose every layer a shader last wrote through a storage view. Any other GPU write
     /// (render pass, clear, copy, alias copy) and an upload from guest memory clear them.
     u32 storage_written_levels = 0;
+    /// The last frames a shader wrote it in through a storage view.
+    RewriteFrames storage_write_frames;
     size_t lru_index = SIZE_MAX;
     u64 last_lru_tick = ~u64{0};
 

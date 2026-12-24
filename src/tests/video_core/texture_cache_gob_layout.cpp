@@ -1057,6 +1057,33 @@ TEST_CASE("A large bound BC6H layer uploads in bounded rows without changing its
     CHECK(consumed == reference.size());
 }
 
+TEST_CASE("A storage image is rewritten once shaders wrote it in two recent frames",
+          "[video_core][texture_cache]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    auto info = MakeInfo();
+    info.size = {32, 8, 1};
+    const auto id = Access::Insert(cache, info, 0x100000, 0x10000);
+    Access::Image(cache, id).flags &= ~VideoCommon::ImageFlagBits::CpuModified;
+    const auto view = Access::View(cache, id);
+    CHECK_FALSE(cache.StorageViewIsRewritten(view));
+    cache.MarkStorageWrite(view);
+    CHECK_FALSE(cache.StorageViewIsRewritten(view));
+    cache.TickFrame();
+    CHECK_FALSE(cache.StorageViewIsRewritten(view));
+    cache.MarkStorageWrite(view);
+    CHECK(cache.StorageViewIsRewritten(view));
+    for (int frame = 0; frame < 20; ++frame) {
+        cache.TickFrame();
+        REQUIRE(cache.StorageViewIsRewritten(view));
+        cache.NoteSkippedStorageWrite(view);
+    }
+    for (int frame = 0; frame < 20; ++frame) {
+        cache.TickFrame();
+    }
+    CHECK_FALSE(cache.StorageViewIsRewritten(view));
+}
+
 TEST_CASE("A refused sparse tile bind leaves the upload pending for read-only preparation",
           "[video_core][texture_cache][sparse_tile_retry]") {
     using VideoCommon::ImageFlagBits;
