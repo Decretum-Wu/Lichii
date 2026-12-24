@@ -165,6 +165,17 @@ BigPictureBootOverlay* FindVisibleBootOverlay(QWidget* root) {
     return nullptr;
 }
 
+// The loading screen's button, which it shows only while the game can still be stopped from there.
+QAbstractButton* FindReadyLoadingCancel(QWidget* root) {
+    if (root == nullptr) {
+        return nullptr;
+    }
+    auto* cancel = root->findChild<QAbstractButton*>(QStringLiteral("spotlightLoadingCancel"));
+    return cancel != nullptr && cancel->isVisible() && cancel->property("controllerReady").toBool()
+               ? cancel
+               : nullptr;
+}
+
 bool HasLocalControllerNav(const QWidget* widget) {
     for (const QWidget* cur = widget; cur != nullptr; cur = cur->parentWidget()) {
         if (cur->property("ownsControllerNavigation").toBool()) {
@@ -577,6 +588,21 @@ QWidget* BigPictureNav::ActiveRoot() const {
         return active;
     }
     return main_window;
+}
+
+void BigPictureNav::IgnoreHeldUpPresses(QWidget* cancel) {
+    auto* ready = cancel->findChild<QTimer*>(Qt::FindDirectChildrenOnly);
+    if (ready == nullptr) {
+        ready = new QTimer(cancel);
+        ready->setSingleShot(true);
+        ready->setInterval(500);
+        connect(ready, &QTimer::timeout, cancel,
+                [cancel] { cancel->setProperty("controllerReady", true); });
+    }
+    cancel->setProperty("controllerReady", false);
+    ready->stop();
+    // Started here it could run out first: a timer that is due comes before a press that waited.
+    QTimer::singleShot(0, ready, qOverload<>(&QTimer::start));
 }
 
 QList<QWidget*> BigPictureNav::CollectFocusableWidgets(QWidget* root) {
@@ -1104,6 +1130,15 @@ bool BigPictureNav::HandleAction(ControllerNavAction action) {
         return false;
     }
     SetKeysInUse(true);
+
+    // The in-game menu needs the game's picture: a game that still loads can only be stopped.
+    if ((action == ControllerNavAction::Back || action == ControllerNavAction::Guide) &&
+        IsGameplayActive()) {
+        if (auto* cancel = FindReadyLoadingCancel(main_window)) {
+            cancel->click();
+            return true;
+        }
+    }
 
     if (action == ControllerNavAction::Guide) {
         if (auto* popup = QApplication::activePopupWidget();

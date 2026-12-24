@@ -29,6 +29,7 @@
 #include <QStandardItemModel>
 #include <QTableWidget>
 #include <QTest>
+#include <QTimer>
 #include <QTreeView>
 #include <QVBoxLayout>
 
@@ -1977,6 +1978,63 @@ private slots:
         QCOMPARE(cycle.count(), 0);
         QCOMPARE(settings.count(), 0);
         QCOMPARE(exit.count(), 0);
+    }
+
+    void loadingScreenAsksToStop() {
+        Session session;
+        BigPictureNav nav(&session);
+        nav.SetGameplayActiveCallback([] { return QApplication::activeModalWidget() == nullptr; });
+        nav.SetEnabled(true);
+        // The loading screen covers the game until it is loaded.
+        QWidget loading(&session);
+        QPushButton cancel(&loading);
+        cancel.setObjectName(u"spotlightLoadingCancel"_s);
+        QDialog question(&session);
+        connect(&cancel, &QAbstractButton::clicked, &question, &QDialog::open);
+        loading.show();
+        QSignalSpy asked(&cancel, &QAbstractButton::clicked);
+        QSignalSpy guide(&nav, &BigPictureNav::GuideRequested);
+        // Starting the game takes longer than the wait. The press from the library is read once the
+        // event loop runs again, after the timers that are due.
+        BigPictureNav::IgnoreHeldUpPresses(&cancel);
+        bool pressed = false;
+        QTimer::singleShot(600, &nav, [&] {
+            pressed = true;
+            QVERIFY(!nav.HandleAction(NavAction::Back));
+        });
+        QTest::qSleep(800);
+        QTRY_VERIFY(pressed);
+        QCOMPARE(asked.count(), 0);
+        QTRY_VERIFY(cancel.property("controllerReady").toBool());
+        for (const auto action : {NavAction::Back, NavAction::Guide}) {
+            QVERIFY(nav.HandleAction(action));
+            QCOMPARE(asked.count(), 1);
+            QVERIFY(question.isVisible());
+            // The same button answers the question; it doesn't ask again.
+            QVERIFY(nav.HandleAction(action));
+            QVERIFY(!question.isVisible());
+            QCOMPARE(asked.count(), 1);
+            asked.clear();
+        }
+        // The rest of the buttons are the game's, as when it plays.
+        for (const auto action :
+             {NavAction::Up, NavAction::Down, NavAction::Left, NavAction::Right, NavAction::Confirm,
+              NavAction::ContextMenu, NavAction::Search, NavAction::PagePrev, NavAction::PageNext,
+              NavAction::Settings, NavAction::ExitBigPicture}) {
+            QVERIFY(!nav.HandleAction(action));
+        }
+        QCOMPARE(asked.count(), 0);
+        QCOMPARE(guide.count(), 0);
+        // The game finishes loading while the question is open.
+        QVERIFY(nav.HandleAction(NavAction::Back));
+        loading.hide();
+        QVERIFY(nav.HandleAction(NavAction::Back));
+        QVERIFY(!question.isVisible());
+        QCOMPARE(asked.count(), 1);
+        QVERIFY(!nav.HandleAction(NavAction::Back));
+        QVERIFY(nav.HandleAction(NavAction::Guide));
+        QCOMPARE(guide.count(), 1);
+        QCOMPARE(asked.count(), 1);
     }
 
     void guideAndLiveGameplayGuard() {

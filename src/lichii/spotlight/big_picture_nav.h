@@ -64,6 +64,9 @@ public:
 
     /// Collects visible, enabled, focusable descendant widgets inside root.
     static QList<QWidget*> CollectFocusableWidgets(QWidget* root);
+    /// Keeps the controller from pressing the loading screen's Cancel until half a second after the
+    /// event loop runs again: starting a game holds up what was pressed in the library.
+    static void IgnoreHeldUpPresses(QWidget* cancel);
 
     /// Scrolls any ancestor QScrollArea so widget stays comfortably visible.
     static void EnsureWidgetVisible(QWidget* widget);
