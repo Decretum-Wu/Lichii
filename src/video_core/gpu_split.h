@@ -23,6 +23,7 @@
 #include "common/container/unordered_map.h"
 #include "common/spin_recursive_mutex.h"
 #include "video_core/nx2_fast_draw.h"
+#include "video_core/nx2_lend_stats.h"
 #include "video_core/nx2_render_follower.h"
 #include "video_core/page_filter.h"
 
@@ -804,7 +805,7 @@ public:
                 return;
             }
             if (Guarding()) {
-                WaitRender();
+                WaitRender(std::source_location::current(), Nx2LendStats::WaitKind::Guard);
             }
             cached_played_pkt = render_follower->Played();
             if (hot_stream_written_pages) {
@@ -830,7 +831,7 @@ public:
             return;
         }
         if (Guarding()) {
-            WaitRender();
+            WaitRender(std::source_location::current(), Nx2LendStats::WaitKind::Guard);
         }
         cached_played_pkt = render_follower->Played();
         if (hot_stream_written_pages) {
@@ -1062,6 +1063,15 @@ public:
             CheckRenderLocks();
         }
     }
+    /// EDEN_NX2_LEND_STATS=1: once a guest composite tick, from the frame tick. Off: one relaxed
+    /// load and an untaken branch; nothing is written.
+    void NoteLendStatsFrame() {
+        if (Nx2LendStats::Enabled()) [[unlikely]] {
+            NoteLendStatsFrameEnabled();
+        }
+    }
+    /// GPUFront, or Stop after the front has joined: emit a snapshot the frame tick left.
+    void ReportLendStats();
     /// The back: runs "call" on GPURender once it played every earlier packet, the back parked
     /// meanwhile (Fritchii's lend). The back must hold no lock GPURender's packets can take.
     template <typename Call>
@@ -1099,7 +1109,8 @@ public:
     void WatchRenderLocks(std::array<const Common::SpinRecursiveMutex*, 2> locks) {
         render_locks = locks;
     }
-    void WaitRender(std::source_location site = std::source_location::current());
+    void WaitRender(std::source_location site = std::source_location::current(),
+                    Nx2LendStats::WaitKind kind = Nx2LendStats::WaitKind::Join);
 
     /// What the sender of an entry tells about the guest memory the back writes running it, for
     /// the front's reads of guest memory (WaitForWrites, MemoryWritesTarget).
@@ -2084,6 +2095,24 @@ private:
     };
     SiteCounts join_sites;
     SiteCounts lend_sites;
+    /// EDEN_NX2_LEND_STATS: the back's waits for GPURender since the last line, by site.
+    void NoteLendStatsFrameEnabled();
+    struct LendStatsReport {
+        Nx2LendStats::WaitTable::Deltas deltas{};
+        std::size_t rows{};
+        u64 frames{};
+        bool delayed{};
+    };
+    Nx2LendStats::WaitTable lend_stats;
+    u64 lend_stats_frames{};
+    bool lend_stats_session_on{};
+    LendStatsReport lend_stats_report;
+    std::atomic<bool> lend_stats_report_ready{};
+    void ResetLendStats() noexcept;
+    void PublishLendStatsSnapshot() noexcept;
+    void NoteLendWait(const std::source_location& site, Nx2LendStats::WaitKind kind, u64 ns,
+                      bool called_atomic_wait);
+    void LogLendStats(const LendStatsReport& report);
     void (*idle_hook)(void*){};
     void* idle_argument{};
     void (*render_flush_hook)(void*){};
