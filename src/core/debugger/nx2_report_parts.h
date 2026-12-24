@@ -11,9 +11,14 @@
 #include <nlohmann/json.hpp>
 
 #include "common/common_types.h"
+#include "core/file_sys/vfs/vfs_types.h"
 
 namespace Core {
 class System;
+}
+
+namespace FileSys {
+struct Patch;
 }
 
 /// What the emulator was doing when a bug report was made (docs/nx2/bug-bundle.md).
@@ -35,6 +40,21 @@ struct Liveness {
 /// Frames per second and the longest frame of each second up to now_ns, and every frame that took
 /// over 50 ms. present_ns is sorted.
 [[nodiscard]] nlohmann::json FrameHistory(std::span<const s64> present_ns, s64 now_ns);
+
+/// How busy the host GPU was since begin_ns, in percent of each sampled frame's time, or
+/// "not available" without samples (a driver without timestamps, or no frames).
+[[nodiscard]] nlohmann::json GpuLoadReport(s64 begin_ns, s64 now_ns);
+
+/// How long each game frame waited on its way to the display: the waits that ended between two
+/// presents of the game, which are sorted. null for a frame without such a wait, and
+/// "not available" when there was none at all.
+[[nodiscard]] nlohmann::json DisplayWaitReport(std::span<const s64> presents_ns);
+
+/// The files of every enabled mod: names relative to the mod's folder, and sizes. At most 2000 for
+/// each mod and 10000 in all; "complete" is false for a mod that has more.
+[[nodiscard]] nlohmann::json ModFilesReport(std::span<const FileSys::Patch> patches,
+                                            const FileSys::VirtualDir& mods,
+                                            const FileSys::VirtualDir& sd_card_mod);
 
 /// Common::Nx2Activity as JSON: presents, GPU queue, running and finished work, audio and video.
 /// Takes no emulator lock.

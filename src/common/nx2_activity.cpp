@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -32,6 +33,7 @@ constexpr size_t NoSlot = ~size_t{0};
 constexpr size_t RecentBuilds = 128;
 constexpr size_t SlowestBuilds = 32;
 constexpr size_t MaxEvents = 400;
+constexpr size_t MaxGpuSamples = 64;
 
 struct alignas(64) WorkSlot {
     std::atomic<Work> work{Work::None};
@@ -52,6 +54,16 @@ std::atomic<u64> g_submit_count{};
 std::array<std::atomic<s64>, 32768> g_presents{};
 std::atomic<u64> g_present_count{};
 std::atomic<s64> g_session_start_ns{};
+
+struct SpanSlot {
+    std::atomic<s64> end_ns{};
+    std::atomic<s64> ns{};
+};
+struct SpanRing {
+    std::array<SpanSlot, 8192> slots;
+    std::atomic<u64> count{};
+};
+std::array<SpanRing, DisplayWaits> g_display_waits;
 
 std::atomic<const char*> g_load_stage{""};
 std::atomic<u64> g_load_value{};
@@ -78,6 +90,15 @@ struct EventLog {
 };
 EventLog& EventStore() {
     static EventLog* const log = new EventLog;
+    return *log;
+}
+
+struct GpuSampleLog {
+    std::mutex mutex;
+    std::deque<GpuSample> samples;
+};
+GpuSampleLog& GpuSampleStore() {
+    static GpuSampleLog* const log = new GpuSampleLog;
     return *log;
 }
 
@@ -310,6 +331,49 @@ s64 LastGuestPresentNs() noexcept {
     }
     const s64 ns = g_presents[(count - 1) % g_presents.size()].load(std::memory_order_acquire);
     return ns >= SessionStartNs() ? ns : 0;
+}
+
+void NoteDisplayWait(DisplayWait wait, std::chrono::steady_clock::time_point began) noexcept {
+    const s64 now = NowNs();
+    const s64 began_ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(began.time_since_epoch()).count();
+    SpanRing& ring = g_display_waits[static_cast<size_t>(wait)];
+    SpanSlot& slot =
+        ring.slots[ring.count.fetch_add(1, std::memory_order_relaxed) % ring.slots.size()];
+    slot.ns.store(now - began_ns, std::memory_order_relaxed);
+    slot.end_ns.store(now, std::memory_order_release);
+}
+
+std::vector<Span> DisplayWaitsSince(DisplayWait wait, s64 begin_ns) {
+    std::vector<Span> spans;
+    begin_ns = (std::max)(begin_ns, SessionStartNs());
+    for (const SpanSlot& slot : g_display_waits[static_cast<size_t>(wait)].slots) {
+        const s64 end_ns = slot.end_ns.load(std::memory_order_acquire);
+        if (end_ns != 0 && end_ns >= begin_ns) {
+            spans.push_back({end_ns, slot.ns.load(std::memory_order_relaxed)});
+        }
+    }
+    std::ranges::sort(spans, {}, &Span::end_ns);
+    return spans;
+}
+
+void NoteGpuSample(const GpuSample& sample) {
+    GpuSampleLog& log = GpuSampleStore();
+    std::scoped_lock lock{log.mutex};
+    log.samples.push_back(sample);
+    if (log.samples.size() > MaxGpuSamples) {
+        log.samples.pop_front();
+    }
+}
+
+std::vector<GpuSample> GpuSamplesSince(s64 begin_ns) {
+    begin_ns = (std::max)(begin_ns, SessionStartNs());
+    GpuSampleLog& log = GpuSampleStore();
+    std::scoped_lock lock{log.mutex};
+    std::vector<GpuSample> samples;
+    std::ranges::copy_if(log.samples, std::back_inserter(samples),
+                         [begin_ns](const GpuSample& sample) { return sample.end_ns >= begin_ns; });
+    return samples;
 }
 
 void NoteLoadStage(const char* stage, u64 value, u64 total) noexcept {

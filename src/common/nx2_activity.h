@@ -113,6 +113,37 @@ void NoteGuestPresent(s64 ns) noexcept;
 /// 0 before the first one of this session.
 [[nodiscard]] s64 LastGuestPresentNs() noexcept;
 
+/// What a frame waits for on its way to the display.
+enum class DisplayWait : u8 {
+    /// The renderer, for the presenter to give back a frame to draw into
+    FreeFrame,
+    /// The presenter, for a free image of the window
+    Acquire,
+    /// The presenter, in the driver's present call
+    Present,
+};
+constexpr size_t DisplayWaits = 3;
+/// A wait that ends now. The last 8192 of each kind are kept.
+void NoteDisplayWait(DisplayWait wait, std::chrono::steady_clock::time_point began) noexcept;
+/// Something that took ns until end_ns.
+struct Span {
+    s64 end_ns;
+    s64 ns;
+};
+/// The waits of a kind that ended since begin_ns, oldest first.
+[[nodiscard]] std::vector<Span> DisplayWaitsSince(DisplayWait wait, s64 begin_ns);
+
+/// A frame the host GPU was timed for, about one a second: from begin_ns to end_ns, of which the
+/// GPU worked busy_ns.
+struct GpuSample {
+    s64 begin_ns;
+    s64 end_ns;
+    s64 busy_ns;
+};
+void NoteGpuSample(const GpuSample& sample);
+/// The samples that ended since begin_ns, oldest first. Empty when the driver has no timestamps.
+[[nodiscard]] std::vector<GpuSample> GpuSamplesSince(s64 begin_ns);
+
 /// The shader cache loading screen: Prepare, Build, Complete, Warm.
 void NoteLoadStage(const char* stage, u64 value, u64 total) noexcept;
 struct LoadStage {

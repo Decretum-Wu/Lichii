@@ -211,8 +211,9 @@ BugReportDialog::BugReportDialog(Options options_, QWidget* area_, QWidget* pare
 }
 
 QString BugReportDialog::About(Pictures pictures) const {
-    QString contents = tr("logs with folder and mod names, your settings, your PC’s hardware, and "
-                          "what Lichii was doing, with recent crashes");
+    QString contents = tr("logs with folder and mod names, the names of your mods’ files, your "
+                          "settings, your PC’s hardware, and what Lichii was doing, with recent "
+                          "crashes");
     if (pictures == Pictures::Yes) {
         contents =
             tr("the screenshot, the game’s images and shaders from this frame, %1").arg(contents);

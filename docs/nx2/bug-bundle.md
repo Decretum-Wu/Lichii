@@ -91,7 +91,8 @@ Parts are added in this order while they fit; those before the screenshot are sm
 | `system.json` | OS, CPU, RAM, and the Vulkan device: name, driver, API version, device-local memory, extensions and features. |
 | `settings.txt` | Every setting as `[Category] name = value (default: x)`, with `(global: y)` before the default where this game overrides it. A setting left out for privacy reads `(changed, left out)` or `(unchanged)`; its default is the build's own value, never the player's. |
 | `mods.json` | Update, DLC, mods and cheats the patch manager reports for the game, with enabled flags. |
-| `frame_times.json` | The last 10 s of guest presents: fps, percentiles, VSync buckets, stutters, every interval and the longest. |
+| `mod_files.json` | The files of each enabled mod, schema below: names relative to the mod's folder and sizes, never their contents or the folder's place on the PC. Mods built into Lichii have no files and are not listed. `null` when the list wasn't finished in time. |
+| `frame_times.json` | The last 10 s of guest presents: fps, percentiles, VSync buckets, stutters, every interval and the longest, with the graphics load and display wait, schema below. |
 | `frame_history.json` | Up to the last 5 minutes: frames and the longest frame of each second, oldest first, and every frame over 50 ms with how long ago it was. |
 | `activity.json` | What Lichii was doing, read without emulator locks: the last game frame, the loading screen's last step, the GPU queue (submitted and completed ticks, the last 64 submits), the GPU thread's command queue, `working_now` (every thread waiting for the GPU, building a pipeline, presenting or decoding video, and for how long), the last 128 and the slowest 32 pipeline builds, and a counter set for each audio stream and video decoder. |
 | `memory.json` | RAM and commit of the process and the PC, and under `gpu` the heaps, budgets and memory types in use. |
@@ -132,7 +133,8 @@ Parts are added in this order while they fit; those before the screenshot are sm
   "frame": { "captured": true, "error": "", "preview_max": 512, "preview": "jpeg", "frame": 51234,
              "images": 640, "passes": 118, "draws": 2961, "dispatches": 214, "pipelines": 163,
              "programs": 151, "truncated": false },
-  "frame_times": { "seconds": 10, "frames": 299, "fps": 29.9, "p99_ms": 41.2, "stutters": 3 },
+  "frame_times": { "seconds": 10, "frames": 299, "fps": 29.9, "p99_ms": 41.2, "stutters": 3,
+                   "gpu_load_percent": 97.4 },
   "size_limit": 19922944,
   "bytes": 18813012,
   "parts": [ { "path": "logs/eden_log.txt", "bytes": 1203311, "note": "..." } ],
@@ -155,6 +157,43 @@ Parts are added in this order while they fit; those before the screenshot are sm
 - `bytes` is the size of the whole zip, `bundle.json` included. Each part's `bytes` is its
   compressed size in the zip.
 - Readers ignore fields they don't know. A new field does not bump `version`; a changed meaning does.
+
+## Graphics load and display wait
+
+In `frame_times.json`, over the same seconds as the frame times:
+
+```json
+"gpu_load": { "percent": 97.4, "busy_ms": 32.6, "frame_ms": 33.4,
+              "samples": [ { "s_ago": 9.412, "percent": 98.1, "busy_ms": 32.9, "frame_ms": 33.5 } ] },
+"display_wait": { "free_frame_ms": [ 0.0, 4.1, null ], "acquire_ms": [ 0.1, 12.3, null ],
+                  "present_ms": [ 0.2, 0.2, null ],
+                  "mean": { "free_frame_ms": 1.37, "acquire_ms": 4.13, "present_ms": 0.13 } }
+```
+
+- **`gpu_load`**: once a second, Lichii times the host GPU's work for one frame, as the performance
+  overlay shows it. `percent` is that work's share of the frame's time, averaged over the samples.
+  It leaves out the final copy to the window and other programs. Near 100 the card is the limit;
+  well below it, look at the display wait and the threads.
+- **`display_wait`**: one entry for each entry of `intervals_ms`, with the waits that ended in that
+  interval. `free_frame_ms` is the renderer waiting for a frame to draw into, which the presenter or
+  the GPU still used. `acquire_ms` is the wait for a free image of the window, and for the previous
+  frame to be shown when the display paces the game. `present_ms` is the driver's present call. With
+  a present thread, the last two hold the game back only through the first, so don't add them up.
+  `null` means no such wait ended in that interval. `mean` is per game frame.
+- `"not available"` stands in place of a number or a list that Lichii couldn't measure: the driver
+  has no GPU timestamps, the renderer isn't Vulkan, or no frame was shown in those seconds. It is never
+  0 for that. `gpu_load_percent` in `bundle.json` does the same.
+
+## mod_files.json
+
+```json
+[ { "name": "60 FPS", "files": { "exefs/main.pchtxt": 2310, "romfs/Actor/ActorInfo.byml": 48128 },
+    "complete": true } ]
+```
+
+`files` gives each file's size in bytes. The SD card's mod is named `SDMC`. At most 2,000 files of a mod
+and 10,000 in all are listed; `complete` is false for a mod with more. When two mods list the same
+`romfs` file, the game gets only one of them.
 
 ## shaders.jsonl
 

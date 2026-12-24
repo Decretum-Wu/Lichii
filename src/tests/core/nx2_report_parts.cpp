@@ -5,6 +5,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -23,6 +24,9 @@
 #include "core/debugger/nx2_report_parts.h"
 #include "core/debugger/nx2_session_use.h"
 #include "core/debugger/nx2_timed_part.h"
+#include "core/file_sys/patch_manager.h"
+#include "core/file_sys/vfs/vfs_real.h"
+#include "core/file_sys/vfs/vfs_vector.h"
 #include "tests/common/temp_dir.h"
 #include "tests/core/system_test_context.h"
 
@@ -62,6 +66,22 @@ private:
     std::atomic<bool> started{};
     std::thread thread;
 };
+
+void WriteFile(const std::filesystem::path& path, size_t bytes) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream{path, std::ios::binary} << std::string(bytes, 'x');
+}
+
+FileSys::Patch Mod(std::string name, bool enabled, std::string location) {
+    return {.enabled = enabled,
+            .name = std::move(name),
+            .version = "LayeredFS",
+            .type = FileSys::PatchType::Mod,
+            .program_id = 1,
+            .title_id = 1,
+            .source = FileSys::PatchSource::Unknown,
+            .location = std::move(location)};
+}
 
 } // Anonymous namespace
 
@@ -139,6 +159,139 @@ TEST_CASE("Frame history shows when frames stopped", "[core][nx2_report]") {
     REQUIRE(FrameHistory({}, 0)["seconds"] == 0);
 }
 
+TEST_CASE("A report tells graphics load from no measurement", "[core][nx2_report]") {
+    // Ahead of anything another test measured.
+    const s64 begin = Activity::NowNs() + 1000 * Second;
+    REQUIRE(Core::Nx2Debug::GpuLoadReport(begin, begin + 10 * Second) == "not available");
+
+    constexpr s64 Ms = 1'000'000;
+    const auto sample = [&](s64 at, s64 frame, s64 busy) {
+        Activity::NoteGpuSample({begin + at - frame, begin + at, busy});
+    };
+    sample(1 * Second, 20 * Ms, 10 * Ms);
+    // Work the driver ran into the next frame is no more than the whole frame.
+    sample(2 * Second, 10 * Ms, 12 * Ms);
+    sample(11 * Second, 10 * Ms, 1 * Ms);
+    const auto load = Core::Nx2Debug::GpuLoadReport(begin, begin + 10 * Second);
+    REQUIRE(load["percent"] == 75.0);
+    REQUIRE(load["busy_ms"] == 11.0);
+    REQUIRE(load["frame_ms"] == 15.0);
+    REQUIRE(load["samples"].size() == 2);
+    REQUIRE(load["samples"][0]["percent"] == 50.0);
+    REQUIRE(load["samples"][0]["s_ago"] == 9.0);
+}
+
+TEST_CASE("A report has each frame's wait for the display", "[core][nx2_report]") {
+    using Activity::DisplayWait;
+    using Core::Nx2Debug::DisplayWaitReport;
+    const auto wait = [](DisplayWait kind, std::chrono::milliseconds ms) {
+        std::this_thread::sleep_for(1ms);
+        Activity::NoteDisplayWait(kind, std::chrono::steady_clock::now() - ms);
+        std::this_thread::sleep_for(1ms);
+    };
+    wait(DisplayWait::Acquire, 500ms);
+    std::vector<s64> presents{Activity::NowNs()};
+    REQUIRE(DisplayWaitReport(presents) == "not available");
+    presents.push_back(presents[0] + 1);
+    REQUIRE(DisplayWaitReport(presents) == "not available");
+    presents.pop_back();
+
+    wait(DisplayWait::Acquire, 10ms);
+    wait(DisplayWait::Acquire, 20ms);
+    wait(DisplayWait::Present, 4ms);
+    presents.push_back(Activity::NowNs());
+    std::this_thread::sleep_for(1ms);
+    presents.push_back(Activity::NowNs());
+    wait(DisplayWait::Present, 500ms);
+
+    const auto report = DisplayWaitReport(presents);
+    REQUIRE(report["acquire_ms"].size() == 2);
+    REQUIRE(report["acquire_ms"][0].get<double>() >= 30.0);
+    REQUIRE(report["acquire_ms"][0].get<double>() < 500.0);
+    REQUIRE(report["acquire_ms"][1].is_null());
+    REQUIRE(report["present_ms"][0].get<double>() >= 4.0);
+    REQUIRE(report["present_ms"][0].get<double>() < 500.0);
+    REQUIRE(report["mean"]["acquire_ms"].get<double>() >= 15.0);
+    REQUIRE(report["free_frame_ms"] == "not available");
+    REQUIRE(report["mean"]["free_frame_ms"] == "not available");
+}
+
+TEST_CASE("A report lists the files of enabled mods only", "[core][nx2_report]") {
+    const Tests::TempDir directory{"lichii-mod-files"};
+    const auto mods = directory / "mods";
+    WriteFile(mods / "On" / "romfs" / "Actor" / "Link.pack", 12);
+    WriteFile(mods / "On" / "exefs" / "main.pchtxt", 0);
+    WriteFile(mods / "Off" / "romfs" / "secret.bin", 3);
+    WriteFile(mods / "cheat_fps.txt", 7);
+    WriteFile(directory / "sd" / "romfs" / "a.bin", 5);
+    FileSys::RealVfsFilesystem files;
+    const auto open = [&](const std::filesystem::path& path) {
+        return files.OpenDirectory(path.generic_string(), FileSys::OpenMode::Read);
+    };
+    FileSys::Patch update = Mod("Update", true, "somewhere");
+    update.type = FileSys::PatchType::Update;
+    const std::vector<FileSys::Patch> patches{
+        update,
+        Mod("On", true, (mods / "On").generic_string()),
+        Mod("Off", false, (mods / "Off").generic_string()),
+        Mod("cheat_fps.txt", true, (mods / "cheat_fps.txt").generic_string()),
+        Mod("SDMC", true, ""),
+        Mod("Built into Lichii", true, ""),
+    };
+    const auto report = Core::Nx2Debug::ModFilesReport(patches, open(mods), open(directory / "sd"));
+    REQUIRE(report ==
+            nlohmann::json::array({
+                {{"name", "On"},
+                 {"files", {{"exefs/main.pchtxt", 0}, {"romfs/Actor/Link.pack", 12}}},
+                 {"complete", true}},
+                {{"name", "cheat_fps.txt"}, {"files", {{"cheat_fps.txt", 7}}}, {"complete", true}},
+                {{"name", "SDMC"}, {"files", {{"romfs/a.bin", 5}}}, {"complete", true}},
+            }));
+    REQUIRE(Core::Nx2Debug::ModFilesReport(patches, nullptr, nullptr).empty());
+}
+
+TEST_CASE("A report's mod file list is capped", "[core][nx2_report]") {
+    std::vector<FileSys::VirtualDir> mods;
+    std::vector<FileSys::Patch> patches;
+    for (int mod = 0; mod < 7; ++mod) {
+        std::vector<FileSys::VirtualFile> files;
+        for (int file = 0; file < (mod == 0 ? 2000 : 2001); ++file) {
+            files.push_back(
+                std::make_shared<FileSys::VectorVfsFile>(std::vector<u8>{}, std::to_string(file)));
+        }
+        const std::string name = "mod " + std::to_string(mod);
+        mods.push_back(std::make_shared<FileSys::VectorVfsDirectory>(
+            std::move(files), std::vector<FileSys::VirtualDir>{}, name));
+        patches.push_back(Mod(name, true, "somewhere"));
+    }
+    // A folder inside itself, as a link can make one, ends too.
+    const auto loop = std::make_shared<FileSys::VectorVfsDirectory>(
+        std::vector<FileSys::VirtualFile>{}, std::vector<FileSys::VirtualDir>{}, "loop");
+    loop->AddDirectory(loop);
+    SCOPE_EXIT {
+        loop->DeleteSubdirectory("loop");
+    };
+    const auto root = std::make_shared<FileSys::VectorVfsDirectory>(
+        std::vector<FileSys::VirtualFile>{}, std::move(mods));
+    const auto report = Core::Nx2Debug::ModFilesReport(patches, root, nullptr);
+    REQUIRE(report.size() == 7);
+    size_t total = 0;
+    for (const auto& mod : report) {
+        total += mod["files"].size();
+    }
+    REQUIRE(total == 10000);
+    REQUIRE(report[0]["complete"] == true);
+    REQUIRE(report[1]["files"].size() == 2000);
+    REQUIRE(report[1]["complete"] == false);
+    REQUIRE(report[6]["files"].empty());
+    REQUIRE(report[6]["complete"] == false);
+
+    const std::vector<FileSys::Patch> looped{Mod("loop", true, "somewhere")};
+    const auto holder = std::make_shared<FileSys::VectorVfsDirectory>(
+        std::vector<FileSys::VirtualFile>{}, std::vector<FileSys::VirtualDir>{loop});
+    REQUIRE(Core::Nx2Debug::ModFilesReport(looped, holder, nullptr)[0]["complete"] == false);
+}
+
 TEST_CASE("A host stack snapshot shows the thread that is stuck", "[core][nx2_report]") {
     const StuckThread stuck{"StuckGPU"};
     std::string unnamed;
@@ -200,6 +353,7 @@ TEST_CASE("A bug report works with no game running", "[core][nx2_report]") {
     }
     REQUIRE(small.manifest["description"] == "It never starts");
     REQUIRE_FALSE(small.frame_error.empty());
+    REQUIRE(small.manifest["frame_times"]["gpu_load_percent"] == "not available");
     const auto large = bundle.Write("", Core::Nx2Debug::BugBundle::UPLOAD_SIZE_LIMIT);
     REQUIRE(large.manifest["size_limit"] == Core::Nx2Debug::BugBundle::UPLOAD_SIZE_LIMIT);
     std::vector<std::string> paths;
@@ -207,7 +361,7 @@ TEST_CASE("A bug report works with no game running", "[core][nx2_report]") {
         paths.push_back(part["path"]);
     }
     for (const char* const wanted :
-         {"activity.json", "memory.json", "threads-host.txt", "settings.txt"}) {
+         {"activity.json", "memory.json", "threads-host.txt", "settings.txt", "mod_files.json"}) {
         INFO(wanted);
         REQUIRE(std::ranges::find(paths, wanted) != paths.end());
     }
