@@ -489,18 +489,21 @@ private:
         VkExtent2D extent{};
         /// The rect the camera's scene was drawn in, which the game may pad its targets beyond.
         VkExtent2D camera_extent{};
-
         /// The scene render targets' size: larger than the camera's rect where the game pads them.
         VkExtent2D image_extent{};
         std::array<f32, 16> current{};
         std::array<f32, 16> previous{};
 
+        [[nodiscard]] bool CameraFillsTarget() const noexcept {
+            return VideoCommon::OcarinaRectFills(camera_extent.width, camera_extent.height,
+                                                 image_extent.width, image_extent.height);
+        }
+
         /// Whether an image can hold the scene: at least the camera's rect, at most the padded
-        /// targets, or the extent the upscaler renders.
+        /// targets.
         [[nodiscard]] bool SceneSized(u32 width, u32 height) const noexcept {
-            const VkExtent2D smallest = camera_extent.width ? camera_extent : extent;
-            return width >= smallest.width && width <= image_extent.width &&
-                   height >= smallest.height && height <= image_extent.height;
+            return width >= camera_extent.width && width <= image_extent.width &&
+                   height >= camera_extent.height && height <= image_extent.height;
         }
     } oot_motion;
     std::unique_ptr<class OcarinaUpscaler> oot_live_dlss;
@@ -515,9 +518,7 @@ private:
     std::array<f32, 2> oot_jitter_offset{};  ///< what oot_jitter_frame's scene draws used
     std::optional<u64> oot_jitter_frame;
     u32 oot_jitter_phases{8}; ///< Halton sequence length for the last FSR frame's scale
-    bool oot_upscale_at_scene{true}; ///< the last FSR frame was evaluated at the scene's rect
-    u32 oot_depth_reuse_count{}; ///< frames that took the last scene depth, per 600-frame window
-    u64 oot_depth_reuse_window{}; ///< the window the count covers
+    u64 oot_evaluated_depth_tick{}; ///< the scene depth's last write the last upscale read
     std::optional<u64> oot_4k_scene_frame;
     VkImage oot_4k_guest_present{};
     std::optional<u64> oot_effects_frame;
@@ -555,11 +556,6 @@ private:
     void TrackOcarinaDraw(u64 shader_hash, bool is_indexed, bool is_indirect);
     [[nodiscard]] const ImageView* OcarinaCameraTarget() const;
     [[nodiscard]] std::array<f32, 4> OcarinaDrawViewport(u32 target_width, u32 target_height) const;
-    /// The camera this draw carries, at the draw's rect when the game has not written its size yet.
-    [[nodiscard]] VideoCommon::OcarinaCamera OcarinaCameraAtDraw(const OcarinaCameraFacts& facts,
-                                                                u32 target_width,
-                                                                u32 target_height, bool dlss,
-                                                                bool* unwritten = nullptr);
     [[nodiscard]] std::optional<OcarinaCameraFacts> CaptureOcarinaCamera();
     void ApplyOcarinaCamera(const ImageView& color, const OcarinaCameraFacts& camera,
                             const Tegra::MemoryManager* channel);

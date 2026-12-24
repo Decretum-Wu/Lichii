@@ -18,7 +18,7 @@ namespace VideoCommon {
 inline constexpr size_t OcarinaCameraBytes = 0x1c0;
 using OcarinaCameraBuffer = std::array<f32, OcarinaCameraBytes / sizeof(f32)>;
 
-enum class OcarinaCameraIssue { None, ShortBuffer, Extent, Projection };
+enum class OcarinaCameraIssue { None, ShortBuffer, Extent, Projection, Viewport };
 /// What the caller accepts besides a camera that names its color target exactly.
 enum class OcarinaCameraPadding {
     /// Up to 15 pixels of padding per dimension: DLSS Balanced's 2276x1280 in 2288x1280.
@@ -117,6 +117,63 @@ inline OcarinaCameraMatch MatchOcarinaCameraDraw(u32 camera_width, u32 camera_he
         return OcarinaCameraMatch::Target;
     }
     return OcarinaCameraMatch::None;
+}
+
+/// Whether a rect is its target less the padding the game aligns targets with (854x480 in 864x480).
+constexpr bool OcarinaRectFills(u32 width, u32 height, u32 target_width, u32 target_height) {
+    return width <= target_width && height <= target_height && target_width - width < 16 &&
+           target_height - height < 16;
+}
+
+/// The camera a scene draw carries, at the rect it drew. A size the game has not written yet reads
+/// as 0x0: the viewport stands in for it only where it fills the target, because on its own it
+/// cannot tell the scene from a smaller pass drawn into the scene's target.
+inline OcarinaCamera OcarinaCameraAtDraw(std::span<const f32> values, u32 target_width,
+                                        u32 target_height, const std::array<f32, 4>& viewport,
+                                        bool dlss) {
+    if (dlss) {
+        return DecodeOcarinaCamera(values, target_width, target_height,
+                                   OcarinaCameraPadding::Bounded);
+    }
+    auto camera =
+        DecodeOcarinaCamera(values, target_width, target_height, OcarinaCameraPadding::Inside);
+    if (camera.issue == OcarinaCameraIssue::Extent &&
+        (values[0x120 / sizeof(f32)] == 0.0f || values[0x124 / sizeof(f32)] == 0.0f)) {
+        const auto rect = CameraAtViewport(values, static_cast<u32>(std::lround(viewport[2])),
+                                           static_cast<u32>(std::lround(viewport[3])));
+        if (rect.issue == OcarinaCameraIssue::None &&
+            OcarinaRectFills(rect.width, rect.height, target_width, target_height)) {
+            camera = rect;
+        }
+    }
+    if (camera.issue != OcarinaCameraIssue::None) {
+        return camera;
+    }
+    switch (MatchOcarinaCameraDraw(camera.width, camera.height, target_width, target_height,
+                                   viewport)) {
+    case OcarinaCameraMatch::Camera:
+        break;
+    case OcarinaCameraMatch::Target:
+        camera.width = target_width;
+        camera.height = target_height;
+        break;
+    case OcarinaCameraMatch::None:
+        camera.issue = OcarinaCameraIssue::Viewport;
+        break;
+    }
+    return camera;
+}
+
+/// Whether a frame can take the scene depth its reader pass named. The game does not run that pass
+/// on every frame, so the last one it named stands in for up to two seconds, but only while the
+/// game still draws that image: written_tick is its last write, evaluated_tick the one the last
+/// upscale read.
+constexpr bool OcarinaDepthCurrent(u64 reader_frame, u64 frame, u64 written_tick,
+                                   u64 evaluated_tick) {
+    if (reader_frame == frame) {
+        return true;
+    }
+    return reader_frame != 0 && frame - reader_frame <= 120 && written_tick > evaluated_tick;
 }
 
 /// Reproject the current frame's clip space into the previous camera's clip space. Row-major, as the

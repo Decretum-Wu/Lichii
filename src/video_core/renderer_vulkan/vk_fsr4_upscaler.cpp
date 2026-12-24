@@ -411,11 +411,8 @@ bool Fsr4Upscaler::Upscale(const Inputs& in) {
     dispatch.header.pNext = nullptr;
     dispatch.color = Resource(in.color.image, in.color.format, in.render_size, 0,
                               FFX_API_RESOURCE_STATE_COMPUTE_READ);
-    // The runtime wants a depth aspect only for a depth format: a rescaled scene's copy is R32.
-    const bool depth_format =
-        in.depth.format == VK_FORMAT_D32_SFLOAT || in.depth.format == VK_FORMAT_D16_UNORM;
     dispatch.depth = Resource(in.depth.image, in.depth.format, in.render_size,
-                              depth_format ? FFX_API_RESOURCE_USAGE_DEPTHTARGET : 0,
+                              FFX_API_RESOURCE_USAGE_DEPTHTARGET,
                               FFX_API_RESOURCE_STATE_COMPUTE_READ);
     dispatch.motionVectors = Resource(in.motion_vectors.image, in.motion_vectors.format,
                                       in.render_size, 0, FFX_API_RESOURCE_STATE_COMPUTE_READ);

@@ -39,8 +39,11 @@ std::array<f32, 16> ViewProjection(f32 yaw_degrees, f32 x, f32 z) {
 using VideoCommon::CameraAtViewport;
 using VideoCommon::DecodeOcarinaCamera;
 using VideoCommon::MatchOcarinaCameraDraw;
+using VideoCommon::OcarinaCameraAtDraw;
 using VideoCommon::OcarinaCameraIssue;
 using VideoCommon::OcarinaCameraMatch;
+using VideoCommon::OcarinaDepthCurrent;
+using VideoCommon::OcarinaRectFills;
 using enum VideoCommon::OcarinaCameraPadding;
 } // namespace
 
@@ -149,6 +152,59 @@ TEST_CASE("Ocarina camera takes the draw's rect while its size fields are unwrit
     auto empty = Camera(0.0f, 0.0f);
     empty[0xa8 / sizeof(f32)] = 0.0f;
     CHECK(CameraAtViewport(empty, 864, 480).issue == OcarinaCameraIssue::Projection);
+}
+
+TEST_CASE("Ocarina scene camera at the dynamic resolution floor", "[video_core][ocarina]") {
+    // The floor's 854x480 scene in its 864x480 target, with and without its size written.
+    for (const auto& values : {Camera(854.0f, 480.0f), Camera(0.0f, 0.0f)}) {
+        const auto camera =
+            OcarinaCameraAtDraw(values, 864, 480, {0.0f, 0.0f, 854.0f, 480.0f}, false);
+        REQUIRE(camera.issue == OcarinaCameraIssue::None);
+        CHECK(camera.width == 854);
+        CHECK(camera.height == 480);
+    }
+    CHECK(OcarinaCameraAtDraw(Camera(0.0f, 0.0f), 864, 480, {0.0f, 0.0f, 854.0f, 480.0f}, true)
+              .issue == OcarinaCameraIssue::Extent);
+}
+
+TEST_CASE("Ocarina scene camera refuses a smaller pass drawn before the size is written",
+          "[video_core][ocarina]") {
+    // Its viewport alone would pass for the scene, and FSR would show that corner full screen.
+    for (const auto& viewport : {std::array{0.0f, 0.0f, 427.0f, 240.0f},
+                                 std::array{0.0f, 0.0f, 848.0f, 480.0f},
+                                 std::array{0.0f, 0.0f, 1280.0f, 720.0f}}) {
+        CHECK(OcarinaCameraAtDraw(Camera(0.0f, 0.0f), 864, 480, viewport, false).issue ==
+              OcarinaCameraIssue::Extent);
+    }
+    CHECK(OcarinaCameraAtDraw(Camera(0.0f, 0.0f), 864, 480, {5.0f, 0.0f, 854.0f, 480.0f}, false)
+              .issue == OcarinaCameraIssue::Viewport);
+}
+
+TEST_CASE("Ocarina scene camera is taken at the rect its draw covers", "[video_core][ocarina]") {
+    const auto small = Camera(427.0f, 240.0f);
+    const auto rect = OcarinaCameraAtDraw(small, 864, 480, {0.0f, 0.0f, 427.0f, 240.0f}, false);
+    REQUIRE(rect.issue == OcarinaCameraIssue::None);
+    CHECK(rect.width == 427);
+    CHECK_FALSE(OcarinaRectFills(rect.width, rect.height, 864, 480));
+    const auto full = OcarinaCameraAtDraw(small, 864, 480, {0.0f, 0.0f, 864.0f, 480.0f}, false);
+    REQUIRE(full.issue == OcarinaCameraIssue::None);
+    CHECK(full.width == 864);
+    CHECK(OcarinaCameraAtDraw(small, 864, 480, {0.0f, 0.0f, 854.0f, 480.0f}, false).issue ==
+          OcarinaCameraIssue::Viewport);
+    CHECK(OcarinaRectFills(854, 480, 864, 480));
+    CHECK(OcarinaRectFills(864, 480, 864, 480));
+    CHECK_FALSE(OcarinaRectFills(848, 480, 864, 480));
+    CHECK_FALSE(OcarinaRectFills(864, 481, 864, 480));
+}
+
+TEST_CASE("Ocarina scene depth is reused only while the game still draws it",
+          "[video_core][ocarina]") {
+    CHECK(OcarinaDepthCurrent(500, 500, 7, 7));
+    CHECK(OcarinaDepthCurrent(499, 500, 8, 7));
+    CHECK(OcarinaDepthCurrent(380, 500, 8, 7));
+    CHECK_FALSE(OcarinaDepthCurrent(379, 500, 8, 7));
+    CHECK_FALSE(OcarinaDepthCurrent(499, 500, 7, 7));
+    CHECK_FALSE(OcarinaDepthCurrent(0, 60, 8, 7));
 }
 
 TEST_CASE("Ocarina jitter keeps the viewport's right and bottom edges where AMD truncates them",

@@ -43,53 +43,27 @@ namespace {
 using Matrix = std::array<f32, 16>;
 
 constexpr VkFormat MOTION_FORMAT = VK_FORMAT_R16G16_SFLOAT;
-constexpr std::array MOTION_BINDINGS{
-    VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
-                                 VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-    VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
-                                 VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-    VkDescriptorSetLayoutBinding{2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
-                                 VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-};
-constexpr std::array MOTION_TEMPLATES{
-    VkDescriptorUpdateTemplateEntry{0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                    0, sizeof(DescriptorUpdateEntry)},
-    VkDescriptorUpdateTemplateEntry{1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                    sizeof(DescriptorUpdateEntry), sizeof(DescriptorUpdateEntry)},
-    VkDescriptorUpdateTemplateEntry{2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                    2 * sizeof(DescriptorUpdateEntry), sizeof(DescriptorUpdateEntry)},
-};
-constexpr DescriptorBankInfo MOTION_BANK{.textures = 1, .images = 2, .score = 2};
-constexpr std::array COLOR_BINDINGS{
+constexpr std::array BINDINGS{
     VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
                                  VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
     VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
                                  VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
 };
-constexpr std::array COLOR_TEMPLATES{
+constexpr std::array TEMPLATES{
     VkDescriptorUpdateTemplateEntry{0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                     0, sizeof(DescriptorUpdateEntry)},
     VkDescriptorUpdateTemplateEntry{1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                                     sizeof(DescriptorUpdateEntry), sizeof(DescriptorUpdateEntry)},
 };
-constexpr DescriptorBankInfo COLOR_BANK{.textures = 1, .images = 1, .score = 2};
+constexpr DescriptorBankInfo BANK{.textures = 1, .images = 1, .score = 2};
 struct CameraMotionParameters {
     Matrix clip_to_previous_clip;
     std::array<f32, 2> jitter; ///< the scene's viewport offset this frame (render pixels)
-    std::array<f32, 2> source_scale; ///< the camera's rect over the depth image, 1 per axis
 };
 constexpr std::array PUSH_CONSTANTS{
     VkPushConstantRange{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CameraMotionParameters)},
 };
 constexpr VkImageSubresourceRange MOTION_RANGE{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-
-/// The drawn rect over the guest color image, 1 per axis when the draw filled it.
-struct ColorParameters {
-    std::array<f32, 2> source_scale;
-};
-constexpr std::array COLOR_PUSH_CONSTANTS{
-    VkPushConstantRange{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(ColorParameters)},
-};
 
 struct ActorTransforms {
     std::array<f32, 16> current;
@@ -354,14 +328,14 @@ private:
 class CameraMotionPass final : public ComputePass {
 public:
     CameraMotionPass(const Device& device_, Scheduler& scheduler, DescriptorPool& pool)
-        : ComputePass(device_, scheduler, pool, MOTION_BINDINGS, MOTION_TEMPLATES, MOTION_BANK,
-                      PUSH_CONSTANTS, OCARINA_CAMERA_MOTION_COMP_SPV) {}
+        : ComputePass(device_, scheduler, pool, BINDINGS, TEMPLATES, BANK, PUSH_CONSTANTS,
+                      OCARINA_CAMERA_MOTION_COMP_SPV) {}
 
     /// Fill camera motion from depth, then overwrite visible actor pixels with skinned motion.
     void Record(Scheduler& scheduler, const void* descriptors,
-                const CameraMotionParameters& parameters, VkImage motion, VkImage depth_copy,
-                VkExtent2D size, const ActorOverlay* overlay) {
-        scheduler.Record([this, descriptors, parameters, motion, depth_copy, size, overlay]
+                const CameraMotionParameters& parameters, VkImage motion, VkExtent2D size,
+                const ActorOverlay* overlay) {
+        scheduler.Record([this, descriptors, parameters, motion, size, overlay]
                          (vk::CommandBuffer cmdbuf) {
             const VkMemoryBarrier read_depth{
                 .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -378,9 +352,6 @@ public:
                 .image = motion,
                 .subresourceRange = MOTION_RANGE,
             };
-            VkImageMemoryBarrier init_depth = init_motion;
-            init_depth.image = depth_copy;
-            const std::array init_images{init_motion, init_depth};
             cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
                                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
@@ -388,7 +359,7 @@ public:
                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
                                        VK_PIPELINE_STAGE_TRANSFER_BIT |
                                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                   0, read_depth, {}, init_images);
+                                   0, read_depth, {}, init_motion);
             const VkDescriptorSet set = descriptor_allocator.Commit();
             device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptors);
             cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
@@ -432,13 +403,12 @@ class OcarinaColorPass final : public ComputePass {
 public:
     OcarinaColorPass(const Device& device_, Scheduler& scheduler, DescriptorPool& pool,
                       std::span<const u32> code = OCARINA_DLSS_COLOR_COMP_SPV)
-        : ComputePass(device_, scheduler, pool, COLOR_BINDINGS, COLOR_TEMPLATES, COLOR_BANK,
-                      COLOR_PUSH_CONSTANTS, code) {}
+        : ComputePass(device_, scheduler, pool, BINDINGS, TEMPLATES, BANK, {},
+                      code) {}
 
-    void Record(Scheduler& scheduler, const void* descriptors, VkImage input, VkExtent2D extent,
-                std::array<f32, 2> source_scale, const OcarinaUpscaler* require_success = nullptr) {
-        scheduler.Record([this, descriptors, input, extent, source_scale,
-                          require_success](vk::CommandBuffer cmd) {
+    void Record(Scheduler& scheduler, const void* descriptors, VkImage input,
+                VkExtent2D extent, const OcarinaUpscaler* require_success = nullptr) {
+        scheduler.Record([this, descriptors, input, extent, require_success](vk::CommandBuffer cmd) {
             if (require_success && require_success->EvaluationFailed()) {
                 return;
             }
@@ -459,8 +429,6 @@ public:
             device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptors);
             cmd.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
             cmd.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
-            cmd.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                              ColorParameters{.source_scale = source_scale});
             cmd.Dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
         });
     }
@@ -660,13 +628,14 @@ vk::Image CreateOcarinaImage(MemoryAllocator& allocator, VkExtent2D extent, VkFo
     });
 }
 
-vk::ImageView CreateOcarinaView(const Device& device, VkImage image, VkFormat format) {
+vk::ImageView CreateOcarinaView(const Device& device, VkImage image, VkFormat format,
+                                const VkImageSubresourceRange& range = COLOR_RANGE) {
     return device.GetLogical().CreateImageView(VkImageViewCreateInfo{
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .image = image,
         .viewType = VK_IMAGE_VIEW_TYPE_2D,
         .format = format,
-        .subresourceRange = COLOR_RANGE,
+        .subresourceRange = range,
     });
 }
 
@@ -688,10 +657,7 @@ struct OcarinaFrameSlot {
           motion_view{CreateOcarinaView(device, *motion, MOTION_FORMAT)},
           color{CreateOcarinaImage(allocator, extent, LIVE_COLOR_FORMAT,
                                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)},
-          color_view{CreateOcarinaView(device, *color, LIVE_COLOR_FORMAT)},
-          depth{CreateOcarinaImage(allocator, extent, VK_FORMAT_R32_SFLOAT,
-                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)},
-          depth_view{CreateOcarinaView(device, *depth, VK_FORMAT_R32_SFLOAT)} {}
+          color_view{CreateOcarinaView(device, *color, LIVE_COLOR_FORMAT)} {}
 
     VkExtent2D extent;
     u64 tick{};
@@ -699,11 +665,41 @@ struct OcarinaFrameSlot {
     vk::ImageView motion_view;
     vk::Image color;
     vk::ImageView color_view;
-    /// The scene depth at the render size, stretched out of a padded target's rect for FSR.
-    vk::Image depth;
+    vk::Image depth; ///< the scene's rect of a padded depth image, made when one is first seen
     vk::ImageView depth_view;
     std::unique_ptr<ActorOverlay> overlay;
 };
+
+/// Take the scene's rect out of a depth image the game padded past it. FSR reads its inputs at the
+/// render size, and FSR 4 describes the image itself, not a view of it.
+void RecordDepthRect(Scheduler& scheduler, VkImage source, VkImage rect, VkExtent2D extent) {
+    scheduler.Record([source, rect, extent](vk::CommandBuffer cmdbuf) {
+        const auto barrier = [](VkImage image, VkAccessFlags src, VkAccessFlags dst,
+                                VkImageLayout before) {
+            auto result = ProbeBarrier(image, src, dst, before, VK_IMAGE_LAYOUT_GENERAL);
+            result.subresourceRange = DEPTH_RANGE;
+            return result;
+        };
+        cmdbuf.PipelineBarrier(
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, {}, {},
+            std::array{barrier(source, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                               VK_IMAGE_LAYOUT_GENERAL),
+                       barrier(rect, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED)});
+        constexpr VkImageSubresourceLayers layers{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+        cmdbuf.CopyImage(source, VK_IMAGE_LAYOUT_GENERAL, rect, VK_IMAGE_LAYOUT_GENERAL,
+                         VkImageCopy{
+                             .srcSubresource = layers,
+                             .srcOffset = {},
+                             .dstSubresource = layers,
+                             .dstOffset = {},
+                             .extent = {extent.width, extent.height, 1},
+                         });
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               0, {}, {},
+                               barrier(rect, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                       VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL));
+    });
+}
 
 /// The scene before its glows and particles, the pixels they changed in the last two frames and
 /// the FSR bias mask made from those.
@@ -800,13 +796,6 @@ struct OcarinaUpscaler::Impl {
 #endif
         return fsr->PointSampler();
     }
-    /// The colour copy's sampler: a stretched scene rect is filtered, not repeated.
-    VkSampler ColorSampler(bool stretched) const {
-#ifdef EGLANTINE_STREAMLINE
-        if (dlss) return dlss->PointSampler();
-#endif
-        return stretched ? fsr->LinearSampler() : fsr->PointSampler();
-    }
     VkImageView OutputView() const {
 #ifdef EGLANTINE_STREAMLINE
         if (dlss) return dlss->OutputView();
@@ -877,7 +866,7 @@ void OcarinaUpscaler::SaveSceneReference(VkImageView color) {
     state.queue.AddSampledImage(color, state.PointSampler());
     state.queue.AddImage(*state.native_scene_view);
     state.reference_pass->Record(state.scheduler, state.queue.UpdateData(), *state.native_scene,
-                                 extent, {1.0f, 1.0f}, this);
+                                 extent, this);
     state.scheduler.InvalidateState();
 }
 
@@ -962,25 +951,11 @@ VkImageView OcarinaUpscaler::CompositedView() const {
     return *impl->composite_view;
 }
 
-namespace {
-/// The camera's rect over an image that holds it: 1 per axis where the image is that rect, less
-/// where the game padded the image past it (OoT draws 427x240 into its 864x480 target at the
-/// dynamic resolution floor).
-std::array<f32, 2> SourceScale(VkExtent2D rect, VkExtent2D image) {
-    if (rect.width == 0 || rect.height == 0 || image.width == 0 || image.height == 0) {
-        return {1.0f, 1.0f};
-    }
-    return {(std::min)(1.0f, static_cast<f32>(rect.width) / static_cast<f32>(image.width)),
-            (std::min)(1.0f, static_cast<f32>(rect.height) / static_cast<f32>(image.height))};
-}
-} // namespace
-
 bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView target, VkExtent2D extent,
                             VkExtent2D output_extent, VkExtent2D target_extent,
                             const Matrix& current, const Matrix& previous,
                             const OcarinaActorMesh& mesh, VkImage depth_image, u64 frame,
-                            std::array<f32, 2> jitter, VkExtent2D depth_extent,
-                            VkExtent2D color_extent, VkExtent2D camera_extent) {
+                            std::array<f32, 2> jitter, VkExtent2D depth_extent) {
     auto& state = *impl;
     if (state.last_frame == frame || state.Failed()) {
         return false;
@@ -1010,29 +985,14 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
         *slot = std::make_unique<OcarinaFrameSlot>(state.device, state.allocator, extent);
     }
     auto& resources = **slot;
-    // The game drew its scene into a rect of a larger image: the colour copy takes that rect out
-    // of it, and the depth arrives through a copy at this extent, because the upscaler reads every
-    // input at its render size and the guest's depth image is the padded one. Link's overlay and
-    // the glow marks read those images at their own size, which no longer lines up, and stay off.
-    const bool scene_scaled =
-        camera_extent.width != 0 && (camera_extent.width != extent.width ||
-                                     camera_extent.height != extent.height ||
-                                     depth_extent.width != extent.width ||
-                                     depth_extent.height != extent.height);
     const VkSampler sampler = state.PointSampler();
     const ActorTransforms actor_transforms{
         current, history_camera, mesh.current_origin, mesh.previous_origin,
         {static_cast<f32>(extent.width), static_cast<f32>(extent.height)}, jitter,
     };
     // Without Link's pose (dialogue, cutscenes, first person) the motion comes from the camera alone.
-    // The overlay reads the scene depth at the pixel it shades, so it fits a scene drawn into the
-    // top-left rect of a padded image as well, as long as the upscaler evaluates at that rect; it
-    // stays off when the evaluation extent is larger, where those pixels no longer line up.
-    const bool scene_at_extent =
-        camera_extent.width == 0 || (camera_extent.width == extent.width &&
-                                     camera_extent.height == extent.height);
     const ActorOverlay* active_overlay = nullptr;
-    if (scene_at_extent && !mesh.indices.empty()) {
+    if (!mesh.indices.empty()) {
         if (!state.actor_shared) {
             state.actor_shared = std::make_unique<ActorOverlayShared>(state.device);
         }
@@ -1046,26 +1006,20 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     }
 
     state.scheduler.RequestOutsideRenderPassOperationContext();
-    state.queue.Acquire(state.scheduler, 3);
+    state.queue.Acquire(state.scheduler, 2);
     state.queue.AddSampledImage(depth, sampler);
     state.queue.AddImage(*resources.motion_view);
-    state.queue.AddImage(*resources.depth_view);
     resources.tick = state.scheduler.CurrentTick();
-    const std::array<f32, 2> depth_scale = SourceScale(camera_extent, depth_extent);
-    state.motion_pass.Record(state.scheduler, state.queue.UpdateData(),
-                             {*transform, jitter, depth_scale}, *resources.motion,
-                             *resources.depth, extent, active_overlay);
-    const std::array<f32, 2> color_scale = SourceScale(camera_extent, color_extent);
-    const bool stretched = color_scale[0] != 1.0f || color_scale[1] != 1.0f;
+    state.motion_pass.Record(state.scheduler, state.queue.UpdateData(), {*transform, jitter},
+                             *resources.motion, extent, active_overlay);
     state.queue.Acquire(state.scheduler, 2);
-    state.queue.AddSampledImage(color, state.ColorSampler(stretched));
+    state.queue.AddSampledImage(color, sampler);
     state.queue.AddImage(*resources.color_view);
-    state.color_pass.Record(state.scheduler, state.queue.UpdateData(), *resources.color, extent,
-                            color_scale);
+    state.color_pass.Record(state.scheduler, state.queue.UpdateData(), *resources.color, extent);
 
     VkImageView bias_view{};
     VkImage bias_image{};
-    if (!scene_scaled && state.effects && state.effects->marked_frame == frame &&
+    if (state.effects && state.effects->marked_frame == frame &&
         state.effects->extent.width == extent.width &&
         state.effects->extent.height == extent.height) {
         auto& effects = *state.effects;
@@ -1103,10 +1057,22 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
         return false;
     }
 #endif
-    // FSR reads all of its inputs at the render size, so a scene drawn into a padded target's
-    // rect is stretched into the depth copy the motion pass wrote instead of the guest depth.
-    const VkImageView fsr_depth = scene_scaled ? *resources.depth_view : depth;
-    const VkImage fsr_depth_image = scene_scaled ? *resources.depth : depth_image;
+    VkImage fsr_depth_image = depth_image;
+    VkImageView fsr_depth = depth;
+    if (state.fsr &&
+        (depth_extent.width != extent.width || depth_extent.height != extent.height)) {
+        if (!resources.depth) {
+            resources.depth = CreateOcarinaImage(
+                state.allocator, extent, VK_FORMAT_D32_SFLOAT,
+                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            resources.depth_view = CreateOcarinaView(state.device, *resources.depth,
+                                                     VK_FORMAT_D32_SFLOAT, DEPTH_RANGE);
+        }
+        fsr_depth_image = *resources.depth;
+        fsr_depth = *resources.depth_view;
+        RecordDepthRect(state.scheduler, depth_image, fsr_depth_image, extent);
+    }
     bool used_fsr4 = false;
     if (state.UsesFsr4()) {
         const auto now = std::chrono::steady_clock::now();
@@ -1116,9 +1082,7 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
             static_cast<f32>(Settings::values.fsr_sharpening_slider.GetValue()) / 100.0f);
         used_fsr4 = state.fsr4->Upscale({
             .color = {*resources.color, LIVE_COLOR_FORMAT, COLOR_RANGE, VK_IMAGE_ASPECT_COLOR_BIT},
-            .depth = {fsr_depth_image, scene_scaled ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_D32_SFLOAT,
-                      scene_scaled ? COLOR_RANGE : DEPTH_RANGE,
-                      scene_scaled ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT},
+            .depth = {fsr_depth_image, VK_FORMAT_D32_SFLOAT, DEPTH_RANGE, VK_IMAGE_ASPECT_DEPTH_BIT},
             .motion_vectors = {*resources.motion, MOTION_FORMAT, COLOR_RANGE,
                                VK_IMAGE_ASPECT_COLOR_BIT},
             .reactive = bias_image ? std::optional{Fsr4Upscaler::Image{
