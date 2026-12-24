@@ -116,7 +116,7 @@ constexpr auto ThreadNames = std::to_array<std::string_view>({
 });
 
 using NamePair = std::pair<std::string_view, std::string_view>;
-constexpr auto LinuxSystems = std::to_array<NamePair>({
+[[maybe_unused]] constexpr auto LinuxSystems = std::to_array<NamePair>({
     {"arch", "Arch Linux"}, {"bazzite", "Bazzite"}, {"cachyos", "CachyOS"}, {"debian", "Debian"},
     {"endeavouros", "EndeavourOS"}, {"fedora", "Fedora"}, {"gentoo", "Gentoo"},
     {"linuxmint", "Linux Mint"}, {"manjaro", "Manjaro"}, {"nixos", "NixOS"}, {"nobara", "Nobara"},
