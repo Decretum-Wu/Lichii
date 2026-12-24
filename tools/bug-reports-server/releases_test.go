@@ -237,6 +237,42 @@ func TestFixWithoutAPullRequest(t *testing.T) {
 	c.wantOutcome("should_be_fixed " + nightlyAt(now+5) + " build-9")
 }
 
+func TestFixOlderThanTheReports(t *testing.T) {
+	s := startReleaseServer(t)
+	s.retention = 24 * time.Hour
+	now := hourOf(s.now())
+	c, problem := s.problemOf(failing(deviceLost))
+	s.github.merged("12", now-72)
+	s.github.nightly("nightly", now-70)
+	s.set(problem, `{"status":"fixed","fixed_in":"next-nightly","issue":"`+pullURL+`12"}`)
+	s.look()
+	c.wantOutcome("should_be_fixed " + nightlyAt(now-70) + " -")
+	s.github.build("build-800", now-2)
+	s.look()
+	c.wantOutcome("should_be_fixed " + nightlyAt(now-70) + " build-800")
+}
+
+func TestOpenPullRequestsLeaveRoomForReleases(t *testing.T) {
+	s := startReleaseServer(t)
+	now := hourOf(s.now())
+	c, problem := s.problemOf(failing(deviceLost))
+	s.github.merged("12", now-30)
+	s.set(problem, `{"status":"fixed","fixed_in":"next-nightly","issue":"`+pullURL+`12"}`)
+	s.look()
+	for n := range 2 * githubRequests {
+		number := fmt.Sprint(100 + n)
+		s.github.pulls[number] = map[string]any{"state": "open", "merged_at": nil, "base": map[string]any{"ref": releaseBranch}}
+		_, other := s.problemOf(failing(strings.ReplaceAll(deviceLost, "vk_scheduler", "vk_file_"+string(rune('a'+n)))))
+		if other == problem {
+			t.Fatal("not a problem of its own")
+		}
+		s.set(other, `{"status":"fixed","fixed_in":"next-nightly","issue":"`+pullURL+number+`"}`)
+	}
+	s.github.nightly("nightly", now-20)
+	s.look()
+	c.wantOutcome("should_be_fixed " + nightlyAt(now-20) + " -")
+}
+
 func TestGitHubTrouble(t *testing.T) {
 	s := startReleaseServer(t)
 	now := hourOf(s.now())

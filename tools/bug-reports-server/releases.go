@@ -21,7 +21,9 @@ import (
 const (
 	releasesEvery = 15 * time.Minute
 	// GitHub allows 60 requests an hour from an address without a login, and other programs may share the address.
-	githubRequests  = 10
+	githubRequests = 10
+	// Open pull requests are asked about in every round. This part of the requests is kept for the releases themselves.
+	releaseRequests = 5
 	githubTimeout   = 20 * time.Second
 	maxGitHubAnswer = 16 << 20
 	commitsPerPage  = 100
@@ -322,7 +324,7 @@ func (s *server) checkReleases(ctx context.Context, g *releaseWatch) error {
 	since := s.now().Unix()
 	for i := range fixes {
 		f := &fixes[i]
-		if f.commit == "" {
+		if f.commit == "" && g.left > releaseRequests {
 			commit, at, err := g.commitOf(ctx, *f, known)
 			if err != nil {
 				failed = err
@@ -335,7 +337,7 @@ func (s *server) checkReleases(ctx context.Context, g *releaseWatch) error {
 		}
 	}
 	// A commit can be a little older than its merge.
-	since = max(since, s.now().Add(-s.retention).Unix()) - 3600
+	since -= 3600
 	for _, f := range fixes {
 		if f.commit == "" {
 			continue
