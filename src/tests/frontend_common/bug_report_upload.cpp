@@ -1040,6 +1040,31 @@ TEST_CASE("Still happens is told once the server answers", "[frontend_common][re
     REQUIRE_FALSE(report.unseen);
 }
 
+TEST_CASE("A sent report can change while the list is read", "[frontend_common][report_outcome]") {
+    News news{2};
+    news.SetOutcome(FixedOutcome());
+    {
+        BugReports::OutcomeWatch watch{news.Options(OnNightly), {}};
+        REQUIRE(news.WaitAsked());
+    }
+    std::atomic<bool> stop{};
+    std::jthread reader{[&] {
+        while (!stop) {
+            void(news.Reports());
+        }
+    }};
+    int lost = 0;
+    for (s64 i = 0; i < 200; ++i) {
+        const Build build{NewNightly.tag, NewNightly.date + i};
+        BugReports::CloseFixed(news.directory, {.nightly = true, .running = build});
+        const auto reports = news.Reports();
+        lost += reports.size() != 2 ||
+                std::ranges::count(reports, build, &BugReports::SentReport::closed_in) != 2;
+    }
+    stop = true;
+    REQUIRE(lost == 0);
+}
+
 TEST_CASE("After an update, the fixes that came with it are told once",
           "[frontend_common][report_outcome]") {
     News news{2};

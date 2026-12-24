@@ -113,6 +113,9 @@ public:
 
     StagingBufferRef DownloadStagingBuffer(size_t size, bool deferred = false);
 
+    /// A deferred one, or nothing when there is no memory for it.
+    std::optional<StagingBufferRef> TryDownloadStagingBuffer(size_t size);
+
     void FreeDeferredStagingBuffer(StagingBufferRef& ref);
 
     void TickFrame();
