@@ -56,6 +56,7 @@
 #include "lichii/nup_dialogs.h"
 #include "lichii/pc_trial.h"
 #include "lichii/recommended_settings_dialog.h"
+#include "lichii/save_recovery_dialog.h"
 #include "lichii/settings_transfer_dialog.h"
 #include "lichii/util/settings_archive.h"
 #include "lichii/shader_warm_dialog.h"
@@ -800,8 +801,9 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     OnCheckGraphicsBackend();
 #endif
 
-    // Check for orphaned profiles and reset profile data if necessary
-    QtCommon::Content::FixProfiles();
+    // The config decides which NAND holds the users, so they are read again now that it is loaded.
+    QtCommon::system->GetProfileManager().ResetUserSaveFile();
+    SaveRecoveryDialog::Run(this);
 
     if (Settings::values.use_dev_keys.GetValue()) {
         Core::Crypto::KeyManager::Instance().ReloadKeys();

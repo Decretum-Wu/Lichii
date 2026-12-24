@@ -293,6 +293,12 @@ void SyncBackupPath(const fs::path& path, bool directory) {
 #endif
 }
 
+void SyncTree(const fs::path& root, const Tree& tree) {
+    for (auto it = tree.rbegin(); it != tree.rend(); ++it) {
+        SyncBackupPath(At(root, it->first), it->second.type == Type::directory);
+    }
+}
+
 void CheckSource(const fs::path& source) {
     const auto group = source.parent_path();
     const auto save = group.parent_path();
@@ -546,8 +552,7 @@ Result Execute(const Plan& preview, const fs::path& eden_dir, Action action) {
     }
     const bool target_exists = !publish.empty() && IsDirectory(target->legacy);
     if (!publish.empty()) {
-        stage.emplace(target_exists ? target->legacy : source.parent_path(),
-                      ".lichii-recovery-stage-" + stamp);
+        stage.emplace(source.parent_path(), ".lichii-recovery-stage-" + stamp);
         CreateDirectory(stage->path / "titles");
         for (const auto* title : publish) {
             const auto copied = pending / title->path.filename();
@@ -557,8 +562,10 @@ Result Execute(const Plan& preview, const fs::path& eden_dir, Action action) {
     CheckSource(source);
     CheckPreview(MakePlan(source, ReadTree(source), target), preview, merge);
     VerifyCopy(source, pending, tree);
-    for (auto it = tree.rbegin(); it != tree.rend(); ++it) {
-        SyncBackupPath(At(pending, it->first), it->second.type == Type::directory);
+    SyncTree(pending, tree);
+    if (stage) {
+        const auto titles = stage->path / "titles";
+        SyncTree(titles, ReadTree(titles));
     }
     RenameNoReplace(pending, result.backup_directory);
     for (const auto& directory : {backup.path, backup_root, eden}) {
