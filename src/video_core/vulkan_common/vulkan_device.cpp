@@ -2380,11 +2380,12 @@ void Device::RemoveUnsuitableExtensions() {
                 return shape.AType == VK_COMPONENT_TYPE_BFLOAT16_KHR;
             });
         // AMD's compiler crashes in register coalescing on RDNA3 and RDNA3.5 when chained
-        // multiply-adds start from a matrix built from one scalar (#3643). Seen from 2.0.353 to
+        // multiply-adds start from a matrix built from one scalar (#3643), or when a block
+        // continues one matrix from another block and one of its own. Both seen from 2.0.353 to
         // 2.0.424, the newest driver at the time.
-        broken_cooperative_splat_accumulator = cooperative_hmma_16x16x16 &&
-                                               driver_id == VK_DRIVER_ID_AMD_PROPRIETARY &&
-                                               !rdna4_matrices;
+        broken_cooperative_hmma_chains = cooperative_hmma_16x16x16 &&
+                                         driver_id == VK_DRIVER_ID_AMD_PROPRIETARY &&
+                                         !rdna4_matrices;
         stale_task_draws = extensions.mesh_shader && rdna4_matrices &&
                            (driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
                             driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE) &&

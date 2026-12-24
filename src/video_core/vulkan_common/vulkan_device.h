@@ -838,9 +838,9 @@ FN_MAX_LIMIT_LIST
     }
 
     /// Returns true if the driver's compiler crashes on chained 16x16x16 multiply-adds whose first
-    /// accumulator is built from one scalar.
-    bool HasBrokenCooperativeSplatAccumulator() const {
-        return broken_cooperative_splat_accumulator;
+    /// accumulator is built from one scalar, or that continue matrices from other blocks.
+    bool HasBrokenCooperativeHmmaChains() const {
+        return broken_cooperative_hmma_chains;
     }
 
     /// Returns true if the guest's HMMA can run through shared memory on 8x8x8 cooperative
@@ -1625,7 +1625,7 @@ private:
     bool cooperative_hmma_16x16x16{};          ///< HMMA runs on 16x16x16 matrices.
     bool cooperative_hmma_8x8x8{};             ///< HMMA runs on 8x8x8 matrices.
     bool cooperative_hmma_8x16x16{};           ///< HMMA runs on transposed 8x16x16 products.
-    bool broken_cooperative_splat_accumulator{}; ///< Crashes compiling chained zero accumulators.
+    bool broken_cooperative_hmma_chains{};       ///< Crashes compiling some chained HMMA.
     bool stale_task_draws{};                     ///< Reused command buffers keep task draws.
     bool fp8_matrix_shapes{}; ///< 16x16x16 FP16 and FP8 matrices with FP32 results (fsr4-vk).
     bool is_integrated{};                      ///< Is GPU an iGPU.

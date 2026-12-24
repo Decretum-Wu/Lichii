@@ -518,7 +518,7 @@ void ConfigureDialog::ApplyConfiguration() {
     if (auto* tab = applets_tab.Built()) {
         tab->ApplyConfiguration();
     }
-    if (start_fullscreen != nullptr && start_fullscreen->isEnabled() &&
+    if (start_fullscreen != nullptr &&
         UISettings::values.fullscreen.GetValue() != start_fullscreen->isChecked()) {
         UISettings::values.fullscreen.SetValue(start_fullscreen->isChecked());
         emit FullscreenOnStartChanged(start_fullscreen->isChecked());
@@ -2163,7 +2163,6 @@ void ConfigureDialog::BuildGraphics(int graphics) {
     }
     start_fullscreen = new Spotlight::ToggleSwitch;
     start_fullscreen->setChecked(UISettings::values.fullscreen.GetValue());
-    start_fullscreen->setEnabled(!system.IsPoweredOn());
     settings_page->AddAdvancedRow(graphics, QStringLiteral("fullscreen_on_start"),
                                   tr("Fullscreen when a game starts"), {}, start_fullscreen);
 

@@ -27,7 +27,7 @@ Lichii sends a report you make only after you press **Send**. When the panel ope
 ## What is in a report
 
 - the text you type
-- if a game is running: a screenshot, and the game's images and shaders from that moment
+- if a game is running: a screenshot, the game's images and shaders from that moment, and which shaders Lichii could not run and why
 - Lichii's logs, also from the last time you used it, with the names of folders, game files and mods
 - the names and sizes of the files in the mods you turned on. People choose these names, so they can say anything. The files themselves are not included
 - your settings, and your PC's hardware and system

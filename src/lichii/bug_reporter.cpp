@@ -297,6 +297,9 @@ void BugReporter::OnWritten() {
     const auto& result = written.result;
     QString text = tr("A ZIP of %1 MiB is on this PC. Send it only to the Lichii maintainers.")
                        .arg(static_cast<double>(result.bytes) / (1 << 20), 0, 'f', 1);
+    if (!CanSend()) {
+        text.prepend(tr("This build can’t send reports.") + QLatin1Char(' '));
+    }
     if (!result.frame_error.empty()) {
         text += QLatin1Char('\n') +
                 tr("No frame capture: %1.").arg(QString::fromStdString(result.frame_error));

@@ -212,6 +212,7 @@ func (s *server) listGames(w http.ResponseWriter, r *http.Request) error {
 		if err := rows.Scan(&g.ProgramID, &g.Title, &g.Reports); err != nil {
 			return err
 		}
+		g.Title = cmp.Or(listedTitle(g.ProgramID), g.Title)
 		games = append(games, g)
 	}
 	if err := rows.Err(); err != nil {
@@ -296,9 +297,10 @@ const reportColumns = `SELECT r.id, r.state, r.kind, r.created_at, r.registered_
     (SELECT count(*) FROM notes n WHERE n.report_id=r.id), (SELECT coalesce(sum(p.bytes),0) FROM parts p WHERE p.report_id=r.id),
     ` + hasScreenshot
 
-// gameTitle falls back to another report about the game, because an automatic report has no title.
-const gameTitle = `iif(r.game_title<>'' OR r.program_id='', r.game_title,
-    coalesce((SELECT max(t.game_title) FROM reports t WHERE t.program_id=r.program_id), ''))`
+// gameTitle is the listed name, because a report's own can be a file name. An unlisted game has the name from its report,
+// or from another report about it, because an automatic report has none.
+const gameTitle = `coalesce(nullif(listed_title(r.program_id), ''), nullif(r.game_title, ''),
+    (SELECT max(t.game_title) FROM reports t WHERE t.program_id=r.program_id AND r.program_id<>''), '')`
 
 const hasScreenshot = "EXISTS (SELECT 1 FROM files f WHERE f.report_id=r.id AND f.path='" + screenshotPath + "' AND f.type LIKE 'image/%')"
 

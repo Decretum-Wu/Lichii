@@ -69,7 +69,7 @@ JSON, at most 64 KiB. Send it when the ZIP is finished, because it needs the fin
 | `schema`, `kind`, `created_at`, `build`, `platform.os`, `platform.arch`, `file` | Required |
 | `kind` | `manual` |
 | `description` | Optional, at most 4,000 characters |
-| `build.channel` | `stable`, `nightly` or `dev` |
+| `build.channel` | `stable`, `nightly` or `dev`. `dev` is any build that isn't published, also one with a `build-771` tag. The server stores its `nightly-` tag as `dev-` |
 | `platform.os` | `windows`, `linux`, `macos` or `android` |
 | `game` | `null` when no game is loaded. `program_id` is 16 upper-case hex digits |
 | `gpu` | `null` when unknown |

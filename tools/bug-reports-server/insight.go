@@ -47,7 +47,7 @@ type insight struct {
 	problems []*problemRow
 	// game counts all reports per program and build, to tell what is new in a build.
 	game map[[2]string]int
-	// titles has a title for each program. An automatic report carries only the program ID, so its title comes from others.
+	// titles has a title for each program. An automatic report about an unlisted game has none, so it comes from others.
 	titles map[string]string
 }
 
@@ -91,6 +91,7 @@ func (s *server) insight(ctx context.Context, zone *time.Location) (*insight, er
 			&f.driver, &f.os, &f.system, &f.stored, &f.screenshot); err != nil {
 			return nil, err
 		}
+		f.title = cmp.Or(listedTitle(f.program), f.title)
 		in.facts = append(in.facts, f)
 		in.game[[2]string{f.program, f.tag}]++
 		if f.title != "" {

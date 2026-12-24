@@ -240,6 +240,9 @@ func parseCreate(raw []byte) (createRequest, time.Time, error) {
 		}
 		*field = cleanLine(*field, maxField)
 	}
+	if orEmpty(c.Build.Channel) == "dev" {
+		c.Build.Tag = unpublishedTag(c.Build.Tag)
+	}
 	c.Description = clean(c.Description, maxDescription)
 	return c, created, nil
 }

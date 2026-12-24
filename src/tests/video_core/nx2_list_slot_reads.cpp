@@ -27,9 +27,18 @@ TEST_CASE("List words are read back on GPURender, which owns the scheduler",
           "[video_core][gpu_split][render_follower]") {
     using VideoCommon::GpuSplit;
     VideoCore::Tests::VulkanTestDevice test;
+    auto& render_thread = Settings::values.render_thread;
+    const bool previous_render_thread = render_thread.GetValue();
+    render_thread.SetValue(true);
+    SCOPE_EXIT {
+        render_thread.SetValue(previous_render_thread);
+    };
     Vulkan::MemoryAllocator allocator(*test.device);
     Vulkan::StateTracker tracker;
     Vulkan::Scheduler scheduler(*test.device, tracker);
+    if (!scheduler.RenderRecordersEnabled()) {
+        SKIP("Render thread explicitly disabled in the environment");
+    }
     Vulkan::BufferArena arena(*test.device, scheduler);
     Vulkan::Nx2ListSlots slots(allocator, scheduler, arena, 4);
 

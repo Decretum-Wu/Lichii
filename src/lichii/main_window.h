@@ -710,6 +710,8 @@ private:
     QString frame_gen_status_text;
     QString session_status_text;
     bool ingame_fullscreen = false;
+    /// "Fullscreen when a game starts" as set during a game, until the game stops.
+    std::optional<bool> next_start_fullscreen;
     bool fullscreen_hint_shown = false;
     bool fullscreen_shader_active = false;
 
