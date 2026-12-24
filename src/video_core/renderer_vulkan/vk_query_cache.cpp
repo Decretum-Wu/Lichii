@@ -121,6 +121,11 @@ public:
             }
             if (passed_at &&
                 std::chrono::steady_clock::now() - *passed_at > std::chrono::seconds{1}) {
+                // This thread may have been held up since the last read.
+                query_result = read();
+                if (query_result != VK_NOT_READY) {
+                    break;
+                }
                 ReportMissing(start, size, written_tick);
             }
             std::this_thread::yield();
