@@ -2,12 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
-#include <chrono>
 #include <cstring>
-#include <latch>
 #include <span>
-#include <thread>
-#include <utility>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -66,24 +62,8 @@ TEST_CASE("List words are read back on GPURender, which owns the scheduler",
     const auto backend = Settings::values.renderer_backend.GetValue();
     Settings::values.renderer_backend.SetValue(Settings::RendererBackend::Vulkan);
 
-    // GPURender is inside its flush hook, where it submits deferred work, until released.
-    struct Hook {
-        std::latch entered{1};
-        std::latch release{1};
-        bool ran{};
-    } hook;
-    split.SetRenderFlushHook(
-        [](void* argument) {
-            auto& self = *static_cast<Hook*>(argument);
-            if (!std::exchange(self.ran, true)) {
-                self.entered.count_down();
-                self.release.wait();
-            }
-        },
-        &hook);
     SCOPE_EXIT {
         split.Stop();
-        split.SetRenderFlushHook(nullptr, nullptr);
         split.ConfigureRenderFollower(false, false, false);
         Settings::values.renderer_backend.SetValue(backend);
         Tegra::g_nx2_ampere.store(ampere);
@@ -95,22 +75,10 @@ TEST_CASE("List words are read back on GPURender, which owns the scheduler",
     split.Run([&] { lends = GpuSplit::LendsToRender(); });
     REQUIRE(lends);
 
-    while (!split.RenderFlushActive()) {
-        std::this_thread::yield();
-    }
-    split.RequestIdleHook();
-    hook.entered.wait();
-    const u64 tick = scheduler.CurrentTick();
-    u64 tick_in_hook = 0;
-    std::jthread releaser([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds{200});
-        tick_in_hook = scheduler.CurrentTick();
-        hook.release.count_down();
-    });
+    const u64 uses = split.RenderObjectUsesOnBack();
     std::array<u32, 3> words{};
     split.Run([&] { slots.Read(std::span{&*slot, 1}, words); });
-    releaser.join();
 
-    CHECK(tick_in_hook == tick);
+    CHECK(split.RenderObjectUsesOnBack() == uses);
     CHECK(words == list);
 }
