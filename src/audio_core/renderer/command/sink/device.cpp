@@ -25,8 +25,12 @@ void DeviceSinkCommand::Process(const AudioRenderer::CommandListProcessor& proce
     constexpr s32 min = (std::numeric_limits<s16>::min)();
     constexpr s32 max = (std::numeric_limits<s16>::max)();
 
+    // The game can ask for no channels. The stream divides by their number, and the blocks in its
+    // queue set the renderer's pace, so play one channel of silence.
+    const u32 channels{(std::max)(input_count, 1u)};
+
     auto stream{processor.GetOutputSinkStream()};
-    stream->SetSystemChannels(input_count);
+    stream->SetSystemChannels(channels);
 
     Sink::SinkBuffer out_buffer{
         .frames{TargetSampleCount},
@@ -46,7 +50,7 @@ void DeviceSinkCommand::Process(const AudioRenderer::CommandListProcessor& proce
     }
 
     out_buffer.tag = reinterpret_cast<u64>(samples.data());
-    stream->AppendBuffer(out_buffer, {samples.data(), out_buffer.frames * input_count});
+    stream->AppendBuffer(out_buffer, {samples.data(), out_buffer.frames * channels});
 
     if (stream->IsPaused()) {
         stream->Start();
