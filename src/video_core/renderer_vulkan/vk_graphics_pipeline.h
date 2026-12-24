@@ -716,6 +716,7 @@ private:
     bool texture_memo_eligible{};
     VideoCommon::SampledTextureMemo texture_memo;
     bool writes_images{};
+    bool keeps_pixel_state{};
 
     DeltaBlocker delta_blocker{};
     bool delta_views_valid{};

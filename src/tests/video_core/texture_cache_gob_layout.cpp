@@ -228,6 +228,9 @@ struct TestRuntime {
 // Makes TestImage::UploadMemory throw bad_alloc (the upload's out-of-memory catches).
 bool g_upload_throws = false;
 
+// Lets TestImage::ScaleUp and ScaleDown change the image's scale.
+bool g_images_scale = false;
+
 struct TestImage : VideoCommon::ImageBase {
     TestImage(TestRuntime& runtime_, const VideoCommon::ImageInfo& image_info, GPUVAddr gpu_address,
               DAddr cpu_address)
@@ -319,10 +322,18 @@ struct TestImage : VideoCommon::ImageBase {
         return info.resources.levels;
     }
     bool ScaleUp(bool = false) {
-        return false;
+        if (!g_images_scale || True(flags & VideoCommon::ImageFlagBits::Rescaled)) {
+            return false;
+        }
+        flags |= VideoCommon::ImageFlagBits::Rescaled;
+        return true;
     }
     bool ScaleDown(bool = false) {
-        return false;
+        if (!g_images_scale || False(flags & VideoCommon::ImageFlagBits::Rescaled)) {
+            return false;
+        }
+        flags &= ~VideoCommon::ImageFlagBits::Rescaled;
+        return true;
     }
     bool CanPackDepthStencil() const noexcept {
         if (!can_pack_depth_stencil || info.num_samples > 1) {
@@ -659,6 +670,10 @@ struct TextureCacheTestAccess {
         cache.render_targets.depth_buffer_id = depth;
         cache.maxwell3d->dirty.flags[Dirty::RenderTargets] = false;
         cache.UpdateRenderTargets(true, 1);
+    }
+    template <class C>
+    static void SetRescaling(C& cache, bool rescaling) {
+        cache.is_rescaling = rescaling;
     }
     template <class C>
     static void QueueDownload(C& cache, ImageId id) {
@@ -4049,4 +4064,65 @@ TEST_CASE("TextureCache DmaImageId rejects non-packable Vulkan depth-stencil dow
             CHECK(Access::CallDmaImageId(*f.cache, op, copy, buf, false) == id);
         }
     }
+}
+
+TEST_CASE("An image with a fragment shader's state for each pixel takes the render targets' scale",
+          "[video_core][texture_cache][rescaling]") {
+    using namespace Tegra::Texture;
+    using VideoCommon::ImageFlagBits;
+    using VideoCommon::ImageViewInOut;
+    using VideoCommon::NULL_IMAGE_VIEW_ID;
+    Fixture f;
+    f.runtime.allow_cpu_uploads = true;
+    SCOPE_EXIT { g_images_scale = false; };
+    g_images_scale = true;
+
+    TICEntry tic{};
+    tic.address_low = 0x108000;
+    tic.format.Assign(TextureFormat::R32);
+    tic.r_type.Assign(ComponentType::UINT);
+    tic.g_type.Assign(ComponentType::UINT);
+    tic.b_type.Assign(ComponentType::UINT);
+    tic.a_type.Assign(ComponentType::UINT);
+    tic.texture_type.Assign(TextureType::Texture2D);
+    tic.header_version.Assign(TICHeaderVersion::BlockLinear);
+    tic.width_minus_one.Assign(63);
+    tic.height_minus_1.Assign(7);
+    std::memcpy(f.bytes + 0xC000, &tic, sizeof(tic));
+    Access::ImageTable(*f.cache).Refresh(0x10C000, 4);
+
+    const auto resolve = [&](auto... views) {
+        std::array list{views...};
+        f.cache->FillImageViews(list, false, true);
+        REQUIRE(list[0].id != NULL_IMAGE_VIEW_ID);
+        return f.cache->GetImageView(list[0].id).image_id;
+    };
+    const ImageViewInOut follows{.index = 0, .follow_targets = true, .id = NULL_IMAGE_VIEW_ID};
+    const ImageViewInOut written{.index = 0, .blacklist = true, .id = NULL_IMAGE_VIEW_ID};
+
+    const auto id = resolve(follows);
+    auto& image = Access::Image(*f.cache, id);
+    const auto scaled = [&] { return True(image.flags & ImageFlagBits::Rescaled); };
+    CHECK_FALSE(scaled());
+
+    // An image that can't be scaled keeps its size.
+    Access::SetRescaling(*f.cache, true);
+    CHECK(resolve(follows) == id);
+    CHECK_FALSE(scaled());
+
+    image.info.rescaleable = true;
+    CHECK(resolve(follows) == id);
+    CHECK(scaled());
+
+    // Another shader that writes it at the guest's positions, also in the same draw
+    CHECK(resolve(written) == id);
+    CHECK_FALSE(scaled());
+    CHECK(resolve(follows, written) == id);
+    CHECK_FALSE(scaled());
+
+    CHECK(resolve(follows) == id);
+    CHECK(scaled());
+    Access::SetRescaling(*f.cache, false);
+    CHECK(resolve(follows) == id);
+    CHECK_FALSE(scaled());
 }

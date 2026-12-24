@@ -2529,6 +2529,8 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
         table = visit_table.get();
     }
     bool has_blacklisted = false;
+    // A limit, as another view of the draw can keep the same image at the guest's resolution.
+    u32 scale_attempts = 4;
     do {
         has_deleted_images = false;
         if (blacklist) {
@@ -2583,6 +2585,18 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
                     auto& image = slot_images[image_view.image_id];
                     has_blacklisted |= ScaleDown(image);
                     image.scale_rating = 0;
+                } else if (view.follow_targets && view.id != NULL_IMAGE_VIEW_ID &&
+                           scale_attempts != 0) {
+                    const ImageId image_id = slot_image_views[view.id].image_id;
+                    if (image_id == NULL_IMAGE_ID) {
+                        continue;
+                    }
+                    auto& image = slot_images[image_id];
+                    if (is_rescaling && ImageCanRescale(image) ? ScaleUp(image)
+                                                               : ScaleDown(image)) {
+                        has_blacklisted = true;
+                        --scale_attempts;
+                    }
                 }
             }
         }

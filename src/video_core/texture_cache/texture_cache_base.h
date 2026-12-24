@@ -87,6 +87,9 @@ using namespace Common::Literals;
 struct ImageViewInOut {
     u32 index{};
     bool blacklist{};
+    /// The image takes the resolution scale of the render targets bound now, which the caller
+    /// updates before (Shader::ImageDescriptor::is_pixel_state).
+    bool follow_targets{};
     ImageViewId id{};
 };
 

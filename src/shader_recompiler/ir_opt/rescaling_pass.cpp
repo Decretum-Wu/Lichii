@@ -31,6 +31,91 @@ namespace {
     return false;
 }
 
+[[nodiscard]] bool IsImageAtomic(IR::Opcode opcode) {
+    switch (opcode) {
+    case IR::Opcode::ImageAtomicIAdd32:
+    case IR::Opcode::ImageAtomicSMin32:
+    case IR::Opcode::ImageAtomicUMin32:
+    case IR::Opcode::ImageAtomicSMax32:
+    case IR::Opcode::ImageAtomicUMax32:
+    case IR::Opcode::ImageAtomicInc32:
+    case IR::Opcode::ImageAtomicDec32:
+    case IR::Opcode::ImageAtomicAnd32:
+    case IR::Opcode::ImageAtomicOr32:
+    case IR::Opcode::ImageAtomicXor32:
+    case IR::Opcode::ImageAtomicExchange32:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// Whether the value is the fragment's position converted to an integer, as F2I translates it: the
+/// other operands of its clamp and selects are immediates.
+[[nodiscard]] bool IsPixelPosition(const IR::Value& value, IR::Attribute position) {
+    if (value.IsImmediate()) {
+        return false;
+    }
+    const IR::Inst* const inst{value.InstRecursive()};
+    switch (inst->GetOpcode()) {
+    case IR::Opcode::GetAttribute:
+        return inst->Arg(0).Attribute() == position;
+    case IR::Opcode::FPTrunc32:
+    case IR::Opcode::FPFloor32:
+    case IR::Opcode::ConvertS32F32:
+    case IR::Opcode::ConvertU32F32:
+        return IsPixelPosition(inst->Arg(0), position);
+    case IR::Opcode::FPClamp32:
+        return inst->Arg(1).IsImmediate() && inst->Arg(2).IsImmediate() &&
+               IsPixelPosition(inst->Arg(0), position);
+    case IR::Opcode::SelectF32:
+    case IR::Opcode::SelectU32: {
+        const bool immediate_true{inst->Arg(1).IsImmediate()};
+        return immediate_true != inst->Arg(2).IsImmediate() &&
+               IsPixelPosition(inst->Arg(immediate_true ? 2 : 1), position);
+    }
+    default:
+        return false;
+    }
+}
+
+[[nodiscard]] bool IsPixelStateAccess(const IR::Inst& inst) {
+    if (!IsImageAtomic(inst.GetOpcode()) ||
+        !IsTextureTypeRescalable(inst.Flags<IR::TextureInstInfo>().type)) {
+        return false;
+    }
+    const IR::Value coords{inst.Arg(1)};
+    if (coords.IsImmediate()) {
+        return false;
+    }
+    const IR::Inst* const composite{coords.InstRecursive()};
+    return (composite->GetOpcode() == IR::Opcode::CompositeConstructU32x2 ||
+            composite->GetOpcode() == IR::Opcode::CompositeConstructU32x3) &&
+           IsPixelPosition(composite->Arg(0), IR::Attribute::PositionX) &&
+           IsPixelPosition(composite->Arg(1), IR::Attribute::PositionY);
+}
+
+/// Sets ImageDescriptor::is_pixel_state.
+void MarkPixelStateImages(IR::Program& program) {
+    auto& descriptors{program.info.image_descriptors};
+    for (ImageDescriptor& desc : descriptors) {
+        desc.is_pixel_state = desc.count == 1;
+    }
+    for (const IR::Block* const block : program.post_order_blocks) {
+        for (const IR::Inst& inst : block->Instructions()) {
+            const IR::Opcode opcode{inst.GetOpcode()};
+            if (!IsImageAtomic(opcode) && opcode != IR::Opcode::ImageRead &&
+                opcode != IR::Opcode::ImageWrite) {
+                continue;
+            }
+            const auto info{inst.Flags<IR::TextureInstInfo>()};
+            if (info.type != TextureType::Buffer && !IsPixelStateAccess(inst)) {
+                descriptors[info.descriptor_index].is_pixel_state = false;
+            }
+        }
+    }
+}
+
 void VisitMark(IR::Block& block, IR::Inst& inst) {
     switch (inst.GetOpcode()) {
     case IR::Opcode::ShuffleIndex:
@@ -334,6 +419,13 @@ void Visit(const IR::Program& program, IR::Block& block, IR::Inst& inst) {
         }
         break;
     default:
+        if (is_fragment_shader && IsImageAtomic(inst.GetOpcode())) {
+            const auto info{inst.Flags<IR::TextureInstInfo>()};
+            if (info.type != TextureType::Buffer &&
+                program.info.image_descriptors[info.descriptor_index].is_pixel_state) {
+                SubScaleImageRead(block, inst);
+            }
+        }
         break;
     }
 }
@@ -342,6 +434,7 @@ void Visit(const IR::Program& program, IR::Block& block, IR::Inst& inst) {
 void RescalingPass(IR::Program& program) {
     const bool is_fragment_shader{program.stage == Stage::Fragment};
     if (is_fragment_shader) {
+        MarkPixelStateImages(program);
         for (IR::Block* const block : program.post_order_blocks) {
             for (IR::Inst& inst : block->Instructions()) {
                 VisitMark(*block, inst);
