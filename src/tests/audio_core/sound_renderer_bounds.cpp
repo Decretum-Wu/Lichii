@@ -206,12 +206,13 @@ TEST_CASE("Audio renderer output without channels plays silence", "[audio_core]"
     CHECK(stream.GetSystemChannels() != 0);
 }
 
-TEST_CASE("Audio renderer voice with a negative pitch is silent", "[audio_core]") {
+TEST_CASE("Audio renderer voice with a negative or zero pitch is silent", "[audio_core]") {
     using AudioCore::SrcQuality;
     Core::System system;
     Core::Memory::Memory memory{system};
     for (const auto quality : {SrcQuality::Low, SrcQuality::Medium, SrcQuality::High}) {
-        for (const f32 pitch : {0.001f, -0.001f, -1.0f}) {
+        // 0.00001 is not zero, but in the 1/32768 steps of the ratio it is.
+        for (const f32 pitch : {0.001f, 0.00001f, 0.0f, -0.00001f, -0.001f, -1.0f}) {
             CAPTURE(static_cast<u32>(quality), pitch);
             VoiceState voice{};
             voice.wave_buffer_valid[0] = true;
@@ -239,7 +240,7 @@ TEST_CASE("Audio renderer voice with a negative pitch is silent", "[audio_core]"
                 .IsVoicePitchAndSrcSkippedSupported{false},
             };
             DecodeFromWaveBuffers(memory, args);
-            if (pitch > 0) {
+            if (pitch > 0.0001f) {
                 // Too slow to reach a new sample in this block: it plays its last ones.
                 CHECK(std::ranges::all_of(output,
                                           [](s32 value) { return value > 900 && value < 1100; }));
