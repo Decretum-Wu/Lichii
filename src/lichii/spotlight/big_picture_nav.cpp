@@ -356,6 +356,25 @@ void BigPictureNav::SendSyntheticKey(QWidget* target, Qt::Key key) {
     }
 }
 
+void BigPictureNav::ActivateCurrentItem(QAbstractItemView* view) {
+#ifdef Q_OS_MACOS
+    // On macOS Return edits the item in Qt's views, and is passed on to the parent if the view
+    // can't. Elsewhere the view activates the item, then passes the key on. Keep it from editing;
+    // eventFilter activates the item when the parent gets the key.
+    const QPointer<QAbstractItemView> receiver{view};
+    const auto triggers = view->editTriggers();
+    view->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    activating_view = view;
+    SendSyntheticKey(view, Qt::Key_Return);
+    activating_view = nullptr;
+    if (receiver) {
+        receiver->setEditTriggers(triggers);
+    }
+#else
+    SendSyntheticKey(view, Qt::Key_Return);
+#endif
+}
+
 void BigPictureNav::MarkKeyboardFocus(QWidget* widget) {
     if (widget == nullptr) {
         return;
@@ -841,7 +860,7 @@ bool BigPictureNav::HandleItemViewAction(QWidget* view_widget, ControllerNavActi
         const QModelIndex current = view->currentIndex();
         if (current.isValid()) {
             PushFocusRestore(view);
-            SendSyntheticKey(view, Qt::Key_Return);
+            ActivateCurrentItem(view);
             return true;
         }
         return false;
@@ -1349,6 +1368,16 @@ void BigPictureNav::RefreshCues() {
 }
 
 bool BigPictureNav::eventFilter(QObject* watched, QEvent* event) {
+    if (activating_view != nullptr && watched == activating_view->parentWidget() &&
+        event->type() == QEvent::KeyPress) {
+        const QPointer<QObject> receiver{watched};
+        auto* const view = activating_view.data();
+        activating_view = nullptr;
+        emit view->activated(view->currentIndex());
+        if (!receiver) {
+            return true;
+        }
+    }
     if (dispatching_synthetic && event->type() == QEvent::ShortcutOverride &&
         static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
         event->accept();
@@ -1437,7 +1466,8 @@ bool BigPictureNav::eventFilter(QObject* watched, QEvent* event) {
         return true;
     }
 
-    if (key_event->modifiers() != Qt::NoModifier) {
+    // The keypad modifier only says which key was pressed: macOS sets it for the arrow keys too.
+    if ((key_event->modifiers() & ~Qt::KeypadModifier) != Qt::NoModifier) {
         return QObject::eventFilter(watched, event);
     }
 

@@ -1816,6 +1816,58 @@ private slots:
         QCOMPARE(QApplication::focusWidget(), &table);
     }
 
+    void keypadKeys() {
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        auto* play = Button(home.hero, u"Play");
+        auto* actions = Button(home.hero, u"Selected game actions");
+        QVERIFY(play && actions);
+        play->setFocus(Qt::TabFocusReason);
+        // As macOS sends its arrow keys, and every platform a keypad's
+        QTest::keyClick(play, Qt::Key_Right, Qt::KeypadModifier);
+        QCOMPARE(QApplication::focusWidget(), actions);
+        QTest::keyClick(actions, Qt::Key_Left, Qt::KeypadModifier);
+        QCOMPARE(QApplication::focusWidget(), play);
+        QSignalSpy launch(&home.hero, &Hero::PlayRequested);
+        QTest::keyClick(play, Qt::Key_Enter, Qt::KeypadModifier);
+        QCOMPARE(launch.count(), 1);
+        // With any other modifier the key is still not Confirm.
+        QTest::keyClick(play, Qt::Key_Enter, Qt::KeypadModifier | Qt::ShiftModifier);
+        QCOMPARE(launch.count(), 1);
+    }
+
+    void confirmActivatesOnce_data() {
+        QTest::addColumn<bool>("editable");
+        QTest::newRow("read only") << false;
+        QTest::newRow("editable") << true;
+    }
+
+    void confirmActivatesOnce() {
+        // Confirm in a dialog's list activates the item, once, and doesn't edit it.
+        QFETCH(bool, editable);
+        Home home({1920, 1080}, GameGrid::Mode::Carousel);
+        QDialog dialog(&home);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* view = new QTreeView;
+        layout->addWidget(view);
+        QStandardItemModel model;
+        auto* item = new QStandardItem(u"Room"_s);
+        item->setEditable(editable);
+        model.appendRow(item);
+        view->setModel(&model);
+        dialog.open();
+        dialog.activateWindow();
+        view->setCurrentIndex(item->index());
+        view->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), view);
+        const auto triggers = view->editTriggers();
+        QSignalSpy activated(view, &QTreeView::activated);
+        QVERIFY(home.nav.HandleAction(NavAction::Confirm));
+        QCOMPARE(activated.count(), 1);
+        QCOMPARE(activated.first().first().toModelIndex(), item->index());
+        QVERIFY(view->findChildren<QLineEdit*>().isEmpty());
+        QCOMPARE(view->editTriggers(), triggers);
+    }
+
     void controllerRoomTree() {
         Home home({1920, 1080}, GameGrid::Mode::Carousel);
         QTreeView tree(&home);

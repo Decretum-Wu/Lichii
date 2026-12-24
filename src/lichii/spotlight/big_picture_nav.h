@@ -13,6 +13,7 @@
 #include "lichii/spotlight/big_picture.h"
 #include "lichii/util/controller_navigation.h"
 
+class QAbstractItemView;
 class QAbstractSlider;
 class QMenu;
 
@@ -101,6 +102,8 @@ private:
     void StopAdjusting();
     static void StepSlider(QAbstractSlider* slider, ControllerNavAction action);
     void SendSyntheticKey(QWidget* target, Qt::Key key);
+    /// Sends the view Return, which activates its current item on every platform.
+    void ActivateCurrentItem(QAbstractItemView* view);
     void FocusWidget(QWidget* widget);
     void MarkKeyboardFocus(QWidget* widget);
     /// Records which kind of input came last, and shows or hides the focus ring for it.
@@ -113,6 +116,8 @@ private:
     QPointer<QWidget> adjusting;
     /// The settings row Left came from, for Right to go back to.
     QPointer<QWidget> settings_row;
+    /// The view ActivateCurrentItem is sending Return to, until it is passed on (macOS).
+    QPointer<QAbstractItemView> activating_view;
     bool enabled = false;
     bool gameplay_active = false;
     std::function<bool()> gameplay_active_fn;
