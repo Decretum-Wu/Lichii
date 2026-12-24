@@ -181,7 +181,7 @@ void State::ProcessData(std::span<const u8> read_buffer) {
                                        regs.dest.depth, x_offset, regs.dest.y, x_elements,
                                        regs.line_count, regs.dest.BlockHeight(),
                                        regs.dest.BlockDepth(), regs.line_length_in,
-                                       memory_manager.UsesNativeTiling(), origin_z);
+                                       memory_manager.UsesNativeGobOrder(), origin_z);
     }
 }
 

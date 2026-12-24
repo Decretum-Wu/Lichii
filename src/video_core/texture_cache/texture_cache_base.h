@@ -169,6 +169,7 @@ public:
 template <class P>
 class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelInfo> {
     friend struct TextureCacheTestAccess;
+    friend struct FramebufferTestAccess;
 
     /// Address shift for caching images into a hash table
     static constexpr u64 LICHII_PAGEBITS = 20;
@@ -515,6 +516,17 @@ public:
     /// UpdateRenderTargets should be called before this
     Framebuffer* GetFramebuffer(u8 color_slots = 0xff);
 
+    /// Keep the draw framebuffer and its fast lookup intact across a color-only clear.
+    /// An image has one resolve target, so a draw framebuffer that resolves clears itself:
+    /// a second one of another size would retire the resolve view the draw still uses.
+    Framebuffer* GetColorClearFramebuffer(u32 slot) {
+        if (Framebuffer* const draw = GetFramebuffer(); draw->ResolvesColor()) {
+            return draw;
+        }
+        const auto id = GetFramebufferId(render_targets.ForColorClear(slot));
+        return &slot_framebuffers[id];
+    }
+
     [[nodiscard]] u64 RenderTargetsSerial() const noexcept {
         return render_targets_serial;
     }
@@ -737,6 +749,11 @@ private:
 
     void RefreshContents(Image& image, ImageId image_id);
     void NoteHostOutOfMemory(std::string_view operation, const ImageBase& image);
+
+    using DownloadMap = decltype(std::declval<Runtime&>().DownloadStagingBuffer(size_t{}, true));
+    /// A deferred staging buffer to download an image into. Nothing when there is no memory for
+    /// one, nor for the next 60 frames.
+    std::optional<DownloadMap> TryDownloadStagingBuffer(size_t size);
 
     /// Upload data from guest to an image
     template <typename StagingBuffer>
@@ -1063,7 +1080,7 @@ private:
         u64 size;
         ImageInfo info;
         boost::container::small_vector<BufferImageCopy, 16> copies;
-        decltype(std::declval<Runtime&>().DownloadStagingBuffer(size_t{}, true)) map;
+        DownloadMap map;
         bool cancelled;
         KeepRanges keep{};
         /// The modification tick of the data each kept range holds instead (newer images', or
@@ -1263,6 +1280,7 @@ private:
     Common::ScratchBuffer<u8> swizzle_data_buffer;
     Common::ScratchBuffer<u8> unswizzle_data_buffer;
     u64 host_oom_retry_frame{};
+    u64 download_oom_retry_frame{};
     u64 host_oom_failures{};
     std::chrono::steady_clock::time_point host_oom_log_time{};
     /// What the last CPU upload spent touching, reading and untiling guest memory, for

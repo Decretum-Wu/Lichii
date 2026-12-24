@@ -64,7 +64,7 @@ class GImageInfo;
 class GRenderWindow;
 class LoadingScreen;
 class OverlayDialog;
-class BugReportDialog;
+class BugReporter;
 class ControllerDialog;
 class QLabel;
 class MultiplayerState;
@@ -437,8 +437,13 @@ private slots:
     void OnInstallFirmware();
     void OnInstallFirmwareFromZIP();
     void OnInstallDecryptionKeys();
+    void MaybeAskAboutAutomaticReports();
+    /// Waits for the dialogs of the start.
+    void MaybeReportCrashes();
     void MaybeShowStartupGetStarted();
     void MaybeShowStartupWhatsNew();
+    /// The news about fixes comes after the start and What's New, and not in a game.
+    bool MayShowFixedReports() const;
     void OnWhatsNew();
     void OnAbout();
     void OnEdenDependencies();
@@ -578,7 +583,7 @@ private:
     void OpenURL(const QUrl& url);
     void LoadTranslation();
     void OpenPerGameConfiguration(u64 title_id, const std::string& file_name);
-    void OpenGlobalConfiguration(bool profiles, bool get_started = false);
+    void OpenGlobalConfiguration(bool profiles, bool get_started = false, bool bug_reports = false);
     bool OpenModStore(QWidget* parent, u64 initial_title_id, const std::string& file_name,
                       QSet<QString>& store_toggled);
     bool CheckFirmwarePresence();
@@ -674,7 +679,7 @@ private:
     // A forced pull that has to wait for the game to stop or for the running pull.
     bool nextendo_profile_force{};
     Spotlight::StoppingOverlay* shutdown_dialog{};
-    BugReportDialog* bug_report_dialog{};
+    BugReporter* bug_reporter{};
     PerformanceOverlay* perf_overlay = nullptr;
 #ifdef HAS_RESHADE
     ConfigurePostProcessing* post_processing_dialog = nullptr;
@@ -707,6 +712,8 @@ private:
     QString frame_gen_status_text;
     QString session_status_text;
     bool ingame_fullscreen = false;
+    /// "Fullscreen when a game starts" as set during a game, until the game stops.
+    std::optional<bool> next_start_fullscreen;
     bool fullscreen_hint_shown = false;
     bool fullscreen_shader_active = false;
 
@@ -776,6 +783,7 @@ private:
     bool nup_running{};
     QPointer<ShaderWarmDialog> shader_warm_dialog;
     QPointer<WhatsNewDialog> whats_new_dialog;
+    bool startup_automatic_reports_pending{};
     bool startup_get_started_pending{};
     bool startup_whats_new_pending{};
     NxTools* nx_tools = nullptr;
