@@ -74,8 +74,8 @@ struct Transcoder {
           encoder{device, scheduler, descriptor_pool, queue} {}
 
     // The blocks TextureCacheRuntime::TranscodeAstcToBcn uploads, decoded `batch` layers at a
-    // time: one group of layers per call, one staging buffer per group, as the texture cache
-    // takes one buffer for the whole array. `decode` holds `views` (one per level) and may still
+    // time: one group of layers per call, and a staging buffer for each, where the texture cache
+    // uses the same one for every group. `decode` holds `views` (one per level) and may still
     // be read by an earlier transcode's encode when `decode_used`. Bytes the encoder does not
     // write keep `fill`.
     std::vector<u8> RunIn(const VideoCommon::ImageInfo& info, std::span<const u8> guest,
@@ -332,7 +332,7 @@ TEST_CASE("ASTC to BCn: reused oversized persistent scratch matches exact-size d
 }
 
 // #3369: title 1's 1365x1365x90 terrain arrays asked for 214 MiB of staging at once while
-// decoding one layer at a time. A group's blocks are a slice of the whole array's blocks.
+// decoding ten layers at a time. A group's blocks are a slice of the whole array's blocks.
 TEST_CASE("ASTC to BCn: a decode group's block layout is a slice of the whole array's",
           "[astc_bcn_batches]") {
     VideoCommon::ImageInfo info;

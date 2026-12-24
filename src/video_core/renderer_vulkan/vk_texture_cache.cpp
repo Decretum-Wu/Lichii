@@ -7290,7 +7290,7 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
 
     // The staging buffer holds one decode batch's blocks, not the whole array's: title 1's
     // 1365x1365x90 arrays asked for 214 MiB at once (256 MiB with the pool's rounding) while
-    // decoding one layer at a time, and the throw when that request found no memory aborted the
+    // decoding ten layers at a time, and the throw when that request found no memory aborted the
     // process (#3369). Fewer layers a batch when even the batch's blocks do not fit; without
     // memory for one layer the image goes back to a later upload, as a missing decode image does
     // above.
