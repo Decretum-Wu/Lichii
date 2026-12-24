@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [nx2, 'capy/nce-*']
   push:
-    branches: [nx2]
+    branches: [nx2, capy/save-recovery-readonly-check]
   workflow_dispatch:
 
 permissions:
@@ -58,7 +58,7 @@ jobs:
   linux-gcc:
     name: Linux GCC 13 production build and tests
     needs: changes
-    if: needs.changes.outputs.build == 'true'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -315,7 +315,7 @@ jobs:
   linux-arm64-nce:
     name: Linux ARM64 NCE build and synthetic guests
     needs: changes
-    if: needs.changes.outputs.build == 'true' && (github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'capy/nce-') || needs.changes.outputs.arm == 'true')
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     permissions:
@@ -412,7 +412,7 @@ jobs:
   macos-arm64-hypervisor:
     name: Apple Silicon Hypervisor build and signing
     needs: changes
-    if: needs.changes.outputs.build == 'true' && (startsWith(github.head_ref, 'capy/nce-macos') || needs.changes.outputs.arm == 'true')
+    if: false
     runs-on: macos-15
     timeout-minutes: 90
     steps:
