@@ -367,11 +367,13 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
     }
     case 0x381:
     case 0x386:
+    case 0x980:
     case 0x981:
     case 0x986: {
         const u32 width = input.Bits(73, 3), count = width == 6 ? 4 : width == 5 ? 2 : 1;
         operand(opcode == 0x386 || opcode == 0x986 ? 32 : 16, count);
-        operand(24, opcode == 0x381 || opcode == 0x386 || input.Bits(90, 1) ? 2 : 1);
+        operand(24, opcode == 0x381 || opcode == 0x386 || input.Bits(90, 1) ||
+                            (opcode == 0x980 && !input.Bits(91, 1)) ? 2 : 1);
         break;
     }
     default:
