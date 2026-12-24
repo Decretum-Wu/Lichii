@@ -775,8 +775,25 @@ u32 CalculateLevelStrideAlignment(const ImageInfo& info, u32 level) {
 }
 
 PixelFormat PixelFormatFromTIC(const TICEntry& config) noexcept {
-    return PixelFormatFromTextureInfo(config.format, config.r_type, config.g_type, config.b_type,
-                                      config.a_type, config.srgb_conversion);
+    const PixelFormat format =
+        PixelFormatFromTextureInfo(config.format, config.r_type, config.g_type, config.b_type,
+                                   config.a_type, config.srgb_conversion);
+    if (config.packed == 0 || GetFormatType(format) != SurfaceType::ColorTexture ||
+        DefaultBlockWidth(format) != 1 || DefaultBlockHeight(format) != 1) {
+        return format;
+    }
+    // A float view of the same size hands the shader the texel's bits, as Ryujinx does (#5943).
+    // Yo-kai Watch samples an RGBA8 image packed and stores those words as RGBA32.
+    switch (BytesPerBlock(format)) {
+    case 4:
+        return PixelFormat::R32_FLOAT;
+    case 8:
+        return PixelFormat::R32G32_FLOAT;
+    case 16:
+        return PixelFormat::R32G32B32A32_FLOAT;
+    default:
+        return format;
+    }
 }
 
 ImageViewType RenderTargetImageViewType(const ImageInfo& info) noexcept {
@@ -2468,6 +2485,52 @@ bool IsSubCopy(const ImageInfo& candidate, const ImageBase& image, GPUVAddr cand
         return false;
     }
     return true;
+}
+
+bool IsReinterpretAlias(const ImageInfo& lhs, const ImageInfo& rhs) noexcept {
+    enum class Family { None, R8, Rgba8, Rgba32 };
+    const auto family = [](PixelFormat format) {
+        switch (format) {
+        case PixelFormat::R8_UNORM:
+        case PixelFormat::R8_UINT:
+        case PixelFormat::R8_SINT:
+            return Family::R8;
+        case PixelFormat::A8B8G8R8_UNORM:
+        case PixelFormat::A8B8G8R8_UINT:
+        case PixelFormat::A8B8G8R8_SINT:
+        case PixelFormat::A8B8G8R8_SRGB:
+            return Family::Rgba8;
+        case PixelFormat::R32G32B32A32_FLOAT:
+        case PixelFormat::R32G32B32A32_UINT:
+        case PixelFormat::R32G32B32A32_SINT:
+            return Family::Rgba32;
+        default:
+            return Family::None;
+        }
+    };
+    const Family lhs_family = family(lhs.format);
+    const Family rhs_family = family(rhs.format);
+    const bool rgba8_rgba32 = (lhs_family == Family::Rgba8 && rhs_family == Family::Rgba32) ||
+                              (lhs_family == Family::Rgba32 && rhs_family == Family::Rgba8);
+    const bool r8_rgba8 = (lhs_family == Family::R8 && rhs_family == Family::Rgba8) ||
+                          (lhs_family == Family::Rgba8 && rhs_family == Family::R8);
+    if (!rgba8_rgba32 && !r8_rgba8) {
+        return false;
+    }
+    const auto single_2d = [](const ImageInfo& info) {
+        return info.type == ImageType::e2D && info.num_samples == 1 &&
+               info.resources.levels == 1 && info.resources.layers == 1 && info.size.depth == 1;
+    };
+    if (!single_2d(lhs) || !single_2d(rhs)) {
+        return false;
+    }
+    return lhs.size.width * BytesPerBlock(lhs.format) ==
+               rhs.size.width * BytesPerBlock(rhs.format) &&
+           lhs.size.height == rhs.size.height && lhs.block.height == rhs.block.height &&
+           lhs.block.depth == rhs.block.depth &&
+           lhs.tile_width_spacing == rhs.tile_width_spacing &&
+           lhs.native_tiling == rhs.native_tiling &&
+           lhs.maxwell_gob_layout == rhs.maxwell_gob_layout;
 }
 
 void DeduceBlitImages(ImageInfo& dst_info, ImageInfo& src_info, const ImageBase* dst,

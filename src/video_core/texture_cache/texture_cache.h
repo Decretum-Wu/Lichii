@@ -2335,7 +2335,16 @@ void TextureCache<P>::MarkModification(ImageId id) noexcept {
 }
 
 template <class P>
-void TextureCache<P>::MarkStorageWrite(ImageViewId id) noexcept {
+void TextureCache<P>::MarkDrawStorageWritesNewest() noexcept {
+    for (const ImageId id : draw_alias_storage_writes) {
+        if (slot_images.contains(id) && !slot_images[id].aliased_images.empty()) {
+            SetModificationTick(slot_images, slot_images[id], ++modification_tick);
+        }
+    }
+}
+
+template <class P>
+void TextureCache<P>::MarkStorageWrite(ImageViewId id, bool draw_writes_no_colour) noexcept {
     const ImageViewBase& view = slot_image_views[id];
     if (!view.image_id) {
         return;
@@ -2344,6 +2353,9 @@ void TextureCache<P>::MarkStorageWrite(ImageViewId id) noexcept {
     const u32 levels_before = image.storage_written_levels;
     MarkModification(image);
     NoteStorageWrite(image, levels_before, view.range);
+    if (draw_writes_no_colour) {
+        draw_alias_storage_writes.push_back(view.image_id);
+    }
 }
 
 template <class P>
@@ -2528,6 +2540,9 @@ struct FillImageViewsTable {
 
 template <class P>
 void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compute, bool blacklist) {
+    if (!compute) {
+        draw_alias_storage_writes.clear();
+    }
     auto& desc_table =
         compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
     const bool native_tiling = gpu_memory->UsesNativeTiling();
@@ -3045,13 +3060,16 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear, u32 clear_layers, u32 b
     VideoCommon::GpuSplit::RenderOwned("TextureCache::UpdateRenderTargets");
     using namespace VideoCommon::Dirty;
     struct ClearingScope {
-        bool& clearing;
-        bool& drawing;
+        TextureCache& cache;
         ~ClearingScope() {
-            clearing = false;
-            drawing = false;
+            if (cache.drawing_render_targets) {
+                cache.MarkDrawStorageWritesNewest();
+            }
+            cache.draw_alias_storage_writes.clear();
+            cache.clearing_render_targets = false;
+            cache.drawing_render_targets = false;
         }
-    } clearing_scope{clearing_render_targets, drawing_render_targets};
+    } clearing_scope{*this};
     clearing_render_targets = is_clear;
     drawing_render_targets = !is_clear;
     clear_layer_count = clear_layers;
@@ -6537,6 +6555,13 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             join_right_aliased_ids.push_back(overlap_id);
             overlap.flags |= ImageFlagBits::Alias;
             join_copies_to_do.emplace_back(JoinCopy{true, overlap_id});
+        } else if (gpu_addr == overlap.gpu_addr && IsReinterpretAlias(new_info, overlap.info)) {
+            // Same bytes in another format size: kept in step through copies instead of each
+            // keeping the data it was last written with.
+            new_info.rescaleable = false;
+            join_left_aliased_ids.push_back(overlap_id);
+            overlap.flags |= ImageFlagBits::Alias;
+            join_copies_to_do.emplace_back(JoinCopy{true, overlap_id});
         } else {
             join_bad_overlap_ids.push_back(overlap_id);
         }
@@ -6555,8 +6580,15 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     };
     ForEachSparseImageInRegion(channel_state->gpu_memory.GetID(), gpu_addr, size_bytes,
                                region_check_gpu);
+    // An alias may not have taken a newer alias's data yet (an R8 write to an RGBA8 image joined
+    // as RGBA32): it takes it before being copied into the new image.
+    for (const JoinCopy& copy : join_copies_to_do) {
+        if (copy.is_alias && slot_images[copy.id].IsSafeGpuCopy()) {
+            SynchronizeAliases(copy.id);
+        }
+    }
 
-    bool can_rescale = info.rescaleable;
+    bool can_rescale = new_info.rescaleable;
     bool any_rescaled = false;
     for (const auto& copy : join_copies_to_do) {
         if (!can_rescale) {
@@ -7725,6 +7757,9 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
         trace_delete_downloaded = false;
     }
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
+    draw_alias_storage_writes.erase(std::remove(draw_alias_storage_writes.begin(),
+                                                draw_alias_storage_writes.end(), image_id),
+                                    draw_alias_storage_writes.end());
     if (const u64 current_program_id = Settings::GetCurrentProgramID();
         HasNativeGpuWrittenLayout(image) &&
         False(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::NonContiguous)) &&
@@ -8463,6 +8498,9 @@ void TextureCache<P>::CopyImage(ImageId dst_id, ImageId src_id, std::vector<Imag
                 copy.extent.height = resolution.ScaleUp(copy.extent.height);
             }
         }
+    }
+    if (IsReinterpretAlias(dst.info, src.info)) {
+        return runtime.ReinterpretImage(dst, src, copies);
     }
     const auto dst_format_type = GetFormatType(dst.info.format);
     const auto src_format_type = GetFormatType(src.info.format);

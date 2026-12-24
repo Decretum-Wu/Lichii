@@ -151,6 +151,7 @@ add_executable(tests
     video_core/warp_shared_order.cpp
     video_core/shared_memory_bounds.cpp
     video_core/far_plane_position.cpp
+    video_core/fragment_always_demotes.cpp
     video_core/storage_buffer_shared_tracking.cpp
     core/nup_validation.cpp
     core/fs_read_throttle.cpp
@@ -179,6 +180,7 @@ add_executable(tests
     video_core/ampere_logged_textures.cpp
     video_core/native_texture_header_index.cpp
     video_core/texture_alias_ticks.cpp
+    video_core/texture_reinterpret_alias.cpp
     video_core/texture_cache_gob_layout.cpp
     video_core/image_view_slots.cpp
     video_core/sampled_views.cpp
