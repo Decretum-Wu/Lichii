@@ -174,12 +174,6 @@ inline void Nx2AddSemaphoreRegion(u64 start) {
     g_nx2_semaphore_regions.insert(start);
 }
 
-/// The region's memory was destroyed: stop mirroring into it.
-inline void Nx2RemoveSemaphoreRegion(u64 start) {
-    std::unique_lock lock{g_nx2_semaphore_regions_mutex};
-    g_nx2_semaphore_regions.erase(start);
-}
-
 [[nodiscard]] inline bool Nx2IsSemaphoreRegion(u64 start) {
     std::shared_lock lock{g_nx2_semaphore_regions_mutex};
     return g_nx2_semaphore_regions.contains(start);
@@ -192,7 +186,7 @@ inline bool Nx2InSemaphoreFirstPage(u64 address) {
 /// First-page words that get direct releases of their own counter (a queue's fence at offset 0).
 /// The second page's counter is another one: mirrored over such a word, it ends the waits of the
 /// guest CPU and of GPU acquires before the work they wait for has run. Such words get no mirrored
-/// releases. Keyed by device word address.
+/// releases. Keyed by GPU word address, as the regions are.
 class Nx2DirectReleaseWords {
 public:
     static Nx2DirectReleaseWords& Get() {
@@ -200,24 +194,28 @@ public:
         return instance;
     }
 
-    /// A release that is not the mirror's landed at gpu_address (device_address).
-    void Note(u64 device_address, u64 gpu_address) {
-        if (!Nx2InSemaphoreFirstPage(gpu_address)) {
-            return;
-        }
+    /// A release that is not the mirror's landed at gpu_address.
+    void Note(u64 gpu_address) {
         std::scoped_lock lock{mutex};
-        if (words.size() < MaxWords) {
-            words.insert(device_address & ~u64{3});
+        // Under the lock: a region being removed takes its words out after this.
+        if (Nx2InSemaphoreFirstPage(gpu_address) && words.size() < MaxWords) {
+            words.insert(gpu_address & ~u64{3});
             any.store(true, std::memory_order_release);
         }
     }
 
-    [[nodiscard]] bool Contains(u64 device_address) const {
+    [[nodiscard]] bool Contains(u64 gpu_address) const {
         if (!any.load(std::memory_order_acquire)) {
             return false;
         }
         std::scoped_lock lock{mutex};
-        return words.contains(device_address & ~u64{3});
+        return words.contains(gpu_address & ~u64{3});
+    }
+
+    /// The region starting at `start` is gone: a queue made there later has words of its own.
+    void RemoveRegion(u64 start) {
+        std::scoped_lock lock{mutex};
+        std::erase_if(words, [start](u64 word) { return (word & ~u64{0xfff}) == start; });
     }
 
     void Clear() {
@@ -233,6 +231,15 @@ private:
     std::atomic<bool> any{};
     std::unordered_set<u64> words;
 };
+
+/// The region's memory was destroyed: stop mirroring into it.
+inline void Nx2RemoveSemaphoreRegion(u64 start) {
+    {
+        std::unique_lock lock{g_nx2_semaphore_regions_mutex};
+        g_nx2_semaphore_regions.erase(start);
+    }
+    Nx2DirectReleaseWords::Get().RemoveRegion(start);
+}
 
 /// A new emulation session starts: no queue has a region yet.
 inline void Nx2ClearSemaphoreRegions() {
