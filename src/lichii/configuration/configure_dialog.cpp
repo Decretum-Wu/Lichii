@@ -14,12 +14,15 @@
 #include <utility>
 #include <QAbstractSlider>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFontMetrics>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -44,6 +47,10 @@
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "core/core.h"
+#include "frontend_common/bug_report_upload.h"
+#include "lichii/automatic_reports_dialog.h"
+#include "lichii/bug_report_privacy_dialog.h"
+#include "lichii/bug_reporter.h"
 #include "lichii/configuration/configuration_shared.h"
 #include "lichii/configuration/configure_applets.h"
 #include "lichii/configuration/configure_audio.h"
@@ -457,6 +464,11 @@ void ConfigureDialog::ApplyConfiguration() {
     if (big_picture_boot_animation != nullptr) {
         UISettings::values.big_picture_boot_animation = big_picture_boot_animation->isChecked();
     }
+    if (automatic_reports != nullptr &&
+        automatic_reports->isChecked() != UISettings::values.automatic_reports.GetValue()) {
+        UISettings::values.automatic_reports = automatic_reports->isChecked();
+        UISettings::values.automatic_reports_asked = true;
+    }
     if (auto* tab = system_tab.Built()) {
         tab->ApplyConfiguration();
     }
@@ -506,7 +518,7 @@ void ConfigureDialog::ApplyConfiguration() {
     if (auto* tab = applets_tab.Built()) {
         tab->ApplyConfiguration();
     }
-    if (start_fullscreen != nullptr && start_fullscreen->isEnabled() &&
+    if (start_fullscreen != nullptr &&
         UISettings::values.fullscreen.GetValue() != start_fullscreen->isChecked()) {
         UISettings::values.fullscreen.SetValue(start_fullscreen->isChecked());
         emit FullscreenOnStartChanged(start_fullscreen->isChecked());
@@ -1491,8 +1503,10 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
         QStringLiteral("gui_hide_backend_warning"),
         QStringLiteral("theme_combobox"),
         QStringLiteral("folder_icon_size_combobox"),
-        QStringLiteral("toggle_discordrpc"),
     };
+#ifndef USE_DISCORD_PRESENCE
+    removed.append(QStringLiteral("toggle_discordrpc"));
+#endif
 #ifndef ENABLE_UPDATE_CHECKER
     removed.append(QStringLiteral("check_for_updates"));
     removed.append(QStringLiteral("update_channel"));
@@ -1608,6 +1622,15 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
                 {QStringLiteral("edit_username|%1|%2").arg(tr("Username"), tr("4–20 characters")),
                  QStringLiteral("edit_token")},
                 web_tab_name},
+#ifdef USE_DISCORD_PRESENCE
+            AdvancedSection{
+                tr("Discord Presence"),
+                {},
+                {QStringLiteral("toggle_discordrpc|%1|%2")
+                     .arg(tr("Show Current Game in your Discord Status"),
+                          tr("Requires a running Discord desktop client"))},
+                web_tab_name},
+#endif
             AdvancedSection{
                 tr("Mod Store"), {}, {QStringLiteral("edit_mod_store_api_url")}, web_tab_name},
 
@@ -1897,6 +1920,15 @@ void ConfigureDialog::BuildDiagnostics(int diagnostics) {
 #ifndef _WIN32
     removed.append(QStringLiteral("toggle_console"));
 #endif
+    const auto reports = BugReports::SentReports(BugReports::DefaultQueueDirectory());
+    AdvancedSection sent_reports{tr("Bug reports"),
+                                 tr("Mention an ID if you ask about a report"),
+                                 {QStringLiteral("automatic_reports"),
+                                  QString::fromLatin1(BugReportPrivacyDialog::SettingsKey)},
+                                 tr("Logging")};
+    for (const auto& report : reports) {
+        sent_reports.items.append(QString::fromStdString(report.id));
+    }
     settings_page->SetAdvancedSections(
         diagnostics,
         {
@@ -1915,6 +1947,7 @@ void ConfigureDialog::BuildDiagnostics(int diagnostics) {
                  QStringLiteral("censor_username|%1").arg(tr("Hide your user name in logs")),
                  QStringLiteral("fs_access_log|%1|%2").arg(tr("FS access log"), tr("For modders"))},
                 tr("Logging")},
+            sent_reports,
             AdvancedSection{tr("Debugger"),
                             {},
                             {QStringLiteral("toggle_gdbstub|%1|%2")
@@ -1963,6 +1996,50 @@ void ConfigureDialog::BuildDiagnostics(int diagnostics) {
         settings_page->AddAdvancedRow(diagnostics, QStringLiteral("open_log_button"),
                                       tr("Log folder"), {},
                                       SettingsPage::BindButton(open, tr("Open")));
+    }
+    if (BugReports::CanReportAutomatically()) {
+        automatic_reports = new Spotlight::ToggleSwitch;
+        automatic_reports->setChecked(UISettings::values.automatic_reports.GetValue());
+        settings_page->AddAdvancedRow(
+            diagnostics, QStringLiteral("automatic_reports"), tr("Send automatic reports"),
+            tr("A small anonymized report when a game crashes or doesn’t start"),
+            automatic_reports);
+    }
+    BugReportPrivacyDialog::AddSettingsRow(*settings_page, diagnostics);
+    for (const auto& report : reports) {
+        const QString id = QString::fromStdString(report.id);
+        const auto seconds = std::chrono::system_clock::to_time_t(report.sent);
+        QStringList detail{QLocale().toString(QDateTime::fromSecsSinceEpoch(seconds),
+                                              QLocale::ShortFormat)};
+        if (!report.game.empty()) {
+            detail.prepend(QString::fromStdString(report.game));
+        }
+        if (!report.automatic.is_null()) {
+            detail.append(tr("Automatic"));
+            auto* view = new Spotlight::PillButton(tr("View"), {},
+                                                   Spotlight::PillButton::Kind::Control, 32);
+            connect(view, &QAbstractButton::clicked, view, [this, view, report, id] {
+                auto* const dialog = new AutomaticReportView(
+                    report.automatic, QString::fromStdString(report.game), id, this);
+                connect(dialog, &AutomaticReportView::DeleteRequested, dialog, [dialog, id] {
+                    BugReporter::DeleteAutomaticReport(dialog, id);
+                });
+                connect(dialog, &AutomaticReportView::Deleted, view, [view] {
+                    view->setText(tr("Deleted"));
+                    view->setEnabled(false);
+                });
+                dialog->ShowWithControllerFocus();
+            });
+            settings_page->AddAdvancedRow(diagnostics, id, id,
+                                          detail.join(QStringLiteral(" · ")), view);
+            continue;
+        }
+        auto* copy = new Spotlight::PillButton(tr("Copy ID"), {},
+                                               Spotlight::PillButton::Kind::Control, 32);
+        connect(copy, &QAbstractButton::clicked, copy,
+                [id] { QGuiApplication::clipboard()->setText(id); });
+        settings_page->AddAdvancedRow(diagnostics, id, id, detail.join(QStringLiteral(" · ")),
+                                      copy);
     }
     const auto graphics_editor =
         [this](const Settings::BasicSetting& setting) -> ConfigurationShared::Widget* {
@@ -2086,7 +2163,6 @@ void ConfigureDialog::BuildGraphics(int graphics) {
     }
     start_fullscreen = new Spotlight::ToggleSwitch;
     start_fullscreen->setChecked(UISettings::values.fullscreen.GetValue());
-    start_fullscreen->setEnabled(!system.IsPoweredOn());
     settings_page->AddAdvancedRow(graphics, QStringLiteral("fullscreen_on_start"),
                                   tr("Fullscreen when a game starts"), {}, start_fullscreen);
 
