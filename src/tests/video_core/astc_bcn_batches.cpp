@@ -77,27 +77,29 @@ struct Transcoder {
     // time: one group of layers per call, and a staging buffer for each, where the texture cache
     // uses the same one for every group. `decode` holds `views` (one per level) and may still
     // be read by an earlier transcode's encode when `decode_used`. Bytes the encoder does not
-    // write keep `fill`.
-    std::vector<u8> RunIn(const VideoCommon::ImageInfo& info, std::span<const u8> guest,
-                          VkImage decode, std::span<const Vulkan::vk::ImageView> views, u32 batch,
-                          bool bc3, u8 fill, bool decode_used) {
+    // write keep `fill`. Read gives the blocks, after a Finish.
+    struct Group {
+        u32 base;
+        u32 count;
+        Vulkan::BcBlockPlan plan;
+        Vulkan::StagingBufferRef output;
+    };
+    struct Recorded {
+        Vulkan::BcBlockPlan whole;
+        std::vector<Group> groups;
+        u8 fill;
+    };
+    Recorded RecordIn(const VideoCommon::ImageInfo& info, std::span<const u8> guest, VkImage decode,
+                      std::span<const Vulkan::vk::ImageView> views, u32 batch, bool bc3, u8 fill,
+                      bool decode_used) {
         const u32 levels = static_cast<u32>(info.resources.levels);
         const u32 layers = static_cast<u32>(info.resources.layers);
         const u64 block_bytes = bc3 ? 16 : 8;
-        const Vulkan::BcBlockPlan whole =
-            Vulkan::MakeBcBlockPlan(info, levels, block_bytes, 0, layers);
-
         Vulkan::StagingBufferRef map =
             staging.Request(guest.size(), Vulkan::MemoryUsage::Upload, true);
         std::memcpy(map.mapped_span.data(), guest.data(), guest.size());
 
         const auto swizzles = VideoCommon::FullUploadSwizzles(info);
-        struct Group {
-            u32 base;
-            u32 count;
-            Vulkan::BcBlockPlan plan;
-            Vulkan::StagingBufferRef output;
-        };
         std::vector<Group> groups;
         for (u32 base = 0; base < layers; base += batch) {
             const u32 count = (std::min)(batch, layers - base);
@@ -125,21 +127,27 @@ struct Transcoder {
             cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                    VK_PIPELINE_STAGE_HOST_BIT, 0, barrier);
         });
-        scheduler.Finish();
+        staging.FreeDeferred(map);
+        return {.whole = Vulkan::MakeBcBlockPlan(info, levels, block_bytes, 0, layers),
+                .groups = std::move(groups),
+                .fill = fill};
+    }
+
+    std::vector<u8> Read(Recorded& recorded) {
         // Each group's blocks land where the whole array's layout holds its layers.
-        std::vector<u8> result(whole.total, fill);
-        for (const Group& group : groups) {
-            for (u32 level = 0; level < levels; ++level) {
+        const Vulkan::BcBlockPlan& whole = recorded.whole;
+        std::vector<u8> result(whole.total, recorded.fill);
+        for (const Group& group : recorded.groups) {
+            for (size_t level = 0; level < whole.level_offsets.size(); ++level) {
                 std::memcpy(result.data() + whole.level_offsets[level] +
                                 whole.layer_bytes[level] * group.base,
                             group.output.mapped_span.data() + group.plan.level_offsets[level],
                             group.plan.layer_bytes[level] * group.count);
             }
         }
-        for (Group& group : groups) {
+        for (Group& group : recorded.groups) {
             staging.FreeDeferred(group.output);
         }
-        staging.FreeDeferred(map);
         return result;
     }
 
@@ -184,7 +192,9 @@ struct Transcoder {
                 },
             }));
         }
-        return RunIn(info, guest, *decode, views, batch, bc3, fill, false);
+        Recorded recorded = RecordIn(info, guest, *decode, views, batch, bc3, fill, false);
+        scheduler.Finish();
+        return Read(recorded);
     }
 
     const Vulkan::Device& device;
@@ -319,13 +329,16 @@ TEST_CASE("ASTC to BCn: reused oversized persistent scratch matches exact-size d
         const std::vector<u8> expected_a = transcoder.Run(info_a, guest_a, 5, bc3, 0xCD);
         const std::vector<u8> expected_b = transcoder.Run(info_b, guest_b, 1, bc3, 0xCD);
 
-        // Run both textures back-to-back in one command buffer through the same scratch image,
-        // two layers of it a group for the five-layer array.
-        const std::vector<u8> actual_a = transcoder.RunIn(
-            info_a, guest_a, *scratch, views, ScratchLayers, bc3, 0x5A, scratch_initialized);
+        // Both textures back-to-back through the same scratch image, two layers of it a group for
+        // the five-layer array. The second is recorded before anything waits for the first.
+        auto recorded_a = transcoder.RecordIn(info_a, guest_a, *scratch, views, ScratchLayers, bc3,
+                                              0x5A, scratch_initialized);
         scratch_initialized = true;
-        const std::vector<u8> actual_b =
-            transcoder.RunIn(info_b, guest_b, *scratch, views, 1, bc3, 0x5A, scratch_initialized);
+        auto recorded_b = transcoder.RecordIn(info_b, guest_b, *scratch, views, 1, bc3, 0x5A,
+                                              scratch_initialized);
+        transcoder.scheduler.Finish();
+        const std::vector<u8> actual_a = transcoder.Read(recorded_a);
+        const std::vector<u8> actual_b = transcoder.Read(recorded_b);
         CHECK(actual_a == expected_a);
         CHECK(actual_b == expected_b);
     }
