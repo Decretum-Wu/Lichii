@@ -6024,7 +6024,13 @@ VkImageView ImageView::StorageView(Shader::TextureType texture_type,
                 storage_views.emplace();
             auto& view{storage_views->typeless[size_t(texture_type)]};
             if (!view) {
-                auto info = MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format);
+                // Hosts need not support sRGB storage images, and those that do may encode the
+                // values. Without format lists images aren't mutable.
+                const PixelFormat storage_format{device->IsKhrImageFormatListSupported()
+                                                     ? VideoCore::Surface::StorageImageFormat(format)
+                                                     : format};
+                const auto info = MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true,
+                                                             storage_format);
                 view = MakeView(info.format, VK_IMAGE_ASPECT_COLOR_BIT, texture_type);
             }
             return *view;
