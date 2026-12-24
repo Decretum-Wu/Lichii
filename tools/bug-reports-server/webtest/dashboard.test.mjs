@@ -8,7 +8,7 @@ import { chromium } from "playwright-core";
 import { publicIssue } from "../web/js/issue.js";
 import { gameTile } from "../web/js/games.js";
 import { captures } from "../web/js/report.js";
-import { buildName, buildRange, gpuName, issueName } from "../web/js/words.js";
+import { buildName, buildRange, gameOptions, gpuName, issueName } from "../web/js/words.js";
 import { startServer } from "./server.mjs";
 
 const axe = await readFile(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
@@ -71,7 +71,15 @@ describe("words", () => {
     assert.equal(issueName("javascript:alert(1)"), "");
     assert.equal(gameTile("0400C3F00006E000", "").short, "MKW");
     assert.equal(gameTile("0400000000000000", "The Legend of Zelda: Ocarina of Time").short, "LZOT");
+    assert.equal(gameTile("0100DCA0064A6000", "Luigi's Mansion 3").short, "LM3");
+    assert.equal(gameTile("0400E95004038001", "Xenoblade Chronicles 2 – Nintendo Switch 2 Edition").short, "XC2");
     assert.equal(gameTile("", "").short, "?");
+  });
+
+  it("tells games with the same name apart in the filter", () => {
+    const games = [["01003BC0000A0000", "Splatoon 2"], ["", ""], ["0100F8F0000A2000", "Splatoon 2"], ["0100C2500FC20000", "Splatoon 3"]];
+    assert.deepEqual(gameOptions(games.map(([program_id, title]) => ({ program_id, title }))), [["", "All games"],
+      ["01003BC0000A0000", "Splatoon 2 (01003BC0000A0000)"], ["0100F8F0000A2000", "Splatoon 2 (0100F8F0000A2000)"], ["0100C2500FC20000", "Splatoon 3"]]);
   });
 
   it("only shows capture images from the frame folder", () => {

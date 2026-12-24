@@ -71,6 +71,14 @@ export const quote = (text) => `“${clean(text).replace(/\s+/g, " ").trim()}”
 
 export const gameName = (game) => clean(game?.title) || clean(game?.program_id) || "No game running";
 
+/** For the game filter. A game can have an ID per region or console, so games with the same name also show their ID. */
+export function gameOptions(games) {
+  const known = games.filter((g) => g.program_id);
+  const names = known.map(gameName);
+  return [["", "All games"], ...known.map((g, i) =>
+    [g.program_id, names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] : `${names[i]} (${clean(g.program_id)})`])];
+}
+
 export const gpuName = (name) => clean(name).replace(/\((R|TM)\)/g, "").replace(/^(NVIDIA|AMD) (?=\S)/, "").replace(/ (Laptop) GPU$| Graphics$/, " $1").trim();
 
 export const barLabel = (days) => `Last ${days.length} days: ${count(days.reduce((a, b) => a + b, 0))} reports, ${count(days.at(-1))} today`;

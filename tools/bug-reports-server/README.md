@@ -154,6 +154,19 @@ sudo docker compose up -d --build
 
 Uploads that were running continue after the restart.
 
+## Refresh the game names
+
+The dashboard takes names from `titles.tsv`, which is built into the program. Players' reports only name games that aren't on it.
+To add games that came out since, rebuild the list, read the diff and send it as a pull request:
+
+```sh
+python3 -I update_titles.py
+git diff titles.tsv
+```
+
+It downloads about 850 MB. A missing or wrong name goes in `titles_manual.tsv`, which wins over every other source. Run the script
+again after a change. Switch 2 games are the likely gaps, because the public sources list few of them.
+
 ## Work on it
 
 With Go 1.26 or later, on Linux:
