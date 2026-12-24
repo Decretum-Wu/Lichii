@@ -380,6 +380,14 @@ Scheduler::FrameMark Scheduler::NextFrameMark() {
     if (Common::DkbFrameTrace::Enabled()) {
         return FrameMark::Both;
     }
+    // TEST ONLY, never merge: undoes lichii#3823's timing of a frame every second.
+    static const bool no_timing = [] {
+        const char* const value = std::getenv("EDEN_NX2_TEST_NO_GPU_TIMING");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (no_timing) {
+        return FrameMark::None;
+    }
     if (gpu_busy_started) {
         gpu_busy_started = false;
         return FrameMark::End;

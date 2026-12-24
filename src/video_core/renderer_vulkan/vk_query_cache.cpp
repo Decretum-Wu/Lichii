@@ -134,10 +134,47 @@ public:
         case VK_SUCCESS:
             return;
         case VK_ERROR_DEVICE_LOST:
+            LogSyncFailure(start, size, written_tick, passed_at);
             device.ReportLoss();
         default:
             throw vk::Exception(query_result);
         }
+    }
+
+    /// TEST ONLY, never merge: what the driver and the timeline say when Sync gives up.
+    void LogSyncFailure(
+        size_t start, size_t size, u64 written_tick,
+        const std::optional<std::chrono::steady_clock::time_point>& passed_at) const {
+        struct Result {
+            u64 value;
+            u64 available;
+        };
+        std::vector<Result> results(size);
+        const VkResult result = device.GetLogical().GetQueryResults(
+            *query_pool, static_cast<u32>(start), static_cast<u32>(size), sizeof(Result) * size,
+            results.data(), sizeof(Result),
+            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        std::string missing;
+        size_t missing_count = 0;
+        for (size_t i = 0; i < size; ++i) {
+            if (results[i].available == 0 && ++missing_count <= 32) {
+                missing += fmt::format(" {}", start + i);
+            }
+        }
+        const s64 passed_ms =
+            passed_at ? std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - *passed_at)
+                            .count()
+                      : -1;
+        LOG_CRITICAL(Render_Vulkan,
+                     "OOTTEST query sync failed: {} | bank {} slots {}..{} of {} | written tick {}, "
+                     "GPU tick {}, current tick {} | {} ms after the GPU passed it | second read "
+                     "{}, {} missing:{} | old mirror {}",
+                     passed_ms > 1000 ? "results missing for 1 s" : "the driver returned the loss",
+                     index, start, start + size, Size(), written_tick,
+                     scheduler.GetMasterSemaphore().KnownGpuTick(), scheduler.CurrentTick(),
+                     passed_ms, static_cast<int>(result), missing_count, missing,
+                     Tegra::Nx2OldMirror());
     }
 
     VkQueryPool GetInnerPool() {
