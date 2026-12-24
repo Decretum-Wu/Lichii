@@ -41,7 +41,7 @@ TEST_CASE("FDIV 2S only raises exceptions from the two active lanes",
                 jit.SetVector(2, {b, snans});
                 jit.Run();
                 CHECK(jit.GetVector(dest) == Vector{expected, 0});
-                CHECK((jit.GetFpsr() & 0x13) == (0x10U | exceptions));
+                CHECK((jit.GetFpsr() & 0x9F) == (0x10U | exceptions));
             };
             check(two | (one << 32), one | (two << 32), two | (0x3f000000ULL << 32), 0);
             check(one, one | (one << 32), one, 0);
