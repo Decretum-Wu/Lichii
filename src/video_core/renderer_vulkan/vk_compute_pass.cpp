@@ -779,6 +779,9 @@ void ASTCDecoderPass::AssembleInto(const VideoCommon::ImageInfo& info, u32 skip,
                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, image_barrier);
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, vk_pipeline);
     });
+    if (target.recorded != nullptr) {
+        *target.recorded = true;
+    }
     // With trimmed host levels the input holds each layer's mip chain from host_level_offset on
     // (see TextureCache::UploadImageContents), so its layer stride is that tail's size.
     const u32 input_layer_stride =
@@ -1128,7 +1131,7 @@ void TranscodeAstcLayers(ASTCDecoderPass& decoder, BcEncoderPass& encoder,
                          std::span<const vk::ImageView> level_views, u32 first_layer,
                          u32 layer_count, bool bc3, VkBuffer output, VkDeviceSize output_offset,
                          VkDeviceSize output_size, std::span<const u64> level_offsets,
-                         std::span<const u64> layer_bytes, bool decode_in_use, bool flush) {
+                         std::span<const u64> layer_bytes, bool& decode_in_use, bool flush) {
     const u32 levels = static_cast<u32>(level_offsets.size());
     ASSERT(level_views.size() >= levels);
     const u32 layers = static_cast<u32>(info.resources.layers);
@@ -1146,19 +1149,19 @@ void TranscodeAstcLayers(ASTCDecoderPass& decoder, BcEncoderPass& encoder,
             ? guest_size_bytes
             : (std::min)(static_cast<size_t>(u64{layer_count} * layer_stride),
                          guest_size_bytes - (std::min)(guest_size_bytes, guest_offset));
-    decoder.AssembleInto(
-        group_info, 0, group_size,
-        ASTCDecoderPass::Target{
-            .image = decode,
-            .aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT,
-            // A later group overwrites what the previous group's encode read: its barrier waits
-            // for that (initialized).
-            .initialized = decode_in_use || first_layer != 0,
-            .level_view = [level_views](s32 level) { return *level_views[level]; },
-            .wait = flush,
-            .levels = levels,
-        },
-        group_map, swizzles);
+    decoder.AssembleInto(group_info, 0, group_size,
+                         ASTCDecoderPass::Target{
+                             .image = decode,
+                             .aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT,
+                             // A later group overwrites what the previous group's encode read: its
+                             // barrier waits for that (initialized).
+                             .initialized = decode_in_use,
+                             .level_view = [level_views](s32 level) { return *level_views[level]; },
+                             .wait = flush,
+                             .levels = levels,
+                             .recorded = &decode_in_use,
+                         },
+                         group_map, swizzles);
     // The group's blocks start at the output buffer's start: the caller copies them out before
     // the next group writes there.
     encoder.EncodeLevels(level_views, info.size.width, info.size.height, levels, layer_count, bc3,

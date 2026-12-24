@@ -7237,8 +7237,8 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     const u32 planned_batch = batch;
     PendingTranscode pending;
     std::optional<StagingBufferRef> output;
-    bool reused = false;
-    bool recorded = false;
+    // Whether commands use the image. One that none does has no layout yet.
+    bool in_use = false;
     // Every way out, exceptions too, keeps what recorded commands use until the GPU is past them:
     // the texture cache goes on after a lack of memory, and submits the groups recorded before it.
     // A borrowed image may also still be read by an earlier transcode's encode. An image that no
@@ -7249,7 +7249,7 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
         if (output) {
             staging_buffer_pool.FreeDeferred(*output);
         }
-        if (reused || recorded) {
+        if (in_use) {
             pending.tick = scheduler.CurrentTick();
             pending_transcodes.back() = std::move(pending);
         } else {
@@ -7259,28 +7259,28 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     auto keep_on_exit = SCOPE_GUARD {
         keep();
     };
-    reused = take(batch, pending);
-    if (!reused) {
+    in_use = take(batch, pending);
+    if (!in_use) {
         vk::Image decode = make_decode(batch);
         // It does not fit (#1035). An image for fewer layers comes first, then the free images'
         // memory goes back to the driver, then fewer layers a batch.
-        for (u32 fewer = batch; !decode && !reused && fewer > 1;) {
+        for (u32 fewer = batch; !decode && !in_use && fewer > 1;) {
             fewer = Common::DivCeil(fewer, 2U);
             if (take(fewer, pending)) {
                 batch = fewer;
-                reused = true;
+                in_use = true;
             }
         }
-        if (!decode && !reused && !free_transcodes.empty()) {
+        if (!decode && !in_use && !free_transcodes.empty()) {
             // The GPU is done with these: their memory goes back to the driver now.
             free_transcodes.clear();
             decode = make_decode(batch);
         }
-        while (!decode && !reused && batch > 1) {
+        while (!decode && !in_use && batch > 1) {
             batch = Common::DivCeil(batch, 2U);
             decode = make_decode(batch);
         }
-        if (!decode && !reused) {
+        if (!decode && !in_use) {
             static u32 logged{};
             if (logged++ < 32) {
                 LOG_ERROR(Render_Vulkan,
@@ -7302,7 +7302,7 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
                             image.gpu_addr, width, height, levels, layers, batch, planned_batch);
             }
         }
-        if (!reused) {
+        if (!in_use) {
             pending = PendingTranscode{
                 .tick = 0,
                 .image = std::move(decode),
@@ -7355,7 +7355,6 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     // deferred, so the tick that frees it is the one FreeDeferred stamps once the last copy is
     // recorded: the decode submits (wait), and a buffer freed for the tick before that submit could
     // be handed to the next transcode with this one's blocks still to be written.
-    recorded = true;
     for (u32 base = 0; base < layers; base += batch) {
         if (before_transcode_group) {
             before_transcode_group(base);
@@ -7382,8 +7381,7 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
         TranscodeAstcLayers(*astc_decoder_pass, *bc_encoder_pass, info, image.guest_size_bytes, map,
                             swizzles, *pending.image, std::span(pending.views).first(levels), base,
                             count, bc3, output->buffer, output->offset, group.total,
-                            group.level_offsets, group.layer_bytes, reused,
-                            base + count >= layers);
+                            group.level_offsets, group.layer_bytes, in_use, base + count >= layers);
         copy_output(*output, group.copies);
     }
     keep_on_exit.Cancel();

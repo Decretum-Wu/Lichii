@@ -611,13 +611,18 @@ TEST_CASE("An ASTC array whose second batch fails keeps what the first one uses"
     const auto array =
         std::make_unique<AstcArray>(VideoCore::Surface::PixelFormat::ASTC_2D_4X4_UNORM, 256, 9, 7);
     REQUIRE_FALSE(array->h.device->IsOptimalAstcSupported());
-    std::vector<u8> expected;
-    {
+    const auto upload_whole = [&array] {
         Vulkan::Image whole(*array->h.runtime, array->info, 0x900000, 0);
         array->Upload(whole, VK_WHOLE_SIZE);
-        expected = array->Download(whole);
+        return array->Download(whole);
+    };
+    // The failed transcode makes its decode image, or takes the one an earlier transcode left.
+    const bool new_decode_image = GENERATE(true, false);
+    CAPTURE(new_decode_image);
+    if (!new_decode_image) {
+        upload_whole();
+        array->h.staging->ReleaseMemory();
     }
-    array->h.staging->ReleaseMemory();
 
     const auto guest = std::make_unique<GuestTextures>(array->h, array->guest);
     auto& cache = *guest->cache;
@@ -652,9 +657,33 @@ TEST_CASE("An ASTC array whose second batch fails keeps what the first one uses"
     Access::Refresh(cache, id);
     CHECK(False(image.flags & VideoCommon::ImageFlagBits::CpuModified));
     largest_buffer = VK_WHOLE_SIZE;
-    CHECK(array->Download(image) == expected);
+    const std::vector<u8> bytes = array->Download(image);
     CHECK(watch.copied_layers == std::vector<u32>{2, 2, 2, 2, 1});
     CHECK(watch.wrong == 0);
+    CHECK(bytes == upload_whole());
+}
+
+TEST_CASE("An ASTC array whose first batch fails leaves no decode image without a layout",
+          "[video_core][vulkan][upload_staging_memory]") {
+    const auto array =
+        std::make_unique<AstcArray>(VideoCore::Surface::PixelFormat::ASTC_2D_4X4_UNORM, 256, 9, 7);
+    REQUIRE_FALSE(array->h.device->IsOptimalAstcSupported());
+    Vulkan::Image image(*array->h.runtime, array->info, 0x100000, 0);
+    // The first upload makes the decode image, and fails before a command uses it. If it stayed,
+    // the next one would take it for an image that has a layout.
+    const VkDeviceSize largest = GENERATE(VkDeviceSize{256 << 10}, VK_WHOLE_SIZE);
+    CAPTURE(largest);
+    array->h.runtime->before_transcode_group = [](u32) { throw std::bad_alloc{}; };
+    views_destroyed = 0;
+    CHECK_THROWS_AS(array->Upload(image, largest), std::bad_alloc);
+    array->h.runtime->before_transcode_group = nullptr;
+    CHECK(views_destroyed != 0);
+
+    array->Upload(image, largest);
+    const std::vector<u8> bytes = array->Download(image);
+    Vulkan::Image whole(*array->h.runtime, array->info, 0x900000, 0);
+    array->Upload(whole, VK_WHOLE_SIZE);
+    CHECK(bytes == array->Download(whole));
 }
 
 TEST_CASE("An ASTC upload without memory leaves an earlier one's decode image alone",
@@ -673,7 +702,8 @@ TEST_CASE("An ASTC upload without memory leaves an earlier one's decode image al
     array->Upload(first, 128 << 10);
 
     // The second borrows the first one's decode image, which the GPU may still be reading, and
-    // finds no memory for its blocks. Nothing waits for the GPU from the first upload to here.
+    // finds no memory for its blocks. Upload waits for what is submitted, but the first one's last
+    // encode is recorded after its submit, so it is still in the open tick.
     views_destroyed = 0;
     CHECK_THROWS_AS(array->Upload(second, 64 << 10), std::bad_alloc);
     CHECK(refusals != 0);
