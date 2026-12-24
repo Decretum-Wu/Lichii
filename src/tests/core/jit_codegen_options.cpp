@@ -309,6 +309,60 @@ bool BranchesIntoBlock(u32 inst, u64 pc, u64 start, u64 end) {
     return to >= start && to <= end;
 }
 
+TEST_CASE("CSET reads arithmetic flags and preserves them for later consumers",
+          "[jit_codegen_options][cset]") {
+    for (const bool reuse : {false, true}) {
+        RandomBlockEnv env;
+        ExclusiveMonitor monitor{1};
+        A64::UserConfig cfg{};
+        cfg.callbacks = &env;
+        cfg.global_monitor = &monitor;
+        cfg.enable_cycle_counting = false;
+        EnableCodegenOptions(cfg);
+        cfg.reuse_host_flags = reuse;
+        A64::Jit jit{cfg};
+        env.jit = &jit;
+        for (const bool wide : {false, true}) {
+            const u64 mask = wide ? ~u64{0} : 0xffffffffULL;
+            const u64 sign = (mask >> 1) + 1;
+            const u64 values[] = {0, 1, sign - 1, sign, mask};
+            for (const bool sub : {false, true}) {
+                for (u32 cond = 0; cond < 14; ++cond) {
+                    env.code_start += 0x100;
+                    // ADDS/SUBS R2,R0,R1, CSET W3,cond, CSET X4,!cond, CSET X5,CS.
+                    env.code = {0x2b010002U | (u32(wide) << 31) | (u32(sub) << 30),
+                                0x1a9f07e3U | ((cond ^ 1U) << 12), 0x9a9f07e4U | (cond << 12),
+                                0x9a9f37e5U, Svc0};
+                    for (const u64 a : values) {
+                        for (const u64 b : values) {
+                            CAPTURE(reuse, wide, sub, cond, a, b);
+                            const u64 result = (sub ? a - b : a + b) & mask;
+                            const bool n = (result & sign) != 0;
+                            const bool z = result == 0;
+                            const bool c = sub ? a >= b : result < a;
+                            const bool v = ((a ^ result) & (sub ? a ^ b : ~(a ^ b)) & sign) != 0;
+                            const bool tests[] = {z, c, n, v, c && !z, n == v, !z && n == v};
+                            const bool pass = tests[cond / 2] != bool(cond & 1);
+                            jit.SetPC(env.code_start);
+                            jit.SetPstate(0);
+                            jit.SetRegister(0, a);
+                            jit.SetRegister(1, b);
+                            jit.SetRegister(3, ~u64{0});
+                            jit.Run();
+                            REQUIRE(jit.GetRegister(2) == result);
+                            REQUIRE(jit.GetRegister(3) == u64(pass));
+                            REQUIRE(jit.GetRegister(4) == u64(!pass));
+                            REQUIRE(jit.GetRegister(5) == u64(c));
+                            const u32 nzcv = (u32(n) << 3) | (u32(z) << 2) | (u32(c) << 1) | u32(v);
+                            REQUIRE((jit.GetPstate() >> 28) == nzcv);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 TEST_CASE("JIT compares 64-bit constants near the signed imm32 limits", "[jit_codegen_options][jit_cmp_imm]") {
