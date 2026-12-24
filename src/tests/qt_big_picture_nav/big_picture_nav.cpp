@@ -711,8 +711,24 @@ private slots:
                 carousel.deepest = 0;
                 SetBigPictureActive(true);
                 carousel.SetFormFactor(factor, scale);
-                // The layout may wait, but not for an event: this scrolls to the tile's new place.
-                carousel.setCurrentIndex(model.index(games - 1, 0));
+                // The layout may wait, but not for an event: whoever asks for a tile's place gets
+                // the new one. Checked before the selection moves, as that lays the tiles out.
+                const QModelIndex last = model.index(games - 1, 0);
+                const auto place = [&] { return carousel.visualRect(last); };
+                const auto place_after_layout = [&] {
+                    carousel.doItemsLayout();
+                    return place();
+                };
+                const QRect entered = place();
+                QCOMPARE(entered, place_after_layout());
+                // Between two sizes of Big Picture, less of Qt asks for a layout.
+                carousel.SetFormFactor(factor == Factor::TV ? Factor::Tablet : Factor::TV, 1.0);
+                const QRect other_size = place();
+                QCOMPARE(other_size, place_after_layout());
+                QVERIFY(other_size != entered);
+                carousel.SetFormFactor(factor, scale);
+                // This scrolls to the tile's new place.
+                carousel.setCurrentIndex(last);
                 QVERIFY(carousel.viewport()->rect().contains(
                     carousel.visualRect(carousel.currentIndex()).center()));
                 QApplication::processEvents();
