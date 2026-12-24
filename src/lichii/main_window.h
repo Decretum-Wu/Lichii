@@ -309,7 +309,8 @@ private:
     bool LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params);
     void BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
                   StartGameType with_config = StartGameType::Normal,
-                  BootScanWait scan_wait = BootScanWait::VisibleRows);
+                  BootScanWait scan_wait = BootScanWait::VisibleRows,
+                  bool from_command_line = false);
     void BootGameFromList(const QString& filename, StartGameType with_config);
     /// Ends the session and waits for it; next says on the stopping overlay what follows.
     void ShutdownGame(const QString& next = {});
