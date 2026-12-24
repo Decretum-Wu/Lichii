@@ -3825,14 +3825,40 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
 }
 
 template <class P>
-void TextureCache<P>::UnmapMemory(DAddr cpu_addr, size_t size) {
+void TextureCache<P>::UnmapMemory(Tegra::GPU& gpu, DAddr cpu_addr, size_t size) {
+    {
+        std::scoped_lock lock{mutex};
+        if (TryUnmapMemory(cpu_addr, size, GpuSplit::OwnsScheduler())) {
+            return;
+        }
+    }
+    RunOnSchedulerOwner(gpu, [this, cpu_addr, size] {
+        std::scoped_lock lock{mutex};
+        (void)TryUnmapMemory(cpu_addr, size, true);
+    });
+}
+
+template <class P>
+bool TextureCache<P>::TryUnmapMemory(DAddr cpu_addr, size_t size, bool owns_scheduler) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::UnmapMemory");
+    boost::container::small_vector<ImageId, 16> deleted_images;
+    bool has_framebuffer = false;
+    ForEachImageInRegion(cpu_addr, size, [&](ImageId id, Image& image) {
+        deleted_images.push_back(id);
+        const auto in_framebuffer = [this](ImageViewId view_id) {
+            return view_framebuffers.contains(view_id);
+        };
+        has_framebuffer |= std::ranges::any_of(image.image_view_ids, in_framebuffer) ||
+                           std::ranges::any_of(image.alternate_image_view_ids, in_framebuffer);
+    });
+    // Removing a framebuffer lands its deferred clear, which records commands.
+    if (has_framebuffer && !owns_scheduler) {
+        return false;
+    }
     ForgetReadTraps(cpu_addr, size);
     if (!async_overlap_downloads.empty()) {
         CancelAsyncOverlapDownloads(cpu_addr, size);
     }
-    boost::container::small_vector<ImageId, 16> deleted_images;
-    ForEachImageInRegion(cpu_addr, size, [&](ImageId id, Image&) { deleted_images.push_back(id); });
     for (const ImageId id : deleted_images) {
         Image& image = slot_images[id];
         if (True(image.flags & ImageFlagBits::Tracked)) {
@@ -3843,6 +3869,7 @@ void TextureCache<P>::UnmapMemory(DAddr cpu_addr, size_t size) {
         DeleteImage(id);
     }
     ClearStale(cpu_addr, size);
+    return true;
 }
 
 template <class P>
@@ -3853,20 +3880,25 @@ void TextureCache<P>::UnmapGPUMemory(Tegra::GPU& gpu, size_t as_id, GPUVAddr gpu
             return;
         }
     }
-    const auto preserve = [this, as_id, gpu_addr, size] {
+    RunOnSchedulerOwner(gpu, [this, as_id, gpu_addr, size] {
         std::scoped_lock lock{mutex};
         (void)TryUnmapGPUMemory(as_id, gpu_addr, size, true);
-    };
+    });
+}
+
+template <class P>
+template <typename Func>
+void TextureCache<P>::RunOnSchedulerOwner(Tegra::GPU& gpu, Func func) {
     if (GpuSplit::OnGpuThread()) {
-        GpuSplit::Get().Run([preserve] {
+        GpuSplit::Get().Run([func] {
             if (GpuSplit::LendsToRender()) {
-                GpuSplit::Get().LendRender([&] { preserve(); });
+                GpuSplit::Get().LendRender([&] { func(); });
             } else {
-                preserve();
+                func();
             }
         }, DrainSite::Map);
     } else {
-        (void)gpu.RunOnGpuThreadSync(preserve);
+        (void)gpu.RunOnGpuThreadSync(func);
     }
 }
 
@@ -8101,7 +8133,6 @@ void TextureCache<P>::MarkRenderTargetsDirty() {
 
 template <class P>
 void TextureCache<P>::RemoveFramebuffers(std::span<const ImageViewId> removed_views) {
-    runtime.FlushDeferredClear();
     const auto detach_view = [this](ImageViewId view_id, const RenderTargets& key) {
         if (!view_id) {
             return;
@@ -8136,6 +8167,7 @@ void TextureCache<P>::RemoveFramebuffers(std::span<const ImageViewId> removed_vi
             }
             const FramebufferId framebuffer_id = fb_it->second;
             ASSERT(framebuffer_id);
+            runtime.FlushDeferredClear();
             if (framebuffer_id == last_framebuffer_id) {
                 last_framebuffer_id = {};
                 last_framebuffer_serial = 0;
