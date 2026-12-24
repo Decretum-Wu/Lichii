@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <string_view>
 
@@ -15,8 +16,12 @@
 #endif
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "frontend_common/save_recovery.h"
+#ifdef _WIN32
+#include "../common/windows_holder.h"
+#endif
 
 namespace {
 
@@ -242,3 +247,103 @@ TEST_CASE("Save recovery rechecks newly occupied destinations against the previe
     CHECK(Read(title / "data.bin") == "orphaned data");
     CHECK_FALSE(fs::exists(f.eden / "save-recovery"));
 }
+
+#ifdef _WIN32
+namespace {
+
+using Files = std::map<std::string, std::string>;
+
+Files Snapshot(const fs::path& root) {
+    Files files;
+    if (fs::exists(root)) {
+        for (const auto& entry : fs::recursive_directory_iterator(root)) {
+            if (entry.is_regular_file()) {
+                files[entry.path().lexically_relative(root).generic_string()] = Read(entry.path());
+            }
+        }
+    }
+    return files;
+}
+
+} // namespace
+
+TEST_CASE("Windows: a save held open by another program is never lost", "[windows_hold]") {
+    const auto share = GENERATE(as<std::string>{}, "None", "Read", "ReadWrite", "ReadWrite, Delete");
+    const auto access = GENERATE(as<std::string>{}, "Read", "ReadWrite");
+    const auto action = GENERATE(Action::Merge, Action::Backup);
+    const bool has_target = GENERATE(true, false);
+    const bool hold_target = GENERATE(false, true);
+    if (hold_target && (!has_target || action == Action::Backup)) {
+        return;
+    }
+
+    const Fixture f;
+    Write(f.source / "0100AAAAAAAA0000/clash.bin", "unlinked clash");
+    Write(f.source / "0100BBBBBBBB0000/free.bin", std::string(200'000, 'b'));
+    Write(f.source / "0100CCCCCCCC0000/dir/free.bin", "third game");
+    if (has_target) {
+        Write(f.target.legacy / "0100AAAAAAAA0000/clash.bin", "user's own save");
+        Write(f.target.legacy / "0100DDDDDDDD0000/other.bin", "user's other save");
+    }
+    const auto source_before = Snapshot(f.source);
+    const auto target_before = Snapshot(f.target.legacy);
+    const auto held = hold_target ? f.target.legacy / "0100AAAAAAAA0000/clash.bin"
+                                  : f.source / "0100BBBBBBBB0000/free.bin";
+
+    const auto check_safe = [&](const char* when) {
+        INFO(when);
+        bool complete = Snapshot(f.source) == source_before;
+        for (const auto& entry : fs::directory_iterator(f.group)) {
+            complete |= entry.path().filename().string().starts_with(".lichii-recovery-original-") &&
+                        Snapshot(entry.path()) == source_before;
+        }
+        CHECK(complete);
+        const auto target = Snapshot(f.target.legacy);
+        for (const auto& [name, bytes] : target_before) {
+            REQUIRE(target.contains(name));
+            CHECK(target.at(name) == bytes);
+        }
+        for (const auto& [name, bytes] : target) {
+            if (!target_before.contains(name)) {
+                REQUIRE(source_before.contains(name));
+                CHECK(source_before.at(name) == bytes);
+            }
+        }
+    };
+
+    std::string outcome;
+    const auto attempt = [&] {
+        try {
+            const auto plan =
+                Inspect(f.source, action == Action::Merge ? std::optional(f.target) : std::nullopt);
+            const auto result = Execute(plan, f.eden, action);
+            CHECK(Snapshot(result.backup_directory) == source_before);
+            CHECK(Snapshot(result.retained_original) == source_before);
+            return std::string{"finished"};
+        } catch (const std::exception& e) {
+            return std::string{"refused: "} + e.what();
+        }
+    };
+    {
+        const Holder holder{held, access, share, f.base / "flag"};
+        outcome = attempt();
+    }
+    WARN((action == Action::Merge ? "merge" : "hide")
+         << ", " << (hold_target ? "user's save" : "unlinked save") << " held with access " << access
+         << " share " << share << ", user folder " << (has_target ? "exists" : "missing") << ": "
+         << outcome);
+    check_safe("while held");
+    if (outcome != "finished") {
+        CHECK(Snapshot(f.source) == source_before);
+        const auto retry = attempt();
+        INFO(retry);
+        CHECK(retry == "finished");
+        check_safe("after release");
+    }
+    if (action == Action::Merge) {
+        const auto target = Snapshot(f.target.legacy);
+        CHECK(target.at("0100BBBBBBBB0000/free.bin") == std::string(200'000, 'b'));
+        CHECK(target.at("0100CCCCCCCC0000/dir/free.bin") == "third game");
+    }
+}
+#endif

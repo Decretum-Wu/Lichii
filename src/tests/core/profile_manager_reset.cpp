@@ -3,18 +3,23 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <string>
 #include <system_error>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "common/fs/path_util.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/hle/service/acc/profile_manager.h"
 #include "tests/common/restore_eden_path.h"
+#ifdef _WIN32
+#include "../common/windows_holder.h"
+#endif
 
 namespace {
 
@@ -174,5 +179,52 @@ TEST_CASE("Recovery will not replace a changed user table", "[core][acc]") {
     CHECK(restarted.GetUser(1) == other_user);
     CHECK_FALSE(restarted.UserExists(orphan));
 }
+
+#ifdef _WIN32
+TEST_CASE("Windows: restoring a user while another program holds a file", "[core][acc][windows_hold]") {
+    const auto share = GENERATE(as<std::string>{}, "None", "Read", "ReadWrite", "ReadWrite, Delete");
+    const bool hold_users = GENERATE(false, true);
+    NandFixture fixture;
+    Settings::values.current_user = 0;
+    ProfileManager manager;
+    const auto current = manager.GetUser(0);
+    const Common::UUID orphan{"1a02030405060708090a0b0c0d0e0f10"};
+    const std::string folder{"100F0E0D0C0B0A09080706050403021A"};
+    const auto title =
+        fixture.nand / "user/save/0000000000000000" / folder / "01007EF00011E000";
+    REQUIRE(std::filesystem::create_directories(title));
+    std::ofstream{title / "save.bin"} << "original game progress";
+    const auto users = fixture.nand / "system/save/8000000000000010/su/avators/profiles.dat";
+    const auto read = [](const std::filesystem::path& file) {
+        std::ifstream input{file, std::ios::binary};
+        REQUIRE(input.good());
+        return std::string{std::istreambuf_iterator<char>{input}, {}};
+    };
+    const auto users_before = read(users);
+    REQUIRE(manager.FindOrphanedProfiles() == std::vector{folder});
+    bool restored{};
+    {
+        const Holder holder{hold_users ? users : title / "save.bin", "Read", share,
+                            fixture.nand / "flag"};
+        restored = manager.RestoreUser(orphan, "Recovered saves");
+    }
+    WARN("restore, " << (hold_users ? "profiles.dat" : "save") << " held with share " << share
+                     << ": " << (restored ? "finished" : "refused"));
+    CHECK(read(title / "save.bin") == "original game progress");
+    if (!hold_users) {
+        CHECK(restored);
+    }
+    if (!restored) {
+        CHECK(read(users) == users_before);
+        CHECK(manager.GetUserCount() == 1);
+        CHECK(manager.RestoreUser(orphan, "Recovered saves"));
+    }
+    ProfileManager restarted;
+    CHECK(restarted.GetUser(0) == current);
+    CHECK(restarted.GetUser(1) == orphan);
+    CHECK(restarted.FindOrphanedProfiles().empty());
+    CHECK(read(title / "save.bin") == "original game progress");
+}
+#endif
 
 } // namespace
