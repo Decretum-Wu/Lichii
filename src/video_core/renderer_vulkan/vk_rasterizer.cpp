@@ -4776,10 +4776,12 @@ void RasterizerVulkan::Nx2NoteInlineQmdGrid(DAddr device_addr, u32 x, u32 y, u32
 }
 
 void RasterizerVulkan::Nx2ReadListSlots(std::span<const u32> slots, std::span<u32> words) {
+    RENDER_LEND(Nx2ReadListSlots(slots, words))
     buffer_cache_runtime.Nx2Slots().Read(slots, words);
 }
 
 void RasterizerVulkan::Nx2CheckListSlot(u32 slot, std::span<const u32> words) {
+    RENDER_LEND(Nx2CheckListSlot(slot, words))
     buffer_cache_runtime.Nx2Slots().CheckSnapshot(slot, words);
 }
 
