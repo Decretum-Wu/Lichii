@@ -35,7 +35,7 @@ target_link_libraries(qt_settings_tests PRIVATE
     SDL3::SDL3 ${PLATFORM_LIBRARIES}
 )
 if(WIN32)
-    target_link_libraries(qt_settings_tests PRIVATE dwmapi)
+    target_link_libraries(qt_settings_tests PRIVATE dwmapi QuaZip::QuaZip)
 endif()
 if(NOT MSVC)
     target_compile_options(qt_settings_tests PRIVATE -Wno-unused-variable -Wno-missing-field-initializers)
