@@ -130,6 +130,7 @@ add_executable(tests
     core/parser_regressions.cpp
     core/error_applet_code.cpp
     core/frontend_applet_launch.cpp
+    core/guest_service_stop.cpp
     core/nx2_web_applet.cpp
     core/swkbd_config_140010.cpp
     core/system_test_context.cpp
