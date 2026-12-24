@@ -106,7 +106,7 @@ struct TestRuntime {
         return {staging, download_staging_offset};
     }
     std::optional<TestAsyncBuffer> TryDownloadStagingBuffer(size_t size) {
-        if (no_download_memory) {
+        if (no_download_memory || downloads >= max_downloads) {
             ++refused_downloads;
             return std::nullopt;
         }
@@ -158,6 +158,7 @@ struct TestRuntime {
     bool immediate_downloads{};
     bool staging_throws{};
     bool no_download_memory{};
+    u32 max_downloads{std::numeric_limits<u32>::max()};
     u32 refused_downloads{};
     u32 transitions{};
     u32 defined_calls{};
@@ -2146,6 +2147,32 @@ TEST_CASE("Without memory for staging, an overlapped image goes without its writ
         Access::PollWritebacks(cache);
         CHECK(guest_filled(0xA1));
         CHECK(f.runtime.reserved_downloads == 0);
+    }
+    SECTION("An older write-back leaves the bytes of one that was dropped") {
+        const bool same_pass = GENERATE(false, true);
+        CAPTURE(same_pass);
+        if (!same_pass) {
+            Access::CollectOutOfMemory(cache);
+            REQUIRE(Access::WaitingWritebacks(cache) == 1);
+        }
+        // Newer, over the second half.
+        const auto newer = Access::Insert(cache, MakeInfo(), 0x102000, 0x12000);
+        Access::WriteGpu(cache, newer,
+                         std::vector<u8>(Access::Image(cache, newer).unswizzled_size_bytes, 0xB2));
+        Access::Image(cache, newer).flags |= VideoCommon::ImageFlagBits::BadOverlap;
+        f.runtime.max_downloads = 1;
+        Access::CollectOutOfMemory(cache);
+        CHECK(f.runtime.refused_downloads == 1);
+        REQUIRE(Access::WaitingWritebacks(cache) == 1);
+        CHECK(Access::ImagesIn(cache, 0x10000, 0x6000) == 0);
+        f.runtime.completed_tick = f.runtime.current_tick;
+        Access::PollWritebacks(cache);
+        const auto filled = [&](size_t begin, size_t end, u8 value) {
+            return std::all_of(f.bytes + begin, f.bytes + end,
+                               [value](u8 byte) { return byte == value; });
+        };
+        CHECK(filled(0, 0x2000, 0xA1));
+        CHECK(filled(0x2000, 0x6000, 0));
     }
     SECTION("An image made over it is made without it") {
         const auto made = Access::Insert(cache, MakeInfo(), 0x100000, 0x10000);

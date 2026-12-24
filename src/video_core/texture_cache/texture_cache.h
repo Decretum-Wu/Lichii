@@ -611,6 +611,15 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
             std::optional<DownloadMap> map;
             if (overlap_writeback && !covered) {
                 map = TryDownloadStagingBuffer(image.unswizzled_size_bytes);
+                if (!map) {
+                    // Nothing lands over what older write-backs already queued put there.
+                    const DAddr end = image.cpu_addr + image.guest_size_bytes;
+                    for (auto& download : overlap_downloads) {
+                        WritebackRanges::KeepNewerBytes(download, image.cpu_addr, end,
+                                                        image.modification_tick);
+                    }
+                    KeepInWaitingWritebacks(image, image.modification_tick);
+                }
             }
             if (map) {
                 download_queued = true;
