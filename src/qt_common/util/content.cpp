@@ -380,7 +380,7 @@ void FixProfiles() {
     // TODO: better solution
     system->GetProfileManager().ResetUserSaveFile();
     std::vector<std::string> orphaned = system->GetProfileManager().FindOrphanedProfiles();
-    std::vector<std::string> good = system->GetProfileManager().FindGoodProfiles();
+    const std::vector<std::string> users = system->GetProfileManager().FindExistingProfileStrings();
 
     // no orphaned dirs--all good :)
     if (orphaned.empty())
@@ -397,33 +397,27 @@ void FixProfiles() {
         qorphaned = qorphaned % QStringLiteral("<br>") % QString::fromStdString(s);
     }
 
-    QString qgood;
+    QString qusers;
 
-    // max. of 8 good profiles is fair, I think
-    // 36 = 32 (UUID) + 4 (<br>)
-    qgood.reserve(8 * 36);
-
-    for (const std::string& s : good) {
-        qgood = qgood % QStringLiteral("<br>") % QString::fromStdString(s);
+    for (const std::string& s : users) {
+        qusers = qusers % QStringLiteral("<br>") % QString::fromStdString(s);
     }
 
-    QtCommon::Frontend::Critical(
-        tr("Orphaned Profiles Detected!"),
-        tr("UNEXPECTED BAD THINGS MAY HAPPEN IF YOU DON'T READ THIS!<br>"
-           "Eden has detected the following save directories with no attached profile:<br>"
-           "%1<br><br>"
-           "The following profiles are valid:<br>"
-           "%2<br><br>"
-           "Click \"OK\" to open your save folder and fix up your profiles.<br>"
-           "Hint: copy the contents of the largest or last-modified folder elsewhere, "
-           "delete all orphaned profiles, and move your copied contents to the good "
-           "profile.<br><br>"
-           "Still confused? See the <a "
-           "href='https://git.eden-emu.dev/eden-emu/eden/src/branch/master/docs/user/"
-           "Orphaned.md'>help page</a>.<br>")
-            .arg(qorphaned, qgood));
-
-    QtCommon::Game::OpenSaveFolder();
+    if (QtCommon::Frontend::ShowChoice(
+            QtCommon::Frontend::Icon::Warning, tr("Some saves aren't linked to a user"),
+            tr("Lichii found save folders that belong to none of your users:%1<br><br>"
+               "<b>They may hold your game progress, so don't delete them.</b> It's safe to leave "
+               "them where they are, but games can't find the saves in them.<br><br>"
+               "The save folders of your users are:%2<br><br>"
+               "To get a save back, close Lichii and first copy the whole save folder to a safe "
+               "place. Then copy the game's folder into your user's folder, but only if there is "
+               "no folder for that game yet. The <a "
+               "href='https://github.com/zortos293/Lichii/blob/nx2/docs/user/Orphaned.md'>help "
+               "page</a> has the steps.")
+                .arg(qorphaned, qusers),
+            tr("Open save folder"), tr("Not now"), QtCommon::Frontend::ChoiceKind::Outlined)) {
+        QtCommon::Game::OpenSaveFolder();
+    }
 }
 
 void ClearDataDir(FrontendCommon::DataManager::DataDir dir, const std::string& user_id) {

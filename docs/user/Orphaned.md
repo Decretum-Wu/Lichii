@@ -1,31 +1,27 @@
-# Orphaned Profiles
+# Saves that aren't linked to a user
 
-A bug present in earlier versions of Eden and Yuzu caused some profiles to be read from the incorrect location if your NAND directory was set to anything other than the default. This bug was fixed in Eden v0.0.4-rc1, but it can be destructive if you're not careful.
+At start, Lichii can say that some saves aren't linked to a user. It found save folders that belong to none of the users in your profile settings.
 
-## What are they?
+**Don't delete these folders. They may hold your game progress.** The saves in them are still on disk, but games can't find them. It's safe to leave the folders where they are.
 
-Orphaned profiles refer to emulated user profiles that may or may not contain valid save data, but are not referenced by the internal profile map. This means the save data is effectively inaccessible, and should be fixed in order to access your save data.
+This can happen when the list of users was lost or replaced, or when your NAND folder comes from another install. Earlier versions of Eden and yuzu could also read the users from the wrong place if the NAND folder wasn't the default one.
 
-## How do I fix it?
+## Which folder is which?
 
-There are lots of different cases of varying complexity.
+Every user has a folder with a 32-character name in `nand/user/save/0000000000000000`. The message shows the names of the folders without a user, and those of your users. Inside each folder, every game has its own folder, named after its title ID.
 
-Remember to ALWAYS back up your saves!
+The dates of the files show which save is the most recent one.
 
-### Simple Copy
+## Getting a save back
 
-Sometimes, a simple copying is all you need. For example, if the orphaned profile folder contains game saves, BUT the good profile is completely empty, then you can simply remove the empty folder and rename the orphaned profile to the same name as the good one.
+1. Close Lichii and any other emulator that uses the same folder.
+2. Copy the whole `nand/user/save` folder to a safe place outside the Lichii folder. Keep this copy until your games load the right saves.
+3. Open the folder without a user, and copy the folder of the game you want back.
+4. Paste it into your user's folder, but only if that folder has no folder for the game yet.
+5. Start Lichii and check the save in the game.
 
-### Combination
+If your user already has a folder for that game, it holds a different save. Don't merge the two folders or replace files. To use the older save, first move your user's folder for that game to a safe place, then paste the other one. You can swap them back later.
 
-In more extreme cases, game saves can be strewn all throughout different profiles. In this case, you must look at each profile individually.
+To keep both sets of saves, create a new user in the profile settings and start a game with it once. Lichii then makes a folder for that user, and you can copy the saves into it.
 
-Typically, one folder will clearly have more recent/numerous save data, in which case you can remove all the other profile folders and follow the same procedure as the simple copy.
-
-If multiple profile folders contain valid data, the recommended approach is to copy the contents of one folder into the other. There are likely to be file conflicts, the resolution of which is up to you.
-
-An alternate method for dealing with multiple valid profiles is to go into System -> Profiles, and create a new profile. From there, you can copy the contents of each previously-orphaned profile into a new profile.
-
-### Edge Cases
-
-There are way too many edge cases to cover here, but in general, make backups! You can never go wrong if you always have a backup of your saves.
+The message stays until no folder without a user is left. Once your games load the right saves, move the old folder out of `nand/user/save/0000000000000000` to a safe place.
