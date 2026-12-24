@@ -291,7 +291,7 @@ json Report(const SessionFacts& facts) {
           {"id", program ? program->build_id : std::string{}}}},
         {"platform", {{"os", HostOs()}, {"os_version", System(facts)}, {"arch", HostArch()}}},
         {"game", nullptr},
-        {"state", facts.program_id != 0 ? "loading" : "menu"},
+        {"state", facts.in_game ? "loading" : "menu"},
         {"hardware",
          {{"cpu", Processor()},
           {"memory_gib", MemorySize()},

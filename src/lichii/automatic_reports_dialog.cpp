@@ -247,7 +247,8 @@ AutomaticReportView::AutomaticReportView(const nlohmann::json& report, const QSt
         const int row = rows->rowCount();
         rows->addWidget(MakeText(name, Spotlight::Font(size), Color::TextMuted()), row, 0,
                         Qt::AlignTop);
-        rows->addWidget(MakeText(value, Spotlight::Font(size), Color::Text()), row, 1);
+        rows->addWidget(MakeText(value, Spotlight::Font(size), Color::Text()), row, 1,
+                        Qt::AlignTop);
     };
     const auto none = nlohmann::json::object();
     const auto part = [&](const char* key) -> const nlohmann::json& {
@@ -282,12 +283,15 @@ AutomaticReportView::AutomaticReportView(const nlohmann::json& report, const QSt
     }
     add(tr("Where"), where);
     const auto& game = part("game");
-    add(tr("Game"),
-        Joined({title.isEmpty() ? Text(game, "program_id") : title, Text(game, "version")},
-               QStringLiteral(" ")));
+    if (!game.empty()) {
+        add(tr("Game"),
+            Joined({title.isEmpty() ? Text(game, "program_id") : title, Text(game, "version")},
+                   QStringLiteral(" ")));
+    }
     add(QStringLiteral("Lichii"),
-        tr("%1, %n changed setting(s)", "%1 is a build", static_cast<int>(part("settings").size()))
-            .arg(Text(part("build"), "tag")));
+        tr("%1, changed settings: %2", "%1 is a build, %2 a number")
+            .arg(Text(part("build"), "tag"))
+            .arg(part("settings").size()));
     const auto& hardware = part("hardware");
     const QString driver = Text(hardware, "gpu_driver");
     add(tr("Graphics"), Joined({Text(hardware, "gpu"),

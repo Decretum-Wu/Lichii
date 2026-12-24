@@ -53,9 +53,9 @@ public:
 
     /// The player's answer. False also drops what is still to be sent and the crash records.
     void SetAutomatic(bool on);
-    /// The game that starts or runs, or none.
-    void SetGame(u64 program_id, std::string title = {}, std::string version = {},
-                 std::string gpu = {});
+    /// The game that starts or runs.
+    void SetGame(u64 program_id, std::string title, std::string version, std::string gpu = {});
+    void ClearGame();
     /// Reports the crashes of earlier sessions. Does nothing with automatic reports off.
     void ReportCrashes();
     /// Reports that the game of SetGame did not start, for a reason LaunchFailure knows.

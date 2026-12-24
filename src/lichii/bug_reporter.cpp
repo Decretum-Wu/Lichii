@@ -300,6 +300,7 @@ void BugReporter::SetAutomatic(bool on) {
 
 void BugReporter::SetGame(u64 program_id, std::string title, std::string version,
                           std::string gpu) {
+    facts.in_game = true;
     facts.program_id = program_id;
     facts.game_title = std::move(title);
     facts.game_version = std::move(version);
@@ -312,6 +313,14 @@ void BugReporter::SetGame(u64 program_id, std::string title, std::string version
         facts.gpu_driver = device.driver;
         facts.gpu_api = device.api_version;
     }
+    if (automatic) {
+        Common::CrashRecord::SetContext(BugReports::SessionContext(facts));
+    }
+}
+
+void BugReporter::ClearGame() {
+    SetGame(0, {}, {});
+    facts.in_game = false;
     if (automatic) {
         Common::CrashRecord::SetContext(BugReports::SessionContext(facts));
     }

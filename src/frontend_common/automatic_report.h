@@ -23,7 +23,8 @@ namespace BugReports {
 bool CanReportAutomatically();
 
 struct SessionFacts {
-    /// 0 without a game
+    /// Whether a game starts or runs. Homebrew can do that without a program ID.
+    bool in_game{};
     u64 program_id{};
     std::string game_version;
     /// Shown to the player only, never sent

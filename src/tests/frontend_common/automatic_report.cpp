@@ -22,7 +22,8 @@ using nlohmann::json;
 constexpr const char* Secret = "zortosecret";
 
 BugReports::SessionFacts Facts() {
-    return {.program_id = 0x0400C3F00006E000,
+    return {.in_game = true,
+            .program_id = 0x0400C3F00006E000,
             .game_version = "1.4.0",
             .game_title = "Mario Kart World",
             .gpu = "NVIDIA GeForce RTX 3060",

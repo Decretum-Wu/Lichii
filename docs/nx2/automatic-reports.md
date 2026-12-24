@@ -22,6 +22,8 @@ Only published builds report (`BugReports::CanReportAutomatically`): the address
 3. The next start turns each record into a report (`BugReports::ReadCrashRecord`), puts it in the queue that also sends Ctrl+F12 reports, and deletes the record.
 4. A card gives the player 8 seconds to stop it. The report then goes to `POST /v1/auto-reports` ([UPLOAD-API.md](../../tools/bug-reports-server/UPLOAD-API.md)).
 
+A failed launch needs no record: its card appears when the player closes the error message.
+
 The same failure in the same build and game is sent once a day. A no in Settings deletes the records and drops what is still waiting.
 
 ## Keeping it anonymous

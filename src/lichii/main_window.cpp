@@ -938,7 +938,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
         });
     }
 
-    QTimer::singleShot(0, bug_reporter, &BugReporter::ReportCrashes);
+    QTimer::singleShot(0, this, &MainWindow::MaybeReportCrashes);
     if (BugReports::CanReportAutomatically() && !launching_content && !PcTrial::SettingsLocked() &&
         !UISettings::values.automatic_reports_asked.GetValue()) {
         startup_automatic_reports_pending = true;
@@ -3492,7 +3492,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     QElapsedTimer load_timer;
     load_timer.start();
     if (!LoadROM(filename, params)) {
-        bug_reporter->SetGame(0);
+        bug_reporter->ClearGame();
         LOG_ERROR(Frontend, "Core load failed: elapsed_ms={}", load_timer.elapsed());
         return;
     }
@@ -3937,7 +3937,7 @@ void MainWindow::OnEmulationStopped() {
     }
 
     emulation_running = false;
-    bug_reporter->SetGame(0);
+    bug_reporter->ClearGame();
     current_game_version.clear();
     booted_program_id = 0;
     update_input_timer.setInterval(idle_input_update_timeout);
@@ -6768,6 +6768,22 @@ void MainWindow::MaybeAskAboutAutomaticReports() {
     bug_reporter->SetAutomatic(on);
     MaybeShowStartupGetStarted();
     MaybeShowStartupWhatsNew();
+    MaybeReportCrashes();
+}
+
+void MainWindow::MaybeReportCrashes() {
+    if (startup_automatic_reports_pending || startup_get_started_pending || close_pending) {
+        return;
+    }
+    if (auto* const modal = QApplication::activeModalWidget()) {
+        if (auto* const dialog = qobject_cast<QDialog*>(modal)) {
+            connect(dialog, &QDialog::finished, this, &MainWindow::MaybeReportCrashes,
+                    Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection |
+                                       Qt::UniqueConnection));
+        }
+        return;
+    }
+    bug_reporter->ReportCrashes();
 }
 
 void MainWindow::MaybeShowStartupGetStarted() {
@@ -6788,6 +6804,7 @@ void MainWindow::MaybeShowStartupGetStarted() {
     startup_get_started_pending = false;
     UISettings::values.first_start = false;
     OpenGlobalConfiguration(false, true);
+    MaybeReportCrashes();
 }
 
 void MainWindow::MaybeShowStartupWhatsNew() {

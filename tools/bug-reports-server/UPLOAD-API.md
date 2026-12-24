@@ -227,13 +227,9 @@ A ZIP that breaks a rule becomes `rejected`. The summary from the create call st
 
 This report is **not anonymous** and the app must not say so. It has a screenshot, logs, and the game's textures and shaders. Remove user names and paths from text files, as today. Reports are kept for 90 days after arrival (`delete_after`).
 
-## Automatic reports later
+## Automatic reports
 
-Not part of version 1 of the app. Reserved so nothing has to change:
-
-- They get their own endpoint, `POST /v1/auto-reports`: one request, at most 256 KiB, no ZIP and no parts.
-- `kind` will be `crash`, `freeze`, `no_first_frame`, `device_lost`, `out_of_memory`, `launch_failed` or `unclean_exit`.
-- Their schema is strict. Unknown fields are refused, so nothing unplanned can leak in.
-- They have a separate budget and store, so a flood of them cannot block Ctrl+F12.
-- They use the same kind of one-time key for deletion. No install ID, and no field that links one to a Ctrl+F12 report.
+- Only `POST /v1/auto-reports` takes them, so a flood of them cannot block Ctrl+F12.
+- Freezes are not reported yet. They will get their own `kind`.
+- They have no install ID and no field that links one to a Ctrl+F12 report.
 - They need their own opt-in. Pressing Send on a Ctrl+F12 report never turns them on.
