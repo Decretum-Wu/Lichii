@@ -74,6 +74,13 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
     const bool uses_async_copy = std::any_of(code.begin(), code.end(), [](const auto& instruction) {
         return instruction.Bits(0, 12) == 0xfae;
     });
+    // Local and shared stores and shared atomics: without them no generic address of the program
+    // can hold anything in the local or shared memory window.
+    const bool writes_memory_windows = std::any_of(code.begin(), code.end(), [](const auto& instruction) {
+        const u32 op = instruction.Bits(0, 12);
+        return op == 0x387 || op == 0x987 || op == 0x388 || op == 0x988 || op == 0x38c ||
+               op == 0x98c || op == 0x38d || op == 0x98d;
+    });
     for (const auto& instruction : code) {
         const u32 op = instruction.Bits(0, 12);
         uses_uniform_bank |= op == 0xf66 || op == 0xf6c || op == 0xf6f;
@@ -2368,6 +2375,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             const u32 size = insn.Bits(73, 3);
             const bool uniform = insn.Bits(91, 1) != 0;
             u32 address = insn.Bits(24, 8);
+            if (writes_memory_windows)
+                return fail(index, "native generic load beside local or shared memory");
             // Bits 77-80 are the memory order, bit 90 the 64-bit register offset of the uniform form.
             if (size > 6 || (size == 5 && (dest & 1)) || (size == 6 && (dest & 3)) ||
                 (insn.words[2] & ~(0x1fe00U | (uniform ? 0x0c000000U : 0U))) != 0x00100100 ||

@@ -605,6 +605,15 @@ TEST_CASE("Ampere generic loads read their global address", "[video_core][ampere
                                        Instruction{{0x03047980, 0x00000800, 0x0010a900, 0}}}) {
         CHECK_FALSE(lower(invalid));
     }
+
+    // Beside a local or a shared store, the address may point into that memory instead.
+    for (const Instruction& store : {Instruction{{0x02007387, 0x00000001, 0x00100800, 0}},
+                                     Instruction{{0x02007388, 0x00000001, 0x00000800, 0}}}) {
+        REQUIRE(static_cast<bool>(LowerToMaxwell(std::array{store, EXIT})));
+        const auto refused = LowerToMaxwell(std::array{store, uniform_load, EXIT});
+        CHECK_FALSE(refused);
+        CHECK(refused.error == "native generic load beside local or shared memory");
+    }
 }
 
 TEST_CASE("Ampere SHF.R.U64 immediate shifts keep their amount", "[video_core][ampere]") {
