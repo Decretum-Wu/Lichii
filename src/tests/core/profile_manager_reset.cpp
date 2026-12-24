@@ -33,15 +33,18 @@ struct NandFixture {
                    ("lichii-profile-reset-" + std::to_string(random()));
         } while (!std::filesystem::create_directory(nand));
         Common::FS::SetEdenPath(EdenPath::NANDDir, nand);
+        Common::FS::SetEdenPath(EdenPath::SaveDir, nand);
     }
     ~NandFixture() {
         Tests::RestoreEdenPath(EdenPath::NANDDir, previous_nand);
+        Tests::RestoreEdenPath(EdenPath::SaveDir, previous_saves);
         Settings::values.current_user = previous_user;
         std::error_code error;
         std::filesystem::remove_all(nand, error);
     }
 
     const std::filesystem::path previous_nand = Common::FS::GetEdenPath(EdenPath::NANDDir);
+    const std::filesystem::path previous_saves = Common::FS::GetEdenPath(EdenPath::SaveDir);
     const s32 previous_user = Settings::values.current_user.GetValue();
     std::filesystem::path nand;
 };
@@ -90,8 +93,8 @@ TEST_CASE("A profile reset says whether it read profiles.dat", "[core][acc]") {
 }
 
 // FindOrphanedProfiles took every folder under save/0000000000000000 for a user ID, so a title
-// folder copied in by hand showed the orphaned-profile dialog at every start, and an empty one was
-// deleted. Only a 32-hex user ID is a profile candidate now.
+// folder copied in by hand showed the orphaned-profile dialog at every start. Detection now
+// reports only 32-hex user IDs with save data and leaves all folders alone.
 TEST_CASE("Only user ID folders count as orphaned profiles", "[core][acc]") {
     NandFixture fixture;
     Settings::values.current_user = 0;
@@ -106,6 +109,8 @@ TEST_CASE("Only user ID folders count as orphaned profiles", "[core][acc]") {
         REQUIRE(std::filesystem::create_directories(dir));
     }
     std::ofstream{saves / orphan / "0100000000010000/save.bin"} << "save";
+    std::ofstream{saves / orphan / "0100000000010000/.yuzu_save_size"} << "metadata";
+    std::ofstream{saves / empty_orphan / "0100000000010000/.yuzu_save_size"} << "metadata";
     std::ofstream{title / "save.bin"} << "save";
 
     const auto orphaned = manager.FindOrphanedProfiles();
@@ -113,7 +118,7 @@ TEST_CASE("Only user ID folders count as orphaned profiles", "[core][acc]") {
     CHECK(std::filesystem::exists(title / "save.bin"));
     CHECK(std::filesystem::exists(other / "sub"));
     CHECK(std::filesystem::exists(saves / orphan / "0100000000010000/save.bin"));
-    CHECK_FALSE(std::filesystem::exists(saves / empty_orphan));
+    CHECK(std::filesystem::exists(saves / empty_orphan / "0100000000010000/.yuzu_save_size"));
 
     // Empty title and other folders are not removed either.
     std::filesystem::remove(title / "save.bin");
@@ -214,6 +219,55 @@ TEST_CASE("A profiles.dat that won't open is left alone", "[core][acc]") {
     CHECK_FALSE(std::filesystem::exists(path.string() + ".tmp"));
     CHECK(manager.FindOrphanedProfiles().empty());
     CHECK(std::filesystem::exists(saves / "01007EF00011E000/game_data.sav"));
+}
+
+TEST_CASE("Recovery registers a user for saves outside the configured NAND", "[core][acc]") {
+    NandFixture fixture;
+    Settings::values.current_user = 0;
+    ProfileManager manager;
+    const auto current = manager.GetUser(0);
+    const Common::UUID orphan{"1a02030405060708090a0b0c0d0e0f10"};
+    const std::string folder{"100F0E0D0C0B0A09080706050403021A"};
+    const auto saves = fixture.nand / "custom-saves";
+    const auto title = saves / "user/save/0000000000000000" / folder / "01007EF00011E000";
+    REQUIRE(std::filesystem::create_directories(title));
+    std::ofstream{title / "save.bin"} << "original game progress";
+    const auto wrong_location = fixture.nand / "user/save/0000000000000000" /
+                                "11111111111111111111111111111111" / "01007EF00011E000";
+    REQUIRE(std::filesystem::create_directories(wrong_location));
+    std::ofstream{wrong_location / "save.bin"} << "not in the game's save directory";
+    Common::FS::SetEdenPath(EdenPath::SaveDir, saves);
+
+    REQUIRE(manager.FindOrphanedProfiles() == std::vector{folder});
+    REQUIRE(manager.RestoreUser(orphan, "Recovered saves"));
+    CHECK(manager.GetUser(0) == current);
+    CHECK(manager.GetUser(1) == orphan);
+    CHECK(manager.FindOrphanedProfiles().empty());
+
+    ProfileManager restarted;
+    CHECK(restarted.GetUser(0) == current);
+    CHECK(restarted.GetUser(1) == orphan);
+    CHECK(restarted.FindOrphanedProfiles().empty());
+    std::string saved;
+    std::getline(std::ifstream{title / "save.bin"}, saved);
+    CHECK(saved == "original game progress");
+}
+
+TEST_CASE("Recovery will not replace a changed user table", "[core][acc]") {
+    NandFixture fixture;
+    Settings::values.current_user = 0;
+    ProfileManager manager;
+    ProfileManager other;
+    const auto other_user = Common::UUID::MakeRandom();
+    REQUIRE(other.CreateNewUser(other_user, "Other user").IsSuccess());
+    other.WriteUserSaveFile();
+
+    const auto orphan = Common::UUID::MakeRandom();
+    CHECK_FALSE(manager.RestoreUser(orphan, "Recovered saves"));
+    CHECK(manager.GetUserCount() == 1);
+    ProfileManager restarted;
+    CHECK(restarted.GetUser(1) == other_user);
+    CHECK_FALSE(restarted.UserExists(orphan));
 }
 
 } // namespace

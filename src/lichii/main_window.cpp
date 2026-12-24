@@ -56,6 +56,7 @@
 #include "lichii/nup_dialogs.h"
 #include "lichii/pc_trial.h"
 #include "lichii/recommended_settings_dialog.h"
+#include "lichii/save_recovery_dialog.h"
 #include "lichii/settings_transfer_dialog.h"
 #include "lichii/util/settings_archive.h"
 #include "lichii/shader_warm_dialog.h"
@@ -107,6 +108,7 @@
 #include "configuration/configure_input.h"
 #include "configuration/configure_network.h"
 #include "configuration/configure_per_game.h"
+#include "configuration/configure_profile_manager.h"
 #include "configuration/configure_tas.h"
 
 #include "util/clickable_label.h"
@@ -800,19 +802,16 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     OnCheckGraphicsBackend();
 #endif
 
-    // Check for orphaned profiles and reset profile data if necessary
-    QtCommon::Content::FixProfiles();
+    // The config decides which NAND holds the users, so they are read again now that it is loaded.
+    QtCommon::system->GetProfileManager().ResetUserSaveFile();
+    SaveRecoveryDialog::Run(this);
 
     if (Settings::values.use_dev_keys.GetValue()) {
         Core::Crypto::KeyManager::Instance().ReloadKeys();
     }
 
     if (QtCommon::system->GetProfileManager().UserSaveFileLocked()) {
-        Spotlight::StartupPrompt::Notify(
-            this, Spotlight::StartupPrompt::Tone::Warning, tr("Your users could not be read"),
-            tr("Your saves are still on disk, but games won't find them in this session: Lichii "
-               "is using a temporary user. Close other programs that may be using Lichii's "
-               "files, then restart Lichii before you play."));
+        ConfigureProfileManager::ShowUsersUnreadable(this);
     }
 
     std::optional<Core::LaunchParams> launch;
@@ -3418,6 +3417,12 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         return;
     }
     if (boot_in_progress || close_pending || mod_store_open) {
+        return;
+    }
+    // The game reads the users itself and would start over with a temporary one.
+    if (!QtCommon::system->IsPoweredOn() &&
+        ConfigureProfileManager::ReloadUsers(QtCommon::system->GetProfileManager())) {
+        ConfigureProfileManager::ShowUsersUnreadable(this);
         return;
     }
     if (whats_new_dialog) {
