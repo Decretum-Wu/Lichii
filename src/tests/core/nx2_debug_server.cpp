@@ -145,9 +145,9 @@ TEST_CASE("Guest presents call the present hook after their count", "[core][nx2_
         ring[12].store(previous_12);
     };
     count.store(10);
-    Core::g_nx2_present_hook.store(+[](u64 present) {
+    Core::g_nx2_present_hook.store(+[](Core::GuestPresents present) {
         ++calls;
-        hooked = present;
+        hooked = present.count;
         const auto input = Core::Nx2Debug::InputAt(steps, 10, Core::g_nx2_present_count.load());
         seen = input ? input->buttons : Core::HID::NpadButton::None;
     });
@@ -284,6 +284,7 @@ TEST_CASE("A new game session starts the present times over", "[core][nx2_debug_
     const u64 session = old["session"].get<u64>();
     REQUIRE(old["times_ns"].size() == 3);
     REQUIRE(ReadFrameHistory(u64{1}, u64{3}, session) == old);
+    const auto last = Core::ReadGuestPresents();
 
     Core::ResetGuestPresents();
     // The old times are still in the ring, but no present of the new session has them.
@@ -292,6 +293,9 @@ TEST_CASE("A new game session starts the present times over", "[core][nx2_debug_
     const auto fresh = ReadFrameHistory({}, {});
     REQUIRE(fresh["session"].get<u64>() > session);
     REQUIRE(fresh["last_present"] == 1);
+    // Present 1 of the new game is later than present 3 of the old one.
+    REQUIRE(last.count == 3);
+    REQUIRE(Core::ReadGuestPresents() > last);
     REQUIRE(fresh["times_ns"].size() == 1);
     REQUIRE(fresh["times_ns"].front().get<u64>() >= old["times_ns"].back().get<u64>());
     REQUIRE(ReadFrameHistory({}, {}, fresh["session"].get<u64>()) == fresh);
@@ -373,6 +377,7 @@ TEST_CASE("The first hooked present after a replay's end sees its input released
         json::array({json{{"buttons", {"A"}}, {"seconds", 1}}}));
     static std::chrono::steady_clock::time_point start;
     static std::atomic<u64> synced;
+    static std::atomic<u64> session;
     static std::atomic<bool> held;
     SCOPE_EXIT {
         Core::g_nx2_present_hook.store(nullptr);
@@ -380,6 +385,7 @@ TEST_CASE("The first hooked present after a replay's end sees its input released
     };
     Core::ResetGuestPresents();
     synced = 0;
+    session = 0;
     held = true;
     Core::RecordGuestPresent();
     // The replay ends after present 1 and not after present 2.
@@ -394,15 +400,17 @@ TEST_CASE("The first hooked present after a replay's end sees its input released
     const u64 last = Core::ReadGuestPresents(end_ns).count;
     REQUIRE(last == 1);
     REQUIRE(Core::Nx2Debug::TimedInputAt(steps, end - start - 1ns));
-    Core::g_nx2_present_hook.store(+[](u64 present) {
+    Core::g_nx2_present_hook.store(+[](Core::GuestPresents present) {
         held = Core::Nx2Debug::TimedInputAt(steps, std::chrono::steady_clock::now() - start)
                    .has_value();
-        synced = present;
+        synced = present.count;
+        session = present.session;
     });
     // Present 2 came before the hook, so it wrote no release.
     REQUIRE(synced.load() <= last);
     Core::RecordGuestPresent();
     REQUIRE(synced.load() > last);
+    REQUIRE(session.load() == Core::ReadGuestPresents().session);
     REQUIRE_FALSE(held.load());
 }
 

@@ -764,7 +764,7 @@ json ReadGpuMemory(ToolState& state, const json& params) {
 struct NpadSync {
     std::mutex mutex;
     std::shared_ptr<::Service::HID::ResourceManager> manager;
-    std::atomic<u64> synced{};
+    GuestPresents synced{};
 };
 
 NpadSync& GetNpadSync() {
@@ -776,7 +776,7 @@ NpadSync& GetNpadSync() {
 /// one npad update right after each present's count. The game reads the newest npad entry, and the
 /// 1 ms npad timer writes it, so without this update the game can read the previous step for one
 /// more frame.
-void SyncNpad(u64 present) {
+void SyncNpad(GuestPresents present) {
     NpadSync& sync = GetNpadSync();
     std::shared_ptr<::Service::HID::ResourceManager> manager;
     {
@@ -789,9 +789,15 @@ void SyncNpad(u64 present) {
     }
     std::scoped_lock lock{sync.mutex};
     // Presents from two vi2 sessions can finish out of order.
-    if (present > sync.synced.load(std::memory_order_relaxed)) {
-        sync.synced.store(present, std::memory_order_release);
-    }
+    sync.synced = (std::max)(sync.synced, present);
+}
+
+/// The last present of a game session that SyncNpad finished, or 0. A late SyncNpad of an earlier
+/// game does not count: its present numbers can be higher.
+u64 SyncedPresent(u64 session) {
+    NpadSync& sync = GetNpadSync();
+    std::scoped_lock lock{sync.mutex};
+    return sync.synced.session == session ? sync.synced.count : 0;
 }
 
 /// Makes every present from now on update the npad, until RemoveNpadSync. False without HID, when
@@ -803,7 +809,7 @@ bool InstallNpadSync(System& system) {
     {
         std::scoped_lock lock{sync.mutex};
         sync.manager = hid_server ? hid_server->GetResourceManager() : nullptr;
-        sync.synced.store(0, std::memory_order_relaxed);
+        sync.synced = {};
     }
     g_nx2_present_hook.store(SyncNpad, std::memory_order_release);
     return hid_server != nullptr;
@@ -881,7 +887,7 @@ json RunInput(ToolState& state, const std::vector<InputStep>& steps, const json&
         const u64 now = presents.count;
         // Done once the present after the last step has its release update too.
         if (now >= start + total &&
-            (!has_hid || sync.synced.load(std::memory_order_acquire) >= start + total)) {
+            (!has_hid || SyncedPresent(session) >= start + total)) {
             break;
         }
         if (state.stopping.load(std::memory_order_relaxed)) {
@@ -981,7 +987,7 @@ json InputReplay(ToolState& state, const json& params, const ClientGone& client_
         RemoveNpadSync();
     };
     const auto deadline = std::chrono::steady_clock::now() + MAX_RELEASE_WAIT;
-    while (has_hid && GetNpadSync().synced.load(std::memory_order_acquire) <= played.count) {
+    while (has_hid && SyncedPresent(before.session) <= played.count) {
         if (std::chrono::steady_clock::now() >= deadline) {
             throw std::runtime_error{
                 fmt::format("no frame was presented within {} s after the replay (paused or "

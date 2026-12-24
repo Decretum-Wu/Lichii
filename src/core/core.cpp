@@ -106,7 +106,7 @@ namespace Core {
 std::atomic<u64> g_nx2_present_count{};
 static_assert(std::atomic<u64>::is_always_lock_free);
 std::array<std::atomic<u64>, 4096> g_nx2_present_times_ns{};
-std::atomic<void (*)(u64)> g_nx2_present_hook{};
+std::atomic<void (*)(GuestPresents)> g_nx2_present_hook{};
 
 namespace {
 
@@ -146,15 +146,16 @@ GuestPresents ReadGuestPresents(u64 before_ns) {
 }
 
 void RecordGuestPresent() {
-    u64 present{};
+    GuestPresents present{};
     u64 present_ns{};
     {
         std::scoped_lock lock{g_present_mutex};
-        present = g_nx2_present_count.load(std::memory_order_relaxed) + 1;
+        present = {.session = g_present_session,
+                   .count = g_nx2_present_count.load(std::memory_order_relaxed) + 1};
         present_ns = SteadyNs();
-        g_nx2_present_times_ns[present % g_nx2_present_times_ns.size()].store(
+        g_nx2_present_times_ns[present.count % g_nx2_present_times_ns.size()].store(
             present_ns, std::memory_order_relaxed);
-        g_nx2_present_count.store(present, std::memory_order_relaxed);
+        g_nx2_present_count.store(present.count, std::memory_order_relaxed);
     }
     Common::Nx2Activity::NoteGuestPresent(present_ns);
     if (const auto hook = g_nx2_present_hook.load(std::memory_order_acquire)) {
