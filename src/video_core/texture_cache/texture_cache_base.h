@@ -376,6 +376,8 @@ public:
     /// rewrite the image every few frames.
     [[nodiscard]] bool StorageViewIsRewritten(ImageViewId id) const noexcept;
 
+    [[nodiscard]] bool StorageViewHoldsShaderWrites(ImageViewId id) const noexcept;
+
     /// A skipped dispatch counts as rewriting the image, as in BufferCache.
     void NoteSkippedStorageWrite(ImageViewId id) noexcept;
 

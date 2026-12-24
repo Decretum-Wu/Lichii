@@ -178,6 +178,8 @@ public:
         return kept_spirv;
     }
 
+    u32 skip_logs{};
+
     /// True the first time it is called, so a dispatch's wait for this build is logged once
     [[nodiscard]] bool FirstWaitForBuild() noexcept {
         return !std::exchange(wait_logged, true);

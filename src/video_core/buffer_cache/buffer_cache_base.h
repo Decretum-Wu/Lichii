@@ -830,6 +830,8 @@ public:
     /// holds GPU writes too, of whatever it was used for before.
     [[nodiscard]] bool ComputeWritesAreRewritten();
 
+    [[nodiscard]] std::string DescribeComputeWrites();
+
     /// A skipped dispatch counts as rewriting its outputs, so they stay recurring for as long as
     /// its pipeline builds.
     void NoteSkippedComputeWrites();

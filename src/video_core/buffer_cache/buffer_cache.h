@@ -3093,6 +3093,16 @@ bool BufferCache<P>::ComputeWritesAreRewritten() {
 }
 
 template <class P>
+std::string BufferCache<P>::DescribeComputeWrites() {
+    std::string text;
+    void(AllComputeWrites([&](DAddr addr, u32 size) {
+        text += fmt::format(" buffer={:#x}+{:#x}", addr, size);
+        return true;
+    }));
+    return text;
+}
+
+template <class P>
 void BufferCache<P>::NoteSkippedComputeWrites() {
     void(AllComputeWrites([this](DAddr addr, u32 size) {
         rewritten_ranges.Note(addr, size, frame_tick);

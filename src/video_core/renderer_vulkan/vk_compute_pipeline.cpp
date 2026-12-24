@@ -797,8 +797,34 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
             std::ranges::all_of(written_images, [&](VideoCommon::ImageViewId id) {
                 return texture_cache.StorageViewIsRewritten(id);
             });
-        if (pipelines.SkipUnbuiltDispatch(
-                *this, images_are_rewritten && buffer_cache.ComputeWritesAreRewritten())) {
+        const bool rewritten = images_are_rewritten && buffer_cache.ComputeWritesAreRewritten();
+        const bool hold_data =
+            std::ranges::all_of(written_images,
+                                [&](VideoCommon::ImageViewId id) {
+                                    return texture_cache.StorageViewHoldsShaderWrites(id);
+                                }) &&
+            buffer_cache.ComputeWritesHoldGpuData();
+        // Test build: EDEN_NX2_OLD_SKIP_RULE=1 skips as before the fix.
+        static const bool old_rule = [] {
+            const char* value = std::getenv("EDEN_NX2_OLD_SKIP_RULE");
+            return value != nullptr && value[0] == '1';
+        }();
+        const bool skipped =
+            pipelines.SkipUnbuiltDispatch(*this, old_rule ? hold_data : rewritten);
+        if (hold_data && (skipped || !rewritten) && skip_logs < 64) {
+            ++skip_logs;
+            std::string outputs;
+            for (const VideoCommon::ImageViewId id : written_images) {
+                const ImageView& view = texture_cache.GetImageView(id);
+                outputs += fmt::format(" image={:#x}:{}x{}:{}", view.gpu_addr, view.size.width,
+                                       view.size.height, view.format);
+            }
+            outputs += buffer_cache.DescribeComputeWrites();
+            LOG_INFO(Render_Vulkan, "Skip rule ({}): shader {:016x} {} {} outputs:{}",
+                     old_rule ? "old" : "new", shader_hash, skipped ? "DROPPED" : "kept",
+                     rewritten ? "recurring" : "ONE-TIME", outputs);
+        }
+        if (skipped) {
             for (const VideoCommon::ImageViewId id : written_images) {
                 texture_cache.NoteSkippedStorageWrite(id);
             }

@@ -2343,6 +2343,12 @@ bool TextureCache<P>::StorageViewIsRewritten(ImageViewId id) const noexcept {
 }
 
 template <class P>
+bool TextureCache<P>::StorageViewHoldsShaderWrites(ImageViewId id) const noexcept {
+    const ImageViewBase& view = slot_image_views[id];
+    return !view.image_id || HoldsStorageWrites(slot_images[view.image_id], view.range);
+}
+
+template <class P>
 void TextureCache<P>::NoteSkippedStorageWrite(ImageViewId id) noexcept {
     if (const ImageId image_id = slot_image_views[id].image_id) {
         slot_images[image_id].storage_write_frames.Note(frame_tick);
