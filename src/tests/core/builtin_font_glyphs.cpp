@@ -227,6 +227,18 @@ TEST_CASE("Games can draw every language with the shared fonts when there is no 
         CHECK(space.value_or(0) != 0); // the full-width space, which has no outline
     }
 
+    // The combining voiced sound marks go over the kana before them, so they take no width.
+    const auto standard = load_font(SharedFontType::JapanUSEuropeStandard);
+    const size_t metrics = FindTable(standard, "hmtx");
+    REQUIRE(Be16(standard, FindTable(standard, "hhea") + 34) ==
+            Be16(standard, FindTable(standard, "maxp") + 4));
+    for (const u16 mark : {u16{0x3099}, u16{0x309A}}) {
+        INFO("U+" << std::hex << mark);
+        const auto glyph = GlyphIndex(standard, mark);
+        REQUIRE(glyph.value_or(0) != 0);
+        CHECK(Be16(standard, metrics + size_t{*glyph} * 4) == 0);
+    }
+
     const auto simplified = load_font(SharedFontType::ChineseSimplified);
     for (u16 code_point = 0x4E00; code_point <= 0x9FA5; ++code_point) {
         check_draws(simplified, code_point);
