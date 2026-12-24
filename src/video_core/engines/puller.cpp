@@ -531,9 +531,7 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
                                     ? VideoCommon::QueryPropertiesFlags::IsAFence
                                     : VideoCommon::QueryPropertiesFlags::HasTimeout;
         GPUVAddr mirror = g_nx2_ampere ? Nx2SemaphoreMirror(sequence_address) : 0;
-        const auto mirror_device =
-            mirror != 0 ? dma_pusher.memory_manager.GpuToCpuAddress(mirror) : std::nullopt;
-        if (mirror_device && Nx2DirectReleaseWords::Get().Contains(*mirror_device)) {
+        if (mirror != 0 && Nx2DirectReleaseWords::Get().Contains(mirror)) {
             mirror = 0;
         }
         if (mirror != 0) {
@@ -555,8 +553,8 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
             split.NoteSemaphoreRelease(dma_pusher.memory_manager, mirror, size);
             // Unvalued: it lands in guest memory as the release does, unless a direct release makes
             // the word its own first (Nx2DirectReleaseWords).
-            if (mirror_device) {
-                split.NoteUnknownWrites(*mirror_device, size, landing);
+            if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(mirror)) {
+                split.NoteUnknownWrites(*device, size, landing);
             }
         }
     } else if (g_nx2_ampere) {

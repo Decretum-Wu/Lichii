@@ -38,23 +38,33 @@ TEST_CASE("Nx2SemaphoreMirror maps second-page releases to the first page", "[vi
 
 TEST_CASE("Nx2DirectReleaseWords holds the first-page words with direct releases", "[video_core][nx2]") {
     constexpr u64 region = 0x2106027000;
-    constexpr u64 device = 0x80001000;
+    constexpr u64 other = 0x2106040000;
     auto& words = Tegra::Nx2DirectReleaseWords::Get();
     Tegra::Nx2ClearSemaphoreRegions();
     Tegra::Nx2AddSemaphoreRegion(region);
+    Tegra::Nx2AddSemaphoreRegion(other);
 
-    CHECK_FALSE(words.Contains(device));
+    CHECK_FALSE(words.Contains(region));
     // Releases into a second page are the mirror's source.
-    words.Note(device + 0x10, region + 0x1010);
-    CHECK_FALSE(words.Contains(device + 0x10));
+    words.Note(region + 0x1010);
+    CHECK_FALSE(words.Contains(region + 0x10));
+    CHECK_FALSE(words.Contains(region + 0x1010));
 
-    words.Note(device, region);
-    CHECK(words.Contains(device));
-    CHECK(words.Contains(device + 2));
-    CHECK_FALSE(words.Contains(device + 4));
+    words.Note(region);
+    words.Note(other + 8);
+    CHECK(words.Contains(region));
+    CHECK(words.Contains(region + 2));
+    CHECK_FALSE(words.Contains(region + 4));
+
+    // A queue made where a destroyed one was gets mirrored releases until it has its own.
+    Tegra::Nx2RemoveSemaphoreRegion(region);
+    words.Note(region);
+    Tegra::Nx2AddSemaphoreRegion(region);
+    CHECK_FALSE(words.Contains(region));
+    CHECK(words.Contains(other + 8));
 
     Tegra::Nx2ClearSemaphoreRegions();
-    CHECK_FALSE(words.Contains(device));
+    CHECK_FALSE(words.Contains(other + 8));
 }
 
 TEST_CASE("Nx2SemaphoreMirror finds every region, past the first 32", "[video_core][nx2]") {

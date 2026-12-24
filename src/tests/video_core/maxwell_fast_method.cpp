@@ -3130,7 +3130,7 @@ TEST_CASE("Split front passes equal and mask acquires only on what their word se
 
     // A queue semaphore word with direct releases is read without draining when no write is queued.
     Tegra::Nx2AddSemaphoreRegion(word & ~GPUVAddr{0xfff});
-    Tegra::Nx2DirectReleaseWords::Get().Note(word_device, word);
+    Tegra::Nx2DirectReleaseWords::Get().Note(word);
     CHECK(acquire(Equal, 11));
     drains(0);
     Tegra::Nx2DirectReleaseWords::Get().Clear();

@@ -427,7 +427,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         u8* const op_pointer_timestamp =
             impl->device_memory.template GetPointer<u8>(op_cpu_addr + 8);
         auto& direct_words = Tegra::Nx2DirectReleaseWords::Get();
-        if (op_mirrored && direct_words.Contains(op_cpu_addr)) {
+        if (op_mirrored && direct_words.Contains(op_addr)) {
             // The word got a direct release since the puller sent this one.
             impl->pending_unregister.push_back(op_location);
             return;
@@ -445,7 +445,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             std::memcpy(op_pointer, &value, sizeof(value));
         }
         if (!op_mirrored && op_counter_type == QueryType::Payload) {
-            direct_words.Note(op_cpu_addr, op_addr);
+            direct_words.Note(op_addr);
         }
         Tegra::Nx2SemaphoreWaiters::Get().OnWrite(op_cpu_addr, static_cast<u32>(query_base->value));
         if (const u64 trace = QueryTrace::Sample(QueryTrace::Event::Write)) {
@@ -517,7 +517,7 @@ void QueryCacheBase<Traits>::WriteImmediate(GPUVAddr addr, DAddr cpu_addr, u32 p
     }
     u8* const pointer = impl->device_memory.template GetPointer<u8>(cpu_addr);
     auto& direct_words = Tegra::Nx2DirectReleaseWords::Get();
-    if (mirrored && direct_words.Contains(cpu_addr)) {
+    if (mirrored && direct_words.Contains(addr)) {
         // The word got a direct release since the puller sent this one.
         return;
     }
@@ -534,7 +534,7 @@ void QueryCacheBase<Traits>::WriteImmediate(GPUVAddr addr, DAddr cpu_addr, u32 p
         std::memcpy(pointer, &payload, sizeof(payload));
     }
     if (!mirrored) {
-        direct_words.Note(cpu_addr, addr);
+        direct_words.Note(addr);
     }
     Tegra::Nx2SemaphoreWaiters::Get().OnWrite(cpu_addr, payload);
     if (const u64 trace = QueryTrace::Sample(QueryTrace::Event::Write)) {
