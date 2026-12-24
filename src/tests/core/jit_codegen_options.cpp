@@ -954,3 +954,44 @@ TEST_CASE(FaultTestName, "[jit_codegen_options]") {
 }
 
 #endif
+
+#if defined(ARCHITECTURE_x86_64) && !defined(_M_ARM64EC)
+TEST_CASE("A64 reciprocal estimates ignore inactive lanes",
+          "[jit_codegen_options][recip_lanes]") {
+    RandomBlockEnv env;
+    ExclusiveMonitor monitor{1};
+    A64::UserConfig cfg{};
+    cfg.callbacks = &env;
+    cfg.global_monitor = &monitor;
+    cfg.enable_cycle_counting = false;
+    A64::Jit jit{cfg};
+    env.jit = &jit;
+
+    for (const bool half : {false, true}) {
+        const u64 ones = half ? 0x3c003c003c003c00ULL : 0x3f8000003f800000ULL;
+        const u64 estimates = half ? 0x3bfc3bfc3bfc3bfcULL : 0x3f7f80003f7f8000ULL;
+        const u64 infinity = half ? 0x7c00U : 0x7f800000U;
+        const u64 low = half ? 0xffffU : 0xffffffffU;
+        for (const bool rsqrt : {false, true}) {
+            for (const u32 dest : {0U, 1U}) {
+                CAPTURE(half, rsqrt, dest);
+                // FRECPE or FRSQRTE Vd.4H, V1.4H or Vd.2S, V1.2S followed by MRS X5, FPSR.
+                const u32 op = half ? 0x0ef9d820U : 0x0ea1d820U;
+                env.code_start += 0x100;
+                env.code = {op | (u32(rsqrt) << 29) | dest, 0xd53b4425U, Svc0};
+                const auto check = [&](u64 input, u64 expected, u32 flags) {
+                    jit.SetPC(env.code_start);
+                    jit.SetFpsr(0x10);
+                    jit.SetVector(1, {input, 0});
+                    jit.Run();
+                    CHECK(jit.GetVector(dest) == Vector{expected, 0});
+                    CHECK((jit.GetRegister(5) & 0x13) == flags);
+                    CHECK((jit.GetFpsr() & 0x13) == flags);
+                };
+                check(ones, estimates, 0x10);
+                check(ones & ~low, (estimates & ~low) | infinity, 0x12);
+            }
+        }
+    }
+}
+#endif
