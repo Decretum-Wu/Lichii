@@ -11,6 +11,7 @@
 #include "video_core/nx2_stutter_trace.h"
 #include "video_core/renderer_vulkan/vk_pipeline_binaries.h"
 #include "video_core/shader_cache_v2/cache.h"
+#include "video_core/vulkan_common/driver_allocator.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 
 namespace Vulkan {
@@ -57,12 +58,14 @@ bool TakesBinaries(const CreateInfo& ci) {
 VkResult CreateRaw(const vk::DeviceDispatch& dld, VkDevice device,
                    const VkGraphicsPipelineCreateInfo& ci, VkPipelineCache cache,
                    VkPipeline* pipeline) {
+    const vk::PipelineBuildMemory build_memory;
     return dld.vkCreateGraphicsPipelines(device, cache, 1, &ci, nullptr, pipeline);
 }
 
 VkResult CreateRaw(const vk::DeviceDispatch& dld, VkDevice device,
                    const VkComputePipelineCreateInfo& ci, VkPipelineCache cache,
                    VkPipeline* pipeline) {
+    const vk::PipelineBuildMemory build_memory;
     return dld.vkCreateComputePipelines(device, cache, 1, &ci, nullptr, pipeline);
 }
 

@@ -256,6 +256,8 @@ add_library(video_core STATIC
     renderer_vulkan/vk_fsr4_upscaler.h
     vulkan_common/descriptor_limits.h
     vulkan_common/device_buffer_pool.h
+    vulkan_common/driver_allocator.cpp
+    vulkan_common/driver_allocator.h
     vulkan_common/graphics_pipeline_library_policy.h
     vulkan_common/integrated_vram_cap.h
     vulkan_common/push_descriptor_policy.h

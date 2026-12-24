@@ -83,6 +83,7 @@ Users report game bugs with Lichii logs (`eden_log.txt`, `eden_log.txt.old`). Ea
 | 0400FD8022DAA000 | Super Mario Galaxy 2 |
 | 0400FED0215A4000 | Star Wars Outlaws |
 | 0400101024F7A000 | Resident Evil 7 biohazard Gold Edition |
+| 0400DD301A686001 | Lollipop Chainsaw RePOP - Nintendo Switch 2 Edition |
 | 0100ECD018EBE000 | Paper Mario: The Thousand-Year Door (Switch 1) |
 | 0100C3601518C000 | Sid Meier's Civilization VII (Switch 1) |
 | 0100DCA0064A6000 | Luigi's Mansion 3 (Switch 1) |
