@@ -437,22 +437,33 @@ void ProfileManager::ParseUserSaveFile() {
         return;
     }
 
-    const FS::IOFile save(save_path, FS::FileAccessMode::Read, FS::FileType::BinaryFile);
-
-    if (error || !std::filesystem::is_regular_file(status) || !save.IsOpen()) {
-        // Only a missing file is a new NAND. One that is there but won't open (another program
-        // holds it, no permission) still names the users whose saves are on disk, so the default
-        // user made for this session must not be written over it.
+    // Only a missing file is a new NAND. One that is there but can't be read (another program holds
+    // it, no permission, a disk error) still names the users whose saves are on disk, so the
+    // default user made for this session must not be written over it.
+    const auto lock = [this, &save_path] {
         user_save_file_locked = true;
         LOG_ERROR(Service_ACC,
-                  "Could not open {}: using a temporary user 'Eden' this session and leaving the "
+                  "Could not read {}: using a temporary user 'Eden' this session and leaving the "
                   "file as it is",
                   Common::FS::PathToUTF8String(save_path));
+    };
+    if (error || !std::filesystem::is_regular_file(status)) {
+        lock();
+        return;
+    }
+
+    const FS::IOFile save(save_path, FS::FileAccessMode::Read, FS::FileType::BinaryFile);
+    if (!save.IsOpen()) {
+        lock();
         return;
     }
 
     ProfileDataRaw data;
     if (!save.ReadObject(data)) {
+        if (save.HasError()) {
+            lock();
+            return;
+        }
         user_save_file_damaged = true;
         LOG_ERROR(Service_ACC, "profiles.dat is smaller than expected... Generating new user "
                                "'Eden' with random UUID, the old file is kept as "
@@ -530,14 +541,21 @@ void ProfileManager::WriteUserSaveFile() {
 
     std::error_code error;
     if (user_save_file_damaged) {
-        auto unreadable = save_path;
-        unreadable += ".unreadable";
-        std::filesystem::rename(save_path, unreadable, error);
+        // A copy kept earlier is never replaced: it may name users this one lost.
+        for (int copy = 0; copy < 100; ++copy) {
+            auto unreadable = save_path;
+            unreadable += copy == 0 ? ".unreadable" : fmt::format(".unreadable-{}", copy);
+            std::filesystem::copy_file(save_path, unreadable, error);
+            if (error != std::errc::file_exists) {
+                break;
+            }
+        }
         if (error && error != std::errc::no_such_file_or_directory) {
-            LOG_WARNING(Service_ACC, "Could not keep the unreadable {}: {}", path_string,
-                        error.message());
+            LOG_ERROR(Service_ACC, "Not writing {}: could not keep a copy of the damaged file: {}",
+                      path_string, error.message());
             return;
         }
+        error.clear();
         user_save_file_damaged = false;
     }
 
@@ -632,8 +650,7 @@ std::vector<std::string> ProfileManager::FindGoodProfiles()
 
 std::vector<std::string> ProfileManager::FindOrphanedProfiles()
 {
-    // With profiles.dat unopened every real user would look orphaned, and the dialog tells the
-    // player to delete orphans.
+    // With profiles.dat unread, the folders of all its users would look orphaned.
     if (IsScratch() || user_save_file_locked) {
         return {};
     }

@@ -807,6 +807,14 @@ MainWindow::MainWindow(bool has_broken_vulkan)
         Core::Crypto::KeyManager::Instance().ReloadKeys();
     }
 
+    if (QtCommon::system->GetProfileManager().UserSaveFileLocked()) {
+        Spotlight::StartupPrompt::Notify(
+            this, Spotlight::StartupPrompt::Tone::Warning, tr("Your users could not be read"),
+            tr("Your saves are still on disk, but games won't find them in this session: Lichii "
+               "is using a temporary user. Close other programs that may be using Lichii's "
+               "files, then restart Lichii before you play."));
+    }
+
     std::optional<Core::LaunchParams> launch;
     if (QStringList args = QApplication::arguments(); args.size() >= 2) {
         QList<QByteArray> qba{};

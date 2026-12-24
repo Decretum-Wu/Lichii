@@ -122,6 +122,10 @@ public:
     bool UserSaveFileRead() const {
         return user_save_file_read;
     }
+    /// Whether profiles.dat is there but could not be read, so this session has a temporary user.
+    bool UserSaveFileLocked() const {
+        return user_save_file_locked;
+    }
 
     std::vector<Common::UUID> FindExistingProfileUUIDs();
     std::vector<std::string> FindExistingProfileStrings();
@@ -138,9 +142,9 @@ private:
     const ProfileStorage storage;
     bool is_save_needed{};
     bool user_save_file_read{};
-    /// profiles.dat is there but could not be opened: it is not written over this session.
+    /// profiles.dat is there but could not be read: it is not written over this session.
     bool user_save_file_locked{};
-    /// profiles.dat was read but held no user: the next write keeps it as profiles.dat.unreadable.
+    /// profiles.dat was cut short or held no user: the next write first keeps a copy of it.
     bool user_save_file_damaged{};
     std::array<ProfileInfo, MAX_USERS> profiles{};
     std::array<ProfileInfo, MAX_USERS> stored_opened_profiles{};
