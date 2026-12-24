@@ -155,7 +155,7 @@ Repeating it gives the same answer. Only after this may the app show "Sent" and 
 
 ### 6. `DELETE /v1/reports/{id}`
 
-Deletes the report and its files, in any state. **204**. A later call gives 404, which the app treats as deleted. Copies in backups go when the backup expires.
+Deletes the report and its files, in any state. **204**. The server clears old copies from its database's log right after, or as soon as the database is free. A later call gives 404, which the app treats as deleted. Copies in backups go when the backup expires.
 
 ## Errors
 
