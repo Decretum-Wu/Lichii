@@ -156,13 +156,13 @@ GeometryExitEnvelope AnalyzeGeometryExit(const Code& code) {
             read_register(bits(index, 24, 8));
         } else if (opcode == 0xb66) {
             // TLD.SCR: a 1D or 2D .LZ fetch reads x from a and y from b, a 2D multisample one (.MS)
-            // x and y from a and the sample from b; other forms read a coordinate group from a and
-            // a level or offsets from b.
+            // x and y from a and the sample from b, a 3D or 2D array .LZ one a pair from a and the
+            // rest from b; other forms read a coordinate group from a and a level or offsets from b.
             const u32 dimension = bits(index, 61, 3), a = bits(index, 24, 8), b = bits(index, 32, 8);
             const bool multisample = bits(index, 78, 1) != 0;
             const bool plain = bits(index, 87, 3) != 3 && !bits(index, 76, 1);
             u32 in_a = 3, in_b = 2;
-            if (multisample && dimension == 1) {
+            if (multisample ? dimension == 1 : plain && (dimension == 2 || dimension == 5)) {
                 in_a = 2;
                 in_b = 1;
             } else if (plain && !multisample && dimension <= 1) {

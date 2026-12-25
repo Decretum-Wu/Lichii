@@ -85,7 +85,6 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
         const u32 op = instruction.Bits(0, 12);
         uses_uniform_bank |= op == 0xf66 || op == 0xf6c || op == 0xf6f;
         uses_uniform_bank |= op == 0xc3e || op == 0x499 || op == 0x2bf || op == 0x4a4;
-        uses_uniform_bank |= op == 0xe25;
         uses_uniform_bank |= op == 0x987 ||
             ((op == 0x387 || op == 0x983) && instruction.Bits(91, 1));
         uses_uniform_bank |= op == 0x3c4 || op == 0x2bd || op == 0x896 || op == 0xf60 || op == 0xc11 || op == 0xd08 || op == 0xc0c || op == 0x986 || op == 0x9a8 || op == 0xc12 || op == 0xc17 || op == 0xe24 || op == 0xc24 || op == 0xd00 || op == 0xd09 || op == 0x9c3 || op == 0xc45 || op == 0x2a4 || op == 0x891 || op == 0x890 || op == 0x290 || op == 0x28c || op == 0x88c || op == 0x287 || op == 0x887 || op == 0x958 || op == 0xab9 || op == 0xabb || op == 0x899 || op == 0xc20 || op == 0xe21 || op == 0xe23 || op == 0xc02 ||
@@ -299,6 +298,10 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
         if (!entered)
             for (u32 pc = index + 1; pc < target; ++pc) dead_instructions[pc] = true;
     }
+    // IMAD.WIDE with a uniform addend: one that never runs (@!PT or skipped) needs no uniform bank.
+    for (u32 index = 0; index < code.size(); ++index)
+        uses_uniform_bank |= code[index].Bits(0, 12) == 0xe25 && code[index].Bits(12, 4) != 15 &&
+                             !dead_instructions[index];
     for (u32 index = 0; index < code.size(); ++index) {
         auto insn = code[index];
         result.source_instruction_offsets.push_back(static_cast<u32>(result.instructions.size()));

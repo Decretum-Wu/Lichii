@@ -133,6 +133,43 @@ TEST_CASE("Ampere geometry exit reads a multisample fetch's coordinates and samp
     REQUIRE(static_cast<bool>(envelope));
 }
 
+TEST_CASE("Ampere geometry exit reads three coordinates of a 3D or array fetch",
+          "[video_core][ampere]") {
+    // CS2R.64 R0; TLD.LZ from (R4, R5) and R2; S2R R3; ISETP P0. R3 is still setup state.
+    for (const u32 dimension : {2U, 5U}) {
+        CAPTURE(dimension);
+        const auto code = GeometryProgram({{
+            {{0x00007805, 0, 0x0001ff00, 0x001fcc00}},
+            {{0x04007b66, 0x11c01002 | dimension << 29, 0x009e0d02, 0x000f4200}},
+            {{0x00037919, 0, 0x00001d00, 0x000e2400}},
+            {{0x0400720c, 0xff, 0x03f03070, 0x000fc600}},
+            Nop,
+            Nop,
+            Nop,
+            {{0x0000794d, 0, 0x03800000, 0x000fea00}},
+        }});
+        const auto envelope = AnalyzeGeometryExit(code);
+        INFO(envelope.error << " at " << envelope.error_offset);
+        CHECK(static_cast<bool>(envelope));
+        // With a level it reads R3 too.
+        auto level = code;
+        level[6].words[2] |= 2U << 23;
+        CHECK(AnalyzeGeometryExit(level).error == "native body reads exit setup state");
+    }
+}
+
+TEST_CASE("Ampere IMAD.WIDE with a uniform addend that never runs reserves no registers",
+          "[video_core][ampere]") {
+    // TLD.LZ from R220, which the uniform registers' mirrors would take.
+    constexpr Instruction fetch{{0xdc007b66, 0x32000006, 0x049e0f02, 0x001fc200}};
+    REQUIRE(LowerToMaxwell(std::array{fetch, Exit}));
+    // @!PT IMAD.WIDE.U32 R10, R10, R11, UR12
+    const auto lowered = LowerToMaxwell(
+        std::array{fetch, Instruction{{0x0a0afe25, 0x0000000c, 0x0f8e000b, 0x000fca00}}, Exit});
+    INFO(lowered.error);
+    REQUIRE(lowered);
+}
+
 TEST_CASE("Ampere IMAD.WIDE with a uniform addend shadows its high registers",
           "[video_core][ampere]") {
     // IMAD.WIDE.U32 R204, R10, R11, UR12 with registers from R200 up shadowed.
