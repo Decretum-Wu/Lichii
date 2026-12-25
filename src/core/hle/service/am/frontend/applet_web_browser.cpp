@@ -203,17 +203,16 @@ void ExtractSharedFonts(Core::System& system) {
             continue;
         }
 
-        // A short file would underflow the header subtraction below and feed
-        // an empty word vector to the decrypter.
+        // The magic and the size come before the font.
         const auto font_size = font_file->GetSize();
-        if (font_size < 2 * sizeof(u32) || font_size % sizeof(u32) != 0) {
-            LOG_ERROR(Service_AM, "SharedFont file \"{}\" has invalid size {}!", font.second,
+        if (font_size < 2 * sizeof(u32)) {
+            LOG_ERROR(Service_AM, "SharedFont file \"{}\" is only {} bytes!", font.second,
                       font_size);
             continue;
         }
 
         std::vector<u32> font_data_u32(font_size / sizeof(u32));
-        font_file->ReadBytes<u32>(font_data_u32.data(), font_size);
+        font_file->ReadBytes<u32>(font_data_u32.data(), font_data_u32.size() * sizeof(u32));
 
         std::transform(font_data_u32.begin(), font_data_u32.end(), font_data_u32.begin(),
                        Common::swap32);
