@@ -114,7 +114,7 @@ Result System::Initialize(const AudioRendererParameterInternal& params,
         return Service::Audio::ResultInsufficientBuffer;
     }
 
-    if (process_handle_ == 0) {
+    if (process_handle_ == 0 || transfer_memory == nullptr) {
         return Service::Audio::ResultInvalidHandle;
     }
 
@@ -430,6 +430,9 @@ void System::Finalize() {
 
 void System::Start() {
     std::scoped_lock l{lock};
+    if (!initialized) {
+        return;
+    }
     frames_elapsed = 0;
     state = State::Started;
     active = true;
@@ -452,6 +455,12 @@ void System::Stop() {
 
 Result System::Update(std::span<const u8> input, std::span<u8> performance, std::span<u8> output) {
     std::scoped_lock l{lock};
+
+    // Renderer::Initialize ignores the result of System::Initialize, so a rejected open (bad
+    // revision, buffer too small) still leaves a session the guest can call into.
+    if (!initialized) {
+        return Service::Audio::ResultOperationFailed;
+    }
 
     const auto start_time{core.CoreTiming().GetGlobalTimeNs().count()};
     std::memset(output.data(), 0, output.size());
