@@ -17,7 +17,7 @@ TEST_CASE("Sf::Path knows when the guest left it without a terminator", "[core][
     path.str[0x300] = 'A';
     CHECK_FALSE(FileSys::Sf::Path::IsTerminated(path));
 
-    path.str[0x300] = '\0';
+    // nn::fs copies the name into a buffer it does not clear.
     path.str[5] = '\0';
     CHECK(FileSys::Sf::Path::IsTerminated(path));
     CHECK(FileSys::Sf::Path::GetPathLength(path) == 5);

@@ -20,17 +20,17 @@ struct Path {
         return path;
     }
 
-    // The guest fills the whole array, so its last byte may not be a terminator.
-    static constexpr bool IsTerminated(const Path& path) {
-        return path.str[sizeof(path.str) - 1] == '\x00';
-    }
-
     static constexpr size_t GetPathLength(const Path& path) {
         size_t len = 0;
         for (size_t i = 0; i < sizeof(path) - 1 && path.str[i] != '\x00'; i++) {
             len++;
         }
         return len;
+    }
+
+    // The guest fills the whole array. What follows the terminator can be anything.
+    static constexpr bool IsTerminated(const Path& path) {
+        return path.str[GetPathLength(path)] == '\x00';
     }
 };
 static_assert(std::is_trivially_copyable_v<Path>, "Path must be trivially copyable.");
