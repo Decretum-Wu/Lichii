@@ -322,6 +322,7 @@ add_executable(tests
     video_core/inline_upload_state.cpp
     video_core/gpu_command_safety.cpp
     video_core/syncpoint_actions.cpp
+    video_core/syncpoint_invalid_ids.cpp
     video_core/due_composites.cpp
     video_core/nx2_video_av1.cpp
     video_core/nx2_video_render.cpp
