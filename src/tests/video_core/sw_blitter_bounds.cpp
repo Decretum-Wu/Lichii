@@ -4,6 +4,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <limits>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 
@@ -186,4 +187,29 @@ TEST_CASE("SoftwareBlit still copies the lines a block linear surface has of a t
     Tegra::Engines::Blitter::SoftwareBlitEngine blit{*f.memory};
     CHECK(blit.Blit(src, dst, config));
     CHECK(f.ReadGpu(BlitFixture::DstBase, pattern.size()) == pattern);
+}
+
+TEST_CASE("SoftwareBlit refuses a copy of 4 GiB", "[video_core][sw_blitter]") {
+    BlitFixture f;
+    auto src = BlitFixture::MakeSurface(BlitFixture::SrcBase);
+    auto dst = BlitFixture::MakeSurface(BlitFixture::DstBase);
+    const std::vector<u8> sentinel(0x100, 0xCD);
+    f.memory->WriteBlock(BlitFixture::DstBase, sentinel.data(), sentinel.size());
+    Tegra::Engines::Blitter::SoftwareBlitEngine blit{*f.memory};
+
+    // 65536 x 16384 pixels of 4 bytes, on either side.
+    auto config = BlitFixture::MakeConfig();
+    config.src_x1 = 0x10000;
+    config.src_y1 = 0x4000;
+    CHECK(!blit.Blit(src, dst, config));
+    config = BlitFixture::MakeConfig();
+    config.dst_x1 = 0x10000;
+    config.dst_y1 = 0x4000;
+    CHECK(!blit.Blit(src, dst, config));
+    // A span that a signed difference can't hold.
+    config = BlitFixture::MakeConfig();
+    config.src_x0 = std::numeric_limits<s32>::min();
+    config.src_x1 = std::numeric_limits<s32>::max();
+    CHECK(!blit.Blit(src, dst, config));
+    CHECK(f.ReadGpu(BlitFixture::DstBase, sentinel.size()) == sentinel);
 }

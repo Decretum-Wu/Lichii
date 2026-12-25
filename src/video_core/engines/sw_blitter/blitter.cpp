@@ -4,6 +4,7 @@
 #include <set>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "common/alignment.h"
@@ -218,11 +219,15 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
         return size_t{surface.pitch} * surface.height;
     };
 
-    const u32 src_extent_x = config.src_x1 - config.src_x0;
-    const u32 src_extent_y = config.src_y1 - config.src_y0;
+    // Unsigned, as a signed difference can overflow.
+    const auto extent = [](s32 begin, s32 end) {
+        return static_cast<u32>(end) - static_cast<u32>(begin);
+    };
+    const u32 src_extent_x = extent(config.src_x0, config.src_x1);
+    const u32 src_extent_y = extent(config.src_y0, config.src_y1);
 
-    const u32 dst_extent_x = config.dst_x1 - config.dst_x0;
-    const u32 dst_extent_y = config.dst_y1 - config.dst_y0;
+    const u32 dst_extent_x = extent(config.dst_x0, config.dst_x1);
+    const u32 dst_extent_y = extent(config.dst_y0, config.dst_y1);
     if (config.src_x1 < config.src_x0 || config.src_y1 < config.src_y0 ||
         config.dst_x1 < config.dst_x0 || config.dst_y1 < config.dst_y0) {
         // A mirrored blit, which only the accelerated path draws: its extents wrap to 4 billion
@@ -264,6 +269,16 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
     }
     const auto src_bytes_per_pixel = BytesPerBlock(*src_pixel_format);
     const auto dst_bytes_per_pixel = BytesPerBlock(*dst_pixel_format);
+    // A copy of 4 GiB or more never worked: its size used to wrap in 32 bits.
+    const auto fits = [](u32 extent_x, u32 extent_y, u32 bytes_per_pixel) {
+        return u64{extent_x} * extent_y <= std::numeric_limits<u32>::max() / bytes_per_pixel;
+    };
+    if (!fits(src_extent_x, src_extent_y, src_bytes_per_pixel) ||
+        !fits(dst_extent_x, dst_extent_y, dst_bytes_per_pixel)) {
+        LOG_ERROR(HW_GPU, "SoftwareBlit: {}x{} to {}x{} is 4 GiB or more, skipping it",
+                  src_extent_x, src_extent_y, dst_extent_x, dst_extent_y);
+        return false;
+    }
     const size_t src_size = get_surface_size(src, src_bytes_per_pixel);
     const SubSurface src_part = CoveredRows(src, src_bytes_per_pixel, config.src_x0, config.src_y0,
                                             src_extent_x, src_extent_y, src_size);
