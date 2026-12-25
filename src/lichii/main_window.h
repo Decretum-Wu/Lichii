@@ -554,9 +554,16 @@ private:
     void WriteArchiveFromSettings(u64 title_id, const std::string& game_path,
                                   const std::optional<QByteArray>& icon, bool edit);
     void OnGameListNxTool(const std::string& game_path, void (NxTools::*tool)(const std::string&));
+    void OnGameListManageNx(const std::string& game_path,
+                            void (NxTools::*tool)(const std::string&,
+                                                  const std::function<bool()>&));
     void OnGameListEditNxMetadata(const std::string& game_path);
     bool CanWriteNxMetadata();
     bool PrepareNxMetadataWrite();
+    // Releases the game list's NX scan readers for an in-place add/remove job; the job holds
+    // them released until it ends. Mirrors PrepareNxMetadataWrite, but does not refuse while
+    // another game is running (its archive was refused before this point).
+    bool PrepareNxToolWrite();
     void RemovePlayTimeData(u64 program_id);
     ContentManager::InstallResult InstallNCA(const QString& filename);
     void UpdateWindowTitle(std::string_view title_name = {}, std::string_view title_version = {},
