@@ -31,6 +31,9 @@ struct LoweringOptions {
     u64 native_code_address{};
     std::span<const u32> verified_traps{};
     TessellationStage tessellation_stage = TessellationStage::None;
+    // Reserve the uniform bank for IMAD.WIDE's uniform addend. LowerToMaxwell sets it for programs
+    // that need it.
+    bool uniform_addend{};
 };
 
 struct LoweredProgram {
@@ -70,7 +73,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
     bool previous_unconditional_backward_branch = false;
     s64 last_reconvergence_target = 0;
     bool computed_branch = false; // a jump table: the program ends at its self-branch, not an EXIT
-    bool uses_uniform_bank = false;
+    bool uses_uniform_bank = options.uniform_addend;
     const bool uses_async_copy = std::any_of(code.begin(), code.end(), [](const auto& instruction) {
         return instruction.Bits(0, 12) == 0xfae;
     });
@@ -298,10 +301,6 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
         if (!entered)
             for (u32 pc = index + 1; pc < target; ++pc) dead_instructions[pc] = true;
     }
-    // IMAD.WIDE with a uniform addend: one that never runs (@!PT or skipped) needs no uniform bank.
-    for (u32 index = 0; index < code.size(); ++index)
-        uses_uniform_bank |= code[index].Bits(0, 12) == 0xe25 && code[index].Bits(12, 4) != 15 &&
-                             !dead_instructions[index];
     for (u32 index = 0; index < code.size(); ++index) {
         auto insn = code[index];
         result.source_instruction_offsets.push_back(static_cast<u32>(result.instructions.size()));
@@ -1014,6 +1013,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             // carry-out (bits 81-83). b is a register, an immediate (0x8xx) or a cbuf (0xa27); 0x625 takes
             // b from bits 64-71 and adds a cbuf pair, 0xe25 (bit 91) a uniform pair from bits 32-37.
             const bool uniform_c = opcode == 0xe25;
+            if (uniform_c && !uses_uniform_bank)
+                return fail(index, "native uniform wide multiply without a uniform bank");
             const bool wide = opcode == 0x225 || opcode == 0x625 || opcode == 0x825 || uniform_c;
             const bool immediate = opcode == 0x825 || opcode == 0x827, signed_product = insn.Bits(73, 1);
             const u32 c = opcode == 0x625 || uniform_c ? 255U : insn.Bits(64, 8);
@@ -4718,12 +4719,22 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
 
 inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                                     LoweringOptions options = {}) {
-    // Programs using uniform registers above UR27 are lowered again with mirrors for them.
+    // Programs using uniform registers above UR27 are lowered again with mirrors for them, and ones
+    // that reach an IMAD.WIDE with a uniform addend (0xe25) with the uniform bank reserved.
     u32 high_uniforms = 0;
     for (;;) {
         LoweredProgram lowered = LowerToMaxwellWith(code, high_uniforms, options);
-        if (lowered || lowered.high_uniform_registers <= high_uniforms) return lowered;
-        high_uniforms = lowered.high_uniform_registers;
+        if (lowered) return lowered;
+        if (lowered.high_uniform_registers > high_uniforms) {
+            high_uniforms = lowered.high_uniform_registers;
+        } else if (!options.uniform_addend &&
+                   std::any_of(code.begin(), code.end(), [](const auto& instruction) {
+                       return instruction.Bits(0, 12) == 0xe25;
+                   })) {
+            options.uniform_addend = true;
+        } else {
+            return lowered;
+        }
     }
 }
 

@@ -133,14 +133,15 @@ TEST_CASE("Ampere geometry exit reads a multisample fetch's coordinates and samp
     REQUIRE(static_cast<bool>(envelope));
 }
 
-TEST_CASE("Ampere geometry exit reads three coordinates of a 3D or array fetch",
+TEST_CASE("Ampere geometry exit reads three registers of a 3D, array or offset fetch",
           "[video_core][ampere]") {
     // CS2R.64 R0; TLD.LZ from (R4, R5) and R2; S2R R3; ISETP P0. R3 is still setup state.
-    for (const u32 dimension : {2U, 5U}) {
+    for (const u32 dimension : {1U, 2U, 5U}) {
         CAPTURE(dimension);
+        const u32 offsets = dimension == 1 ? 1U << 12 : 0U; // .AOFFI
         const auto code = GeometryProgram({{
             {{0x00007805, 0, 0x0001ff00, 0x001fcc00}},
-            {{0x04007b66, 0x11c01002 | dimension << 29, 0x009e0d02, 0x000f4200}},
+            {{0x04007b66, 0x11c01002 | dimension << 29, 0x009e0d02 | offsets, 0x000f4200}},
             {{0x00037919, 0, 0x00001d00, 0x000e2400}},
             {{0x0400720c, 0xff, 0x03f03070, 0x000fc600}},
             Nop,
@@ -168,6 +169,12 @@ TEST_CASE("Ampere IMAD.WIDE with a uniform addend that never runs reserves no re
         std::array{fetch, Instruction{{0x0a0afe25, 0x0000000c, 0x0f8e000b, 0x000fca00}}, Exit});
     INFO(lowered.error);
     REQUIRE(lowered);
+    // The same without a predicate, after the end of the program
+    constexpr Instruction multiply{{0x0a0a7e25, 0x0000000c, 0x0f8e000b, 0x000fca00}};
+    const auto trailing = LowerToMaxwell(std::array{fetch, Exit, multiply, Exit});
+    INFO(trailing.error);
+    REQUIRE(trailing);
+    REQUIRE_FALSE(LowerToMaxwell(std::array{fetch, multiply, Exit}));
 }
 
 TEST_CASE("Ampere IMAD.WIDE with a uniform addend shadows its high registers",
