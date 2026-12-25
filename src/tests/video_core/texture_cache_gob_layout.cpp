@@ -693,6 +693,24 @@ struct TextureCacheTestAccess {
         cache.maxwell3d->dirty.flags[Dirty::RenderTargets] = false;
         cache.UpdateRenderTargets(true, 1);
     }
+    /// Binds an image as colour target 0 without a lookup from the registers.
+    template <class C>
+    static void BindColor0(C& cache, ImageId id) {
+        cache.rt_image_id[0] = id;
+        cache.maxwell3d->dirty.flags[Dirty::RenderTargets] = false;
+        cache.maxwell3d->dirty.flags[Dirty::ColorBuffer0] = false;
+    }
+    /// A draw's preparation of a render target it writes.
+    template <class C>
+    static void DrawInto(C& cache, ImageId id) {
+        cache.drawing_render_targets = true;
+        cache.PrepareImage(id, true, false);
+        cache.drawing_render_targets = false;
+    }
+    template <class C>
+    static void NextFrame(C& cache) {
+        ++cache.frame_tick;
+    }
     template <class C>
     static void SetRescaling(C& cache, bool rescaling) {
         cache.is_rescaling = rescaling;
@@ -1927,6 +1945,60 @@ TEST_CASE("A clear drops only the uploads of the bound targets it writes whole",
               all_channels(0);
               regs.clear_surface.layer.Assign(1);
           }) == std::vector<GPUVAddr>{color0_addr, color1_addr, depth_addr});
+}
+
+TEST_CASE("A guest write ends the draw history that lets a draw into a target be skipped",
+          "[video_core][texture_cache][native_pending]") {
+    Fixture f;
+    auto& cache = *f.cache;
+    f.runtime.allow_cpu_uploads = true;
+    constexpr GPUVAddr color_addr = 0x100000;
+    constexpr DAddr color_cpu_addr = 0x10000;
+    const auto color = Access::Insert(cache, MakeInfo(), color_addr, color_cpu_addr);
+    auto& regs = Access::Regs(cache);
+    regs.rt[0].address_low = static_cast<u32>(color_addr);
+    regs.rt[0].format = Tegra::RenderTargetFormat::A8B8G8R8_UNORM;
+    Access::BindColor0(cache, color);
+
+    // Drawn in one frame, it has a history in the next.
+    Access::DrawInto(cache, color);
+    REQUIRE_FALSE(cache.ColorTargetWrittenBeforeThisFrame(0));
+    Access::NextFrame(cache);
+    REQUIRE(cache.ColorTargetWrittenBeforeThisFrame(0));
+
+    // The pipeline lookup of the next draw asks before anything uploads the guest's bytes.
+    cache.WriteMemory(color_cpu_addr, 0x100);
+    CHECK_FALSE(cache.ColorTargetWrittenBeforeThisFrame(0));
+
+    SECTION("A first draw uploads them") {
+        Access::DrawInto(cache, color);
+        REQUIRE(f.runtime.uploaded == std::vector<GPUVAddr>{color_addr, color_addr});
+    }
+    SECTION("A clear of the whole target replaces them") {
+        std::array<VideoCommon::ImageViewId, VideoCommon::NUM_RT> colors{};
+        colors[0] = Access::View(cache, color);
+        regs.rt_control.count.Assign(1);
+        regs.rt_control.target0.Assign(0);
+        regs.surface_clip.width.Assign(64);
+        regs.surface_clip.height.Assign(64);
+        regs.clear_control.use_scissor.Assign(0);
+        regs.clear_surface.raw = 0;
+        regs.clear_surface.R.Assign(1);
+        regs.clear_surface.G.Assign(1);
+        regs.clear_surface.B.Assign(1);
+        regs.clear_surface.A.Assign(1);
+        f.runtime.uploaded.clear();
+        Access::ClearBound(cache, colors, {});
+        REQUIRE(f.runtime.uploaded.empty());
+        Access::BindColor0(cache, color);
+        CHECK_FALSE(cache.ColorTargetWrittenBeforeThisFrame(0));
+        Access::DrawInto(cache, color);
+    }
+    REQUIRE(False(Access::Image(cache, color).flags & VideoCommon::ImageFlagBits::CpuModified));
+    // A second draw of the same frame may not be skipped either, one of the next frame may.
+    CHECK_FALSE(cache.ColorTargetWrittenBeforeThisFrame(0));
+    Access::NextFrame(cache);
+    CHECK(cache.ColorTargetWrittenBeforeThisFrame(0));
 }
 
 TEST_CASE("A clear refreshes a target bound at a slot it does not name and a 3D target",

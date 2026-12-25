@@ -3258,6 +3258,11 @@ bool TextureCache<P>::ColorTargetWrittenBeforeThisFrame(u32 index) noexcept {
         return false;
     }
     const ImageBase& image = slot_images[image_id];
+    // The guest wrote it since: what it was drawn with before is gone or about to be. The draw asks
+    // before its render targets upload that write.
+    if (True(image.flags & ImageFlagBits::CpuModified)) {
+        return false;
+    }
     return image.first_written_frame != 0 && image.first_written_frame < frame_tick + 1;
 }
 
@@ -5060,6 +5065,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     image.flags &= ~ImageFlagBits::CpuModified;
     image.load_tick = modification_tick;
     image.storage_written_levels = 0;
+    image.first_written_frame = 0;
 
     // Made where a dropped GPU-written image left stale bytes (MarkStale): nothing to upload.
     // Pages the buffer cache wrote on the GPU may hold data written back since: upload those.
@@ -5496,6 +5502,7 @@ void TextureCache<P>::RefreshSparseTiles(Image& image) {
         image.flags &= ~ImageFlagBits::CpuModified;
         image.load_tick = modification_tick;
         image.storage_written_levels = 0;
+        image.first_written_frame = 0;
     }
 }
 
@@ -8363,6 +8370,10 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
         FinishAsyncOverlapDownloads(true);
     }
     if (invalidate) {
+        if (True(image.flags & ImageFlagBits::CpuModified)) {
+            // The clear stands in for the upload of a guest write (RefreshContents).
+            image.first_written_frame = 0;
+        }
         image.flags &= ~(ImageFlagBits::CpuModified | ImageFlagBits::GpuModified);
         if (False(image.flags & ImageFlagBits::Tracked)) {
             TrackImage(image, image_id);
