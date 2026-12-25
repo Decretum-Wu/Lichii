@@ -25,11 +25,11 @@ jobs:
       - uses: actions/checkout@v5
         with: { path: harness }
       - uses: actions/checkout@v5
-        with: { ref: "${{ matrix.ref }}", path: src }
+        with: { ref: "${{ matrix.ref }}", path: tree }
       - run: |
           shopt -s dotglob
-          mv src/* .
-          cp harness/tools/egla937/commit_guest.cpp src/tests/core/ 2>/dev/null || { mkdir -p src/tests/core; cp harness/tools/egla937/commit_guest.cpp src/tests/core/; }
+          mv tree/* .
+          cp harness/tools/egla937/commit_guest.cpp src/tests/core/
           cat >> src/tests/CMakeLists.txt <<'E'
 
           add_executable(commit_guest core/commit_guest.cpp)
