@@ -440,6 +440,12 @@ bool PlaceholderCache::Write(const NcaID& id, u64 offset, const std::vector<u8>&
     if (file == nullptr)
         return false;
 
+    // A placeholder is as large as it was created or resized to, and a write stays inside it. A
+    // guest offset must not grow the backing file on its own.
+    const u64 size = file->GetSize();
+    if (offset > size || data.size() > size - offset)
+        return false;
+
     return file->WriteBytes(data, offset) == data.size();
 }
 

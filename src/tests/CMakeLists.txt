@@ -162,6 +162,7 @@ add_executable(tests
     core/vfs_bounds.cpp
     core/compressed_storage_read_count.cpp
     core/vfs_real.cpp
+    core/placeholder_cache_write.cpp
     core/vfs_file_flush.cpp
     core/kip_ini.cpp
     core/add_on_application_id.cpp
