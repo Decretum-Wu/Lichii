@@ -80,6 +80,7 @@ const std::array Program{
     Instruction{{0x0000794d, 0, 0x03800000, 0}},                    // EXIT
 };
 
+// A Guest and a Session are too large for the stack: Windows gives a thread 1 MiB.
 struct Guest {
     const bool ampere{Tegra::g_nx2_ampere.exchange(true)};
     ScopedSystemTestContext context;
@@ -279,66 +280,66 @@ bool BindsDirect(const Vulkan::ComputePipeline& pipeline) {
 TEST_CASE("A dispatch binds the lists its pointer table got after the program was translated",
           "[video_core][vulkan][compute_table_rebuild]") {
     VideoCore::Tests::VulkanTestDevice vulkan;
-    Guest guest;
-    guest.FillEntry(0);
-    guest.FillEntry(5);
-    Session session{guest, *vulkan.device};
+    const auto guest = std::make_unique<Guest>();
+    guest->FillEntry(0);
+    guest->FillEntry(5);
+    const auto session = std::make_unique<Session>(*guest, *vulkan.device);
 
-    auto* pipeline = session.Settle(1);
+    auto* pipeline = session->Settle(1);
     REQUIRE(BoundEntries(*pipeline) == std::vector<u32>{0, 5});
 
-    guest.FillEntry(3);
-    pipeline = session.Settle();
+    guest->FillEntry(3);
+    pipeline = session->Settle();
     CHECK(BoundEntries(*pipeline) == std::vector<u32>{0, 3, 5});
 
     // Emptied again, the list stays bound: it doesn't alternate between two translations.
-    guest.ClearEntry(3);
-    auto* const kept = session.Settle();
+    guest->ClearEntry(3);
+    auto* const kept = session->Settle();
     CHECK(kept == pipeline);
-    guest.FillEntry(3);
-    CHECK(session.Settle() == pipeline);
+    guest->FillEntry(3);
+    CHECK(session->Settle() == pipeline);
 }
 
 TEST_CASE("A carried cache record frozen with empty pointer-table entries is repaired for later boots",
           "[video_core][vulkan][compute_table_rebuild]") {
     VideoCore::Tests::VulkanTestDevice vulkan;
-    Guest guest;
-    guest.FillEntry(0);
+    const auto guest = std::make_unique<Guest>();
+    guest->FillEntry(0);
     {
-        Session capture{guest, *vulkan.device, true};
-        REQUIRE(BoundEntries(*capture.Settle(1)) == std::vector<u32>{0});
+        const auto capture = std::make_unique<Session>(*guest, *vulkan.device, true);
+        REQUIRE(BoundEntries(*capture->Settle(1)) == std::vector<u32>{0});
     }
-    guest.FillEntry(3);
-    guest.FillEntry(7);
+    guest->FillEntry(3);
+    guest->FillEntry(7);
     {
-        Session carried{guest, *vulkan.device, true};
-        REQUIRE(BoundEntries(*carried.Settle(1)) == std::vector<u32>{0});
-        CHECK(BoundEntries(*carried.Settle()) == std::vector<u32>{0, 3, 7});
+        const auto carried = std::make_unique<Session>(*guest, *vulkan.device, true);
+        REQUIRE(BoundEntries(*carried->Settle(1)) == std::vector<u32>{0});
+        CHECK(BoundEntries(*carried->Settle()) == std::vector<u32>{0, 3, 7});
     }
     // The first dispatch of the next boot, with the lists empty again
-    guest.ClearEntry(3);
-    guest.ClearEntry(7);
-    Session next{guest, *vulkan.device, true};
-    CHECK(BoundEntries(*next.Settle(1)) == std::vector<u32>{0, 3, 7});
+    guest->ClearEntry(3);
+    guest->ClearEntry(7);
+    const auto next = std::make_unique<Session>(*guest, *vulkan.device, true);
+    CHECK(BoundEntries(*next->Settle(1)) == std::vector<u32>{0, 3, 7});
 }
 
 TEST_CASE("Table entries that fill one at a time are all bound, and so is a direct slot after them",
           "[video_core][vulkan][compute_table_rebuild]") {
     VideoCore::Tests::VulkanTestDevice vulkan;
-    Guest guest;
-    guest.FillEntry(0);
-    Session session{guest, *vulkan.device};
-    REQUIRE(BoundEntries(*session.Settle(1)) == std::vector<u32>{0});
+    const auto guest = std::make_unique<Guest>();
+    guest->FillEntry(0);
+    const auto session = std::make_unique<Session>(*guest, *vulkan.device);
+    REQUIRE(BoundEntries(*session->Settle(1)) == std::vector<u32>{0});
 
     std::vector<u32> filled{0};
     for (u32 slot = 1; slot <= 6; ++slot) {
-        guest.FillEntry(slot);
+        guest->FillEntry(slot);
         filled.push_back(slot);
-        CHECK(BoundEntries(*session.Settle()) == filled);
+        CHECK(BoundEntries(*session->Settle()) == filled);
     }
 
-    guest.Write(Constants0 + DirectSlot, Output);
-    const auto* const pipeline = session.Settle();
+    guest->Write(Constants0 + DirectSlot, Output);
+    const auto* const pipeline = session->Settle();
     CHECK(BindsDirect(*pipeline));
     CHECK(BoundEntries(*pipeline) == filled);
 }
