@@ -811,10 +811,16 @@ void IGeneralService::SetNetworkProfile(HLERequestContext& ctx) {
     const auto* np = reinterpret_cast<const NifmNetworkProfileData*>(data.data());
 
     PendingProfile prof{};
-    prof.ssid_len = np->wireless_setting_data.ssid_length;
-    std::memcpy(prof.ssid.data(), np->wireless_setting_data.ssid.data(), prof.ssid_len);
-    std::memcpy(prof.passphrase.data(), np->wireless_setting_data.passphrase.data(),
-                sizeof(prof.passphrase));
+    const auto& wireless = np->wireless_setting_data;
+    prof.ssid_len = wireless.ssid_length;
+    if (prof.ssid_len >= prof.ssid.size() || prof.ssid_len > wireless.ssid.size()) {
+        IPC::ResponseBuilder{ctx, 2}.Push(ResultInvalidInput);
+        return;
+    }
+
+    std::memcpy(prof.ssid.data(), wireless.ssid.data(), prof.ssid_len);
+    prof.ssid[prof.ssid_len] = '\0';
+    std::memcpy(prof.passphrase.data(), wireless.passphrase.data(), sizeof(prof.passphrase));
 
     {
         std::scoped_lock lk{g_profile_mtx};
