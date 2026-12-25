@@ -76,6 +76,7 @@ set(SHADER_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/temporal_sharpen.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/temporal_upscale.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_blit_depth_stencil.frag
+    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_block_linear_swizzle_2d.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_depth_stencil_pack.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_color_clear.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_color_clear.vert

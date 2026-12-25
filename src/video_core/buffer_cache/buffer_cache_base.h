@@ -139,6 +139,21 @@ constexpr u32 NUM_TEXTURE_BUFFERS = 32;
 constexpr u32 NUM_STAGES = 5;
 
 static_assert(NUM_GRAPHICS_UNIFORM_BUFFERS <= 32, "fast bitmask must fit u32");
+static_assert(NUM_TEXTURE_BUFFERS <= 32, "texture binding masks must fit u32");
+
+inline bool FitsGraphicsTextureBufferLimit(const Shader::Info& info) {
+    u32 remaining = NUM_TEXTURE_BUFFERS;
+    const auto fits = [&remaining](const auto& descriptors) {
+        for (const auto& desc : descriptors) {
+            if (desc.count > remaining) {
+                return false;
+            }
+            remaining -= desc.count;
+        }
+        return true;
+    };
+    return fits(info.texture_buffer_descriptors) && fits(info.image_buffer_descriptors);
+}
 
 using UniformBufferSizes = std::array<std::array<u32, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES>;
 using ComputeUniformBufferSizes = std::array<u32, NUM_COMPUTE_UNIFORM_BUFFERS>;
@@ -224,7 +239,11 @@ public:
     std::array<TextureBufferBinding, NUM_TEXTURE_BUFFERS> compute_texture_buffers;
 
     std::array<u32, NUM_STAGES> enabled_uniform_buffer_masks{};
-    std::array<u32, NUM_STAGES> unresolved_uniform_buffers{};
+    /// Every slot starts unresolved: a slot a shader enables without a bind resolves to the null
+    /// buffer before it is used (BindHostGraphicsUniformBuffer).
+    std::array<u32, NUM_STAGES> unresolved_uniform_buffers{
+        ~u32{0}, ~u32{0}, ~u32{0}, ~u32{0}, ~u32{0},
+    };
     u32 enabled_compute_uniform_buffer_mask = 0;
 
     const UniformBufferSizes* uniform_buffer_sizes{};
@@ -236,6 +255,9 @@ public:
     u64 written_compute_storage_buffers = 0;
     // Bound by a native (Switch 2) compute program, whose pointers carry no size.
     u64 native_compute_storage_buffers = 0;
+    // Written compute storage bindings whose write mark is an exact bound rather than a
+    // speculative native pointer range.
+    u64 exact_compute_storage_write_marks = 0;
     // Bytes from each compute storage binding's start that a dispatch marks GPU-written.
     std::array<u32, NUM_STORAGE_BUFFERS> compute_storage_write_marks{};
 
@@ -669,6 +691,9 @@ public:
                                   bool is_written, u32 indirect_offset = ~0U,
                                   const Shader::StorageWriteExtent& write_extent = {},
                                   bool is_bindless_cbuf = false);
+
+    template <typename Func>
+    void ForEachWrittenComputeStorageBuffer(Func&& func) const;
 
     void UnbindComputeTextureBuffers();
 
