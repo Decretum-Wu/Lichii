@@ -436,7 +436,9 @@ TEST_CASE("RomFS names that lead out of the extraction directory are not written
         RomFSBuilder romfs;
         romfs.AddDirectory(0, Empty, Empty, 0, "");
         romfs.AddFile(0, Empty, "../outside", "hi");
-        CHECK_FALSE(VfsRawCopyD(ExtractRomFS(MakeFile(romfs.Build())), output));
+        const auto extracted = ExtractRomFS(MakeFile(romfs.Build()));
+        REQUIRE(extracted != nullptr);
+        CHECK_FALSE(VfsRawCopyD(extracted, output));
         CHECK_FALSE(fs::exists(temp / "outside"));
     }
     SECTION("A directory") {
@@ -444,7 +446,9 @@ TEST_CASE("RomFS names that lead out of the extraction directory are not written
         romfs.AddDirectory(0, Empty, 0x18, Empty, "");
         romfs.AddDirectory(0, Empty, Empty, 0, "../outside");
         romfs.AddFile(0x18, Empty, "f", "hi");
-        CHECK_FALSE(VfsRawCopyD(ExtractRomFS(MakeFile(romfs.Build())), output));
+        const auto extracted = ExtractRomFS(MakeFile(romfs.Build()));
+        REQUIRE(extracted != nullptr);
+        CHECK_FALSE(VfsRawCopyD(extracted, output));
         CHECK_FALSE(fs::exists(temp / "outside"));
     }
     SECTION("A directory whose name only starts like the extraction directory's") {

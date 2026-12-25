@@ -365,7 +365,10 @@ void WebBrowser::ExtractOfflineRomFS() {
     const auto temp_dir = system.GetFilesystem()->CreateDirectory(
         Common::FS::PathToUTF8String(offline_cache_dir), FileSys::OpenMode::ReadWrite);
 
-    FileSys::VfsRawCopyD(extracted_romfs_dir, temp_dir);
+    if (!FileSys::VfsRawCopyD(extracted_romfs_dir, temp_dir)) {
+        LOG_ERROR(Service_AM, "Failed to extract all of the offline RomFS to {}",
+                  Common::FS::PathToUTF8String(offline_cache_dir));
+    }
 }
 
 void WebBrowser::WebBrowserExit(WebExitReason exit_reason, std::string last_url) {
