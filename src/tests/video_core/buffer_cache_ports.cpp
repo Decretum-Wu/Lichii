@@ -3647,3 +3647,30 @@ TEST_CASE("A DMA clear reaches a tracked buffer in a discontiguous device run",
     REQUIRE(f.cache->DMAClear(gpu_begin, 2 * page_size / sizeof(u32), 0x09090909));
     REQUIRE(std::ranges::all_of(bytes, [](u8 byte) { return byte == 0x09; }));
 }
+
+TEST_CASE("A DMA clear leaves the device memory between its runs alone", "[buffer_ports]") {
+    KeepFixture f{nullptr};
+    f.Draw(nullptr); // Binds the channel DMAClear uses.
+    constexpr GPUVAddr gpu_begin = 0x200000;
+    constexpr u64 page_size = 0x10000;
+    f.memory->Map(gpu_begin, 0x20000, page_size, Tegra::PTEKind::PITCH, true);
+    f.memory->Map(gpu_begin + page_size, 0x40000, page_size, Tegra::PTEKind::PITCH, true);
+    const auto first = Access::Add(*f.cache, 0x20000, page_size);
+    // Not part of the clear: it follows the first page in device memory only.
+    const auto other = Access::Add(*f.cache, 0x30000, page_size);
+    for (const auto id : {first, other}) {
+        std::ranges::fill(Access::Get(*f.cache, id).bytes, u8{0x42});
+    }
+
+    REQUIRE(f.cache->DMAClear(gpu_begin, 2 * page_size / sizeof(u32), 0x09090909));
+    constexpr auto no_sync = VideoCommon::ObtainBufferSynchronize::NoSynchronize;
+    constexpr auto no_operation = VideoCommon::ObtainBufferOperation::DoNothing;
+    const auto [cleared, cleared_offset] =
+        f.cache->ObtainCPUBuffer(0x20000, page_size, no_sync, no_operation);
+    REQUIRE(std::ranges::all_of(std::span{cleared->bytes}.subspan(cleared_offset, page_size),
+                                [](u8 byte) { return byte == 0x09; }));
+    const auto [kept, kept_offset] =
+        f.cache->ObtainCPUBuffer(0x30000, page_size, no_sync, no_operation);
+    REQUIRE(std::ranges::all_of(std::span{kept->bytes}.subspan(kept_offset, page_size),
+                                [](u8 byte) { return byte == 0x42; }));
+}

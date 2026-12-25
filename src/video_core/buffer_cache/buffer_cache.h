@@ -2083,9 +2083,8 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
         return false;
     }
     const size_t size = static_cast<size_t>(amount) * sizeof(u32);
-    // A contiguous GPU virtual range need not be contiguous in device memory. Clearing a single
-    // device range from GpuToCpuAddress(dst_address) would miss buffers in later mapped runs and
-    // could overwrite unrelated ones. The guest-memory write is already performed per mapping.
+    // GPU pages that follow each other can be apart in device memory: each run is cleared on its
+    // own, as the guest memory write is.
     const auto device_runs = gpu_memory->GetSubmappedDeviceRange(dst_address, size);
     bool cleared = false;
     for (const auto& [device_address, run_size] : device_runs) {
