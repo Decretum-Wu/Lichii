@@ -5386,7 +5386,7 @@ bool Image::BindTiles(std::span<const VideoCommon::LevelRect> rects) {
 std::vector<u32> Image::BindLayers(std::span<const u32> layers) {
     SparseLayerMemory& s = sparse_layers;
     std::vector<u32> bound;
-    layer_memory_refused = false;
+    memory_refused_layers.clear();
     if (s.layer_memory.empty()) {
         return bound;
     }
@@ -5403,7 +5403,7 @@ std::vector<u32> Image::BindLayers(std::span<const u32> layers) {
     std::vector<u32> fresh; // Layers given memory by this call
     // A failed bind leaves the layers as they were, so the next call tries them again.
     const auto roll_back = [&] {
-        layer_memory_refused = true;
+        memory_refused_layers.insert(memory_refused_layers.end(), bound.begin(), bound.end());
         for (const u32 layer : fresh) {
             s.allocator->FreeSparseMemory(s.layer_memory[layer]);
             s.layer_memory[layer] = VK_NULL_HANDLE;
@@ -5419,12 +5419,16 @@ std::vector<u32> Image::BindLayers(std::span<const u32> layers) {
             bound.push_back(layer);
             continue;
         }
-        if (s.bound_bytes + s.layer_bytes > cap) {
+        if (s.bound_bytes + (memory_refused_layers.size() + 1) * s.layer_bytes > cap) {
             if (!std::exchange(s.warned, true)) {
                 LOG_WARNING(Render_Vulkan, "Sparse layered image {:#x}: {} MiB bound, more layers "
                                            "stay without memory",
                             gpu_addr, s.bound_bytes >> 20);
             }
+            continue;
+        }
+        if (!memory_refused_layers.empty()) {
+            memory_refused_layers.push_back(layer);
             continue;
         }
         const VkMemoryRequirements requirements{
@@ -5437,8 +5441,8 @@ std::vector<u32> Image::BindLayers(std::span<const u32> layers) {
         const VmaAllocation allocation = s.allocator->AllocateSparseMemory(requirements, memory, offset);
         if (allocation == VK_NULL_HANDLE) {
             LOG_WARNING(Render_Vulkan, "Sparse layered image {:#x}: out of device memory", gpu_addr);
-            layer_memory_refused = true;
-            break;
+            memory_refused_layers.push_back(layer);
+            continue;
         }
         s.layer_memory[layer] = allocation;
         s.bound_bytes += s.layer_bytes;

@@ -315,8 +315,14 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     /// Gives the written layers of a SparseLayers image memory and uploads them.
     void RefreshSparseLayers(Image& image, ImageId image_id);
 
-    /// Marks the layers that got no device memory dirty again, now and then.
+    /// Makes the layers that got no device memory due again, now and then.
     void RetryRefusedLayers();
+
+    /// Marks an image's refused layers dirty, right before the refresh that tries them again.
+    void TakeRefusedLayers(Image& image);
+
+    /// Forgets an image's refused layers: newer contents than the guest's are written to it.
+    void DropRefusedLayers(ImageBase& image) noexcept;
 
     /// Image::BindLayers, with the memory it binds counted in total_used_memory.
     std::vector<u32> BindSparseLayers(Image& image, std::span<const u32> layers);

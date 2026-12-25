@@ -311,17 +311,21 @@ struct TestImage : VideoCommon::ImageBase {
     }
     std::vector<u32> BindLayers(std::span<const u32> layers) {
         layer_binds.emplace_back(layers.begin(), layers.end());
-        layer_memory_refused = false;
+        memory_refused_layers.clear();
         std::vector<u32> bound;
         for (const u32 layer : layers) {
             if (!bound_layers.contains(layer)) {
-                if (bound_layers.size() >= layer_cap) {
+                if (bound_layers.size() + memory_refused_layers.size() >= layer_cap) {
+                    continue;
+                }
+                if (!memory_refused_layers.empty()) {
+                    memory_refused_layers.push_back(layer);
                     continue;
                 }
                 if (refused_layer_binds != 0) {
                     --refused_layer_binds;
-                    layer_memory_refused = true;
-                    break;
+                    memory_refused_layers.push_back(layer);
+                    continue;
                 }
                 bound_layers.insert(layer);
             }
@@ -388,7 +392,7 @@ struct TestImage : VideoCommon::ImageBase {
     std::set<u32> bound_layers;
     size_t layer_cap{std::numeric_limits<size_t>::max()};
     u32 refused_layer_binds{};
-    bool layer_memory_refused{};
+    std::vector<u32> memory_refused_layers;
     bool can_pack_depth_stencil = true;
 };
 
@@ -582,6 +586,11 @@ struct TextureCacheTestAccess {
         cache.slot_images[id].aliased_images.push_back({.copies = {copy}, .id = alias});
         cache.slot_images[alias].aliased_images.push_back({.copies = {copy}, .id = id});
         cache.MarkModification(cache.slot_images[alias]);
+    }
+    template <class C>
+    static bool RetriesRefusedLayers(const C& cache, ImageId id) {
+        return std::ranges::find(cache.refused_layer_images, id) !=
+               cache.refused_layer_images.end();
     }
     /// The images registered over [addr, addr + size).
     template <class C>
@@ -1351,6 +1360,20 @@ TEST_CASE("Sparse layers over the image's memory cap are not tried again",
     CHECK(f.Image().layer_binds.size() == 1);
 }
 
+TEST_CASE("A refusal does not make layers over the image's memory cap due again",
+          "[video_core][texture_cache][sparse_layer_retry]") {
+    SparseLayersFixture f{0, 1, 2};
+    f.Image().layer_cap = 2;
+    f.Image().refused_layer_binds = 1;
+    Access::PrepareRead(*f.cache, f.id);
+    f.Frames(60);
+    Access::PrepareRead(*f.cache, f.id);
+    CHECK(f.contents == std::array<u8, 3>{0x10, 0x11, 0});
+    CHECK(f.Image().layer_binds == std::vector<std::vector<u32>>{{0, 1, 2}, {0, 1}});
+    f.Frames(60);
+    CHECK_FALSE(Access::RetriesRefusedLayers(*f.cache, f.id));
+}
+
 TEST_CASE("A refused sparse layer never overwrites what the GPU wrote since",
           "[video_core][texture_cache][sparse_layer_retry]") {
     SparseLayersFixture f{2};
@@ -1382,6 +1405,40 @@ TEST_CASE("A refused sparse layer never overwrites a newer alias copied into its
     CHECK(f.contents[2] == 0x33);
 }
 
+TEST_CASE("A GPU write while uploads back off drops a due sparse layer retry",
+          "[video_core][texture_cache][sparse_layer_retry]") {
+    SparseLayersFixture f{2};
+    f.Image().refused_layer_binds = 1;
+    Access::PrepareRead(*f.cache, f.id);
+    f.Frames(60);
+    // Only images of 64 MiB or more wait for host memory.
+    const auto size = std::exchange(f.Image().guest_size_bytes, 64U << 20);
+    Access::BackOffUploads(*f.cache);
+    Access::PrepareWrite(*f.cache, f.id);
+    f.Image().guest_size_bytes = size;
+    f.contents[2] = 0x33;
+    f.Frames(120);
+    Access::PrepareRead(*f.cache, f.id);
+    CHECK(f.contents[2] == 0x33);
+    CHECK(f.Image().layer_binds.size() == 2); // The refusal and the GPU write's own bind
+}
+
+TEST_CASE("A sparse layer retry whose upload fails is tried again",
+          "[video_core][texture_cache][sparse_layer_retry]") {
+    SparseLayersFixture f{2};
+    f.Image().refused_layer_binds = 1;
+    Access::PrepareRead(*f.cache, f.id);
+    f.Frames(60);
+    const auto upload = std::exchange(f.runtime.inspect_upload, [](auto...) {
+        throw std::bad_alloc{};
+    });
+    CHECK_THROWS_AS(Access::PrepareRead(*f.cache, f.id), std::bad_alloc);
+    f.runtime.inspect_upload = upload;
+    f.Frames(60);
+    Access::PrepareRead(*f.cache, f.id);
+    CHECK(f.contents[2] == 0x12);
+}
+
 TEST_CASE("A refused sparse layer written again uploads once with the new bytes",
           "[video_core][texture_cache][sparse_layer_retry]") {
     SparseLayersFixture f{2};
@@ -1400,7 +1457,9 @@ TEST_CASE("Deleting an image with refused sparse layers forgets them",
     SparseLayersFixture f{2};
     f.Image().refused_layer_binds = 1;
     Access::PrepareRead(*f.cache, f.id);
+    REQUIRE(Access::RetriesRefusedLayers(*f.cache, f.id));
     f.cache->UnmapMemory(f.cpu_addr, f.stride * 3);
+    CHECK_FALSE(Access::RetriesRefusedLayers(*f.cache, f.id));
     f.Frames(120);
 }
 
