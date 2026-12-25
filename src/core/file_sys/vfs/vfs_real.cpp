@@ -736,12 +736,19 @@ VirtualDir RealVfsDirectory::GetParentDirectory() const {
 }
 
 VirtualDir RealVfsDirectory::CreateSubdirectory(std::string_view name) {
-    const std::string subdir_path = (path + '/').append(name);
+    // A name read from a game's files can hold "..", which must not lead out of this directory.
+    const auto subdir_path = FS::SanitizePath((path + '/').append(name));
+    if (!IsWithinRoot(FS::SanitizePath(path), subdir_path)) {
+        return nullptr;
+    }
     return base.CreateDirectory(subdir_path, perms);
 }
 
 VirtualFile RealVfsDirectory::CreateFile(std::string_view name) {
-    const std::string file_path = (path + '/').append(name);
+    const auto file_path = FS::SanitizePath((path + '/').append(name));
+    if (!IsWithinRoot(FS::SanitizePath(path), file_path)) {
+        return nullptr;
+    }
     return base.CreateFile(file_path, perms);
 }
 

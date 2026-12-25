@@ -25,6 +25,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <fmt/format.h>
 
+#include "common/fs/path_util.h"
 #include "common/hex_util.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
@@ -412,6 +413,52 @@ TEST_CASE("RomFS with a valid tree extracts", "[core][file_sys]") {
     const auto file = root->GetFileRelative("a/f");
     REQUIRE(file != nullptr);
     REQUIRE(file->ReadAllBytes() == std::vector<u8>{'h', 'i'});
+}
+
+TEST_CASE("RomFS names that lead out of the extraction directory are not written",
+          "[core][file_sys]") {
+    namespace fs = std::filesystem;
+    const auto temp =
+        fs::temp_directory_path() /
+        fmt::format("lichii-romfs-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto dump = temp / "dump";
+    REQUIRE(fs::create_directories(dump));
+    SCOPE_EXIT {
+        std::error_code ec;
+        fs::remove_all(temp, ec);
+    };
+    RealVfsFilesystem vfs;
+    const auto output =
+        vfs.OpenDirectory(Common::FS::PathToUTF8String(dump), OpenMode::ReadWrite);
+    REQUIRE(output != nullptr);
+
+    SECTION("A file") {
+        RomFSBuilder romfs;
+        romfs.AddDirectory(0, Empty, Empty, 0, "");
+        romfs.AddFile(0, Empty, "../outside", "hi");
+        CHECK_FALSE(VfsRawCopyD(ExtractRomFS(MakeFile(romfs.Build())), output));
+        CHECK_FALSE(fs::exists(temp / "outside"));
+    }
+    SECTION("A directory") {
+        RomFSBuilder romfs;
+        romfs.AddDirectory(0, Empty, 0x18, Empty, "");
+        romfs.AddDirectory(0, Empty, Empty, 0, "../outside");
+        romfs.AddFile(0x18, Empty, "f", "hi");
+        CHECK_FALSE(VfsRawCopyD(ExtractRomFS(MakeFile(romfs.Build())), output));
+        CHECK_FALSE(fs::exists(temp / "outside"));
+    }
+    SECTION("A directory whose name only starts like the extraction directory's") {
+        CHECK(output->CreateSubdirectory("../dump2") == nullptr);
+        CHECK_FALSE(fs::exists(temp / "dump2"));
+    }
+    SECTION("Names that stay inside are written") {
+        CHECK(VfsRawCopyD(ExtractRomFS(MakeFile(MakeSmallRomFS().Build())), output));
+        CHECK(fs::is_regular_file(dump / "a" / "f"));
+        CHECK(output->CreateFile("..name") != nullptr);
+        CHECK(fs::is_regular_file(dump / "..name"));
+        CHECK(output->CreateFile("a/g") != nullptr);
+        CHECK(fs::is_regular_file(dump / "a" / "g"));
+    }
 }
 
 TEST_CASE("RomFS rejects a directory that is its own sibling", "[core][file_sys]") {
