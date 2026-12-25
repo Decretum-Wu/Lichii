@@ -225,6 +225,8 @@ add_library(video_core STATIC
     renderer_vulkan/nx2_list_slots.cpp
     renderer_vulkan/nx2_list_slots.h
     renderer_vulkan/pipeline_build.h
+    renderer_vulkan/draw_params.h
+    renderer_vulkan/quad_index_table.h
     renderer_vulkan/fast_graphics_pipeline.h
     renderer_vulkan/vk_pipeline_library.cpp
     renderer_vulkan/vk_pipeline_library.h

@@ -234,6 +234,7 @@ add_executable(tests
     video_core/oot_network.cpp
     video_core/page_filter.cpp
     video_core/query_flush_race.cpp
+    video_core/quad_index_table.cpp
     video_core/query_prefix_scan.cpp
     video_core/query_stream.cpp
     video_core/pipeline_optimization.cpp
