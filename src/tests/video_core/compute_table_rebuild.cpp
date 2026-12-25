@@ -30,6 +30,7 @@
 #include "tests/video_core/vulkan_test_device.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/gpu.h"
+#include "video_core/gpu_word_reader.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_fast_draw.h"
@@ -358,4 +359,38 @@ TEST_CASE("Table entries that fill one at a time are all bound, and so is a dire
     pipeline = session->Rebuilt(pipeline);
     CHECK(BindsDirect(*pipeline));
     CHECK(BoundEntries(*pipeline) == filled);
+}
+
+TEST_CASE("A word reader follows the pages it read when they are mapped elsewhere",
+          "[video_core][compute_table_rebuild]") {
+    const auto guest = std::make_unique<Guest>();
+    auto& memory = *guest->memory;
+    VideoCommon::GpuWordReader words;
+    const auto read = [&](GPUVAddr address) {
+        words.Begin(memory);
+        return words.Read(address);
+    };
+    guest->Write(Tables + 8, 0x1111);
+    guest->Write(Lists + 8, 0x2222);
+    REQUIRE(read(Tables + 8) == 0x1111);
+    guest->Write(Tables + 8, 0x3333);
+    REQUIRE(read(Tables + 8) == 0x3333);
+    REQUIRE(read(Tables + 0xffc) == memory.Read<u64>(Tables + 0xffc));
+
+    const auto map = [&](GPUVAddr backed_by) {
+        memory.Map(Tables, 0x10000 + (backed_by - Base), 0x1000, Tegra::PTEKind::PITCH, false);
+    };
+    map(Lists);
+    REQUIRE(read(Tables + 8) == 0x2222);
+
+    memory.Unmap(Tables, 0x1000);
+    REQUIRE_FALSE(read(Tables + 8));
+    REQUIRE_FALSE(read(Tables - 4));
+    REQUIRE_FALSE(words.IsMapped(Tables));
+    REQUIRE(words.IsMapped(Tables - 1));
+    REQUIRE_FALSE(read(~u64{} - 7));
+    REQUIRE_FALSE(words.IsMapped(~u64{}));
+
+    map(Tables);
+    REQUIRE(read(Tables + 8) == 0x3333);
 }

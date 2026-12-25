@@ -32,6 +32,7 @@
 #include "shader_recompiler/object_pool.h"
 #include "shader_recompiler/profile.h"
 #include "video_core/engines/maxwell_3d.h"
+#include "video_core/gpu_word_reader.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/bounded_store.h"
 #include "video_core/renderer_vulkan/async_draw_policy.h"
@@ -403,7 +404,7 @@ private:
     /// Releases the pools' contents and keeps a few for later builds
     void ReturnPools(std::shared_ptr<ShaderPools> pools);
 
-    [[nodiscard]] bool StaleNullPointerSlot(const ComputePipelineCacheEntry& entry) const;
+    [[nodiscard]] bool StaleNullPointerSlot(const ComputePipelineCacheEntry& entry);
     /// The lookup key of the current dispatch's pipeline.
     [[nodiscard]] ComputePipelineLookupKey DispatchLookupKey(
         const ComputePipelineCacheKey& key) const;
@@ -549,6 +550,8 @@ private:
     u64 translated_again{};   ///< Evicted pipelines translated again since the last eviction
 
     ::Common::unordered_map<ComputePipelineLookupKey, ComputePipelineCacheEntry> compute_cache;
+    /// Reads the pointers StaleNullPointerSlot looks for at every dispatch
+    VideoCommon::GpuWordReader dispatch_words;
     /// Replaced compute pipelines, destroyed once the GPU and their queued build are done with
     /// them (tick, pipeline)
     std::deque<std::pair<u64, std::unique_ptr<ComputePipeline>>> retired_compute_pipelines;

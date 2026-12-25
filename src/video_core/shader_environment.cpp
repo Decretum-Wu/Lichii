@@ -80,13 +80,16 @@ static std::vector<std::pair<u32, u32>> NullStoragePointerSlots(
     return slots;
 }
 
+bool IsMappedStoragePointer(const Tegra::MemoryManager& gpu_memory, GPUVAddr address) {
+    return address != 0 && gpu_memory.IsWithinGPUAddressRange(address) &&
+           gpu_memory.IsFullyMappedRange(address, 1);
+}
+
 bool StoragePointerTableEntryMapped(const Tegra::MemoryManager& gpu_memory, GPUVAddr entry) {
     if (!gpu_memory.IsFullyMappedRange(entry, sizeof(u64))) {
         return false;
     }
-    const GPUVAddr address = gpu_memory.Read<u64>(entry);
-    return address != 0 && gpu_memory.IsWithinGPUAddressRange(address) &&
-           gpu_memory.IsFullyMappedRange(address, 1);
+    return IsMappedStoragePointer(gpu_memory, gpu_memory.Read<u64>(entry));
 }
 
 // Pointer-table entries that held no mapped address when the program was translated. The game

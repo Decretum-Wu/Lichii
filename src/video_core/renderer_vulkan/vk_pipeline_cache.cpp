@@ -1403,28 +1403,28 @@ ComputePipeline* ComputePipelineCacheEntry::Get(bool native, GPUVAddr address,
 
 constexpr u32 MaxComputeRebuilds = 4;
 
-bool PipelineCache::StaleNullPointerSlot(const ComputePipelineCacheEntry& entry) const {
+bool PipelineCache::StaleNullPointerSlot(const ComputePipelineCacheEntry& entry) {
     const auto& qmd{kepler_compute->launch_description};
-    for (const auto& [index, offset] : entry.null_pointer_slots) {
+    dispatch_words.Begin(*gpu_memory);
+    const auto read_slot = [&](u32 index, u32 offset) -> std::optional<GPUVAddr> {
         if (index >= qmd.const_buffer_config.size() ||
             ((qmd.const_buffer_enable_mask >> index) & 1) == 0) {
-            continue;
+            return std::nullopt;
         }
         const auto& cbuf{qmd.const_buffer_config[index]};
         if (offset + sizeof(u64) > cbuf.size) {
-            continue; // The translator reads past the bound size as zero, too
+            return std::nullopt; // The translator reads past the bound size as zero, too
         }
-        const GPUVAddr slot{cbuf.Address() + offset};
-        if (!gpu_memory->IsFullyMappedRange(slot, sizeof(u64))) {
-            continue;
-        }
-        const GPUVAddr address{gpu_memory->Read<u64>(slot)};
-        if (address != 0 && gpu_memory->IsWithinGPUAddressRange(address) &&
-            gpu_memory->IsFullyMappedRange(address, 1)) {
+        return dispatch_words.Read(cbuf.Address() + offset);
+    };
+    for (const auto& [index, offset] : entry.null_pointer_slots) {
+        const auto address{read_slot(index, offset)};
+        if (address && VideoCommon::IsMappedStoragePointer(*gpu_memory, *address)) {
             LOG_INFO(Render_Vulkan,
                      "Rebuilding compute program {:#x}: c{}[{:#x}] was null at translation and "
                      "now points to {:#x}",
-                     kepler_compute->regs.code_loc.Address() + qmd.program_start, index, offset, address);
+                     kepler_compute->regs.code_loc.Address() + qmd.program_start, index, offset,
+                     *address);
             return true;
         }
     }
@@ -1432,27 +1432,17 @@ bool PipelineCache::StaleNullPointerSlot(const ComputePipelineCacheEntry& entry)
         const u32 index{static_cast<u32>((key >> 32) & 0xff)};
         const u32 offset{static_cast<u32>(key)};
         const u32 indirect{static_cast<u32>((key >> 40) & 0x3fffff)};
-        if (index >= qmd.const_buffer_config.size() ||
-            ((qmd.const_buffer_enable_mask >> index) & 1) == 0) {
+        const auto table{read_slot(index, offset)};
+        if (!table || *table == 0 || !dispatch_words.IsMapped(*table)) {
             continue;
         }
-        const auto& cbuf{qmd.const_buffer_config[index]};
-        if (offset + sizeof(u64) > cbuf.size) {
-            continue;
-        }
-        const GPUVAddr slot{cbuf.Address() + offset};
-        if (!gpu_memory->IsFullyMappedRange(slot, sizeof(u64))) {
-            continue;
-        }
-        const GPUVAddr table{gpu_memory->Read<u64>(slot)};
-        if (table != 0 && gpu_memory->IsWithinGPUAddressRange(table) &&
-            gpu_memory->IsFullyMappedRange(table, 1) &&
-            VideoCommon::StoragePointerTableEntryMapped(*gpu_memory, table + indirect)) {
+        const auto address{dispatch_words.Read(*table + indirect)};
+        if (address && VideoCommon::IsMappedStoragePointer(*gpu_memory, *address)) {
             LOG_INFO(Render_Vulkan,
                      "Rebuilding compute program {:#x}: c{}[{:#x}] table entry {:#x} held no "
                      "buffer at translation and now points to {:#x}",
                      kepler_compute->regs.code_loc.Address() + qmd.program_start, index, offset,
-                     indirect, gpu_memory->Read<u64>(table + indirect));
+                     indirect, *address);
             return true;
         }
     }

@@ -47,6 +47,10 @@ struct DetachedShaderStateRequired final : std::exception {
     }
 };
 
+/// Whether a storage buffer pointer the guest holds points to mapped memory
+[[nodiscard]] bool IsMappedStoragePointer(const Tegra::MemoryManager& gpu_memory,
+                                          GPUVAddr address);
+
 /// Whether the pointer-table entry at `entry` holds a mapped address, as translation classifies a
 /// table entry (GenericEnvironment::IsCbufIndirectStorageBufferPointer)
 [[nodiscard]] bool StoragePointerTableEntryMapped(const Tegra::MemoryManager& gpu_memory,

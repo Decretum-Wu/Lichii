@@ -117,6 +117,7 @@ add_library(video_core STATIC
     gpu_timestamp.h
     gpu_split.cpp
     gpu_split.h
+    gpu_word_reader.h
     gpu_thread.cpp
     gpu_thread.h
     gpu_trace/map_log.h
