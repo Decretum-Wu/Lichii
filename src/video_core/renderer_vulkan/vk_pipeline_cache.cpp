@@ -2161,8 +2161,8 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
     std::vector<ComputePrebuildEntry> deferred_compute;
     const auto make_compute_prebuild = [&records](const ComputePipelineCacheKey& key,
                                                   const std::vector<size_t>& indices,
-                                                  bool older_used, u8 age) {
-        ComputePrebuildEntry entry{.key = key, .older_used = older_used, .age = age};
+                                                  bool is_older_used, u8 age) {
+        ComputePrebuildEntry entry{.key = key, .older_used = is_older_used, .age = age};
         entry.records.reserve(indices.size());
         for (const size_t index : indices) {
             const CacheV2::LogRecord& record = *records[index];
