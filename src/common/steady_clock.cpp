@@ -73,4 +73,18 @@ RealTimeClock::time_point RealTimeClock::Now() noexcept {
 #endif
 }
 
+std::chrono::nanoseconds HostSuspendedTime() noexcept {
+#ifdef __linux__
+    // Both count from boot, but only CLOCK_BOOTTIME goes on while the host sleeps.
+    timespec awake{};
+    timespec total{};
+    clock_gettime(CLOCK_MONOTONIC, &awake);
+    clock_gettime(CLOCK_BOOTTIME, &total);
+    return std::chrono::seconds{total.tv_sec - awake.tv_sec} +
+           std::chrono::nanoseconds{total.tv_nsec - awake.tv_nsec};
+#else
+    return {};
+#endif
+}
+
 }; // namespace Common

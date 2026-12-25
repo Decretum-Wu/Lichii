@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <chrono>
+#include <memory>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "common/uuid.h"
+#include "core/core_timing.h"
+#include "core/hle/kernel/k_shared_memory.h"
+#include "core/hle/service/psc/time/manager.h"
+#include "core/hle/service/psc/time/service_manager.h"
+#include "core/hle/service/server_manager.h"
+#include "tests/audio_core/sysmix_test_context.h"
+
+using namespace Service::PSC::Time;
+
+TEST_CASE("The clocks that a game reads move over the time that the host slept", "[core][time]") {
+    using namespace std::chrono_literals;
+
+    SysmixTests::Context context;
+    auto& system = context.system;
+    Service::ServerManager server{system};
+    server.SkipLoop();
+    const auto time = std::make_shared<TimeManager>(system);
+    ServiceManager service{system, time, &server};
+
+    const auto& shared = *reinterpret_cast<const SharedMemoryStruct*>(
+        system.Kernel().GetTimeSharedMem().GetPointer());
+    const auto read = [](const auto& entry) { return entry.m_value[entry.m_counter % 2]; };
+
+    const auto source_id = Common::UUID::MakeRandomWithSeed(1);
+    constexpr s64 before = std::chrono::nanoseconds{1000h}.count();
+    constexpr s64 after = before + std::chrono::nanoseconds{10min}.count();
+    REQUIRE(service.SetupStandardSteadyClockCore(false, source_id, before, 0, 0).IsSuccess());
+    REQUIRE(read(shared.steady_time_points).time_point == before);
+    REQUIRE(read(shared.continuous_adjustment_time_points).lower == before);
+    const u64 ticks = system.CoreTiming().GetClockTicks();
+
+    SECTION("A sleep moves both of them at once") {
+        service.StepStandardSteadyClockBaseTime(after);
+
+        const auto adjustment = read(shared.continuous_adjustment_time_points);
+        CHECK(read(shared.steady_time_points).time_point == after);
+        CHECK(adjustment.lower == after);
+        CHECK(adjustment.upper == after);
+        CHECK(adjustment.diff_scale == 0);
+        CHECK(adjustment.clock_source_id == source_id);
+    }
+
+    SECTION("The regular update still closes a gap slowly") {
+        REQUIRE(service.SetStandardSteadyClockBaseTime(after).IsSuccess());
+
+        const auto adjustment = read(shared.continuous_adjustment_time_points);
+        CHECK(read(shared.steady_time_points).time_point == after);
+        CHECK(adjustment.lower == before);
+        CHECK(adjustment.upper == after);
+        CHECK(adjustment.diff_scale == 55);
+    }
+
+    SECTION("A sleep never moves them back") {
+        service.StepStandardSteadyClockBaseTime(before - 1);
+
+        CHECK(read(shared.steady_time_points).time_point == before);
+        CHECK(read(shared.continuous_adjustment_time_points).lower == before);
+    }
+
+    CHECK(system.CoreTiming().GetClockTicks() == ticks);
+}

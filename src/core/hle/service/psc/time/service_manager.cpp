@@ -231,6 +231,19 @@ Result ServiceManager::SetStandardSteadyClockBaseTime(s64 base_time) {
     R_SUCCEED();
 }
 
+void ServiceManager::StepStandardSteadyClockBaseTime(s64 base_time) {
+    SetStandardSteadyClockBaseTime(base_time);
+
+    ContinuousAdjustmentTimePoint time_point{};
+    m_steady_clock.GetContinuousAdjustment(time_point);
+    if (time_point.upper <= time_point.lower) {
+        return;
+    }
+    m_steady_clock.SetContinuousAdjustment(time_point.clock_source_id, time_point.upper);
+    m_steady_clock.GetContinuousAdjustment(time_point);
+    m_shared_memory.SetContinuousAdjustment(time_point);
+}
+
 Result ServiceManager::GetClosestAlarmUpdatedEvent(
     OutCopyHandle<Kernel::KReadableEvent> out_event) {
     LOG_DEBUG(Service_Time, "called.");

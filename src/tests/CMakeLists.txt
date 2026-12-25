@@ -52,6 +52,7 @@ add_executable(tests
     core/mii_model.cpp
     core/address_space.cpp
     core/nx2_streamplay.cpp
+    core/steady_clock_base_time.cpp
     core/nx2_gpu_only_regions.cpp
     core/nx2_decoder_image_pool.cpp
     core/nx2_hdr_notifications.cpp
