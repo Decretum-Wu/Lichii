@@ -68,12 +68,16 @@ add_executable(tests
     core/nx2_debug_server.cpp
     core/nx2_zip.cpp
     core/nx2_bug_bundle_order.cpp
+    core/nx2_freeze_watch.cpp
+    core/nx2_report_parts.cpp
+    core/nx2_report_text.cpp
     core/nx2_frames_ahead.cpp
     core/nx2_present_pacer.cpp
     core/nx2_present_queue.cpp
     core/nx2_syncpoint_allocator.cpp
     core/nvdrv_syncpoint_complete.cpp
     core/nvmap_device_share.cpp
+    core/nx2_closed_session_mappings.cpp
     core/nx2_fence_action.cpp
     core/nx2_frame_interval.cpp
     core/ldn_lan_protocol.cpp
@@ -104,6 +108,7 @@ add_executable(tests
     video_core/padded_square.cpp
     audio_core/batch_decoder.cpp
     audio_core/adpcm_decode.cpp
+    audio_core/renderer_revision.cpp
     audio_core/resample.cpp
     audio_core/microphone.cpp
     audio_core/hardware_audio_codec.cpp
@@ -125,6 +130,9 @@ add_executable(tests
     core/builtin_font_glyphs.cpp
     core/parser_regressions.cpp
     core/error_applet_code.cpp
+    core/frontend_applet_launch.cpp
+    core/guest_service_stop.cpp
+    core/nx2_web_applet.cpp
     core/swkbd_config_140010.cpp
     core/system_test_context.cpp
     core/system_test_context.h
@@ -162,6 +170,7 @@ add_executable(tests
     core/ncz_decompressor.cpp
     core/ncz_io_guards.cpp
     core/ncz_container.cpp
+    scratch_cache_dir.cpp
     core/compressed_storage.cpp
     core/file_sys_parsers.cpp
     core/nca_header_authentication.cpp
@@ -241,6 +250,7 @@ add_executable(tests
     video_core/split_fence_wait.cpp
     video_core/nx2_written_pages.cpp
     video_core/command_snapshot_suspensions.cpp
+    video_core/nx2_list_slot_reads.cpp
     video_core/render_follower_sessions.cpp
     video_core/safe_command_reads.cpp
     video_core/pending_maps.cpp
@@ -250,6 +260,7 @@ add_executable(tests
     video_core/nx2_fast_draw_landing.cpp
     hid_core/emulated_controller_config.cpp
     hid_core/emulated_controller_devices.cpp
+    hid_core/gesture_sampling.cpp
     hid_core/emulated_controller_overlay.cpp
     hid_core/joycon2_pair.cpp
     hid_core/jcms.cpp
@@ -277,11 +288,13 @@ add_executable(tests
     video_core/ampere_tennis_i2f.cpp
     video_core/ampere_tennis_tessellation.cpp
     video_core/ampere_stage_buffer_output.cpp
+    video_core/per_pixel_image_scale.cpp
     video_core/pipeline_cache_files.cpp
     video_core/shader_cache_v2.cpp
     video_core/evicted_pointer_slots.cpp
     video_core/shader_cache_v2_programs.cpp
     video_core/shader_cache_v2_driver.cpp
+    video_core/vulkan_physical_device_enumeration.cpp
     video_core/vulkan_pipeline_binaries.cpp
     video_core/vulkan_push_descriptor_limit.cpp
     video_core/vulkan_buffer_oom.cpp
@@ -290,6 +303,7 @@ add_executable(tests
     video_core/vk_staging_buffer_pool.cpp
     video_core/vk_typeless_storage_view.cpp
     video_core/vk_framebuffer_clear.cpp
+    video_core/vk_upload_staging_memory.cpp
     video_core/pipeline_layout_cache.cpp
     video_core/shader_precache.cpp
     video_core/shader_object_pool.cpp
@@ -331,6 +345,9 @@ add_executable(tests
     common/fixed_string_buffer.cpp
     common/fs_iterate.cpp
     common/fs_utf8_path.cpp
+    common/crash_record.cpp
+    frontend_common/automatic_report.cpp
+    frontend_common/bug_report_upload.cpp
     frontend_common/install_keys.cpp
     frontend_common/play_time.cpp
     common/game_presets.cpp
@@ -367,6 +384,7 @@ add_executable(tests
     core/nup_convert.cpp
     core/nup_writer.cpp
     core/launch_params.cpp
+    core/loose_romfs.cpp
     core/nup_metadata.cpp
     core/nup_read_bench.cpp
     core/nup_zstd_read.cpp
@@ -403,6 +421,7 @@ add_executable(tests
     video_core/vp9_range_encoder.cpp
     video_core/nx2_gpu_mapping.cpp
     video_core/vertex_repack.cpp
+    video_core/vk_texel_buffer_format.cpp
     video_core/vk_texel_buffer_range.cpp
     video_core/ampere_lowering.cpp
     video_core/ampere_register_pressure.cpp
@@ -412,6 +431,7 @@ add_executable(tests
     video_core/ampere_i2f.cpp
     video_core/ampere_gradient.cpp
     video_core/ampere_returns.cpp
+    video_core/ampere_guarded_bindless_cbuf.cpp
     video_core/ampere_guarded_ulea.cpp
     video_core/ampere_compute_lowering.cpp
     video_core/ampere_store_zero_wide.cpp
@@ -443,6 +463,7 @@ add_executable(tests
     video_core/stale_pages.cpp
     input_common/amiibo_files.cpp
     input_common/calibration_configuration_job.cpp
+    input_common/keyboard_bound_key.cpp
     input_common/udp_release.cpp
     input_common/joycon2link_direct_senders.cpp
 )
@@ -464,6 +485,7 @@ add_executable(ncz_tests
     core/ncz_cache.cpp
     core/ncz_decompressor.cpp
     core/ncz_io_guards.cpp
+    scratch_cache_dir.cpp
     ../core/crypto/ncz_cache.cpp
     ../core/crypto/ncz_decompressor.cpp
     ../core/crypto/aes_util.cpp
@@ -484,6 +506,14 @@ target_link_libraries(syncpoint_publication_tests PRIVATE common Catch2::Catch2W
     ${PLATFORM_LIBRARIES} Threads::Threads)
 add_test(NAME syncpoint_publication_tests COMMAND syncpoint_publication_tests)
 
+add_executable(discord_ipc_tests
+    qt_common/discord_ipc.cpp
+    ../qt_common/discord/ipc/discord_ipc.cpp
+    ../qt_common/discord/ipc/discord_socket.cpp)
+target_link_libraries(discord_ipc_tests PRIVATE common nlohmann_json::nlohmann_json
+    Catch2::Catch2WithMain ${PLATFORM_LIBRARIES} Threads::Threads)
+add_test(NAME discord_ipc_tests COMMAND discord_ipc_tests)
+
 add_executable(texture_conversion_oom_tests
     video_core/texture_conversion_oom.cpp
     ../video_core/textures/astc.cpp
@@ -495,10 +525,13 @@ add_test(NAME texture_conversion_oom_tests COMMAND texture_conversion_oom_tests)
 
 if (TARGET dynarmic::dynarmic)
     target_sources(tests PRIVATE core/jit_rsqrt_estimate.cpp)
-    target_sources(tests PRIVATE core/jit_block_links.cpp core/jit_codegen_options.cpp
+    target_sources(tests PRIVATE core/host_cpu_features.cpp core/jit_block_links.cpp
+        core/jit_codegen_options.cpp
         core/jit_recip_estimate.cpp
+        core/jit_fp_memory.cpp
         core/jit_fp_to_fixed.cpp
-        core/jit_ordered_loads.cpp core/jit_round_int.cpp core/jit_vector_round_int16.cpp
+        core/jit_ordered_loads.cpp core/jit_round_int.cpp core/jit_scalar_ops.cpp
+        core/jit_vector_round_int16.cpp
         core/window_trace.cpp)
     target_link_libraries(tests PRIVATE dynarmic::dynarmic)
     target_sources(tests PRIVATE core/jit_fp_branch.cpp)
@@ -616,6 +649,14 @@ add_executable(profile_migration_tests
 target_link_libraries(profile_migration_tests PRIVATE common Catch2::Catch2WithMain)
 add_test(NAME profile_migration_tests COMMAND profile_migration_tests)
 
+if (WIN32 OR APPLE OR LINUX)
+    add_executable(save_recovery_tests
+        frontend_common/save_recovery.cpp
+        ../frontend_common/save_recovery.cpp)
+    target_link_libraries(save_recovery_tests PRIVATE Catch2::Catch2WithMain)
+    add_test(NAME save_recovery_tests COMMAND save_recovery_tests)
+endif()
+
 add_executable(ryujinx_save_link_tests common/ryujinx_save_link.cpp)
 target_link_libraries(ryujinx_save_link_tests PRIVATE common Catch2::Catch2WithMain)
 add_test(NAME ryujinx_save_link_tests COMMAND ryujinx_save_link_tests)
@@ -715,6 +756,7 @@ add_test(NAME shader_jobs_tests COMMAND shader_jobs_tests)
 # -DCMAKE_C_FLAGS=-fsanitize=thread -DCMAKE_CXX_FLAGS=-fsanitize=thread, then build and run
 # shader_translation_tests.
 add_executable(shader_translation_tests
+    video_core/ampere_outlaws_forms.cpp
     video_core/constant_buffer_binding_bound.cpp
     video_core/maxwell_half_rounding.cpp
     video_core/sparse_gather_operands.cpp
@@ -723,6 +765,7 @@ add_executable(shader_translation_tests
     video_core/stage_translation.cpp
     video_core/tcs_invocation_id.cpp
     video_core/undeclared_resource_access.cpp
+    ../video_core/nx2_refused_shaders.cpp
     ../video_core/shader_jobs.cpp
     video_core/texture_handle_program_depth.cpp
     video_core/storage_atomic_exchange64.cpp
@@ -787,6 +830,12 @@ if (NOT ANDROID)
 endif()
 
 target_sources(shader_translation_tests PRIVATE video_core/isberd_register_index.cpp)
+
+# Crashes on purpose for common/crash_record.cpp.
+add_executable(crash_helper common/crash_helper.cpp)
+target_link_libraries(crash_helper PRIVATE common ${PLATFORM_LIBRARIES})
+target_compile_definitions(tests PRIVATE CRASH_HELPER="$<TARGET_FILE:crash_helper>")
+add_dependencies(tests crash_helper)
 
 # needed for vma
 if (NOT MSVC)

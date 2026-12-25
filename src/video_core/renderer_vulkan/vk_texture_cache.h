@@ -107,11 +107,19 @@ public:
                                  ComputePassDescriptorQueue& compute_pass_descriptor_queue);
     ~TextureCacheRuntime();
 
+    /// Tests throw from it, as a lack of host memory would, before the group of layers of a batched
+    /// transcode that starts at this layer.
+    void (*before_transcode_group)(u32 first_layer){};
+
     void Finish();
 
+    /// Throws std::bad_alloc when the device has no memory for it.
     StagingBufferRef UploadStagingBuffer(size_t size, bool deferred = false);
 
     StagingBufferRef DownloadStagingBuffer(size_t size, bool deferred = false);
+
+    /// A deferred one, or nothing when there is no memory for it.
+    std::optional<StagingBufferRef> TryDownloadStagingBuffer(size_t size);
 
     void FreeDeferredStagingBuffer(StagingBufferRef& ref);
 
@@ -357,16 +365,26 @@ public:
     Scheduler& scheduler;
     MemoryAllocator& memory_allocator;
     StagingBufferPool& staging_buffer_pool;
+    StagingFailureLog upload_failure_log;
     BlitImageHelper& blit_image_helper;
     RenderPassCache& render_pass_cache;
     DescriptorPool& descriptor_pool;
     ComputePassDescriptorQueue& compute_pass_descriptor_queue;
 
+    // Render-sized motion scratch, shared by DLSS and FSR 3.1.
+    struct ReducedMotion {
+        vk::Image image;
+        vk::ImageView view;
+        std::array<u32, 2> size{};
+    } reduced_motion;
+    bool ReduceMotion(ImageView& motion, std::array<u32, 2> size);
+
     /// FSR 3.1 in place of a DLSS evaluation (TemporalUpscale), created on first use.
     bool UpscaleWithFsr3(Framebuffer* dst_framebuffer, ImageView& input_color,
                          ImageView& motion_vectors, ImageView& depth,
                          std::array<u32, 2> render_size, std::array<f32, 2> jitter,
-                         std::array<f32, 2> motion_scale, bool preserve_native);
+                         std::array<f32, 2> motion_scale, bool preserve_native,
+                         bool output_motion);
     std::unique_ptr<Fsr3Upscaler> fsr3_upscaler;
     bool fsr3_unsupported{};
     /// The backend that last drew a DLSS replacement and why, so each change is logged once.
@@ -393,7 +411,8 @@ public:
     bool UpscaleWithDlss(Framebuffer* dst_framebuffer, ImageView& input_color,
                          ImageView& motion_vectors, ImageView& depth,
                          std::array<u32, 2> render_size, std::array<f32, 2> jitter,
-                         std::array<f32, 2> motion_scale, bool reset, bool preserve_native);
+                         std::array<f32, 2> motion_scale, bool reset, bool preserve_native,
+                         bool output_motion);
     std::unique_ptr<StreamlineDlssUpscaler> dlss_upscaler;
     bool dlss_unsupported{};
 #endif
@@ -489,6 +508,7 @@ public:
     struct ColorFeedbackSnapshot {
         vk::Image image;
         vk::ImageView view;
+        VkFormat format;
         VideoCommon::Extent3D size;
         VkComponentMapping swizzle;
         u64 tick{};
@@ -636,6 +656,11 @@ public:
     /// matches what pipelines were built for.
     [[nodiscard]] bool MissesAttachment() const noexcept {
         return misses_attachment;
+    }
+
+    /// Its render pass resolves the MSAA color attachments (tilers).
+    [[nodiscard]] bool ResolvesColor() const noexcept {
+        return render_pass_key.resolve_color;
     }
 
     [[nodiscard]] bool DiscardsMsaaColor() const noexcept {

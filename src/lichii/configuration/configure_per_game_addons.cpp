@@ -24,6 +24,8 @@
 #include <QTimer>
 #include <QTreeView>
 
+#include <QStringList>
+
 #include "common/common_types.h"
 #include "configuration/addon/mod_select_dialog.h"
 #include "core/core.h"
@@ -291,8 +293,25 @@ void ConfigurePerGameAddons::AddonDeleteRequested(QList<QModelIndex> selected) {
     if (prompt.exec() != QMessageBox::Yes)
         return;
 
+    QStringList failed;
     for (const QModelIndex& index : filtered) {
-        std::filesystem::remove_all(index.data(PATCH_LOCATION).toString().toStdString());
+        std::error_code ec;
+        std::filesystem::remove_all(index.data(PATCH_LOCATION).toString().toStdString(), ec);
+        if (ec)
+            failed << index.data().toString();
+    }
+
+    if (!failed.empty()) {
+        QtCommon::Frontend::Warning(
+            tr("Some add-ons could not be deleted"),
+            tr("Failed to delete the following add-ons:\n%1\n\nCheck that no other program is "
+               "using them and try again.")
+                .arg(failed.join(QStringLiteral("\n"))));
+        item_model->removeRows(0, item_model->rowCount());
+        list_items.clear();
+        LoadConfiguration();
+        UISettings::values.is_game_list_reload_pending.exchange(true);
+        return;
     }
 
     QtCommon::Frontend::Success(tr("Successfully deleted"),
