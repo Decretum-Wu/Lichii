@@ -305,9 +305,13 @@ void TimeWorker::ThreadFunc(std::stop_token stop_token) {
             // The guest's counter can stand still while the host sleeps, and stays as it is. Only
             // the console's clock follows the host's.
             const s64 previous_base{m_steady_clock_resource.GetTime()};
-            m_steady_clock_resource.UpdateTime();
+            if (m_steady_clock_resource.UpdateTime().IsError()) {
+                // Reading the host's time took too long. Try again.
+                m_host_resumed->Signal(m_system.Kernel());
+                break;
+            }
             const s64 base{m_steady_clock_resource.GetTime()};
-            LOG_INFO(Service_Time, "The host slept: the console's clock moves by {} ms",
+            LOG_INFO(Service_Time, "The host slept: the console's clock was {} ms behind",
                      (base - previous_base) / 1'000'000);
             m_time_m->StepStandardSteadyClockBaseTime(base);
             break;

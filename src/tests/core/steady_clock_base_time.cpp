@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/cpu_features.h"
 #include "common/uuid.h"
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_shared_memory.h"
@@ -36,7 +37,9 @@ TEST_CASE("The clocks that a game reads move over the time that the host slept",
     REQUIRE(service.SetupStandardSteadyClockCore(false, source_id, before, 0, 0).IsSuccess());
     REQUIRE(read(shared.steady_time_points).time_point == before);
     REQUIRE(read(shared.continuous_adjustment_time_points).lower == before);
-    const u64 ticks = system.CoreTiming().GetClockTicks();
+    // The game reads the clock from memory, so the service hasn't seen this time pass.
+    system.CoreTiming().AddTicks(120 * Common::WallClock::CPUTickFreq);
+    u64 ticks = system.CoreTiming().GetClockTicks();
 
     SECTION("A sleep moves both of them at once") {
         service.StepStandardSteadyClockBaseTime(after);
@@ -60,10 +63,23 @@ TEST_CASE("The clocks that a game reads move over the time that the host slept",
     }
 
     SECTION("A sleep never moves them back") {
-        service.StepStandardSteadyClockBaseTime(before - 1);
+        service.StepStandardSteadyClockBaseTime(before - std::chrono::nanoseconds{30s}.count());
 
         CHECK(read(shared.steady_time_points).time_point == before);
         CHECK(read(shared.continuous_adjustment_time_points).lower == before);
+    }
+
+    SECTION("A sleep never moves them back after a regular update that kept them in place") {
+        constexpr s64 earlier = before - std::chrono::nanoseconds{30s}.count();
+        REQUIRE(service.SetStandardSteadyClockBaseTime(before).IsSuccess());
+        REQUIRE(service.SetStandardSteadyClockBaseTime(earlier).IsSuccess());
+        REQUIRE(read(shared.steady_time_points).time_point == before);
+
+        system.CoreTiming().AddTicks(120 * Common::WallClock::CPUTickFreq);
+        ticks = system.CoreTiming().GetClockTicks();
+        service.StepStandardSteadyClockBaseTime(earlier);
+
+        CHECK(read(shared.steady_time_points).time_point == before);
     }
 
     CHECK(system.CoreTiming().GetClockTicks() == ticks);
