@@ -196,6 +196,10 @@ public:
 
     bool DropAction(QDropEvent* event);
     void AcceptDropEvent(QDropEvent* event);
+    /// Whether nothing (a boot, a dialog, closing) is in the way of OpenFile.
+    [[nodiscard]] bool CanOpenFile() const;
+    /// Boots a game, or loads an amiibo while one runs, from a dropped or opened file.
+    void OpenFile(const QString& filename);
 
     std::filesystem::path GetShortcutPath(QtCommon::Game::ShortcutTarget target);
 

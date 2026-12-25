@@ -2545,6 +2545,8 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
         table = visit_table.get();
     }
     bool has_blacklisted = false;
+    // Images that another view of the draw keeps at the guest's resolution
+    boost::container::small_vector<ImageId, 4> guest_scale_images;
     do {
         has_deleted_images = false;
         if (blacklist) {
@@ -2597,8 +2599,21 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
                         continue;
                     }
                     auto& image = slot_images[image_view.image_id];
-                    has_blacklisted |= ScaleDown(image);
+                    if (ScaleDown(image)) {
+                        has_blacklisted = true;
+                        guest_scale_images.push_back(image_view.image_id);
+                    }
                     image.scale_rating = 0;
+                } else if (view.follow_targets && view.id != NULL_IMAGE_VIEW_ID) {
+                    const ImageId image_id = slot_image_views[view.id].image_id;
+                    if (image_id == NULL_IMAGE_ID) {
+                        continue;
+                    }
+                    auto& image = slot_images[image_id];
+                    const bool scales =
+                        is_rescaling && ImageCanRescale(image) &&
+                        std::ranges::find(guest_scale_images, image_id) == guest_scale_images.end();
+                    has_blacklisted |= scales ? ScaleUp(image) : ScaleDown(image);
                 }
             }
         }
@@ -3130,15 +3145,15 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear, u32 clear_layers, u32 b
     }
 
     rt_active_mask = 0;
-    has_a2b10g10r10_color_rt = false;
+    has_copied_color_rt = false;
     rt_image_id = {};
     for (size_t i = 0; i < rt_image_id.size(); ++i) {
         if (ImageViewId const view = render_targets.color_buffer_ids[i]; view) {
             rt_active_mask |= 1u << i;
             const auto& view_obj = slot_image_views[view];
             rt_image_id[i] = view_obj.image_id;
-            has_a2b10g10r10_color_rt |=
-                view_obj.format == VideoCore::Surface::PixelFormat::A2B10G10R10_UNORM;
+            has_copied_color_rt |=
+                CopiesColorFeedback(view_obj.format, Settings::GetCurrentProgramID());
         }
     }
     if (depth_buffer_id) {
@@ -7869,7 +7884,7 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     detach_views(image.alternate_image_view_ids);
     if (any_rt_dirty) {
         dirty[Dirty::RenderTargets] = true;
-        has_a2b10g10r10_color_rt = false;
+        has_copied_color_rt = false;
     }
 
     for (const AliasedImage& alias : image.aliased_images) {

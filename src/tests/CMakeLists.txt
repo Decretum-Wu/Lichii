@@ -108,6 +108,7 @@ add_executable(tests
     video_core/padded_square.cpp
     audio_core/batch_decoder.cpp
     audio_core/adpcm_decode.cpp
+    audio_core/renderer_revision.cpp
     audio_core/resample.cpp
     audio_core/microphone.cpp
     audio_core/hardware_audio_codec.cpp
@@ -169,6 +170,7 @@ add_executable(tests
     core/ncz_decompressor.cpp
     core/ncz_io_guards.cpp
     core/ncz_container.cpp
+    scratch_cache_dir.cpp
     core/compressed_storage.cpp
     core/file_sys_parsers.cpp
     core/nca_header_authentication.cpp
@@ -257,6 +259,7 @@ add_executable(tests
     video_core/nx2_fast_draw_landing.cpp
     hid_core/emulated_controller_config.cpp
     hid_core/emulated_controller_devices.cpp
+    hid_core/gesture_sampling.cpp
     hid_core/emulated_controller_overlay.cpp
     hid_core/joycon2_pair.cpp
     hid_core/jcms.cpp
@@ -284,11 +287,13 @@ add_executable(tests
     video_core/ampere_tennis_i2f.cpp
     video_core/ampere_tennis_tessellation.cpp
     video_core/ampere_stage_buffer_output.cpp
+    video_core/per_pixel_image_scale.cpp
     video_core/pipeline_cache_files.cpp
     video_core/shader_cache_v2.cpp
     video_core/evicted_pointer_slots.cpp
     video_core/shader_cache_v2_programs.cpp
     video_core/shader_cache_v2_driver.cpp
+    video_core/vulkan_physical_device_enumeration.cpp
     video_core/vulkan_pipeline_binaries.cpp
     video_core/vulkan_push_descriptor_limit.cpp
     video_core/vulkan_buffer_oom.cpp
@@ -297,6 +302,7 @@ add_executable(tests
     video_core/vk_staging_buffer_pool.cpp
     video_core/vk_typeless_storage_view.cpp
     video_core/vk_framebuffer_clear.cpp
+    video_core/vk_upload_staging_memory.cpp
     video_core/pipeline_layout_cache.cpp
     video_core/shader_precache.cpp
     video_core/shader_object_pool.cpp
@@ -456,6 +462,7 @@ add_executable(tests
     video_core/stale_pages.cpp
     input_common/amiibo_files.cpp
     input_common/calibration_configuration_job.cpp
+    input_common/keyboard_bound_key.cpp
     input_common/udp_release.cpp
     input_common/joycon2link_direct_senders.cpp
 )
@@ -477,6 +484,7 @@ add_executable(ncz_tests
     core/ncz_cache.cpp
     core/ncz_decompressor.cpp
     core/ncz_io_guards.cpp
+    scratch_cache_dir.cpp
     ../core/crypto/ncz_cache.cpp
     ../core/crypto/ncz_decompressor.cpp
     ../core/crypto/aes_util.cpp
@@ -637,6 +645,14 @@ add_executable(profile_migration_tests
     common/profile_migration.cpp)
 target_link_libraries(profile_migration_tests PRIVATE common Catch2::Catch2WithMain)
 add_test(NAME profile_migration_tests COMMAND profile_migration_tests)
+
+if (WIN32 OR APPLE OR LINUX)
+    add_executable(save_recovery_tests
+        frontend_common/save_recovery.cpp
+        ../frontend_common/save_recovery.cpp)
+    target_link_libraries(save_recovery_tests PRIVATE Catch2::Catch2WithMain)
+    add_test(NAME save_recovery_tests COMMAND save_recovery_tests)
+endif()
 
 add_executable(ryujinx_save_link_tests common/ryujinx_save_link.cpp)
 target_link_libraries(ryujinx_save_link_tests PRIVATE common Catch2::Catch2WithMain)

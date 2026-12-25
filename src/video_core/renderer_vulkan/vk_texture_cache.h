@@ -107,8 +107,13 @@ public:
                                  ComputePassDescriptorQueue& compute_pass_descriptor_queue);
     ~TextureCacheRuntime();
 
+    /// Tests throw from it, as a lack of host memory would, before the group of layers of a batched
+    /// transcode that starts at this layer.
+    void (*before_transcode_group)(u32 first_layer){};
+
     void Finish();
 
+    /// Throws std::bad_alloc when the device has no memory for it.
     StagingBufferRef UploadStagingBuffer(size_t size, bool deferred = false);
 
     StagingBufferRef DownloadStagingBuffer(size_t size, bool deferred = false);
@@ -360,6 +365,7 @@ public:
     Scheduler& scheduler;
     MemoryAllocator& memory_allocator;
     StagingBufferPool& staging_buffer_pool;
+    StagingFailureLog upload_failure_log;
     BlitImageHelper& blit_image_helper;
     RenderPassCache& render_pass_cache;
     DescriptorPool& descriptor_pool;
@@ -502,6 +508,7 @@ public:
     struct ColorFeedbackSnapshot {
         vk::Image image;
         vk::ImageView view;
+        VkFormat format;
         VideoCommon::Extent3D size;
         VkComponentMapping swizzle;
         u64 tick{};

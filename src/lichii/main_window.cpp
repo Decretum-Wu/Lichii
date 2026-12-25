@@ -56,6 +56,7 @@
 #include "lichii/nup_dialogs.h"
 #include "lichii/pc_trial.h"
 #include "lichii/recommended_settings_dialog.h"
+#include "lichii/save_recovery_dialog.h"
 #include "lichii/settings_transfer_dialog.h"
 #include "lichii/util/settings_archive.h"
 #include "lichii/shader_warm_dialog.h"
@@ -107,6 +108,7 @@
 #include "configuration/configure_input.h"
 #include "configuration/configure_network.h"
 #include "configuration/configure_per_game.h"
+#include "configuration/configure_profile_manager.h"
 #include "configuration/configure_tas.h"
 
 #include "util/clickable_label.h"
@@ -800,11 +802,16 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     OnCheckGraphicsBackend();
 #endif
 
-    // Check for orphaned profiles and reset profile data if necessary
-    QtCommon::Content::FixProfiles();
+    // The config decides which NAND holds the users, so they are read again now that it is loaded.
+    QtCommon::system->GetProfileManager().ResetUserSaveFile();
+    SaveRecoveryDialog::Run(this);
 
     if (Settings::values.use_dev_keys.GetValue()) {
         Core::Crypto::KeyManager::Instance().ReloadKeys();
+    }
+
+    if (QtCommon::system->GetProfileManager().UserSaveFileLocked()) {
+        ConfigureProfileManager::ShowUsersUnreadable(this);
     }
 
     std::optional<Core::LaunchParams> launch;
@@ -962,7 +969,14 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 }
 
 MainWindow::~MainWindow() {
+    // In Big Picture it watches every event, also those that deleting the launcher sends, and asks
+    // the launcher about them.
+    if (big_picture_nav != nullptr) {
+        big_picture_nav->SetEnabled(false);
+        big_picture_nav->SetGameplayActiveCallback({});
+    }
     delete bug_reporter;
+
     if (nup_cancel) {
         nup_cancel->store(true);
     }
@@ -3411,6 +3425,16 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     }
     if (boot_in_progress || close_pending || mod_store_open) {
         return;
+    }
+    // The game reads the users itself and would start over with a temporary one. Reading them here
+    // lets a launch go ahead as soon as the file can be read again.
+    if (!QtCommon::system->IsPoweredOn()) {
+        auto& profiles = QtCommon::system->GetProfileManager();
+        profiles.ResetUserSaveFile();
+        if (profiles.UserSaveFileLocked()) {
+            ConfigureProfileManager::ShowUsersUnreadable(this);
+            return;
+        }
     }
     if (whats_new_dialog) {
         whats_new_dialog->close();
@@ -9230,9 +9254,18 @@ bool MainWindow::DropAction(QDropEvent* event) {
         return false;
     }
 
-    const QMimeData* mime_data = event->mimeData();
-    const QString& filename = mime_data->urls().at(0).toLocalFile();
+    OpenFile(event->mimeData()->urls().at(0).toLocalFile());
+    return true;
+}
 
+bool MainWindow::CanOpenFile() const {
+    // boot_wait_timer runs while a game waits for the library scan. Another BootGame replaces it.
+    return isVisible() && !boot_in_progress && !boot_wait_timer.isActive() &&
+           !shutdown_game_in_progress && !close_pending && !mod_store_open &&
+           QApplication::activeModalWidget() == nullptr;
+}
+
+void MainWindow::OpenFile(const QString& filename) {
     if (emulation_running && QDir::match(AmiiboFilePatterns, QFileInfo(filename).fileName())) {
         // Amiibo
         LoadAmiibo(filename);
@@ -9243,7 +9276,6 @@ bool MainWindow::DropAction(QDropEvent* event) {
                      BootScanWait::FullScan);
         }
     }
-    return true;
 }
 
 void MainWindow::dropEvent(QDropEvent* event) {

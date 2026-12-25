@@ -239,6 +239,9 @@ struct TestRuntime {
 // Makes TestImage::UploadMemory throw bad_alloc (the upload's out-of-memory catches).
 bool g_upload_throws = false;
 
+// Lets TestImage::ScaleUp and ScaleDown change the image's scale.
+bool g_images_scale = false;
+
 struct TestImage : VideoCommon::ImageBase {
     TestImage(TestRuntime& runtime_, const VideoCommon::ImageInfo& image_info, GPUVAddr gpu_address,
               DAddr cpu_address)
@@ -330,10 +333,18 @@ struct TestImage : VideoCommon::ImageBase {
         return info.resources.levels;
     }
     bool ScaleUp(bool = false) {
-        return false;
+        if (!g_images_scale || True(flags & VideoCommon::ImageFlagBits::Rescaled)) {
+            return false;
+        }
+        flags |= VideoCommon::ImageFlagBits::Rescaled;
+        return true;
     }
     bool ScaleDown(bool = false) {
-        return false;
+        if (!g_images_scale || False(flags & VideoCommon::ImageFlagBits::Rescaled)) {
+            return false;
+        }
+        flags &= ~VideoCommon::ImageFlagBits::Rescaled;
+        return true;
     }
     bool CanPackDepthStencil() const noexcept {
         if (!can_pack_depth_stencil || info.num_samples > 1) {
@@ -681,6 +692,10 @@ struct TextureCacheTestAccess {
         cache.render_targets.depth_buffer_id = depth;
         cache.maxwell3d->dirty.flags[Dirty::RenderTargets] = false;
         cache.UpdateRenderTargets(true, 1);
+    }
+    template <class C>
+    static void SetRescaling(C& cache, bool rescaling) {
+        cache.is_rescaling = rescaling;
     }
     template <class C>
     static void QueueDownload(C& cache, ImageId id) {
@@ -1969,6 +1984,23 @@ TEST_CASE("A clear refreshes a target bound at a slot it does not name and a 3D 
     CHECK(clear(volume_bound, 0) == std::vector<GPUVAddr>{volume_addr});
 }
 
+TEST_CASE("Xenoblade Chronicles 2 reads copies of the colour targets a draw samples and writes",
+          "[video_core][texture_cache]") {
+    using VideoCommon::CopiesColorFeedback;
+    using VideoCore::Surface::PixelFormat;
+    constexpr u64 xenoblade2 = 0x0400E95004038001ULL;
+    constexpr u64 other = 0x0400F2C0115B6001ULL;
+    for (const auto format : {PixelFormat::A8B8G8R8_UNORM, PixelFormat::R16G16B16A16_FLOAT,
+                              PixelFormat::R16_FLOAT}) {
+        CHECK(CopiesColorFeedback(format, xenoblade2));
+        CHECK_FALSE(CopiesColorFeedback(format, other));
+    }
+    CHECK(CopiesColorFeedback(PixelFormat::A2B10G10R10_UNORM, xenoblade2));
+    CHECK(CopiesColorFeedback(PixelFormat::A2B10G10R10_UNORM, other));
+    // Depth targets have a path of their own.
+    CHECK_FALSE(CopiesColorFeedback(PixelFormat::D32_FLOAT, xenoblade2));
+}
+
 TEST_CASE("The Xenoblade GOB selector covers XC2, DE, X and XC3",
           "[video_core][texture_cache][gob_layout]") {
     CHECK(VideoCommon::UsesXenobladeLutLayout(0x0400E95004038001ULL));
@@ -2515,6 +2547,68 @@ TEST_CASE("Xenoblade hints the rest of its colour formats in the Maxwell GOB ord
     CHECK(CoversGuestRange(0x1000, 0x2000, 0x1800, 0x800));
     CHECK_FALSE(CoversGuestRange(0x1000, 0x2000, 0x1800, 0x900));
     CHECK_FALSE(CoversGuestRange(0x1100, 0x2000, 0x1000, 0x100));
+}
+
+TEST_CASE("Skyrim's textures are read in the order its headers ask for",
+          "[video_core][texture_cache][gob_layout]") {
+    using namespace Tegra::Texture;
+    const u64 saved_program_id = Settings::GetCurrentProgramID();
+    const bool saved_ampere = Tegra::g_nx2_ampere;
+    SCOPE_EXIT {
+        Settings::SetCurrentProgramID(saved_program_id);
+        Tegra::g_nx2_ampere = saved_ampere;
+    };
+    Tegra::g_nx2_ampere = true;
+    constexpr u64 program_id = 0x04008C6024BB4000ULL;
+    Settings::SetCurrentProgramID(program_id);
+
+    Fixture f;
+    f.runtime.allow_cpu_uploads = true;
+    Tegra::Control::ChannelState channel{1};
+    channel.memory_manager = f.memory.get();
+    channel.Init(f.system, program_id);
+
+    // The 32x32x32 R8 texture Skyrim samples, as its log prints the header, at another address.
+    constexpr GPUVAddr gpu_addr = 0x200000;
+    constexpr DAddr cpu_addr = 0x10000;
+    constexpr u32 size = 32;
+    TICEntry tic{};
+    tic.raw = {0x34f1d0007012491dULL, 0x0007010001600081ULL, 0x801f001fe900001fULL,
+               0x0000000003000000ULL};
+    tic.address_low = static_cast<u32>(gpu_addr);
+    tic.address_high.Assign(0);
+    REQUIRE(tic.load_store_hint == 1);
+    REQUIRE(tic.block_depth == 4);
+
+    std::vector<u8> texels(size_t{size} * size * size);
+    for (size_t i = 0; i < texels.size(); ++i) {
+        texels[i] = static_cast<u8>(i * 7 + (i >> 8));
+    }
+    const size_t guest_size = CalculateGuestSizeInBytes(VideoCommon::ImageInfo{tic});
+    f.memory->Map(gpu_addr, cpu_addr, 0x20000, Tegra::PTEKind::PITCH, true);
+    SwizzleTexture(std::span<u8>{f.bytes, guest_size}, texels, 1, size, size, size, 0, 4, 1, false);
+
+    std::vector<u8> sampled(texels.size());
+    f.runtime.inspect_upload = [&](std::span<const u8> data, auto copies) {
+        for (const auto& copy : copies) {
+            for (u32 z = 0; z < copy.image_extent.depth; ++z) {
+                for (u32 y = 0; y < copy.image_extent.height; ++y) {
+                    const auto row = data.subspan(copy.buffer_offset +
+                                                      (size_t{z} * copy.buffer_image_height + y) *
+                                                          copy.buffer_row_length,
+                                                  copy.image_extent.width);
+                    const size_t texel =
+                        ((size_t{z} + copy.image_offset.z) * size + copy.image_offset.y + y) *
+                            size +
+                        copy.image_offset.x;
+                    std::ranges::copy(row, sampled.begin() + texel);
+                }
+            }
+        }
+    };
+    REQUIRE(Access::ImageForView(*f.cache, tic));
+    REQUIRE(f.runtime.uploaded.size() == 1);
+    CHECK(std::ranges::equal(sampled, texels));
 }
 
 TEST_CASE("A Xenoblade Switch 2 render target reads back in the order its saves are read in",
@@ -4277,4 +4371,116 @@ TEST_CASE("TextureCache DmaImageId rejects non-packable Vulkan depth-stencil dow
             CHECK(Access::CallDmaImageId(*f.cache, op, copy, buf, false) == id);
         }
     }
+}
+
+TEST_CASE("An image with a fragment shader's state for each pixel takes the render targets' scale",
+          "[video_core][texture_cache][rescaling]") {
+    using namespace Tegra::Texture;
+    using VideoCommon::ImageFlagBits;
+    using VideoCommon::ImageViewInOut;
+    using VideoCommon::NULL_IMAGE_VIEW_ID;
+    Fixture f;
+    f.runtime.allow_cpu_uploads = true;
+    SCOPE_EXIT { g_images_scale = false; };
+    g_images_scale = true;
+
+    TICEntry tic{};
+    tic.address_low = 0x108000;
+    tic.format.Assign(TextureFormat::R32);
+    tic.r_type.Assign(ComponentType::UINT);
+    tic.g_type.Assign(ComponentType::UINT);
+    tic.b_type.Assign(ComponentType::UINT);
+    tic.a_type.Assign(ComponentType::UINT);
+    tic.texture_type.Assign(TextureType::Texture2D);
+    tic.header_version.Assign(TICHeaderVersion::BlockLinear);
+    tic.width_minus_one.Assign(63);
+    tic.height_minus_1.Assign(7);
+    std::memcpy(f.bytes + 0xC000, &tic, sizeof(tic));
+    Access::ImageTable(*f.cache).Refresh(0x10C000, 4);
+
+    const auto resolve = [&](auto... views) {
+        std::array list{views...};
+        f.cache->FillImageViews(list, false, true);
+        REQUIRE(list[0].id != NULL_IMAGE_VIEW_ID);
+        return f.cache->GetImageView(list[0].id).image_id;
+    };
+    const ImageViewInOut follows{.index = 0, .follow_targets = true, .id = NULL_IMAGE_VIEW_ID};
+    const ImageViewInOut written{.index = 0, .blacklist = true, .id = NULL_IMAGE_VIEW_ID};
+
+    const auto id = resolve(follows);
+    auto& image = Access::Image(*f.cache, id);
+    const auto scaled = [&] { return True(image.flags & ImageFlagBits::Rescaled); };
+    CHECK_FALSE(scaled());
+
+    // An image that can't be scaled keeps its size.
+    Access::SetRescaling(*f.cache, true);
+    CHECK(resolve(follows) == id);
+    CHECK_FALSE(scaled());
+
+    image.info.rescaleable = true;
+    CHECK(resolve(follows) == id);
+    CHECK(scaled());
+
+    // Another shader that writes it at the guest's positions, also in the same draw
+    CHECK(resolve(written) == id);
+    CHECK_FALSE(scaled());
+    CHECK(resolve(follows, written) == id);
+    CHECK_FALSE(scaled());
+
+    CHECK(resolve(follows) == id);
+    CHECK(scaled());
+    Access::SetRescaling(*f.cache, false);
+    CHECK(resolve(follows) == id);
+    CHECK_FALSE(scaled());
+}
+
+TEST_CASE("Every image with a fragment shader's state for each pixel follows the targets' scale",
+          "[video_core][texture_cache][rescaling]") {
+    using namespace Tegra::Texture;
+    using VideoCommon::ImageFlagBits;
+    using VideoCommon::ImageViewInOut;
+    using VideoCommon::NULL_IMAGE_VIEW_ID;
+    constexpr u32 NumImages = 6;
+    Fixture f;
+    f.runtime.allow_cpu_uploads = true;
+    SCOPE_EXIT { g_images_scale = false; };
+    g_images_scale = true;
+
+    std::array<ImageViewInOut, NumImages> views{};
+    for (u32 index = 0; index < NumImages; ++index) {
+        TICEntry tic{};
+        tic.address_low = 0x102000 + index * 0x1000;
+        tic.format.Assign(TextureFormat::R32);
+        tic.r_type.Assign(ComponentType::UINT);
+        tic.g_type.Assign(ComponentType::UINT);
+        tic.b_type.Assign(ComponentType::UINT);
+        tic.a_type.Assign(ComponentType::UINT);
+        tic.texture_type.Assign(TextureType::Texture2D);
+        tic.header_version.Assign(TICHeaderVersion::BlockLinear);
+        tic.width_minus_one.Assign(63);
+        tic.height_minus_1.Assign(7);
+        std::memcpy(f.bytes + 0xC000 + index * sizeof(tic), &tic, sizeof(tic));
+        views[index] = {.index = index, .follow_targets = true, .id = NULL_IMAGE_VIEW_ID};
+    }
+    Access::ImageTable(*f.cache).Refresh(0x10C000, NumImages - 1);
+
+    const auto image_of = [&](const ImageViewInOut& view) -> auto& {
+        REQUIRE(view.id != NULL_IMAGE_VIEW_ID);
+        return Access::Image(*f.cache, f.cache->GetImageView(view.id).image_id);
+    };
+    const auto count_scaled = [&] {
+        return std::ranges::count_if(views, [&](const ImageViewInOut& view) {
+            return True(image_of(view).flags & ImageFlagBits::Rescaled);
+        });
+    };
+    f.cache->FillImageViews(views, false, true);
+    for (const ImageViewInOut& view : views) {
+        image_of(view).info.rescaleable = true;
+    }
+    Access::SetRescaling(*f.cache, true);
+    f.cache->FillImageViews(views, false, true);
+    CHECK(count_scaled() == NumImages);
+    Access::SetRescaling(*f.cache, false);
+    f.cache->FillImageViews(views, false, true);
+    CHECK(count_scaled() == 0);
 }
