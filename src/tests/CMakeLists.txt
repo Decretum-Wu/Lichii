@@ -311,6 +311,7 @@ add_executable(tests
     video_core/vk_staging_buffer_pool.cpp
     video_core/vk_msaa_storage_usage.cpp
     video_core/vk_typeless_storage_view.cpp
+    video_core/vk_depth_stencil_transfer.cpp
     video_core/vk_framebuffer_clear.cpp
     video_core/line_rasterization.cpp
     video_core/vk_upload_staging_memory.cpp
