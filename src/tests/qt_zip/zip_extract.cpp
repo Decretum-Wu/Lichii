@@ -2,16 +2,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QTest>
 #include <zlib.h>
 
+#include "common/fs/path_util.h"
+#include "frontend_common/data_manager.h"
+#include "frontend_common/mod_manager.h"
+#include "qt_common/abstract/frontend.h"
+#include "qt_common/qt_common.h"
 #include "qt_common/util/compress.h"
+#include "qt_common/util/mod.h"
 
 namespace {
 
@@ -100,6 +109,14 @@ bool WriteZip(const QString& path, const std::vector<Entry>& entries) {
 
 constexpr uint32_t RegularFile = 0100644;
 constexpr uint32_t Symlink = 0120777;
+constexpr uint32_t Folder = 0040755;
+
+// QFile::link makes a shortcut file on Windows, so symlink entries mean nothing there.
+#ifdef _WIN32
+#define SKIP_WITHOUT_SYMLINKS() QSKIP("symlink entries are not extracted on Windows")
+#else
+#define SKIP_WITHOUT_SYMLINKS() static_cast<void>(0)
+#endif
 
 } // namespace
 
@@ -107,26 +124,122 @@ class ZipExtractTest : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() {
-#ifdef _WIN32
-        QSKIP("symlink entries are not extracted on Windows");
-#endif
-    }
     void extractsAnOrdinaryArchive();
+    void extractsNestedFilesWithAndWithoutFolderEntries_data();
+    void extractsNestedFilesWithAndWithoutFolderEntries();
     void symlinkOutsideThenFileDoesNotWriteOutside();
     void absoluteSymlinkThenFileDoesNotWriteOutside();
     void symlinkChainDoesNotOverwriteAFileOutside();
     void symlinkWithDotDotAfterANameIsRejected();
     void symlinkInsideTheFolderIsKept();
+    void symlinksToLaterEntriesAreKept();
+    void symlinkToAnExistingLinkOutsideIsRejected_data();
+    void symlinkToAnExistingLinkOutsideIsRejected();
+    void refusedArchiveLeavesNothingBehind();
+    void refusedArchiveKeepsWhatWasThereBefore();
+    void refusedImportKeepsTheOldSaves();
+    void modUpdateReplacesTheInstalledMod_data();
+    void modUpdateReplacesTheInstalledMod();
+    void refusedModIsNotCalledEmpty();
 };
 
 namespace {
+
+QStringList messages;
+QString typed_name;
 
 QtCommon::QtProgressCallback Always() {
     return [](std::size_t, std::size_t) { return true; };
 }
 
+bool WriteFile(const QString& path, const QByteArray& data) {
+    QFile file{path};
+    return QDir{}.mkpath(QFileInfo{path}.path()) && file.open(QIODevice::WriteOnly) &&
+           file.write(data) == data.size();
+}
+
+QByteArray ReadFile(const QString& path) {
+    QFile file{path};
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("<missing>");
+}
+
+QStringList Tree(const QString& root) {
+    QStringList result;
+    QDirIterator it{root, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories};
+    while (it.hasNext()) {
+        result << QDir{root}.relativeFilePath(it.next());
+    }
+    result.sort();
+    return result;
+}
+
+/// Points one of Lichii's folders at `path` for a test.
+class ScopedEdenPath {
+public:
+    ScopedEdenPath(Common::FS::EdenPath which_, const QString& path)
+        : which{which_}, previous{Common::FS::GetEdenPath(which_)} {
+        QDir{}.mkpath(path);
+        Common::FS::SetEdenPath(which, std::filesystem::path{path.toStdU16String()});
+    }
+    ~ScopedEdenPath() {
+        std::error_code ec;
+        std::filesystem::create_directories(previous, ec);
+        Common::FS::SetEdenPath(which, previous);
+    }
+
+private:
+    Common::FS::EdenPath which;
+    std::filesystem::path previous;
+};
+
+/// Mods are unpacked in the system's temporary folder.
+class ScopedTemporaryFolder {
+public:
+    explicit ScopedTemporaryFolder(const QString& path) : previous{qgetenv(Variable)} {
+        QDir{}.mkpath(path);
+        qputenv(Variable, QDir::toNativeSeparators(path).toLocal8Bit());
+    }
+    ~ScopedTemporaryFolder() {
+        if (previous.isEmpty()) {
+            qunsetenv(Variable);
+        } else {
+            qputenv(Variable, previous);
+        }
+    }
+
+private:
+#ifdef _WIN32
+    static constexpr const char* Variable = "TMP";
+#else
+    static constexpr const char* Variable = "TMPDIR";
+#endif
+    QByteArray previous;
+};
+
 } // namespace
+
+// What the mod installer needs from the app: its window and its dialogs.
+namespace QtCommon {
+QWidget* rootObject = nullptr;
+}
+
+namespace QtCommon::Frontend {
+
+StandardButton ShowMessage(Icon, const QString&, const QString& text, StandardButtons, QObject*) {
+    messages << text;
+    return StandardButton::Ok;
+}
+
+int Choice(const QString&, const QString&, const QStringList&) {
+    return 0;
+}
+
+const QString GetTextInput(const QString&, const QString&, const QString& suggested) {
+    return typed_name.isEmpty() ? suggested : typed_name;
+}
+
+} // namespace QtCommon::Frontend
 
 void ZipExtractTest::extractsAnOrdinaryArchive() {
     QTemporaryDir temp;
@@ -142,6 +255,7 @@ void ZipExtractTest::extractsAnOrdinaryArchive() {
 }
 
 void ZipExtractTest::symlinkOutsideThenFileDoesNotWriteOutside() {
+    SKIP_WITHOUT_SYMLINKS();
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
     QVERIFY(QDir{}.mkpath(temp.filePath(QStringLiteral("outside"))));
@@ -156,6 +270,7 @@ void ZipExtractTest::symlinkOutsideThenFileDoesNotWriteOutside() {
 }
 
 void ZipExtractTest::absoluteSymlinkThenFileDoesNotWriteOutside() {
+    SKIP_WITHOUT_SYMLINKS();
     QTemporaryDir temp;
     QTemporaryDir target;
     QVERIFY(temp.isValid() && target.isValid());
@@ -169,6 +284,7 @@ void ZipExtractTest::absoluteSymlinkThenFileDoesNotWriteOutside() {
 }
 
 void ZipExtractTest::symlinkChainDoesNotOverwriteAFileOutside() {
+    SKIP_WITHOUT_SYMLINKS();
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
     const QString victim = temp.filePath(QStringLiteral("victim"));
@@ -193,6 +309,7 @@ void ZipExtractTest::symlinkChainDoesNotOverwriteAFileOutside() {
 }
 
 void ZipExtractTest::symlinkWithDotDotAfterANameIsRejected() {
+    SKIP_WITHOUT_SYMLINKS();
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
     const QString zip = temp.filePath(QStringLiteral("evil.zip"));
@@ -203,6 +320,7 @@ void ZipExtractTest::symlinkWithDotDotAfterANameIsRejected() {
 }
 
 void ZipExtractTest::symlinkInsideTheFolderIsKept() {
+    SKIP_WITHOUT_SYMLINKS();
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
     const QString zip = temp.filePath(QStringLiteral("ok.zip"));
@@ -211,6 +329,185 @@ void ZipExtractTest::symlinkInsideTheFolderIsKept() {
     const QStringList result = QtCommon::Compress::extractDir(zip, out, Always());
     QCOMPARE(result.size(), 2);
     QVERIFY(QFileInfo{out + QStringLiteral("/alias")}.isSymLink());
+}
+
+void ZipExtractTest::extractsNestedFilesWithAndWithoutFolderEntries_data() {
+    QTest::addColumn<bool>("folder_entries");
+    QTest::newRow("with folder entries") << true;
+    QTest::newRow("without folder entries") << false;
+}
+
+void ZipExtractTest::extractsNestedFilesWithAndWithoutFolderEntries() {
+    QFETCH(bool, folder_entries);
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    std::vector<Entry> entries;
+    if (folder_entries) {
+        entries = {{"a/", "", Folder}, {"a/b/", "", Folder}, {"a/b/c/", "", Folder}};
+    }
+    entries.push_back({"a/b/c/deep.txt", "deep", RegularFile});
+    entries.push_back({"a/top.txt", "top", RegularFile});
+    const QString zip = temp.filePath(QStringLiteral("a.zip"));
+    QVERIFY(WriteZip(zip, entries));
+    const QString out = temp.filePath(QStringLiteral("extract"));
+    const QStringList result = QtCommon::Compress::extractDir(zip, out, Always());
+    QCOMPARE(result.size(), static_cast<qsizetype>(entries.size()));
+    QCOMPARE(ReadFile(out + QStringLiteral("/a/b/c/deep.txt")), QByteArray("deep"));
+    QCOMPARE(ReadFile(out + QStringLiteral("/a/top.txt")), QByteArray("top"));
+}
+
+void ZipExtractTest::symlinksToLaterEntriesAreKept() {
+    SKIP_WITHOUT_SYMLINKS();
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString zip = temp.filePath(QStringLiteral("framework.zip"));
+    // A macOS framework, with its links ahead of what they lead to.
+    QVERIFY(WriteZip(zip, {{"F/Lib", "Versions/Current/Lib", Symlink},
+                           {"F/Versions/Current", "A", Symlink},
+                           {"F/Versions/A/Lib", "code", RegularFile}}));
+    const QString out = temp.filePath(QStringLiteral("extract"));
+    QCOMPARE(QtCommon::Compress::extractDir(zip, out, Always()).size(), 3);
+    QCOMPARE(ReadFile(out + QStringLiteral("/F/Lib")), QByteArray("code"));
+}
+
+void ZipExtractTest::symlinkToAnExistingLinkOutsideIsRejected_data() {
+    QTest::addColumn<bool>("outside_exists");
+    QTest::newRow("to a folder") << true;
+    QTest::newRow("to nothing yet") << false;
+}
+
+void ZipExtractTest::symlinkToAnExistingLinkOutsideIsRejected() {
+    SKIP_WITHOUT_SYMLINKS();
+    QFETCH(bool, outside_exists);
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString out = temp.filePath(QStringLiteral("extract"));
+    QVERIFY(QDir{}.mkpath(out));
+    if (outside_exists) {
+        QVERIFY(QDir{}.mkpath(temp.filePath(QStringLiteral("outside"))));
+    }
+    QVERIFY(QFile::link(QStringLiteral("../outside"), out + QStringLiteral("/bridge")));
+    const QString zip = temp.filePath(QStringLiteral("evil.zip"));
+    QVERIFY(WriteZip(zip, {{"alias", "bridge/x", Symlink}}));
+    QVERIFY(QtCommon::Compress::extractDir(zip, out, Always()).isEmpty());
+    QCOMPARE(Tree(out), QStringList{QStringLiteral("bridge")});
+}
+
+void ZipExtractTest::refusedArchiveLeavesNothingBehind() {
+    SKIP_WITHOUT_SYMLINKS();
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString zip = temp.filePath(QStringLiteral("evil.zip"));
+    QVERIFY(WriteZip(zip, {{"dir/", "", Folder},
+                           {"dir/file.txt", "data", RegularFile},
+                           {"made/on/the/way.txt", "data", RegularFile},
+                           {"alias", "dir", Symlink},
+                           {"link", "/", Symlink}}));
+    const QString out = temp.filePath(QStringLiteral("extract"));
+    QVERIFY(QtCommon::Compress::extractDir(zip, out, Always()).isEmpty());
+    QCOMPARE(Tree(out), QStringList{});
+}
+
+void ZipExtractTest::refusedArchiveKeepsWhatWasThereBefore() {
+    SKIP_WITHOUT_SYMLINKS();
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString out = temp.filePath(QStringLiteral("extract"));
+    QVERIFY(QDir{}.mkpath(out + QStringLiteral("/empty")));
+    QVERIFY(WriteFile(out + QStringLiteral("/dir/mine.txt"), "mine"));
+    QVERIFY(WriteFile(out + QStringLiteral("/dir/both.txt"), "mine"));
+    const QStringList before = Tree(out);
+    const QString zip = temp.filePath(QStringLiteral("evil.zip"));
+    QVERIFY(WriteZip(zip, {{"empty/", "", Folder},
+                           {"dir/", "", Folder},
+                           {"dir/both.txt", "new", RegularFile},
+                           {"dir/new.txt", "new", RegularFile},
+                           {"link", "/", Symlink}}));
+    QVERIFY(QtCommon::Compress::extractDir(zip, out, Always()).isEmpty());
+    QCOMPARE(Tree(out), before);
+    QCOMPARE(ReadFile(out + QStringLiteral("/dir/mine.txt")), QByteArray("mine"));
+}
+
+void ZipExtractTest::refusedImportKeepsTheOldSaves() {
+    SKIP_WITHOUT_SYMLINKS();
+    using namespace FrontendCommon::DataManager;
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const ScopedEdenPath saves{Common::FS::EdenPath::SaveDir,
+                               temp.filePath(QStringLiteral("save"))};
+    const QString target =
+        QString::fromStdU16String(GetDataDir(DataDir::Saves, "user").u16string());
+    QVERIFY(WriteFile(target + QStringLiteral("/game/slot.dat"), "old save"));
+    const QString zip = temp.filePath(QStringLiteral("saves.zip"));
+    const auto import = [&zip] {
+        return AtomicReplaceDataDir(
+            DataDir::Saves, "user", [&zip](const std::filesystem::path& staging) {
+                return !QtCommon::Compress::extractDir(
+                            zip, QString::fromStdU16String(staging.u16string()), Always())
+                            .isEmpty();
+            });
+    };
+
+    QVERIFY(WriteZip(zip, {{"game/", "", Folder},
+                           {"game/slot.dat", "new save", RegularFile},
+                           {"link", "/", Symlink}}));
+    QVERIFY(!import());
+    QCOMPARE(ReadFile(target + QStringLiteral("/game/slot.dat")), QByteArray("old save"));
+    QCOMPARE(Tree(QFileInfo{target}.path()),
+             (QStringList{QStringLiteral("user"), QStringLiteral("user/game"),
+                          QStringLiteral("user/game/slot.dat")}));
+
+    QVERIFY(WriteZip(zip, {{"game/slot.dat", "new save", RegularFile}}));
+    QVERIFY(import());
+    QCOMPARE(ReadFile(target + QStringLiteral("/game/slot.dat")), QByteArray("new save"));
+}
+
+void ZipExtractTest::modUpdateReplacesTheInstalledMod_data() {
+    QTest::addColumn<QString>("name");
+    QTest::newRow("suggested name") << QString{};
+    QTest::newRow("typed name") << QStringLiteral("Better Textures");
+}
+
+void ZipExtractTest::modUpdateReplacesTheInstalledMod() {
+    QFETCH(QString, name);
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const ScopedEdenPath load{Common::FS::EdenPath::LoadDir,
+                              temp.filePath(QStringLiteral("load"))};
+    const ScopedTemporaryFolder temporary{temp.filePath(QStringLiteral("tmp"))};
+    // The app makes the game's folder when it lists the add-ons.
+    const QString installed = temp.filePath(QStringLiteral("load/0100000000001000/"));
+    QVERIFY(QDir{}.mkpath(installed));
+    typed_name = name;
+    messages.clear();
+    const QString zip = temp.filePath(QStringLiteral("mod.zip"));
+    for (const char* const version : {"v1", "v2"}) {
+        QVERIFY(WriteZip(zip, {{"romfs/data/text.txt", version, RegularFile}}));
+        const QString extracted = QtCommon::Mod::ExtractMod(zip);
+        QVERIFY2(!extracted.isEmpty(), qPrintable(messages.join(QLatin1Char(' '))));
+        const QStringList mods =
+            QtCommon::Mod::GetModFolders(extracted, QStringLiteral("mod"));
+        QCOMPARE(mods.size(), 1);
+        QCOMPARE(FrontendCommon::InstallMod(mods.front().toStdString(), 0x0100000000001000, true),
+                 FrontendCommon::Success);
+        QCOMPARE(ReadFile(installed + QFileInfo{mods.front()}.fileName() +
+                          QStringLiteral("/romfs/data/text.txt")),
+                 QByteArray(version));
+    }
+    QCOMPARE(messages, QStringList{});
+}
+
+void ZipExtractTest::refusedModIsNotCalledEmpty() {
+    SKIP_WITHOUT_SYMLINKS();
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const ScopedTemporaryFolder temporary{temp.filePath(QStringLiteral("tmp"))};
+    messages.clear();
+    const QString zip = temp.filePath(QStringLiteral("evil.zip"));
+    QVERIFY(WriteZip(zip, {{"romfs/text.txt", "data", RegularFile}, {"link", "/", Symlink}}));
+    QVERIFY(QtCommon::Mod::ExtractMod(zip).isEmpty());
+    QCOMPARE(messages.size(), 1);
+    QVERIFY2(!messages.front().contains(QStringLiteral("is empty")), qPrintable(messages.front()));
 }
 
 QTEST_APPLESS_MAIN(ZipExtractTest)

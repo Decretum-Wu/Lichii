@@ -3,11 +3,10 @@
 
 #include <filesystem>
 #include <system_error>
-#include <JlCompress.h>
 #include <QCoreApplication>
 #include "frontend_common/mod_manager.h"
-#include "mod.h"
 #include "compress.h"
+#include "mod.h"
 #include "qt_common/abstract/frontend.h"
 
 namespace QtCommon::Mod {
@@ -147,7 +146,9 @@ const QString ExtractMod(const QString& path) {
         path, qCacheDir, [](std::size_t, std::size_t) { return true; });
     if (result.isEmpty()) {
         QtCommon::Frontend::Critical(tr("Mod Extract Failed"),
-                                     tr("Zip file %1 is empty").arg(path));
+                                     tr("Could not unpack %1.\nIt may be empty or damaged, or "
+                                        "contain links that lead outside its folder.")
+                                         .arg(path));
         return QString();
     }
 

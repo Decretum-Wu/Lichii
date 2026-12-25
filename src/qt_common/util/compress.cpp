@@ -183,31 +183,48 @@ QStringList extractDir(QString fileCompressed, QString dir, QtCommon::QtProgress
 
 namespace {
 
-/// A symlink in an archive is only kept when it points inside the extraction directory, and a
-/// file is only written when the nearest existing folder above it really is inside it too.
-/// Otherwise an entry could link to a folder outside and a later entry would write through it.
-///
-/// Returns the real (symlink free) path of the folder that will hold absFilePath, or an empty
-/// string if that folder is not inside the extraction root. Folders that do not exist yet cannot
-/// contain symlinks, so they are appended to the canonical path of the nearest existing parent.
-QString ResolveParentInside(const QString& absFilePath, const QString& rootCanonical) {
-    QDir existing = QFileInfo(absFilePath).dir();
-    QString missing;
-    while (!existing.exists()) {
-        missing = existing.dirName() + QLatin1Char('/') + missing;
-        if (!existing.cdUp()) {
-            return QString();
-        }
-    }
-    const QString canonical = existing.canonicalPath();
-    if (canonical != rootCanonical && !canonical.startsWith(rootCanonical + QLatin1Char('/'))) {
-        return QString();
-    }
-    return QDir::cleanPath(canonical + QLatin1Char('/') + missing);
+// A symlink in an archive is only kept when it points inside the extraction folder, and a file is
+// only written when the folder that will hold it really is inside it too. Otherwise an entry could
+// link to a folder outside and a later entry would write through it.
+
+bool IsInside(const QString& path, const QString& root) {
+    // Only the root of a file system or a drive ends with a slash.
+    return path == root ||
+           path.startsWith(root.endsWith(QLatin1Char('/')) ? root : root + QLatin1Char('/'));
 }
 
-bool SymlinkTargetInside(const QString& resolvedParent, const QString& target,
-                         const QString& rootCanonical) {
+/// The path without symlinks, or an empty string if it is not inside the extraction root. What does
+/// not exist yet is appended to its nearest existing parent. A link to something that does not
+/// exist yet is followed, as an archive can hold a link before what it leads to.
+QString RealPathInside(QString path, const QString& root_canonical) {
+    constexpr int MaxLinks = 40;
+    QString missing;
+    for (int links = 0; links <= MaxLinks;) {
+        const QFileInfo info(path);
+        if (info.exists()) {
+            const QString canonical = info.canonicalFilePath();
+            return IsInside(canonical, root_canonical)
+                       ? QDir::cleanPath(canonical + QLatin1Char('/') + missing)
+                       : QString();
+        }
+        if (info.isSymLink()) {
+            // Its target counts from the folder the link is really in.
+            const QString parent = QFileInfo(info.path()).canonicalFilePath();
+            path = QFileInfo(parent + QLatin1Char('/') + info.fileName()).symLinkTarget();
+            ++links;
+            continue;
+        }
+        if (info.path() == path) {
+            return QString();
+        }
+        missing = info.fileName() + QLatin1Char('/') + missing;
+        path = info.path();
+    }
+    return QString();
+}
+
+bool SymlinkTargetInside(const QString& resolved_parent, const QString& target,
+                         const QString& root_canonical) {
     if (target.isEmpty() || QDir::isAbsolutePath(target)) {
         return false;
     }
@@ -222,8 +239,33 @@ bool SymlinkTargetInside(const QString& resolvedParent, const QString& target,
             seen_name = true;
         }
     }
-    const QString resolved = QDir::cleanPath(resolvedParent + QLatin1Char('/') + target);
-    return resolved == rootCanonical || resolved.startsWith(rootCanonical + QLatin1Char('/'));
+    const QString resolved = QDir::cleanPath(resolved_parent + QLatin1Char('/') + target);
+    return !RealPathInside(resolved, root_canonical).isEmpty();
+}
+
+/// Adds the folders missing above `path`, outermost first, then `path` if it is missing.
+void NoteMissing(const QString& path, const QString& root, QStringList& created) {
+    QStringList missing;
+    for (QString cur = path; cur != root && IsInside(cur, root); cur = QFileInfo(cur).path()) {
+        const QFileInfo info(cur);
+        if (info.exists() || info.isSymLink()) {
+            break;
+        }
+        missing.prepend(cur);
+    }
+    created += missing;
+}
+
+/// Removes what an extraction made, the contents of a folder before the folder.
+void RemoveCreated(const QStringList& created) {
+    for (auto it = created.crbegin(); it != created.crend(); ++it) {
+        const QFileInfo info(*it);
+        if (info.isDir() && !info.isSymLink()) {
+            QDir().rmdir(*it);
+        } else {
+            QFile::remove(*it);
+        }
+    }
 }
 
 } // namespace
@@ -252,20 +294,17 @@ QStringList extractDir(QuaZip& zip, const QString& dir, QtCommon::QtProgressCall
 
     QDir().mkpath(absCleanDir);
     const QString rootCanonical = QDir(absCleanDir).canonicalPath();
+    if (rootCanonical.isEmpty()) {
+        return QStringList();
+    }
 
-    do {
-        QString name = zip.getCurrentFileName();
-        QString absFilePath = directory.absoluteFilePath(name);
-        QString absCleanPath = QDir::cleanPath(absFilePath);
-        if (!absCleanPath.startsWith(absCleanDir))
-            continue;
-        const QString resolvedParent = rootCanonical.isEmpty()
-                                           ? QString()
-                                           : ResolveParentInside(absFilePath, rootCanonical);
+    QStringList created;
+    const auto extractEntry = [&](const QString& absFilePath, const QString& absCleanPath) {
+        const QString resolvedParent =
+            RealPathInside(QFileInfo(absCleanPath).path(), rootCanonical);
         // Also refuse to write over an existing symlink: opening it would follow it.
-        if (resolvedParent.isEmpty() || QFileInfo(absFilePath).isSymLink()) {
-            removeFile(extracted);
-            return QStringList();
+        if (resolvedParent.isEmpty() || QFileInfo(absCleanPath).isSymLink()) {
+            return false;
         }
         QuaZipFileInfo64 entryInfo;
         if (zip.getCurrentFileInfo(&entryInfo) && entryInfo.isSymbolicLink()) {
@@ -273,13 +312,23 @@ QStringList extractDir(QuaZip& zip, const QString& dir, QtCommon::QtProgressCall
             if (!linkFile.open(QIODevice::ReadOnly) || entryInfo.uncompressedSize > 4096 ||
                 !SymlinkTargetInside(resolvedParent, QFile::decodeName(linkFile.readAll()),
                                      rootCanonical)) {
-                removeFile(extracted);
-                return QStringList();
+                return false;
             }
-            linkFile.close();
         }
-        if (!extractFile(&zip, QLatin1String(""), absFilePath, total, progress, callback)) {
-            removeFile(extracted);
+        NoteMissing(absCleanPath, QDir::cleanPath(absCleanDir), created);
+        return extractFile(&zip, QLatin1String(""), absFilePath, total, progress, callback);
+    };
+
+    do {
+        const QString name = zip.getCurrentFileName();
+        const QString absCleanPath = QDir::cleanPath(directory.absoluteFilePath(name));
+        if (!absCleanPath.startsWith(absCleanDir))
+            continue;
+        // A folder's entry ends with a slash, which cleanPath drops.
+        const QString absFilePath =
+            name.endsWith(QLatin1Char('/')) ? absCleanPath + QLatin1Char('/') : absCleanPath;
+        if (!extractEntry(absFilePath, absCleanPath)) {
+            RemoveCreated(created);
             return QStringList();
         }
         extracted.append(absFilePath);
@@ -288,7 +337,7 @@ QStringList extractDir(QuaZip& zip, const QString& dir, QtCommon::QtProgressCall
     // Close zip
     zip.close();
     if (zip.getZipError() != 0) {
-        removeFile(extracted);
+        RemoveCreated(created);
         return QStringList();
     }
 
@@ -349,8 +398,6 @@ bool extractFile(QuaZip* zip, QString fileName, QString fileDest, std::size_t to
 
     // Copy data
     if (!copyData(inFile, outFile, total, progress, callback) || inFile.getZipError() != UNZ_OK) {
-        outFile.close();
-        removeFile(QStringList(fileDest));
         return false;
     }
     outFile.close();
@@ -358,7 +405,6 @@ bool extractFile(QuaZip* zip, QString fileName, QString fileDest, std::size_t to
     // Close file
     inFile.close();
     if (inFile.getZipError() != UNZ_OK) {
-        removeFile(QStringList(fileDest));
         return false;
     }
 
@@ -366,16 +412,6 @@ bool extractFile(QuaZip* zip, QString fileName, QString fileDest, std::size_t to
         outFile.setPermissions(srcPerm);
     }
     return true;
-}
-
-bool removeFile(QStringList listFile) {
-    bool ret = true;
-    // For each file
-    for (int i = 0; i < listFile.count(); i++) {
-        // Remove
-        ret = ret && QFile::remove(listFile.at(i));
-    }
-    return ret;
 }
 
 } // namespace QtCommon::Compress

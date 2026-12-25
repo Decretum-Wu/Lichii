@@ -23,7 +23,6 @@
 #include <memory>
 #include <utility>
 
-#include <JlCompress.h>
 #include <quazip.h>
 #include <quazipfileinfo.h>
 #include <QClipboard>
@@ -272,6 +271,11 @@ QString UnzipFirmwareToTmp(const QString& location) {
     QStringList result = Compress::extractDir(
         location, qCacheDir, [](std::size_t, std::size_t) { return true; });
     if (result.isEmpty()) {
+        QtCommon::Frontend::Critical(
+            tr("Firmware Extract Failed"),
+            tr("Could not unpack %1.\nIt may be empty or damaged, or contain links that lead "
+               "outside its folder.")
+                .arg(location));
         return QString();
     }
 
