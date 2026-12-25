@@ -573,6 +573,16 @@ struct TextureCacheTestAccess {
         image.flags &= ~ImageFlagBits::CpuModified;
         cache.MarkModification(image);
     }
+    /// Makes `alias` an alias of `id` that the GPU wrote since, over one layer of `id`.
+    template <class C>
+    static void AliasNewerLayer(C& cache, ImageId id, ImageId alias, u32 layer) {
+        ImageCopy copy{};
+        copy.dst_subresource.base_layer = static_cast<s32>(layer);
+        copy.extent = cache.slot_images[alias].info.size;
+        cache.slot_images[id].aliased_images.push_back({.copies = {copy}, .id = alias});
+        cache.slot_images[alias].aliased_images.push_back({.copies = {copy}, .id = id});
+        cache.MarkModification(cache.slot_images[alias]);
+    }
     /// The images registered over [addr, addr + size).
     template <class C>
     static size_t ImagesIn(C& cache, DAddr addr, size_t size) {
@@ -1347,6 +1357,25 @@ TEST_CASE("A refused sparse layer never overwrites what the GPU wrote since",
     f.Image().refused_layer_binds = 1;
     Access::PrepareRead(*f.cache, f.id);
     Access::PrepareWrite(*f.cache, f.id);
+    f.contents[2] = 0x33;
+    f.Frames(120);
+    Access::PrepareRead(*f.cache, f.id);
+    CHECK(f.contents[2] == 0x33);
+}
+
+TEST_CASE("A refused sparse layer never overwrites a newer alias copied into its image",
+          "[video_core][texture_cache][sparse_layer_retry]") {
+    SparseLayersFixture f{0, 2};
+    f.Image().bound_layers = {2};
+    f.Image().refused_layer_binds = 1;
+    Access::PrepareRead(*f.cache, f.id);
+    auto info = MakeInfo();
+    info.size = {16, 8, 1};
+    const auto alias = Access::Insert(*f.cache, info, 0x200000, 0x20000);
+    Access::AliasNewerLayer(*f.cache, f.id, alias, 2);
+    f.runtime.image_copies.emplace();
+    Access::PrepareRead(*f.cache, f.id);
+    REQUIRE(f.runtime.image_copies->size() == 1);
     f.contents[2] = 0x33;
     f.Frames(120);
     Access::PrepareRead(*f.cache, f.id);
