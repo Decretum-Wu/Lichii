@@ -2589,7 +2589,7 @@ template <class P>
 void BufferCache<P>::BindGraphicsTextureBuffer(size_t stage, size_t tbo_index, GPUVAddr gpu_addr,
                                                u32 size, PixelFormat format, bool is_written,
                                                bool is_image) {
-    if (stage >= NUM_STAGES || tbo_index >= NUM_TEXTURE_BUFFERS) [[unlikely]] {
+    if (stage >= NUM_STAGES || tbo_index >= NUM_TEXTURE_BUFFERS) {
         LOG_ERROR(HW_GPU, "Invalid graphics texture buffer stage {} or index {}", stage, tbo_index);
         return;
     }
