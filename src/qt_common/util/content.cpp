@@ -590,22 +590,28 @@ void InstallFirmwareZip() {
 
     const QString qCacheDir = QtCommon::Content::UnzipFirmwareToTmp(firmware_zip_location);
 
+    if (qCacheDir.isEmpty()) {
+        QtCommon::Frontend::Critical(
+            tr("Firmware install failed"),
+            tr("The firmware ZIP could not be extracted. Check that it is not damaged and that "
+               "the system temp directory can be written to."));
+        return;
+    }
+
     // In this case, it has to be done recursively, since sometimes people
     // will pack it into a subdirectory after dumping
-    if (!qCacheDir.isEmpty()) {
-        QtCommon::Content::InstallFirmware(qCacheDir, true);
-        std::error_code ec;
-        std::filesystem::remove_all(std::filesystem::temp_directory_path() / "eden" / "firmware",
-                                    ec);
+    QtCommon::Content::InstallFirmware(qCacheDir, true);
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::temp_directory_path() / "eden" / "firmware",
+                                ec);
 
-        if (ec) {
-            QtCommon::Frontend::Warning(
-                tr("Firmware cleanup failed"),
-                tr("Failed to clean up extracted firmware cache.\n"
-                   "Check write permissions in the system temp directory and try "
-                   "again.\nOS reported error: %1")
-                    .arg(QString::fromStdString(ec.message())));
-        }
+    if (ec) {
+        QtCommon::Frontend::Warning(
+            tr("Firmware cleanup failed"),
+            tr("Failed to clean up extracted firmware cache.\n"
+               "Check write permissions in the system temp directory and try "
+               "again.\nOS reported error: %1")
+                .arg(QString::fromStdString(ec.message())));
     }
 }
 
