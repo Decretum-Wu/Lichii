@@ -42,6 +42,19 @@ constexpr bool Nx2RangeInside(u64 start, u64 size, u64 span_start, u64 span_size
            size <= span_size - (start - span_start);
 }
 
+template <typename Ranges>
+std::optional<u64> Nx2ImageAliasAddress(const Ranges& ranges, u64 cpu_address, u64 size) {
+    auto it = ranges.upper_bound({cpu_address, ~u64{0}});
+    while (it != ranges.begin()) {
+        --it;
+        const auto [base, length] = it->first;
+        if (Nx2RangeInside(cpu_address, size, base, length)) {
+            return it->second.address + (cpu_address - base);
+        }
+    }
+    return std::nullopt;
+}
+
 // Erases the device ranges of `ranges` (keyed by CPU start and size) that lie inside
 // [cpu_address, +size) and passes each to `release`. A game maps parts of one memory at offsets
 // (211), so the key a range was made under is rarely the span released later; ranges that reach
@@ -99,17 +112,19 @@ public:
         MapAt(address, address, size);
     }
 
-    void MapAt(u64 gpu_address, u64 cpu_address, u64 size) {
-        MapAt(0, 0, gpu_address, cpu_address, size);
+    void MapAt(u64 gpu_address, u64 cpu_address, u64 size, bool image_alias = false) {
+        MapAt(0, 0, gpu_address, cpu_address, size, image_alias);
     }
 
-    void MapAt(u32 handle, u64 offset, u64 gpu_address, u64 cpu_address, u64 size) {
+    void MapAt(u32 handle, u64 offset, u64 gpu_address, u64 cpu_address, u64 size,
+               bool image_alias = false) {
         Notification notification;
         {
             std::scoped_lock lk{mutex};
             TrimMappings(gpu_address, size);
-            mappings.push_back({gpu_address, cpu_address, size, handle, offset});
-            Collect(notification, &Listeners::map, gpu_address, cpu_address, size);
+            mappings.push_back({gpu_address, cpu_address, size, handle, offset, image_alias});
+            Collect(notification, image_alias ? &Listeners::alias : &Listeners::map, gpu_address,
+                    cpu_address, size);
             Seal(notification);
         }
         Deliver(std::move(notification));
@@ -271,7 +286,8 @@ public:
 
     void AddListener(const void* owner, Listener listener, UnmapListener unmap_listener,
                      ReleaseListener release_listener = {}, SparseListener sparse_listener = {},
-                     BackListener back_listener = {}, TileListener tile_listener = {}) {
+                     BackListener back_listener = {}, TileListener tile_listener = {},
+                     Listener alias_listener = {}, std::optional<size_t> asid = {}) {
         // The replay of existing mappings runs outside `mutex`, like every other listener call:
         // the listener (an address space's Nx2Map) queues blocking GPU-thread work, and the GPU
         // thread's back reaches the registry from BackSparseWrite; under the mutex the replay
@@ -281,11 +297,14 @@ public:
         Notification replay;
         {
             std::scoped_lock lk{mutex};
-            listeners.insert_or_assign(owner, Listeners{std::move(listener), std::move(unmap_listener),
-                                                        std::move(release_listener),
-                                                        std::move(sparse_listener),
-                                                        std::move(back_listener),
-                                                        std::move(tile_listener)});
+            if (!alias_listener) {
+                alias_listener = listener;
+            }
+            listeners.insert_or_assign(
+                owner, Listeners{std::move(listener), std::move(unmap_listener),
+                                 std::move(release_listener), std::move(sparse_listener),
+                                 std::move(back_listener), std::move(tile_listener),
+                                 std::move(alias_listener), asid});
             // Registered before the replay runs, so RemoveListener (which erases under the same
             // mutex and waits for in-flight calls) also protects the new owner during it.
             const auto& registered = listeners.at(owner);
@@ -297,10 +316,14 @@ public:
                 }
             }
             if (registered.map) {
-                for (const auto& m : mappings) {
-                    replay.calls.push_back([fn = registered.map, m] {
-                        fn(m.gpu_address, m.cpu_address, m.size);
-                    });
+                for (const bool alias : {false, true}) {
+                    const auto& fn = alias ? registered.alias : registered.map;
+                    for (const auto& m : mappings) {
+                        if (m.image_alias == alias) {
+                            replay.calls.push_back(
+                                [fn, m] { fn(m.gpu_address, m.cpu_address, m.size); });
+                        }
+                    }
                 }
             }
             Seal(replay);
@@ -313,11 +336,20 @@ public:
             std::scoped_lock lk{mutex};
             listeners.erase(owner);
         }
-        // The notifications run outside `mutex`: wait for any copied listener call of this owner
-        // (or another) still in flight or waiting for its turn before returning, so the owner's
-        // destructor, which calls this, cannot destroy the object a callback captures.
-        std::unique_lock lk{notify_mutex};
-        notify_cv.wait(lk, [this] { return active_notifications == 0; });
+        WaitForCalls();
+    }
+
+    // The process's session closes: its address spaces hear of no more mappings (a library applet
+    // leaves its own open when it exits), and its ranges are no longer shared, as its ASID can be
+    // reused.
+    void CloseProcess(size_t asid) {
+        {
+            std::scoped_lock lk{mutex};
+            std::erase_if(listeners, [asid](const auto& entry) { return entry.second.asid == asid; });
+        }
+        WaitForCalls();
+        std::scoped_lock lk{device_mutex};
+        std::erase_if(shared_ranges, [asid](const auto& entry) { return entry.first.asid == asid; });
     }
 
     // A new emulation session starts: forget the previous game's mappings and device ranges (its
@@ -364,12 +396,6 @@ public:
         return true;
     }
 
-    // The process's session closed and its ASID can be reused: stop sharing its ranges.
-    void ForgetDeviceRanges(size_t asid) {
-        std::scoped_lock lk{device_mutex};
-        std::erase_if(shared_ranges, [asid](const auto& entry) { return entry.first.asid == asid; });
-    }
-
     // Device (SMMU) address of a CPU range an address space mapped; used to present images.
     void RecordDeviceRange(u64 cpu_address, u64 size, u64 device_address) {
         std::scoped_lock lk{device_mutex};
@@ -388,6 +414,20 @@ public:
             return std::nullopt;
         }
         return range.second + (cpu_address - start);
+    }
+
+    bool HasImageIdentity(u64 address, u64 size) {
+        std::scoped_lock lk{mutex, device_mutex};
+        const auto next = device_ranges.upper_bound(address);
+        if (next == device_ranges.begin()) {
+            return false;
+        }
+        const auto& [start, range] = *std::prev(next);
+        return Nx2RangeInside(address, size, start, range.first) &&
+               std::ranges::any_of(mappings, [address, size](const auto& mapping) {
+                   return mapping.gpu_address == mapping.cpu_address &&
+                          Nx2RangeInside(address, size, mapping.gpu_address, mapping.size);
+               });
     }
 
     std::optional<u64> GpuAddressOf(u32 handle, u64 offset) {
@@ -439,6 +479,7 @@ private:
         u64 size;
         u32 handle;
         u64 offset;
+        bool image_alias;
     };
 
     struct Listeners {
@@ -448,7 +489,17 @@ private:
         SparseListener sparse;
         BackListener back;
         TileListener tile;
+        Listener alias;
+        std::optional<size_t> asid; ///< Of the process it maps for; see CloseProcess
     };
+
+    // The notifications run outside `mutex`: after erasing a listener, waits for any copied call of
+    // it (or another) still in flight or waiting for its turn, so the caller can destroy what the
+    // callbacks capture.
+    void WaitForCalls() {
+        std::unique_lock lk{notify_mutex};
+        notify_cv.wait(lk, [this] { return active_notifications == 0; });
+    }
 
     // Drops [gpu_address, +size) from the recorded mappings, keeping the parts outside it.
     void TrimMappings(u64 gpu_address, u64 size) {
@@ -462,12 +513,12 @@ private:
                 continue;
             }
             if (m.gpu_address < gpu_address) {
-                kept.push_back({m.gpu_address, m.cpu_address, gpu_address - m.gpu_address,
-                                m.handle, m.offset});
+                kept.push_back({m.gpu_address, m.cpu_address, gpu_address - m.gpu_address, m.handle,
+                                m.offset, m.image_alias});
             }
             if (m_end > end) {
-                kept.push_back({end, m.cpu_address + (end - m.gpu_address), m_end - end,
-                                m.handle, m.offset + (end - m.gpu_address)});
+                kept.push_back({end, m.cpu_address + (end - m.gpu_address), m_end - end, m.handle,
+                                m.offset + (end - m.gpu_address), m.image_alias});
             }
         }
         mappings = std::move(kept);

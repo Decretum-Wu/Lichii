@@ -31,8 +31,10 @@
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_descriptor_buffer.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
+#include "video_core/renderer_vulkan/vk_pipeline_library.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
+#include "video_core/shader_environment.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 namespace VideoCore {
@@ -149,6 +151,7 @@ public:
         GuestDescriptorQueue& guest_descriptor_queue,
         DescriptorBufferRing& descriptor_buffer_ring, const PipelineBuildQueue& build_queue,
         Common::ThreadWorker* fragment_workers,
+        GraphicsPipelineLibraryCache* library_cache,
         PipelineStatistics* pipeline_statistics, RenderPassCache& render_pass_cache,
         const GraphicsPipelineCacheKey& key, std::array<std::vector<u32>, NUM_STAGES> stages,
         const std::array<const Shader::Info*, NUM_STAGES>& infos,
@@ -417,6 +420,10 @@ public:
         mapped_pointers = std::move(slots);
     }
 
+    void SetDepthFeedback(VideoCommon::DepthFeedback feedback) noexcept {
+        depth_feedback = feedback;
+    }
+
     /// Moves out the SPIR-V kept after the build, with the stage infos: for a built pipeline being
     /// evicted
     [[nodiscard]] KeptGraphicsStages TakeKeptStages();
@@ -479,6 +486,7 @@ public:
         None,
         WritesImages,
         Mesh,
+        RectTextures,
         NotConfigured,
         Count,
     };
@@ -537,11 +545,45 @@ public:
         gpu_memory = gpu_memory_;
     }
 
+    /// Whether a stage samples a texture at pixel coordinates (Shader::Info::rect_textures).
+    [[nodiscard]] bool SamplesRectTextures() const noexcept {
+        return samples_rect_textures;
+    }
+
+    [[nodiscard]] VideoCommon::RectTextureHeaders ReadRectTextureHeaders(
+        const Tegra::Engines::Maxwell3D& engine, Tegra::MemoryManager& memory) const;
+
+    /// The same key translated while some of those textures had normalized coordinates. The key
+    /// can't tell the translations apart, as the texture headers aren't in it.
+    struct CoordinateVariant {
+        u32 rect;                                   ///< See RectTextureHeaders
+        std::unique_ptr<GraphicsPipeline> pipeline; ///< Null when it doesn't translate
+    };
+
+    [[nodiscard]] std::span<const CoordinateVariant> CoordinateVariants() const noexcept {
+        return coordinate_variants;
+    }
+
+    GraphicsPipeline* AddCoordinateVariant(u32 rect, std::unique_ptr<GraphicsPipeline> variant) {
+        // Its draws look the pipeline up again: a delta draw would keep this choice.
+        if (variant) {
+            variant->delta_blocker = DeltaBlocker::RectTextures;
+        }
+        coordinate_variants.push_back({rect, std::move(variant)});
+        return coordinate_variants.back().pipeline.get();
+    }
+
 private:
     template <typename Spec>
     bool ConfigureImpl(bool is_indexed, std::optional<PreparedBinding>* deferred);
 
     void KeepImageDescriptors(size_t stage, size_t first_entry);
+
+    bool CheckDepthFeedbackLoop(std::span<const VideoCommon::ImageViewInOut> views,
+                                const std::array<bool, NUM_STAGES>& stages, size_t fragment_entry,
+                                bool views_retired, bool& resolved_depth_feedback,
+                                std::span<const std::vector<VideoCommon::ImageViewInOut>* const>
+                                    fragment_arrays = {});
 
     bool CheckColorFeedbackLoop(std::span<const VideoCommon::ImageViewInOut> views,
                                 const std::array<bool, NUM_STAGES>& stages, size_t fragment_entry,
@@ -600,6 +642,7 @@ private:
     std::array<std::vector<u8>, NUM_STAGES> kept_spirv; ///< zstd, after the build
 
     std::array<Shader::Info, NUM_STAGES> stage_infos;
+    VideoCommon::DepthFeedback depth_feedback{VideoCommon::DepthFeedback::None};
     std::array<u32, NUM_STAGES> handle_cbufs{};
     std::array<std::array<std::pair<u32, u32>, Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers>,
                NUM_STAGES>
@@ -647,6 +690,7 @@ private:
         u64 sync_serial{};
         u64 draw_generation{};
         u64 cb_write_serial{};
+        u64 root_tables_serial{};
         boost::container::small_vector<BackCacheCbuf, 4> cbufs;
         bool valid{};
     };
@@ -664,6 +708,7 @@ private:
         u64 sync_serial{};
         u64 draw_generation{};
         u64 cb_write_serial{};
+        u64 root_tables_serial{};
         boost::container::small_vector<BackCacheCbuf, 8> cbufs;
         boost::container::small_vector<u32, 24> handles;
         bool valid{};
@@ -701,6 +746,10 @@ private:
     bool texture_memo_eligible{};
     VideoCommon::SampledTextureMemo texture_memo;
     bool writes_images{};
+    bool keeps_pixel_state{};
+
+    bool samples_rect_textures{};
+    std::vector<CoordinateVariant> coordinate_variants;
 
     DeltaBlocker delta_blocker{};
     bool delta_views_valid{};
@@ -776,7 +825,10 @@ private:
     DescriptorAllocator descriptor_allocator;
     VkPipelineLayout pipeline_layout{}; ///< Owned by the PipelineLayoutCache
     vk::DescriptorUpdateTemplate descriptor_update_template;
-    std::array<vk::Pipeline, 4> linked_libraries;
+    GraphicsPipelineLibraryCache* const library_cache;
+    std::array<u128, NUM_STAGES> spirv_hashes{};
+    std::array<vk::Pipeline, 2> interface_libraries;
+    std::array<std::shared_ptr<const GplLibrary>, 2> shader_libraries;
     vk::Pipeline pipeline;
 
     DescriptorBufferLayout descriptor_buffer_layout;

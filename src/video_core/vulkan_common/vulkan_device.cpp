@@ -23,6 +23,7 @@
 #include <fmt/format.h>
 
 #include "common/assert.h"
+#include "common/crash_record.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/literals.h"
@@ -32,8 +33,10 @@
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "video_core/nx2_stutter_trace.h"
+#include "video_core/vulkan_common/graphics_pipeline_library_policy.h"
 #include "video_core/vulkan_common/integrated_vram_cap.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
+#include "video_core/vulkan_common/push_descriptor_policy.h"
 #include "video_core/vulkan_common/vma.h"
 #include "video_core/vulkan_common/vulkan_address_map.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -752,6 +755,22 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
 #endif
     }
 
+    if (extensions.push_descriptor &&
+        ShouldDisablePushDescriptors(driver_id, properties.properties.driverVersion)) {
+        if (driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY) {
+            LOG_WARNING(
+                Render_Vulkan,
+                "Disabling push descriptors on Qualcomm 512.676.53 to avoid heap corruption");
+        } else if (driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) {
+            LOG_WARNING(
+                Render_Vulkan,
+                "Disabling push descriptors on Mesa ANV to avoid severe performance loss (#3618)");
+        } else {
+            LOG_WARNING(Render_Vulkan, "Disabling push descriptors on this driver");
+        }
+        RemoveExtension(extensions.push_descriptor, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+    }
+
     if (is_nvidia) {
         const auto arch = GetNvidiaArch();
         if (arch >= NvidiaArchitecture::Arch_AmpereOrNewer) {
@@ -1307,11 +1326,12 @@ void Device::ReportUnresponsive() const {
     std::_Exit(EXIT_FAILURE);
 }
 
-void Device::ReportLoss(std::source_location location) const {
+void Device::ReportLoss(std::source_location location, const char* code) const {
     ClaimDeviceReport();
     LOG_CRITICAL(Render_Vulkan, "Device loss occurred! First seen at {}:{} ({}) on thread {}",
                  location.file_name(), location.line(), location.function_name(),
                  std::hash<std::thread::id>{}(std::this_thread::get_id()));
+    Common::CrashRecord::WriteHere(Common::CrashRecord::Kind::DeviceLost, location, code);
     ReportDeviceFault();
     if (nsight_aftermath_tracker) {
         // Give Nsight Aftermath time to write its dump.
@@ -2213,11 +2233,13 @@ void Device::RemoveUnsuitableExtensions() {
                                VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
     }
 
-    if (!extensions.graphics_pipeline_library || !extensions.pipeline_library ||
-        !features.graphics_pipeline_library.graphicsPipelineLibrary ||
-        !properties.graphics_pipeline_library.graphicsPipelineLibraryFastLinking ||
-        !properties.graphics_pipeline_library.graphicsPipelineLibraryIndependentInterpolationDecoration ||
-        GetDriverID() != VK_DRIVER_ID_NVIDIA_PROPRIETARY ||
+    if (!CanUseFastLinkedGraphicsPipelineLibrary(
+            extensions.graphics_pipeline_library, extensions.pipeline_library,
+            features.graphics_pipeline_library.graphicsPipelineLibrary != VK_FALSE,
+            properties.graphics_pipeline_library.graphicsPipelineLibraryFastLinking != VK_FALSE,
+            properties.graphics_pipeline_library
+                    .graphicsPipelineLibraryIndependentInterpolationDecoration != VK_FALSE,
+            GetDriverID()) ||
         !Settings::values.use_graphics_pipeline_library.GetValue()) {
         RemoveExtensionFeature(extensions.graphics_pipeline_library,
                                features.graphics_pipeline_library,
@@ -2352,6 +2374,26 @@ void Device::RemoveUnsuitableExtensions() {
             properties.subgroup_size_control.maxSubgroupSize == GuestWarpSize;
         cooperative_hmma_16x16x16 =
             usable && has_shape(16, 16) && IsGuestWarpSizeSupported(VK_SHADER_STAGE_COMPUTE_BIT);
+        // RDNA4 is the only AMD generation with bfloat16 shapes.
+        const bool rdna4_matrices =
+            std::ranges::any_of(shapes, [](const VkCooperativeMatrixPropertiesKHR& shape) {
+                return shape.AType == VK_COMPONENT_TYPE_BFLOAT16_KHR;
+            });
+        // AMD's compiler crashes in register coalescing on RDNA3 and RDNA3.5 when chained
+        // multiply-adds start from a matrix built from one scalar (#3643), or when a block
+        // continues one matrix from another block and one of its own. Both seen from 2.0.353 to
+        // 2.0.424, the newest driver at the time.
+        broken_cooperative_hmma_chains = cooperative_hmma_16x16x16 &&
+                                         driver_id == VK_DRIVER_ID_AMD_PROPRIETARY &&
+                                         !rdna4_matrices;
+        stale_task_draws = extensions.mesh_shader && rdna4_matrices &&
+                           (driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
+                            driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE) &&
+                           properties.properties.driverVersion < VK_MAKE_VERSION(2, 0, 373);
+        if (stale_task_draws) {
+            LOG_INFO(Render_Vulkan, "AMD RDNA4 driver before 2.0.373: command buffers are not "
+                                    "reused, because mesh draws in reused ones can crash it");
+        }
         // Apple GPUs through MoltenVK have 8x8x8 shapes only. HMMA then runs on 8x8 tiles with
         // fp16 inputs and an fp32 accumulator, which it rounds to fp16 as Ampere does. Other
         // drivers keep the paths above.

@@ -61,12 +61,27 @@
 #include "video_core/textures/unswizzle_worker.h"
 
 namespace Tegra {
+class GPU;
 namespace Control {
 struct ChannelState;
 }
 } // namespace Tegra
 
 namespace VideoCommon {
+
+enum class DepthFeedback : u8 { None, Capture, Reuse };
+
+/// Whether a draw that samples one of its own colour targets in this format reads a copy taken
+/// before the draw: reading the target while it is written is undefined. Xenoblade Chronicles 2
+/// discards pixels by such a read when it blends its clouds, and blocks of them went missing. It
+/// has about three of these draws a frame; a copy for each could be slow in other games.
+[[nodiscard]] inline bool CopiesColorFeedback(VideoCore::Surface::PixelFormat format,
+                                              u64 program_id) {
+    constexpr u64 Xenoblade2Switch2 = 0x0400E95004038001ULL;
+    return format == VideoCore::Surface::PixelFormat::A2B10G10R10_UNORM ||
+           (program_id == Xenoblade2Switch2 && VideoCore::Surface::GetFormatType(format) ==
+                                                   VideoCore::Surface::SurfaceType::ColorTexture);
+}
 
 /// What TextureCacheRuntime::DefineRecycledContents did with a pooled image whose first use
 /// defines none of it.
@@ -84,6 +99,9 @@ using namespace Common::Literals;
 struct ImageViewInOut {
     u32 index{};
     bool blacklist{};
+    /// The image takes the resolution scale of the render targets bound now, which the caller
+    /// updates before (Shader::ImageDescriptor::is_pixel_state).
+    bool follow_targets{};
     ImageViewId id{};
 };
 
@@ -166,6 +184,8 @@ public:
 template <class P>
 class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelInfo> {
     friend struct TextureCacheTestAccess;
+    friend struct FramebufferTestAccess;
+    friend struct UploadMemoryTestAccess;
 
     /// Address shift for caching images into a hash table
     static constexpr u64 LICHII_PAGEBITS = 20;
@@ -391,7 +411,8 @@ public:
                          std::span<const ImageViewInOut> views, std::span<const SamplerId> samplers);
 
     /// Handle feedback loops during draws.
-    void CheckFeedbackLoop(std::span<const ImageViewInOut> views, u64 bound_view_serial);
+    void CheckFeedbackLoop(std::span<const ImageViewInOut> views, u64 bound_view_serial,
+                           bool skip_depth_barrier = false);
 
     [[nodiscard]] u64 ImageViewRemovalSerial() const noexcept {
         return image_view_removal_serial;
@@ -511,6 +532,17 @@ public:
     /// UpdateRenderTargets should be called before this
     Framebuffer* GetFramebuffer(u8 color_slots = 0xff);
 
+    /// Keep the draw framebuffer and its fast lookup intact across a color-only clear.
+    /// An image has one resolve target, so a draw framebuffer that resolves clears itself:
+    /// a second one of another size would retire the resolve view the draw still uses.
+    Framebuffer* GetColorClearFramebuffer(u32 slot) {
+        if (Framebuffer* const draw = GetFramebuffer(); draw->ResolvesColor()) {
+            return draw;
+        }
+        const auto id = GetFramebufferId(render_targets.ForColorClear(slot));
+        return &slot_framebuffers[id];
+    }
+
     [[nodiscard]] u64 RenderTargetsSerial() const noexcept {
         return render_targets_serial;
     }
@@ -523,8 +555,9 @@ public:
         return render_targets;
     }
 
-    [[nodiscard]] bool HasA2B10G10R10ColorRT() const noexcept {
-        return has_a2b10g10r10_color_rt;
+    /// Whether a colour target is in a format of CopiesColorFeedback.
+    [[nodiscard]] bool HasCopiedColorRT() const noexcept {
+        return has_copied_color_rt;
     }
 
     [[nodiscard]] Runtime& GetRuntime() noexcept {
@@ -553,6 +586,17 @@ public:
     void WriteDmaCopy(GPUVAddr src_addr, GPUVAddr dest_addr, size_t size,
                       std::span<const std::pair<DAddr, size_t>> gpu_written_dest);
 
+    /// Copies any existing GPU-modified cached images covered by a compute shader's storage-buffer
+    /// write range into the GPU buffer before the dispatch, preserving untouched pixels on partial
+    /// or sparse writes. Returns true if any GPU work was recorded.
+    bool PrepareComputeStorageWrite(BufferType dst_buffer, u64 dst_offset, DAddr device_addr,
+                                    GPUVAddr gpu_addr, u32 write_size, bool exact_size);
+
+    /// Synchronizes cached images covered by a compute shader's storage-buffer write directly from
+    /// the GPU buffer without a CPU readback stall.
+    void SyncComputeStorageWrite(BufferType src_buffer, u64 src_offset, DAddr device_addr,
+                                 GPUVAddr gpu_addr, u32 write_size, bool exact_size);
+
     /// Download contents of host images to guest memory in a region
     void DownloadMemory(DAddr cpu_addr, size_t size);
 
@@ -562,7 +606,7 @@ public:
     void UnmapMemory(DAddr cpu_addr, size_t size);
 
     /// Remove images in a region
-    void UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size);
+    void UnmapGPUMemory(Tegra::GPU& gpu, size_t as_id, GPUVAddr gpu_addr, size_t size);
 
     /// Blit an image with the given parameters
     bool CopyVolumeSlice(const Tegra::Engines::Fermi2D::Surface& dst,
@@ -714,9 +758,19 @@ private:
 
     /// Refresh the contents (pixel data) of an image
     [[nodiscard]] bool IsDownloadable(const ImageBase& image) const noexcept;
+    [[nodiscard]] bool TryUnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size,
+                                         bool can_download);
+    void LandPendingDownloads(WritebackRanges::TickedRanges& landed);
+    void DownloadImages(std::span<ImageId> images,
+                        std::span<const WritebackRanges::TickedRange> landed);
 
     void RefreshContents(Image& image, ImageId image_id);
     void NoteHostOutOfMemory(std::string_view operation, const ImageBase& image);
+
+    using DownloadMap = decltype(std::declval<Runtime&>().DownloadStagingBuffer(size_t{}, true));
+    /// A deferred staging buffer to download an image into. Nothing when there is no memory for
+    /// one, nor for the next 60 frames.
+    std::optional<DownloadMap> TryDownloadStagingBuffer(size_t size);
 
     /// Upload data from guest to an image
     template <typename StagingBuffer>
@@ -758,6 +812,7 @@ private:
         ImageInfo info{};
         GPUVAddr gpu_addr{};
         size_t rt_cache_idx{};
+        s32 rt_layer_override{-1};
         bool uses_native_tiling{};
         bool can_cache{};
     };
@@ -816,6 +871,10 @@ private:
 
     /// Remove image views references from the cache
     void RemoveImageViewReferences(std::span<const ImageViewId> removed_views);
+    [[nodiscard]] bool HasFullNativeProvenance(GPUVAddr gpu_addr, size_t size);
+    void InvalidateGobViewsForNativeWrite(GPUVAddr gpu_addr, size_t size,
+                                          std::span<const std::pair<DAddr, size_t>> marked,
+                                          bool all_format);
     void InvalidateXenobladeGobViews(ImageBase& image);
 
     /// Per image view, the (channel, descriptor) entries of the channels' image_views maps that
@@ -921,7 +980,7 @@ private:
     RenderTargets render_targets;
     u64 render_targets_serial = 0;
     u32 rt_active_mask = 0;
-    bool has_a2b10g10r10_color_rt = false;
+    bool has_copied_color_rt = false;
     std::array<ImageId, 8> rt_image_id{};
     ImageId rt_depth_image_id{};
     bool has_failed_render_target = false;
@@ -949,6 +1008,7 @@ private:
         u32 layer_stride{};
         u32 num_samples{};
         u32 tile_width_spacing{};
+        s32 rt_layer_override{-1};
         bool uses_native_tiling{};
         bool maxwell_gob_layout{};
         bool rescaleable{};
@@ -975,11 +1035,12 @@ private:
     /// tracked, so CPU writes, unmaps and write-backs clear them. An image made entirely on marked
     /// pages starts without an upload: the upload would only copy stale bytes the GPU overwrites.
     /// Switch 2 titles only: the buffer cache feeds Nx2MayBeGpuWritten for them alone.
-    void MarkStale(const ImageBase& image);
+    void MarkStale(ImageBase& image);
     [[nodiscard]] static u64 OverlapDownloadMaxBytes();
     [[nodiscard]] bool AsyncOverlapDownloadsEnabled();
     /// Device byte ranges [begin, end) of a write-back that newer data owns.
     using KeepRanges = boost::container::small_vector<std::pair<DAddr, DAddr>, 4>;
+    void KeepPendingCpuWrites(DAddr begin, DAddr end, KeepRanges& keep);
     /// Fills `keep` with the image's bytes that newer write-backs (or newer images dropped
     /// without one) cover, and `keep_ticks` (when given) with the modification tick of each;
     /// true when they cover all of it.
@@ -1025,7 +1086,7 @@ private:
     [[nodiscard]] static bool OverlapWritebacksEnabled();
     u64 join_writeback_reuses{};
     void WriteBackBadOverlaps(ImageId new_image_id);
-    [[nodiscard]] bool GobViewBytesReady(DAddr cpu_addr, size_t size);
+    [[nodiscard]] bool GobViewBytesReady(DAddr cpu_addr, size_t size, bool native_piece = false);
     /// Collector write-backs waiting for the GPU: written to guest
     /// memory once their command buffer is done, except bytes the guest writes first; dropped if
     /// the memory is unmapped first. Their pages stay write-tracked meanwhile.
@@ -1036,7 +1097,7 @@ private:
         u64 size;
         ImageInfo info;
         boost::container::small_vector<BufferImageCopy, 16> copies;
-        decltype(std::declval<Runtime&>().DownloadStagingBuffer(size_t{}, true)) map;
+        DownloadMap map;
         bool cancelled;
         KeepRanges keep{};
         /// The modification tick of the data each kept range holds instead (newer images', or
@@ -1135,6 +1196,7 @@ private:
     /// True while a clear binds its render targets (UpdateRenderTargets(true)), so JoinImages can
     /// skip the upload of a new target the clear overwrites whole.
     bool clearing_render_targets = false;
+    s32 active_rt_layer_override = -1;
     /// The layers the clear binding its render targets writes (UpdateRenderTargets).
     u32 clear_layer_count = 1;
     /// True while a draw binds its render targets (UpdateRenderTargets(false)): only these writes
@@ -1235,6 +1297,7 @@ private:
     Common::ScratchBuffer<u8> swizzle_data_buffer;
     Common::ScratchBuffer<u8> unswizzle_data_buffer;
     u64 host_oom_retry_frame{};
+    u64 download_oom_retry_frame{};
     u64 host_oom_failures{};
     std::chrono::steady_clock::time_point host_oom_log_time{};
     /// What the last CPU upload spent touching, reading and untiling guest memory, for

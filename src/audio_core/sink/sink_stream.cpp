@@ -285,6 +285,11 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
     }
 
     std::memcpy(last_frame.data(), &output_buffer[(frames_written - 1) * frame_size], frame_size_bytes);
+    activity.Add(Callbacks);
+    activity.Add(Frames, num_frames);
+    activity.Add(MissingFrames, num_frames - actual_frames_written);
+    activity.Set(Queued, queued_buffers.load(std::memory_order_relaxed));
+    activity.Touch();
 
     // EDEN_NX2_AUDIO_LEVEL: log the output peak about every two seconds (is a game audible?).
     if (static const bool meter = std::getenv("EDEN_NX2_AUDIO_LEVEL") != nullptr;
@@ -337,7 +342,7 @@ u64 SinkStream::GetExpectedPlayedSampleCount() {
     return std::min<u64>(exp_played_sample_count, max_played_sample_count) + TargetSampleCount * 5;
 }
 
-void SinkStream::WaitFreeSpace(std::stop_token stop_token) {
+void SinkStream::WaitFreeSpace(std::stop_token stop_token, bool pace_bursts) {
     constexpr u32 extra_blocks = 4;
     const u32 limit = PlaybackQueueLimit(max_queue_size, extra_blocks);
     std::unique_lock lk{release_mutex};
@@ -351,6 +356,22 @@ void SinkStream::WaitFreeSpace(std::stop_token stop_token) {
     if (queued_buffers >= limit + extra_blocks) {
         release_cv.wait(lk, stop_token, can_continue);
     }
+
+    if (!pace_bursts || paused ||
+        largest_request_frames.load(std::memory_order_relaxed) <= TargetSampleCount) {
+        return;
+    }
+
+    using Clock = std::chrono::steady_clock;
+    constexpr auto render_spacing = std::chrono::microseconds{4500};
+    const auto now = Clock::now();
+    if (now >= next_render || queued_buffers == 0) {
+        next_render = now;
+    } else if (release_cv.wait_until(lk, stop_token, next_render,
+                                     [this] { return paused || queued_buffers == 0; })) {
+        next_render = Clock::now();
+    }
+    next_render += render_spacing;
 }
 
 void SinkStream::SignalPause() {
