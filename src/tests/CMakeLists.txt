@@ -130,6 +130,7 @@ add_executable(tests
     core/builtin_font_glyphs.cpp
     core/parser_regressions.cpp
     core/error_applet_code.cpp
+    core/applet_argument_sizes.cpp
     core/frontend_applet_launch.cpp
     core/guest_service_stop.cpp
     core/nx2_web_applet.cpp
