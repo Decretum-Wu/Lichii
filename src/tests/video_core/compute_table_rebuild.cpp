@@ -221,6 +221,19 @@ struct Session {
         REQUIRE(pipeline.IsBound());
     }
 
+    // Dispatches until a rebuild has replaced `old`, however long it takes to build.
+    Vulkan::ComputePipeline* Rebuilt(const Vulkan::ComputePipeline* old) {
+        Vulkan::ComputePipeline* pipeline = Dispatch();
+        for (u32 i = 0; i < 6000 && pipeline == old; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+            pipeline = Dispatch();
+        }
+        REQUIRE(pipeline != nullptr);
+        REQUIRE(pipeline != old);
+        Wait(*pipeline);
+        return pipeline;
+    }
+
     // Dispatches until a queued rebuild has had time to replace the pipeline.
     Vulkan::ComputePipeline* Settle(u32 rounds = 60) {
         Vulkan::ComputePipeline* pipeline{};
@@ -289,7 +302,7 @@ TEST_CASE("A dispatch binds the lists its pointer table got after the program wa
     REQUIRE(BoundEntries(*pipeline) == std::vector<u32>{0, 5});
 
     guest->FillEntry(3);
-    pipeline = session->Settle();
+    pipeline = session->Rebuilt(pipeline);
     CHECK(BoundEntries(*pipeline) == std::vector<u32>{0, 3, 5});
 
     // Emptied again, the list stays bound: it doesn't alternate between two translations.
@@ -313,8 +326,9 @@ TEST_CASE("A carried cache record frozen with empty pointer-table entries is rep
     guest->FillEntry(7);
     {
         const auto carried = std::make_unique<Session>(*guest, *vulkan.device, true);
-        REQUIRE(BoundEntries(*carried->Settle(1)) == std::vector<u32>{0});
-        CHECK(BoundEntries(*carried->Settle()) == std::vector<u32>{0, 3, 7});
+        const auto* const frozen = carried->Settle(1);
+        REQUIRE(BoundEntries(*frozen) == std::vector<u32>{0});
+        CHECK(BoundEntries(*carried->Rebuilt(frozen)) == std::vector<u32>{0, 3, 7});
     }
     // The first dispatch of the next boot, with the lists empty again
     guest->ClearEntry(3);
@@ -329,17 +343,19 @@ TEST_CASE("Table entries that fill one at a time are all bound, and so is a dire
     const auto guest = std::make_unique<Guest>();
     guest->FillEntry(0);
     const auto session = std::make_unique<Session>(*guest, *vulkan.device);
-    REQUIRE(BoundEntries(*session->Settle(1)) == std::vector<u32>{0});
+    const auto* pipeline = session->Settle(1);
+    REQUIRE(BoundEntries(*pipeline) == std::vector<u32>{0});
 
     std::vector<u32> filled{0};
     for (u32 slot = 1; slot <= 6; ++slot) {
         guest->FillEntry(slot);
         filled.push_back(slot);
-        CHECK(BoundEntries(*session->Settle()) == filled);
+        pipeline = session->Rebuilt(pipeline);
+        CHECK(BoundEntries(*pipeline) == filled);
     }
 
     guest->Write(Constants0 + DirectSlot, Output);
-    const auto* const pipeline = session->Settle();
+    pipeline = session->Rebuilt(pipeline);
     CHECK(BindsDirect(*pipeline));
     CHECK(BoundEntries(*pipeline) == filled);
 }
