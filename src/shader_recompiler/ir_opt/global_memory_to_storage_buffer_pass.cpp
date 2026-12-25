@@ -1387,8 +1387,9 @@ std::optional<PointerArray> TrackBindlessCbufTable(const LowAddrInfo& addr) {
 }
 
 /// The most storage buffers AddNVNStorageBuffers can add to a program that keeps a global access: it
-/// binds the NVN descriptors in bank 0 that the program may read (see CheckCBufNVN).
-size_t NvnStorageBufferReserve(const IR::Program& program) {
+/// binds the NVN descriptors in bank 0 that the program may read (see CheckCBufNVN) and that aren't
+/// bound already.
+size_t NvnStorageBufferReserve(const IR::Program& program, const StorageBufferSet& bound = {}) {
     static constexpr size_t num_buffers{16};
     static constexpr u32 descriptors_begin{0x110};
     static constexpr u32 descriptors_end{0x610};
@@ -1413,7 +1414,8 @@ size_t NvnStorageBufferReserve(const IR::Program& program) {
                 return num_buffers;
             }
             if (index.U32() == 0 && offset.U32() >= descriptors_begin &&
-                offset.U32() < descriptors_end) {
+                offset.U32() < descriptors_end &&
+                !bound.contains(StorageBufferAddr{.index = 0, .offset = offset.U32() & ~0xfU})) {
                 descriptors.insert(offset.U32() / 0x10);
             }
         }
@@ -2778,7 +2780,8 @@ void GlobalMemoryToStorageBufferPass(Environment& env, IR::Program& program,
         }
     };
     collect();
-    if (info.field_slots_seen && info.set.size() + info.nvn_reserve > max_ssbos) {
+    if (info.field_slots_seen &&
+        info.set.size() + NvnStorageBufferReserve(program, info.set) > max_ssbos) {
         // Not enough bindings for the pointers read at a field of a phi or select, with those
         // AddNVNStorageBuffers can still add: leave them out.
         StorageInfo without_fields;
@@ -2815,6 +2818,12 @@ void GlobalMemoryToStorageBufferPass(Environment& env, IR::Program& program,
         with_tables.nvn_reserve = info.nvn_reserve;
         with_tables.tables_enabled = true;
         with_tables.table_budget = max_ssbos - info.set.size();
+        if (info.field_slots_seen && info.bind_field_slots) {
+            // The field slots took bindings that AddNVNStorageBuffers may have been left before.
+            with_tables.table_budget -=
+                (std::min)(with_tables.table_budget, NvnStorageBufferReserve(program, info.set));
+            with_tables.nvn_reserve = 0;
+        }
         with_tables.counted = info.set;
         std::swap(info, with_tables);
         collect();

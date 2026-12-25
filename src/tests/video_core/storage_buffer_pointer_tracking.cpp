@@ -23,10 +23,12 @@ class TestEnvironment final : public Shader::Environment {
 public:
     bool native{};
     std::vector<u32> scalar_offsets;
+    u32 record_bank{}; ///< Another constant buffer that holds pointers
     TestEnvironment() { stage = Shader::Stage::Compute; }
     bool IsNativeProgram() const override { return native; }
     bool IsCbufStorageBufferPointer(u32 index, u32 offset) override {
-        return index == 0 && std::ranges::find(scalar_offsets, offset) == scalar_offsets.end();
+        return (index == 0 || index == record_bank) &&
+               std::ranges::find(scalar_offsets, offset) == scalar_offsets.end();
     }
     u64 ReadInstruction(u32) override { return 0; }
     u32 ReadCbufValue(u32, u32) override { return 0; }
@@ -555,23 +557,23 @@ TEST_CASE("Pointer table entries stay within the stage's storage buffer limit",
 }
 
 namespace {
-/// Reads 128 bits through the pointer at an offset of constant buffer 0
-void LoadThroughSlot(IR::IREmitter& ir, const IR::U32& offset) {
-    const IR::Value pointer{ir.GetCbuf(ir.Imm32(0), offset, 64, false)};
+/// Reads 128 bits through the pointer at an offset of a constant buffer
+void LoadThroughSlot(IR::IREmitter& ir, const IR::U32& offset, u32 bank = 0) {
+    const IR::Value pointer{ir.GetCbuf(ir.Imm32(bank), offset, 64, false)};
     static_cast<void>(ir.LoadGlobal128(Address(ir, IR::U32{ir.CompositeExtract(pointer, 0)},
                                                IR::U32{ir.CompositeExtract(pointer, 1)})));
 }
 
-/// A copy kernel's records in constant buffer 0: a destination pointer at the start of each 32-byte
+/// A copy kernel's records in a constant buffer: a destination pointer at the start of each 32-byte
 /// record and a source pointer 8 bytes in, with the record's offset chosen by a select.
-void EmitRecordCopy(IR::IREmitter& ir) {
+void EmitRecordCopy(IR::IREmitter& ir, u32 bank = 0) {
     const IR::U32 lane{ir.LocalInvocationIdX()};
     const IR::U32 other{ir.LocalInvocationIdY()};
     const IR::U1 cond{ir.INotEqual(lane, ir.Imm32(0))};
     const IR::U32 record{ir.Select(cond, IR::U32{ir.ShiftLeftLogical(lane, ir.Imm32(5))},
                                    IR::U32{ir.ShiftLeftLogical(other, ir.Imm32(5))})};
-    LoadThroughSlot(ir, record);
-    LoadThroughSlot(ir, ir.IAdd(record, ir.Imm32(8)));
+    LoadThroughSlot(ir, record, bank);
+    LoadThroughSlot(ir, ir.IAdd(record, ir.Imm32(8)), bank);
 }
 } // Anonymous namespace
 
@@ -606,6 +608,37 @@ TEST_CASE("Field pointers that would overflow the storage buffers are left out",
     const std::vector<u32> offsets{fixture.TrackedOffsets()};
     CHECK(offsets.size() == 16);
     CHECK(std::ranges::all_of(offsets, [](u32 offset) { return offset % 32 == 0; }));
+}
+
+TEST_CASE("Field pointers count an NVN buffer that is already bound once",
+          "[shader][storage_buffer]") {
+    // 32 pointers in the records and 4 of the NVN buffers, which nothing adds again later.
+    KernelProgram fixture;
+    fixture.env.native = true;
+    fixture.env.record_bank = 3;
+    fixture.storage_buffer_limit = 36;
+    IR::IREmitter ir{fixture.entry};
+    EmitRecordCopy(ir, 3);
+    for (u32 offset = 0x310; offset < 0x350; offset += 0x10) {
+        static_cast<void>(ir.LoadGlobal32(Address(ir, Word(ir, offset), Word(ir, offset + 4))));
+    }
+
+    CHECK(fixture.TrackedOffsets().size() == 36);
+}
+
+TEST_CASE("Pointer table entries leave room for NVN buffers beside field pointers",
+          "[shader][storage_buffer]") {
+    // 32 pointers in the records, the table's 2 holders and up to 16 NVN buffers leave one binding
+    // for the table's 2 entries.
+    KernelProgram fixture;
+    fixture.storage_buffer_limit = 51;
+    EmitTableLoop(fixture, 0);
+    IR::IREmitter ir{fixture.entry};
+    EmitRecordCopy(ir);
+
+    CHECK(fixture.TrackedOffsets().size() == 35);
+    CHECK(std::ranges::count_if(fixture.program.info.storage_buffers_descriptors,
+                                [](const auto& desc) { return desc.indirect_offset != ~0U; }) == 1);
 }
 
 TEST_CASE("A field below the start of the constant buffer leaves its access unrouted",
