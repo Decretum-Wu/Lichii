@@ -2375,22 +2375,23 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
         boost::container::small_vector<VkDeviceSize, 16> plane_offsets(count);
         boost::container::small_vector<u32, 16> in_widths(count);
         boost::container::small_vector<u32, 16> row_texels(count);
+        boost::container::small_vector<VkDeviceSize, 16> texels(count);
         VkDeviceSize packed_end = 0;
         for (size_t i = 0; i < count; i++) {
             const auto& copy = copies[i];
             // Source texels staged per row, and the 8-byte texels those bytes make up.
             in_widths[i] = (std::max)((bpp_out * copy.extent.width) / bpp_in, 1u);
             row_texels[i] = src_d32s8 ? in_widths[i] : copy.extent.width;
+            // The layers of a copy follow each other in the buffer.
+            texels[i] = static_cast<VkDeviceSize>(row_texels[i]) * copy.extent.height *
+                        copy.extent.depth * copy.src_subresource.num_layers;
             packed_offsets[i] = packed_end;
-            packed_end = align(packed_end + static_cast<VkDeviceSize>(row_texels[i]) *
-                                              copy.extent.height * copy.extent.depth * 8);
+            packed_end = align(packed_end + texels[i] * 8);
         }
         VkDeviceSize plane_end = packed_end;
         for (size_t i = 0; i < count; i++) {
-            const auto& copy = copies[i];
             plane_offsets[i] = plane_end;
-            plane_end = align(plane_end + static_cast<VkDeviceSize>(row_texels[i]) *
-                                              copy.extent.height * copy.extent.depth * 4);
+            plane_end = align(plane_end + texels[i] * 4);
         }
         for (size_t i = 0; i < count; i++) {
             const auto& copy = copies[i];
@@ -2399,16 +2400,14 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
             copy2.extent.width = in_widths[i];
             vk_in_copies[i] = MakeBufferImageCopy(copy2, true, src_copy_aspect);
             vk_out_copies[i] = MakeBufferImageCopy(copy, false, dst_copy_aspect);
-            const VkDeviceSize texels = static_cast<VkDeviceSize>(row_texels[i]) *
-                                        copy.extent.height * copy.extent.depth;
             if (src_d32s8) {
                 vk_in_copies[i].bufferOffset = plane_offsets[i];
                 vk_out_copies[i].bufferOffset = packed_offsets[i];
-                stage_ops.push_back(StageOp{plane_offsets[i], packed_offsets[i], texels, true});
+                stage_ops.push_back(StageOp{plane_offsets[i], packed_offsets[i], texels[i], true});
             } else {
                 vk_in_copies[i].bufferOffset = packed_offsets[i];
                 vk_out_copies[i].bufferOffset = plane_offsets[i];
-                stage_ops.push_back(StageOp{packed_offsets[i], plane_offsets[i], texels, false});
+                stage_ops.push_back(StageOp{packed_offsets[i], plane_offsets[i], texels[i], false});
             }
         }
         total_size = static_cast<size_t>(plane_end);
@@ -2424,7 +2423,8 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
             return MakeBufferImageCopy(copy, false, dst_copy_aspect);
         });
         for (const auto& copy : copies) {
-            total_size += copy.extent.width * copy.extent.height * copy.extent.depth * img_bpp;
+            total_size += size_t{copy.extent.width} * copy.extent.height * copy.extent.depth *
+                          copy.src_subresource.num_layers * img_bpp;
         }
     }
     const VkBuffer copy_buffer = GetTemporaryBuffer(total_size);
