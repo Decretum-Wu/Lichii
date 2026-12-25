@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <cstring>
+#include <memory>
+#include <optional>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 
@@ -143,6 +145,42 @@ TEST_CASE("SoftwareBlit still copies an in-range pitch blit", "[video_core][sw_b
     for (std::size_t i = 0; i < pattern.size(); ++i) {
         pattern[i] = static_cast<u8>(i * 7 + 3);
     }
+    f.memory->WriteBlock(BlitFixture::SrcBase, pattern.data(), pattern.size());
+
+    Tegra::Engines::Blitter::SoftwareBlitEngine blit{*f.memory};
+    CHECK(blit.Blit(src, dst, config));
+    CHECK(f.ReadGpu(BlitFixture::DstBase, pattern.size()) == pattern);
+}
+
+TEST_CASE("SoftwareBlit copies between pitch surfaces whose width register is 0",
+          "[video_core][sw_blitter]") {
+    BlitFixture f;
+    auto src = BlitFixture::MakeSurface(BlitFixture::SrcBase);
+    auto dst = BlitFixture::MakeSurface(BlitFixture::DstBase);
+    src.width = 0;
+    dst.width = 0;
+    auto config = BlitFixture::MakeConfig();
+
+    const std::vector<u8> pattern(BlitFixture::Pitch * BlitFixture::Side, 0xAB);
+    f.memory->WriteBlock(BlitFixture::SrcBase, pattern.data(), pattern.size());
+
+    Tegra::Engines::Blitter::SoftwareBlitEngine blit{*f.memory};
+    CHECK(blit.Blit(src, dst, config));
+    CHECK(f.ReadGpu(BlitFixture::DstBase, pattern.size()) == pattern);
+}
+
+TEST_CASE("SoftwareBlit still copies the lines a block linear surface has of a taller blit",
+          "[video_core][sw_blitter]") {
+    BlitFixture f;
+    auto src = BlitFixture::MakeSurface(BlitFixture::SrcBase);
+    auto dst = BlitFixture::MakeSurface(BlitFixture::DstBase);
+    src.linear = Tegra::Engines::Fermi2D::MemoryLayout::BlockLinear;
+    dst.linear = Tegra::Engines::Fermi2D::MemoryLayout::BlockLinear;
+    auto config = BlitFixture::MakeConfig();
+    config.src_y1 = BlitFixture::Side + 8;
+    config.dst_y1 = BlitFixture::Side + 8;
+
+    const std::vector<u8> pattern(BlitFixture::Pitch * BlitFixture::Side, 0xAB);
     f.memory->WriteBlock(BlitFixture::SrcBase, pattern.data(), pattern.size());
 
     Tegra::Engines::Blitter::SoftwareBlitEngine blit{*f.memory};

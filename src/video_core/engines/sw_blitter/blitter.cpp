@@ -223,6 +223,17 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
 
     const u32 dst_extent_x = config.dst_x1 - config.dst_x0;
     const u32 dst_extent_y = config.dst_y1 - config.dst_y0;
+    if (config.src_x1 < config.src_x0 || config.src_y1 < config.src_y0 ||
+        config.dst_x1 < config.dst_x0 || config.dst_y1 < config.dst_y0) {
+        // A mirrored blit, which only the accelerated path draws: its extents wrap to 4 billion
+        // pixels here. One past the surface's edge is not refused: pitch linear surfaces can have
+        // a width of 0, and the lines a block linear one has are still copied.
+        LOG_ERROR(HW_GPU,
+                  "SoftwareBlit: ({}, {})-({}, {}) to ({}, {})-({}, {}) is mirrored, skipping it",
+                  config.src_x0, config.src_y0, config.src_x1, config.src_y1, config.dst_x0,
+                  config.dst_y0, config.dst_x1, config.dst_y1);
+        return false;
+    }
     if (src_extent_x == 0 || src_extent_y == 0 || dst_extent_x == 0 || dst_extent_y == 0) {
         // Nothing to blit; the resamplers below would also divide by a zero extent.
         return true;
@@ -249,18 +260,6 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
                          "guessing a pixel size",
                          src_pixel_format ? "destination" : "source");
         }
-        return false;
-    }
-    // The extents come from guest registers; a wrapped subtraction (x1 < x0) yields a huge
-    // unsigned extent whose staging allocation would not fit in memory. Real blits clip to the
-    // surfaces, so refuse one that exceeds them.
-    if (src_extent_x > src.width || src_extent_y > src.height || dst_extent_x > dst.width ||
-        dst_extent_y > dst.height) {
-        LOG_ERROR(HW_GPU,
-                  "SoftwareBlit: extent ({}, {}) -> ({}, {}) exceeds the surfaces ({}, {}) -> "
-                  "({}, {}), skipping the blit",
-                  src_extent_x, src_extent_y, dst_extent_x, dst_extent_y, src.width, src.height,
-                  dst.width, dst.height);
         return false;
     }
     const auto src_bytes_per_pixel = BytesPerBlock(*src_pixel_format);
