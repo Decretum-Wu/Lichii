@@ -139,8 +139,9 @@ struct ImageBase {
     /// Large layered images uploaded by layer: one bit per layer written since the last upload
     /// while CpuModified. Empty while CpuModified means the whole image.
     std::vector<u64> dirty_layers;
-    /// SparseLayers images: written layers that got no device memory (RetryRefusedLayers), one bit
-    /// each, until they are uploaded. Cleared by a GPU write, which they must not be uploaded over.
+    /// SparseLayers images: written layers that got no device memory, or whose upload failed
+    /// (RetryRefusedLayers), one bit each. Cleared by a GPU write, which they must not be
+    /// uploaded over.
     std::vector<u64> refused_layers;
     /// SparseTiles images: the guest byte ranges (offset, size) written since the last upload while
     /// CpuModified. Empty while CpuModified means all of it that can hold data.

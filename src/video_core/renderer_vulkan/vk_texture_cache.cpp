@@ -5387,6 +5387,7 @@ std::vector<u32> Image::BindLayers(std::span<const u32> layers) {
     SparseLayerMemory& s = sparse_layers;
     std::vector<u32> bound;
     memory_refused_layers.clear();
+    memory_refused_layers.reserve(layers.size()); // roll_back must not allocate
     if (s.layer_memory.empty()) {
         return bound;
     }

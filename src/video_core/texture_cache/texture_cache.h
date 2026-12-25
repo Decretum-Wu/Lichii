@@ -5590,8 +5590,10 @@ void TextureCache<P>::RefreshSparseLayers(Image& image, ImageId image_id) {
             }
         }
         image.dirty_layers.clear();
-        const std::vector<u32> bound =
-            layers.empty() ? std::vector<u32>{} : BindSparseLayers(image, layers);
+        if (layers.empty()) {
+            runtime.TransitionImageLayout(image);
+            return;
+        }
         auto& refused = image.refused_layers;
         const auto mark_refused = [&refused](std::span<const u32> marked, bool value) {
             for (const u32 layer : marked) {
@@ -5599,27 +5601,31 @@ void TextureCache<P>::RefreshSparseLayers(Image& image, ImageId image_id) {
                 refused[layer / 64] = value ? refused[layer / 64] | bit : refused[layer / 64] & ~bit;
             }
         };
-        if (!layers.empty() && !image.memory_refused_layers.empty()) {
-            refused.resize(Common::DivCeil(num_layers, 64U));
-            if (std::ranges::find(refused_layer_images, image_id) == refused_layer_images.end()) {
-                refused_layer_images.push_back(image_id);
-            }
+        // Marked until their upload is through: a failure on the way leaves them for a retry.
+        refused.resize(Common::DivCeil(num_layers, 64U));
+        if (std::ranges::find(refused_layer_images, image_id) == refused_layer_images.end()) {
+            refused_layer_images.push_back(image_id);
         }
-        if (!refused.empty()) {
-            // Those with memory stay marked until their upload is through: it can throw.
-            mark_refused(layers, false);
-            mark_refused(image.memory_refused_layers, true);
-            mark_refused(bound, true);
-        }
+        mark_refused(layers, true);
+        const std::vector<u32> bound = BindSparseLayers(image, layers);
+        mark_refused(layers, false);
+        mark_refused(image.memory_refused_layers, true);
+        mark_refused(bound, true);
         if (bound.empty()) {
             runtime.TransitionImageLayout(image);
             return;
         }
-        UploadLayers(image, bound);
-        runtime.InsertUploadMemoryBarrier();
-        if (!refused.empty()) {
-            mark_refused(bound, false);
+        try {
+            UploadLayers(image, bound);
+            if (!refused.empty()) {
+                mark_refused(bound, false);
+            }
+        } catch (const std::bad_alloc&) {
+            NoteHostOutOfMemory("upload", image);
+            // Sampled as it is until it is uploaded again.
+            runtime.TransitionImageLayout(image);
         }
+        runtime.InsertUploadMemoryBarrier();
     }
 }
 

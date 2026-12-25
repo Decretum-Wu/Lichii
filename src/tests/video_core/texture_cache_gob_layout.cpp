@@ -1344,6 +1344,7 @@ TEST_CASE("A layer with memory uploads although one before it was refused",
     f.Image().bound_layers = {2};
     f.Image().refused_layer_binds = 1;
     Access::PrepareRead(*f.cache, f.id);
+    CHECK(f.contents == std::array<u8, 3>{0, 0, 0x12});
     f.Frames(60);
     Access::PrepareRead(*f.cache, f.id);
     CHECK(f.contents == std::array<u8, 3>{0x10, 0, 0x12});
@@ -1429,10 +1430,28 @@ TEST_CASE("A sparse layer retry whose upload fails is tried again",
     f.Image().refused_layer_binds = 1;
     Access::PrepareRead(*f.cache, f.id);
     f.Frames(60);
+    const auto upload = f.runtime.inspect_upload;
+    SECTION("without host memory") {
+        f.runtime.inspect_upload = [](auto...) { throw std::bad_alloc{}; };
+        CHECK_NOTHROW(Access::PrepareRead(*f.cache, f.id));
+    }
+    SECTION("for another reason") {
+        f.runtime.inspect_upload = [](auto...) { throw std::runtime_error{"upload"}; };
+        CHECK_THROWS_AS(Access::PrepareRead(*f.cache, f.id), std::runtime_error);
+    }
+    f.runtime.inspect_upload = upload;
+    f.Frames(60);
+    Access::PrepareRead(*f.cache, f.id);
+    CHECK(f.contents[2] == 0x12);
+}
+
+TEST_CASE("A sparse layer upload without host memory is tried again",
+          "[video_core][texture_cache][sparse_layer_retry]") {
+    SparseLayersFixture f{2};
     const auto upload = std::exchange(f.runtime.inspect_upload, [](auto...) {
         throw std::bad_alloc{};
     });
-    CHECK_THROWS_AS(Access::PrepareRead(*f.cache, f.id), std::bad_alloc);
+    CHECK_NOTHROW(Access::PrepareRead(*f.cache, f.id));
     f.runtime.inspect_upload = upload;
     f.Frames(60);
     Access::PrepareRead(*f.cache, f.id);
