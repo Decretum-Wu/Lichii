@@ -259,6 +259,13 @@ void SyncBackupPath(const fs::path& path, bool directory) {
     if (directory) {
         return;
     }
+    // A copy of a read-only save is read-only too, and can't be opened for flushing.
+    const auto attributes = GetFileAttributesW(path.c_str());
+    const bool read_only =
+        attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY) != 0;
+    if (read_only) {
+        SetFileAttributesW(path.c_str(), attributes & ~DWORD{FILE_ATTRIBUTE_READONLY});
+    }
     const auto handle = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                                     OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (handle == INVALID_HANDLE_VALUE) {
@@ -269,6 +276,9 @@ void SyncBackupPath(const fs::path& path, bool directory) {
     const bool synced = FlushFileBuffers(handle) != 0;
     const auto error = synced ? 0 : static_cast<int>(GetLastError());
     CloseHandle(handle);
+    if (read_only) {
+        SetFileAttributesW(path.c_str(), attributes);
+    }
     if (error != 0) {
         throw fs::filesystem_error("Flush verified backup", path,
                                    std::error_code(error, std::system_category()));
@@ -578,12 +588,14 @@ Result Execute(const Plan& preview, const fs::path& eden_dir, Action action) {
             if (!target_exists) {
                 RenameNoReplace(stage->path / "titles", target->legacy);
                 published = publish.size();
+                SyncBackupPath(target->legacy.parent_path(), true);
             } else {
                 for (const auto* title : publish) {
                     RequireDirectory(target->legacy);
                     RenameNoReplace(stage->path / "titles" / title->id, target->legacy / title->id);
                     ++published;
                 }
+                SyncBackupPath(target->legacy, true);
             }
             const auto roots = FindTargetRoots(source, *target);
             for (const auto* title : publish) {
@@ -615,6 +627,11 @@ Result Execute(const Plan& preview, const fs::path& eden_dir, Action action) {
         throw;
     }
     backup.keep = true;
+    try {
+        SyncBackupPath(source.parent_path(), true);
+    } catch (const fs::filesystem_error&) {
+        // Everything is in place already, only its durability is not confirmed.
+    }
     try {
         VerifyCopy(result.retained_original, result.backup_directory, tree);
     } catch (...) {

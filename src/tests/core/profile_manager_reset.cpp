@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <string>
 #include <system_error>
@@ -124,6 +125,100 @@ TEST_CASE("Only user ID folders count as orphaned profiles", "[core][acc]") {
     CHECK(manager.FindOrphanedProfiles() == std::vector{orphan});
     CHECK(std::filesystem::exists(title / "sub"));
     CHECK(std::filesystem::exists(other / "sub"));
+}
+
+std::filesystem::path ProfilesDat(const NandFixture& fixture) {
+    return fixture.nand / "system/save/8000000000000010/su/avators/profiles.dat";
+}
+
+TEST_CASE("An unreadable profiles.dat is kept beside the new one", "[core][acc]") {
+    NandFixture fixture;
+    Settings::values.current_user = 0;
+    ProfileManager manager;
+    const auto path = ProfilesDat(fixture);
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream{path, std::ios::binary | std::ios::trunc} << "short";
+
+    manager.ResetUserSaveFile();
+    CHECK_FALSE(manager.UserSaveFileRead());
+    REQUIRE(manager.GetUserCount() == 1);
+    const auto unreadable = std::filesystem::path{path.string() + ".unreadable"};
+    REQUIRE(std::filesystem::exists(unreadable));
+    CHECK(std::filesystem::file_size(unreadable) == 5);
+
+    manager.ResetUserSaveFile();
+    CHECK(manager.UserSaveFileRead());
+}
+
+TEST_CASE("Every damaged profiles.dat is kept", "[core][acc]") {
+    NandFixture fixture;
+    Settings::values.current_user = 0;
+    ProfileManager manager;
+    const auto path = ProfilesDat(fixture);
+    const auto read = [](const std::filesystem::path& file) {
+        std::ifstream input{file, std::ios::binary};
+        return std::string{std::istreambuf_iterator<char>{input}, {}};
+    };
+    for (const char* content : {"first", "second"}) {
+        std::ofstream{path, std::ios::binary | std::ios::trunc} << content;
+        manager.ResetUserSaveFile();
+    }
+    CHECK(read(path.string() + ".unreadable") == "first");
+    CHECK(read(path.string() + ".unreadable-1") == "second");
+    manager.ResetUserSaveFile();
+    CHECK(manager.UserSaveFileRead());
+}
+
+#ifdef __linux__
+// /proc/self/mem opens, but reading its start fails with EIO, as a file on a failing disk does.
+TEST_CASE("A profiles.dat that fails while it is read is left alone", "[core][acc]") {
+    NandFixture fixture;
+    Settings::values.current_user = 0;
+    ProfileManager manager;
+    const auto path = ProfilesDat(fixture);
+    std::filesystem::remove(path);
+    std::filesystem::create_symlink("/proc/self/mem", path);
+
+    manager.ResetUserSaveFile();
+    CHECK(manager.UserSaveFileLocked());
+    CHECK(manager.GetOpenUserCount() == 1);
+    REQUIRE(manager.CreateNewUser(Common::UUID::MakeRandom(), "Second").IsSuccess());
+    manager.WriteUserSaveFile();
+    CHECK(std::filesystem::is_symlink(path));
+    CHECK_FALSE(std::filesystem::exists(path.string() + ".unreadable"));
+
+    // Readable again: the next reset finds the users that were there.
+    std::filesystem::remove(path);
+    ProfileManager other;
+    const auto user = other.GetUser(0);
+    manager.ResetUserSaveFile();
+    CHECK_FALSE(manager.UserSaveFileLocked());
+    CHECK(manager.GetUser(0) == user);
+}
+#endif
+
+// A profiles.dat that is there but won't open still names the users whose saves are on disk.
+TEST_CASE("A profiles.dat that won't open is left alone", "[core][acc]") {
+    NandFixture fixture;
+    Settings::values.current_user = 0;
+    ProfileManager manager;
+    const auto path = ProfilesDat(fixture);
+    std::error_code error;
+    std::filesystem::remove(path, error);
+    // A folder in its place: something is there, but not a file that can be read.
+    REQUIRE(std::filesystem::create_directories(path / "held"));
+    const auto saves = fixture.nand / "user/save/0000000000000000/11111111111111111111111111111111";
+    REQUIRE(std::filesystem::create_directories(saves / "01007EF00011E000"));
+    std::ofstream{saves / "01007EF00011E000/game_data.sav"} << "save";
+
+    manager.ResetUserSaveFile();
+    CHECK(manager.GetOpenUserCount() == 1);
+    REQUIRE(manager.CreateNewUser(Common::UUID::MakeRandom(), "Second").IsSuccess());
+    manager.WriteUserSaveFile();
+    CHECK(std::filesystem::exists(path / "held"));
+    CHECK_FALSE(std::filesystem::exists(path.string() + ".tmp"));
+    CHECK(manager.FindOrphanedProfiles().empty());
+    CHECK(std::filesystem::exists(saves / "01007EF00011E000/game_data.sav"));
 }
 
 TEST_CASE("Recovery registers a user for saves outside the configured NAND", "[core][acc]") {

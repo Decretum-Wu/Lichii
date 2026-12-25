@@ -496,19 +496,48 @@ void ProfileManager::ParseUserSaveFile() {
     const auto save_path(FS::GetEdenPath(FS::EdenPath::NANDDir) / ACC_SAVE_AVATORS_BASE_PATH /
                          "profiles.dat");
     user_save_file_read = false;
+    user_save_file_locked = false;
+    user_save_file_damaged = false;
+
+    std::error_code error;
+    const auto status = std::filesystem::status(save_path, error);
+    if (status.type() == std::filesystem::file_type::not_found) {
+        LOG_WARNING(Service_ACC, "No profiles.dat yet... Generating new user 'Eden' with random "
+                                 "UUID.");
+        return;
+    }
+
+    // Only a missing file is a new NAND. One that is there but can't be read (another program holds
+    // it, no permission, a disk error) still names the users whose saves are on disk, so the
+    // default user made for this session must not be written over it.
+    const auto lock = [this, &save_path] {
+        user_save_file_locked = true;
+        LOG_ERROR(Service_ACC,
+                  "Could not read {}: using a temporary user 'Eden' this session and leaving the "
+                  "file as it is",
+                  Common::FS::PathToUTF8String(save_path));
+    };
+    if (error || !std::filesystem::is_regular_file(status)) {
+        lock();
+        return;
+    }
 
     const FS::IOFile save(save_path, FS::FileAccessMode::Read, FS::FileType::BinaryFile);
-
     if (!save.IsOpen()) {
-        LOG_WARNING(Service_ACC, "Failed to load profile data from save data... Generating new "
-                                 "user 'Eden' with random UUID.");
+        lock();
         return;
     }
 
     ProfileDataRaw data;
     if (!save.ReadObject(data)) {
-        LOG_WARNING(Service_ACC, "profiles.dat is smaller than expected... Generating new user "
-                                 "'Eden' with random UUID.");
+        if (save.HasError()) {
+            lock();
+            return;
+        }
+        user_save_file_damaged = true;
+        LOG_ERROR(Service_ACC, "profiles.dat is smaller than expected... Generating new user "
+                               "'Eden' with random UUID, the old file is kept as "
+                               "profiles.dat.unreadable");
         return;
     }
 
@@ -529,6 +558,12 @@ void ProfileManager::ParseUserSaveFile() {
     std::stable_partition(profiles.begin(), profiles.end(),
                           [](const ProfileInfo& profile) { return profile.user_uuid.IsValid(); });
     user_save_file_read = user_count > 0;
+    if (!user_save_file_read) {
+        // Usually a write that stopped part way (an older build wrote the file in place).
+        user_save_file_damaged = true;
+        LOG_ERROR(Service_ACC, "profiles.dat holds no user... Generating new user 'Eden' with "
+                               "random UUID, the old file is kept as profiles.dat.unreadable");
+    }
 }
 
 void ProfileManager::WriteUserSaveFile() {
@@ -555,14 +590,43 @@ void ProfileManager::WriteUserSaveFile() {
 
     const auto save_path(FS::GetEdenPath(FS::EdenPath::NANDDir) / ACC_SAVE_AVATORS_BASE_PATH /
                          "profiles.dat");
+    const auto path_string = Common::FS::PathToUTF8String(save_path);
 
-    LOG_INFO(Service_ACC, "Writing profiles.dat to {}", Common::FS::PathToUTF8String(save_path));
+    if (user_save_file_locked) {
+        LOG_ERROR(Service_ACC,
+                  "Not writing {}: it could not be read this session, and replacing it would "
+                  "lose its users",
+                  path_string);
+        return;
+    }
+
+    LOG_INFO(Service_ACC, "Writing profiles.dat to {}", path_string);
 
     if (!FS::CreateParentDirs(save_path)) {
         LOG_WARNING(Service_ACC, "Failed to create full path of profiles.dat. Create the directory "
                                  "nand/system/save/8000000000000010/su/avators to mitigate this "
                                  "issue.");
         return;
+    }
+
+    std::error_code error;
+    if (user_save_file_damaged) {
+        // A copy kept earlier is never replaced: it may name users this one lost.
+        for (int copy = 0; copy < 100; ++copy) {
+            auto unreadable = save_path;
+            unreadable += copy == 0 ? ".unreadable" : fmt::format(".unreadable-{}", copy);
+            std::filesystem::copy_file(save_path, unreadable, error);
+            if (error != std::errc::file_exists) {
+                break;
+            }
+        }
+        if (error && error != std::errc::no_such_file_or_directory) {
+            LOG_ERROR(Service_ACC, "Not writing {}: could not keep a copy of the damaged file: {}",
+                      path_string, error.message());
+            return;
+        }
+        error.clear();
+        user_save_file_damaged = false;
     }
 
     auto temporary_path = save_path;
@@ -573,7 +637,6 @@ void ProfileManager::WriteUserSaveFile() {
         written = save.IsOpen() && save.SetSize(sizeof(ProfileDataRaw)) &&
                   save.WriteObject(raw) && save.Commit() && save.Close();
     }
-    std::error_code error;
     if (written) {
         std::filesystem::rename(temporary_path, save_path, error);
     }
@@ -629,7 +692,8 @@ std::vector<std::string> ProfileManager::FindExistingProfileStrings()
 
 std::vector<std::string> ProfileManager::FindOrphanedProfiles()
 {
-    if (IsScratch()) {
+    // With profiles.dat unread, the folders of all its users would look orphaned.
+    if (IsScratch() || user_save_file_locked) {
         return {};
     }
 

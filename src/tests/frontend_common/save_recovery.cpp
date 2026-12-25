@@ -7,6 +7,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -15,6 +16,7 @@
 #endif
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "frontend_common/save_recovery.h"
 
@@ -241,4 +243,27 @@ TEST_CASE("Save recovery rechecks newly occupied destinations against the previe
     CHECK(fs::is_empty(f.target.legacy / title.filename()));
     CHECK(Read(title / "data.bin") == "orphaned data");
     CHECK_FALSE(fs::exists(f.eden / "save-recovery"));
+}
+
+TEST_CASE("Save recovery copies read-only saves and keeps them read-only", "[save_recovery]") {
+    if (!SupportsMoves()) {
+        SKIP("This host does not support no-replace directory moves");
+    }
+    const auto action = GENERATE(Action::Merge, Action::Backup);
+    const Fixture f;
+    const auto save = fs::path{"0400AB1234567800"} / "data.bin";
+    Write(f.source / save, "read-only progress");
+    constexpr auto write = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
+    fs::permissions(f.source / save, write, fs::perm_options::remove);
+
+    const auto result = Execute(Inspect(f.source, f.target), f.eden, action);
+    std::vector<fs::path> copies{result.backup_directory, result.retained_original};
+    if (action == Action::Merge) {
+        copies.push_back(f.target.legacy);
+    }
+    for (const auto& copy : copies) {
+        CHECK(Read(copy / save) == "read-only progress");
+        CHECK((fs::status(copy / save).permissions() & write) == fs::perms::none);
+        fs::permissions(copy / save, fs::perms::owner_write, fs::perm_options::add);
+    }
 }

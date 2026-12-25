@@ -21,7 +21,9 @@ Merging and backing up first make a checked copy of the whole folder under `save
 
 If both had a save for the same game and you want the one from the backup:
 
-1. Close Lichii and any other emulator that uses the same folder.
-2. Move your user's folder for that game to a safe place outside the Lichii folder. The folder is named after the game's title ID, in `nand/user/save/0000000000000000` under your user's 32-character folder. If you changed the Save Data Directory, look there instead of in `nand`.
-3. Copy the game's folder from the backup to the same place. Don't merge the two folders or replace files.
-4. Start Lichii and check the save in the game. You can swap them back later.
+1. In your profile settings, select the user you merged into.
+2. Right-click the game and choose **Open folder → Save data**. This is the folder with the save your user has now.
+3. Close Lichii and any other emulator that uses the same folder.
+4. Move everything in that folder to a safe place outside the Lichii folder. Don't mix the two saves.
+5. In the backup, open the folder named after the game's title ID, and copy everything in it into the folder from step 2.
+6. Start Lichii and check the save in the game. You can swap them back later.

@@ -629,11 +629,11 @@ void configureFilesystemProvider(const std::string& filepath) {
         QtCommon::provider->AddEntry(FileSys::TitleType::Application,
                                      FileSys::GetCRTypeFromNCAType(FileSys::NCA{file}.GetType()),
                                      program_id, file);
-    } else if (res2 == Loader::ResultStatus::Success &&
-               (file_type == Loader::FileType::XCI || file_type == Loader::FileType::NSP)) {
-        const auto nsp = file_type == Loader::FileType::NSP
-                             ? std::make_shared<FileSys::NSP>(file)
-                             : FileSys::XCI{file}.GetSecurePartitionNSP();
+    } else if (res2 == Loader::ResultStatus::Success) {
+        const auto nsp = Loader::OpenContainerAsNsp(file, file_type);
+        if (!nsp) {
+            return;
+        }
         for (const auto& title : nsp->GetNCAs()) {
             for (const auto& entry : title.second) {
                 QtCommon::provider->AddEntry(entry.first.first, entry.first.second, title.first,

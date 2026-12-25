@@ -109,6 +109,7 @@ add_executable(tests
     video_core/padded_square.cpp
     audio_core/batch_decoder.cpp
     audio_core/adpcm_decode.cpp
+    audio_core/renderer_revision.cpp
     audio_core/resample.cpp
     audio_core/microphone.cpp
     audio_core/hardware_audio_codec.cpp
@@ -292,6 +293,7 @@ add_executable(tests
     video_core/evicted_pointer_slots.cpp
     video_core/shader_cache_v2_programs.cpp
     video_core/shader_cache_v2_driver.cpp
+    video_core/vulkan_physical_device_enumeration.cpp
     video_core/vulkan_pipeline_binaries.cpp
     video_core/vulkan_push_descriptor_limit.cpp
     video_core/vulkan_queue_families.cpp
@@ -461,6 +463,7 @@ add_executable(tests
     video_core/stale_pages.cpp
     input_common/amiibo_files.cpp
     input_common/calibration_configuration_job.cpp
+    input_common/keyboard_bound_key.cpp
     input_common/udp_release.cpp
     input_common/joycon2link_direct_senders.cpp
 )
