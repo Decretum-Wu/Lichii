@@ -238,6 +238,7 @@ static void KeepOnScreen(QWidget* window) {
 
 // Common //
 #include "common/fs/fs.h"
+#include "common/host_memory.h"
 #include "common/logging.h"
 #include "common/memory_detect.h"
 #include "common/nextendo.h"
@@ -3778,6 +3779,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     frame_gen_generating = false;
     frame_gen_fps = 0.0;
     frame_gen_fps_timer.invalidate();
+    refused_guest_memory = Common::HostMemory::RefusedCommits();
     refresh_action->setDisabled(true);
     online_speed_was_locked = false;
     SetFPSSuffix();
@@ -8452,6 +8454,23 @@ void MainWindow::UpdateStatusBar() {
     if (QtCommon::emu_thread == nullptr || !QtCommon::system->IsPoweredOn()) {
         status_bar_update_timer.stop();
         return;
+    }
+
+    // Most games stop without a message when an allocation fails: say why, once per game.
+    constexpr u64 Told = ~u64{0};
+    if (refused_guest_memory != Told &&
+        refused_guest_memory != Common::HostMemory::RefusedCommits()) {
+        refused_guest_memory = Told;
+        QMetaObject::invokeMethod(
+            this,
+            [this] {
+                Spotlight::StartupPrompt::Notify(
+                    this, Spotlight::StartupPrompt::Tone::Error, tr("Windows is out of memory"),
+                    tr("The game asked for more memory, and Windows had none left. The game may "
+                       "freeze or close. Close other programs or make the Windows page file "
+                       "larger, then start the game again."));
+            },
+            Qt::QueuedConnection);
     }
 
     Common::Nx2Activity::CheckForSleep();
