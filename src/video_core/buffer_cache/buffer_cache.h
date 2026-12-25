@@ -4472,7 +4472,15 @@ void BufferCache<P>::UpdateIndexBuffer() {
     const GPUVAddr gpu_addr_end = index_buffer_ref.EndAddress();
     const u32 address_size = static_cast<u32>(gpu_addr_end - gpu_addr_begin);
     const u32 draw_size = (index_buffer_ref.count + index_buffer_ref.first) * u32(index_buffer_ref.FormatSizeInBytes());
-    const u32 size = (std::min)(address_size, draw_size);
+    u32 size = (std::min)(address_size, draw_size);
+    // An end address below the start wraps address_size to ~4 GiB, and a bogus index count
+    // does the same to draw_size: the draw then creates a multi-GiB buffer the guest never
+    // has, and VRAM grows until the machine locks up (Metroid Prime Remastered's Morph
+    // Ball, eden-emulator/Issue-Reports#763). Clamp to the mapped range, as
+    // UpdateVertexBuffer already does.
+    if (!gpu_memory->IsWithinGPUAddressRange(gpu_addr_begin + size) || size >= 64_MiB) {
+        size = static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr_begin, size));
+    }
     if (size == 0) {
         channel_state->index_buffer = NULL_BINDING;
         return;
