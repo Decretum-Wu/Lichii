@@ -3562,6 +3562,30 @@ TEST_CASE("A command list page is copied again after a DMA clear", "[buffer_port
     REQUIRE(f.CopyHolds(ListPageFixture::Page, 9));
 }
 
+TEST_CASE("A command list page is copied again when a later run of a DMA clear joins its buffer",
+          "[buffer_ports]") {
+    ListPageFixture f;
+    constexpr GPUVAddr gpu_begin = 0x200000;
+    constexpr u64 page_size = 0x10000;
+    constexpr DAddr list_page = 0x28000;
+    f.memory->Map(gpu_begin, 0x20000, page_size, Tegra::PTEKind::PITCH, true);
+    f.memory->Map(gpu_begin + page_size, 0x40000, page_size, Tegra::PTEKind::PITCH, true);
+    Tegra::Nx2MarkCommandListPage(list_page);
+    // Holds the first run and only half of the second, whose lookup replaces it.
+    (void)Access::Add(*f.cache, 0x20000, 0x28000);
+
+    f.Work([&] {
+        REQUIRE(f.cache->DMAClear(gpu_begin, 2 * page_size / sizeof(u32), 0x09090909));
+        // A write into the joined buffer reaches the copy only when it is taken from there.
+        const auto [joined, offset] = f.cache->ObtainCPUBuffer(
+            list_page, 0x20, VideoCommon::ObtainBufferSynchronize::NoSynchronize,
+            VideoCommon::ObtainBufferOperation::DoNothing);
+        REQUIRE(joined->SizeBytes() == 0x30000);
+        std::fill_n(joined->bytes.begin() + offset, 0x20, u8{5});
+    });
+    REQUIRE(f.CopyHolds(list_page, 5));
+}
+
 TEST_CASE("A command list page's copy holds the CPU's bytes the buffer had not taken yet",
           "[buffer_ports]") {
     ListPageFixture f;

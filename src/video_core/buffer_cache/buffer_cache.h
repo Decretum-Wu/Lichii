@@ -2085,12 +2085,11 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
     const size_t size = static_cast<size_t>(amount) * sizeof(u32);
     // GPU pages that follow each other can be apart in device memory: each run is cleared on its
     // own, as the guest memory write is.
-    const auto device_runs = gpu_memory->GetSubmappedDeviceRange(dst_address, size);
-    bool cleared = false;
+    auto device_runs = gpu_memory->GetSubmappedDeviceRange(dst_address, size);
+    boost::container::erase_if(device_runs, [this](const auto& run) {
+        return !IsRegionRegistered(run.first, run.second);
+    });
     for (const auto& [device_address, run_size] : device_runs) {
-        if (!IsRegionRegistered(device_address, run_size)) {
-            continue;
-        }
         ClearDownload(device_address, run_size);
         gpu_modified_ranges.Subtract(device_address, run_size);
         NoteUniformWrite(device_address, run_size);
@@ -2104,12 +2103,16 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
         const u32 offset = dest_buffer.Offset(device_address);
         runtime.ClearBuffer(dest_buffer, offset, run_size, value);
         dest_buffer.MarkUsage(offset, run_size);
-        if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
-            Nx2NoteListWrite(buffer, device_address, run_size);
-        }
-        cleared = true;
     }
-    return cleared;
+    if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
+        // Only now: finding a later run's buffer can join an earlier run's into a new one.
+        for (const auto& [device_address, run_size] : device_runs) {
+            const u32 run_bytes = static_cast<u32>(run_size);
+            Nx2NoteListWrite(FindBuffer(device_address, run_bytes, false), device_address,
+                             run_size);
+        }
+    }
+    return !device_runs.empty();
 }
 
 template <class P>
