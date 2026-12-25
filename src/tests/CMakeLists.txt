@@ -859,3 +859,4 @@ endif()
 # MEMBAR.CTA scope per stage.
 target_sources(shader_translation_tests PRIVATE video_core/membar_cta_scope.cpp)
 target_sources(shader_translation_tests PRIVATE video_core/texture_track_loop.cpp)
+target_sources(shader_translation_tests PRIVATE video_core/texture_track_failure_cache.cpp)
