@@ -52,6 +52,7 @@ add_executable(tests
     video_core/present_recovery.cpp
     core/mii_model.cpp
     core/mii_ver3_tables.cpp
+    core/news_msgpack.cpp
     core/address_space.cpp
     core/nx2_streamplay.cpp
     core/nx2_gpu_only_regions.cpp
