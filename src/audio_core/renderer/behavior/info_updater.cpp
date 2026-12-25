@@ -406,6 +406,7 @@ Result InfoUpdater::UpdateMixes(MixContext& mix_context, const u32 mix_buffer_co
         reinterpret_cast<const MixInfo::InParameter*>(input), static_cast<size_t>(mix_count)};
 
     const s32 mix_info_count = mix_context.GetCount();
+    const bool dirty_only_update = behaviour.IsMixInParameterDirtyOnlyUpdateSupported();
     u64 total_buffer_count{0};
     for (s32 i = 0; i < mix_count; i++) {
         const auto& params{in_params[i]};
@@ -413,8 +414,10 @@ Result InfoUpdater::UpdateMixes(MixContext& mix_context, const u32 mix_buffer_co
         if (params.in_use) {
             // The mix id indexes the mix infos and the edge matrix, the buffer count sizes the
             // mix's slice of the mix buffers.
-            if (params.mix_id < 0 || params.mix_id >= mix_info_count ||
-                params.buffer_count > MaxMixBuffers) {
+            const bool valid_mix_id =
+                (params.mix_id >= 0 && params.mix_id < mix_info_count) ||
+                (!dirty_only_update && params.mix_id == UnusedMixId);
+            if (!valid_mix_id || params.buffer_count > MaxMixBuffers) {
                 LOG_ERROR(Service_Audio, "Invalid mix parameters, mix_id={}, buffer_count={}",
                           params.mix_id, params.buffer_count);
                 return Service::Audio::ResultInvalidUpdateInfo;
@@ -436,7 +439,7 @@ Result InfoUpdater::UpdateMixes(MixContext& mix_context, const u32 mix_buffer_co
         const auto& params{in_params[i]};
 
         s32 mix_id{i};
-        if (behaviour.IsMixInParameterDirtyOnlyUpdateSupported()) {
+        if (dirty_only_update) {
             mix_id = params.mix_id;
         }
 
