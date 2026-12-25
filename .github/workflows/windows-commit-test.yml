@@ -1,0 +1,205 @@
+name: windows-commit-test
+on:
+  push:
+    branches: [test/egla-937-windows-commit]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: nx2, ref: 8e4ab3fe8e2343d611c93cfd1137ace062fc513f }
+          - { name: pr2240, ref: 7735af6c7b2653576942408176e6296c6a9d1b98 }
+          - { name: fix, ref: 6709a45452d2f12daa5d6b96c9b1864bc04fec19 }
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1G
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: harness }
+      - uses: actions/checkout@v5
+        with: { ref: "${{ matrix.ref }}", path: src }
+      - run: |
+          shopt -s dotglob
+          mv src/* .
+          cp harness/tools/egla937/commit_guest.cpp src/tests/core/ 2>/dev/null || { mkdir -p src/tests/core; cp harness/tools/egla937/commit_guest.cpp src/tests/core/; }
+          cat >> src/tests/CMakeLists.txt <<'E'
+
+          add_executable(commit_guest core/commit_guest.cpp)
+          target_link_libraries(commit_guest PRIVATE core video_core frontend_common ${PLATFORM_LIBRARIES})
+          target_compile_options(commit_guest PRIVATE -Wno-unused-variable)
+          E
+      - name: Exclude build directories from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP
+            Set-MpPreference -DisableRealtimeMonitoring $true
+          } catch {
+            Write-Host "Skipping Defender tuning: $_"
+          }
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+
+      - name: Restore LLVM cache
+        id: llvm-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ runner.temp }}/llvm
+          key: llvm-win64-v1-${{ hashFiles('tools/windows/install-llvm.ps1') }}
+
+      # The release job's compiler; ThinLTO is left to the release build to keep this job short.
+      - name: Install LLVM
+        shell: pwsh
+        run: ./tools/windows/install-llvm.ps1
+
+      - name: Restore Qt cache
+        id: qt-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: qt-6.8.3-${{ runner.os }}-${{ runner.arch }}-v1
+
+      - name: Install Qt
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06
+        with:
+          version: "6.8.3"
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          dir: ${{ runner.temp }}
+          modules: qtimageformats
+          cache: false
+
+      - name: Configure Qt environment
+        shell: pwsh
+        run: |
+          $qtRoot = Join-Path $env:RUNNER_TEMP 'Qt/6.8.3/msvc2022_64'
+          if (-not (Test-Path (Join-Path $qtRoot 'lib/cmake/Qt6') -PathType Container)) {
+            throw "Qt installation missing at $qtRoot"
+          }
+          $qtRootFwd = $qtRoot.Replace('\', '/')
+          "QT_ROOT_DIR=$qtRootFwd" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "Qt6_DIR=$qtRootFwd" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "QT_PLUGIN_PATH=$qtRootFwd/plugins" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          (Join-Path $qtRoot 'bin') | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Install ccache
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'ccache.zip'
+          & curl.exe -fsSL --retry 3 --retry-delay 2 -o $zip https://github.com/ccache/ccache/releases/download/v4.14.2/ccache-4.14.2-windows-x86_64.zip
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download ccache" }
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne '6993ce645e53192cec592ee23186200b574ac4c59097ecde8d9cfd681b47ae84') {
+              throw 'ccache checksum mismatch'
+          }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP 'ccache-4.14.2-windows-x86_64' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Install glslang
+        shell: pwsh
+        run: ./tools/windows/install-glslang.ps1
+
+      - name: Read runner image version
+        id: runner-env
+        run: echo "image_version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore CMake feature probes
+        id: probe-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ runner.temp }}/cmake-probes.cmake
+          key: cmake-probes-v1-build-check-windows-${{ steps.runner-env.outputs.image_version }}-${{ hashFiles('cpmfile.json', 'CMakeLists.txt', 'externals/CMakeLists.txt', 'tools/windows/install-llvm.ps1', 'tools/ci/cmake_probe_cache.py') }}
+
+      # Restore and save separately so a test failure still keeps the compiled objects.
+      - name: Restore dependencies and compiler objects
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            .cache/cpm
+            .ccache
+          key: clang-cl-ccache-qt683-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            clang-cl-ccache-qt683-${{ runner.os }}-
+
+      - name: Configure production and tests
+        run: |
+          probe_args=()
+          if [ -s "$RUNNER_TEMP/cmake-probes.cmake" ]; then
+            probe_args=(-C "$(cygpath -m "$RUNNER_TEMP/cmake-probes.cmake")")
+          fi
+          cmake ${probe_args[@]+"${probe_args[@]}"} -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_C_COMPILER=$LLVM_ROOT/bin/clang-cl.exe" \
+            "-DCMAKE_CXX_COMPILER=$LLVM_ROOT/bin/clang-cl.exe" \
+            "-DCMAKE_LINKER=$LLVM_ROOT/bin/lld-link.exe" \
+            "-DCMAKE_AR=$LLVM_ROOT/bin/llvm-lib.exe" \
+            "-DCMAKE_C_FLAGS=-DWIN32 -D_WINDOWS -DNOMINMAX" \
+            "-DCMAKE_CXX_FLAGS=-DWIN32 -D_WINDOWS -EHsc -DNOMINMAX" \
+            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
+            -DENABLE_WERROR=ON \
+            -DBUILD_TESTING=ON \
+            -DLICHII_TESTS=ON \
+            -DDYNARMIC_TESTS=ON \
+            -DENABLE_QT=ON \
+            -DENABLE_QT_TRANSLATION=ON \
+            -DLICHII_CMD=ON \
+            -DLICHII_ROOM=OFF \
+            -DLICHII_ROOM_STANDALONE=OFF \
+            -DLICHII_USE_BUNDLED_QT=OFF \
+            -DLICHII_USE_BUNDLED_SDL3=ON \
+            -DENABLE_UPDATE_CHECKER=ON \
+            -DUSE_DISCORD_PRESENCE=ON \
+            -DUSE_CCACHE=ON
+
+      # The install script pins clang-cl by checksum, so it identifies the compiler without hashing
+      # the binary on every call.
+      - name: Build production and tests
+        env:
+          CCACHE_COMPILERCHECK: string:${{ hashFiles('tools/windows/install-llvm.ps1') }}
+        run: |
+          ccache --zero-stats
+          start=$(date +%s)
+          cmake --build build --parallel
+          test -f build/bin/renhdrum_tests.exe
+          ccache --show-stats -v
+          ccache --evict-older-than "$(( $(date +%s) - start + 60 ))s"
+
+      - name: Run all tests
+        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel "$NUMBER_OF_PROCESSORS"
+      - name: Commit tests five times
+        if: matrix.name != 'nx2'
+        run: for i in 1 2 3 4 5; do build/bin/tests.exe "[host_memory_commit],[host_memory_failure]" | tail -3; test "${PIPESTATUS[0]}" = 0; done
+      - run: |
+          mkdir pack && cp build/bin/*.dll build/bin/commit_guest.exe build/bin/lichii.exe pack/ 2>/dev/null || true
+          cp build/bin/*.dll build/bin/lichii.exe pack/ 2>/dev/null || true
+          test -f pack/commit_guest.exe && test -f pack/lichii.exe
+          "$QT_ROOT_DIR/bin/windeployqt.exe" --release --no-translations pack/lichii.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: "pack-${{ matrix.name }}", path: pack, retention-days: 3 }
+  run:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { path: packs }
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+      - run: cl /nologo /O2 /EHsc /std:c++20 /D_WIN32_WINNT=0x0A00 tools\egla937\bench.cpp
+      - name: Measure
+        shell: powershell
+        run: .\tools\egla937\measure.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: results, path: out, retention-days: 7 }
