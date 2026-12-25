@@ -1133,7 +1133,8 @@ ComputePipeline::ConfigureResult ComputePipeline::FinishConfigure(
 
     const bool bind_descriptor_buffer{
         uses_descriptor_buffer &&
-        (deferred_bind || scheduler.UpdateDescriptorBufferChunk(descriptor_buffer_chunk))};
+        (deferred_bind ? scheduler.BindDeferredDescriptorBufferChunk()
+                       : scheduler.UpdateDescriptorBufferChunk(descriptor_buffer_chunk))};
 
     if (shadow) {
         size_t image_index = Shader::NumDescriptors(info.texture_buffer_descriptors) +

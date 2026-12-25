@@ -248,6 +248,8 @@ add_library(video_core STATIC
     renderer_vulkan/vk_texel_buffer_range.h
     renderer_vulkan/vk_command_pool.cpp
     renderer_vulkan/vk_command_pool.h
+    renderer_vulkan/vk_compute_buffer_copy.cpp
+    renderer_vulkan/vk_compute_buffer_copy.h
     renderer_vulkan/vk_compute_pass.cpp
     renderer_vulkan/vk_compute_pass.h
     renderer_vulkan/vk_fsr3_upscaler.cpp

@@ -132,7 +132,8 @@ Scheduler::Scheduler(const Device& device_, StateTracker& state_tracker_)
       buffer_arena{render_recorders && VideoCommon::GpuSplit::RenderSwitch("EDEN_NX2_BUFFER_ARENA")},
       master_semaphore{std::make_unique<MasterSemaphore>(device)},
       command_pool{std::make_unique<CommandPool>(*master_semaphore, device)},
-      upload_batch{std::make_unique<UploadBatch>()} {
+      upload_batch{std::make_unique<UploadBatch>()},
+      buffer_copy{ComputeBufferCopy::Create(device_)} {
 
     // The submission timestamps also feed the performance overlay's GPU % and bug reports, so they
     // exist without EDEN_DKB_FRAME_TRACE.
@@ -507,9 +508,10 @@ void Scheduler::FlushUploads(std::source_location location) {
     uploads_pending = false;
     RecordWithTwoArrays<VkBufferCopy, UploadBatch::Group>(
         upload_batch->copies, upload_batch->groups,
-        [](std::span<const VkBufferCopy> copies, std::span<const UploadBatch::Group> groups) {
-            return [copies, groups](vk::CommandBuffer cmdbuf) {
-                UploadBatch::Record(cmdbuf, copies, groups);
+        [copier = buffer_copy.get()](std::span<const VkBufferCopy> copies,
+                                     std::span<const UploadBatch::Group> groups) {
+            return [copies, groups, copier](vk::CommandBuffer cmdbuf) {
+                UploadBatch::Record(cmdbuf, copies, groups, copier);
             };
         },
         location);
