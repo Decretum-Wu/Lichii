@@ -1479,16 +1479,14 @@ private:
     bool Visit(const IR::Value& offset, std::unordered_set<const IR::Inst*>& visited,
                std::optional<u32> field) {
         if (offset.IsImmediate()) {
-            Add(offset.U32(), 0U, field);
-            return true;
+            return Add(offset.U32(), 0U, field);
         }
         const IR::Inst* const inst{offset.InstRecursive()};
         if (!visited.insert(inst).second) {
             return true;
         }
         if (const auto pattern{DynamicPointerSlots(offset)}) {
-            Add(pattern->first, pattern->second, field);
-            return true;
+            return Add(pattern->first, pattern->second, field);
         }
         switch (inst->GetOpcode()) {
         case IR::Opcode::Phi: {
@@ -1522,11 +1520,16 @@ private:
         }
     }
 
-    void Add(u32 first, u32 stride, std::optional<u32> field) {
+    /// Returns false for a field below the start of the buffer: slots are searched upwards.
+    bool Add(u32 first, u32 stride, std::optional<u32> field) {
         const std::pair slot{first + field.value_or(0U), stride};
+        if (field && static_cast<s32>(slot.first) < 0) {
+            return false;
+        }
         if (std::ranges::find(slots, slot) == slots.end()) {
             slots.push_back(slot);
         }
+        return true;
     }
 
     StorageInfo& info;
@@ -2775,8 +2778,9 @@ void GlobalMemoryToStorageBufferPass(Environment& env, IR::Program& program,
         }
     };
     collect();
-    if (info.field_slots_seen && info.set.size() > max_ssbos) {
-        // Not enough bindings for the pointers read at a field of a phi or select: leave them out.
+    if (info.field_slots_seen && info.set.size() + info.nvn_reserve > max_ssbos) {
+        // Not enough bindings for the pointers read at a field of a phi or select, with those
+        // AddNVNStorageBuffers can still add: leave them out.
         StorageInfo without_fields;
         without_fields.iterator_words = std::move(info.iterator_words);
         without_fields.atomic_pointers = std::move(info.atomic_pointers);

@@ -595,16 +595,40 @@ TEST_CASE("A field added to a chosen record offset binds that field of every rec
 TEST_CASE("Field pointers that would overflow the storage buffers are left out",
           "[shader][storage_buffer]") {
     // The records' first pointers fit the stage and their second ones don't: the program keeps the
-    // first ones instead of being refused.
+    // first ones instead of being refused. With a limit of 32 both fit, but not with the 16 NVN
+    // buffers that reads of constant buffer 0 at a dynamic offset can add later.
     KernelProgram fixture;
     fixture.env.native = true;
-    fixture.storage_buffer_limit = 20;
+    fixture.storage_buffer_limit = GENERATE(20U, 32U);
     IR::IREmitter ir{fixture.entry};
     EmitRecordCopy(ir);
 
     const std::vector<u32> offsets{fixture.TrackedOffsets()};
     CHECK(offsets.size() == 16);
     CHECK(std::ranges::all_of(offsets, [](u32 offset) { return offset % 32 == 0; }));
+}
+
+TEST_CASE("A field below the start of the constant buffer leaves its access unrouted",
+          "[shader][storage_buffer]") {
+    // The slots of c0[select(i * 32, j * 32) - 8] start below the buffer, so its access can reach
+    // more of the other access's buffers than a search upwards from there finds.
+    KernelProgram fixture;
+    fixture.env.native = true;
+    fixture.env.scalar_offsets = {0xfffffff8};
+    IR::IREmitter ir{fixture.entry};
+    const IR::U32 lane{ir.LocalInvocationIdX()};
+    const IR::U32 other{ir.LocalInvocationIdY()};
+    const IR::U32 record{ir.Select(ir.INotEqual(lane, ir.Imm32(0)),
+                                   IR::U32{ir.ShiftLeftLogical(lane, ir.Imm32(5))},
+                                   IR::U32{ir.ShiftLeftLogical(other, ir.Imm32(5))})};
+    LoadThroughSlot(ir, ir.IAdd(record, ir.Imm32(0xfffffff8)));
+    LoadThroughSlot(ir, ir.IAdd(ir.ShiftLeftLogical(ir.LocalInvocationIdZ(), ir.Imm32(5)),
+                                ir.Imm32(24)));
+
+    const std::vector<u32> offsets{fixture.TrackedOffsets()};
+    CHECK(offsets.size() == 16);
+    CHECK(std::ranges::find(offsets, 504U) != offsets.end());
+    CHECK(fixture.program.global_memory_route.empty());
 }
 
 TEST_CASE("A record offset that grows around a loop binds one step", "[shader][storage_buffer]") {
