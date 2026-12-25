@@ -6555,6 +6555,16 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     };
     ForEachSparseImageInRegion(channel_state->gpu_memory.GetID(), gpu_addr, size_bytes,
                                region_check_gpu);
+    // A remapped image whose memory moved is not in the device range checked above, but views
+    // cached for its descriptors still name it, and draws would go on reading it instead of the
+    // new image. One the GPU wrote since the remap holds contents of its own and stays.
+    ForEachImageInRegionGPU(channel_state->gpu_memory.GetID(), gpu_addr, size_bytes,
+                            [this](ImageId overlap_id, ImageBase& overlap) {
+                                if (True(overlap.flags & ImageFlagBits::Remapped) &&
+                                    !overlap.gpu_written) {
+                                    join_ignore_textures.insert(overlap_id);
+                                }
+                            });
 
     bool can_rescale = info.rescaleable;
     bool any_rescaled = false;

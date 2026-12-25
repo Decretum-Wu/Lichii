@@ -516,6 +516,12 @@ struct TextureCacheTestAccess {
         const auto view = cache.CreateImageView(tic, retry);
         return view ? cache.slot_image_views[view].image_id : ImageId{};
     }
+    /// The image a draw reads through the bound texture pool's entry.
+    template <class C>
+    static ImageId Sample(C& cache, u32 index) {
+        const auto view = cache.VisitImageView(index, false);
+        return view ? cache.slot_image_views[view].image_id : ImageId{};
+    }
     template <class C>
     static ImageId FindOrInsert(C& cache, const ImageInfo& info, GPUVAddr gpu_addr, bool& retry) {
         return cache.FindOrInsertImage(info, gpu_addr, RelaxedOptions{}, &retry);
@@ -1020,6 +1026,62 @@ TEST_CASE("Partial GMMU remaps preserve GPU-written texture tiles",
     f.memory->Map(base + tile, replacement, tile, Tegra::PTEKind::PITCH, big);
     CHECK(f.runtime.download_bytes == bytes);
     CHECK(f.runtime.finishes == (written ? 1u : 0u));
+}
+
+TEST_CASE("A descriptor finds the image made over a remapped one",
+          "[video_core][texture_cache][memory_manager][remapped_view]") {
+    using namespace VideoCommon;
+    using namespace Tegra::Texture;
+    constexpr u32 tile = 0x10000;
+    constexpr GPUVAddr pool = 0x100000;
+    constexpr GPUVAddr base = 0x200000;
+    constexpr DAddr before = 0x10000 + tile;
+    constexpr DAddr after = before + tile;
+    Fixture f{3 * tile};
+    RemapRasterizer rasterizer{*f.cache};
+    f.memory->BindRasterizer(&rasterizer);
+    f.runtime.allow_cpu_uploads = true;
+    f.memory->Map(base, before, tile, Tegra::PTEKind::PITCH, true);
+
+    TICEntry tic{};
+    tic.address_low = base;
+    tic.format.Assign(TextureFormat::A8B8G8R8);
+    tic.r_type.Assign(ComponentType::UNORM);
+    tic.g_type.Assign(ComponentType::UNORM);
+    tic.b_type.Assign(ComponentType::UNORM);
+    tic.a_type.Assign(ComponentType::UNORM);
+    tic.texture_type.Assign(TextureType::Texture2D);
+    tic.header_version.Assign(TICHeaderVersion::BlockLinear);
+    tic.width_minus_one.Assign(63);
+    tic.height_minus_1.Assign(63);
+    // The first page of the fixture's memory, mapped at the pool's address.
+    std::memcpy(f.bytes, &tic, sizeof(tic));
+    auto& cache = *f.cache;
+    Access::ImageTable(cache).Refresh(pool, 4);
+
+    const ImageId old_image = Access::Sample(cache, 0);
+    REQUIRE(old_image);
+    f.memory->Map(base, after, tile, Tegra::PTEKind::PITCH, true);
+    REQUIRE(True(Access::Image(cache, old_image).flags & ImageFlagBits::Remapped));
+    // Nothing else is there yet: its new memory is uploaded into it.
+    const auto uploads = f.runtime.uploaded.size();
+    REQUIRE(Access::Sample(cache, 0) == old_image);
+    REQUIRE(f.runtime.uploaded.size() == uploads + 1);
+
+    bool retry = false;
+    const ImageInfo target{tic};
+    SECTION("A render target made at its address is what the descriptor reads") {
+        const ImageId drawn = Access::FindOrInsert(cache, target, base, retry);
+        REQUIRE(drawn);
+        REQUIRE(drawn != old_image);
+        Access::WriteGpu(cache, drawn, {});
+        CHECK(Access::Sample(cache, 0) == drawn);
+    }
+    SECTION("Contents the GPU wrote since the remap are kept") {
+        Access::WriteGpu(cache, old_image, {});
+        REQUIRE(Access::FindOrInsert(cache, target, base, retry) != old_image);
+        CHECK(Access::Sample(cache, 0) == old_image);
+    }
 }
 
 TEST_CASE("A large bound BC6H layer uploads in bounded rows without changing its mip chain",
