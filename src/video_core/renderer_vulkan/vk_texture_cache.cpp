@@ -27,6 +27,7 @@
 #include "common/alignment.h"
 #include "common/bit_util.h"
 #include "common/div_ceil.h"
+#include "common/host_memory.h"
 #include "common/literals.h"
 #include "common/memory_detect.h"
 #include "common/scope_exit.h"
@@ -3792,7 +3793,7 @@ bool TextureCacheRuntime::DepthImageReuseEnabled() const {
 
 bool TextureCacheRuntime::PrepareDepthImageRetirement(bool under_pressure) {
     using namespace Common::Literals;
-    const auto commit_room = Common::GetProcessCommitRoom();
+    const auto commit_room = Common::HostMemory::SpareCommitRoom();
     const bool clear_pool = under_pressure || (commit_room && *commit_room < 1_GiB);
     decltype(depth_image_pool->TakeEntries()) evicted;
     {
@@ -3977,7 +3978,8 @@ void TextureCacheRuntime::TickFrame() {
         const bool check_transient =
             !transient_image_reuse_checked || transient_image_pool_frames % 60 == 0;
         const u64 budget = check_transient && CanReportMemoryUsage() ? GetDeviceMemoryBudget() : 0;
-        const auto commit_room = check_transient ? Common::GetProcessCommitRoom() : std::nullopt;
+        const auto commit_room =
+            check_transient ? Common::HostMemory::SpareCommitRoom() : std::nullopt;
         std::scoped_lock lk{transient_pool_mutex};
         if (depth_enabled) {
             if (!depth_image_pool) {

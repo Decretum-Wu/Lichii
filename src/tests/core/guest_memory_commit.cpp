@@ -14,7 +14,9 @@
 #include <windows.h>
 #endif
 
+#include "common/alignment.h"
 #include "common/host_memory.h"
+#include "common/memory_detect.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/core_timing.h"
@@ -33,9 +35,10 @@
 namespace {
 constexpr size_t Backing = 0x100000;
 constexpr size_t Virtual = 0x400000;
-constexpr auto ReadWrite = Common::MemoryPermission::ReadWrite;
 
 #ifdef _WIN32
+constexpr auto ReadWrite = Common::MemoryPermission::ReadWrite;
+
 /// The section reserves its pages unless EDEN_BACKING_COMMIT_ALL=1 brings SEC_COMMIT back.
 bool ReservesSection() {
     const char* const value = std::getenv("EDEN_BACKING_COMMIT_ALL");
@@ -432,7 +435,113 @@ TEST_CASE("Kernel allocations fail softly when guest memory can't be committed",
     kernel.UnregisterKernelObject(&bootstrap);
 }
 
+TEST_CASE("An allocation that doesn't fit in the host's commit takes none of it",
+          "[core][kernel][host_memory_commit]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    auto& kernel = system.Kernel();
+    Kernel::KThread bootstrap{kernel};
+    REQUIRE(Kernel::KThread::InitializeDummyThread(system, &bootstrap, nullptr).IsSuccess());
+    kernel.SetCurrentEmuThread(&bootstrap);
+    kernel.Initialize();
+
+    using Manager = Kernel::KMemoryManager;
+    using Access = Common::HostMemoryTestAccess;
+    auto& manager = kernel.MemoryManager();
+    auto& buffer = system.DeviceMemory().buffer;
+    const u32 option = Manager::EncodeOption(Manager::Pool::Application,
+                                             Manager::Direction::FromFront);
+    const size_t free_before = manager.GetFreeSize(Manager::Pool::Application);
+    const u64 committed_before = buffer.CommittedBytes();
+    const u64 refused_before = Common::HostMemory::RefusedCommits();
+    constexpr size_t Pages = 0x1000;
+
+    const auto allocate = [&] {
+        Kernel::KPageGroup group{kernel,
+                                 kernel.GetSystemSystemResource().GetBlockInfoManagerPointer()};
+        const Result result = manager.AllocateAndOpen(&group, Pages, option);
+        if (result.IsSuccess()) {
+            group.Close(kernel);
+        }
+        return result;
+    };
+    // Only a reserved section (Windows) has anything left to commit, so only there is it refused.
+    if (committed_before != 0) {
+        constexpr size_t Unlimited = size_t{1} << 40;
+        Access::SetCommitRoom(buffer, Pages * 0x1000 / 2);
+        Access::FailCommitsAfter(buffer, Unlimited);
+        CHECK(allocate() == Kernel::ResultOutOfMemory);
+        CHECK(manager.AllocateAndOpenContinuous(Pages, 1, option) == 0);
+        CHECK(Access::CommitsLeft(buffer) == Unlimited);
+        CHECK(buffer.CommittedBytes() == committed_before);
+        CHECK(Common::HostMemory::RefusedCommits() == refused_before + 2);
+        CHECK(manager.GetFreeSize(Manager::Pool::Application) == free_before);
+        Access::FailCommits(buffer, false);
+    } else {
+        Access::SetCommitRoom(buffer, 0);
+        CHECK(allocate().IsSuccess());
+        CHECK(Common::HostMemory::RefusedCommits() == refused_before);
+    }
+    Access::SetCommitRoom(buffer, Access::UnlimitedCommitRoom);
+    CHECK(allocate().IsSuccess());
+    CHECK(manager.GetFreeSize(Manager::Pool::Application) == free_before);
+
+    system.CoreTiming().ClearPendingEvents();
+    kernel.Shutdown();
+    kernel.SetCurrentEmuThread(nullptr);
+    kernel.UnregisterKernelObject(&bootstrap);
+}
+
+TEST_CASE("Guest memory counts as still to be committed until it is committed or released",
+          "[host_memory_commit]") {
+    const u64 before = Common::HostMemory::UncommittedGuestBytes();
+    {
+        Common::HostMemory memory{Backing, Virtual};
+        REQUIRE(memory.BackingBasePointer() != nullptr);
+        const u64 reserved = Common::HostMemory::UncommittedGuestBytes() - before;
 #ifdef _WIN32
+        if (ReservesSection() && memory.VirtualBasePointer() != nullptr) {
+            CHECK(reserved == Backing);
+            CHECK(memory.UncommittedBytes(0x1000, 0x20000) == 0x20000);
+        }
+#else
+        CHECK(reserved == 0);
+        CHECK(memory.UncommittedBytes(0x1000, 0x20000) == 0);
+#endif
+        REQUIRE(memory.CommitBacking(0x10000, 0x1000));
+        REQUIRE(memory.CommitBacking(0x10000, 0x10000));
+        if (reserved != 0) {
+            CHECK(Common::HostMemory::UncommittedGuestBytes() - before == Backing - 0x10000);
+            CHECK(memory.UncommittedBytes(0x1000, 0x20000) == 0x10000);
+        }
+        Common::HostMemory moved{std::move(memory)};
+        REQUIRE(moved.BackingBasePointer() != nullptr);
+    }
+    CHECK(Common::HostMemory::UncommittedGuestBytes() == before);
+}
+
+#ifdef _WIN32
+TEST_CASE("Textures leave room for the guest memory still to be committed",
+          "[host_memory_commit]") {
+    if (!ReservesSection()) {
+        SKIP("the section is committed whole");
+    }
+    const std::optional<u64> room = Common::GetProcessCommitRoom();
+    REQUIRE(room.has_value());
+    // More than Windows has left, with 1 GiB for what other programs give back meanwhile.
+    const size_t size = Common::AlignUp(*room, size_t{1} << 30) + (size_t{1} << 30);
+    Common::HostMemory memory{size, Virtual};
+    if (memory.VirtualBasePointer() == nullptr) {
+        SKIP("no fastmem arena");
+    }
+    CHECK(Common::HostMemory::SpareCommitRoom() == std::optional<u64>{0});
+    // Windows itself refuses this, and nothing was taken.
+    CHECK_FALSE(memory.HasCommitRoom(size_t{1} << 46));
+    CHECK(memory.CommittedBytes() == 0);
+    CHECK(memory.HasCommitRoom(0x10000));
+}
+
 namespace {
 /// Bytes of the guest memory section that Windows holds committed.
 size_t CommittedBytes(const Common::HostMemory& memory) {

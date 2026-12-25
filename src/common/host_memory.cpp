@@ -184,6 +184,7 @@ constexpr size_t MaxRanges = 16;
 std::array<AddressRange, MaxRanges> g_backing_ranges;
 std::array<CommitStats, MaxRanges> g_backing_stats;
 CommitStats g_untracked_stats; ///< Counts for a section committed whole, which never faults
+std::atomic<u64> g_uncommitted_bytes{}; ///< Not committed yet, in every tracked section
 /// Serializes registrations and removals (never the handler, which takes no lock).
 std::mutex g_backing_ranges_mutex;
 /// Tests: called by the handler once it has accepted a fault, before it commits or retries.
@@ -482,6 +483,7 @@ public:
             LOG_ERROR(HW_Memory, "Couldn't install the guest memory fault handler: committing all {} MiB of this section", backing_size >> 20);
         } else if (CommitStats* const range_stats = AddRange(reinterpret_cast<uintptr_t>(backing_base), reinterpret_cast<uintptr_t>(backing_base) + backing_size)) {
             stats = range_stats;
+            g_uncommitted_bytes.fetch_add(backing_size, std::memory_order_relaxed);
             LOG_INFO(HW_Memory, "Guest memory section reserves {} MiB; pages are committed as the kernel hands them out", backing_size >> 20);
             return true;
         } else {
@@ -701,6 +703,12 @@ private:
     /// Release all resources in the object
     void Release() {
         if (reserve_only && backing_base) {
+            if (stats != &g_untracked_stats) {
+                g_uncommitted_bytes.fetch_sub(
+                    backing_size - stats->committed_bytes.load(std::memory_order_relaxed),
+                    std::memory_order_relaxed);
+                stats = &g_untracked_stats;
+            }
             RemoveRange(reinterpret_cast<uintptr_t>(backing_base));
         }
         if (!placeholders.empty()) {
@@ -1494,10 +1502,12 @@ void HostMemory::Swap(HostMemory& other) noexcept {
     std::swap(fallback_buffer, other.fallback_buffer);
     std::swap(commits_left_for_test, other.commits_left_for_test);
     std::swap(refuse_one_commit_for_test, other.refuse_one_commit_for_test);
+    std::swap(commit_room_for_test, other.commit_room_for_test);
 }
 
 namespace {
 std::atomic<u64> g_mapped_bytes{};
+std::atomic<u64> g_refused_commits{};
 } // namespace
 
 void HostMemory::Map(size_t virtual_offset, size_t host_offset, size_t length, MemoryPermission perms, bool separate_heap) {
@@ -1816,6 +1826,7 @@ bool HostMemory::CommitBacking(size_t physical_offset, size_t length) {
             refuse_one_commit_for_test = false;
             commits_left_for_test = NoCommitLimit;
         }
+        g_refused_commits.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
     if (commits_left_for_test != NoCommitLimit) {
@@ -1850,6 +1861,7 @@ bool HostMemory::CommitBacking(size_t physical_offset, size_t length) {
                       (end - begin) >> 10, begin, error, usage.system_commit >> 20,
                       usage.system_commit_limit >> 20,
                       impl->stats->committed_bytes.load(std::memory_order_relaxed) >> 20);
+            g_refused_commits.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
         // Racing commits of one granule are harmless (committing again does nothing): count it
@@ -1862,6 +1874,7 @@ bool HostMemory::CommitBacking(size_t physical_offset, size_t length) {
             }
         }
         const u64 before = impl->stats->committed_bytes.fetch_add(added, std::memory_order_relaxed);
+        g_uncommitted_bytes.fetch_sub(added, std::memory_order_relaxed);
         constexpr int StepShift = 30;
         if ((before >> StepShift) != ((before + added) >> StepShift)) {
             LOG_INFO(HW_Memory, "Guest memory committed: {} MiB", (before + added) >> 20);
@@ -1870,6 +1883,76 @@ bool HostMemory::CommitBacking(size_t physical_offset, size_t length) {
     }
 #endif
     return true;
+}
+
+size_t HostMemory::UncommittedBytes(size_t physical_offset, size_t length) const noexcept {
+    size_t bytes = 0;
+#ifdef _WIN32
+    if (length == 0 || !impl || !impl->reserve_only) {
+        return 0;
+    }
+    const size_t end = (std::min)(physical_offset + length, backing_size);
+    for (size_t offset = physical_offset; offset < end;) {
+        const size_t index = offset >> GranuleShift;
+        const size_t next = (std::min)((index + 1) << GranuleShift, end);
+        if ((granules[index].load(std::memory_order_acquire) & GranuleCommitted) == 0) {
+            bytes += next - offset;
+        }
+        offset = next;
+    }
+#endif
+    return bytes;
+}
+
+bool HostMemory::HasCommitRoom(size_t bytes) const {
+    if (commit_room_for_test != NoCommitLimit && bytes > commit_room_for_test) {
+        g_refused_commits.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+#ifdef _WIN32
+    if (bytes == 0 || !impl || !impl->reserve_only) {
+        return true;
+    }
+    constexpr size_t EmulatorReserve = size_t{128} << 20;
+    const size_t wanted = bytes + EmulatorReserve;
+    const std::optional<u64> room = GetProcessCommitRoom();
+    if (!room || *room >= wanted) {
+        return true;
+    }
+    // The limit is the page file's current size, which Windows may still grow: only asking tells.
+    if (void* const probe = VirtualAlloc(nullptr, wanted, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {
+        VirtualFree(probe, 0, MEM_RELEASE);
+        return true;
+    }
+    LOG_CRITICAL(HW_Memory,
+                 "Windows has no room to commit {} MiB of guest memory: {} MiB of commit left, {} "
+                 "MiB of guest memory committed. Close other programs or make the page file larger",
+                 bytes >> 20, *room >> 20, CommittedBytes() >> 20);
+    g_refused_commits.fetch_add(1, std::memory_order_relaxed);
+    return false;
+#else
+    return true;
+#endif
+}
+
+u64 HostMemory::UncommittedGuestBytes() noexcept {
+#ifdef _WIN32
+    return g_uncommitted_bytes.load(std::memory_order_relaxed);
+#else
+    return 0;
+#endif
+}
+
+std::optional<u64> HostMemory::SpareCommitRoom() {
+    const std::optional<u64> room = GetProcessCommitRoom();
+    if (!room) {
+        return std::nullopt;
+    }
+    return *room - (std::min)(*room, UncommittedGuestBytes());
+}
+
+u64 HostMemory::RefusedCommits() noexcept {
+    return g_refused_commits.load(std::memory_order_relaxed);
 }
 
 u64 HostMemory::CommittedBytes() const noexcept {

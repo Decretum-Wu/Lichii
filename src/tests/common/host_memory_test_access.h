@@ -88,6 +88,13 @@ public:
         return memory.commits_left_for_test;
     }
 
+    /// The most HasCommitRoom allows, as when Windows is nearly out of commit.
+    static void SetCommitRoom(HostMemory& memory, size_t bytes) {
+        memory.commit_room_for_test = bytes;
+    }
+
+    static constexpr size_t UnlimitedCommitRoom = HostMemory::NoCommitLimit;
+
 private:
     HostMemory::AllocationTestControl* previous;
     HostMemory::AllocationTestControl control;
