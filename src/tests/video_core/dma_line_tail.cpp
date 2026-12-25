@@ -549,3 +549,30 @@ TEST_CASE("Lines from below a surface write nothing", "[video_core][dma][dma_lim
     CHECK(std::ranges::count(std::span{f.Bytes(F::BlockLinear), memory_size}, u8{0xee}) ==
           static_cast<std::ptrdiff_t>(memory_size));
 }
+
+TEST_CASE("An inline upload wider than a volume stays inside its last slice",
+          "[video_core][dma][dma_limits]") {
+    // One line of 128 bytes to the second of two 64x8 slices, a GOB each.
+    DmaFixture f;
+    using F = DmaFixture;
+    constexpr size_t volume_size = 1024;
+    std::memset(f.Bytes(F::BlockLinear), 0xee, volume_size * 2);
+    Tegra::Engines::Upload::Registers regs{};
+    regs.line_length_in = 128;
+    regs.line_count = 1;
+    regs.dest.address_low = static_cast<u32>(F::BlockLinear);
+    regs.dest.width = 64;
+    regs.dest.height = 8;
+    regs.dest.depth = 2;
+    regs.dest.layer = 1;
+    Tegra::Engines::Upload::State upload{*f.memory, regs};
+    upload.BindRasterizer(&f.rasterizer);
+    upload.ProcessExec(false);
+    const std::vector<u32> words(128 / sizeof(u32), 0xabababab);
+    upload.ProcessData(words.data(), words.size());
+
+    const std::span memory{f.Bytes(F::BlockLinear), volume_size * 2};
+    CHECK(std::ranges::count(memory.first(volume_size / 2), u8{0xab}) == 0);
+    CHECK(std::ranges::count(memory.subspan(volume_size / 2, volume_size / 2), u8{0xab}) == 64);
+    CHECK(std::ranges::count(memory.subspan(volume_size), u8{0xab}) == 0);
+}
