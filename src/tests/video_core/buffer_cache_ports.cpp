@@ -3586,6 +3586,31 @@ TEST_CASE("A command list page is copied again when a later run of a DMA clear j
     REQUIRE(f.CopyHolds(list_page, 5));
 }
 
+TEST_CASE("A DMA clear survives a later run of it that deletes the buffer", "[buffer_ports]") {
+    ListPageFixture f;
+    constexpr GPUVAddr gpu_begin = 0x200000;
+    constexpr u64 page_size = 0x10000;
+    constexpr DAddr list_page = 0x28000;
+    // Too large to be joined by a range that shares a page with its end: it is deleted instead.
+    constexpr u32 large_size = 0x8000000;
+    constexpr DAddr second_run = 0x20000 + large_size - page_size;
+    f.device.Map(second_run, 0x30000, 2 * page_size, f.asid);
+    SCOPE_EXIT { f.device.Unmap(second_run, 2 * page_size); };
+    f.memory->Map(gpu_begin, 0x20000, page_size, Tegra::PTEKind::PITCH, true);
+    f.memory->Map(gpu_begin + page_size, second_run, 2 * page_size, Tegra::PTEKind::PITCH, true);
+    Tegra::Nx2MarkCommandListPage(list_page);
+    (void)Access::Add(*f.cache, 0x20000, large_size);
+
+    f.Work([&] { REQUIRE(f.cache->DMAClear(gpu_begin, 3 * page_size / sizeof(u32), 0x09090909)); });
+    const auto [buffer, offset] = f.cache->ObtainCPUBuffer(
+        0x20000, page_size, VideoCommon::ObtainBufferSynchronize::NoSynchronize,
+        VideoCommon::ObtainBufferOperation::DoNothing);
+    REQUIRE(buffer->SizeBytes() < large_size);
+    REQUIRE(std::ranges::all_of(std::span{buffer->bytes}.subspan(offset, page_size),
+                                [](u8 byte) { return byte == 0x09; }));
+    REQUIRE(f.CopyHolds(list_page, 9));
+}
+
 TEST_CASE("A command list page's copy holds the CPU's bytes the buffer had not taken yet",
           "[buffer_ports]") {
     ListPageFixture f;
