@@ -42,7 +42,8 @@ public:
      *
      * @param splitter_id    - Splitter index to get from.
      * @param destination_id - Destination index within the splitter.
-     * @return Pointer to the found destination. May be nullptr.
+     * @return Pointer to the found destination, or nullptr if the splitter or the
+     *         destination does not exist.
      */
     SplitterDestinationData* GetDestinationData(s32 splitter_id, s32 destination_id);
 
@@ -105,13 +106,6 @@ public:
      *                        expected to point to a InParameterHeader.
      */
     bool Update(const u8* input);
-
-    /**
-     * Get the number of splitters in the workbuffer.
-     *
-     * @return The number of splitters.
-     */
-    s32 GetCount() const;
 
     /**
      * Update the splitters.

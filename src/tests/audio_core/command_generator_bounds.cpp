@@ -1,13 +1,14 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-FileCopyrightText: Copyright 2026 Lichii contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <span>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "audio_core/common/audio_renderer_parameter.h"
-#include "audio_core/renderer/behavior/behavior_info.h"
-#include "audio_core/common/common.h"
 #include "audio_core/common/workbuffer_allocator.h"
 #include "audio_core/renderer/behavior/behavior_info.h"
 #include "audio_core/renderer/command/command_buffer.h"
@@ -17,125 +18,138 @@
 #include "audio_core/renderer/effect/effect_context.h"
 #include "audio_core/renderer/memory/memory_pool_info.h"
 #include "audio_core/renderer/mix/mix_context.h"
-#include "audio_core/renderer/mix/mix_info.h"
 #include "audio_core/renderer/sink/sink_context.h"
 #include "audio_core/renderer/splitter/splitter_context.h"
 #include "audio_core/renderer/voice/voice_context.h"
 #include "audio_core/renderer/voice/voice_info.h"
 #include "audio_core/renderer/voice/voice_state.h"
-#include "common/common_types.h"
 
+namespace AudioCore::Renderer {
 namespace {
 
-using AudioCore::AudioRendererParameterInternal;
-using AudioCore::AudioRendererSystemContext;
-using AudioCore::Renderer::BehaviorInfo;
-using AudioCore::WorkbufferAllocator;
-using AudioCore::Renderer::CommandBuffer;
-using AudioCore::Renderer::CommandGenerator;
-using AudioCore::Renderer::CommandListHeader;
-using AudioCore::Renderer::EffectContext;
-using AudioCore::Renderer::MixContext;
-using AudioCore::Renderer::MixInfo;
-using AudioCore::Renderer::SinkContext;
-using AudioCore::Renderer::SplitterContext;
-using AudioCore::Renderer::VoiceContext;
-using AudioCore::Renderer::VoiceInfo;
-using AudioCore::Renderer::VoiceState;
+constexpr s32 MixCount = 2;
+// Mixes the context isn't told about on both sides, so an id out of range finds one and shows up
+// as a command.
+constexpr s32 Spare = 2;
 
-constexpr s32 MixCount{2};
-constexpr u32 SplitterCount{2};
-
-struct CommandGeneratorFixture {
-    CommandGeneratorFixture() {
-        behaviour.SetUserLibRevision(7);
-
-        for (s32 i = 0; i < MixCount; i++) {
-            mix_infos.emplace_back(effect_order, 0, behaviour);
-            sorted.push_back(&mix_infos[i]);
+struct Generator {
+    Generator() {
+        behavior.SetUserLibRevision(7);
+        mixes.reserve(MixCount + 2 * Spare);
+        for (s32 i = 0; i < MixCount + 2 * Spare; ++i) {
+            auto& mix = mixes.emplace_back(std::span<s32>{}, 0, behavior);
+            mix.buffer_count = 1;
         }
-        mix_context.Initialize(sorted, mix_infos, MixCount, effect_order, 0, node_states,
-                               node_states.size(), edge_matrix, edge_matrix.size());
+        mix_context.Initialize(sorted, std::span{mixes}.subspan(Spare, MixCount), MixCount, {}, 0,
+                               node_states, node_states.size(), edges, edges.size());
 
         AudioRendererParameterInternal params{};
-        params.splitter_infos = SplitterCount;
-        params.splitter_destinations = 4;
-        splitter_context.Initialize(behaviour, params, allocator);
+        params.splitter_infos = 1;
+        params.splitter_destinations = 1;
+        REQUIRE(splitters.Initialize(behavior, params, allocator));
+        splitters.GetInfo(0).SetDestinations(&splitters.GetData(0));
+        splitters.GetInfo(0).SetDestinationCount(1);
 
-        command_buffer.command_list = std::span<u8>{command_list};
-        command_buffer.sample_count = 240;
-        command_buffer.sample_rate = 48000;
-        command_buffer.time_estimator = &time_estimator;
-        command_buffer.memory_pool = &memory_pool;
-
-        render_context.behavior = &behaviour;
-        render_context.memory_pool_info = &memory_pool;
-        render_context.depop_buffer = std::span<s32>{depop_buffer};
+        commands.command_list = command_list;
+        commands.time_estimator = &time_estimator;
+        commands.memory_pool = &memory_pool;
+        render_context.behavior = &behavior;
+        render_context.depop_buffer = depop_buffer;
     }
 
-    // Run data-source command generation for a voice with the given stored mix and
-    // splitter ids. Both come from the guest's voice update parameters.
-    void RunDataSource(u32 mix_id, s32 splitter_id) {
-        VoiceInfo voice_info{};
-        voice_info.mix_id = mix_id;
-        voice_info.splitter_id = splitter_id;
-        voice_info.was_playing = true;
-        voice_info.channel_count = 1;
-        VoiceState voice_state{};
-
-        CommandGenerator generator{command_buffer,  list_header,    render_context,
-                                   voice_context,   mix_context,    effect_context,
-                                   sink_context,    splitter_context, nullptr};
-        generator.GenerateDataSourceCommand(voice_info, voice_state, 0);
+    void SetDestination(s32 mix_id) {
+        SplitterDestinationData::InParameter params{};
+        params.magic = GetSplitterSendDataMagic();
+        params.mix_volumes.fill(1.0f);
+        params.mix_id = static_cast<u32>(mix_id);
+        params.in_use = true;
+        splitters.GetData(0).Update(params);
     }
 
-    BehaviorInfo behaviour{};
-    std::array<s32, 4> effect_order{};
-    std::vector<MixInfo> mix_infos{};
-    std::vector<MixInfo*> sorted{};
-    std::array<u8, 16> node_states{};
-    std::array<u8, 16> edge_matrix{};
-    MixContext mix_context{};
-    std::array<u8, 0x2000> workbuffer{};
+    template <typename Func>
+    u32 Count(Func&& generate) {
+        CommandGenerator generator{commands,       list_header,  render_context,
+                                   voices,         mix_context,  effects,
+                                   sinks,          splitters,    nullptr};
+        const u32 before = commands.count;
+        generate(generator);
+        return commands.count - before;
+    }
+
+    u32 VoiceCommands(s32 mix_id, s32 splitter_id) {
+        VoiceInfo voice{};
+        voice.mix_id = static_cast<u32>(mix_id);
+        voice.splitter_id = splitter_id;
+        voice.was_playing = true;
+        voice.channel_count = 1;
+        const VoiceState state{};
+        return Count([&](auto& generator) { generator.GenerateDataSourceCommand(voice, state, 0); });
+    }
+
+    u32 MixCommands(s32 mix_id, s32 splitter_id) {
+        MixInfo mix{{}, 0, behavior};
+        mix.volume = 1.0f;
+        mix.buffer_count = 1;
+        mix.mix_volumes[0].fill(1.0f);
+        mix.dst_mix_id = mix_id;
+        mix.dst_splitter_id = splitter_id;
+        return Count([&](auto& generator) { generator.GenerateMixCommands(mix); });
+    }
+
+    BehaviorInfo behavior;
+    std::vector<MixInfo> mixes;
+    std::array<MixInfo*, MixCount> sorted{};
+    std::array<u8, 0x100> node_states{};
+    std::array<u8, 0x100> edges{};
+    MixContext mix_context;
+    alignas(0x40) std::array<u8, 0x2000> workbuffer{};
     WorkbufferAllocator allocator{workbuffer, workbuffer.size()};
-    SplitterContext splitter_context{};
-    std::array<u8, 0x1000> command_list{};
-    AudioCore::Renderer::CommandProcessingTimeEstimatorVersion1 time_estimator{240, 2};
-    CommandBuffer command_buffer{};
+    SplitterContext splitters;
+    alignas(0x40) std::array<u8, 0x2000> command_list{};
+    CommandProcessingTimeEstimatorVersion1 time_estimator{240, 2};
+    MemoryPoolInfo memory_pool;
+    CommandBuffer commands;
     CommandListHeader list_header{};
     std::array<s32, 0x40> depop_buffer{};
     AudioRendererSystemContext render_context{};
-    AudioCore::Renderer::MemoryPoolInfo memory_pool{};
-    VoiceContext voice_context{};
-    EffectContext effect_context{};
-    SinkContext sink_context{};
+    VoiceContext voices;
+    EffectContext effects;
+    SinkContext sinks;
 };
 
 } // namespace
 
-TEST_CASE("Data-source commands reject an out-of-range stored mix id",
-          "[audio][renderer][command]") {
-    CommandGeneratorFixture fixture;
+TEST_CASE("Audio commands are made for the mixes and splitters that exist",
+          "[audio_core][command_generator]") {
+    Generator generator;
 
-    // One past the end of the context's mix array; must not index it.
-    fixture.RunDataSource(MixCount, AudioCore::UnusedSplitterId);
-
-    // The unused sentinel skips mix routing entirely.
-    fixture.RunDataSource(AudioCore::UnusedMixId, AudioCore::UnusedSplitterId);
-
-    // In-range ids still generate.
-    fixture.RunDataSource(0, AudioCore::UnusedSplitterId);
-    fixture.RunDataSource(MixCount - 1, AudioCore::UnusedSplitterId);
+    SECTION("mix ids in range") {
+        const s32 mix_id = GENERATE(0, MixCount - 1);
+        generator.SetDestination(mix_id);
+        CHECK(generator.VoiceCommands(mix_id, UnusedSplitterId) == 1);
+        CHECK(generator.VoiceCommands(UnusedMixId, 0) == 1);
+        CHECK(generator.MixCommands(mix_id, UnusedSplitterId) == 1);
+        CHECK(generator.MixCommands(UnusedMixId, 0) == 1);
+    }
+    SECTION("mix ids out of range") {
+        const s32 mix_id = GENERATE(-2, -1, MixCount, MixCount + 1);
+        INFO("mix id " << mix_id);
+        generator.SetDestination(mix_id);
+        CHECK(generator.VoiceCommands(mix_id, UnusedSplitterId) == 0);
+        CHECK(generator.VoiceCommands(UnusedMixId, 0) == 0);
+        CHECK(generator.MixCommands(mix_id, UnusedSplitterId) == 0);
+        CHECK(generator.MixCommands(UnusedMixId, 0) == 0);
+    }
+    SECTION("no destination") {
+        CHECK(generator.VoiceCommands(UnusedMixId, UnusedSplitterId) == 0);
+        CHECK(generator.MixCommands(UnusedMixId, UnusedSplitterId) == 0);
+    }
+    SECTION("splitter ids out of range") {
+        const s32 splitter_id = GENERATE(-0x1000000, 1, 0x1000000);
+        generator.SetDestination(0);
+        CHECK(generator.VoiceCommands(UnusedMixId, splitter_id) == 0);
+        CHECK(generator.MixCommands(UnusedMixId, splitter_id) == 0);
+    }
 }
 
-TEST_CASE("Data-source commands reject an out-of-range stored splitter id",
-          "[audio][renderer][command]") {
-    CommandGeneratorFixture fixture;
-
-    // Far past the end of the context's splitter array; must not index it. A near-miss
-    // id stays inside the renderer workbuffer, so a large id proves the missing check.
-    fixture.RunDataSource(AudioCore::UnusedMixId, 0x1000000);
-
-    // In-range ids still generate.
-    fixture.RunDataSource(AudioCore::UnusedMixId, 0);
-}
+} // namespace AudioCore::Renderer
