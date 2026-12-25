@@ -1,0 +1,27 @@
+name: windows-commit-bench
+on:
+  push:
+    branches: [test/egla-937-commit-bench]
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+      - run: cl /nologo /O2 /EHsc /std:c++20 /D_WIN32_WINNT=0x0A00 bench.cpp
+      - name: Page file setup
+        shell: powershell
+        run: |
+          Get-CimInstance Win32_ComputerSystem | Format-List AutomaticManagedPagefile, TotalPhysicalMemory
+          Get-CimInstance Win32_PageFileSetting | Format-List *
+          Get-CimInstance Win32_PageFileUsage | Format-List *
+          Get-PSDrive -PSProvider FileSystem | Format-Table
+      - run: .\bench.exe costs
+      - run: .\bench.exe growth "private"
+      - run: .\bench.exe growth "SEC_COMMIT"
+      - run: .\bench.exe growth "reserved"
+      - run: .\bench.exe growth "reserved, retried after a private probe"
+      - run: .\bench.exe partial
