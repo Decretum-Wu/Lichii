@@ -37,7 +37,14 @@ void DeviceSinkCommand::Process(const AudioRenderer::CommandListProcessor& proce
 
     std::array<s16, TargetSampleCount * MaxChannels> samples{};
     for (u32 channel = 0; channel < input_count; channel++) {
-        const auto offset{inputs[channel] * out_buffer.frames};
+        // inputs comes from guest s8 values (offset by the mix buffer base), so it can be
+        // negative or past the end of the sample buffer.
+        const s32 input_index{inputs[channel]};
+        if (input_index < 0 ||
+            (u64{static_cast<u32>(input_index)} + 1) * out_buffer.frames > sample_buffer.size()) {
+            continue;
+        }
+        const auto offset{static_cast<u32>(input_index) * out_buffer.frames};
 
         for (u32 index = 0; index < out_buffer.frames; index++) {
             samples[index * input_count + channel] =
