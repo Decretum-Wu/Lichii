@@ -114,6 +114,7 @@ add_executable(tests
     audio_core/resample.cpp
     audio_core/microphone.cpp
     audio_core/hardware_audio_codec.cpp
+    audio_core/sink_input_count.cpp
     core/gpu_dirty_memory.cpp
     core/nso_loader.cpp
     core/nro_layout.cpp
