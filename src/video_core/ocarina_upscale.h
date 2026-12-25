@@ -37,14 +37,16 @@ constexpr OcarinaUpscalePass FindOcarinaUpscalePass(u64 native_key, u64 shader_h
         return OneToOne;
     case 0xe4cda162ff6009e2ULL: // shader 9302bc0d6d1d9bc1, in the field (#903)
     case 0xd8efd9f0c95abd80ULL: // shader 03bf0ffc7d2d0bed, handheld (#1866)
+    case 0x5bb12e1ef721b75fULL: // shader 6db71b77e4b38d27, handheld at 1120x630 and 1195x672
         return Scaled;
     }
-    // No capture of these programs has their native key yet. None of them ran in a v131072
-    // session on RADV, handheld with and without Max Resolution, into the Deku Tree.
+    // No capture of these programs has their native key yet. Only the 1280x720 one ran in a v131072
+    // session, handheld without Max Resolution, in the Deku Tree.
     switch (shader_hash) {
     case 0xef542df87cacfe9eULL:
         return ThreeQuarter;
     case 0x4c1ae2fe58f30a97ULL: // in menus (#903)
+    case 0x06ae168d843fffdfULL: // handheld at 1280x720
         return Scaled;
     case 0xc033c3ddc9f0897bULL:
         return OneToOne;

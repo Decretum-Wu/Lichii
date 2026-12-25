@@ -67,10 +67,11 @@ matched by shader hash, and stop matching when the lowering of their program cha
   untested).
 - Scaled scenes: when the game's dynamic resolution shrinks the scene (handheld, down to 854x480)
   or a DLSS render scale does (docked), it upscales with the scaled passes (native programs
-  `d8efd9f0c95abd80`, shader `03bf0ffc7d2d0bed`, and `e4cda162ff6009e2`, shader
-  `9302bc0d6d1d9bc1`; also shader `4c1ae2fe58f30a97`). Any 16:9 scene up to the pass's output
-  size is taken: FSR/DLSS writes 1920x1080 handheld, and the 3840x2160 image above docked. A change
-  of the scene size keeps the upscaler's images and history: they are made for the largest scene
+  `d8efd9f0c95abd80`, shader `03bf0ffc7d2d0bed`, `e4cda162ff6009e2`, shader
+  `9302bc0d6d1d9bc1`, and `5bb12e1ef721b75f`, shader `6db71b77e4b38d27`, at 1120x630 and 1195x672;
+  also shaders `4c1ae2fe58f30a97` and, at 1280x720, `06ae168d843fffdf`). Any 16:9 scene up to the
+  pass's output size is taken: FSR/DLSS writes 1920x1080 handheld, and the 3840x2160 image above
+  docked. A change of the scene size keeps the upscaler's images and history: they are made for the largest scene
   seen and only grow, and every evaluation passes the size it renders at (#3336, #3393).
 - At the dynamic resolution floor the game draws an 854x480 scene into targets it pads to 864x480,
   and its camera's size often still reads 0x0 when the scene draws. FSR takes the rect from the

@@ -65,6 +65,8 @@ TEST_CASE("OoT upscale passes are recognised by native program key", "[video_cor
     CHECK(FindOcarinaUpscalePass(0xe4cda162ff6009e2ULL, 0x0123456789abcdefULL) == Scaled);
     CHECK(FindOcarinaUpscalePass(0xd8efd9f0c95abd80ULL, 0x03bf0ffc7d2d0bedULL) == Scaled);
     CHECK(FindOcarinaUpscalePass(0xd8efd9f0c95abd80ULL, 0x0123456789abcdefULL) == Scaled);
+    CHECK(FindOcarinaUpscalePass(0x5bb12e1ef721b75fULL, 0x6db71b77e4b38d27ULL) == Scaled);
+    CHECK(FindOcarinaUpscalePass(0x5bb12e1ef721b75fULL, 0x0123456789abcdefULL) == Scaled);
     CHECK(VideoCommon::OcarinaDepthReaderKey == 0x20ab4117f4db5bdbULL);
     // A shader hash alone no longer identifies a pass whose native key is known.
     CHECK(FindOcarinaUpscalePass(0x0123456789abcdefULL, 0xe40f5efb5480e692ULL) == None);
@@ -74,6 +76,7 @@ TEST_CASE("OoT upscale passes are recognised by native program key", "[video_cor
     // Passes without a captured native key yet.
     CHECK(FindOcarinaUpscalePass(0, 0xef542df87cacfe9eULL) == ThreeQuarter);
     CHECK(FindOcarinaUpscalePass(0, 0x4c1ae2fe58f30a97ULL) == Scaled);
+    CHECK(FindOcarinaUpscalePass(0, 0x06ae168d843fffdfULL) == Scaled);
     CHECK(FindOcarinaUpscalePass(0, 0xc033c3ddc9f0897bULL) == OneToOne);
 }
 
