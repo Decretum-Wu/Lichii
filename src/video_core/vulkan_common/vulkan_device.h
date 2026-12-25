@@ -25,7 +25,28 @@
 #include "video_core/vulkan_common/device_buffer_pool.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
-#include <vulkan/vulkan_beta.h>
+// VK_KHR_portability_subset was permanently disabled and removed from Vulkan-Headers 1.4.370.
+constexpr const char* PORTABILITY_SUBSET_EXTENSION_NAME = "VK_KHR_portability_subset";
+
+struct PortabilitySubsetFeatures {
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 constantAlphaColorBlendFactors;
+    VkBool32 events;
+    VkBool32 imageViewFormatReinterpretation;
+    VkBool32 imageViewFormatSwizzle;
+    VkBool32 imageView2DOn3DImage;
+    VkBool32 multisampleArrayImage;
+    VkBool32 mutableComparisonSamplers;
+    VkBool32 pointPolygons;
+    VkBool32 samplerMipLodBias;
+    VkBool32 separateStencilMaskRef;
+    VkBool32 shaderSampleRateInterpolationFunctions;
+    VkBool32 tessellationIsolines;
+    VkBool32 tessellationPointMode;
+    VkBool32 triangleFans;
+    VkBool32 vertexAttributeAccessBeyondStride;
+};
 
 VK_DEFINE_HANDLE(VmaAllocator)
 VK_DEFINE_HANDLE(VmaPool)
@@ -1481,7 +1502,7 @@ FN_MAX_LIMIT_LIST
 
     /// Samplers may use a nonzero mipLodBias (false on portability subset devices without it).
     bool SupportsSamplerMipLodBias() const {
-        return !loaded_extensions.contains(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME) ||
+        return !loaded_extensions.contains(PORTABILITY_SUBSET_EXTENSION_NAME) ||
                portability_subset_features.samplerMipLodBias == VK_TRUE;
     }
 
@@ -1623,7 +1644,7 @@ private:
     VkPhysicalDevicePresentId2FeaturesKHR present_id2_features{};
     VkPhysicalDevicePresentWait2FeaturesKHR present_wait2_features{};
     /// Enabled as the driver reports them (VK_KHR_portability_subset devices only).
-    VkPhysicalDevicePortabilitySubsetFeaturesKHR portability_subset_features{};
+    PortabilitySubsetFeatures portability_subset_features{};
     VkPhysicalDeviceProperties2 properties2{};
 
     // Misc features
