@@ -115,8 +115,8 @@ bool copyData(QIODevice& inFile, QIODevice& outFile, std::size_t total, std::siz
  * @param dir            The directory to push the results to
  * @param callback       Callback that takes in two std::size_t (total, progress) and returns false
  * if the current operation should be cancelled.
- * @return The extracted files, or nothing if an entry failed or would leave `dir`. What was
- * extracted until then is removed again.
+ * @return The extracted files, or nothing if an entry failed or would leave `dir`. What it
+ * made until then is removed again; a file that it overwrote is not restored.
  */
 QStringList extractDir(QString fileCompressed, QString dir,
                        QtCommon::QtProgressCallback callback = {});

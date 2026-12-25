@@ -4,6 +4,11 @@
 #include "compress.h"
 #include "quazipfileinfo.h"
 
+#include <filesystem>
+#include <system_error>
+#include <utility>
+#include <vector>
+
 #include <QDirIterator>
 #include <quazipfile.h>
 
@@ -193,6 +198,21 @@ bool IsInside(const QString& path, const QString& root) {
            path.startsWith(root.endsWith(QLatin1Char('/')) ? root : root + QLatin1Char('/'));
 }
 
+/// "dir/../x" depends on what "dir" really is; only allow ".." at the start of a link's target.
+bool HasParentAfterName(const QString& target) {
+    bool seen_name = false;
+    for (const QString& part : target.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        if (part == QLatin1String("..")) {
+            if (seen_name) {
+                return true;
+            }
+        } else if (part != QLatin1String(".")) {
+            seen_name = true;
+        }
+    }
+    return false;
+}
+
 /// The path without symlinks, or an empty string if it is not inside the extraction root. What does
 /// not exist yet is appended to its nearest existing parent. A link to something that does not
 /// exist yet is followed, as an archive can hold a link before what it leads to.
@@ -208,9 +228,17 @@ QString RealPathInside(QString path, const QString& root_canonical) {
                        : QString();
         }
         if (info.isSymLink()) {
-            // Its target counts from the folder the link is really in.
-            const QString parent = QFileInfo(info.path()).canonicalFilePath();
-            path = QFileInfo(parent + QLatin1Char('/') + info.fileName()).symLinkTarget();
+            // Read the target as it is written: symLinkTarget() cleans "dir/../x" up to "x".
+            std::error_code ec;
+            const auto raw =
+                std::filesystem::read_symlink(std::filesystem::path{path.toStdU16String()}, ec);
+            const QString target = QString::fromStdU16String(raw.generic_u16string());
+            if (ec || HasParentAfterName(target)) {
+                return QString();
+            }
+            // It counts from the folder the link is really in.
+            const QDir parent(QFileInfo(info.path()).canonicalFilePath());
+            path = QDir::cleanPath(parent.absoluteFilePath(target));
             ++links;
             continue;
         }
@@ -225,30 +253,19 @@ QString RealPathInside(QString path, const QString& root_canonical) {
 
 bool SymlinkTargetInside(const QString& resolved_parent, const QString& target,
                          const QString& root_canonical) {
-    if (target.isEmpty() || QDir::isAbsolutePath(target)) {
+    if (target.isEmpty() || QDir::isAbsolutePath(target) || HasParentAfterName(target)) {
         return false;
-    }
-    // "dir/../x" depends on what "dir" really is; only allow ".." at the start of the target.
-    bool seen_name = false;
-    for (const QString& part : target.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
-        if (part == QLatin1String("..")) {
-            if (seen_name) {
-                return false;
-            }
-        } else if (part != QLatin1String(".")) {
-            seen_name = true;
-        }
     }
     const QString resolved = QDir::cleanPath(resolved_parent + QLatin1Char('/') + target);
     return !RealPathInside(resolved, root_canonical).isEmpty();
 }
 
 /// Adds the folders missing above `path`, outermost first, then `path` if it is missing.
-void NoteMissing(const QString& path, const QString& root, QStringList& created) {
+void NoteMissing(const QString& path, QStringList& created) {
     QStringList missing;
-    for (QString cur = path; cur != root && IsInside(cur, root); cur = QFileInfo(cur).path()) {
+    for (QString cur = path;; cur = QFileInfo(cur).path()) {
         const QFileInfo info(cur);
-        if (info.exists() || info.isSymLink()) {
+        if (info.exists() || info.isSymLink() || info.path() == cur) {
             break;
         }
         missing.prepend(cur);
@@ -292,13 +309,18 @@ QStringList extractDir(QuaZip& zip, const QString& dir, QtCommon::QtProgressCall
     std::size_t progress = 0;
     callback(total, progress);
 
+    QStringList created;
+    const QString rootPath = QDir::cleanPath(absCleanDir);
+    NoteMissing(rootPath, created);
     QDir().mkpath(absCleanDir);
     const QString rootCanonical = QDir(absCleanDir).canonicalPath();
     if (rootCanonical.isEmpty()) {
+        RemoveCreated(created);
         return QStringList();
     }
 
-    QStringList created;
+    // Set at the end: a read-only folder would keep its own files from being written or removed.
+    std::vector<std::pair<QString, QFile::Permissions>> folderPermissions;
     const auto extractEntry = [&](const QString& absFilePath, const QString& absCleanPath) {
         const QString resolvedParent =
             RealPathInside(QFileInfo(absCleanPath).path(), rootCanonical);
@@ -315,19 +337,26 @@ QStringList extractDir(QuaZip& zip, const QString& dir, QtCommon::QtProgressCall
                 return false;
             }
         }
-        NoteMissing(absCleanPath, QDir::cleanPath(absCleanDir), created);
-        return extractFile(&zip, QLatin1String(""), absFilePath, total, progress, callback);
+        NoteMissing(absCleanPath, created);
+        if (!extractFile(&zip, QLatin1String(""), absFilePath, total, progress, callback)) {
+            return false;
+        }
+        if (absFilePath.endsWith(QLatin1Char('/')) && entryInfo.getPermissions() != 0) {
+            folderPermissions.emplace_back(absCleanPath, entryInfo.getPermissions());
+        }
+        return true;
     };
 
     do {
         const QString name = zip.getCurrentFileName();
         const QString absCleanPath = QDir::cleanPath(directory.absoluteFilePath(name));
-        if (!absCleanPath.startsWith(absCleanDir))
+        if (absCleanPath == rootPath) {
             continue;
+        }
         // A folder's entry ends with a slash, which cleanPath drops.
         const QString absFilePath =
             name.endsWith(QLatin1Char('/')) ? absCleanPath + QLatin1Char('/') : absCleanPath;
-        if (!extractEntry(absFilePath, absCleanPath)) {
+        if (!absCleanPath.startsWith(absCleanDir) || !extractEntry(absFilePath, absCleanPath)) {
             RemoveCreated(created);
             return QStringList();
         }
@@ -339,6 +368,12 @@ QStringList extractDir(QuaZip& zip, const QString& dir, QtCommon::QtProgressCall
     if (zip.getZipError() != 0) {
         RemoveCreated(created);
         return QStringList();
+    }
+
+    // The owner keeps access, or the folder could not be copied or deleted afterwards.
+    for (const auto& [path, permissions] : folderPermissions) {
+        QFile(path).setPermissions(permissions | QFile::ReadOwner | QFile::WriteOwner |
+                                   QFile::ExeOwner);
     }
 
     return extracted;
@@ -379,9 +414,6 @@ bool extractFile(QuaZip* zip, QString fileName, QString fileDest, std::size_t to
 
     QFile::Permissions srcPerm = info.getPermissions();
     if (fileDest.endsWith(QLatin1String("/")) && QFileInfo(fileDest).isDir()) {
-        if (srcPerm != 0) {
-            QFile(fileDest).setPermissions(srcPerm);
-        }
         return true;
     }
 
