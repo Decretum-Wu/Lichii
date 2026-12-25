@@ -329,7 +329,7 @@ void PillButton::paintEvent(QPaintEvent*) {
     FillRounded(painter, rect(), height / 2.0, fill, stroke);
     if (IsBigPictureActive() && !external_focus_ring && HasKeyboardFocus(this)) {
         PaintBigPictureFocusRing(painter, QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0),
-                                 height / 2.0);
+                                 height / 2.0, kind == Kind::Accent);
     }
 
     const bool large = height >= 58;
