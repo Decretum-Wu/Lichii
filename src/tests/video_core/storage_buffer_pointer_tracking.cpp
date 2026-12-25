@@ -554,6 +554,80 @@ TEST_CASE("Pointer table entries stay within the stage's storage buffer limit",
                                 [](const auto& desc) { return desc.indirect_offset != ~0U; }) == 1);
 }
 
+namespace {
+/// Reads 128 bits through the pointer at an offset of constant buffer 0
+void LoadThroughSlot(IR::IREmitter& ir, const IR::U32& offset) {
+    const IR::Value pointer{ir.GetCbuf(ir.Imm32(0), offset, 64, false)};
+    static_cast<void>(ir.LoadGlobal128(Address(ir, IR::U32{ir.CompositeExtract(pointer, 0)},
+                                               IR::U32{ir.CompositeExtract(pointer, 1)})));
+}
+
+/// A copy kernel's records in constant buffer 0: a destination pointer at the start of each 32-byte
+/// record and a source pointer 8 bytes in, with the record's offset chosen by a select.
+void EmitRecordCopy(IR::IREmitter& ir) {
+    const IR::U32 lane{ir.LocalInvocationIdX()};
+    const IR::U32 other{ir.LocalInvocationIdY()};
+    const IR::U1 cond{ir.INotEqual(lane, ir.Imm32(0))};
+    const IR::U32 record{ir.Select(cond, IR::U32{ir.ShiftLeftLogical(lane, ir.Imm32(5))},
+                                   IR::U32{ir.ShiftLeftLogical(other, ir.Imm32(5))})};
+    LoadThroughSlot(ir, record);
+    LoadThroughSlot(ir, ir.IAdd(record, ir.Imm32(8)));
+}
+} // Anonymous namespace
+
+TEST_CASE("A field added to a chosen record offset binds that field of every record",
+          "[shader][storage_buffer]") {
+    KernelProgram fixture;
+    fixture.env.native = true;
+    IR::IREmitter ir{fixture.entry};
+    EmitRecordCopy(ir);
+
+    std::vector<u32> expected;
+    for (u32 record = 0; record < 16; ++record) {
+        expected.push_back(record * 32);
+        expected.push_back(record * 32 + 8);
+    }
+    std::vector<u32> offsets{fixture.TrackedOffsets()};
+    std::ranges::sort(offsets);
+    CHECK(offsets == expected);
+}
+
+TEST_CASE("Field pointers that would overflow the storage buffers are left out",
+          "[shader][storage_buffer]") {
+    // The records' first pointers fit the stage and their second ones don't: the program keeps the
+    // first ones instead of being refused.
+    KernelProgram fixture;
+    fixture.env.native = true;
+    fixture.storage_buffer_limit = 20;
+    IR::IREmitter ir{fixture.entry};
+    EmitRecordCopy(ir);
+
+    const std::vector<u32> offsets{fixture.TrackedOffsets()};
+    CHECK(offsets.size() == 16);
+    CHECK(std::ranges::all_of(offsets, [](u32 offset) { return offset % 32 == 0; }));
+}
+
+TEST_CASE("A record offset that grows around a loop binds one step", "[shader][storage_buffer]") {
+    // P = phi(0x100, P + 8): the slots at the loop's entry and after one step, and no more.
+    KernelProgram fixture;
+    fixture.env.native = true;
+    fixture.entry.AddBranch(&fixture.loop);
+    fixture.loop.AddBranch(&fixture.loop);
+    fixture.program.blocks = {&fixture.entry, &fixture.loop};
+    fixture.program.post_order_blocks = {&fixture.loop, &fixture.entry};
+    fixture.loop.AppendNewInst(IR::Opcode::Phi, {});
+    IR::Inst& phi{fixture.loop.back()};
+    phi.SetFlags(IR::Type::U32);
+    IR::IREmitter ir{fixture.loop};
+    phi.AddPhiOperand(&fixture.entry, ir.Imm32(0x100));
+    phi.AddPhiOperand(&fixture.loop, ir.IAdd(IR::U32{&phi}, ir.Imm32(8)));
+    LoadThroughSlot(ir, IR::U32{&phi});
+
+    std::vector<u32> offsets{fixture.TrackedOffsets()};
+    std::ranges::sort(offsets);
+    CHECK(offsets == std::vector<u32>{0x100, 0x108});
+}
+
 TEST_CASE("Programs that read more pointers than a stage binds are rejected",
           "[shader][storage_buffer]") {
     KernelProgram fixture;
