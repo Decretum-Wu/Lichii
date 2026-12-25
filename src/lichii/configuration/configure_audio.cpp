@@ -100,14 +100,29 @@ void ConfigureAudio::Setup(const ConfigurationShared::Builder& builder) {
                 connect(restore_sink_button, &QAbstractButton::clicked, [this](bool) {
                     Settings::values.sink_id.SetGlobal(true);
                     const int sink_index = static_cast<int>(Settings::values.sink_id.GetValue());
-                    sink_combo_box->setCurrentIndex(sink_index);
+                    {
+                        // Restoring the global sink is not a user edit: the
+                        // per-game handler below ignores it, so it cannot
+                        // re-pin the three values. The signals are not blocked,
+                        // so the Spotlight proxy combo still follows the change.
+                        restoring_sink = true;
+                        sink_combo_box->setCurrentIndex(sink_index);
+                        restoring_sink = false;
+                    }
                     ConfigureAudio::UpdateAudioDevices(sink_index);
                     Settings::values.audio_output_device_id.SetGlobal(true);
                     Settings::values.audio_input_device_id.SetGlobal(true);
+                    SetOutputDevicesFromDeviceID();
+                    SetInputDevicesFromDeviceID();
                     restore_sink_button->setVisible(false);
+                    restore_output_device_button->setVisible(false);
+                    restore_input_device_button->setVisible(false);
                 });
                 connect(sink_combo_box, qOverload<int>(&QComboBox::currentIndexChanged),
                         [this, global_sink_match](const int slot) {
+                            if (restoring_sink) {
+                                return;
+                            }
                             Settings::values.sink_id.SetGlobal(false);
                             Settings::values.audio_output_device_id.SetGlobal(false);
                             Settings::values.audio_input_device_id.SetGlobal(false);
