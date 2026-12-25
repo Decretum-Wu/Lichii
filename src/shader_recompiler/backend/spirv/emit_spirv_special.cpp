@@ -12,6 +12,38 @@
 
 namespace Shader::Backend::SPIRV {
 namespace {
+/// Redraw a viewport beyond the host's limits through a legal one (RuntimeInfo::viewport_fixup):
+/// move Position.xy into the legal viewport's clip space. Returns the position it replaced, for a
+/// geometry shader to restore after EmitVertex, or an invalid id when nothing changed.
+Id ApplyViewportFixup(EmitContext& ctx) {
+    if (!Sirit::ValidId(ctx.viewport_fixup_push_constant) || !Sirit::ValidId(ctx.output_position)) {
+        return Id{};
+    }
+    const Id float_type{ctx.F32[1]};
+    const Id index{Sirit::ValidId(ctx.viewport_index) ? ctx.OpLoad(ctx.U32[1], ctx.viewport_index)
+                                                       : ctx.u32_zero_value};
+    const Id covered{ctx.OpULessThan(ctx.U1, index, ctx.Const(NUM_VIEWPORT_FIXUPS))};
+    const Id safe_index{ctx.OpSelect(ctx.U32[1], covered, index, ctx.u32_zero_value)};
+    const Id pointer_type{ctx.TypePointer(spv::StorageClass::PushConstant, ctx.F32[4])};
+    const Id pointer{ctx.OpAccessChain(pointer_type, ctx.viewport_fixup_push_constant,
+                                       ctx.Const(ctx.viewport_fixup_member_index), safe_index)};
+    const Id transform{ctx.OpLoad(ctx.F32[4], pointer)};
+    const auto component = [&](u32 element, f32 identity) {
+        return ctx.OpSelect(float_type, covered, ctx.OpCompositeExtract(float_type, transform, element),
+                            ctx.Const(identity));
+    };
+    const Id position{ctx.OpLoad(ctx.F32[4], ctx.output_position)};
+    const Id x{ctx.OpCompositeExtract(float_type, position, 0u)};
+    const Id y{ctx.OpCompositeExtract(float_type, position, 1u)};
+    const Id w{ctx.OpCompositeExtract(float_type, position, 3u)};
+    const Id new_x{ctx.OpFma(float_type, x, component(0, 1.0f), ctx.OpFMul(float_type, w, component(2, 0.0f)))};
+    const Id new_y{ctx.OpFma(float_type, y, component(1, 1.0f), ctx.OpFMul(float_type, w, component(3, 0.0f)))};
+    Id moved{ctx.OpCompositeInsert(ctx.F32[4], new_x, position, 0u)};
+    moved = ctx.OpCompositeInsert(ctx.F32[4], new_y, moved, 1u);
+    ctx.OpStore(ctx.output_position, moved);
+    return position;
+}
+
 /// Output variable and the unscaled value it held before ScaleNoPerspectiveOutputs.
 using ScaledOutputs = std::vector<std::pair<Id, Id>>;
 void ConvertDepthMode(EmitContext& ctx) {
@@ -201,6 +233,7 @@ void EmitEpilogue(EmitContext& ctx) {
         ConvertDepthMode(ctx);
     }
     if (ctx.stage == Stage::VertexB || ctx.stage == Stage::TessellationEval) {
+        ApplyViewportFixup(ctx);
         ScaleNoPerspectiveOutputs(ctx);
     }
     if (ctx.stage == Stage::Fragment) {
@@ -212,6 +245,9 @@ void EmitEmitVertex(EmitContext& ctx, const IR::Value& stream) {
     if (ctx.runtime_info.convert_depth_mode && !ctx.profile.support_native_ndc) {
         ConvertDepthMode(ctx);
     }
+    // A geometry shader keeps its outputs across EmitVertex: move the position for this vertex
+    // only, or one written once and emitted again would move twice.
+    const Id unmoved_position{ApplyViewportFixup(ctx)};
     const ScaledOutputs scaled{ScaleNoPerspectiveOutputs(ctx)};
     // Stream 0 is the plain EmitVertex, which needs no GeometryStreams capability.
     if (stream.IsImmediate() && stream.U32() == 0) {
@@ -228,6 +264,9 @@ void EmitEmitVertex(EmitContext& ctx, const IR::Value& stream) {
     SetFixedPipelinePointSize(ctx);
     SetViewportRelativeLayer(ctx);
     RestoreNoPerspectiveOutputs(ctx, scaled);
+    if (Sirit::ValidId(unmoved_position)) {
+        ctx.OpStore(ctx.output_position, unmoved_position);
+    }
 }
 
 void EmitEndPrimitive(EmitContext& ctx, const IR::Value& stream) {

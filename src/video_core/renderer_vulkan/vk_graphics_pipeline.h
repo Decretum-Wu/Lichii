@@ -226,6 +226,15 @@ public:
         return stage_infos[0].is_task || stage_infos[0].is_mesh;
     }
 
+    /// The last stage before rasterization moves positions by the viewport fixup push constants.
+    [[nodiscard]] bool UsesViewportFixup() const noexcept {
+        return std::ranges::any_of(stage_infos, &Shader::Info::uses_viewport_fixup);
+    }
+
+    [[nodiscard]] VkPipelineLayout PipelineLayout() const noexcept {
+        return pipeline_layout;
+    }
+
     /// Mesh pipeline drawn through the compute emulation (MeshEmulationSetup).
     [[nodiscard]] bool IsEmulatedMesh() const noexcept {
         return mesh_emulation.has_value();

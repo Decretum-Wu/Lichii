@@ -406,6 +406,8 @@ struct Info {
     bool uses_rescaling_uniform{};
     bool uses_cbuf_indirect{};
     bool uses_render_area{};
+    /// Position.xy goes through the push constant viewport fixups (RuntimeInfo::viewport_fixup).
+    bool uses_viewport_fixup{};
 
     IR::Type used_constant_buffer_types{};
     IR::Type used_storage_buffer_types{};

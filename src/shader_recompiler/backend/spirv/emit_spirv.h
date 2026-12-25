@@ -31,6 +31,17 @@ struct RenderAreaLayout {
 constexpr u32 RESCALING_LAYOUT_WORDS_OFFSET = offsetof(RescalingLayout, rescaling_textures);
 constexpr u32 RESCALING_LAYOUT_DOWN_FACTOR_OFFSET = offsetof(RescalingLayout, down_factor);
 constexpr u32 RENDERAREA_LAYOUT_OFFSET = offsetof(RenderAreaLayout, render_area);
+/// Viewports the fixup covers (RuntimeInfo::viewport_fixup): a vertex sent to viewport i gets
+/// Position.x = x * sx + w * ox and Position.y = y * sy + w * oy from transforms[i] = (sx, sy,
+/// ox, oy). Higher viewports are left as they are.
+constexpr u32 NUM_VIEWPORT_FIXUPS = 4;
+struct ViewportFixupLayout {
+    std::array<std::array<f32, 4>, NUM_VIEWPORT_FIXUPS> transforms;
+};
+/// After the rescaling and render area words; graphics pipeline layouts include the fixups.
+constexpr u32 VIEWPORT_FIXUP_OFFSET = sizeof(RescalingLayout) + sizeof(RenderAreaLayout);
+static_assert(VIEWPORT_FIXUP_OFFSET + sizeof(ViewportFixupLayout) <= 128,
+              "Push constants must fit the 128 bytes every Vulkan device offers");
 constexpr u32 MESH_EMULATION_RENDER_AREA_OFFSET = sizeof(RescalingLayout);
 constexpr u32 MESH_EMULATION_BASE_OFFSET =
     MESH_EMULATION_RENDER_AREA_OFFSET + sizeof(RenderAreaLayout);

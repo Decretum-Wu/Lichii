@@ -12,6 +12,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include <boost/container/static_vector.hpp>
 #include <sirit/sirit.h>
 #include "common/container/unordered_map.h"
 #include "common/container/unordered_set.h"
@@ -355,6 +356,8 @@ public:
     u32 image_rescaling_index{};
 
     Id render_area_push_constant{};
+    Id viewport_fixup_push_constant{};
+    u32 viewport_fixup_member_index{};
     u32 render_are_member_index{};
 
     Id local_memory{};
@@ -560,6 +563,14 @@ private:
     bool UsesMeshPushConstants() const noexcept {
         return runtime_info.mesh_as_compute || runtime_info.mesh_primitive_id_base;
     }
+    /// The viewport fixups go in this stage's push constant block (one block per stage).
+    bool UsesViewportFixup() const noexcept {
+        return runtime_info.viewport_fixup && profile.unified_descriptor_binding &&
+               !UsesMeshPushConstants() && stage != Stage::Compute;
+    }
+    void AddViewportFixupMember(boost::container::static_vector<Id, 6>& members, u32& member_index);
+    void DecorateViewportFixupMember(Id push_constant_struct);
+    void DefineViewportFixup();
     void DefineRescalingInputPushConstant(bool mesh_render_area = false);
     void DefineRescalingInputUniformConstant();
     void DefineRenderArea(const Info& info);

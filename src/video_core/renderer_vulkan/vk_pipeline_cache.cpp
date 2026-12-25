@@ -241,6 +241,36 @@ void PruneUnreadGeometryOutputs(Shader::IR::Program& geometry, const Shader::IR:
     }
 }
 
+/// Whether a program is the last stage before rasterization and applies the viewport fixup
+/// (viewport_fixup.h). Transform feedback would capture the moved positions, a native passthrough
+/// geometry shader or a viewport mask sends one position to several viewports, and a native
+/// viewport swizzle would swizzle the fixup's offsets: those draws keep the clamp.
+bool AppliesViewportFixup(std::span<const Shader::IR::Program> programs,
+                          const GraphicsPipelineCacheKey& key, const Shader::IR::Program& program,
+                          const Vulkan::Device& device) {
+    if (key.state.viewport_fixup == 0 || key.state.xfb_enabled != 0) {
+        return false;
+    }
+    // Programs has the generated geometry stage of a layer emulation, which the key doesn't.
+    const Shader::Stage last{programs[4].stage == Shader::Stage::Geometry ? Shader::Stage::Geometry
+                             : key.unique_hashes[3] != 0 ? Shader::Stage::TessellationEval
+                                                         : Shader::Stage::VertexB};
+    if (program.stage != last) {
+        return false;
+    }
+    if (device.IsNvViewportSwizzleSupported()) {
+        constexpr u16 identity_swizzle = 0x6420; // PositiveX, PositiveY, PositiveZ, PositiveW
+        const std::span swizzles{key.state.viewport_swizzles};
+        if (!std::ranges::all_of(swizzles.first(NumViewportFixups),
+                                 [](u16 swizzle) { return swizzle == identity_swizzle; })) {
+            return false;
+        }
+    }
+    return !(program.is_geometry_passthrough && device.IsNvGeometryShaderPassthroughSupported()) &&
+           !(program.info.stores[Shader::IR::Attribute::ViewportMask] &&
+             device.IsNvViewportArray2Supported());
+}
+
 Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> programs,
                                     const GraphicsPipelineCacheKey& key,
                                     const Shader::IR::Program& program,
@@ -273,6 +303,7 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
                                        (program.info.stores[Shader::IR::Attribute::ViewportIndex] ||
                                         program.info.stores[Shader::IR::Attribute::ViewportMask]);
     }
+    info.viewport_fixup = AppliesViewportFixup(programs, key, program, device);
     switch (stage) {
     case Shader::Stage::VertexB:
         if (!has_geometry) {
@@ -1012,6 +1043,16 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
     dynamic_features.has_extended_dynamic_state_2_logic_op =
         device.IsExtExtendedDynamicState2ExtrasSupported();
     dynamic_features.has_extended_dynamic_state_2_patch_control_points = false;
+
+    const auto [max_viewport_width, max_viewport_height] = device.GetMaxViewportDimensions();
+    const auto [viewport_bounds_min, viewport_bounds_max] = device.GetViewportBoundsRange();
+    dynamic_features.has_viewport_fixup = true;
+    dynamic_features.viewport_limits = {
+        .max_width = static_cast<f32>(max_viewport_width),
+        .max_height = static_cast<f32>(max_viewport_height),
+        .bounds_min = viewport_bounds_min,
+        .bounds_max = viewport_bounds_max,
+    };
 
     dynamic_features.has_extended_dynamic_state_3_blend =
         device.IsExtExtendedDynamicState3BlendingSupported();
@@ -4281,6 +4322,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
                 return nullptr;
             }
         }
+        program.info.uses_viewport_fixup = runtime_info.viewport_fixup;
         if (mesh_emulation && (program.stage == Shader::Stage::Mesh ||
                                program.stage == Shader::Stage::Task)) {
             runtime_info.mesh_as_compute = true;

@@ -307,8 +307,12 @@ public:
             .size = mesh_emulation
                         ? Shader::Backend::SPIRV::MESH_EMULATION_BASE_OFFSET +
                               static_cast<u32>(sizeof(u32))
-                        : static_cast<u32>(sizeof(RescalingLayout)) - size_offset +
-                              static_cast<u32>(sizeof(RenderAreaLayout)),
+                    : is_compute
+                        ? static_cast<u32>(sizeof(RescalingLayout)) - size_offset +
+                              static_cast<u32>(sizeof(RenderAreaLayout))
+                        : Shader::Backend::SPIRV::VIEWPORT_FIXUP_OFFSET +
+                              static_cast<u32>(
+                                  sizeof(Shader::Backend::SPIRV::ViewportFixupLayout)),
         };
         if (separate_set_layout) {
             const std::array set_layouts{descriptor_set_layout, separate_set_layout};

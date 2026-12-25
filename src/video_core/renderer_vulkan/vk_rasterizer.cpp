@@ -9,6 +9,7 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <condition_variable>
 #include <memory>
 #include <limits>
@@ -206,31 +207,82 @@ struct RenderDraw {
     }
 };
 
+// A viewport that isn't finite or lies outside the device's limits is invalid, and Intel's Windows
+// driver hangs the GPU on some of them (Mario Tennis Fever's occlusion tests). The viewport fixup
+// draws the oversized ones it covers exactly (viewport_fixup.h); clamp the others to keep every
+// viewport finite and within maxViewportDimensions and viewportBoundsRange.
+void SanitizeViewport(const Device& device, VkViewport& viewport, size_t index) {
+    const VkViewport original = viewport;
+    const auto [max_width, max_height] = device.GetMaxViewportDimensions();
+    const auto [bounds_min, bounds_max] = device.GetViewportBoundsRange();
+    const auto finite_or = [](float value, float fallback) {
+        return std::isfinite(value) ? value : fallback;
+    };
+    viewport.x = std::clamp(finite_or(viewport.x, 0.0f), bounds_min, bounds_max);
+    viewport.y = std::clamp(finite_or(viewport.y, 0.0f), bounds_min, bounds_max);
+    // A width must be positive; a fractional one is legal and kept.
+    const float width = viewport.width;
+    viewport.width = width > 0.0f && std::isfinite(width)
+                         ? (std::min)(width, static_cast<float>(max_width))
+                         : 1.0f;
+    // A negative height flips y (VK_KHR_maintenance1): bound its size, keep its sign.
+    const float height = viewport.height;
+    const float abs_height = height != 0.0f && std::isfinite(height)
+                                 ? (std::min)(std::abs(height), static_cast<float>(max_height))
+                                 : 1.0f;
+    viewport.height = std::signbit(height) ? -abs_height : abs_height;
+    // Both edges must stay within the bounds range. A legal viewport is left as it is; one whose
+    // origin sits on the bound it extends towards moves a pixel in, to keep a nonzero extent.
+    if (viewport.x + viewport.width > bounds_max) {
+        if (viewport.x < bounds_max) {
+            viewport.width = bounds_max - viewport.x;
+        } else {
+            viewport.x = bounds_max - 1.0f;
+            viewport.width = 1.0f;
+        }
+    }
+    const float y_end = viewport.y + viewport.height;
+    if (y_end > bounds_max) {
+        if (viewport.y < bounds_max) {
+            viewport.height = bounds_max - viewport.y;
+        } else {
+            viewport.y = bounds_max - 1.0f;
+            viewport.height = 1.0f;
+        }
+    } else if (y_end < bounds_min) {
+        if (viewport.y > bounds_min) {
+            viewport.height = bounds_min - viewport.y;
+        } else {
+            viewport.y = bounds_min + 1.0f;
+            viewport.height = -1.0f;
+        }
+    }
+    viewport.minDepth = finite_or(viewport.minDepth, 0.0f);
+    viewport.maxDepth = finite_or(viewport.maxDepth, 1.0f);
+    if (std::memcmp(&original, &viewport, sizeof(VkViewport)) != 0) {
+        static std::atomic<u32> logged{};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 32) {
+            LOG_WARNING(Render_Vulkan,
+                        "Viewport {} out of the device's limits: x={} y={} w={} h={} z={}..{}, "
+                        "drawn as x={} y={} w={} h={} z={}..{}",
+                        index, original.x, original.y, original.width, original.height,
+                        original.minDepth, original.maxDepth, viewport.x, viewport.y,
+                        viewport.width, viewport.height, viewport.minDepth, viewport.maxDepth);
+        }
+    }
+}
+
+/// The guest's viewport, which may be beyond the device's limits (FitViewports).
 VkViewport GetViewportState(const Device& device, const Maxwell& regs, size_t index, float scale) {
     const auto& src = regs.viewport_transform[index];
-    const auto conv = [scale](float value) {
-        float new_value = value * scale;
-        if (scale < 1.0f) {
-            const bool sign = std::signbit(value);
-            new_value = std::round(std::abs(new_value));
-            new_value = sign ? -new_value : new_value;
-        }
-        return new_value;
-    };
-    const float x = conv(src.translate_x - src.scale_x);
-    const float width = conv(src.scale_x * 2.0f);
-    float y = conv(src.translate_y - src.scale_y);
-    float height = conv(src.scale_y * 2.0f);
+    const ViewportRect rect = GuestViewportRect(regs, index, scale);
+    const float x = rect.x;
+    const float width = rect.width;
+    float y = rect.y;
+    float height = rect.height;
 
-    const bool lower_left = regs.window_origin.mode != Maxwell::WindowOrigin::Mode::UpperLeft;
     const bool y_negate = !device.IsNvViewportSwizzleSupported() &&
                           src.swizzle.y == Maxwell::ViewportSwizzle::NegativeY;
-
-    if (lower_left) {
-        // Flip by surface clip height
-        y += conv(static_cast<f32>(regs.surface_clip.height));
-        height = -height;
-    }
 
     if (y_negate) {
         // Flip by viewport height
@@ -844,6 +896,14 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
                                       i * (sizeof(Maxwell::ViewportTransform) / sizeof(u32))),
                      1);
         }
+        // The viewport fixup bit (NeedsViewportFixup)
+        if (features.has_viewport_fixup) {
+            set_regs(MAXWELL3D_REG_INDEX(viewport_transform),
+                     static_cast<u32>(NumViewportFixups *
+                                      (sizeof(Maxwell::ViewportTransform) / sizeof(u32))));
+            set_regs(MAXWELL3D_REG_INDEX(viewport_scale_offset_enabled), 1);
+            set_regs(MAXWELL3D_REG_INDEX(surface_clip), sizeof(Maxwell::surface_clip) / sizeof(u32));
+        }
         set_regs(MAXWELL3D_REG_INDEX(transform_feedback.controls),
                  sizeof(Maxwell::transform_feedback.controls) / sizeof(u32));
         set_regs(MAXWELL3D_REG_INDEX(stream_out_layout),
@@ -989,6 +1049,16 @@ GraphicsPipeline* RasterizerVulkan::TakeReusableDraw(bool is_indexed, bool is_in
         FixedPipelineState::Attachment0DualSourceBlend(maxwell3d->regs) !=
             (draw.pipeline->Key().state.attachment0_dual_source_blend != 0)) {
         return full(FullDraw::StateChanged);
+    }
+    // Viewport writes are draw parameters, but whether a viewport needs the viewport fixup is in
+    // the pipeline key (FixedPipelineState::Refresh).
+    if (const auto& features = pipeline_cache.Features(); features.has_viewport_fixup) {
+        const bool needs_fixup =
+            NeedsViewportFixup(maxwell3d->regs, features.viewport_limits,
+                               (std::max)(1.0f, Settings::values.resolution_info.up_factor));
+        if (needs_fixup != (draw.pipeline->Key().state.viewport_fixup != 0)) {
+            return full(FullDraw::StateChanged);
+        }
     }
     const auto& handles = draw.pipeline->HandleConstantBuffers();
     for (size_t stage = 0; stage < handles.size() && !delta.Empty(); ++stage) {
@@ -7287,6 +7357,13 @@ void RasterizerVulkan::UpdateDynamicStates(const GraphicsPipeline* pipeline) {
         flags[Dirty::DepthClampEnable] = true;
     }
 
+    // The viewports differ with and without the viewport fixup.
+    const bool viewport_fixup = pipeline != nullptr && pipeline->UsesViewportFixup();
+    if (viewport_fixup != viewport_fixup_draw) {
+        viewport_fixup_draw = viewport_fixup;
+        state_tracker.InvalidateViewports();
+    }
+
     const bool blending_clean =
         !device.IsExtExtendedDynamicState3BlendingSupported() ||
         (pipeline ? pipeline->ColorOutputMask() : ~0U) == last_color_output_mask;
@@ -7297,10 +7374,12 @@ void RasterizerVulkan::UpdateDynamicStates(const GraphicsPipeline* pipeline) {
     if (!emulated_mesh && !topology_changed && !far_plane && !state_tracker.StencilReset() &&
         device.IsExtExtendedDynamicStateSupported() && blending_clean && !amd_logic_op &&
         (flags & dynamic_state_mask).none()) [[likely]] {
+        PushViewportFixups(pipeline);
         return;
     }
 
     UpdateViewportsState(regs);
+    PushViewportFixups(pipeline);
     UpdateScissorsState(regs);
     UpdateDepthBias(regs);
     UpdateBlendConstants(regs);
@@ -7443,6 +7522,8 @@ void RasterizerVulkan::UpdateViewportsState(Tegra::Engines::Maxwell3D::Regs& reg
             .minDepth = 0.0f,
             .maxDepth = 1.0f,
         };
+        viewport_fixups.fill({1.0f, 1.0f, 0.0f, 0.0f});
+        SanitizeViewport(device, viewport, 0);
         RecordDynamic([this, viewport](vk::CommandBuffer cmdbuf) {
             const u32 num_viewports = std::min<u32>(device.GetMaxViewports(), Maxwell::NumViewports);
             std::array<VkViewport, Maxwell::NumViewports> viewport_list{};
@@ -7468,10 +7549,61 @@ void RasterizerVulkan::UpdateViewportsState(Tegra::Engines::Maxwell3D::Regs& reg
             viewport.y += oot_jitter_applied[1];
         }
     }
+    FitViewports(viewport_list);
     RecordDynamic([this, viewport_list](vk::CommandBuffer cmdbuf) {
         const u32 num_viewports = std::min<u32>(device.GetMaxViewports(), Maxwell::NumViewports);
         const vk::Span<VkViewport> viewports(viewport_list.data(), num_viewports);
         cmdbuf.SetViewport(0, viewports);
+    });
+}
+
+void RasterizerVulkan::FitViewports(std::span<VkViewport> viewports) {
+    static_assert(NumViewportFixups == Shader::Backend::SPIRV::NUM_VIEWPORT_FIXUPS);
+    const auto [max_width, max_height] = device.GetMaxViewportDimensions();
+    const auto [bounds_min, bounds_max] = device.GetViewportBoundsRange();
+    const ViewportLimits limits{
+        .max_width = static_cast<f32>(max_width),
+        .max_height = static_cast<f32>(max_height),
+        .bounds_min = bounds_min,
+        .bounds_max = bounds_max,
+    };
+    viewport_fixups.fill({1.0f, 1.0f, 0.0f, 0.0f});
+    for (size_t index = 0; index < viewports.size(); ++index) {
+        VkViewport& viewport = viewports[index];
+        if (viewport_fixup_draw && index < NumViewportFixups) {
+            ViewportRect rect{viewport.x, viewport.y, viewport.width, viewport.height};
+            if (const auto transform = FitViewport(rect, limits)) {
+                static std::atomic<u32> logged{};
+                if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+                    LOG_INFO(Render_Vulkan,
+                             "Viewport {} beyond the device's limits (x={} y={} w={} h={}) "
+                             "drawn through x={} y={} w={} h={} with the viewport fixup",
+                             index, viewport.x, viewport.y, viewport.width, viewport.height,
+                             rect.x, rect.y, rect.width, rect.height);
+                }
+                viewport.x = rect.x;
+                viewport.y = rect.y;
+                viewport.width = rect.width;
+                viewport.height = rect.height;
+                viewport_fixups[index] = *transform;
+            }
+        }
+        // Whatever the guest sets, the driver gets a legal viewport.
+        SanitizeViewport(device, viewport, index);
+    }
+}
+
+void RasterizerVulkan::PushViewportFixups(const GraphicsPipeline* pipeline) {
+    if (pipeline == nullptr || !pipeline->UsesViewportFixup() ||
+        pipeline->PipelineLayout() == VK_NULL_HANDLE) {
+        return;
+    }
+    // Every draw: a pipeline with another layout in between may have replaced them.
+    RecordDynamic([layout = pipeline->PipelineLayout(),
+                   fixups = viewport_fixups](vk::CommandBuffer cmdbuf) {
+        cmdbuf.PushConstants(layout, VK_SHADER_STAGE_ALL_GRAPHICS,
+                             Shader::Backend::SPIRV::VIEWPORT_FIXUP_OFFSET, sizeof(fixups),
+                             fixups.data());
     });
 }
 
