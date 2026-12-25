@@ -170,6 +170,7 @@ add_executable(tests
     core/ncz_decompressor.cpp
     core/ncz_io_guards.cpp
     core/ncz_container.cpp
+    scratch_cache_dir.cpp
     core/compressed_storage.cpp
     core/file_sys_parsers.cpp
     core/nca_header_authentication.cpp
@@ -258,6 +259,7 @@ add_executable(tests
     video_core/nx2_fast_draw_landing.cpp
     hid_core/emulated_controller_config.cpp
     hid_core/emulated_controller_devices.cpp
+    hid_core/gesture_sampling.cpp
     hid_core/emulated_controller_overlay.cpp
     hid_core/joycon2_pair.cpp
     hid_core/jcms.cpp
@@ -301,6 +303,7 @@ add_executable(tests
     video_core/vk_typeless_storage_view.cpp
     video_core/vk_framebuffer_clear.cpp
     video_core/line_rasterization.cpp
+    video_core/vk_upload_staging_memory.cpp
     video_core/pipeline_layout_cache.cpp
     video_core/shader_precache.cpp
     video_core/shader_object_pool.cpp
@@ -482,6 +485,7 @@ add_executable(ncz_tests
     core/ncz_cache.cpp
     core/ncz_decompressor.cpp
     core/ncz_io_guards.cpp
+    scratch_cache_dir.cpp
     ../core/crypto/ncz_cache.cpp
     ../core/crypto/ncz_decompressor.cpp
     ../core/crypto/aes_util.cpp

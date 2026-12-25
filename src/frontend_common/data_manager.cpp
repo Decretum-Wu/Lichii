@@ -263,13 +263,20 @@ u64 DataDirSize(DataDir dir)
     fs::path data_dir = GetDataDir(dir);
     u64 size = 0;
 
-    if (!fs::exists(data_dir))
+    // A file can disappear between listing and measuring, so errors only skip it.
+    std::error_code ec;
+    if (!fs::exists(data_dir, ec) || ec) {
         return 0;
+    }
 
-    for (const auto &entry : fs::recursive_directory_iterator(data_dir)) {
-        if (!entry.is_directory()) {
-            size += entry.file_size();
+    for (fs::recursive_directory_iterator it{data_dir, ec}, end; !ec && it != end;
+         it.increment(ec)) {
+        // Directories fail file_size, so only count entries that measured cleanly.
+        const auto entry_size = it->file_size(ec);
+        if (!ec) {
+            size += entry_size;
         }
+        ec.clear();
     }
 
     return size;
