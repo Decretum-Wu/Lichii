@@ -47,3 +47,23 @@ TEST_CASE("Line rasterization asks only for what the device advertises",
         }
     }
 }
+
+TEST_CASE("Line stippling is a dynamic state only where smooth lines can be stippled too",
+          "[video_core][vulkan][line_rasterization]") {
+    using Vulkan::AllowsDynamicLineStipple;
+    const LineRasterizationSupport all{
+        .rectangular = true,
+        .smooth = true,
+        .stippled_rectangular = true,
+        .stippled_smooth = true,
+        .strict_lines = true,
+    };
+    CHECK(AllowsDynamicLineStipple(all));
+    auto support = all;
+    support.stippled_smooth = false;
+    CHECK_FALSE(AllowsDynamicLineStipple(support));
+    support.smooth = false;
+    CHECK(AllowsDynamicLineStipple(support));
+    support.stippled_rectangular = false;
+    CHECK_FALSE(AllowsDynamicLineStipple(support));
+}

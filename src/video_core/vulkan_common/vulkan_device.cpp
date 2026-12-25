@@ -33,6 +33,7 @@
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "video_core/nx2_stutter_trace.h"
+#include "video_core/renderer_vulkan/line_rasterization.h"
 #include "video_core/vulkan_common/graphics_pipeline_library_policy.h"
 #include "video_core/vulkan_common/integrated_vram_cap.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
@@ -2128,7 +2129,14 @@ void Device::RemoveUnsuitableExtensions() {
         extensions.conservative_rasterization;
     const bool supports_line_stipple_enable =
         features.extended_dynamic_state3.extendedDynamicState3LineStippleEnable &&
-        extensions.line_rasterization && features.line_rasterization.stippledRectangularLines;
+        extensions.line_rasterization &&
+        AllowsDynamicLineStipple({
+            .rectangular = SupportsRectangularLines(),
+            .smooth = SupportsSmoothLines(),
+            .stippled_rectangular = SupportsStippledRectangularLines(),
+            .stippled_smooth = SupportsStippledSmoothLines(),
+            .strict_lines = IsStrictLines(),
+        });
     const bool supports_alpha_to_coverage =
         features.extended_dynamic_state3.extendedDynamicState3AlphaToCoverageEnable;
     const bool supports_alpha_to_one =

@@ -42,4 +42,11 @@ struct LineRasterization {
             stipple && support.stippled_rectangular && support.strict_lines};
 }
 
+/// Whether stippling can be a dynamic state, which is set without regard to the line mode: both
+/// smooth and other lines must allow it.
+[[nodiscard]] constexpr bool AllowsDynamicLineStipple(const LineRasterizationSupport& support) {
+    return ChooseLineRasterization(support, false, true).stipple &&
+           ChooseLineRasterization(support, true, true).stipple;
+}
+
 } // namespace Vulkan
