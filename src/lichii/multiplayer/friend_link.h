@@ -14,6 +14,11 @@ namespace FriendLink {
 
 inline bool attached{};
 
+inline bool RoomLost() {
+    const auto member = Network::GetRoomMember().lock();
+    return attached && (!member || !member->IsConnected());
+}
+
 inline void Leave() {
     if (!std::exchange(attached, false)) {
         return;
