@@ -3,6 +3,8 @@
 
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <boost/container/small_vector.hpp>
+
 #include "core/hle/kernel/k_hardware_timer.h"
 #include "core/hle/kernel/k_synchronization_object.h"
 #include "core/hle/kernel/kernel.h"
@@ -27,29 +29,19 @@ MultiWaitHolder* MultiWait::TimedWaitAny(Kernel::KernelCore& kernel, s64 timeout
 }
 
 MultiWaitHolder* MultiWait::TimedWaitImpl(Kernel::KernelCore& kernel, s64 timeout_tick) {
-    std::array<MultiWaitHolder*, Kernel::Svc::ArgumentHandleCountMax> holders{};
-    std::array<Kernel::KSynchronizationObject*, Kernel::Svc::ArgumentHandleCountMax> objects{};
+    // A server waits on every session it has open, which can be more than a guest's wait may take.
+    boost::container::small_vector<MultiWaitHolder*, Kernel::Svc::ArgumentHandleCountMax> holders;
+    boost::container::small_vector<Kernel::KSynchronizationObject*,
+                                   Kernel::Svc::ArgumentHandleCountMax>
+        objects;
+    for (auto& holder : m_wait_list) {
+        holders.push_back(std::addressof(holder));
+        objects.push_back(holder.GetNativeHandle());
+    }
 
     s32 out_index = -1;
-    s32 num_objects = 0;
-
-    // The kernel wait caps at ArgumentHandleCountMax objects; a soft assert
-    // only logs by default, so enforce the cap in the loop itself. Sessions
-    // past the cap are not waited on this round rather than corrupting the
-    // stack arrays above.
-    auto it = m_wait_list.begin();
-    for (; it != m_wait_list.end() && num_objects < Kernel::Svc::ArgumentHandleCountMax; it++) {
-        holders[num_objects] = std::addressof(*it);
-        objects[num_objects] = it->GetNativeHandle();
-        num_objects++;
-    }
-    if (it != m_wait_list.end()) {
-        LOG_ERROR(Service, "MultiWait has more than {} holders; excess holders are not waited on",
-                  Kernel::Svc::ArgumentHandleCountMax);
-    }
-
     Kernel::KSynchronizationObject::Wait(kernel, std::addressof(out_index), objects.data(),
-                                         num_objects, timeout_tick);
+                                         static_cast<s32>(objects.size()), timeout_tick);
 
     if (out_index == -1) {
         return nullptr;
