@@ -3,6 +3,7 @@
 
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <vector>
 
@@ -229,7 +230,11 @@ void DecodeFromWaveBuffers(Core::Memory::Memory& memory, const DecodeFromWaveBuf
         (f32)args.source_sample_rate / (f32)args.target_sample_rate * (f32)args.pitch)};
     const auto size_required{fraction + remaining_sample_count * sample_rate_ratio};
 
-    if (size_required < 0) {
+    // The pitch is the game's own number: it can be negative, or so close to zero that the ratio
+    // rounds to zero, which is divided by below. Such a voice plays nothing, but its output must
+    // still be written: voices share this mix buffer, and it holds the previous one.
+    if (sample_rate_ratio <= 0 || size_required < 0) {
+        std::ranges::fill(args.output, 0);
         return;
     }
 
