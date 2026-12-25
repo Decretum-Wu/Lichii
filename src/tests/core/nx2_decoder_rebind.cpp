@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -208,4 +209,30 @@ TEST_CASE("Maps of another memory's images don't hold this one", "[nx2_gsv]") {
     Map(objects, other, Backing::None);
     REQUIRE(other.primary == Primary::Owned);
     CHECK_FALSE(MovesTo(objects, B));
+}
+
+// An image can leave the memory while its mutex is waited for, and its last reference with it.
+TEST_CASE("Locking a memory's images starts over when they change, and outlives them",
+          "[nx2_gsv]") {
+    Objects objects;
+    auto& image = Setup(objects);
+    std::weak_ptr<std::mutex> first = image.decoder_mutex;
+    std::unique_lock busy{*image.decoder_mutex};
+    std::jthread binder{[&] {
+        const auto held = objects.LockDecoderImagesOf(1);
+        CHECK(held.mutexes.size() == 1);
+        CHECK(held.mutexes[0] == objects.images[7].decoder_mutex);
+        CHECK(held.images[0].owns_lock());
+        CHECK(held.objects.owns_lock());
+    }};
+    // The binder holds the second reference from here until it starts over.
+    while (first.use_count() < 2) {
+        std::this_thread::yield();
+    }
+    const auto keep = first.lock();
+    {
+        std::scoped_lock lk{objects.mutex};
+        image.decoder_mutex = std::make_shared<std::mutex>();
+    }
+    busy.unlock();
 }
