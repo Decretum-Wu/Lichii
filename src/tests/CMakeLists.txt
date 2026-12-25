@@ -12,6 +12,7 @@ add_executable(tests
     core/guest_ns_to_host_ns.cpp
     lichii_cmd/display_target.cpp
     lichii_cmd/key_script.cpp
+    video_core/sw_blitter_bounds.cpp
     video_core/vulkan_overlay_filter.cpp
     video_core/vulkan_pipeline_cache_save_oom.cpp
     video_core/dirty_layers.cpp
@@ -86,6 +87,7 @@ add_executable(tests
     core/key_derivation.cpp
     core/profile_manager_reset.cpp
     core/eticket_title_key.cpp
+    core/ringcon_command.cpp
     core/keyblob_cmac.cpp
     core/aes_xts.cpp
     common/display_hdr.cpp
@@ -130,6 +132,7 @@ add_executable(tests
     core/builtin_font_glyphs.cpp
     core/parser_regressions.cpp
     core/error_applet_code.cpp
+    core/applet_argument_sizes.cpp
     core/frontend_applet_launch.cpp
     core/guest_service_stop.cpp
     core/nx2_web_applet.cpp
@@ -162,6 +165,7 @@ add_executable(tests
     core/vfs_bounds.cpp
     core/compressed_storage_read_count.cpp
     core/vfs_real.cpp
+    core/multi_wait_bounds.cpp
     core/vfs_file_flush.cpp
     core/kip_ini.cpp
     core/add_on_application_id.cpp
@@ -246,6 +250,7 @@ add_executable(tests
     video_core/gpu_written_pages.cpp
     video_core/nx2_semaphore_mirror.cpp
     video_core/command_writer.cpp
+    video_core/kepler_memory_methods.cpp
     video_core/split_fence_wait.cpp
     video_core/nx2_written_pages.cpp
     video_core/command_snapshot_suspensions.cpp
@@ -303,6 +308,7 @@ add_executable(tests
     video_core/vk_typeless_storage_view.cpp
     video_core/vk_framebuffer_clear.cpp
     video_core/vk_depth_reinterpret.cpp
+    video_core/line_rasterization.cpp
     video_core/vk_upload_staging_memory.cpp
     video_core/pipeline_layout_cache.cpp
     video_core/shader_precache.cpp
@@ -481,6 +487,10 @@ if (SOLARIS)
 endif()
 add_test(NAME room_enet_tests COMMAND room_enet_tests)
 
+add_executable(network_tests network/packet.cpp ../network/packet.cpp)
+target_link_libraries(network_tests PRIVATE Catch2::Catch2WithMain ${PLATFORM_LIBRARIES})
+add_test(NAME network_tests COMMAND network_tests)
+
 add_executable(ncz_tests
     core/ncz_cache.cpp
     core/ncz_decompressor.cpp
@@ -525,11 +535,13 @@ add_test(NAME texture_conversion_oom_tests COMMAND texture_conversion_oom_tests)
 
 if (TARGET dynarmic::dynarmic)
     target_sources(tests PRIVATE core/jit_rsqrt_estimate.cpp)
-    target_sources(tests PRIVATE core/jit_block_links.cpp core/jit_codegen_options.cpp
+    target_sources(tests PRIVATE core/host_cpu_features.cpp core/jit_block_links.cpp
+        core/jit_codegen_options.cpp
         core/jit_recip_estimate.cpp
         core/jit_fp_memory.cpp
         core/jit_fp_to_fixed.cpp
-        core/jit_ordered_loads.cpp core/jit_round_int.cpp core/jit_vector_round_int16.cpp
+        core/jit_ordered_loads.cpp core/jit_round_int.cpp core/jit_scalar_ops.cpp
+        core/jit_vector_round_int16.cpp
         core/window_trace.cpp)
     target_link_libraries(tests PRIVATE dynarmic::dynarmic)
     target_sources(tests PRIVATE core/jit_fp_branch.cpp)

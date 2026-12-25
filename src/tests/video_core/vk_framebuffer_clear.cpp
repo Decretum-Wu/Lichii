@@ -232,6 +232,8 @@ TEST_CASE("A clipped colour clear preserves the cached draw's resolve through re
         CHECK(clear->RenderArea().height == cache->GetRenderTargets().size.height);
         CHECK(cache->GetFramebuffer()->Handle() == draw_handle);
         CHECK(h.runtime.resolve_shadows.empty());
+        // The cache's null image is cleared in a command that must run before it goes.
+        h.scheduler.Finish();
         return;
     }
 

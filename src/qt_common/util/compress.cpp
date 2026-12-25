@@ -12,6 +12,11 @@ namespace QtCommon::Compress {
 
 bool compressDir(QString fileCompressed, QString dir, const Options& options,
                  QtCommon::QtProgressCallback callback) {
+    // Opening the zip replaces an earlier one, so check that there is something to put in it first.
+    if (!QDir(dir).exists()) {
+        return false;
+    }
+
     // Create zip
     QuaZip zip(fileCompressed);
     QDir().mkpath(QFileInfo(fileCompressed).absolutePath());

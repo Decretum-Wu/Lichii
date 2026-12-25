@@ -1668,6 +1668,10 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
             case IR::Opcode::WriteGlobalU16:
                 use.write_u16 = true;
                 break;
+            case IR::Opcode::LoadGlobalU8:
+            case IR::Opcode::LoadGlobalS8:
+            case IR::Opcode::LoadGlobalU16:
+            case IR::Opcode::LoadGlobalS16:
             case IR::Opcode::LoadGlobal32:
             case IR::Opcode::WriteGlobal32:
                 use.accesses[0] = true;
