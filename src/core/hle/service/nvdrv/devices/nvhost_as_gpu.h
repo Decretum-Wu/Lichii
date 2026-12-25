@@ -166,6 +166,7 @@ private:
     NvResult GetVARegions3(IoctlGetVaRegions& params, std::span<VaRegion> regions);
 
     [[nodiscard]] bool FreeMappingLocked(u64 offset) noexcept;
+    [[nodiscard]] bool IsInHandle(const NvCore::NvMap::Handle& handle, u64 offset, u64 size) const;
 
     Module& module;
 
