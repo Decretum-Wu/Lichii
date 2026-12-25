@@ -264,13 +264,16 @@ void Layer::CreateRawImage(const Device& device, const Tegra::FramebufferConfig&
 }
 
 void Layer::RefreshResources(const Device& device, const Tegra::FramebufferConfig& framebuffer) {
+    // The staging buffer is sized from stride * height, so a new stride needs a new buffer too.
     if (framebuffer.width == raw_width && framebuffer.height == raw_height &&
-        framebuffer.pixel_format == pixel_format && !raw_images.empty()) {
+        framebuffer.stride == raw_stride && framebuffer.pixel_format == pixel_format &&
+        !raw_images.empty()) {
         return;
     }
 
     raw_width = framebuffer.width;
     raw_height = framebuffer.height;
+    raw_stride = framebuffer.stride;
     pixel_format = framebuffer.pixel_format;
     anti_alias.emplace<std::monostate>();
 
@@ -415,6 +418,10 @@ void Layer::UpdateRawImage(const Tegra::FramebufferConfig& framebuffer, size_t i
     constexpr u32 block_height_log2 = 4;
     const u32 bytes_per_pixel = GetBytesPerPixel(framebuffer);
     const u64 linear_size{GetSizeInBytes(framebuffer)};
+    // The size comes from guest buffer fields. Never write outside the staging buffer.
+    if (image_offset > mapped_span.size() || linear_size > mapped_span.size() - image_offset) {
+        return;
+    }
     const u64 tiled_size{Tegra::Texture::CalculateSize(
         true, bytes_per_pixel, framebuffer.stride, framebuffer.height, 1, block_height_log2, 0)};
     if (host_ptr) {
