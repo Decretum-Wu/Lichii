@@ -656,7 +656,6 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(
         bridge.SetHle(nvn_config.hle);
         if (nvn_config.hle) {
             Core::NvnHle::Hle::RegisterAll(bridge);
-            process.GetMemory().EnablePageTracker();
         }
         bridge.PrepareSdk({codeset.memory, nvn_offset, load_base,
                            Common::HexToString(nso_header.build_id), standalone_nvn});

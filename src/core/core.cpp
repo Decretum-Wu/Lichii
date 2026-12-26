@@ -777,6 +777,11 @@ struct System::Impl {
             ShutdownMainProcess();
             return init_result;
         }
+#ifdef LICHII_ENABLE_VTX_HLE
+        if (NvnHle::HleRenderEntryReady() && gpu_core->Renderer().NvnSink()) {
+            process->GetHandle()->GetMemory().EnablePageTracker();
+        }
+#endif
         // Waiting for GPU before initializing CPU
 #ifdef HAS_HYPERVISOR
         if (!has_hypervisor)

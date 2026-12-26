@@ -2,14 +2,63 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <string_view>
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "video_core/renderer_base.h"
 #include "tests/video_core/vulkan_test_device.h"
+#include "video_core/renderer_vulkan/vtx_device_requirements.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_memory_budget.h"
+
+TEST_CASE("VTX requires timeline operations and a full compute warp", "[vtx]") {
+    Vulkan::VtxDeviceCapabilities caps{
+        .buffer_address = true,
+        .shader_int64 = true,
+        .timeline = true,
+        .wait_semaphores = true,
+        .get_counter = true,
+        .subgroup_size = 32,
+    };
+    CHECK(caps.FallbackReason() == nullptr);
+    SECTION("compute subgroup size") {
+        caps.subgroup_size = 64;
+        CHECK(caps.FallbackReason() == nullptr);
+        caps.subgroup_size = 8;
+        REQUIRE(caps.FallbackReason() != nullptr);
+        CHECK(std::string_view{caps.FallbackReason()}.find("32") != std::string_view::npos);
+        caps.subgroup_size = 16;
+        CHECK(caps.FallbackReason() != nullptr);
+        caps.compute_warp_control = true;
+        CHECK(caps.FallbackReason() == nullptr);
+    }
+    SECTION("timeline support and dispatch") {
+        caps.timeline = false;
+        CHECK(caps.FallbackReason() != nullptr);
+        caps.timeline = true;
+        caps.wait_semaphores = false;
+        REQUIRE(caps.FallbackReason() != nullptr);
+        CHECK(std::string_view{caps.FallbackReason()}.find("vkWaitSemaphores") !=
+              std::string_view::npos);
+        caps.wait_semaphores = true;
+        caps.get_counter = false;
+        REQUIRE(caps.FallbackReason() != nullptr);
+        CHECK(std::string_view{caps.FallbackReason()}.find("vkGetSemaphoreCounterValue") !=
+              std::string_view::npos);
+    }
+    SECTION("original rejection takes priority") {
+        caps.timeline = false;
+        caps.buffer_address = false;
+        constexpr std::string_view reason =
+            "VTX-HLE requires Vulkan buffer device addresses and 64-bit shader integers.";
+        CHECK(caps.FallbackReason() == reason);
+        caps.buffer_address = true;
+        caps.shader_int64 = false;
+        CHECK(caps.FallbackReason() == reason);
+    }
+}
 
 TEST_CASE("VTX honors the loader fallback before Vulkan device selection", "[vtx]") {
     const auto previous = Settings::GetNvnFallbackReason();

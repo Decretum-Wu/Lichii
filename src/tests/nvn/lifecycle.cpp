@@ -7,12 +7,14 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <thread>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/boot_counter.h"
+#include "core/core.h"
 #include "core/hle/nvn/hle_runtime.h"
 #include "tests/nvn/hle_rig.h"
 #include "video_core/nvn/recorder.h"
@@ -242,6 +244,11 @@ TEST_CASE("nvn lifecycle: Detach waits for a running completion callback", "[nvn
 
 TEST_CASE("nvn lifecycle: two boots in one process, the renderer dying under a guest thread",
           "[nvn][lifecycle]") {
+    constexpr u64 texture = NvnHleTest::Rig::Obj(3);
+    constexpr u64 window = NvnHleTest::Rig::Obj(4);
+    Core::NvnHle::Hle::Registry registry{nullptr};
+    Core::NvnHle::Hle::RegisterWindowFunctions(registry);
+    const auto present = registry.Handlers().at("nvnQueuePresentTexture");
     Runtime runtime;
     std::vector<std::shared_ptr<Life>> lives;
     for (int boot_index = 0; boot_index < 2; ++boot_index) {
@@ -263,10 +270,26 @@ TEST_CASE("nvn lifecycle: two boots in one process, the renderer dying under a g
         REQUIRE(recorder->QueueFenceSync(QUEUE, SYNC, 0, 0) == 1);
         boot.sink->Complete(1);
         REQUIRE(recorder->CompletedSeq() == 1);
+        REQUIRE(runtime.presents.load() == 0);
+        REQUIRE_FALSE(runtime.present_depth_read);
+        const VC::TextureDesc desc{
+            .target = 1, .format = 0x25, .width = 16, .height = 16, .depth = 1, .levels = 1};
+        REQUIRE(recorder->TextureInitialize(texture, desc, POOL, 0));
+        REQUIRE(recorder->WindowInitialize(window, std::span{&texture, 1}, 1));
         {
             std::scoped_lock lock{runtime.window_mutex};
-            runtime.windows[0x1234] = {};
+            runtime.windows[window] = {};
         }
+        Kernel::Svc::ThreadContext ctx{};
+        ctx.r[0] = QUEUE;
+        ctx.r[1] = window;
+        const auto before = Core::ReadGuestPresents();
+        runtime.Run(ctx, *boot.sink->Guest(), *recorder, present);
+        CHECK(Core::ReadGuestPresents().count == before.count + 1);
+        CHECK(runtime.presents.load() == 1);
+        CHECK(runtime.windows.at(window).presents == 1);
+        CHECK(recorder->Stats().presents == 1);
+        boot.sink->Complete(2);
         runtime.guest_request_producer = 0x1234;
 
         std::atomic<bool> finish{false};
@@ -289,6 +312,7 @@ TEST_CASE("nvn lifecycle: two boots in one process, the renderer dying under a g
         runtime.Shutdown();
         const bool stopped = runtime.IsStopped();
         CHECK_FALSE(boot.sink->HasCallback());
+        CHECK(boot.sink->Guest() == nullptr);
         boot.sink->Kill();
         const u64 calls_at_death = guest_calls.load();
         const auto deadline = std::chrono::steady_clock::now() + 5s;

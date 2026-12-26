@@ -590,12 +590,23 @@ void LogPresentStats(std::chrono::steady_clock::time_point entered,
 PresentPaceInputs PaceInputsFor(Call& c, s32 present_interval) {
     const bool video = c.system != nullptr && c.system->GetNVDECActive();
     const Kernel::KProcess* const process = c.system ? c.system->ApplicationProcess() : nullptr;
-    const bool mkw_adaptive = process &&
-                              process->GetProgramId() == Settings::MarioKartWorldProgramId &&
-                              process->IsMkwDynamicFpsPatchApplied() &&
+    const bool is_mkw = process && process->GetProgramId() == Settings::MarioKartWorldProgramId;
+    if (is_mkw) {
+        if (const u64 address = process->GetMkwFrameModeAddress(); address != 0) {
+            static Service::Nx2FrameInterval::MkwFrameMode frame_mode;
+            static Common::BootCounter boot;
+            if (boot.First()) {
+                frame_mode = {};
+            }
+            if (const auto mode = frame_mode.Update(std::chrono::steady_clock::now())) {
+                c.system->ApplicationMemory().Write32(address, *mode);
+                LOG_INFO(Service, "[nvn] Mario Kart World frame mode {} FPS", *mode == 1 ? 60 : 30);
+            }
+        }
+    }
+    const bool mkw_adaptive = is_mkw && process->IsMkwDynamicFpsPatchApplied() &&
                               !Settings::values.mkw_30fps.GetValue();
-    const bool fixed_step =
-        process == nullptr || process->GetProgramId() == Settings::MarioKartWorldProgramId;
+    const bool fixed_step = process == nullptr || is_mkw;
     const s32 interval = AdaptivePresentInterval(present_interval, mkw_adaptive, video);
     const u32 cap = Settings::HostFrameRateCap(true);
     return {

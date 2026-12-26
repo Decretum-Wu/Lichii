@@ -951,6 +951,7 @@ jobs:
           mkdir -p AppDir/usr/bin AppDir/usr/share/licenses
           if [ "$arch" = x86_64 ]; then
             cp -r build/release/bin/licenses/vtx-hle AppDir/usr/share/licenses/
+            cp vtx-hle/{README,CREDITS}.md AppDir/usr/share/licenses/vtx-hle/
           fi
           if [ -f build/release/bin/librenhdrum.so ]; then
             cp build/release/bin/librenhdrum.so AppDir/usr/bin/
@@ -1021,6 +1022,10 @@ jobs:
         if: startsWith(matrix.platform, 'windows')
         shell: pwsh
         run: |
+          Copy-Item vtx-hle/README.md,vtx-hle/CREDITS.md build/release/bin/licenses/vtx-hle/
+          if (-not (Test-Path build/release/bin/licenses/vtx-hle/NOTICE -PathType Leaf)) {
+            throw 'The VTX-HLE notice is missing'
+          }
           foreach ($file in 'lichii.exe', 'eden-cli.exe', 'flyhigh.dll', 'licenses/flyhigh/LICENSE', 'licenses/flyhigh/NOTICE', 'fonts/OFL.txt', 'fonts/noto_sans_jp.ttf', 'fonts/noto_sans_kr.ttf', 'fonts/noto_sans_sc.ttf', 'fonts/noto_sans_tc.ttf') {
             if (-not (Test-Path "build/release/bin/$file" -PathType Leaf)) {
               throw "build/release/bin/$file was not produced"

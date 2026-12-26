@@ -140,6 +140,10 @@ private:
             frame->width != frame_layout.width || frame->height != frame_layout.height ||
             present_manager.NeedsStorage(frame, storage)) {
             try {
+                if (allocator != nullptr &&
+                    std::ranges::find(owned_frames, frame) == owned_frames.end()) {
+                    owned_frames.push_back(frame);
+                }
                 present_manager.RecreateFrame(frame, frame_layout.width, frame_layout.height,
                                               render_pass_format, render_pass_format, *render_pass,
                                               storage, allocator);
@@ -147,10 +151,6 @@ private:
                 frame->width = 0;
                 present_manager.ReturnFrame(frame);
                 throw;
-            }
-            if (allocator != nullptr &&
-                std::ranges::find(owned_frames, frame) == owned_frames.end()) {
-                owned_frames.push_back(frame);
             }
         }
         return frame;

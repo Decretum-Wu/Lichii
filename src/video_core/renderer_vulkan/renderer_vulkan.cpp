@@ -29,6 +29,7 @@
 #ifdef LICHII_ENABLE_VTX_HLE
 #include "common/game_presets.h"
 #include "video_core/renderer_vulkan/nvn/nvn_context.h"
+#include "video_core/renderer_vulkan/vtx_device_requirements.h"
 #endif
 #include "video_core/gpu.h"
 #include "video_core/gpu_split.h"
@@ -290,12 +291,21 @@ try
     };
 #ifdef LICHII_ENABLE_VTX_HLE
     if (device.VtxRequested()) {
-        if (!device.IsBufferDeviceAddressSupported() || !device.IsShaderInt64Supported() ||
-            !device.GetDispatchLoader().vkGetBufferDeviceAddress) {
-            const char* reason =
-                "VTX-HLE requires Vulkan buffer device addresses and 64-bit shader integers.";
-            Settings::SetNvnFallbackReason(reason);
-            LOG_WARNING(Render_Vulkan, "{} Using the emulated GPU.", reason);
+        const auto& dispatch = device.GetDispatchLoader();
+        const VtxDeviceCapabilities caps{
+            .buffer_address = device.IsBufferDeviceAddressSupported() &&
+                              dispatch.vkGetBufferDeviceAddress != nullptr,
+            .shader_int64 = device.IsShaderInt64Supported(),
+            .timeline = device.HasTimelineSemaphore(),
+            .wait_semaphores = dispatch.vkWaitSemaphores != nullptr,
+            .get_counter = dispatch.vkGetSemaphoreCounterValue != nullptr,
+            .subgroup_size = device.GetDefaultSubgroupSize(),
+            .compute_warp_control = device.IsExtSubgroupSizeControlSupported() &&
+                                    device.IsGuestWarpSizeSupported(VK_SHADER_STAGE_COMPUTE_BIT),
+        };
+        if (const char* missing = caps.FallbackReason()) {
+            Settings::SetNvnFallbackReason(missing);
+            LOG_WARNING(Render_Vulkan, "{} Using the emulated GPU.", missing);
         } else {
             try {
                 nvn_context = std::make_unique<Nvn::Context>(
