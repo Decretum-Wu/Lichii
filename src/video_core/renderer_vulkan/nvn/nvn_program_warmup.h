@@ -167,7 +167,7 @@ private:
         u64 geometry{};
         u64 fragment{};
         u64 pass{};
-        bool small{};
+        bool small_geometry{};
     };
     struct ShapeUse {
         u32 created{};
@@ -182,7 +182,7 @@ private:
         ShapeUse* geometry{};
         ShapeUse* fragment{};
         ShapeUse* pass{};
-        bool small{};
+        bool small_geometry{};
         const float* nearness{};
 
         [[nodiscard]] float Likelihood() const;

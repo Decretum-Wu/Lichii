@@ -70,20 +70,20 @@ ProgramWarmup::Shape ProgramWarmup::ShapeOf(const Stages& stages) {
     std::memcpy(&header, inputs, sizeof(header));
     std::array<u32, 3> pass{};
     std::memcpy(pass.data(), fragment + FRAGMENT_OUTPUTS, 2 * sizeof(u32));
-    const bool small = geometry.code->size() < SMALL_GEOMETRY_CODE;
+    const bool small_geometry = geometry.code->size() < SMALL_GEOMETRY_CODE;
     pass[2] = u32{header.vtg.instance_id} | u32{header.vtg.vertex_id} << 1 |
-              (stages[STAGE_MESH].hash != 0 ? 4U : 0U) | (small ? 8U : 0U);
+              (stages[STAGE_MESH].hash != 0 ? 4U : 0U) | (small_geometry ? 8U : 0U);
     return {
         Common::CityHash64(inputs + COMMON_WORDS, sizeof(header) - COMMON_WORDS),
         Common::CityHash64(fragment + COMMON_WORDS, FRAGMENT_OUTPUTS - COMMON_WORDS),
         Common::CityHash64(reinterpret_cast<const char*>(pass.data()), sizeof(pass)),
-        small,
+        small_geometry,
     };
 }
 
 ProgramWarmup::ShapeUses ProgramWarmup::UsesOf(const Shape& shape) {
     return {&geometry_shapes[shape.geometry], &fragment_shapes[shape.fragment],
-            &passes[shape.pass], shape.small};
+            &passes[shape.pass], shape.small_geometry};
 }
 
 float ProgramWarmup::ShapeUses::Likelihood() const {
@@ -92,7 +92,7 @@ float ProgramWarmup::ShapeUses::Likelihood() const {
     constexpr float PASS_WEIGHT = 20.0f;
     constexpr float SHAPE_WEIGHT = 4.0f;
     const float expected =
-        pass->DrawnShare(small ? USUAL_SMALL_SHARE : USUAL_SHARE, PASS_WEIGHT);
+        pass->DrawnShare(small_geometry ? USUAL_SMALL_SHARE : USUAL_SHARE, PASS_WEIGHT);
     return geometry->DrawnShare(expected, SHAPE_WEIGHT) +
            fragment->DrawnShare(expected, SHAPE_WEIGHT) + (nearness ? *nearness : 0.0f);
 }
