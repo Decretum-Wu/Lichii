@@ -1049,7 +1049,6 @@ if (LICHII_ENABLE_VTX_HLE)
         nvn/uniform_snapshot.cpp
         nvn/untile_gpu.cpp
         nvn/upscale.cpp
-        nvn/viewport.cpp
         nvn/vulkan_fixture.h
         nvn/write_back.cpp
         video_core/vtx_device.cpp
