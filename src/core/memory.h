@@ -547,6 +547,7 @@ public:
     Core::Memory::PageTracker& PageTracker();
     [[nodiscard]] bool TryReadNormalPage(Common::ProcessAddress addr, void* dst, size_t size) const;
     bool WriteBlockUntracked(Common::ProcessAddress dest_addr, const void* src_buffer, size_t size);
+    void PrepareHostWrite(Common::ProcessAddress dest_addr, size_t size);
     void NotifyHostWrite(Common::ProcessAddress dest_addr, size_t size);
 #endif
 

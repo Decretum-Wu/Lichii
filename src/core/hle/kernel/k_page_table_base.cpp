@@ -3286,6 +3286,7 @@ Result KPageTableBase::WriteDebugMemory(KProcessAddress dst_address, KProcessAdd
     }
 
 #ifdef LICHII_ENABLE_VTX_HLE
+    m_memory->PrepareHostWrite(GetInteger(dst_address), size);
     SCOPE_EXIT {
         m_memory->NotifyHostWrite(GetInteger(dst_address), size);
     };
@@ -3970,6 +3971,13 @@ Result KPageTableBase::CopyMemoryFromUserToLinear(
             dst_addr, size, dst_state_mask, dst_state, dst_test_perm, dst_test_perm,
             dst_attr_mask | KMemoryAttribute::Uncached, dst_attr));
 
+#ifdef LICHII_ENABLE_VTX_HLE
+        m_memory->PrepareHostWrite(GetInteger(dst_addr), size);
+        SCOPE_EXIT {
+            m_memory->NotifyHostWrite(GetInteger(dst_addr), size);
+        };
+#endif
+
         auto& impl = this->GetImpl();
 
         // Begin traversal.
@@ -4066,6 +4074,7 @@ Result KPageTableBase::CopyMemoryFromKernelToLinear(KProcessAddress dst_addr, si
             dst_attr_mask | KMemoryAttribute::Uncached, dst_attr));
 
 #ifdef LICHII_ENABLE_VTX_HLE
+        m_memory->PrepareHostWrite(GetInteger(dst_addr), size);
         SCOPE_EXIT {
             m_memory->NotifyHostWrite(GetInteger(dst_addr), size);
         };
@@ -4158,6 +4167,7 @@ Result KPageTableBase::CopyMemoryFromHeapToHeap(
             dst_attr_mask | KMemoryAttribute::Uncached, dst_attr));
 
 #ifdef LICHII_ENABLE_VTX_HLE
+        dst_page_table.m_memory->PrepareHostWrite(GetInteger(dst_addr), size);
         SCOPE_EXIT {
             dst_page_table.m_memory->NotifyHostWrite(GetInteger(dst_addr), size);
         };
@@ -4296,6 +4306,7 @@ Result KPageTableBase::CopyMemoryFromHeapToHeapWithoutCheckDestination(
             src_attr_mask | KMemoryAttribute::Uncached, src_attr));
 
 #ifdef LICHII_ENABLE_VTX_HLE
+        dst_page_table.m_memory->PrepareHostWrite(GetInteger(dst_addr), size);
         SCOPE_EXIT {
             dst_page_table.m_memory->NotifyHostWrite(GetInteger(dst_addr), size);
         };

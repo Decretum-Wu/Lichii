@@ -480,6 +480,11 @@ struct Memory::Impl {
         },
         [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+#ifdef LICHII_ENABLE_VTX_HLE
+            if (mode != WriteMode::Untracked) {
+                NotifyHostWrite(GetInteger(addr) + offset, copy_amount);
+            }
+#endif
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             bool mem_change = false;
@@ -491,9 +496,7 @@ struct Memory::Impl {
                     std::memcpy(ptr, static_cast<const u8*>(buffer) + offset, copy_amount);
                     return;
                 }
-                if (page_tracker_state.HasAccessTraps()) {
-                    TrackerAccess(GetInteger(current_vaddr), copy_amount);
-                }
+                PrepareHostWrite(GetInteger(current_vaddr), copy_amount);
 #endif
                 // The caches aren't told, but constant buffer data equal to memory must be.
                 mem_change = VideoCommon::Nx2FastDraw::TryBeginMemoryChange();
@@ -512,8 +515,11 @@ struct Memory::Impl {
         [addr, size](const std::size_t offset, const std::size_t copy_amount, const Common::ProcessAddress current_vaddr) {
             LOG_ERROR(HW_Memory, "Unmapped @ {:#016x} (start address = {:#016x}, size = {})", GetInteger(current_vaddr), GetInteger(addr), size);
         },
-        [=](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
+        [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memset(ptr, 0, copy_amount);
+#ifdef LICHII_ENABLE_VTX_HLE
+            NotifyHostWrite(GetInteger(addr) + offset, copy_amount);
+#endif
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             const bool mem_change = HandleRasterizerWrite(ptr, GetInteger(current_vaddr), copy_amount);
@@ -1477,10 +1483,10 @@ struct Memory::Impl {
             rasterizer_write = true;
         }); ptr) [[likely]] {
             std::memcpy(ptr, &data, sizeof(T));
-            if (rasterizer_write) [[unlikely]] {
 #ifdef LICHII_ENABLE_VTX_HLE
-                NotifyHostWrite(addr, sizeof(T));
+            NotifyHostWrite(addr, sizeof(T));
 #endif
+            if (rasterizer_write) [[unlikely]] {
                 VideoCommon::GpuTrace::NoteCpuWrite(ptr, sizeof(T));
             }
         }
@@ -1492,9 +1498,6 @@ struct Memory::Impl {
     template <typename T>
     bool WriteExclusive(Common::ProcessAddress vaddr, const T data, const T expected) {
         bool mem_change = false;
-#ifdef LICHII_ENABLE_VTX_HLE
-        bool cached = false;
-#endif
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
@@ -1502,9 +1505,6 @@ struct Memory::Impl {
                           sizeof(T) * 8, GetInteger(vaddr), static_cast<u64>(data));
             },
             [&](u8* host_ptr) {
-#ifdef LICHII_ENABLE_VTX_HLE
-                cached = true;
-#endif
                 mem_change = HandleRasterizerWrite(host_ptr, GetInteger(vaddr), sizeof(T));
             });
         SCOPE_EXIT {
@@ -1515,7 +1515,7 @@ struct Memory::Impl {
         if (ptr) {
             const bool stored = Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
 #ifdef LICHII_ENABLE_VTX_HLE
-            if (cached && stored) {
+            if (stored) {
                 NotifyHostWrite(GetInteger(vaddr), sizeof(T));
             }
 #endif
@@ -1527,9 +1527,6 @@ struct Memory::Impl {
 
     bool WriteExclusive128(Common::ProcessAddress vaddr, const u128 data, const u128 expected) {
         bool mem_change = false;
-#ifdef LICHII_ENABLE_VTX_HLE
-        bool cached = false;
-#endif
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
@@ -1537,9 +1534,6 @@ struct Memory::Impl {
                           GetInteger(vaddr), static_cast<u64>(data[1]), static_cast<u64>(data[0]));
             },
             [&](u8* host_ptr) {
-#ifdef LICHII_ENABLE_VTX_HLE
-                cached = true;
-#endif
                 mem_change = HandleRasterizerWrite(host_ptr, GetInteger(vaddr), sizeof(u128));
             });
         SCOPE_EXIT {
@@ -1550,7 +1544,7 @@ struct Memory::Impl {
         if (ptr) {
             const bool stored = Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
 #ifdef LICHII_ENABLE_VTX_HLE
-            if (cached && stored) {
+            if (stored) {
                 NotifyHostWrite(GetInteger(vaddr), sizeof(u128));
             }
 #endif
@@ -1578,7 +1572,14 @@ struct Memory::Impl {
     }
 
 #ifdef LICHII_ENABLE_VTX_HLE
+    void PrepareHostWrite(u64 vaddr, size_t size) {
+        if (page_tracker_state.HasAccessTraps()) {
+            TrackerAccess(vaddr, size);
+        }
+    }
+
     void NotifyHostWrite(u64 vaddr, size_t size) {
+        // A collector can rearm even a plain page between pointer lookup and the store.
         if (size == 0 || page_tracker_state.Empty()) [[likely]] {
             return;
         }
@@ -2242,6 +2243,10 @@ bool Memory::WriteBlockUntracked(const Common::ProcessAddress dest_addr, const v
 
 void Memory::NotifyHostWrite(Common::ProcessAddress dest_addr, std::size_t size) {
     impl->NotifyHostWrite(GetInteger(dest_addr), size);
+}
+
+void Memory::PrepareHostWrite(Common::ProcessAddress dest_addr, size_t size) {
+    impl->PrepareHostWrite(GetInteger(dest_addr), size);
 }
 #endif
 bool Memory::CopyBlock(Common::ProcessAddress dest_addr, Common::ProcessAddress src_addr,
