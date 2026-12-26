@@ -1,6 +1,10 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -277,14 +281,7 @@ Frame* PresentManager::GetRenderFrame() {
     blocked_time.fetch_add((std::chrono::steady_clock::now() - waiting).count(),
                            std::memory_order_relaxed);
     Common::Nx2Activity::NoteDisplayWait(Common::Nx2Activity::DisplayWait::FreeFrame, waiting);
-    frame->present_done.Reset();
-    frame->color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-    frame->present_spacing = {};
-    frame->game_frame_presents = 1;
-#ifdef EGLANTINE_STREAMLINE
-    frame->frame_gen = false;
-#endif
-
+    frame->ResetForRender();
     return frame;
 }
 
@@ -310,75 +307,6 @@ void PresentManager::Present(Frame* frame) {
     }
 }
 
-#ifdef LICHII_ENABLE_VTX_HLE
-void PresentManager::EnablePresentThread() {
-    if (!use_present_thread) {
-        present_thread = std::jthread([this](std::stop_token token) { PresentThread(token); });
-        use_present_thread = true;
-    }
-}
-
-Frame* PresentManager::TryGetRenderFrame() {
-    std::unique_lock lock{free_mutex};
-    if (free_queue.empty()) {
-        return nullptr;
-    }
-
-    for (auto it = free_queue.begin(); it != free_queue.end(); ++it) {
-        Frame* frame = *it;
-        const VkResult status = frame->present_done.GetStatus();
-        if (status == VK_NOT_READY) {
-            continue;
-        }
-        vk::Check(status);
-        free_queue.erase(it);
-        frame->present_done.Reset();
-        return frame;
-    }
-    return nullptr;
-}
-
-void PresentManager::PresentSubmitted(Frame* frame) {
-    if (use_present_thread) {
-        std::unique_lock lock{queue_mutex};
-        present_queue.push_back(frame);
-        frame_cv.notify_one();
-    } else {
-        CopyToSwapchain(frame);
-        std::scoped_lock lock{free_mutex};
-        free_queue.push_back(frame);
-        free_cv.notify_one();
-    }
-}
-
-void PresentManager::ReturnFrame(Frame* frame) {
-    const VkSubmitInfo submit_info{
-        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .pNext = nullptr,
-        .waitSemaphoreCount = 0U,
-        .pWaitSemaphores = nullptr,
-        .pWaitDstStageMask = nullptr,
-        .commandBufferCount = 0U,
-        .pCommandBuffers = nullptr,
-        .signalSemaphoreCount = 0U,
-        .pSignalSemaphores = nullptr,
-    };
-    {
-        std::scoped_lock submit_lock{scheduler.submit_mutex};
-        vk::Check(device.GetGraphicsQueue().Submit(submit_info, *frame->present_done));
-    }
-    std::scoped_lock lock{free_mutex};
-    free_queue.push_back(frame);
-    free_cv.notify_one();
-}
-
-void PresentManager::DrainForResize() {
-    WaitPresent();
-    std::scoped_lock submit_lock{scheduler.submit_mutex};
-    vk::Check(device.GetLogical().WaitIdle());
-}
-#endif
-
 size_t PresentManager::MaxExtraFrames() const {
     return image_count - 1;
 }
@@ -403,18 +331,13 @@ VkFormat PresentManager::GetFrameImageFormat(VkFormat image_view_format) const {
 
 void PresentManager::RecreateFrame(Frame* frame, u32 width, u32 height, VkFormat image_view_format,
                                    VkRenderPass rd, bool storage) {
-#ifdef LICHII_ENABLE_VTX_HLE
-    RecreateFrame(frame, width, height, GetFrameImageFormat(image_view_format), image_view_format,
-                  rd, storage, &memory_allocator);
+    CreateFrame(frame, width, height, GetFrameImageFormat(image_view_format), image_view_format, rd,
+                storage, memory_allocator);
 }
 
-void PresentManager::RecreateFrame(Frame* frame, u32 width, u32 height, VkFormat frame_image_format,
-                                   VkFormat image_view_format, VkRenderPass rd, bool storage,
-                                   MemoryAllocator* allocator) {
-#else
-    const VkFormat frame_image_format = GetFrameImageFormat(image_view_format);
-    MemoryAllocator* allocator = &memory_allocator;
-#endif
+void PresentManager::CreateFrame(Frame* frame, u32 width, u32 height, VkFormat frame_image_format,
+                                 VkFormat image_view_format, VkRenderPass rd, bool storage,
+                                 MemoryAllocator& allocator) {
     auto& dld = device.GetLogical();
 
     frame->width = width;
@@ -429,7 +352,7 @@ void PresentManager::RecreateFrame(Frame* frame, u32 width, u32 height, VkFormat
         storage_usage = VK_IMAGE_USAGE_STORAGE_BIT;
     }
 
-    frame->image = allocator->CreateImage({
+    frame->image = allocator.CreateImage({
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .pNext = nullptr,
         .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT,

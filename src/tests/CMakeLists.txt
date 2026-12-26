@@ -59,6 +59,7 @@ add_executable(tests
     video_core/host_vsync.cpp
     video_core/wait_stall.cpp
     video_core/present_recovery.cpp
+    video_core/present_submitted.cpp
     core/mii_model.cpp
     core/news_msgpack.cpp
     core/mii_ver3_tables.cpp
