@@ -25,7 +25,8 @@ static_assert(sizeof(PushConstants) == 44);
 }
 
 bool ScaledCopyGpu::Supported(const Device& device, VkFormat source, VkFormat destination) {
-    return device.IsFormatSupported(source, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,
+    return device.IsKhrPushDescriptorSupported() && device.MaxPushDescriptors() >= 2 &&
+           device.IsFormatSupported(source, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,
                                     FormatType::Optimal) &&
            device.IsFormatSupported(destination, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
                                     FormatType::Optimal);

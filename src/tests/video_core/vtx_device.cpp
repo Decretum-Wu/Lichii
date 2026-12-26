@@ -9,6 +9,7 @@
 #include "common/settings.h"
 #include "video_core/renderer_base.h"
 #include "tests/video_core/vulkan_test_device.h"
+#include "video_core/renderer_vulkan/nvn/nvn_scaled_copy.h"
 #include "video_core/renderer_vulkan/vtx_device_requirements.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_memory_budget.h"
@@ -123,6 +124,32 @@ TEST_CASE("VTX draw capabilities match enabled dynamic state commands", "[vtx]")
     check(EDS::EDS2, false);
     check(EDS::EDS1, true);
     check(EDS::Disabled, true);
+}
+
+TEST_CASE("VTX scaled texture conversions require push descriptors", "[vtx]") {
+    VideoCore::Tests::VulkanTestDevice test;
+    auto dld = test.dld;
+    static thread_local PFN_vkEnumerateDeviceExtensionProperties enumerate;
+    enumerate = dld.vkEnumerateDeviceExtensionProperties;
+    dld.vkEnumerateDeviceExtensionProperties =
+        [](VkPhysicalDevice physical, const char* layer, u32* count, VkExtensionProperties* out) {
+            const auto result = enumerate(physical, layer, count, out);
+            if (result == VK_SUCCESS && out) {
+                for (u32 i = 0; i < *count; ++i) {
+                    if (std::string_view{out[i].extensionName} ==
+                        VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) {
+                        out[i].extensionName[0] = '\0';
+                    }
+                }
+            }
+            return result;
+        };
+    const Vulkan::Device device{**test.instance, {test.device->GetPhysical(), dld}, VK_NULL_HANDLE,
+                                dld};
+    REQUIRE_FALSE(device.IsKhrPushDescriptorSupported());
+    REQUIRE_FALSE(device.GetDispatchLoader().vkCmdPushDescriptorSetKHR);
+    CHECK_FALSE(Vulkan::Nvn::ScaledCopyGpu::Supported(device, VK_FORMAT_R8G8B8A8_UNORM,
+                                                      VK_FORMAT_R16G16B16A16_SFLOAT));
 }
 
 TEST_CASE("VTX replay allocations use their own allocator and retire before it", "[vtx]") {
