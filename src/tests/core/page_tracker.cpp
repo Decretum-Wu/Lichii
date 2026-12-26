@@ -20,8 +20,11 @@
 #include "common/page_table.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
+#include "core/core_timing.h"
 #include "core/device_memory.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
 #include "core/memory/page_tracker.h"
@@ -740,6 +743,59 @@ TEST_CASE("PageTracker: unregistering restores the plain page types", "[core][pa
         CHECK(host[0] == 7);
         CHECK(tracker.Register(0, 0) == 0);
     });
+}
+
+TEST_CASE("PageTracker: kernel copies resolve a pending write-back before storing guest bytes",
+          "[core][page_tracker]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    REQUIRE(system.Initialize());
+    auto& kernel = system.Kernel();
+    Kernel::KThread bootstrap{kernel};
+    REQUIRE(Kernel::KThread::InitializeDummyThread(system, &bootstrap, nullptr).IsSuccess());
+    kernel.SetCurrentEmuThread(&bootstrap);
+    REQUIRE(kernel.Initialize().IsSuccess());
+    SCOPE_EXIT {
+        system.CoreTiming().ClearPendingEvents();
+        kernel.Shutdown();
+        kernel.SetCurrentEmuThread(nullptr);
+        kernel.UnregisterKernelObject(&bootstrap);
+    };
+    auto* process = Kernel::KProcess::Create(kernel);
+    REQUIRE(process);
+    REQUIRE(process->LoadFromMetadata(kernel, FileSys::ProgramMetadata::GetDefault(), PAGE, {}, 0)
+                .IsSuccess());
+    Kernel::KProcess::Register(kernel, process);
+    SCOPE_EXIT { process->Close(kernel); };
+    auto& table = process->GetPageTable();
+    Kernel::KProcessAddress heap{};
+    REQUIRE(table.SetMaxHeapSize(PAGE).IsSuccess());
+    REQUIRE(table.SetHeapSize(&heap, PAGE).IsSuccess());
+    auto& memory = process->GetMemory();
+    memory.EnablePageTracker();
+    auto& tracker = memory.PageTracker();
+    const u64 address = GetInteger(heap);
+    const u64 id = tracker.Register(address, PAGE);
+    REQUIRE(id != 0);
+    SCOPE_EXIT { tracker.Unregister(id); };
+    int calls = 0;
+    tracker.SetAccessCallback(id, [&](u64, u64) {
+        ++calls;
+        REQUIRE(memory.WriteBlockUntracked(address, "abcdefgh", 8));
+    });
+    tracker.ArmAccessTrap(id, address, PAGE);
+    char data[] = "1234";
+    REQUIRE(table.CopyMemoryFromKernelToLinear(
+                     heap, 4, Kernel::KMemoryState::None, Kernel::KMemoryState::None,
+                     Kernel::KMemoryPermission::UserReadWrite, Kernel::KMemoryAttribute::None,
+                     Kernel::KMemoryAttribute::None, data)
+                .IsSuccess());
+    CHECK(calls == 1);
+    CHECK(tracker.AnyDirty(id, address, PAGE));
+    char result[8]{};
+    REQUIRE(memory.ReadBlock(address, result, sizeof(result)));
+    CHECK(std::memcmp(result, "1234efgh", sizeof(result)) == 0);
+    CHECK(calls == 1);
 }
 
 TEST_CASE("PageTracker: an access trap calls back before the guest's read or write lands",
