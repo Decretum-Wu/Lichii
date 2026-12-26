@@ -28,6 +28,7 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
 #include "tests/common/committed_guest_memory.h"
+#include "tests/common/test_log.h"
 #include "tests/core/system_test_context.h"
 #include "shader_recompiler/storage_write_extent.h"
 #include "video_core/buffer_cache/buffer_cache.h"
@@ -879,6 +880,7 @@ public:
     explicit ReadRasterizer(C& cache_) : cache{cache_} {}
 
     std::function<void(DAddr, u64)> on_shader_invalidation;
+    std::function<void()> on_signal;
 
     void FinishRead(DAddr addr, u64 size) override {
         cache.FinishReadDownloads(addr, size);
@@ -892,7 +894,11 @@ public:
                u32) override {}
     void BindGraphicsUniformBuffer(size_t, u32, GPUVAddr, u32) override {}
     void DisableGraphicsUniformBuffer(size_t, u32) override {}
-    void SignalFence(std::function<void()>&&) override {}
+    void SignalFence(std::function<void()>&&) override {
+        if (on_signal) {
+            on_signal();
+        }
+    }
     void SyncOperation(std::function<void()>&&) override {}
     void SignalSyncPoint(u32) override {}
     void SignalReference() override {}
@@ -1171,6 +1177,49 @@ TEST_CASE("Storage binding cache does not reuse a destroyed address space", "[bu
     REQUIRE(f.memory->MapSerial() == serial);
     REQUIRE(f.memory->GetID() != owner);
     REQUIRE(f.Bind(true).device_addr == 0x30000);
+}
+
+TEST_CASE("A query semi-flush skips an unbacked device page", "[buffer_ports][query_cache]") {
+    using Flags = VideoCommon::QueryPropertiesFlags;
+    const bool wide = GENERATE(false, true);
+    CAPTURE(wide);
+    Fixture f;
+    ReadRasterizer reads{*f.cache};
+    Tegra::Control::ChannelState state{0};
+    state.memory_manager = &*f.memory;
+    state.payload.emplace(f.system, *f.memory, state);
+    PayloadRuntime runtime;
+    VideoCommon::QueryCacheBase<PayloadRuntime> queries{f.gpu, reads, f.device, runtime};
+    queries.CreateChannel(state);
+    queries.BindToChannel(state.bind_id);
+
+    constexpr DAddr base = PayloadRuntime::Base;
+    const auto unmap = [&] { f.device.Unmap(base, Core::DEVICE_PAGESIZE); };
+    SECTION("The device page has no backing when the report is issued") {
+        unmap();
+    }
+    SECTION("The device page loses its backing during fence submission") {
+        reads.on_signal = unmap;
+    }
+    const auto flags = wide ? Flags::IsAFence | Flags::HasTimeout : Flags::IsAFence;
+    queries.CounterReport(0x100000, VideoCommon::QueryType::Payload, flags, 42, 0);
+    REQUIRE(queries.HoldsQueries(base, 4));
+    REQUIRE(f.device.GetPointer<u8>(base) == nullptr);
+
+    Tests::InitializeTestLog();
+    Common::Log::SetGlobalFilter(Common::Log::Filter{Common::Log::Level::Warning});
+    Common::Log::SetRingCapacity(16);
+    SCOPE_EXIT {
+        Common::Log::SetRingCapacity(0);
+        Common::Log::Filter filter;
+        filter.ParseFilterString(Settings::values.log_filter.GetValue());
+        Common::Log::SetGlobalFilter(filter);
+    };
+    CHECK_FALSE(queries.SemiFlushRegion(base, wide ? 8 : 4));
+    CHECK_FALSE(queries.SemiFlushRegion(base, wide ? 8 : 4));
+    CHECK(std::ranges::count_if(Common::Log::ReadRing(0), [](const auto& line) {
+              return line.text.find("Skipping query write to unmapped") != std::string::npos;
+          }) == 1);
 }
 
 TEST_CASE("Inline writes supersede pending payload timestamps before or after handoff",
