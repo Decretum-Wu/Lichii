@@ -70,6 +70,61 @@ TEST_CASE("VTX honors the loader fallback before Vulkan device selection", "[vtx
     REQUIRE_FALSE(test.device->IsExtExternalMemoryHostSupported());
 }
 
+TEST_CASE("VTX draw capabilities match enabled dynamic state commands", "[vtx]") {
+    using EDS = Settings::ExtendedDynamicState;
+    const auto switch2 = Settings::CurrentProgramIsSwitch2();
+    const auto fallback = Settings::GetNvnFallbackReason();
+    const auto path = Settings::values.graphics_path.GetValue();
+    const auto level = Settings::values.dyna_state.GetValue();
+    const auto library = Settings::values.nvn_pipeline_library.GetValue();
+    SCOPE_EXIT {
+        Settings::SetCurrentProgramIsSwitch2(switch2);
+        Settings::SetNvnFallbackReason(fallback);
+        Settings::values.graphics_path.SetValue(path);
+        Settings::values.dyna_state.SetValue(level);
+        Settings::values.nvn_pipeline_library.SetValue(library);
+    };
+    Settings::SetCurrentProgramIsSwitch2(true);
+    Settings::SetNvnFallbackReason({});
+    Settings::values.graphics_path.SetValue(Settings::GraphicsPath::Hle);
+
+    const auto check = [](EDS state, bool gpl) {
+        Settings::values.dyna_state.SetValue(state);
+        Settings::values.nvn_pipeline_library.SetValue(gpl);
+        VideoCore::Tests::VulkanTestDevice test;
+        const auto& device = *test.device;
+        const auto& dispatch = device.GetDispatchLoader();
+        const bool enabled = device.IsExtExtendedDynamicState3Supported();
+        const bool vtx = device.VtxRequested() && device.IsBufferDeviceAddressSupported() &&
+                         device.IsShaderInt64Supported();
+        if (vtx) {
+            CHECK_FALSE((device.SupportsDynamicState3DepthClampEnable() &&
+                         !dispatch.vkCmdSetDepthClampEnableEXT));
+            CHECK_FALSE((device.SupportsDynamicState3AlphaToCoverageEnable() &&
+                         !dispatch.vkCmdSetAlphaToCoverageEnableEXT));
+            if (!enabled) {
+                CHECK_FALSE(device.SupportsDynamicState3DepthClampEnable());
+                CHECK_FALSE(device.SupportsDynamicState3AlphaToCoverageEnable());
+                CHECK_FALSE(device.SupportsDynamicState3AlphaToOneEnable());
+                CHECK_FALSE(device.SupportsDynamicState3LogicOpEnable());
+                CHECK_FALSE(device.SupportsDynamicState3LineRasterizationMode());
+                CHECK_FALSE(device.SupportsDynamicState3LineStippleEnable());
+                CHECK_FALSE(device.SupportsDynamicState3ConservativeRasterizationMode());
+            }
+        }
+        if (state != EDS::EDS3 && !(vtx && gpl && state == EDS::EDS2)) {
+            CHECK_FALSE(enabled);
+        }
+        return vtx && enabled;
+    };
+    const bool eds3 = check(EDS::EDS3, true);
+    const bool eds2 = check(EDS::EDS2, true);
+    CHECK(eds2 == eds3);
+    check(EDS::EDS2, false);
+    check(EDS::EDS1, true);
+    check(EDS::Disabled, true);
+}
+
 TEST_CASE("VTX replay allocations use their own allocator and retire before it", "[vtx]") {
     VideoCore::Tests::VulkanTestDevice test;
     const auto& device = *test.device;

@@ -880,6 +880,15 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         properties.properties.limits.maxVertexInputBindings = 32;
     }
 
+#ifdef LICHII_ENABLE_VTX_HLE
+    const bool vtx_hle = vtx_requested && features.buffer_device_address.bufferDeviceAddress &&
+                         IsShaderInt64Supported();
+    if (vtx_hle && supported_extensions.contains(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)) {
+        loaded_extensions.insert(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+    }
+#else
+    constexpr bool vtx_hle = false;
+#endif
     const auto dyna_state = Settings::values.dyna_state.GetValue();
     switch (dyna_state) {
     case Settings::ExtendedDynamicState::Disabled:
@@ -903,6 +912,11 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         dynamic_state3_enables = false;
         break;
     case Settings::ExtendedDynamicState::EDS2:
+#ifdef LICHII_ENABLE_VTX_HLE
+        if (vtx_hle && Settings::values.nvn_pipeline_library.GetValue()) {
+            break;
+        }
+#endif
         // Level 2: Enable EDS1 + EDS2, disable EDS3
         RemoveExtensionFeature(extensions.extended_dynamic_state3, features.extended_dynamic_state3,
                               VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
@@ -915,15 +929,16 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         break;
     }
 
-#ifdef LICHII_ENABLE_VTX_HLE
-    const bool vtx_hle = vtx_requested && features.buffer_device_address.bufferDeviceAddress &&
-                         IsShaderInt64Supported();
-    if (vtx_hle && supported_extensions.contains(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)) {
-        loaded_extensions.insert(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+    if (vtx_hle && !extensions.extended_dynamic_state3) {
+        dynamic_state3_depth_clamp_enable = false;
+        dynamic_state3_logic_op_enable = false;
+        dynamic_state3_line_raster_mode = false;
+        dynamic_state3_conservative_raster_mode = false;
+        dynamic_state3_line_stipple_enable = false;
+        dynamic_state3_alpha_to_coverage = false;
+        dynamic_state3_alpha_to_one = false;
     }
-#else
-    constexpr bool vtx_hle = false;
-#endif
+
     // VK_EXT_vertex_input_dynamic_state
     if (!vtx_hle && !Settings::values.vertex_input_dynamic_state.GetValue()) {
         RemoveExtensionFeature(extensions.vertex_input_dynamic_state, features.vertex_input_dynamic_state, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
