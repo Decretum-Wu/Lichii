@@ -386,6 +386,80 @@ public:
         return dld;
     }
 
+#ifdef LICHII_ENABLE_VTX_HLE
+    [[nodiscard]] bool VtxRequested() const {
+        return vtx_requested;
+    }
+
+    bool SupportsExperimentalGeometry() const {
+        const VkDriverIdKHR id = GetDriverID();
+        return id != VK_DRIVER_ID_AMD_PROPRIETARY && id != VK_DRIVER_ID_AMD_OPEN_SOURCE &&
+               id != VK_DRIVER_ID_MESA_RADV;
+    }
+
+    VkDeviceSize GetMinTexelBufferOffsetAlignment() const {
+        return properties.properties.limits.minTexelBufferOffsetAlignment;
+    }
+
+    VkDeviceSize GetMaxUniformBufferRange() const {
+        return properties.properties.limits.maxUniformBufferRange;
+    }
+
+    u32 GetDefaultSubgroupSize() const {
+        return properties.subgroup_properties.subgroupSize;
+    }
+
+    bool IsMultiDrawIndirectSupported() const {
+        return features.features.multiDrawIndirect;
+    }
+
+    bool IsKhrDrawIndirectCountSupported() const {
+        return extensions.draw_indirect_count;
+    }
+
+    bool IsExtGraphicsPipelineLibrarySupported() const {
+        return extensions.graphics_pipeline_library;
+    }
+
+    const VkPhysicalDeviceMeshShaderPropertiesEXT& MeshShaderProperties() const {
+        return properties.mesh_shader;
+    }
+
+    bool IsExtExternalMemoryHostSupported() const {
+        return loaded_extensions.contains(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+    }
+
+    bool SupportsDynamicState2PatchControlPoints() const {
+        return extensions.extended_dynamic_state2 &&
+               features.extended_dynamic_state2.extendedDynamicState2PatchControlPoints;
+    }
+
+    bool SupportsDynamicState3PolygonMode() const {
+        return extensions.extended_dynamic_state3 &&
+               features.extended_dynamic_state3.extendedDynamicState3PolygonMode;
+    }
+
+    bool SupportsDynamicState3ProvokingVertexMode() const {
+        return extensions.extended_dynamic_state3 &&
+               features.extended_dynamic_state3.extendedDynamicState3ProvokingVertexMode;
+    }
+
+    u64 GetMainHeapSize() const {
+        return main_heap_size;
+    }
+
+    bool IsBindlessTableSupported() const;
+
+    struct DeviceMemoryPressure {
+        u64 budget{};
+        u64 occupied{};
+        u64 replay_allocator_slack{};
+    };
+
+    [[nodiscard]] DeviceMemoryPressure GetDeviceMemoryPressure(
+        VmaAllocator replay_allocator = nullptr) const;
+#endif
+
     /// Returns the VMA allocator.
     VmaAllocator GetAllocator() const {
         return allocator;
@@ -1613,6 +1687,9 @@ private:
                          std::span<const VmaBudget> heap_budgets) const;
 
     VkInstance instance;         ///< Vulkan instance.
+#ifdef LICHII_ENABLE_VTX_HLE
+    bool vtx_requested{};
+#endif
     VmaAllocator allocator{};    ///< VMA allocator.
     mutable std::mutex separate_pools_mutex;
     mutable std::array<std::array<VmaPool, VK_MAX_MEMORY_TYPES>, 2> separate_pools{};
@@ -1663,6 +1740,9 @@ private:
 
     struct Properties {
         VkPhysicalDeviceDriverProperties driver{};
+#ifdef LICHII_ENABLE_VTX_HLE
+        VkPhysicalDeviceMeshShaderPropertiesEXT mesh_shader{};
+#endif
         VkPhysicalDeviceSubgroupProperties subgroup_properties{};
         VkPhysicalDeviceFloatControlsProperties float_controls{};
         VkPhysicalDevicePushDescriptorPropertiesKHR push_descriptor{};

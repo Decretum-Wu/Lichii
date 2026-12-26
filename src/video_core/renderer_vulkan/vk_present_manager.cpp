@@ -8,6 +8,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <optional>
 #include <thread>
 
 #include "common/display_hdr.h"
@@ -286,6 +287,9 @@ Frame* PresentManager::GetRenderFrame() {
 }
 
 void PresentManager::Present(Frame* frame) {
+#ifdef LICHII_ENABLE_VTX_HLE
+    frame->external_submission = false;
+#endif
     if (!use_present_thread && Settings::values.frame_gen.GetValue()) {
         // Frame generation was turned on from the status bar while a game runs. Earlier frames
         // were presented here, so none are in flight.
@@ -740,7 +744,14 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame, bool& submitted) {
     // keeps timing out) must not hold this frame for ever. The swapchain stays marked outdated,
     // so the next frame recreates it again (RomainROCH, #2626).
     u32 acquire_attempts = 0;
+#ifdef LICHII_ENABLE_VTX_HLE
+    const auto external_frame =
+        frame->external_submission ? std::optional{frame->index} : std::nullopt;
+    while (swapchain.AcquireNextImage(!use_present_thread, frame->game_frame_presents,
+                                      external_frame)) {
+#else
     while (swapchain.AcquireNextImage(!use_present_thread, frame->game_frame_presents)) {
+#endif
         if (++acquire_attempts >= MAX_PRESENT_ATTEMPTS) {
             DiscardFrame(frame);
             return;

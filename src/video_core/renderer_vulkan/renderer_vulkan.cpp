@@ -1,6 +1,10 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -22,6 +26,10 @@
 #include "core/core_timing.h"
 #include "core/frontend/graphics_context.h"
 #include "video_core/capture.h"
+#ifdef LICHII_ENABLE_VTX_HLE
+#include "common/game_presets.h"
+#include "video_core/renderer_vulkan/nvn/nvn_context.h"
+#endif
 #include "video_core/gpu.h"
 #include "video_core/gpu_split.h"
 #include "video_core/nx2_profile.h"
@@ -280,6 +288,35 @@ try
                 {"pipeline_binary", device.IsKhrPipelineBinarySupported()},
             },
     };
+#ifdef LICHII_ENABLE_VTX_HLE
+    if (device.VtxRequested()) {
+        if (!device.IsBufferDeviceAddressSupported() || !device.IsShaderInt64Supported() ||
+            !device.GetDispatchLoader().vkGetBufferDeviceAddress) {
+            const char* reason =
+                "VTX-HLE requires Vulkan buffer device addresses and 64-bit shader integers.";
+            Settings::SetNvnFallbackReason(reason);
+            LOG_WARNING(Render_Vulkan, "{} Using the emulated GPU.", reason);
+        } else {
+            try {
+                nvn_context = std::make_unique<Nvn::Context>(
+                    device, scheduler, present_manager, render_window, gpu.ShaderNotify(),
+                    turbo_mode ? std::function<void()>{[this] { turbo_mode->QueueSubmitted(); }}
+                               : std::function<void()>{});
+                nvn_context->SetScreenshotRequests(renderer_settings);
+                if (Settings::GetCurrentProgramID() == Settings::MarioKartWorldProgramId) {
+                    present_manager.EnablePresentThread();
+                }
+                LOG_INFO(Render_Vulkan, "VTX-HLE Vulkan replay context created");
+            } catch (const std::exception& exception) {
+                nvn_context.reset();
+                const auto reason =
+                    fmt::format("VTX-HLE initialization failed: {}", exception.what());
+                Settings::SetNvnFallbackReason(reason);
+                LOG_ERROR(Render_Vulkan, "{} Using the emulated GPU.", reason);
+            }
+        }
+    }
+#endif
     Report();
 } catch (const vk::Exception& exception) {
     LOG_ERROR(Render_Vulkan, "Vulkan initialization failed with error: {}", exception.what());
@@ -287,7 +324,16 @@ try
     throw std::runtime_error{fmt::format("Vulkan initialization error {}", exception.what())};
 }
 
+#ifdef LICHII_ENABLE_VTX_HLE
+VideoCommon::Nvn::Sink* RendererVulkan::NvnSink() {
+    return nvn_context.get();
+}
+#endif
+
 RendererVulkan::~RendererVulkan() {
+#ifdef LICHII_ENABLE_VTX_HLE
+    nvn_context.reset();
+#endif
     scheduler.RegisterOnSubmit([] {});
 #ifdef HAS_FLYHIGH
     frame_gen.DrainFlyHighSubmissions();
@@ -538,6 +584,11 @@ void RendererVulkan::RenderScreenshot(std::span<const Tegra::FramebufferConfig> 
     if (!renderer_settings.screenshot_requested) {
         return;
     }
+#ifdef LICHII_ENABLE_VTX_HLE
+    if (nvn_context) {
+        return;
+    }
+#endif
 
     const auto screenshot_layers = Tegra::FilterLayerStack(
         framebuffers, renderer_settings.screenshot_layer_stack, screenshot_layer_scratch);

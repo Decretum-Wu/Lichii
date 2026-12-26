@@ -8,40 +8,34 @@
 
 VTX-HLE by Vortex727 (https://github.com/Vortex727/FUKKO)
 
-Switch 2 games draw through NVN2, the console's graphics library. Eglantine can run their graphics
-in two ways, chosen per game with **Graphics → Graphics path**:
+FUKKO by Vortex727 (https://github.com/Vortex727/FUKKO)
+
+Switch 2 games draw through NVN2, the console's graphics library. Lichii offers two graphics
+paths on x86-64 Linux and Windows:
 
 - **Emulated GPU** (the default). The game's own NVN2 library runs as it does on the console and
   turns every call into the GPU's hardware command stream, which the emulator decodes and draws.
-- **VTX-HLE (NVN)**. The emulator answers the game's NVN2 calls itself, records the command
+- **NVN (VTX-HLE)** (experimental). The emulator answers the game's NVN2 calls itself, records the command
   buffers the game builds with them, and replays the recorded commands on Vulkan. The library code
   that writes hardware commands never runs.
 
 ## Switching
 
-- Configure → Graphics → Graphics path, or the same setting in a game's properties. It takes
-  effect at the next game start.
-- The first VTX-HLE launch after Emulated GPU has built a shader cache clears the game's shader
-  caches. Later VTX-HLE launches can reuse the cache built on the new path.
-- `EDEN_NX2_NVN_HLE=1` forces VTX-HLE on and `EDEN_NX2_NVN_HLE=0` forces it off for any game, over
-  the setting.
-- While VTX-HLE is selected, the settings it does not apply are greyed out, with the reason in the
-  label and the tooltip (`src/common/vtx_hle_settings.cpp`). Their saved values stay untouched and
-  the Emulated GPU path applies them as before.
-- With VTX-HLE selected the page also shows its own options: occlusion queries inside render
-  passes (on), fast-linked pipelines (off) and fewer GPU syncs between render passes (on).
-- **Refresh shaders every minute** (off by default) starts with fresh shaders, then drops shader
-  translations and compiled pipelines every 60 seconds at a frame boundary. Draws wait for their
-  new pipelines, which can briefly stutter. Use it to test black areas developing during continued
-  play. It preserves textures and GPU results. The periodic refresh runs entirely in memory.
-  Enable it before starting the game.
-- The game list's **Remove Vulkan Pipeline Cache** removes both graphics paths' caches, including
-  VTX-HLE's translation-key files and driver cache. **Remove All Pipeline Caches** also includes them.
+- Choose **Graphics → Graphics path** globally or in a game's properties. Restart the game
+  to apply the change. If graphics are wrong or a game stalls, switch back to **Emulated GPU**.
+- With Lichii closed, set `graphics_path=0` under `[Renderer]` in the global or per-game
+  INI file for VTX-HLE, or `graphics_path=1` for Emulated GPU. Set `graphics_path\default=false`
+  when overriding the default and `graphics_path\use_global=false` for a per-game override.
+- VTX-HLE stores its own shader files under `shader/<title ID>/vtx-hle/`. Switching paths
+  does not clear the other path's cache. First runs may stutter while shaders compile.
+- `EDEN_NX2_NVN_HLE=1` requests VTX-HLE for Switch 2 games. `EDEN_NX2_NVN_HLE=0` disables it.
+  Both override the graphics path setting.
 
 VTX-HLE needs the Vulkan renderer and a device with buffer device addresses and 64-bit shader
-integers. On other devices, with another renderer, or if the replay cannot start, the game runs on
-the emulated GPU and the log says why (`[nvn] graphics path: ...`). Switch 1 games always use the
-emulated GPU.
+integers. Switch 1 games, unsupported devices and games without a recognized NVN entry point
+use the emulated GPU. The desktop app reports the reason for fallback at startup.
+Look for `[nvn] HLE active` followed by `[nvn] present #` in the log to confirm the game
+is presenting through VTX-HLE. Selecting it in settings alone does not establish that.
 
 ## How it works
 
@@ -58,29 +52,24 @@ emulated GPU.
   results. VTX-HLE turns it on when it hooks a game; with the emulated GPU it stays off and
   tracks nothing.
 
-The design is documented for developers in
-[`src/video_core/renderer_vulkan/nvn/DESIGN.md`](../src/video_core/renderer_vulkan/nvn/DESIGN.md).
+See the [upstream design](https://github.com/Eglantine-Community/Eglantine/blob/ac249ccfedcb33022eb8c3a49289e7696c9ef9ce/src/video_core/renderer_vulkan/nvn/DESIGN.md)
+for the original replay architecture. Lichii builds the VTX-specific shader frontend separately
+from the emulated GPU compiler. See [CREDITS.md](CREDITS.md) for the source revisions and licenses.
 
 ## What this port does not include
 
-Compared with FUKKO, Eglantine's VTX-HLE leaves out the parts that rely on FUKKO features Eglantine
-does not have:
-
-- NVIDIA DLSS / DLAA / DLSS neural rendering through FUKKO's Streamline loader. A game's own DLSS
-  network is replaced by FSR1 (cooperative-matrix lowering of the network is not available).
-- Frame generation and Eglantine's presentation passes (window filters past bilinear, FXAA/SMAA,
-  post-processing) on the replay's frames: the replay presents with its plain blit. These settings
-  are greyed out while VTX-HLE is selected.
-- HDR output.
-- FUKKO's performance HUD, GPU command capture and native shader registry. The MCP server is
-  ported separately with a subset of its tools (see [`tools/mcp/README.md`](../tools/mcp/README.md)).
+- Replay uses a copy or bilinear scaling instead of running a game's DLSS network. It does not
+  apply the emulated GPU's frame generation, HDR, window filters or post-processing passes.
+  Saved graphics settings may therefore produce different images on the two paths.
+- FUKKO's performance HUD, GPU command capture, native shader registry and MCP server are not
+  part of this port. Some emulated GPU debug tools cannot inspect replay frames.
 
 ## Credits
 
 - VTX-HLE by Vortex727 (https://github.com/Vortex727/FUKKO). FUKKO by Vortex727
   (https://github.com/Vortex727/FUKKO). See [NOTICE](NOTICE), which has to stay with any copy of
   this code.
-- MCP server from FUKKO by Vortex727 (https://github.com/Vortex727/FUKKO), originally written by
+- Upstream's separate MCP server from FUKKO by Vortex727 (https://github.com/Vortex727/FUKKO), originally written by
   quixomatic (`src/mcp`, `src/yuzu/mcp_host_qt.*`, `src/yuzu_cmd/mcp_host_cli.*`, `tools/mcp`).
   The same [NOTICE](NOTICE) applies to it.
 - ShiftX2 fixes by Duck912: the uniform snapshot at submit that fixes Ocarina of Time's vertex

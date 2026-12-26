@@ -810,6 +810,7 @@ void ConfigureDialog::SetupGraphics(int graphics) {
                              QStringLiteral("aspect_ratio|%1").arg(tr("Aspect ratio")),
                              QStringLiteral("fullscreen_mode|%1").arg(tr("Fullscreen mode")),
                              QStringLiteral("fullscreen_on_start"),
+                             QStringLiteral("graphics_path|%1").arg(tr("Graphics path")),
                              QStringLiteral("backend|%1").arg(tr("Graphics API")),
                              QStringLiteral("vulkan_device|%1").arg(tr("GPU"))},
                             main},

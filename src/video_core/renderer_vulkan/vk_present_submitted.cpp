@@ -37,6 +37,9 @@ Frame* PresentManager::TryGetRenderFrame() {
 }
 
 void PresentManager::PresentSubmitted(Frame* frame) {
+#ifdef LICHII_ENABLE_VTX_HLE
+    frame->external_submission = true;
+#endif
     if (use_present_thread) {
         std::scoped_lock lock{queue_mutex};
         present_queue.push_back(frame);

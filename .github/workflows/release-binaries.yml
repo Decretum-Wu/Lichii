@@ -949,6 +949,9 @@ jobs:
           export OUTPUT="$LDAI_OUTPUT"
           export ARCH="$arch"
           mkdir -p AppDir/usr/bin AppDir/usr/share/licenses
+          if [ "$arch" = x86_64 ]; then
+            cp -r build/release/bin/licenses/vtx-hle AppDir/usr/share/licenses/
+          fi
           if [ -f build/release/bin/librenhdrum.so ]; then
             cp build/release/bin/librenhdrum.so AppDir/usr/bin/
             cp -r build/release/bin/licenses/renhdrum AppDir/usr/share/licenses/

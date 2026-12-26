@@ -882,6 +882,13 @@ target_compile_definitions(shader_translation_tests PRIVATE
     SHADER_SWEEP_FIXTURES="${PROJECT_SOURCE_DIR}/tools/shader-sweep/fixtures")
 target_sources(shader_translation_tests PRIVATE video_core/isberd_unhandled_fields.cpp)
 add_test(NAME shader_translation_tests COMMAND shader_translation_tests)
+
+if (TARGET vtx_shader_recompiler)
+    add_executable(vtx_shader_tests video_core/vtx_shader.cpp)
+    target_link_libraries(vtx_shader_tests PRIVATE vtx_shader_recompiler Catch2::Catch2WithMain)
+    add_test(NAME vtx_shader_tests COMMAND vtx_shader_tests)
+endif()
+
 target_sources(shader_translation_tests PRIVATE video_core/shader_brx_track.cpp)
 target_sources(shader_translation_tests PRIVATE video_core/shared_memory_outside_compute.cpp)
 
@@ -986,3 +993,66 @@ endif()
 target_sources(shader_translation_tests PRIVATE video_core/membar_cta_scope.cpp)
 target_sources(shader_translation_tests PRIVATE video_core/texture_track_loop.cpp)
 target_sources(shader_translation_tests PRIVATE video_core/texture_track_failure_cache.cpp)
+
+if (LICHII_ENABLE_VTX_HLE)
+    target_sources(tests PRIVATE
+        nvn/ampere_direct_exec.cpp
+        nvn/ampere_exec.cpp
+        nvn/ampere_exec.h
+        nvn/astc_gpu.cpp
+        nvn/barrier_track.cpp
+        nvn/binding_repeats.cpp
+        nvn/bridge.cpp
+        nvn/command_stream.cpp
+        nvn/compile_claims.cpp
+        nvn/compute.cpp
+        nvn/compute_legacy.cpp
+        nvn/condition_lookahead.cpp
+        nvn/condition_prefetch.cpp
+        nvn/draw.cpp
+        nvn/gpu_conversions.cpp
+        nvn/gpu_writes.cpp
+        nvn/handle_storage_memo.cpp
+        nvn/hle_cmdbuf.cpp
+        nvn/hle_cmdbuf_bind.cpp
+        nvn/hle_core.cpp
+        nvn/hle_device.cpp
+        nvn/hle_dlss.cpp
+        nvn/hle_native_image.cpp
+        nvn/hle_queue.cpp
+        nvn/hle_resources.cpp
+        nvn/hle_rig.h
+        nvn/hle_state.cpp
+        nvn/hle_texture.cpp
+        nvn/hle_window.cpp
+        nvn/input_use.cpp
+        nvn/lifecycle.cpp
+        nvn/line_guard.cpp
+        nvn/pass_state.cpp
+        nvn/pending_write_index.cpp
+        nvn/pipeline_cache.cpp
+        nvn/pool_mirror.cpp
+        nvn/present_pacing.cpp
+        nvn/queue_sync.cpp
+        nvn/recorder.cpp
+        nvn/sampler_aniso.cpp
+        nvn/screenshot.cpp
+        nvn/sdk_device_info.cpp
+        nvn/sdk_dlss_layout.cpp
+        nvn/sdk_impl_table.cpp
+        nvn/shaders.cpp
+        nvn/shaders_position.cpp
+        nvn/sparse_layout.cpp
+        nvn/sparse_writes.cpp
+        nvn/timestamps.cpp
+        nvn/types.cpp
+        nvn/uniform_snapshot.cpp
+        nvn/untile_gpu.cpp
+        nvn/upscale.cpp
+        nvn/viewport.cpp
+        nvn/vulkan_fixture.h
+        nvn/write_back.cpp
+        video_core/vtx_device.cpp
+    )
+    target_link_libraries(tests PRIVATE vtx_shader_recompiler)
+endif()

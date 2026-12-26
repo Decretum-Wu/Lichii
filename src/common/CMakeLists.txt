@@ -309,3 +309,30 @@ if(ANDROID)
 endif()
 
 create_target_directory_groups(common)
+
+if (LICHII_ENABLE_VTX_HLE)
+    target_sources(common PRIVATE
+        background_writer.cpp
+        background_writer.h
+        boot_counter.h
+        diag_image.cpp
+        diag_image.h
+        diag_request.cpp
+        diag_request.h
+        env_gate.h
+        frame_capture_list.cpp
+        frame_capture_list.h
+        frame_stats.cpp
+        frame_stats.h
+        game_ids.h
+        hdr.cpp
+        hdr.h
+        helper_team.cpp
+        helper_team.h
+        loading_signal.cpp
+        loading_signal.h
+        progress_counter.h
+        slim_mutex.cpp
+        slim_mutex.h
+    )
+endif()

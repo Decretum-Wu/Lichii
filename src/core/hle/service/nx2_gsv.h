@@ -90,6 +90,11 @@
 #include "core/hle/service/nx2_frames_ahead.h"
 #include "core/hle/service/nx2_hdr_notifications.h"
 #include "core/hle/service/nx2_image_layout.h"
+#ifdef LICHII_ENABLE_VTX_HLE
+#include "core/hle/nvn/hle_running.h"
+#include "core/hle/nvn/hle_runtime.h"
+#include "core/hle/service/nx2_native_image_directory.h"
+#endif
 #include "core/hle/service/nx2_movie_clock.h"
 #include "core/hle/service/nx2_video_input_queue.h"
 #include "core/hle/service/nx2_present_pacer.h"
@@ -4680,6 +4685,11 @@ private:
                     Nvidia::Devices::Nx2GpuMemoryRegistry::Get().DeviceAddressOf(address)) {
                 system.GPU().InvalidateRegion(*device, m_tiled.size());
             }
+#ifdef LICHII_ENABLE_VTX_HLE
+            if (Core::NvnHle::HleRunning()) {
+                Core::NvnHle::Hle::Runtime::Instance().NotifyHostWrite(address, m_tiled.size());
+            }
+#endif
             trace_write();
             return {width, height};
         }
@@ -4709,6 +4719,11 @@ private:
         if (relayout) {
             Nx2RelayoutDecoderImage(system, address, layout);
         }
+#ifdef LICHII_ENABLE_VTX_HLE
+        if (Core::NvnHle::HleRunning()) {
+            Core::NvnHle::Hle::Runtime::Instance().NotifyHostWrite(address, layout.size);
+        }
+#endif
         return {width, height};
     }
 
@@ -4781,6 +4796,75 @@ private:
     bool m_quit{};
     std::thread m_worker;
 };
+
+#ifdef LICHII_ENABLE_VTX_HLE
+inline std::optional<Nx2NativeImageInfo> Nx2DescribeNativeImage(Nx2NativeObjects& objects,
+                                                                u32 handle) {
+    std::scoped_lock lk{objects.mutex};
+    if (const auto decoder = objects.images.find(handle);
+        decoder != objects.images.end() && decoder->second.decoder) {
+        auto& image = decoder->second;
+        const auto memory = objects.memories.find(image.memory);
+        if (memory == objects.memories.end() || memory->second.address == 0 ||
+            !Nx2NativeObjects::Holds(memory->second, image.offset, image.size)) {
+            LOG_WARNING(Service, "nx2:gsv decoder image {}: memory {} is not bound or too small",
+                        handle, image.memory);
+            return std::nullopt;
+        }
+        image.gpu_read = true;
+        Nx2NativeImageInfo info;
+        info.address = memory->second.address;
+        info.size = image.size;
+        info.descriptor[0] = 1;
+        info.descriptor[2] = image.preference[2];
+        info.descriptor[8] = 0x01000001;
+        info.descriptor[9] = 1;
+        info.descriptor[10] = static_cast<u32>(image.offset);
+        info.descriptor[11] = static_cast<u32>(image.size);
+        return info;
+    }
+    auto it = objects.images.upper_bound(handle);
+    if (it == objects.images.begin()) {
+        LOG_WARNING(Service, "nx2:gsv native image {} is not in the table", handle);
+        return std::nullopt;
+    }
+    --it;
+    const auto& image = it->second;
+    const u64 index = handle - it->first;
+    if (index >= image.count || image.size == 0 || image.decoder ||
+        index > (std::numeric_limits<u64>::max() - image.offset) / image.size) {
+        LOG_WARNING(Service, "nx2:gsv native image {} is not a user image of pool {} (count {})",
+                    handle, it->first, image.count);
+        return std::nullopt;
+    }
+    const u64 image_offset = image.offset + index * image.size;
+    const auto layout = Nx2CalculateImageLayout(image.preference.data());
+    const auto memory_it = objects.memories.find(image.memory);
+    if (memory_it == objects.memories.end() || memory_it->second.address == 0) {
+        LOG_WARNING(Service, "nx2:gsv native image {}: memory {} is not bound", handle, image.memory);
+        return std::nullopt;
+    }
+    if (layout.size != image.size ||
+        !Nx2NativeObjects::Holds(memory_it->second, image_offset, layout.size)) {
+        LOG_WARNING(Service, "nx2:gsv native image {} ({:#x}+{:#x}) does not fit memory {} ({:#x})",
+                    handle, image_offset, layout.size, image.memory, memory_it->second.size);
+        return std::nullopt;
+    }
+    Nx2NativeImageInfo info;
+    info.address = memory_it->second.address + image_offset;
+    info.size = layout.size;
+    info.descriptor[0] = 1;
+    info.descriptor[1] = image.preference[1];
+    info.descriptor[2] = image.preference[2];
+    info.descriptor[4] = layout.block_height_log2;
+    info.descriptor[5] = static_cast<u32>(layout.pitch / 64);
+    info.descriptor[8] = 1;
+    info.descriptor[9] = 1;
+    info.descriptor[11] = static_cast<u32>(layout.size);
+    return info;
+}
+
+#endif
 
 // Placeholder for the Switch 2 graphics-system server that nn::gsv::BootWithRemoteMemory talks
 // to over TIPC. Nothing behind it is emulated: commands succeed and are logged, so boot can show
@@ -4917,9 +5001,23 @@ public:
             {1612, &INx2GraphicsSystemSession::DestroyNativeImage, "DestroyFeatureImagePool1612"},
             {1691, &INx2GraphicsSystemSession::CalculateChatImagePoolSize, "CalculateFeatureImagePoolSize1691"},
         });
+#ifdef LICHII_ENABLE_VTX_HLE
+        if (m_nvn_registered) {
+            Nx2NativeImageDirectory::Get().Add(
+                this, [objects = std::weak_ptr<Nx2NativeObjects>{m_objects}](u32 handle) {
+                    const auto locked = objects.lock();
+                    return locked ? Nx2DescribeNativeImage(*locked, handle) : std::nullopt;
+                });
+        }
+#endif
     }
 
     ~INx2GraphicsSystemSession() override {
+#ifdef LICHII_ENABLE_VTX_HLE
+        if (m_nvn_registered) {
+            Nx2NativeImageDirectory::Get().Remove(this);
+        }
+#endif
         if (m_syncpt_memory != nullptr) {
             system.Host1x().GetSyncpointManager().SetGuestMirror({});
         }
@@ -5867,6 +5965,9 @@ private:
     static constexpr std::chrono::nanoseconds SyncptPollInterval{std::chrono::microseconds{500}};
 
     std::shared_ptr<Nx2NativeObjects> m_objects{std::make_shared<Nx2NativeObjects>()};
+#ifdef LICHII_ENABLE_VTX_HLE
+    const bool m_nvn_registered{Core::NvnHle::HleRunning()};
+#endif
     KernelHelpers::ServiceContext m_context;
     std::array<Kernel::KEvent*, 2> m_syncpt_events{};
     Core::Memory::Memory* m_syncpt_memory{};

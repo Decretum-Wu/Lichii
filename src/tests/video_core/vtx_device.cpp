@@ -1,0 +1,108 @@
+// SPDX-FileCopyrightText: Copyright 2026 Lichii Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <array>
+#include <catch2/catch_test_macros.hpp>
+
+#include "common/scope_exit.h"
+#include "common/settings.h"
+#include "video_core/renderer_base.h"
+#include "tests/video_core/vulkan_test_device.h"
+#include "video_core/vulkan_common/vulkan_memory_allocator.h"
+#include "video_core/vulkan_common/vulkan_memory_budget.h"
+
+TEST_CASE("VTX honors the loader fallback before Vulkan device selection", "[vtx]") {
+    const auto previous = Settings::GetNvnFallbackReason();
+    SCOPE_EXIT { Settings::SetNvnFallbackReason(previous); };
+    Settings::SetNvnFallbackReason("no NVN entry");
+    VideoCore::Tests::VulkanTestDevice test;
+    REQUIRE_FALSE(test.device->VtxRequested());
+    REQUIRE_FALSE(test.device->IsBindlessTableSupported());
+    REQUIRE_FALSE(test.device->IsExtExternalMemoryHostSupported());
+}
+
+TEST_CASE("VTX replay allocations use their own allocator and retire before it", "[vtx]") {
+    VideoCore::Tests::VulkanTestDevice test;
+    const auto& device = *test.device;
+    CHECK(device.VtxRequested() ==
+          (Settings::ResolveNvnHle().hle && Settings::GetNvnFallbackReason().empty()));
+    VmaAllocator replay = device.CreateThreadSafeAllocator();
+    SCOPE_EXIT { vmaDestroyAllocator(replay); };
+    REQUIRE(replay != device.GetAllocator());
+    Vulkan::MemoryAllocator allocator(device, replay);
+    Vulkan::AllocationSpills spills;
+    allocator.TrackSpills(&spills, true);
+    constexpr VkBufferCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = 4096,
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    const auto count = [&] {
+        VmaTotalStatistics stats{};
+        vmaCalculateStatistics(replay, &stats);
+        return stats.total.statistics.allocationCount;
+    };
+    {
+        const auto backing = allocator.CreateBuffer(info, Vulkan::MemoryUsage::DeviceLocal);
+        const auto pool = allocator.CreateBuffer(info, Vulkan::MemoryUsage::DeviceLocal,
+                                                 Vulkan::AllocationKind::PoolBuffer);
+        const auto staging = allocator.CreateBuffer(info, Vulkan::MemoryUsage::Upload,
+                                                    Vulkan::AllocationKind::Staging);
+        REQUIRE(backing);
+        REQUIRE(pool);
+        REQUIRE(staging.Mapped().size() == info.size);
+        REQUIRE(count() == 3);
+    }
+    REQUIRE(count() == 0);
+
+    constexpr VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+    const auto pool = device.GetLogical().CreateDescriptorPool({
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .maxSets = 1,
+        .poolSizeCount = 1,
+        .pPoolSizes = &size,
+    });
+    REQUIRE_NOTHROW(pool.Reset());
+}
+
+TEST_CASE("VTX accounts for replay slack only on the main heap", "[vtx]") {
+    constexpr std::array<size_t, 2> heaps{0, 1};
+    constexpr std::array<VkDeviceSize, 2> usage{50, 80};
+    std::array<VmaBudget, 2> renderer{};
+    renderer[0].statistics.blockBytes = 30;
+    renderer[0].statistics.allocationBytes = 10;
+    std::array<VmaBudget, 2> replay{};
+    replay[1].statistics.blockBytes = 45;
+    replay[1].statistics.allocationBytes = 35;
+    const auto pressure =
+        Vulkan::CalculateDeviceMemoryPressure(heaps, 1, 100, usage, renderer, replay);
+    REQUIRE(pressure.budget == 130);
+    REQUIRE(pressure.occupied == 110);
+    REQUIRE(pressure.replay_allocator_slack == 10);
+
+    renderer[0].statistics.blockBytes = 80;
+    const auto empty = Vulkan::CalculateDeviceMemoryPressure(heaps, 1, 100, usage, renderer, {});
+    REQUIRE(empty.budget == 100);
+    REQUIRE(empty.occupied == 80);
+    REQUIRE(empty.replay_allocator_slack == 0);
+}
+
+TEST_CASE("VTX releases deferred screenshot requests and completes failed requests once", "[vtx]") {
+    VideoCore::RendererSettings settings;
+    REQUIRE_FALSE(settings.ClaimScreenshot());
+    settings.screenshot_requested = true;
+    REQUIRE(settings.ClaimScreenshot());
+    REQUIRE_FALSE(settings.ClaimScreenshot());
+    settings.ReleaseScreenshotClaim();
+    REQUIRE(settings.ClaimScreenshot());
+    int completions{};
+    settings.screenshot_complete_callback = [&](bool) { ++completions; };
+    settings.FailScreenshot("readback failed");
+    REQUIRE(completions == 1);
+    REQUIRE_FALSE(settings.ClaimScreenshot());
+    settings.screenshot_requested = true;
+    REQUIRE(settings.ClaimScreenshot());
+    settings.FinishScreenshot();
+    REQUIRE_FALSE(settings.ClaimScreenshot());
+}
