@@ -543,6 +543,10 @@ add_executable(tests
     input_common/joycon2link_direct_senders.cpp
 )
 
+if (LICHII_ENABLE_VTX_HLE)
+    target_sources(tests PRIVATE core/page_tracker.cpp)
+endif()
+
 create_target_directory_groups(tests)
 
 target_link_libraries(tests PRIVATE common core audio_core input_common video_core frontend_common tz ZLIB::ZLIB)
