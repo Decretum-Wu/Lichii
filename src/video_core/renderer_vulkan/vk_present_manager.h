@@ -72,6 +72,19 @@ public:
     /// Returns the last used presentation frame
     Frame* GetRenderFrame();
 
+#ifdef LICHII_ENABLE_VTX_HLE
+    void EnablePresentThread();
+    [[nodiscard]] bool UsesPresentThread() const { return use_present_thread; }
+    [[nodiscard]] VkFormat FrameFormat() const { return SwapchainImageFormat(); }
+    Frame* TryGetRenderFrame();
+    void PresentSubmitted(Frame* frame);
+    void ReturnFrame(Frame* frame);
+    void DrainForResize();
+    void RecreateFrame(Frame* frame, u32 width, u32 height, VkFormat frame_image_format,
+                       VkFormat image_view_format, VkRenderPass rd, bool storage,
+                       MemoryAllocator* allocator);
+#endif
+
     /// The time GetRenderFrame calls waited for a frame since the last call of this (the
     /// present thread holding the renderer back).
     [[nodiscard]] std::chrono::steady_clock::duration TakeBlockedTime() {
