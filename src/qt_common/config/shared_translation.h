@@ -29,6 +29,7 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent);
 std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent);
 
 QString NvnFallbackMessage();
+QString GraphicsPathDescription();
 
 /// A text from the maps below, in the UI's language (the language `translator` holds). The maps
 /// hold the English texts, which QT_TRANSLATE_NOOP only marks for lupdate, so they are translated
