@@ -27,6 +27,7 @@
 
 #include <fmt/format.h>
 
+#include "video_core/engines/primitive_restart.h"
 #include "video_core/renderer_vulkan/draw_params.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/renderer_vulkan/vertex_repack.h"
@@ -2121,6 +2122,11 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
         !device.IsExtIndexTypeUint8Supported()) {
         return lend(Reason::Uint8Index);
     }
+    if (is_indexed && regs.primitive_restart.enabled && !device.IsExtPrimitiveRestartIndexSupported() &&
+        Tegra::Engines::CustomRestartIndex(regs.primitive_restart, draw_state.topology,
+                                           draw_state.index_buffer.format) != ~0U) {
+        return lend(Reason::Repack);
+    }
     // EDEN_NX2_RENDER_UNLEND_MESH: task/mesh pipelines take the unlent draw (Fritchii c1bf9ddf94),
     // the compute emulation too.
     const bool unlend_mesh = VideoCommon::GpuSplit::UnlendsMesh();
@@ -2646,6 +2652,10 @@ bool RasterizerVulkan::RunDrawDebugHooks(bool is_indexed) {
     return false;
 }
 
+bool RasterizerVulkan::NeedsRestartIndexRebase() const {
+    return !device.IsExtPrimitiveRestartIndexSupported();
+}
+
 void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
     if (VideoCommon::GpuSplit::LendsToRender()) [[unlikely]] {
         if (VideoCommon::GpuSplit::Unlends() && TryUnlendDraw(is_indexed, instance_count)) {
@@ -2686,8 +2696,23 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
     // clears and query counter toggles stay pending for the next recorded draw, clear or render
     // pass end, which apply them before anything can observe them. With transform feedback on
     // the draw goes through, since its counters are begun and closed around draws.
-    const DrawParams draw_params{
-        MakeDrawParams(maxwell3d->draw_manager.draw_state, instance_count, is_indexed)};
+    const auto& draw_state = maxwell3d->draw_manager.draw_state;
+    auto draw_params = MakeDrawParams(draw_state, instance_count, is_indexed);
+    bool repack_indices = false;
+    if (is_indexed && maxwell3d->regs.primitive_restart.enabled) {
+        const auto format = draw_state.index_buffer.format;
+        const u32 marker = Tegra::Engines::CustomRestartIndex(
+            maxwell3d->regs.primitive_restart, draw_state.topology, format);
+        if (marker != ~0U && (NeedsRestartIndexRebase() ||
+                              (format == Maxwell::IndexFormat::UnsignedByte &&
+                               !device.IsExtIndexTypeUint8Supported()))) {
+            repack_indices = true;
+            draw_params.first_index = 0;
+            if (format == Maxwell::IndexFormat::UnsignedInt) {
+                draw_params.base_vertex += marker + 1U;
+            }
+        }
+    }
     if (maxwell3d->regs.transform_feedback_enabled == 0 &&
         (draw_params.num_vertices == 0 ||
          (instance_count == 0 && [this] {
@@ -2744,7 +2769,7 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
             GPU::Logging::GPULogger::GetInstance().LogVulkanCall(
                 is_indexed ? "vkCmdDrawIndexed" : "vkCmdDraw", params, VK_SUCCESS);
         }
-    }, false, instance_count);
+    }, false, repack_indices ? std::nullopt : std::optional{instance_count});
 }
 
 void RasterizerVulkan::DrawIndirect() {
