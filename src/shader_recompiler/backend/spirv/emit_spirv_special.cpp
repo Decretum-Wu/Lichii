@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 the ScarletNX contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-License-Identifier: GPL-2.0-or-later
@@ -17,6 +18,10 @@ using ScaledOutputs = std::vector<std::pair<Id, Id>>;
 void ConvertDepthMode(EmitContext& ctx) {
     const Id type{ctx.F32[1]};
     const Id position{ctx.OpLoad(ctx.F32[4], ctx.output_position)};
+    // Adapted from ScarletNX src/nx/gpu/shader/emit_io.c at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+    if (Sirit::ValidId(ctx.xfb_position_copy)) {
+        ctx.OpStore(ctx.xfb_position_copy, position);
+    }
     const Id z{ctx.OpCompositeExtract(type, position, 2u)};
     const Id w{ctx.OpCompositeExtract(type, position, 3u)};
     const Id screen_depth{ctx.OpFMul(type, ctx.OpFAdd(type, z, w), ctx.Constant(type, 0.5f))};

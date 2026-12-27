@@ -129,6 +129,7 @@ struct RuntimeInfo {
     /// Transform feedback state for each varying
     std::array<TransformFeedbackVarying, 256> xfb_varyings{};
     u32 xfb_count{0};
+    u32 xfb_output_components{};
 
     /// Output types for each color attachment
     std::array<AttributeType, 8> color_output_types{};

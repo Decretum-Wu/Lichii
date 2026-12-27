@@ -426,6 +426,7 @@ public:
 
     Id output_point_size{};
     Id output_position{};
+    Id xfb_position_copy{};
     std::array<std::array<GenericElementInfo, 4>, 32> output_generics{};
 
     Id input_tess_level_outer{};

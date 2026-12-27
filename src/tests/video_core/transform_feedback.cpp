@@ -79,3 +79,18 @@ TEST_CASE("Transform feedback keeps a layout that fits its registers", "[video_c
     CHECK(varyings[Generic1X].offset == 16);
     CHECK(varyings[Generic1X].components == 1);
 }
+
+TEST_CASE("Transform feedback only captures a full position in XYZW order", "[video_core]") {
+    constexpr u32 position = 28;
+    VideoCommon::TransformFeedbackState state{};
+    state.layouts[0] = {.stream = 0, .varying_count = 4, .stride = 16};
+    auto& layout = state.varyings[0][0];
+    layout.attribute0.Assign(position);
+    layout.attribute1.Assign(position + 1);
+    layout.attribute2.Assign(position + 2);
+    layout.attribute3.Assign(position + 3);
+    CHECK(VideoCommon::MakeTransformFeedbackVaryings(state).first[position].components == 4);
+    layout.attribute1.Assign(position + 2);
+    layout.attribute2.Assign(position + 1);
+    CHECK(VideoCommon::MakeTransformFeedbackVaryings(state).first[position].components == 0);
+}

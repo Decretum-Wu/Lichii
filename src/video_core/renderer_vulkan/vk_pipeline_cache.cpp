@@ -427,6 +427,20 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
     // undo the scaling, so all three keep native noperspective interpolation.
     const bool geometry_passthrough{key.unique_hashes[4] != 0 &&
                                     programs[4].is_geometry_passthrough};
+    constexpr size_t position = static_cast<size_t>(Shader::IR::Attribute::PositionX);
+    if (info.xfb_count > position && info.xfb_varyings[position].components == 4) {
+        if (stage == Shader::Stage::VertexB && (key.unique_hashes[3] || key.unique_hashes[4])) {
+            info.xfb_varyings[position] = {};
+        } else if (info.convert_depth_mode && !device.IsExtDepthClipControlSupported()) {
+            const auto& limits = device.GetPhysical().GetProperties().limits;
+            info.xfb_output_components =
+                stage == Shader::Stage::Geometry
+                    ? (std::min)(limits.maxGeometryOutputComponents,
+                                 limits.maxGeometryTotalOutputComponents /
+                                     (std::max)(program.output_vertices, 1U))
+                    : limits.maxVertexOutputComponents;
+        }
+    }
     if (key.unique_hashes[5] != 0 && !geometry_passthrough && key.state.xfb_enabled == 0 &&
         !programs[5].info.loads_indexed_attributes) {
         const bool has_tess{key.unique_hashes[3] != 0};

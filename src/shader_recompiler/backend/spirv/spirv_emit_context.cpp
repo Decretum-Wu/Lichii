@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 the ScarletNX contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
@@ -11,6 +12,7 @@
 #include <array>
 #include <bit>
 #include <climits>
+#include <mutex>
 #include <numeric>
 #include <span>
 #include <vector>
@@ -361,6 +363,48 @@ Id DefineOutput(EmitContext& ctx, Id type, std::optional<u32> invocations,
         }
     }
     return DefineVariable(ctx, type, builtin, spv::StorageClass::Output, initializer);
+}
+
+// Adapted from ScarletNX src/nx/gpu/shader/spirv_translate.c at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+// Direct Position decorations adapted from Eglantine a6e78383ad889f785cee67c1f7592507f9ebe09d.
+void DefinePositionCapture(EmitContext& ctx, const IR::Program& program) {
+    constexpr size_t position = static_cast<size_t>(IR::Attribute::PositionX);
+    const auto& capture = ctx.runtime_info.xfb_varyings[position];
+    if (capture.components != 4 || capture.stream != 0 || capture.offset > capture.stride ||
+        capture.stride - capture.offset < 16 || !Sirit::ValidId(ctx.output_position) ||
+        program.is_geometry_passthrough || program.info.uses_render_area) {
+        return;
+    }
+    Id output = ctx.output_position;
+    if (ctx.runtime_info.convert_depth_mode && !ctx.profile.support_native_ndc) {
+        const u32 limit = ctx.runtime_info.xfb_output_components;
+        const u32 slots = (std::min)(limit / 4, static_cast<u32>(IR::NUM_GENERICS));
+        u32 used = 4 + Sirit::ValidId(ctx.output_point_size) + Sirit::ValidId(ctx.layer) +
+                   Sirit::ValidId(ctx.viewport_index) + Sirit::ValidId(ctx.viewport_mask);
+        if (Sirit::ValidId(ctx.clip_distances)) {
+            used += (std::min)(ctx.profile.max_user_clip_distances, 8U);
+        }
+        u32 location = slots;
+        for (u32 index = 0; index < IR::NUM_GENERICS; ++index) {
+            if (program.info.stores.Generic(index) || program.info.passthrough.Generic(index)) {
+                used += 4;
+            } else if (index < location) {
+                location = index;
+            }
+        }
+        if (location == slots || used + 4 > limit) {
+            static std::once_flag warn;
+            std::call_once(warn, [] {
+                LOG_WARNING(Shader_SPIRV, "No free output for raw transform feedback position");
+            });
+            return;
+        }
+        output = ctx.xfb_position_copy = DefineOutput(ctx, ctx.F32[4], std::nullopt);
+        ctx.Decorate(output, spv::Decoration::Location, location);
+    }
+    ctx.Decorate(output, spv::Decoration::XfbBuffer, capture.buffer);
+    ctx.Decorate(output, spv::Decoration::XfbStride, capture.stride);
+    ctx.Decorate(output, spv::Decoration::Offset, capture.offset);
 }
 
 void DefineGenericOutput(EmitContext& ctx, size_t index, std::optional<u32> invocations) {
@@ -2839,6 +2883,10 @@ void EmitContext::DefineOutputs(const IR::Program& program) {
     if (info.stores[IR::Attribute::ViewportMask] && profile.support_viewport_mask) {
         viewport_mask = DefineOutput(*this, TypeArray(U32[1], Const(1u)), std::nullopt,
                                      spv::BuiltIn::ViewportMaskNV);
+    }
+    if (runtime_info.xfb_count > static_cast<size_t>(IR::Attribute::PositionX) &&
+        (stage == Stage::VertexB || stage == Stage::Geometry)) {
+        DefinePositionCapture(*this, program);
     }
     for (size_t index = 0; index < IR::NUM_GENERICS; ++index) {
         if (info.stores.Generic(index)) {
