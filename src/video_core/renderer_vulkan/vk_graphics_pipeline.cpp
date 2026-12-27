@@ -2117,6 +2117,7 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
                         .index = TexturePair(*handle, via_header_index).first,
                         .blacklist = desc.is_written && !desc.is_pixel_state,
                         .follow_targets = desc.is_pixel_state,
+                        .atomic64 = desc.format == Shader::ImageFormat::R64_UINT,
                         .id = {},
                     });
                 }
@@ -2605,13 +2606,15 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
             return true;
         }};
         const auto add_image{[&](const auto& desc, bool blacklist,
-                                 bool follow_targets = false) LAMBDA_FORCEINLINE {
+                                 bool follow_targets = false,
+                                 bool atomic64 = false) LAMBDA_FORCEINLINE {
             for (u32 index = 0; index < desc.count; ++index) {
                 const auto handle{read_handle(desc, index)};
                 views.push_back({
                     .index = handle.first,
                     .blacklist = blacklist,
                     .follow_targets = follow_targets,
+                    .atomic64 = atomic64,
                     .id = {}
                 });
             }
@@ -2689,7 +2692,8 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
         }
         if constexpr (Spec::has_images) {
             for (const auto& desc : info.image_descriptors) {
-                add_image(desc, desc.is_written && !desc.is_pixel_state, desc.is_pixel_state);
+                add_image(desc, desc.is_written && !desc.is_pixel_state, desc.is_pixel_state,
+                          desc.format == Shader::ImageFormat::R64_UINT);
             }
         }
 
